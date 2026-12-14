@@ -34,15 +34,47 @@ pub struct Patcher<'a> {
     pub removed: Vec<(u32, u32)>,
     pub removed_names: turbonop_hash::Set<crate::incremental::Id>,
     /// The DLLs' import lookup and address tables a patch adds entries to:
-    /// each one's RVA and its entries' size now, its terminator's among
-    /// them (their PDB contributions').
-    pub import_tables: Vec<(u32, u32)>,
+    /// each one's RVA, and how many entries it had and has now.
+    pub import_tables: Vec<GrownTable>,
+    /// The hint/name entries of the imports a patch adds: each one's
+    /// DLL's address table's RVA, its own, its size.
+    pub added_import_names: Vec<(u32, u32, u32)>,
     /// The thunks of the imports a patch adds: each one's DLL's name (as
     /// its import descriptor has it), its name, its RVA.
     pub added_thunks: Vec<(Vec<u8>, Vec<u8>, u32)>,
     /// The Rich header's padding now, if a recount changed it (its key
     /// did): the PE header moved after it (see [`move_pe_header`]).
     pub rich_padding: std::cell::Cell<Option<u32>>,
+}
+
+/// State being saved on a thread of its own: waited for whatever becomes
+/// of the patch, not left writing into an `.ilk` the full link after it has.
+struct Saving<T>(Option<std::thread::JoinHandle<T>>);
+
+impl<T: Send + 'static> Saving<T> {
+    fn start(save: impl FnOnce() -> T + Send + 'static) -> Saving<T> {
+        Saving(Some(std::thread::spawn(save)))
+    }
+
+    fn join(mut self) -> std::thread::Result<T> {
+        self.0.take().expect("joined once").join()
+    }
+}
+
+impl<T> Drop for Saving<T> {
+    fn drop(&mut self) {
+        if let Some(thread) = self.0.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// A DLL's import lookup or address table that a patch adds entries to.
+pub struct GrownTable {
+    pub rva: u32,
+    /// Its entries before, and now (its terminator not among them).
+    pub was: u32,
+    pub now: u32,
 }
 
 impl<'a> Patcher<'a> {
@@ -105,6 +137,7 @@ impl<'a> Patcher<'a> {
             removed: Vec::new(),
             removed_names: turbonop_hash::Set::default(),
             import_tables: Vec::new(),
+            added_import_names: Vec::new(),
             added_thunks: Vec::new(),
             rich_padding: std::cell::Cell::new(None),
         }
@@ -1166,11 +1199,7 @@ fn removal_analysis(
             takeovers.push((s.key, *n));
             continue;
         }
-        if refs
-            .objects
-            .iter()
-            .any(|o| o.names.binary_search(n).is_ok())
-        {
+        if refs.objects.iter().any(|o| o.refers_to(n)) {
             return Err(format!(
                 "{p}: removed, but what it defined is referred to elsewhere"
             ));
@@ -1617,6 +1646,9 @@ pub fn relink(
         } else {
             return Err(inputs_changed(&last, &config.inputs));
         };
+    if config.repro {
+        return Err("/Brepro, whose time stamp is the whole image's hash".to_owned());
+    }
     if last.image.is_none() || stamp_of(out) != last.image {
         return Err("the image isn't the last link's".to_owned());
     }
@@ -1825,9 +1857,11 @@ pub fn relink(
             .copied()
             .collect();
         for n in &removed_names {
-            let elsewhere = refs.objects.iter().enumerate().any(|(j, o)| {
-                j != i && (o.names.binary_search(n).is_ok() || o.defines.binary_search(n).is_ok())
-            });
+            let elsewhere = refs
+                .objects
+                .iter()
+                .enumerate()
+                .any(|(j, o)| j != i && (o.refers_to(n) || o.defines.binary_search(n).is_ok()));
             if elsewhere {
                 return Err(format!(
                     "{p}: a name removed that another object refers to or defines"
@@ -2134,6 +2168,8 @@ pub fn relink(
         if st.is_some() && now == *st {
             continue;
         }
+        // (Never a thin library's: its members' files change without it.)
+        let now = now.and_then(|_| crate::incremental::library_stamp(&path_of(p), started));
         // (A stamp not to be trusted, a library just written: its members
         // hashed, as an object's are. A resource file has no layout.)
         let Some(layout) = last.layouts.get(i).filter(|l| l.order != 0) else {
@@ -2222,6 +2258,19 @@ pub fn relink(
                 members_same.push((key, now));
                 continue;
             };
+            // (Which of the PDB's modules is its, or which of its sections'
+            // places, two members of one name don't say.)
+            let named = &archive.files().nth(at).map(|m| m.name);
+            if archive
+                .files()
+                .filter(|m| Some(&m.name) == named.as_ref())
+                .count()
+                > 1
+            {
+                return Err(format!(
+                    "{name}: changed, one of several members of its name"
+                ));
+            }
             let form = last
                 .shapes
                 .binary_search_by_key(&key, |s| s.0)
@@ -2491,13 +2540,20 @@ pub fn relink(
             if let Some(thunk) = &imp.thunk {
                 new_thunks.push((t.name.clone(), thunk.clone(), t.addresses + 8 * k));
             }
+            patcher
+                .added_import_names
+                .push((t.addresses, names_at, len));
             names_at += len;
             used[imp.dll] += 1;
         }
         for (t, &n) in tables.iter().zip(&used) {
             if n != t.entries {
                 for table in [t.lookup, t.addresses] {
-                    patcher.import_tables.push((table, 8 * (n + 1)));
+                    patcher.import_tables.push(GrownTable {
+                        rva: table,
+                        was: t.entries,
+                        now: n,
+                    });
                 }
                 // (The address table's terminator, a public, after them.)
                 let stem = t
@@ -2736,7 +2792,7 @@ pub fn relink(
             }
             let why = if !crate::incremental::is_plain(sec.name(&r.object), sec.characteristics) {
                 Some("of a table")
-            } else if head.guarded || head.exports {
+            } else if head.guarded || head.exports.0 != 0 {
                 Some("the image has guard tables or exports")
             } else if head.entry >= p.rva && head.entry < p.rva + p.size.max(1) {
                 Some("the entry point")
@@ -2793,6 +2849,19 @@ pub fn relink(
                 }
             }
             moves.push((p, new, i));
+        }
+    }
+    // (An import library or export object no longer there: a full link's to
+    // write.)
+    if head.exports.0 != 0 {
+        let library = config
+            .implib
+            .clone()
+            .unwrap_or_else(|| out.with_extension("lib"));
+        if !config.no_implib && !library.is_file()
+            || !config.no_exp && !crate::link::export_object_path(config, out).is_file()
+        {
+            return Err("the import library or export object isn't there".to_owned());
         }
     }
     // Added: placed in the tail of the section their kind's in (where the
@@ -2941,6 +3010,8 @@ pub fn relink(
             }
         }
     }
+    // (What the image exports, read if a symbol shifted.)
+    let mut exported: Option<turbonop_hash::Set<u32>> = None;
     // Shifted: their symbols where they are now; a function's stub pointed
     // at it, a datum only where no other object refers to it; one new to
     // the image, added (reached directly).
@@ -2971,6 +3042,29 @@ pub fn relink(
                 if was.target == Target::Rva(now) {
                     continue;
                 }
+                // (What the image has its address in, not its stub's.)
+                if let Target::Rva(was) = was.target {
+                    let name = || String::from_utf8_lossy(sym.name(&r.object)).into_owned();
+                    if was == head.entry {
+                        return Err(format!("{}: the entry point, {}, moved", r.path, name()));
+                    }
+                    if head.guarded {
+                        return Err(format!(
+                            "{}: {} moved, and the image has guard tables",
+                            r.path,
+                            name()
+                        ));
+                    }
+                    if head.exports.0 != 0 {
+                        let exported = match &exported {
+                            Some(e) => e,
+                            None => exported.insert(exported_addresses(&mut image, &last, &head)?),
+                        };
+                        if exported.contains(&was) {
+                            return Err(format!("{}: {}, exported, moved", r.path, name()));
+                        }
+                    }
+                }
                 patcher
                     .moved_symbols
                     .insert(sym.name(&r.object).to_vec(), now);
@@ -2998,6 +3092,46 @@ pub fn relink(
                 .moved_symbols
                 .insert(sym.name(&r.object).to_vec(), at);
             patcher.add_symbol(sym.name(&r.object), default.map_or(0, |d| d.ty));
+        }
+    }
+    // (The other names of what moved, its weak externals' and
+    // `/ALTERNATENAME`s', with it; and those the added object gives.)
+    let mut added_aliases: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    for r in changed.iter().filter(|r| Some(r.key) == added_key) {
+        for sym in &r.object.symbols {
+            if let SymbolKind::Weak { default, .. } = sym.kind
+                && let Some(default) = r.object.symbols.get(default as usize)
+                && patcher.added_symbols.contains_key(sym.name(&r.object))
+            {
+                added_aliases.push((
+                    default.name(&r.object).to_vec(),
+                    sym.name(&r.object).to_vec(),
+                ));
+            }
+        }
+    }
+    if !patcher.moved_symbols.is_empty() {
+        let moved: turbonop_hash::Map<crate::incremental::Id, (Option<Target>, u32)> = patcher
+            .moved_symbols
+            .iter()
+            .map(|(name, &now)| {
+                let was = syms.place(name).map(|p| p.target);
+                (stable_id(&[name]), (was, now))
+            })
+            .collect();
+        let of = moved.keys().copied().collect();
+        for (target, alias) in crate::incremental::aliases_of(&ilk.side(kind::ALIASES), &of)
+            .ok_or("no other names of the last link's globals")?
+        {
+            let (was, now) = moved[&target];
+            // (Its own address the same as what it names: not given up
+            // since, nor another's now.)
+            if was.is_some()
+                && syms.place(&alias).map(|p| p.target) == was
+                && !patcher.moved_symbols.contains_key(&alias)
+            {
+                patcher.moved_symbols.insert(alias, now);
+            }
         }
     }
     // (The added imports' thunks: in the tail of `.text`, packed, as a
@@ -3196,7 +3330,7 @@ pub fn relink(
             for o in refs
                 .objects
                 .iter()
-                .filter(|o| !mine.contains(&o.key) && o.names.binary_search(&id).is_ok())
+                .filter(|o| !mine.contains(&o.key) && o.refers_to(&id))
             {
                 let path = last
                     .inputs
@@ -3556,6 +3690,8 @@ pub fn relink(
     let crate::pdb::PdbOut::Updated(u) = &built.written else {
         return Err("the PDB isn't an update".to_owned());
     };
+    // (What the `.ilk` describes is written over from here.)
+    ilk.begin().map_err(|e| e.to_string())?;
     // (The type servers' hashes and indices written meanwhile: the
     // `.ilk`'s once it's committed, after the PDB they're of is written.)
     let servers_saving = {
@@ -3567,7 +3703,7 @@ pub fn relink(
                 age: u.age,
             },
         );
-        std::thread::spawn(move || {
+        Saving::start(move || {
             if servers.is_empty() {
                 return Ok(false);
             }
@@ -3631,7 +3767,7 @@ pub fn relink(
             },
             built.last.map(|l| l.0),
         );
-        std::thread::spawn(move || match (g, changes, from) {
+        Saving::start(move || match (g, changes, from) {
             (Some(g), Some((m, sh)), Some(from)) => {
                 crate::incremental::save_gsi_changes(&p, from, k, &g, &m, &sh)
             }
@@ -3688,6 +3824,12 @@ pub fn relink(
             .collect::<Vec<_>>(),
     )
     .map_err(|e| e.to_string())?;
+    let added_aliases: Vec<(&[u8], &[u8])> = added_aliases
+        .iter()
+        .map(|(target, alias)| (&target[..], &alias[..]))
+        .collect();
+    crate::incremental::add_aliases(&ilk.side(kind::ALIASES), &added_aliases)
+        .map_err(|e| e.to_string())?;
     lap("symbol table updated");
     let mut records = crate::incremental::ChangedRecords::default();
     // (Places or kept bits added: the state written whole, not in place.)
@@ -4069,9 +4211,10 @@ fn move_pe_header(image: &mut std::fs::File, padding: u32) -> Result<(), String>
 struct ImageHead {
     /// Its entry point's RVA.
     entry: u32,
-    /// Whether it exports anything, or has control flow guard's tables:
-    /// lists of functions' addresses, not through stubs.
-    exports: bool,
+    /// Its export directory's RVA and size (0s if it has none), and whether
+    /// it has control flow guard's tables: lists of functions' addresses,
+    /// not through stubs.
+    exports: (u32, u32),
     guarded: bool,
     /// Each section header's offset in the file, and its section's RVA.
     section_headers: Vec<(usize, u32)>,
@@ -4110,7 +4253,10 @@ fn image_head(image: &mut std::fs::File, last: &State) -> Result<ImageHead, Stri
     let table = opt + optional;
     Ok(ImageHead {
         entry: u32_at(opt + 16).ok_or_else(bad)?,
-        exports: dir_size(0) != 0,
+        exports: match dir_size(0) {
+            0 => (0, 0),
+            size => (u32_at(dirs).ok_or_else(bad)?, size),
+        },
         guarded: u16_at(opt + 70).ok_or_else(bad)? & 0x4000 != 0,
         exceptions: (dirs + 8 * 3 + 4, dir_size(3)),
         base_relocations: (dirs + 8 * 5 + 4, dir_size(5)),
@@ -4121,6 +4267,44 @@ fn image_head(image: &mut std::fs::File, last: &State) -> Result<ImageHead, Stri
             })
             .collect::<Result<_, _>>()?,
     })
+}
+
+/// The addresses the last image (`image`'s, its state `last`) exports (a
+/// forwarder's too: the place of its name).
+fn exported_addresses(
+    image: &mut std::fs::File,
+    last: &State,
+    head: &ImageHead,
+) -> Result<turbonop_hash::Set<u32>, String> {
+    use std::io::{Read as _, Seek, SeekFrom};
+    let mut read = |rva: u32, size: usize| -> Result<Vec<u8>, String> {
+        let at = last
+            .sections
+            .iter()
+            .find(|s| rva >= s.rva && rva - s.rva < s.raw_size)
+            .map(|s| u64::from(s.file_offset) + u64::from(rva - s.rva))
+            .ok_or("the last image's exports aren't read")?;
+        let mut b = vec![0u8; size];
+        image
+            .seek(SeekFrom::Start(at))
+            .and_then(|_| image.read_exact(&mut b))
+            .map_err(|e| e.to_string())?;
+        Ok(b)
+    };
+    let word = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    // (The export directory: how many addresses, and where they are.)
+    let directory = read(head.exports.0, 40)?;
+    let count = word(&directory[20..]) as usize;
+    if count > 0xFFFF {
+        return Err("the last image's exports aren't read".to_owned());
+    }
+    let addresses = read(word(&directory[28..]), 4 * count)?;
+    Ok(addresses
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&a| u32::from_le_bytes(a))
+        .collect())
 }
 
 /// A section's alignment, by its characteristics (16 if they say none).

@@ -315,13 +315,10 @@ impl DebugInformation {
     fn section(&self) -> Vec<u8> {
         let mut symbols = Vec::new();
         for (kind, body) in &self.symbols {
-            symbols.extend_from_slice(
-                &u16::try_from(body.len() + 2)
-                    .unwrap_or(u16::MAX)
-                    .to_le_bytes(),
-            );
+            let body = turbonop_pdb_write::module::fitting(body);
+            symbols.extend_from_slice(&crate::n16(body.len() + 2).to_le_bytes());
             symbols.extend_from_slice(&kind.to_le_bytes());
-            symbols.extend_from_slice(body);
+            symbols.extend_from_slice(&body);
         }
         let mut out = 4u32.to_le_bytes().to_vec();
         // (Each subsection on 4 bytes; nothing after the last.)

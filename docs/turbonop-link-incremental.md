@@ -72,10 +72,11 @@ relink needs without rereading every input:
 - the stub table;
 - the PDB's state (below).
 
-It is mapped read-only and updated through a journal. A relink first
-writes what it will change, then changes the image and the PDB, then
-commits. An interrupted link leaves a journal without a commit, and the
-next link does a full link. The state file holds hashes of the image and
+A relink first takes the state's validity away (its superblocks' magic),
+then changes the image, the PDB and the import library, then commits a
+new superblock. An interrupted link leaves a state that isn't valid, and
+the next link does a full link. So does one after a link that `/WX`
+failed: the warnings are said again. The state file holds hashes of the image and
 the PDB as written. If either was changed by anything else (a
 post-processing tool, a debugger's patch, a copy), that is a full link.
 
@@ -126,7 +127,7 @@ overflow section. Whether the loader writes slots outside the IAT data
 directory's range, in a read-only section, needs testing.
 
 **Falling back.** A full link when:
-- an option, a file an option names (`/ORDER`, `/STUB`, `/BASE:@`,
+- the linker's version, the `LIB` variable, an option, a file an option names (`/ORDER`, `/STUB`, `/BASE:@`,
   `/MANIFESTINPUT`, `/NATVIS`), a library list or the entry point changed;
 - a map is asked for (`/MAP`), which a patch doesn't write;
 - the `.CRT$X*` initializer arrays or the TLS template must grow beyond
@@ -137,6 +138,12 @@ directory's range, in a read-only section, needs testing.
   type 0, which the loader skips; every removed section's base
   relocations are made so too.);
 - resources changed;
+- an exported symbol or the entry point would move and its address isn't a
+  stub's;
+- the hash of the whole image is asked for (`/Brepro`);
+- the import library or its `.exp` is gone;
+- a changed member's name is also another member's of its library, or a
+  changed object's name another's;
 - a COMDAT or weak selection changed;
 - the state file is missing, stale or damaged;
 - anything not yet handled happens.

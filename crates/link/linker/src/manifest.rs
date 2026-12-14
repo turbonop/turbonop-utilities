@@ -84,7 +84,7 @@ pub fn make(c: &Config, out: &Path) -> Result<Option<Resource>, LinkError> {
         Manifest::No => Ok(None),
         Manifest::SideBySide => {
             let path = c.manifest_file.clone().unwrap_or_else(|| beside(out));
-            std::fs::write(&path, xml(c))
+            crate::output::write_whole(&path, &xml(c))
                 .map_err(|e| error(1104, format!("cannot open file '{}': {e}", path.display())))?;
             Ok(None)
         }

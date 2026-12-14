@@ -7,6 +7,36 @@ use std::path::Path;
 #[cfg(windows)]
 const MAPPED_MIN: usize = 8 << 20;
 
+/// The file beside `path` that what is to be there is written to first.
+pub fn temporary(path: &Path) -> std::path::PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".turbonop-link-{}.tmp", std::process::id()));
+    path.with_file_name(name)
+}
+
+/// Writes the file `path`, `bytes`. If it can't all be written (a full
+/// disk), nothing is left there: a part of it, newer than the inputs,
+/// would pass for a whole one. (One that can't be opened stays as it was.)
+pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write as _;
+    let mut file = std::fs::File::create(path)?;
+    let written = file.write_all(bytes);
+    drop(file);
+    if written.is_err() && path.is_file() {
+        let _ = std::fs::remove_file(path);
+    }
+    written
+}
+
+/// Why the image at `path` couldn't be replaced, if it couldn't: on Windows,
+/// a program that is running, say. (Elsewhere a file that is in use can be.)
+pub fn cannot_replace(path: &Path) -> Option<io::Error> {
+    if !cfg!(windows) || !path.is_file() {
+        return None;
+    }
+    std::fs::OpenOptions::new().write(true).open(path).err()
+}
+
 /// Writes `bytes` to `path`, replacing it. A large file is written on
 /// every core, through views (written at offsets from many threads, NTFS
 /// would zero-fill ahead of each write out of order; a view's pages are
@@ -108,9 +138,7 @@ pub fn write_by(path: &Path, len: usize, fill: &mut Fill<'_>) -> io::Result<()> 
         {
             return Ok(());
         }
-        let mut name = path.file_name().unwrap_or_default().to_os_string();
-        name.push(format!(".turbonop-link-{}.tmp", std::process::id()));
-        let temp = path.with_file_name(name);
+        let temp = temporary(path);
         // (A file of this name left by an earlier process of this id.)
         let _ = std::fs::remove_file(&temp);
         // (Where a file can't be mapped, a compressed directory or a file
@@ -134,10 +162,8 @@ pub fn write_by(path: &Path, len: usize, fill: &mut Fill<'_>) -> io::Result<()> 
     // (Where it can't be written over, a program just run whose image the
     // system still has mapped (`ERROR_USER_MAPPED_FILE`): written beside
     // it and renamed into its place.)
-    std::fs::write(path, &bytes).or_else(|e| {
-        let mut name = path.file_name().unwrap_or_default().to_os_string();
-        name.push(format!(".turbonop-link-{}.tmp", std::process::id()));
-        let temp = path.with_file_name(name);
+    write_whole(path, &bytes).or_else(|e| {
+        let temp = temporary(path);
         let replaced = std::fs::write(&temp, &bytes).and_then(|()| std::fs::rename(&temp, path));
         if replaced.is_err() {
             let _ = std::fs::remove_file(&temp);
@@ -204,9 +230,7 @@ impl PartWriter {
         if !len.is_multiple_of(UNBUFFERED_ALIGN) || !part.is_multiple_of(UNBUFFERED_ALIGN) {
             return Err(io::Error::from(io::ErrorKind::InvalidInput));
         }
-        let mut name = path.file_name().unwrap_or_default().to_os_string();
-        name.push(format!(".turbonop-link-{}.tmp", std::process::id()));
-        let temp = path.with_file_name(name);
+        let temp = temporary(path);
         let _ = std::fs::remove_file(&temp);
         let first = Self::open(&temp, true)?;
         let writer = PartWriter {
@@ -216,8 +240,13 @@ impl PartWriter {
             len,
             part,
         };
-        writer.first.set_len(len as u64)?;
-        Ok(writer)
+        match writer.first.set_len(len as u64) {
+            Ok(()) => Ok(writer),
+            Err(e) => {
+                writer.abandon();
+                Err(e)
+            }
+        }
     }
 
     #[cfg(windows)]
@@ -595,9 +624,7 @@ const GROW_BY: u64 = 256 << 20;
 impl GrowingWriter {
     /// A new, empty file for `path`.
     pub fn create(path: &Path) -> io::Result<GrowingWriter> {
-        let mut name = path.file_name().unwrap_or_default().to_os_string();
-        name.push(format!(".turbonop-link-{}.tmp", std::process::id()));
-        let temp = path.with_file_name(name);
+        let temp = temporary(path);
         let _ = std::fs::remove_file(&temp);
         let first = Self::open(&temp, true)?;
         Ok(GrowingWriter {
@@ -666,8 +693,12 @@ impl GrowingWriter {
                 let mut set = Self::lock(&self.len);
                 let end = at + len as u64;
                 if *set < end {
-                    let to = end + GROW_BY;
-                    if let Some(f) = &*Self::lock(&self.first) {
+                    let mut to = end + GROW_BY;
+                    if let Some(f) = &*Self::lock(&self.first)
+                        && f.set_len(to).is_err()
+                    {
+                        // (No room for so much: for this part, then.)
+                        to = end;
                         f.set_len(to)?;
                     }
                     *set = to;

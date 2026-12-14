@@ -353,6 +353,7 @@ fn stamp(member: &mut [u8], at: usize) {
 /// The import library for `dll`'s `exports` (from
 /// [`crate::exports::finish`]; `hints[i]` is export `i`'s place in the
 /// name table; `ordinals_given`, the exported names given an ordinal).
+/// An error (LNK1189) if it has more members than it can number.
 pub fn write(
     dll: &str,
     machine: Machine,
@@ -360,7 +361,7 @@ pub fn write(
     exports: &[Export],
     hints: &[u16],
     ordinals_given: &turbonop_hash::Set<&str>,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, crate::resolve::LinkError> {
     let mut members = vec![
         descriptor(dll, machine),
         null_descriptor(dll, machine),
@@ -375,6 +376,9 @@ pub fn write(
         .filter(|(e, _)| !e.private)
         .map(|(e, &h)| (e, h))
         .collect();
+    if members.len() + imports.len() > usize::from(u16::MAX) {
+        return Err(crate::exports::too_many());
+    }
     // (A SHA-256 each: on every core, for a DLL of many exports.)
     let built = turbonop_par::map(&imports, 256, |&(e, h)| {
         let given = ordinals_given.contains(crate::exports::exported_name(e));
@@ -383,7 +387,7 @@ pub fn write(
         m
     });
     members.extend(built);
-    archive(members)
+    Ok(archive(members))
 }
 
 fn header(out: &mut Vec<u8>, name: &str, size: usize) {
@@ -521,6 +525,25 @@ mod tests {
     use turbonop_coff_object::import_object::{ImportObject, ImportType};
 
     #[test]
+    fn more_members_than_it_numbers_are_refused() {
+        let exports: Vec<Export> = (0..65_533)
+            .map(|k| Export::parse(&format!("f{k}")).unwrap())
+            .collect();
+        let library = |n: usize| {
+            write(
+                "a.dll",
+                Machine::AMD64,
+                true,
+                &exports[..n],
+                &vec![0; n],
+                &turbonop_hash::Set::default(),
+            )
+        };
+        assert!(library(65_532).is_ok());
+        assert_eq!(library(65_533).unwrap_err().code, 1189);
+    }
+
+    #[test]
     fn readable_by_the_archive_reader() {
         let mut f = Export::parse("Func").unwrap();
         f.ordinal = Some(1);
@@ -535,7 +558,8 @@ mod tests {
             &[f, d, p],
             &[0, 1, 2],
             &turbonop_hash::Set::default(),
-        );
+        )
+        .unwrap();
         let a = Archive::parse(&lib).unwrap();
         let mut names: Vec<String> = a
             .symbols()

@@ -606,7 +606,7 @@ lists every COFF group with its address and size) and by experiment:
   address tables go to a `.didat` section of their own (read-write).
 - **x64's rarer relocations.** `SECREL7`: the byte, signed, plus the
   target's offset in its section, which must come to 0..127 (otherwise
-  LNK2014, "TLS relative fixup overflow", and the link fails, LNK1165).
+  LNK2014, and the link fails, LNK1165).
   `SREL32` (span-dependent): link.exe leaves the field as it is.
 - **Which options an object's directives may give, and what counts**
   (`directives.rs`; every option tried as one with link.exe 14.52; the
@@ -647,7 +647,7 @@ lists every COFF group with its address and size) and by experiment:
   value, an empty one, words, numbers, and a comma list). An option that
   needs a value given none, or any but `/LINKREPRO`, `/LINKREPROTARGET`
   and `/LINKREPROFULLPATHRSP` given `/X:`, is LNK1146. A value to one of
-  the 51 options that take none is LNK4056 (`extra arguments ignored`),
+  the 51 options that take none is LNK4056,
   the option taken; a `:NO`-only option given another word, LNK1117.
   `/ALTERNATESOURCEFILES`, `/ARM64XSAMEADDRESS`, `/CLRHEADER`,
   `/FAILIFMISMATCH` and `/THROWINGNEW` are directives only (LNK4044 on
@@ -733,7 +733,7 @@ lists every COFF group with its address and size) and by experiment:
   stub, padded to 8 bytes, its `e_lfanew` set; the Rich header follows it,
   its checksum starting from the padded length and taking the stub's
   bytes as given (its own `e_lfanew` too). Relocations starting before
-  0x40 are LNK4060 ("missing full MS-DOS header"). Each message is about
+  0x40 are LNK4060 (the header is cut short). Each message is about
   the file as given. An incremental relink of an image with another stub
   is a full one.
 - **The manifest.** None by default (an EXE's or a DLL's, `/DEBUG` or

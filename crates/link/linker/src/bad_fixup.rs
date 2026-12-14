@@ -13,6 +13,8 @@ pub enum BadFixup {
     UnknownType,
     /// Its symbol isn't in the image.
     NoTarget,
+    /// A branch to what isn't on an instruction's 4 bytes (LNK2008).
+    BranchMisaligned,
     /// Its symbol is too far from it for its field (LNK2013).
     OutOfReach,
     /// A 7-bit offset in a section, past 127 (LNK2014).
@@ -89,6 +91,12 @@ impl BadFixup {
                 format!(
                     "relocation {name} in section 0x{section:X} at offset 0x{offset:X} to \
                      '{symbol}', which is not in the image"
+                ),
+            ),
+            BadFixup::BranchMisaligned => (
+                2008,
+                format!(
+                    "relocation {name} to '{symbol}' ({target:08X}): a branch's target must be on a multiple of 4 bytes"
                 ),
             ),
             BadFixup::OutOfReach => (

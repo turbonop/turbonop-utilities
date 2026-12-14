@@ -20,7 +20,7 @@ use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 
 /// The state file's first bytes (and its format's version).
-const MAGIC: &[u8; 8] = b"TNILK016";
+const MAGIC: &[u8; 8] = b"TNILK018";
 
 /// A precompiled header's object in the state (see [`State::pch`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1131,13 +1131,15 @@ pub fn stable_id_parallel(parts: &[&[u8]]) -> Id {
 
 /// A stable hash of `parts` (the same in every process, unlike
 /// `turbonop_hash`'s, which is seeded for each): two lanes of
-/// multiply-and-rotate over each part's length and bytes.
+/// multiply-and-rotate over each part's length and bytes. (Each lane by
+/// its own rotation: a word's top bits' change is otherwise the same in
+/// both, and one change of the next word undoes it.)
 pub fn stable_id(parts: &[&[u8]]) -> Id {
-    const K: [u64; 2] = [0x9E37_79B9_7F4A_7C15, 0xC2B2_AE3D_27D4_EB4F];
+    const K: [(u64, u32); 2] = [(0x9E37_79B9_7F4A_7C15, 29), (0xC2B2_AE3D_27D4_EB4F, 37)];
     let mut h = [0x243F_6A88_85A3_08D3u64, 0x1319_8A2E_0370_7344u64];
     let mut mix = |w: u64| {
-        for (lane, k) in h.iter_mut().zip(K) {
-            *lane = (*lane ^ w).wrapping_mul(k).rotate_left(29);
+        for (lane, (k, by)) in h.iter_mut().zip(K) {
+            *lane = (*lane ^ w).wrapping_mul(k).rotate_left(by);
         }
     };
     for part in parts {
@@ -1156,6 +1158,16 @@ pub fn stable_id(parts: &[&[u8]]) -> Id {
     };
     let id = (u128::from(fold(h[0])) << 64) | u128::from(fold(h[1]));
     id.max(1)
+}
+
+/// The name `file`'s sections' identities are by: its own, but for a
+/// library's member whose name others before it have (in the incremental
+/// layout), with its place among them.
+pub fn identity_name(file: &crate::resolve::File) -> std::borrow::Cow<'_, str> {
+    match file.member_ordinal {
+        None | Some(0) => (&*file.name).into(),
+        Some(n) => format!("{}#{n}", file.name).into(),
+    }
 }
 
 /// The identities of `object`'s sections (its file named `name`): each
@@ -1232,7 +1244,7 @@ pub fn identities(r: &Resolved, l: &Layout) -> Vec<Id> {
         let FileKind::Object { object, .. } = &file.kind else {
             return Vec::new();
         };
-        section_identities(&file.name, object)
+        section_identities(&identity_name(file), object)
     });
     // The chunks: an input's by its section's; the linker's by group.
     let mut out = vec![0; l.chunks.len()];
@@ -1475,7 +1487,8 @@ fn object_types(r: &Resolved) -> Vec<(Id, Id)> {
 }
 
 /// An object's sections' hash: each one's name, characteristics, size and
-/// relocations, then its bytes, as they are (not copied). See
+/// relocations, then its bytes, as they are (not copied); and its symbols'
+/// (which name what its relocations refer to, and where). See
 /// [`State::stamps`].
 pub fn sections_hash(object: &crate::object::Object) -> Id {
     let heads: Vec<Vec<u8>> = object
@@ -1500,6 +1513,8 @@ pub fn sections_hash(object: &crate::object::Object) -> Id {
         parts.push(head);
         parts.push(sec.data(object));
     }
+    let symbols = object.symbol_table_bytes();
+    parts.extend(symbols);
     stable_id(&parts)
 }
 
@@ -1618,6 +1633,18 @@ pub struct Plan {
     pub in_place: Vec<bool>,
 }
 
+/// Whether `chunk` stays at `was` in a relink: as large as it was, or with
+/// room there to grow into (`roomy`), and as aligned as it needs.
+fn stays(chunk: &crate::layout::Chunk, was: &Place, roomy: bool) -> bool {
+    (chunk.size == was.size || roomy && chunk.size <= was.size.saturating_add(was.room))
+        && was.rva.is_multiple_of(chunk.align.max(1))
+}
+
+/// The overflow sections an image may have: past them a relink that would
+/// add more is a full link (each relink that overflows adds its own, up to
+/// one of each kind; their headers have room for many more).
+const MOST_OVERFLOWS: usize = 16;
+
 /// What a relink of `l` (`ids`: see [`identities`]) pinned to `last` would
 /// do.
 pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last: &State) -> Plan {
@@ -1693,6 +1720,7 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
         Overflowed,
         Added,
         Changed(u32),
+        Misaligned,
         New,
     }
     let outcomes = turbonop_par::map_range(l.chunks.len(), 1 << 14, |c| {
@@ -1712,8 +1740,11 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
         }
         let roomy = l.slack.has(crate::n32(c));
         match was {
-            Some(was) if was.size == chunk.size => Outcome::Same,
-            Some(was) if roomy && chunk.size <= was.size + was.room => Outcome::InRoom,
+            Some(was) if !stays(chunk, was, roomy) && was.size == chunk.size && !roomy => {
+                Outcome::Misaligned
+            }
+            Some(was) if stays(chunk, was, roomy) && was.size == chunk.size => Outcome::Same,
+            Some(was) if stays(chunk, was, roomy) => Outcome::InRoom,
             Some(_) if roomy => Outcome::Overflowed,
             None if roomy => Outcome::Added,
             Some(was) => Outcome::Changed(was.size),
@@ -1755,6 +1786,15 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
                     &mut p,
                 );
             }
+            Outcome::Misaligned => {
+                matched += 1;
+                let kind = kind_of(r, l, c);
+                fall_back(
+                    format!("{kind} is aligned past its place"),
+                    format!("{kind} is aligned past its place"),
+                    &mut p,
+                );
+            }
             Outcome::New => {
                 let kind = kind_of(r, l, c);
                 fall_back(format!("{kind} is new"), format!("{kind} is new"), &mut p);
@@ -1762,6 +1802,14 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
         }
     }
     p.removed = crate::n32(last.places.len()).saturating_sub(matched);
+    let overflows = last.sections.iter().filter(|s| s.name.starts_with(b".ov"));
+    if p.overflowed + p.added > 0 && overflows.count() >= MOST_OVERFLOWS {
+        fall_back(
+            "the image has many overflow sections".to_owned(),
+            "overflow sections".to_owned(),
+            &mut p,
+        );
+    }
     // The stubs: each global keeps its number; new ones take the room.
     let new_stubs = l
         .stubs
@@ -1776,6 +1824,21 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
         );
     }
     p
+}
+
+/// The stubs' numbers, each the one it `had`, else the lowest free: none is
+/// past their count and the numbers given up, which the room holds.
+fn stub_numbers(had: &[Option<u32>]) -> Vec<u32> {
+    let mut kept: Vec<u32> = had.iter().flatten().copied().collect();
+    kept.sort_unstable();
+    let mut kept = kept.into_iter().peekable();
+    let mut free = (0u32..).filter(|&n| {
+        while kept.next_if(|&k| k < n).is_some() {}
+        kept.peek() != Some(&n)
+    });
+    had.iter()
+        .map(|&n| n.unwrap_or_else(|| free.next().expect("numbers without end")))
+        .collect()
 }
 
 /// A relink's pins (see [`Layout::pin`]) from the last link's state, and
@@ -1797,7 +1860,7 @@ fn pins(
             // (The stubs where they were, as many as there was room for.)
             chunk.size = 5 * last.stub_room;
             at.insert(crate::n32(c), was.rva);
-        } else if chunk.size == was.size || (roomy && chunk.size <= was.size + was.room) {
+        } else if stays(chunk, &was, roomy) {
             at.insert(crate::n32(c), was.rva);
             // (Its room: what's left of the last link's.)
             if roomy {
@@ -1805,17 +1868,13 @@ fn pins(
             }
         }
     }
-    let mut next = last.stubs.map().values().max().map_or(0, |&n| n + 1);
     let mut globals: Vec<u32> = l.stubs.keys().copied().collect();
     globals.sort_unstable();
-    for g in globals {
-        let n = match last.stubs.map().get(r.globals[g as usize].name) {
-            Some(&n) => n,
-            None => {
-                next += 1;
-                next - 1
-            }
-        };
+    let had: Vec<Option<u32>> = globals
+        .iter()
+        .map(|&g| last.stubs.map().get(r.globals[g as usize].name).copied())
+        .collect();
+    for (g, n) in globals.into_iter().zip(stub_numbers(&had)) {
         l.stubs.insert(g, n);
     }
     crate::layout::Pins {
@@ -2613,7 +2672,7 @@ pub fn set_image_stamp(state: &mut [u8], image: Option<Stamp>) {
 }
 
 /// The symbol table side file's first bytes (and its format's version).
-const SYMS_MAGIC: &[u8; 8] = b"TNSYM001";
+const SYMS_MAGIC: &[u8; 8] = b"TNSYM002";
 
 /// The symbol table's header (magic, link, base, TLS range, stubs, count)
 /// and each entry (name's hash, value, kind, stub).
@@ -2678,7 +2737,7 @@ pub fn save_syms(
 }
 
 /// The references side file's first bytes (`<out>.refs`).
-const REFS_MAGIC: &[u8; 8] = b"TNREF014";
+const REFS_MAGIC: &[u8; 8] = b"TNREF015";
 
 /// What each object of a link refers to, and which names a library's
 /// member defines (`<out>.refs`, keyed by the link's id): for a patch of an
@@ -2748,12 +2807,13 @@ impl References {
             let FileKind::Object { object, kept, .. } = &file.kind else {
                 return None;
             };
-            let (layout, sections) = section_layouts(&file.name, object);
-            let forms = section_forms(&file.name, object)
+            let name = identity_name(file);
+            let (layout, sections) = section_layouts(&name, object);
+            let forms = section_forms(&name, object)
                 .into_iter()
                 .map(|f| f.1)
                 .collect();
-            let ids = section_identities(&file.name, object);
+            let ids = section_identities(&name, object);
             // (Each identity's section, the first that has it: found by a
             // map, not a search of all of them for each, as an object can
             // have tens of thousands.)
@@ -3008,7 +3068,7 @@ fn decode_object_references(data: &[u8], key: Id, order: u32) -> Option<ObjectRe
     };
     let layout = r.u128()?;
     let (comp_id, feat_00) = (r.u32()?, r.u32()?);
-    let n = r.u32()? as usize;
+    let n = r.count(49)?;
     let mut sections = Vec::with_capacity(n);
     let mut kept = Vec::with_capacity(n);
     let mut plain = Vec::with_capacity(n);
@@ -3041,6 +3101,14 @@ fn decode_object_references(data: &[u8], key: Id, order: u32) -> Option<ObjectRe
         comp_id,
         feat_00,
     })
+}
+
+impl ObjectReferences {
+    /// Whether it refers to the name (its [`stable_id`]) `n`: plainly, or
+    /// as a weak external, whose definition elsewhere is what it gets.
+    pub fn refers_to(&self, n: &Id) -> bool {
+        self.names.binary_search(n).is_ok() || self.weaks.binary_search(n).is_ok()
+    }
 }
 
 /// The references region's header and index, as read (see
@@ -3362,6 +3430,34 @@ pub fn add_syms(side: &Side, added: &[(&[u8], u32)]) -> std::io::Result<()> {
     side.write(&out)
 }
 
+/// Adds to the aliases' region (see [`crate::ilk::kind::ALIASES`]) the
+/// names that are another global's: each one's, that global's first.
+pub fn add_aliases(side: &Side, aliases: &[(&[u8], &[u8])]) -> std::io::Result<()> {
+    let mut out = Vec::new();
+    for (target, alias) in aliases {
+        out.extend_from_slice(&stable_id(&[target]).to_le_bytes());
+        out.extend_from_slice(&crate::n32(alias.len()).to_le_bytes());
+        out.extend_from_slice(alias);
+    }
+    side.append(&out)
+}
+
+/// The other names of the globals `of` (their names' [`stable_id`]s), each
+/// with the one it is a name of. `None` if the region can't be read.
+pub fn aliases_of(side: &Side, of: &turbonop_hash::Set<Id>) -> Option<Vec<(Id, Vec<u8>)>> {
+    let data = side.read()?;
+    let mut r = Reader { data: &data };
+    let mut found = Vec::new();
+    while !r.data.is_empty() {
+        let target = r.u128()?;
+        let alias = r.bytes()?;
+        if of.contains(&target) {
+            found.push((target, alias.to_vec()));
+        }
+    }
+    Some(found)
+}
+
 /// Marks the globals whose names' [`stable_id`]s are `gone` as no longer in
 /// the image (their entries' kinds: none), in the symbol table at `path`
 /// (`table`, open), in place.
@@ -3392,7 +3488,7 @@ pub fn write_moved(side: &Side, entries: &[(usize, u32)]) -> std::io::Result<()>
 }
 
 /// The precompiled headers' hashes side file's first bytes.
-const PCH_MAGIC: &[u8; 8] = b"TNPCH001";
+const PCH_MAGIC: &[u8; 8] = b"TNPCH002";
 
 /// Writes each precompiled header's records' hashes and flags (see
 /// `merge::hash_records`), by its records' hash, to `path`.
@@ -3438,7 +3534,7 @@ pub fn load_pch_hashes(side: &Side) -> Map<Id, Vec<(u128, u8)>> {
 }
 
 /// The type servers' hashes side file's first bytes.
-const TSH_MAGIC: &[u8; 8] = b"TNTSH003";
+const TSH_MAGIC: &[u8; 8] = b"TNTSH004";
 
 /// How many of a type server's records one of [`ServerHashes`]' chunk
 /// ids is of: each chunk's bytes hashed apart, on every core.
@@ -3508,7 +3604,7 @@ pub fn save_server_hashes(
 }
 
 /// The precompiled headers' indices side's first bytes.
-const PCH_INDICES_MAGIC: &[u8; 8] = b"TNPCI001";
+const PCH_INDICES_MAGIC: &[u8; 8] = b"TNPCI002";
 
 /// Writes each precompiled header's records' indices in the PDB `guid`
 /// (by its records' hash; 0 for a record not numbered): its users' records
@@ -3608,7 +3704,7 @@ pub fn load_server_hashes(side: &Side) -> TypeServers {
 }
 
 /// The GSI side file's first bytes (and its format's version).
-const GSI_MAGIC: &[u8; 8] = b"TNGSI003";
+const GSI_MAGIC: &[u8; 8] = b"TNGSI004";
 
 /// Where the last PDB's global and public records are in its symbol
 /// record stream, so that a relink updates its tables rather than making
@@ -4120,7 +4216,7 @@ pub fn load_gsi(side: &Side, key: PdbKey) -> Option<GsiState> {
     let _base_end = r.u64()?;
     // (The base's modules: where each one's record is, its lists skipped;
     // its records kept once: where they start.)
-    let n = r.u32()? as usize;
+    let n = r.count(16)?;
     let mut modules = Vec::with_capacity(n);
     let mut keys = Vec::with_capacity(n);
     for _ in 0..n {
@@ -4426,7 +4522,7 @@ fn apply_overlay(s: &mut State, data: &[u8]) -> Option<()> {
     if r.u128()? != s.link || r.u32()? as usize != s.places.base_len() {
         return None;
     }
-    let n = r.u32()? as usize;
+    let n = r.count(28)?;
     let mut extra = Vec::with_capacity(n);
     for _ in 0..n {
         let id = r.u128()?;
@@ -4439,13 +4535,13 @@ fn apply_overlay(s: &mut State, data: &[u8]) -> Option<()> {
             },
         ));
     }
-    let n = r.u32()? as usize;
+    let n = r.count(16)?;
     let mut gone = Vec::with_capacity(n);
     for _ in 0..n {
         gone.push(r.u128()?);
     }
     s.places.apply_overlay(extra, &gone)?;
-    let n = r.u32()? as usize;
+    let n = r.count(20)?;
     let mut keys = Vec::with_capacity(n);
     for _ in 0..n {
         let key = r.u128()?;
@@ -4583,6 +4679,13 @@ impl<'a> Reader<'a> {
         Some(u128::from_le_bytes(*v))
     }
 
+    /// A count of records of at least `each` bytes, which what is left
+    /// has room for (a damaged count isn't room to make).
+    fn count(&mut self, each: usize) -> Option<usize> {
+        let n = self.u32()? as usize;
+        (n.checked_mul(each)? <= self.data.len()).then_some(n)
+    }
+
     fn bytes(&mut self) -> Option<&'a [u8]> {
         let n = self.u32()? as usize;
         let v = self.data.get(..n)?;
@@ -4602,6 +4705,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A stub keeps its number; a new one takes the lowest free, those given
+    /// up among them, so that the numbers stay within their room.
+    #[test]
+    fn new_stubs_take_the_numbers_given_up() {
+        assert_eq!(
+            stub_numbers(&[Some(1), None, Some(2), Some(5), None, None]),
+            [1, 0, 2, 5, 3, 4]
+        );
+        assert_eq!(stub_numbers(&[None, None]), [0, 1]);
     }
 
     /// The hashes table: written whole, then updates' new records added
@@ -4757,9 +4871,16 @@ mod tests {
         // (Where one part ends and the next begins counts.)
         assert_ne!(a, stable_id(&[b"a.ob", b"j.text$mn"]));
         assert_ne!(a, stable_id(&[b"a.obj", b".text$mn", b""]));
+        // (A word's top bit, changed, moves to one bit alone: the lanes
+        // rotate apart, so that no one change of the next word undoes it
+        // in both. Rotated alike, it did: bit 28.)
+        let words = |a: u64, b: u64| stable_id(&[&[a.to_le_bytes(), b.to_le_bytes()].concat()]);
+        for bit in 0..64 {
+            assert_ne!(words(1, 2), words(1 ^ 1 << 63, 2 ^ 1 << bit), "bit {bit}");
+        }
         // (Fixed: a change of the hash makes every state file stale, so a
         // new format's version with it.)
-        assert_eq!(a, 0x07ec_f918_fe50_01c0_6f67_8e58_d7f2_2a31);
+        assert_eq!(a, 0x07ec_f918_fe50_01c0_5753_5dad_dd41_7468);
     }
 
     #[test]

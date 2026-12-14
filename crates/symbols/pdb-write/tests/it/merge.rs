@@ -816,3 +816,32 @@ fn records_given_out_by_pieces_are_those_held() {
         assert_eq!(given.ids.records, held.ids.records);
     }
 }
+
+/// A record as long as its length's 16 bits can say is kept as it is (its
+/// padded length couldn't be said); one a byte shorter needs no padding;
+/// others are padded. The records after it are found, and refer to it.
+#[test]
+fn the_longest_records_are_kept() {
+    for (len, kept) in [
+        (0xFFFF_usize, 0xFFFF_usize),
+        (0xFFFE, 0xFFFE),
+        (0xFFFD, 0xFFFE),
+        (0xFFFB, 0xFFFE),
+    ] {
+        // LF_STRUCTURE of no members, its name filling the record.
+        let mut long = u16::try_from(len).unwrap().to_le_bytes().to_vec();
+        long.extend_from_slice(&0x1505u16.to_le_bytes());
+        long.extend_from_slice(&[0; 2 + 2 + 4 + 4 + 4 + 2]);
+        long.resize(2 + len - 1, b'N');
+        long.push(0);
+        let section = [&4u32.to_le_bytes()[..], &long, &ptr(0x1000)].concat();
+        let sources = [Source::Object(ObjectRecords::of_section(&section))];
+        let merged = merge(&sources, keep_all);
+        assert!(merged.maps[0].error.is_none());
+        assert_eq!(merged.types.offsets, [0, u32::try_from(2 + kept).unwrap()]);
+        let records = records_of(&merged.types);
+        assert_eq!(records[0][..2], u16::try_from(kept).unwrap().to_le_bytes());
+        assert_eq!(records[0][2..2 + len], long[2..]);
+        assert_eq!(records[1], ptr(0x1000));
+    }
+}

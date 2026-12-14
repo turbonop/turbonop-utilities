@@ -199,12 +199,22 @@ pub(crate) fn output_characteristics(name: &[u8], characteristics: u32, x86: boo
 }
 
 /// The section names the inputs have (`$` suffixes aside), each with its
-/// first section's attributes, in the order the link meets them.
+/// first section's attributes, in the order the link meets them (the code
+/// generated for `/GL` objects, where it joined the link).
 pub(crate) fn existing(r: &Resolved) -> Vec<(&'static [u8], u32)> {
     let x86 = r.config.target_machine().is_x86();
     let mut seen: turbonop_hash::Set<&[u8]> = turbonop_hash::Set::default();
     let mut all = Vec::new();
-    for file in &r.files {
+    let first = r
+        .files
+        .first()
+        .is_some_and(|f| f.name == crate::resolve::LTCG_FILE);
+    let (generated, files) = r.files.split_at(usize::from(first));
+    let join = (r.ltcg_join as usize)
+        .saturating_sub(generated.len())
+        .min(files.len());
+    let met = files[..join].iter().chain(generated).chain(&files[join..]);
+    for file in met {
         let FileKind::Object { object, .. } = &file.kind else {
             continue;
         };

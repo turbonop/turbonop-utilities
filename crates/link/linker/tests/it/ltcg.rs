@@ -364,3 +364,82 @@ fn a_librarys_gl_member_is_generated_with_the_rest() {
     assert!(names[join].ends_with("(h.obj)"), "{names:?} {join}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A back end for one object that defines `?f@@YAHXZ`, which notes the entry
+/// point it was told of.
+#[derive(Default)]
+struct OneFunction {
+    entry: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl Ltcg for OneFunction {
+    fn open(
+        &mut self,
+        _: &config::Config,
+        _: u32,
+        _: &Path,
+        _: u64,
+        _: &'static [u8],
+    ) -> Result<&'static [u8], String> {
+        let il = IlObject {
+            publics: vec![public("?f@@YAHXZ", 2, None)],
+            directives: Vec::new(),
+            token: 0,
+        };
+        Ok(Box::leak(
+            turbonop_linker::ltcg::stand_in(&il).into_boxed_slice(),
+        ))
+    }
+
+    fn generate(
+        &mut self,
+        link: &LtcgView<'_>,
+    ) -> Result<GeneratedCode, Vec<turbonop_linker::resolve::LinkError>> {
+        *self.entry.lock().unwrap() = link
+            .entry
+            .map(|g| String::from_utf8_lossy(link.globals[g as usize].name).into_owned());
+        Ok(GeneratedCode {
+            coff: Box::leak(object(&[0xC3], &[], &[("?f@@YAHXZ", 1)]).into_boxed_slice()),
+            ..GeneratedCode::default()
+        })
+    }
+}
+
+/// Resolves a link of the `/GL` object `data` alone, its entry point `f`:
+/// the errors' codes, and the entry point its back end was told of.
+fn resolve_one(name: &str, data: Vec<u8>) -> (Vec<u32>, Option<String>) {
+    let dir = std::env::temp_dir().join(format!("turbonop-link-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f.obj"), data).unwrap();
+    let argv = ["/LTCG", "/ENTRY:f", "/SUBSYSTEM:CONSOLE", "/NODEFAULTLIB"].map(str::to_owned);
+    let words = args::command_line(argv, None, None, &|f| std::fs::read(f)).unwrap();
+    let mut diags = Vec::new();
+    let mut config = config::parse(&words, &mut diags);
+    assert!(diags.is_empty(), "{diags:?}");
+    config.inputs = vec![dir.join("f.obj").display().to_string()];
+    let backend = OneFunction::default();
+    let entry = backend.entry.clone();
+    let mut errors = Vec::new();
+    let _ = resolve::resolve_with(config, Some(Box::new(backend)), &mut errors);
+    let _ = std::fs::remove_dir_all(&dir);
+    let entry = entry.lock().unwrap().clone();
+    (errors.iter().map(|e| e.code).collect(), entry)
+}
+
+/// An entry point given undecorated is matched before code generation: the
+/// back end generates what only it refers to.
+#[test]
+fn an_undecorated_entry_point_is_generated() {
+    let (errors, entry) = resolve_one("ltcg-entry", il(1));
+    assert_eq!(errors, [0u32; 0]);
+    assert_eq!(entry.as_deref(), Some("?f@@YAHXZ"));
+}
+
+/// A `/GL` object for a machine but x64 is refused, not generated as x64's.
+#[test]
+fn a_gl_object_of_another_machine_is_refused() {
+    let mut data = il(1);
+    data[6..8].copy_from_slice(&0x014Cu16.to_le_bytes());
+    assert_eq!(resolve_one("ltcg-x86", data), (vec![1257], None));
+}

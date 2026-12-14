@@ -136,6 +136,11 @@ pub struct SymbolTable<'data> {
 }
 
 impl<'data> SymbolTable<'data> {
+    /// The records' bytes and the string table's, as they are in the file.
+    pub fn bytes(&self) -> [&'data [u8]; 2] {
+        [self.data, self.strings.data]
+    }
+
     /// The table at `offset` in `file` of `count` records of 18 bytes, or
     /// 20 if `big`. A truncated table keeps the records that fit; the
     /// string table follows the records.

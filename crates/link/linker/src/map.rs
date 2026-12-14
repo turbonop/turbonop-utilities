@@ -10,7 +10,7 @@
 
 use std::fmt::Write as _;
 
-use super::Image;
+use super::{Children, Image};
 use crate::layout::ChunkKind;
 use crate::object::{Selection, SymbolKind};
 use crate::resolve::{Def, FileKind, IdataPiece, NONE, Synthetic};
@@ -76,11 +76,8 @@ struct Entry {
 /// its directories), else the object's name without its directories.
 pub(crate) fn origin(name: &str, library: bool) -> String {
     let base = |s: &str| s.rsplit(['\\', '/']).next().unwrap_or(s).to_owned();
-    if library
-        && let Some(open) = name.rfind('(')
-        && let Some(member) = name[open + 1..].strip_suffix(')')
-    {
-        let lib = std::path::Path::new(&name[..open])
+    if library && let Some((lib, member)) = crate::resolve::library_and_member(name) {
+        let lib = std::path::Path::new(lib)
             .file_stem()
             .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
         return format!("{lib}:{}", base(member));
@@ -414,7 +411,7 @@ impl Image<'_> {
                         let function = k
                             .and_then(|k| object.symbols.get(k))
                             .is_some_and(|s| s.ty & 0x30 == 0x20);
-                        let rva = l.chunks[c as usize].rva + value;
+                        let rva = l.chunks[c as usize].rva.wrapping_add(value);
                         publics.push(at(
                             rva,
                             name.to_vec(),
@@ -448,7 +445,7 @@ impl Image<'_> {
                                 .then_some(k as usize)
                                 .and_then(|k| object.symbols.get(k))
                                 .is_some_and(|s| s.ty & 0x30 == 0x20);
-                            let rva = l.chunks[c as usize].rva + value;
+                            let rva = l.chunks[c as usize].rva.wrapping_add(value);
                             publics.push(at(
                                 rva,
                                 name.to_vec(),
@@ -632,10 +629,7 @@ impl Image<'_> {
         // (link.exe lists __volatile_metadata whenever it writes it.)
         let volatile = machine.symbol(b"__volatile_metadata");
         if !r.names.contains_key(&volatile[..])
-            && let Some(c) = l
-                .chunks
-                .iter()
-                .find(|c| c.kind == ChunkKind::VolatileMetadata)
+            && let Some(c) = self.own_chunk(ChunkKind::VolatileMetadata)
         {
             publics.push(at(c.rva, volatile, false, false, "<linker-defined>".into()));
         }
@@ -784,7 +778,8 @@ impl Image<'_> {
                 } else {
                     // (A function table entry's: where the sorted table
                     // has it.)
-                    chunk_of(f, section).map(|c| moved(l.chunks[c as usize].rva + value))
+                    chunk_of(f, section)
+                        .map(|c| moved(l.chunks[c as usize].rva.wrapping_add(value)))
                 };
                 if let Some(rva) = rva {
                     let c = chunk_of(f, section).unwrap_or(u32::MAX);
@@ -834,7 +829,7 @@ impl Image<'_> {
         // The resources' data, as cvtres names it (`$R000000`), from each
         // `.res` file.
         if let Some(res) = &l.resources
-            && let Some(c) = l.chunks.iter().find(|c| c.kind == ChunkKind::Resources)
+            && let Some(c) = self.own_chunk(ChunkKind::Resources)
         {
             for (name, offset, source) in res.symbols() {
                 // (Not the embedded manifest's: no `.res` file's.)
@@ -877,7 +872,7 @@ impl Image<'_> {
             .with_extension("exp");
         let exp = origin(&exp.display().to_string(), false);
         if let Some(t) = &l.exports
-            && let Some(c) = l.chunks.iter().find(|c| c.kind == ChunkKind::Exports)
+            && let Some(c) = self.own_chunk(ChunkKind::Exports)
             && !r.config.no_exp
         {
             for (name, offset) in t.directory.symbols(&t.dll_name) {
@@ -1074,22 +1069,45 @@ impl Image<'_> {
             return None;
         };
         let (lf, lp) = self.l.folded.get(f, parent)?;
-        let kids = |file: u32, parent: u32, name: &[u8]| -> Vec<u32> {
-            match &self.r.files[file as usize].kind {
-                FileKind::Object { object, .. } => (0..crate::n32(object.sections.len()))
-                    .filter(|&k| {
-                        let x = &object.sections[k as usize];
-                        x.name(object) == name
-                            && matches!(x.comdat, Some(Selection::Associative(p)) if p == parent)
-                    })
-                    .collect(),
-                FileKind::Import { .. } => Vec::new(),
-            }
+        let FileKind::Object { object: leader, .. } = &self.r.files[lf as usize].kind else {
+            return None;
         };
-        let mine = kids(f, parent, sec.name(object));
-        let at = mine.iter().position(|&k| k == s)?;
-        let theirs = kids(lf, lp, sec.name(object));
-        own(lf, *theirs.get(at)?)
+        let name = sec.name(object);
+        let at = self
+            .children(f, parent)
+            .filter(|&k| object.sections[k as usize].name(object) == name)
+            .position(|k| k == s)?;
+        let theirs = self
+            .children(lf, lp)
+            .filter(|&k| leader.sections[k as usize].name(leader) == name)
+            .nth(at)?;
+        own(lf, theirs)
+    }
+
+    /// The sections of object `f` associated with its section `parent`.
+    fn children(&self, f: u32, parent: u32) -> impl Iterator<Item = u32> {
+        let files = self
+            .children
+            .get_or_init(|| self.r.files.iter().map(|_| Children::new()).collect());
+        let all = files[f as usize].get_or_init(|| {
+            let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
+                return Vec::new();
+            };
+            let mut all: Vec<(u32, u32)> = (0u32..)
+                .zip(&object.sections)
+                .filter_map(|(k, x)| match x.comdat {
+                    Some(Selection::Associative(p)) => Some((p, k)),
+                    _ => None,
+                })
+                .collect();
+            all.sort_unstable();
+            all
+        });
+        let first = all.partition_point(|&(p, _)| p < parent);
+        all[first..]
+            .iter()
+            .take_while(move |&&(p, _)| p == parent)
+            .map(|&(_, k)| k)
     }
 
     /// The DLL (its index among the import tables' DLLs) whose name's stem
@@ -1105,7 +1123,7 @@ impl Image<'_> {
     /// turbonop-link builds: a DLL's import descriptor (its directory entry),
     /// the null import descriptor, a DLL's null thunk (after its IAT).
     fn piece_rva(&self, piece: &IdataPiece, name: &[u8]) -> Option<u32> {
-        let chunk = |k: ChunkKind| self.l.chunks.iter().find(|c| c.kind == k);
+        let chunk = |k: ChunkKind| self.own_chunk(k);
         match piece {
             IdataPiece::Descriptor(stem) if name.starts_with(b"__IMPORT_DESCRIPTOR_") => {
                 let d = self.dll_by_stem(stem)?;

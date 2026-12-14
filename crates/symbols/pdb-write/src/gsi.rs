@@ -23,6 +23,13 @@ pub struct Public<'a> {
     pub offset: u32,
 }
 
+/// The longest name a public symbol's record has room for.
+pub const LONGEST_NAME: usize = 0xFFFE + 2 - PUBLIC_FIXED - 1;
+
+/// `S_PUB32`'s bytes before its name: its length, kind, flags, offset and
+/// section.
+const PUBLIC_FIXED: usize = 2 + 2 + 4 + 4 + 2;
+
 /// `S_PUB32`'s record for `p`, 4-byte aligned.
 fn public_record(p: &Public) -> Vec<u8> {
     let mut r = Vec::with_capacity(public_len(p));
@@ -32,7 +39,7 @@ fn public_record(p: &Public) -> Vec<u8> {
 
 /// The length of `p`'s `S_PUB32` record.
 fn public_len(p: &Public) -> usize {
-    (2 + 2 + 4 + 4 + 2 + p.name.len() + 1).next_multiple_of(4)
+    (PUBLIC_FIXED + p.name.len() + 1).next_multiple_of(4)
 }
 
 /// `p`'s `S_PUB32` record, added to `r`.
@@ -47,7 +54,7 @@ fn put_public(p: &Public, r: &mut Vec<u8>) {
 fn put_public_into<'d>(p: &Public, dst: &'d mut [u8]) -> &'d mut [u8] {
     let len = public_len(p);
     let (r, rest) = dst.split_at_mut(len);
-    let length = u16::try_from(len - 2).expect("a name under 64 KB");
+    let length = u16::try_from(len - 2).expect("a name of at most LONGEST_NAME bytes");
     r[0..2].copy_from_slice(&length.to_le_bytes());
     r[2..4].copy_from_slice(&0x110Eu16.to_le_bytes());
     r[4..8].copy_from_slice(&p.flags.to_le_bytes());
@@ -64,16 +71,35 @@ const DEDUP_SHARDS: usize = 64;
 /// `caseInsensitiveComparePchPchCchCch`: by length, then (for ASCII)
 /// case-insensitively, else by bytes.
 fn gsi_cmp(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+    if a.len() == b.len() && !(a.is_ascii() && b.is_ascii()) {
+        a.cmp(b)
+    } else {
+        ascii_cmp(a, b)
+    }
+}
+
+/// [`gsi_cmp`] of two names known to be ASCII.
+fn ascii_cmp(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
     a.len().cmp(&b.len()).then_with(|| {
-        if a.is_ascii() && b.is_ascii() {
-            // (Byte by byte, lowered as compared: no copies.)
-            a.iter()
-                .map(u8::to_ascii_lowercase)
-                .cmp(b.iter().map(u8::to_ascii_lowercase))
-        } else {
-            a.cmp(b)
-        }
+        // (Byte by byte, lowered as compared: no copies.)
+        a.iter()
+            .map(u8::to_ascii_lowercase)
+            .cmp(b.iter().map(u8::to_ascii_lowercase))
     })
+}
+
+/// Sorts a bucket with names that aren't ASCII. (Those and ASCII ones
+/// compare in circles: `a12` before `B12`, whatever its case, `B12` before
+/// `Z\u{e9}` and that before `a12`, by their bytes. The standard sorts may
+/// panic at such an order; this one ends in some order, the same each time.)
+fn insertion_sort(bucket: &mut [u32], order: &dyn Fn(u32, u32) -> std::cmp::Ordering) {
+    for i in 1..bucket.len() {
+        let mut at = i;
+        while at > 0 && order(bucket[at - 1], bucket[at]).is_gt() {
+            bucket.swap(at - 1, at);
+            at -= 1;
+        }
+    }
 }
 
 /// The publics stream: its header, the publics' hash table (`table`),
@@ -509,34 +535,46 @@ pub fn publics_of<'a>(stream: &[u8], records: &'a [u8]) -> Option<Vec<(u32, &'a 
 /// A hash table over `names` (the records' names), whose records start at
 /// `offsets` in the symbol record stream.
 pub fn hash_table(names: &[&[u8]], offsets: &[u32]) -> Vec<u8> {
-    let buckets: Vec<u32> = turbonop_par::map(names, 4096, |n| hash_v1(n) % crate::n32(BUCKETS));
+    // (Each name's bucket, and whether it's ASCII: told while its bytes are
+    // at hand, as reading them all again for it takes long.)
+    let buckets: Vec<(u32, bool)> = turbonop_par::map(names, 4096, |n| {
+        (hash_v1(n) % crate::n32(BUCKETS), n.is_ascii())
+    });
+    let mut all_ascii = vec![true; BUCKETS];
     let mut starts = vec![0u32; BUCKETS + 1];
-    for &b in &buckets {
+    for &(b, ascii) in &buckets {
         starts[b as usize + 1] += 1;
+        all_ascii[b as usize] &= ascii;
     }
     for i in 0..BUCKETS {
         starts[i + 1] += starts[i];
     }
     let mut cursor = starts.clone();
     let mut slots = vec![0u32; names.len()];
-    for (i, &b) in buckets.iter().enumerate() {
+    for (i, &(b, _)) in buckets.iter().enumerate() {
         slots[cursor[b as usize] as usize] = u32::try_from(i).expect("fewer than 4 billion");
         cursor[b as usize] += 1;
     }
     // Each bucket sorted (and two of one name by their offsets).
-    let mut ranges: Vec<&mut [u32]> = Vec::with_capacity(BUCKETS);
+    let mut ranges: Vec<(&mut [u32], bool)> = Vec::with_capacity(BUCKETS);
     let mut rest: &mut [u32] = &mut slots;
     for b in 0..BUCKETS {
         let (mine, tail) = rest.split_at_mut((starts[b + 1] - starts[b]) as usize);
-        ranges.push(mine);
+        ranges.push((mine, all_ascii[b]));
         rest = tail;
     }
     turbonop_par::for_each_chunk_mut(&mut ranges, 64, |part| {
-        for r in part.iter_mut() {
-            r.sort_by(|&x, &y| {
-                gsi_cmp(names[x as usize], names[y as usize])
-                    .then(offsets[x as usize].cmp(&offsets[y as usize]))
-            });
+        for (r, all_ascii) in part.iter_mut() {
+            let by_offset = |x: u32, y: u32| offsets[x as usize].cmp(&offsets[y as usize]);
+            if *all_ascii {
+                r.sort_by(|&x, &y| {
+                    ascii_cmp(names[x as usize], names[y as usize]).then_with(|| by_offset(x, y))
+                });
+            } else {
+                insertion_sort(r, &|x, y| {
+                    gsi_cmp(names[x as usize], names[y as usize]).then_with(|| by_offset(x, y))
+                });
+            }
         }
     });
     drop(ranges);
@@ -923,6 +961,25 @@ pub fn build_with(publics: PublicsMade, globals: &[Vec<u8>]) -> Built {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A bucket with names that aren't ASCII, whose order goes in circles
+    /// (see [`insertion_sort`]), is made, the same each time.
+    #[test]
+    fn names_that_compare_in_circles_are_sorted() {
+        let circle: [&[u8]; 3] = [b"a12", b"B12", b"Z\xC3\xA9"];
+        for k in 0..3 {
+            assert!(gsi_cmp(circle[k], circle[(k + 1) % 3]).is_lt());
+        }
+        let order = |x: u32, y: u32| {
+            gsi_cmp(circle[x as usize % 3], circle[y as usize % 3]).then(x.cmp(&y))
+        };
+        let mut bucket: Vec<u32> = (0..300).rev().collect();
+        insertion_sort(&mut bucket, &order);
+        let mut all = bucket.clone();
+        all.sort_unstable();
+        assert_eq!(all, (0..300).collect::<Vec<u32>>());
+        assert!(bucket.windows(2).all(|w| order(w[0], w[1]).is_lt()));
+    }
 
     /// [`by_name`]'s order is the names' (then section, offset): names the
     /// same for 16 bytes and more, one ending where another goes on (with

@@ -66,7 +66,7 @@ name for each number; `command.rs` has the command line from its words to the
 exit code, with tests of `/WX`, `/IGNORE`, and the exit codes. An image past 2 GB
 or 65,534 sections is refused, where its addresses or numbers wrapped. A panic,
 if there is one after all, ends the link as LNK1000 and leaves no files. Left:
-the `Result<_, String>` of the PDB's maker (A11) and of the back end (A14). As it was:
+the `Result<_, String>` of the back end (A14). As it was:
 
 There were three models: `config::Diagnostic` (seven variants, turned
 into text by hand in two places), `resolve::LinkError`, and
@@ -85,9 +85,8 @@ declined, a PDB is damaged, or a disk is full, and callers have to guess.
 
 **Done (2026-12-14):** new small modules at the bottom (`checksum`, `identity`,
 `paths`, `output_paths`, `reads`, `subsections`, `type_records`, `dos_stub`,
-`export_files`). Two cycles are left: `layout` and `write`, as the layout asks
-the writer where branches go (ARM64's islands), and `patch` and `pdb`, as the
-patch's PDB is made by `pdb` (A11). As it was:
+`export_files`). One cycle is left: `layout` and `write`, as the layout asks
+the writer where branches go (ARM64's islands). As it was:
 
 25 of the 35 modules depend on each other in a cycle. Almost every edge is
 one small item in the wrong place. Moving these leaves two small cycles:
@@ -296,7 +295,7 @@ Coldest first. 32 functions are over 200 lines, 12 over 500.
 | `map::map_body` | 795 | warm | groups, publics, statics, exports |
 | `ltcg::lists` | 428 | cold | roots, marking, imports, dead |
 | `resolve::resolve_with`, after the search | about 600 | cold | entry, exports, local imports, unresolved, summaries |
-| `pdb::build_patch` | 820 | warm | with A4's contributions |
+| `pdb::build_patch` (**done 2026-12-14**: `patch/pdb/`) | 820 | warm | with A4's contributions |
 | `pdb::types_of` | 604 | warm | headers, servers, sources |
 | `layout::layout` | 1,888 | hot only in its first third | marking, chunks, import tables, delay loading, sections, addresses |
 | `icf::fold` | 646 | hot | scan, hash, sort, refine, leaders |
@@ -304,6 +303,9 @@ Coldest first. 32 functions are over 200 lines, 12 over 500.
 | `merge::finish_with`, `number` | 522, 460 | hot | reach, renumber, emit |
 
 ### A12. Split the large files
+
+**Done so far (2026-12-14):** `patch`, `link`, `incremental`, and `pdb`, whose full
+build is left for A11.
 
 Nine files are over 2,000 lines. Each does hold several subjects, so each is
 worth splitting; none is split only for its length.

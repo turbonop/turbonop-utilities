@@ -250,9 +250,6 @@ impl Iterator for Subsections<'_> {
     }
 }
 
-/// A module's stream as the PDB's modules are gathered: its bytes, or its
-/// records still to be put together (on every core, once all are
-/// gathered).
 /// The most modules a PDB can have: each is known by a 16-bit number, and
 /// its stream by another, beside the PDB's other streams (under 32).
 const MOST_MODULES: usize = 0xFFFF - 32;
@@ -348,6 +345,9 @@ impl Drop for ModuleWriter {
     }
 }
 
+/// A module's stream as the PDB's modules are gathered: its bytes, or its
+/// records still to be put together (on every core, once all are
+/// gathered).
 enum ModuleStreamDone {
     Bytes(Vec<u8>),
     Stream(turbonop_pdb_write::module::ModuleStream),

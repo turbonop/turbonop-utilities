@@ -466,14 +466,6 @@ struct Live {
     thunks: Vec<bool>,
 }
 
-/// Marks what the image keeps: every kept non-COMDAT section and what
-/// it refers to (with `/OPT:REF`, COMDATs only if something live refers
-/// to them; without, every kept one), associative sections with theirs.
-///
-/// Breadth first, on every core: each step's sections are split across
-/// the threads, and a section is claimed by the first thread to flag it,
-/// so each is visited once. What is live is a set, the same whatever the
-/// threads' order.
 /// What [`mark`] walks: every file's sections, numbered one after another
 /// (file `f`'s from `base[f]`); which can be in the image; each one's
 /// associative sections (a list through `first_child` and
@@ -579,6 +571,14 @@ impl MarkGraph {
     }
 }
 
+/// Marks what the image keeps: every kept non-COMDAT section and what
+/// it refers to (with `/OPT:REF`, COMDATs only if something live refers
+/// to them; without, every kept one), associative sections with theirs.
+///
+/// Breadth first, on every core: each step's sections are split across
+/// the threads, and a section is claimed by the first thread to flag it,
+/// so each is visited once. What is live is a set, the same whatever the
+/// threads' order.
 fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Folds) -> Live {
     use std::sync::atomic::{AtomicBool, Ordering};
     let gc = r.config.gc_sections();

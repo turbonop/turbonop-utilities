@@ -391,9 +391,6 @@ mod tests {
         Id::Name(s.encode_utf16().collect())
     }
 
-    /// A file cut short, or an entry that says it has no header, is an
-    /// error (and ends: each entry moves on); the header's size otherwise
-    /// means nothing, as cvtres 14.52 reads it.
     /// Names that differ in case are apart, each with all its languages, by
     /// their code units as they are: as link.exe 14.52 has them.
     #[test]
@@ -468,6 +465,9 @@ mod tests {
         assert_eq!(empty.size, 16);
     }
 
+    /// A file cut short, or an entry that says it has no header, is an
+    /// error (and ends: each entry moves on); the header's size otherwise
+    /// means nothing, as cvtres 14.52 reads it.
     #[test]
     fn damaged_res_files_are_refused() {
         let parse = |data: &[u8]| parse_res(Box::leak(data.to_vec().into_boxed_slice()));

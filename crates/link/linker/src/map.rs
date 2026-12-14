@@ -50,12 +50,12 @@ const ABSOLUTES: &[&[u8]] = &[
     b"__x64_code_ranges_to_entry_points_count",
 ];
 
-/// The sections `/GUARD:CF` reads its tables from (and drops), whose
-/// static symbols link.exe lists at their values.
 /// The export object's place among the files, for the statics' order (no
 /// file's index).
 const EXPORT_OBJECT: u32 = u32::MAX - 1;
 
+/// The sections `/GUARD:CF` reads its tables from (and drops), whose
+/// static symbols link.exe lists at their values.
 const GUARD_INPUTS: &[&[u8]] = &[b".gfids$y", b".giats$y", b".gljmp$y", b".gehcont$y"];
 
 /// One line of the publics or the statics.

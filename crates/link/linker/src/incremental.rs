@@ -1911,10 +1911,6 @@ fn pins(
     }
 }
 
-/// An incremental link's first step, once laid out: the chunks'
-/// identities (for the state it leaves: see [`state`]), and, if the last
-/// link left its state, what a relink pinned to it does: if it can,
-/// pinned (see [`Layout::pin`]). Says what it did.
 /// What [`prepare`] found: the chunks' identities; what it says; and, by
 /// file, whether its module is the same as the last link's (the object's
 /// contents the same, its contributions where they were, the relink
@@ -1931,6 +1927,10 @@ pub struct Prepared {
     pub patch: Option<(Box<State>, Vec<usize>)>,
 }
 
+/// An incremental link's first step, once laid out: the chunks'
+/// identities (for the state it leaves: see [`state`]), and, if the last
+/// link left its state, what a relink pinned to it does: if it can,
+/// pinned (see [`Layout::pin`]). Says what it did.
 pub fn prepare(
     r: &Resolved,
     l: &mut Layout,

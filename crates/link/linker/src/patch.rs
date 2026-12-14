@@ -4192,7 +4192,6 @@ fn patch_headers(
     Ok(())
 }
 
-/// What a patch needs of the last image's headers.
 /// Moves the PE header, the optional header and the section headers to
 /// follow the Rich header and `padding` empty entries (as a full link
 /// places them, the padding following the key), the bytes they leave
@@ -4233,6 +4232,7 @@ fn move_pe_header(image: &mut std::fs::File, padding: u32) -> Result<(), String>
         .map_err(|e| e.to_string())
 }
 
+/// What a patch needs of the last image's headers.
 struct ImageHead {
     /// Its entry point's RVA.
     entry: u32,

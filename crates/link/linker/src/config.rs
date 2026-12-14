@@ -8,6 +8,7 @@
 //! misspelling, which `link.exe` ignores with LNK4044.
 
 mod apply;
+mod conflicts;
 mod export;
 mod machine;
 mod problem;

@@ -90,6 +90,8 @@ turbonop-bitcode = { path = "crates/formats/bitcode" }
 turbonop-bitcode-embedded = { path = "crates/formats/bitcode-embedded" }
 turbonop-clr = { path = "crates/formats/clr" }
 turbonop-dex = { path = "crates/formats/dex" }
+turbonop-zip = { path = "crates/formats/zip" }
+turbonop-java = { path = "crates/formats/java" }
 turbonop-isa = { path = "crates/isa/core" }
 turbonop-isa-any = { path = "crates/isa/any" }
 turbonop-isa-code = { path = "crates/isa/code" }

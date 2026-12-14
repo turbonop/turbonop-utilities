@@ -36,9 +36,9 @@
 //!   `tests/it/fixtures_handmade.rs` (CI) the hand-made ones (every
 //!   opcode, payload, debug opcode, value kind, and hidden-API flag, which
 //!   `tests/it/writer` writes), byte for byte as its committed output.
-//! - dexdump live, where there's an Android SDK and a JDK:
-//!   `tests/it/live.rs`, a container only d8 at large sizes writes; and, by
-//!   hand (ignored), d8's own jar, thousands of classes.
+//! - dexdump live (private, the extended tests in hexcavator-private's
+//!   `dex`): a container only d8 at large sizes writes, and d8's own jar,
+//!   thousands of classes.
 //! - Each reader's parts: the unit tests.
 //! - Damage: `tests/it/hostile.rs` (CI), and the `dex` fuzz target.
 

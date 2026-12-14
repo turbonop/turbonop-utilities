@@ -4,12 +4,11 @@
 //! dexdump's committed dumps of them, byte for byte; and the writer
 //! still writes them as committed.
 //!
-//! `TURBONOP_DEX_BLESS=1` writes the fixtures again and, with dexdump
-//! (the Android SDK's build-tools), their dumps.
+//! `TURBONOP_DEX_BLESS=1` writes the fixtures again; their dumps, which
+//! need dexdump, the extended tests write (hexcavator-private's `dex`).
 
 use crate::dump;
 use crate::handmade;
-use crate::sdk;
 
 use std::path::PathBuf;
 
@@ -31,9 +30,6 @@ fn check(name: &str, data: &[u8]) {
     let dir = testdata();
     if std::env::var_os("TURBONOP_DEX_BLESS").is_some() {
         std::fs::write(dir.join(name), data).unwrap();
-        if let Some(d) = sdk::run_dexdump(&dir, name) {
-            std::fs::write(dir.join(format!("{name}.txt")), d).unwrap();
-        }
     }
     let committed = std::fs::read(dir.join(name)).unwrap();
     assert!(

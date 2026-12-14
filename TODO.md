@@ -1292,17 +1292,34 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
   sequence points, and the ReadyToRun header. Tested against
   System.Reflection.Metadata (tools/clr/ClrDump.cs) on its fixtures and,
   where there's a `dotnet`, on the framework's assemblies, every one. Left:
-  - **`size`**: attribute IL bodies, metadata tables, heap entries
-    (strings, blobs, user strings), and resources to their types and
-    namespaces (as compilands for native code), with the padding and
-    headers that belong to nothing.
-  - **`dump`, `symbols`, disassembly**: the tables, IL (as ildasm shows
-    it, from turbonop-cil's `Cil` and `MetadataNames`), and resources;
-    `info -json`'s fields (only the text `info` has the metadata now).
-  - **The extension's pages** for all of it.
-  - **ReadyToRun decoded**: method entry points (MethodDefEntryPoints,
-    InstanceMethodEntryPoints' native hashtables), RuntimeFunctions (the
-    native code, for size and disassembly), import sections and fixups,
+  - **`size`**: done for every data source (`turbonop_size::clr`): each
+    type is a compiland in its namespace's library, owning its methods'
+    IL bodies, its fields' initial data, its metadata rows, and the heap
+    entries only it refers to (`[metadata] <member>` symbols, charged to
+    the member); what no type owns is named for what it is (a table's
+    rows, a heap's shared entries, the headers, each resource, the
+    strong-name signature, ReadyToRun's header and sections). `crates`
+    gives namespaces; `-disassemble` lists a method's IL. Left:
+    - `-findings` and `-sizebench` on a managed image (they read
+      `DebugInfo`: findings could take it optionally, and find duplicate
+      field data and generic instantiations' bloat from the symbols);
+    - `query`, and the other commands that load a program
+      (`turbonop_program` has no managed images: give `Program` the
+      metadata's model and symbols when there's no PDB);
+    - a portable PDB's source lines for `sourcefiles` and `inlines`;
+    - attributing a C++/CLI image's native code from its PDB alongside
+      the metadata (such images are refused with a PDB now).
+  - **`dump`, disassembly**: the tables, IL (as ildasm shows it, beyond
+    `-disassemble`'s listing, from turbonop-cil's `Cil` and
+    `MetadataNames`), and resources; `info -json`'s fields (only
+    the text `info` has the metadata now).
+  - **The extension's pages** for all of it (they read `size`'s output,
+    so its managed reports show; nothing .NET-specific is drawn yet).
+  - **ReadyToRun decoded**: method entry points (MethodDefEntryPoints'
+    native array, InstanceMethodEntryPoints' native hashtable), and
+    RuntimeFunctions (the native code: `size` labels the sections as
+    wholes, and should charge each method its native code too, and
+    disassemble it), import sections and fixups,
     inlining and debug info; composite images (whose header is the
     `RTR_HEADER` export, not ManagedNativeHeader).
   - **Native AOT images** (no CLI header: .NET's own metadata, the
@@ -1319,9 +1336,44 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
   - **C++/CLI mixed images**: the v-table fixups' native thunks, native
     method bodies (code type native, not IL), field-kind stand-alone
     signatures; and edit-and-continue deltas (ENCLog, ENCMap applied).
-- **Java.** Class files (constant pool, fields, methods, attributes,
-  bytecode decoded) and JARs (zip archives of them, with their
-  manifests): size by package, class, and method.
+- **Java.** The parsers are done: `turbonop-java` reads class files of
+  every version (Java 1.1's to 27's, preview features), the whole
+  constant pool (dynamic constants, modules, packages, method handles and
+  types), every standard attribute and the JDK's own (ModuleHashes,
+  ModuleTarget, ModuleResolution, CharacterRangeTable), annotations of
+  every kind with type annotations and defaults, StackMapTable frames,
+  descriptors and generic signatures written as Java writes them, and
+  every JVM instruction; `javap` writes a class as JDK 21's `javap -v -p`
+  does. JARs on `turbonop-zip` (a general ZIP reader: ZIP64, data
+  descriptors, extra fields, stored and deflated entries, data before the
+  archive, encryption named, multi-disk refused): the manifest, the
+  multi-release layout, signature files, each class's sizes. Tested
+  against javap: every fixture class (tools/java, built by build.cmd)
+  line for line, hand-built classes (jsr/ret, goto_w, condy, reserved
+  opcodes, rare attributes) and a sample of the JDK's classes live where
+  there's a JDK 21; every class of the machine's JDK reads with no
+  errors. `hexcavator info` shows a class's declaration and members, and
+  a JAR's main class, classes, packages, versions, and signatures. Left:
+  - **`size`**: a JAR by package, class, and method (the class files'
+    parts from `ClassFile::layout` and `Member::size`, each entry's
+    compressed size and ZIP overhead from `Jar::classes`, the compression
+    shared out over a class's parts), the constant pool's entries to the
+    members that use them, resources and `META-INF` as their own groups;
+    findings (duplicate classes across versions, unused versions, big
+    constant pools, debug attributes a release build could drop).
+  - **`dump`, `symbols`, disassembly**: classes as `javap::render` writes
+    them, members as symbols, bytecode in the disassembly views; `info
+    -json`'s fields; JMODs (`turbonop-zip` reads them already) and the
+    runtime image (`lib/modules`, jimage: its own format).
+  - **Signatures verified**: a signed JAR's digests (the manifest's
+    against the entries, the `.SF`'s against the manifest) and its PKCS #7
+    block (turbonop-signature has the cryptography).
+  - **Bytecode on turbonop-isa**: `turbonop_java::bytecode` as a crate of
+    its own under crates/isa, on turbonop-isa's interface, as CIL's is
+    (turbonop-cil).
+  - **javap of other JDKs**: the renderer follows JDK 21's javap; JDK 22's
+    (the java.lang.classfile rewrite) writes some attributes differently.
+  - **The extension's pages** for all of it.
 - **Android DEX files.** The parser is done: `turbonop-dex` reads DEX
   files of versions 035 to 041 and 041's containers of several: the
   header (Adler-32 checksum and SHA-1 signature verified), the map, every
@@ -1334,13 +1386,12 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
   method's bytes (`size::class_sizes`, `package_totals`). Tested against
   dexdump byte for byte on d8's output for each version
   (tools/dex/build.cmd), on hand-written files with every opcode, debug
-  opcode, value kind and hidden-API flag (tests/it/writer), and, where
-  there's an SDK, live on a two-file container and (`--ignored`) on d8's
-  own jar. `hexcavator info` shows each file's version, checksum and
+  opcode, value kind and hidden-API flag (tests/it/writer), and live
+  (hexcavator-private's `dex`) on a two-file container and on d8's own
+  jar. `hexcavator info` shows each file's version, checksum and
   signature, and counts. Left:
-  - **APKs and AABs**: the `classes*.dex` in them, once the zip reader
-    (`turbonop-zip`, from the Java work) is on main; and their resources
-    and native libraries, as a container's members for `size`.
+  - **APKs and AABs**: the `classes*.dex` in them (the archive is
+    `turbonop-zip`'s to read); and their resources and native libraries, as a container's members for `size`.
   - **`size`**: classes, methods, and packages as compilands (the
     numbers are `size::class_sizes`'), with what belongs to no class:
     ids, string data, the map, padding; shared annotation and debug

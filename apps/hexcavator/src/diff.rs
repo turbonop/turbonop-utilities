@@ -30,7 +30,7 @@ options:
                   exceptions, loadconfig, tls, resources, debug, coffgroups, rich,
                   functions; for PDBs: info, types, ids, modules,
                   contributions, sectionmap, symbols, lines, globals, publics,
-                  names)
+                  names, debug)
   -json           as JSON
 
 Exits with 0 if they are the same, 1 if not, 2 for an error.";

@@ -109,14 +109,17 @@ fn alternate_names_lead_as_far_as_they_go() {
         "/NODEFAULTLIB".to_owned(),
         format!("/MAP:{}", p("a.map")),
         format!("/OUT:{}", p("a.exe")),
-        p("a.obj"),
     ];
     for n in 0..100 {
         argv.push(format!("/ALTERNATENAME:n{n}=n{}", n + 1));
         argv.push(format!("/INCLUDE:n{n}"));
     }
     let words = args::command_line(argv, None, None, &|f| std::fs::read(f)).unwrap();
-    let outcome = turbonop_linker::link::link(config::parse(&words, &mut Vec::new()));
+    let mut config = config::parse(&words, &mut Vec::new());
+    // (Not a word of the command line: elsewhere than on Windows, a path
+    // from the root starts as an option does.)
+    config.inputs = vec![p("a.obj")];
+    let outcome = turbonop_linker::link::link(config);
     assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
     let map = std::fs::read_to_string(dir.join("a.map")).unwrap();
     let address = |name: &str| {

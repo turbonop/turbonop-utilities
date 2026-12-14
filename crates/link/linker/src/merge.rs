@@ -68,17 +68,20 @@ const APART_INCREMENTAL: &[&str] = &[".idata", ".didat", ".00cfg", ".tls"];
 
 /// Sections link.exe makes whatever the inputs, and their attributes.
 const MADE: &[(&[u8], u32)] = &[
-    (b".rdata", 0x4000_0040),
-    (b".data", 0xC000_0040),
-    (b".bss", 0xC000_0080),
-    (b".pdata", 0x4000_0040),
-    (b".edata", 0x4000_0040),
-    (b".xdata", 0x4000_0040),
-    (b".gfids", 0x4000_0040),
-    (b".giats", 0x4000_0040),
-    (b".gljmp", 0x4000_0040),
-    (b".gehcont", 0x4000_0040),
-    (b".debug", 0x4200_0040),
+    (b".rdata", scn::READ_ONLY_DATA),
+    (b".data", scn::DATA),
+    (
+        b".bss",
+        scn::CNT_UNINITIALIZED_DATA | scn::MEM_READ | scn::MEM_WRITE,
+    ),
+    (b".pdata", scn::READ_ONLY_DATA),
+    (b".edata", scn::READ_ONLY_DATA),
+    (b".xdata", scn::READ_ONLY_DATA),
+    (b".gfids", scn::READ_ONLY_DATA),
+    (b".giats", scn::READ_ONLY_DATA),
+    (b".gljmp", scn::READ_ONLY_DATA),
+    (b".gehcont", scn::READ_ONLY_DATA),
+    (b".debug", scn::READ_ONLY_DATA | scn::MEM_DISCARDABLE),
 ];
 
 /// The attributes of the section of link.exe's own named `name`, if it
@@ -128,7 +131,7 @@ pub(crate) fn attributes_given(config: &Config, name: &[u8], characteristics: u3
 pub(crate) fn section_spoken_of(plan: &Plan, name: &[u8]) -> Option<u32> {
     match name {
         b".reloc" => None,
-        b".idata" | b".didat" => Some(0xC000_0040),
+        b".idata" | b".didat" => Some(scn::DATA),
         _ => plan
             .inputs
             .iter()
@@ -352,7 +355,7 @@ pub fn plan(r: &Resolved) -> Plan {
             Some(&to) => {
                 let (fc, tc) = (sections[from].characteristics, sections[to].characteristics);
                 // (link.exe's own merge says nothing of it.)
-                if given && fc != tc && !(fc == 0x4000_0040 && tc & scn::CNT_CODE != 0) {
+                if given && fc != tc && !(fc == scn::READ_ONLY_DATA && tc & scn::CNT_CODE != 0) {
                     plan.diagnostics.push(warning(Code::MERGE_ATTRIBUTES_DIFFER,
                         format!(
                             "merging section '{}' ({fc:08X}) into '{}' ({tc:08X}), whose attributes it takes",

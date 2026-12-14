@@ -15,9 +15,7 @@
 //!   `/FORCE:GUARDEHCONT` is given: then it lists nothing.
 
 use crate::object::{Object, Section, SymbolKind, scn};
-
-/// `@feat.00`'s bit of an object compiled with `/guard:ehcont`.
-const COMPILED_FOR_IT: u32 = 0x4000;
+use turbonop_coff::object_features;
 
 /// Where the fields of a scope table are: the count after the handler's
 /// address, then the scopes (begin, end, handler, target), each field 4
@@ -40,7 +38,7 @@ pub(crate) struct Continuations {
 /// What `object`'s unwind information comes to, of its sections `in_image`.
 pub(crate) fn of(object: &Object, in_image: &dyn Fn(u32) -> bool) -> Continuations {
     let mut found = Continuations::default();
-    if object.feat_00.is_some_and(|f| f & COMPILED_FOR_IT != 0) {
+    if object.has_feature(object_features::GUARD_EHCONT) {
         return found;
     }
     for (s, section) in object.sections.iter().enumerate() {

@@ -45,6 +45,12 @@ pub mod section_characteristics {
     pub const MEM_READ: u32 = 0x4000_0000;
     pub const MEM_WRITE: u32 = 0x8000_0000;
 
+    /// The bits that say a section is aligned to `alignment`, a power of 2
+    /// up to 8192 (`ALIGN_16BYTES` is 16's).
+    pub const fn aligned(alignment: u32) -> u32 {
+        (alignment.trailing_zeros() + 1) << ALIGN_MASK.trailing_zeros()
+    }
+
     /// The alignment an object section requests, in bytes, if any.
     pub const fn alignment(flags: u32) -> Option<u32> {
         match (flags & ALIGN_MASK) >> 20 {
@@ -115,6 +121,30 @@ pub mod symbol_type {
     pub const FUNCTION: u16 = 0x20;
     /// The complex type's bits.
     pub const COMPLEX_MASK: u16 = 0x30;
+
+    /// Whether a symbol of the type `kind` is a function.
+    pub const fn is_function(kind: u16) -> bool {
+        kind & COMPLEX_MASK == FUNCTION
+    }
+}
+
+/// The bits of an object's `@feat.00` symbol's value: what the compiler says
+/// the object is fit for, or was compiled with.
+pub mod object_features {
+    /// Its exception handlers are in `.sxdata` (x86's SafeSEH).
+    pub const SAFE_SEH: u32 = 0x0000_0001;
+    /// `/GS`.
+    pub const GS: u32 = 0x0000_0100;
+    /// `/sdl`.
+    pub const SDL: u32 = 0x0000_0200;
+    /// `/guard:cf`.
+    pub const GUARD_CF: u32 = 0x0000_0800;
+    /// `/guard:ehcont`.
+    pub const GUARD_EHCONT: u32 = 0x0000_4000;
+    /// `/kernel`.
+    pub const KERNEL: u32 = 0x4000_0000;
+    /// The compiler knows of `/kernel`.
+    pub const KNOWS_KERNEL: u32 = 0x8000_0000;
 }
 
 /// `IMAGE_WEAK_EXTERN_SEARCH_*`: how a weak external's default is used.

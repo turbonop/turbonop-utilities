@@ -18,21 +18,14 @@
 //! - an export given an ordinal (`@n`) is imported by it, as `NONAME`'s.
 
 use crate::config::Export;
+use crate::link_exe;
+use crate::object::scn;
+use turbonop_codeview::symbols::{LANGUAGE_LINK, kind};
 use turbonop_coff::relocation::{Types, amd64};
 use turbonop_coff::{Machine, StorageClass};
 
-/// `IMAGE_SCN_*` for the descriptors' sections.
-const ALIGN_1: u32 = 0x0010_0000;
-const ALIGN_2: u32 = 0x0020_0000;
-const ALIGN_4: u32 = 0x0030_0000;
-const ALIGN_8: u32 = 0x0040_0000;
-const DATA_RW: u32 = 0x0000_0040 | 0x4000_0000 | 0x8000_0000;
-/// `.debug$S`'s: initialized, discardable, read-only, on 1.
-const DEBUG: u32 = 0x0000_0040 | 0x0200_0000 | 0x4000_0000 | ALIGN_1;
-
-/// The descriptors' `@comp.id`: link.exe 14.52.37029's import library
-/// (product 0x101, build 37029).
-const COMP_ID: u32 = 0x0101_90A5;
+/// `.debug$S`'s characteristics.
+const DEBUG: u32 = scn::READ_ONLY_DATA | scn::MEM_DISCARDABLE | scn::aligned(1);
 
 /// One member: its name, its data, the symbols it defines, and what the
 /// imports are ordered by (the imported name).
@@ -64,7 +57,7 @@ impl CoffBuilder {
             symbols: Vec::new(),
         };
         o.section(b".debug$S", DEBUG, debug_s(dll, machine), Vec::new());
-        o.symbol(b"@comp.id", COMP_ID, -1, STATIC);
+        o.symbol(b"@comp.id", link_exe::IMPORT_LIBRARY_COMP_ID, -1, STATIC);
         o
     }
 
@@ -111,7 +104,7 @@ impl CoffBuilder {
         out.extend_from_slice(&0u16.to_le_bytes());
         // (x86's: IMAGE_FILE_32BIT_MACHINE, as link.exe's.)
         let characteristics: u16 = if self.machine == Machine::I386 {
-            0x100
+            turbonop_coff::file_characteristics::MACHINE_32BIT
         } else {
             0
         };
@@ -172,16 +165,6 @@ fn addr32nb(machine: Machine) -> u16 {
     Types::of(machine).map_or(amd64::ADDR32NB, Types::addr32nb)
 }
 
-/// CodeView's machine (`CV_CFL_*`) for `machine`.
-fn cv_machine(machine: Machine) -> u16 {
-    match machine {
-        Machine::I386 => 0x03,                                       // 80386
-        Machine::ARMNT => 0xF4,                                      // ARMNT
-        Machine::ARM64 | Machine::ARM64EC | Machine::ARM64X => 0xF6, // ARM64
-        _ => 0xD0,                                                   // AMD64
-    }
-}
-
 /// A length-prefixed (Pascal) string, as the `_ST` records hold them.
 fn pascal(out: &mut Vec<u8>, s: &[u8]) {
     let s = &s[..s.len().min(255)];
@@ -202,14 +185,14 @@ fn debug_s(dll: &str, machine: Machine) -> Vec<u8> {
     };
     let mut b = 0u32.to_le_bytes().to_vec();
     pascal(&mut b, dll.as_bytes());
-    record(0x0009, &b);
-    let mut b = 7u32.to_le_bytes().to_vec();
-    b.extend_from_slice(&cv_machine(machine).to_le_bytes());
-    for v in [0u16, 0, 0, 14, 52, 37029] {
+    record(kind::S_OBJNAME_ST, &b);
+    let mut b = LANGUAGE_LINK.to_le_bytes().to_vec();
+    b.extend_from_slice(&link_exe::codeview_cpu(machine).to_le_bytes());
+    for v in [0, 0, 0, link_exe::MAJOR, link_exe::MINOR, link_exe::BUILD] {
         b.extend_from_slice(&v.to_le_bytes());
     }
     pascal(&mut b, b"Microsoft (R) LINK");
-    record(0x1013, &b);
+    record(kind::S_COMPILE2_ST, &b);
     out
 }
 
@@ -226,7 +209,7 @@ fn descriptor(dll: &str, machine: Machine) -> Member {
     // Relocations to .idata$6 (the name), .idata$4 and .idata$5.
     o.section(
         b".idata$2",
-        ALIGN_4 | DATA_RW,
+        scn::aligned(4) | scn::DATA,
         vec![0; 20],
         vec![(12, 3, nb), (0, 4, nb), (16, 5, nb)],
     );
@@ -235,13 +218,13 @@ fn descriptor(dll: &str, machine: Machine) -> Member {
     if name.len() % 2 == 1 {
         name.push(0);
     }
-    o.section(b".idata$6", ALIGN_2 | DATA_RW, name, Vec::new());
+    o.section(b".idata$6", scn::aligned(2) | scn::DATA, name, Vec::new());
     let descriptor = format!("__IMPORT_DESCRIPTOR_{lib}").into_bytes();
     o.symbol(&descriptor, 0, 2, EXTERNAL);
-    o.symbol(b".idata$2", 0xC000_0040, 2, SECTION);
+    o.symbol(b".idata$2", scn::DATA, 2, SECTION);
     o.symbol(b".idata$6", 0, 3, STATIC);
-    o.symbol(b".idata$4", 0xC000_0040, 0, SECTION);
-    o.symbol(b".idata$5", 0xC000_0040, 0, SECTION);
+    o.symbol(b".idata$4", scn::DATA, 0, SECTION);
+    o.symbol(b".idata$5", scn::DATA, 0, SECTION);
     o.symbol(b"__NULL_IMPORT_DESCRIPTOR", 0, 0, EXTERNAL);
     let thunk = format!("\x7f{lib}_NULL_THUNK_DATA").into_bytes();
     o.symbol(&thunk, 0, 0, EXTERNAL);
@@ -255,7 +238,12 @@ fn descriptor(dll: &str, machine: Machine) -> Member {
 
 fn null_descriptor(dll: &str, machine: Machine) -> Member {
     let mut o = CoffBuilder::new(machine, dll);
-    o.section(b".idata$3", ALIGN_4 | DATA_RW, vec![0; 20], Vec::new());
+    o.section(
+        b".idata$3",
+        scn::aligned(4) | scn::DATA,
+        vec![0; 20],
+        Vec::new(),
+    );
     o.symbol(b"__NULL_IMPORT_DESCRIPTOR", 0, 2, EXTERNAL);
     Member {
         name: dll.to_owned(),
@@ -268,10 +256,14 @@ fn null_descriptor(dll: &str, machine: Machine) -> Member {
 fn null_thunk(dll: &str, machine: Machine, is64: bool) -> Member {
     let lib = stem(dll);
     let width = if is64 { 8 } else { 4 };
-    let align = if is64 { ALIGN_8 } else { ALIGN_4 };
+    let align = if is64 {
+        scn::aligned(8)
+    } else {
+        scn::aligned(4)
+    };
     let mut o = CoffBuilder::new(machine, dll);
-    o.section(b".idata$5", align | DATA_RW, vec![0; width], Vec::new());
-    o.section(b".idata$4", align | DATA_RW, vec![0; width], Vec::new());
+    o.section(b".idata$5", align | scn::DATA, vec![0; width], Vec::new());
+    o.section(b".idata$4", align | scn::DATA, vec![0; width], Vec::new());
     let thunk = format!("\x7f{lib}_NULL_THUNK_DATA").into_bytes();
     o.symbol(&thunk, 0, 2, EXTERNAL);
     Member {

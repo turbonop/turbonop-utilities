@@ -1,5 +1,7 @@
 //! The image's checksum, as `CheckSumMappedFile` computes it.
 
+use crate::image_headers::ImageHeaders;
+
 /// The image's checksum, as `CheckSumMappedFile` computes it: the
 /// one's-complement sum of its 16-bit words (the CheckSum field as zero;
 /// an odd last byte as a word), folded to 16 bits, plus its length. Summed
@@ -8,10 +10,11 @@ pub fn checksum(image: &[u8]) -> u32 {
     checksum_folded(checksum_sum(image), image.len())
 }
 
-/// Where the image's CheckSum is (its optional header's, at 64).
+/// Where the checksum of `image`, one the linker made, is.
 pub fn checksum_offset(image: &[u8]) -> usize {
-    let pe = u32::from_le_bytes([image[0x3C], image[0x3D], image[0x3E], image[0x3F]]);
-    pe as usize + 24 + 64
+    ImageHeaders::of(image)
+        .expect("the linker's image has headers")
+        .check_sum()
 }
 
 /// [`checksum`]'s sum of the image's words, not yet folded (the CheckSum

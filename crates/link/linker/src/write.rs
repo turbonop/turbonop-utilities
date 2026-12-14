@@ -2,21 +2,33 @@
 //! its own part of the output, split with `split_at_mut`, relocated in
 //! place), the base relocations, and `.pdata` sorted.
 
+mod headers;
 #[path = "map.rs"]
 mod map;
 
 use crate::diagnostic::{Code, Diagnostic};
-use crate::dos_stub::stub;
+use crate::image_headers::{DEBUG_ENTRY, DELAY_LOAD_DESCRIPTOR, IMPORT_DESCRIPTOR, ImageHeaders};
 use crate::layout::Target;
 use turbonop_hash::Map;
 
 use crate::bad_fixup::{BadFixup, Fixup, type_name};
-use crate::config::{Config, Debug, Machine, Subsystem};
-use crate::layout::{Chunk, ChunkKind, Layout, align_up};
+use crate::config::{Config, Machine};
+use crate::layout::{Chunk, ChunkKind, Layout};
 use crate::object::{SymbolKind, scn};
 use crate::resolve::{Def, FileKind, NONE, Resolved, Synthetic};
 
+use std::mem::{offset_of, size_of};
+use turbonop_codeview::lines::subsection;
+use turbonop_codeview::symbols::kind;
+use turbonop_coff::object_features;
 use turbonop_coff::relocation::{Types, amd64, arm64, i386};
+use turbonop_core::{Pod, as_bytes};
+use turbonop_pdb::fixup::flags;
+use turbonop_pe_image::exports::ExportDirectory;
+use turbonop_pe_image::imports::{DelayLoadDescriptor, ImportDescriptor};
+use turbonop_pe_image::load_config::field;
+use turbonop_pe_image::raw::DebugDirectory;
+use turbonop_pe_image::{debug_type, tls};
 
 /// Relocations' arithmetic: what a relocation's field becomes, given its
 /// target, with the image's base, its sections (each one's address and
@@ -811,7 +823,7 @@ impl<'a> Image<'a> {
                 .zip(object.symbols.iter())
                 .filter(|&(&g, sym)| {
                     g != NONE
-                        && sym.ty & 0x30 == 0x20
+                        && turbonop_coff::symbol_type::is_function(sym.ty)
                         && matches!(self.r.globals[g as usize].def, Def::Section { file, .. } if file == f)
                 })
                 .map(|(&g, _)| g)
@@ -911,7 +923,7 @@ impl<'a> Image<'a> {
                                 self.l.directory_order.iter().position(|&x| x as usize == d)
                             });
                             if let (Some(d), Some(slot), Some(dir)) = (d, slot, directory) {
-                                let at = dir + 20 * crate::n32(slot);
+                                let at = dir + IMPORT_DESCRIPTOR * crate::n32(slot);
                                 let iat = self.l.chunks[self.iat[d] as usize].rva;
                                 put(
                                     &mut out,
@@ -952,25 +964,24 @@ impl<'a> Image<'a> {
                                 }
                                 let function = match globals.get(i as usize) {
                                     Some(&g) if g != NONE => functions[self.unaliased(g) as usize],
-                                    _ => object
-                                        .symbols
-                                        .get(i as usize)
-                                        .is_some_and(|sym| sym.ty & 0x30 == 0x20),
+                                    _ => object.symbols.get(i as usize).is_some_and(|sym| {
+                                        turbonop_coff::symbol_type::is_function(sym.ty)
+                                    }),
                                 };
                                 let label = object.symbols.get(i as usize).is_some_and(|sym| {
                                     sym.class == turbonop_coff::StorageClass::LABEL
                                 });
-                                let flags: u16 = if function {
-                                    0x8000
+                                let kind_of_target: u16 = if function {
+                                    flags::FUNCTION
                                 } else if label {
-                                    0x4000
+                                    flags::LABEL
                                 } else {
                                     0
                                 };
                                 put(
                                     &mut out,
                                     kind,
-                                    flags,
+                                    kind_of_target,
                                     site(chunk.rva + rel.virtual_address.get()),
                                     target,
                                 );
@@ -1015,7 +1026,7 @@ impl<'a> Image<'a> {
             put(
                 &mut list,
                 types.pointer,
-                if function { 0x8000 } else { 0 },
+                if function { flags::FUNCTION } else { 0 },
                 at,
                 to,
             );
@@ -1023,20 +1034,22 @@ impl<'a> Image<'a> {
         // (The tables the linker makes of functions' and other code's
         // addresses: their entries, each an RVA, as a function's.)
         for (at, to) in self.table_fixups() {
-            put(&mut list, types.rva, 0x8000, at, to);
+            put(&mut list, types.rva, flags::FUNCTION, at, to);
         }
         let chunk = |k: ChunkKind| self.own_chunk(k);
         if let (Some(dir), Some(cv)) =
             (chunk(ChunkKind::DebugDirectory), chunk(ChunkKind::CodeView))
             && let Some(i) = crate::layout::debug_entries(&self.r.config)
                 .iter()
-                .position(|&ty| ty == 2)
+                .position(|&ty| ty == debug_type::CODEVIEW)
         {
             put(
                 &mut list,
                 types.rva,
                 0,
-                dir.rva + 28 * crate::n32(i) + 20,
+                dir.rva
+                    + DEBUG_ENTRY * crate::n32(i)
+                    + crate::n32(offset_of!(DebugDirectory, address_of_raw_data)),
                 cv.rva,
             );
         }
@@ -1204,7 +1217,7 @@ impl<'a> Image<'a> {
                 return;
             };
             let c = &self.r.config;
-            let at = dir + 32 * d;
+            let at = dir + DELAY_LOAD_DESCRIPTOR * d;
             let fields = [
                 (4, rva(ChunkKind::DelayDllName(d))),
                 (8, rva(ChunkKind::DelayHandle(d))),
@@ -1236,7 +1249,7 @@ impl<'a> Image<'a> {
                 descriptor(put);
             }
             if let (Some(at), Some(to)) = (slot, load) {
-                put(types.pointer, 0x8000, at, to);
+                put(types.pointer, flags::FUNCTION, at, to);
             }
             if let Some((at, to)) = name {
                 put(types.rva, 0, at, to);
@@ -1256,13 +1269,13 @@ impl<'a> Image<'a> {
                         i386::DIR32,
                         0,
                         tail + crate::n32(X86_TAIL_MERGE_DESCRIPTOR),
-                        dir + 32 * d,
+                        dir + DELAY_LOAD_DESCRIPTOR * d,
                     );
                 }
                 if let Some(h) = helper() {
                     put(
                         i386::REL32,
-                        0x8000,
+                        flags::FUNCTION,
                         tail + crate::n32(X86_TAIL_MERGE_HELPER),
                         h,
                     );
@@ -1271,13 +1284,13 @@ impl<'a> Image<'a> {
             return;
         }
         if let (Some(at), Some(to)) = (slot, load) {
-            put(types.pointer, 0x8000, at, to);
+            put(types.pointer, flags::FUNCTION, at, to);
         }
         if let (Some(&t), Some(to)) = (thunks.get(&f), slot) {
             self.thunk_fixups(t, to, put);
         }
         if leads && let Some(tail) = tail {
-            let dir = rva(ChunkKind::DelayDirectory).map(|dir| dir + 32 * d);
+            let dir = rva(ChunkKind::DelayDirectory).map(|dir| dir + DELAY_LOAD_DESCRIPTOR * d);
             if self.arm64() {
                 // (`adrp x0, descriptor`, `add x0, x0, its offset`, `bl`
                 // the helper.)
@@ -1287,7 +1300,7 @@ impl<'a> Image<'a> {
                     put(arm64::PAGEOFFSET_12A, 0, at + 4, dir);
                 }
                 if let Some(h) = helper() {
-                    put(arm64::BRANCH26, 0x8000, at + 8, h);
+                    put(arm64::BRANCH26, flags::FUNCTION, at + 8, h);
                 }
             } else {
                 use crate::layout::{TAIL_MERGE_DESCRIPTOR, TAIL_MERGE_HELPER};
@@ -1302,7 +1315,7 @@ impl<'a> Image<'a> {
                 if let Some(h) = helper() {
                     put(
                         amd64::REL32,
-                        0x8000,
+                        flags::FUNCTION,
                         tail + crate::n32(TAIL_MERGE_HELPER),
                         h,
                     );
@@ -1960,17 +1973,22 @@ impl<'a> Image<'a> {
             ChunkKind::ImportDirectory => {
                 for (slot, &d) in self.l.directory_order.iter().enumerate() {
                     let d = d as usize;
-                    let dll = &self.l.dlls[d];
                     let lookup = self
                         .own_chunk(ChunkKind::ImportLookup(crate::n32(d)))
                         .map_or(0, |c| c.rva);
                     let iat = self.l.chunks[self.iat[d] as usize].rva;
                     let names = self.names_rva();
-                    let e = &mut out[slot * 20..slot * 20 + 20];
-                    e[0..4].copy_from_slice(&lookup.to_le_bytes());
-                    e[12..16].copy_from_slice(&(names + self.l.dll_name_offsets[d]).to_le_bytes());
-                    e[16..20].copy_from_slice(&iat.to_le_bytes());
-                    let _ = dll;
+                    put_entry(
+                        out,
+                        slot,
+                        &ImportDescriptor {
+                            import_name_table: lookup.into(),
+                            time_date_stamp: 0.into(),
+                            forwarder_chain: 0.into(),
+                            name: (names + self.l.dll_name_offsets[d]).into(),
+                            import_address_table: iat.into(),
+                        },
+                    );
                 }
             }
             ChunkKind::ImportLookup(d) | ChunkKind::ImportAddresses(d) => {
@@ -2058,28 +2076,30 @@ impl<'a> Image<'a> {
                 let c = &self.r.config;
                 for d in 0..crate::n32(self.l.delay_dlls.len()) {
                     let rva = |k| self.delay_rva(k).unwrap_or(0);
-                    let fields = [
-                        1, // the descriptor's addresses are RVAs
-                        rva(ChunkKind::DelayDllName(d)),
-                        rva(ChunkKind::DelayHandle(d)),
-                        rva(ChunkKind::DelayAddresses(d)),
-                        rva(ChunkKind::DelayNames(d)),
-                        if c.delay_nobind {
-                            0
-                        } else {
-                            rva(ChunkKind::DelayBound(d))
+                    let bound = if c.delay_nobind {
+                        0
+                    } else {
+                        rva(ChunkKind::DelayBound(d))
+                    };
+                    let unload = if c.delay_unload {
+                        rva(ChunkKind::DelayUnload(d))
+                    } else {
+                        0
+                    };
+                    put_entry(
+                        out,
+                        d as usize,
+                        &DelayLoadDescriptor {
+                            attributes: 1.into(), // its addresses are RVAs
+                            dll_name: rva(ChunkKind::DelayDllName(d)).into(),
+                            module_handle: rva(ChunkKind::DelayHandle(d)).into(),
+                            import_address_table: rva(ChunkKind::DelayAddresses(d)).into(),
+                            import_name_table: rva(ChunkKind::DelayNames(d)).into(),
+                            bound_import_address_table: bound.into(),
+                            unload_information_table: unload.into(),
+                            time_date_stamp: 0.into(), // not bound
                         },
-                        if c.delay_unload {
-                            rva(ChunkKind::DelayUnload(d))
-                        } else {
-                            0
-                        },
-                        0, // the time stamp (not bound)
-                    ];
-                    for (i, v) in fields.into_iter().enumerate() {
-                        let at = d as usize * 32 + i * 4;
-                        out[at..at + 4].copy_from_slice(&v.to_le_bytes());
-                    }
+                    );
                 }
             }
             ChunkKind::DelayNames(d) => {
@@ -2127,7 +2147,8 @@ impl<'a> Image<'a> {
                 use crate::layout::{
                     X86_TAIL_MERGE, X86_TAIL_MERGE_DESCRIPTOR, X86_TAIL_MERGE_HELPER,
                 };
-                let descriptor = self.delay_rva(ChunkKind::DelayDirectory).unwrap_or(0) + 32 * d;
+                let descriptor = self.delay_rva(ChunkKind::DelayDirectory).unwrap_or(0)
+                    + DELAY_LOAD_DESCRIPTOR * d;
                 out[..X86_TAIL_MERGE.len()].copy_from_slice(&X86_TAIL_MERGE);
                 let at = X86_TAIL_MERGE_DESCRIPTOR;
                 let va = crate::low32(self.base + u64::from(descriptor));
@@ -2153,7 +2174,8 @@ impl<'a> Image<'a> {
             }
             ChunkKind::TailMerge(d) => {
                 use crate::layout::{TAIL_MERGE, TAIL_MERGE_DESCRIPTOR, TAIL_MERGE_HELPER};
-                let descriptor = self.delay_rva(ChunkKind::DelayDirectory).unwrap_or(0) + 32 * d;
+                let descriptor = self.delay_rva(ChunkKind::DelayDirectory).unwrap_or(0)
+                    + DELAY_LOAD_DESCRIPTOR * d;
                 if self.arm64() {
                     use crate::layout::{ARM64_TAIL_MERGE, ARM64_TAIL_MERGE_DESCRIPTOR as AT};
                     for (k, w) in ARM64_TAIL_MERGE.iter().enumerate() {
@@ -2304,11 +2326,8 @@ impl<'a> Image<'a> {
                     let Some(d) = self.own_chunk(crate::layout::debug_data(ty)) else {
                         continue;
                     };
-                    let e = &mut out[i * 28..i * 28 + 28];
-                    e[4..8].copy_from_slice(&self.stamp.to_le_bytes());
-                    e[12..16].copy_from_slice(&ty.to_le_bytes());
                     // (The COFF groups' list is shorter than its room.)
-                    let size = if ty == 13 {
+                    let size = if ty == debug_type::POGO {
                         self.coff_groups()
                             .iter()
                             .map(|(_, _, name)| 8 + ((crate::n32(name.len()) + 1 + 3) & !3))
@@ -2317,9 +2336,20 @@ impl<'a> Image<'a> {
                     } else {
                         d.size
                     };
-                    e[16..20].copy_from_slice(&size.to_le_bytes());
-                    e[20..24].copy_from_slice(&d.rva.to_le_bytes());
-                    e[24..28].copy_from_slice(&self.file_offset(d.rva).to_le_bytes());
+                    put_entry(
+                        out,
+                        i,
+                        &DebugDirectory {
+                            characteristics: 0.into(),
+                            time_date_stamp: self.stamp.into(),
+                            major_version: 0.into(),
+                            minor_version: 0.into(),
+                            kind: ty.into(),
+                            size_of_data: size.into(),
+                            address_of_raw_data: d.rva.into(),
+                            pointer_to_raw_data: self.file_offset(d.rva).into(),
+                        },
+                    );
                 }
             }
             ChunkKind::ExDllCharacteristics => {
@@ -2329,7 +2359,7 @@ impl<'a> Image<'a> {
                 // Its signature: `LTCG` in an LTCG link (with /LTCG, or /GL
                 // objects without it), as link.exe signs it; 0 otherwise.
                 if self.r.config.ltcg || self.r.ltcg {
-                    out[..4].copy_from_slice(&0x4C54_4347u32.to_le_bytes());
+                    out[..4].copy_from_slice(b"GCTL");
                 }
                 let mut at = 4usize;
                 for (start, size, name) in self.coff_groups() {
@@ -2638,12 +2668,12 @@ impl<'a> Image<'a> {
         let mut at = 4;
         while let (Some(kind), Some(len)) = (u32_at(at), u32_at(at + 4)) {
             let (start, end) = (at + 8, (at + 8).saturating_add(len).min(data.len()));
-            if kind == 0xF1 {
+            if kind == subsection::DEBUG_S_SYMBOLS as usize {
                 let mut r = start;
                 while r + 4 <= end {
                     let size = usize::from(u16::from_le_bytes([data[r], data[r + 1]]));
                     let rec = u16::from_le_bytes([data[r + 2], data[r + 3]]);
-                    if matches!(rec, 0x1112 | 0x1113) {
+                    if matches!(rec, kind::S_LTHREAD32 | kind::S_GTHREAD32) {
                         out.push(r..(r + 2 + size).min(end));
                     }
                     r += 2 + size;
@@ -2849,11 +2879,12 @@ impl<'a> Image<'a> {
                 .max()
                 .unwrap_or(1);
             let is64 = self.r.config.machine.is_none_or(Machine::is_64);
-            let field = self.file_offset(rva) as usize + if is64 { 0x24 } else { 0x14 };
-            let bits = (align.trailing_zeros() + 1) << 20;
+            // (Its last field.)
+            let field = (self.file_offset(rva) + tls::directory_size(is64) - 4) as usize;
+            let bits = scn::aligned(align);
             if let Some(f) = out.get_mut(field..field + 4) {
                 let old = u32::from_le_bytes([f[0], f[1], f[2], f[3]]);
-                f.copy_from_slice(&((old & !0x00F0_0000) | bits).to_le_bytes());
+                f.copy_from_slice(&((old & !scn::ALIGN_MASK) | bits).to_le_bytes());
             }
         }
         // `/DEPENDENTLOADFLAG`: the load configuration's
@@ -2864,7 +2895,8 @@ impl<'a> Image<'a> {
             && let Some(rva) = self.rva_of(g)
         {
             let is64 = self.r.config.machine.is_none_or(Machine::is_64);
-            let offset = if is64 { 0x4E } else { 0x36 };
+            let (at_32, at_64, _) = field::DEPENDENT_LOAD_FLAGS;
+            let offset = usize::from(if is64 { at_64 } else { at_32 });
             let start = self.file_offset(rva) as usize;
             if let Some(f) = out.get_mut(start + offset..start + offset + 2) {
                 f.copy_from_slice(&flags.to_le_bytes());
@@ -2878,17 +2910,23 @@ impl<'a> Image<'a> {
         // time stamp, its first 16 as the PDB's GUID (the age as it was).
         if let Some(c) = self.own_chunk(ChunkKind::Repro) {
             use sha2::Digest;
-            let pe = self.l.rich.2 as usize;
             let repro = self.file_offset(c.rva) as usize;
-            let mut stamps = vec![pe + 8];
+            let mut stamps: Vec<usize> = ImageHeaders::of(&out)
+                .map(|headers| headers.time_stamp())
+                .into_iter()
+                .collect();
             if let Some(d) = self.own_chunk(ChunkKind::DebugDirectory) {
                 let at = self.file_offset(d.rva) as usize;
                 for i in 0..crate::layout::debug_entries(&self.r.config).len() {
-                    stamps.push(at + i * 28 + 4);
+                    stamps.push(
+                        at + i * size_of::<DebugDirectory>()
+                            + offset_of!(DebugDirectory, time_date_stamp),
+                    );
                 }
             }
             if let Some(e) = self.own_chunk(ChunkKind::Exports) {
-                stamps.push(self.file_offset(e.rva) as usize + 4);
+                let at = self.file_offset(e.rva) as usize;
+                stamps.push(at + offset_of!(ExportDirectory, time_date_stamp));
             }
             let guid = self
                 .own_chunk(ChunkKind::CodeView)
@@ -2929,287 +2967,6 @@ impl<'a> Image<'a> {
         next.map_or(chunk.size, |n| rva(n) - chunk.rva)
     }
 
-    fn headers(&self, out: &mut [u8], entry: Option<u32>) {
-        let c: &Config = &self.r.config;
-        let machine = c.machine.unwrap_or(Machine::X64);
-        let is64 = machine.is_64();
-        // The DOS header and its stub, the Rich header, the PE header.
-        let dos = stub(c);
-        out[..dos.len()].copy_from_slice(&dos);
-        // The Rich header, if there is one, then the PE header.
-        let (entries, key, pe) = &self.l.rich;
-        if !entries.is_empty() {
-            crate::rich::write(&mut out[dos.len()..], entries, *key);
-        }
-        out[0x3C..0x40].copy_from_slice(&pe.to_le_bytes());
-        let mut w = Writer {
-            out,
-            at: *pe as usize,
-        };
-        w.bytes(b"PE\0\0");
-
-        // The file header.
-        let sections = &self.l.sections;
-        w.u16(machine.coff().0);
-        w.u16(u16::try_from(sections.len()).unwrap_or(u16::MAX));
-        w.u32(self.stamp);
-        w.u32(0);
-        w.u32(0);
-        w.u16(if is64 { 240 } else { 224 });
-        let mut chars = 0x0002; // executable
-        if c.fixed() {
-            chars |= 0x0001; // relocations stripped
-        }
-        if c.large_address_aware.unwrap_or(is64) {
-            chars |= 0x0020;
-        }
-        if !is64 {
-            chars |= 0x0100; // 32-bit machine
-        }
-        if c.dll || c.clr_net_core {
-            chars |= 0x2000;
-        }
-        if c.driver.is_some_and(|d| d.up_only) {
-            chars |= 0x4000; // uniprocessor only
-        }
-        if c.swap_run_cd {
-            chars |= 0x0400;
-        }
-        if c.swap_run_net {
-            chars |= 0x0800;
-        }
-        w.u16(chars);
-
-        // The optional header.
-        let sum = |pred: &dyn Fn(u32) -> bool| -> u32 {
-            sections
-                .iter()
-                .filter(|s| pred(s.characteristics))
-                .map(|s| s.raw_size.max(align_up(s.virtual_size, self.l.file_align)))
-                .sum()
-        };
-        let code = sum(&|ch| ch & scn::CNT_CODE != 0);
-        let data = sum(&|ch| ch & scn::CNT_INITIALIZED_DATA != 0);
-        let bss = sum(&|ch| ch & scn::CNT_UNINITIALIZED_DATA != 0);
-        // (The first section's, whatever it holds, as link.exe's.)
-        let base_of_code = sections.first().map_or(0x1000, |s| s.rva);
-        w.u16(if is64 { 0x20B } else { 0x10B });
-        w.bytes(&[14, 52]); // linker version (link.exe 14.52's, whose output this is)
-        w.u32(code);
-        w.u32(data);
-        w.u32(bss);
-        w.u32(entry.and_then(|g| self.rva_of(g)).unwrap_or(0));
-        w.u32(base_of_code);
-        if is64 {
-            w.u64(self.base);
-        } else {
-            let base_of_data = sections
-                .iter()
-                .find(|s| s.characteristics & scn::CNT_CODE == 0)
-                .map_or(0x1000, |s| s.rva); // (link.exe's, with no code)
-            w.u32(base_of_data);
-            w.u32(field32(self.base));
-        }
-        w.u32(self.l.section_align);
-        w.u32(self.l.file_align);
-        // (Windows 8's, 6.2, the first for ARM64; else Vista's, 6.0.)
-        let least = if machine.is_arm64() || c.app_container {
-            crate::config::WINDOWS_8
-        } else {
-            (6, 0)
-        };
-        // (Resolution infers it without /SUBSYSTEM, as link.exe does.)
-        let subsystem = c.subsystem.unwrap_or(if c.dll {
-            Subsystem::Windows
-        } else {
-            Subsystem::Console
-        });
-        // The OS and subsystem versions, as link.exe 14.52 sets them: a WDM
-        // driver's Windows 98's, 1.10, unless given; a console, GUI or
-        // native image's OS version the subsystem's unless given, both
-        // `least` if neither is; the others' OS version 0.0 unless given,
-        // their subsystem's 1.0 (POSIX's 19.90).
-        let wdm = c.driver.is_some_and(|d| d.wdm);
-        let windows = matches!(
-            subsystem,
-            Subsystem::Console | Subsystem::Windows | Subsystem::Native
-        );
-        let (os_least, least) = if wdm {
-            let least = if is64 { (1, 10) } else { (1, 0) };
-            (least, least)
-        } else if windows {
-            (least, least)
-        } else if subsystem == Subsystem::Posix {
-            ((0, 0), (19, 90))
-        } else {
-            ((0, 0), (1, 0))
-        };
-        let (os_major, os_minor) = if windows || wdm {
-            c.os_version.or(c.subsystem_version).unwrap_or(os_least)
-        } else {
-            c.os_version.unwrap_or(os_least)
-        };
-        w.u16(os_major);
-        w.u16(os_minor);
-        w.u16(c.version.0);
-        w.u16(c.version.1);
-        let (sub_major, sub_minor) = c.subsystem_version.unwrap_or(least);
-        w.u16(sub_major);
-        w.u16(sub_minor);
-        w.u32(0); // Win32VersionValue
-        w.u32(self.l.image_size);
-        w.u32(self.l.headers_size);
-        let checksum_at = w.at;
-        w.u32(0); // checksum, below
-        w.u16(subsystem.number());
-        let mut dll = 0u16;
-        if c.dynamic_base() {
-            dll |= 0x0040;
-        }
-        if c.high_entropy_va() {
-            dll |= 0x0020;
-        }
-        if c.integrity_check {
-            dll |= 0x0080;
-        }
-        if c.nx_compat() {
-            dll |= 0x0100;
-        }
-        if !c.allow_isolation {
-            dll |= 0x0200;
-        }
-        if !c.allow_bind {
-            dll |= 0x0800;
-        }
-        if c.app_container {
-            dll |= 0x1000;
-        }
-        // (A SafeSEH image with no handlers: no SEH, as link.exe marks it.)
-        if self.l.safe_seh.as_ref().is_some_and(Vec::is_empty) {
-            dll |= 0x0400;
-        }
-        if c.guarded() {
-            dll |= 0x4000;
-        }
-        if c.driver.is_some_and(|d| d.wdm) {
-            dll |= 0x2000;
-        }
-        if c.ts_aware() {
-            dll |= 0x8000;
-        }
-        w.u16(dll);
-        // (Without a commit, 0x1000 committed, and at least that reserved:
-        // `/STACK:0` reserves 0x1000, as link.exe's.)
-        let commit = |s: (u64, Option<u64>)| s.1.unwrap_or(0x1000);
-        let reserve = |s: (u64, Option<u64>)| {
-            if s.1.is_none() { s.0.max(0x1000) } else { s.0 }
-        };
-        if is64 {
-            w.u64(reserve(c.stack));
-            w.u64(commit(c.stack));
-            w.u64(reserve(c.heap));
-            w.u64(commit(c.heap));
-        } else {
-            w.u32(field32(reserve(c.stack)));
-            w.u32(field32(commit(c.stack)));
-            w.u32(field32(reserve(c.heap)));
-            w.u32(field32(commit(c.heap)));
-        }
-        w.u32(0); // loader flags
-        w.u32(16);
-        let mut dirs = [(0u32, 0u32); 16];
-        if let Some(i) = self
-            .l
-            .chunks
-            .iter()
-            .position(|c| c.kind == ChunkKind::Exports)
-        {
-            // Its size up to what follows it in its section, as link.exe
-            // gives it; its own if nothing does.
-            let e = &self.l.chunks[i];
-            dirs[0] = (e.rva, self.size_with_padding(i));
-        }
-        if let Some(d) = self.own_chunk(ChunkKind::DebugDirectory) {
-            dirs[6] = (d.rva, d.size);
-        }
-        if !self.l.dlls.is_empty() {
-            let dir = self.own_chunk(ChunkKind::ImportDirectory);
-            if let Some(d) = dir {
-                // The DLLs' entries and the null one after them.
-                dirs[1] = (d.rva, d.size + 20);
-            }
-            // (Its size too up to what follows it.)
-            let rva = |&c: &u32| self.l.chunks[c as usize].rva;
-            if let (Some(first), Some(last)) = (
-                self.iat.iter().map(rva).min(),
-                self.iat.iter().max_by_key(|&c| rva(c)),
-            ) {
-                dirs[12] = (
-                    first,
-                    rva(last) + self.size_with_padding(*last as usize) - first,
-                );
-            }
-        }
-        // The delay-load directory: the descriptors and the null one.
-        if let Some(rva) = self.delay_rva(ChunkKind::DelayDirectory) {
-            dirs[13] = (rva, 32 * (crate::n32(self.l.delay_dlls.len()) + 1));
-        }
-        if let (Some(r), Some(res)) = (self.own_chunk(ChunkKind::Resources), &self.l.resources) {
-            dirs[2] = (r.rva, res.size);
-        } else if let Some(r) = sections.iter().find(|s| s.name == b".rsrc") {
-            // Resources from objects (cvtres's `.rsrc`$01` and ``).
-            dirs[2] = (r.rva, r.virtual_size);
-        }
-        if let Some((_, rva, size)) = self.l.function_table() {
-            dirs[3] = (rva, size);
-        }
-        if let Some(r) = sections.iter().find(|s| s.name == b".reloc") {
-            dirs[5] = (r.rva, r.virtual_size);
-        }
-        if let Some(g) = defined(self.r, b"_tls_used")
-            && let Some(rva) = self.rva_of(g)
-        {
-            dirs[9] = (rva, if is64 { 0x28 } else { 0x18 });
-        }
-        if let Some(g) = defined(self.r, b"_load_config_used")
-            && let Some(rva) = self.rva_of(g)
-        {
-            // (x86's, for loaders that know only that much of it, those
-            // before Windows 8: 0x40, whatever its own size says, as
-            // link.exe gives it.)
-            let before_8 = (sub_major, sub_minor) < crate::config::WINDOWS_8;
-            let size = if machine.is_x86() && before_8 {
-                0x40
-            } else {
-                self.read_u32(rva)
-                    .unwrap_or(if is64 { 0x140 } else { 0xC0 })
-            };
-            dirs[10] = (rva, size);
-        }
-        for (rva, size) in dirs {
-            w.u32(rva);
-            w.u32(size);
-        }
-
-        // The section headers.
-        for (i, s) in sections.iter().enumerate() {
-            let mut name = [0u8; 8];
-            let n = s.name.len().min(8);
-            name[..n].copy_from_slice(&s.name[..n]);
-            w.bytes(&name);
-            w.u32(self.l.header_virtual_size(i));
-            w.u32(s.rva);
-            w.u32(s.raw_size);
-            w.u32(s.file_offset);
-            w.u32(0);
-            w.u32(0);
-            w.u16(0);
-            w.u16(0);
-            w.u32(s.characteristics);
-        }
-        let _ = (checksum_at, c.release, c.debug == Debug::None);
-    }
-
     /// The `u32` at `rva` in the contents of the input sections (for
     /// `_load_config_used`'s `Size`).
     fn read_u32(&self, rva: u32) -> Option<u32> {
@@ -3233,6 +2990,12 @@ impl<'a> Image<'a> {
     }
 }
 
+/// Writes `entry` as entry `index` of the table `table`.
+fn put_entry<T: Pod>(table: &mut [u8], index: usize, entry: &T) {
+    let at = index * size_of::<T>();
+    table[at..at + size_of::<T>()].copy_from_slice(as_bytes(entry));
+}
+
 /// The image's time stamp: now, or 0 for `/Brepro`.
 pub fn timestamp(c: &Config) -> u32 {
     if c.repro {
@@ -3241,34 +3004,6 @@ pub fn timestamp(c: &Config) -> u32 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u32::try_from(d.as_secs()).unwrap_or(u32::MAX))
-}
-
-/// A PE32 header's 32-bit field for a value given as 64 bits (a base,
-/// stack, or heap size, which a 32-bit image can't exceed; the largest if
-/// asked for more).
-fn field32(v: u64) -> u32 {
-    u32::try_from(v).unwrap_or(u32::MAX)
-}
-
-struct Writer<'a> {
-    out: &'a mut [u8],
-    at: usize,
-}
-
-impl Writer<'_> {
-    fn bytes(&mut self, b: &[u8]) {
-        self.out[self.at..self.at + b.len()].copy_from_slice(b);
-        self.at += b.len();
-    }
-    fn u16(&mut self, v: u16) {
-        self.bytes(&v.to_le_bytes());
-    }
-    fn u32(&mut self, v: u32) {
-        self.bytes(&v.to_le_bytes());
-    }
-    fn u64(&mut self, v: u64) {
-        self.bytes(&v.to_le_bytes());
-    }
 }
 
 /// The `.reloc` section's contents for `sites` (sorted): a block per page.
@@ -3313,13 +3048,13 @@ pub(crate) fn vc_feature_counts(comp_id: Option<u32>, feat_00: Option<u32>) -> [
         [
             0,
             1,
-            u32::from(feat & 0x100 != 0),
-            u32::from(feat & 0x200 != 0),
-            u32::from(feat & 0x800 != 0),
+            u32::from(feat & object_features::GS != 0),
+            u32::from(feat & object_features::SDL != 0),
+            u32::from(feat & object_features::GUARD_CF != 0),
         ]
     };
     match (comp_id, feat_00) {
-        (Some(c), feat) if (0x104..=0x109).contains(&(c >> 16)) => c_cpp(feat.unwrap_or(0)),
+        (Some(c), feat) if crate::link_exe::is_c_or_cpp(c) => c_cpp(feat.unwrap_or(0)),
         (Some(_), _) | (None, None) => [0; 5],
         (None, Some(feat)) if feat & 0x10 == 0 => [1, 0, 0, 0, 0],
         (None, Some(feat)) if feat & 0x80 == 0 => [0; 5],

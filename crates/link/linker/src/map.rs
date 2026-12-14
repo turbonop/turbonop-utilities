@@ -11,6 +11,7 @@
 use std::fmt::Write as _;
 
 use super::{Children, Image};
+use crate::image_headers::{ImageHeaders, u32_at};
 use crate::layout::ChunkKind;
 use crate::object::{Selection, SymbolKind};
 use crate::resolve::{Def, FileKind, IdataPiece, NONE, Synthetic};
@@ -98,12 +99,9 @@ impl Image<'_> {
     /// stamp (as written in `bytes`, the image: /Brepro's is known only
     /// then).
     pub fn map_header(&self, bytes: &[u8], path: &std::path::Path) -> Vec<u8> {
-        let pe = bytes
-            .get(0x3C..0x40)
-            .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])) as usize;
-        let stamp = bytes
-            .get(pe + 8..pe + 12)
-            .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        let stamp = ImageHeaders::of(bytes)
+            .and_then(|headers| u32_at(bytes, headers.time_stamp()))
+            .unwrap_or(0);
         self.map_header_stamped(stamp, path)
     }
 
@@ -406,7 +404,7 @@ impl Image<'_> {
                             .then_some(k as usize);
                         let function = k
                             .and_then(|k| object.symbols.get(k))
-                            .is_some_and(|s| s.ty & 0x30 == 0x20);
+                            .is_some_and(|s| turbonop_coff::symbol_type::is_function(s.ty));
                         let rva = l.chunks[c as usize].rva.wrapping_add(value);
                         publics.push(at(
                             rva,
@@ -440,7 +438,7 @@ impl Image<'_> {
                             let function = (k != u32::MAX && globals.get(k as usize) == Some(&t))
                                 .then_some(k as usize)
                                 .and_then(|k| object.symbols.get(k))
-                                .is_some_and(|s| s.ty & 0x30 == 0x20);
+                                .is_some_and(|s| turbonop_coff::symbol_type::is_function(s.ty));
                             let rva = l.chunks[c as usize].rva.wrapping_add(value);
                             publics.push(at(
                                 rva,
@@ -782,7 +780,7 @@ impl Image<'_> {
                 };
                 if let Some(rva) = rva {
                     let c = chunk_of(f, section).unwrap_or(u32::MAX);
-                    let function = sym.ty & 0x30 == 0x20;
+                    let function = turbonop_coff::symbol_type::is_function(sym.ty);
                     mine.push((
                         (f, crate::n32(k)),
                         at(

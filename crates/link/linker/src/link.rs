@@ -554,7 +554,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>, out: &mu
     // first such section in the image, by the inputs' order (its number in
     // its object).
     {
-        let align = resolved.config.align.unwrap_or(0x1000);
+        let align = resolved.config.align.unwrap_or(crate::config::PAGE);
         for file in &resolved.files {
             let resolve::FileKind::Object { object, .. } = &file.kind else {
                 continue;

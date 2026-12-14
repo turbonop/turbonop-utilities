@@ -337,7 +337,7 @@ fn exported_functions(r: &Resolved) -> Vec<u32> {
 /// Whether a symbol is defined as a function: typed one, in a code
 /// section.
 fn is_function(object: &crate::object::Object, ty: u16, section: u32) -> bool {
-    ty & 0x30 == 0x20
+    turbonop_coff::symbol_type::is_function(ty)
         && object
             .sections
             .get(section as usize)
@@ -518,6 +518,7 @@ pub fn entry_size(t: &Tables) -> u32 {
 /// is the top nibble: link.exe's entry size less 4, also when it has no
 /// entries nor metadata (0 less 4).
 pub fn flags(r: &Resolved, t: &Tables) -> u32 {
+    use turbonop_pe_image::load_config::guard_flags as flag;
     let c = &r.config;
     let has_delay_loading = matches!(
         c.subsystem,
@@ -525,14 +526,20 @@ pub fn flags(r: &Resolved, t: &Tables) -> u32 {
     );
     let mut f = 0;
     for (there, flag) in [
-        (crate::resolve::instrumented(c, &r.files), 0x100),
-        (c.guard_tables(), 0x400),
+        (
+            crate::resolve::instrumented(c, &r.files),
+            flag::CF_INSTRUMENTED,
+        ),
+        (c.guard_tables(), flag::CF_FUNCTION_TABLE_PRESENT),
         // (Delay loading, which only these images have, is protected.)
-        (c.guard_tables() && has_delay_loading, 0x3000),
-        (c.guard_cf, 0x4000),
-        (c.guard_longjmp, 0x0001_0000),
-        (c.guard_ehcont, 0x0040_0000),
-        (c.guard_memcpy, 0x0200_0000),
+        (
+            c.guard_tables() && has_delay_loading,
+            flag::PROTECT_DELAYLOAD_IAT | flag::DELAYLOAD_IAT_IN_ITS_OWN_SECTION,
+        ),
+        (c.guard_cf, flag::CF_EXPORT_SUPPRESSION_INFO_PRESENT),
+        (c.guard_longjmp, flag::CF_LONGJUMP_TABLE_PRESENT),
+        (c.guard_ehcont, flag::EH_CONTINUATION_TABLE_PRESENT),
+        (c.guard_memcpy, flag::MEMCPY_PRESENT),
     ] {
         if there {
             f |= flag;

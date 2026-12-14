@@ -282,9 +282,7 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
         // Only the C/C++ compiler's code folds (link.exe keeps an assembler's
         // functions apart, as identical as they are: libvcruntime's
         // __NLG_Dispatch2 and __NLG_Return2; their unwind data still folds).
-        let compiled = object
-            .comp_id
-            .is_none_or(|id| (0x104..=0x109).contains(&(id >> 16)));
+        let compiled = object.comp_id.is_none_or(crate::link_exe::is_c_or_cpp);
         // The sections that define a C++ EH `FuncInfo` (`$cppxdata$`) or a
         // vtable (`??_7`): of associative data, only such sections fold (and
         // let their functions fold). Found when first needed.

@@ -572,10 +572,7 @@ pub(crate) fn find_input(path: &str, lib_paths: &[PathBuf], lib_env: &[PathBuf])
 /// doesn't say it was compiled without `/kernel` (an object of no compiler
 /// that knows the option says nothing).
 fn is_for_kernel(kind: &LoadedKind) -> bool {
-    /// `@feat.00`: the compiler knows of `/kernel`...
-    const KNOWS_KERNEL: u32 = 0x8000_0000;
-    /// ...and was given it.
-    const KERNEL: u32 = 0x4000_0000;
+    use turbonop_coff::object_features::{KERNEL, KNOWS_KERNEL};
     let feat_00 = match kind {
         LoadedKind::Object(object) => object.feat_00,
         LoadedKind::Import(_) => None,
@@ -3962,7 +3959,7 @@ fn referring_function(l: &Linker, file: u32, g: u32) -> Option<String> {
             let f = object
                 .symbols
                 .iter()
-                .filter(|sym| sym.ty & 0xF0 == 0x20)
+                .filter(|sym| turbonop_coff::symbol_type::is_function(sym.ty))
                 .filter_map(|sym| match sym.kind {
                     SymbolKind::Defined { section, value }
                     | SymbolKind::Local { section, value }

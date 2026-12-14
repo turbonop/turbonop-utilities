@@ -34,6 +34,15 @@ pub mod scn {
         | MEM_EXECUTE
         | MEM_READ
         | MEM_WRITE;
+
+    /// Code.
+    pub const CODE: u32 = CNT_CODE | MEM_EXECUTE | MEM_READ;
+
+    /// Data that is only read.
+    pub const READ_ONLY_DATA: u32 = CNT_INITIALIZED_DATA | MEM_READ;
+
+    /// Data that is read and written.
+    pub const DATA: u32 = CNT_INITIALIZED_DATA | MEM_READ | MEM_WRITE;
 }
 
 /// A COMDAT section's selection.
@@ -349,7 +358,8 @@ pub fn with_contents(characteristics: u32) -> u32 {
 
 /// The characteristics LNK4078 doesn't compare: alignment, `LNK_COMDAT`,
 /// `LNK_INFO`, `LNK_REMOVE`.
-pub const SECTION_ATTRIBUTES_IGNORED: u32 = 0x00F0_0000 | 0x1000 | 0x200 | 0x800;
+pub const SECTION_ATTRIBUTES_IGNORED: u32 =
+    scn::ALIGN_MASK | scn::LNK_COMDAT | scn::LNK_INFO | scn::LNK_REMOVE;
 
 /// An object that can't be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -391,9 +401,15 @@ impl BadObject {
 }
 
 impl Object {
-    /// Whether it was compiled with `/guard:cf` (`@feat.00`'s 0x800).
+    /// Whether its `@feat.00` has the bit `feature`
+    /// ([`turbonop_coff::object_features`]).
+    pub fn has_feature(&self, feature: u32) -> bool {
+        self.feat_00.is_some_and(|features| features & feature != 0)
+    }
+
+    /// Whether it was compiled with `/guard:cf`.
     pub fn is_guarded(&self) -> bool {
-        self.feat_00.is_some_and(|x| x & 0x800 != 0)
+        self.has_feature(turbonop_coff::object_features::GUARD_CF)
     }
 
     /// Its symbol table's bytes and its string table's, as they are in the

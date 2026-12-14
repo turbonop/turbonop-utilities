@@ -79,8 +79,8 @@ mod symbols;
 
 pub use coff::Coff;
 pub use definitions::{
-    ComdatSelection, StorageClass, file_characteristics, section_characteristics, symbol_type,
-    weak_search,
+    ComdatSelection, StorageClass, file_characteristics, object_features, section_characteristics,
+    symbol_type, weak_search,
 };
 pub use kind::{BIGOBJ_CLASS_ID, FileKind, LTCG_CLASS_ID, file_kind};
 pub use machine::Machine;

@@ -16,6 +16,7 @@ use crate::ilk::Side;
 use crate::resolve::member_ordinals;
 use std::path::Path;
 
+use turbonop_codeview::types::{TypeIndex, leaf};
 use turbonop_hash::Map;
 
 use crate::layout::{ChunkKind, Layout};
@@ -1376,7 +1377,7 @@ pub fn pch_signature(object: &crate::object::Object) -> Option<u32> {
         while at + 4 <= d.len() {
             let len = usize::from(u16::from_le_bytes([d[at], d[at + 1]]));
             let kind = u16::from_le_bytes([d[at + 2], d[at + 3]]);
-            if kind == 0x0014 && at + 8 <= d.len() {
+            if kind == leaf::LF_ENDPRECOMP && at + 8 <= d.len() {
                 return Some(u32::from_le_bytes([
                     d[at + 4],
                     d[at + 5],
@@ -2214,7 +2215,7 @@ impl turbonop_pdb_write::merge::KnownIndices for KnownTable {
         let (base, delta) = self.parts();
         let v =
             Self::find(base, self.base, hash).or_else(|| Self::find(delta, self.delta, hash))?;
-        Some(0x1000 + (v & 0x7FFF_FFFF))
+        Some(TypeIndex::FIRST_NON_SIMPLE + (v & 0x7FFF_FFFF))
     }
 }
 

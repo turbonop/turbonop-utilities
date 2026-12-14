@@ -17,6 +17,11 @@ pub struct TlsDirectory {
     pub characteristics: u32,
 }
 
+/// The TLS directory's size: four addresses and two 32-bit fields.
+pub const fn directory_size(is_64: bool) -> u32 {
+    4 * (if is_64 { 8 } else { 4 }) + 8
+}
+
 impl<'data> ImageFile<'data> {
     /// The TLS directory.
     pub fn tls(&self) -> Option<TlsDirectory> {
@@ -24,7 +29,7 @@ impl<'data> ImageFile<'data> {
         let is_64 = self.optional_header().is_64();
         let w = if is_64 { 8 } else { 4 };
         let b = self
-            .bytes_at_rva(Rva(dir.virtual_address.get()), 4 * w + 8)
+            .bytes_at_rva(Rva(dir.virtual_address.get()), directory_size(is_64))
             .ok()?;
         let ptr = |i: usize| -> u64 {
             let s = &b[i * w as usize..(i + 1) * w as usize];

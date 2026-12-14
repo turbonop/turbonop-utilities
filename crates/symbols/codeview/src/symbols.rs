@@ -6,6 +6,8 @@ use crate::types::TypeIndex;
 
 /// `COMPILESYM3`'s flags: the language (`iLanguage`) is the low 8 bits.
 pub const COMPILE3_LANGUAGE_MASK: u32 = 0xFF;
+/// Its flag of an export object (`fExp`).
+pub const COMPILE3_EXPORT_OBJECT: u32 = 1 << 19;
 
 /// `DEFRANGESYMSUBFIELDREGISTER`'s `offParent`: the low
 /// `CV_OFFSET_PARENT_LENGTH_LIMIT` bits of its 32-bit field.
@@ -13,6 +15,23 @@ pub const CV_OFFSET_PARENT_LENGTH_LIMIT: u32 = 12;
 /// The mask of `offParent`.
 pub const OFFSET_PARENT_MASK: u32 = (1 << CV_OFFSET_PARENT_LENGTH_LIMIT) - 1;
 use crate::types::{Numeric, read_numeric};
+
+/// What a compiler record (`S_COMPILE2`, `S_COMPILE3`) says the code is for
+/// (`CV_CFL_*`): the CPUs a linker names.
+pub mod cpu {
+    /// The 80386, which every 32-bit x86 image is for.
+    pub const I80386: u16 = 0x03;
+    /// x64.
+    pub const X64: u16 = 0xD0;
+    /// 32-bit ARM, as Windows has it.
+    pub const ARM_NT: u16 = 0xF4;
+    /// ARM64.
+    pub const ARM64: u16 = 0xF6;
+}
+
+/// The language a compiler record gives a linker's own module
+/// (`CV_CFL_LINK`).
+pub const LANGUAGE_LINK: u32 = 7;
 
 /// Symbol record kinds: every kind cvinfo.h's `SYM_ENUM_e` names, and the
 /// later ones LLVM's `CodeViewSymbols.def` adds (`S_FRAMEREG` on).

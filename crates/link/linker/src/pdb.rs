@@ -7,6 +7,7 @@
 
 use crate::diagnostic::{Code, Diagnostic};
 use crate::ilk::{Ilk, kind};
+use crate::link_exe;
 use crate::paths::{full_path, module_key};
 use crate::subsections::Subsections;
 use crate::type_records::{header_signature, kind_of, type_records};
@@ -15,7 +16,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use turbonop_codeview::lines::subsection;
-use turbonop_codeview::types::leaf;
+use turbonop_codeview::symbols::{LANGUAGE_LINK, cpu, kind as symbol_kind};
+use turbonop_codeview::types::{TypeIndex, leaf};
 use turbonop_pdb_write::dbi::ModuleFiles;
 use turbonop_pdb_write::dbi::{Contrib, ModuleInfo, debug_stream};
 /// A public, its name borrowed from the (lasting) inputs where it can be.
@@ -155,9 +157,12 @@ fn object_debug(
     }
 }
 
+/// The module number of what is in none.
+const NO_MODULE: u16 = u16::MAX;
+
 /// The most modules a PDB can have: each is known by a 16-bit number, and
 /// its stream by another, beside the PDB's other streams (under 32).
-const MOST_MODULES: usize = 0xFFFF - 32;
+const MOST_MODULES: usize = NO_MODULE as usize - 32;
 
 /// LNK1318, if `count` modules are more than a PDB can have.
 fn too_many_modules(count: usize) -> Option<Diagnostic> {
@@ -268,8 +273,6 @@ enum ModuleStreamDone {
 /// The name an object was compiled to, as it says itself (its
 /// `S_OBJNAME`'s: the first of its symbol records).
 fn compiled_as(object: &crate::object::Object) -> Option<&'static [u8]> {
-    /// `S_OBJNAME`: its length, kind and signature, then its name.
-    const OBJNAME: u16 = 0x1101;
     object
         .sections
         .iter()
@@ -282,7 +285,7 @@ fn compiled_as(object: &crate::object::Object) -> Option<&'static [u8]> {
             let len = usize::from(u16::from_le_bytes(*records.first_chunk()?));
             let record = records.get(..2 + len).filter(|r| r.len() >= 8)?;
             let name = &record[8..];
-            (kind_of(record) == OBJNAME)
+            (kind_of(record) == symbol_kind::S_OBJNAME)
                 .then(|| &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())])
         })
 }
@@ -676,7 +679,7 @@ impl<'a> TypeLookups<'a> {
         let func_types: Vec<u32> = turbonop_par::map(&merged.ids.offsets, 1 << 14, |&o| {
             let r = &merged.ids.records[o as usize..];
             let kind = u16::from_le_bytes([r[2], r[3]]);
-            if matches!(kind, 0x1601 | 0x1602) && r.len() >= 12 {
+            if matches!(kind, leaf::LF_FUNC_ID | leaf::LF_MFUNC_ID) && r.len() >= 12 {
                 u32::from_le_bytes([r[8], r[9], r[10], r[11]])
             } else {
                 0
@@ -694,7 +697,7 @@ impl<'a> TypeLookups<'a> {
 
     /// Id `id`'s function type (0 if none).
     fn func_type(&self, id: u32) -> u32 {
-        let Some(i) = id.checked_sub(0x1000) else {
+        let Some(i) = id.checked_sub(TypeIndex::FIRST_NON_SIMPLE) else {
             return 0;
         };
         match i.checked_sub(self.known[1]) {
@@ -704,9 +707,11 @@ impl<'a> TypeLookups<'a> {
                 .as_ref()
                 .and_then(|s| {
                     s.with_record(turbonop_codeview::types::TypeIndex(id), |r| {
-                        (matches!(r.kind, 0x1601 | 0x1602) && r.data.len() >= 8).then(|| {
-                            u32::from_le_bytes([r.data[4], r.data[5], r.data[6], r.data[7]])
-                        })
+                        (matches!(r.kind, leaf::LF_FUNC_ID | leaf::LF_MFUNC_ID)
+                            && r.data.len() >= 8)
+                            .then(|| {
+                                u32::from_le_bytes([r.data[4], r.data[5], r.data[6], r.data[7]])
+                            })
                     })
                 })
                 .flatten()
@@ -718,11 +723,11 @@ impl<'a> TypeLookups<'a> {
     /// (`typedef enum X X`) aren't globals in link.exe's PDBs (the type has
     /// the name).
     fn wanted(&self, g: &[u8]) -> bool {
-        if g.len() < 12 || u16::from_le_bytes([g[2], g[3]]) != 0x1108 {
+        if g.len() < 12 || u16::from_le_bytes([g[2], g[3]]) != symbol_kind::S_UDT {
             return true;
         }
         let ti = u32::from_le_bytes([g[4], g[5], g[6], g[7]]);
-        let Some(i) = ti.checked_sub(0x1000) else {
+        let Some(i) = ti.checked_sub(TypeIndex::FIRST_NON_SIMPLE) else {
             return true;
         };
         // (A known type: the last PDB's record, whole.)
@@ -1128,13 +1133,13 @@ impl ObjectDebug {
 /// The linker's `S_COMPILE3`, for the CodeView CPU `cpu` (CV_CFL_*).
 fn compile3(link: &mut ModuleStream, cpu: u16) {
     let mut c = Vec::new();
-    c.extend_from_slice(&7u32.to_le_bytes()); // language: link
+    c.extend_from_slice(&LANGUAGE_LINK.to_le_bytes());
     c.extend_from_slice(&cpu.to_le_bytes());
-    for v in [0u16, 0, 0, 0, 14, 52, 0, 0] {
+    for v in [0, 0, 0, 0, link_exe::MAJOR, link_exe::MINOR, 0, 0] {
         c.extend_from_slice(&v.to_le_bytes());
     }
     c.extend_from_slice(b"turbonop-link\0");
-    link.add_record(0x113C, &c); // S_COMPILE3
+    link.add_record(symbol_kind::S_COMPILE3, &c);
 }
 
 /// `S_OBJNAME`: an object's name, no signature.
@@ -1142,7 +1147,7 @@ fn objname(link: &mut ModuleStream, name: &[u8]) {
     let mut b = 0u32.to_le_bytes().to_vec();
     b.extend_from_slice(name);
     b.push(0);
-    link.add_record(0x1101, &b); // S_OBJNAME
+    link.add_record(symbol_kind::S_OBJNAME, &b);
 }
 
 /// The module of the export object (the `.exp`), which link.exe links into
@@ -1231,16 +1236,6 @@ fn options_given(words: &[String]) -> String {
     out
 }
 
-/// The CodeView CPU (CV_CFL_*) for a COFF machine.
-fn codeview_cpu(machine: u16) -> u16 {
-    match machine {
-        0x14C => 0x03,
-        0x1C4 => 0xF4,
-        0x8664 => 0xD0,
-        _ => 0xF6,
-    }
-}
-
 /// An imported function's name in its thunk's record, as link.exe gives it:
 /// of `symbol`'s decorated name, the name alone (`N::f` for a C++ name, `f`
 /// for x86's `_f@4`).
@@ -1282,8 +1277,13 @@ fn thunk_symbols(
     b.push(0); // ordinal: none
     b.extend_from_slice(name);
     b.push(0);
-    s.add_symbols(&record(0x1102, &b), &|t, _| t, &|t| t, module);
-    s.add_symbols(&record(0x0006, &[]), &|t, _| t, &|t| t, module);
+    s.add_symbols(
+        &record(symbol_kind::S_THUNK32, &b),
+        &|t, _| t,
+        &|t| t,
+        module,
+    );
+    s.add_symbols(&record(symbol_kind::S_END, &[]), &|t, _| t, &|t| t, module);
 }
 
 /// A whole symbol record of `kind` and `body` (as a subsection holds it),
@@ -2114,7 +2114,7 @@ fn index_refs(
                         continue;
                     };
                     let ti = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                    if ti < 0x1000 {
+                    if ti < TypeIndex::FIRST_NON_SIMPLE {
                         continue;
                     }
                     found(map.map(ti, r.id), r.id);
@@ -2127,7 +2127,7 @@ fn index_refs(
             let mut at = 4usize;
             while at + 12 <= data.len() {
                 let ti = u32::from_le_bytes(data[at..at + 4].try_into().expect("4"));
-                if ti >= 0x1000 {
+                if ti >= TypeIndex::FIRST_NON_SIMPLE {
                     found(map.map(ti, true), true);
                 }
                 at += 12;
@@ -2290,7 +2290,9 @@ fn set_module(globals: &mut [u8], m: u16) {
         }
         let kind = u16::from_le_bytes([globals[at + 2], globals[at + 3]]);
         // (Kind, then the name's checksum, the symbol's offset, the module.)
-        if matches!(kind, 0x1125..=0x1127) && at + 14 <= globals.len() {
+        if matches!(kind, symbol_kind::S_PROCREF..=symbol_kind::S_LPROCREF)
+            && at + 14 <= globals.len()
+        {
             globals[at + 12..at + 14].copy_from_slice(&(m + 1).to_le_bytes());
         }
         at += 2 + len;
@@ -2320,7 +2322,7 @@ pub fn public_flags(ty: u16) -> u32 {
 
 /// Whether a symbol's type is a function's.
 fn is_function_type(ty: u16) -> bool {
-    ty & 0xF0 == 0x20
+    turbonop_coff::symbol_type::is_function(ty)
 }
 
 fn function_flag(function: bool) -> u32 {
@@ -3370,7 +3372,7 @@ pub fn build(
     }
     order.extend((0..dlls).filter(|&d| !listed[d]));
     // (Those made here in that order too.)
-    let mut dll_module = vec![0xFFFFu16; dlls];
+    let mut dll_module = vec![NO_MODULE; dlls];
     let mut made = 0usize;
     for &d in &order {
         dll_module[d] = match piece(d, 0).and_then(|f| module_of[f]) {
@@ -3434,11 +3436,7 @@ pub fn build(
         )
     };
     // The CodeView CPU (CV_CFL_*), not the image's machine.
-    let cpu: u16 = match r.config.machine.unwrap_or(crate::config::Machine::X64) {
-        crate::config::Machine::X86 => 0x03,
-        crate::config::Machine::X64 => 0xD0,
-        crate::config::Machine::Arm64 => 0xF6,
-    };
+    let cpu = link_exe::codeview_cpu(r.config.target_machine().coff());
     let compile3 = |link: &mut ModuleStream| compile3(link, cpu);
     let library_path = |f: &u32| {
         let n = &r.files[*f as usize].name;
@@ -3483,7 +3481,7 @@ pub fn build(
                 let size = u16::try_from(chunk.size).unwrap_or(0);
                 thunk_symbols(&mut s, place, size, name, module);
             };
-            let name = thunk_name(import.symbol, cpu == 0x03);
+            let name = thunk_name(import.symbol, cpu == cpu::I80386);
             let own = l.thunk_chunks.get(f);
             // (A delay-loaded one's: its way to its DLL's tail merge too,
             // and that, if it's the DLL's first. x86's in another order.)
@@ -3497,7 +3495,7 @@ pub fn build(
             }
             let load_name = [b"__imp_load_", &name[..]].concat();
             let tail_name = crate::layout::tail_merge_name(import.dll);
-            if cpu == 0x03 {
+            if cpu == cpu::I80386 {
                 thunk(load, &load_name);
                 thunk(own, &name);
                 thunk(tail, &tail_name);
@@ -3559,9 +3557,9 @@ pub fn build(
     // (A table of pointers': initialized data, read and written, aligned to
     // one.)
     let pointers = if l.pointer == 8 {
-        0xC040_0040
+        scn::DATA | scn::aligned(8)
     } else {
-        0xC030_0040
+        scn::DATA | scn::aligned(4)
     };
     let module_or = |f: Option<usize>, or: u16| f.and_then(|f| module_of[f]).unwrap_or(or);
     // (A delay-loaded DLL's pieces: its first import loaded's module's.)
@@ -3624,7 +3622,7 @@ pub fn build(
                     pieces.push((
                         0,
                         chunk.size,
-                        module_of_section(f, s).unwrap_or(0xFFFF),
+                        module_of_section(f, s).unwrap_or(NO_MODULE),
                         aligned(object.sections[s as usize].characteristics, chunk.align),
                     ));
                 }
@@ -3668,7 +3666,7 @@ pub fn build(
                             l.pointer * crate::n32(k),
                             l.pointer,
                             import_module(f),
-                            pointers | 0x1000,
+                            pointers | scn::LNK_COMDAT,
                         ));
                     }
                     let thunk = piece(d, 1);
@@ -3680,7 +3678,7 @@ pub fn build(
                     pieces.push((
                         l.pointer * crate::n32(count),
                         l.pointer,
-                        module_or(thunk, dll_module.get(d).copied().unwrap_or(0xFFFF)),
+                        module_or(thunk, dll_module.get(d).copied().unwrap_or(NO_MODULE)),
                         object_chars(thunk, name, pointers),
                     ));
                 }
@@ -3691,7 +3689,7 @@ pub fn build(
                             crate::n32(20 * slot),
                             20,
                             dll_module[d],
-                            object_chars(piece(d, 0), b".idata$2", 0xC030_0040),
+                            object_chars(piece(d, 0), b".idata$2", scn::DATA | scn::aligned(4)),
                         ));
                     }
                 }
@@ -3699,7 +3697,7 @@ pub fn build(
                     0,
                     20,
                     module_or(null_descriptor, crate::n16(linker_module)),
-                    object_chars(null_descriptor, b".idata$3", 0xC030_0040),
+                    object_chars(null_descriptor, b".idata$3", scn::DATA | scn::aligned(4)),
                 )),
                 ChunkKind::ImportNames => {
                     for (d, dll) in l.dlls.iter().enumerate() {
@@ -3728,7 +3726,7 @@ pub fn build(
                                 at,
                                 name.map_or(padded, |s| s.size.min(padded)),
                                 dll_module[d],
-                                object_chars(piece(d, 0), b".idata$6", 0xC020_0040),
+                                object_chars(piece(d, 0), b".idata$6", scn::DATA | scn::aligned(2)),
                             ));
                         }
                     }
@@ -3881,7 +3879,7 @@ pub fn build(
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
         linker.add_record(
-            0x113D, // S_ENVBLOCK
+            symbol_kind::S_ENVBLOCK,
             &environment_block(
                 &[
                     ("cwd", &cwd),
@@ -3894,7 +3892,7 @@ pub fn build(
         let groups = image.coff_groups_and_empty();
         for (i, sec) in l.sections.iter().enumerate() {
             let seg = u16::try_from(i + 1).unwrap_or(u16::MAX);
-            linker.add_record(0x1136, &section_record(seg, sec));
+            linker.add_record(symbol_kind::S_SECTION, &section_record(seg, sec));
             for &(start, size, name) in &groups {
                 if start < sec.rva || start >= sec.rva + sec.virtual_size {
                     continue;
@@ -3913,7 +3911,7 @@ pub fn build(
                 b.extend_from_slice(&seg.to_le_bytes());
                 b.extend_from_slice(name);
                 b.push(0);
-                linker.add_record(0x1137, &b); // S_COFFGROUP
+                linker.add_record(symbol_kind::S_COFFGROUP, &b);
             }
         }
     }
@@ -4592,13 +4590,13 @@ fn gsi_state_of(
 
 /// An import thunk's section's characteristics, in its contribution: a
 /// COMDAT of code, on a byte.
-const THUNK_CHARACTERISTICS: u32 = 0x6010_1020;
+const THUNK_CHARACTERISTICS: u32 = scn::CODE | scn::LNK_COMDAT | scn::aligned(1);
 
 /// An import's hint/name entry's: a COMDAT of data, on 2 bytes.
-const IMPORT_NAME_CHARACTERISTICS: u32 = 0xC020_1040;
+const IMPORT_NAME_CHARACTERISTICS: u32 = scn::DATA | scn::LNK_COMDAT | scn::aligned(2);
 
 /// A delay-loaded DLL's name's characteristics in its contribution.
-const DELAY_NAME_CHARACTERISTICS: u32 = 0x4000_1040;
+const DELAY_NAME_CHARACTERISTICS: u32 = scn::READ_ONLY_DATA | scn::LNK_COMDAT;
 
 /// `characteristics` with the alignment a piece was placed at: a guarded
 /// function's is raised to 16.
@@ -4685,7 +4683,7 @@ pub fn build_patch(
         // (Through `map`: a user of a header merged once has the header's
         // indices in its prefix.)
         let now: Vec<u32> = (0..crate::n32(count))
-            .map(|i| map.map(0x1000 + i, false))
+            .map(|i| map.map(TypeIndex::FIRST_NON_SIMPLE + i, false))
             .collect();
         let now = &now[..];
         let was = pch_now.entry(key).or_default();
@@ -4936,7 +4934,7 @@ pub fn build_patch(
     let mut grown: Vec<usize> = import_modules.clone();
     grown.sort_unstable();
     grown.dedup();
-    let cpu = codeview_cpu(machine);
+    let cpu = link_exe::codeview_cpu(turbonop_coff::Machine(machine));
     for i in grown {
         let om = &dbi.modules()[i];
         let m = crate::n16(i);
@@ -5187,7 +5185,7 @@ pub fn build_patch(
             c.module = lower(c.module);
         }
         for (info, _) in &mut modules {
-            if info.first.module != 0xFFFF {
+            if info.first.module != NO_MODULE {
                 info.first.module = lower(info.first.module);
             }
         }

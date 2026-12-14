@@ -19,6 +19,7 @@
 //! `-GA` or `-GD`, and `-ThrowingNew`; no incremental LTCG, no PGO.
 
 use crate::diagnostic::{Code, Diagnostic};
+use crate::object::scn;
 use std::path::{Path, PathBuf};
 
 use turbonop_hash::{Map, Set};
@@ -275,7 +276,7 @@ fn order_code(coff: &mut [u8], code_order: &[u32]) -> Vec<usize> {
     let key_of = |s: usize| ordered.get(s).copied().flatten();
     // (Only code moves: link.exe keeps the back end's order for data, across
     // the whole generated object.)
-    let is_code = |s: usize| u32_at(coff, headers_at + 40 * (s - 1) + 36) & 0x20 != 0;
+    let is_code = |s: usize| u32_at(coff, headers_at + 40 * (s - 1) + 36) & scn::CNT_CODE != 0;
     let keys: Vec<Option<usize>> = (0..=nsec)
         .map(|s| {
             let owner = if parent[s] != 0 && parent[s] != s {
@@ -851,15 +852,15 @@ pub fn stand_in(object: &crate::c2::IlObject) -> Option<Vec<u8>> {
         b".drectve",
         u32::try_from(object.directives.len()).ok()?,
         u32::try_from(headers_size).ok()?,
-        0x0010_0A00,
+        scn::LNK_INFO | scn::LNK_REMOVE | scn::aligned(1),
         &mut headers,
     );
     for (k, d) in defs.iter().enumerate() {
         let section = crate::n32(k + 2);
         let chars = if d.comdat.is_some() {
-            0x6050_1020
+            scn::CODE | scn::LNK_COMDAT | scn::aligned(16)
         } else {
-            0x6050_0020
+            scn::CODE | scn::aligned(16)
         };
         header(b".text$mn", 0, 0, chars, &mut headers);
         if let Some(selection) = d.comdat {

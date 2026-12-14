@@ -19,9 +19,15 @@
 
 use crate::config::Export;
 use crate::exports::Directory;
+use crate::link_exe;
+use crate::object::scn;
+use turbonop_codeview::lines::subsection;
+use turbonop_codeview::symbols::{COMPILE3_EXPORT_OBJECT, LANGUAGE_LINK, kind};
+use turbonop_coff::{file_characteristics, object_features};
 
-/// link.exe 14.52.37029's export object's `@comp.id` (product 0x100).
-const COMP_ID: u32 = crate::rich::EXPORT_COMP_ID;
+/// Its `@feat.00`: control flow guard's, and a bit every compiler's object
+/// has.
+const FEATURES: u32 = object_features::GUARD_CF | 0x10;
 
 /// What the `.exp` needs besides the directory.
 pub struct Inputs<'a> {
@@ -140,7 +146,6 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
     // (More than a section's header can count: a first one counts them all,
     // itself too.)
     const MOST: usize = 0xFFFF;
-    const NRELOC_OVFL: u32 = 0x0100_0000;
     let overflow = relocations.len() >= MOST;
     let relocation_count = relocations.len() + usize::from(overflow);
 
@@ -183,8 +188,14 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
         symbols.push(class);
         symbols.push(0);
     };
-    symbol(&mut symbols, name8("@comp.id"), COMP_ID, -1, 3);
-    symbol(&mut symbols, name8("@feat.00"), 0x810, -1, 3);
+    symbol(
+        &mut symbols,
+        name8("@comp.id"),
+        link_exe::EXPORT_COMP_ID,
+        -1,
+        3,
+    );
+    symbol(&mut symbols, name8("@feat.00"), FEATURES, -1, 3);
     symbol(&mut symbols, name8(".edata"), 0, 1, 3);
     symbol(&mut symbols, name8(".debug$S"), 0, 2, 3);
     for &n in &local_names {
@@ -211,7 +222,7 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
     out.extend_from_slice(&[0; 2]);
     // (x86's: IMAGE_FILE_32BIT_MACHINE, as link.exe's.)
     let characteristics: u16 = if x.machine == turbonop_coff::Machine::I386 {
-        0x100
+        file_characteristics::MACHINE_32BIT
     } else {
         0
     };
@@ -240,7 +251,7 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
         edata_at,
         relocations_at,
         relocation_count,
-        0x4000_0040 | if overflow { NRELOC_OVFL } else { 0 },
+        scn::READ_ONLY_DATA | if overflow { scn::LNK_NRELOC_OVFL } else { 0 },
     );
     header(
         &mut out,
@@ -249,7 +260,7 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
         debug_at,
         0,
         0,
-        0x4210_0040,
+        scn::READ_ONLY_DATA | scn::MEM_DISCARDABLE | scn::aligned(1),
     );
     if let Some(d) = &drectve {
         header(
@@ -259,7 +270,7 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
             drectve_at,
             0,
             0,
-            0x0000_0200,
+            scn::LNK_INFO,
         );
     }
     out.extend_from_slice(&edata);
@@ -325,7 +336,7 @@ impl DebugInformation {
         }
         let mut out = 4u32.to_le_bytes().to_vec();
         // (Each subsection on 4 bytes; nothing after the last.)
-        let subsection = |out: &mut Vec<u8>, kind: u32, body: &[u8]| {
+        let add = |out: &mut Vec<u8>, kind: u32, body: &[u8]| {
             while !out.len().is_multiple_of(4) {
                 out.push(0);
             }
@@ -333,14 +344,14 @@ impl DebugInformation {
             out.extend_from_slice(&crate::n32(body.len()).to_le_bytes());
             out.extend_from_slice(body);
         };
-        subsection(&mut out, 0xF1, &symbols);
+        add(&mut out, subsection::DEBUG_S_SYMBOLS, &symbols);
         if let Some((path, hash)) = &self.def {
             // (The name's offset in the strings.)
-            subsection(&mut out, 0xF4, &checksum(1, hash));
+            add(&mut out, subsection::DEBUG_S_FILECHKSMS, &checksum(1, hash));
             let mut b = vec![0u8];
             b.extend_from_slice(path.as_bytes());
             b.push(0);
-            subsection(&mut out, 0xF3, &b);
+            add(&mut out, subsection::DEBUG_S_STRINGTABLE, &b);
         }
         out
     }
@@ -365,21 +376,19 @@ pub fn debug_information(dir: &Directory, x: &Inputs<'_>) -> DebugInformation {
     let mut b = 0u32.to_le_bytes().to_vec();
     b.extend_from_slice(x.path.display().to_string().as_bytes());
     b.push(0);
-    record(0x1101, &b);
+    record(kind::S_OBJNAME, &b);
     // S_COMPILE3: LINK, the machine, version 0.0.0.0 / 14.52.37029.0.
-    let mut b = vec![0x07, 0x00, 0x08, 0x00];
-    // (CodeView's CPU, `CV_CFL_*`.)
-    let cv_machine: u16 = match x.machine {
-        turbonop_coff::Machine::I386 => 0x03,
-        turbonop_coff::Machine::ARM64 => 0xF6,
-        _ => 0xD0,
-    };
-    b.extend_from_slice(&cv_machine.to_le_bytes());
-    for v in [0u16, 0, 0, 0, 14, 52, 37029, 0] {
+    // (Its flag: an export object.)
+    let mut b = (LANGUAGE_LINK | COMPILE3_EXPORT_OBJECT)
+        .to_le_bytes()
+        .to_vec();
+    b.extend_from_slice(&link_exe::codeview_cpu(x.machine).to_le_bytes());
+    let (major, minor, build) = (link_exe::MAJOR, link_exe::MINOR, link_exe::BUILD);
+    for v in [0, 0, 0, 0, major, minor, build, 0] {
         b.extend_from_slice(&v.to_le_bytes());
     }
     b.extend_from_slice(b"Microsoft (R) LINK\0");
-    record(0x113C, &b);
+    record(kind::S_COMPILE3, &b);
     // S_ENVBLOCK: the directory and the linker.
     let mut b = vec![0u8];
     for (k, v) in [("cwd", x.cwd), ("exe", x.exe)] {
@@ -389,7 +398,7 @@ pub fn debug_information(dir: &Directory, x: &Inputs<'_>) -> DebugInformation {
         b.push(0);
     }
     b.push(0);
-    record(0x113D, &b);
+    record(kind::S_ENVBLOCK, &b);
     // S_EXPORT per export, by name (not EXPORTAS's): ordinal, flags, the symbol.
     for i in by_own_name(&dir.exports) {
         let e = &dir.exports[i];
@@ -423,7 +432,7 @@ pub fn debug_information(dir: &Directory, x: &Inputs<'_>) -> DebugInformation {
         b.extend_from_slice(&flags.to_le_bytes());
         b.extend_from_slice(name.as_bytes());
         b.push(0);
-        record(0x1138, &b);
+        record(kind::S_EXPORT, &b);
     }
     let def = x.def.map(|(path, contents)| {
         use sha2::Digest;

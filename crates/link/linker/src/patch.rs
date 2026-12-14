@@ -7,13 +7,19 @@
 use crate::diagnostic::Diagnostic;
 use crate::identity::stable_id;
 use crate::ilk::{Ilk, kind};
+use crate::image_headers::{ImageHeaders, PE_OFFSET_AT, headers_size};
 use crate::incremental::{Place, State, SymbolTable};
 use crate::layout::Target;
 use crate::object::{Object, SymbolKind, scn};
 use crate::options::LinkOption;
 use crate::write::Relocator;
+use std::mem::{offset_of, size_of};
 use std::sync::Arc;
 use turbonop_coff::relocation::amd64;
+use turbonop_pe_image::exports::ExportDirectory;
+use turbonop_pe_image::imports::{DelayLoadDescriptor, ImportDescriptor};
+use turbonop_pe_image::raw::DebugDirectory;
+use turbonop_pe_image::{debug_type, directory, dll_characteristics};
 
 /// What a patch writes against: the last link's state and symbol table.
 pub struct Patcher<'a> {
@@ -491,15 +497,8 @@ fn import_dlls(
     use crate::identity::stable_id;
     let b = std::fs::read(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let bad = || "the last image's imports aren't read".to_owned();
-    let u16_at = |at: usize| b.get(at..at + 2).map(|x| u16::from_le_bytes([x[0], x[1]]));
-    let u32_at = |at: usize| {
-        b.get(at..at + 4)
-            .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))
-    };
-    let u64_at = |at: usize| {
-        b.get(at..at + 8)
-            .map(|x| u64::from_le_bytes(x.try_into().unwrap_or([0; 8])))
-    };
+    let u32_at = |at: usize| crate::image_headers::u32_at(&b, at);
+    let u64_at = |at: usize| crate::image_headers::u64_at(&b, at);
     // (An RVA's place in the file.)
     let at = |rva: u32| -> Option<usize> {
         let s = last
@@ -513,10 +512,8 @@ fn import_dlls(
         let rest = b.get(o..)?;
         Some(&rest[..rest.iter().position(|&c| c == 0)?])
     };
-    let pe = u32_at(0x3C).ok_or_else(bad)? as usize;
-    let opt = pe + 24;
-    let is64 = u16_at(opt).ok_or_else(bad)? == 0x20B;
-    let dirs = opt + if is64 { 112 } else { 96 };
+    let headers = ImageHeaders::of(&b).ok_or_else(bad)?;
+    let is64 = headers.is_64;
     // (A lookup table's names, at `rva`.)
     let names = |rva: u32| -> Option<Vec<crate::identity::Id>> {
         let mut out = Vec::new();
@@ -543,17 +540,30 @@ fn import_dlls(
         Some(out)
     };
     let mut dlls = Vec::new();
-    // (Import descriptors: 20 bytes, the lookup table's RVA first; delay
-    // ones: 32, its at 16.)
-    for (dir, size, lookup) in [(1usize, 20usize, 0usize), (13, 32, 16)] {
-        let rva = u32_at(dirs + 8 * dir).ok_or_else(bad)?;
+    // (Each kind's descriptors: their size, and where the lookup table's RVA
+    // and the DLL's name's are.)
+    for (directory, size, lookup, dll_name) in [
+        (
+            directory::IMPORT,
+            size_of::<ImportDescriptor>(),
+            offset_of!(ImportDescriptor, import_name_table),
+            offset_of!(ImportDescriptor, name),
+        ),
+        (
+            directory::DELAY_IMPORT,
+            size_of::<DelayLoadDescriptor>(),
+            offset_of!(DelayLoadDescriptor, import_name_table),
+            offset_of!(DelayLoadDescriptor, dll_name),
+        ),
+    ] {
+        let rva = u32_at(headers.directory(directory)).ok_or_else(bad)?;
         if rva == 0 {
             continue;
         }
         let mut o = at(rva).ok_or_else(bad)?;
         loop {
             let table = u32_at(o + lookup).ok_or_else(bad)?;
-            let name = u32_at(o + if dir == 1 { 12 } else { 4 }).ok_or_else(bad)?;
+            let name = u32_at(o + dll_name).ok_or_else(bad)?;
             if table == 0 && name == 0 {
                 break;
             }
@@ -737,15 +747,8 @@ fn import_room(
 ) -> Result<(Vec<ImportTables>, (u32, u32)), String> {
     let b = std::fs::read(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let bad = || "the last image's imports aren't read".to_owned();
-    let u16_at = |at: usize| b.get(at..at + 2).map(|x| u16::from_le_bytes([x[0], x[1]]));
-    let u32_at = |at: usize| {
-        b.get(at..at + 4)
-            .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))
-    };
-    let u64_at = |at: usize| {
-        b.get(at..at + 8)
-            .map(|x| u64::from_le_bytes(x.try_into().unwrap_or([0; 8])))
-    };
+    let u32_at = |at: usize| crate::image_headers::u32_at(&b, at);
+    let u64_at = |at: usize| crate::image_headers::u64_at(&b, at);
     let section_of = |rva: u32| {
         last.sections
             .iter()
@@ -761,22 +764,20 @@ fn import_room(
         let n = b.get(o..)?.iter().position(|&c| c == 0)?;
         Some((rva + crate::n32(n) + 2) & !1)
     };
-    let pe = u32_at(0x3C).ok_or_else(bad)? as usize;
-    let opt = pe + 24;
-    if u16_at(opt).ok_or_else(bad)? != 0x20B {
+    let headers = ImageHeaders::of(&b).ok_or_else(bad)?;
+    if !headers.is_64 {
         return Err("imports added to a 32-bit image".to_owned());
     }
-    let dirs = opt + 112;
-    let dir = u32_at(dirs + 8).ok_or_else(bad)?;
+    let dir = u32_at(headers.directory(directory::IMPORT)).ok_or_else(bad)?;
     let mut o = at(dir).ok_or_else(bad)?;
     let mut tables: Vec<ImportTables> = Vec::new();
     let mut names_start = u32::MAX;
     let mut names_end = 0u32;
     loop {
         let (lookup, name, addresses) = (
-            u32_at(o).ok_or_else(bad)?,
-            u32_at(o + 12).ok_or_else(bad)?,
-            u32_at(o + 16).ok_or_else(bad)?,
+            u32_at(o + offset_of!(ImportDescriptor, import_name_table)).ok_or_else(bad)?,
+            u32_at(o + offset_of!(ImportDescriptor, name)).ok_or_else(bad)?,
+            u32_at(o + offset_of!(ImportDescriptor, import_address_table)).ok_or_else(bad)?,
         );
         if lookup == 0 && name == 0 {
             break;
@@ -811,7 +812,7 @@ fn import_room(
             entries,
             slots: 0,
         });
-        o += 20;
+        o += size_of::<ImportDescriptor>();
     }
     // (Each table's slots: as far as the next table, or the names.)
     let mut starts: Vec<u32> = tables
@@ -989,7 +990,7 @@ fn added_object_counts(
         if imports > 0 {
             entries
                 .iter_mut()
-                .find(|e| e.0 == crate::rich::IMPORT)
+                .find(|e| e.0 == crate::link_exe::IMPORT_COMP_ID)
                 .ok_or("the Rich header counts no imports")?
                 .1 += imports;
         }
@@ -1125,6 +1126,38 @@ fn removal_analysis(
     })
 }
 
+/// The start of the last image (`image`), with all its headers, and where
+/// they are.
+fn read_headers(image: &mut std::fs::File) -> Result<(Vec<u8>, ImageHeaders), String> {
+    use std::io::{Read as _, Seek, SeekFrom};
+    let mut read = |len: usize| -> Result<Vec<u8>, String> {
+        let mut head = Vec::with_capacity(len);
+        image.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+        (&mut *image)
+            .take(len as u64)
+            .read_to_end(&mut head)
+            .map_err(|e| e.to_string())?;
+        Ok(head)
+    };
+    let unreadable = "the last image's headers aren't readable";
+    let mut head = read(crate::config::PAGE as usize)?;
+    let mut headers = ImageHeaders::of(&head).ok_or(unreadable)?;
+    if headers.end() > head.len() {
+        head = read(headers.end())?;
+        headers = ImageHeaders::of(&head).ok_or(unreadable)?;
+    }
+    if headers.end() > head.len() {
+        return Err(unreadable.to_owned());
+    }
+    Ok((head, headers))
+}
+
+/// The debug directory `bytes`' entries.
+fn debug_entries_of(bytes: &[u8]) -> &[DebugDirectory] {
+    turbonop_core::slice_from_bytes(bytes, bytes.len() / size_of::<DebugDirectory>())
+        .unwrap_or_default()
+}
+
 /// An edit of the Rich header's entries (the linker's aside), given the
 /// object's compiler.
 type RichEdit<'a> = dyn Fn(&mut Vec<(u32, u32)>, u32) -> Result<(), String> + 'a;
@@ -1145,29 +1178,26 @@ fn recounted(
 ) -> Result<Vec<(usize, Vec<u8>)>, String> {
     use crate::rich;
     use std::io::{Read as _, Seek, SeekFrom};
-    let mut head = vec![0u8; 0x1000];
-    image
-        .seek(SeekFrom::Start(0))
-        .and_then(|_| image.read_exact(&mut head))
-        .map_err(|e| e.to_string())?;
-    let u16_at = |b: &[u8], at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
+    let (head, headers) = read_headers(image)?;
     let u32_at = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().expect("4"));
-    let pe = u32_at(&head, 0x3C) as usize;
-    if pe < 0x80 + 0x18 || pe + 0x200 > head.len() {
+    let pe = headers.pe;
+    let stub = rich::STUB as usize;
+    if pe < rich::pe_offset(rich::STUB, 0, 0) as usize {
         return Err("its Rich header isn't the link's".to_owned());
     }
     // (A `/STUB`'s: a full link counts it.)
     let dos = crate::dos_stub::dos_header();
-    if head[..0x3C] != dos[..0x3C] || head[0x40..0x80] != dos[0x40..] {
+    let after = PE_OFFSET_AT + 4;
+    if head[..PE_OFFSET_AT] != dos[..PE_OFFSET_AT] || head[after..stub] != dos[after..] {
         return Err("its stub isn't link.exe's".to_owned());
     }
     // (The Rich header: "Rich" and the key, after the entries.)
-    let rich_at = (0x80..pe - 4)
+    let rich_at = (stub..pe - 4)
         .step_by(4)
         .find(|&at| &head[at..at + 4] == b"Rich")
         .ok_or("no Rich header")?;
     let key = u32_at(&head, rich_at + 4);
-    let mut entries: Vec<(u32, u32)> = (0x80 + 16..rich_at)
+    let mut entries: Vec<(u32, u32)> = (stub + 16..rich_at)
         .step_by(8)
         .map(|at| (u32_at(&head, at) ^ key, u32_at(&head, at + 4) ^ key))
         .collect();
@@ -1175,9 +1205,11 @@ fn recounted(
     if entries.iter().any(|e| {
         matches!(
             e.0,
-            rich::CVTRES_COMP_ID | rich::EXPORT_COMP_ID | rich::MERGED_RES_COMP_ID
+            crate::link_exe::CVTRES_COMP_ID
+                | crate::link_exe::EXPORT_COMP_ID
+                | crate::link_exe::MERGED_RES_COMP_ID
         )
-    }) || entries.last().map(|e| e.0) != Some(rich::LINKER_COMP_ID)
+    }) || entries.last().map(|e| e.0) != Some(crate::link_exe::LINKER_COMP_ID)
     {
         return Err("its Rich header counts resources or exports".to_owned());
     }
@@ -1186,10 +1218,8 @@ fn recounted(
     edit(&mut entries, id)?;
     entries.push(linker);
     let key_now = rich::key(&crate::dos_stub::dos_header(), &entries);
-    let opt = pe + 24;
-    let is64 = u16_at(&head, opt) == 0x20B;
-    let sections = usize::from(u16_at(&head, pe + 6));
-    let file_align = u32_at(&head, opt + 36);
+    let sections = headers.sections;
+    let file_align = u32_at(&head, headers.file_alignment());
     // (Other padding, as the key now has it: the PE header and the section
     // headers moved after it, if they still fit before the first section.)
     let padding_now = rich::padding(
@@ -1197,12 +1227,11 @@ fn recounted(
         rich::STUB,
         entries.len(),
         sections,
-        is64,
+        headers.is_64,
         file_align,
     );
     if padding_now != padding_was {
-        let optional = usize::from(u16_at(&head, pe + 20));
-        let end = rich_at + 8 + 8 * padding_now as usize + 24 + optional + 40 * sections;
+        let end = rich_at + 8 + 8 * padding_now as usize + headers_size(headers.is_64, sections);
         let first = patcher
             .last
             .sections
@@ -1216,12 +1245,14 @@ fn recounted(
         }
         patcher.rich_padding.set(Some(padding_now));
     }
-    let mut rich_bytes = vec![0u8; rich_at + 8 - 0x80];
+    let mut rich_bytes = vec![0u8; rich_at + 8 - stub];
     rich::write(&mut rich_bytes, &entries, key_now);
-    let mut out = vec![(0x80, rich_bytes)];
+    let mut out = vec![(stub, rich_bytes)];
     // (The VC_FEATURE record: its five counts, the object's added.)
-    let dirs = opt + if is64 { 112 } else { 96 };
-    let (debug_rva, debug_size) = (u32_at(&head, dirs + 8 * 6), u32_at(&head, dirs + 8 * 6 + 4));
+    let (debug_rva, debug_size) = (
+        u32_at(&head, headers.directory(directory::DEBUG)),
+        u32_at(&head, headers.directory_size(directory::DEBUG)),
+    );
     if debug_size > 0 {
         let at = patcher
             .file_offset(debug_rva)
@@ -1231,11 +1262,11 @@ fn recounted(
             .seek(SeekFrom::Start(at as u64))
             .and_then(|_| image.read_exact(&mut dir))
             .map_err(|e| e.to_string())?;
-        for e in dir.as_chunks::<28>().0 {
-            // (IMAGE_DEBUG_TYPE_VC_FEATURE: its size, its data's offset.)
-            if u32_at(e, 12) == 12 && u32_at(e, 16) == 20 {
-                let data_at = u32_at(e, 24);
-                let mut data = [0u8; 20];
+        for e in debug_entries_of(&dir) {
+            let mut data = [0u8; 20];
+            if e.kind.get() == debug_type::VC_FEATURE && e.size_of_data.get() as usize == data.len()
+            {
+                let data_at = e.pointer_to_raw_data.get();
                 image
                     .seek(SeekFrom::Start(u64::from(data_at)))
                     .and_then(|_| image.read_exact(&mut data))
@@ -2475,7 +2506,7 @@ pub fn relink(
     // alignment leaves unused), where nothing outside the object reaches
     // them but through stubs. (See the design, "Moving a function in a
     // patch".)
-    let head = image_head(&mut image, &last)?;
+    let head = image_head(&mut image)?;
     let mut tails: Vec<u32> = last
         .sections
         .iter()
@@ -3312,7 +3343,7 @@ pub fn relink(
         let edit = |entries: &mut Vec<(u32, u32)>, _: u32| -> Result<(), String> {
             let e = entries
                 .iter_mut()
-                .find(|e| e.0 == crate::rich::IMPORT)
+                .find(|e| e.0 == crate::link_exe::IMPORT_COMP_ID)
                 .ok_or("the Rich header counts no imports")?;
             e.1 += n;
             Ok(())
@@ -3963,71 +3994,45 @@ fn patch_headers(
 ) -> Result<(), String> {
     use std::io::{Read as _, Seek, SeekFrom, Write};
     let e = |e: std::io::Error| e.to_string();
-    let mut head = vec![0u8; 0x1000];
-    image.seek(SeekFrom::Start(0)).map_err(e)?;
-    let n = image.read(&mut head).map_err(e)?;
-    head.truncate(n);
-    let u32_at = |b: &[u8], at: usize| -> Option<u32> {
-        Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+    let (head, headers) = read_headers(image)?;
+    let mut write = |at: u64, bytes: &[u8]| -> Result<(), String> {
+        image.seek(SeekFrom::Start(at)).map_err(e)?;
+        image.write_all(bytes).map_err(e)
     };
-    let u16_at = |b: &[u8], at: usize| -> Option<u16> {
-        Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?))
-    };
-    let bad = || "the image's headers aren't readable".to_owned();
-    let pe = u32_at(&head, 0x3C).ok_or_else(bad)? as usize;
-    let sections = usize::from(u16_at(&head, pe + 6).ok_or_else(bad)?);
-    let optional = usize::from(u16_at(&head, pe + 20).ok_or_else(bad)?);
-    let opt = pe + 24;
-    let is64 = u16_at(&head, opt).ok_or_else(bad)? == 0x20B;
-    let dirs = opt + if is64 { 112 } else { 96 };
-    let table = opt + optional;
-    head.get_mut(pe + 8..pe + 12)
-        .ok_or_else(bad)?
-        .copy_from_slice(&stamp.to_le_bytes());
-    let file_offset = |rva: u32| -> Option<u64> {
-        (0..sections).find_map(|i| {
-            let h = table + 40 * i;
-            let (at, raw, off) = (
-                u32_at(&head, h + 12)?,
-                u32_at(&head, h + 16)?,
-                u32_at(&head, h + 20)?,
-            );
-            (rva >= at && rva < at + raw).then(|| u64::from(off + (rva - at)))
-        })
-    };
-    let (dir_rva, dir_size) = (
-        u32_at(&head, dirs + 48).ok_or_else(bad)?,
-        u32_at(&head, dirs + 52).ok_or_else(bad)?,
-    );
-    let dir_at = file_offset(dir_rva);
-    image.seek(SeekFrom::Start(0)).map_err(e)?;
-    image.write_all(&head).map_err(e)?;
+    write(headers.time_stamp() as u64, &stamp.to_le_bytes())?;
+    let u32_at = |at: usize| crate::image_headers::u32_at(&head, at).unwrap_or(0);
+    let rva = u32_at(headers.directory(directory::DEBUG));
+    let size = u32_at(headers.directory_size(directory::DEBUG));
     // The debug directory's entries: each one's stamp; the CodeView
     // record's GUID and age.
-    if let Some(at) = dir_at {
-        let mut dir = vec![0u8; dir_size as usize];
-        image.seek(SeekFrom::Start(at)).map_err(e)?;
-        image.read_exact(&mut dir).map_err(e)?;
-        let mut codeview = None;
-        for k in 0..dir.len() / 28 {
-            let entry = &mut dir[28 * k..28 * (k + 1)];
-            entry[4..8].copy_from_slice(&stamp.to_le_bytes());
-            if u32::from_le_bytes(entry[12..16].try_into().expect("4")) == 2 {
-                codeview = Some(u64::from(u32::from_le_bytes(
-                    entry[24..28].try_into().expect("4"),
-                )));
-            }
+    let Some(at) = headers.file_offset(&head, rva) else {
+        return Ok(());
+    };
+    let mut bytes = vec![0u8; size as usize];
+    image.seek(SeekFrom::Start(at)).map_err(e)?;
+    image.read_exact(&mut bytes).map_err(e)?;
+    let mut entries = debug_entries_of(&bytes).to_vec();
+    let mut codeview = None;
+    for entry in &mut entries {
+        entry.time_date_stamp = stamp.into();
+        if entry.kind.get() == debug_type::CODEVIEW {
+            codeview = Some(entry.pointer_to_raw_data.get());
         }
-        image.seek(SeekFrom::Start(at)).map_err(e)?;
-        image.write_all(&dir).map_err(e)?;
-        if let Some(cv) = codeview {
-            // ("RSDS", the GUID, the age.)
-            let mut rec = Vec::with_capacity(20);
-            rec.extend_from_slice(guid);
-            rec.extend_from_slice(&age.to_le_bytes());
-            image.seek(SeekFrom::Start(cv + 4)).map_err(e)?;
-            image.write_all(&rec).map_err(e)?;
-        }
+    }
+    let bytes: Vec<u8> = (entries.iter())
+        .flat_map(turbonop_core::as_bytes)
+        .copied()
+        .collect();
+    image.seek(SeekFrom::Start(at)).map_err(e)?;
+    image.write_all(&bytes).map_err(e)?;
+    if let Some(record) = codeview {
+        // ("RSDS", the GUID, the age.)
+        let mut identity = guid.to_vec();
+        identity.extend_from_slice(&age.to_le_bytes());
+        image
+            .seek(SeekFrom::Start(u64::from(record) + 4))
+            .map_err(e)?;
+        image.write_all(&identity).map_err(e)?;
     }
     Ok(())
 }
@@ -4038,35 +4043,27 @@ fn patch_headers(
 /// zero, and `e_lfanew` to them. Nothing in the image refers to where they
 /// are but `e_lfanew`; the headers' size is the same.
 fn move_pe_header(image: &mut std::fs::File, padding: u32) -> Result<(), String> {
-    use std::io::{Read as _, Seek, SeekFrom, Write as _};
-    let mut head = vec![0u8; 0x1000];
-    image
-        .seek(SeekFrom::Start(0))
-        .and_then(|_| image.read_exact(&mut head))
-        .map_err(|e| e.to_string())?;
-    let u16_at = |b: &[u8], at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
-    let u32_at = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().expect("4"));
-    let pe = u32_at(&head, 0x3C) as usize;
-    let rich_at = (0x80..pe - 4)
+    use std::io::{Seek, SeekFrom, Write as _};
+    let (mut head, headers) = read_headers(image)?;
+    let pe = headers.pe;
+    let rich_at = (crate::rich::STUB as usize..pe.saturating_sub(4))
         .step_by(4)
         .find(|&at| &head[at..at + 4] == b"Rich")
         .ok_or("no Rich header")?;
-    let sections = usize::from(u16_at(&head, pe + 6));
-    let optional = usize::from(u16_at(&head, pe + 20));
-    let len = 24 + optional + 40 * sections;
+    let len = headers.end() - pe;
     let now = rich_at + 8 + 8 * padding as usize;
-    if pe + len > head.len() || now + len > head.len() {
-        return Err("the PE header past the first page".to_owned());
+    // (There is room: [`recounted`] saw to it.)
+    if now + len > head.len() {
+        head.resize(now + len, 0);
     }
     let block = head[pe..pe + len].to_vec();
     let start = pe.min(now);
     let end = (pe + len).max(now + len);
     head[start..end].fill(0);
     head[now..now + len].copy_from_slice(&block);
-    head[0x3C..0x40].copy_from_slice(&crate::n32(now).to_le_bytes());
     image
-        .seek(SeekFrom::Start(0x3C))
-        .and_then(|_| image.write_all(&head[0x3C..0x40]))
+        .seek(SeekFrom::Start(PE_OFFSET_AT as u64))
+        .and_then(|_| image.write_all(&crate::n32(now).to_le_bytes()))
         .and_then(|_| image.seek(SeekFrom::Start(start as u64)))
         .and_then(|_| image.write_all(&head[start..end]))
         .map_err(|e| e.to_string())
@@ -4089,48 +4086,35 @@ struct ImageHead {
     base_relocations: (usize, u32),
 }
 
-/// The last image's (`image`'s, whose first section is `last`'s first)
-/// headers, read.
-fn image_head(image: &mut std::fs::File, last: &State) -> Result<ImageHead, String> {
-    use std::io::{Read as _, Seek, SeekFrom};
-    let len = last
-        .sections
-        .first()
-        .map_or(0x400, |s| s.file_offset as usize);
-    let mut b = vec![0u8; len.min(1 << 20)];
-    image
-        .seek(SeekFrom::Start(0))
-        .and_then(|_| image.read_exact(&mut b))
-        .map_err(|e| e.to_string())?;
-    let u16_at = |at: usize| b.get(at..at + 2).map(|x| u16::from_le_bytes([x[0], x[1]]));
-    let u32_at = |at: usize| {
-        b.get(at..at + 4)
-            .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))
-    };
+/// The last image's (`image`'s) headers, read.
+fn image_head(image: &mut std::fs::File) -> Result<ImageHead, String> {
+    let (head, headers) = read_headers(image)?;
     let bad = || "the last image's headers aren't read".to_owned();
-    let pe = u32_at(0x3C).ok_or_else(bad)? as usize;
-    let count = usize::from(u16_at(pe + 6).ok_or_else(bad)?);
-    let optional = usize::from(u16_at(pe + 20).ok_or_else(bad)?);
-    let opt = pe + 24;
-    let is64 = u16_at(opt).ok_or_else(bad)? == 0x20B;
-    let dirs = opt + if is64 { 112 } else { 96 };
-    let dir_size = |k: usize| u32_at(dirs + 8 * k + 4).unwrap_or(0);
-    let table = opt + optional;
+    let u32_at = |at: usize| crate::image_headers::u32_at(&head, at).ok_or_else(bad);
+    let size_of = |index: usize| u32_at(headers.directory_size(index));
+    let flags = crate::image_headers::u16_at(&head, headers.dll_characteristics());
+    let exports = size_of(directory::EXPORT)?;
     Ok(ImageHead {
-        entry: u32_at(opt + 16).ok_or_else(bad)?,
-        exports: match dir_size(0) {
+        entry: u32_at(headers.entry_point())?,
+        exports: match exports {
             0 => (0, 0),
-            size => (u32_at(dirs).ok_or_else(bad)?, size),
+            size => (u32_at(headers.directory(directory::EXPORT))?, size),
         },
-        guarded: u16_at(opt + 70).ok_or_else(bad)? & 0x4000 != 0,
-        exceptions: (dirs + 8 * 3 + 4, dir_size(3)),
-        base_relocations: (dirs + 8 * 5 + 4, dir_size(5)),
-        section_headers: (0..count)
-            .map(|k| {
-                let at = table + 40 * k;
-                u32_at(at + 12).map(|rva| (at, rva)).ok_or_else(bad)
+        guarded: flags.ok_or_else(bad)? & dll_characteristics::GUARD_CF != 0,
+        exceptions: (
+            headers.directory_size(directory::EXCEPTION),
+            size_of(directory::EXCEPTION)?,
+        ),
+        base_relocations: (
+            headers.directory_size(directory::BASERELOC),
+            size_of(directory::BASERELOC)?,
+        ),
+        section_headers: (0..headers.sections)
+            .map(|i| {
+                let rva = headers.section_rva(&head, i).ok_or_else(bad)?;
+                Ok((headers.section(i), rva))
             })
-            .collect::<Result<_, _>>()?,
+            .collect::<Result<_, String>>()?,
     })
 }
 
@@ -4156,14 +4140,14 @@ fn exported_addresses(
             .map_err(|e| e.to_string())?;
         Ok(b)
     };
-    let word = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-    // (The export directory: how many addresses, and where they are.)
-    let directory = read(head.exports.0, 40)?;
-    let count = word(&directory[20..]) as usize;
+    let unread = "the last image's exports aren't read";
+    let directory = read(head.exports.0, size_of::<ExportDirectory>())?;
+    let directory: &ExportDirectory = turbonop_core::from_bytes(&directory).ok_or(unread)?;
+    let count = directory.number_of_functions.get() as usize;
     if count > 0xFFFF {
         return Err("the last image's exports aren't read".to_owned());
     }
-    let addresses = read(word(&directory[28..]), 4 * count)?;
+    let addresses = read(directory.address_of_functions.get(), 4 * count)?;
     Ok(addresses
         .as_chunks::<4>()
         .0

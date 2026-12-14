@@ -7,9 +7,11 @@
 use turbonop_coff_object::import_object::ImportType;
 use turbonop_hash::Map;
 
-use crate::config::{Config, SectionAlign};
+use crate::config::{Config, PAGE, SectionAlign};
+use crate::image_headers::{DEBUG_ENTRY, DELAY_LOAD_DESCRIPTOR, IMPORT_DESCRIPTOR};
 use crate::object::{Selection, SymbolKind, scn};
 use crate::resolve::{Def, FileKind, Resolved};
+use turbonop_pe_image::debug_type;
 
 /// A delay-loaded DLL's `__tailMerge_dll`, as link.exe writes it (x64): the
 /// argument registers saved, `__delayLoadHelper2(descriptor, rax)` called
@@ -327,8 +329,8 @@ pub struct Layout {
     target_offsets: Map<u32, u32>,
     /// The headers' size (file-aligned).
     pub headers_size: u32,
-    /// The optional header's size (240 for PE32+, 224 for PE32).
-    pub optional_size: u32,
+    /// Whether the image is PE32+, not PE32.
+    pub is_64: bool,
     /// `/FUNCTIONPADMIN`'s bytes before each piece of code (0 without it).
     pub function_pad: u32,
     /// The incremental layout's room after each contribution (by chunk),
@@ -1684,7 +1686,7 @@ pub fn layout(
             Chunk {
                 kind: ChunkKind::ImportDirectory,
                 align: piece_align(b".idata$2"),
-                size: crate::n32(dlls.len() * 20),
+                size: crate::n32(dlls.len()) * IMPORT_DESCRIPTOR,
                 uninitialized: false,
                 rva: 0,
             },
@@ -1698,7 +1700,7 @@ pub fn layout(
             Chunk {
                 kind: ChunkKind::NullImportDescriptor,
                 align: piece_align(b".idata$3"),
-                size: 20,
+                size: IMPORT_DESCRIPTOR,
                 uninitialized: false,
                 rva: 0,
             },
@@ -1847,9 +1849,15 @@ pub fn layout(
                 data,
                 ChunkKind::DelayDirectory,
                 4,
-                crate::n32(delay_dlls.len() * 32),
+                crate::n32(delay_dlls.len()) * DELAY_LOAD_DESCRIPTOR,
             ),
-            (b".didat$3", data, ChunkKind::DelayNullDescriptor, 4, 32),
+            (
+                b".didat$3",
+                data,
+                ChunkKind::DelayNullDescriptor,
+                4,
+                DELAY_LOAD_DESCRIPTOR,
+            ),
         ];
         for &d in &delay_table_dlls {
             tables.push((
@@ -2031,7 +2039,7 @@ pub fn layout(
             Chunk {
                 kind: ChunkKind::DebugDirectory,
                 align: 4,
-                size: 28 * crate::n32(entries.len()),
+                size: DEBUG_ENTRY * crate::n32(entries.len()),
                 uninitialized: false,
                 rva: 0,
             },
@@ -2600,13 +2608,7 @@ pub fn layout(
 
     let section_align = config.section_alignment();
     let file_align = config.file_alignment();
-    // DOS header and stub, PE signature, file header, optional header,
-    // section headers (one more for `.reloc`).
-    let optional = if config.machine.is_none_or(crate::config::Machine::is_64) {
-        240
-    } else {
-        224
-    };
+    let is_64 = config.machine.is_none_or(crate::config::Machine::is_64);
     // The Rich header (its size depends on its checksum and on the room
     // the headers have), then the PE header.
     let rich_entries = if config.tool_version_info {
@@ -2652,7 +2654,7 @@ pub fn layout(
         folded,
         guard,
         headers_size: 0,
-        optional_size: optional,
+        is_64,
         padded: turbonop_hash::Set::default(),
         export_pads: Map::default(),
         group_starts: Map::default(),
@@ -2718,7 +2720,7 @@ pub fn layout(
     // on x64 without a number, as /FUNCTIONPADMIN's), then its alignment.
     if let Some(n) = config.export_pad_min {
         let pad = match n {
-            0 if optional == 240 => 6,
+            0 if is_64 => 6,
             0 => 5,
             n => n,
         };
@@ -3489,10 +3491,10 @@ fn uncrossed(base: u32, mut at: u32, align: u32, places: &[(u32, u32)]) -> u32 {
     let crosses = |at: u32| {
         places
             .iter()
-            .any(|&(o, w)| (base.wrapping_add(at).wrapping_add(o) & 0xFFF) > 0x1000 - w)
+            .any(|&(o, w)| (base.wrapping_add(at).wrapping_add(o) % PAGE) > PAGE - w)
     };
     // (At most a page's worth of tries: past that, the same pages again.)
-    for _ in 0..=0x1000 / align.max(1) {
+    for _ in 0..=PAGE / align.max(1) {
         if !crosses(at) {
             return at;
         }
@@ -3571,17 +3573,17 @@ impl Layout {
                 self.stub_size,
                 entries.len(),
                 header_sections,
-                self.optional_size == 240,
+                self.is_64,
                 self.file_align,
             );
             crate::rich::pe_offset(self.stub_size, entries.len(), padding)
         };
         self.rich.2 = pe;
         let headers = pe
-            + 4
-            + 20
-            + self.optional_size
-            + 40 * (crate::n32(header_sections) + self.header_room);
+            + crate::n32(crate::image_headers::headers_size(
+                self.is_64,
+                header_sections + self.header_room as usize,
+            ));
         self.headers_size = align_up(headers, self.file_align);
     }
 
@@ -3980,7 +3982,7 @@ impl Layout {
 /// `@feat.00` has bit 0, or it has no code (a data-only object without
 /// `@feat.00` is).
 pub fn safe_seh_compatible(object: &crate::object::Object) -> bool {
-    object.feat_00.is_some_and(|v| v & 1 != 0)
+    object.has_feature(turbonop_coff::object_features::SAFE_SEH)
         || !object
             .sections
             .iter()
@@ -4222,19 +4224,19 @@ fn kept_section(r: &Resolved, f: usize, s: usize) -> bool {
 pub fn debug_entries(c: &Config) -> Vec<u32> {
     let mut v = Vec::new();
     if c.debug != crate::config::Debug::None {
-        v.push(2); // IMAGE_DEBUG_TYPE_CODEVIEW
+        v.push(debug_type::CODEVIEW);
         if c.vc_feature && !c.profile {
-            v.push(12); // IMAGE_DEBUG_TYPE_VC_FEATURE
+            v.push(debug_type::VC_FEATURE);
         }
     }
     if c.coff_group_info {
-        v.push(13); // IMAGE_DEBUG_TYPE_POGO
+        v.push(debug_type::POGO);
     }
     if c.repro {
-        v.push(16); // IMAGE_DEBUG_TYPE_REPRO
+        v.push(debug_type::REPRO);
     }
     if c.ex_dll_characteristics() != 0 {
-        v.push(20); // IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS
+        v.push(debug_type::EX_DLLCHARACTERISTICS);
     }
     v
 }
@@ -4242,10 +4244,10 @@ pub fn debug_entries(c: &Config) -> Vec<u32> {
 /// The data of a debug directory entry ([`debug_entries`]) of the type `ty`.
 pub fn debug_data(ty: u32) -> ChunkKind {
     match ty {
-        2 => ChunkKind::CodeView,
-        12 => ChunkKind::VcFeature,
-        13 => ChunkKind::CoffGroups,
-        20 => ChunkKind::ExDllCharacteristics,
+        debug_type::CODEVIEW => ChunkKind::CodeView,
+        debug_type::VC_FEATURE => ChunkKind::VcFeature,
+        debug_type::POGO => ChunkKind::CoffGroups,
+        debug_type::EX_DLLCHARACTERISTICS => ChunkKind::ExDllCharacteristics,
         _ => ChunkKind::Repro,
     }
 }

@@ -296,7 +296,7 @@ Coldest first. 32 functions are over 200 lines, 12 over 500.
 | `ltcg::lists` (**done 2026-12-14**: `ltcg/lists.rs`) | 428 | cold | roots, marking, imports, dead |
 | `resolve::resolve_with` (**done 2026-12-14**, all 987 lines: `Linker::run` is a page of its steps) | 987 | cold | entry, exports, local imports, unresolved, summaries |
 | `pdb::build_patch` (**done 2026-12-14**: `patch/pdb/`) | 820 | warm | with A4's contributions |
-| `pdb::types_of` | 604 | warm | headers, servers, sources |
+| `pdb::types_of` (**done 2026-12-14**: `pdb/types/`) | 604 | warm | headers, servers, sources |
 | `layout::layout` (**done 2026-12-14**: a page of its steps, each in its module) | 1,888 | hot only in its first third | marking, chunks, import tables, delay loading, sections, addresses |
 | `icf::fold` | 646 | hot | scan, hash, sort, refine, leaders |
 | `pdb::build` | 1,383 | hot | its numbered steps |

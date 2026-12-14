@@ -55,7 +55,7 @@ pub use symbols::{
 };
 pub use this_link::state;
 pub use type_sources::{
-    SERVER_CHUNK, ServerHashes, load_pch_hashes, load_pch_indices, load_server_hashes,
+    SERVER_CHUNK, ServerHashes, TypeServers, load_pch_hashes, load_pch_indices, load_server_hashes,
     save_pch_hashes, save_pch_indices, save_server_hashes,
 };
 

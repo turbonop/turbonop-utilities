@@ -17,7 +17,7 @@ use crate::incremental::{GsiState, PdbKey, ServerHashes};
 use crate::paths::{full_path, module_key};
 use crate::pdb::modules::{ModuleKeys, sort_frames};
 use crate::pdb::publics::gsi_state_of;
-use crate::pdb::types::{TypeLookups, TypeWork, Types, types_of};
+use crate::pdb::types::{TypeLookups, TypeRequest, TypeWork, Types, types_of};
 use crate::pdb::{BuiltPdb, PdbOut};
 use crate::pdb_units::Unit;
 use crate::resolve::File;
@@ -205,21 +205,21 @@ impl ObjectTypes {
             pch_users,
             pch_fixed,
             ..
-        } = types_of(
-            &units,
-            config.time_detail,
-            Some(making.path),
-            &|_| (0..files.len()).map(|f| f >= making.changed).collect(),
-            true,
-            true,
-            Some(&making.last.ilk),
-            &crate::warm::HeaderHashes::default(),
-            &crate::reads::ServerLookup {
+        } = types_of(&TypeRequest {
+            objects: &units,
+            timing: config.time_detail,
+            last_pdb: Some(making.path),
+            copied: &|_| (0..files.len()).map(|f| f >= making.changed).collect(),
+            keeps_servers: true,
+            keeps_hashes: true,
+            ilk: Some(&making.last.ilk),
+            header_hashes: &crate::warm::HeaderHashes::default(),
+            lookup: &crate::reads::ServerLookup {
                 maps: &config.pdb_maps,
                 reads: None,
                 pdb: Some(making.path),
             },
-        );
+        });
         let last = last.ok_or("the last PDB's types aren't known")?;
         let merged = prepared.finish_all();
         // (A full link says whose, and links it without its types.)

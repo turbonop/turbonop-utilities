@@ -4145,7 +4145,7 @@ fn publics_delta(
     let mut a = Vec::new();
     // (Names added that are no public's: known by their addresses alone.)
     let mut unlisted = 0usize;
-    for (name, &rva) in moved {
+    for (name, &rva) in by_name(moved) {
         let (segment, offset) = place_in(headers, rva)?;
         match added.get(name) {
             Some(_) if is_override(name) => unlisted += 1,
@@ -4165,6 +4165,14 @@ fn publics_delta(
         return Err("an added public without an address".to_owned());
     }
     Ok(PublicsChange::Delta { moved: m, added: a })
+}
+
+/// The names and what they map to, sorted: a map's own order is another in
+/// each process, and the same link is to write the same PDB.
+fn by_name(names: &turbonop_hash::Map<Vec<u8>, u32>) -> Vec<(&Vec<u8>, &u32)> {
+    let mut sorted: Vec<_> = names.iter().collect();
+    sorted.sort_unstable();
+    sorted
 }
 
 /// The section (1-based) and offset of `rva`, by `headers` (the image's
@@ -4216,7 +4224,10 @@ fn publics_moved(
         Ok((crate::n16(i + 1), rva - sections[i].0))
     };
     let mut out = Vec::with_capacity(publics.address_map().len() + added.len());
-    for (name, &flags) in added.iter().filter(|(name, _)| !is_override(name)) {
+    for (name, &flags) in by_name(added) {
+        if is_override(name) {
+            continue;
+        }
         let rva = *moved
             .get(name)
             .ok_or("an added public without an address")?;

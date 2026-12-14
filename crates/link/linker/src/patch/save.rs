@@ -90,11 +90,13 @@ impl Moved {
         rooms_taken: Vec<(Id, Place)>,
         aliases: Vec<(Vec<u8>, Vec<u8>)>,
     ) -> Moved {
-        let names: Vec<(&[u8], u32)> = patcher
+        let mut names: Vec<(&[u8], u32)> = patcher
             .moved_symbols
             .iter()
             .map(|(name, &rva)| (&name[..], rva))
             .collect();
+        // (The map's order is another in each process.)
+        names.sort_unstable();
         let entries = patcher.syms.moved_entries(&names);
         let added = names
             .iter()

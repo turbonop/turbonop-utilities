@@ -93,12 +93,12 @@ pub(super) fn plan<'a>(
     for (_, place) in &patcher.removed {
         if !in_table(place.rva) && !reused.contains(&place.rva) {
             relocations.gone((place.rva, place.rva + place.size));
-            writes.push(gap(&patcher, *place)?);
+            writes.extend(gap(&patcher, *place));
         }
     }
     for (was, _) in &moves {
         if !in_table(was.rva) {
-            writes.push(gap(&patcher, *was)?);
+            writes.extend(gap(&patcher, *was));
         }
     }
     writes.extend(import_writes);
@@ -206,7 +206,7 @@ impl Sections<'_, '_, '_> {
             }
             let mut bytes = vec![patcher.gap_fill(place.rva); place.size.max(sec.size) as usize];
             patcher.section(object, &places, s, &mut bytes[..data.len()])?;
-            self.writes.push((offset_in_file(patcher, place)?, bytes));
+            self.writes.push(at_place(patcher, place, bytes)?);
         }
         Ok(())
     }
@@ -254,19 +254,22 @@ fn sites(
     Ok(sites)
 }
 
-/// Where the contribution at `place` is in the image's file.
-fn offset_in_file(patcher: &Patcher<'_>, place: Place) -> Result<usize, Declined> {
-    let at = patcher.file_offset(place.rva);
-    Ok(at.ok_or("a place outside the image's file")?)
+/// `bytes`, at `place`.
+fn at_place(patcher: &Patcher<'_>, place: Place, bytes: Vec<u8>) -> Result<Write, Declined> {
+    let there = patcher.bytes_in_file(place.rva, crate::n32(bytes.len()));
+    let there = there.filter(|range| range.len() == bytes.len());
+    Ok((
+        there.ok_or("a place outside the image's file")?.start,
+        bytes,
+    ))
 }
 
-/// `place`, with nothing in it now.
-fn gap(patcher: &Patcher<'_>, place: Place) -> Result<Write, Declined> {
-    let fill = patcher.gap_fill(place.rva);
-    Ok((
-        offset_in_file(patcher, place)?,
-        vec![fill; place.size as usize],
-    ))
+/// `place`, with nothing in it now: those of its bytes that the file has
+/// (uninitialized data has none, or those before the end of its section's
+/// last page in the file).
+fn gap(patcher: &Patcher<'_>, place: Place) -> Option<Write> {
+    let there = patcher.bytes_in_file(place.rva, place.size)?;
+    Some((there.start, vec![patcher.gap_fill(place.rva); there.len()]))
 }
 
 /// The objects on the command line that reach something that moved directly
@@ -336,7 +339,7 @@ fn relocate_again(
         }
         let mut bytes = vec![0; data.len()];
         patcher.section(&object, &places, s, &mut bytes)?;
-        writes.push((offset_in_file(patcher, place)?, bytes));
+        writes.push(at_place(patcher, place, bytes)?);
     }
     Ok(())
 }

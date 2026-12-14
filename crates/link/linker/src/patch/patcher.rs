@@ -246,6 +246,13 @@ impl Patcher<'_> {
         file_offset(&self.last.sections, rva)
     }
 
+    /// Which of the last image's `size` bytes at `rva`, all in one section,
+    /// are in its file, and where: from the first, up to the end of the
+    /// section's bytes there. `None` if not even the first is.
+    pub fn bytes_in_file(&self, rva: u32, size: u32) -> Option<std::ops::Range<usize>> {
+        bytes_in_file(&self.last.sections, rva, size)
+    }
+
     /// What the image writer fills the rest of a contribution's place at
     /// `rva` with: `int3` in code, but after its section's last
     /// contribution, zeros.
@@ -334,7 +341,45 @@ pub(super) fn section_at(sections: &[SectionState], rva: u32) -> Option<usize> {
 /// Where in the image's file the byte at `rva` is, if it has one: `sections`
 /// are the image's.
 pub(super) fn file_offset(sections: &[SectionState], rva: u32) -> Option<usize> {
+    bytes_in_file(sections, rva, 1).map(|range| range.start)
+}
+
+/// See [`Patcher::bytes_in_file`].
+fn bytes_in_file(sections: &[SectionState], rva: u32, size: u32) -> Option<std::ops::Range<usize>> {
     let has = |s: &&SectionState| rva >= s.rva && rva - s.rva < s.raw_size.max(s.virtual_size);
     let s = sections.iter().find(has)?;
-    (rva - s.rva < s.raw_size).then(|| (s.file_offset + (rva - s.rva)) as usize)
+    let offset = rva - s.rva;
+    let left = s.raw_size.checked_sub(offset).filter(|&left| left > 0)?;
+    let at = s.file_offset as usize + offset as usize;
+    Some(at..at + size.min(left) as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bytes_in_the_file_end_with_their_sections() {
+        let section = |rva, virtual_size, file_offset, raw_size| SectionState {
+            name: Vec::new(),
+            characteristics: 0,
+            rva,
+            virtual_size,
+            file_offset,
+            raw_size,
+        };
+        let sections = [
+            section(0x1000, 0x1800, 0x400, 0x200),
+            section(0x3000, 0x10, 0x600, 0x200),
+        ];
+        let there = |rva, size| bytes_in_file(&sections, rva, size);
+        assert_eq!(there(0x1010, 0x10), Some(0x410..0x420));
+        // (Not the next section's bytes.)
+        assert_eq!(there(0x11F0, 0x1000), Some(0x5F0..0x600));
+        assert_eq!(there(0x1200, 4), None);
+        assert_eq!(there(0x2800, 4), None);
+        assert_eq!(there(0x3010, 4), Some(0x610..0x614));
+        assert_eq!(file_offset(&sections, 0x11FF), Some(0x5FF));
+        assert_eq!(file_offset(&sections, 0x1200), None);
+    }
 }

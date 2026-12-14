@@ -228,7 +228,7 @@ fn files_made(config: &Config, path: Option<&std::path::Path>) -> Vec<PathBuf> {
         files.push(named(&config.pdb, "pdb"));
     }
     files.extend(config.map.as_ref().map(|map| named(map, "map")));
-    if config.turbonop.incremental {
+    if config.incremental_layout() {
         files.push(config.ilk_path(path));
     }
     files
@@ -254,33 +254,6 @@ pub(crate) fn internal_error() -> Diagnostic {
         Code::INTERNAL_ERROR,
         "internal error: this is a bug in turbonop-link, not in what it was given to link",
     )
-}
-
-/// `/BASE:@file,key`: the base (and the largest size) the file gives the
-/// key; the default base if it has none (LNK4198). Whether the link goes
-/// on: not if the file can't be read (LNK1104).
-fn read_base_file(config: &mut Config, diagnostics: &mut Vec<Diagnostic>) -> bool {
-    let Some((file, key)) = config.base_file.clone() else {
-        return true;
-    };
-    let Ok(text) = std::fs::read(&file) else {
-        let message = format!("cannot open file '{}'", file.display());
-        diagnostics.push(Diagnostic::error(Code::CANNOT_OPEN_FILE, message));
-        return false;
-    };
-    match base_from_file(&String::from_utf8_lossy(&text), &key) {
-        Some((base, max)) => {
-            config.base = Some(base);
-            config.base_max = max.or(config.base_max);
-        }
-        None => {
-            let message =
-                format!("no line for '{key}' in the base address file; using the default base");
-            let warning = Diagnostic::warning(Code::NO_BASE_FOR_KEY, message);
-            diagnostics.push(warning.about_as_given(&file.display().to_string()));
-        }
-    }
-    true
 }
 
 /// How many files a link has for it to take a while: a tenth of a second.
@@ -319,7 +292,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>, out: &mu
                     exports::apply_def(&mut config, &d);
                 }
                 def_messages.extend(messages);
-                config.def_contents = Some(b);
+                config.def_file.contents = Some(b);
             }
         }
     }
@@ -327,9 +300,9 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>, out: &mu
     // /EXPORTs' own, then theirs given again.)
     let (def_repeated, options_repeated) = exports::settle(&mut config, def_name.as_deref());
     def_messages.extend(def_repeated);
-    def_messages.append(&mut config.export_messages);
+    def_messages.append(&mut config.unsaid.exports);
     def_messages.extend(options_repeated);
-    config.export_messages = def_messages;
+    config.unsaid.exports = def_messages;
     let mut phase = Instant::now();
     let mut lap = |name: &'static str, out: &mut Outcome| {
         let now = Instant::now();
@@ -385,7 +358,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>, out: &mu
     let path = match (beside, output_path(&config)) {
         (Some(beside), Some(path)) => {
             if path.file_stem() != beside.file_stem() {
-                config.implib_inferred = config.implib.is_none();
+                config.found.implib_inferred = config.implib.is_none();
                 for (file, extension) in [
                     (&mut config.implib, "lib"),
                     (&mut config.pdb, "pdb"),
@@ -404,7 +377,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>, out: &mu
             return;
         }
     };
-    config.image = Some(path.clone());
+    config.found.image = Some(path.clone());
     // (An EXE of no objects has no entry point: LNK1561, as link.exe.)
     if no_objects && !config.dll && config.entry == crate::config::Entry::Inferred {
         out.diagnostics.push(Diagnostic::error(
@@ -413,7 +386,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>, out: &mu
         ));
         return;
     }
-    if config.turbonop.incremental {
+    if config.incremental_layout() {
         config.count_files();
     }
     // (A patch relink, if it can: the changed objects alone linked into the
@@ -421,7 +394,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>, out: &mu
     // (Not with `/DEBUGTYPE:PDATA`: a patch doesn't make the PDB's copies
     // of the function table and unwind information again; nor with
     // `/PDBINJECT:MAPFILE`, whose map is the whole link's.)
-    if config.turbonop.incremental
+    if config.incremental_layout()
         && config.turbonop.patches()
         && config.debug != crate::config::Debug::None
         && !config.debug_pdata
@@ -448,8 +421,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>, out: &mu
             )),
         }
     }
-    let options_base_file = config.base_file.is_some();
-    if !read_base_file(&mut config, &mut out.diagnostics) {
+    if !crate::base_address::read_file(&mut config, &mut out.diagnostics) {
         return;
     }
     // `/STUB`: an MS-DOS program of at least a DOS header's 64 bytes, "MZ"
@@ -489,14 +461,14 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>, out: &mu
                     );
                 }
                 b.resize(b.len().next_multiple_of(8), 0);
-                config.stub_image = Some(b);
+                config.found.stub_image = Some(b);
             }
         }
     }
     // /GL objects: their code generated by the compiler's back end, as
     // symbols are resolved (docs/turbonop-link-c2.md).
     let resolved = resolve::resolve_with(config, Some(ltcg), &mut out.diagnostics);
-    let Some(mut resolved) = resolved else {
+    let Some(resolved) = resolved else {
         return;
     };
     lap("resolve", out);
@@ -505,9 +477,6 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>, out: &mu
     }
     // (What the objects' directives gave: the image's name, its base.)
     let path = output_path(&resolved.config).unwrap_or(path);
-    if !options_base_file && !read_base_file(&mut resolved.config, &mut out.diagnostics) {
-        return;
-    }
     // (A file of the PDB's name that is something else isn't written over.)
     let pdb_path = crate::pdb::pdb_path(&resolved, &path);
     if resolved.config.debug != crate::config::Debug::None
@@ -516,17 +485,6 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>, out: &mu
         out.diagnostics
             .push(crate::output::cannot_write_pdb(&pdb_path));
         return;
-    }
-    // A directive's `/SUBSYSTEM` version too low: LNK4010, the default
-    // assumed (the command line's was said as the inputs were read).
-    if let Some(m) = resolved.config.settle_subsystem_version() {
-        out.diagnostics
-            .push(Diagnostic::warning(Code::BAD_SUBSYSTEM_VERSION, m));
-    }
-    // (A native image's checksum, which a patch doesn't keep: the subsystem
-    // known only now, if a directive gave it.)
-    if resolved.config.needs_checksum() {
-        resolved.config.turbonop.incremental = false;
     }
     // `/MERGE`, carried out as link.exe does, with its diagnostics.
     let merges = crate::merge::plan(&resolved);
@@ -541,7 +499,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>, out: &mu
     }
     // The options that say how the image is loaded, and its base, as
     // link.exe checks them.
-    let mut said = crate::loading::check(&mut resolved.config, &path);
+    let mut said = crate::loading::check(&resolved.config, &path);
     if said.last().is_none_or(|e| !e.is_error()) {
         said.extend(crate::base_address::check(&resolved.config));
     }
@@ -793,7 +751,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>, out: &mu
                 // (The modules the same as the last link's copied, their
                 // objects left out of the merge. Not for a repro case, which
                 // needs every type server the objects name.)
-                let copied = if COPY_MODULES && resolved_ref.config.reads.is_none() {
+                let copied = if COPY_MODULES && resolved_ref.config.found.reads.is_none() {
                     prepared.unchanged
                 } else {
                     Vec::new()
@@ -1373,7 +1331,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>, out: &mu
         Err(e)
     } else if let Some(h) = held {
         h.finish()
-    } else if resolved.config.turbonop.incremental {
+    } else if resolved.config.incremental_layout() {
         crate::output::write_changed(&path, &bytes)
     } else {
         crate::output::write(&path, &bytes)
@@ -1473,7 +1431,7 @@ fn hold_image(
     path: &std::path::Path,
     bytes: Vec<u8>,
 ) -> (Vec<u8>, Option<crate::output::Held>) {
-    if resolved.config.turbonop.incremental {
+    if resolved.config.incremental_layout() {
         return (bytes, None);
     }
     let keep = codeview_guid_at(layout).map(|at| at..at + 20);
@@ -1510,7 +1468,7 @@ pub(crate) fn export_table(
     if config.exports.is_empty() && config.def.is_none() {
         return Ok(None);
     }
-    let list = exports::finish(&config.exports, &config.def_dropped_ordinals)?;
+    let list = exports::finish(&config.exports, &config.def_file.dropped_ordinals)?;
     let mut forwarders = Vec::with_capacity(list.len());
     let mut targets = Vec::with_capacity(list.len());
     for e in &list {
@@ -1532,31 +1490,21 @@ pub(crate) fn export_table(
         });
         forwarders.push(f);
     }
-    let dll_name = config.library_name.clone().unwrap_or_else(|| {
+    let dll_name = config.def_file.library_name.clone().unwrap_or_else(|| {
         path.file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
     });
-    let directory = exports::plan(list, &dll_name, &forwarders, &config.def_dropped_ordinals);
+    let directory = exports::plan(
+        list,
+        &dll_name,
+        &forwarders,
+        &config.def_file.dropped_ordinals,
+    );
     Ok(Some(exports::ExportTable {
         directory,
         targets,
         dll_name,
     }))
-}
-
-/// The base a file of bases (`/BASE:@file,key`) gives `key`: its first
-/// line `key address [size]` (`;` starts a comment; the key in any case;
-/// numbers as `strtoul` reads them), the address and the size.
-pub fn base_from_file(text: &str, key: &str) -> Option<(u64, Option<u64>)> {
-    text.lines().find_map(|line| {
-        let line = line.split(';').next().unwrap_or_default();
-        let mut words = line.split_whitespace();
-        if !words.next()?.eq_ignore_ascii_case(key) {
-            return None;
-        }
-        let base = crate::config::parse_number(words.next()?)?;
-        Some((base, words.next().and_then(crate::config::parse_number)))
-    })
 }
 
 /// The block size an MSF (a PDB) at `path` gives in its header (after the

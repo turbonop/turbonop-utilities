@@ -510,18 +510,18 @@ fn def_version(v: &str) -> Option<(u16, u16)> {
 /// output's without `/OUT`.
 pub fn apply_def(c: &mut Config, def: &DefFile) {
     c.exports.splice(0..0, def.exports.iter().cloned());
-    c.def_exports += def.exports.len();
-    c.def_dropped_ordinals.extend(&def.dropped_ordinals);
+    c.def_file.exports += def.exports.len();
+    c.def_file.dropped_ordinals.extend(&def.dropped_ordinals);
     if def.library {
         c.dll = true;
     }
     if !def.directives.is_empty() {
-        c.def_directives = Some(def.directives.clone());
+        c.def_file.directives = Some(def.directives.clone());
     }
     if let Some(output) = &def.output {
-        c.library_name = Some(output.clone());
+        c.def_file.library_name = Some(output.clone());
         if c.out.is_none() {
-            c.image = Some(output.into());
+            c.found.image = Some(output.into());
         }
     }
     if c.base.is_none() {
@@ -720,10 +720,10 @@ pub fn deleting_destructor(e: &Export) -> Option<Diagnostic> {
 
 /// The exports as link.exe takes them, before the objects': the `.def`
 /// file's (`def_exports`, about `def`), then the command line's
-/// (`option_exports`), each name once ([`drop_repeated`]): the `.def`
+/// (`Found::option_exports`), each name once ([`drop_repeated`]): the `.def`
 /// file's warnings and the command line's.
 pub fn settle(c: &mut Config, def: Option<&str>) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
-    let options = c.exports.split_off(c.def_exports);
+    let options = c.exports.split_off(c.def_file.exports);
     let mut dropped = Vec::new();
     let mut def_warnings = drop_repeated(&mut c.exports, 0, def, &mut dropped);
     def_warnings.extend(c.exports.iter().filter_map(|e| {
@@ -733,17 +733,18 @@ pub fn settle(c: &mut Config, def: Option<&str>) -> (Vec<Diagnostic>, Vec<Diagno
             None => w,
         })
     }));
-    c.def_dropped_ordinals.extend(dropped);
-    c.def_exports = c.exports.len();
+    c.def_file.dropped_ordinals.extend(dropped);
+    c.def_file.exports = c.exports.len();
     c.exports.extend(options);
     // (The command line's dropped ordinals count for nothing.)
-    let mut option_warnings = drop_repeated(&mut c.exports, c.def_exports, None, &mut Vec::new());
+    let mut option_warnings =
+        drop_repeated(&mut c.exports, c.def_file.exports, None, &mut Vec::new());
     option_warnings.extend(
-        c.exports[c.def_exports..]
+        c.exports[c.def_file.exports..]
             .iter()
             .filter_map(deleting_destructor),
     );
-    c.option_exports = c.exports.len() - c.def_exports;
+    c.found.option_exports = c.exports.len() - c.def_file.exports;
     (def_warnings, option_warnings)
 }
 

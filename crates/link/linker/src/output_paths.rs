@@ -8,7 +8,7 @@ use crate::paths::{InputKind, input_kind};
 /// The output's path: `/OUT`, or the name of the first input that isn't a
 /// library, with `.exe` (`.dll` for `/DLL`). None if every input is one.
 pub fn output_path(c: &Config) -> Option<PathBuf> {
-    if let Some(o) = c.image.as_ref().or(c.out.as_ref()) {
+    if let Some(o) = c.found.image.as_ref().or(c.out.as_ref()) {
         return Some(o.clone());
     }
     let first = c

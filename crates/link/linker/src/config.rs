@@ -665,9 +665,6 @@ pub struct Config {
     pub inputs: Vec<String>,
     /// `/OUT`.
     pub out: Option<PathBuf>,
-    /// The image's path, once the link knows it: `/OUT`'s, the `.def`
-    /// file's, or the first object's ([`crate::output_paths::output_path`]).
-    pub image: Option<PathBuf>,
     /// `/MACHINE`.
     pub machine: Option<Machine>,
     /// `/DLL`.
@@ -776,20 +773,8 @@ pub struct Config {
     pub exports: Vec<Export>,
     /// `/DEF`.
     pub def: Option<PathBuf>,
-    /// Its bytes, as the link read them: what the export object says of it
-    /// is their hash.
-    pub def_contents: Option<Vec<u8>>,
-    /// The `.def` file's `LIBRARY` name: the DLL's name in its export
-    /// directory (else the output's file name).
-    pub library_name: Option<String>,
-    /// What the `.def` file's `LIBRARY` or `NAME` says to link with
-    /// (` /DLL /OUT:x.dll`): the export object's `.drectve`.
-    pub def_directives: Option<String>,
     /// `/IMPLIB`.
     pub implib: Option<PathBuf>,
-    /// Whether `implib` is the link's own choice, not `/IMPLIB`'s: an `/OUT`
-    /// directive, read later, then names the import library.
-    pub implib_inferred: bool,
     /// `/NOIMPLIB`.
     pub no_implib: bool,
     /// `/NOEXP`.
@@ -831,10 +816,6 @@ pub struct Config {
     pub ilk: Option<PathBuf>,
     /// `/ORDER:@file`.
     pub order: Option<PathBuf>,
-    /// The hash of the `/ORDER` file's contents (0 without one): an
-    /// incremental relink keeps the last layout only if it's the same. Set
-    /// as the link starts ([`Config::count_files`]).
-    pub order_contents: u128,
     /// `/DELAYLOAD` DLLs.
     pub delay_load: Vec<String>,
     /// `/DELAY:UNLOAD`.
@@ -873,9 +854,6 @@ pub struct Config {
     pub stub: Option<PathBuf>,
     /// `/DRIVER`: a kernel-mode driver.
     pub driver: Option<Driver>,
-    /// `/STUB`'s file, read (by the link) and padded to 8 bytes: the
-    /// image's DOS header and stub, as given.
-    pub stub_image: Option<Vec<u8>>,
     /// `/SWAPRUN:CD`, `/SWAPRUN:NET`.
     pub swap_run_cd: bool,
     /// `/SWAPRUN:NET`.
@@ -884,22 +862,6 @@ pub struct Config {
     pub release: bool,
     /// `/PROFILE`.
     pub profile: bool,
-    /// How many of `exports` the options gave (the command line's, `LINK`'s,
-    /// a response file's), after the `.def` file's `def_exports` (as
-    /// link.exe takes them: see `exports::settle`); the rest the objects'
-    /// directives'.
-    pub option_exports: usize,
-    /// How many of `exports` the `.def` file gave (first).
-    pub def_exports: usize,
-    /// The ordinals of the `.def` file's exports dropped as repeats: link.exe
-    /// still counts them in the ordinals' range (the directory's base and
-    /// size, where numbering starts), though no export has them.
-    pub def_dropped_ordinals: Vec<u16>,
-    /// The exports' messages (LNK4051, LNK4197, LNK1161, LNK1119), said in
-    /// link.exe's exports pass, after the inputs are loaded: the command
-    /// line's, then each object's directives' (about the object) in the
-    /// objects' order; the link ends at the first fatal one.
-    pub export_messages: Vec<Diagnostic>,
     /// `/Brepro`: no time stamps; reproducible output.
     pub repro: bool,
     /// `/WHOLEARCHIVE` (all) or `/WHOLEARCHIVE:lib`.
@@ -943,10 +905,6 @@ pub struct Config {
     pub turbonop: Turbonop,
     /// `/LTCG` (any form): link-time code generation is asked for.
     pub ltcg: bool,
-    /// The options given (as they were) that change link-time code
-    /// generation in a way turbonop-link doesn't do yet: a warning for each
-    /// once the link has a `/GL` object.
-    pub ltcg_undone: Vec<String>,
     /// `/INCREMENTAL`; turbonop-link links fully, always.
     pub incremental: Option<bool>,
     /// The switches `/CGTHREADS`, `/D2` and `/LTCGASMLIST` give the
@@ -989,9 +947,96 @@ pub struct Config {
     /// `/PDBMAP:from=to`s: a type server found at `from` (a full path,
     /// letters' case aside) read from `to` (a repro case's own copy).
     pub pdb_maps: Vec<(String, PathBuf)>,
-    /// What the link reads, noted for a repro case (only when one is
-    /// asked for: see [`crate::reads::Reads`]).
+    /// What the `.def` file says, read.
+    pub def_file: DefFile,
+    /// What the link has found out itself.
+    pub found: Found,
+    /// What reading the options found to say, for later.
+    pub unsaid: Unsaid,
+}
+
+/// What the `/DEF` file says (with its exports, the first of
+/// [`Config::exports`]): empty until the link reads it.
+#[derive(Clone, Debug, Default)]
+pub struct DefFile {
+    /// Its bytes: what the export object says of it is their hash.
+    pub contents: Option<Vec<u8>>,
+    /// Its `LIBRARY` name: the DLL's name in its export directory (else the
+    /// output's file name).
+    pub library_name: Option<String>,
+    /// What its `LIBRARY` or `NAME` says to link with (` /DLL /OUT:x.dll`):
+    /// the export object's `.drectve`.
+    pub directives: Option<String>,
+    /// How many of [`Config::exports`] it gave (first).
+    pub exports: usize,
+    /// The ordinals of its exports dropped as repeats: link.exe still counts
+    /// them in the ordinals' range (the directory's base and size, where
+    /// numbering starts), though no export has them.
+    pub dropped_ordinals: Vec<u16>,
+}
+
+/// What the link has found out itself, which no option says: set as it
+/// starts, and by an `/OUT` directive.
+#[derive(Clone, Debug, Default)]
+pub struct Found {
+    /// The image's path: `/OUT`'s, the `.def` file's, or the first object's
+    /// ([`crate::output_paths::output_path`]).
+    pub image: Option<PathBuf>,
+    /// Whether [`Config::implib`] is the link's own choice, not `/IMPLIB`'s:
+    /// an `/OUT` directive, read later, then names the import library.
+    pub implib_inferred: bool,
+    /// Whether the base file's base is taken ([`Config::base_file`]).
+    pub base_file_read: bool,
+    /// `/STUB`'s file, read and padded to 8 bytes: the image's DOS header
+    /// and stub, as given.
+    pub stub_image: Option<Vec<u8>>,
+    /// The hash of the `/ORDER` file's contents (0 without one): an
+    /// incremental relink keeps the last layout only if it's the same. Set
+    /// as the link starts ([`Config::count_files`]).
+    pub order_contents: u128,
+    /// How many of [`Config::exports`] the options gave (the command line's,
+    /// `LINK`'s, a response file's), after the `.def` file's (as link.exe
+    /// takes them: see `exports::settle`); the rest are the objects'
+    /// directives'.
+    pub option_exports: usize,
+    /// What the link reads, noted for a repro case (only when one is asked
+    /// for: see [`crate::reads::Reads`]).
     pub reads: Option<crate::reads::Reads>,
+}
+
+/// What reading options and directives found to say, kept for where
+/// link.exe says it.
+#[derive(Clone, Debug, Default)]
+pub struct Unsaid {
+    /// The exports' messages (LNK4051, LNK4197, LNK1161, LNK1119), said in
+    /// link.exe's exports pass, after the inputs are loaded: the command
+    /// line's, then each object's directives' (about the object) in the
+    /// objects' order; the link ends at the first fatal one.
+    pub exports: Vec<Diagnostic>,
+    /// The options given (as they were) that change link-time code
+    /// generation in a way turbonop-link doesn't do yet: a warning for each
+    /// once the link has a `/GL` object.
+    pub ltcg: Vec<String>,
+}
+
+/// The configuration a link is made with, once its symbols are resolved:
+/// the options, and what the objects' directives added. Nothing changes it
+/// after that.
+#[derive(Debug)]
+pub struct Settled(Config);
+
+impl Settled {
+    pub(crate) fn new(config: Config) -> Settled {
+        Settled(config)
+    }
+}
+
+impl std::ops::Deref for Settled {
+    type Target = Config;
+
+    fn deref(&self) -> &Config {
+        &self.0
+    }
 }
 
 impl Default for Config {
@@ -999,7 +1044,6 @@ impl Default for Config {
         Config {
             inputs: Vec::new(),
             out: None,
-            image: None,
             machine: None,
             dll: false,
             entry: Entry::Inferred,
@@ -1048,11 +1092,7 @@ impl Default for Config {
             sections: Vec::new(),
             exports: Vec::new(),
             def: None,
-            library_name: None,
-            def_contents: None,
-            def_directives: None,
             implib: None,
-            implib_inferred: false,
             no_implib: false,
             no_exp: false,
             opt_ref: None,
@@ -1072,7 +1112,6 @@ impl Default for Config {
             debug_fixup: false,
             ilk: None,
             order: None,
-            order_contents: 0,
             delay_load: Vec::new(),
             delay_unload: false,
             delay_nobind: false,
@@ -1090,15 +1129,10 @@ impl Default for Config {
             safe_seh: None,
             stub: None,
             driver: None,
-            stub_image: None,
             swap_run_cd: false,
             swap_run_net: false,
             release: false,
             profile: false,
-            option_exports: 0,
-            def_exports: 0,
-            def_dropped_ordinals: Vec::new(),
-            export_messages: Vec::new(),
             repro: false,
             whole_archive: Vec::new(),
             force_multiple: false,
@@ -1119,7 +1153,6 @@ impl Default for Config {
             time_detail: false,
             turbonop: Turbonop::default(),
             ltcg: false,
-            ltcg_undone: Vec::new(),
             incremental: None,
             kernel: false,
             throwing_new: false,
@@ -1133,7 +1166,9 @@ impl Default for Config {
             on_fail_repro: None,
             no_on_fail_repro: false,
             pdb_maps: Vec::new(),
-            reads: None,
+            def_file: DefFile::default(),
+            found: Found::default(),
+            unsaid: Unsaid::default(),
         }
     }
 }
@@ -1148,9 +1183,7 @@ impl Config {
         }
         let machine = self.machine.unwrap_or(Machine::X64);
         match (machine.is_64(), self.dll) {
-            (true, false) if machine == Machine::X64 && self.large_address_aware == Some(false) => {
-                0x40_0000
-            }
+            (true, false) if machine == Machine::X64 && self.small_addresses() => 0x40_0000,
             (true, false) => 0x1_4000_0000,
             (true, true) => 0x1_8000_0000,
             (false, false) => 0x40_0000,
@@ -1217,20 +1250,37 @@ impl Config {
     pub fn high_entropy_va(&self) -> bool {
         !self.target_machine().is_x86()
             && self.high_entropy_va.unwrap_or(!self.is_before_windows())
-            && self.large_address_aware.unwrap_or(true)
+            && self.large_addresses()
     }
 
     /// Whether Remote Desktop needn't compensate for the program
     /// (`/TSAWARE`, the default for an EXE that isn't a driver and that
     /// Windows' subsystems run).
     pub fn ts_aware(&self) -> bool {
-        self.ts_aware.unwrap_or(
-            !self.dll
-                && self.driver.is_none()
-                && self
-                    .subsystem
-                    .is_none_or(|s| matches!(s, Subsystem::Console | Subsystem::Windows)),
-        )
+        self.ts_aware != Some(false) && crate::loading::rules_out_ts_aware(self).is_none()
+    }
+
+    /// Whether `/LARGEADDRESSAWARE:NO` is given and has its effect: the
+    /// image is for the first 2 GB of the address space.
+    pub fn small_addresses(&self) -> bool {
+        self.large_address_aware == Some(false)
+            && crate::loading::rules_out_small_addresses(self).is_none()
+    }
+
+    /// Whether the image can be anywhere in its address space
+    /// (`/LARGEADDRESSAWARE`, a 64-bit image's default).
+    pub fn large_addresses(&self) -> bool {
+        match self.large_address_aware {
+            Some(true) => true,
+            _ => !self.target_machine().is_x86() && !self.small_addresses(),
+        }
+    }
+
+    /// Whether the image has the incremental layout (`/TURBONOP:incremental`):
+    /// not one with a checksum, which a patch doesn't keep (a directive's
+    /// `/SUBSYSTEM` may ask for it).
+    pub fn incremental_layout(&self) -> bool {
+        self.turbonop.incremental && !self.needs_checksum()
     }
 
     fn is_before_windows(&self) -> bool {
@@ -1272,13 +1322,13 @@ impl Config {
     pub fn count_files(&mut self) {
         use crate::identity::stable_id;
         let id = |p: &Path| std::fs::read(p).map_or(0, |b| stable_id(&[&b]));
-        self.order_contents = self.order.as_deref().map_or(0, id);
+        self.found.order_contents = self.order.as_deref().map_or(0, id);
         // (`LIB`'s directories, which libraries are looked for in; and this
         // linker's own version, whose images alone it patches.)
         let searched = std::env::var_os("LIB").unwrap_or_default();
         let mut ids = vec![
             self.command,
-            self.order_contents,
+            self.found.order_contents,
             stable_id(&[
                 searched.as_encoded_bytes(),
                 env!("CARGO_PKG_VERSION").as_bytes(),
@@ -1460,7 +1510,7 @@ impl Config {
     pub fn icf(&self) -> bool {
         // (Not in the incremental layout: a stub for each function, and two
         // functions folded into one would be one address, or two stubs.)
-        !self.turbonop.incremental
+        !self.incremental_layout()
             && self
                 .opt_icf
                 .unwrap_or_else(|| !self.profile && self.gc_sections())
@@ -1750,7 +1800,7 @@ pub fn parse(args: &[Arg], diags: &mut Vec<OptionProblem>) -> Config {
         })
         .collect::<String>()
         .as_bytes()]);
-    c.option_exports = c.exports.len();
+    c.found.option_exports = c.exports.len();
     // `/INCREMENTAL` given, and an option that rules it out: link.exe's
     // LNK4075, naming one (in this order: /LTCG, /PROFILE, /FORCE,
     // /OPT:ICF, /OPT:REF, /ORDER, /RELEASE), but /OPT:LBR, which only the
@@ -1891,11 +1941,6 @@ pub fn parse(args: &[Arg], diags: &mut Vec<OptionProblem>) -> Config {
             Code::OPTION_WITHOUT_EFFECT,
             format!("'/DELAYLOAD' has no effect together with '{reason}'"),
         ));
-    }
-    // (An image with a checksum, written whole: the patch doesn't keep
-    // it.)
-    if c.needs_checksum() {
-        c.turbonop.incremental = false;
     }
     if c.dll && given_at_all(LinkOption::AllowIsolation) {
         diags.push(OptionProblem::error(
@@ -2294,14 +2339,14 @@ pub(crate) fn apply(
         O::Export => {
             if let Some(v) = need(d) {
                 if Export::extra_delimiter(&v) {
-                    c.export_messages.push(Diagnostic::warning(
+                    c.unsaid.exports.push(Diagnostic::warning(
                         Code::EXTRA_COMMA,
                         "/EXPORT has a comma too many",
                     ));
                 }
                 match Export::parse_spec(&v) {
                     Ok(e) => c.exports.push(e),
-                    Err(e) => c.export_messages.push(e),
+                    Err(e) => c.unsaid.exports.push(e),
                 }
             }
         }
@@ -2614,7 +2659,7 @@ pub(crate) fn apply(
             let plain =
                 option == O::Ltcg && matches!(v.as_deref(), None | Some("status" | "nostatus"));
             if !plain {
-                c.ltcg_undone.push(arg.to_string());
+                c.unsaid.ltcg.push(arg.to_string());
             }
         }
         // (The back end writes it beside the objects' sources' names: in the

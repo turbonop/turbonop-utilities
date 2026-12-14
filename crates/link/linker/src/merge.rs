@@ -418,7 +418,7 @@ pub fn plan(r: &Resolved) -> Plan {
     // (The incremental layout keeps apart what link.exe keeps apart in an
     // incremental image: the imports, delay-load imports, load
     // configuration's guard pointers, and the TLS template.)
-    if config.turbonop.incremental {
+    if config.incremental_layout() {
         apart.extend(APART_INCREMENTAL);
     }
     if let (Some(&data), Some(&exports)) = (
@@ -452,7 +452,7 @@ pub fn plan(r: &Resolved) -> Plan {
         let direct = sections[i].into.unwrap_or(i);
         sections[direct].characteristics & (scn::MEM_WRITE | scn::MEM_EXECUTE) != 0
     });
-    let imports_apart = changeable && !config.turbonop.incremental;
+    let imports_apart = changeable && !config.incremental_layout();
     if imports_apart {
         apart.push(".idata");
         if r.loads_imports(false) {
@@ -574,7 +574,7 @@ pub(crate) fn usual(config: &Config) -> Vec<(Vec<u8>, Vec<u8>)> {
         .iter()
         .chain(&[(".xdata", ".rdata"), (".bss", ".data")]);
     for (a, b) in own {
-        let apart = config.turbonop.incremental && APART_INCREMENTAL.contains(a);
+        let apart = config.incremental_layout() && APART_INCREMENTAL.contains(a);
         if !apart && !merges.iter().any(|(f, _)| f == a.as_bytes()) {
             merges.push((a.as_bytes().to_vec(), b.as_bytes().to_vec()));
         }

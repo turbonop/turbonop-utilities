@@ -1313,7 +1313,7 @@ pub fn state(
         link: 0,
         command: r.config.command,
         command_inputs: r.config.inputs.clone(),
-        order: r.config.order_contents,
+        order: r.config.found.order_contents,
         inputs,
         libraries,
         layouts,
@@ -1579,7 +1579,7 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
             p.fall_back.push(why);
         }
     };
-    if r.config.order_contents != last.order {
+    if r.config.found.order_contents != last.order {
         fall_back(
             "the /ORDER file changed".to_owned(),
             "order".to_owned(),

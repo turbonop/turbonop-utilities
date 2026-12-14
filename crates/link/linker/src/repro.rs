@@ -388,7 +388,11 @@ impl Plan {
         if dir.is_none() && on_fail.is_none() && full_path_rsp.is_none() {
             return None;
         }
-        let reads = config.reads.get_or_insert_with(Reads::default).clone();
+        let reads = config
+            .found
+            .reads
+            .get_or_insert_with(Reads::default)
+            .clone();
         Some(Plan {
             words: config.words.clone(),
             dir,

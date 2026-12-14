@@ -596,8 +596,7 @@ impl<'a> Image<'a> {
             tls,
             types: r.config.target_machine().relocation_types(),
             fixed: r.config.fixed(),
-            large_addresses: r.config.target_machine().is_64()
-                && r.config.large_address_aware != Some(false),
+            large_addresses: r.config.target_machine().is_64() && r.config.large_addresses(),
         };
         Image {
             r,

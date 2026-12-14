@@ -208,6 +208,17 @@ here: directives cost 0.1 s of CPU in all of chrome.dll's link.
 
 ### A8. Options as given, apart from settings in force
 
+**Done (2026-12-14):** `Resolved` has the configuration as `Settled`, which
+can be read but not changed, so that the compiler refuses what led to those
+two bugs. Nothing changes it after resolution: a directive's base file is read
+as resolution ends, and an option another leaves without effect is
+answered for by the functions for the settings in force
+(`Config::ts_aware`, `large_addresses`, `incremental_layout`), not taken back.
+What the `.def` file says, what the link finds out, and messages kept for later
+are structures of their own (`DefFile`, `Found`, `Unsaid`). Options aren't a
+type apart from settings: link.exe's directives change them while the
+inputs are read, and each rule about which counts needs both.
+
 `Config` is four things: what was asked for, what applies after defaults and
 directives, what `.def` files and directives added, and some of the link's
 own state. It is changed in nine places, two of them after resolution has

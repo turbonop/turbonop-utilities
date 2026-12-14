@@ -405,7 +405,7 @@ pub struct Resolved {
     /// The entry point's global, if there is one.
     pub entry: Option<u32>,
     /// The configuration, with what the objects' directives added.
-    pub config: Config,
+    pub config: crate::config::Settled,
     /// `/VERBOSE`'s lines.
     pub log: Vec<String>,
     /// The `.res` files, in order: their names and contents.
@@ -827,7 +827,7 @@ impl Linker {
         let ordinal = self
             .loading_from
             .zip(self.loading_member)
-            .filter(|_| self.config.turbonop.incremental)
+            .filter(|_| self.config.incremental_layout())
             .map(|(lib, member)| {
                 let l = &mut self.libraries[lib as usize];
                 let archive = &l.archive;
@@ -896,7 +896,7 @@ impl Linker {
                 let mismatch_before = self.config.fail_if_mismatch.len();
                 let disallow_before = self.config.disallow_libs.len();
                 let exports_before = self.config.exports.len();
-                let export_messages_before = self.config.export_messages.len();
+                let export_messages_before = self.config.unsaid.exports.len();
                 let merges_before = self.config.merges.len();
                 self.directives
                     .apply(&mut self.config, &object.directives, &mut diags);
@@ -910,7 +910,7 @@ impl Linker {
                     merge.by = Some(name.clone());
                 }
                 // (Its exports' messages are about it.)
-                for e in &mut self.config.export_messages[export_messages_before..] {
+                for e in &mut self.config.unsaid.exports[export_messages_before..] {
                     *e = std::mem::take(e).about(&name);
                 }
                 // (x86's directives name exports by their symbols, as the
@@ -1474,7 +1474,7 @@ impl Linker {
         };
         match opened {
             Ok(lib) => {
-                if self.config.reads.is_some() {
+                if self.config.found.reads.is_some() {
                     self.libraries[lib].unread = Some(name.to_owned());
                 }
             }
@@ -1733,7 +1733,7 @@ impl Linker {
         match stand_in {
             Ok(object) => {
                 // (The options it would change the code of, said once.)
-                for option in std::mem::take(&mut self.config.ltcg_undone) {
+                for option in std::mem::take(&mut self.config.unsaid.ltcg) {
                     self.errors.push(Diagnostic::warning(None,
                         format!(
                             "'{option}' is not supported yet, so it has no effect on the /GL objects' code"
@@ -2103,7 +2103,8 @@ impl Linker {
                 };
                 if self.libraries[lib].unread.is_some() && self.anything_undefined() {
                     let library = &mut self.libraries[lib];
-                    if let (Some(given), Some(reads)) = (library.unread.take(), &self.config.reads)
+                    if let (Some(given), Some(reads)) =
+                        (library.unread.take(), &self.config.found.reads)
                     {
                         reads.note(crate::reads::Read::DefaultLib {
                             given,
@@ -3130,7 +3131,7 @@ pub fn resolve_with(
         // (Noted for a repro case, in the command line's order, as found.)
         let r = r.map(|(opened, input)| {
             let found = opened.display().to_string();
-            if let Some(reads) = &l.config.reads {
+            if let Some(reads) = &l.config.found.reads {
                 reads.note(crate::reads::Read::Input { path: opened });
             }
             (found, input)
@@ -3176,7 +3177,7 @@ pub fn resolve_with(
         }
         match l.find_library(&w) {
             Some(p) => {
-                if let Some(reads) = &l.config.reads {
+                if let Some(reads) = &l.config.found.reads {
                     reads.note(crate::reads::Read::WholeArchive {
                         given: w.clone(),
                         path: p.clone(),
@@ -3439,7 +3440,7 @@ pub fn resolve_with(
     // first fatal one (which ends the link); then, once no export's
     // symbol is unresolved (below), LNK4216 for an export named for the
     // entry point.
-    for e in std::mem::take(&mut l.config.export_messages) {
+    for e in std::mem::take(&mut l.config.unsaid.exports) {
         let fatal = e.is_fatal();
         l.errors.push(e);
         if fatal {
@@ -3496,12 +3497,12 @@ pub fn resolve_with(
     let mut export_from: Map<&[u8], ExportFrom> = Map::default();
     let mut early: Vec<(&str, Diagnostic)> = Vec::new();
     let mut late: Vec<&str> = Vec::new();
-    let options_end = l.config.def_exports + l.config.option_exports;
+    let options_end = l.config.def_file.exports + l.config.found.option_exports;
     for (k, e) in l.config.exports.iter().enumerate() {
         let target = crate::exports::given(e);
         // (A decorated name, `f@4`, `?f@@YAXXZ`, unresolved, is about the
         // export object, as a directive's: `late`, below.)
-        let from = if k < l.config.def_exports {
+        let from = if k < l.config.def_file.exports {
             ExportFrom::Def
         } else if k < options_end {
             ExportFrom::Options
@@ -3895,6 +3896,10 @@ pub fn resolve_with(
         // (link.exe's note, on its output, once the symbols are resolved.)
         crate::say("LINK : /LTCG isn't needed: no object was compiled with /GL");
     }
+    // (A directive's `/BASE:@file`: the command line's was read before.)
+    if !crate::base_address::read_file(&mut l.config, errors) {
+        return None;
+    }
     let library_order = l
         .search_order()
         .into_iter()
@@ -3925,7 +3930,7 @@ pub fn resolve_with(
         commons: l.commons,
         names: l.names,
         entry,
-        config: l.config,
+        config: crate::config::Settled::new(l.config),
         log: l.log,
         resources: l.resources,
         times,
@@ -4100,7 +4105,7 @@ impl Mains {
     /// searched, those the directives export too.
     fn named(l: &Linker, searched: bool) -> Self {
         let x86 = l.config.target_machine().is_x86();
-        let directives = l.config.def_exports + l.config.option_exports;
+        let directives = l.config.def_file.exports + l.config.found.option_exports;
         let is_named = |symbol: &str| {
             l.names.get(symbol.as_bytes()).is_some()
                 || (searched

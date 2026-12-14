@@ -1365,18 +1365,18 @@ pub fn types(
         last_pdb,
         &|last| copyable(r, unchanged, last),
         false,
-        r.config.turbonop.incremental,
+        r.config.incremental_layout(),
         ilk,
         &r.header_hashes,
         &crate::reads::ServerLookup {
             maps: &r.config.pdb_maps,
-            reads: r.config.reads.as_ref(),
+            reads: r.config.found.reads.as_ref(),
             pdb: Some(&pdb),
         },
     );
     // (What the merge's pruning needs of the records alone, found while
     // the image is laid out: an incremental link keeps every record.)
-    if !r.config.turbonop.incremental {
+    if !r.config.incremental_layout() {
         let started = std::time::Instant::now();
         work.prepared.find_definitions();
         if r.config.time_detail {
@@ -2640,7 +2640,7 @@ pub fn build(
     let files: Vec<usize> = (0..n).collect();
     // The publics, and (but for an update of the last PDB's GSI) their
     // part of the GSI, made on a thread of their own while the rest is.
-    let incremental = r.config.turbonop.incremental;
+    let incremental = r.config.incremental_layout();
     let Some(publics) = image_publics(r, l, image, &mut warnings) else {
         return Err(warnings);
     };

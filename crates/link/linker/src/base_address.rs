@@ -14,6 +14,52 @@ const TWO_GB: u64 = 1 << 31;
 /// The end of those link.exe lets an x86 image have that is.
 const X86_LARGE_ADDRESSES: u64 = 3 << 30;
 
+/// `/BASE:@file,key`: the base (and the largest size) the file gives the
+/// key; the default base if it has none (LNK4198). Whether the link goes
+/// on: not if the file can't be read (LNK1104). Once for a link: the
+/// command line's as it starts, a directive's once the objects are read.
+pub(crate) fn read_file(config: &mut Config, diagnostics: &mut Vec<Diagnostic>) -> bool {
+    let Some((file, key)) = config.base_file.clone() else {
+        return true;
+    };
+    if std::mem::replace(&mut config.found.base_file_read, true) {
+        return true;
+    }
+    let Ok(text) = std::fs::read(&file) else {
+        let message = format!("cannot open file '{}'", file.display());
+        diagnostics.push(Diagnostic::error(Code::CANNOT_OPEN_FILE, message));
+        return false;
+    };
+    match base_of(&String::from_utf8_lossy(&text), &key) {
+        Some((base, max)) => {
+            config.base = Some(base);
+            config.base_max = max.or(config.base_max);
+        }
+        None => {
+            let message =
+                format!("no line for '{key}' in the base address file; using the default base");
+            let warning = Diagnostic::warning(Code::NO_BASE_FOR_KEY, message);
+            diagnostics.push(warning.about_as_given(&file.display().to_string()));
+        }
+    }
+    true
+}
+
+/// The base a file of bases (`/BASE:@file,key`) gives `key`: its first
+/// line `key address [size]` (`;` starts a comment; the key in any case;
+/// numbers as `strtoul` reads them), the address and the size.
+fn base_of(text: &str, key: &str) -> Option<(u64, Option<u64>)> {
+    text.lines().find_map(|line| {
+        let line = line.split(';').next().unwrap_or_default();
+        let mut words = line.split_whitespace();
+        if !words.next()?.eq_ignore_ascii_case(key) {
+            return None;
+        }
+        let base = crate::config::parse_number(words.next()?)?;
+        Some((base, words.next().and_then(crate::config::parse_number)))
+    })
+}
+
 /// The image's base, once the link is resolved: link.exe's messages about
 /// it, the last of them fatal if it can't be the base.
 pub(crate) fn check(c: &Config) -> Vec<Diagnostic> {
@@ -29,7 +75,7 @@ pub(crate) fn check(c: &Config) -> Vec<Diagnostic> {
         ));
         return said;
     }
-    let small_x64 = machine == Machine::X64 && c.large_address_aware == Some(false);
+    let small_x64 = machine == Machine::X64 && c.small_addresses();
     if machine == Machine::X64 && !small_x64 && base < FOUR_GB {
         said.push(Diagnostic::warning(Code::LOW_IMAGE_BASE,
             format!(
@@ -90,7 +136,7 @@ pub(crate) fn many_sections(sections: usize) -> Option<Diagnostic> {
 /// isn't below 2 GB, another in 64 bits.
 pub(crate) fn check_extent(c: &Config, size: u32) -> Option<Diagnostic> {
     let machine = c.target_machine();
-    let large = c.large_address_aware.unwrap_or(!machine.is_x86());
+    let large = c.large_addresses();
     let end = match (machine.is_x86(), large) {
         (true, true) => X86_LARGE_ADDRESSES,
         (_, false) => TWO_GB,
@@ -125,6 +171,37 @@ mod tests {
             .iter()
             .map(Diagnostic::number)
             .collect()
+    }
+
+    /// The base file is read once: the command line's base stands, or the
+    /// default one (LNK4198 once), when it is asked for again once the
+    /// objects are read.
+    #[test]
+    fn a_base_file_is_read_once() {
+        let path = std::env::temp_dir().join(format!("turbonop-bases-{}.txt", std::process::id()));
+        std::fs::write(&path, "; bases\nOne 0x160000000 0x2000\n").unwrap();
+        for (key, base, warnings) in [
+            ("one", (Some(0x1_6000_0000), Some(0x2000)), 0),
+            ("two", (None, None), 1),
+        ] {
+            let mut c = Config::default();
+            c.base_file = Some((path.clone(), key.to_owned()));
+            let mut said = Vec::new();
+            for _ in 0..2 {
+                assert!(read_file(&mut c, &mut said));
+                assert_eq!(
+                    ((c.base, c.base_max), said.len()),
+                    (base, warnings),
+                    "{key}"
+                );
+            }
+        }
+        std::fs::remove_file(&path).unwrap();
+        let mut c = Config::default();
+        c.base_file = Some((path, "one".to_owned()));
+        let mut said = Vec::new();
+        assert!(!read_file(&mut c, &mut said));
+        assert!(said[0].is_error());
     }
 
     #[test]

@@ -86,10 +86,7 @@ fn file_flags(c: &Config, is_64: bool) -> u16 {
     [
         (true, flag::EXECUTABLE_IMAGE),
         (c.fixed(), flag::RELOCS_STRIPPED),
-        (
-            c.large_address_aware.unwrap_or(is_64),
-            flag::LARGE_ADDRESS_AWARE,
-        ),
+        (c.large_addresses(), flag::LARGE_ADDRESS_AWARE),
         (!is_64, flag::MACHINE_32BIT),
         (c.dll || c.clr_net_core, flag::DLL),
         (c.driver.is_some_and(|d| d.up_only), flag::UP_SYSTEM_ONLY),

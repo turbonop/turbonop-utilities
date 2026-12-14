@@ -1442,7 +1442,7 @@ pub fn layout(
     // link.exe's incremental linking table. (Not with /GUARD yet: its
     // tables would list the stubs.)
     let mut stubs: Map<u32, u32> = Map::default();
-    if config.turbonop.incremental && !config.guard_tables() {
+    if config.incremental_layout() && !config.guard_tables() {
         for (g, global) in r.globals.iter().enumerate() {
             if let Def::Section { file, section, .. } = global.def
                 && section_chunks
@@ -1651,13 +1651,13 @@ pub fn layout(
         // `.idata$` sections join them, as rustc's raw-dylib null
         // descriptors do.)
         let data = match null_descriptor {
-            Some((_, chars)) if config.turbonop.incremental => chars,
+            Some((_, chars)) if config.incremental_layout() => chars,
             _ => IMPORTS,
         };
         // (In the incremental layout, null slots after each DLL's entries:
         // room for the imports a patch adds; the loader stops at the first
         // null.)
-        let room = if config.turbonop.incremental {
+        let room = if config.incremental_layout() {
             IMPORT_ROOM
         } else {
             0
@@ -1769,7 +1769,7 @@ pub fn layout(
             }
         }
         // (And room after the names, for added imports' hint/name entries.)
-        if config.turbonop.incremental {
+        if config.incremental_layout() {
             at += IMPORT_NAMES_ROOM;
         }
         add(
@@ -2461,7 +2461,7 @@ pub fn layout(
     let mut sections: Vec<OutputSection> = out_names
         .into_iter()
         .map(|(name, _, characteristics)| OutputSection {
-            characteristics: if name == b".idata" && !config.turbonop.incremental {
+            characteristics: if name == b".idata" && !config.incremental_layout() {
                 characteristics & !scn::MEM_WRITE
             } else {
                 characteristics
@@ -2750,7 +2750,7 @@ pub fn layout(
         }
     }
     note("function padding");
-    if config.turbonop.incremental {
+    if config.incremental_layout() {
         l.slack = incremental_slack(
             &l,
             config.turbonop.slack.unwrap_or(DEFAULT_SLACK),

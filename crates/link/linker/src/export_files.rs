@@ -69,7 +69,7 @@ pub(crate) fn export_object_out_differs(
     c: &crate::config::Config,
     path: &std::path::Path,
 ) -> Option<Diagnostic> {
-    let name = c.library_name.as_ref()?;
+    let name = c.def_file.library_name.as_ref()?;
     let file = path.file_name()?.to_string_lossy();
     if name.eq_ignore_ascii_case(&file) {
         return None;
@@ -107,9 +107,9 @@ pub(crate) fn with_export_object<R>(
     with(&crate::exp::Inputs {
         path: &export_object_path(c, path),
         dll_name: &t.dll_name,
-        directives: c.def_directives.as_deref(),
+        directives: c.def_file.directives.as_deref(),
         machine: c.machine.unwrap_or(crate::config::Machine::X64).coff(),
-        def: def_path.as_deref().zip(c.def_contents.as_deref()),
+        def: def_path.as_deref().zip(c.def_file.contents.as_deref()),
         cwd: &directory,
         exe: &exe,
         ordinals_given: &ordinals_given(c),

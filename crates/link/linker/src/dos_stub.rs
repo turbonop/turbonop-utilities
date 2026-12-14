@@ -5,7 +5,7 @@ use crate::config::Config;
 /// The image's DOS header and stub: `/STUB`'s, or link.exe's own
 /// ([`dos_header`]).
 pub fn stub(c: &Config) -> std::borrow::Cow<'_, [u8]> {
-    match &c.stub_image {
+    match &c.found.stub_image {
         Some(b) => std::borrow::Cow::Borrowed(b),
         None => std::borrow::Cow::Owned(dos_header().to_vec()),
     }

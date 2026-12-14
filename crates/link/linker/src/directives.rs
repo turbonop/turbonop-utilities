@@ -32,7 +32,7 @@ impl Directives {
     ///   ([`apply_out`]).
     /// - An export whose name an earlier one exports is dropped as it is
     ///   read, LNK4197 if it says otherwise
-    ///   ([`crate::exports::directive_differs`]), in `export_messages` in
+    ///   ([`crate::exports::directive_differs`]), among [`crate::config::Unsaid`]'s in
     ///   order with the exports' other messages.
     pub fn apply(&mut self, c: &mut Config, args: &[Arg], diags: &mut Vec<OptionProblem>) {
         for a in args {
@@ -107,14 +107,16 @@ impl Directives {
             .exports
             .first(&c.exports[..before], &c.exports[before].name);
         let Some(first) = first else {
-            c.export_messages
+            c.unsaid
+                .exports
                 .extend(crate::exports::deleting_destructor(&c.exports[before]));
             return;
         };
         let later = c.exports.pop().unwrap_or_else(|| unreachable!());
-        let given = first < c.def_exports + c.option_exports;
+        let given = first < c.def_file.exports + c.found.option_exports;
         if crate::exports::directive_differs(&c.exports[first], &later, given) {
-            c.export_messages
+            c.unsaid
+                .exports
                 .push(crate::diagnostic::Diagnostic::warning(
                     Code::EXPORTED_TWICE,
                     crate::exports::repeated_message(&later.name),
@@ -164,17 +166,17 @@ fn apply_out(c: &mut Config, value: Option<&str>, arg: &Arg, diags: &mut Vec<Opt
             c.out = Some(before);
         }
         None => {
-            if let Some(beside) = &c.image {
+            if let Some(beside) = &c.found.image {
                 let file =
                     |extension: &str| -> PathBuf { Path::new(beside).with_extension(extension) };
                 let (pdb, ilk) = (file("pdb"), file("ilk"));
                 c.pdb.get_or_insert(pdb);
                 c.ilk.get_or_insert(ilk);
             }
-            if std::mem::take(&mut c.implib_inferred) {
+            if std::mem::take(&mut c.found.implib_inferred) {
                 c.implib = None;
             }
-            c.image = Some(out);
+            c.found.image = Some(out);
         }
     }
 }
@@ -293,7 +295,7 @@ mod tests {
     #[test]
     fn an_out_directive_names_the_image() {
         let mut c = Config::default();
-        c.image = Some("a.exe".into());
+        c.found.image = Some("a.exe".into());
         let mut said = Vec::new();
         let mut directives = Directives::default();
         for text in [&b"/out:d/z.dll"[..], b"/OUT:D/Z.DLL"] {
@@ -305,8 +307,8 @@ mod tests {
         // (And the import library, but one /IMPLIB names.)
         for (inferred, implib) in [(true, None), (false, Some("a.lib".into()))] {
             let mut c = Config::default();
-            c.image = Some("a.exe".into());
-            (c.implib, c.implib_inferred) = (Some("a.lib".into()), inferred);
+            c.found.image = Some("a.exe".into());
+            (c.implib, c.found.implib_inferred) = (Some("a.lib".into()), inferred);
             Directives::default().apply(&mut c, &args::directives(b"/out:z.dll"), &mut said);
             assert_eq!(c.implib, implib);
         }

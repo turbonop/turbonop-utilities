@@ -319,6 +319,21 @@ fn diagnostics() {
             ),
         ]
     );
+    // Machines whose images aren't made.
+    for (m, not_yet) in [
+        ("ARM64EC", true),
+        ("arm64x", true),
+        ("EBC", true),
+        ("ARM", false),
+    ] {
+        let (c, d) = config(&format!("/MACHINE:{m}"));
+        let expected = if not_yet {
+            matches!(&d[..], [Diagnostic::NotYet(o)] if *o == format!("/MACHINE:{m}"))
+        } else {
+            matches!(d[..], [Diagnostic::Fatal(1423, _)])
+        };
+        assert!(expected && c.machine.is_none(), "{m}: {d:?}");
+    }
     // /LTCG:OFF asks for nothing.
     let (c, d) = config("/LTCG:OFF");
     assert!(!c.ltcg && d.is_empty());

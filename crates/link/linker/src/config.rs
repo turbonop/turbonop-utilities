@@ -21,12 +21,6 @@ pub enum Machine {
     X86,
     /// `ARM64`.
     Arm64,
-    /// `ARM64EC`.
-    Arm64Ec,
-    /// `ARM64X`.
-    Arm64X,
-    /// `ARM` (Thumb-2).
-    Arm,
 }
 
 impl Machine {
@@ -35,9 +29,6 @@ impl Machine {
             "x64" | "amd64" => Machine::X64,
             "x86" | "i386" => Machine::X86,
             "arm64" => Machine::Arm64,
-            "arm64ec" => Machine::Arm64Ec,
-            "arm64x" => Machine::Arm64X,
-            "arm" | "armnt" => Machine::Arm,
             _ => return None,
         })
     }
@@ -50,21 +41,14 @@ impl Machine {
             M::AMD64 => Machine::X64,
             M::I386 => Machine::X86,
             M::ARM64 => Machine::Arm64,
-            M::ARM64EC => Machine::Arm64Ec,
-            M::ARMNT => Machine::Arm,
             _ => return None,
         })
     }
 
     /// Whether a file of COFF machine `m` links into an image of this
-    /// machine (ARM64EC and ARM64X images take x64, ARM64 and ARM64EC
-    /// files).
+    /// machine.
     pub fn takes(self, m: turbonop_coff::Machine) -> bool {
-        use turbonop_coff::Machine as M;
-        match self {
-            Machine::Arm64Ec | Machine::Arm64X => matches!(m, M::AMD64 | M::ARM64 | M::ARM64EC),
-            _ => self.coff() == m,
-        }
+        self.coff() == m
     }
 
     /// Whether a library whose (first) members are of COFF machine `m` is
@@ -76,27 +60,25 @@ impl Machine {
         self.takes(m) || (self == Machine::Arm64 && m == turbonop_coff::Machine::ARM64EC)
     }
 
-    /// The COFF machine (ARM64's for ARM64X).
+    /// The COFF machine.
     pub fn coff(self) -> turbonop_coff::Machine {
         use turbonop_coff::Machine as M;
         match self {
             Machine::X64 => M::AMD64,
             Machine::X86 => M::I386,
-            Machine::Arm64 | Machine::Arm64X => M::ARM64,
-            Machine::Arm64Ec => M::ARM64EC,
-            Machine::Arm => M::ARMNT,
+            Machine::Arm64 => M::ARM64,
         }
     }
 
     /// Whether images for it are PE32+ (64-bit).
     pub fn is_64(self) -> bool {
-        !matches!(self, Machine::X86 | Machine::Arm)
+        self != Machine::X86
     }
 
     /// Whether its code is ARM64's (A64 instructions; their relocations,
     /// thunks and unwind data).
     pub fn is_arm64(self) -> bool {
-        matches!(self, Machine::Arm64 | Machine::Arm64Ec | Machine::Arm64X)
+        self == Machine::Arm64
     }
 
     /// Whether its code is x86's (32-bit; C names decorated with a
@@ -133,8 +115,7 @@ impl Machine {
         match self {
             Machine::X64 => Types::Amd64,
             Machine::X86 => Types::I386,
-            Machine::Arm64 | Machine::Arm64Ec | Machine::Arm64X => Types::Arm64,
-            Machine::Arm => Types::Arm,
+            Machine::Arm64 => Types::Arm64,
         }
     }
 }
@@ -246,7 +227,7 @@ pub enum Debug {
     Full,
     /// `/DEBUG:FASTLINK`: a PDB that refers to the objects' debug
     /// information (turbonop-link writes a full one instead, which is as
-    /// fast for it: see `docs/turbonop-link.md`).
+    /// fast for it: see `docs/turbonop-link-speed.md`).
     FastLink,
 }
 
@@ -2475,6 +2456,16 @@ pub(crate) fn apply(
             let (v, more) = v.split_once(',').map_or((v, false), |(v, _)| (v, true));
             match Machine::parse(v) {
                 Some(m) => c.machine = Some(m),
+                None if v.eq_ignore_ascii_case("arm") => d.push(Diagnostic::Fatal(
+                    1423,
+                    "/MACHINE:ARM is for 32-bit ARM images, which are no longer made".to_owned(),
+                )),
+                None if ["arm64ec", "arm64x", "ebc"]
+                    .iter()
+                    .any(|m| v.eq_ignore_ascii_case(m)) =>
+                {
+                    d.push(Diagnostic::NotYet(format!("/MACHINE:{v}")));
+                }
                 // (link.exe's: a warning, the option ignored.)
                 None => d.push(Diagnostic::Warning(
                     4012,

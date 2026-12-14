@@ -3552,9 +3552,8 @@ pub fn build(
     // The CodeView CPU (CV_CFL_*), not the image's machine.
     let cpu: u16 = match r.config.machine.unwrap_or(crate::config::Machine::X64) {
         crate::config::Machine::X86 => 0x03,
-        crate::config::Machine::Arm => 0xF4,
         crate::config::Machine::X64 => 0xD0,
-        _ => 0xF6,
+        crate::config::Machine::Arm64 => 0xF6,
     };
     let compile3 = |link: &mut ModuleStream| compile3(link, cpu);
     let library_path = |f: &u32| {

@@ -2366,7 +2366,8 @@ pub fn layout(
         keep_executed(r, &mut guard, &chunks, &partials, &executed);
         let functions = guard.count(0);
         let table = |c: &u32| matches!(chunks[*c as usize].kind, ChunkKind::GuardTable(0));
-        if let Some(p) = partials.iter().position(|p| p.1.iter().any(table)) {
+        let has_table = |p: &Partial| p.0.1 == crate::guard::GROUPS[0] && p.1.iter().any(table);
+        if let Some(p) = partials.iter().position(has_table) {
             for &c in &partials[p].1 {
                 chunks[c as usize].size = functions * crate::guard::entry_size(&guard);
             }

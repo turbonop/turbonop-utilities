@@ -3563,9 +3563,6 @@ pub fn build(
         full_path(library).into_bytes()
     };
     let mut import_modules = Vec::with_capacity(made + import_groups.len());
-    // (Each `Import:` module's first thunk's section and offset, by the
-    // module: where its first contribution is.)
-    let mut first_thunks: Vec<(usize, (u16, u32))> = Vec::new();
     for &d in &order {
         let dll = &l.dlls[d];
         if piece(d, 0).and_then(|f| module_of[f]).is_some() {
@@ -3584,11 +3581,12 @@ pub fn build(
         };
         import_modules.push((info, Some(s.finish())));
     }
-    for (g, imports) in import_groups.iter().enumerate() {
+    let import_module_of = |g: usize| {
+        let imports = &import_groups[g];
         let lib = imports.first().map(library_path).unwrap_or_default();
         let module = crate::n16(objects + made + g);
         let mut s = ModuleStream::default();
-        let mut first = true;
+        let mut first_thunk = None;
         for f in imports {
             let FileKind::Import { import, .. } = &r.files[*f as usize].kind else {
                 continue;
@@ -3598,9 +3596,7 @@ pub fn build(
                 let Some(&c) = c else { return };
                 let chunk = &l.chunks[c as usize];
                 let place = image.section_offset(chunk.rva);
-                if std::mem::take(&mut first) {
-                    first_thunks.push((usize::from(module), place));
-                }
+                first_thunk.get_or_insert((usize::from(module), place));
                 let size = u16::try_from(chunk.size).unwrap_or(0);
                 thunk_symbols(&mut s, place, size, name, module);
             };
@@ -3612,6 +3608,10 @@ pub fn build(
             let tail_of = firsts.position(|first| first == f);
             let tail = tail_of.and_then(|d| l.delay_code.get(&ChunkKind::TailMerge(crate::n32(d))));
             let load = l.delay_code.get(&ChunkKind::DelayThunk(*f));
+            if load.is_none() && tail.is_none() {
+                thunk(own, &name);
+                continue;
+            }
             let load_name = [b"__imp_load_", &name[..]].concat();
             let tail_name = crate::layout::tail_merge_name(import.dll);
             if cpu == 0x03 {
@@ -3638,7 +3638,14 @@ pub fn build(
         if stream.is_none() {
             info.sym_bytes = 0;
         }
-        import_modules.push((info, stream));
+        ((info, stream), first_thunk)
+    };
+    // (Each `Import:` module's first thunk's section and offset, by the
+    // module: where its first contribution is.)
+    let mut first_thunks: Vec<(usize, (u16, u32))> = Vec::new();
+    for (module, first_thunk) in turbonop_par::map_range(import_groups.len(), 1, import_module_of) {
+        import_modules.push(module);
+        first_thunks.extend(first_thunk);
     }
     modules.extend(
         import_modules

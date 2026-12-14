@@ -1421,16 +1421,16 @@ disassembly, `size` with its findings, and the extension's pages.
 
 ## LTCG objects
 
-- **The rest of the IL's records.** A function with a body is read
-  whole (its IL's place and size, its types, what it refers to and
-  how); other records (declared functions, variables, the kinds of
-  record between them) are still found by their heads, and the byte
-  that grows with a body isn't known. With every record walked, `hexcavator
-  size` could weigh a `/GL` library's functions, and the public
-  definitions could be told from inline functions nothing refers to,
-  as lib.exe tells them.
-- **The other IL sections.** `.cil$ex` (each function's IL), `.cil$sy`
-  (its locals), and `.cil$in`: their contents.
+- **turbonop-lib's `/GL` index from the reader's rule.** `Globals::lib_listed`
+  reproduces lib.exe's index exactly (443 objects, three architectures);
+  turbonop-lib's `ltcg_symbols` (apps/turbonop-lib/src/msvc/library.rs) still uses
+  its own heuristic (virtual members by demangling, data not referred to
+  by inline functions) and could use it.
+- **The IL, what isn't known** (docs/ltcg-il.md, "Not known"): the
+  bytecode in `.cil$ex` (units are found by their opening, checked against
+  `.cil$sy`'s count; decoding the operations would make that exact and
+  give each function's calls and sizes), `.cil$gl`'s header and its 0x18
+  records, `.cil$db` past its id lists, and the flag bits marked not known.
 - **The back end's interface, the rest** (docs/turbonop-link-c2.md): the
   back-end switches each link option produces (the probe over a matrix
   of options), `CodeGen6`'s outputs, `SymType`'s values (1, 2, 4, 6 and

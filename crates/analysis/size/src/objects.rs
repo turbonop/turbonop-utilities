@@ -14,12 +14,18 @@
 //! (its relocations, and its associative sections such as `.pdata` and
 //! `.xdata`, too) to its COMDAT symbol, and other sections' bytes to the
 //! symbol at or before them.
+//!
+//! A `/GL` object holds its functions' intermediate language, not code, so
+//! it has file sizes only: the base map labels each IL section by name, and
+//! the `symbols` source charges each function's IL, locals, and record, and
+//! each variable's record and initializer, to it.
 
 use turbonop_archive::{Archive, MemberKind};
 use turbonop_coff::section_characteristics as scn;
 use turbonop_coff::{CoffSymbol, ComdatSelection};
 use turbonop_coff_object::ObjectFile;
 use turbonop_coff_object::import_object::ImportObject;
+use turbonop_coff_object::ltcg::LtcgObject;
 use turbonop_core::Result;
 
 use crate::rangemap::{DualMap, Label, Labels};
@@ -36,11 +42,16 @@ pub const AR_HEADERS: &str = "[AR Headers]";
 pub const AR_SYMBOLS: &str = "[AR Symbol Table]";
 pub const AR_LONG_NAMES: &str = "[AR Long Names]";
 pub const UNPARSED_MEMBER: &str = "[Unparsed Member]";
+pub const LTCG_HEADER: &str = "[LTCG Header]";
+/// The IL of functions with no record: ones nothing refers to (inline or
+/// `static`), whose IL the compiler keeps.
+pub const LTCG_UNREFERENCED: &str = "[IL of functions nothing refers to]";
 
 /// The image section an object section becomes: its name before `$`
-/// (debug information, which becomes no image section, keeps its name).
+/// (debug information and a `/GL` object's IL, which become no image
+/// section, keep their names).
 pub fn image_section_name(name: &str) -> &str {
-    if name.starts_with(".debug$") {
+    if name.starts_with(".debug$") || name.starts_with(".cil$") {
         return name;
     }
     name.split_once('$').map_or(name, |(s, _)| s)
@@ -59,6 +70,8 @@ struct Unit<'d> {
     member: String,
     pe: Option<ObjectFile<'d>>,
     import: Option<ImportObject<'d>>,
+    /// A `/GL` object (its IL).
+    ltcg: Option<LtcgObject<'d>>,
     len: u64,
 }
 
@@ -156,6 +169,112 @@ impl Builder {
                 symbols.strings().size() as u64,
                 COFF_STRINGS,
             );
+        }
+    }
+}
+
+impl Builder {
+    /// The base map's ranges for a `/GL` object at `offset`: its header,
+    /// the IL object's headers and symbol table, and each IL section by
+    /// name. (IL has no memory size: what code it becomes is the back
+    /// end's to say.)
+    fn ltcg(&mut self, offset: u64, l: &LtcgObject<'_>) {
+        self.file(
+            offset,
+            turbonop_coff_object::ltcg::HEADER_SIZE as u64,
+            LTCG_HEADER,
+        );
+        let header = turbonop_coff_object::ltcg::HEADER_SIZE as u64;
+        self.file(offset + header, 20, COFF_HEADER);
+        self.file(
+            offset + header + 20,
+            (l.headers_end as u64).saturating_sub(header + 20),
+            COFF_SECTION_HEADERS,
+        );
+        for st in l.streams() {
+            let name = String::from_utf8_lossy(st.name).into_owned();
+            self.file(offset + st.offset, st.data.len() as u64, &name);
+        }
+        let (at, len) = l.symbol_table;
+        if len > 0 {
+            self.file(offset + at, len, COFF_SYMBOLS);
+        }
+    }
+}
+
+/// The symbols source of a `/GL` object at `offset`: each function's IL
+/// (its `.cil$ex` unit and its `.cil$sy` stream), each variable's
+/// initializer (`.cil$in`), and each symbol's record (`.cil$gl`), charged
+/// to the symbol; the IL of functions with no record to
+/// [`LTCG_UNREFERENCED`].
+fn ltcg_symbols(
+    l: &LtcgObject<'_>,
+    offset: u64,
+    labels: &mut Labels,
+    map: &mut DualMap,
+    base: &DualMap,
+) {
+    let Ok(g) = l.globals() else { return };
+    let mut demangler = turbonop_demangle::msvc::Demangler::default();
+    let label_of: Vec<Label> = g
+        .symbols
+        .iter()
+        .map(|s| labels.intern(&display(&mut demangler, s.name)))
+        .collect();
+    let mut add = |section: &[u8], start: u64, end: u64, label: Label| {
+        if let Some(at) = l.stream_offset(section)
+            && start < end
+        {
+            map.add_file(offset + at + start, offset + at + end, label, base);
+        }
+    };
+    for (s, &label) in g.symbols.iter().zip(&label_of) {
+        add(b".cil$gl", s.offset as u64, s.end as u64, label);
+    }
+    let units = l.il_units();
+    let locals = l.locals().ok();
+    let agrees = locals.as_ref().is_some_and(|x| units.agrees_with(x));
+    let unreferenced = labels.intern(LTCG_UNREFERENCED);
+    if agrees && let Some(locals) = &locals {
+        let mut owner = vec![unreferenced; units.len()];
+        for (s, &label) in g.symbols.iter().zip(&label_of) {
+            if let Some(il) = s.il
+                && let Some(k) = units.index_of(il.il_offset)
+            {
+                owner[k] = label;
+            }
+        }
+        for (k, &label) in owner.iter().enumerate() {
+            if let Some((a, e)) = units.range(k) {
+                add(b".cil$ex", a.into(), e.into(), label);
+            }
+            if let Some(f) = locals.functions.get(k) {
+                add(b".cil$sy", f.offset as u64, f.end as u64, label);
+            }
+        }
+    } else {
+        // (Units not found: each function's IL from its offset to the
+        // next one's.)
+        let len = l.stream(b".cil$ex").map_or(0, <[u8]>::len);
+        for ((s, size), &label) in g.symbols.iter().zip(g.il_sizes(len)).zip(&label_of) {
+            if let (Some(il), Some(size)) = (s.il, size) {
+                let a = u64::from(il.il_offset);
+                add(b".cil$ex", a, a + u64::from(size), label);
+            }
+        }
+    }
+    if let Ok(init) = l.initializers() {
+        let mut by_id: Vec<(u32, Label)> = g
+            .symbols
+            .iter()
+            .map(|s| s.id)
+            .zip(label_of.iter().copied())
+            .collect();
+        by_id.sort_unstable_by_key(|e| e.0);
+        for i in &init.list {
+            if let Ok(k) = by_id.binary_search_by_key(&i.id, |e| e.0) {
+                add(b".cil$in", i.offset as u64, i.end as u64, by_id[k].1);
+            }
         }
     }
 }
@@ -335,6 +454,12 @@ pub fn maps(data: &[u8], file_name: &str, sources: &[Source]) -> Result<Maps> {
                 b.file(u.offset, u.len, IMPORT_OBJECT);
                 addrs.push(Vec::new());
             }
+            _ if u.ltcg.is_some() => {
+                if let Some(l) = &u.ltcg {
+                    b.ltcg(u.offset, l);
+                }
+                addrs.push(Vec::new());
+            }
             _ => {
                 b.file(u.offset, u.len, UNPARSED_MEMBER);
                 addrs.push(Vec::new());
@@ -369,8 +494,12 @@ pub fn maps(data: &[u8], file_name: &str, sources: &[Source]) -> Result<Maps> {
             Source::Archs => {
                 let name = units
                     .iter()
-                    .find_map(|u| u.pe.as_ref().map(|p| p.machine().short_name()))
-                    .unwrap_or("unknown");
+                    .find_map(|u| {
+                        u.pe.as_ref()
+                            .map(ObjectFile::machine)
+                            .or_else(|| u.ltcg.as_ref().map(|l| l.machine))
+                    })
+                    .map_or("unknown", turbonop_coff::Machine::short_name);
                 let l = b.labels.intern(name);
                 map.fill_from(&b.base, |_| l);
             }
@@ -410,6 +539,10 @@ pub fn maps(data: &[u8], file_name: &str, sources: &[Source]) -> Result<Maps> {
                         );
                         let l = b.labels.intern(&name);
                         map.add_file(u.offset, u.offset + u.len, l, &b.base);
+                        continue;
+                    }
+                    if let Some(l) = &u.ltcg {
+                        ltcg_symbols(l, u.offset, &mut b.labels, &mut map, &b.base);
                         continue;
                     }
                     let Some(pe) = &u.pe else { continue };
@@ -466,7 +599,8 @@ fn unit<'d>(data: &'d [u8], offset: u64, member: String) -> Unit<'d> {
     let import = ImportObject::is_import_object(data)
         .then(|| ImportObject::parse(data).ok())
         .flatten();
-    let pe = if import.is_some() {
+    let ltcg = LtcgObject::parse(data).ok();
+    let pe = if import.is_some() || ltcg.is_some() {
         None
     } else {
         ObjectFile::parse(data).ok()
@@ -476,6 +610,7 @@ fn unit<'d>(data: &'d [u8], offset: u64, member: String) -> Unit<'d> {
         member,
         pe,
         import,
+        ltcg,
         len: data.len() as u64,
     }
 }

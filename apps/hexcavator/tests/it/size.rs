@@ -2095,6 +2095,73 @@ fn two_functions_compared() {
     assert!(names.contains(&a) && names.contains(&b), "{names:?}");
 }
 
+/// `/GL` objects, alone and in a library: every byte labeled, the IL's
+/// sections by name, each function charged its record, its IL, and its
+/// locals, and the IL of functions nothing refers to apart.
+#[test]
+fn ltcg_objects_and_libraries() {
+    use turbonop_coff_object::ltcg::LtcgObject;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/ltcg-il");
+    let csv = |file: &str, sources: &str| {
+        let path = dir.join(file);
+        let (ok, stdout, stderr) = hexcavator(&[
+            path.as_os_str(),
+            "-d".as_ref(),
+            sources.as_ref(),
+            "-n".as_ref(),
+            "0".as_ref(),
+            "-csv".as_ref(),
+        ]);
+        assert!(ok, "{file} {sources}: {stderr}");
+        let len = std::fs::metadata(&path).unwrap().len() as i64;
+        assert_eq!(csv_file_total(&stdout), len, "{file} {sources}");
+        assert!(!stdout.contains("[Unparsed Member]"), "{file}: {stdout}");
+        stdout
+    };
+    for file in [
+        "records.obj",
+        "records-a64.obj",
+        "records-c.obj",
+        "records-x86.obj",
+        "records.lib",
+    ] {
+        for section in [".cil$ex", ".cil$gl", ".cil$sy", ".cil$in", ".cil$db"] {
+            let out = csv(file, "sections");
+            assert!(
+                out.lines().any(|l| l.starts_with(&format!("{section},0,"))),
+                "{file} {section}: {out}"
+            );
+        }
+        csv(file, "compileunits,symbols");
+    }
+    // C's names are as the reader gives them.
+    let data = std::fs::read(dir.join("records-c.obj")).unwrap();
+    let object = LtcgObject::parse(&data).unwrap();
+    let (globals, units, locals) = (
+        object.globals().unwrap(),
+        object.il_units(),
+        object.locals().unwrap(),
+    );
+    let out = csv("records-c.obj", "symbols");
+    let mut functions = 0;
+    for s in &globals.symbols {
+        let Some(il) = s.il else { continue };
+        let stream = locals.at(il.symbols_offset).unwrap();
+        let size = (s.end - s.offset)
+            + units.size_at(il.il_offset).unwrap() as usize
+            + (stream.end - stream.offset);
+        let want = format!("{},0,{size}", String::from_utf8_lossy(s.name));
+        assert!(out.lines().any(|l| l == want), "{want}: {out}");
+        functions += 1;
+    }
+    assert!(functions >= 4, "{functions}");
+    let out = csv("records.obj", "symbols");
+    assert!(
+        out.contains("\n[IL of functions nothing refers to],0,"),
+        "{out}"
+    );
+}
+
 /// A managed image: by its types, namespaces, and members, from its CLI
 /// metadata (no PDB), every byte labeled; and a method's IL.
 #[test]

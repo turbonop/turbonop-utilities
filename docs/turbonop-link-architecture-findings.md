@@ -304,8 +304,8 @@ Coldest first. 32 functions are over 200 lines, 12 over 500.
 
 ### A12. Split the large files
 
-**Done so far (2026-12-14):** `patch`, `link`, `incremental`, and `pdb`, whose full
-build is left for A11.
+**Done so far (2026-12-14):** `patch`, `link`, `incremental`, `config`, and `pdb`,
+whose full build is left for A11.
 
 Nine files are over 2,000 lines. Each does hold several subjects, so each is
 worth splitting; none is split only for its length.

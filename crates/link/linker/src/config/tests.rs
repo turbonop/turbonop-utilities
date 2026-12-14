@@ -1,4 +1,5 @@
 use super::*;
+use crate::args::Arg;
 use crate::args::split_words;
 use crate::diagnostic::{Code, Diagnostic};
 

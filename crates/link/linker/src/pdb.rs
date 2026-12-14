@@ -377,7 +377,94 @@ fn kind_of(rec: &[u8]) -> u16 {
     u16::from_le_bytes([rec[2], rec[3]])
 }
 
-/// Whole type records, borrowed from an input.
+/// The name an object was compiled to, as it says itself (its
+/// `S_OBJNAME`'s: the first of its symbol records).
+fn compiled_as(object: &crate::object::Object) -> Option<&'static [u8]> {
+    /// `S_OBJNAME`: its length, kind and signature, then its name.
+    const OBJNAME: u16 = 0x1101;
+    object
+        .sections
+        .iter()
+        .filter(|s| s.name(object) == b".debug$S")
+        .find_map(|s| {
+            let data = s.data(object);
+            let (_, range) = Subsections::of(data).find(|(kind, _)| *kind == sub::SYMBOLS)?;
+            let records = &data[range];
+            let len = usize::from(u16::from_le_bytes(*records.first_chunk()?));
+            let record = records.get(..2 + len).filter(|r| r.len() >= 8)?;
+            let name = &record[8..];
+            (kind_of(record) == OBJNAME)
+                .then(|| &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())])
+        })
+}
+
+/// A precompiled header: its signature, the name its object was compiled to,
+/// and its records.
+type SignedHeader<'a> = (u32, &'a [u8], std::sync::Arc<[&'static [u8]]>);
+
+/// The link's precompiled headers, by signature. Where several have one
+/// signature, the name each one's object was compiled to tells them apart,
+/// as the objects that use it give it (in any case), as link.exe does. (A
+/// header alone of its signature is the one, whatever its name: link.exe
+/// wants the name to match then, too.)
+#[derive(Default)]
+struct Headers {
+    /// Each signature's: each one's key (its signature; or, for one after
+    /// another of that signature, a number no signature has) and its
+    /// object's name, in lower case.
+    of_signature: turbonop_hash::Map<u32, Vec<(u32, Vec<u8>)>>,
+    /// The signatures several have.
+    shared: turbonop_hash::Set<u32>,
+    /// Their records, by their keys.
+    records: turbonop_hash::Map<u32, std::sync::Arc<[&'static [u8]]>>,
+}
+
+impl Headers {
+    /// Those of `all`. (Two of one signature and name are one, made twice:
+    /// the last.)
+    fn of(all: Vec<SignedHeader<'_>>) -> Headers {
+        let taken: turbonop_hash::Set<u32> = all.iter().map(|h| h.0).collect();
+        let mut unused = (0..=u32::MAX).filter(|k| !taken.contains(k));
+        let mut headers = Headers::default();
+        for (signature, name, records) in all {
+            let name = name.to_ascii_lowercase();
+            let same = headers.of_signature.entry(signature).or_default();
+            if !same.is_empty() {
+                headers.shared.insert(signature);
+            }
+            let key = match same.iter().find(|(_, n)| *n == name) {
+                Some(&(key, _)) => key,
+                None => {
+                    let key = if same.is_empty() {
+                        signature
+                    } else {
+                        unused.next().expect("fewer headers than numbers")
+                    };
+                    same.push((key, name));
+                    key
+                }
+            };
+            headers.records.insert(key, records);
+        }
+        headers
+    }
+
+    /// The key of the one of `signature` whose object was compiled to
+    /// `name`.
+    fn find(&self, signature: u32, name: &[u8]) -> Option<u32> {
+        self.of_signature
+            .get(&signature)?
+            .iter()
+            .find(|(_, n)| !self.shared.contains(&signature) || n.eq_ignore_ascii_case(name))
+            .map(|&(key, _)| key)
+    }
+
+    /// Whether `key` is the only one of its signature (which it is, then).
+    fn is_alone(&self, key: u32) -> bool {
+        self.of_signature.contains_key(&key) && !self.shared.contains(&key)
+    }
+}
+
 /// A precompiled header's records (an object's `.debug$P`'s), as slices:
 /// one list, shared by the header and its users' sources; and its
 /// signature (its `LF_ENDPRECOMP`'s), if it has one.
@@ -1490,9 +1577,6 @@ pub fn types_of(
     // written afresh.)
     let copied = last.as_deref().map(copied).unwrap_or_default();
     let mut types: Vec<Types> = Vec::with_capacity(n);
-    // Precompiled headers by signature: their .debug$P records.
-    let mut pch: turbonop_hash::Map<u32, std::sync::Arc<[&'static [u8]]>> =
-        turbonop_hash::Map::default();
     // Each object's .debug$T and .debug$P records, found on every core.
     // (An object's types packed, where each starts; a precompiled header's,
     // few, as slices.)
@@ -1543,11 +1627,21 @@ pub fn types_of(
     } else {
         merge::TypeHash::Folded
     };
-    for (_, p) in &records {
-        if let Some((recs, Some(sig))) = p {
-            pch.insert(*sig, recs.clone());
-        }
-    }
+    // Precompiled headers: their .debug$P records. (From here on a header's
+    // signature is its key: see [`Headers`].)
+    let headers = Headers::of(
+        files
+            .iter()
+            .zip(&records)
+            .filter_map(|(&f, (_, p))| match (p, &all[f].kind) {
+                (Some((recs, Some(sig))), FileKind::Object { object, .. }) => {
+                    Some((*sig, compiled_as(object).unwrap_or_default(), recs.clone()))
+                }
+                _ => None,
+            })
+            .collect(),
+    );
+    let pch = &headers.records;
     // Each precompiled header's records hashed once, on every core: its
     // users' sources take their hashes rather than hash them again.
     // (In the incremental layout, kept beside the PDB from one link to the
@@ -1581,7 +1675,7 @@ pub fn types_of(
             let early = ahead
                 .lock()
                 .ok()
-                .filter(|_| hashing == merge::TypeHash::Folded)
+                .filter(|_| hashing == merge::TypeHash::Folded && headers.is_alone(sigs[i]))
                 .and_then(|mut m| m.remove(&sigs[i]));
             match early {
                 Some(h) => Some((h, true)),
@@ -1843,10 +1937,16 @@ pub fn types_of(
                 let sig = rec
                     .get(12..16)
                     .map_or(0, |b| u32::from_le_bytes(b.try_into().expect("4")));
+                let name = rec.get(16..).unwrap_or_default();
+                let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
                 // (One with fewer records than the object counts isn't the
                 // one it was compiled with.)
-                match pch.get(&sig).filter(|h| count as usize <= h.len()) {
-                    Some(h) => {
+                match headers
+                    .find(sig, name)
+                    .map(|key| (key, &pch[&key]))
+                    .filter(|(_, h)| count as usize <= h.len())
+                {
+                    Some((sig, h)) => {
                         // (Its own records only, for one whose header is
                         // hashed, as they are (packed, not listed again):
                         // the header's put first on every core, below, not
@@ -1876,8 +1976,6 @@ pub fn types_of(
                         types.push(Types::Source(sources.len() - 1));
                     }
                     None => {
-                        let name = rec.get(16..).unwrap_or_default();
-                        let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
                         let why = format!(
                             "its precompiled header's types can't be found: '{}' isn't in the link, or has changed",
                             String::from_utf8_lossy(name)

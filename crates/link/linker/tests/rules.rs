@@ -4990,6 +4990,104 @@ fn a_precompiled_headers_object_is_needed() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Two precompiled headers of one signature are told apart by the names
+/// their objects were compiled to, in any case, wherever they are in the
+/// link; objects that name neither lose their types (LNK4206).
+#[test]
+fn precompiled_headers_of_one_signature_are_told_apart() {
+    const SIGNATURE: u32 = 7;
+    let dir = scratch("precompiled-signature");
+    let debug = |name: &'static str, data: Vec<u8>| Section {
+        name,
+        characteristics: 0x4210_0040,
+        data,
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    let record = |kind: u16, body: &[u8]| {
+        let mut body = body.to_vec();
+        while !(body.len() + 4).is_multiple_of(4) {
+            body.push(0);
+        }
+        let len = u16::try_from(body.len() + 2).unwrap();
+        [&len.to_le_bytes()[..], &kind.to_le_bytes(), &body].concat()
+    };
+    // (A header's object, compiled to `name`: `pointers` LF_POINTERs to
+    // int, each with other attributes, and its LF_ENDPRECOMP.)
+    let header = |name: &str, pointers: u32| {
+        let mut types = 4u32.to_le_bytes().to_vec();
+        for i in 0..pointers {
+            let attributes = 0x0001_000C | i << 8;
+            let body = [0x74u32.to_le_bytes(), attributes.to_le_bytes()].concat();
+            types.extend(record(0x1002, &body));
+        }
+        types.extend(record(0x0014, &SIGNATURE.to_le_bytes()));
+        // (S_OBJNAME, in a subsection of symbols.)
+        let objname = [&SIGNATURE.to_le_bytes()[..], name.as_bytes(), b"\0"].concat();
+        let objname = record(0x1101, &objname);
+        let mut symbols = 4u32.to_le_bytes().to_vec();
+        symbols.extend(0xF1u32.to_le_bytes());
+        symbols.extend(u32::try_from(objname.len()).unwrap().to_le_bytes());
+        symbols.extend(objname);
+        let sections = [debug(".debug$S", symbols), debug(".debug$P", types)];
+        coff(&sections, &[])
+    };
+    // (An object that uses `count` records of the header of `name`.)
+    let user = |function: &'static str, name: &str, count: u32| {
+        let mut body = Vec::new();
+        for v in [0x1000, count, SIGNATURE] {
+            body.extend(v.to_le_bytes());
+        }
+        body.extend(name.as_bytes());
+        body.push(0);
+        let types = [4u32.to_le_bytes().to_vec(), record(0x1509, &body)].concat();
+        coff(
+            &[code(&[0xC3], &[], false), debug(".debug$T", types)],
+            &[Symbol(function, 0, 1, 0x20, 2)],
+        )
+    };
+    let objects = [
+        ("few.obj", header("c:\\x\\few.obj", 1)),
+        ("many.obj", header("c:\\x\\many.obj", 4)),
+        ("a.obj", user("start", "c:\\x\\FEW.obj", 2)),
+        ("b.obj", user("b", "C:\\x\\many.obj", 5)),
+        ("c.obj", user("c", "c:\\x\\neither.obj", 1)),
+    ];
+    write_all(&dir, &objects);
+    let link = |objects: &[&str]| -> Vec<(u32, Option<String>)> {
+        let mut words: Vec<String> = [
+            "/NODEFAULTLIB",
+            "/ENTRY:start",
+            "/SUBSYSTEM:CONSOLE",
+            "/DEBUG",
+        ]
+        .map(str::to_owned)
+        .into();
+        words.push(format!("/OUT:{}", dir.join("out.exe").display()));
+        words.extend(objects.iter().map(|&o| o.to_owned()));
+        let outcome = link_outcome(&dir, &words);
+        assert!(outcome.written);
+        (outcome.diagnostics.iter())
+            .map(|d| (d.code, d.source.clone()))
+            .collect()
+    };
+    // (With the other's records, `b.obj` would have too few.)
+    for order in [
+        ["few.obj", "many.obj", "a.obj", "b.obj"],
+        ["many.obj", "few.obj", "b.obj", "a.obj"],
+        ["a.obj", "b.obj", "many.obj", "few.obj"],
+    ] {
+        assert_eq!(link(&order), [], "{order:?}");
+    }
+    assert_eq!(
+        link(&["a.obj", "c.obj", "few.obj", "many.obj"]),
+        [(4206, Some("c.obj".to_owned()))]
+    );
+    // (The only one of its signature is the one, whatever its name.)
+    assert_eq!(link(&["a.obj", "c.obj", "few.obj"]), []);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A repro case of an incremental relink has its objects' type servers,
 /// though the relink could copy their modules from the last PDB.
 #[cfg(windows)]

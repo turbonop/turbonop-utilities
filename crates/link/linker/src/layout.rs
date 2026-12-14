@@ -373,8 +373,8 @@ pub struct Layout {
     pub exports: Option<crate::exports::ExportTable>,
     /// The resources, if there are any.
     pub resources: Option<crate::resources::Rsrc>,
-    /// The Rich header: its entries, its checksum, and the PE header's
-    /// offset after it.
+    /// The Rich header: its entries (none, and there is no Rich header),
+    /// its checksum, and the PE header's offset after it.
     pub rich: (Vec<(u32, u32)>, u32, u32),
     /// The DOS header and stub's size: where the Rich header starts.
     pub stub_size: u32,
@@ -1920,17 +1920,17 @@ pub fn layout(
             &mut chunks,
         );
     }
-    let entries = crate::n32(debug_entries(config).len());
+    let entries = debug_entries(config);
     let mut coff_groups = None;
     let mut local_imports: Map<u32, u32> = Map::default();
-    if entries > 0 {
+    if !entries.is_empty() {
         add(
             b".rdata",
             data_ro,
             Chunk {
                 kind: ChunkKind::DebugDirectory,
                 align: 4,
-                size: 28 * entries,
+                size: 28 * crate::n32(entries.len()),
                 uninitialized: false,
                 rva: 0,
             },
@@ -1957,67 +1957,30 @@ pub fn layout(
             local_imports.insert(g, c);
         }
     }
-    if entries > 0 {
-        if config.debug != crate::config::Debug::None {
+    for ty in entries {
+        let kind = debug_data(ty);
+        let size = match kind {
             // Sized once the PDB's name is known (`set_codeview_name`).
-            for (kind, size) in [(ChunkKind::CodeView, 24), (ChunkKind::VcFeature, 20)] {
-                add(
-                    b".rdata$zzzdbg",
-                    data_ro,
-                    Chunk {
-                        kind,
-                        align: 4,
-                        size,
-                        uninitialized: false,
-                        rva: 0,
-                    },
-                    &mut chunks,
-                );
-            }
-        }
-        {
-            // Sized once the groups are known (below).
-            coff_groups = Some(add(
-                b".rdata$zzzdbg",
-                data_ro,
-                Chunk {
-                    kind: ChunkKind::CoffGroups,
-                    align: 4,
-                    size: 4,
-                    uninitialized: false,
-                    rva: 0,
-                },
-                &mut chunks,
-            ));
-        }
-        if config.repro {
-            add(
-                b".rdata$zzzdbg",
-                data_ro,
-                Chunk {
-                    kind: ChunkKind::Repro,
-                    align: 4,
-                    size: 36,
-                    uninitialized: false,
-                    rva: 0,
-                },
-                &mut chunks,
-            );
-        }
-        // (After the others, as link.exe puts it.)
-        if config.ex_dll_characteristics() != 0 {
-            add(
-                b".rdata$zzzdbg",
-                data_ro,
-                Chunk {
-                    kind: ChunkKind::ExDllCharacteristics,
-                    align: 4,
-                    size: 4,
-                    uninitialized: false,
-                    rva: 0,
-                },
-                &mut chunks,
-            );
+            ChunkKind::CodeView => 24,
+            ChunkKind::VcFeature => 20,
+            ChunkKind::Repro => 36,
+            // (The COFF groups' sized once the groups are known, below.)
+            _ => 4,
+        };
+        let c = add(
+            b".rdata$zzzdbg",
+            data_ro,
+            Chunk {
+                kind,
+                align: 4,
+                size,
+                uninitialized: false,
+                rva: 0,
+            },
+            &mut chunks,
+        );
+        if kind == ChunkKind::CoffGroups {
+            coff_groups = Some(c);
         }
     }
     note("chunks: the linker's");
@@ -2507,7 +2470,11 @@ pub fn layout(
     };
     // The Rich header (its size depends on its checksum and on the room
     // the headers have), then the PE header.
-    let rich_entries = crate::rich::entries(r, resources.as_ref());
+    let rich_entries = if config.tool_version_info {
+        crate::rich::entries(r, resources.as_ref())
+    } else {
+        Vec::new()
+    };
     let key = crate::rich::key(&crate::write::stub(config), &rich_entries);
     let header_sections = sections.len() + usize::from(!config.fixed());
     let page_crossers = page_crossers(r, &chunks);
@@ -3337,15 +3304,19 @@ impl Layout {
     /// header after it.
     fn size_headers(&mut self, header_sections: usize) {
         let (entries, key, _) = &self.rich;
-        let padding = crate::rich::padding(
-            *key,
-            self.stub_size,
-            entries.len(),
-            header_sections,
-            self.optional_size == 240,
-            self.file_align,
-        );
-        let pe = crate::rich::pe_offset(self.stub_size, entries.len(), padding);
+        let pe = if entries.is_empty() {
+            self.stub_size
+        } else {
+            let padding = crate::rich::padding(
+                *key,
+                self.stub_size,
+                entries.len(),
+                header_sections,
+                self.optional_size == 240,
+                self.file_align,
+            );
+            crate::rich::pe_offset(self.stub_size, entries.len(), padding)
+        };
         self.rich.2 = pe;
         let headers = pe
             + 4
@@ -3585,12 +3556,14 @@ impl Layout {
                 let chunk = &mut self.chunks[c as usize];
                 let mut align = chunk.align.max(group_align);
                 if pad > 0 {
-                    // (The group starts before the padding, aligned; the
-                    // chunk after the padding, aligned only as it asks.)
+                    // (A group starts as aligned as its chunks, the padding
+                    // counted from before that; the chunk after both,
+                    // aligned only as it asks.)
+                    let start = align_up(at, group_align);
                     if group_start.contains_key(&c) {
-                        self.group_starts.insert(c, rva + align_up(at, group_align));
+                        self.group_starts.insert(c, rva + start);
                     }
-                    at += pad;
+                    at = start.max(at + pad);
                     align = chunk.align;
                 }
                 at = align_up(at, align);
@@ -3953,16 +3926,22 @@ fn kept_section(r: &Resolved, f: usize, s: usize) -> bool {
     }
 }
 
-/// The debug directory's entries, in link.exe's order: the POGO (COFF
-/// groups) entry without /DEBUG, /Brepro's entry. (/DEBUG's CodeView and
-/// VC feature entries come with the PDB.)
+/// The debug directory's entries, each its type, in link.exe's order, which
+/// is their data's too: the CodeView and VC feature entries with `/DEBUG`,
+/// the POGO entry (the COFF groups), `/Brepro`'s, and the extended DLL
+/// characteristics. Options leave some out; with none, there is no debug
+/// directory.
 pub fn debug_entries(c: &Config) -> Vec<u32> {
     let mut v = Vec::new();
     if c.debug != crate::config::Debug::None {
         v.push(2); // IMAGE_DEBUG_TYPE_CODEVIEW
-        v.push(12); // IMAGE_DEBUG_TYPE_VC_FEATURE
+        if c.vc_feature && !c.profile {
+            v.push(12); // IMAGE_DEBUG_TYPE_VC_FEATURE
+        }
     }
-    v.push(13); // IMAGE_DEBUG_TYPE_POGO
+    if c.coff_group_info {
+        v.push(13); // IMAGE_DEBUG_TYPE_POGO
+    }
     if c.repro {
         v.push(16); // IMAGE_DEBUG_TYPE_REPRO
     }
@@ -3970,4 +3949,15 @@ pub fn debug_entries(c: &Config) -> Vec<u32> {
         v.push(20); // IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS
     }
     v
+}
+
+/// The data of a debug directory entry ([`debug_entries`]) of the type `ty`.
+pub fn debug_data(ty: u32) -> ChunkKind {
+    match ty {
+        2 => ChunkKind::CodeView,
+        12 => ChunkKind::VcFeature,
+        13 => ChunkKind::CoffGroups,
+        20 => ChunkKind::ExDllCharacteristics,
+        _ => ChunkKind::Repro,
+    }
 }

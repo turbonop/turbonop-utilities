@@ -13346,12 +13346,26 @@ fn a_programs_subsystem_follows_its_options() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// With `/FUNCTIONPADMIN`, a group's first function is aligned as it asks,
-/// not as the largest of the group's: the padding before it starts where the
-/// group does.
+/// With `/FUNCTIONPADMIN`, the padding before a group's first function is
+/// counted from the end of what is before it, not from the group's start: the
+/// function is at that start, or past the padding, aligned as it asks (not as
+/// the largest of the group's).
 #[test]
-fn padding_before_a_group_takes_the_place_of_its_alignment() {
-    let dir = scratch("padded-group");
+fn padding_before_a_group_counts_from_before_its_alignment() {
+    // main: 0x1010 to 0x1024, and the group on 16: at 0x1030. 8 bytes past
+    // main's end is before that; 16 bytes are past it.
+    for (pad, first, second) in [
+        ("/FUNCTIONPADMIN:8", "0001:00000030", "0001:00000040"),
+        ("/FUNCTIONPADMIN:16", "0001:00000034", "0001:00000050"),
+    ] {
+        padded_group(pad, first, second);
+    }
+}
+
+/// Links a group of two functions, on 4 and on 16, after `main`, with the
+/// option `pad`: they are at `first` and `second` in the map.
+fn padded_group(pad: &str, first: &str, second: &str) {
+    let dir = scratch(&format!("padded-group-{first}").replace(':', "-"));
     let function = |name, characteristics, size| Section {
         name,
         characteristics,
@@ -13377,16 +13391,14 @@ fn padding_before_a_group_takes_the_place_of_its_alignment() {
         "/ENTRY:main",
         "/SUBSYSTEM:CONSOLE",
         "/OPT:NOREF",
-        "/FUNCTIONPADMIN:8",
+        pad,
         "/DEBUG",
         "/MAP",
         "a.obj",
     ];
     let image = run(&dir, &out).expect("links");
     let group = coff_groups(&image).into_iter().find(|g| g.2 == ".text$x");
-    // main: 0x1010 to 0x1024. The group on 16 from there; 8 bytes past
-    // main's end, `first`, then `second`.
-    assert_eq!(group.map(|g| (g.0, g.1)), Some((0x1030, 0x1044 - 0x1030)));
+    assert_eq!(group.map(|g| g.0), Some(0x1030), "{pad}");
     let map = std::fs::read_to_string(dir.join("out.map")).unwrap();
     let place = |name: &str| {
         let line = map
@@ -13395,9 +13407,66 @@ fn padding_before_a_group_takes_the_place_of_its_alignment() {
         line.and_then(|l| l.split_whitespace().next())
             .map(str::to_owned)
     };
-    assert_eq!(place("first").as_deref(), Some("0001:0000002c"));
-    assert_eq!(place("second").as_deref(), Some("0001:00000040"));
-    assert!(map.contains(" 0001:00000000 "), "{map}");
+    assert_eq!(place("first").as_deref(), Some(first), "{pad}");
+    assert_eq!(place("second").as_deref(), Some(second), "{pad}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The debug directory's entries follow the options: the COFF groups (13)
+/// left out by `/NOCOFFGRPINFO` and `/EMITPOGOPHASEINFO`, the VC feature
+/// entry (12) by `/NOVCFEATURE` and `/PROFILE`; a value, which none of them
+/// takes, is ignored, the option taken. With no entries, there is no
+/// directory.
+#[test]
+fn options_leave_out_debug_directory_entries() {
+    let dir = scratch("debug-entries");
+    std::fs::write(dir.join("one.obj"), defining("f")).unwrap();
+    for (options, wanted) in [
+        (&["/DEBUG"][..], &[2u32, 12, 13][..]),
+        (&["/DEBUG", "/NOCOFFGRPINFO"], &[2, 12]),
+        (&["/DEBUG", "/EMITPOGOPHASEINFO"], &[2, 12]),
+        (&["/DEBUG", "/NOVCFEATURE"], &[2, 13]),
+        (&["/DEBUG", "/PROFILE"], &[2, 13]),
+        (&["/DEBUG", "/NOVCFEATURE:NO"], &[2, 13]),
+        (&["/NOCOFFGRPINFO:NO"], &[]),
+        (&[], &[13]),
+        (&["/NOCOFFGRPINFO", "/Brepro"], &[16]),
+        (&["/NOCOFFGRPINFO"], &[]),
+    ] {
+        let mut words = vec!["/NODEFAULTLIB", "/DLL", "/NOENTRY", "one.obj"];
+        words.extend_from_slice(options);
+        let image = run(&dir, &words).expect("links");
+        let (rva, size) = directory(&image, 6);
+        assert_eq!(rva == 0, wanted.is_empty(), "{options:?}");
+        let found: Vec<u32> = if rva == 0 {
+            Vec::new()
+        } else {
+            let entries = at_rva(&image, rva, size as usize);
+            entries.chunks(28).map(|e| u32_at(e, 12)).collect()
+        };
+        assert_eq!(found, wanted, "{options:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/EMITTOOLVERSIONINFO:NO` leaves out the Rich header: the PE header is
+/// right after the stub.
+#[test]
+fn without_tool_versions_there_is_no_rich_header() {
+    let dir = scratch("no-rich");
+    std::fs::write(dir.join("one.obj"), defining("f")).unwrap();
+    for (option, there) in [
+        ("/EMITTOOLVERSIONINFO", true),
+        ("/EMITTOOLVERSIONINFO:NO", false),
+    ] {
+        let words = ["/NODEFAULTLIB", "/DLL", "/NOENTRY", "one.obj", option];
+        let image = run(&dir, &words).expect("links");
+        let pe = u32_at(&image, 0x3C) as usize;
+        assert_eq!(&image[pe..pe + 4], b"PE\0\0");
+        assert_eq!(pe == 0x80, !there, "{option}");
+        let rich = image[..pe].windows(4).any(|w| w == b"Rich");
+        assert_eq!(rich, there, "{option}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

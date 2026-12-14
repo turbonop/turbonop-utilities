@@ -852,6 +852,14 @@ pub struct Config {
     /// `/EMITVOLATILEMETADATA` (the default; `:NO`): the load
     /// configuration's volatile metadata, in a 64-bit image.
     pub emit_volatile_metadata: bool,
+    /// The debug directory's list of the COFF groups (a POGO entry):
+    /// without `/NOCOFFGRPINFO` and `/EMITPOGOPHASEINFO`.
+    pub coff_group_info: bool,
+    /// The debug directory's VC feature entry, with `/DEBUG`: without
+    /// `/NOVCFEATURE`.
+    pub vc_feature: bool,
+    /// `/EMITTOOLVERSIONINFO` (the default; `:NO`): the Rich header.
+    pub tool_version_info: bool,
     /// `/FASTFAIL` (link.exe changes nothing for it in an image of native
     /// code that we have found).
     pub fast_fail: bool,
@@ -1056,6 +1064,9 @@ impl Default for Config {
             function_pad_min: None,
             export_pad_min: None,
             emit_volatile_metadata: true,
+            coff_group_info: true,
+            vc_feature: true,
+            tool_version_info: true,
             fast_fail: false,
             pdb_inject_map: false,
             safe_seh: None,
@@ -1975,8 +1986,6 @@ const IGNORED: &[&str] = &[
     "d2",
     "delaysign",
     "editandcontinue",
-    "emitpogophaseinfo",
-    "emittoolversioninfo",
     "errorreport",
     "experimental",
     "idlout",
@@ -1987,8 +1996,6 @@ const IGNORED: &[&str] = &[
     "lowmemory",
     "midl",
     "noassembly",
-    "novcfeature",
-    "nocoffgrpinfo",
     "pdbthreads",
     "tlbid",
     "tlbout",
@@ -2694,6 +2701,9 @@ pub(crate) fn apply(
             }
         },
         "emitvolatilemetadata" => flag!(c.emit_volatile_metadata),
+        "emittoolversioninfo" => flag!(c.tool_version_info),
+        "emitpogophaseinfo" | "nocoffgrpinfo" => c.coff_group_info = false,
+        "novcfeature" => c.vc_feature = false,
         "fastfail" => flag!(c.fast_fail),
         // (Its one value: MAPFILE.)
         "pdbinject" => match value {

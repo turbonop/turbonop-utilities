@@ -2307,14 +2307,7 @@ impl<'a> Image<'a> {
                     .into_iter()
                     .enumerate()
                 {
-                    let data = match ty {
-                        2 => ChunkKind::CodeView,
-                        12 => ChunkKind::VcFeature,
-                        13 => ChunkKind::CoffGroups,
-                        20 => ChunkKind::ExDllCharacteristics,
-                        _ => ChunkKind::Repro,
-                    };
-                    let Some(d) = self.own_chunk(data) else {
+                    let Some(d) = self.own_chunk(crate::layout::debug_data(ty)) else {
                         continue;
                     };
                     let e = &mut out[i * 28..i * 28 + 28];
@@ -2946,9 +2939,11 @@ impl<'a> Image<'a> {
         // The DOS header and its stub, the Rich header, the PE header.
         let dos = stub(c);
         out[..dos.len()].copy_from_slice(&dos);
-        // The Rich header, then the PE header after it.
+        // The Rich header, if there is one, then the PE header.
         let (entries, key, pe) = &self.l.rich;
-        crate::rich::write(&mut out[dos.len()..], entries, *key);
+        if !entries.is_empty() {
+            crate::rich::write(&mut out[dos.len()..], entries, *key);
+        }
         out[0x3C..0x40].copy_from_slice(&pe.to_le_bytes());
         let mut w = Writer {
             out,

@@ -1454,7 +1454,7 @@ pub fn layout(
         }
     }
 
-    // The import tables' order, as link.exe's (see docs/turbonop-link.md): the
+    // The import tables' order, as link.exe's (see docs/link-exe/imports.md): the
     // pieces in the order they loaded (each import; each DLL's import
     // descriptor and null thunk, from its import library). The directory
     // and the names keep that order; the lookup tables and the IAT are
@@ -2806,7 +2806,7 @@ struct Branch {
 }
 
 /// ARM64's range-extension thunks (`adrp x16`; `add x16`; `br x16`), as
-/// link.exe 14.52 places them (measured: docs/turbonop-link.md, "ARM64").
+/// link.exe 14.52 places them (measured: docs/link-exe/arm64.md).
 /// With `/OPT:NOLBR`'s room after each piece of code, its own thunks go there.
 /// Else, walking each code section's pieces in order, the branches out of
 /// reach wait for a room ("island"): it goes after the last piece it can

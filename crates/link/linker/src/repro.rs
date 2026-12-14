@@ -5,7 +5,7 @@
 //! that a failure can be reproduced. Also `/LINKREPROTARGET` (only for
 //! that output), `/ONFAILREPRO` (only a failed link's), and
 //! `/LINKREPROFULLPATHRSP` (the inputs' full paths). What link.exe 14.52
-//! writes, measured, is described in `docs/turbonop-link.md`.
+//! writes, measured, is described in `docs/link-exe/repro.md`.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};

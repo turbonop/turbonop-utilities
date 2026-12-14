@@ -337,7 +337,7 @@ fn delay_tables_are_in_link_exes_sort() {
         w.push("delay.lib");
         delay_tables(&run(&dir, &w).expect("links"))
     };
-    // One DLL: the five orders of docs/turbonop-link.md, then 7, 8 and 20
+    // One DLL: the five orders of docs/link-exe/imports.md, then 7, 8 and 20
     // imports.
     for (i, (loads, want)) in [
         ("C D", "D C"),

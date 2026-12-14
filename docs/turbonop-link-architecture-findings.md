@@ -268,14 +268,14 @@ In this order, before the structure moves:
 
 | | What | Why |
 |---|---|---|
-| B1 | **Compare with link.exe, automatically.** Small committed inputs through both linkers, in CI on Windows; `turbonop-lib` already does this with `lib.exe` | The largest gap. It would have caught most of what was found by hand |
+| B1 | **Done (2026-12-14).** **Compare with link.exe, automatically.** Small committed inputs through both linkers, in CI on Windows; `turbonop-lib` already does this with `lib.exe` | The largest gap. It would have caught most of what was found by hand |
 | B2 | **Fuzz targets:** an object into a link, a library, directives, `.def`, `.res`, and `.ilk` | Every panic on damaged input found this week would have been found by one. `.ilk` matters most: it is trusted to patch an image |
 | B3 | **Done (2026-12-14).** **Split `rules.rs`** (13,077 lines, 174 tests) by subject, with one shared module of object, library, PE, and PDB helpers | Three sets of builders today. Two helpers are started by exact test name, and must be renamed with care: a wrong name runs 0 tests and passes |
-| B4 | **Test runners fail on any message the test didn't name** | They drop what the command line's parser says. A misspelt option passes, and the test checks the default |
+| B4 | **Done (2026-12-14).** **Test runners fail on any message the test didn't name** | They drop what the command line's parser says. A misspelt option passes, and the test checks the default |
 | B5 | **The gates cover more:** a `/GL` DLL with exports and `/DEBUG`, a driver's `PAGE` sections, a Rust program, a relink that can't patch; outputs that must exist are named | None of these is covered, and bugs were found in the first two |
-| B6 | **Documents by reader:** what it is and how to use it; link.exe's rules by subject, each naming its test; the relink design; the back end; speed; and plans apart | `turbonop-link.md` is 1,538 lines and contradicts itself. `incremental.md` and `speed.md` are half logbook |
-| B7 | **CI:** superseded runs cancelled; the Rust version pinned; a release workflow for the linker | A new compiler release can turn main red by itself |
-| B8 | **Comments:** about 25 documentation comments sit on the wrong item; measurements and history move to the documents | Cheap, and they mislead |
+| B6 | **Done but for the design and history apart in `incremental.md` and `speed.md` (2026-12-14).** **Documents by reader:** what it is and how to use it; link.exe's rules by subject, each naming its test; the relink design; the back end; speed; and plans apart | `turbonop-link.md` is 1,538 lines and contradicts itself. `incremental.md` and `speed.md` are half logbook |
+| B7 | **All but the release workflow done (2026-12-14).** **CI:** superseded runs cancelled; the Rust version pinned; a release workflow for the linker | A new compiler release can turn main red by itself |
+| B8 | **Comments moved (2026-12-14); history still to move.** **Comments:** about 25 documentation comments sit on the wrong item; measurements and history move to the documents | Cheap, and they mislead |
 
 Also: each message code keeps a test that names it. Eight of 99 had none;
 they have one now.

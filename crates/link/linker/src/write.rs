@@ -254,7 +254,7 @@ impl Relocator {
     }
 
     /// [`Relocator::relocate`] for ARM64's relocations, as link.exe applies
-    /// them (measured: docs/turbonop-link.md, "ARM64"). A branch's
+    /// them (measured: docs/link-exe/arm64.md). A branch's
     /// displacement is ORed into its instruction (what the field held
     /// stays); an `adrp`'s, `adr`'s, `add`'s or load's immediate is an
     /// addend, replaced by the result.

@@ -7,7 +7,7 @@
 //! each piece of code for a thunk to each place outside it that its
 //! branches go to: 12 bytes each, zeros but for the thunks its branches
 //! out of reach need, packed first in the order its relocations first
-//! name their targets (docs/turbonop-link.md, "ARM64"). Every image
+//! name their targets (docs/link-exe/arm64.md). Every image
 //! raised in tier A has a PDB, so `/DEBUG`: its thunks are in rooms.
 //!
 //! Raising drops the rooms and their thunks: a branch through a thunk

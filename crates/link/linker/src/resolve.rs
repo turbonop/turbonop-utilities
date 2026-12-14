@@ -3824,7 +3824,10 @@ pub fn resolve_with(
             let Some(m) = library_machine(library).filter(|&m| !target.searches(m)) else {
                 continue;
             };
-            if crate::config::Machine::of_coff(m).is_none() {
+            // (ARM64EC's is known, though no image is made for it.)
+            let known = crate::config::Machine::of_coff(m).is_some()
+                || m == turbonop_coff::Machine::ARM64EC;
+            if !known {
                 l.errors.push(Diagnostic::error(
                     Code::BAD_MACHINE,
                     format!("a library for machine 0x{:X}, which isn't known", m.0),

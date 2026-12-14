@@ -252,6 +252,15 @@ fn a_library_is_searched_whatever_its_first_member_is() {
             ends
         ]
     );
+    // (ARM64EC's is a machine, though no image is for it.)
+    let mut ec = defining("g");
+    ec[..2].copy_from_slice(&0xA641u16.to_le_bytes());
+    let said = link("ec.lib", archive(&[("g.obj", ec, &["g"])]));
+    let lib = input(&dir, "ec.lib");
+    assert_eq!(
+        said[1],
+        format!("{lib} : warning LNK4272: a library for ARM64EC, in a link for x64")
+    );
     // A machine that isn't one ends the link there.
     let mut odd = defining("a");
     odd[..2].copy_from_slice(&0x031Au16.to_le_bytes());

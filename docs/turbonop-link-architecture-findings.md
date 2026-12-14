@@ -302,12 +302,13 @@ Coldest first. 32 functions are over 200 lines, 12 over 500.
 | `config::apply` (**done 2026-12-14**: `config/apply/`, `config/conflicts.rs`) | 990 | cold | an arm an option, values, conflicts |
 | `icf::fold` (**done 2026-12-14**: `icf/`) | 646 | hot | scan, hash, sort, refine, leaders |
 | `pdb::build` (**done 2026-12-14**: its steps, 450 lines, the rest in `pdb/`) | 1,383 | hot | its numbered steps |
-| `merge::finish_with`, `number` | 522, 460 | hot | reach, renumber, emit |
+| `merge::finish_with`, `number` (**done 2026-12-14**: each a page of its steps, the rest in `merge/`) | 522, 460 | hot | reach, renumber, emit |
 
 ### A12. Split the large files
 
 **Done so far (2026-12-14):** `patch`, `link`, `incremental`, `config`, `resolve`,
-`write`, `layout`, and `pdb`, whose main functions are left for A11.
+`write`, `layout`, `pdb`, `pdb-write/merge`, and `pdb-write/msf` (one superblock,
+directory and free block map for its three writers).
 
 Nine files are over 2,000 lines. Each does hold several subjects, so each is
 worth splitting; none is split only for its length.

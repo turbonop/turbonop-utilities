@@ -13707,6 +13707,107 @@ fn import_thunks_are_in_link_exes_order() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A DLL's imports from two libraries are two `Import:` modules' (link.exe
+/// 14.52), in the libraries' order: each has every import's records, with
+/// its thunk's or without one, and its tables' entries, name and thunk for
+/// contributions. An import a patch adds is its library's module's too.
+#[test]
+fn a_dlls_imports_are_their_librarys_modules() {
+    let dir = scratch("import-libraries");
+    for (library, names) in [("b.lib", &["g", "k"][..]), ("a.lib", &["f", "h"])] {
+        let imp: Vec<String> = names.iter().map(|n| format!("__imp_{n}")).collect();
+        let defines: Vec<[&str; 2]> = names.iter().zip(&imp).map(|(n, i)| [*n, &i[..]]).collect();
+        let members: Vec<(&str, Vec<u8>, &[&str])> = names
+            .iter()
+            .zip(&defines)
+            .map(|(n, defines)| ("x.dll", import_for(0x8664, "x.dll", n, 0), &defines[..]))
+            .collect();
+        write_aged(&dir.join(library), &archive(&members));
+    }
+    // (main calls each of `calls`, by its thunk or through its pointer.)
+    let main = |calls: &[&'static str]| {
+        let mut bytes = Vec::new();
+        let mut relocations = Vec::new();
+        let mut symbols = vec![Symbol("main", 0, 1, 0x20, 2)];
+        for &name in calls {
+            let by_pointer = name.starts_with("__imp_");
+            bytes.extend_from_slice(if by_pointer { &[0xFF, 0x15] } else { &[0xE8] });
+            relocations.push((n32(bytes.len()), 2 + n32(symbols.len()), 4));
+            bytes.extend_from_slice(&[0; 4]);
+            symbols.push(Symbol(name, 0, 0, if by_pointer { 0 } else { 0x20 }, 2));
+        }
+        bytes.resize(0x40, 0xC3);
+        coff(&[code(&bytes, &relocations, false)], &symbols)
+    };
+    // (Each `Import:` module's library, records' names and thunks, and how
+    // many contributions it has.)
+    let modules = || -> Vec<(String, usize, Vec<String>, usize)> {
+        let data = std::fs::read(dir.join("out.pdb")).unwrap();
+        let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+        let dbi = pdb.dbi().unwrap();
+        let contributions = dbi.section_contribs().unwrap();
+        let all = dbi.modules().iter().enumerate();
+        all.filter(|(_, m)| m.name == b"Import:x.dll")
+            .map(|(i, m)| {
+                let stream = pdb.module_stream(m).unwrap().unwrap();
+                let records: Vec<&[u8]> =
+                    turbonop_pdb_write::gsi::records(stream.symbol_bytes()).collect();
+                let of = |kind: u16| records.iter().filter(move |r| u16_at(r, 2) == kind);
+                let thunk = |r: &&[u8]| {
+                    let name = r[25..].split(|&b| b == 0).next().unwrap();
+                    String::from_utf8_lossy(name).into_owned()
+                };
+                let library = String::from_utf8_lossy(m.object_name).into_owned();
+                let library = library.rsplit(['/', '\\']).next().unwrap().to_owned();
+                let objects = of(0x1101).count(); // S_OBJNAME
+                let thunks = of(0x1102).map(thunk).collect(); // S_THUNK32
+                let mine = contributions.iter();
+                let mine = mine.filter(|c| usize::from(c.module_index.get()) == i);
+                (library, objects, thunks, mine.count())
+            })
+            .collect()
+    };
+    let module = |library: &str, imports: usize, thunks: &[&str]| {
+        let names: Vec<String> = thunks.iter().map(|&t| t.to_owned()).collect();
+        let contributions = 3 * imports + names.len();
+        (library.to_owned(), imports, names, contributions)
+    };
+    std::fs::write(dir.join("main.obj"), main(&["f", "__imp_h", "__imp_g"])).unwrap();
+    let words = debug_link(&["/OPT:REF", "main.obj", "b.lib", "a.lib"]);
+    assert!(!patched_apart(&dir, &words));
+    let full = [module("b.lib", 1, &[]), module("a.lib", 2, &["f"])];
+    assert_eq!(modules(), full);
+
+    let words = incremental_link(&["main.obj", "b.lib", "a.lib"]);
+    for (calls, patched, expected) in [
+        (
+            &["f", "__imp_g"][..],
+            false,
+            [module("b.lib", 1, &["g"]), module("a.lib", 1, &["f"])],
+        ),
+        (
+            &["f", "__imp_g", "__imp_k"],
+            true,
+            [module("b.lib", 2, &["g", "k"]), module("a.lib", 1, &["f"])],
+        ),
+        (
+            &["f", "__imp_g", "__imp_k", "__imp_h"],
+            true,
+            [
+                module("b.lib", 2, &["g", "k"]),
+                module("a.lib", 2, &["f", "h"]),
+            ],
+        ),
+    ] {
+        std::fs::write(dir.join("main.obj"), main(calls)).unwrap();
+        let said = linked_apart(&dir, &words);
+        assert!(said.contains("errors=[]"), "{said}");
+        assert_eq!(said.contains("patch=true"), patched, "{calls:?}: {said}");
+        assert_eq!(modules(), expected, "{calls:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// x86's `/ENTRY`: a C++ function's decorated name is taken as it is (a C
 /// name gets its `_`); a `__fastcall` function's matches without its `@`,
 /// a `__vectorcall` one's whole; a C name already decorated doesn't.

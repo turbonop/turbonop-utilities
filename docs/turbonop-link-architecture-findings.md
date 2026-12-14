@@ -300,7 +300,7 @@ Coldest first. 32 functions are over 200 lines, 12 over 500.
 | `layout::layout` (**done 2026-12-14**: a page of its steps, each in its module) | 1,888 | hot only in its first third | marking, chunks, import tables, delay loading, sections, addresses |
 | `Image::chunk` (**done 2026-12-14**: `write/{input,thunks,import_tables,linker_data}.rs`) | 569 | hot | relocations, code, tables |
 | `config::apply` (**done 2026-12-14**: `config/apply/`, `config/conflicts.rs`) | 990 | cold | an arm an option, values, conflicts |
-| `icf::fold` | 646 | hot | scan, hash, sort, refine, leaders |
+| `icf::fold` (**done 2026-12-14**: `icf/`) | 646 | hot | scan, hash, sort, refine, leaders |
 | `pdb::build` | 1,383 | hot | its numbered steps |
 | `merge::finish_with`, `number` | 522, 460 | hot | reach, renumber, emit |
 

@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 use turbonop_image::ImageView;
 
-mod link;
+pub mod link;
 mod models;
 
 /// One target: what it reads, where its seeds come from, and how to run
@@ -165,6 +165,10 @@ fn is_archive_or_text(p: &Path, d: &[u8]) -> bool {
 }
 fn is_def(p: &Path, _: &[u8]) -> bool {
     p.extension().is_some_and(|e| e == "def")
+}
+/// (The target's own inputs, not a file format's.)
+fn is_never(_: &Path, _: &[u8]) -> bool {
+    false
 }
 fn is_any(_: &Path, _: &[u8]) -> bool {
     true
@@ -2481,6 +2485,24 @@ pub const TARGETS: &[Target] = &[
         about: "turbonop-link's command line and objects' directives: read, not linked",
         seeds: is_text,
         run: link::options,
+    },
+    Target {
+        name: "link-def",
+        about: "turbonop-link: a DLL linked with a module-definition file",
+        seeds: is_def,
+        run: link::definitions,
+    },
+    Target {
+        name: "link-directives",
+        about: "turbonop-link: an object's directives, linked",
+        seeds: is_never,
+        run: link::directives,
+    },
+    Target {
+        name: "link-relink",
+        about: "turbonop-link: a program relinked from damaged incremental state and a damaged PDB",
+        seeds: is_never,
+        run: link::relink,
     },
     Target {
         name: "xz",

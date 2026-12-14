@@ -1,11 +1,63 @@
 //! turbonop-link's targets.
 
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use turbonop_linker::diagnostic::Code;
 use turbonop_linker::resolve::InputKind;
 use turbonop_linker::{args, config, resolve};
 
 use crate::Scratch;
+
+/// Objects of one small program with debug information, and its second as
+/// another compiler option made it.
+const OBJECTS: [(&str, &[u8]); 3] = [
+    (
+        "a.obj",
+        include_bytes!("../../../testdata/coff/loose/msvc-od-a.obj"),
+    ),
+    (
+        "b.obj",
+        include_bytes!("../../../testdata/coff/loose/msvc-od-b.obj"),
+    ),
+    (
+        "c.obj",
+        include_bytes!("../../../testdata/coff/loose/msvc-od-c.obj"),
+    ),
+];
+const CHANGED_B: &[u8] = include_bytes!("../../../testdata/coff/loose/msvc-o2-b.obj");
+
+/// A number no other of this process's files has: the linker leaves its
+/// inputs mapped until the process ends, when they can't be written over.
+fn number() -> usize {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    COUNT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Links with the command line `words`. (A panic in a link is an error of
+/// it, LNK1000: here one again.)
+fn run(words: impl IntoIterator<Item = String>) {
+    let none = |_: &str| Err(std::io::ErrorKind::NotFound.into());
+    let Ok(words) = args::command_line(words, None, None, &none) else {
+        return;
+    };
+    let config = config::parse(&words, &mut Vec::new());
+    let outcome = turbonop_linker::link::link(config);
+    let internal = |code: Option<Code>| code == Some(Code::INTERNAL_ERROR);
+    assert!(
+        !outcome.diagnostics.iter().any(|d| internal(d.code)),
+        "the link panicked"
+    );
+}
+
+/// The command line `options`, with `/OUT:output` and `inputs`.
+fn words(options: &[&str], output: &Path, inputs: &[&str]) -> Vec<String> {
+    let given = options.iter().chain(inputs).map(|w| (*w).to_owned());
+    given
+        .chain([format!("/OUT:{}", output.display())])
+        .collect()
+}
 
 /// Links `data`, an object or a library, as two images.
 pub fn link(data: &[u8], s: &Scratch) {
@@ -16,12 +68,8 @@ pub fn link(data: &[u8], s: &Scratch) {
         InputKind::Resources => "res",
         InputKind::Ltcg | InputKind::Unknown => return,
     };
-    // (A name of its own: the linker leaves its inputs mapped until the
-    // process ends.)
-    static COUNT: AtomicUsize = AtomicUsize::new(0);
-    let n = COUNT.fetch_add(1, Ordering::Relaxed);
-    let input = s.file(&format!("input-link-{n}.{extension}"), data);
-    let output = s.dir.join("input-link.out").to_string_lossy().into_owned();
+    let input = s.file(&format!("input-link-{}.{extension}", number()), data);
+    let output = s.dir.join("input-link.out");
     let given = [
         "/DLL",
         "/NODEFAULTLIB",
@@ -39,11 +87,7 @@ pub fn link(data: &[u8], s: &Scratch) {
         "/MAPINFO:EXPORTS",
     ];
     for options in [plain, full] {
-        let words = given.iter().chain(options).map(|w| (*w).to_owned());
-        let words = words.chain([format!("/OUT:{output}"), input.clone()]);
-        if let Some(config) = parse(words) {
-            let _ = turbonop_linker::link::link(config);
-        }
+        run(words(&[&given, options].concat(), &output, &[&input]));
     }
 }
 
@@ -61,8 +105,178 @@ pub fn options(data: &[u8], _: &Scratch) {
     }
 }
 
-fn parse(words: impl IntoIterator<Item = String>) -> Option<config::Config> {
-    let none = |_: &str| Err(std::io::ErrorKind::NotFound.into());
-    let words = args::command_line(words, None, None, &none).ok()?;
-    Some(config::parse(&words, &mut Vec::new()))
+/// Links a DLL whose module-definition file is `data`, its import library
+/// with it.
+pub fn definitions(data: &[u8], s: &Scratch) {
+    let input = s.file(&format!("input-def-{}.obj", number()), OBJECTS[0].1);
+    let definitions = format!("/DEF:{}", s.file("input-def.def", data));
+    let library = format!("/IMPLIB:{}", s.dir.join("input-def.lib").display());
+    let options = [
+        "/DLL",
+        "/NODEFAULTLIB",
+        "/NOENTRY",
+        "/FORCE",
+        "/DEBUG",
+        "/INCREMENTAL:NO",
+        &definitions,
+        &library,
+    ];
+    run(words(&options, &s.dir.join("input-def.out"), &[&input]));
+}
+
+/// Links an object whose directives are `data`, beside the program's.
+pub fn directives(data: &[u8], s: &Scratch) {
+    const INFORMATION_REMOVED: u32 = 0x0010_0A00;
+    const HEADERS: u32 = 20 + 40;
+    let Ok(length) = u32::try_from(data.len()) else {
+        return;
+    };
+    // (x64, one section, no symbols.)
+    let mut object = vec![0x64, 0x86, 1, 0];
+    object.resize(20, 0);
+    object.extend_from_slice(b".drectve");
+    for field in [0, 0, length, HEADERS, 0, 0, 0, INFORMATION_REMOVED] {
+        object.extend_from_slice(&field.to_le_bytes());
+    }
+    object.extend_from_slice(data);
+    let n = number();
+    let program = s.file(&format!("input-directives-{n}-a.obj"), OBJECTS[0].1);
+    let input = s.file(&format!("input-directives-{n}.obj"), &object);
+    let given = ["/NODEFAULTLIB", "/FORCE", "/DEBUG", "/INCREMENTAL:NO"];
+    let output = s.dir.join("input-directives.out");
+    run(words(&given, &output, &[&program, &input]));
+}
+
+/// A program linked for a relink, one of its objects changed since.
+struct Linked {
+    dir: PathBuf,
+    /// The link's outputs, each with its bytes and its times: what the next
+    /// link trusts them by.
+    outputs: Vec<(PathBuf, Vec<u8>, std::fs::FileTimes)>,
+    /// Where an edit of `.ilk` and of the PDB can go: those of their bytes
+    /// that aren't in a run of zeros.
+    edited: [Vec<usize>; 2],
+}
+
+const RELINK: [&str; 6] = [
+    "/TURBONOP:incremental",
+    "/DLL",
+    "/NODEFAULTLIB",
+    "/NOENTRY",
+    "/DEBUG",
+    "/OPT:NOREF",
+];
+
+impl Linked {
+    fn new(dir: PathBuf) -> Linked {
+        std::fs::create_dir_all(&dir).expect("making the scratch directory");
+        for (name, bytes) in OBJECTS {
+            std::fs::write(dir.join(name), bytes).expect("writing an object");
+        }
+        // (In a process of its own, so that an object can be changed after.)
+        let fuzzer = std::env::current_exe().expect("this program's path");
+        let linked = std::process::Command::new(fuzzer)
+            .arg(FIRST_LINK)
+            .arg(&dir)
+            .status();
+        assert!(linked.is_ok_and(|s| s.success()), "the first link failed");
+        std::fs::write(dir.join("b.obj"), CHANGED_B).expect("writing an object");
+        let outputs = ["x.ilk", "x.pdb", "x.dll"].map(|name| {
+            let path = dir.join(name);
+            let bytes = std::fs::read(&path).expect("reading an output");
+            let times = times_of(&path).expect("an output's times");
+            (path, bytes, times)
+        });
+        let edited = [0, 1].map(|o: usize| {
+            let bytes = &outputs[o].1;
+            let near = |&at: &usize| {
+                let around = at.saturating_sub(4)..(at + 4).min(bytes.len());
+                bytes[around].iter().any(|&b| b != 0)
+            };
+            (0..bytes.len()).filter(near).collect()
+        });
+        Linked {
+            outputs: outputs.into(),
+            edited,
+            dir,
+        }
+    }
+}
+
+/// The fuzzer's command that makes [`relink`]'s first link, in a directory.
+pub const FIRST_LINK: &str = "first-link";
+
+/// Links the program in `dir`, its objects there already.
+pub fn link_program(dir: &Path) {
+    let inputs = OBJECTS.map(|(name, _)| dir.join(name).to_string_lossy().into_owned());
+    let inputs: Vec<&str> = inputs.iter().map(String::as_str).collect();
+    run(words(&RELINK, &dir.join("x.dll"), &inputs));
+}
+
+/// The times of the file at `path`, to give it again.
+fn times_of(path: &Path) -> std::io::Result<std::fs::FileTimes> {
+    let metadata = std::fs::metadata(path)?;
+    let times = std::fs::FileTimes::new().set_modified(metadata.modified()?);
+    #[cfg(windows)]
+    let times = {
+        use std::os::windows::fs::FileTimesExt;
+        times.set_created(metadata.created()?)
+    };
+    Ok(times)
+}
+
+/// Writes `bytes` over the file at `path`, an output of a link before. (A
+/// thread that link left to itself may have it open yet: a process that has
+/// linked ends without waiting for one.)
+fn write_again(path: &Path, bytes: &[u8]) {
+    let mut written = std::fs::write(path, bytes);
+    for _ in 0..1000 {
+        if written.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        written = std::fs::write(path, bytes);
+    }
+    written.expect("writing an output again");
+}
+
+/// Relinks a program whose incremental state (`.ilk`) and PDB are damaged:
+/// `data` is the edits to them, eight bytes each. (Where a file's times
+/// can't all be set, as on Linux, the state isn't taken for the image's, and
+/// little of it is read.)
+pub fn relink(data: &[u8], s: &Scratch) {
+    static LINKED: OnceLock<Linked> = OnceLock::new();
+    let linked = LINKED.get_or_init(|| Linked::new(s.dir.join("relink")));
+    let mut damaged: Vec<Vec<u8>> = linked.outputs.iter().map(|o| o.1.clone()).collect();
+    for edit in data.chunks(8) {
+        let mut e = [0; 8];
+        e[..edit.len()].copy_from_slice(edit);
+        // (The PDB one time in four: it is read less.)
+        let file = usize::from(e[3] & 3 == 3);
+        let places = &linked.edited[file];
+        let place = u32::from_le_bytes([e[0], e[1], e[2], 0]) as usize;
+        let at = places[place % places.len()];
+        let value = u16::from_le_bytes([e[6], e[7]]);
+        let bytes = &mut damaged[file];
+        let Some(four) = bytes.get_mut(at..at + 4) else {
+            continue;
+        };
+        let was = u32::from_le_bytes([four[0], four[1], four[2], four[3]]);
+        let value = match e[4] % 6 {
+            0 => (was & !0xFF) | u32::from(value & 0xFF),
+            1 => u32::from(value),
+            2 => u32::MAX - u32::from(value),
+            3 => was.wrapping_add(u32::from(value)),
+            4 => was.wrapping_sub(u32::from(value)),
+            _ => was ^ (1 << (value % 32)),
+        };
+        four.copy_from_slice(&value.to_le_bytes());
+    }
+    for ((path, _, times), bytes) in linked.outputs.iter().zip(&damaged) {
+        write_again(path, bytes);
+        let file = std::fs::File::options().write(true).open(path);
+        file.and_then(|f| f.set_times(*times))
+            .expect("setting an output's times");
+    }
+    link_program(&linked.dir);
 }

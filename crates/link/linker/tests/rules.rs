@@ -13189,3 +13189,75 @@ fn very_long_names_are_said() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Inputs and options that can't be used, each with link.exe's code for it
+/// and what it is about: the link ends there, but for LNK4286, a warning
+/// (an import, by data, of a symbol that is in the image).
+#[test]
+fn what_cannot_be_used_is_said_with_its_code() {
+    let dir = scratch("cannot-be-used");
+    // (`.long`, named as a long name is, without a string table.)
+    let unnamed = Section {
+        name: "/4",
+        characteristics: 0x4000_0040,
+        data: vec![0; 4],
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    let importing = Section {
+        name: ".rdata",
+        characteristics: 0x4000_0040,
+        data: vec![0; 8],
+        // (`ADDR64` to `__imp_f`, the first symbol after the section's.)
+        relocations: vec![(0, 2, 1)],
+        comdat: None,
+    };
+    write_all(
+        &dir,
+        &[
+            ("f.obj", defining("f")),
+            ("value.obj", with_directives("g", " /SUBSYSTEM:bogus")),
+            ("missing.obj", with_directives("g", " /OUT")),
+            ("long.obj", coff(&[unnamed], &[])),
+            (
+                "import.obj",
+                coff(&[importing], &[Symbol("__imp_f", 0, 0, 0, 2)]),
+            ),
+            // (A .res file's first, empty, resource; then one without a
+            // header.)
+            (
+                "bad.res",
+                [
+                    &[0, 0, 0, 0, 32, 0, 0, 0][..],
+                    &[0xFF, 0xFF, 0, 0, 0xFF, 0xFF, 0, 0],
+                    &[0; 32],
+                ]
+                .concat(),
+            ),
+            ("bad.manifest", b"not a manifest".to_vec()),
+        ],
+    );
+    let manifest = format!("/MANIFESTINPUT:{}", input(&dir, "bad.manifest"));
+    // (mt.exe, which merges manifests: not there, or failing.)
+    let mt = std::process::Command::new("mt.exe").output().is_ok();
+    let merge = if mt { 1327 } else { 1158 };
+    let cases: [(&[&str], u32, bool); 7] = [
+        (&["f.obj", "value.obj"], 1117, false),
+        (&["f.obj", "missing.obj"], 1146, false),
+        (&["f.obj", "long.obj"], 1328, false),
+        (&["f.obj", "bad.res"], 1123, false),
+        (&["f.obj", "/WHOLEARCHIVE:none"], 1356, false),
+        (&["f.obj", "/MANIFEST:EMBED", &manifest], merge, false),
+        (&["f.obj", "import.obj", "/OPT:NOREF"], 4286, true),
+    ];
+    for (words, code, written) in cases {
+        let out = format!("/OUT:{}", input(&dir, "out.dll"));
+        let base = ["/NODEFAULTLIB", "/DLL", "/NOENTRY", &out];
+        let words: Vec<String> = (base.iter().chain(words)).map(|&w| w.to_owned()).collect();
+        let outcome = link_outcome(&dir, &words);
+        let codes: Vec<u32> = outcome.diagnostics.iter().map(|d| d.code).collect();
+        assert_eq!(codes, [code], "{words:?}: {:?}", outcome.diagnostics);
+        assert_eq!(outcome.written, written, "{words:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

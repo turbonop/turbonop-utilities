@@ -9,10 +9,14 @@ mod coff_groups;
 mod fixups;
 mod function_table;
 mod headers;
+mod import_tables;
+mod input;
+mod linker_data;
 mod map;
 mod patches;
 mod places;
 mod relocator;
+mod thunks;
 
 use crate::config::{Config, Machine};
 use crate::diagnostic::Diagnostic;

@@ -303,10 +303,17 @@ Coldest first. 32 functions are over 200 lines, 12 over 500.
 | `icf::fold` (**done 2026-12-14**: `icf/`) | 646 | hot | scan, hash, sort, refine, leaders |
 | `pdb::build` (**done 2026-12-14**: its steps, 450 lines, the rest in `pdb/`) | 1,383 | hot | its numbered steps |
 | `merge::finish_with`, `number` (**done 2026-12-14**: each a page of its steps, the rest in `merge/`) | 522, 460 | hot | reach, renumber, emit |
+| `merge::plan`, `Object::parse`, `Image::fixups` (**done 2026-12-14**: `merge/plan.rs`, `object/parse.rs`, `write/fixups.rs`) | 260, 277, 254 | cold, hot, cold | rules; sections and symbols; each kind of thing |
+
+**Done (2026-12-14).** Thirteen functions are still over 200 lines. Each has
+one subject, read from top to bottom: the options' (a line an option),
+`pdb::build`'s steps, the search, the marking, a module's stream. `c2.rs`'s two
+go with A14.
 
 ### A12. Split the large files
 
-**Done so far (2026-12-14):** `patch`, `link`, `incremental`, `config`, `resolve`,
+**Done (2026-12-14):** no file of the linker or the PDB writer is over 1,600
+lines. Split: `patch`, `link`, `incremental`, `config`, `resolve`,
 `write`, `layout`, `pdb`, `pdb-write/merge`, and `pdb-write/msf` (one superblock,
 directory and free block map for its three writers).
 

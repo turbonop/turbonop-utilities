@@ -30,6 +30,7 @@ turbonop-bitcode.workspace = true
 turbonop-bitcode-embedded.workspace = true
 turbonop-llvm-ir.workspace = true
 turbonop-clr.workspace = true
+turbonop-dex.workspace = true
 turbonop-java.workspace = true
 turbonop-zip.workspace = true
 turbonop-cil = { workspace = true, features = ["metadata"] }

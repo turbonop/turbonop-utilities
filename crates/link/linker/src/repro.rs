@@ -12,8 +12,9 @@ use crate::paths::full_path;
 use crate::reads::{Read, Reads, key};
 use std::path::{Path, PathBuf};
 
-use crate::args::Arg;
+use crate::args::{Arg, OptionName};
 use crate::config::Config;
+use crate::options::LinkOption;
 
 impl Read {
     fn path(&self) -> &Path {
@@ -59,17 +60,25 @@ enum Kind {
     Kept,
 }
 
-fn kind(name: &str, value: Option<&str>) -> Kind {
+fn kind(name: &OptionName, value: Option<&str>) -> Kind {
+    use LinkOption as O;
     let named = value.is_some_and(|v| !v.is_empty());
-    match name {
-        "linkrepro" | "linkreprotarget" | "linkreprofullpathrsp" | "nolinkrepro" | "libpath" => {
-            Kind::Dropped
-        }
-        "def" | "natvis" | "sourcelink" | "manifestinput" | "stub" if named => Kind::Input,
+    let Some(option) = name.known() else {
+        return Kind::Kept;
+    };
+    match option {
+        O::LinkRepro
+        | O::LinkReproTarget
+        | O::LinkReproFullPathRsp
+        | O::NoLinkRepro
+        | O::LibPath => Kind::Dropped,
+        O::Def | O::Natvis | O::SourceLink | O::ManifestInput | O::Stub if named => Kind::Input,
         // (`@file`; `/BASE:@file,key`.)
-        "order" | "base" if value.is_some_and(|v| v.starts_with('@')) => Kind::Input,
-        "defaultlib" | "wholearchive" if named => Kind::Library,
-        "out" | "pdb" | "map" | "implib" | "ilk" | "manifestfile" | "pdbstripped" if named => {
+        O::Order | O::Base if value.is_some_and(|v| v.starts_with('@')) => Kind::Input,
+        O::DefaultLib | O::WholeArchive if named => Kind::Library,
+        O::Out | O::Pdb | O::Map | O::ImpLib | O::Ilk | O::ManifestFile | O::PdbStripped
+            if named =>
+        {
             Kind::Output
         }
         _ => Kind::Kept,
@@ -78,10 +87,10 @@ fn kind(name: &str, value: Option<&str>) -> Kind {
 
 /// An input option's file and what follows it: `/ORDER:@file`'s `file`,
 /// `/BASE:@file,key`'s `file` and `,key`.
-fn input_file(name: &str, value: &str) -> (String, String) {
-    match name {
-        "order" => (value[1..].to_owned(), String::new()),
-        "base" => {
+fn input_file(option: &OptionName, value: &str) -> (String, String) {
+    match option.known() {
+        Some(LinkOption::Order) => (value[1..].to_owned(), String::new()),
+        Some(LinkOption::Base) => {
             let rest = &value[1..];
             match rest.find(',') {
                 Some(at) => (rest[..at].to_owned(), rest[at..].to_owned()),
@@ -201,6 +210,7 @@ pub fn case(words: &[String], reads: &[Read], with_maps: bool) -> Case {
             continue;
         };
         let v = value.as_deref().unwrap_or_default();
+        let shown = name.as_str();
         match kind(&name, value.as_deref()) {
             Kind::Dropped => {}
             Kind::Kept => rsp.push(word.clone()),
@@ -209,20 +219,20 @@ pub fn case(words: &[String], reads: &[Read], with_maps: bool) -> Case {
                     "" => v.to_owned(),
                     f => f.to_owned(),
                 };
-                rsp.push(format!("/{name}:{}", here(&file)));
+                rsp.push(format!("/{shown}:{}", here(&file)));
             }
             Kind::Input => {
                 let (file, rest) = input_file(&name, v);
-                let at = if name == "order" || name == "base" {
+                let at = if name == LinkOption::Order || name == LinkOption::Base {
                     "@"
                 } else {
                     ""
                 };
                 if Path::new(&file).is_file() {
                     let copy = copies.add(Path::new(&file), file.clone());
-                    rsp.push(format!("/{name}:{at}{}{rest}", here(&copy)));
+                    rsp.push(format!("/{shown}:{at}{}{rest}", here(&copy)));
                     // (Without `/BASE`'s key: link.exe's.)
-                    full.push(format!("/{name}:{at}{}", full_path(Path::new(&file))));
+                    full.push(format!("/{shown}:{at}{}", full_path(Path::new(&file))));
                 } else {
                     rsp.push(word.clone());
                 }
@@ -230,8 +240,8 @@ pub fn case(words: &[String], reads: &[Read], with_maps: bool) -> Case {
             Kind::Library => match library(v) {
                 Some(path) => {
                     let copy = copies.add(&path, path.display().to_string());
-                    rsp.push(format!("/{name}:{}", here(&copy)));
-                    full.push(format!("/{name}:{}", full_path(&path)));
+                    rsp.push(format!("/{shown}:{}", here(&copy)));
+                    full.push(format!("/{shown}:{}", full_path(&path)));
                 }
                 None => rsp.push(word.clone()),
             },

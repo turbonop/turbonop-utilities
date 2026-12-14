@@ -85,8 +85,13 @@ them):
   out.
 - An `/INCLUDE`'s unresolved symbol (LNK2001) and a `/MERGE`'s warnings are
   about the object.
-- Not yet: `/HOTPATCHCOMPATIBLE` without `/FUNCTIONPADMIN:6` (LNK1367), and
-  `/CLRNETCORE`'s change to the image.
+- `/CLRNETCORE` (on the command line too) sets the file header's DLL bit
+  (0x2000), and nothing else of a native image's.
+- Not yet: `/HOTPATCHCOMPATIBLE` without `/FUNCTIONPADMIN:6` (LNK1367); and
+  `/COFFSECTTOPDBSTRM`, `/DIDATOWNSECTION`, `/ENCPADSIZE`, `/HYBRIDDEFUPGRADE`,
+  `/ICFSECTION`, `/INCLUDECOFFSECTION`, `/NOCOMENTRY`, `/NOFUNCTIONPADSECTION`
+  and `/NOILINKCOFFGRPPAD`, which are warned of and skipped. (None of VC++'s
+  or the Windows SDK's libraries gives one of these.)
 
 ## `/FAILIFMISMATCH` and `/DISALLOWLIB`
 

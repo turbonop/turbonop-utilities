@@ -217,7 +217,10 @@ mod tests {
             ("", 1181, &[1181][..]),
             // (At once, what is after it unread.)
             ("/SUBSYSTEM:X /FOO", 1117, &[1117]),
-            ("/OUT: /FOO", 1146, &[1146, 4044]),
+            ("/OUT: /FOO", 1146, &[1146]),
+            ("/FOO /STUB /OUT:", 1146, &[4044, 1146]),
+            // (What isn't done yet: all of it said.)
+            ("/WINMD /ENCLAVE", 1, &[0, 0]),
             ("/WINMD", 1, &[0]),
             // (Warnings: said, left out, or errors by `/WX`.)
             ("/ALIGN:3", 1181, &[4043, 1181]),

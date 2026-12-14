@@ -607,6 +607,27 @@ fn the_exports_messages_come_after_the_objects() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A directive this linker doesn't follow yet says so, and the link goes on;
+/// `/CLRNETCORE`'s image says it is a DLL, and is otherwise the same.
+#[test]
+fn directives_not_followed_are_said() {
+    let words = ["/NODEFAULTLIB", "/ENTRY:e", "/SUBSYSTEM:CONSOLE", "e.obj"];
+    let dir = scratch("directives-not-followed");
+    let object = with_directives("e", "/ICFSECTION:.data");
+    std::fs::write(dir.join("e.obj"), object).unwrap();
+    assert_eq!(
+        output_lines(&dir, &words),
+        ["e.obj : warning: '/ICFSECTION:.data' is not supported yet, skipped"]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("clr-net-core");
+    std::fs::write(dir.join("e.obj"), with_directives("e", "/CLRNETCORE")).unwrap();
+    let image = run(&dir, &words).unwrap();
+    let header = u32_at(&image, 0x3C) as usize;
+    assert_eq!(u16_at(&image, header + 22), 0x2022);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The import library is said where link.exe 14.52's exports pass ends
 /// (before the layout's warnings). It isn't written by a link that fails,
 /// though link.exe writes it if what ends the link is its unresolved symbols

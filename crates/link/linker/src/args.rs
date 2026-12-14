@@ -5,6 +5,7 @@
 //! the name in any case) or an input file. Objects' `.drectve` sections
 //! hold options in the same form ([`directives`]).
 
+use crate::options::LinkOption;
 use std::fmt;
 
 /// One word of the command line: an option or an input.
@@ -12,9 +13,8 @@ use std::fmt;
 pub enum Arg {
     /// `/name[:value]` (or `-name[:value]`).
     Option {
-        /// The name, in lower case (`out`, `defaultlib`, `opt`): a
-        /// directive's not copied (see [`COMMON`]).
-        name: std::borrow::Cow<'static, str>,
+        /// Which option, by its name.
+        name: OptionName,
         /// The letters of the name that were capitals, as messages show it.
         capitals: Capitals,
         /// What follows the first `:`, as written (`/OPT:REF,ICF` has
@@ -24,6 +24,47 @@ pub enum Arg {
     /// An input: an object, a library, a `.res`, a `.def` (a word that
     /// isn't an option).
     Input(String),
+}
+
+/// An option's name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OptionName {
+    /// One of the linker's options'.
+    Known(LinkOption),
+    /// Another, in lower case.
+    Unknown(String),
+}
+
+impl OptionName {
+    /// `name`, in any case.
+    pub fn of(name: &str) -> OptionName {
+        match LinkOption::named(name) {
+            Some(option) => OptionName::Known(option),
+            None => OptionName::Unknown(name.to_ascii_lowercase()),
+        }
+    }
+
+    /// The option, if it is one of the linker's.
+    pub fn known(&self) -> Option<LinkOption> {
+        match self {
+            OptionName::Known(option) => Some(*option),
+            OptionName::Unknown(_) => None,
+        }
+    }
+
+    /// The name, in lower case.
+    pub fn as_str(&self) -> &str {
+        match self {
+            OptionName::Known(option) => option.name(),
+            OptionName::Unknown(name) => name,
+        }
+    }
+}
+
+impl PartialEq<LinkOption> for OptionName {
+    fn eq(&self, option: &LinkOption) -> bool {
+        self.known() == Some(*option)
+    }
 }
 
 /// Which of an option's name's letters were written as capitals: a bit for
@@ -55,41 +96,6 @@ impl Capitals {
     }
 }
 
-/// The names objects' directives give most (millions in a link), in lower
-/// case: an option of one names it, not a copy.
-const COMMON: &[&str] = &[
-    "defaultlib",
-    "include",
-    "alternatename",
-    "export",
-    "failifmismatch",
-    "merge",
-    "nodefaultlib",
-    "manifestdependency",
-    "disallowlib",
-    "guardsym",
-    "editandcontinue",
-    "throwingnew",
-    "inferasanlibs",
-    "section",
-    "entry",
-    "subsystem",
-    "stack",
-    "heap",
-    "release",
-    "incremental",
-    "dependentloadflag",
-    "ltcgout",
-];
-
-/// `name` in lower case: one of [`COMMON`], or a copy.
-fn lower_name(name: &str) -> std::borrow::Cow<'static, str> {
-    match COMMON.iter().find(|c| c.eq_ignore_ascii_case(name)) {
-        Some(&c) => std::borrow::Cow::Borrowed(c),
-        None => std::borrow::Cow::Owned(name.to_ascii_lowercase()),
-    }
-}
-
 impl Arg {
     /// The word, classified: an option if it starts with `/` or `-`.
     pub fn parse(word: &str) -> Arg {
@@ -98,12 +104,12 @@ impl Arg {
         };
         match rest.split_once(':') {
             Some((name, value)) => Arg::Option {
-                name: lower_name(name),
+                name: OptionName::of(name),
                 capitals: Capitals::of(name),
                 value: Some(value.to_owned()),
             },
             None => Arg::Option {
-                name: lower_name(rest),
+                name: OptionName::of(rest),
                 capitals: Capitals::of(rest),
                 value: None,
             },
@@ -121,7 +127,7 @@ impl fmt::Display for Arg {
                 capitals,
                 value,
             } => {
-                write!(f, "/{}", capitals.applied(name))?;
+                write!(f, "/{}", capitals.applied(name.as_str()))?;
                 value.as_ref().map_or(Ok(()), |v| write!(f, ":{v}"))
             }
             Arg::Input(path) => f.write_str(path),

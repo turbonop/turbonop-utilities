@@ -353,11 +353,6 @@ fn diagnostics() {
         let (c, d) = config(o);
         assert!(c.ltcg && d.is_empty(), "{o}: {d:?}");
     }
-    // KNOWN is sorted and has no duplicates (a binary search could use it).
-    assert!(KNOWN.windows(2).all(|w| w[0] < w[1]), "KNOWN is sorted");
-    for name in IGNORED {
-        assert!(KNOWN.contains(name), "{name} is in KNOWN");
-    }
 }
 
 #[test]

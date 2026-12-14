@@ -972,7 +972,11 @@ impl Linker {
                             Some(e) => e,
                             None => continue,
                         },
-                        _ => continue,
+                        OptionProblem::NotYet(o) => Diagnostic::warning(
+                            None,
+                            format!("'{o}' is not supported yet, skipped"),
+                        ),
+                        OptionProblem::Unknown(_) | OptionProblem::Ignored(_) => continue,
                     };
                     let fatal = e.is_error();
                     self.errors.push(e.about(&name));
@@ -4222,7 +4226,7 @@ fn precompiled_not_linked(l: &Linker, name: &[u8]) -> Diagnostic {
     let wants = |f: &&File| match &f.kind {
         FileKind::Object { object, .. } => object.directives.iter().any(|d| {
             matches!(d, crate::args::Arg::Option { name: option, value: Some(v), .. }
-                if option == "include" && v.as_bytes() == name)
+                if *option == crate::options::LinkOption::Include && v.as_bytes() == name)
         }),
         FileKind::Import { .. } => false,
     };

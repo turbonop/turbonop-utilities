@@ -2966,7 +2966,7 @@ impl<'a> Image<'a> {
         if !is64 {
             chars |= 0x0100; // 32-bit machine
         }
-        if c.dll {
+        if c.dll || c.clr_net_core {
             chars |= 0x2000;
         }
         if c.driver.is_some_and(|d| d.up_only) {

@@ -10,6 +10,7 @@ use crate::ilk::{Ilk, kind};
 use crate::incremental::{Place, State, SymbolTable};
 use crate::layout::Target;
 use crate::object::{Object, SymbolKind, scn};
+use crate::options::LinkOption;
 use crate::write::Relocator;
 use std::sync::Arc;
 use turbonop_coff::relocation::amd64;
@@ -1393,10 +1394,8 @@ fn added_directives_known(
     for d in &object.directives {
         match d {
             crate::args::Arg::Option { name, value, .. }
-                if name.eq_ignore_ascii_case("defaultlib")
-                    && value.as_deref().is_some_and(searched) => {}
-            crate::args::Arg::Option { name, .. }
-                if name.eq_ignore_ascii_case("failifmismatch") => {}
+                if *name == LinkOption::DefaultLib && value.as_deref().is_some_and(searched) => {}
+            crate::args::Arg::Option { name, .. } if *name == LinkOption::FailIfMismatch => {}
             other => return Err(format!("a directive the link hasn't followed ({other})")),
         }
     }

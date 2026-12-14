@@ -41,6 +41,7 @@ pub mod ltcg;
 mod manifest;
 mod merge;
 pub mod object;
+pub mod options;
 mod output;
 pub mod output_paths;
 mod patch;

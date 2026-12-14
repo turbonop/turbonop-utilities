@@ -1221,7 +1221,8 @@ fn options_given(words: &[String]) -> String {
     let mut out = String::new();
     for word in words {
         match crate::args::Arg::parse(word) {
-            crate::args::Arg::Option { name, .. } if name != "turbonop" => {}
+            crate::args::Arg::Option { name, .. }
+                if name != crate::options::LinkOption::Turbonop => {}
             _ => continue,
         }
         let quote = if word.contains(' ') { "\"" } else { "" };

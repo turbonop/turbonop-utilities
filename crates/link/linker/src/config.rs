@@ -3,7 +3,7 @@
 //! `link.exe` would give for them.
 //!
 //! Every option `link.exe` knows is known here (its option table, from
-//! the 14.52 tools, is [`KNOWN`]): an option turbonop-link doesn't implement
+//! the 14.52 tools, is [`crate::options`]): an option turbonop-link doesn't implement
 //! yet is reported as such ([`OptionProblem::NotYet`]), never mistaken for a
 //! misspelling, which `link.exe` ignores with LNK4044.
 
@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::args::Arg;
 use crate::object::scn;
+use crate::options::{LinkOption, ValueRule};
 
 /// The target machine (`/MACHINE`, or the first object's).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -957,6 +958,9 @@ pub struct Config {
     pub kernel: bool,
     /// `/THROWINGNEW`.
     pub throwing_new: bool,
+    /// `/CLRNETCORE`: the image says it is a DLL, as .NET's programs do
+    /// (and is otherwise no different).
+    pub clr_net_core: bool,
     /// The command line's options' hash (their words, after response files
     /// and `LINK`; its inputs are `inputs`): an incremental relink patches
     /// only an image the same options made. ([`Config::count_files`] adds
@@ -1119,6 +1123,7 @@ impl Default for Config {
             incremental: None,
             kernel: false,
             throwing_new: false,
+            clr_net_core: false,
             command: 0,
             words: Vec::new(),
             link_repro: None,
@@ -1517,9 +1522,11 @@ impl OptionProblem {
     /// error ends the link when the whole command line is read.
     pub fn stops(&self) -> bool {
         match self {
-            OptionProblem::Bad(_) => true,
+            OptionProblem::Bad(_) | OptionProblem::Missing(_) => true,
             OptionProblem::Said(d) => d.is_error(),
-            _ => false,
+            OptionProblem::Unknown(_) | OptionProblem::NotYet(_) | OptionProblem::Ignored(_) => {
+                false
+            }
         }
     }
 }
@@ -1662,219 +1669,6 @@ fn pair_of(v: &str) -> Option<(&str, &str)> {
     (!a.is_empty() && !b.is_empty()).then_some((a, b))
 }
 
-/// The options `link.exe` 14.52 wants a value for: without one (`/OUT`),
-/// LNK1146 before anything else of theirs (probed, each option of
-/// [`KNOWN`]).
-const NEEDS_VALUE: &[&str] = &[
-    "align",
-    "alternatename",
-    "arm64xfunctionpadminx64",
-    "assemblylinkresource",
-    "assemblymodule",
-    "assemblymodulemap",
-    "assemblyresource",
-    "base",
-    "cgthreads",
-    "clrimagetype",
-    "clrloaderoptimization",
-    "clrsignhash",
-    "clrsupportlasterrordll",
-    "clrthreadattribute",
-    "coffsecttopdbstrm",
-    "cvtres",
-    "d2",
-    "debugtype",
-    "decisiondir",
-    "def",
-    "defaultlib",
-    "delay",
-    "delayload",
-    "dependentloadflag",
-    "disallowlib",
-    "dllrename",
-    "dynamicvaluefixupsym",
-    "encpadsize",
-    "entry",
-    "expectedoutputsize",
-    "experimental",
-    "export",
-    "exportarm64native",
-    "fe",
-    "filealign",
-    "funcoverridedisablefunc",
-    "funcoverrideemitcand",
-    "guard",
-    "guardsym",
-    "heap",
-    "icfsection",
-    "idlout",
-    "ignore",
-    "ilk",
-    "implib",
-    "impthunkalign",
-    "include",
-    "includecoffsection",
-    "keycontainer",
-    "keyfile",
-    "last",
-    "layoutpagesize",
-    "ltcgout",
-    "machine",
-    "manifestdependency",
-    "manifestfile",
-    "manifestinput",
-    "mapinfo",
-    "maxilksize",
-    "merge",
-    "midl",
-    "midlexe",
-    "minpdbpathlen",
-    "mt",
-    "natvis",
-    "noilinkcoffgrppad",
-    "objmap",
-    "onfailrepro",
-    "opt",
-    "order",
-    "osversion",
-    "out",
-    "pchmap",
-    "pdb",
-    "pdbaltpath",
-    "pdbinject",
-    "pdbmap",
-    "pdbpagesize",
-    "pdbthreads",
-    "section",
-    "sourcelink",
-    "stack",
-    "stub",
-    "subsystem",
-    "swaprun",
-    "tlbid",
-    "tlbout",
-    "version",
-    "winmdfile",
-    "winmdkeycontainer",
-    "winmdkeyfile",
-];
-
-/// The options `link.exe` 14.52 takes no value for: a value (`/NOENTRY:x`)
-/// is LNK4056 and ignored, the option taken (probed, each option of
-/// [`KNOWN`]).
-const TAKES_NO_VALUE: &[&str] = &[
-    "allowimagesizeover2gb",
-    "allpdata",
-    "arm64hazardexist",
-    "arm64hazardfree",
-    "arm64xaggressiverwdatafold",
-    "arm64xcrossdebug",
-    "arm64xcrossresolve",
-    "arm64xemulatorbuild",
-    "arm64xfastforward",
-    "arm64xfoldrwdata",
-    "arm64xhack",
-    "arm64xnomergeimports",
-    "arm64xnoreorderobjs",
-    "brepro",
-    "clrnetcore",
-    "db",
-    "didatownsection",
-    "discardtrack",
-    "dynamicdeopt-allowicf",
-    "dynamicdeopt-deoptlink",
-    "emitpogophaseinfo",
-    "exportarm64native",
-    "forcewinmdversion12",
-    "fullbuild",
-    "hybriddefupgrade",
-    "ignoreidl",
-    "integritycheck",
-    "kernel",
-    "lowmemory",
-    "noassembly",
-    "nocoffgrpinfo",
-    "nocomentry",
-    "noentry",
-    "noexp",
-    "noimplib",
-    "nolinkrepro",
-    "nologo",
-    "noonfailrepro",
-    "nooptgids",
-    "nooptidata",
-    "nooptrefbeforeltcg",
-    "noopttls",
-    "novcfeature",
-    "noxdatamerge",
-    "odr",
-    "odrignoresamesize",
-    "preprocessallmodules",
-    "profile",
-    "release",
-    "reportnoncomdatguardfunc",
-    "retryonfileopenfailure",
-];
-
-/// Options `link.exe` 14.52 takes `:NO` for and no other value (another,
-/// LNK1117), checked before the option's own (those documented so; the
-/// probes saw others refuse every value they tried, but not every value).
-const YES_OR_NO: &[&str] = &[
-    "allowbind",
-    "appcontainer",
-    "cetcompat",
-    "clrunmanagedcodecheck",
-    "delaysign",
-    "dynamicbase",
-    "emittoolversioninfo",
-    "fixed",
-    "highentropyva",
-    "inferasanlibs",
-    "largeaddressaware",
-    "nxcompat",
-    "safeseh",
-    "time",
-    "tsaware",
-    "winmddelaysign",
-];
-
-/// The options whose value `link.exe` 14.52 reads as a number (one it
-/// can't, LNK1147: [`parse_number`]), checked before the option's own
-/// (up to a `,`) for those turbonop-link doesn't take.
-const NUMBER_VALUED: &[&str] = &[
-    "align",
-    "arm64xfunctionpadminx64",
-    "base",
-    "cgthreads",
-    "dependentloadflag",
-    "encpadsize",
-    "expectedoutputsize",
-    "exportpadmin",
-    "filealign",
-    "functionpadmin",
-    "heap",
-    "ignore",
-    "impthunkalign",
-    "layoutpagesize",
-    "maxilksize",
-    "minpdbpathlen",
-    "pdbpagesize",
-    "pdbthreads",
-    "stack",
-    "tlbid",
-    "wx",
-];
-
-/// Options link.exe 14.52 takes only from an object's directives: given on
-/// the command line, LNK4044, ignored.
-const DIRECTIVE_ONLY: &[&str] = &[
-    "altsourcefiles",
-    "arm64xsameaddress",
-    "clrheader",
-    "failifmismatch",
-    "throwingnew",
-];
-
 /// `/VERBOSE`'s values link.exe 14.52 takes (another, LNK1117).
 const VERBOSE_VALUES: &[&str] = &[
     "clr",
@@ -1888,10 +1682,6 @@ const VERBOSE_VALUES: &[&str] = &[
     "unusedlibs",
 ];
 
-/// The options for which `link.exe` 14.52 takes an empty value (`/X:`);
-/// any other's is LNK1146.
-const EMPTY_VALUE_TAKEN: &[&str] = &["linkrepro", "linkreprofullpathrsp", "linkreprotarget"];
-
 /// Whether `value` is absent or `:NO` (for options such as
 /// `/DYNAMICBASE[:NO]`): `Some(true)` for the option, `Some(false)` for
 /// `:NO`, `None` for anything else.
@@ -1902,262 +1692,6 @@ fn yes_no(value: Option<&str>) -> Option<bool> {
         _ => None,
     }
 }
-
-/// The options of `link.exe` 14.52's option table (its own list of the
-/// words it takes, the documented and the undocumented), lower case.
-/// What isn't here and isn't one of the common options handled by name
-/// is unknown to `link.exe` too.
-pub const KNOWN: &[&str] = &[
-    "align",
-    "allowbind",
-    "allowimagesizeover2gb",
-    "allowisolation",
-    "allpdata",
-    "alternatename",
-    "altsourcefiles",
-    "appcontainer",
-    "arm64hazardexist",
-    "arm64hazardfree",
-    "arm64xaggressiverwdatafold",
-    "arm64xcrossdebug",
-    "arm64xcrossresolve",
-    "arm64xemulatorbuild",
-    "arm64xfastforward",
-    "arm64xfoldrwdata",
-    "arm64xfunctionpadminx64",
-    "arm64xhack",
-    "arm64xnewchameleonlibfmt",
-    "arm64xnomergeimports",
-    "arm64xnoreorderobjs",
-    "arm64xsameaddress",
-    "arm64xuselegacyffs",
-    "assemblydebug",
-    "assemblylinkresource",
-    "assemblymodule",
-    "assemblymodulemap",
-    "assemblyresource",
-    "base",
-    "baserelocclustering",
-    "brepro",
-    "cetcompat",
-    "cetcompatstrict",
-    "cetdynamicapisinproc",
-    "cetipvalidationrelaxed",
-    "cgthreads",
-    "clrheader",
-    "clrimagetype",
-    "clrloaderoptimization",
-    "clrnetcore",
-    "clrrvaentry",
-    "clrsignhash",
-    "clrsupportlasterror",
-    "clrsupportlasterrordll",
-    "clrthreadattribute",
-    "clrunmanagedcodecheck",
-    "coffsecttopdbstrm",
-    "crashondiag",
-    "cvtres",
-    "cxxmodulestrongownership",
-    "d2",
-    "db",
-    "debug",
-    "debugtype",
-    "decisiondir",
-    "def",
-    "defarm64native",
-    "defaultlib",
-    "delay",
-    "delayload",
-    "delaysign",
-    "dependentloadflag",
-    "didatownsection",
-    "disallowlib",
-    "discardtrack",
-    "dll",
-    "dllrename",
-    "driver",
-    "dynamicbase",
-    "dynamicdeopt",
-    "dynamicdeopt-allowicf",
-    "dynamicdeopt-deoptlink",
-    "dynamicvaluefixupsym",
-    "editandcontinue",
-    "emitasx64image",
-    "emitpogophaseinfo",
-    "emittoolversioninfo",
-    "emitvolatilemetadata",
-    "enclave",
-    "encpadsize",
-    "entry",
-    "errorreport",
-    "etm",
-    "expectedoutputsize",
-    "experimental",
-    "export",
-    "exportarm64native",
-    "exportpadmin",
-    "failifmismatch",
-    "fastfail",
-    "fastgenprofile",
-    "fe",
-    "filealign",
-    "fixed",
-    "force",
-    "forcewinmdversion12",
-    "fullbuild",
-    "funcoverride",
-    "funcoverridedisablefunc",
-    "funcoverrideemitcand",
-    "funcoverrideoncallsites",
-    "functionpadmin",
-    "genpdbfromscratch",
-    "genprofile",
-    "guard",
-    "guardsym",
-    "heap",
-    "highentropyva",
-    "hotpatchcompatible",
-    "hybriddefupgrade",
-    "hybridexportthunks",
-    "hybriduseguestmachine",
-    "icfsection",
-    "idlout",
-    "ignore",
-    "ignoreidl",
-    "ilk",
-    "iltcgwarningoff",
-    "implib",
-    "impthunkalign",
-    "include",
-    "includecoffsection",
-    "incremental",
-    "inferasanlibs",
-    "integritycheck",
-    "kernel",
-    "keycontainer",
-    "keyfile",
-    "largeaddressaware",
-    "last",
-    "layoutpagesize",
-    "libpath",
-    "linkrepro",
-    "linkreprofullpathrsp",
-    "linkreprotarget",
-    "lowmemory",
-    "ltcg",
-    "ltcgasmlist",
-    "ltcgout",
-    "machine",
-    "manifest",
-    "manifestdependency",
-    "manifestfile",
-    "manifestinput",
-    "manifestuac",
-    "map",
-    "mapinfo",
-    "maxilksize",
-    "merge",
-    "midl",
-    "midlexe",
-    "minpdbpathlen",
-    "mt",
-    "natvis",
-    "noassembly",
-    "nocoffgrpinfo",
-    "nocomentry",
-    "nod",
-    "nodefaultlib",
-    "noentry",
-    "noexp",
-    "nofunctionpadsection",
-    "noilinkcoffgrppad",
-    "noimplib",
-    "nolinkrepro",
-    "nologo",
-    "noonfailrepro",
-    "nooptgids",
-    "nooptidata",
-    "nooptrefbeforeltcg",
-    "noopttls",
-    "novcfeature",
-    "noxdatamerge",
-    "nxcompat",
-    "objmap",
-    "odr",
-    "odrignoresamesize",
-    "onfailrepro",
-    "opt",
-    "opticfbytecomp",
-    "order",
-    "osversion",
-    "out",
-    "pchmap",
-    "pdb",
-    "pdbaltpath",
-    "pdbinject",
-    "pdbmap",
-    "pdbpagesize",
-    "pdbrpc",
-    "pdbstripped",
-    "pdbthreads",
-    "preprocessallmodules",
-    "profile",
-    "release",
-    "reportnoncomdatguardfunc",
-    "retryonfileopenfailure",
-    "safeseh",
-    "section",
-    "sourcelink",
-    "stack",
-    "stub",
-    "subsystem",
-    "swaprun",
-    "throwingnew",
-    "time",
-    "tlbid",
-    "tlbout",
-    "tsaware",
-    "useprofile",
-    "verbose",
-    "version",
-    "wholearchive",
-    "winmd",
-    "winmddelaysign",
-    "winmdfile",
-    "winmdkeycontainer",
-    "winmdkeyfile",
-    "wowa64",
-    "wx",
-];
-
-/// Options that mean nothing for a native user-mode image turbonop-link
-/// writes (managed code, `link.exe`'s own machinery, its tools'
-/// switches), accepted and ignored.
-const IGNORED: &[&str] = &[
-    "assemblydebug",
-    "assemblylinkresource",
-    "assemblymodule",
-    "assemblyresource",
-    "cgthreads",
-    "clrloaderoptimization",
-    "clrsupportlasterror",
-    "clrthreadattribute",
-    "clrunmanagedcodecheck",
-    "delaysign",
-    "editandcontinue",
-    "experimental",
-    "idlout",
-    "ignoreidl",
-    "iltcgwarningoff",
-    "keycontainer",
-    "keyfile",
-    "lowmemory",
-    "midl",
-    "noassembly",
-    "pdbthreads",
-    "tlbid",
-    "tlbout",
-];
 
 /// Whether a value is one of `words`, in any case.
 fn one_of(value: Option<&str>, words: &[&str]) -> bool {
@@ -2190,16 +1724,17 @@ pub fn parse(args: &[Arg], diags: &mut Vec<OptionProblem>) -> Config {
             // (A name of no extension is an object's, as link.exe takes
             // it: `x` is `x.obj`; `x.` is `x`.)
             Arg::Input(path) => c.inputs.push(with_default_extension(path)),
-            // (Only a directive may give these: on the command line
-            // link.exe doesn't know them, LNK4044; an empty value, LNK1146.)
-            Arg::Option { name, value, .. } if DIRECTIVE_ONLY.contains(&name.as_ref()) => {
-                diags.push(if value.as_deref() == Some("") {
-                    OptionProblem::Missing(a.to_string())
-                } else {
-                    OptionProblem::Unknown(a.to_string())
-                });
-            }
-            Arg::Option { name, value, .. } => apply(&mut c, name, value.as_deref(), a, diags),
+            Arg::Option { name, value, .. } => match name.known() {
+                Some(o) if o.on_command_line() => {
+                    apply(&mut c, o, value.as_deref(), a, diags);
+                }
+                // (Unknown, or a directive's only, which link.exe doesn't
+                // know here, LNK4044; an empty value, LNK1146.)
+                _ if value.as_deref() == Some("") => {
+                    diags.push(OptionProblem::Missing(a.to_string()));
+                }
+                _ => diags.push(OptionProblem::Unknown(a.to_string())),
+            },
         }
     }
     // (Its options' words, as the command line has them: its inputs apart,
@@ -2302,15 +1837,15 @@ pub fn parse(args: &[Arg], diags: &mut Vec<OptionProblem>) -> Config {
     // Options a DLL ignores (LNK4075) or rules out (LNK1295, the link
     // ends), and `/DELAYSIGN` with no key (LNK1220): link.exe's, after the
     // options are read.
-    let given = |option: &str| {
+    let given = |option: LinkOption| {
         args.iter().any(|a| {
             matches!(a, Arg::Option { name, value, .. }
-                if name == option && value.as_deref().is_none_or(|v| !v.eq_ignore_ascii_case("no")))
+                if *name == option && value.as_deref().is_none_or(|v| !v.eq_ignore_ascii_case("no")))
         })
     };
-    let given_at_all = |option: &str| {
+    let given_at_all = |option: LinkOption| {
         args.iter()
-            .any(|a| matches!(a, Arg::Option { name, .. } if name == option))
+            .any(|a| matches!(a, Arg::Option { name, .. } if *name == option))
     };
     // `/NOENTRY` is for DLLs (LNK1325); `/MANIFEST` not for drivers
     // (LNK1295).
@@ -2362,18 +1897,21 @@ pub fn parse(args: &[Arg], diags: &mut Vec<OptionProblem>) -> Config {
     if c.needs_checksum() {
         c.turbonop.incremental = false;
     }
-    if c.dll && given_at_all("allowisolation") {
+    if c.dll && given_at_all(LinkOption::AllowIsolation) {
         diags.push(OptionProblem::error(
             Code::OPTIONS_CONFLICT,
             "'/ALLOWISOLATION' can't be combined with '/DLL'; remove '/ALLOWISOLATION'",
         ));
     }
-    if !c.dll && given_at_all("noassembly") {
+    if !c.dll && given_at_all(LinkOption::NoAssembly) {
         diags.push(OptionProblem::error(
             Code::NEEDS_OTHER_OPTION,
             "/NOASSEMBLY is for a DLL: give /DLL too",
         ));
-    } else if given("delaysign") && !given_at_all("keyfile") && !given_at_all("keycontainer") {
+    } else if given(LinkOption::DelaySign)
+        && !given_at_all(LinkOption::KeyFile)
+        && !given_at_all(LinkOption::KeyContainer)
+    {
         diags.push(OptionProblem::error(
             Code::NEEDS_OTHER_OPTION,
             "/DELAYSIGN needs a key: give /KEYFILE or /KEYCONTAINER",
@@ -2384,21 +1922,27 @@ pub fn parse(args: &[Arg], diags: &mut Vec<OptionProblem>) -> Config {
 
 pub(crate) fn apply(
     c: &mut Config,
-    name: &str,
+    option: LinkOption,
     value: Option<&str>,
     arg: &Arg,
     d: &mut Vec<OptionProblem>,
 ) {
+    use LinkOption as O;
+    let name = option.name();
+    let rule = option.value_rule();
     // link.exe's checks of a value by the option's kind, before the
     // option's own: none where one is wanted, or an empty one (`/X:`),
     // LNK1146; one where none is taken, LNK4056, the option taken.
-    let wanted = value.is_none() && NEEDS_VALUE.contains(&name);
-    if wanted || (value == Some("") && !EMPTY_VALUE_TAKEN.contains(&name)) {
+    let missing = match value {
+        None => matches!(rule, ValueRule::Needed | ValueRule::NeededUnused),
+        Some(v) => v.is_empty() && rule != ValueRule::MayBeEmpty,
+    };
+    if missing {
         d.push(OptionProblem::Missing(arg.to_string()));
         return;
     }
     let value = match value {
-        Some(_) if TAKES_NO_VALUE.contains(&name) => {
+        Some(_) if matches!(rule, ValueRule::Never | ValueRule::NeededUnused) => {
             d.push(OptionProblem::warning(
                 Code::EXTRA_VALUES,
                 format!("more values than needed, the rest unused, for option '{arg}'"),
@@ -2408,7 +1952,7 @@ pub(crate) fn apply(
         v => v,
     };
     if let Some(v) = value
-        && YES_OR_NO.contains(&name)
+        && rule == ValueRule::OnlyNo
         && !v.eq_ignore_ascii_case("no")
     {
         d.push(OptionProblem::error(
@@ -2476,14 +2020,14 @@ pub(crate) fn apply(
             }
         };
     }
-    if name == "manifest" {
+    if option == O::Manifest {
         c.manifest_given = true;
     }
-    match name {
-        "out" => c.out = need(d).map(PathBuf::from),
+    match option {
+        O::Out => c.out = need(d).map(PathBuf::from),
         // (After a `,`, the rest ignored: LNK4056, after the value's own
         // warning.)
-        "machine" => {
+        O::Machine => {
             let v = value.unwrap_or_default();
             let (v, more) = v.split_once(',').map_or((v, false), |(v, _)| (v, true));
             match Machine::parse(v) {
@@ -2509,16 +2053,16 @@ pub(crate) fn apply(
             }
         }
         // (`/DLL` takes no value: `/DLL:YES` is LNK1117.)
-        "dll" if value.is_some() => bad(d),
-        "dll" => c.dll = true,
+        O::Dll if value.is_some() => bad(d),
+        O::Dll => c.dll = true,
         // (Either undoes the other: the last given counts.)
-        "entry" => {
+        O::Entry => {
             if let Some(name) = need(d) {
                 c.entry = Entry::Named(name);
             }
         }
-        "noentry" => c.entry = Entry::None,
-        "subsystem" => {
+        O::NoEntry => c.entry = Entry::None,
+        O::Subsystem => {
             let Some(v) = need(d) else { return };
             let (s, ver) = match v.split_once(',') {
                 Some((s, ver)) => (s, Some(ver)),
@@ -2542,12 +2086,12 @@ pub(crate) fn apply(
                 }
             }
         }
-        "osversion" | "version" => match parse_image_version(value.unwrap_or_default()) {
+        O::OsVersion | O::Version => match parse_image_version(value.unwrap_or_default()) {
             Ok((v, more)) => {
                 if more {
                     extra(d);
                 }
-                if name == "version" {
+                if option == O::Version {
                     c.version = v;
                 } else {
                     c.os_version = Some(v);
@@ -2556,7 +2100,7 @@ pub(crate) fn apply(
             Err(Code::BAD_NUMBER) => bad_number(d),
             Err(_) => bad(d),
         },
-        "base" => {
+        O::Base => {
             // `/BASE:address[,size]`, or `/BASE:@file,key` (a key is
             // needed: LNK1146 without one, as link.exe).
             let Some(v) = need(d) else { return };
@@ -2592,34 +2136,34 @@ pub(crate) fn apply(
                 _ => bad_number(d),
             }
         }
-        "fixed" => flag!(c.fixed),
-        "dynamicbase" => flag!(c.dynamic_base),
-        "nxcompat" => match yes_no(value) {
+        O::Fixed => flag!(c.fixed),
+        O::DynamicBase => flag!(c.dynamic_base),
+        O::NxCompat => match yes_no(value) {
             Some(b) => c.nx_compat = Some(b),
             None => bad(d),
         },
-        "highentropyva" => match yes_no(value) {
+        O::HighEntropyVa => match yes_no(value) {
             Some(b) => c.high_entropy_va = Some(b),
             None => bad(d),
         },
-        "largeaddressaware" => match yes_no(value) {
+        O::LargeAddressAware => match yes_no(value) {
             Some(b) => c.large_address_aware = Some(b),
             None => bad(d),
         },
-        "tsaware" => match yes_no(value) {
+        O::TsAware => match yes_no(value) {
             Some(b) => c.ts_aware = Some(b),
             None => bad(d),
         },
-        "appcontainer" => flag!(c.app_container),
-        "hotpatchcompatible" => flag!(c.hot_patch_compatible),
-        "cetcompat" => flag!(c.cet_compat),
-        "cetcompatstrict" => flag!(c.cet_compat_strict),
-        "cetdynamicapisinproc" => flag!(c.cet_dynamic_apis_in_proc),
-        "cetipvalidationrelaxed" => flag!(c.cet_ip_validation_relaxed),
-        "allowbind" => flag!(c.allow_bind),
-        "allowisolation" => flag!(c.allow_isolation),
-        "integritycheck" => flag!(c.integrity_check),
-        "guard" => {
+        O::AppContainer => flag!(c.app_container),
+        O::HotPatchCompatible => flag!(c.hot_patch_compatible),
+        O::CetCompat => flag!(c.cet_compat),
+        O::CetCompatStrict => flag!(c.cet_compat_strict),
+        O::CetDynamicApisInProc => flag!(c.cet_dynamic_apis_in_proc),
+        O::CetIpValidationRelaxed => flag!(c.cet_ip_validation_relaxed),
+        O::AllowBind => flag!(c.allow_bind),
+        O::AllowIsolation => flag!(c.allow_isolation),
+        O::IntegrityCheck => flag!(c.integrity_check),
+        O::Guard => {
             for p in need(d).unwrap_or_default().split(',') {
                 match p.to_ascii_lowercase().as_str() {
                     "cf" => (c.guard_cf, c.guard_longjmp) = (true, true),
@@ -2646,14 +2190,14 @@ pub(crate) fn apply(
             }
         }
         // (A commit larger than the reserve: LNK1229, as link.exe's.)
-        "stack" | "heap" => {
+        O::Stack | O::Heap => {
             let Some((reserve, commit, more)) = value.and_then(parse_sizes) else {
                 return bad_number(d);
             };
             if more {
                 extra(d);
             }
-            let (sizes, given) = if name == "stack" {
+            let (sizes, given) = if option == O::Stack {
                 (&mut c.stack, &mut c.stack_given)
             } else {
                 (&mut c.heap, &mut c.heap_given)
@@ -2673,7 +2217,7 @@ pub(crate) fn apply(
         }
         // (A number in 32 bits that wrap, link.exe's; after a `,`, the
         // rest ignored.)
-        "align" | "filealign" => {
+        O::Align | O::FileAlign => {
             let v = value.unwrap_or_default();
             let (v, more) = v.split_once(',').map_or((v, false), |(v, _)| (v, true));
             let Some(n) = parse_number(v) else {
@@ -2684,7 +2228,7 @@ pub(crate) fn apply(
             }
             #[allow(clippy::cast_possible_truncation)]
             match Some(n as u32) {
-                Some(n) if n.is_power_of_two() && name == "align" => c.align = Some(n),
+                Some(n) if n.is_power_of_two() && option == O::Align => c.align = Some(n),
                 Some(n) if n.is_power_of_two() => c.file_align = Some(n),
                 // (Not a power of 2: link.exe's warning, the default kept.)
                 Some(n) => d.push(OptionProblem::warning(
@@ -2698,17 +2242,17 @@ pub(crate) fn apply(
             }
         }
         // (No value: nothing, as link.exe.)
-        "libpath" => {
+        O::LibPath => {
             if let Some(v) = value {
                 c.lib_paths.push(v.into());
             }
         }
-        "defaultlib" => {
+        O::DefaultLib => {
             if let Some(v) = need(d) {
                 c.default_libs.push(v);
             }
         }
-        "nodefaultlib" | "nod" => match value {
+        O::NoDefaultLib | O::NoD => match value {
             None | Some("") => c.no_default_lib = NoDefaultLib::All,
             Some(v) => match &mut c.no_default_lib {
                 NoDefaultLib::All => {}
@@ -2718,17 +2262,17 @@ pub(crate) fn apply(
                 }
             },
         },
-        "include" => {
+        O::Include => {
             if let Some(v) = need(d) {
                 c.includes.push(v);
             }
         }
-        "alternatename" if value.is_some_and(|v| v.contains(',')) => bad(d),
-        "alternatename" => match value.and_then(pair_of) {
+        O::AlternateName if value.is_some_and(|v| v.contains(',')) => bad(d),
+        O::AlternateName => match value.and_then(pair_of) {
             Some((from, to)) => c.add_alternate_name(from, to),
             None => bad(d),
         },
-        "merge" => match value.and_then(pair) {
+        O::Merge => match value.and_then(pair) {
             Some((from, into)) => c.merges.push(Merge {
                 from,
                 into,
@@ -2738,7 +2282,7 @@ pub(crate) fn apply(
         },
         // (`/SECTION:name,attributes`: no attributes, or ones it can't
         // read, LNK1117.)
-        "section" => match value
+        O::Section => match value
             .filter(|v| v.contains(','))
             .map(SectionAttributes::parse)
         {
@@ -2747,7 +2291,7 @@ pub(crate) fn apply(
         },
         // (link.exe's LNK1161 and LNK1119 are fatal; LNK4051 for each
         // value with an extra delimiter; said in the exports pass.)
-        "export" => {
+        O::Export => {
             if let Some(v) = need(d) {
                 if Export::extra_delimiter(&v) {
                     c.export_messages.push(Diagnostic::warning(
@@ -2761,15 +2305,15 @@ pub(crate) fn apply(
                 }
             }
         }
-        "def" => c.def = need(d).map(PathBuf::from),
+        O::Def => c.def = need(d).map(PathBuf::from),
         // (After /NOIMPLIB, it asks for the library again.)
-        "implib" => {
+        O::ImpLib => {
             c.implib = need(d).map(PathBuf::from);
             c.no_implib = false;
         }
-        "noimplib" => c.no_implib = true,
-        "noexp" => c.no_exp = true,
-        "opt" => {
+        O::NoImpLib => c.no_implib = true,
+        O::NoExp => c.no_exp = true,
+        O::Opt => {
             // (`ICF`'s iterations: `ICF=n`, what follows ignored, or the
             // next word.)
             let words = words(need(d).as_deref());
@@ -2804,7 +2348,7 @@ pub(crate) fn apply(
                 }
             }
         }
-        "debug" => match value.map(str::to_ascii_lowercase).as_deref() {
+        O::Debug => match value.map(str::to_ascii_lowercase).as_deref() {
             None | Some("full") => c.debug = Debug::Full,
             Some("fastlink") => {
                 c.debug = Debug::FastLink;
@@ -2817,7 +2361,7 @@ pub(crate) fn apply(
             Some("ctypes" | "pdbmap") => d.push(OptionProblem::Ignored(arg.to_string())),
             Some(_) => bad(d),
         },
-        "debugtype" => {
+        O::DebugType => {
             for p in need(d).unwrap_or_default().split(',') {
                 match p.to_ascii_lowercase().as_str() {
                     "cv" => {}
@@ -2827,19 +2371,19 @@ pub(crate) fn apply(
                 }
             }
         }
-        "pdb" => c.pdb = need(d).map(PathBuf::from),
-        "ilk" => c.ilk = need(d).map(PathBuf::from),
-        "pdbaltpath" => c.pdb_alt_path = need(d),
-        "pdbstripped" => {
+        O::Pdb => c.pdb = need(d).map(PathBuf::from),
+        O::Ilk => c.ilk = need(d).map(PathBuf::from),
+        O::PdbAltPath => c.pdb_alt_path = need(d),
+        O::PdbStripped => {
             c.pdb_stripped = Some(match value {
                 Some(path) => StrippedPdb::At(path.into()),
                 None => StrippedPdb::BesidePdb,
             });
         }
-        "natvis" | "sourcelink" => {
+        O::Natvis | O::SourceLink => {
             if let Some(v) = need(d) {
                 c.pdb_sources.push(PdbSource {
-                    kind: if name == "natvis" {
+                    kind: if option == O::Natvis {
                         PdbSourceKind::Natvis
                     } else {
                         PdbSourceKind::SourceLink
@@ -2848,9 +2392,9 @@ pub(crate) fn apply(
                 });
             }
         }
-        "map" => c.map = Some(value.filter(|v| !v.is_empty()).map(PathBuf::from)),
+        O::Map => c.map = Some(value.filter(|v| !v.is_empty()).map(PathBuf::from)),
         // (Not older link.exes' `LINES` and `FIXUPS`.)
-        "mapinfo" => {
+        O::MapInfo => {
             for word in words(value) {
                 match word.as_str() {
                     "exports" => c.map_exports = true,
@@ -2859,16 +2403,16 @@ pub(crate) fn apply(
                 }
             }
         }
-        "order" => match value.and_then(|v| v.strip_prefix('@')) {
+        O::Order => match value.and_then(|v| v.strip_prefix('@')) {
             Some(f) if !f.is_empty() => c.order = Some(f.into()),
             _ => bad(d),
         },
-        "delayload" => {
+        O::DelayLoad => {
             if let Some(v) = need(d) {
                 c.delay_load.push(v);
             }
         }
-        "delay" => {
+        O::Delay => {
             for word in words(value) {
                 match word.as_str() {
                     "unload" => c.delay_unload = true,
@@ -2878,7 +2422,7 @@ pub(crate) fn apply(
             }
         }
         // (A list: LNK1117; a number not 16 bits, LNK1147.)
-        "dependentloadflag" => match value {
+        O::DependentLoadFlag => match value {
             Some(v) if v.contains(',') => bad(d),
             v => match v.and_then(parse_number).and_then(|n| u16::try_from(n).ok()) {
                 Some(n) => c.dependent_load_flag = Some(n),
@@ -2887,7 +2431,7 @@ pub(crate) fn apply(
         },
         // (A number wrapping to 32 bits, `-1` taken; after a `,`, the
         // rest ignored: LNK4056.)
-        "exportpadmin" | "functionpadmin" => {
+        O::ExportPadMin | O::FunctionPadMin => {
             let (v, more) = match value {
                 Some(v) => v.split_once(',').map_or((v, false), |(v, _)| (v, true)),
                 None => ("0", false),
@@ -2897,7 +2441,7 @@ pub(crate) fn apply(
             };
             #[allow(clippy::cast_possible_truncation)]
             let n = Some(n as u32);
-            if name == "exportpadmin" {
+            if option == O::ExportPadMin {
                 c.export_pad_min = n;
             } else {
                 c.function_pad_min = n;
@@ -2906,22 +2450,22 @@ pub(crate) fn apply(
                 extra(d);
             }
         }
-        "emitvolatilemetadata" => flag!(c.emit_volatile_metadata),
-        "emittoolversioninfo" => flag!(c.tool_version_info),
-        "emitpogophaseinfo" | "nocoffgrpinfo" => c.coff_group_info = false,
-        "novcfeature" => c.vc_feature = false,
-        "fastfail" => flag!(c.fast_fail),
+        O::EmitVolatileMetadata => flag!(c.emit_volatile_metadata),
+        O::EmitToolVersionInfo => flag!(c.tool_version_info),
+        O::EmitPogoPhaseInfo | O::NoCoffGrpInfo => c.coff_group_info = false,
+        O::NoVcFeature => c.vc_feature = false,
+        O::FastFail => flag!(c.fast_fail),
         // (Its one value: MAPFILE.)
-        "pdbinject" => match value {
+        O::PdbInject => match value {
             Some(v) if v.eq_ignore_ascii_case("mapfile") => c.pdb_inject_map = true,
             _ => bad(d),
         },
-        "safeseh" => match yes_no(value) {
+        O::SafeSeh => match yes_no(value) {
             Some(b) => c.safe_seh = Some(b),
             None => bad(d),
         },
-        "stub" => c.stub = need(d).map(PathBuf::from),
-        "swaprun" => {
+        O::Stub => c.stub = need(d).map(PathBuf::from),
+        O::SwapRun => {
             for word in words(value) {
                 match word.as_str() {
                     "cd" => c.swap_run_cd = true,
@@ -2930,19 +2474,19 @@ pub(crate) fn apply(
                 }
             }
         }
-        "release" => {
+        O::Release => {
             no_value(d);
             c.release = true;
         }
-        "brepro" => c.repro = true,
+        O::Brepro => c.repro = true,
         // (A `,` in the name: LNK1117.)
-        "wholearchive" if value.is_some_and(|v| v.contains(',')) => bad(d),
-        "wholearchive" => c.whole_archive.push(value.map(str::to_owned)),
-        "force" if value.is_none() => {
+        O::WholeArchive if value.is_some_and(|v| v.contains(',')) => bad(d),
+        O::WholeArchive => c.whole_archive.push(value.map(str::to_owned)),
+        O::Force if value.is_none() => {
             c.force_multiple = true;
             c.force_unresolved = true;
         }
-        "force" => {
+        O::Force => {
             for word in words(value) {
                 match word.as_str() {
                     "multiple" => c.force_multiple = true,
@@ -2955,14 +2499,14 @@ pub(crate) fn apply(
             }
         }
         // (Nothing is ever sent.)
-        "errorreport" if value.is_none() => {}
-        "errorreport" => {
+        O::ErrorReport if value.is_none() => {}
+        O::ErrorReport => {
             let known = ["none", "prompt", "queue", "send"];
             if !words(value).iter().all(|w| known.contains(&w.as_str())) {
                 bad(d);
             }
         }
-        "manifest" => match value.map(str::to_ascii_lowercase).as_deref() {
+        O::Manifest => match value.map(str::to_ascii_lowercase).as_deref() {
             None => c.manifest = Manifest::SideBySide,
             Some("no") => c.manifest = Manifest::No,
             Some(v) => {
@@ -2984,29 +2528,29 @@ pub(crate) fn apply(
                 c.manifest = Manifest::Embed { id };
             }
         },
-        "manifestuac" => match value {
+        O::ManifestUac => match value {
             None => c.manifest_uac = Some(Some(String::new())),
             Some(v) if v.eq_ignore_ascii_case("no") => c.manifest_uac = Some(None),
             Some(v) => c.manifest_uac = Some(Some(v.to_owned())),
         },
-        "manifestdependency" => {
+        O::ManifestDependency => {
             if let Some(v) = need(d) {
                 c.manifest_dependencies.push(v);
             }
         }
-        "manifestfile" => c.manifest_file = need(d).map(PathBuf::from),
+        O::ManifestFile => c.manifest_file = need(d).map(PathBuf::from),
         // (A list: LNK1117.)
-        "manifestinput" => match need(d) {
+        O::ManifestInput => match need(d) {
             Some(v) if v.contains(',') => bad(d),
             Some(v) => c.manifest_inputs.push(v.into()),
             None => {}
         },
-        "failifmismatch" => match value.and_then(pair) {
+        O::FailIfMismatch => match value.and_then(pair) {
             Some(p) => c.fail_if_mismatch.push(p),
             None => bad(d),
         },
-        "wx" | "ignore" if value.is_some_and(|v| v.contains('=')) => bad(d),
-        "wx" => match value {
+        O::Wx | O::Ignore if value.is_some_and(|v| v.contains('=')) => bad(d),
+        O::Wx => match value {
             None => c.warnings_as_errors = Some(Vec::new()),
             Some(v) if v.eq_ignore_ascii_case("no") => c.warnings_as_errors = None,
             Some(v) => match warning_numbers(v) {
@@ -3020,33 +2564,33 @@ pub(crate) fn apply(
                 }
             },
         },
-        "ignore" => match warning_numbers(value.unwrap_or_default()) {
+        O::Ignore => match warning_numbers(value.unwrap_or_default()) {
             Ok(list) => c.ignore_warnings.extend(list),
             Err(true) => d.push(OptionProblem::Missing(arg.to_string())),
             Err(false) => bad_number(d),
         },
-        "nologo" => {
+        O::NoLogo => {
             no_value(d);
             c.no_logo = true;
         }
         // (Its values link.exe takes, each of a list; another, LNK1117.)
-        "verbose" => {
+        O::Verbose => {
             let known = |w: &str| VERBOSE_VALUES.contains(&w.to_ascii_lowercase().as_str());
             if value.is_some_and(|v| !v.split(',').all(known)) {
                 return bad(d);
             }
             c.verbose = true;
         }
-        "time" => c.time = value.is_none(),
-        "time+" => {
+        O::Time => c.time = value.is_none(),
+        O::TimeDetail => {
             c.time = true;
             c.time_detail = true;
         }
-        "turbonop" => match value.map(|v| c.turbonop.apply(v)) {
+        O::Turbonop => match value.map(|v| c.turbonop.apply(v)) {
             Some(Ok(())) => {}
             _ => bad(d),
         },
-        "ltcg" | "ltcgout" | "useprofile" | "genprofile" | "fastgenprofile" => {
+        O::Ltcg | O::LtcgOut | O::UseProfile | O::GenProfile | O::FastGenProfile => {
             let v = value.map(str::to_ascii_lowercase);
             // (`/LTCG`'s values; another, LNK1117.)
             let known = matches!(
@@ -3061,37 +2605,37 @@ pub(crate) fn apply(
                         | "pgupdate"
                 )
             );
-            if name == "ltcg" && !known {
+            if option == O::Ltcg && !known {
                 return bad(d);
             }
-            c.ltcg = name != "ltcg" || v.as_deref() != Some("off");
+            c.ltcg = option != O::Ltcg || v.as_deref() != Some("off");
             // (Plain LTCG is done; incremental LTCG, PGO, and each object's
             // code by itself, as `OFF` has it, aren't yet.)
             let plain =
-                name == "ltcg" && matches!(v.as_deref(), None | Some("status" | "nostatus"));
+                option == O::Ltcg && matches!(v.as_deref(), None | Some("status" | "nostatus"));
             if !plain {
                 c.ltcg_undone.push(arg.to_string());
             }
         }
         // (The back end writes it beside the objects' sources' names: in the
         // current directory.)
-        "ltcgasmlist" if value.is_none() => c.back_end_switches.push("-FAa".to_owned()),
-        "ltcgasmlist" => bad(d),
+        O::LtcgAsmList if value.is_none() => c.back_end_switches.push("-FAa".to_owned()),
+        O::LtcgAsmList => bad(d),
         // (The link is incremental all the same.)
-        "incremental" if one_of(value, &["yes"]) => {
+        O::Incremental if one_of(value, &["yes"]) => {
             c.incremental = Some(true);
             d.push(OptionProblem::warning(
                 Code::OLD_OPTION,
                 "'/INCREMENTAL:YES' is out of date: '/INCREMENTAL' says the same",
             ));
         }
-        "incremental" => match yes_no(value) {
+        O::Incremental => match yes_no(value) {
             Some(b) => c.incremental = Some(b),
             None => bad(d),
         },
         // (`/DRIVER[:WDM][,UPONLY]`, in either order, either case; another
         // value, LNK1117. Given again, the flags add up.)
-        "driver" => {
+        O::Driver => {
             let mut driver = c.driver.unwrap_or_default();
             for p in value
                 .map(|v| v.split(',').collect::<Vec<_>>())
@@ -3107,49 +2651,50 @@ pub(crate) fn apply(
             }
             c.driver = Some(driver);
         }
-        "kernel" => {
+        O::Kernel => {
             c.kernel = true;
         }
         // (Ignored for a native image, but their values checked: LNK1117.)
-        "clrthreadattribute" if !one_of(value, &["mta", "sta", "none"]) => bad(d),
-        "clrloaderoptimization" if !one_of(value, &["sd", "md", "mdh", "none"]) => bad(d),
-        "clrsupportlasterror" if value.is_some() && !one_of(value, &["no", "systemdll"]) => bad(d),
+        O::ClrThreadAttribute if !one_of(value, &["mta", "sta", "none"]) => bad(d),
+        O::ClrLoaderOptimization if !one_of(value, &["sd", "md", "mdh", "none"]) => bad(d),
+        O::ClrSupportLastError if value.is_some() && !one_of(value, &["no", "systemdll"]) => bad(d),
         // (What a native image isn't, refused once the inputs are read.)
-        "clrimagetype" => match value {
+        O::ClrImageType => match value {
             Some(v) if one_of(value, &["pure", "safe", "safe32bitpreferred"]) => {
                 c.managed_image = Some(v.to_owned());
             }
             _ if one_of(value, &["ijw"]) => c.managed_image = None,
             _ => bad(d),
         },
-        "throwingnew" => c.throwing_new = true,
+        O::ThrowingNew => c.throwing_new = true,
+        O::ClrNetCore => c.clr_net_core = true,
         // (No value: an option link.exe doesn't know, LNK4044. An empty
         // one: `/LINKREPRO`'s LNK4046, the option ignored;
         // `/LINKREPROTARGET`'s, nothing; `/LINKREPROFULLPATHRSP`'s, the
         // current directory to write to, LNK1104.)
-        "linkrepro" | "linkreprotarget" | "linkreprofullpathrsp" if value.is_none() => {
+        O::LinkRepro | O::LinkReproTarget | O::LinkReproFullPathRsp if value.is_none() => {
             d.push(OptionProblem::Unknown(arg.to_string()));
         }
-        "linkrepro" if value == Some("") => d.push(OptionProblem::warning(
+        O::LinkRepro if value == Some("") => d.push(OptionProblem::warning(
             Code::EMPTY_REPRO_VARIABLE,
             "LINK_REPRO is empty, so no repro case is made",
         )),
-        "linkreprotarget" if value == Some("") => {}
-        "linkreprofullpathrsp" if value == Some("") => {
+        O::LinkReproTarget if value == Some("") => {}
+        O::LinkReproFullPathRsp if value == Some("") => {
             let here = std::env::current_dir().unwrap_or_default();
             d.push(OptionProblem::error(
                 Code::CANNOT_OPEN_FILE,
                 format!("cannot open file '{}'", here.display()),
             ));
         }
-        "linkrepro" => c.link_repro = need(d).map(PathBuf::from),
-        "linkreprotarget" => c.link_repro_target = need(d),
-        "linkreprofullpathrsp" => c.link_repro_full_path_rsp = need(d).map(PathBuf::from),
-        "nolinkrepro" => c.no_link_repro = true,
+        O::LinkRepro => c.link_repro = need(d).map(PathBuf::from),
+        O::LinkReproTarget => c.link_repro_target = need(d),
+        O::LinkReproFullPathRsp => c.link_repro_full_path_rsp = need(d).map(PathBuf::from),
+        O::NoLinkRepro => c.no_link_repro = true,
         // (What link.exe adds to the command line it links again with to
         // make `/ONFAILREPRO`'s case.)
-        "noonfailrepro" => c.no_on_fail_repro = true,
-        "onfailrepro" => match value {
+        O::NoOnFailRepro => c.no_on_fail_repro = true,
+        O::OnFailRepro => match value {
             Some(v) if !v.is_empty() => c.on_fail_repro = Some(PathBuf::from(v)),
             _ => d.push(OptionProblem::error(
                 Code::MISSING_VALUE,
@@ -3159,13 +2704,13 @@ pub(crate) fn apply(
                 ),
             )),
         },
-        "pdbmap" => match value.and_then(|v| v.split_once('=')) {
+        O::PdbMap => match value.and_then(|v| v.split_once('=')) {
             Some((from, to)) if !from.is_empty() && !to.is_empty() => {
                 c.pdb_maps.push((from.to_owned(), PathBuf::from(to)));
             }
             _ => bad(d),
         },
-        "profile" => {
+        O::Profile => {
             // Keeps relocations and a full PDB for profilers: /FIXED:NO
             // (see `Config::fixed`), /DEBUG, /INCREMENTAL:NO, and /OPT:REF
             // and /OPT:NOICF unless given otherwise.
@@ -3176,13 +2721,13 @@ pub(crate) fn apply(
         }
         // Directives that only check or note (handled by the link: kept
         // for it to see).
-        "disallowlib" => {
+        O::DisallowLib => {
             if let Some(v) = need(d) {
                 c.disallow_libs.push(v);
             }
         }
         // (`name,S`: link.exe takes no other letter, LNK1117.)
-        "guardsym" => match value.map(|v| v.rsplit_once(',')) {
+        O::GuardSym => match value.map(|v| v.rsplit_once(',')) {
             Some(Some((symbol, "S"))) if !symbol.is_empty() => {
                 c.guard_symbols.push(symbol.to_owned());
             }
@@ -3192,14 +2737,14 @@ pub(crate) fn apply(
             ))),
             None => {}
         },
-        "inferasanlibs" => {}
+        O::InferAsanLibs => {}
         // (`:NO`, the default: nothing to do. `/WINMD` and `/WINMD:ONLY`
         // aren't done; another value, LNK1117.)
-        "winmd" | "winmddelaysign" if value.is_some_and(|v| v.eq_ignore_ascii_case("no")) => {}
-        "winmd" if value.is_some_and(|v| !v.eq_ignore_ascii_case("only")) => bad(d),
+        O::Winmd | O::WinmdDelaySign if value.is_some_and(|v| v.eq_ignore_ascii_case("no")) => {}
+        O::Winmd if value.is_some_and(|v| !v.eq_ignore_ascii_case("only")) => bad(d),
         // (Options otherwise ignored whose values link.exe checks; and
         // `/PDBPAGESIZE`.)
-        "tlbid" | "cgthreads" | "pdbpagesize" | "pdbthreads" => {
+        O::TlbId | O::CgThreads | O::PdbPageSize | O::PdbThreads => {
             let v = value.unwrap_or_default();
             let (first, more) = v.split_once(',').map_or((v, false), |(v, _)| (v, true));
             let Some(n) = parse_number(first) else {
@@ -3207,17 +2752,17 @@ pub(crate) fn apply(
             };
             #[allow(clippy::cast_possible_truncation)]
             let n32 = n as u32;
-            match name {
-                "tlbid" if !(1..=65535).contains(&n32) => d.push(OptionProblem::warning(
+            match option {
+                O::TlbId if !(1..=65535).contains(&n32) => d.push(OptionProblem::warning(
                     Code::BAD_TLB_ID,
                     format!("/TLBID can't be {n32}; using the default"),
                 )),
-                "cgthreads" if !(1..=64).contains(&n32) => d.push(OptionProblem::warning(
+                O::CgThreads if !(1..=64).contains(&n32) => d.push(OptionProblem::warning(
                     Code::BAD_THREAD_COUNT,
                     format!("/CGTHREADS takes 1 to 64 threads, not {n32}; using 4"),
                 )),
-                "cgthreads" => c.back_end_switches.push(format!("-cgthreads{n32}")),
-                "pdbpagesize" if ![4096, 8192, 16384, 32768].contains(&n32) => {
+                O::CgThreads => c.back_end_switches.push(format!("-cgthreads{n32}")),
+                O::PdbPageSize if ![4096, 8192, 16384, 32768].contains(&n32) => {
                     return d.push(OptionProblem::error(
                         Code::BAD_PDB_PAGE_SIZE,
                         format!(
@@ -3225,8 +2770,8 @@ pub(crate) fn apply(
                         ),
                     ));
                 }
-                "pdbpagesize" if more => extra(d),
-                "pdbpagesize" => {
+                O::PdbPageSize if more => extra(d),
+                O::PdbPageSize => {
                     c.pdb_page_size = n32;
                     return;
                 }
@@ -3234,23 +2779,135 @@ pub(crate) fn apply(
             }
             d.push(OptionProblem::Ignored(arg.to_string()));
         }
-        "d2" => (c.back_end_switches).extend(
+        O::D2 => (c.back_end_switches).extend(
             value
                 .unwrap_or_default()
                 .split_whitespace()
                 .map(str::to_owned),
         ),
-        _ if IGNORED.contains(&name) => d.push(OptionProblem::Ignored(arg.to_string())),
-        // (A number link.exe can't read first: LNK1147.)
-        _ if NUMBER_VALUED.contains(&name)
-            && value.is_some_and(|v| {
+        // (Nothing to a native user-mode image: managed code, link.exe's
+        // own machinery, its tools' switches.)
+        O::AssemblyDebug
+        | O::AssemblyLinkResource
+        | O::AssemblyModule
+        | O::AssemblyResource
+        | O::ClrLoaderOptimization
+        | O::ClrSupportLastError
+        | O::ClrThreadAttribute
+        | O::ClrUnmanagedCodeCheck
+        | O::DelaySign
+        | O::EditAndContinue
+        | O::Experimental
+        | O::IdlOut
+        | O::IgnoreIdl
+        | O::IltcgWarningOff
+        | O::KeyContainer
+        | O::KeyFile
+        | O::LowMemory
+        | O::Midl
+        | O::NoAssembly
+        | O::TlbOut => d.push(OptionProblem::Ignored(arg.to_string())),
+        // (Their number checked: LNK1147.)
+        O::Arm64XFunctionPadMinX64
+        | O::EncPadSize
+        | O::ExpectedOutputSize
+        | O::ImpThunkAlign
+        | O::LayoutPageSize
+        | O::MaxIlkSize
+        | O::MinPdbPathLen
+            if value.is_some_and(|v| {
                 parse_number(v.split(',').next().unwrap_or_default()).is_none()
             }) =>
         {
             bad_number(d);
         }
-        _ if KNOWN.contains(&name) => d.push(OptionProblem::NotYet(arg.to_string())),
-        _ => d.push(OptionProblem::Unknown(arg.to_string())),
+        O::Arm64XFunctionPadMinX64
+        | O::EncPadSize
+        | O::ExpectedOutputSize
+        | O::ImpThunkAlign
+        | O::LayoutPageSize
+        | O::MaxIlkSize
+        | O::MinPdbPathLen
+        | O::AllowImageSizeOver2Gb
+        | O::AllPdata
+        | O::AltSourceFiles
+        | O::Arm64HazardExist
+        | O::Arm64HazardFree
+        | O::Arm64XAggressiveRwDataFold
+        | O::Arm64XCrossDebug
+        | O::Arm64XCrossResolve
+        | O::Arm64XEmulatorBuild
+        | O::Arm64XFastForward
+        | O::Arm64XFoldRwData
+        | O::Arm64XHack
+        | O::Arm64XNewChameleonLibFmt
+        | O::Arm64XNoMergeImports
+        | O::Arm64XNoReorderObjs
+        | O::Arm64XSameAddress
+        | O::Arm64XUseLegacyFfs
+        | O::AssemblyModuleMap
+        | O::BaseRelocClustering
+        | O::ClrHeader
+        | O::ClrRvaEntry
+        | O::ClrSignHash
+        | O::ClrSupportLastErrorDll
+        | O::CoffSectToPdbStrm
+        | O::CrashOnDiag
+        | O::CvtRes
+        | O::CxxModuleStrongOwnership
+        | O::Db
+        | O::DecisionDir
+        | O::DefArm64Native
+        | O::DidatOwnSection
+        | O::DiscardTrack
+        | O::DllRename
+        | O::DynamicDeopt
+        | O::DynamicDeoptAllowIcf
+        | O::DynamicDeoptDeoptLink
+        | O::DynamicValueFixupSym
+        | O::EmitAsX64Image
+        | O::Enclave
+        | O::Etm
+        | O::ExportArm64Native
+        | O::Fe
+        | O::ForceWinmdVersion12
+        | O::FullBuild
+        | O::FuncOverride
+        | O::FuncOverrideDisableFunc
+        | O::FuncOverrideEmitCand
+        | O::FuncOverrideOnCallSites
+        | O::GenPdbFromScratch
+        | O::HybridDefUpgrade
+        | O::HybridExportThunks
+        | O::HybridUseGuestMachine
+        | O::IcfSection
+        | O::IncludeCoffSection
+        | O::Last
+        | O::MidlExe
+        | O::Mt
+        | O::NoComEntry
+        | O::NoFunctionPadSection
+        | O::NoILinkCoffGrpPad
+        | O::NoOptGids
+        | O::NoOptIdata
+        | O::NoOptRefBeforeLtcg
+        | O::NoOptTls
+        | O::NoXdataMerge
+        | O::ObjMap
+        | O::Odr
+        | O::OdrIgnoreSameSize
+        | O::OptIcfByteComp
+        | O::PchMap
+        | O::PdbRpc
+        | O::PreprocessAllModules
+        | O::ReportNonComdatGuardFunc
+        | O::RetryOnFileOpenFailure
+        | O::Winmd
+        | O::WinmdDelaySign
+        | O::WinmdFile
+        | O::WinmdKeyContainer
+        | O::WinmdKeyFile
+        | O::WowA64 => d.push(OptionProblem::NotYet(arg.to_string())),
     }
 }
 

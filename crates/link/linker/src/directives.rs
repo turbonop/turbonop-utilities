@@ -6,53 +6,8 @@ use crate::args::Arg;
 use crate::config::{Config, Entry, OptionProblem, apply};
 use crate::diagnostic::Code;
 use crate::exports::ExportNames;
+use crate::options::LinkOption;
 use std::path::{Path, PathBuf};
-
-/// The options a directive may give: the common ones first. (Others are
-/// LNK4229, ignored.)
-const ALLOWED: &[&str] = &[
-    "defaultlib",
-    "include",
-    "alternatename",
-    "export",
-    "failifmismatch",
-    "merge",
-    "nodefaultlib",
-    "manifestdependency",
-    "disallowlib",
-    "guardsym",
-    "editandcontinue",
-    "throwingnew",
-    "inferasanlibs",
-    "section",
-    "entry",
-    "subsystem",
-    "stack",
-    "heap",
-    "incremental",
-    "align",
-    "base",
-    "dll",
-    "hotpatchcompatible",
-    "nod",
-    "out",
-    "version",
-    "wholearchive",
-    // (Without an effect on a native image, or none here.)
-    "assemblymodule",
-    "clrloaderoptimization",
-    "clrnetcore",
-    "clrthreadattribute",
-    "coffsecttopdbstrm",
-    "didatownsection",
-    "encpadsize",
-    "hybriddefupgrade",
-    "icfsection",
-    "includecoffsection",
-    "nocomentry",
-    "nofunctionpadsection",
-    "noilinkcoffgrppad",
-];
 
 /// What the directives read so far leave for the next object's.
 #[derive(Default)]
@@ -81,13 +36,15 @@ impl Directives {
     ///   order with the exports' other messages.
     pub fn apply(&mut self, c: &mut Config, args: &[Arg], diags: &mut Vec<OptionProblem>) {
         for a in args {
-            match a {
-                Arg::Option { name, value, .. } if ALLOWED.contains(&name.as_ref()) => {
-                    self.apply_one(c, name, value.as_deref(), a, diags);
-                }
-                other => diags.push(OptionProblem::Bad(format!(
-                    "skipped a directive this linker doesn't know: '{other}'"
-                ))),
+            if let Arg::Option { name, value, .. } = a
+                && let Some(option) = name.known()
+                && option.in_directives()
+            {
+                self.apply_one(c, option, value.as_deref(), a, diags);
+            } else {
+                diags.push(OptionProblem::Bad(format!(
+                    "skipped a directive this linker doesn't know: '{a}'"
+                )));
             }
         }
     }
@@ -95,33 +52,33 @@ impl Directives {
     fn apply_one(
         &mut self,
         c: &mut Config,
-        name: &str,
+        option: LinkOption,
         value: Option<&str>,
         arg: &Arg,
         diags: &mut Vec<OptionProblem>,
     ) {
-        match name {
-            "entry" => apply_entry(c, value, arg, diags),
-            "out" => apply_out(c, value, arg, diags),
-            "base" => {
+        match option {
+            LinkOption::Entry => apply_entry(c, value, arg, diags),
+            LinkOption::Out => apply_out(c, value, arg, diags),
+            LinkOption::Base => {
                 let given = (c.base, c.base_max, c.base_file.clone());
-                apply(c, name, value, arg, diags);
+                apply(c, option, value, arg, diags);
                 if given.0.is_some() || given.2.is_some() {
                     (c.base, c.base_max, c.base_file) = given;
                 }
             }
-            "stack" => {
+            LinkOption::Stack => {
                 let given = c.stack_given.then_some(c.stack);
-                apply(c, name, value, arg, diags);
+                apply(c, option, value, arg, diags);
                 c.stack = given.unwrap_or(c.stack);
             }
-            "heap" => {
+            LinkOption::Heap => {
                 let given = c.heap_given.then_some(c.heap);
-                apply(c, name, value, arg, diags);
+                apply(c, option, value, arg, diags);
                 c.heap = given.unwrap_or(c.heap);
             }
-            "editandcontinue" => {
-                apply(c, name, value, arg, diags);
+            LinkOption::EditAndContinue => {
+                apply(c, option, value, arg, diags);
                 if !std::mem::replace(&mut self.edit_and_continue, true)
                     && let Some(reason) = no_edit_and_continue(c)
                 {
@@ -131,12 +88,12 @@ impl Directives {
                     ));
                 }
             }
-            "export" => {
+            LinkOption::Export => {
                 let before = c.exports.len();
-                apply(c, name, value, arg, diags);
+                apply(c, option, value, arg, diags);
                 self.drop_repeated_export(c, before);
             }
-            _ => apply(c, name, value, arg, diags),
+            _ => apply(c, option, value, arg, diags),
         }
     }
 
@@ -170,7 +127,7 @@ impl Directives {
 /// `/NOENTRY` before; another name than what counts is LNK4258.
 fn apply_entry(c: &mut Config, value: Option<&str>, arg: &Arg, diags: &mut Vec<OptionProblem>) {
     let before = c.entry.clone();
-    apply(c, "entry", value, arg, diags);
+    apply(c, LinkOption::Entry, value, arg, diags);
     let counts = match &before {
         Entry::Inferred => return,
         Entry::None => "/NOENTRY".to_owned(),
@@ -190,7 +147,7 @@ fn apply_entry(c: &mut Config, value: Option<&str>, arg: &Arg, diags: &mut Vec<O
 /// first object's. Another name than what counts is LNK4070.
 fn apply_out(c: &mut Config, value: Option<&str>, arg: &Arg, diags: &mut Vec<OptionProblem>) {
     let before = c.out.clone();
-    apply(c, "out", value, arg, diags);
+    apply(c, LinkOption::Out, value, arg, diags);
     let (Some(out), Some(value)) = (c.out.clone(), value) else {
         return;
     };

@@ -183,6 +183,13 @@ our own assembler in a test.
 
 ### A7. One option table
 
+**Done (2026-12-14):** `options.rs` has the table: each option's name, which
+values it takes, and where it may be given. A parsed word holds the option, not
+its name, so every use is checked by the compiler, and what each option does is
+one exhaustive match in `config`. `/EXPORTARM64NATIVE` does both need and refuse
+a value, in link.exe too. Directives not followed yet are now warned of, where
+they were dropped in silence.
+
 Nine lists and a match of 790 lines describe the same options, and they
 disagree in places (`/EXPORTARM64NATIVE` both needs and refuses a value).
 Proposed: one table from an option's name to an enum, its value rule, and

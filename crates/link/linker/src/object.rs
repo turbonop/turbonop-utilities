@@ -335,6 +335,17 @@ pub struct Object {
     pub largest_alignment: u32,
 }
 
+/// A section's characteristics with what it contains: initialized data, if
+/// they don't say (as link.exe 14.52 takes them).
+pub fn with_contents(characteristics: u32) -> u32 {
+    let contents = scn::CNT_CODE | scn::CNT_INITIALIZED_DATA | scn::CNT_UNINITIALIZED_DATA;
+    if characteristics & contents == 0 {
+        characteristics | scn::CNT_INITIALIZED_DATA
+    } else {
+        characteristics
+    }
+}
+
 /// The characteristics LNK4078 doesn't compare: alignment, `LNK_COMDAT`,
 /// `LNK_INFO`, `LNK_REMOVE`.
 pub const SECTION_ATTRIBUTES_IGNORED: u32 = 0x00F0_0000 | 0x1000 | 0x200 | 0x800;
@@ -662,7 +673,7 @@ impl Object {
                 note_name(base, s.characteristics);
                 continue;
             }
-            let attributes = s.characteristics & !SECTION_ATTRIBUTES_IGNORED;
+            let attributes = with_contents(s.characteristics & !SECTION_ATTRIBUTES_IGNORED);
             // (The attributes compared first: they differ more cheaply.)
             if !section_kinds
                 .iter()

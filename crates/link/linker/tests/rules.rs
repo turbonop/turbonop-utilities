@@ -3582,6 +3582,7 @@ fn guard_facts(image: &[u8]) -> (u64, Vec<u32>, Vec<u32>) {
     let fact = |i: usize| u64::from_le_bytes(facts[8 * i..8 * i + 8].try_into().unwrap());
     let table = |at: u64, count: u64| -> Vec<u32> {
         if count == 0 {
+            assert_eq!(at, 0, "an empty table's address");
             return Vec::new();
         }
         let at = u32::try_from(at - 0x1_4000_0000).unwrap();
@@ -6595,7 +6596,7 @@ fn merges_from_tls_are_link_exes() {
 /// `.rdata` merged into a section link.exe would place in `.rdata` itself:
 /// no cycle where it doesn't place it (`.edata` then takes the exports
 /// too; `.00cfg` with `/GUARD`'s tables and no import loaded), LNK1145
-/// where it does.
+/// where it does, and where `.edata` was merged in turn.
 #[test]
 fn read_only_data_merged_into_the_linkers_sections() {
     let dir = scratch("merges-placed");
@@ -6639,7 +6640,10 @@ fn read_only_data_merged_into_the_linkers_sections() {
         [".text", ".00cfg"]
     );
     for more in [
-        &[guard_pointers][..],
+        &[edata, "/MERGE:.edata=.foo"][..],
+        &["/MERGE:.edata=.foo", edata],
+        &["/MERGE:.rdata=.x", "/MERGE:.x=.edata", "/MERGE:.edata=.foo"],
+        &[guard_pointers],
         &["/MERGE:.rdata=.gfids", "/GUARD:CF"],
         &["/MERGE:.rdata=.xdata"],
         &[edata, "/MERGE:.edata=.rdata"],
@@ -12944,6 +12948,129 @@ fn guard_pointers_go_where_the_imports_do() {
         assert_eq!(run_with_warnings(&dir, &words).1, codes, "{words:?}");
     }
     assert_eq!(link(&["/SUBSYSTEM:NATIVE", "/GUARD:CF"]), (true, 0x1_4400));
+    // (And with `.rdata` merged into code, where the imports don't go: in
+    // a `.idata` with them, or with none loaded in `.rdata`'s place.)
+    let names = |words: &[&str]| {
+        let options = ["/NODEFAULTLIB", "/ENTRY:main", "main.obj", console];
+        let into_code = ["/MERGE:.rdata=.text"];
+        let image = run(&dir, &[&options[..], &into_code, words].concat()).expect("links");
+        sections(&image)
+            .into_iter()
+            .map(|s| s.0)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&[]), [".text", ".reloc"]);
+    let imports = ["calls.obj", "x.lib", "/OPT:NOREF"];
+    assert_eq!(names(&imports), [".text", ".idata", ".reloc"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/GUARD:CF`'s function table lists only the functions in sections the
+/// image can execute (link.exe 14.52), by the attributes the section ends
+/// with: the input's, the merge's destination's, or `/SECTION`'s. With none
+/// left there is no table, and the flags' stride says so (0 less 4).
+#[test]
+fn guard_tables_list_only_what_executes() {
+    let dir = scratch("guard-executed");
+    let other = |name, characteristics, data: &[u8]| Section {
+        name,
+        characteristics,
+        data: data.to_vec(),
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    // (A function apart, its section executable or not.)
+    let object = |characteristics| {
+        coff(
+            &[
+                code(&[0xC3], &[], false),
+                other("foo", characteristics, &[0xC3]),
+                other(".gfids$y", 0x4030_0040, &9u32.to_le_bytes()),
+                other("data", 0x4030_0040, &[1]),
+            ],
+            &[
+                Symbol("main", 0, 1, 0x20, 2),
+                Symbol("f", 0, 2, 0x20, 2),
+                feat(0x800),
+            ],
+        )
+    };
+    write_all(
+        &dir,
+        &[
+            ("main.obj", object(0x6030_0020)),
+            ("read.obj", object(0x4030_0020)),
+            ("facts.obj", asks_for_guard_facts()),
+        ],
+    );
+    let listed = |words: &[&str]| {
+        let options = [
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/GUARD:CF",
+            "facts.obj",
+        ];
+        let image = run(&dir, &[&options[..], words].concat()).expect("links");
+        let (flags, functions, _) = guard_facts(&image);
+        let sections = sections(&image);
+        let name = |rva: &u32| {
+            let of = sections.iter().rfind(|s| s.2 <= *rva);
+            of.expect("a section").0.clone()
+        };
+        (flags >> 28, functions.iter().map(name).collect::<Vec<_>>())
+    };
+    let both = (0, vec![".text".to_owned(), "foo".to_owned()]);
+    let main_only = (0, vec![".text".to_owned()]);
+    assert_eq!(listed(&["main.obj"]), both);
+    assert_eq!(listed(&["main.obj", "/SECTION:foo,ERW"]), both);
+    assert_eq!(listed(&["main.obj", "/SECTION:foo,R"]), main_only);
+    assert_eq!(listed(&["main.obj", "/SECTION:foo,!E"]), main_only);
+    assert_eq!(listed(&["main.obj", "/MERGE:foo=data"]), main_only);
+    assert_eq!(listed(&["read.obj"]), main_only);
+    let none = ["main.obj", "/SECTION:foo,R", "/SECTION:.text,R"];
+    assert_eq!(listed(&none), (0xC, Vec::new()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A section that doesn't say what it contains has initialized data, as
+/// link.exe 14.52 takes it: the image's section says so, and one of its
+/// name that does say so is of the same attributes (no LNK4078).
+#[test]
+fn a_section_that_doesnt_say_has_initialized_data() {
+    let dir = scratch("no-contents-flag");
+    let object = |main, characteristics| {
+        let foo = Section {
+            name: "foo",
+            characteristics,
+            data: vec![1; 4],
+            relocations: Vec::new(),
+            comdat: None,
+        };
+        coff(
+            &[code(&[0xC3], &[], false), foo],
+            &[Symbol(main, 0, 1, 0x20, 2)],
+        )
+    };
+    write_all(
+        &dir,
+        &[
+            ("a.obj", object("main", 0x4030_0000)),
+            ("b.obj", object("other", 0x4030_0040)),
+        ],
+    );
+    let options = ["/NODEFAULTLIB", "/ENTRY:main", "/SUBSYSTEM:CONSOLE"];
+    let words = [&options[..], &["a.obj", "b.obj", "/OPT:NOREF"]].concat();
+    let (image, warnings) = run_with_warnings(&dir, &words);
+    assert_eq!(warnings, [0u32; 0]);
+    let image = image.expect("links");
+    let pe = u32_at(&image, 0x3C) as usize;
+    let headers = pe + 24 + u16_at(&image, pe + 20) as usize;
+    let foo: Vec<_> = (sections(&image).iter().enumerate())
+        .filter(|(_, s)| s.0 == "foo")
+        .map(|(i, _)| u32_at(&image, headers + 40 * i + 36))
+        .collect();
+    assert_eq!(foo, [0x4000_0040]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -556,8 +556,8 @@ pub fn entry_size(t: &Tables) -> u32 {
 /// present; and the long-jump and EH continuation tables and guarded memcpy,
 /// each with its kind.
 /// With tables, the function table's stride (its entries' metadata bytes) is the top
-/// nibble: link.exe's entry size less 4, also when it has no table (0 less
-/// 4).
+/// nibble: link.exe's entry size less 4, also when it has no entries nor
+/// metadata (0 less 4).
 pub fn flags(r: &Resolved, t: &Tables) -> u32 {
     let c = &r.config;
     let has_delay_loading = matches!(
@@ -582,7 +582,7 @@ pub fn flags(r: &Resolved, t: &Tables) -> u32 {
     if !c.guard_tables() {
         return f;
     }
-    let entry = if t.functions.is_empty() {
+    let entry = if t.functions.is_empty() && t.function_flags.is_empty() {
         0
     } else {
         entry_size(t)

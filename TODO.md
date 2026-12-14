@@ -2390,10 +2390,6 @@ same but for the PDB's GUID, age, and name.
     (`VirtualUnlock` of unlocked pages drops them; re-touching them costs
     soft faults). Tried and not kept: packed record offsets (see
     docs/turbonop-link-speed.md).
-- The IPI difference between two links of /Z7 clang (`LF_UDT_MOD_SRC_LINE`
-  records' module 0 in one, 1 in the other) came only from the two links'
-  different output names (a.pdb, b.pdb): with the same names, the PDBs
-  are byte-identical.
 - **The PDB's modules and contributions, what's left after module merging**
   (measured 2026-12-09 on a C link and a Rust one, procupine, rustc's
   link line replayed):
@@ -2429,10 +2425,8 @@ same but for the PDB's GUID, age, and name.
   - `/WHOLEARCHIVE` of an import library nothing refers to: link.exe keeps
     the DLL's descriptor, with no imports (so Windows loads it), and no
     null descriptor's group (`.idata$3`) after it; turbonop-link drops it.
-  - `/MERGE:.rdata=.edata /MERGE:.edata=.foo`: LNK1145 about `.rdata` in
-    link.exe; turbonop-link makes the image.
-  - `/GUARD:CF` with `/SECTION:.text,R` (no code to execute): link.exe's
-    function table leaves out what isn't in an executable section.
+  - `/MERGE:.rdata=.tls /MERGE:.tls=.foo`: an image (with LNK4078) in
+    link.exe; LNK1145 in turbonop-link.
   - x86 with few relocations: link.exe's `.reloc` is padded with zeros to
     a provisional size in some layouts (`/FILEALIGN:8192`).
 - **Not yet, for native x64 images:** delay loading on other machines;

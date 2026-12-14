@@ -1732,7 +1732,7 @@ pub fn layout(
     }
 
     // /GUARD's tables, in link.exe's groups (merged into .rdata).
-    let guard = if config.guard_tables() {
+    let mut guard = if config.guard_tables() {
         let chunk_of = |f: u32, s: u32| {
             section_chunks
                 .get(f as usize)
@@ -1751,7 +1751,6 @@ pub fn layout(
     } else {
         crate::guard::Tables::default()
     };
-    let target_offsets = align_guard_targets(&guard, &mut chunks);
     for (i, group) in crate::guard::GROUPS.into_iter().enumerate() {
         let n = guard.count(u8::try_from(i).unwrap_or(0));
         let entry = crate::guard::entry_size(&guard);
@@ -2320,6 +2319,28 @@ pub fn layout(
     for (o, c) in out_names.iter_mut().zip(contents) {
         o.2 = (o.2 & !crate::merge::CONTENTS) | c;
     }
+    // (`/GUARD`'s function table lists only what the image can execute,
+    // and only that is aligned for it.)
+    if !guard.functions.is_empty() {
+        let executed = |p: &Partial| {
+            section_index(p, &out_names).is_some_and(|i| {
+                let (name, _, chars) = &out_names[i];
+                crate::merge::attributes_given(config, name, *chars) & scn::MEM_EXECUTE != 0
+            })
+        };
+        keep_executed(r, &mut guard, &chunks, &partials, &executed);
+        let functions = guard.count(0);
+        let table = |c: &u32| matches!(chunks[*c as usize].kind, ChunkKind::GuardTable(0));
+        if let Some(p) = partials.iter().position(|p| p.1.iter().any(table)) {
+            for &c in &partials[p].1 {
+                chunks[c as usize].size = functions * crate::guard::entry_size(&guard);
+            }
+            if functions == 0 {
+                partials.remove(p);
+            }
+        }
+    }
+    let target_offsets = align_guard_targets(&guard, &mut chunks);
     let made_rank: Map<&[u8], usize> = plan
         .made
         .iter()
@@ -3224,6 +3245,44 @@ const TLS_ROOM: u32 = 64;
 /// What control-flow guard's targets are aligned to: it checks a call's
 /// target by the 16 bytes it starts.
 const GUARD_TARGET_ALIGN: u32 = 16;
+
+/// Leaves in `guard`'s function table those in sections the image can
+/// execute: `executed` says whether a partial section's output section is
+/// (its attributes the inputs', a merge's or `/SECTION`'s).
+fn keep_executed(
+    r: &Resolved,
+    guard: &mut crate::guard::Tables,
+    chunks: &[Chunk],
+    partials: &[Partial],
+    executed: &dyn Fn(&Partial) -> bool,
+) {
+    let x86 = r.config.target_machine().is_x86();
+    let not: turbonop_hash::Set<(&[u8], u32)> = partials
+        .iter()
+        .filter(|p| !executed(p))
+        .map(|p| (p.0.1.as_slice(), p.0.2))
+        .collect();
+    // (What the linker makes that a table lists, its thunks, is in .text.)
+    const CODE: u32 = scn::CNT_CODE | scn::MEM_EXECUTE | scn::MEM_READ;
+    guard.functions.retain(|p| {
+        let crate::guard::Place::Chunk(c, _) = *p else {
+            return true;
+        };
+        let key = match chunks[c as usize].kind {
+            ChunkKind::Input(f, s) => match &r.files[f as usize].kind {
+                FileKind::Object { object, .. } => {
+                    let section = &object.sections[s as usize];
+                    let name = section.name(object);
+                    let c = section.characteristics;
+                    (name, crate::merge::output_characteristics(name, c, x86))
+                }
+                _ => return true,
+            },
+            _ => (b".text".as_slice(), CODE),
+        };
+        !not.contains(&key)
+    });
+}
 
 /// Aligns the sections (and import thunks) with guard targets in them, as
 /// link.exe does: for all of one's targets to be on [`GUARD_TARGET_ALIGN`],

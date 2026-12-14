@@ -1,0 +1,31 @@
+[package]
+name = "turbonop-shuffle"
+description = "turbonop-shuffle: shuffles the basic blocks of every function in a program's objects, regenerating their unwind, exception-handling and debug information, and relinks it: a test of raising and lowering"
+version = "0.0.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "turbonop-shuffle"
+path = "src/main.rs"
+
+[dependencies]
+turbonop-global-alloc.workspace = true
+turbonop-archive.workspace = true
+turbonop-coff.workspace = true
+turbonop-image.workspace = true
+turbonop-isa.workspace = true
+turbonop-isa-code.workspace = true
+turbonop-par.workspace = true
+turbonop-pdb.workspace = true
+turbonop-pe-image.workspace = true
+turbonop-raise.workspace = true
+turbonop-symbolize.workspace = true
+turbonop-unwind.workspace = true
+turbonop-codeview.workspace = true
+
+[lints]
+workspace = true

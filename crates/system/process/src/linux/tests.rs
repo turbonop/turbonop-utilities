@@ -211,3 +211,18 @@ fn names() {
         "python-worker-x"
     );
 }
+
+#[test]
+fn cores_counts_distinct_sibling_lists() {
+    let lists: Vec<String> = ["0,4\n", "1,5\n", "2\n", "0,4\n", "1,5\n"]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    assert_eq!(
+        cores_of(&lists),
+        crate::Cores {
+            physical: 3,
+            logical: 5
+        }
+    );
+}

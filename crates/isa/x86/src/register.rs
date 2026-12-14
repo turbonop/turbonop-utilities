@@ -6,7 +6,7 @@ use core::fmt;
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
-pub enum RegClass {
+pub enum RegisterClass {
     /// `al`, `cl`, ..., `r31b` (index 4-7 are `spl`..`dil`).
     Gpr8,
     /// `ah`, `ch`, `dh`, `bh` (index 0-3).
@@ -46,36 +46,41 @@ pub enum RegClass {
     /// Processor state that no operand names, which instructions read and
     /// write implicitly: [`Register::MXCSR`] and the constants after it.
     System,
+    /// An RFLAGS flag, numbered by its bit ([`Register::CF`] 0 to
+    /// [`Register::ID`] 21; [`Register::IOPL`] is bits 12 and 13): each
+    /// its own register, read and written apart from the others.
+    Flag,
 }
 
-impl RegClass {
+impl RegisterClass {
     /// The class numbered `n` in declaration order (`Gpr64` if none is).
     pub(crate) const fn from_u8(n: u8) -> Self {
-        const ALL: [RegClass; 19] = [
-            RegClass::Gpr8,
-            RegClass::Gpr8High,
-            RegClass::Gpr16,
-            RegClass::Gpr32,
-            RegClass::Gpr64,
-            RegClass::Segment,
-            RegClass::Control,
-            RegClass::Debug,
-            RegClass::St,
-            RegClass::Mmx,
-            RegClass::Xmm,
-            RegClass::Ymm,
-            RegClass::Zmm,
-            RegClass::Mask,
-            RegClass::Bound,
-            RegClass::Tmm,
-            RegClass::Ip,
-            RegClass::Test,
-            RegClass::System,
+        const ALL: [RegisterClass; 20] = [
+            RegisterClass::Gpr8,
+            RegisterClass::Gpr8High,
+            RegisterClass::Gpr16,
+            RegisterClass::Gpr32,
+            RegisterClass::Gpr64,
+            RegisterClass::Segment,
+            RegisterClass::Control,
+            RegisterClass::Debug,
+            RegisterClass::St,
+            RegisterClass::Mmx,
+            RegisterClass::Xmm,
+            RegisterClass::Ymm,
+            RegisterClass::Zmm,
+            RegisterClass::Mask,
+            RegisterClass::Bound,
+            RegisterClass::Tmm,
+            RegisterClass::Ip,
+            RegisterClass::Test,
+            RegisterClass::System,
+            RegisterClass::Flag,
         ];
         if (n as usize) < ALL.len() {
             ALL[n as usize]
         } else {
-            RegClass::Gpr64
+            RegisterClass::Gpr64
         }
     }
 }
@@ -83,20 +88,20 @@ impl RegClass {
 /// A register: a class and an index within it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Register {
-    class: RegClass,
+    class: RegisterClass,
     index: u8,
 }
 
 impl Register {
     /// Register `index` of `class`.
     #[inline]
-    pub const fn new(class: RegClass, index: u8) -> Self {
+    pub const fn new(class: RegisterClass, index: u8) -> Self {
         Self { class, index }
     }
 
     /// Its class.
     #[inline]
-    pub const fn class(self) -> RegClass {
+    pub const fn class(self) -> RegisterClass {
         self.class
     }
 
@@ -111,11 +116,11 @@ impl Register {
     #[inline]
     pub const fn gpr(size: u8, index: u8, rex: bool) -> Self {
         match size {
-            1 if !rex && index >= 4 && index < 8 => Self::new(RegClass::Gpr8High, index - 4),
-            1 => Self::new(RegClass::Gpr8, index),
-            2 => Self::new(RegClass::Gpr16, index),
-            4 => Self::new(RegClass::Gpr32, index),
-            _ => Self::new(RegClass::Gpr64, index),
+            1 if !rex && index >= 4 && index < 8 => Self::new(RegisterClass::Gpr8High, index - 4),
+            1 => Self::new(RegisterClass::Gpr8, index),
+            2 => Self::new(RegisterClass::Gpr16, index),
+            4 => Self::new(RegisterClass::Gpr32, index),
+            _ => Self::new(RegisterClass::Gpr64, index),
         }
     }
 
@@ -123,26 +128,30 @@ impl Register {
     #[inline]
     pub const fn vector(bytes: u16, index: u8) -> Self {
         match bytes {
-            32 => Self::new(RegClass::Ymm, index),
-            64 => Self::new(RegClass::Zmm, index),
-            _ => Self::new(RegClass::Xmm, index),
+            32 => Self::new(RegisterClass::Ymm, index),
+            64 => Self::new(RegisterClass::Zmm, index),
+            _ => Self::new(RegisterClass::Xmm, index),
         }
     }
 
     /// The size of the register in bytes, where meaningful.
     pub const fn size(self) -> u16 {
         match self.class {
-            RegClass::Gpr8 | RegClass::Gpr8High => 1,
-            RegClass::Gpr16 | RegClass::Segment => 2,
-            RegClass::Gpr32 => 4,
-            RegClass::Gpr64 | RegClass::Mmx | RegClass::Mask => 8,
-            RegClass::Control | RegClass::Debug | RegClass::Test | RegClass::System => 8,
-            RegClass::St => 10,
-            RegClass::Xmm | RegClass::Bound => 16,
-            RegClass::Ymm => 32,
-            RegClass::Zmm => 64,
-            RegClass::Tmm => 1024,
-            RegClass::Ip => match self.index {
+            RegisterClass::Gpr8 | RegisterClass::Gpr8High => 1,
+            RegisterClass::Gpr16 | RegisterClass::Segment => 2,
+            RegisterClass::Gpr32 => 4,
+            RegisterClass::Gpr64 | RegisterClass::Mmx | RegisterClass::Mask => 8,
+            RegisterClass::Control
+            | RegisterClass::Debug
+            | RegisterClass::Test
+            | RegisterClass::System => 8,
+            RegisterClass::St => 10,
+            RegisterClass::Flag => 1,
+            RegisterClass::Xmm | RegisterClass::Bound => 16,
+            RegisterClass::Ymm => 32,
+            RegisterClass::Zmm => 64,
+            RegisterClass::Tmm => 1024,
+            RegisterClass::Ip => match self.index {
                 0 => 8,
                 1 => 4,
                 _ => 2,
@@ -155,55 +164,90 @@ impl Register {
     /// This is the unit of aliasing for dataflow analysis.
     pub const fn full(self) -> Self {
         match self.class {
-            RegClass::Gpr8 | RegClass::Gpr16 | RegClass::Gpr32 => {
-                Self::new(RegClass::Gpr64, self.index)
+            RegisterClass::Gpr8 | RegisterClass::Gpr16 | RegisterClass::Gpr32 => {
+                Self::new(RegisterClass::Gpr64, self.index)
             }
-            RegClass::Gpr8High => Self::new(RegClass::Gpr64, self.index),
-            RegClass::Xmm | RegClass::Ymm => Self::new(RegClass::Zmm, self.index),
-            RegClass::St if self.index == 8 => Self::new(RegClass::St, 0),
-            RegClass::Ip => Self::new(RegClass::Ip, 0),
+            RegisterClass::Gpr8High => Self::new(RegisterClass::Gpr64, self.index),
+            RegisterClass::Xmm | RegisterClass::Ymm => Self::new(RegisterClass::Zmm, self.index),
+            RegisterClass::St if self.index == 8 => Self::new(RegisterClass::St, 0),
+            RegisterClass::Ip => Self::new(RegisterClass::Ip, 0),
             _ => self,
         }
     }
 
     /// `rax`.
-    pub const RAX: Self = Self::new(RegClass::Gpr64, 0);
+    pub const RAX: Self = Self::new(RegisterClass::Gpr64, 0);
     /// `rsp`.
-    pub const RSP: Self = Self::new(RegClass::Gpr64, 4);
+    pub const RSP: Self = Self::new(RegisterClass::Gpr64, 4);
     /// `rip`.
-    pub const RIP: Self = Self::new(RegClass::Ip, 0);
+    pub const RIP: Self = Self::new(RegisterClass::Ip, 0);
     /// `st`: the top of the x87 stack.
-    pub const ST: Self = Self::new(RegClass::St, 8);
+    pub const ST: Self = Self::new(RegisterClass::St, 8);
 
     /// The SSE control and status register.
-    pub const MXCSR: Self = Self::new(RegClass::System, 0);
+    pub const MXCSR: Self = Self::new(RegisterClass::System, 0);
     /// The x87 status word, with the condition codes and the top of stack.
-    pub const FPSW: Self = Self::new(RegClass::System, 1);
+    pub const FPSW: Self = Self::new(RegisterClass::System, 1);
     /// The x87 control word.
-    pub const FPCW: Self = Self::new(RegClass::System, 2);
+    pub const FPCW: Self = Self::new(RegisterClass::System, 2);
     /// The x87 tag word.
-    pub const FPTW: Self = Self::new(RegClass::System, 3);
+    pub const FPTW: Self = Self::new(RegisterClass::System, 3);
     /// The extended control registers (`XCR0`).
-    pub const XCR0: Self = Self::new(RegClass::System, 4);
+    pub const XCR0: Self = Self::new(RegisterClass::System, 4);
     /// The model-specific registers (all of them, the time-stamp counter
     /// and `IA32_KERNEL_GS_BASE` among them).
-    pub const MSR: Self = Self::new(RegClass::System, 5);
+    pub const MSR: Self = Self::new(RegisterClass::System, 5);
     /// The protection-key rights register.
-    pub const PKRU: Self = Self::new(RegClass::System, 6);
+    pub const PKRU: Self = Self::new(RegisterClass::System, 6);
     /// The shadow stack pointer.
-    pub const SSP: Self = Self::new(RegClass::System, 7);
+    pub const SSP: Self = Self::new(RegisterClass::System, 7);
     /// The global descriptor table register.
-    pub const GDTR: Self = Self::new(RegClass::System, 8);
+    pub const GDTR: Self = Self::new(RegisterClass::System, 8);
     /// The interrupt descriptor table register.
-    pub const IDTR: Self = Self::new(RegClass::System, 9);
+    pub const IDTR: Self = Self::new(RegisterClass::System, 9);
     /// The local descriptor table register.
-    pub const LDTR: Self = Self::new(RegClass::System, 10);
+    pub const LDTR: Self = Self::new(RegisterClass::System, 10);
     /// The task register.
-    pub const TR: Self = Self::new(RegClass::System, 11);
+    pub const TR: Self = Self::new(RegisterClass::System, 11);
     /// The AMX tile configuration.
-    pub const TILECFG: Self = Self::new(RegClass::System, 12);
+    pub const TILECFG: Self = Self::new(RegisterClass::System, 12);
     /// The user interrupt flag.
-    pub const UIF: Self = Self::new(RegClass::System, 13);
+    pub const UIF: Self = Self::new(RegisterClass::System, 13);
+
+    /// The carry flag.
+    pub const CF: Self = Self::new(RegisterClass::Flag, 0);
+    /// The parity flag.
+    pub const PF: Self = Self::new(RegisterClass::Flag, 2);
+    /// The auxiliary carry flag.
+    pub const AF: Self = Self::new(RegisterClass::Flag, 4);
+    /// The zero flag.
+    pub const ZF: Self = Self::new(RegisterClass::Flag, 6);
+    /// The sign flag.
+    pub const SF: Self = Self::new(RegisterClass::Flag, 7);
+    /// The trap flag.
+    pub const TF: Self = Self::new(RegisterClass::Flag, 8);
+    /// The interrupt enable flag.
+    pub const IF: Self = Self::new(RegisterClass::Flag, 9);
+    /// The direction flag.
+    pub const DF: Self = Self::new(RegisterClass::Flag, 10);
+    /// The overflow flag.
+    pub const OF: Self = Self::new(RegisterClass::Flag, 11);
+    /// The I/O privilege level (two bits).
+    pub const IOPL: Self = Self::new(RegisterClass::Flag, 12);
+    /// The nested task flag.
+    pub const NT: Self = Self::new(RegisterClass::Flag, 14);
+    /// The resume flag.
+    pub const RF: Self = Self::new(RegisterClass::Flag, 16);
+    /// The virtual-8086 mode flag.
+    pub const VM: Self = Self::new(RegisterClass::Flag, 17);
+    /// The alignment check flag.
+    pub const AC: Self = Self::new(RegisterClass::Flag, 18);
+    /// The virtual interrupt flag.
+    pub const VIF: Self = Self::new(RegisterClass::Flag, 19);
+    /// The virtual interrupt pending flag.
+    pub const VIP: Self = Self::new(RegisterClass::Flag, 20);
+    /// The CPUID flag.
+    pub const ID: Self = Self::new(RegisterClass::Flag, 21);
 
     /// The register's name, in lowercase Intel syntax.
     pub fn name(self) -> &'static str {
@@ -271,27 +315,33 @@ impl Register {
             "tr", "tilecfg", "uif",
         ];
 
+        const FLAG: [&str; 22] = [
+            "cf", "?flag1", "pf", "?flag3", "af", "?flag5", "zf", "sf", "tf", "if", "df", "of",
+            "iopl", "?flag13", "nt", "?flag15", "rf", "vm", "ac", "vif", "vip", "id",
+        ];
+
         let i = usize::from(self.index);
         let table: &[&str] = match self.class {
-            RegClass::Gpr8 => &GPR8,
-            RegClass::Gpr8High => &HIGH8,
-            RegClass::Gpr16 => &GPR16,
-            RegClass::Gpr32 => &GPR32,
-            RegClass::Gpr64 => &GPR64,
-            RegClass::Segment => &SEG,
-            RegClass::Control => &CR,
-            RegClass::Debug => &DR,
-            RegClass::St => &ST,
-            RegClass::Mmx => &MM,
-            RegClass::Xmm => &XMM,
-            RegClass::Ymm => &YMM,
-            RegClass::Zmm => &ZMM,
-            RegClass::Mask => &K,
-            RegClass::Bound => &BND,
-            RegClass::Tmm => &TMM,
-            RegClass::Ip => &IP,
-            RegClass::Test => &TR,
-            RegClass::System => &SYSTEM,
+            RegisterClass::Gpr8 => &GPR8,
+            RegisterClass::Gpr8High => &HIGH8,
+            RegisterClass::Gpr16 => &GPR16,
+            RegisterClass::Gpr32 => &GPR32,
+            RegisterClass::Gpr64 => &GPR64,
+            RegisterClass::Segment => &SEG,
+            RegisterClass::Control => &CR,
+            RegisterClass::Debug => &DR,
+            RegisterClass::St => &ST,
+            RegisterClass::Mmx => &MM,
+            RegisterClass::Xmm => &XMM,
+            RegisterClass::Ymm => &YMM,
+            RegisterClass::Zmm => &ZMM,
+            RegisterClass::Mask => &K,
+            RegisterClass::Bound => &BND,
+            RegisterClass::Tmm => &TMM,
+            RegisterClass::Ip => &IP,
+            RegisterClass::Test => &TR,
+            RegisterClass::System => &SYSTEM,
+            RegisterClass::Flag => &FLAG,
         };
         table.get(i).copied().unwrap_or("?reg")
     }
@@ -320,7 +370,7 @@ mod tests {
         assert_eq!(Register::gpr(4, 17, true).name(), "r17d");
         assert_eq!(
             Register::gpr(1, 7, false).full(),
-            Register::new(RegClass::Gpr64, 3)
+            Register::new(RegisterClass::Gpr64, 3)
         );
         assert_eq!(Register::vector(32, 9).full().name(), "zmm9");
         assert_eq!(Register::ST.name(), "st");

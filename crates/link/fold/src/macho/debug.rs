@@ -19,8 +19,8 @@
 
 use std::collections::BTreeMap;
 
-use turbonop_macho_object::consts::{S_ATTR_PURE_INSTRUCTIONS, S_ATTR_SOME_INSTRUCTIONS};
-use turbonop_macho_object::{Contents, Relocation, Section, name_field, reloc};
+use turbonop_macho::section_flags;
+use turbonop_macho_object::{Contents, Relocation, Section, name_field};
 
 use super::{Parsed, atoms, unit_section};
 use crate::dwarf::{self, Out, Sect, Source, Sym, Target};
@@ -50,7 +50,9 @@ pub(super) fn read<'p>(p: &Parsed<'p>) -> R<Debug<'p>> {
         if !unit_section(s) {
             continue;
         }
-        let code = s.flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0;
+        let code = s.flags
+            & (section_flags::S_ATTR_PURE_INSTRUCTIONS | section_flags::S_ATTR_SOME_INSTRUCTIONS)
+            != 0;
         for (range, _) in atoms(o, si, s) {
             let id = sects.len();
             sects.push(Sect {
@@ -108,10 +110,10 @@ pub(super) fn read<'p>(p: &Parsed<'p>) -> R<Debug<'p>> {
             let plain = r.value.is_none()
                 && !r.pcrel
                 && r.kind
-                    == if cputype == turbonop_macho_object::consts::CPU_TYPE_X86_64 {
-                        reloc::x86_64::UNSIGNED
+                    == if cputype == turbonop_macho::CpuType::X86_64 {
+                        turbonop_macho::relocation::x86_64::X86_64_RELOC_UNSIGNED
                     } else {
-                        reloc::arm64::UNSIGNED
+                        turbonop_macho::relocation::arm64::ARM64_RELOC_UNSIGNED
                     };
             if !plain {
                 return Err("a debug relocation not known");
@@ -178,7 +180,7 @@ pub(super) fn sections(
         }
         let name: Vec<u8> = [b"__".as_slice(), &s.name[1..]].concat();
         let name = &name[..name.len().min(16)];
-        let (align, flags) = like(name).unwrap_or((0, turbonop_macho_object::consts::S_ATTR_DEBUG));
+        let (align, flags) = like(name).unwrap_or((0, turbonop_macho::section_flags::S_ATTR_DEBUG));
         let refs = s
             .rels
             .iter()

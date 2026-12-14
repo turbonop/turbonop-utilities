@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use turbonop_codeview::c13;
 use turbonop_codeview::symbols::kind;
-use turbonop_coff::{File, Object, SectionNumber};
+use turbonop_coff_object::{File, Object, SectionNumber};
 use turbonop_global_alloc as _;
 
 #[derive(Default)]
@@ -90,7 +90,7 @@ fn object(o: &Object<'_>) -> (&'static str, Counts) {
                     && let SectionNumber::Section(id) = t.section
                     && o.sections[id.index()].characteristics & COMDAT != 0
                 {
-                    *c.to_comdat.entry(t.storage_class).or_default() += 1;
+                    *c.to_comdat.entry(t.storage_class.0).or_default() += 1;
                 }
             }
         }

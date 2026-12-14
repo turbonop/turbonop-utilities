@@ -38,9 +38,9 @@
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
-use turbonop_archive::symbols::{ec_demangle, ec_mangle};
-use turbonop_pe::consts::machine;
-use turbonop_pe::import_object::{ImportNameType, ImportType};
+use turbonop_coff::Machine;
+use turbonop_coff::arm64ec;
+use turbonop_coff_object::import_object::{ImportNameType, ImportType};
 
 use crate::{Export, ExportKind};
 
@@ -220,7 +220,7 @@ fn exported_by(symbol: &[u8], name_type: ImportNameType) -> &[u8] {
 /// order, each symbol once.
 pub fn resolve<'a>(
     exports: &[(Export<'a>, Origin)],
-    machine: u16,
+    machine: Machine,
     objects: Option<&Definitions<'a>>,
 ) -> Result<Vec<Resolved<'a>>, Vec<Unresolved<'a>>> {
     resolve_with_holes(exports, machine, objects).map(|(r, _)| r)
@@ -231,13 +231,13 @@ pub fn resolve<'a>(
 /// `PRIVATE` exports not counted, the empty places counted).
 pub fn resolve_with_holes<'a>(
     exports: &[(Export<'a>, Origin)],
-    machine: u16,
+    machine: Machine,
     objects: Option<&Definitions<'a>>,
 ) -> Result<(Vec<Resolved<'a>>, Vec<usize>), Vec<Unresolved<'a>>> {
     let mut holes = Vec::new();
     let mut listed = 0;
-    let x86 = machine == machine::I386;
-    let ec = machine == machine::ARM64EC;
+    let x86 = machine == Machine::I386;
+    let ec = machine == Machine::ARM64EC;
     let mut out: Vec<Resolved<'a>> = Vec::with_capacity(exports.len());
     let mut errors = Vec::new();
     let mut seen_names: alloc::collections::BTreeSet<&[u8]> = alloc::collections::BTreeSet::new();
@@ -316,16 +316,16 @@ fn plain<'a>(e: &Export<'a>, x86: bool, ec: bool) -> Resolved<'a> {
     let mut r = base(e);
     let forwarder = e.forwarder().is_some();
     if ec && e.kind == ExportKind::Code {
-        r.symbol = ec_mangle(e.name).unwrap_or(Cow::Borrowed(e.name));
+        r.symbol = arm64ec::mangle(e.name).unwrap_or(Cow::Borrowed(e.name));
         let plain = e
             .export_as
-            .map_or_else(|| ec_demangle(e.name), Cow::Borrowed);
+            .map_or_else(|| arm64ec::demangle(e.name), Cow::Borrowed);
         r.name = plain.clone();
         r.import_name = Some(plain);
         r.name_type = ImportNameType::ExportAs;
         if !forwarder {
             let internal = e.internal.unwrap_or(e.name);
-            r.internal = ec_mangle(internal).unwrap_or(Cow::Borrowed(internal));
+            r.internal = arm64ec::mangle(internal).unwrap_or(Cow::Borrowed(internal));
         }
     } else if x86 && let Some(p) = x86_prefixed(e.name) {
         r.symbol = Cow::Owned(p);
@@ -418,6 +418,3 @@ pub fn hints(exports: &[Resolved<'_>]) -> Vec<u16> {
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests;

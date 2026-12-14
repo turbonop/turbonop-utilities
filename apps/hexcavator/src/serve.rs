@@ -49,14 +49,14 @@ response, \"json\": {...}, in place of the string \"stdout\".";
 /// have (commands recurse into what files hold, within bounds).
 const STACK: usize = 8 << 20;
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     if !args.is_empty() {
         ereport!("{USAGE}");
         return ExitCode::from(2);
     }
     turbonop_program::cache::keep_in_memory(true);
     let stdout = Arc::new(Mutex::new(io::stdout()));
-    let result = serve(io::stdin().lock(), &stdout);
+    let result = serve(io::stdin().lock(), &stdout, slice);
     if let Err(e) = result {
         ereport!("hexcavator serve: {e}");
         return ExitCode::FAILURE;
@@ -66,7 +66,11 @@ pub fn run(args: &[String]) -> ExitCode {
 
 /// Answers the requests read from `input` on `output`, then waits for the
 /// last to be answered.
-fn serve<W: Write + Send + 'static>(input: impl BufRead, output: &Arc<Mutex<W>>) -> io::Result<()> {
+fn serve<W: Write + Send + 'static>(
+    input: impl BufRead,
+    output: &Arc<Mutex<W>>,
+    slice: turbonop_macho::SliceChoice,
+) -> io::Result<()> {
     let mut running = Vec::new();
     for line in input.lines() {
         let line = line?;
@@ -85,7 +89,7 @@ fn serve<W: Write + Send + 'static>(input: impl BufRead, output: &Arc<Mutex<W>>)
             .name("hexcavator serve".into())
             .stack_size(STACK)
             .spawn(move || {
-                let _ = send_line(&output, answer(&id, &args, json));
+                let _ = send_line(&output, answer(&id, &args, json, slice));
             })?;
         running.push(spawned);
         // (Those that have finished needn't wait to be joined.)
@@ -125,9 +129,9 @@ fn request(line: &str) -> Result<(Value, Vec<String>, bool), (Value, String)> {
 /// Runs the command `args`, and its response to request `id`: a line of
 /// JSON. (Written as it is made: a command's output can be hundreds of
 /// megabytes, which a JSON value would copy and copy again.)
-fn answer(id: &Value, args: &[String], json: bool) -> Vec<u8> {
+fn answer(id: &Value, args: &[String], json: bool, slice: turbonop_macho::SliceChoice) -> Vec<u8> {
     let (code, out) = crate::out::capture(|| {
-        std::panic::catch_unwind(|| crate::command(args)).unwrap_or_else(|_| {
+        std::panic::catch_unwind(|| crate::command(args, slice)).unwrap_or_else(|_| {
             ereport!("hexcavator: internal error (a bug: please report it)");
             ExitCode::from(101)
         })
@@ -185,9 +189,9 @@ fn send<W: Write>(output: &Mutex<W>, message: &Value) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    fn exchange(input: &str) -> Vec<Value> {
+    fn exchange(input: &str, slice: turbonop_macho::SliceChoice) -> Vec<Value> {
         let out = Arc::new(Mutex::new(Vec::new()));
-        serve(input.as_bytes(), &out).unwrap();
+        serve(input.as_bytes(), &out, slice).unwrap();
         let bytes = std::mem::take(&mut *out.lock().unwrap());
         let mut all: Vec<Value> = String::from_utf8(bytes)
             .unwrap()
@@ -201,11 +205,15 @@ mod tests {
 
     #[test]
     fn commands_answer_with_their_output_and_code() {
-        let all = exchange(concat!(
-            "{\"id\": 1, \"args\": [\"version\"]}\n",
-            "\n",
-            "{\"id\": 2, \"args\": [\"nonesuch\"]}\n",
-        ));
+        let slice = turbonop_macho::SliceChoice::Host;
+        let all = exchange(
+            concat!(
+                "{\"id\": 1, \"args\": [\"version\"]}\n",
+                "\n",
+                "{\"id\": 2, \"args\": [\"nonesuch\"]}\n",
+            ),
+            slice,
+        );
         assert_eq!(all.len(), 2);
         assert_eq!(all[0]["code"], 0);
         assert_eq!(
@@ -225,13 +233,17 @@ mod tests {
 
     #[test]
     fn requests_that_are_not_are_errors() {
-        let all = exchange(concat!(
-            "not json\n",
-            "{\"id\": 3}\n",
-            "{\"id\": 4, \"args\": [\"size\", 5]}\n",
-            "{\"id\": 5, \"args\": [\"serve\"]}\n",
-            "{\"id\": 6, \"args\": [\"mcp\"]}\n",
-        ));
+        let slice = turbonop_macho::SliceChoice::Host;
+        let all = exchange(
+            concat!(
+                "not json\n",
+                "{\"id\": 3}\n",
+                "{\"id\": 4, \"args\": [\"size\", 5]}\n",
+                "{\"id\": 5, \"args\": [\"serve\"]}\n",
+                "{\"id\": 6, \"args\": [\"mcp\"]}\n",
+            ),
+            slice,
+        );
         assert_eq!(all.len(), 5);
         assert!(all[0]["id"].is_null());
         for (v, id) in all[1..].iter().zip(3..) {

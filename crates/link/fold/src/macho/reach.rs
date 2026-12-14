@@ -61,7 +61,7 @@ use std::collections::BTreeSet;
 
 use turbonop_dwarf::consts::*;
 use turbonop_dwarf::{Abbrevs, Reader, Sections, Unit};
-use turbonop_macho_object::Object;
+use turbonop_macho_object::{Object, SectionId};
 
 use crate::dwarf::key;
 
@@ -322,7 +322,9 @@ pub(super) fn reach(o: &Object<'_>, gone_syms: &BTreeSet<u32>) -> R<Option<HashS
         (k < n && dies[k].offset == off).then_some(k)
     };
     // 2. The DIEs holding relocations to what stays.
-    let info_s = o.section(info_i).ok_or("no __debug_info")?;
+    let info_s = o
+        .section(SectionId(info_i as u32))
+        .ok_or("no __debug_info")?;
     let mut live: Vec<u32> = info_s
         .relocations
         .iter()

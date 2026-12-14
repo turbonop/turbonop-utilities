@@ -3,8 +3,8 @@
 //! the types' sizes; the allocator's own overhead not counted):
 //! `modelsize <lib>`.
 use std::mem::size_of;
-use turbonop_coff::{Aux, Object, Relocation, Section, SectionData, Symbol};
-use turbonop_fold::rewrite::units;
+use turbonop_coff_object::{Aux, Object, Relocation, Section, SectionData, Symbol};
+use turbonop_fold::coff::rewrite::units;
 use turbonop_global_alloc as _;
 
 fn mib(n: usize) -> f64 {
@@ -18,8 +18,8 @@ fn main() {
     let members: Vec<_> = archive.files().collect();
     let objects: Vec<Object<'_>> = members
         .iter()
-        .filter_map(|m| match turbonop_coff::File::parse(m.data) {
-            Ok(turbonop_coff::File::Object(o)) => Some(o),
+        .filter_map(|m| match turbonop_coff_object::File::parse(m.data) {
+            Ok(turbonop_coff_object::File::Object(o)) => Some(o),
             _ => None,
         })
         .collect();

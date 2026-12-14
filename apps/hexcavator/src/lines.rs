@@ -92,7 +92,8 @@ fn run(
     command: &str,
     usage: &str,
     one: &str,
-    f: fn(&Options) -> Result<String, String>,
+    f: fn(&Options, turbonop_macho::SliceChoice) -> Result<String, String>,
+    slice: turbonop_macho::SliceChoice,
 ) -> ExitCode {
     if args.is_empty() {
         ereport!("{usage}");
@@ -105,7 +106,7 @@ fn run(
             return ExitCode::from(2);
         }
     };
-    match f(&o) {
+    match f(&o, slice) {
         Ok(text) => crate::out::print(text.as_bytes()),
         Err(e) => {
             ereport!("hexcavator {command}: {e}");
@@ -114,12 +115,19 @@ fn run(
     }
 }
 
-pub fn run_inlines(args: &[String]) -> ExitCode {
-    run(args, "inlines", INLINES_USAGE, "inlinee", inlines)
+pub fn run_inlines(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
+    run(args, "inlines", INLINES_USAGE, "inlinee", inlines, slice)
 }
 
-pub fn run_sourcefiles(args: &[String]) -> ExitCode {
-    run(args, "sourcefiles", SOURCEFILES_USAGE, "file", sourcefiles)
+pub fn run_sourcefiles(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
+    run(
+        args,
+        "sourcefiles",
+        SOURCEFILES_USAGE,
+        "file",
+        sourcefiles,
+        slice,
+    )
 }
 
 /// Runs `f` with the debug information of the image at `path` (and its
@@ -129,8 +137,9 @@ fn with_debug<R>(
     pdb: Option<&Path>,
     with_symbols: bool,
     f: impl FnOnce(&DebugInfo<'_>, &[Symbol]) -> Result<R, String>,
+    slice: turbonop_macho::SliceChoice,
 ) -> Result<R, String> {
-    let opened = turbonop_program::Opened::open(path, pdb)?;
+    let opened = turbonop_program::Opened::open_with(path, pdb, slice)?;
     let program = opened.program()?;
     let syms = if with_symbols {
         program.symbols()?
@@ -236,7 +245,7 @@ fn function_names(syms: &[Symbol]) -> HashMap<u64, &str> {
     out
 }
 
-fn inlines(o: &Options) -> Result<String, String> {
+fn inlines(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
     with_debug(
         &o.image,
         o.pdb.as_deref(),
@@ -342,6 +351,7 @@ fn inlines(o: &Options) -> Result<String, String> {
             }
             Ok(out)
         },
+        slice,
     )
 }
 
@@ -361,44 +371,92 @@ fn distinct_spans(lines: &SourceLines) -> Vec<(u64, u64, u32, u32)> {
     out
 }
 
-fn sourcefiles(o: &Options) -> Result<String, String> {
-    with_debug(&o.image, o.pdb.as_deref(), false, |debug, _| {
-        let lines = debug.source_lines().map_err(|e| e.to_string())?;
-        let spans = distinct_spans(&lines);
-        let take = |len: usize| if o.rows == 0 { len } else { o.rows.min(len) };
-        if let Some(name) = &o.one {
-            let path = pick(lines.files.iter().map(String::as_str), name, "source file")?;
-            let index = lines
-                .files
-                .iter()
-                .position(|f| f == path)
-                .and_then(|i| u32::try_from(i).ok())
-                .unwrap_or(0);
-            let mut per: HashMap<u32, u64> = HashMap::new();
-            for &(_, size, file, line) in &spans {
-                if file == index {
-                    *per.entry(line).or_default() += size;
+fn sourcefiles(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
+    with_debug(
+        &o.image,
+        o.pdb.as_deref(),
+        false,
+        |debug, _| {
+            let lines = debug.source_lines().map_err(|e| e.to_string())?;
+            let spans = distinct_spans(&lines);
+            let take = |len: usize| if o.rows == 0 { len } else { o.rows.min(len) };
+            if let Some(name) = &o.one {
+                let path = pick(lines.files.iter().map(String::as_str), name, "source file")?;
+                let index = lines
+                    .files
+                    .iter()
+                    .position(|f| f == path)
+                    .and_then(|i| u32::try_from(i).ok())
+                    .unwrap_or(0);
+                let mut per: HashMap<u32, u64> = HashMap::new();
+                for &(_, size, file, line) in &spans {
+                    if file == index {
+                        *per.entry(line).or_default() += size;
+                    }
                 }
+                let mut rows: Vec<(u32, u64)> = per.into_iter().collect();
+                rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                let total: u64 = rows.iter().map(|r| r.1).sum();
+                if o.json {
+                    return Ok(pretty(&json!({
+                        "file": path,
+                        "bytes": total,
+                        "lines": rows[..take(rows.len())].iter().map(|(l, b)| json!({"line": l, "bytes": b})).collect::<Vec<_>>(),
+                    })));
+                }
+                let mut out = String::new();
+                let _ = writeln!(
+                    out,
+                    "{path}: {total} bytes of code from {} lines, most first:",
+                    rows.len()
+                );
+                let _ = writeln!(out, "  {:>8}  line", "bytes");
+                for (l, b) in &rows[..take(rows.len())] {
+                    let _ = writeln!(out, "  {b:>8}  {l}");
+                }
+                if take(rows.len()) < rows.len() {
+                    let _ = writeln!(
+                        out,
+                        "  ({} more; -n 0 lists all)",
+                        rows.len() - take(rows.len())
+                    );
+                }
+                return Ok(out);
             }
-            let mut rows: Vec<(u32, u64)> = per.into_iter().collect();
-            rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let mut per: HashMap<u32, (u64, std::collections::HashSet<u32>)> = HashMap::new();
+            for &(_, size, file, line) in &spans {
+                let e = per.entry(file).or_default();
+                e.0 += size;
+                e.1.insert(line);
+            }
+            let mut rows: Vec<(&str, u64, usize)> = per
+                .into_iter()
+                .map(|(f, (b, l))| {
+                    (
+                        lines.files.get(f as usize).map_or("", String::as_str),
+                        b,
+                        l.len(),
+                    )
+                })
+                .collect();
+            rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
             let total: u64 = rows.iter().map(|r| r.1).sum();
             if o.json {
                 return Ok(pretty(&json!({
-                    "file": path,
+                    "files": rows.len(),
                     "bytes": total,
-                    "lines": rows[..take(rows.len())].iter().map(|(l, b)| json!({"line": l, "bytes": b})).collect::<Vec<_>>(),
+                    "list": rows[..take(rows.len())].iter().map(|(f, b, l)| json!({"file": f, "bytes": b, "lines": l})).collect::<Vec<_>>(),
                 })));
             }
             let mut out = String::new();
             let _ = writeln!(
                 out,
-                "{path}: {total} bytes of code from {} lines, most first:",
+                "{} source files: {total} bytes of code, most first:",
                 rows.len()
             );
-            let _ = writeln!(out, "  {:>8}  line", "bytes");
-            for (l, b) in &rows[..take(rows.len())] {
-                let _ = writeln!(out, "  {b:>8}  {l}");
+            let _ = writeln!(out, "  {:>8}  {:>6}  file", "bytes", "lines");
+            for (f, b, l) in &rows[..take(rows.len())] {
+                let _ = writeln!(out, "  {b:>8}  {l:>6}  {f}");
             }
             if take(rows.len()) < rows.len() {
                 let _ = writeln!(
@@ -407,52 +465,10 @@ fn sourcefiles(o: &Options) -> Result<String, String> {
                     rows.len() - take(rows.len())
                 );
             }
-            return Ok(out);
-        }
-        let mut per: HashMap<u32, (u64, std::collections::HashSet<u32>)> = HashMap::new();
-        for &(_, size, file, line) in &spans {
-            let e = per.entry(file).or_default();
-            e.0 += size;
-            e.1.insert(line);
-        }
-        let mut rows: Vec<(&str, u64, usize)> = per
-            .into_iter()
-            .map(|(f, (b, l))| {
-                (
-                    lines.files.get(f as usize).map_or("", String::as_str),
-                    b,
-                    l.len(),
-                )
-            })
-            .collect();
-        rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-        let total: u64 = rows.iter().map(|r| r.1).sum();
-        if o.json {
-            return Ok(pretty(&json!({
-                "files": rows.len(),
-                "bytes": total,
-                "list": rows[..take(rows.len())].iter().map(|(f, b, l)| json!({"file": f, "bytes": b, "lines": l})).collect::<Vec<_>>(),
-            })));
-        }
-        let mut out = String::new();
-        let _ = writeln!(
-            out,
-            "{} source files: {total} bytes of code, most first:",
-            rows.len()
-        );
-        let _ = writeln!(out, "  {:>8}  {:>6}  file", "bytes", "lines");
-        for (f, b, l) in &rows[..take(rows.len())] {
-            let _ = writeln!(out, "  {b:>8}  {l:>6}  {f}");
-        }
-        if take(rows.len()) < rows.len() {
-            let _ = writeln!(
-                out,
-                "  ({} more; -n 0 lists all)",
-                rows.len() - take(rows.len())
-            );
-        }
-        Ok(out)
-    })
+            Ok(out)
+        },
+        slice,
+    )
 }
 
 pub const ANNOTATIONS_USAGE: &str = "\
@@ -468,57 +484,70 @@ options:
                 (or -debug; default: its own, or the one it names)
   -json         as JSON";
 
-pub fn run_annotations(args: &[String]) -> ExitCode {
-    run(args, "annotations", ANNOTATIONS_USAGE, "", annotations)
+pub fn run_annotations(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
+    run(
+        args,
+        "annotations",
+        ANNOTATIONS_USAGE,
+        "",
+        annotations,
+        slice,
+    )
 }
 
-fn annotations(o: &Options) -> Result<String, String> {
-    with_debug(&o.image, o.pdb.as_deref(), false, |debug, _| {
-        let list = debug.annotations().map_err(|e| e.to_string())?;
-        let lines = debug.source_lines().map_err(|e| e.to_string())?;
-        // The source line at an address: the span holding it.
-        let line_at = |addr: u64| {
-            let i = lines.spans.partition_point(|s| s.addr <= addr);
-            let s = lines.spans[..i]
-                .iter()
-                .rev()
-                .find(|s| addr < s.addr + s.size.max(1))?;
-            Some((
-                lines.files.get(s.file as usize).map_or("", String::as_str),
-                s.line,
-            ))
-        };
-        if o.json {
-            let v: Vec<Value> = list
-                .iter()
-                .map(|a| {
-                    let (file, line) = line_at(a.addr).unwrap_or(("", 0));
-                    json!({
-                        "rva": format!("{:#x}", a.addr),
-                        "strings": a.strings,
-                        "file": file,
-                        "line": line,
-                        "inlined": a.inlined,
+fn annotations(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
+    with_debug(
+        &o.image,
+        o.pdb.as_deref(),
+        false,
+        |debug, _| {
+            let list = debug.annotations().map_err(|e| e.to_string())?;
+            let lines = debug.source_lines().map_err(|e| e.to_string())?;
+            // The source line at an address: the span holding it.
+            let line_at = |addr: u64| {
+                let i = lines.spans.partition_point(|s| s.addr <= addr);
+                let s = lines.spans[..i]
+                    .iter()
+                    .rev()
+                    .find(|s| addr < s.addr + s.size.max(1))?;
+                Some((
+                    lines.files.get(s.file as usize).map_or("", String::as_str),
+                    s.line,
+                ))
+            };
+            if o.json {
+                let v: Vec<Value> = list
+                    .iter()
+                    .map(|a| {
+                        let (file, line) = line_at(a.addr).unwrap_or(("", 0));
+                        json!({
+                            "rva": format!("{:#x}", a.addr),
+                            "strings": a.strings,
+                            "file": file,
+                            "line": line,
+                            "inlined": a.inlined,
+                        })
                     })
-                })
-                .collect();
-            return Ok(pretty(&json!({"annotations": v})));
-        }
-        let mut out = String::new();
-        let _ = writeln!(out, "{} annotations:", list.len());
-        for a in &list {
-            let place = line_at(a.addr).map_or_else(
-                || "unknown source".to_string(),
-                |(f, l)| format!("{}:{l}", f.rsplit(['\\', '/']).next().unwrap_or(f)),
-            );
-            let _ = writeln!(
-                out,
-                "  {:08x}  {place}{}  {}",
-                a.addr,
-                if a.inlined { " (inlined)" } else { "" },
-                a.strings.join(" | ")
-            );
-        }
-        Ok(out)
-    })
+                    .collect();
+                return Ok(pretty(&json!({"annotations": v})));
+            }
+            let mut out = String::new();
+            let _ = writeln!(out, "{} annotations:", list.len());
+            for a in &list {
+                let place = line_at(a.addr).map_or_else(
+                    || "unknown source".to_string(),
+                    |(f, l)| format!("{}:{l}", f.rsplit(['\\', '/']).next().unwrap_or(f)),
+                );
+                let _ = writeln!(
+                    out,
+                    "  {:08x}  {place}{}  {}",
+                    a.addr,
+                    if a.inlined { " (inlined)" } else { "" },
+                    a.strings.join(" | ")
+                );
+            }
+            Ok(out)
+        },
+        slice,
+    )
 }

@@ -41,7 +41,7 @@ pub fn apply(maps: &mut Maps, link: &UnixMap) {
                     m.add_file(at, at.saturating_add(p.size), l, &maps.base);
                 }
                 None => {
-                    m.add_vm(p.addr, p.addr.saturating_add(p.size), l, &maps.base);
+                    m.add_vm(p.address, p.address.saturating_add(p.size), l, &maps.base);
                 }
             }
         }

@@ -29,12 +29,13 @@
 
 use turbonop_hash::Map as HashMap;
 
+use turbonop_cil::{Cil, MetadataNames, Syntax};
 use turbonop_clr::tables::{ColumnKind, FieldRVARow, FieldRow, MethodDefRow, TableId};
-use turbonop_clr::{CliImage, CodedIndex, Metadata, Token, il, signature};
+use turbonop_clr::{CliImage, CodedIndex, Metadata, Token, signature};
 use turbonop_core::{Error, ErrorKind, Result};
 use turbonop_debuginfo::{Compiland, Contribution, Group as DebugGroup};
-use turbonop_image::Image;
-use turbonop_pe::PeFile;
+use turbonop_image::AnyImage;
+use turbonop_isa::{Format as _, Isa as _};
 
 use crate::pe::{PeInputs, extract_image};
 use crate::symbols::{Symbol, SymbolKind};
@@ -47,9 +48,7 @@ pub const CLR_LIBRARY: &str = "[CLR]";
 
 /// Whether `data` is a managed PE image (one with CLI metadata that reads).
 pub fn is_managed(data: &[u8]) -> bool {
-    PeFile::parse_image(data)
-        .ok()
-        .is_some_and(|pe| matches!(CliImage::parse(&pe), Ok(Some(_))))
+    matches!(CliImage::parse_bytes(data), Ok(Some(_)))
 }
 
 /// Who owns a range.
@@ -552,7 +551,7 @@ fn metadata_pieces(
 
 /// The inputs to [`crate::pe::build`] from a managed image's metadata, and
 /// its symbols.
-pub fn inputs(image: &Image<'_>) -> Result<(PeInputs, Vec<Symbol>)> {
+pub fn inputs(image: &AnyImage<'_>) -> Result<(PeInputs, Vec<Symbol>)> {
     let pe = image
         .pe()
         .ok_or(Error::new(ErrorKind::Unsupported, 0, "not a PE image"))?;
@@ -578,10 +577,12 @@ pub fn inputs(image: &Image<'_>) -> Result<(PeInputs, Vec<Symbol>)> {
         let Ok(body) = body else {
             return (*rid, 0, Vec::new());
         };
-        let strings: Vec<u32> = il::decode(body.code)
+        let strings: Vec<u32> = turbonop_cil::instructions(body.code)
             .flatten()
-            .filter_map(|i| match i.operand {
-                il::Operand::Token(t) if t.is_user_string() => Some(t.rid()),
+            .filter_map(|(_, i)| match i.operand() {
+                turbonop_cil::Operand::Token(t) => Some(Token(t))
+                    .filter(|t| t.is_user_string())
+                    .map(Token::rid),
                 _ => None,
             })
             .collect();
@@ -627,7 +628,7 @@ pub fn inputs(image: &Image<'_>) -> Result<(PeInputs, Vec<Symbol>)> {
     let h = *cli.header();
     let dir = |d: turbonop_clr::Directory| (u64::from(d.rva), u64::from(d.size));
     let header_dir = pe
-        .data_directory(turbonop_pe::consts::directory::COM_DESCRIPTOR)
+        .data_directory(turbonop_pe_image::directory::COM_DESCRIPTOR)
         .map(|d| (u64::from(d.virtual_address.get()), u64::from(d.size.get())));
     if let Some((at, size)) = header_dir {
         b.add_structure(at, size, "[CLR header]", SymbolKind::PeDirectory);
@@ -862,7 +863,7 @@ pub fn inputs(image: &Image<'_>) -> Result<(PeInputs, Vec<Symbol>)> {
 }
 
 /// The size model of a managed image from its metadata, and its symbols.
-pub fn model(image: &Image<'_>) -> Result<(Model, Vec<Symbol>)> {
+pub fn model(image: &AnyImage<'_>) -> Result<(Model, Vec<Symbol>)> {
     let (inputs, symbols) = inputs(image)?;
     Ok((crate::pe::build(&inputs), symbols))
 }
@@ -881,8 +882,7 @@ pub fn namespace_of(model: &Model, compiland: u32) -> Option<&str> {
 /// header, its exception clauses, and each instruction with tokens named.
 pub fn listing(data: &[u8], function: &str) -> std::result::Result<String, String> {
     use std::fmt::Write as _;
-    let pe = PeFile::parse_image(data).map_err(|e| e.to_string())?;
-    let cli = CliImage::parse(&pe)
+    let cli = CliImage::parse_bytes(data)
         .map_err(|e| e.to_string())?
         .ok_or("not a managed image")?;
     let md = cli.metadata();
@@ -971,15 +971,20 @@ pub fn listing(data: &[u8], function: &str) -> std::result::Result<String, Strin
             c.handler_offset.saturating_add(c.handler_length)
         );
     }
-    for i in il::decode(body.code) {
+    let token_names = MetadataNames(md);
+    let context = Cil.context(body.code, 0);
+    for i in turbonop_cil::instructions(body.code) {
         match i {
-            Ok(i) => {
-                let _ = writeln!(out, "  IL_{:04x}: {}", i.offset, md.instruction_text(&i));
+            Ok((offset, i)) => {
+                let _ = write!(out, "  IL_{offset:04x}: ");
+                let at = u64::from(offset);
+                Cil.format(&context, &i, at, Syntax::Il, &token_names, &mut out);
+                out.push('\n');
             }
-            Err(il::IlError::Unknown { offset, value }) => {
+            Err(turbonop_cil::Error::Unknown { offset, value }) => {
                 let _ = writeln!(out, "  IL_{offset:04x}: (unknown opcode {value:#x})");
             }
-            Err(il::IlError::Truncated { offset, .. }) => {
+            Err(turbonop_cil::Error::Truncated { offset, .. }) => {
                 let _ = writeln!(out, "  IL_{offset:04x}: (truncated)");
             }
         }

@@ -112,3 +112,58 @@ fn of_an_image_and_by_address() {
         "{err}"
     );
 }
+
+/// `-sizes` accounts for every block of the file once: the rows' blocks
+/// add up to the file's length, and the type streams' records are counted
+/// as `-summary` counts them.
+#[test]
+fn sizes_account_for_every_block() {
+    let pdb = root().join("crates/symbols/pdb/tests/data/test-x64.pdb");
+    let run = |opt: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
+            .args(["pdb", opt])
+            .arg(&pdb)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let text = run("-sizes");
+    let len = std::fs::metadata(&pdb).unwrap().len();
+    assert!(
+        text.starts_with(&format!("Sizes ({len} bytes, 4096-byte blocks)")),
+        "{text}"
+    );
+    // Rows are "name  count  bytes  [in blocks]"; a stream's blocks are
+    // counted once (the modules' "streams of" rows repeat them).
+    let mut blocks = 0;
+    let mut tpi = None;
+    for line in text.lines().skip(2) {
+        if !line.starts_with("  ") || line.starts_with("    ") || line.ends_with(':') {
+            continue;
+        }
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let nums: Vec<u64> = words.iter().rev().map_while(|w| w.parse().ok()).collect();
+        if line.contains("TPI records") {
+            tpi = Some(nums[nums.len() - 1]);
+        }
+        if nums.len() == 3 && !line.contains(": streams of ") {
+            blocks += nums[0];
+        }
+    }
+    assert_eq!(blocks, len.div_ceil(4096) * 4096, "{text}");
+    let summary = run("-summary");
+    let types = summary
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("Types:"))
+        .and_then(|v| v.split_whitespace().next())
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap();
+    assert_eq!(tpi, Some(types), "{text}");
+    assert!(text.contains("modules: symbols"), "{text}");
+    assert!(text.contains("TPI by kind:"), "{text}");
+}

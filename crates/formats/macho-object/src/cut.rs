@@ -5,12 +5,14 @@
 use alloc::collections::BTreeSet;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::fmt;
 use core::ops::Range;
 
-use crate::reloc::{self, AddressRule, arm64, generic, x86_64};
-use crate::{Contents, Object, Relocation, Unadjusted, ehframe, write};
-use turbonop_macho::consts::{CPU_TYPE_ARM64, CPU_TYPE_ARM64_32, CPU_TYPE_X86, CPU_TYPE_X86_64};
+use crate::relocation::{self, AddressRule};
+use crate::{
+    Contents, EditError, Object, Relocation, SectionId, SymbolId, Unadjusted, eh_frame, write,
+};
+use turbonop_macho::CpuType;
+use turbonop_macho::relocation::{arm64, generic, x86_64};
 
 /// What [`Object::cut`] left for the caller.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -20,39 +22,19 @@ pub struct Cut {
     /// makes them undefined); and the address the removed range's start
     /// has now (where the symbol would be if it were kept at the cut, as
     /// arm64's section-start labels, `ltmp0` and on, are by LLVM).
-    pub orphaned_symbols: Vec<(u32, u64)>,
+    pub orphaned_symbols: Vec<(SymbolId, u64)>,
     /// Relocations whose encoded target (or scattered `r_value`) was in a
-    /// removed range: left as they were, as (section index, relocation
-    /// index after the cut).
-    pub dangling: Vec<(usize, usize)>,
+    /// removed range: left as they were, as (section, relocation index
+    /// after the cut).
+    pub dangling: Vec<(SectionId, usize)>,
     /// Relocations (and `__eh_frame` sections) whose bytes it couldn't
     /// rewrite though something they involve moved.
     pub unadjusted: Vec<Unadjusted>,
-    /// Sections (by index) where bytes after a cut moved back by other
-    /// than a multiple of the section's alignment: what follows may have
-    /// lost its alignment (cut only moves bytes; it doesn't pad).
-    pub misaligned: Vec<usize>,
+    /// Sections where bytes after a cut moved back by other than a
+    /// multiple of the section's alignment: what follows may have lost its
+    /// alignment (cut only moves bytes; it doesn't pad).
+    pub misaligned: Vec<SectionId>,
 }
-
-/// Why [`Object::cut`] refused the ranges it was given (nothing changed).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CutError {
-    /// A section index past the last section.
-    NoSection(usize),
-    /// A section's ranges overlap, or one runs past its end.
-    BadRanges(usize),
-}
-
-impl fmt::Display for CutError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            CutError::NoSection(i) => write!(f, "no section {i}"),
-            CutError::BadRanges(i) => write!(f, "section {i}'s ranges overlap or pass its end"),
-        }
-    }
-}
-
-impl core::error::Error for CutError {}
 
 /// A section offset after the section's cuts (`None`: in a removed
 /// range). Offsets before the section or past its end move as its start
@@ -150,7 +132,7 @@ impl Map<'_> {
 enum Problem {
     /// Its target was removed.
     Dangling,
-    /// Its encoding isn't one [`reloc`] knows.
+    /// Its encoding isn't one [`relocation`] knows.
     Unknown,
 }
 
@@ -165,11 +147,11 @@ fn signed(v: u64, length: u8) -> i64 {
 
 /// Whether a relocation's `r_address` is a place in its section (not a
 /// 32-bit target's `PAIR`'s, which holds something else).
-fn has_place(cputype: u32, r: &Relocation) -> bool {
+fn has_place(cputype: CpuType, r: &Relocation) -> bool {
     matches!(
         cputype,
-        CPU_TYPE_X86_64 | CPU_TYPE_ARM64 | CPU_TYPE_ARM64_32
-    ) || r.kind != generic::PAIR
+        CpuType::X86_64 | CpuType::ARM64 | CpuType::ARM64_32
+    ) || r.kind != generic::GENERIC_RELOC_PAIR
 }
 
 /// The section a plain local relocation names (`None` for `R_ABS`).
@@ -214,7 +196,7 @@ pub(crate) fn remap(
         for r in ranges {
             removed_before += r.end - r.start;
             if r.end < old[i].1 && !removed_before.is_multiple_of(alignment) {
-                out.misaligned.push(i);
+                out.misaligned.push(SectionId(i as u32));
                 break;
             }
         }
@@ -222,7 +204,7 @@ pub(crate) fn remap(
         // Edits to the old bytes: offset, length (log2), amount.
         let mut edits: Vec<(u32, u8, i64)> = Vec::new();
         let mut kept: Vec<Relocation> = Vec::with_capacity(s.relocations.len());
-        for g in reloc::fixups(cputype, &s.relocations) {
+        for g in relocation::fixups(cputype, &s.relocations) {
             let group = &s.relocations[g];
             let first = group[0];
             let Some(new_off) = map_offset(sum, i128::from(first.address)) else {
@@ -234,7 +216,7 @@ pub(crate) fn remap(
             let mut group: Vec<Relocation> = group.to_vec();
             let mut values_set = false;
             let value = |r: &Relocation| -> Option<u64> {
-                reloc::value_at(bytes?, r.address, r.length, endian)
+                relocation::value_at(bytes?, r.address, r.length, endian)
             };
             // The move of section `t`'s address `a` (or of the whole
             // section, when it moves as one).
@@ -249,12 +231,12 @@ pub(crate) fn remap(
             };
             let wide_pair = matches!(
                 cputype,
-                CPU_TYPE_X86_64 | CPU_TYPE_ARM64 | CPU_TYPE_ARM64_32
+                CpuType::X86_64 | CpuType::ARM64 | CpuType::ARM64_32
             );
-            let subtractor = if cputype == CPU_TYPE_X86_64 {
-                x86_64::SUBTRACTOR
+            let subtractor = if cputype == CpuType::X86_64 {
+                x86_64::X86_64_RELOC_SUBTRACTOR
             } else {
-                arm64::SUBTRACTOR
+                arm64::ARM64_RELOC_SUBTRACTOR
             };
             let result: Result<i64, Problem> = if wide_pair
                 && group.len() == 2
@@ -290,9 +272,12 @@ pub(crate) fn remap(
                     }
                     _ => Err(Problem::Unknown),
                 }
-            } else if cputype == CPU_TYPE_X86
+            } else if cputype == CpuType::X86
                 && group.len() == 2
-                && matches!(first.kind, generic::SECTDIFF | generic::LOCAL_SECTDIFF)
+                && matches!(
+                    first.kind,
+                    generic::GENERIC_RELOC_SECTDIFF | generic::GENERIC_RELOC_LOCAL_SECTDIFF
+                )
                 && first.value.is_some()
                 && group[1].value.is_some()
             {
@@ -310,12 +295,15 @@ pub(crate) fn remap(
             } else {
                 // One entry, or a pair whose first decides, or
                 // ARM64_RELOC_ADDEND then the entry it is the addend of.
-                let r = if first.value.is_none() && first.kind == arm64::ADDEND && wide_pair {
+                let r = if first.value.is_none()
+                    && first.kind == arm64::ARM64_RELOC_ADDEND
+                    && wide_pair
+                {
                     group[group.len() - 1]
                 } else {
                     first
                 };
-                match reloc::address_rule(cputype, &r) {
+                match relocation::address_rule(cputype, &r) {
                     AddressRule::None => Ok(0),
                     AddressRule::Pc => Ok(place_delta.wrapping_neg()),
                     AddressRule::Target { sign: 1, pcrel } => {
@@ -324,11 +312,11 @@ pub(crate) fn remap(
                             if !pcrel {
                                 return v;
                             }
-                            let bias = if cputype == CPU_TYPE_X86_64 {
+                            let bias = if cputype == CpuType::X86_64 {
                                 match r.kind {
-                                    x86_64::SIGNED_1 => 5,
-                                    x86_64::SIGNED_2 => 6,
-                                    x86_64::SIGNED_4 => 8,
+                                    x86_64::X86_64_RELOC_SIGNED_1 => 5,
+                                    x86_64::X86_64_RELOC_SIGNED_2 => 6,
+                                    x86_64::X86_64_RELOC_SIGNED_4 => 8,
                                     _ => 4,
                                 }
                             } else {
@@ -395,9 +383,9 @@ pub(crate) fn remap(
             match result {
                 Ok(0) => {}
                 Ok(d) => edits.push((first.address, last.length, d)),
-                Err(Problem::Dangling) => out.dangling.push((i, index)),
+                Err(Problem::Dangling) => out.dangling.push((SectionId(i as u32), index)),
                 Err(Problem::Unknown) => out.unadjusted.push(Unadjusted {
-                    section: i,
+                    section: SectionId(i as u32),
                     relocation: Some(index),
                 }),
             }
@@ -406,9 +394,9 @@ pub(crate) fn remap(
         // `__eh_frame`'s pointers that no relocation covers.
         if s.segment_name() == b"__TEXT" && s.name() == b"__eh_frame" {
             let covered: BTreeSet<u32> = s.relocations.iter().map(|r| r.address).collect();
-            match bytes.and_then(|b| ehframe::pointers(b, wide, endian).map(|p| (b, p))) {
+            match bytes.and_then(|b| eh_frame::pointers(b, wide, endian).map(|p| (b, p))) {
                 None if bytes.is_some() => out.unadjusted.push(Unadjusted {
-                    section: i,
+                    section: SectionId(i as u32),
                     relocation: None,
                 }),
                 None => {}
@@ -426,7 +414,7 @@ pub(crate) fn remap(
                             continue;
                         }
                         let length = p.size.trailing_zeros() as u8;
-                        let Some(v) = reloc::value_at(b, at, length, endian) else {
+                        let Some(v) = relocation::value_at(b, at, length, endian) else {
                             ok = false;
                             continue;
                         };
@@ -434,7 +422,7 @@ pub(crate) fn remap(
                         let new_place = (i128::from(new[i]) + new_off) as u64;
                         let (t, place_delta) = match p.encoding & 0x70 {
                             0 => (v, 0),
-                            ehframe::DW_EH_PE_PCREL => (
+                            eh_frame::DW_EH_PE_PCREL => (
                                 old_place.wrapping_add(signed(v, length) as u64),
                                 new_place.wrapping_sub(old_place) as i64,
                             ),
@@ -453,7 +441,7 @@ pub(crate) fn remap(
                         }
                     }
                     // Each FDE's distance back to its CIE.
-                    for (field, cie) in ehframe::cie_links(b, endian).unwrap_or_default() {
+                    for (field, cie) in eh_frame::cie_links(b, endian).unwrap_or_default() {
                         let Some(nf) = map_offset(sum, field as i128) else {
                             continue;
                         };
@@ -468,7 +456,7 @@ pub(crate) fn remap(
                     }
                     if !ok {
                         out.unadjusted.push(Unadjusted {
-                            section: i,
+                            section: SectionId(i as u32),
                             relocation: None,
                         });
                     }
@@ -481,9 +469,9 @@ pub(crate) fn remap(
             Contents::Bytes(b) if !edits.is_empty() || removed != 0 => {
                 let v = b.to_mut();
                 for (at, length, d) in edits {
-                    if !reloc::add_at(v, at, length, d, endian) {
+                    if !relocation::add_at(v, at, length, d, endian) {
                         out.unadjusted.push(Unadjusted {
-                            section: i,
+                            section: SectionId(i as u32),
                             relocation: None,
                         });
                     }
@@ -528,7 +516,7 @@ pub(crate) fn remap(
                     .map(|r| r.end - r.start)
                     .sum();
                 let at = new[t].wrapping_add(start.wrapping_sub(before));
-                out.orphaned_symbols.push((k as u32, at));
+                out.orphaned_symbols.push((SymbolId(k as u32), at));
             }
         }
     }
@@ -541,12 +529,14 @@ pub(crate) fn remap(
 /// empty ones dropped.
 pub(crate) fn gather(
     o: &Object<'_>,
-    cuts: &[(usize, Vec<Range<u64>>)],
-) -> Result<Vec<Vec<Range<u64>>>, CutError> {
+    cuts: &[(SectionId, Vec<Range<u64>>)],
+) -> Result<Vec<Vec<Range<u64>>>, EditError> {
     let sizes: Vec<u64> = o.sections().map(crate::Section::size).collect();
     let mut per = vec![Vec::new(); sizes.len()];
     for (i, ranges) in cuts {
-        let slot = per.get_mut(*i).ok_or(CutError::NoSection(*i))?;
+        let slot = per
+            .get_mut(i.index())
+            .ok_or(EditError::NoSuchSection { section: *i })?;
         slot.extend(ranges.iter().filter(|r| r.start < r.end).cloned());
     }
     for (i, ranges) in per.iter_mut().enumerate() {
@@ -554,7 +544,9 @@ pub(crate) fn gather(
         if ranges.windows(2).any(|w| w[0].end > w[1].start)
             || ranges.last().is_some_and(|r| r.end > sizes[i])
         {
-            return Err(CutError::BadRanges(i));
+            return Err(EditError::BadRanges {
+                section: SectionId(i as u32),
+            });
         }
     }
     Ok(per)

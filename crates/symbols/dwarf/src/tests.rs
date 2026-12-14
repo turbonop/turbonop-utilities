@@ -28,16 +28,9 @@ impl W {
         }
         self
     }
-    fn uleb(&mut self, mut v: u64) -> &mut Self {
-        loop {
-            let b = (v & 0x7F) as u8;
-            v >>= 7;
-            if v == 0 {
-                self.out.push(b);
-                return self;
-            }
-            self.out.push(b | 0x80);
-        }
+    fn uleb(&mut self, v: u64) -> &mut Self {
+        turbonop_core::leb128::write_unsigned(&mut self.out, v);
+        self
     }
     fn bytes(&mut self, b: &[u8]) -> &mut Self {
         self.out.extend_from_slice(b);

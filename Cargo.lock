@@ -18,6 +18,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "arrayvec"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -34,6 +40,19 @@ name = "base64ct"
 version = "1.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
+
+[[package]]
+name = "blake3"
+version = "1.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68fe79e887dd9b3d00ffb29973ff39df3d99b81e6fefbde49636989bd56264d6"
+dependencies = [
+ "arrayvec",
+ "cc",
+ "cfg-if",
+ "constant_time_eq",
+ "cpufeatures",
+]
 
 [[package]]
 name = "block-buffer"
@@ -80,6 +99,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
+name = "constant_time_eq"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "cpubits"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -93,6 +121,31 @@ checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "crossbeam-deque"
+version = "0.8.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a"
+dependencies = [
+ "crossbeam-epoch",
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-epoch"
+version = "0.9.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-utils"
+version = "0.8.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "crypto-bigint"
@@ -208,6 +261,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "either"
+version = "1.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
+
+[[package]]
 name = "elliptic-curve"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -301,28 +360,36 @@ dependencies = [
  "serde_json",
  "turbonop-archive",
  "turbonop-arm64",
+ "turbonop-binary-diff",
  "turbonop-bitcode",
+ "turbonop-bitcode-embedded",
  "turbonop-clr",
  "turbonop-codeview",
+ "turbonop-coff",
+ "turbonop-coff-object",
  "turbonop-core",
  "turbonop-debuginfo",
  "turbonop-demangle",
  "turbonop-deps",
  "turbonop-dwarf",
  "turbonop-elf",
+ "turbonop-elf-image",
  "turbonop-global-alloc",
  "turbonop-hash",
  "turbonop-image",
+ "turbonop-isa",
  "turbonop-linkerlog",
  "turbonop-linkmap",
+ "turbonop-llvm-ir",
  "turbonop-lx",
  "turbonop-macho",
+ "turbonop-macho-image",
  "turbonop-mmap",
  "turbonop-mz",
  "turbonop-ne",
  "turbonop-par",
  "turbonop-pdb",
- "turbonop-pe",
+ "turbonop-pe-image",
  "turbonop-program",
  "turbonop-query",
  "turbonop-signature",
@@ -571,6 +638,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
+name = "rayon"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d"
+dependencies = [
+ "either",
+ "rayon-core",
+]
+
+[[package]]
+name = "rayon-core"
+version = "1.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
+dependencies = [
+ "crossbeam-deque",
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "regex"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -634,6 +721,12 @@ name = "rustc-hash"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
+
+[[package]]
+name = "rustversion"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "ruzstd"
@@ -767,12 +860,12 @@ version = "0.0.7"
 dependencies = [
  "rustc-hash",
  "serde_json",
- "turbonop-code",
  "turbonop-core",
  "turbonop-etl",
  "turbonop-etw",
  "turbonop-global-alloc",
  "turbonop-image",
+ "turbonop-isa-code",
  "turbonop-mmap",
  "turbonop-par",
  "turbonop-pdb",
@@ -820,14 +913,17 @@ dependencies = [
 name = "turbonop-archive"
 version = "0.0.7"
 dependencies = [
+ "turbonop-coff",
+ "turbonop-coff-object",
  "turbonop-core",
  "turbonop-elf",
  "turbonop-elf-object",
  "turbonop-global-alloc",
  "turbonop-macho",
  "turbonop-mmap",
+ "turbonop-object",
+ "turbonop-object-any",
  "turbonop-par",
- "turbonop-pe",
 ]
 
 [[package]]
@@ -835,6 +931,7 @@ name = "turbonop-arm32"
 version = "0.0.7"
 dependencies = [
  "turbonop-global-alloc",
+ "turbonop-isa",
 ]
 
 [[package]]
@@ -842,45 +939,76 @@ name = "turbonop-arm64"
 version = "0.0.7"
 dependencies = [
  "turbonop-global-alloc",
+ "turbonop-isa",
+]
+
+[[package]]
+name = "turbonop-binary-diff"
+version = "0.0.7"
+dependencies = [
+ "serde_json",
+ "turbonop-arm64",
+ "turbonop-codeview",
+ "turbonop-coff",
+ "turbonop-core",
+ "turbonop-global-alloc",
+ "turbonop-hash",
+ "turbonop-macho",
+ "turbonop-mmap",
+ "turbonop-par",
+ "turbonop-pdb",
+ "turbonop-pe-image",
+ "turbonop-program",
+ "turbonop-x86",
+ "turbonop-xref",
 ]
 
 [[package]]
 name = "turbonop-bitcode"
 version = "0.0.7"
 dependencies = [
+ "turbonop-core",
+ "turbonop-global-alloc",
+ "turbonop-object",
+]
+
+[[package]]
+name = "turbonop-bitcode-embedded"
+version = "0.0.7"
+dependencies = [
  "turbonop-archive",
+ "turbonop-bitcode",
  "turbonop-coff",
+ "turbonop-coff-object",
  "turbonop-core",
  "turbonop-elf",
  "turbonop-global-alloc",
+ "turbonop-llvm-ir",
  "turbonop-macho",
- "turbonop-par",
+ "turbonop-object",
+ "turbonop-object-any",
  "turbonop-wasm",
+]
+
+[[package]]
+name = "turbonop-cil"
+version = "0.0.7"
+dependencies = [
+ "turbonop-clr",
+ "turbonop-global-alloc",
+ "turbonop-isa",
 ]
 
 [[package]]
 name = "turbonop-clr"
 version = "0.0.7"
 dependencies = [
+ "turbonop-cil",
  "turbonop-core",
  "turbonop-global-alloc",
+ "turbonop-isa",
  "turbonop-par",
- "turbonop-pe",
-]
-
-[[package]]
-name = "turbonop-code"
-version = "0.0.7"
-dependencies = [
- "turbonop-arm32",
- "turbonop-arm64",
- "turbonop-core",
- "turbonop-global-alloc",
- "turbonop-loongarch",
- "turbonop-mips",
- "turbonop-powerpc",
- "turbonop-riscv",
- "turbonop-x86",
+ "turbonop-pe-image",
 ]
 
 [[package]]
@@ -888,26 +1016,37 @@ name = "turbonop-codeview"
 version = "0.0.7"
 dependencies = [
  "turbonop-archive",
+ "turbonop-coff",
+ "turbonop-coff-object",
  "turbonop-core",
  "turbonop-dwarf",
  "turbonop-global-alloc",
  "turbonop-hash",
  "turbonop-mmap",
  "turbonop-par",
- "turbonop-pe",
+ "turbonop-pdb",
 ]
 
 [[package]]
 name = "turbonop-coff"
 version = "0.0.7"
 dependencies = [
+ "turbonop-core",
+ "turbonop-global-alloc",
+]
+
+[[package]]
+name = "turbonop-coff-object"
+version = "0.0.7"
+dependencies = [
  "memchr",
  "turbonop-archive",
+ "turbonop-coff",
  "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-mmap",
+ "turbonop-object",
  "turbonop-par",
- "turbonop-pe",
 ]
 
 [[package]]
@@ -916,6 +1055,7 @@ version = "0.0.7"
 dependencies = [
  "memchr",
  "turbonop-global-alloc",
+ "turbonop-par",
 ]
 
 [[package]]
@@ -926,16 +1066,19 @@ dependencies = [
  "miniz_oxide",
  "ruzstd",
  "turbonop-codeview",
+ "turbonop-coff",
+ "turbonop-coff-object",
  "turbonop-core",
  "turbonop-dwarf",
  "turbonop-elf",
+ "turbonop-elf-object",
  "turbonop-global-alloc",
  "turbonop-hash",
  "turbonop-image",
  "turbonop-macho",
+ "turbonop-macho-image",
  "turbonop-par",
  "turbonop-pdb",
- "turbonop-pe",
  "turbonop-wasm",
 ]
 
@@ -952,13 +1095,16 @@ dependencies = [
 name = "turbonop-deps"
 version = "0.0.7"
 dependencies = [
+ "turbonop-coff",
  "turbonop-core",
  "turbonop-elf",
+ "turbonop-elf-image",
  "turbonop-global-alloc",
  "turbonop-image",
  "turbonop-macho",
+ "turbonop-macho-image",
  "turbonop-mmap",
- "turbonop-pe",
+ "turbonop-pe-image",
  "turbonop-wasm",
 ]
 
@@ -980,6 +1126,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-elf-image"
+version = "0.0.7"
+dependencies = [
+ "turbonop-core",
+ "turbonop-elf",
+ "turbonop-global-alloc",
+]
+
+[[package]]
 name = "turbonop-elf-object"
 version = "0.0.7"
 dependencies = [
@@ -988,7 +1143,18 @@ dependencies = [
  "turbonop-elf",
  "turbonop-global-alloc",
  "turbonop-mmap",
+ "turbonop-object",
  "turbonop-par",
+]
+
+[[package]]
+name = "turbonop-equivalence"
+version = "0.0.7"
+dependencies = [
+ "turbonop-binary-diff",
+ "turbonop-global-alloc",
+ "turbonop-macho",
+ "turbonop-pdb",
 ]
 
 [[package]]
@@ -1009,7 +1175,7 @@ dependencies = [
  "turbonop-etl",
  "turbonop-global-alloc",
  "turbonop-mmap",
- "turbonop-pe",
+ "turbonop-pe-image",
 ]
 
 [[package]]
@@ -1032,36 +1198,43 @@ version = "0.0.7"
 dependencies = [
  "rustc-hash",
  "turbonop-arm32",
- "turbonop-arm64",
- "turbonop-code",
  "turbonop-core",
  "turbonop-global-alloc",
- "turbonop-loongarch",
- "turbonop-mips",
+ "turbonop-isa",
+ "turbonop-isa-any",
+ "turbonop-isa-code",
  "turbonop-par",
- "turbonop-powerpc",
- "turbonop-riscv",
- "turbonop-x86",
  "turbonop-xref",
+]
+
+[[package]]
+name = "turbonop-flow"
+version = "0.0.7"
+dependencies = [
+ "turbonop-global-alloc",
+ "turbonop-isa-code",
 ]
 
 [[package]]
 name = "turbonop-fold"
 version = "0.0.7"
 dependencies = [
+ "memchr",
  "serde",
  "turbonop-archive",
  "turbonop-codeview",
  "turbonop-coff",
+ "turbonop-coff-object",
  "turbonop-core",
  "turbonop-dwarf",
  "turbonop-elf",
  "turbonop-elf-object",
  "turbonop-global-alloc",
  "turbonop-hash",
+ "turbonop-macho",
  "turbonop-macho-object",
+ "turbonop-object",
  "turbonop-par",
- "turbonop-pe",
 ]
 
 [[package]]
@@ -1069,11 +1242,11 @@ name = "turbonop-frames"
 version = "0.0.7"
 dependencies = [
  "turbonop-abi",
- "turbonop-code",
  "turbonop-core",
  "turbonop-debuginfo",
  "turbonop-global-alloc",
  "turbonop-image",
+ "turbonop-isa-code",
  "turbonop-mmap",
  "turbonop-par",
  "turbonop-pdb",
@@ -1089,29 +1262,47 @@ version = "0.0.7"
 dependencies = [
  "hexcavator",
  "mimalloc",
+ "turbonop-archive",
  "turbonop-arm32",
  "turbonop-arm64",
  "turbonop-bitcode",
+ "turbonop-bitcode-embedded",
+ "turbonop-cil",
  "turbonop-clr",
- "turbonop-code",
+ "turbonop-codeview",
+ "turbonop-coff",
+ "turbonop-coff-object",
+ "turbonop-core",
  "turbonop-debuginfo",
  "turbonop-demangle",
  "turbonop-elf",
+ "turbonop-elf-image",
+ "turbonop-elf-object",
  "turbonop-etl",
  "turbonop-etw",
+ "turbonop-global-alloc",
  "turbonop-image",
+ "turbonop-isa",
+ "turbonop-isa-code",
  "turbonop-linkerlog",
  "turbonop-linkmap",
+ "turbonop-llvm-ir",
  "turbonop-loongarch",
  "turbonop-lx",
  "turbonop-macho",
+ "turbonop-macho-image",
+ "turbonop-macho-object",
  "turbonop-mips",
+ "turbonop-moduledef",
  "turbonop-mz",
  "turbonop-ne",
+ "turbonop-object",
+ "turbonop-object-any",
  "turbonop-pdb",
- "turbonop-pe",
+ "turbonop-pe-image",
  "turbonop-powerpc",
  "turbonop-query",
+ "turbonop-raise",
  "turbonop-riscv",
  "turbonop-signature",
  "turbonop-size",
@@ -1119,6 +1310,7 @@ dependencies = [
  "turbonop-trace",
  "turbonop-trace-analysis",
  "turbonop-wasm",
+ "turbonop-wasm-isa",
  "turbonop-x86",
 ]
 
@@ -1126,6 +1318,7 @@ dependencies = [
 name = "turbonop-global-alloc"
 version = "0.0.7"
 dependencies = [
+ "libc",
  "libmimalloc-sys",
  "mimalloc",
  "turbonop-alloc",
@@ -1135,6 +1328,7 @@ dependencies = [
 name = "turbonop-hash"
 version = "0.0.7"
 dependencies = [
+ "hashbrown",
  "turbonop-global-alloc",
 ]
 
@@ -1142,22 +1336,123 @@ dependencies = [
 name = "turbonop-image"
 version = "0.0.7"
 dependencies = [
+ "turbonop-coff",
+ "turbonop-coff-object",
  "turbonop-core",
  "turbonop-elf",
+ "turbonop-elf-image",
+ "turbonop-elf-object",
  "turbonop-global-alloc",
  "turbonop-macho",
- "turbonop-pe",
+ "turbonop-macho-image",
+ "turbonop-macho-object",
+ "turbonop-pe-image",
  "turbonop-wasm",
+]
+
+[[package]]
+name = "turbonop-isa"
+version = "0.0.7"
+dependencies = [
+ "turbonop-global-alloc",
+ "turbonop-isa",
+]
+
+[[package]]
+name = "turbonop-isa-any"
+version = "0.0.7"
+dependencies = [
+ "turbonop-arm32",
+ "turbonop-arm64",
+ "turbonop-cil",
+ "turbonop-core",
+ "turbonop-global-alloc",
+ "turbonop-isa",
+ "turbonop-loongarch",
+ "turbonop-mips",
+ "turbonop-powerpc",
+ "turbonop-riscv",
+ "turbonop-wasm-isa",
+ "turbonop-x86",
+]
+
+[[package]]
+name = "turbonop-isa-code"
+version = "0.0.7"
+dependencies = [
+ "turbonop-arm32",
+ "turbonop-arm64",
+ "turbonop-cil",
+ "turbonop-clr",
+ "turbonop-core",
+ "turbonop-global-alloc",
+ "turbonop-image",
+ "turbonop-isa",
+ "turbonop-isa-any",
+ "turbonop-loongarch",
+ "turbonop-mips",
+ "turbonop-powerpc",
+ "turbonop-riscv",
+ "turbonop-wasm",
+ "turbonop-wasm-isa",
+ "turbonop-x86",
+]
+
+[[package]]
+name = "turbonop-lib"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "turbonop-archive",
+ "turbonop-coff",
+ "turbonop-coff-object",
+ "turbonop-core",
+ "turbonop-demangle",
+ "turbonop-elf",
+ "turbonop-fold",
+ "turbonop-global-alloc",
+ "turbonop-hash",
+ "turbonop-linker",
+ "turbonop-macho",
+ "turbonop-macho-object",
+ "turbonop-mmap",
+ "turbonop-moduledef",
+ "turbonop-object",
+ "turbonop-par",
+ "turbonop-verify",
+]
+
+[[package]]
+name = "turbonop-link"
+version = "0.0.1"
+dependencies = [
+ "turbonop-global-alloc",
+ "turbonop-linker",
+ "turbonop-pdb",
+]
+
+[[package]]
+name = "turbonop-link-lldtests"
+version = "0.0.1"
+dependencies = [
+ "turbonop-global-alloc",
+ "turbonop-par",
 ]
 
 [[package]]
 name = "turbonop-linker"
 version = "0.0.7"
 dependencies = [
+ "memchr",
+ "ruzstd",
  "sha2",
  "turbonop-archive",
  "turbonop-codeview",
+ "turbonop-coff",
+ "turbonop-coff-object",
  "turbonop-core",
+ "turbonop-demangle",
  "turbonop-global-alloc",
  "turbonop-hash",
  "turbonop-linkmap",
@@ -1165,7 +1460,7 @@ dependencies = [
  "turbonop-par",
  "turbonop-pdb",
  "turbonop-pdb-write",
- "turbonop-pe",
+ "turbonop-process",
 ]
 
 [[package]]
@@ -1183,10 +1478,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-llvm-ir"
+version = "0.0.7"
+dependencies = [
+ "turbonop-bitcode",
+ "turbonop-core",
+ "turbonop-global-alloc",
+ "turbonop-isa",
+ "turbonop-par",
+]
+
+[[package]]
 name = "turbonop-loongarch"
 version = "0.0.7"
 dependencies = [
  "turbonop-global-alloc",
+ "turbonop-isa",
  "turbonop-tablegen",
 ]
 
@@ -1216,6 +1523,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-macho-image"
+version = "0.0.7"
+dependencies = [
+ "turbonop-core",
+ "turbonop-global-alloc",
+ "turbonop-macho",
+]
+
+[[package]]
 name = "turbonop-macho-object"
 version = "0.0.7"
 dependencies = [
@@ -1224,6 +1540,7 @@ dependencies = [
  "turbonop-global-alloc",
  "turbonop-macho",
  "turbonop-mmap",
+ "turbonop-object",
  "turbonop-par",
 ]
 
@@ -1233,6 +1550,7 @@ version = "0.0.7"
 dependencies = [
  "turbonop-core",
  "turbonop-global-alloc",
+ "turbonop-pe-image",
 ]
 
 [[package]]
@@ -1240,6 +1558,7 @@ name = "turbonop-mips"
 version = "0.0.7"
 dependencies = [
  "turbonop-global-alloc",
+ "turbonop-isa",
  "turbonop-tablegen",
 ]
 
@@ -1260,8 +1579,8 @@ dependencies = [
  "sha2",
  "turbonop-archive",
  "turbonop-coff",
+ "turbonop-coff-object",
  "turbonop-global-alloc",
- "turbonop-pe",
 ]
 
 [[package]]
@@ -1282,9 +1601,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-object"
+version = "0.0.7"
+dependencies = [
+ "turbonop-core",
+ "turbonop-global-alloc",
+]
+
+[[package]]
+name = "turbonop-object-any"
+version = "0.0.7"
+dependencies = [
+ "turbonop-bitcode",
+ "turbonop-coff",
+ "turbonop-coff-object",
+ "turbonop-core",
+ "turbonop-elf",
+ "turbonop-elf-object",
+ "turbonop-global-alloc",
+ "turbonop-macho",
+ "turbonop-macho-object",
+ "turbonop-object",
+ "turbonop-wasm",
+]
+
+[[package]]
 name = "turbonop-par"
 version = "0.0.7"
 dependencies = [
+ "rayon",
+ "rayon-core",
  "turbonop-global-alloc",
 ]
 
@@ -1293,10 +1639,11 @@ name = "turbonop-paths"
 version = "0.0.7"
 dependencies = [
  "turbonop-abi",
- "turbonop-code",
  "turbonop-core",
+ "turbonop-flow",
  "turbonop-frames",
  "turbonop-global-alloc",
+ "turbonop-isa-code",
  "turbonop-program",
  "turbonop-target",
  "turbonop-x86",
@@ -1310,12 +1657,16 @@ dependencies = [
  "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-par",
+ "turbonop-pe-image",
 ]
 
 [[package]]
 name = "turbonop-pdb-write"
 version = "0.0.7"
 dependencies = [
+ "blake3",
+ "hashbrown",
+ "memchr",
  "turbonop-codeview",
  "turbonop-core",
  "turbonop-global-alloc",
@@ -1325,12 +1676,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "turbonop-pe"
+name = "turbonop-pe-image"
 version = "0.0.7"
 dependencies = [
+ "turbonop-archive",
+ "turbonop-coff",
+ "turbonop-coff-object",
  "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-mz",
+ "turbonop-par",
 ]
 
 [[package]]
@@ -1338,6 +1693,7 @@ name = "turbonop-powerpc"
 version = "0.0.7"
 dependencies = [
  "turbonop-global-alloc",
+ "turbonop-isa",
  "turbonop-tablegen",
 ]
 
@@ -1364,10 +1720,10 @@ dependencies = [
  "turbonop-global-alloc",
  "turbonop-image",
  "turbonop-macho",
+ "turbonop-macho-image",
  "turbonop-mmap",
  "turbonop-par",
  "turbonop-pdb",
- "turbonop-pe",
  "turbonop-size",
 ]
 
@@ -1380,11 +1736,56 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-raise"
+version = "0.0.7"
+dependencies = [
+ "sha2",
+ "turbonop-archive",
+ "turbonop-arm64",
+ "turbonop-codeview",
+ "turbonop-coff",
+ "turbonop-coff-object",
+ "turbonop-core",
+ "turbonop-global-alloc",
+ "turbonop-isa",
+ "turbonop-isa-any",
+ "turbonop-isa-code",
+ "turbonop-mmap",
+ "turbonop-par",
+ "turbonop-pdb",
+ "turbonop-pdb-write",
+ "turbonop-pe-image",
+ "turbonop-symbolize",
+ "turbonop-verify",
+ "turbonop-x86",
+]
+
+[[package]]
 name = "turbonop-riscv"
 version = "0.0.7"
 dependencies = [
  "turbonop-global-alloc",
+ "turbonop-isa",
  "turbonop-tablegen",
+]
+
+[[package]]
+name = "turbonop-shuffle"
+version = "0.0.1"
+dependencies = [
+ "turbonop-archive",
+ "turbonop-codeview",
+ "turbonop-coff",
+ "turbonop-global-alloc",
+ "turbonop-image",
+ "turbonop-isa",
+ "turbonop-isa-code",
+ "turbonop-par",
+ "turbonop-pdb",
+ "turbonop-pe-image",
+ "turbonop-raise",
+ "turbonop-symbolize",
+ "turbonop-unwind",
 ]
 
 [[package]]
@@ -1400,7 +1801,7 @@ dependencies = [
  "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-macho",
- "turbonop-pe",
+ "turbonop-pe-image",
 ]
 
 [[package]]
@@ -1415,24 +1816,31 @@ dependencies = [
  "turbonop-archive",
  "turbonop-arm32",
  "turbonop-arm64",
+ "turbonop-cil",
  "turbonop-clr",
- "turbonop-code",
+ "turbonop-coff",
+ "turbonop-coff-object",
  "turbonop-core",
  "turbonop-debuginfo",
  "turbonop-demangle",
  "turbonop-dwarf",
  "turbonop-elf",
+ "turbonop-elf-image",
  "turbonop-fingerprint",
+ "turbonop-flow",
  "turbonop-global-alloc",
  "turbonop-hash",
  "turbonop-image",
+ "turbonop-isa",
+ "turbonop-isa-code",
  "turbonop-linkmap",
  "turbonop-loongarch",
  "turbonop-macho",
+ "turbonop-macho-image",
  "turbonop-mips",
  "turbonop-mmap",
  "turbonop-par",
- "turbonop-pe",
+ "turbonop-pe-image",
  "turbonop-powerpc",
  "turbonop-query",
  "turbonop-riscv",
@@ -1460,6 +1868,7 @@ name = "turbonop-tablegen"
 version = "0.0.7"
 dependencies = [
  "turbonop-global-alloc",
+ "turbonop-isa",
 ]
 
 [[package]]
@@ -1469,9 +1878,11 @@ dependencies = [
  "turbonop-abi",
  "turbonop-core",
  "turbonop-elf",
+ "turbonop-elf-image",
  "turbonop-global-alloc",
  "turbonop-image",
  "turbonop-macho",
+ "turbonop-macho-image",
  "turbonop-minidump",
  "turbonop-mmap",
  "turbonop-par",
@@ -1519,57 +1930,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "turbonop-turbolib"
-version = "0.0.1"
-dependencies = [
- "serde",
- "serde_json",
- "turbonop-archive",
- "turbonop-coff",
- "turbonop-demangle",
- "turbonop-elf",
- "turbonop-fold",
- "turbonop-global-alloc",
- "turbonop-macho",
- "turbonop-mmap",
- "turbonop-moduledef",
- "turbonop-par",
- "turbonop-pe",
- "turbonop-verify",
-]
-
-[[package]]
-name = "turbonop-turbolink"
-version = "0.0.1"
-dependencies = [
- "turbonop-global-alloc",
- "turbonop-linker",
- "turbonop-pdb",
-]
-
-[[package]]
-name = "turbonop-turbolink-lldtests"
-version = "0.0.1"
-dependencies = [
- "turbonop-global-alloc",
- "turbonop-par",
-]
-
-[[package]]
 name = "turbonop-unwind"
 version = "0.0.7"
 dependencies = [
+ "turbonop-archive",
  "turbonop-arm32",
  "turbonop-arm64",
  "turbonop-codeview",
+ "turbonop-coff",
+ "turbonop-coff-object",
  "turbonop-core",
  "turbonop-dwarf",
  "turbonop-elf",
+ "turbonop-elf-image",
  "turbonop-global-alloc",
  "turbonop-image",
- "turbonop-macho",
+ "turbonop-macho-image",
+ "turbonop-par",
  "turbonop-pdb",
- "turbonop-pe",
+ "turbonop-pe-image",
  "turbonop-x86",
 ]
 
@@ -1581,19 +1960,22 @@ dependencies = [
  "turbonop-arm64",
  "turbonop-codeview",
  "turbonop-coff",
+ "turbonop-coff-object",
  "turbonop-core",
  "turbonop-dwarf",
  "turbonop-elf",
+ "turbonop-elf-image",
  "turbonop-elf-object",
  "turbonop-fold",
  "turbonop-global-alloc",
  "turbonop-hash",
  "turbonop-macho",
+ "turbonop-macho-image",
  "turbonop-macho-object",
  "turbonop-mmap",
  "turbonop-par",
  "turbonop-pdb",
- "turbonop-pe",
+ "turbonop-pe-image",
  "turbonop-x86",
 ]
 
@@ -1611,6 +1993,8 @@ version = "0.0.7"
 dependencies = [
  "turbonop-core",
  "turbonop-global-alloc",
+ "turbonop-isa",
+ "turbonop-wasm",
 ]
 
 [[package]]
@@ -1618,6 +2002,7 @@ name = "turbonop-x86"
 version = "0.0.7"
 dependencies = [
  "turbonop-global-alloc",
+ "turbonop-isa",
 ]
 
 [[package]]
@@ -1626,9 +2011,11 @@ version = "0.0.7"
 dependencies = [
  "turbonop-arm32",
  "turbonop-arm64",
- "turbonop-code",
  "turbonop-core",
  "turbonop-global-alloc",
+ "turbonop-isa",
+ "turbonop-isa-any",
+ "turbonop-isa-code",
  "turbonop-loongarch",
  "turbonop-mips",
  "turbonop-par",

@@ -6,7 +6,8 @@
 //! one case at a time (a `.def` file each, as an error ends the file):
 //!
 //! **Lines and comments.** A file is lines (ending with `\n`, and a `\r`
-//! before it is dropped). `;` starts a comment to the end of the line,
+//! before it is dropped); a NUL ends its line, the rest ignored (measured:
+//! `  Ab\0 x @y` exports `Ab`, `LIBRARY fo\0o` names `fo.dll`). `;` starts a comment to the end of the line,
 //! even inside quotes (`"a;b"` is `"a`), but in `VERSION` (below). Words
 //! are separated by spaces and tabs. A line's first word is a statement
 //! if it is one of `NAME`, `LIBRARY`, `EXPORTS`, `SECTIONS`, `HEAPSIZE`,
@@ -47,8 +48,8 @@
 //!   the next space or tab, and may itself hold `=` (`A==B`'s is `=B`) or
 //!   be empty (`A=`). One with a `.` is a forwarder (`other.Func`,
 //!   `other.#5`, `other.dll.Func`).
-//! - `@ordinal`: a decimal number from 1 to 65535 (else LNK1119, "invalid
-//!   ordinal number"), after `@` or after `@` and a space. What follows
+//! - `@ordinal`: a decimal number from 1 to 65535 (else LNK1119, "not
+//!   an export ordinal:"), after `@` or after `@` and a space. What follows
 //!   its digits in the word is ignored: `@5NONAME` is ordinal 5, and not
 //!   `NONAME` (it is imported by ordinal, and counts among the named
 //!   exports for the other imports' hints). `NONAME` only follows an
@@ -80,7 +81,47 @@
 //! `llvm-lib` (LLVM 24) reads a different grammar: it rejects the ignored
 //! statements (`DESCRIPTION`, `STUB`, ...), `SECTIONS`, and keywords not
 //! in capitals, takes quotes as quoting in `EXPORTS`, and reads `A==B` as
-//! `A EXPORTAS B`. That grammar is not implemented here.
+//! `A EXPORTAS B`. That grammar is the `llvm` module's, not [`parse`]'s.
+//!
+//! # Evidence
+//!
+//! Covers `.def` files as `lib.exe` and `llvm-lib` read them, the import
+//! libraries each makes of them (with `/EXPORT` options and objects'
+//! directives too: descriptor objects, import objects, the index), and
+//! the export file `lib /DEF` writes. Leaves out: linking (what `link.exe`
+//! makes of a `.def` file or an export file is the linker's).
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - `lib.exe /DEF` (MSVC 14.52): the grammar above, measured a case at a
+//!   time, is `src/tests.rs`'s (CI: what `lib.exe` accepted is accepted
+//!   with the same meaning, what it rejected rejected with the same error);
+//!   `tests/lib_exe.rs` (CI) reads tools/coff/archives/def's `.def` files
+//!   and checks what it plans against the import libraries `lib.exe` made
+//!   of them (testdata/coff/archives/def-*.lib:
+//!   `import_libraries_as_lib_exe_makes_them`, `dll_names`), and writes
+//!   each again whole, byte for byte
+//!   (`whole_libraries_as_lib_exe_writes_them`); the descriptor objects
+//!   (`the_fixtures_descriptors`) and the export file's ordinals and
+//!   directives, as measured (`ordinals_as_measured`,
+//!   `directives_as_measured`), in the unit tests.
+//! - `llvm-lib /DEF` (LLVM 24): the unit tests of `llvm` (CI) write
+//!   `llvm-lib`'s libraries of the fixtures again byte for byte
+//!   (`the_fixtures`), and check its grammar (`grammar`, `numbers`,
+//!   `paths`, `weak_externals`).
+//! - Damage: the `moduledef` fuzz target (both grammars, the import
+//!   libraries each tool makes read back, the export file), its fixed
+//!   findings replayed by apps/fuzz's `regressions` test (CI;
+//!   `nul_ends_the_line` came of one).
+//!
+//! # Provenance
+//!
+//! `llvm` ports LLVM's `COFFModuleDefinition.cpp` (the grammar) and
+//! `COFFImportFile.cpp` (`writeImportLibrary`), function by function (its
+//! ARM64EC manglings, `Mangler.cpp`'s, are `turbonop_coff::arm64ec`'s), as
+//! of LLVM 24
+//! (llvm-project `c74b358f44c3`) (Apache License 2.0 with LLVM
+//! Exceptions: see LICENSE-LLVM).
 
 #![no_std]
 #![warn(missing_docs)]
@@ -402,10 +443,10 @@ impl fmt::Display for ParseError<'_> {
                 write!(f, "line {line}: syntax error in '{}'", s(word))
             }
             ParseError::InvalidOrdinal { line, text } => {
-                write!(f, "line {line}: invalid ordinal number '{}'", s(text))
+                write!(f, "line {line}: not an export ordinal: '{}'", s(text))
             }
             ParseError::DuplicateOrdinal { ordinal } => {
-                write!(f, "duplicate ordinal number '{ordinal}'")
+                write!(f, "two exports have ordinal {ordinal}")
             }
             ParseError::CommitAboveReserve { line } => {
                 write!(f, "line {line}: commit size greater than reserve size")
@@ -538,6 +579,8 @@ pub fn parse(text: &[u8]) -> Result<ModuleDefinition<'_>, ParseError<'_>> {
     let mut mode = Mode::Top;
     for (i, raw) in text.split(|&b| b == b'\n').enumerate() {
         let line = i + 1;
+        // (A NUL ends the line: `lib.exe` reads what is before it.)
+        let raw = &raw[..raw.iter().position(|&b| b == 0).unwrap_or(raw.len())];
         let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
         let content = &raw[..raw.iter().position(|&b| b == b';').unwrap_or(raw.len())];
         let Some(first) = words(content).next() else {

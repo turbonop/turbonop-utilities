@@ -9,17 +9,17 @@
 
 use std::path::{Path, PathBuf};
 
-use turbonop_elf::ElfFile;
+use turbonop_elf_image::ImageFile;
 use turbonop_unwind::Memory;
 use turbonop_unwind::arm_ehabi::{self, Entry, Exidx, Model};
 use turbonop_unwind::dwarf_cfi::Registers;
 
 /// The image's bytes by virtual address.
-struct Image<'a>(&'a ElfFile<'a>);
+struct Image<'a>(&'a ImageFile<'a>);
 
 impl Memory for Image<'_> {
     fn read(&self, address: u64, buf: &mut [u8]) -> bool {
-        let Some(offset) = self.0.vaddr_to_offset(address) else {
+        let Some(offset) = self.0.address_to_offset(address) else {
             return false;
         };
         let Some(bytes) = usize::try_from(offset)
@@ -110,10 +110,10 @@ fn ours(entry: &Entry) -> String {
 /// Compares one file; returns its entry count.
 fn compare(path: &Path, text: &str) -> usize {
     let data = std::fs::read(path).unwrap();
-    let elf = ElfFile::parse(&data).unwrap();
+    let elf = ImageFile::parse(&data).unwrap();
     let section = elf.section_by_name(b".ARM.exidx").unwrap();
     let exidx = Exidx {
-        data: elf.section_data(&section),
+        data: elf.section_data(section),
         address: section.addr,
         endian: elf.endian(),
     };

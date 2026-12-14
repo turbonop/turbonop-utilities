@@ -9,9 +9,9 @@
 use alloc::string::String;
 use core::fmt::Write as _;
 
-use turbonop_tablegen::Print;
+use turbonop_tablegen::{Instruction, Print};
 
-use crate::{Features, Instruction, Operand, Reg, files};
+use crate::{EncodedInstruction, Features, Operand, Reg, files};
 
 /// The register classes whose operands number Altivec's registers 32 to
 /// 63 (VSX's view), not 0 to 31.
@@ -25,13 +25,18 @@ pub fn reg_name(r: Reg, class: &str) -> String {
     match r.file {
         VS if n >= 32 && !VSX_CLASSES.contains(&class) => alloc::format!("{}", n - 32),
         VSP => alloc::format!("{}", 2 * n),
+        // (`ZERO`, r0 read as 0: written as r0 is.)
+        R if r.n == crate::ZERO => String::from("0"),
         _ if r.is_none() => String::new(),
         _ => alloc::format!("{n}"),
     }
 }
 
 /// The instruction as LLVM's disassembler writes it, at `address`.
-pub fn format(i: &Instruction, address: u64, features: &Features) -> String {
+pub fn format(i: &EncodedInstruction, address: u64, features: &Features) -> String {
+    let mut d = crate::blank();
+    i.decoded_into(&mut d);
+    let i = &d;
     let mut out = String::new();
     if by_hand(&mut out, i, features) {
         return out;
@@ -46,7 +51,7 @@ pub fn format(i: &Instruction, address: u64, features: &Features) -> String {
 /// operand's class), an immediate in decimal.
 fn operand(out: &mut String, i: &Instruction, k: usize) {
     match i.operands().get(k) {
-        Some(Operand::Reg(r)) => out.push_str(&reg_name(*r, crate::class_of(i, k))),
+        Some(Operand::Reg(r)) => out.push_str(&reg_name(*r, crate::class_of_decoded(i, k))),
         Some(Operand::Imm(v)) => {
             let _ = write!(out, "{v}");
         }
@@ -57,7 +62,9 @@ fn operand(out: &mut String, i: &Instruction, k: usize) {
 /// A base register as LLVM writes it: `r0` as 0 (which it reads as).
 fn base(out: &mut String, i: &Instruction, k: usize) {
     match i.operands().get(k) {
-        Some(Operand::Reg(r)) if r.file == files::R && r.n == 0 => out.push('0'),
+        Some(Operand::Reg(r)) if r.file == files::R && (r.n == 0 || r.n == crate::ZERO) => {
+            out.push('0');
+        }
         _ => operand(out, i, k),
     }
 }
@@ -72,7 +79,7 @@ fn print_operand(
 ) {
     match print {
         Print::Branch | Print::AbsBranch => {
-            if let Some(to) = crate::branch_target(i, address, features) {
+            if let Some(to) = crate::branch_target_of(i, address, features) {
                 let _ = write!(out, "{to:#x}");
             }
         }
@@ -102,7 +109,7 @@ fn by_hand(out: &mut String, i: &Instruction, features: &Features) -> bool {
     let imm = |k: usize| i.operands().get(k).and_then(|o| o.imm()).unwrap_or(0);
     let reg = |out: &mut String, k: usize| {
         if let Some(Operand::Reg(r)) = i.operands().get(k) {
-            out.push_str(&reg_name(*r, crate::class_of(i, k)));
+            out.push_str(&reg_name(*r, crate::class_of_decoded(i, k)));
         }
     };
     match i.name() {
@@ -144,7 +151,7 @@ fn by_hand(out: &mut String, i: &Instruction, features: &Features) -> bool {
                 out.push('t');
             }
             out.push(' ');
-            let booke = features.contains("booke");
+            let booke = features.has(crate::feature_ids::BOOKE);
             if booke && th != 0 && th != 16 {
                 let _ = write!(out, "{th}, ");
             }

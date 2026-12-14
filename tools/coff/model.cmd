@@ -1,5 +1,5 @@
 @echo off
-rem Builds turbonop-coff's test objects into testdata\coff\model, from the
+rem Builds turbonop-coff-object's test objects into testdata\coff\model, from the
 rem sources in model\: what each compiler and assembler writes, for the
 rem layouts, string tables, and auxiliary records each one has.
 rem

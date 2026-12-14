@@ -16,12 +16,12 @@ use std::path::{Path, PathBuf};
 use turbonop_core::Endian;
 use turbonop_dwarf::Reader;
 use turbonop_dwarf::cfi::{self, CfaRule, Cfi, CfiKind, Entry, RegisterRule, UnwindRow};
-use turbonop_elf::{Class, ElfFile};
+use turbonop_elf::{Class, Elf, Machine};
 
 /// llvm-dwarfdump's register names.
-fn register(machine: u16, n: u16) -> String {
+fn register(machine: Machine, n: u16) -> String {
     let named = match machine {
-        62 => {
+        Machine::X86_64 => {
             const X64: [&str; 17] = [
                 "RAX", "RDX", "RCX", "RBX", "RSI", "RDI", "RBP", "RSP", "R8", "R9", "R10", "R11",
                 "R12", "R13", "R14", "R15", "RIP",
@@ -33,20 +33,20 @@ fn register(machine: u16, n: u16) -> String {
                     _ => None,
                 })
         }
-        3 => {
+        Machine::I386 => {
             const X86: [&str; 9] = [
                 "EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI", "EIP",
             ];
             X86.get(usize::from(n))
                 .map(std::string::ToString::to_string)
         }
-        183 => match n {
+        Machine::AARCH64 => match n {
             0..=30 => Some(format!("W{n}")),
             31 => Some("WSP".into()),
             64..=95 => Some(format!("B{}", n - 64)),
             _ => None,
         },
-        40 => match n {
+        Machine::ARM => match n {
             0..=12 => Some(format!("R{n}")),
             13 => Some("SP".into()),
             14 => Some("LR".into()),
@@ -60,7 +60,7 @@ fn register(machine: u16, n: u16) -> String {
 }
 
 /// An expression in llvm-dwarfdump's notation.
-fn expression(machine: u16, expr: &[u8], endian: Endian, address_size: u8) -> String {
+fn expression(machine: Machine, expr: &[u8], endian: Endian, address_size: u8) -> String {
     let mut r = Reader::new(expr, 0, endian);
     let mut parts = Vec::new();
     while let Some(op) = r.u8() {
@@ -118,7 +118,7 @@ fn offset(n: i64) -> String {
 }
 
 /// A row as llvm-dwarfdump prints it.
-fn format_row(machine: u16, row: &UnwindRow<'_>, endian: Endian, address_size: u8) -> String {
+fn format_row(machine: Machine, row: &UnwindRow<'_>, endian: Endian, address_size: u8) -> String {
     let mut s = format!("0x{:x}: CFA=", row.address);
     match row.cfa {
         CfaRule::RegisterOffset {
@@ -190,7 +190,7 @@ fn theirs(text: &str) -> Tables {
 /// Ours, for the same file.
 fn ours(path: &Path) -> Tables {
     let data = std::fs::read(path).unwrap();
-    let elf = ElfFile::parse(&data).unwrap();
+    let elf = Elf::parse(&data).unwrap();
     let machine = elf.header().machine;
     let endian = elf.endian();
     let address_size = if elf.class() == Class::Elf64 { 8 } else { 4 };
@@ -203,7 +203,7 @@ fn ours(path: &Path) -> Tables {
             continue;
         };
         let cfi = Cfi {
-            data: elf.section_data(&section),
+            data: elf.section_data(section),
             kind,
             endian,
             address: if kind == CfiKind::EhFrame {

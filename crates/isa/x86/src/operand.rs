@@ -6,7 +6,7 @@ use crate::Register;
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum MemSize {
+pub enum MemorySize {
     /// No size is implied (`lea`, `prefetch`, `fxsave`, ...).
     None,
     /// One byte.
@@ -37,64 +37,64 @@ pub enum MemSize {
     Tile,
 }
 
-impl MemSize {
+impl MemorySize {
     /// Its size in bytes.
     pub const fn bytes(self) -> u16 {
         match self {
-            MemSize::None => 0,
-            MemSize::Byte => 1,
-            MemSize::Word => 2,
-            MemSize::Dword => 4,
-            MemSize::Qword | MemSize::Mmword => 8,
-            MemSize::Oword | MemSize::Xmmword => 16,
-            MemSize::Ymmword => 32,
-            MemSize::Zmmword => 64,
-            MemSize::Tbyte => 10,
-            MemSize::Fword => 6,
-            MemSize::Zword => 64,
-            MemSize::Tile => 0,
+            MemorySize::None => 0,
+            MemorySize::Byte => 1,
+            MemorySize::Word => 2,
+            MemorySize::Dword => 4,
+            MemorySize::Qword | MemorySize::Mmword => 8,
+            MemorySize::Oword | MemorySize::Xmmword => 16,
+            MemorySize::Ymmword => 32,
+            MemorySize::Zmmword => 64,
+            MemorySize::Tbyte => 10,
+            MemorySize::Fword => 6,
+            MemorySize::Zword => 64,
+            MemorySize::Tile => 0,
         }
     }
 
     /// Its name, as Intel syntax writes it (`dword`).
     pub const fn name(self) -> &'static str {
         match self {
-            MemSize::None => "",
-            MemSize::Byte => "byte",
-            MemSize::Word => "word",
-            MemSize::Dword => "dword",
-            MemSize::Qword => "qword",
-            MemSize::Mmword => "mmword",
-            MemSize::Oword => "oword",
-            MemSize::Xmmword => "xmmword",
-            MemSize::Ymmword => "ymmword",
-            MemSize::Zmmword => "zmmword",
-            MemSize::Tbyte => "tbyte",
-            MemSize::Fword => "fword",
-            MemSize::Zword => "zword",
-            MemSize::Tile => "tile",
+            MemorySize::None => "",
+            MemorySize::Byte => "byte",
+            MemorySize::Word => "word",
+            MemorySize::Dword => "dword",
+            MemorySize::Qword => "qword",
+            MemorySize::Mmword => "mmword",
+            MemorySize::Oword => "oword",
+            MemorySize::Xmmword => "xmmword",
+            MemorySize::Ymmword => "ymmword",
+            MemorySize::Zmmword => "zmmword",
+            MemorySize::Tbyte => "tbyte",
+            MemorySize::Fword => "fword",
+            MemorySize::Zword => "zword",
+            MemorySize::Tile => "tile",
         }
     }
 
     /// The conventional name for a size in bytes (8 is `qword`).
     pub const fn from_bytes(bytes: u16) -> Self {
         match bytes {
-            1 => MemSize::Byte,
-            2 => MemSize::Word,
-            4 => MemSize::Dword,
-            6 => MemSize::Fword,
-            8 => MemSize::Qword,
-            10 => MemSize::Tbyte,
-            16 => MemSize::Xmmword,
-            32 => MemSize::Ymmword,
-            64 => MemSize::Zmmword,
-            _ => MemSize::None,
+            1 => MemorySize::Byte,
+            2 => MemorySize::Word,
+            4 => MemorySize::Dword,
+            6 => MemorySize::Fword,
+            8 => MemorySize::Qword,
+            10 => MemorySize::Tbyte,
+            16 => MemorySize::Xmmword,
+            32 => MemorySize::Ymmword,
+            64 => MemorySize::Zmmword,
+            _ => MemorySize::None,
         }
     }
 }
 
 /// A memory operand: `segment:[base + index*scale + disp]`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Memory {
     /// An explicit segment override, if any.
     pub segment: Option<Register>,
@@ -106,11 +106,11 @@ pub struct Memory {
     pub scale: u8,
     /// The displacement, sign-extended (and, for EVEX, already scaled). For
     /// RIP-relative operands this is relative to the next instruction.
-    pub disp: i64,
+    pub displacement: i64,
     /// The encoded displacement width in bytes (0, 1, 2, 4, or 8).
-    pub disp_size: u8,
+    pub displacement_size: u8,
     /// The size of what is accessed.
-    pub size: MemSize,
+    pub size: MemorySize,
     /// The address size in bytes (2, 4, or 8).
     pub address_size: u8,
     /// For an EVEX broadcast, the number of elements (otherwise 0); `size`
@@ -125,12 +125,32 @@ impl Memory {
     /// Whether it is relative to the next instruction.
     #[inline]
     pub fn is_rip_relative(&self) -> bool {
-        self.base.is_some_and(|b| b.class() == crate::RegClass::Ip)
+        self.base
+            .is_some_and(|b| b.class() == crate::RegisterClass::Ip)
+    }
+}
+
+/// A branch's target, relative to the instruction after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Relative {
+    /// What's added to the next instruction's address.
+    pub displacement: i64,
+    /// The target's width in bytes (2, 4, or 8): the sum is truncated to
+    /// it (as the processor does).
+    pub width: u8,
+}
+
+impl Relative {
+    /// The target, for the next instruction at `next`.
+    #[inline]
+    #[allow(clippy::cast_sign_loss)] // Two's complement arithmetic.
+    pub fn target(self, next: u64) -> u64 {
+        crate::decode::truncate(next.wrapping_add(self.displacement as u64), self.width)
     }
 }
 
 /// An immediate value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Immediate {
     /// The value, sign- or zero-extended to `size` bytes as the instruction
     /// defines, and zero above that.
@@ -140,20 +160,23 @@ pub struct Immediate {
 }
 
 /// One decoded operand.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Hash)]
 #[non_exhaustive]
 pub enum Operand {
     /// None.
     #[default]
     None,
     /// A register.
-    Reg(Register),
+    Register(Register),
     /// Memory.
-    Mem(Memory),
+    Memory(Memory),
     /// An immediate.
-    Imm(Immediate),
-    /// A branch target (already resolved to an absolute address).
-    Rel(u64),
+    Immediate(Immediate),
+    /// A direct branch's target, relative to the next instruction:
+    /// [`Relative::target`] resolves it.
+    Relative(Relative),
+    /// A direct branch's absolute target (APX's `jmpabs`).
+    Absolute(u64),
     /// A far pointer immediate.
     Far {
         /// The segment.

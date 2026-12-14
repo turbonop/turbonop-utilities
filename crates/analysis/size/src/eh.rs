@@ -8,10 +8,10 @@
 
 use turbonop_hash::Set as HashSet;
 
+use turbonop_coff::Machine;
 use turbonop_core::Rva;
-use turbonop_pe::PeFile;
-use turbonop_pe::consts::machine;
-use turbonop_pe::exception::{RuntimeFunction, arm_xdata_extent};
+use turbonop_pe_image::ImageFile;
+use turbonop_pe_image::exception::{RuntimeFunction, arm_xdata_extent};
 
 use crate::Size;
 use crate::symbols::{Symbol, SymbolKind};
@@ -68,7 +68,7 @@ pub trait Context {
 }
 
 struct Builder<'a, 'data> {
-    pe: &'a PeFile<'data>,
+    pe: &'a ImageFile<'data>,
     /// The handler whose code is at an address.
     handler: &'a dyn Fn(u64) -> Handler,
     seen: HashSet<u64>,
@@ -323,7 +323,7 @@ impl Builder<'_, '_> {
 }
 
 /// The exception-handling symbols of `pe`.
-pub fn symbols(pe: &PeFile<'_>, context: &(impl Context + Sync)) -> Vec<Symbol> {
+pub fn symbols(pe: &ImageFile<'_>, context: &(impl Context + Sync)) -> Vec<Symbol> {
     scan(pe, &|addr| context.handler(addr)).named(context)
 }
 
@@ -335,15 +335,15 @@ pub struct Scanned {
 }
 
 /// [`symbols`], but for their names: what needs only the handlers.
-pub fn scan(pe: &PeFile<'_>, handler: &dyn Fn(u64) -> Handler) -> Scanned {
-    let arm32 = pe.machine() == machine::ARMNT;
+pub fn scan(pe: &ImageFile<'_>, handler: &dyn Fn(u64) -> Handler) -> Scanned {
+    let arm32 = pe.machine() == Machine::ARMNT;
     let mut b = Builder {
         pe,
         handler,
         seen: HashSet::default(),
         out: Vec::new(),
         targets: Vec::new(),
-        x64_gs_alignment: !matches!(pe.machine(), machine::ARMNT | machine::ARM64),
+        x64_gs_alignment: !matches!(pe.machine(), Machine::ARMNT | Machine::ARM64),
     };
     let entries: Vec<_> = pe
         .runtime_functions()

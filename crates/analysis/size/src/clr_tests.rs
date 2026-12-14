@@ -13,7 +13,7 @@ fn testdata(name: &str) -> Vec<u8> {
 
 fn sample() -> (Vec<u8>, Model, Vec<Symbol>) {
     let data = testdata("Sample.dll");
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let (model, symbols) = model(&image).unwrap();
     (data, model, symbols)
 }
@@ -222,7 +222,7 @@ fn framework_assemblies_are_wholly_attributed() {
     };
     for name in ["System.Private.CoreLib.dll", "System.Linq.dll"] {
         let data = std::fs::read(dir.join(name)).unwrap();
-        let image = Image::parse(&data).unwrap();
+        let image = AnyImage::parse(&data).unwrap();
         let (model, symbols) = model(&image).unwrap();
         assert!(model.compilands.len() > 10, "{name}");
         let cli = CliImage::parse_bytes(&data).unwrap().unwrap();

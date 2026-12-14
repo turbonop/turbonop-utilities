@@ -31,10 +31,6 @@ fn archive(magic: &[u8], members: &[(&str, Vec<u8>)]) -> Vec<u8> {
     out
 }
 
-fn be32(v: u32) -> [u8; 4] {
-    v.to_be_bytes()
-}
-
 #[test]
 fn gnu_archive() {
     // Long names, and a symbol table naming members by header offset.
@@ -47,9 +43,9 @@ fn gnu_archive() {
     let long_at = 8 + 60 + sym_len + (sym_len & 1);
     let a_at = long_at + 60 + long.len() + (long.len() & 1);
     let b_at = a_at + 60 + a.len();
-    let mut symtab = be32(3).to_vec();
+    let mut symtab = u32::to_be_bytes(3).to_vec();
     for o in [a_at, a_at, b_at] {
-        symtab.extend_from_slice(&be32(o as u32));
+        symtab.extend_from_slice(&u32::to_be_bytes(o as u32));
     }
     symtab.extend_from_slice(names);
     let data = archive(
@@ -90,6 +86,19 @@ fn gnu_archive() {
         b"another_long_name.o"
     );
     assert!(ar.member_at_offset(1).is_none());
+    // (Every member read where it is, as a walk of them all finds it; and
+    // the members from one on.)
+    for m in ar.members() {
+        assert_eq!(ar.member_at_offset(m.header_offset), Some(m));
+    }
+    let from: Vec<Vec<u8>> = ar
+        .members_at(a_at as u64)
+        .map(|m| m.name.into_owned())
+        .collect();
+    assert_eq!(
+        from,
+        [&b"a_very_long_object_name.o"[..], b"another_long_name.o"]
+    );
 }
 
 #[test]
@@ -104,9 +113,9 @@ fn microsoft_archive() {
     let long_at = 8 + 60 + first_len + 60 + second_len;
     let one_at = long_at + 60 + long.len() + (long.len() & 1);
     let two_at = one_at + 60 + one.len();
-    let mut first = be32(2).to_vec();
-    first.extend_from_slice(&be32(one_at as u32));
-    first.extend_from_slice(&be32(two_at as u32));
+    let mut first = u32::to_be_bytes(2).to_vec();
+    first.extend_from_slice(&u32::to_be_bytes(one_at as u32));
+    first.extend_from_slice(&u32::to_be_bytes(two_at as u32));
     first.extend_from_slice(b"x\0y\0");
     let mut second = 2u32.to_le_bytes().to_vec();
     second.extend_from_slice(&(one_at as u32).to_le_bytes());
@@ -199,6 +208,42 @@ fn thin_archive() {
     assert_eq!(&*files[1].name, b"b.o");
 }
 
+/// A thin member's file, against the archive's directory (LLVM's
+/// `getFullName` and `append`), as the host has paths.
+#[test]
+fn thin_member_paths() {
+    let p = Archive::thin_member_path;
+    // The archive only a name: the member's name as it is.
+    assert_eq!(p("x.lib", b"a/b.obj"), "a/b.obj");
+    #[cfg(not(windows))]
+    {
+        assert_eq!(p("out/x.a", b"a/b.o"), "out/a/b.o");
+        assert_eq!(p("/x.a", b"b.o"), "/b.o");
+        assert_eq!(p("out//x.a", b"b.o"), "out/b.o");
+        // An absolute name as it is.
+        assert_eq!(p("out/x.a", b"/abs/b.o"), "/abs/b.o");
+        // A backslash is part of a name.
+        assert_eq!(p("out\\x.a", b"b.o"), "b.o");
+    }
+    #[cfg(windows)]
+    {
+        assert_eq!(p("obj\\c\\x.lib", b"c/b.obj"), "obj\\c\\c/b.obj");
+        assert_eq!(p("obj/c/x.lib", b"b.obj"), "obj/c\\b.obj");
+        assert_eq!(p("C:\\x.lib", b"b.obj"), "C:\\b.obj");
+        assert_eq!(p("C:x.lib", b"b.obj"), "C:\\b.obj");
+        assert_eq!(
+            p("\\\\server\\share\\x.lib", b"b.obj"),
+            "\\\\server\\share\\b.obj"
+        );
+        // Absolute names (a drive and a separator, or a share) as they are.
+        assert_eq!(p("obj\\x.lib", b"D:\\abs\\b.obj"), "D:\\abs\\b.obj");
+        assert_eq!(p("obj\\x.lib", b"//s/b.obj"), "//s/b.obj");
+        // Rooted without a drive isn't absolute: joined, no separator added.
+        assert_eq!(p("obj\\x.lib", b"\\b.obj"), "obj\\b.obj");
+        assert_eq!(p("C:\\x.lib", b"\\b.obj"), "C:\\b.obj");
+    }
+}
+
 #[test]
 fn damaged_archives() {
     assert!(Archive::parse(b"not an archive").is_err());
@@ -230,7 +275,10 @@ fn damaged_archives() {
     // Symbol tables that claim too much give no symbols.
     let data = archive(
         MAGIC,
-        &[("/", be32(0xFFFF_FFFF).to_vec()), ("a.o/", vec![0])],
+        &[
+            ("/", u32::to_be_bytes(0xFFFF_FFFF).to_vec()),
+            ("a.o/", vec![0]),
+        ],
     );
     assert!(Archive::parse(&data).unwrap().symbols().is_empty());
     let data = archive(
@@ -243,8 +291,8 @@ fn damaged_archives() {
         MAGIC,
         &[
             ("/", {
-                let mut v = be32(1).to_vec();
-                v.extend_from_slice(&be32(8));
+                let mut v = u32::to_be_bytes(1).to_vec();
+                v.extend_from_slice(&u32::to_be_bytes(8));
                 v.extend_from_slice(b"s\0");
                 v
             }),

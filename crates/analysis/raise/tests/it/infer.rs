@@ -1,0 +1,147 @@
+//! Images raised without their FIXUP streams (raising-images tiers B and
+//! C): references inferred from the image (and its PDB's symbols, in tier
+//! B), unprovable data pinned, lowered back byte for byte, and scored
+//! against tier A's references from the FIXUP stream.
+
+use turbonop_raise::pe::{self, Confidence, Tier};
+
+use super::pe::{IMAGES, THUNK_IMAGES, read};
+
+/// Tiers B and C lower every image to itself.
+#[test]
+fn inferred_images_lower_to_themselves() {
+    for &(image, pdb) in IMAGES.iter().chain(THUNK_IMAGES) {
+        let data = read(image);
+        let pdb_data = read(pdb);
+        let pdb = turbonop_pdb::Pdb::parse(&pdb_data).unwrap();
+        let debug = pe::Debug::read(&pdb).unwrap();
+        for debug in [Some(&debug), None] {
+            let inference = pe::infer(&data, debug).unwrap_or_else(|e| panic!("{image}: {e}"));
+            let tier = inference.tier;
+            assert_eq!(tier, if debug.is_some() { Tier::B } else { Tier::C });
+            let module = pe::raise_inferred(&data, &inference)
+                .unwrap_or_else(|e| panic!("{image} {tier:?}: {e}"));
+            let lowered = pe::lower(&module).unwrap_or_else(|e| panic!("{image} {tier:?}: {e}"));
+            assert!(
+                lowered.image == data,
+                "{image} {tier:?}: lowered differently"
+            );
+        }
+    }
+}
+
+/// Scored against tier A: what tier B calls certain names tier A's place;
+/// no reference of tier A's is missed or named wrong, and none is made up,
+/// on x64 (its thread-locals' `SECREL` operands included) and ARM64 (its
+/// `ADRP` pairs far apart and across blocks, its thread-locals, and its
+/// range-extension thunks, each branch through one naming the thunk's
+/// target as tier A does).
+#[test]
+fn inferred_references_score() {
+    for &(image, pdb) in IMAGES.iter().chain(THUNK_IMAGES) {
+        let data = read(image);
+        let pdb_data = read(pdb);
+        let pdb = turbonop_pdb::Pdb::parse(&pdb_data).unwrap();
+        let debug = pe::Debug::read(&pdb).unwrap();
+        let truth = pe::references(&data, &debug).unwrap();
+        for (tier, debug) in [(Tier::B, Some(&debug)), (Tier::C, None)] {
+            let inference = pe::infer(&data, debug).unwrap();
+            let score = pe::score(&data, &truth, &inference).unwrap();
+            let found: u64 = score.lines.iter().map(|l| l.same + l.same_place).sum();
+            let missed: u64 = score.lines.iter().map(|l| l.missed).sum();
+            let wrong: u64 = score.lines.iter().map(|l| l.wrong).sum();
+            let total = truth.len() as u64;
+            assert!(
+                found * 100 >= total * 89,
+                "{image} {tier:?}: found {found} of {total}"
+            );
+            assert_eq!(missed, 0, "{image} {tier:?}: missed");
+            assert_eq!(wrong, 0, "{image} {tier:?}: wrong");
+            assert!(
+                score.false_positives.is_empty(),
+                "{image} {tier:?}: {:?}",
+                score.false_positives
+            );
+            if tier == Tier::B {
+                assert!(
+                    found * 100 >= total * 97,
+                    "{image} {tier:?}: found {found} of {total}"
+                );
+                for &(confidence, n, right) in &score.by_confidence {
+                    if confidence == Confidence::Certain {
+                        assert_eq!(n, right, "{image}: certain but not tier A's place");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `data` with its `DIR64` fields' values changed by `change`, its base
+/// set to `base` (if given), and its checksum made again (if it had one).
+fn edited(data: &[u8], base: Option<u64>, change: impl Fn(u32, u64) -> u64) -> Vec<u8> {
+    use turbonop_pe_image::{ImageFile, model, relocation::base_relocation_type};
+    let file = ImageFile::parse(data).unwrap();
+    let mut out = data.to_vec();
+    let old_base = file.optional_header().image_base().0;
+    for r in file.base_relocations() {
+        if r.kind != base_relocation_type::DIR64 {
+            continue;
+        }
+        let at = usize::try_from(file.rva_to_offset(r.rva).unwrap()).unwrap();
+        let v = u64::from_le_bytes(out[at..at + 8].try_into().unwrap());
+        out[at..at + 8].copy_from_slice(&change(r.rva.get(), v).to_le_bytes());
+    }
+    let at = model::Image::parse(&out).unwrap().checksum_offset();
+    let optional = at - 64;
+    if let Some(base) = base {
+        assert_eq!(
+            u64::from_le_bytes(out[optional + 24..optional + 32].try_into().unwrap()),
+            old_base
+        );
+        out[optional + 24..optional + 32].copy_from_slice(&base.to_le_bytes());
+    }
+    if out[at..at + 4] != [0; 4] {
+        let sum = model::checksum(&out, at);
+        out[at..at + 4].copy_from_slice(&sum.to_le_bytes());
+    }
+    out
+}
+
+/// Tier C lowers `data` to itself.
+fn lowers_to_itself(data: &[u8], what: &str) {
+    let inference = pe::infer(data, None).unwrap_or_else(|e| panic!("{what}: {e}"));
+    let module = pe::raise_inferred(data, &inference).unwrap_or_else(|e| panic!("{what}: {e}"));
+    let lowered = pe::lower(&module).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert!(lowered.image == data, "{what}: lowered differently");
+}
+
+/// An image based above 2^63 (a kernel's), and absolute values outside the
+/// image that the loader relocates all the same (a far pointer's selector
+/// above a 32-bit offset; a value a program offsets by a constant), raise
+/// in tier C and lower to themselves.
+#[test]
+fn odd_absolute_values_lower_to_themselves() {
+    let data = read("fixup/fixup-x64.exe");
+    let file = turbonop_pe_image::ImageFile::parse(&data).unwrap();
+    let base = file.optional_header().image_base().0;
+    let kernel = 0xFFFF_F800_0000_0000u64;
+    let rebased = edited(&data, Some(kernel), |_, v| v - base + kernel);
+    lowers_to_itself(&rebased, "rebased above 2^63");
+    let sites: Vec<u32> = file
+        .base_relocations()
+        .filter(|r| r.kind == turbonop_pe_image::relocation::base_relocation_type::DIR64)
+        .map(|r| r.rva.get())
+        .collect();
+    let (far, offset) = (sites[0], sites[sites.len() / 2]);
+    let odd = edited(&data, None, |rva, v| {
+        if rva == far {
+            v + 0x33_0000_0000
+        } else if rva == offset {
+            v.wrapping_add(0x5050_5050_5050_5050)
+        } else {
+            v
+        }
+    });
+    lowers_to_itself(&odd, "values outside the image");
+}

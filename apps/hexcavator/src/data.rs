@@ -73,7 +73,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     })
 }
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let o = match parse(args) {
         Ok(o) => o,
         Err(e) => {
@@ -84,7 +84,7 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match report(&o) {
+    match report(&o, slice) {
         Ok(text) => crate::out::print(text.as_bytes()),
         Err(e) => {
             ereport!("hexcavator data: {e}");
@@ -93,8 +93,8 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 }
 
-fn report(o: &Options) -> Result<String, String> {
-    let opened = turbonop_program::Opened::open(&o.image, o.pdb.as_deref())?;
+fn report(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
+    let opened = turbonop_program::Opened::open_with(&o.image, o.pdb.as_deref(), slice)?;
     let program = opened.program()?;
     let d = program.datum(&o.name, o.max)?;
     let names = program.address_names()?;

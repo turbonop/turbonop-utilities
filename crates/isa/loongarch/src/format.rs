@@ -7,7 +7,7 @@
 use alloc::string::String;
 use core::fmt::Write as _;
 
-use crate::{F, FCC, FCSR, Features, Instruction, Operand, R, Reg, SCR, VR, XR};
+use crate::{EncodedInstruction, F, FCC, FCSR, Features, Operand, R, Reg, SCR, VR, XR};
 
 /// The integer registers' ABI names (`$r21` has none).
 const R_NAMES: [&str; 32] = [
@@ -39,10 +39,13 @@ pub fn reg_name(r: Reg) -> String {
 /// The instruction as LLVM's disassembler writes it. (`address` is
 /// unused, branches being written as offsets; it's for a like signature
 /// with the other instruction sets'.)
-pub fn format(i: &Instruction, address: u64, features: &Features) -> String {
+pub fn format(i: &EncodedInstruction, address: u64, features: &Features) -> String {
     let _ = address;
+    let mut d = crate::blank();
+    i.decoded_into(&mut d);
+    let i = d;
     let mut out = String::new();
-    turbonop_tablegen::write(&mut out, i, &features.0, |out, op, _, _| {
+    turbonop_tablegen::write(&mut out, &i, &features.0, |out, op, _, _| {
         // (Every LoongArch operand prints as itself: registers by name,
         // immediates and branch offsets in hex.)
         let Some(&o) = i.operands().get(op) else {

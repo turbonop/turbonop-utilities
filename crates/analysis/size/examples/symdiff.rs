@@ -9,14 +9,14 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use turbonop_debuginfo::DebugInfo;
-use turbonop_image::Image;
+use turbonop_image::AnyImage;
 use turbonop_size::{pe, symbols};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let image_map = turbonop_mmap::Mmap::open(std::path::Path::new(&args[0])).expect("image");
     let pdb_map = turbonop_mmap::Mmap::open(std::path::Path::new(&args[1])).expect("pdb");
-    let image = Image::parse(&image_map).expect("parse image");
+    let image = AnyImage::parse(&image_map).expect("parse image");
     let debug = DebugInfo::parse(&pdb_map).expect("parse pdb");
     // TURBONOP_PROBE=<hex address>: show the debug symbols there.
     if let Ok(probe) = std::env::var("TURBONOP_PROBE") {

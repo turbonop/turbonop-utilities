@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use rustc_hash::FxHashMap;
 
 use turbonop_debuginfo::DebugInfo;
-use turbonop_image::Image;
+use turbonop_image::{AnyImage, CodeId, ImageView};
 use turbonop_mmap::Mmap;
 use turbonop_symbolize::{FunctionTable, SymbolPath};
 use turbonop_trace::{ImageIx, Trace};
@@ -132,7 +132,7 @@ impl DebugSymbolizer {
     fn table_of_file(&self, img: &turbonop_trace::Image) -> Option<FunctionTable> {
         // (The trace names the path: only a local regular file is opened.)
         let map = Mmap::open_named(Path::new(&img.path)).ok()?;
-        let image = Image::parse(&map).ok()?;
+        let image = AnyImage::parse(&map).ok()?;
         if !is_same_image(&image, img) {
             return None;
         }
@@ -326,19 +326,20 @@ impl DebugSymbolizer {
 /// Whether `image` (a file) is the image the trace saw: of its size in
 /// memory, with its timestamp and checksum (a PE image's), and its debug
 /// identity, where the trace records them.
-fn is_same_image(image: &Image<'_>, seen: &turbonop_trace::Image) -> bool {
-    if let Some(pe) = image.pe()
-        && let Some(h) = pe.optional_header()
+fn is_same_image(image: &AnyImage<'_>, seen: &turbonop_trace::Image) -> bool {
+    if let Some(CodeId::Pe {
+        time_date_stamp,
+        size_of_image,
+        check_sum,
+    }) = image.code_id()
     {
-        if seen.size != 0 && u64::from(h.size_of_image()) != seen.size {
+        if seen.size != 0 && u64::from(size_of_image) != seen.size {
             return false;
         }
-        if seen.time_date_stamp != 0
-            && pe.file_header().time_date_stamp.get() != seen.time_date_stamp
-        {
+        if seen.time_date_stamp != 0 && time_date_stamp != seen.time_date_stamp {
             return false;
         }
-        if seen.checksum != 0 && h.check_sum() != seen.checksum {
+        if seen.checksum != 0 && check_sum != seen.checksum {
             return false;
         }
     }

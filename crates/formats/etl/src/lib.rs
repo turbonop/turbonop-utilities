@@ -14,6 +14,27 @@
 //! structure definitions (`evntrace.h`, `evntcons.h`) and is tested against
 //! what Windows' own `ProcessTrace` reports for the same files (see
 //! `tools/etwdump`).
+//!
+//! # Evidence
+//!
+//! Covers the container: buffers, every kind of record header, the
+//! logfile header, compressed buffers, and the merge by timestamp. Leaves
+//! out: decoding events' payloads (by manifest or by kernel event:
+//! `turbonop-etw`'s and `turbonop-trace`'s), and writing ETL files.
+//!
+//! Its oracle, `ProcessTrace`, is checked by hand (private: the machine's
+//! own traces): `examples/etldump.rs` prints a trace's events in the line
+//! format of tools/etwdump (`ProcessTrace`'s), to compare. In CI, no real
+//! trace: `tests/read.rs` reads traces built by the tests' writer (every
+//! record kind, 32- and 64-bit logfile headers, the merge and its ties,
+//! compressed buffers, malformed and truncated input:
+//! `every_record_kind`, `merges_processors_by_timestamp`,
+//! `compressed_buffers`, `truncated_anywhere`, `corrupted_anywhere`), and
+//! `testdata_is_current` keeps testdata/etl's synthetic traces those
+//! traces; the unit tests check the LZ77 decompressor against MS-XCA's
+//! examples (`spec_examples`). Damage: the `etl` and `etl-import` fuzz
+//! targets, their fixed findings replayed by apps/fuzz's `regressions`
+//! test (CI).
 
 #[cfg(test)]
 use turbonop_global_alloc as _;

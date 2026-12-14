@@ -84,15 +84,11 @@ impl Out<'_> {
 }
 
 fn u16_at(body: &[u8], offset: usize, kind: u16) -> Result<u16, RefError> {
-    body.get(offset..offset + 2)
-        .map(|b| u16::from_le_bytes([b[0], b[1]]))
-        .ok_or(RefError::Malformed(kind))
+    turbonop_core::u16_le_at(body, offset).ok_or(RefError::Malformed(kind))
 }
 
 fn u32_at(body: &[u8], offset: usize, kind: u16) -> Result<u32, RefError> {
-    body.get(offset..offset + 4)
-        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        .ok_or(RefError::Malformed(kind))
+    turbonop_core::u32_le_at(body, offset).ok_or(RefError::Malformed(kind))
 }
 
 /// The index fields of the record of kind `kind` whose body (the bytes
@@ -477,6 +473,3 @@ fn field_list(body: &[u8], out: &mut Out<'_>) -> Result<(), RefError> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

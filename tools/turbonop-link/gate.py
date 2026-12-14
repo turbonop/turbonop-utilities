@@ -2,11 +2,16 @@
 before and the one after, over the workloads of docs/turbonop-link-architecture.md.
 
     python -I gate.py <workloads.json> identity <before.exe> <after.exe> [workload ...]
+    python -I gate.py <workloads.json> like <link.exe> <after.exe> [workload ...]
     python -I gate.py <workloads.json> performance <before.exe> <after.exe> [workload ...]
                       [--pairs N] [--record results.jsonl]
 
 `identity`: both write the same bytes (image, PDB, map, import library) and
 say the same, on each workload, and at 1, 3, and all threads.
+
+`like`: the second's image has the same bytes as the first's, link.exe (run where
+it is), on each small workload. (Not the PDB, the map or the messages, which are
+ours; nor the image's record of its PDB's age.)
 
 `performance`: paired links, interleaved, each linker in either directory for
 half of them. A measure worse by more than one standard error is measured again
@@ -180,6 +185,30 @@ def identity(given, before, after, work, environment):
     return differing
 
 
+def like(given, reference, after, work, environment):
+    """Where the linker's image differs from link.exe's, if it does."""
+    images = []
+    for exe in (reference, after):
+        home = empty(os.path.join(work, "like"))
+        # (link.exe's own files are beside it.)
+        linker = exe if exe == reference else place_linker(exe, home)
+        Workload(given, linker, home, environment).link()
+        with open(os.path.join(home, "out", given["image"]), "rb") as f:
+            images.append(without_age(f.read()))
+    a, b = images
+    if len(a) != len(b):
+        return [f"its size: {len(b)} bytes, {len(a)} link.exe's"]
+    at = [i for i, (x, y) in enumerate(zip(a, b)) if x != y]
+    return [f"{len(at)} bytes, the first at {at[0]:#x}"] if at else []
+
+
+def without_age(image):
+    """An image's bytes, its PDB's age blanked: link.exe counts its writes to
+    the PDB, which with code generation are several."""
+    at = image.find(b"RSDS")
+    return image if at < 0 else image[:at + 20] + bytes(4) + image[at + 24:]
+
+
 def pairs(given, before, after, work, environment, count, show):
     """Paired links: each measure's values for each linker."""
     repeat = given.get("repeat", 1)
@@ -256,7 +285,7 @@ def performance(given, before, after, work, environment, count):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("workloads")
-    parser.add_argument("gate", choices=("identity", "performance"))
+    parser.add_argument("gate", choices=("identity", "like", "performance"))
     parser.add_argument("before")
     parser.add_argument("after")
     parser.add_argument("only", nargs="*")
@@ -287,6 +316,11 @@ def main():
         try:
             if given.gate == "identity":
                 differing = identity(w, given.before, given.after, work, environment)
+                passed = not differing
+                for d in differing:
+                    print(f"    differs: {d}")
+            elif given.gate == "like":
+                differing = like(w, given.before, given.after, work, environment)
                 passed = not differing
                 for d in differing:
                     print(f"    differs: {d}")

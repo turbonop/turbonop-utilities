@@ -651,6 +651,8 @@ pub struct Config {
     pub ts_aware: Option<bool>,
     /// `/APPCONTAINER`.
     pub app_container: bool,
+    /// `/HOTPATCHCOMPATIBLE`.
+    pub hot_patch_compatible: bool,
     /// `/CETCOMPAT`.
     pub cet_compat: bool,
     /// `/CETCOMPATSTRICT`.
@@ -715,6 +717,9 @@ pub struct Config {
     pub exports: Vec<Export>,
     /// `/DEF`.
     pub def: Option<PathBuf>,
+    /// Its bytes, as the link read them: what the export object says of it
+    /// is their hash.
+    pub def_contents: Option<Vec<u8>>,
     /// The `.def` file's `LIBRARY` name: the DLL's name in its export
     /// directory (else the output's file name).
     pub library_name: Option<String>,
@@ -723,6 +728,9 @@ pub struct Config {
     pub def_directives: Option<String>,
     /// `/IMPLIB`.
     pub implib: Option<PathBuf>,
+    /// Whether `implib` is the link's own choice, not `/IMPLIB`'s: an `/OUT`
+    /// directive, read later, then names the import library.
+    pub implib_inferred: bool,
     /// `/NOIMPLIB`.
     pub no_implib: bool,
     /// `/NOEXP`.
@@ -926,6 +934,7 @@ impl Default for Config {
             large_address_aware: None,
             ts_aware: None,
             app_container: false,
+            hot_patch_compatible: false,
             cet_compat: false,
             cet_compat_strict: false,
             cet_dynamic_apis_in_proc: false,
@@ -956,8 +965,10 @@ impl Default for Config {
             exports: Vec::new(),
             def: None,
             library_name: None,
+            def_contents: None,
             def_directives: None,
             implib: None,
+            implib_inferred: false,
             no_implib: false,
             no_exp: false,
             opt_ref: None,
@@ -1169,15 +1180,16 @@ impl Config {
             .unwrap_or_else(|| out.with_extension("ilk"))
     }
 
-    /// The extended DLL characteristics the CET options give (the debug
+    /// The extended DLL characteristics the options give (the debug
     /// directory's `IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS` entry, if not
     /// 0): CET compatible (1), strict (2), context IP validation relaxed
-    /// (4), dynamic APIs allowed in process (8).
+    /// (4), dynamic APIs allowed in process (8); hot patch compatible (0x80).
     pub fn ex_dll_characteristics(&self) -> u32 {
         u32::from(self.cet_compat)
             | u32::from(self.cet_compat_strict) << 1
             | u32::from(self.cet_ip_validation_relaxed) << 2
             | u32::from(self.cet_dynamic_apis_in_proc) << 3
+            | u32::from(self.hot_patch_compatible) << 7
     }
 
     /// Whether `/WX` makes warning `code` an error: `/WX` alone, or
@@ -2263,6 +2275,7 @@ pub(crate) fn apply(
             None => bad(d),
         },
         "appcontainer" => flag!(c.app_container),
+        "hotpatchcompatible" => flag!(c.hot_patch_compatible),
         "cetcompat" => flag!(c.cet_compat),
         "cetcompatstrict" => flag!(c.cet_compat_strict),
         "cetdynamicapisinproc" => flag!(c.cet_dynamic_apis_in_proc),

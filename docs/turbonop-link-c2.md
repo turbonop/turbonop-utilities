@@ -109,17 +109,27 @@ All [obs], from `/VERBOSE` and the probe, for the test programs above:
   then `Generating code`, `Finished generating code`, then one more
   `Searching libraries` round (for the generated code's references)
   before pass 2.
-- **The generated object's code is first; its data is where it joined.**
-  Pass 2's module list starts with `* CIL library *(* CIL module *)`,
-  and its code (with its unwind data, `.xdata` and `.pdata`, and what is
-  associative to code) is laid out before every native object's, even
-  with a native object first on the command line. Its other sections
-  (`.rdata`, `.data`, `.data$r`, `.bss`, C++ throw information in
+- **The generated object's COMDAT code is first; the rest is where it
+  joined.** Pass 2's module list starts with
+  `* CIL library *(* CIL module *)`, and its functions in COMDATs
+  (`/O1`'s, `/O2`'s and `/Gy`'s, with their unwind data, `.xdata` and
+  `.pdata`, and what is associative to code) are laid out before every
+  native object's, even with a native object first on the command line.
+  Its code in no COMDAT (`/Od`'s) and its other sections (`.rdata`, `.data`, `.data$r`, `.bss`, C++ throw information in
   `.xdata$x`...) go where it joined the link: after every file loaded
   before code generation, before those loaded after (`fltused.obj` when
   only the generated code uses floating point). The load configuration
   (`_load_config_used`) is looked for only after code generation, so
   `loadcfg.obj` comes after the generated data [obs: maps].
+- **The PDB has a module for each `/GL` object**, named as a native
+  object's, where the generated object joined the link, in the order the
+  `/GL` objects loaded (one with no code too): its functions'
+  contributions and symbols, its own source files and types. The back end
+  writes each one's `.debug$S` and `.debug$T` as sections of their own, and
+  says for each symbol record which object it is from; a section is its
+  section symbol's. What no one object gave (`.data`, `.rdata`, `.bss`,
+  which the back end puts together) is the module `* CIL *`'s, after every
+  object's and before the `Import:` modules.
 - **`-ThrowingNew`** is passed when a loaded object has the
   `/THROWINGNEW` directive, as the CRT's `operator new`
   (`new_scalar.obj`) has: any program using the CRT's `new`, `new[]` or

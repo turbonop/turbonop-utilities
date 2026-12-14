@@ -336,9 +336,9 @@ impl Image<'_> {
         // definition came from (as link.exe names it), else its file's.
         let symbol_origin = |f: u32, k: Option<usize>| {
             if r.files[f as usize].name == crate::resolve::LTCG_FILE
-                && let Some(Some((name, library))) = k.and_then(|k| r.ltcg_origins.get(k))
+                && let Some(object) = k.and_then(|k| r.gl_object(k))
             {
-                return origin(name, *library);
+                return origin(&object.name, object.library.is_some());
             }
             file_origin(f)
         };
@@ -895,9 +895,9 @@ impl Image<'_> {
             }
             r.files.get(f as usize).map_or((2, &[][..]), |file| {
                 if file.name == crate::resolve::LTCG_FILE
-                    && let Some(Some((name, library))) = r.ltcg_origins.get(k as usize)
+                    && let Some(object) = r.gl_object(k as usize)
                 {
-                    return (u8::from(*library), name.as_bytes());
+                    return (u8::from(object.library.is_some()), object.name.as_bytes());
                 }
                 (u8::from(file.library.is_some()), file.name.as_bytes())
             })

@@ -110,7 +110,7 @@ impl Ltcg for Host {
         let defs = (0..object.publics.len())
             .filter(|&i| is_definition(object.publics[i].kind))
             .collect();
-        let bytes = leak(stand_in(&object));
+        let bytes = leak(stand_in(&object).ok_or_else(too_big)?);
         self.opened.push(Opened {
             place,
             object,
@@ -795,8 +795,8 @@ fn lists(opened: &[Opened], link: &LtcgView<'_>) -> (Vec<u64>, Vec<u64>, Vec<u64
 /// resolution: its directives, each definition in a section of its own (a
 /// COMDAT as the IL's is), each reference undefined. (A `/bigobj` object's
 /// form, whose section numbers are 32 bits: one object's definitions can be
-/// more than 16 bits number.)
-pub fn stand_in(object: &crate::c2::IlObject) -> Vec<u8> {
+/// more than 16 bits number.) `None` if it would be larger than 4 GB.
+pub fn stand_in(object: &crate::c2::IlObject) -> Option<Vec<u8>> {
     let defs: Vec<&crate::c2::Public> = object
         .publics
         .iter()
@@ -810,7 +810,8 @@ pub fn stand_in(object: &crate::c2::IlObject) -> Vec<u8> {
         if n.len() <= 8 {
             r[..n.len()].copy_from_slice(n);
         } else {
-            let off = u32::try_from(strings.len()).unwrap_or(0);
+            // (Past 4 GB: refused at the end.)
+            let off = u32::try_from(strings.len()).unwrap_or(u32::MAX);
             r[4..].copy_from_slice(&off.to_le_bytes());
             strings.extend_from_slice(n);
             strings.push(0);
@@ -842,8 +843,8 @@ pub fn stand_in(object: &crate::c2::IlObject) -> Vec<u8> {
     };
     header(
         b".drectve",
-        u32::try_from(object.directives.len()).unwrap_or(0),
-        u32::try_from(headers_size).unwrap_or(0),
+        u32::try_from(object.directives.len()).ok()?,
+        u32::try_from(headers_size).ok()?,
         0x0010_0A00,
         &mut headers,
     );
@@ -864,7 +865,13 @@ pub fn stand_in(object: &crate::c2::IlObject) -> Vec<u8> {
                 &mut symbols,
             );
             let mut aux = [0u8; SYMBOL];
-            aux[14] = if selection == 0 { 2 } else { selection };
+            // (No selection, or an associative section's, which names
+            // another section that the stand-in hasn't: any copy.)
+            aux[14] = if matches!(selection, 0 | 5) {
+                2
+            } else {
+                selection
+            };
             symbols.extend_from_slice(&aux);
         }
         put(name8(&d.name, &mut strings), section, 2, 0, &mut symbols);
@@ -872,7 +879,7 @@ pub fn stand_in(object: &crate::c2::IlObject) -> Vec<u8> {
     for r in &refs {
         put(name8(&r.name, &mut strings), 0, 2, 0, &mut symbols);
     }
-    let total = u32::try_from(strings.len()).unwrap_or(0);
+    let total = u32::try_from(strings.len()).ok()?;
     strings[..4].copy_from_slice(&total.to_le_bytes());
     // ANON_OBJECT_HEADER_BIGOBJ: Sig1 0, Sig2 0xFFFF, Version 2, Machine,
     // TimeDateStamp, ClassID, SizeOfData, Flags, MetaDataSize,
@@ -887,14 +894,14 @@ pub fn stand_in(object: &crate::c2::IlObject) -> Vec<u8> {
     o.extend_from_slice(&turbonop_coff::BIGOBJ_CLASS_ID);
     o.extend_from_slice(&[0u8; 16]);
     for v in [nsec, symbols_at, symbols.len() / SYMBOL] {
-        o.extend_from_slice(&crate::n32(v).to_le_bytes());
+        o.extend_from_slice(&u32::try_from(v).ok()?.to_le_bytes());
     }
     debug_assert_eq!(o.len(), HEADER);
     o.extend_from_slice(&headers);
     o.extend_from_slice(&object.directives);
     o.extend_from_slice(&symbols);
     o.extend_from_slice(&strings);
-    o
+    Some(o)
 }
 
 #[cfg(test)]
@@ -921,14 +928,18 @@ mod tests {
         for n in [3usize, 40_000, 70_000] {
             let mut publics = vec![public("reference".to_owned(), 1, None)];
             publics.extend((0..n).map(|i| {
-                let comdat = (i % 2 == 1).then_some(2);
+                // (Any; and associative, whose other section isn't here.)
+                let comdat = (i % 2 == 1).then_some(if i % 4 == 1 { 2 } else { 5 });
                 public(format!("definition{i}"), 2, comdat)
             }));
-            let bytes = leak(stand_in(&IlObject {
-                publics,
-                directives: b"/INCLUDE:x".to_vec(),
-                token: 0,
-            }));
+            let bytes = leak(
+                stand_in(&IlObject {
+                    publics,
+                    directives: b"/INCLUDE:x".to_vec(),
+                    token: 0,
+                })
+                .unwrap(),
+            );
             let object = Object::parse(bytes).expect("an object");
             assert_eq!(object.sections.len(), 1 + n);
             assert_eq!(object.directives.len(), 1);

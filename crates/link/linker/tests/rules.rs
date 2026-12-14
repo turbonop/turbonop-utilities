@@ -4433,7 +4433,7 @@ odd 0x180001000
 /// of type 20 (`EX_DLLCHARACTERISTICS`), last, its 4 bytes after the other
 /// debug data: `/CETCOMPAT` 1, `/CETCOMPATSTRICT` 2,
 /// `/CETIPVALIDATIONRELAXED` 4, `/CETDYNAMICAPISINPROC` 8 (`:NO` clears
-/// one); no entry when none is set.
+/// one); no entry when none is set. `/HOTPATCHCOMPATIBLE`'s is 0x80.
 #[test]
 fn cet_options_are_extended_dll_characteristics() {
     let dir = scratch("cet");
@@ -4474,6 +4474,22 @@ fn cet_options_are_extended_dll_characteristics() {
         [(13, 0), (16, 0), (20, 2)]
     );
     assert_eq!(entries(&["/CETDYNAMICAPISINPROC:NO"]), [(13, 0), (16, 0)]);
+    assert_eq!(
+        entries(&["/CETCOMPAT", "/HOTPATCHCOMPATIBLE", "/FUNCTIONPADMIN"]),
+        [(13, 0), (16, 0), (20, 0x81)]
+    );
+    // (Without room for a patch: refused, before what is unresolved is
+    // said; an object's directive asks for it, too.)
+    let directive = with_directives("g", " /hotpatchcompatible");
+    std::fs::write(dir.join("two.obj"), directive).unwrap();
+    for more in [&["/HOTPATCHCOMPATIBLE", "/INCLUDE:nope"][..], &["two.obj"]] {
+        let base = ["/NODEFAULTLIB", "/DLL", "/NOENTRY", "one.obj"];
+        let words = [&base[..], more].concat();
+        let words: Vec<String> = words.into_iter().map(str::to_owned).collect();
+        let outcome = link_outcome(&dir, &words);
+        let codes: Vec<u32> = outcome.diagnostics.iter().map(|d| d.code).collect();
+        assert_eq!((codes, outcome.written), (vec![1367], false));
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4987,6 +5003,104 @@ fn a_precompiled_headers_object_is_needed() {
             ]
         );
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two precompiled headers of one signature are told apart by the names
+/// their objects were compiled to, in any case, wherever they are in the
+/// link; objects that name neither lose their types (LNK4206).
+#[test]
+fn precompiled_headers_of_one_signature_are_told_apart() {
+    const SIGNATURE: u32 = 7;
+    let dir = scratch("precompiled-signature");
+    let debug = |name: &'static str, data: Vec<u8>| Section {
+        name,
+        characteristics: 0x4210_0040,
+        data,
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    let record = |kind: u16, body: &[u8]| {
+        let mut body = body.to_vec();
+        while !(body.len() + 4).is_multiple_of(4) {
+            body.push(0);
+        }
+        let len = u16::try_from(body.len() + 2).unwrap();
+        [&len.to_le_bytes()[..], &kind.to_le_bytes(), &body].concat()
+    };
+    // (A header's object, compiled to `name`: `pointers` LF_POINTERs to
+    // int, each with other attributes, and its LF_ENDPRECOMP.)
+    let header = |name: &str, pointers: u32| {
+        let mut types = 4u32.to_le_bytes().to_vec();
+        for i in 0..pointers {
+            let attributes = 0x0001_000C | i << 8;
+            let body = [0x74u32.to_le_bytes(), attributes.to_le_bytes()].concat();
+            types.extend(record(0x1002, &body));
+        }
+        types.extend(record(0x0014, &SIGNATURE.to_le_bytes()));
+        // (S_OBJNAME, in a subsection of symbols.)
+        let objname = [&SIGNATURE.to_le_bytes()[..], name.as_bytes(), b"\0"].concat();
+        let objname = record(0x1101, &objname);
+        let mut symbols = 4u32.to_le_bytes().to_vec();
+        symbols.extend(0xF1u32.to_le_bytes());
+        symbols.extend(u32::try_from(objname.len()).unwrap().to_le_bytes());
+        symbols.extend(objname);
+        let sections = [debug(".debug$S", symbols), debug(".debug$P", types)];
+        coff(&sections, &[])
+    };
+    // (An object that uses `count` records of the header of `name`.)
+    let user = |function: &'static str, name: &str, count: u32| {
+        let mut body = Vec::new();
+        for v in [0x1000, count, SIGNATURE] {
+            body.extend(v.to_le_bytes());
+        }
+        body.extend(name.as_bytes());
+        body.push(0);
+        let types = [4u32.to_le_bytes().to_vec(), record(0x1509, &body)].concat();
+        coff(
+            &[code(&[0xC3], &[], false), debug(".debug$T", types)],
+            &[Symbol(function, 0, 1, 0x20, 2)],
+        )
+    };
+    let objects = [
+        ("few.obj", header("c:\\x\\few.obj", 1)),
+        ("many.obj", header("c:\\x\\many.obj", 4)),
+        ("a.obj", user("start", "c:\\x\\FEW.obj", 2)),
+        ("b.obj", user("b", "C:\\x\\many.obj", 5)),
+        ("c.obj", user("c", "c:\\x\\neither.obj", 1)),
+    ];
+    write_all(&dir, &objects);
+    let link = |objects: &[&str]| -> Vec<(u32, Option<String>)> {
+        let mut words: Vec<String> = [
+            "/NODEFAULTLIB",
+            "/ENTRY:start",
+            "/SUBSYSTEM:CONSOLE",
+            "/DEBUG",
+        ]
+        .map(str::to_owned)
+        .into();
+        words.push(format!("/OUT:{}", dir.join("out.exe").display()));
+        words.extend(objects.iter().map(|&o| o.to_owned()));
+        let outcome = link_outcome(&dir, &words);
+        assert!(outcome.written);
+        (outcome.diagnostics.iter())
+            .map(|d| (d.code, d.source.clone()))
+            .collect()
+    };
+    // (With the other's records, `b.obj` would have too few.)
+    for order in [
+        ["few.obj", "many.obj", "a.obj", "b.obj"],
+        ["many.obj", "few.obj", "b.obj", "a.obj"],
+        ["a.obj", "b.obj", "many.obj", "few.obj"],
+    ] {
+        assert_eq!(link(&order), [], "{order:?}");
+    }
+    assert_eq!(
+        link(&["a.obj", "c.obj", "few.obj", "many.obj"]),
+        [(4206, Some("c.obj".to_owned()))]
+    );
+    // (The only one of its signature is the one, whatever its name.)
+    assert_eq!(link(&["a.obj", "c.obj", "few.obj"]), []);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -13001,11 +13115,34 @@ fn damaged_debug_information_is_said() {
     assert!(said.len() == 1 && said[0].contains("LNK4209"), "{said:?}");
     assert!(typedefs.is_empty(), "{typedefs:?}");
     let end = [2, 0, 6, 0];
-    let (said, _) = link("scopes", vec![symbols(&[&end])]);
+    // (With many types, still being written into the PDB when the link
+    // ends: its temporary file is gone all the same.)
+    let pointers = |n: u32| {
+        (0..n).flat_map(|i| {
+            let to = if i == 0 { 0x74 } else { 0x1000 + i - 1 };
+            [0x1002_000A, to, 0x0001_000C]
+                .map(u32::to_le_bytes)
+                .concat()
+        })
+    };
+    let mut types = symbols(&[]);
+    types.name = ".debug$T";
+    types.data = 4u32
+        .to_le_bytes()
+        .into_iter()
+        .chain(pointers(200_000))
+        .collect();
+    let (said, _) = link("scopes", vec![types, symbols(&[&end])]);
     assert!(
         said.len() == 1 && said[0].starts_with("scopes.obj : fatal error LNK1103: "),
         "{said:?}"
     );
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.contains("tmp"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -13049,6 +13186,78 @@ fn very_long_names_are_said() {
         let lines = output_lines(&dir, &[&words[..], &[&file]].concat());
         let codes: Vec<&str> = lines.iter().filter_map(|l| l.split(": ").nth(1)).collect();
         assert_eq!(codes, too_long, "{section}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Inputs and options that can't be used, each with link.exe's code for it
+/// and what it is about: the link ends there, but for LNK4286, a warning
+/// (an import, by data, of a symbol that is in the image).
+#[test]
+fn what_cannot_be_used_is_said_with_its_code() {
+    let dir = scratch("cannot-be-used");
+    // (`.long`, named as a long name is, without a string table.)
+    let unnamed = Section {
+        name: "/4",
+        characteristics: 0x4000_0040,
+        data: vec![0; 4],
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    let importing = Section {
+        name: ".rdata",
+        characteristics: 0x4000_0040,
+        data: vec![0; 8],
+        // (`ADDR64` to `__imp_f`, the first symbol after the section's.)
+        relocations: vec![(0, 2, 1)],
+        comdat: None,
+    };
+    write_all(
+        &dir,
+        &[
+            ("f.obj", defining("f")),
+            ("value.obj", with_directives("g", " /SUBSYSTEM:bogus")),
+            ("missing.obj", with_directives("g", " /OUT")),
+            ("long.obj", coff(&[unnamed], &[])),
+            (
+                "import.obj",
+                coff(&[importing], &[Symbol("__imp_f", 0, 0, 0, 2)]),
+            ),
+            // (A .res file's first, empty, resource; then one without a
+            // header.)
+            (
+                "bad.res",
+                [
+                    &[0, 0, 0, 0, 32, 0, 0, 0][..],
+                    &[0xFF, 0xFF, 0, 0, 0xFF, 0xFF, 0, 0],
+                    &[0; 32],
+                ]
+                .concat(),
+            ),
+            ("bad.manifest", b"not a manifest".to_vec()),
+        ],
+    );
+    let manifest = format!("/MANIFESTINPUT:{}", input(&dir, "bad.manifest"));
+    // (mt.exe, which merges manifests: not there, or failing.)
+    let mt = std::process::Command::new("mt.exe").output().is_ok();
+    let merge = if mt { 1327 } else { 1158 };
+    let cases: [(&[&str], u32, bool); 7] = [
+        (&["f.obj", "value.obj"], 1117, false),
+        (&["f.obj", "missing.obj"], 1146, false),
+        (&["f.obj", "long.obj"], 1328, false),
+        (&["f.obj", "bad.res"], 1123, false),
+        (&["f.obj", "/WHOLEARCHIVE:none"], 1356, false),
+        (&["f.obj", "/MANIFEST:EMBED", &manifest], merge, false),
+        (&["f.obj", "import.obj", "/OPT:NOREF"], 4286, true),
+    ];
+    for (words, code, written) in cases {
+        let out = format!("/OUT:{}", input(&dir, "out.dll"));
+        let base = ["/NODEFAULTLIB", "/DLL", "/NOENTRY", &out];
+        let words: Vec<String> = (base.iter().chain(words)).map(|&w| w.to_owned()).collect();
+        let outcome = link_outcome(&dir, &words);
+        let codes: Vec<u32> = outcome.diagnostics.iter().map(|d| d.code).collect();
+        assert_eq!(codes, [code], "{words:?}: {:?}", outcome.diagnostics);
+        assert_eq!(outcome.written, written, "{words:?}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

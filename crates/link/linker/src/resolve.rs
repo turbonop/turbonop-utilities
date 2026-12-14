@@ -549,7 +549,7 @@ pub struct Resolved {
     /// Whether the link had `/GL` objects (their code generated).
     pub ltcg: bool,
     /// The `/GL` objects there were, where each was in the link.
-    pub ltcg_objects: Vec<IlPlace>,
+    pub ltcg_objects: Vec<GlObject>,
     /// Where the generated object joined the link: the first of `files`
     /// loaded after code generation (the files before it, the generated
     /// object aside, were loaded before).
@@ -558,9 +558,8 @@ pub struct Resolved {
     /// the first loaded after the exports were looked up.
     pub export_object_at: u32,
     /// For each of the generated object's symbol records, the `/GL` object
-    /// its definition came from: its name in the link and whether it was a
-    /// library's member.
-    pub ltcg_origins: Vec<Option<(String, bool)>>,
+    /// its definition came from: its place in [`Self::ltcg_objects`].
+    pub ltcg_origins: Vec<Option<u32>>,
     /// The generated object's sections whose address is taken
     /// ([`GeneratedCode::address_taken`]).
     pub ltcg_address_taken: Vec<bool>,
@@ -575,6 +574,13 @@ pub struct Resolved {
 }
 
 impl Resolved {
+    /// The `/GL` object that defines the generated object's symbol record
+    /// `k`, if one does.
+    pub fn gl_object(&self, k: usize) -> Option<&GlObject> {
+        let object = (*self.ltcg_origins.get(k)?)?;
+        self.ltcg_objects.get(object as usize)
+    }
+
     /// Whether section `section` of file `file` is kept: not a COMDAT
     /// another copy of which is, nor one associated with such.
     pub fn keeps(&self, file: u32, section: u32) -> bool {
@@ -587,10 +593,12 @@ impl Resolved {
     }
 }
 
-/// Where a `/GL` object was in the link before its code was generated
+/// A `/GL` object, and where it was in the link before its code was generated
 /// (its stand-in has left `files`).
-#[derive(Clone, Copy, Debug)]
-pub struct IlPlace {
+#[derive(Clone, Debug)]
+pub struct GlObject {
+    /// Its name in the link, as a file's.
+    pub name: String,
     /// The library it was a member of, and the member's offset.
     pub library: Option<u32>,
     pub member: Option<u64>,
@@ -765,13 +773,13 @@ struct Linker {
     /// Whether code was generated for `/GL` objects.
     generated: bool,
     /// The `/GL` objects there were, where each was.
-    ltcg_objects: Vec<IlPlace>,
+    ltcg_objects: Vec<GlObject>,
     /// Where the generated object joined the link (see [`Resolved`]).
     ltcg_join: u32,
     /// Where the export object would be among the files (see [`Resolved`]).
     export_object_at: u32,
     /// The generated object's symbols' objects (see [`Resolved`]).
-    ltcg_origins: Vec<Option<(String, bool)>>,
+    ltcg_origins: Vec<Option<u32>>,
     /// The generated object's address-taken sections (see [`Resolved`]).
     ltcg_address_taken: Vec<bool>,
     /// Time spent: reading libraries' indexes, parsing members, adding
@@ -1898,6 +1906,7 @@ impl Linker {
         if self.errors.iter().any(|e| !e.warning) {
             return;
         }
+        crate::link_is_long();
         let view = LtcgView {
             files: &self.files,
             globals: &self.globals,
@@ -1918,15 +1927,16 @@ impl Linker {
         }) {
             Ok((o, code)) => {
                 self.ltcg_address_taken = code.address_taken;
-                // (What the map names each generated symbol's object by.)
+                // (What the map names each generated symbol's object by, and
+                // whose module each section is in the PDB's.)
+                let mut of_file = vec![None; self.files.len()];
+                for (k, &f) in self.stand_ins.iter().enumerate() {
+                    of_file[f as usize] = Some(crate::n32(k));
+                }
                 self.ltcg_origins = code
                     .places
                     .iter()
-                    .map(|&p| {
-                        self.files
-                            .get(p as usize)
-                            .map(|f| (f.name.clone(), f.library.is_some()))
-                    })
+                    .map(|&p| of_file.get(p as usize).copied().flatten())
                     .collect();
                 o
             }
@@ -1976,7 +1986,8 @@ impl Linker {
         self.ltcg_objects = self
             .stand_ins
             .iter()
-            .map(|&f| IlPlace {
+            .map(|&f| GlObject {
+                name: self.files[f as usize].name.clone(),
                 library: self.files[f as usize].library,
                 member: self.files[f as usize].member,
                 // (The kept files before it are numbered 1 to `after`.)
@@ -3240,6 +3251,11 @@ pub fn resolve_with(
     times.push(("  inputs (objects read, added)", lap.elapsed()));
     times.push(("    of which: objects read", objects_read));
     lap = std::time::Instant::now();
+    if let Some(refused) = crate::hot_patch::refused(&l.config) {
+        errors.append(&mut l.errors);
+        errors.push(refused);
+        return None;
+    }
     // The entry point and the /INCLUDEs are wanted before the libraries
     // are searched.
     let entry_name = match entry_point(&mut l) {

@@ -91,7 +91,7 @@ pub fn make(c: &Config, out: &Path) -> Result<Option<Resource>, LinkError> {
         Manifest::Embed { id } => {
             let mut data = xml(c);
             if !c.manifest_inputs.is_empty() {
-                data = merge(&c.manifest_inputs, &data).map_err(|m| error(1327, m))?;
+                data = merge(&c.manifest_inputs, &data)?;
             }
             Ok(Some(Resource {
                 ty: Id::Number(24),
@@ -114,8 +114,10 @@ fn beside(out: &Path) -> PathBuf {
 }
 
 /// What `mt.exe` makes of the `inputs` and `ours` merged, run as link.exe
-/// runs it: `mt.exe /nologo /out:merged /manifest inputs... ours`.
-fn merge(inputs: &[PathBuf], ours: &[u8]) -> Result<Vec<u8>, String> {
+/// runs it: `mt.exe /nologo /out:merged /manifest inputs... ours`. LNK1158
+/// if it can't be run, LNK1327 if it fails.
+fn merge(inputs: &[PathBuf], ours: &[u8]) -> Result<Vec<u8>, LinkError> {
+    let failed = |m: String| LinkError::error(1327, m);
     let dir = std::env::temp_dir();
     let tag = format!(
         "turbonop-link-{}-{:?}",
@@ -125,7 +127,7 @@ fn merge(inputs: &[PathBuf], ours: &[u8]) -> Result<Vec<u8>, String> {
     let ours_path = dir.join(format!("{tag}-ours.manifest"));
     let merged = dir.join(format!("{tag}-merged.manifest"));
     std::fs::write(&ours_path, ours)
-        .map_err(|e| format!("cannot write '{}': {e}", ours_path.display()))?;
+        .map_err(|e| failed(format!("cannot write '{}': {e}", ours_path.display())))?;
     let run = std::process::Command::new("mt.exe")
         .arg("/nologo")
         .arg(format!("/out:{}", merged.display()))
@@ -135,12 +137,15 @@ fn merge(inputs: &[PathBuf], ours: &[u8]) -> Result<Vec<u8>, String> {
         .output();
     let _ = std::fs::remove_file(&ours_path);
     let result = match run {
-        Ok(o) if o.status.success() => std::fs::read(&merged).map_err(|e| e.to_string()),
-        Ok(o) => Err(format!(
-            "mt.exe couldn't be run, or failed: {}",
+        Ok(o) if o.status.success() => std::fs::read(&merged).map_err(|e| failed(e.to_string())),
+        Ok(o) => Err(failed(format!(
+            "mt.exe failed: {}",
             String::from_utf8_lossy(&o.stdout).trim()
+        ))),
+        Err(e) => Err(LinkError::error(
+            1158,
+            format!("mt.exe couldn't be run: {e}"),
         )),
-        Err(e) => Err(format!("mt.exe couldn't be run, or failed: {e}")),
     };
     let _ = std::fs::remove_file(&merged);
     result

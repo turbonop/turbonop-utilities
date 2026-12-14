@@ -1016,9 +1016,10 @@ pub fn layout(
         }
     }
     // The files in order, but the code generated for /GL objects in two
-    // parts, as link.exe lays it out: its code first (where the /GL
-    // objects were), the rest where it joined the link (after the files
-    // loaded before code generation, before those loaded after).
+    // parts, as link.exe lays it out: its functions in COMDATs (compiled
+    // with /Gy, as /O1 and /O2 do) first, the rest where it joined the link
+    // (after the files loaded before code generation, before those loaded
+    // after).
     let generated = r
         .files
         .iter()
@@ -1050,12 +1051,14 @@ pub fn layout(
                 } else {
                     vec![u32::MAX; object.sections.len()]
                 };
-                // (Code, its unwind data, and what goes with code.)
+                // (A COMDAT of code or its unwind data, and what goes with
+                // code.)
                 let code_section = |s: usize| {
                     object.sections.get(s).is_some_and(|sec| {
-                        sec.characteristics & scn::CNT_CODE != 0
-                            || sec.name(object) == b".xdata"
-                            || sec.name(object) == b".pdata"
+                        sec.comdat.is_some()
+                            && (sec.characteristics & scn::CNT_CODE != 0
+                                || sec.name(object) == b".xdata"
+                                || sec.name(object) == b".pdata")
                     })
                 };
                 let code = |s: u32| {
@@ -2539,11 +2542,7 @@ pub fn layout(
         header_room: 0,
         tail_room: 0,
         pins: None,
-        function_pad: config.function_pad_min.map_or(0, |n| match n {
-            0 if optional == 240 => 6,
-            0 => 5,
-            n => n,
-        }),
+        function_pad: crate::hot_patch::padding(config),
         image_size: 0,
         file_size: 0,
         section_align,

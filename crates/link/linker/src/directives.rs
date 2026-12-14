@@ -32,6 +32,7 @@ const ALLOWED: &[&str] = &[
     "align",
     "base",
     "dll",
+    "hotpatchcompatible",
     "nod",
     "out",
     "version",
@@ -44,7 +45,6 @@ const ALLOWED: &[&str] = &[
     "coffsecttopdbstrm",
     "didatownsection",
     "encpadsize",
-    "hotpatchcompatible",
     "hybriddefupgrade",
     "icfsection",
     "includecoffsection",
@@ -213,6 +213,9 @@ fn apply_out(c: &mut Config, value: Option<&str>, arg: &Arg, diags: &mut Vec<Dia
                 c.pdb.get_or_insert(pdb);
                 c.ilk.get_or_insert(ilk);
             }
+            if std::mem::take(&mut c.implib_inferred) {
+                c.implib = None;
+            }
             c.image = Some(out);
         }
     }
@@ -341,6 +344,14 @@ mod tests {
         assert!(said.is_empty());
         assert_eq!(crate::link::output_path(&c), Some("d/z.dll".into()));
         assert_eq!(c.pdb, Some("a.pdb".into()));
+        // (And the import library, but one /IMPLIB names.)
+        for (inferred, implib) in [(true, None), (false, Some("a.lib".into()))] {
+            let mut c = Config::default();
+            c.image = Some("a.exe".into());
+            (c.implib, c.implib_inferred) = (Some("a.lib".into()), inferred);
+            Directives::default().apply(&mut c, &args::directives(b"/out:z.dll"), &mut said);
+            assert_eq!(c.implib, implib);
+        }
         let (c, said) = after("/OUT:n.exe", &["/out:z.exe"]);
         assert_eq!(c.out, Some("n.exe".into()));
         assert_eq!(

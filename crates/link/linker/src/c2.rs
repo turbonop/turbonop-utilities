@@ -113,7 +113,9 @@ impl Backend {
 // (x64 only: usize and u64 are one size, so the casts don't truncate.)
 mod imp {
 
-    use std::ffi::c_void;
+    use std::collections::HashMap;
+    use std::ffi::{OsStr, c_void};
+    use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
 
     use super::{Generated, IlObject, Lists, Public};
@@ -200,8 +202,16 @@ mod imp {
         [0xa7, 0x12, 0x00, 0x60, 0x08, 0x3e, 0x8c, 0x78],
     );
 
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(Some(0)).collect()
+    /// `s` in UTF-16, NUL-terminated (a path as it is, though it isn't
+    /// valid Unicode).
+    fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
+        s.as_ref().encode_wide().chain(Some(0)).collect()
+    }
+
+    /// `n` (an offset or a size in the generated object) as its 32-bit
+    /// field.
+    fn field32(n: usize) -> Result<u32, String> {
+        u32::try_from(n).map_err(|_| "the generated object is larger than 4 GB".to_owned())
     }
 
     /// The function in slot `slot` of `obj`'s vtable, as `F`.
@@ -565,7 +575,9 @@ mod imp {
         /// Loads `c2` and initializes it as link.exe does (`Init` with
         /// `switches`, then `SetPdbDll` with the `mspdbcore.dll` beside it).
         pub fn load(c2: &Path, switches: &[&str]) -> Result<Backend, String> {
-            let path = wide(&c2.display().to_string());
+            // (Whole: the flag below is only for a path that is.)
+            let c2 = &std::path::absolute(c2).map_err(|e| format!("{}: {e}", c2.display()))?;
+            let path = wide(c2);
             // SAFETY: a NUL-terminated path; its dependencies found beside
             // it (LOAD_WITH_ALTERED_SEARCH_PATH).
             let module = unsafe { LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), 8) };
@@ -589,9 +601,9 @@ mod imp {
                 return Err(format!("DllGetObjHandler: {hr:#x}"));
             }
             let cg = linker_object();
-            let init_switches: Vec<Vec<u16>> = switches.iter().map(|s| wide(s)).collect();
+            let init_switches: Vec<Vec<u16>> = switches.iter().map(wide).collect();
             let mut init_argv: Vec<*const u16> = init_switches.iter().map(Vec::as_ptr).collect();
-            let init_argc = i32::try_from(init_argv.len()).unwrap_or(0);
+            let init_argc = i32::try_from(init_argv.len()).map_err(|e| e.to_string())?;
             // SAFETY: IObjHandler6::Init (slot 4): (IUnknown*, int, int argc,
             // WCHAR** argv), as link.exe calls it.
             let hr = unsafe {
@@ -613,7 +625,7 @@ mod imp {
             // found beside itself, in the toolset's directory; turbonop-link
             // isn't there.)
             let pdb_dll = c2.with_file_name("mspdbcore.dll");
-            let pdb = wide(&pdb_dll.display().to_string());
+            let pdb = wide(&pdb_dll);
             let mut out: *mut u16 = std::ptr::null_mut();
             // SAFETY: IObjHandler9::SetPdbDll (slot 14): (const WCHAR*, WCHAR**).
             let hr = unsafe {
@@ -632,9 +644,7 @@ mod imp {
 
         /// Opens the `/GL` object at `offset` in `path` (`size` bytes: a
         /// library's member is opened in the library): its publics and
-        /// directives.
-        /// Opens the `/GL` object at `offset` (`size` bytes) in `path`, as
-        /// link.exe opens it: the same calls, in the same order, with the
+        /// directives. As link.exe opens it: the same calls, in the same order, with the
         /// same objects let go (the back end's arrays hold what its earlier
         /// calls left: a reference it doesn't fill reads as 0 for link.exe
         /// only if the back end's memory was used as link.exe's way left
@@ -647,7 +657,7 @@ mod imp {
             size: u32,
             machine_known: bool,
         ) -> Result<IlObject, String> {
-            let w = wide(&path.display().to_string());
+            let w = wide(path);
             // The object's token: link.exe's is its object's address; ours,
             // a block of its own (opaque to the back end).
             let token = Box::leak(vec![0u8; 4096].into_boxed_slice()).as_ptr() as u64;
@@ -802,7 +812,10 @@ mod imp {
                             sym, 3,
                         )(sym, &raw mut is, &raw mut selection)
                     };
-                let comdat = (hr >= 0 && is != 0).then_some(selection);
+                if hr < 0 {
+                    return Err(format!("FComdat: {hr:#x}"));
+                }
+                let comdat = (is != 0).then_some(selection);
                 let name_data = get_obj(sym, 6, "SzName")?;
                 let name = bytes_to_nul(name_data)?;
                 // Then, by kind, as link.exe asks: CxxModuleInfo (not of a
@@ -854,7 +867,7 @@ mod imp {
             lists: &Lists<'_>,
         ) -> Result<Generated, String> {
             let h10 = qi(self.h6, &IID_OBJ_HANDLER10)?;
-            let switches: Vec<Vec<u16>> = switches.iter().map(|s| wide(s)).collect();
+            let switches: Vec<Vec<u16>> = switches.iter().map(wide).collect();
             let mut argv: Vec<*const u16> = switches.iter().map(Vec::as_ptr).collect();
             let handles =
                 |list: &[u64]| link_data(list.iter().flat_map(|r| r.to_le_bytes()).collect());
@@ -866,6 +879,7 @@ mod imp {
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
             );
+            let argc = i32::try_from(argv.len()).map_err(|e| e.to_string())?;
             let mut flag = 0i32;
             // SAFETY: IObjHandler10::CodeGen6 (slot 15): (int, WCHAR**,
             // ILinkDataRO* x3, ILinkDataRO** x2, int*, ILinkDataRO**), as
@@ -886,7 +900,7 @@ mod imp {
                     ) -> Hr,
                 >(h10, 15)(
                     h10,
-                    i32::try_from(argv.len()).unwrap_or(0),
+                    argc,
                     argv.as_mut_ptr(),
                     roots_data,
                     imports_data,
@@ -997,20 +1011,28 @@ mod imp {
             });
         }
 
-        // The sections' long names first in the string table: their
-        // offsets then fit `/nnnnnnn` (the symbols' names can make it tens
-        // of megabytes).
+        // The sections' long names first in the string table, each once:
+        // their offsets then fit `/nnnnnnn` (the symbols' names can make it
+        // tens of megabytes).
         let mut strings: Vec<u8> = vec![0; 4];
         let mut name_fields = Vec::with_capacity(sections.len());
+        let mut long_names: HashMap<&[u8], usize> = HashMap::new();
         for sec in &sections {
             let mut field = [0u8; 8];
             if sec.name.len() <= 8 {
                 field[..sec.name.len()].copy_from_slice(&sec.name);
             } else {
-                let tag = format!("/{}", strings.len());
-                strings.extend_from_slice(&sec.name);
-                strings.push(0);
-                field[..tag.len()].copy_from_slice(tag.as_bytes());
+                let offset = *long_names.entry(&sec.name).or_insert_with(|| {
+                    let offset = strings.len();
+                    strings.extend_from_slice(&sec.name);
+                    strings.push(0);
+                    offset
+                });
+                let tag = format!("/{offset}");
+                field
+                    .get_mut(..tag.len())
+                    .ok_or("the generated sections' names are longer than 10 MB")?
+                    .copy_from_slice(tag.as_bytes());
             }
             name_fields.push(field);
         }
@@ -1080,7 +1102,7 @@ mod imp {
             if n.len() <= 8 {
                 rec[..n.len()].copy_from_slice(&n);
             } else {
-                let off = u32::try_from(strings.len()).unwrap_or(0);
+                let off = field32(strings.len())?;
                 strings.extend_from_slice(&n);
                 strings.push(0);
                 rec[4..8].copy_from_slice(&off.to_le_bytes());
@@ -1165,11 +1187,13 @@ mod imp {
                         tab, 5,
                     )(tab, s, &raw mut next)
                 };
-            isym = if hr >= 0 && next > isym {
-                next
-            } else {
-                isym + 1 + u32::from(naux)
-            };
+            // (The relocations name symbols by these numbers, and the
+            // records are written one after another.)
+            let follows = isym + 1 + u32::from(naux);
+            if hr >= 0 && next > isym && next != follows {
+                return Err(format!("symbol {next} follows symbol {isym}"));
+            }
+            isym = follows;
         }
 
         // The file: header, section headers, contents and relocations,
@@ -1184,15 +1208,17 @@ mod imp {
             h[..8].copy_from_slice(field);
             h[16..20].copy_from_slice(&s.size.to_le_bytes());
             if !s.bytes.is_empty() {
-                h[20..24].copy_from_slice(&u32::try_from(at).unwrap_or(0).to_le_bytes());
+                h[20..24].copy_from_slice(&field32(at)?.to_le_bytes());
                 body.extend_from_slice(&s.bytes);
                 at += s.bytes.len();
             }
             let mut characteristics = s.characteristics;
             if s.nrelocs > 0 {
-                h[24..28].copy_from_slice(&u32::try_from(at).unwrap_or(0).to_le_bytes());
-                if s.nrelocs < 0xFFFF {
-                    h[32..34].copy_from_slice(&u16::try_from(s.nrelocs).unwrap_or(0).to_le_bytes());
+                h[24..28].copy_from_slice(&field32(at)?.to_le_bytes());
+                if let Ok(n) = u16::try_from(s.nrelocs)
+                    && n != 0xFFFF
+                {
+                    h[32..34].copy_from_slice(&n.to_le_bytes());
                 } else {
                     // 65,535 or more: the count in a first record of their
                     // own (itself counted), as COFF's NRELOC_OVFL has it.
@@ -1209,7 +1235,7 @@ mod imp {
             h[36..40].copy_from_slice(&characteristics.to_le_bytes());
             headers.extend_from_slice(&h);
         }
-        let total = u32::try_from(strings.len()).unwrap_or(0);
+        let total = field32(strings.len())?;
         strings[..4].copy_from_slice(&total.to_le_bytes());
         // ANON_OBJECT_HEADER_BIGOBJ: Sig1 0, Sig2 0xFFFF, Version 2,
         // Machine, TimeDateStamp, ClassID, SizeOfData, Flags,
@@ -1223,9 +1249,9 @@ mod imp {
         file.extend_from_slice(&0u32.to_le_bytes());
         file.extend_from_slice(&turbonop_coff::BIGOBJ_CLASS_ID);
         file.extend_from_slice(&[0u8; 16]);
-        file.extend_from_slice(&u32::try_from(nsec).unwrap_or(0).to_le_bytes());
-        file.extend_from_slice(&u32::try_from(at).unwrap_or(0).to_le_bytes());
-        file.extend_from_slice(&u32::try_from(symtab.len() / 20).unwrap_or(0).to_le_bytes());
+        file.extend_from_slice(&field32(nsec)?.to_le_bytes());
+        file.extend_from_slice(&field32(at)?.to_le_bytes());
+        file.extend_from_slice(&field32(symtab.len() / 20)?.to_le_bytes());
         debug_assert_eq!(file.len(), HEADER);
         file.extend_from_slice(&headers);
         file.extend_from_slice(&body);

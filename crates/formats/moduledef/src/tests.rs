@@ -116,6 +116,45 @@ fn module_options() {
             "{bad}"
         );
     }
+    // BASE's errors name NAME, after LIBRARY too; others the statement
+    // (measured).
+    for (bad, word) in [
+        ("LIBRARY foo BASE\n", "NAME"),
+        ("LIBRARY foo base\n", "NAME"),
+        ("LIBRARY foo BASE=\n", "NAME"),
+        ("LIBRARY foo BASE=0x\n", "NAME"),
+        ("LIBRARY foo base=zz\n", "NAME"),
+        ("LIBRARY foo BASE= 5\n", "NAME"),
+        ("LIBRARY foo BASE=\x0B5\n", "NAME"),
+        ("NAME foo BASE=1 BASE=x\n", "NAME"),
+        ("LIBRARY foo BASEX\n", "LIBRARY"),
+        ("LIBRARY foo BASEX=5\n", "LIBRARY"),
+        ("LIBRARY foo BAS\n", "LIBRARY"),
+        ("LIBRARY foo B=5\n", "LIBRARY"),
+        ("LIBRARY foo junk\n", "LIBRARY"),
+        ("NAME foo BAS\n", "NAME"),
+    ] {
+        match err(bad) {
+            ParseError::Syntax { line: 1, word: w } => assert_eq!(s(w), word, "{bad:?}"),
+            e => panic!("{bad:?}: {e:?}"),
+        }
+    }
+    assert_eq!(base("LIBRARY foo BASE=+5\n"), Some(5));
+    // C's white space separates the words (measured).
+    let m = ok("LIBRARY \x0Bfoo\x0BBASE=5\x0CWINDOWAPI\rWINDOWCOMPAT\x0B\n")
+        .module
+        .unwrap();
+    assert_eq!(m.name.as_deref(), Some(&b"foo"[..]));
+    assert_eq!(
+        m.options,
+        [
+            ModuleOption::Base(5),
+            ModuleOption::WindowApi,
+            ModuleOption::WindowCompat
+        ]
+    );
+    let m = ok("LIBRARY \"a b\"\x0BWINDOWAPI\n").module.unwrap();
+    assert_eq!((m.name.as_deref(), m.windowapi), (Some(&b"a b"[..]), true));
 }
 
 #[test]

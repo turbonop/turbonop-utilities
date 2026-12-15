@@ -27,11 +27,14 @@
 //! (for programs) its subsystem's flags. The name may be in double
 //! quotes, which allows spaces; what follows the closing quote is part of
 //! it (`"foo.dll"x` is `foo.dllx`), and an unclosed quote runs to the end
-//! of the line. Single quotes are part of the name. A drive or directory
+//! of the line. Single quotes are part of the name. Here C's white space
+//! (`\v`, `\f`, and `\r` too) separates words (measured: `LIBRARY
+//! foo\vWINDOWAPI`). A drive or directory
 //! is dropped, with a warning (LNK4093). Without an extension, `NAME`'s
 //! module is `name.exe` and `LIBRARY`'s `name.dll`; without a name, the
 //! `.def` file's (`x.def` gives `x.dll`, for `NAME` too). `BASE` (in any
-//! case) takes a number at once after `=` (`BASE = 1` is an error); any
+//! case) takes a number at once after `=` (`BASE = 1` is an error, as is
+//! `BASE` alone, each naming `NAME`, after `LIBRARY` too: measured); any
 //! other word is an error. A second `NAME` or `LIBRARY` is ignored, with
 //! a warning (LNK4275).
 //!
@@ -768,15 +771,19 @@ fn module<'a>(
     line: usize,
     warnings: &mut Vec<Warning<'a>>,
 ) -> Result<Module<'a>, ParseError<'a>> {
-    let s = skip_space(rest);
-    // The name: a quoted part, then up to a space or tab.
+    // (Here C's white space separates words: `\v`, `\f`, and `\r` too.)
+    let s = trim_start_c_space(rest);
+    // The name: a quoted part, then up to white space.
     // (An unclosed quote quotes nothing, for the export file: measured.)
     let quoted = s.first() == Some(&b'"') && s[1..].contains(&b'"');
     let (name, after): (Option<Cow<'a, [u8]>>, &'a [u8]) = if let Some(q) = s.strip_prefix(b"\"") {
         let close = q.iter().position(|&b| b == b'"');
         let quoted = &q[..close.unwrap_or(q.len())];
         let tail = close.map_or(&q[q.len()..], |c| &q[c + 1..]);
-        let end = tail.iter().position(|&b| is_space(b)).unwrap_or(tail.len());
+        let end = tail
+            .iter()
+            .position(|&b| is_c_space(b))
+            .unwrap_or(tail.len());
         let name = if end == 0 {
             Cow::Borrowed(quoted)
         } else {
@@ -786,7 +793,7 @@ fn module<'a>(
         };
         (Some(name), &tail[end..])
     } else {
-        let end = s.iter().position(|&b| is_space(b)).unwrap_or(s.len());
+        let end = s.iter().position(|&b| is_c_space(b)).unwrap_or(s.len());
         ((end > 0).then_some(Cow::Borrowed(&s[..end])), &s[end..])
     };
     let name = name.map(
@@ -812,9 +819,20 @@ fn module<'a>(
         line,
     };
     let error = ParseError::Syntax { line, word };
-    for w in words(after) {
-        if w.len() >= 5 && w[..5].eq_ignore_ascii_case(b"BASE=") {
-            let base = number(&w[5..]).ok_or(error)?;
+    // (`lib.exe` names `NAME` in `BASE`'s errors, `LIBRARY`'s too.)
+    let base_error = ParseError::Syntax {
+        line,
+        word: b"NAME",
+    };
+    for w in after.split(|&b| is_c_space(b)).filter(|w| !w.is_empty()) {
+        let base = match w.split_at_checked(4) {
+            Some((keyword, tail)) if keyword.eq_ignore_ascii_case(b"BASE") => {
+                tail.strip_prefix(b"=").or(tail.is_empty().then_some(tail))
+            }
+            _ => None,
+        };
+        if let Some(number_text) = base {
+            let base = number(number_text).ok_or(base_error)?;
             m.base = Some(base);
             m.options.push(ModuleOption::Base(base));
         } else if w.eq_ignore_ascii_case(b"WINDOWAPI") {

@@ -808,8 +808,9 @@ fn run(o: &Options) -> ExitCode {
                             }
                             let path = save(t, &data, &why);
                             // (With the inputs its child ran before it, for
-                            // a finding that needs them.)
-                            let _ = std::fs::rename(&sequence, path.with_extension("seq"));
+                            // a finding that needs them: copied, as the
+                            // findings can be on another volume.)
+                            let _ = std::fs::copy(&sequence, path.with_extension("seq"));
                             totals[k].lock().expect("the totals").findings += 1;
                             println!(
                                 "FINDING {}: {why} ({} bytes): {}",

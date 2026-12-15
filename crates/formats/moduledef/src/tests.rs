@@ -85,6 +85,18 @@ fn module_options() {
     assert_eq!(base("LIBRARY foo BASE=0x100000000\n"), Some(0x1_0000_0000));
     assert_eq!(base("LIBRARY foo BASE=0x1000 BASE=0x2000\n"), Some(0x2000));
     assert_eq!(base("LIBRARY foo BASE=0x1000 ; c\n"), Some(0x1000));
+    assert_eq!(
+        base("LIBRARY foo BASE=-4294967295\n"),
+        Some(0xFFFF_FFFF_0000_0001)
+    );
+    assert_eq!(
+        base("LIBRARY foo BASE=0x10000000000000000\n"),
+        Some(0x7FFF_FFFF_FFFF_FFFF)
+    );
+    assert_eq!(
+        base("LIBRARY foo BASE=-9223372036854775809\n"),
+        Some(0x8000_0000_0000_0000)
+    );
     let m = ok("NAME foo WINDOWAPI BASE=0x1000\n").module.unwrap();
     assert!(m.windowapi && !m.windowcompat && m.kind == ModuleKind::Name);
     assert!(ok("NAME foo windowcompat\n").module.unwrap().windowcompat);
@@ -463,6 +475,26 @@ fn sizes() {
     assert_eq!(stack("STACKSIZE 010\n"), sz(Some(8), None));
     assert_eq!(stack("STACKSIZE 12 34\n"), sz(Some(12), None));
     assert_eq!(stack("STACKSIZE -1\n"), sz(Some(u64::MAX), None));
+    // Read as `strtoll` reads it: past 64 signed bits, the nearest
+    // (measured).
+    let max = i64::MAX.unsigned_abs();
+    let min = i64::MIN.unsigned_abs();
+    for (t, want) in [
+        ("HEAPSIZE 0x8000000000000000\n", max),
+        ("HEAPSIZE 0xFFFFFFFFFFFFFFFF\n", max),
+        ("HEAPSIZE 18446744073709551615\n", max),
+        ("HEAPSIZE 9223372036854775808\n", max),
+        ("HEAPSIZE -9223372036854775808\n", min),
+        ("HEAPSIZE -99999999999999999999\n", min),
+        ("HEAPSIZE -0x10\n", 18_446_744_073_709_551_600),
+        ("HEAPSIZE \x0B5\n", 5),
+    ] {
+        assert_eq!(heap(t), sz(Some(want), None), "{t:?}");
+    }
+    assert_eq!(
+        heap("HEAPSIZE 0x8000000000000001,0x8000000000000000\n"),
+        sz(Some(max), Some(max))
+    );
     // The rest of the line after the word is ignored: EXPORTS too.
     let def = ok("HEAPSIZE 100 EXPORTS\n  A\n");
     assert!(def.entries.is_empty());

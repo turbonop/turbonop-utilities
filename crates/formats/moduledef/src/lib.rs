@@ -33,10 +33,13 @@
 //! a warning (LNK4275).
 //!
 //! **Numbers** (`BASE`, `HEAPSIZE`, `STACKSIZE`) are read as C's
-//! `strtoul` with base 0 reads them: an optional sign, then `0x` and hex
-//! digits, `0` and octal digits, or decimal digits; at least one digit (`0x`
-//! alone is an error), and what follows the digits is ignored (`1k` is 1,
-//! `09` is 0). `BASE=010` was measured to be 8.
+//! `strtoll` with base 0 reads them: white space, an optional sign, then
+//! `0x` and hex digits, `0` and octal digits, or decimal digits; at least
+//! one digit (`0x` alone is an error), and what follows the digits is
+//! ignored (`1k` is 1, `09` is 0). `BASE=010` was measured to be 8. A value
+//! outside a signed 64-bit number is the nearest one (measured:
+//! `0xFFFFFFFFFFFFFFFF` is `0x7FFFFFFFFFFFFFFF`), and a negative one is
+//! kept as its 64 bits (`-1` is `0xFFFFFFFFFFFFFFFF`).
 //!
 //! **`EXPORTS`**: each entry is
 //! `name[=internal] [@ordinal [NONAME]] [DATA | CONSTANT] [PRIVATE | EXPORTAS name]`,
@@ -564,47 +567,50 @@ fn skip_space(s: &[u8]) -> &[u8] {
     &s[at..]
 }
 
-/// A number as `strtoul` with base 0 reads it: `None` without a digit.
-/// What follows the digits is ignored.
+/// A number as the C runtime's `strtoll` reads it with base 0: `None`
+/// without a digit. What follows the digits is ignored.
 fn number(s: &[u8]) -> Option<u64> {
     number_prefix(s).map(|(v, _)| v)
 }
 
-/// A number at the start of `s`, and the bytes it takes.
+/// A number at the start of `s` as `strtoll` with base 0 reads it, and the
+/// bytes it takes: white space ([`is_c_space`]), an optional sign, then
+/// `0x` and hex digits, `0` and octal digits, or decimal digits. A value
+/// outside `i64` is `i64::MAX` or `i64::MIN`; the result is the `i64`'s
+/// bits (`-1` is `u64::MAX`).
 fn number_prefix(s: &[u8]) -> Option<(u64, usize)> {
     let whole = s.len();
-    let (negative, s) = match s.first() {
-        Some(b'-') => (true, &s[1..]),
-        Some(b'+') => (false, &s[1..]),
+    let s = &s[s.iter().position(|&b| !is_c_space(b)).unwrap_or(s.len())..];
+    let (negative, s) = match s.split_first() {
+        Some((b'-', rest)) => (true, rest),
+        Some((b'+', rest)) => (false, rest),
         _ => (false, s),
     };
-    let (radix, digits) = if s.len() >= 2 && s[0] == b'0' && (s[1] | 0x20) == b'x' {
-        (16, &s[2..])
-    } else if s.first() == Some(&b'0') {
-        (8, s)
-    } else {
-        (10, s)
+    let (radix, digits) = match s {
+        [b'0', b'x' | b'X', rest @ ..] => (16, rest),
+        [b'0', ..] => (8, s),
+        _ => (10, s),
     };
-    let mut value = 0u64;
+    let mut magnitude = Some(0u64);
     let mut count = 0;
     for &b in digits {
         let Some(d) = char::from(b).to_digit(radix) else {
             break;
         };
-        value = value
-            .saturating_mul(u64::from(radix))
-            .saturating_add(u64::from(d));
+        magnitude = magnitude
+            .and_then(|m| m.checked_mul(u64::from(radix)))
+            .and_then(|m| m.checked_add(u64::from(d)));
         count += 1;
     }
+    let value = match (negative, magnitude) {
+        (false, Some(m)) => m.min(i64::MAX.unsigned_abs()),
+        (false, None) => i64::MAX.unsigned_abs(),
+        (true, Some(m)) if m <= i64::MIN.unsigned_abs() => m.wrapping_neg(),
+        // `i64::MIN`'s bits.
+        (true, _) => i64::MIN.unsigned_abs(),
+    };
     let used = whole - digits.len() + count;
-    (count > 0).then_some((
-        if negative {
-            value.wrapping_neg()
-        } else {
-            value
-        },
-        used,
-    ))
+    (count > 0).then_some((value, used))
 }
 
 /// The statements' words.

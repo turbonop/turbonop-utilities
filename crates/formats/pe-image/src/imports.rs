@@ -102,7 +102,7 @@ impl<'data> ImageFile<'data> {
         }
         let rva = Rva(u32::try_from(thunk.checked_sub(bias)?).ok()?);
         let hint = u16::from_le_bytes(self.bytes_at_rva(rva, 2).ok()?.try_into().ok()?);
-        let name = self.cstr_at_rva(Rva(rva.get() + 2))?;
+        let name = self.cstr_at_rva(Rva(rva.get().checked_add(2)?))?;
         Some(ImportName::Name { hint, name })
     }
 
@@ -231,4 +231,38 @@ impl<'data> DelayImportedDll<'data> {
 
 fn file_base(file: &ImageFile<'_>) -> u64 {
     file.optional_header().image_base().get()
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use std::vec;
+
+    use super::*;
+    use crate::testutil::image64_with;
+
+    /// A name thunk whose hint is the address space's last two bytes: the
+    /// name after it has no RVA, and the import is dropped (it once
+    /// overflowed).
+    #[test]
+    fn a_hint_at_the_top_of_the_address_space() {
+        let section = 0xFFFF_F000u32;
+        let mut contents = vec![0u8; 0x1000];
+        let descriptor = [section + 0x100, 0, 0, section + 0x200, section + 0x100];
+        for (i, word) in descriptor.iter().enumerate() {
+            contents[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        contents[0x100..0x108].copy_from_slice(&0xFFFF_FFFEu64.to_le_bytes());
+        contents[0x200..0x206].copy_from_slice(b"a.dll\0");
+        let data = image64_with(
+            b".idata",
+            section,
+            &contents,
+            &[(directory::IMPORT, section, 0x28)],
+        );
+        let file = ImageFile::parse(&data).unwrap();
+        let dll = file.imports().next().unwrap();
+        assert_eq!(dll.name, b"a.dll");
+        assert_eq!(dll.thunks().count(), 0);
+    }
 }

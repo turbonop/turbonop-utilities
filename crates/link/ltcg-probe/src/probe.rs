@@ -68,11 +68,82 @@ unsafe extern "system" {
     fn VirtualQuery(addr: *const c_void, info: *mut MemoryBasicInformation, len: usize) -> usize;
 }
 
+/// `GetModuleHandleExW`: the module is the one at an address
+/// (`GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS`, Windows SDK).
 const FROM_ADDRESS: u32 = 4;
+/// `GetModuleHandleExW`: the module's reference count is left as it is
+/// (`GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT`, Windows SDK).
 const UNCHANGED_REFCOUNT: u32 = 2;
+/// `VirtualQuery`'s state of committed memory (`MEM_COMMIT`, Windows SDK).
 const MEM_COMMIT: u32 = 0x1000;
+/// Memory that can't be read (`PAGE_NOACCESS`, Windows SDK).
 const PAGE_NOACCESS: u32 = 0x01;
+/// A guard page, which faults when it's read (`PAGE_GUARD`, Windows SDK).
 const PAGE_GUARD: u32 = 0x100;
+/// An unspecified failure (`E_FAIL`, Windows SDK): what the probe's exports
+/// return without a real back end.
+const E_FAIL: u32 = 0x8000_4005;
+
+/// The lowest address Windows maps: the first 64 KB are never, so a number
+/// below it is no pointer.
+const LOWEST_ADDRESS: usize = 0x1_0000;
+
+/// A pointer's size, and so a vtable slot's and a handle's (x64).
+const WORD: usize = size_of::<usize>();
+
+/// `ILinkDataRO::GetDataPointer`'s slot (docs/turbonop-link-c2.md).
+const GET_DATA_POINTER_SLOT: usize = 3;
+
+/// The arguments a proxy's slot forwards after `this`: more than any method
+/// link.exe and the back end were seen to call takes (`CodeGen6`'s nine).
+const FORWARDED_ARGUMENTS: usize = 12;
+
+/// The slots of the proxies' vtable: more than any of these interfaces'
+/// vtables was seen to have.
+const SLOTS: usize = 128;
+
+/// The most characters of a module's path read.
+const MOST_PATH_UNITS: usize = 1024;
+
+/// The most characters of a string argument shown (twice `MAX_PATH`).
+const MOST_SHOWN_UNITS: usize = 520;
+
+/// The most characters of an argument vector's string shown, or one
+/// returned.
+const MOST_SWITCH_UNITS: usize = 1024;
+
+/// The most characters of the command line read: Windows's limit for one.
+const MOST_COMMAND_LINE_UNITS: usize = 32_768;
+
+/// The most strings of an argument vector shown.
+const MOST_SWITCHES: usize = 256;
+
+/// The most of anything listed (handles named, objects an enumerator
+/// gives).
+const MOST_LISTED: usize = 4096;
+
+/// The most bytes of link data read for a public's name.
+const MOST_NAME_BYTES: usize = 1 << 20;
+
+/// The most handles of `RgISymRefs`' array shown.
+const MOST_REFERENCES: usize = 1 << 16;
+
+/// The most bytes shown of data that isn't text.
+const SHOWN_BINARY_BYTES: usize = 64;
+
+/// The most bytes shown of data that is text: symbol names are long.
+const SHOWN_TEXT_BYTES: usize = 4096;
+
+/// A buffer argument's size is the parameter after it if that is below
+/// this; else it isn't a size.
+const LARGEST_BUFFER: usize = 1 << 30;
+
+/// The bytes shown of a buffer of no known size: as many as an auxiliary
+/// symbol record has, what `ICOFFAuxSym::ImgAuxSym`'s buffer holds.
+const UNSIZED_BUFFER_BYTES: usize = 18;
+
+/// The deepest nesting of calls shown by indentation.
+const DEEPEST_INDENT: usize = 40;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -80,7 +151,7 @@ fn wide(s: &str) -> Vec<u16> {
 
 /// Whether `len` bytes at `addr` can be read.
 fn readable(addr: usize, len: usize) -> bool {
-    if addr < 0x10000 {
+    if addr < LOWEST_ADDRESS {
         return false;
     }
     let Some(end) = addr.checked_add(len.max(1)) else {
@@ -118,7 +189,7 @@ fn element(addr: usize, index: usize, size: usize) -> Option<usize> {
 /// The word at `addr`, if it can be read.
 fn word(addr: usize) -> Option<usize> {
     // SAFETY: checked readable.
-    readable(addr, 8).then(|| unsafe { (addr as *const usize).read_unaligned() })
+    readable(addr, WORD).then(|| unsafe { (addr as *const usize).read_unaligned() })
 }
 
 /// `len` bytes at `addr`, if they can be read.
@@ -174,7 +245,7 @@ fn module_of(addr: usize) -> Option<(usize, String)> {
     if ok == 0 {
         return None;
     }
-    let mut buf = [0u16; 1024];
+    let mut buf = [0u16; MOST_PATH_UNITS];
     // SAFETY: writes at most `buf.len()` units.
     let n = unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) } as usize;
     let path = String::from_utf16_lossy(&buf[..n]);
@@ -198,7 +269,7 @@ fn own_dir() -> PathBuf {
             &raw mut module,
         );
     }
-    let mut buf = [0u16; 1024];
+    let mut buf = [0u16; MOST_PATH_UNITS];
     // SAFETY: writes at most `buf.len()` units.
     let n = unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) } as usize;
     let path = PathBuf::from(String::from_utf16_lossy(&buf[..n]));
@@ -512,7 +583,7 @@ fn link_data(v: usize) -> String {
     let Some(vtbl) = word(real) else {
         return String::new();
     };
-    let Some(f) = element(vtbl, 3, 8).and_then(word) else {
+    let Some(f) = element(vtbl, GET_DATA_POINTER_SLOT, WORD).and_then(word) else {
         return String::new();
     };
     let mut pb: usize = 0;
@@ -563,7 +634,7 @@ fn note_symbol(object: usize, handle: Option<usize>, name: Option<String>) {
 /// A link data object's bytes (its `GetDataPointer`, slot 3).
 fn link_data_bytes(v: usize) -> Option<Vec<u8>> {
     let real = as_proxy(v).map_or(v, |p| p.real);
-    let f = word(element(word(real)?, 3, 8)?)?;
+    let f = word(element(word(real)?, GET_DATA_POINTER_SLOT, WORD)?)?;
     let mut pb: usize = 0;
     let mut cb: i32 = 0;
     // SAFETY: GetDataPointer(this, BYTE**, int*), the object's own slot 3.
@@ -575,19 +646,19 @@ fn link_data_bytes(v: usize) -> Option<Vec<u8>> {
     if hr < 0 {
         return None;
     }
-    bytes(pb, usize::try_from(cb).ok()?.min(1 << 20))
+    bytes(pb, usize::try_from(cb).ok()?.min(MOST_NAME_BYTES))
 }
 
 /// The names of an array of the back end's symbol handles, if every word of
 /// it is one, as ` -> [a b]`.
 fn pointed_strings(addr: usize, n: usize) -> String {
-    if n == 0 || !n.is_multiple_of(8) {
+    if n == 0 || !n.is_multiple_of(WORD) {
         return String::new();
     }
     let h = handles().lock().unwrap_or_else(PoisonError::into_inner);
     let mut out = Vec::new();
-    for i in 0..(n / 8).min(4096) {
-        let Some(p) = element(addr, i, 8).and_then(word) else {
+    for i in 0..(n / WORD).min(MOST_LISTED) {
+        let Some(p) = element(addr, i, WORD).and_then(word) else {
             return String::new();
         };
         match h.named.get(&p) {
@@ -600,9 +671,7 @@ fn pointed_strings(addr: usize, n: usize) -> String {
 
 /// The first bytes at `addr` of `n`: as text if they are, else as hex.
 fn preview(addr: usize, n: usize) -> String {
-    // (Text in full, up to 4 KB: symbol names are long; anything else,
-    // its first 64 bytes.)
-    let first = n.min(64);
+    let first = n.min(SHOWN_BINARY_BYTES);
     let Some(b) = bytes(addr, first) else {
         return format!("{addr:#x}(unreadable)");
     };
@@ -610,7 +679,7 @@ fn preview(addr: usize, n: usize) -> String {
         .iter()
         .take_while(|&&c| c != 0)
         .all(|&c| (0x20..0x7f).contains(&c) || c == b'\t');
-    let take = if text { n.min(4096) } else { first };
+    let take = if text { n.min(SHOWN_TEXT_BYTES) } else { first };
     let b = if take > first {
         bytes(addr, take).unwrap_or(b)
     } else {
@@ -665,16 +734,18 @@ fn show_in(p: &Param, v: usize, prev: Option<usize>, method: &str) -> String {
     match p {
         Param::Scalar => format!("{v:#x}"),
         Param::Guid => guid(v),
-        Param::WStr | Param::WStrOrOut => match wstr(v, 520) {
+        Param::WStr | Param::WStrOrOut => match wstr(v, MOST_SHOWN_UNITS) {
             Some(s) if v != 0 => format!("{s:?}"),
             _ => format!("{v:#x}"),
         },
         Param::WStrs if method.starts_with("CodeGen") || method == "Init" => {
             // An argument vector of `prev` strings.
-            let n = prev.unwrap_or(0).min(256);
+            let n = prev.unwrap_or(0).min(MOST_SWITCHES);
             let mut s = String::from("[");
             for i in 0..n {
-                let a = element(v, i, 8).and_then(word).and_then(|p| wstr(p, 1024));
+                let a = element(v, i, WORD)
+                    .and_then(word)
+                    .and_then(|p| wstr(p, MOST_SWITCH_UNITS));
                 let _ = write!(
                     s,
                     "{}{:?}",
@@ -685,7 +756,7 @@ fn show_in(p: &Param, v: usize, prev: Option<usize>, method: &str) -> String {
             s.push(']');
             s
         }
-        Param::Str => match cstr(v, 520) {
+        Param::Str => match cstr(v, MOST_SHOWN_UNITS) {
             Some(s) if v != 0 => format!("{s:?}"),
             _ => format!("{v:#x}"),
         },
@@ -718,7 +789,7 @@ fn show_out(p: &Param, v: usize, next: Option<usize>, callee: &str) -> Option<St
         }
         Param::WStrOrOut => bytes(v, 2).map(|b| format!("{:#x}", u16::from_le_bytes([b[0], b[1]]))),
         Param::WStrs => word(v)
-            .and_then(|s| wstr(s, 1024))
+            .and_then(|s| wstr(s, MOST_SWITCH_UNITS))
             .map(|s| format!("{s:?}")),
         Param::OutIface(name) => {
             let w = fix_out(v, callee)?;
@@ -730,7 +801,9 @@ fn show_out(p: &Param, v: usize, next: Option<usize>, callee: &str) -> Option<St
             Some(format!("{}{data}", object(w)))
         }
         Param::Bytes => {
-            let n = next.filter(|&n| n > 0 && n < 1 << 30).unwrap_or(18);
+            let n = next
+                .filter(|&n| n > 0 && n < LARGEST_BUFFER)
+                .unwrap_or(UNSIZED_BUFFER_BYTES);
             Some(preview(v, n))
         }
         _ => None,
@@ -739,7 +812,7 @@ fn show_out(p: &Param, v: usize, next: Option<usize>, callee: &str) -> Option<St
 
 /// A method's arguments, shown before the call: those its parameters say
 /// (no more than the forwarded ones), or the first six as numbers.
-fn shown_arguments(method: &Method, args: &[usize; 12]) -> String {
+fn shown_arguments(method: &Method, args: &[usize; FORWARDED_ARGUMENTS]) -> String {
     if method.known {
         method
             .params
@@ -764,7 +837,7 @@ fn shown_arguments(method: &Method, args: &[usize; 12]) -> String {
 /// # Safety
 ///
 /// `this` is a proxy, and the caller called its slot `slot` with `a`.
-unsafe fn call(slot: usize, this: *mut Proxy, a: [u64; 12]) -> u64 {
+unsafe fn call(slot: usize, this: *mut Proxy, a: [u64; FORWARDED_ARGUMENTS]) -> u64 {
     // SAFETY: a proxy (the caller holds it: it is never freed).
     let px = unsafe { &*this };
     let callee = px.owner.as_str();
@@ -785,7 +858,7 @@ unsafe fn call(slot: usize, this: *mut Proxy, a: [u64; 12]) -> u64 {
         }
     }
     let is_qi = method.name == "QueryInterface";
-    for (i, p) in method.params.iter().enumerate().take(12) {
+    for (i, p) in method.params.iter().enumerate().take(FORWARDED_ARGUMENTS) {
         if let Param::Iface(_) = p {
             args[i] = into(args[i], callee);
         }
@@ -796,7 +869,7 @@ unsafe fn call(slot: usize, this: *mut Proxy, a: [u64; 12]) -> u64 {
         d.set(v + 1);
         v
     });
-    let indent = "  ".repeat(depth.min(40));
+    let indent = "  ".repeat(depth.min(DEEPEST_INDENT));
     let shown_args = shown_arguments(method, &args);
     log(&format!(
         "{indent}> {}.{}({shown_args})  [{callee}]",
@@ -850,8 +923,8 @@ unsafe fn call(slot: usize, this: *mut Proxy, a: [u64; 12]) -> u64 {
             bytes(args[2], 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
         };
         let mut got = Vec::new();
-        for i in 0..fetched.min(4096) {
-            if let Some(w) = element(args[1], i, 8).and_then(|at| fix_out(at, callee)) {
+        for i in 0..fetched.min(MOST_LISTED) {
+            if let Some(w) = element(args[1], i, WORD).and_then(|at| fix_out(at, callee)) {
                 got.push(object(w));
             }
         }
@@ -874,10 +947,10 @@ unsafe fn call(slot: usize, this: *mut Proxy, a: [u64; 12]) -> u64 {
     }
     if hr >= 0 && method.name == "RgISymRefs" {
         // (Its argument receives a pointer to the array: ULONGLONG**.)
-        let n = LAST_CREFS.with(Cell::get).min(1 << 16);
+        let n = LAST_CREFS.with(Cell::get).min(MOST_REFERENCES);
         let array = word(args[0]).unwrap_or(0);
         let handles: Vec<String> = (0..n)
-            .filter_map(|i| bytes(element(array, i, 8)?, 8))
+            .filter_map(|i| bytes(element(array, i, WORD)?, WORD))
             .map(|b| {
                 let mut x = [0u8; 8];
                 x.copy_from_slice(&b[..8]);
@@ -940,7 +1013,7 @@ macro_rules! thunks {
 }
 
 /// The proxies' vtable.
-static THUNKS: [Thunk; 128] = thunks!(
+static THUNKS: [Thunk; SLOTS] = thunks!(
     0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31
     32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60
     61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89
@@ -960,7 +1033,11 @@ fn real() -> usize {
         // SAFETY: a NUL-terminated path.
         let m = unsafe { LoadLibraryW(w.as_ptr()) } as usize;
         // SAFETY: no arguments; the command line is NUL-terminated.
-        let cmd = wstr(unsafe { GetCommandLineW() } as usize, 32768).unwrap_or_default();
+        let cmd = wstr(
+            unsafe { GetCommandLineW() } as usize,
+            MOST_COMMAND_LINE_UNITS,
+        )
+        .unwrap_or_default();
         log(&format!("(probe: {cmd})"));
         log(&format!("(real back end {}: {m:#x})", path.display()));
         m
@@ -997,7 +1074,7 @@ pub unsafe extern "system" fn DllGetObjHandler(
     ));
     if f == 0 {
         log("< DllGetObjHandler: no real back end");
-        return 0x8000_4005_u32 as i32;
+        return E_FAIL.cast_signed();
     }
     // SAFETY: the real export, with this one's arguments.
     let hr = unsafe {
@@ -1030,7 +1107,7 @@ macro_rules! forward {
             let f = export(concat!(stringify!($name), "\0").as_bytes());
             log(concat!("(forwarded ", stringify!($name), ")"));
             if f == 0 {
-                return 0x8000_4005;
+                return E_FAIL.into();
             }
             // SAFETY: the real export, with this one's arguments (see the
             // module's documentation: integers and pointers only).
@@ -1099,7 +1176,7 @@ mod tests {
         assert_eq!(link_data(std::ptr::from_ref(&object) as usize), "");
         assert_eq!(link_data_bytes(std::ptr::from_ref(&object) as usize), None);
         assert!(!readable(usize::MAX, 0));
-        assert_eq!(element(usize::MAX - 4, 1, 8), None);
-        assert_eq!(element(0x10000, 2, 8), Some(0x10010));
+        assert_eq!(element(usize::MAX - 4, 1, WORD), None);
+        assert_eq!(element(LOWEST_ADDRESS, 2, WORD), Some(LOWEST_ADDRESS + 16));
     }
 }

@@ -211,6 +211,14 @@ fn is_definition(kind: PublicKind) -> bool {
     matches!(kind, PublicKind::Definition | PublicKind::Data)
 }
 
+/// The name of each definition's section in a stand-in: code's, as the
+/// compiler names it. (The sections are empty.)
+const STAND_IN_SECTION: &[u8; 8] = b".text$mn";
+
+/// The alignment of each definition's section in a stand-in: a function's
+/// on x64, as the compiler gives it.
+const STAND_IN_ALIGNMENT: u32 = 16;
+
 /// A COFF object standing in for a `/GL` object during the first
 /// resolution: its directives, each definition in a section of its own (a
 /// COMDAT as the IL's is), each reference undefined. (A `/bigobj` object's
@@ -265,14 +273,14 @@ pub fn stand_in(object: &IlObject) -> Option<Vec<u8>> {
     for (k, d) in defs.iter().enumerate() {
         let section = k + 2;
         let chars = if d.comdat.is_some() {
-            scn::CODE | scn::LNK_COMDAT | scn::aligned(16)
+            scn::CODE | scn::LNK_COMDAT | scn::aligned(STAND_IN_ALIGNMENT)
         } else {
-            scn::CODE | scn::aligned(16)
+            scn::CODE | scn::aligned(STAND_IN_ALIGNMENT)
         };
-        header(b".text$mn", 0, 0, chars, &mut headers);
+        header(STAND_IN_SECTION, 0, 0, chars, &mut headers);
         if let Some(selection) = d.comdat {
             put(
-                strings.name(b".text$mn"),
+                strings.name(STAND_IN_SECTION),
                 section,
                 StorageClass::STATIC,
                 1,
@@ -319,7 +327,7 @@ pub fn stand_in(object: &IlObject) -> Option<Vec<u8>> {
     o.extend_from_slice(as_bytes(&BigObjHeader {
         sig1: turbonop_coff::ANONYMOUS_SIG1.into(),
         sig2: turbonop_coff::ANONYMOUS_SIG2.into(),
-        version: 2.into(),
+        version: turbonop_coff::BIGOBJ_VERSION.into(),
         machine: turbonop_coff::Machine::AMD64.0.into(),
         time_date_stamp: 0.into(),
         class_id: turbonop_coff::BIGOBJ_CLASS_ID,

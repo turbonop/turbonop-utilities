@@ -7,7 +7,9 @@ use std::ffi::c_void;
 use super::com::{Com, Given, Guid, HResult, Interface, Memory, Taken, Wide, interface};
 use crate::{Error, Handle, Token};
 
-/// The class whose objects `DllGetObjHandler` makes.
+/// The class whose objects `DllGetObjHandler` makes (`CLSID`), as link.exe
+/// asks for it (observed: docs/turbonop-link-c2.md, "Getting in"). The
+/// same as a `/GL` object's class ID, `turbonop_coff::LTCG_CLASS_ID`.
 pub const OBJECT_HANDLER_CLASS: Guid = Guid::new(0x0cb3_fe38_d9a5_4dab_ac9b_d6b6_2226_53c2);
 
 interface! {

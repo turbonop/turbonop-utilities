@@ -10,6 +10,10 @@ pub const BIGOBJ_CLASS_ID: [u8; 16] = [
     0xC7, 0xA1, 0xBA, 0xD1, 0xEE, 0xBA, 0xA9, 0x4B, 0xAF, 0x20, 0xFA, 0xF6, 0x6A, 0xA4, 0xDC, 0xB8,
 ];
 
+/// The version a big-obj object's header has (`ANON_OBJECT_HEADER_BIGOBJ`'s
+/// `Version`): the lowest that is one, and what the compiler writes.
+pub const BIGOBJ_VERSION: u16 = 2;
+
 /// `{0CB3FE38-D9A5-4DAB-AC9B-D6B6222653C2}`, the class ID of Visual C++'s
 /// link-time code generation objects (`cl /GL`), as stored.
 pub const LTCG_CLASS_ID: [u8; 16] = [
@@ -92,7 +96,7 @@ pub fn file_kind(data: &[u8]) -> Option<FileKind> {
     const CLASS_ID: usize = offset_of!(AnonymousHeader, class_id);
     let class = data.get(CLASS_ID..CLASS_ID + BIGOBJ_CLASS_ID.len());
     Some(
-        if version >= 2
+        if version >= BIGOBJ_VERSION
             && class == Some(&BIGOBJ_CLASS_ID[..])
             && data.len() >= size_of::<BigObjHeader>()
         {

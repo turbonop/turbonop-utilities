@@ -3,7 +3,7 @@
 //! fill reads as link.exe's does only if its memory was used as link.exe
 //! uses it).
 
-use std::ffi::c_void;
+use std::ffi::{CStr, c_void};
 use std::path::Path;
 
 use turbonop_coff::raw::Relocation;
@@ -28,6 +28,26 @@ unsafe extern "system" {
     fn GetLastError() -> u32;
     fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
 }
+
+/// The DLL the back end writes PDBs with, found beside it: link.exe names
+/// it plainly, as it's beside link.exe itself, in the toolset's directory;
+/// the back end needs the full path (a bare name fails with `E_FAIL`).
+const PDB_DLL: &str = "mspdbcore.dll";
+
+/// The back end's one export that link.exe looks up.
+const ENTRY_POINT: &CStr = c"DllGetObjHandler";
+
+/// The size of the block whose address is an object's [`Token`]. link.exe's
+/// token is its own object's address, which the back end only gives back;
+/// a zeroed block of our own works as well (docs/turbonop-link-c2.md, "A
+/// link, call by call"). Its size, a page, isn't known to matter: the
+/// back end hasn't been seen to read the block.
+const TOKEN_BLOCK_SIZE: usize = 4096;
+
+/// What `IObjFileForFile2` is given as the kind of object (an enumeration of
+/// `objint.idl`'s): link.exe gave 0 in every test, and what else it may be
+/// isn't known.
+const OBJECT_KIND: u32 = 0;
 
 /// The back end, loaded and initialized for one link.
 pub struct Backend {
@@ -73,11 +93,9 @@ impl Backend {
         // SAFETY: as many strings as `count` says.
         unsafe { handler.init_with(&linker, 0, count, pointers) }
             .map_err(|cause| said(cause, notify))?;
-        // (By its full path: link.exe names it plainly, as it's found beside
-        // link.exe itself, in the toolset's directory.)
         handler
             .query::<IObjHandler9>()?
-            .set_pdb_dll(&Wide::new(path.with_file_name("mspdbcore.dll")))?;
+            .set_pdb_dll(&Wide::new(path.with_file_name(PDB_DLL)))?;
         Ok(Backend {
             handler,
             notify,
@@ -110,9 +128,8 @@ impl Backend {
         size: u32,
         machine_known: bool,
     ) -> Result<IlObject, Error> {
-        // (link.exe's is its own object's address, which the back end only
-        // gives back; ours, a block of its own.)
-        let token = Token(Box::leak(vec![0u8; 4096].into_boxed_slice()).as_ptr() as u64);
+        let block = Box::leak(vec![0u8; TOKEN_BLOCK_SIZE].into_boxed_slice());
+        let token = Token(block.as_ptr() as u64);
         let machine = if machine_known {
             Machine::AMD64
         } else {
@@ -120,7 +137,14 @@ impl Backend {
         };
         let (object, _) = self
             .handler
-            .open_object(&Wide::new(path), machine.0, offset, size, token, 0)
+            .open_object(
+                &Wide::new(path),
+                machine.0,
+                offset,
+                size,
+                token,
+                OBJECT_KIND,
+            )
             .map_err(|cause| said(cause, self.notify))?;
         read_external_names(&object);
         object.machine()?;
@@ -206,7 +230,7 @@ fn entry_point(path: &Path) -> Result<EntryPoint, Error> {
         });
     }
     // SAFETY: a module, and a NUL-terminated name.
-    let found = unsafe { GetProcAddress(module, c"DllGetObjHandler".as_ptr().cast()) };
+    let found = unsafe { GetProcAddress(module, ENTRY_POINT.as_ptr().cast()) };
     if found.is_null() {
         return Err(Error::NotTheBackEnd {
             path: path.to_owned(),
@@ -244,15 +268,16 @@ impl Switches {
 /// Asks for the files an object needs (a precompiled header's), as link.exe
 /// does: for the calls' own sake.
 fn read_external_names(object: &Com<IObjFile2>) {
-    /// (More than any object has: so that it ends.)
-    const MOST: usize = 1024;
+    /// The most names asked for: more than any object has, so that the
+    /// asking ends even if the back end's list doesn't.
+    const MOST_NAMES: usize = 1024;
     let Ok(names) = object.external_names() else {
         return;
     };
     if let Ok(list) = names.query::<IEnumExternalFilenames2>() {
         let again = list.add_reference();
         let _ = list.reset();
-        for _ in 0..MOST {
+        for _ in 0..MOST_NAMES {
             if !matches!(list.next(1), Ok((_, _, 1..))) {
                 break;
             }
@@ -266,6 +291,8 @@ fn read_external_names(object: &Com<IObjFile2>) {
 /// The section numbers of one of `CodeGen6`'s outputs, let go: records of an
 /// object's token and a section's number.
 fn section_numbers(output: Option<Com<ILinkDataRO>>) -> Result<Vec<u32>, Error> {
+    /// A record's size: a token, then a section's number (12 bytes,
+    /// unaligned: observed, docs/turbonop-link-c2.md).
     const RECORD: usize = size_of::<Token>() + size_of::<u32>();
     let Some(output) = output else {
         return Ok(Vec::new());

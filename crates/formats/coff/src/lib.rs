@@ -84,8 +84,8 @@ pub use definitions::{
     section_characteristics, section_number, symbol_type, weak_search,
 };
 pub use kind::{
-    ANONYMOUS_SIG1, ANONYMOUS_SIG2, ANONYMOUS_SIGNATURE, BIGOBJ_CLASS_ID, FileKind, LTCG_CLASS_ID,
-    MZ_SIGNATURE, NEW_HEADER_OFFSET_FIELD, PE_SIGNATURE, file_kind,
+    ANONYMOUS_SIG1, ANONYMOUS_SIG2, ANONYMOUS_SIGNATURE, BIGOBJ_CLASS_ID, BIGOBJ_VERSION, FileKind,
+    LTCG_CLASS_ID, MZ_SIGNATURE, NEW_HEADER_OFFSET_FIELD, PE_SIGNATURE, file_kind,
 };
 pub use machine::Machine;
 pub use symbols::{CoffSymbol, SectionDefinition, StringTable, SymbolTable};

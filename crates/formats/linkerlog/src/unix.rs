@@ -14,16 +14,39 @@
 
 use crate::{InputSymbol, LinkerLog, Live, Load, LogSymbol};
 
+/// lld's `--why-extract` table's header.
+const WHY_EXTRACT_HEADER: &str = "reference\textracted\tsymbol";
+
+/// What starts each of lld's `--why-live` chains.
+const LIVE_SYMBOL: &str = "live symbol: ";
+
+/// What starts each of lld's `--print-gc-sections` lines.
+const LLD_REMOVED_SECTION: &str = "removing unused section ";
+
+/// What each of GNU ld's `--print-gc-sections` lines holds, after the
+/// program's name.
+const GNU_REMOVED_SECTION: &str = ": removing unused section '";
+
+/// What each of ld64's `-why_load` lines holds, between the symbol and the
+/// member.
+const FORCED_LOAD: &str = " forced load of ";
+
+/// The heading of GNU ld's map's list of archive members.
+const GNU_ARCHIVE_MEMBERS: &str = "Archive member included to satisfy reference by file (symbol)";
+
+/// The most lines [`looks_unix`] looks at.
+const MAX_SNIFFED_LINES: usize = 4096;
+
 /// Whether `text` looks like a Unix linker's output (not MSVC's).
 pub fn looks_unix(text: &str) -> bool {
-    text.lines().take(4096).any(|l| {
-        let l = l.trim_end();
-        l == "reference\textracted\tsymbol"
-            || l.starts_with("live symbol: ")
-            || l.starts_with("removing unused section ")
-            || l.contains(" forced load of ")
-            || l.starts_with("Archive member included to satisfy reference by file (symbol)")
-            || l.contains(": removing unused section '")
+    text.lines().take(MAX_SNIFFED_LINES).any(|line| {
+        let line = line.trim_end();
+        line == WHY_EXTRACT_HEADER
+            || line.starts_with(LIVE_SYMBOL)
+            || line.starts_with(LLD_REMOVED_SECTION)
+            || line.contains(FORCED_LOAD)
+            || line.starts_with(GNU_ARCHIVE_MEMBERS)
+            || line.contains(GNU_REMOVED_SECTION)
     })
 }
 
@@ -36,47 +59,46 @@ pub fn parse(text: &str) -> LinkerLog {
     let mut lines = text
         .lines()
         .take(MAX_LINES)
-        .map(|l| l.trim_end_matches('\r'))
+        .map(|line| line.trim_end_matches('\r'))
         .peekable();
     let mut why_extract = false;
     // ld64's -why_live: the chain being read (symbol, depth).
     let mut chain: Option<Live> = None;
     while let Some(line) = lines.next() {
         // lld --why-extract.
-        if line == "reference\textracted\tsymbol" {
+        if line == WHY_EXTRACT_HEADER {
             why_extract = true;
             continue;
         }
         if why_extract {
-            let f: Vec<&str> = line.split('\t').collect();
-            if f.len() == 3 {
-                log.loads.push(load(f[1], f[2], f[0]));
+            if let [reference, extracted, symbol] = line.split('\t').collect::<Vec<&str>>()[..] {
+                log.loads.push(load(extracted, symbol, reference));
                 continue;
             }
             why_extract = false;
         }
         // lld --why-live.
-        if let Some(sym) = line.strip_prefix("live symbol: ") {
+        if let Some(symbol) = line.strip_prefix(LIVE_SYMBOL) {
             flush(&mut log, &mut chain);
             let mut live = Live {
-                symbol: sym.to_string(),
+                symbol: symbol.to_string(),
                 chain: Vec::new(),
             };
             while let Some(next) = lines.peek() {
-                let Some(by) = next
+                let Some(keeper) = next
                     .strip_prefix(">>> referenced by: ")
                     .or_else(|| next.strip_prefix(">>> contained live symbol: "))
                 else {
                     break;
                 };
-                live.chain.push(by.to_string());
+                live.chain.push(keeper.to_string());
                 lines.next();
             }
             log.live.push(live);
             continue;
         }
         // lld --print-gc-sections: `removing unused section file:(section)`.
-        if let Some(rest) = line.strip_prefix("removing unused section ") {
+        if let Some(rest) = line.strip_prefix(LLD_REMOVED_SECTION) {
             if let Some((file, section)) = rest.rsplit_once(":(") {
                 log.discarded.push(InputSymbol {
                     symbol: plain(section.trim_end_matches(')')),
@@ -87,8 +109,8 @@ pub fn parse(text: &str) -> LinkerLog {
         }
         // GNU ld --print-gc-sections: `ld: removing unused section '.text.f'
         // in file 'main.o'`.
-        if let Some(i) = line.find(": removing unused section '") {
-            let rest = &line[i + ": removing unused section '".len()..];
+        if let Some(at) = line.find(GNU_REMOVED_SECTION) {
+            let rest = &line[at + GNU_REMOVED_SECTION.len()..];
             if let Some((section, file)) = rest.split_once("' in file '") {
                 log.discarded.push(InputSymbol {
                     symbol: plain(section),
@@ -98,29 +120,30 @@ pub fn parse(text: &str) -> LinkerLog {
             continue;
         }
         // ld64 -why_load: `_sym forced load of lib.a(member.o)`.
-        if let Some((sym, member)) = line.split_once(" forced load of ") {
-            log.loads.push(load(member, sym, ""));
+        if let Some((symbol, member)) = line.split_once(FORCED_LOAD) {
+            log.loads.push(load(member, symbol, ""));
             continue;
         }
         // GNU ld's map: archive members, each followed by the file and
         // symbol that wanted it.
-        if line.starts_with("Archive member included to satisfy reference by file (symbol)") {
+        if line.starts_with(GNU_ARCHIVE_MEMBERS) {
             flush(&mut log, &mut chain);
             gnu_members(&mut lines, &mut log);
             continue;
         }
         // ld64 -why_live: `_sym from file`, then the chain, indented two
         // more spaces a step.
-        if let Some((sym, file)) = line.split_once(" from ") {
+        if let Some((symbol, file)) = line.split_once(" from ") {
             let depth = line.len() - line.trim_start().len();
             if depth == 0 {
                 flush(&mut log, &mut chain);
                 chain = Some(Live {
-                    symbol: format!("{}:({})", file.trim(), sym.trim()),
+                    symbol: format!("{}:({})", file.trim(), symbol.trim()),
                     chain: Vec::new(),
                 });
-            } else if let Some(c) = &mut chain {
-                c.chain.push(format!("{}:({})", file.trim(), sym.trim()));
+            } else if let Some(live) = &mut chain {
+                live.chain
+                    .push(format!("{}:({})", file.trim(), symbol.trim()));
             }
             continue;
         }
@@ -130,12 +153,14 @@ pub fn parse(text: &str) -> LinkerLog {
     log
 }
 
+/// Adds the chain being read, if any, to the log's.
 fn flush(log: &mut LinkerLog, chain: &mut Option<Live>) {
-    if let Some(c) = chain.take() {
-        log.live.push(c);
+    if let Some(live) = chain.take() {
+        log.live.push(live);
     }
 }
 
+/// A symbol named only one way.
 fn plain(name: &str) -> LogSymbol {
     LogSymbol {
         name: name.to_string(),
@@ -148,7 +173,7 @@ fn plain(name: &str) -> LogSymbol {
 fn load(member: &str, symbol: &str, by: &str) -> Load {
     let library = member
         .split_once('(')
-        .map_or(member, |(l, _)| l)
+        .map_or(member, |(library, _)| library)
         .to_string();
     Load {
         library,
@@ -198,9 +223,9 @@ fn gnu_members<'a>(
         if tail.is_empty() {
             continue;
         }
-        if let (Some(m), Some((by, sym))) = (&member, tail.rsplit_once(" (")) {
+        if let (Some(member), Some((by, symbol))) = (&member, tail.rsplit_once(" (")) {
             log.loads
-                .push(load(m, sym.trim_end_matches(')'), by.trim()));
+                .push(load(member, symbol.trim_end_matches(')'), by.trim()));
         }
     }
 }

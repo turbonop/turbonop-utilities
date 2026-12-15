@@ -156,8 +156,8 @@ fn describe_mz(data: &[u8]) -> String {
         let machine = read_at::<U16Le>(data, e_lfanew + 4).ok()?.get();
         // The optional header follows the 4-byte signature and 20-byte file header.
         let kind = match read_at::<U16Le>(data, e_lfanew + 24).ok().map(|m| m.get()) {
-            Some(0x10B) => "PE32",
-            Some(0x20B) => "PE32+",
+            Some(turbonop_pe_image::magic::PE32) => "PE32",
+            Some(turbonop_pe_image::magic::PE32_PLUS) => "PE32+",
             _ => "PE (no optional header)",
         };
         Some(format!("{kind} image, {}", pe_machine(machine)))

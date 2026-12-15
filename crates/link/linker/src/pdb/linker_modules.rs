@@ -298,7 +298,7 @@ pub const DELAY_NAME_CHARACTERISTICS: u32 = scn::READ_ONLY_DATA | scn::LNK_COMDA
 /// `characteristics` with the alignment a piece was placed at: a guarded
 /// function's is raised to 16.
 pub fn aligned(characteristics: u32, align: u32) -> u32 {
-    characteristics & !scn::ALIGN_MASK | (align.max(1).trailing_zeros() + 1) << 20
+    characteristics & !scn::ALIGN_MASK | scn::aligned(align.max(1))
 }
 
 /// `/PDBINJECT:MAPFILE`'s stream, as link.exe 14.52 writes it: a 32-byte

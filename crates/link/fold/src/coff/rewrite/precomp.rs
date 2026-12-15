@@ -1186,7 +1186,7 @@ impl TypesSize {
 }
 
 /// An archive member's header.
-const ARCHIVE_HEADER: u64 = 60;
+const ARCHIVE_HEADER: u64 = turbonop_archive::HEADER_SIZE;
 
 /// What sharing changes in one member: new contents for some of its
 /// sections (by their numbers in the member as read), and the PCH symbol

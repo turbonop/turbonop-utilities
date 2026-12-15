@@ -1,7 +1,10 @@
 //! Damage to an object file that link.exe looks for before it reads the
 //! object, each kind with its own error.
 
-use turbonop_coff::raw::{BigObjHeader, FileHeader, SectionHeader};
+use turbonop_coff::ANONYMOUS_SIGNATURE;
+use turbonop_coff::raw::{
+    BIGOBJ_SYMBOL_SIZE, BigObjHeader, FileHeader, SYMBOL_SIZE, SectionHeader,
+};
 use turbonop_core::{U32Le, read_at};
 
 use super::BadObject;
@@ -16,12 +19,12 @@ pub(super) fn check(data: &[u8]) -> Result<(), BadObject> {
     let cut_off = || BadObject::cannot_read(data.len() as u64);
     let header: &FileHeader = read_at(data, 0).map_err(|_| cut_off())?;
     // (The header of a `/bigobj` object.)
-    if header.machine.get() == 0 && header.number_of_sections.get() == 0xFFFF {
+    if data.starts_with(&ANONYMOUS_SIGNATURE) {
         let header: &BigObjHeader = read_at(data, 0).map_err(|_| cut_off())?;
         let symbols = Symbols {
             at: header.pointer_to_symbol_table.get().into(),
             count: header.number_of_symbols.get().into(),
-            size: 20,
+            size: BIGOBJ_SYMBOL_SIZE as u64,
         };
         symbols.check(data)?;
         let sections = u64::from(header.number_of_sections.get());
@@ -32,7 +35,7 @@ pub(super) fn check(data: &[u8]) -> Result<(), BadObject> {
         let symbols = Symbols {
             at: header.pointer_to_symbol_table.get().into(),
             count: header.number_of_symbols.get().into(),
-            size: 18,
+            size: SYMBOL_SIZE as u64,
         };
         symbols.check(data)
     }

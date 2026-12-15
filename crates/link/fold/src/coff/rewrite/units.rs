@@ -22,6 +22,7 @@
 //! what it reaches: [`locals`](super::locals) says which, and its identity
 //! is then of its code with what it reaches, by content.
 
+use turbonop_coff::section_characteristics as scn;
 use turbonop_coff::{ComdatSelection, StorageClass};
 
 use super::Unfoldable;
@@ -427,7 +428,7 @@ pub fn find_with<'a>(object: &Object<'a>, mode: Mode<'_>) -> Result<Facts<'a>, U
         if s.storage_class == StorageClass::STATIC
             && let (SectionNumber::Section(id), Aux::Section(d)) = (s.section, &s.aux)
             && id.index() < n
-            && object.sections[id.index()].characteristics & IMAGE_SCN_LNK_COMDAT != 0
+            && object.sections[id.index()].characteristics & scn::LNK_COMDAT != 0
         {
             selection[id.index()] = d.selection;
             associated[id.index()] = d.number;
@@ -445,7 +446,7 @@ pub fn find_with<'a>(object: &Object<'a>, mode: Mode<'_>) -> Result<Facts<'a>, U
         if !known(name) && mode.sections.kind(name).is_none() {
             return Err(Unfoldable::UnknownSection);
         }
-        let comdat = sec.characteristics & IMAGE_SCN_LNK_COMDAT != 0;
+        let comdat = sec.characteristics & scn::LNK_COMDAT != 0;
         if name == b".drectve" {
             for d in directives(sec.bytes()) {
                 let lower = d.to_ascii_lowercase();
@@ -854,13 +855,12 @@ pub fn find_with<'a>(object: &Object<'a>, mode: Mode<'_>) -> Result<Facts<'a>, U
     Ok(facts)
 }
 
-const IMAGE_SCN_LNK_COMDAT: u32 = 0x1000;
-
 /// What unit `u`'s records take in `object`'s file (see [`UnitBytes`]).
 fn unit_bytes(object: &Object<'_>, u: &Unit<'_>) -> UnitBytes {
-    const SECTION_HEADER: u64 = 40;
-    const RELOCATION: u64 = 10;
-    const LINE_NUMBER: u64 = 6;
+    use turbonop_coff::raw::{LineNumber, Relocation, SectionHeader};
+    const SECTION_HEADER: u64 = size_of::<SectionHeader>() as u64;
+    const RELOCATION: u64 = size_of::<Relocation>() as u64;
+    const LINE_NUMBER: u64 = size_of::<LineNumber>() as u64;
     let stride = object.format.record_size();
     let long = |n: &[u8]| if n.len() > 8 { n.len() as u64 + 1 } else { 0 };
     let mut b = UnitBytes::default();

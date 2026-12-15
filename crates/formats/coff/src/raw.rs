@@ -3,6 +3,9 @@
 
 use turbonop_core::{I16Le, I32Le, U16Le, U32Le, pod};
 
+/// The size of a section's or a symbol's name field.
+pub const NAME_SIZE: usize = 8;
+
 pod! {
     /// `IMAGE_FILE_HEADER`: the COFF header shared by images and objects.
     #[derive(Debug)]
@@ -14,6 +17,46 @@ pod! {
         pub number_of_symbols: U32Le,
         pub size_of_optional_header: U16Le,
         pub characteristics: U16Le,
+    }
+
+    /// `ANON_OBJECT_HEADER`: the header of an anonymous object (an LTCG
+    /// object's, version 1), in place of the file header. Its signature
+    /// fields are [`ANONYMOUS_SIGNATURE`](crate::ANONYMOUS_SIGNATURE).
+    #[derive(Debug)]
+    pub struct AnonymousHeader {
+        /// `IMAGE_FILE_MACHINE_UNKNOWN` (0).
+        pub sig1: U16Le,
+        /// 0xFFFF.
+        pub sig2: U16Le,
+        /// 1 or later (0 is an import object's).
+        pub version: U16Le,
+        pub machine: U16Le,
+        pub time_date_stamp: U32Le,
+        /// What kind of object it is ([`LTCG_CLASS_ID`](crate::LTCG_CLASS_ID),
+        /// [`BIGOBJ_CLASS_ID`](crate::BIGOBJ_CLASS_ID)).
+        pub class_id: [u8; 16],
+        /// The size of what follows the header.
+        pub size_of_data: U32Le,
+    }
+
+    /// `IMPORT_OBJECT_HEADER`: a short import object's header (an
+    /// anonymous header of version 0).
+    #[derive(Debug)]
+    pub struct ImportHeader {
+        /// `IMAGE_FILE_MACHINE_UNKNOWN` (0).
+        pub sig1: U16Le,
+        /// 0xFFFF.
+        pub sig2: U16Le,
+        /// 0.
+        pub version: U16Le,
+        pub machine: U16Le,
+        pub time_date_stamp: U32Le,
+        /// The size of the names after the header.
+        pub size_of_data: U32Le,
+        pub ordinal_or_hint: U16Le,
+        /// The import's type (2 bits), its name type (3 bits), and 11
+        /// reserved bits.
+        pub type_bits: U16Le,
     }
 
     /// `ANON_OBJECT_HEADER_BIGOBJ`: a `/bigobj` object's header, in place
@@ -42,7 +85,7 @@ pod! {
     /// `IMAGE_SECTION_HEADER`.
     #[derive(Debug)]
     pub struct SectionHeader {
-        pub name: [u8; 8],
+        pub name: [u8; NAME_SIZE],
         /// `VirtualSize` in images; `PhysicalAddress` (normally 0) in objects.
         pub virtual_size: U32Le,
         pub virtual_address: U32Le,
@@ -60,9 +103,11 @@ pod! {
     pub struct Symbol {
         /// Either the name itself (padded with NULs), or four zero bytes
         /// followed by an offset into the string table.
-        pub name: [u8; 8],
+        pub name: [u8; NAME_SIZE],
         pub value: U32Le,
-        /// 1-based section index, or 0 (undefined), -1 (absolute), -2 (debug).
+        /// 1-based section number, or one of the [`section_number`](crate::section_number)
+        /// constants: up to [`MAX_REGULAR`](crate::section_number::MAX_REGULAR),
+        /// a section's; above, negative.
         pub section_number: I16Le,
         pub kind: U16Le,
         pub storage_class: u8,
@@ -73,7 +118,7 @@ pod! {
     /// section number.
     #[derive(Debug)]
     pub struct SymbolEx {
-        pub name: [u8; 8],
+        pub name: [u8; NAME_SIZE],
         pub value: U32Le,
         pub section_number: I32Le,
         pub kind: U16Le,
@@ -133,13 +178,35 @@ pod! {
     }
 }
 
+/// The size of a regular object's symbol record ([`Symbol`]), and of each
+/// of its auxiliary records.
+pub const SYMBOL_SIZE: usize = size_of::<Symbol>();
+
+/// The size of a `/bigobj` object's symbol record ([`SymbolEx`]), and of
+/// each of its auxiliary records.
+pub const BIGOBJ_SYMBOL_SIZE: usize = size_of::<SymbolEx>();
+
+/// A section header's `NumberOfRelocations` when its relocation count
+/// doesn't fit in 16 bits: with `LNK_NRELOC_OVFL` set, the first
+/// relocation's `VirtualAddress` holds the count (itself included).
+pub const EXTENDED_RELOCATION_COUNT: u16 = 0xFFFF;
+
 impl SectionHeader {
     /// The name field, up to the first NUL. For long names this is a
     /// `/offset` reference; use [`Coff::section_name`](crate::Coff::section_name)
     /// to resolve it.
     pub fn raw_name(&self) -> &[u8] {
-        let len = self.name.iter().position(|&b| b == 0).unwrap_or(8);
-        &self.name[..len]
+        name_field_text(&self.name)
+    }
+}
+
+/// A name field's text (a section's or a symbol's that holds the name
+/// itself): up to its first NUL, or all of it without one.
+#[inline]
+pub fn name_field_text(field: &[u8]) -> &[u8] {
+    match field.iter().position(|&b| b == 0) {
+        Some(len) => &field[..len],
+        None => field,
     }
 }
 
@@ -150,6 +217,8 @@ mod tests {
     #[test]
     fn sizes() {
         assert_eq!(size_of::<FileHeader>(), 20);
+        assert_eq!(size_of::<AnonymousHeader>(), 32);
+        assert_eq!(size_of::<ImportHeader>(), 20);
         assert_eq!(size_of::<BigObjHeader>(), 56);
         assert_eq!(size_of::<SectionHeader>(), 40);
         assert_eq!(size_of::<Symbol>(), 18);

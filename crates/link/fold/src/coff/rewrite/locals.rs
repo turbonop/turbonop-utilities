@@ -53,6 +53,7 @@
 //! bytes do.
 
 use turbonop_coff::relocation::{amd64, i386};
+use turbonop_coff::section_characteristics as scn;
 use turbonop_coff::{Machine, StorageClass};
 
 use super::Unfoldable;
@@ -131,14 +132,6 @@ pub(super) struct Analysis {
     pub hard: Vec<Option<(Unfoldable, String)>>,
     pub pieces: Vec<Piece>,
 }
-
-const IMAGE_SCN_CNT_CODE: u32 = 0x0000_0020;
-const IMAGE_SCN_CNT_INITIALIZED_DATA: u32 = 0x0000_0040;
-const IMAGE_SCN_CNT_UNINITIALIZED_DATA: u32 = 0x0000_0080;
-const IMAGE_SCN_LNK_INFO: u32 = 0x0000_0200;
-const IMAGE_SCN_LNK_REMOVE: u32 = 0x0000_0800;
-const IMAGE_SCN_LNK_COMDAT: u32 = 0x0000_1000;
-const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
 
 fn show(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
@@ -226,7 +219,7 @@ pub(super) fn analyze(
             if is_debug(name) {
                 continue;
             }
-            if sec.characteristics & IMAGE_SCN_MEM_WRITE != 0 {
+            if sec.characteristics & scn::MEM_WRITE != 0 {
                 set(
                     &mut a.hard,
                     k,
@@ -596,15 +589,15 @@ impl<'o, 'd> Pieces<'o, 'd> {
         }
         let sname = sec.name.as_bytes();
         let c = sec.characteristics;
-        if c & IMAGE_SCN_MEM_WRITE != 0 || c & IMAGE_SCN_CNT_UNINITIALIZED_DATA != 0 {
+        if c & scn::MEM_WRITE != 0 || c & scn::CNT_UNINITIALIZED_DATA != 0 {
             return Err((
                 Unfoldable::WritableLocal,
                 format!("refers to {name}, in {}, which is writable", show(sname)),
             ));
         }
-        if c & IMAGE_SCN_CNT_CODE != 0
-            || c & IMAGE_SCN_CNT_INITIALIZED_DATA == 0
-            || c & (IMAGE_SCN_LNK_INFO | IMAGE_SCN_LNK_REMOVE | IMAGE_SCN_LNK_COMDAT) != 0
+        if c & scn::CNT_CODE != 0
+            || c & scn::CNT_INITIALIZED_DATA == 0
+            || c & (scn::LNK_INFO | scn::LNK_REMOVE | scn::LNK_COMDAT) != 0
             || is_debug(sname)
             || super::tables::is_table(sname)
             || self.registration.get(x.index()).copied().unwrap_or(true)

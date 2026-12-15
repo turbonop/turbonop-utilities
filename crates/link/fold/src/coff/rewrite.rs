@@ -54,6 +54,7 @@ pub mod precomp;
 pub mod tables;
 pub mod units;
 
+use turbonop_coff::section_characteristics as scn;
 use turbonop_coff::{ComdatSelection, Machine, StorageClass, weak_search};
 
 use crate::hash::H128;
@@ -2546,11 +2547,8 @@ fn checksums(original: &AsRead<'_>, object: &mut Object<'_>, renumbering: &Renum
     object.forget_layout();
 }
 
-const IMAGE_SCN_LNK_INFO: u32 = 0x0000_0200;
-const IMAGE_SCN_LNK_REMOVE: u32 = 0x0000_0800;
-const IMAGE_SCN_ALIGN_1BYTES: u32 = 0x0010_0000;
 /// The most sections a regular object can have; past it, big-obj.
-const MAX_REGULAR_SECTIONS: usize = 65_279;
+const MAX_REGULAR_SECTIONS: usize = turbonop_coff::section_number::MAX_REGULAR as usize;
 
 /// A synthesized member, named `name`.
 fn synthesize<'a>(
@@ -2575,7 +2573,7 @@ fn synthesize<'a>(
         }
         let id = o.push_section(Section::new(
             Name::new(b".drectve".to_vec()),
-            IMAGE_SCN_LNK_INFO | IMAGE_SCN_LNK_REMOVE | IMAGE_SCN_ALIGN_1BYTES,
+            scn::LNK_INFO | scn::LNK_REMOVE | scn::aligned(1),
             SectionData::Bytes(Cow::Owned(text)),
         ));
         o.push_symbol(section_symbol(
@@ -2902,7 +2900,7 @@ fn synthesized_checksums(
     data.extend_from_slice(&[0; 8]);
     let id = o.push_section(Section::new(
         Name::new(b".chks64".to_vec()),
-        IMAGE_SCN_LNK_INFO | IMAGE_SCN_LNK_REMOVE,
+        scn::LNK_INFO | scn::LNK_REMOVE,
         SectionData::Bytes(Cow::Owned(data)),
     ));
     o.push_symbol(section_symbol(b".chks64", id, SectionDefinition::default()));

@@ -29,18 +29,33 @@
 
 use alloc::vec::Vec;
 
-use turbonop_coff::Machine;
-use turbonop_core::{Error, ErrorKind, Result};
+use turbonop_coff::raw::ImportHeader;
+use turbonop_coff::{ANONYMOUS_SIG1, ANONYMOUS_SIG2, ANONYMOUS_SIGNATURE, Machine};
+use turbonop_core::{Error, ErrorKind, Result, U16Le, U32Le, as_bytes, from_bytes};
 
 /// The size of the header.
-pub const HEADER_SIZE: usize = 20;
+pub const HEADER_SIZE: usize = size_of::<ImportHeader>();
+
+/// The bits of the header's last field ([`ImportHeader::type_bits`]) that
+/// hold the [`ImportType`].
+const TYPE_MASK: u16 = 0b11;
+/// Where the [`ImportNameType`] starts in the header's last field.
+const NAME_TYPE_SHIFT: u16 = 2;
+/// The [`ImportNameType`]'s bits, once shifted down.
+const NAME_TYPE_MASK: u16 = 0b111;
+/// Where the reserved bits start in the header's last field.
+const RESERVED_SHIFT: u16 = 5;
 
 /// What an import is (`IMPORT_OBJECT_TYPE`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ImportType {
+    /// A function (`IMPORT_OBJECT_CODE`): the import gives a thunk too.
     Code,
+    /// A variable (`IMPORT_OBJECT_DATA`).
     Data,
+    /// A constant (`IMPORT_OBJECT_CONST`).
     Const,
+    /// Another value, kept to be written back.
     Unknown(u8),
 }
 
@@ -51,7 +66,7 @@ impl ImportType {
             ImportType::Code => 0,
             ImportType::Data => 1,
             ImportType::Const => 2,
-            ImportType::Unknown(k) => u16::from(k & 3),
+            ImportType::Unknown(k) => u16::from(k) & TYPE_MASK,
         }
     }
 }
@@ -69,6 +84,7 @@ pub enum ImportNameType {
     Undecorate,
     /// The name given after the DLL's name.
     ExportAs,
+    /// Another value, kept to be written back.
     Unknown(u8),
 }
 
@@ -81,7 +97,7 @@ impl ImportNameType {
             ImportNameType::NoPrefix => 2,
             ImportNameType::Undecorate => 3,
             ImportNameType::ExportAs => 4,
-            ImportNameType::Unknown(k) => u16::from(k & 7),
+            ImportNameType::Unknown(k) => u16::from(k) & NAME_TYPE_MASK,
         }
     }
 }
@@ -89,19 +105,27 @@ impl ImportNameType {
 /// A short import object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImportObject<'data> {
+    /// The header's `Version` (0).
     pub version: u16,
+    /// The machine the DLL is for.
     pub machine: Machine,
+    /// `TimeDateStamp`.
     pub time_date_stamp: u32,
     /// The size of the data after the header (the names).
     pub size_of_data: u32,
+    /// The ordinal to import by ([`ImportNameType::Ordinal`]), or else
+    /// where the loader looks for the name first.
     pub ordinal_or_hint: u16,
+    /// What is imported.
     pub kind: ImportType,
+    /// How the name to import is found.
     pub name_type: ImportNameType,
     /// The 11 bits after the name type (0 in every import seen).
     pub reserved: u16,
     /// The public symbol the import defines (`__imp_` is added for the
     /// import address table entry).
     pub symbol: &'data [u8],
+    /// The DLL's name.
     pub dll: &'data [u8],
     /// A third name, after the DLL's: for [`ImportNameType::ExportAs`],
     /// the name to import.
@@ -132,25 +156,25 @@ impl<'data> ImportObject<'data> {
     /// Whether `data` starts with an import object's signature (an
     /// anonymous object header of version 0).
     pub fn is_import_object(data: &[u8]) -> bool {
-        data.len() >= 6 && data[0..4] == [0, 0, 0xFF, 0xFF] && data[4..6] == [0, 0]
+        data.starts_with(&ANONYMOUS_SIGNATURE)
+            && data.get(ANONYMOUS_SIGNATURE.len()..ANONYMOUS_SIGNATURE.len() + 2) == Some(&[0, 0])
     }
 
+    /// Reads an import object: its header and its names. A damaged object
+    /// whose names run past its data keeps what it has.
     pub fn parse(data: &'data [u8]) -> Result<Self> {
-        if data.len() < HEADER_SIZE || !Self::is_import_object(data) {
-            return Err(Error::new(ErrorKind::BadMagic, 0, "import object header"));
-        }
-        let u16_at = |o: usize| u16::from_le_bytes([data[o], data[o + 1]]);
-        let u32_at =
-            |o: usize| u32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]]);
-        let size_of_data = u32_at(12);
-        let bits = u16_at(18);
-        let kind = match (bits & 3) as u8 {
+        let header: &ImportHeader = from_bytes(data)
+            .filter(|_| Self::is_import_object(data))
+            .ok_or(Error::new(ErrorKind::BadMagic, 0, "import object header"))?;
+        let size_of_data = header.size_of_data.get();
+        let bits = header.type_bits.get();
+        let kind = match (bits & TYPE_MASK) as u8 {
             0 => ImportType::Code,
             1 => ImportType::Data,
             2 => ImportType::Const,
             k => ImportType::Unknown(k),
         };
-        let name_type = match ((bits >> 2) & 7) as u8 {
+        let name_type = match ((bits >> NAME_TYPE_SHIFT) & NAME_TYPE_MASK) as u8 {
             0 => ImportNameType::Ordinal,
             1 => ImportNameType::Name,
             2 => ImportNameType::NoPrefix,
@@ -180,14 +204,14 @@ impl<'data> ImportObject<'data> {
         ))?;
         let export_name = next();
         Ok(Self {
-            version: u16_at(4),
-            machine: Machine(u16_at(6)),
-            time_date_stamp: u32_at(8),
+            version: header.version.get(),
+            machine: Machine(header.machine.get()),
+            time_date_stamp: header.time_date_stamp.get(),
             size_of_data,
-            ordinal_or_hint: u16_at(16),
+            ordinal_or_hint: header.ordinal_or_hint.get(),
             kind,
             name_type,
-            reserved: bits >> 5,
+            reserved: bits >> RESERVED_SHIFT,
             symbol,
             dll,
             export_name,
@@ -242,14 +266,21 @@ impl<'data> ImportObject<'data> {
             return Err(ImportWriteError::NulInName);
         }
         let size = u32::try_from(self.names_len()).map_err(|_| ImportWriteError::TooLarge)?;
-        out.extend_from_slice(&[0, 0, 0xFF, 0xFF]);
-        out.extend_from_slice(&self.version.to_le_bytes());
-        out.extend_from_slice(&self.machine.0.to_le_bytes());
-        out.extend_from_slice(&self.time_date_stamp.to_le_bytes());
-        out.extend_from_slice(&size.to_le_bytes());
-        out.extend_from_slice(&self.ordinal_or_hint.to_le_bytes());
-        let bits = self.kind.bits() | (self.name_type.bits() << 2) | (self.reserved << 5);
-        out.extend_from_slice(&bits.to_le_bytes());
+        let header = ImportHeader {
+            sig1: U16Le::new(ANONYMOUS_SIG1),
+            sig2: U16Le::new(ANONYMOUS_SIG2),
+            version: U16Le::new(self.version),
+            machine: U16Le::new(self.machine.0),
+            time_date_stamp: U32Le::new(self.time_date_stamp),
+            size_of_data: U32Le::new(size),
+            ordinal_or_hint: U16Le::new(self.ordinal_or_hint),
+            type_bits: U16Le::new(
+                self.kind.bits()
+                    | (self.name_type.bits() << NAME_TYPE_SHIFT)
+                    | (self.reserved << RESERVED_SHIFT),
+            ),
+        };
+        out.extend_from_slice(as_bytes(&header));
         for n in names.into_iter().flatten() {
             out.extend_from_slice(n);
             out.push(0);

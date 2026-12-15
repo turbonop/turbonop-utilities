@@ -51,9 +51,9 @@ pub fn demangle(name: &[u8]) -> Cow<'_, [u8]> {
     if name.first() == Some(&b'?')
         && let Some(at) = name.windows(3).position(|w| w == b"$$h")
     {
-        let mut v = name[..at].to_vec();
-        v.extend_from_slice(&name[at + 3..]);
-        return Cow::Owned(v);
+        let mut plain = name[..at].to_vec();
+        plain.extend_from_slice(&name[at + 3..]);
+        return Cow::Owned(plain);
     }
     Cow::Borrowed(name)
 }
@@ -72,10 +72,10 @@ pub fn mangle(name: &[u8]) -> Option<Cow<'_, [u8]>> {
             Some(Cow::Owned([&name[..at], b"$$h", &name[at..]].concat()))
         }
         _ => {
-            let mut v = Vec::with_capacity(1 + name.len());
-            v.push(b'#');
-            v.extend_from_slice(name);
-            Some(Cow::Owned(v))
+            let mut mangled = Vec::with_capacity(1 + name.len());
+            mangled.push(b'#');
+            mangled.extend_from_slice(name);
+            Some(Cow::Owned(mangled))
         }
     }
 }

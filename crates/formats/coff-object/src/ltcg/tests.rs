@@ -42,6 +42,24 @@ fn not_ltcg() {
     assert!(LtcgObject::parse(&h[..32]).is_err());
 }
 
+#[test]
+fn section_at_the_end_of_the_address_space() {
+    // An IL section whose PointerToRawData is near 4 GiB: an error, and no
+    // overflow where usize is 32 bits.
+    let mut data = alloc::vec![0u8; HEADER_SIZE];
+    data[2] = 0xff;
+    data[3] = 0xff;
+    data[4] = 1;
+    data[12..28].copy_from_slice(&LTCG_CLASS_ID);
+    let mut il = alloc::vec![0u8; FILE_HEADER_SIZE + SECTION_HEADER_SIZE];
+    il[offset_of!(FileHeader, number_of_sections)] = 1;
+    let section = FILE_HEADER_SIZE + offset_of!(SectionHeader, pointer_to_raw_data);
+    il[section..section + 4].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+    data[28..32].copy_from_slice(&(il.len() as u32).to_le_bytes());
+    data.extend_from_slice(&il);
+    assert!(LtcgObject::parse(&data).is_err());
+}
+
 /// A `.cil$gl` of a header and the records given, and the directives.
 fn table(records: &[&[u8]]) -> Vec<u8> {
     let mut g = alloc::vec![0u8; 30];

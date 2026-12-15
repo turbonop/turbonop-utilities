@@ -3,7 +3,8 @@
 //!
 //! - Its definitions, once each and complete: the [`Machine`], the
 //!   [`file_characteristics`] and [`section_characteristics`] flags, the
-//!   [`StorageClass`] of symbols, [`ComdatSelection`]s, [`symbol_type`],
+//!   [`StorageClass`] of symbols, their [`section_number`]s,
+//!   [`ComdatSelection`]s, [`symbol_type`],
 //!   [`weak_search`], and the [`relocation`] types of each machine.
 //! - Its on-disk structures ([`raw`]): the file header, the big-obj
 //!   header, section headers, symbol records, relocations, and line
@@ -77,11 +78,14 @@ pub mod raw;
 pub mod relocation;
 mod symbols;
 
-pub use coff::Coff;
+pub use coff::{Coff, section_name_offset};
 pub use definitions::{
     ComdatSelection, StorageClass, file_characteristics, object_features, section_characteristics,
-    symbol_type, weak_search,
+    section_number, symbol_type, weak_search,
 };
-pub use kind::{BIGOBJ_CLASS_ID, FileKind, LTCG_CLASS_ID, file_kind};
+pub use kind::{
+    ANONYMOUS_SIG1, ANONYMOUS_SIG2, ANONYMOUS_SIGNATURE, BIGOBJ_CLASS_ID, FileKind, LTCG_CLASS_ID,
+    MZ_SIGNATURE, NEW_HEADER_OFFSET_FIELD, PE_SIGNATURE, file_kind,
+};
 pub use machine::Machine;
 pub use symbols::{CoffSymbol, SectionDefinition, StringTable, SymbolTable};

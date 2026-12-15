@@ -21,6 +21,8 @@ use crate::coff_records::{self, FILE_HEADER, RELOCATION, SECTION_HEADER, Strings
 use crate::config::Export;
 use crate::link_exe;
 use crate::object::scn;
+use turbonop_archive::coff::MAX_SHORT_NAME;
+use turbonop_archive::{HEADER_LEN, MAGIC, header};
 use turbonop_codeview::symbols::{LANGUAGE_LINK, kind};
 use turbonop_coff::relocation::{Types, amd64};
 use turbonop_coff::{Machine, StorageClass};
@@ -355,13 +357,13 @@ fn header(out: &mut Vec<u8>, name: &str, size: usize) {
         out.extend_from_slice(&b[..b.len().min(width)]);
         out.extend(std::iter::repeat_n(b' ', width.saturating_sub(b.len())));
     };
-    field(out, name, 16);
-    field(out, "-1", 12);
-    field(out, "", 6);
-    field(out, "", 6);
-    field(out, "0", 8);
-    field(out, &size.to_string(), 10);
-    out.extend_from_slice(b"`\n");
+    field(out, name, header::len(header::NAME));
+    field(out, "-1", header::len(header::DATE));
+    field(out, "", header::len(header::UID));
+    field(out, "", header::len(header::GID));
+    field(out, "0", header::len(header::MODE));
+    field(out, &size.to_string(), header::len(header::SIZE));
+    out.extend_from_slice(header::TERMINATOR_TEXT);
 }
 
 /// A Microsoft archive of `members` (the three descriptors, then the
@@ -383,7 +385,7 @@ fn archive(mut members: Vec<Member>) -> Vec<u8> {
     let mut long_at: Vec<(&str, usize)> = Vec::new();
     let mut names = Vec::with_capacity(members.len());
     for m in &members {
-        names.push(if m.name.len() <= 15 {
+        names.push(if m.name.len() <= MAX_SHORT_NAME {
             format!("{}/", m.name)
         } else if let Some(&(_, at)) = long_at.iter().find(|(n, _)| *n == m.name) {
             format!("/{at}")
@@ -404,18 +406,18 @@ fn archive(mut members: Vec<Member>) -> Vec<u8> {
     let first_size = 4 + 4 * symbol_count + string_bytes;
     let second_size = 4 + 4 * members.len() + 4 + 2 * symbol_count + string_bytes;
     let pad = |n: usize| n + (n & 1);
-    let mut at = 8 + 60 + pad(first_size) + 60 + pad(second_size);
+    let mut at = MAGIC.len() + HEADER_LEN + pad(first_size) + HEADER_LEN + pad(second_size);
     if !long_names.is_empty() {
-        at += 60 + pad(long_names.len());
+        at += HEADER_LEN + pad(long_names.len());
     }
     let mut offsets = vec![0u32; members.len()];
     for &i in &order {
         offsets[i] = crate::n32(at);
-        at += 60 + pad(members[i].data.len());
+        at += HEADER_LEN + pad(members[i].data.len());
     }
 
     let mut out = Vec::with_capacity(at);
-    out.extend_from_slice(b"!<arch>\n");
+    out.extend_from_slice(MAGIC);
     // The first linker member: big-endian offsets, the symbols in the
     // members' first order (the exports').
     header(&mut out, "/", first_size);

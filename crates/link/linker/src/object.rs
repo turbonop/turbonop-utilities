@@ -209,8 +209,8 @@ impl Section {
 
     /// Its alignment in bytes (16 if none is given, as link.exe's).
     pub fn alignment(&self) -> u32 {
-        match (self.characteristics & scn::ALIGN_MASK) >> 20 {
-            0 => 16,
+        match (self.characteristics & scn::ALIGN_MASK) >> scn::ALIGN_SHIFT {
+            0 => scn::DEFAULT_ALIGNMENT,
             n => 1 << (n - 1),
         }
     }

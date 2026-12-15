@@ -5,7 +5,7 @@ use super::{Declined, Failed, Write};
 use crate::address::Rva;
 use crate::identity::NameHash;
 use crate::ilk::Ilk;
-use crate::image_headers::{ImageHeaders, PE_OFFSET_AT, u16_at, u32_at, u64_at};
+use crate::image_headers::{ImageHeaders, NEW_HEADER_OFFSET_FIELD, u16_at, u32_at, u64_at};
 use crate::incremental::{SectionState, State};
 use std::io::{Read, Seek, SeekFrom, Write as _};
 use std::mem::{offset_of, size_of};
@@ -196,7 +196,10 @@ impl ImageWriter {
         let end = (pe + len).max(now + len);
         head[start..end].fill(0);
         head[now..now + len].copy_from_slice(&block);
-        self.write(PE_OFFSET_AT as u64, &crate::n32(now).to_le_bytes())?;
+        self.write(
+            NEW_HEADER_OFFSET_FIELD as u64,
+            &crate::n32(now).to_le_bytes(),
+        )?;
         Ok(self.write(start as u64, &head[start..end])?)
     }
 }

@@ -5,7 +5,9 @@ use super::{Image, defined};
 use crate::address::Rva;
 use crate::config::{Config, Machine, PAGE, Subsystem, WINDOWS_8};
 use crate::dos_stub::stub;
-use crate::image_headers::{DIRECTORIES, PE_OFFSET_AT, PE_SIGNATURE, optional_header_size};
+use crate::image_headers::{
+    DIRECTORIES, NEW_HEADER_OFFSET_FIELD, PE_SIGNATURE, optional_header_size,
+};
 use crate::index::{ChunkId, GlobalId};
 use crate::layout::{ChunkKind, OutputSection, align_up};
 use crate::link_exe;
@@ -198,7 +200,8 @@ impl Image<'_> {
         if !entries.is_empty() {
             crate::rich::write(&mut out[dos.len()..], entries, *key);
         }
-        out[PE_OFFSET_AT..PE_OFFSET_AT + 4].copy_from_slice(&pe.to_le_bytes());
+        out[NEW_HEADER_OFFSET_FIELD..NEW_HEADER_OFFSET_FIELD + 4]
+            .copy_from_slice(&pe.to_le_bytes());
         let mut w = Writer {
             out,
             at: *pe as usize,

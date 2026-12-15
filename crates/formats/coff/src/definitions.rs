@@ -34,8 +34,14 @@ pub mod section_characteristics {
     pub const MEM_PURGEABLE: u32 = 0x0002_0000;
     pub const MEM_LOCKED: u32 = 0x0004_0000;
     pub const MEM_PRELOAD: u32 = 0x0008_0000;
-    /// Objects only: `(flags & ALIGN_MASK) >> 20` is log2(alignment) + 1.
+    /// Objects only: `(flags & ALIGN_MASK) >> ALIGN_SHIFT` is
+    /// log2(alignment) + 1.
     pub const ALIGN_MASK: u32 = 0x00F0_0000;
+    /// The position of [`ALIGN_MASK`]'s lowest bit.
+    pub const ALIGN_SHIFT: u32 = ALIGN_MASK.trailing_zeros();
+    /// The alignment of an object section that asks for none, as a linker
+    /// gives it.
+    pub const DEFAULT_ALIGNMENT: u32 = 16;
     pub const LNK_NRELOC_OVFL: u32 = 0x0100_0000;
     pub const MEM_DISCARDABLE: u32 = 0x0200_0000;
     pub const MEM_NOT_CACHED: u32 = 0x0400_0000;
@@ -48,15 +54,47 @@ pub mod section_characteristics {
     /// The bits that say a section is aligned to `alignment`, a power of 2
     /// up to 8192 (`ALIGN_16BYTES` is 16's).
     pub const fn aligned(alignment: u32) -> u32 {
-        (alignment.trailing_zeros() + 1) << ALIGN_MASK.trailing_zeros()
+        (alignment.trailing_zeros() + 1) << ALIGN_SHIFT
     }
 
     /// The alignment an object section requests, in bytes, if any.
     pub const fn alignment(flags: u32) -> Option<u32> {
-        match (flags & ALIGN_MASK) >> 20 {
+        match (flags & ALIGN_MASK) >> ALIGN_SHIFT {
             n @ 1..=14 => Some(1 << (n - 1)),
             _ => None,
         }
+    }
+}
+
+/// A symbol's special section numbers (`IMAGE_SYM_*`): what a symbol's
+/// `SectionNumber` says when it names no section.
+pub mod section_number {
+    /// `IMAGE_SYM_UNDEFINED`: an external reference, or (with a nonzero
+    /// value) a common symbol.
+    pub const UNDEFINED: i32 = 0;
+    /// `IMAGE_SYM_ABSOLUTE`: the value is an absolute value.
+    pub const ABSOLUTE: i32 = -1;
+    /// `IMAGE_SYM_DEBUG`: debugging information (`.file`).
+    pub const DEBUG: i32 = -2;
+    /// The largest section number a regular object's 16-bit field holds
+    /// (`IMAGE_SYM_SECTION_MAX`): the values above it are negative
+    /// numbers, as the object model and LLVM read them.
+    pub const MAX_REGULAR: u16 = 0xFEFF;
+    /// The most negative number a regular object's 16-bit field holds:
+    /// 0xFF00, the first above [`MAX_REGULAR`], read as signed.
+    pub const MIN_REGULAR: i32 = -0x100;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::section_number;
+
+    #[test]
+    fn regular_section_numbers() {
+        assert_eq!(
+            section_number::MIN_REGULAR,
+            i32::from((section_number::MAX_REGULAR + 1).cast_signed())
+        );
     }
 }
 

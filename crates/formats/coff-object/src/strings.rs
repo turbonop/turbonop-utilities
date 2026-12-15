@@ -9,6 +9,8 @@
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
+use turbonop_coff::raw::name_field_text;
+
 use crate::object::Style;
 
 /// The NUL-terminated string at `offset` in `table` (up to the end of the
@@ -33,27 +35,7 @@ pub(crate) fn get(table: &[u8], offset: u32) -> Option<&[u8]> {
 /// The string-table offset a section's name field refers to, if it is of
 /// the form `/<decimal>` or `//<base 64>`.
 pub(crate) fn section_name_offset(field: &[u8; 8]) -> Option<u32> {
-    let len = field.iter().position(|&b| b == 0).unwrap_or(8);
-    match &field[..len] {
-        [b'/', b'/', digits @ ..] if !digits.is_empty() => {
-            digits.iter().try_fold(0u32, |acc, &d| {
-                let value = match d {
-                    b'A'..=b'Z' => d - b'A',
-                    b'a'..=b'z' => d - b'a' + 26,
-                    b'0'..=b'9' => d - b'0' + 52,
-                    b'+' => 62,
-                    b'/' => 63,
-                    _ => return None,
-                };
-                acc.checked_mul(64)?.checked_add(u32::from(value))
-            })
-        }
-        [b'/', digits @ ..] if !digits.is_empty() => digits.iter().try_fold(0u32, |acc, &d| {
-            d.is_ascii_digit()
-                .then(|| acc.checked_mul(10)?.checked_add(u32::from(d - b'0')))?
-        }),
-        _ => None,
-    }
+    turbonop_coff::section_name_offset(name_field_text(field))
 }
 
 /// The name field of a section whose name is at `offset` in the string

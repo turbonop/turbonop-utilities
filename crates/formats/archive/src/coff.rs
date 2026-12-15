@@ -64,14 +64,16 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use crate::{
-    Archive, ArchiveSymbol, Fields, HEADER_LEN, IndexSymbol, MAGIC, Member, MemberKind, number,
+    Archive, ArchiveSymbol, Fields, HEADER_LEN, IndexSymbol, MAGIC, Member, MemberKind, digits,
+    header,
 };
 
 /// The most members an index can number (its member numbers are 16-bit).
 pub const MAX_MEMBERS: usize = 0xFFFF;
 
-/// The longest name stored in the header itself (with its `/`).
-pub const MAX_SHORT_NAME: usize = 15;
+/// The longest name stored in the header itself (with its `/`, which
+/// fills the name field).
+pub const MAX_SHORT_NAME: usize = header::len(header::NAME) - 1;
 
 /// Which tool's header fields and table padding to write.
 ///
@@ -124,8 +126,8 @@ impl Style {
         match self {
             Style::LibExe { .. } => Fields::dated(mtime, mode),
             Style::LibExeBrepro => {
-                let (m, ml) = number(u64::from(mode), 8);
-                Fields::new(b"-1", b"", b"", &m[..ml]).unwrap_or(Fields::BLANK)
+                let (mode, mode_len) = digits(u64::from(mode), 8);
+                Fields::new(b"-1", b"", b"", &mode[..mode_len]).unwrap_or(Fields::BLANK)
             }
             Style::LlvmLib => Fields::new(b"0", b"0", b"0", b"644").unwrap_or(Fields::BLANK),
         }
@@ -561,17 +563,20 @@ fn padded(len: usize, inside: bool) -> usize {
     if inside { len + (len & 1) } else { len }
 }
 
+/// A member header: `name` (as stored, cut to its field), `fields`, and
+/// `size` (cut to its field's ten digits).
 fn header(name: &[u8], fields: &Fields, size: u64) -> [u8; HEADER_LEN] {
     let mut h = [b' '; HEADER_LEN];
-    h[..name.len().min(16)].copy_from_slice(&name[..name.len().min(16)]);
-    h[16..28].copy_from_slice(&fields.date);
-    h[28..34].copy_from_slice(&fields.uid);
-    h[34..40].copy_from_slice(&fields.gid);
-    h[40..48].copy_from_slice(&fields.mode);
-    let (s, sl) = number(size, 10);
-    h[48..48 + sl.min(10)].copy_from_slice(&s[..sl.min(10)]);
-    h[58] = b'`';
-    h[59] = b'\n';
+    let name = &name[..name.len().min(header::len(header::NAME))];
+    h[header::NAME.start..][..name.len()].copy_from_slice(name);
+    h[header::DATE].copy_from_slice(&fields.date);
+    h[header::UID].copy_from_slice(&fields.uid);
+    h[header::GID].copy_from_slice(&fields.gid);
+    h[header::MODE].copy_from_slice(&fields.mode);
+    let (size, len) = digits(size, 10);
+    let len = len.min(header::len(header::SIZE));
+    h[header::SIZE.start..][..len].copy_from_slice(&size[..len]);
+    h[header::TERMINATOR].copy_from_slice(header::TERMINATOR_TEXT);
     h
 }
 
@@ -706,7 +711,7 @@ impl<'a> Layout<'a> {
         let mut seen: BTreeMap<&[u8], u32> = BTreeMap::new();
         let mut fields = Vec::with_capacity(members.len());
         for (i, m) in members.iter().enumerate() {
-            if m.size > 9_999_999_999 {
+            if m.size > header::MAX_SIZE {
                 return Err(WriteError::MemberTooLarge { member: i });
             }
             // (An empty name would be `/`, the linker members'.)
@@ -874,16 +879,16 @@ impl<'a> Layout<'a> {
         let (m, f, _) = &self.members[i];
         match f {
             NameField::Short => {
-                let mut name = [b' '; 16];
+                let mut name = [b' '; header::len(header::NAME)];
                 name[..m.name.len()].copy_from_slice(m.name);
                 name[m.name.len()] = b'/';
                 header(&name, &m.fields, m.size)
             }
             NameField::Long(at) => {
-                let (d, dl) = number(u64::from(*at), 10);
-                let mut name = [b' '; 16];
+                let (offset, offset_len) = digits(u64::from(*at), 10);
+                let mut name = [b' '; header::len(header::NAME)];
                 name[0] = b'/';
-                name[1..=dl].copy_from_slice(&d[..dl]);
+                name[1..=offset_len].copy_from_slice(&offset[..offset_len]);
                 header(&name, &m.fields, m.size)
             }
         }
@@ -1035,9 +1040,8 @@ fn names_end(data: &[u8], mut at: usize, n: usize) -> Option<usize> {
 
 /// The size of the second linker member's contents, without padding.
 fn second_member_len(data: &[u8]) -> Option<usize> {
-    let le = |at: usize| -> Option<usize> {
-        usize::try_from(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?)).ok()
-    };
+    let le =
+        |at: usize| -> Option<usize> { usize::try_from(turbonop_core::u32_le_at(data, at)?).ok() };
     let m = le(0)?;
     let at = 4usize.checked_add(m.checked_mul(4)?)?;
     let n = le(at)?;

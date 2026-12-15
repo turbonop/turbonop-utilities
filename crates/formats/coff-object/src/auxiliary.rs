@@ -10,13 +10,12 @@
 //! | Weak external | `TagIndex` 0, `Characteristics` 4 |
 //! | File | the name, across all the records |
 //! | Section definition | `Length` 0, `NumberOfRelocations` 4, `NumberOfLinenumbers` 6, `CheckSum` 8, `Number` 12, `Selection` 14, `HighNumber` 16 (big-obj only) |
-//!
-//! (A section definition keeps its unused bytes, which a tool has been seen
-//! to fill: see [`SectionDefinition::unused`].)
 //! | CLR token | `bAuxType` 0, `SymbolTableIndex` 2 |
 //!
 //! Every other byte is unused, and a record is read in its typed form only
-//! if those bytes are zero.
+//! if those bytes are zero, but a section definition's: it keeps its unused
+//! bytes, which a tool has been seen to fill (see
+//! [`SectionDefinition::unused`]).
 
 use alloc::borrow::Cow;
 
@@ -26,17 +25,7 @@ use crate::object::{
 };
 use turbonop_coff::{ComdatSelection, StorageClass, symbol_type};
 
-/// The little-endian `u16` at `b[o..]`, which the caller has checked is
-/// there.
-fn u16_at(b: &[u8], o: usize) -> u16 {
-    turbonop_core::u16_le_at(b, o).expect("a u16 in bounds")
-}
-
-/// The little-endian `u32` at `b[o..]`, which the caller has checked is
-/// there.
-fn u32_at(b: &[u8], o: usize) -> u32 {
-    turbonop_core::u32_le_at(b, o).expect("a u32 in bounds")
-}
+use turbonop_core::{u16_le_at, u32_le_at};
 
 fn zero(b: &[u8]) -> bool {
     b.iter().all(|&x| x == 0)
@@ -107,51 +96,51 @@ fn decode_typed<'data>(
             let ok = zero(&a[..4]) && zero(&a[6..12]) && tail_zero;
             ok.then_some(())?;
             Some(Aux::BeginEnd(BeginEnd {
-                line: u16_at(a, 4),
-                next: optional(u32_at(a, 12))?,
+                line: u16_le_at(a, 4)?,
+                next: optional(u32_le_at(a, 12)?)?,
             }))
         }
         StorageClass::CLR_TOKEN => {
             (a[1] == 0 && zero(&a[6..])).then_some(())?;
             Some(Aux::ClrToken(ClrToken {
                 aux_type: a[0],
-                symbol: resolve.symbol(u32_at(a, 2))?,
+                symbol: resolve.symbol(u32_le_at(a, 2)?)?,
             }))
         }
         _ if is_weak_external(p) => {
             zero(&a[8..]).then_some(())?;
             Some(Aux::WeakExternal(WeakExternal {
-                tag: resolve.symbol(u32_at(a, 0))?,
-                search: u32_at(a, 4),
+                tag: resolve.symbol(u32_le_at(a, 0)?)?,
+                search: u32_le_at(a, 4)?,
             }))
         }
         _ if is_function_definition(p) => {
             tail_zero.then_some(())?;
-            let line_numbers = match u32_at(a, 8) {
+            let line_numbers = match u32_le_at(a, 8)? {
                 0 => None,
                 offset => Some(resolve.line_number(offset)?),
             };
             Some(Aux::Function(FunctionDefinition {
-                tag: optional(u32_at(a, 0))?,
-                total_size: u32_at(a, 4),
+                tag: optional(u32_le_at(a, 0)?)?,
+                total_size: u32_le_at(a, 4)?,
                 line_numbers,
-                next: optional(u32_at(a, 12))?,
+                next: optional(u32_le_at(a, 12)?)?,
             }))
         }
-        _ if is_section_definition(p) => {
+        _ if is_section_definition(p.storage_class, p.section) => {
             let (high, unused) = match format {
                 Format::Regular => (0, [a[15], a[16], a[17]]),
-                Format::BigObj => (u32::from(u16_at(a, 16)), [a[15], a[18], a[19]]),
+                Format::BigObj => (u32::from(u16_le_at(a, 16)?), [a[15], a[18], a[19]]),
             };
-            let number = match u32::from(u16_at(a, 12)) | (high << 16) {
+            let number = match u32::from(u16_le_at(a, 12)?) | (high << 16) {
                 0 => None,
                 n => Some(resolve.section(n)?),
             };
             Some(Aux::Section(SectionDefinition {
-                length: u32_at(a, 0),
-                relocations: u16_at(a, 4),
-                line_numbers: u16_at(a, 6),
-                checksum: u32_at(a, 8),
+                length: u32_le_at(a, 0)?,
+                relocations: u16_le_at(a, 4)?,
+                line_numbers: u16_le_at(a, 6)?,
+                checksum: u32_le_at(a, 8)?,
                 number,
                 selection: ComdatSelection(a[14]),
                 unused,
@@ -181,18 +170,12 @@ fn is_function_definition(p: &Primary) -> bool {
         && matches!(p.section, SectionNumber::Section(_))
 }
 
-/// A section definition: a static symbol with an auxiliary record, or (as
-/// C++/CLI writes for an appdomain global) an absolute external.
-fn is_section_definition(p: &Primary) -> bool {
-    p.storage_class == StorageClass::STATIC
-        || (p.storage_class == StorageClass::EXTERNAL && p.section == SectionNumber::Absolute)
-}
-
-/// Whether `s` is a section definition's symbol, its auxiliary record one
-/// ([`is_section_definition`]'s rule, of the model's symbol).
-pub(crate) fn is_section_definition_symbol(s: &crate::Symbol<'_>) -> bool {
-    s.storage_class == StorageClass::STATIC
-        || (s.storage_class == StorageClass::EXTERNAL && s.section == SectionNumber::Absolute)
+/// Whether a symbol of `storage_class` in `section` with an auxiliary
+/// record is a section definition: a static symbol, or (as C++/CLI writes
+/// for an appdomain global) an absolute external.
+pub(crate) fn is_section_definition(storage_class: StorageClass, section: SectionNumber) -> bool {
+    storage_class == StorageClass::STATIC
+        || (storage_class == StorageClass::EXTERNAL && section == SectionNumber::Absolute)
 }
 
 /// How the writer turns the model's references into the file's.

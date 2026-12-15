@@ -66,6 +66,7 @@
 //! doesn't fold ([`Unfoldable::DebugInfo`]).
 
 use turbonop_coff::StorageClass;
+use turbonop_coff::section_characteristics as scn;
 
 use super::{Parsed, Unfoldable, precomp, units};
 use crate::hash::h64;
@@ -87,7 +88,6 @@ use turbonop_hash::{Map as HashMap, Set as HashSet};
 
 /// The first index that isn't a built-in type.
 pub(super) const FIRST: u32 = 0x1000;
-const IMAGE_SCN_LNK_COMDAT: u32 = 0x1000;
 /// MSVC's per-object `.debug$S` and `.debug$T`: initialized, discardable,
 /// read-only, 1-byte aligned.
 const DEBUG_CHARACTERISTICS: u32 = 0x4210_0040;
@@ -198,7 +198,7 @@ pub(super) fn le32(b: &[u8], at: usize) -> u32 {
 }
 
 fn is_comdat(s: &Section<'_>) -> bool {
-    s.characteristics & IMAGE_SCN_LNK_COMDAT != 0
+    s.characteristics & scn::LNK_COMDAT != 0
 }
 
 /// Reads `data` (a `.debug$T` or `.debug$P`, signature first) as a type

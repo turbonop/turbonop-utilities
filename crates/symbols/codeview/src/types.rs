@@ -587,7 +587,7 @@ impl<'a> TypeRecord<'a> {
     /// it is one and reads.
     pub fn udt(&self) -> Option<Udt<'a>> {
         let mut r = self.reader();
-        let mut u = Udt {
+        let mut udt = Udt {
             kind: self.kind,
             count: 0,
             properties: 0,
@@ -601,54 +601,54 @@ impl<'a> TypeRecord<'a> {
         };
         match self.kind {
             leaf::LF_CLASS | leaf::LF_STRUCTURE | leaf::LF_INTERFACE => {
-                u.count = r.u16_le().ok()?;
-                u.properties = r.u16_le().ok()?;
-                u.field_list = read_type_index(&mut r).ok()?;
-                u.derived = read_type_index(&mut r).ok()?;
-                u.vshape = read_type_index(&mut r).ok()?;
-                u.size = read_numeric(&mut r).ok()?.as_u64();
+                udt.count = r.u16_le().ok()?;
+                udt.properties = r.u16_le().ok()?;
+                udt.field_list = read_type_index(&mut r).ok()?;
+                udt.derived = read_type_index(&mut r).ok()?;
+                udt.vshape = read_type_index(&mut r).ok()?;
+                udt.size = read_numeric(&mut r).ok()?.as_u64();
             }
             leaf::LF_UNION => {
-                u.count = r.u16_le().ok()?;
-                u.properties = r.u16_le().ok()?;
-                u.field_list = read_type_index(&mut r).ok()?;
-                u.size = read_numeric(&mut r).ok()?.as_u64();
+                udt.count = r.u16_le().ok()?;
+                udt.properties = r.u16_le().ok()?;
+                udt.field_list = read_type_index(&mut r).ok()?;
+                udt.size = read_numeric(&mut r).ok()?.as_u64();
             }
             // The 32-bit property field's flags that matter here are all
             // in its low 16 bits.
             leaf::LF_CLASS2 | leaf::LF_STRUCTURE2 | leaf::LF_INTERFACE2 => {
-                u.properties = r.u32_le().ok()? as u16;
-                u.field_list = read_type_index(&mut r).ok()?;
-                u.derived = read_type_index(&mut r).ok()?;
-                u.vshape = read_type_index(&mut r).ok()?;
-                u.count = r.u16_le().ok()?;
-                u.size = read_numeric(&mut r).ok()?.as_u64();
+                udt.properties = r.u32_le().ok()? as u16;
+                udt.field_list = read_type_index(&mut r).ok()?;
+                udt.derived = read_type_index(&mut r).ok()?;
+                udt.vshape = read_type_index(&mut r).ok()?;
+                udt.count = r.u16_le().ok()?;
+                udt.size = read_numeric(&mut r).ok()?.as_u64();
             }
             leaf::LF_UNION2 => {
-                u.properties = r.u32_le().ok()? as u16;
-                u.field_list = read_type_index(&mut r).ok()?;
-                u.count = r.u16_le().ok()?;
-                u.size = read_numeric(&mut r).ok()?.as_u64();
+                udt.properties = r.u32_le().ok()? as u16;
+                udt.field_list = read_type_index(&mut r).ok()?;
+                udt.count = r.u16_le().ok()?;
+                udt.size = read_numeric(&mut r).ok()?.as_u64();
             }
             leaf::LF_ENUM => {
-                u.count = r.u16_le().ok()?;
-                u.properties = r.u16_le().ok()?;
-                u.underlying = read_type_index(&mut r).ok()?;
-                u.field_list = read_type_index(&mut r).ok()?;
+                udt.count = r.u16_le().ok()?;
+                udt.properties = r.u16_le().ok()?;
+                udt.underlying = read_type_index(&mut r).ok()?;
+                udt.field_list = read_type_index(&mut r).ok()?;
             }
             _ => return None,
         }
-        u.name = r.cstr().ok()?;
-        if u.properties & prop::HAS_UNIQUE_NAME != 0 {
-            u.unique_name = r.cstr().ok();
+        udt.name = r.cstr().ok()?;
+        if udt.properties & prop::HAS_UNIQUE_NAME != 0 {
+            udt.unique_name = r.cstr().ok();
         }
-        Some(u)
+        Some(udt)
     }
 
     /// The name of a record that has one (UDTs, ids, labels).
     pub fn name(&self) -> Option<&'a [u8]> {
-        if let Some(u) = self.udt() {
-            return Some(u.name);
+        if let Some(udt) = self.udt() {
+            return Some(udt.name);
         }
         let mut r = self.reader();
         match self.kind {
@@ -986,83 +986,98 @@ impl TypeFormatter<'_> {
             out.push_str("...");
             return;
         }
-        let Some(rec) = self.types.record(ti) else {
+        let Some(record) = self.types.record(ti) else {
             out.push_str(&format!("<type {:#x}>", ti.0));
             return;
         };
-        let mut r = Reader::new(rec.data);
-        match rec.kind {
+        let mut r = Reader::new(record.data);
+        match record.kind {
             k if leaf::is_class(k) || leaf::is_union(k) || k == leaf::LF_ENUM => {
-                if let Some(u) = rec.udt() {
-                    out.push_str(&String::from_utf8_lossy(u.name));
+                if let Some(udt) = record.udt() {
+                    out.push_str(&String::from_utf8_lossy(udt.name));
                 }
             }
             leaf::LF_MODIFIER => {
-                let (Ok(base), Ok(mods)) = (read_type_index(&mut r), r.u16_le()) else {
+                let (Ok(base), Ok(modifiers)) = (read_type_index(&mut r), r.u16_le()) else {
                     return;
                 };
-                if mods & modifier::MOD_CONST != 0 {
+                if modifiers & modifier::MOD_CONST != 0 {
                     out.push_str("const ");
                 }
-                if mods & modifier::MOD_VOLATILE != 0 {
+                if modifiers & modifier::MOD_VOLATILE != 0 {
                     out.push_str("volatile ");
                 }
-                if mods & modifier::MOD_UNALIGNED != 0 {
+                if modifiers & modifier::MOD_UNALIGNED != 0 {
                     out.push_str("__unaligned ");
                 }
                 self.write(base, out, depth + 1);
             }
             leaf::LF_POINTER => {
-                let (Ok(base), Ok(attrs)) = (read_type_index(&mut r), r.u32_le()) else {
+                let (Ok(base), Ok(attributes)) = (read_type_index(&mut r), r.u32_le()) else {
                     return;
                 };
                 self.write(base, out, depth + 1);
                 use pointer::*;
-                out.push_str(match (attrs >> PTRMODE_SHIFT) & PTRMODE_MASK {
+                out.push_str(match (attributes >> PTRMODE_SHIFT) & PTRMODE_MASK {
                     CV_PTR_MODE_LVREF => " &",
                     CV_PTR_MODE_PMEM | CV_PTR_MODE_PMFUNC => " ::*",
                     CV_PTR_MODE_RVREF => " &&",
                     _ => " *",
                 });
-                if attrs & ISCONST != 0 {
+                if attributes & ISCONST != 0 {
                     out.push_str(" const");
                 }
-                if attrs & ISVOLATILE != 0 {
+                if attributes & ISVOLATILE != 0 {
                     out.push_str(" volatile");
                 }
             }
             leaf::LF_ARRAY => {
-                let (Ok(elem), Ok(_index), Ok(size)) = (
+                let (Ok(element), Ok(_index), Ok(size)) = (
                     read_type_index(&mut r),
                     read_type_index(&mut r),
                     read_numeric(&mut r),
                 ) else {
                     return;
                 };
-                self.write(elem, out, depth + 1);
-                let elem_size = self.size_of(elem);
-                match elem_size {
+                self.write(element, out, depth + 1);
+                let element_size = self.size_of(element);
+                match element_size {
                     Some(n) if n > 0 => out.push_str(&format!("[{}]", size.as_u64() / n)),
                     _ => out.push_str("[]"),
                 }
             }
             leaf::LF_PROCEDURE => {
-                let (Ok(ret), Ok(_cc), Ok(_attrs), Ok(_count), Ok(args)) = (
+                let (
+                    Ok(return_type),
+                    Ok(_calling_convention),
+                    Ok(_attributes),
+                    Ok(_count),
+                    Ok(args),
+                ) = (
                     read_type_index(&mut r),
                     r.u8(),
                     r.u8(),
                     r.u16_le(),
                     read_type_index(&mut r),
-                ) else {
+                )
+                else {
                     return;
                 };
-                self.write(ret, out, depth + 1);
+                self.write(return_type, out, depth + 1);
                 out.push_str(" (");
                 self.write_args(args, out, depth);
                 out.push(')');
             }
             leaf::LF_MFUNCTION => {
-                let (Ok(ret), Ok(class), Ok(_this), Ok(_cc), Ok(_attrs), Ok(_count), Ok(args)) = (
+                let (
+                    Ok(return_type),
+                    Ok(class),
+                    Ok(_this),
+                    Ok(_calling_convention),
+                    Ok(_attributes),
+                    Ok(_count),
+                    Ok(args),
+                ) = (
                     read_type_index(&mut r),
                     read_type_index(&mut r),
                     read_type_index(&mut r),
@@ -1070,10 +1085,11 @@ impl TypeFormatter<'_> {
                     r.u8(),
                     r.u16_le(),
                     read_type_index(&mut r),
-                ) else {
+                )
+                else {
                     return;
                 };
-                self.write(ret, out, depth + 1);
+                self.write(return_type, out, depth + 1);
                 out.push_str(" (");
                 self.write(class, out, depth + 1);
                 out.push_str("::*)(");
@@ -1093,19 +1109,19 @@ impl TypeFormatter<'_> {
     }
 
     fn write_args(&self, args: TypeIndex, out: &mut String, depth: u32) {
-        let Some(rec) = self.types.record(args) else {
+        let Some(record) = self.types.record(args) else {
             return;
         };
-        let mut r = Reader::new(rec.data);
+        let mut r = Reader::new(record.data);
         let Ok(count) = r.u32_le() else { return };
         for i in 0..count {
-            let Ok(a) = read_type_index(&mut r) else {
+            let Ok(argument) = read_type_index(&mut r) else {
                 return;
             };
             if i > 0 {
                 out.push_str(", ");
             }
-            self.write(a, out, depth + 1);
+            self.write(argument, out, depth + 1);
         }
     }
 
@@ -1152,17 +1168,19 @@ impl TypeFormatter<'_> {
             }));
         }
         let ti = self.types.resolve_forward(ti);
-        let rec = self.types.record(ti)?;
-        let mut r = Reader::new(rec.data);
-        match rec.kind {
-            k if leaf::is_class(k) || leaf::is_union(k) => rec.udt().map(|u| Step::Size(u.size)),
-            leaf::LF_ENUM => Some(Step::Follow(rec.udt()?.underlying)),
+        let record = self.types.record(ti)?;
+        let mut r = Reader::new(record.data);
+        match record.kind {
+            k if leaf::is_class(k) || leaf::is_union(k) => {
+                record.udt().map(|udt| Step::Size(udt.size))
+            }
+            leaf::LF_ENUM => Some(Step::Follow(record.udt()?.underlying)),
             leaf::LF_MODIFIER => Some(Step::Follow(read_type_index(&mut r).ok()?)),
             leaf::LF_POINTER => {
                 let _ = read_type_index(&mut r).ok()?;
-                let attrs = r.u32_le().ok()?;
+                let attributes = r.u32_le().ok()?;
                 Some(Step::Size(u64::from(
-                    (attrs >> pointer::SIZE_SHIFT) & pointer::SIZE_MASK,
+                    (attributes >> pointer::SIZE_SHIFT) & pointer::SIZE_MASK,
                 )))
             }
             leaf::LF_ARRAY => {

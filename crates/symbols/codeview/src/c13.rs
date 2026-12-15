@@ -18,7 +18,7 @@
 //! id indices, addresses, string-table and file-checksum offsets (the same
 //! [`Field`]s as symbol records').
 
-use crate::lines::subsection as kind;
+use crate::lines::subsection;
 use crate::lines::{CV_LINES_HAVE_COLUMNS, ColumnEntry, FileChecksum, LineEntry, LinesHeader};
 use crate::symbol_refs::{self, Field, FieldError};
 use crate::symbols::SymbolRecord;
@@ -240,43 +240,43 @@ impl Lines {
     /// Reads a lines subsection's contents.
     pub fn parse(data: &[u8]) -> Result<Self, Error> {
         let mut r = Reader::new(data);
-        let t = |r: &Reader<'_>| Error::Truncated {
-            kind: kind::DEBUG_S_LINES,
+        let truncated = |r: &Reader<'_>| Error::Truncated {
+            kind: subsection::DEBUG_S_LINES,
             at: r.position(),
         };
-        let offset = r.u32_le().map_err(|_| t(&r))?;
-        let segment = r.u16_le().map_err(|_| t(&r))?;
-        let flags = r.u16_le().map_err(|_| t(&r))?;
-        let code_size = r.u32_le().map_err(|_| t(&r))?;
+        let offset = r.u32_le().map_err(|_| truncated(&r))?;
+        let segment = r.u16_le().map_err(|_| truncated(&r))?;
+        let flags = r.u16_le().map_err(|_| truncated(&r))?;
+        let code_size = r.u32_le().map_err(|_| truncated(&r))?;
         let columns = flags & CV_LINES_HAVE_COLUMNS != 0;
         let mut blocks = Vec::new();
         while !r.is_empty() {
             let start = r.position();
-            let file = r.u32_le().map_err(|_| t(&r))?;
-            let count = r.u32_le().map_err(|_| t(&r))? as usize;
-            let size = r.u32_le().map_err(|_| t(&r))? as usize;
+            let file = r.u32_le().map_err(|_| truncated(&r))?;
+            let count = r.u32_le().map_err(|_| truncated(&r))? as usize;
+            let size = r.u32_le().map_err(|_| truncated(&r))? as usize;
             let mut block = LineBlock {
                 file,
                 lines: Vec::with_capacity(count.min(r.remaining().len() / 8)),
                 columns: Vec::new(),
             };
             for _ in 0..count {
-                let o = r.u32_le().map_err(|_| t(&r))?;
-                let l = r.u32_le().map_err(|_| t(&r))?;
+                let o = r.u32_le().map_err(|_| truncated(&r))?;
+                let l = r.u32_le().map_err(|_| truncated(&r))?;
                 block.lines.push((o, l));
             }
             if columns {
                 block.columns.reserve(count);
                 for _ in 0..count {
-                    let s = r.u16_le().map_err(|_| t(&r))?;
-                    let e = r.u16_le().map_err(|_| t(&r))?;
+                    let s = r.u16_le().map_err(|_| truncated(&r))?;
+                    let e = r.u16_le().map_err(|_| truncated(&r))?;
                     block.columns.push((s, e));
                 }
             }
             // The block's size is what was read: nothing else is in it.
             if r.position() - start != size {
                 return Err(Error::Malformed {
-                    kind: kind::DEBUG_S_LINES,
+                    kind: subsection::DEBUG_S_LINES,
                     at: start + 8,
                 });
             }
@@ -326,18 +326,18 @@ pub fn file_checksums(data: &[u8]) -> Result<Vec<(u32, FileChecksum<'_>)>, Error
     let mut out = Vec::new();
     while !r.is_empty() {
         let at = r.position();
-        let t = Error::Truncated {
-            kind: kind::DEBUG_S_FILECHKSMS,
+        let truncated = Error::Truncated {
+            kind: subsection::DEBUG_S_FILECHKSMS,
             at,
         };
-        let name = r.u32_le().map_err(|_| t)?;
-        let len = usize::from(r.u8().map_err(|_| t)?);
-        let checksum_kind = r.u8().map_err(|_| t)?;
-        let checksum = r.bytes(len).map_err(|_| t)?;
-        let pad = r.bytes(padding(6 + len)).map_err(|_| t)?;
+        let name = r.u32_le().map_err(|_| truncated)?;
+        let len = usize::from(r.u8().map_err(|_| truncated)?);
+        let checksum_kind = r.u8().map_err(|_| truncated)?;
+        let checksum = r.bytes(len).map_err(|_| truncated)?;
+        let pad = r.bytes(padding(6 + len)).map_err(|_| truncated)?;
         if pad.iter().any(|&b| b != 0) {
             return Err(Error::Malformed {
-                kind: kind::DEBUG_S_FILECHKSMS,
+                kind: subsection::DEBUG_S_FILECHKSMS,
                 at,
             });
         }
@@ -375,7 +375,7 @@ pub fn strings(table: &[u8]) -> Result<Vec<(u32, &[u8])>, Error> {
     while at < table.len() {
         let Some(end) = table[at..].iter().position(|&b| b == 0) else {
             return Err(Error::Truncated {
-                kind: kind::DEBUG_S_STRINGTABLE,
+                kind: subsection::DEBUG_S_STRINGTABLE,
                 at,
             });
         };
@@ -463,32 +463,32 @@ pub struct InlineeSource {
 impl InlineeLines {
     /// Reads an inlinee lines subsection's contents.
     pub fn parse(data: &[u8]) -> Result<Self, Error> {
-        let k = kind::DEBUG_S_INLINEELINES;
+        let kind = subsection::DEBUG_S_INLINEELINES;
         let mut r = Reader::new(data);
-        let t = |r: &Reader<'_>| Error::Truncated {
-            kind: k,
+        let truncated = |r: &Reader<'_>| Error::Truncated {
+            kind,
             at: r.position(),
         };
-        let extended = match r.u32_le().map_err(|_| t(&r))? {
+        let extended = match r.u32_le().map_err(|_| truncated(&r))? {
             CV_INLINEE_SOURCE_LINE_SIGNATURE => false,
             CV_INLINEE_SOURCE_LINE_SIGNATURE_EX => true,
-            _ => return Err(Error::Malformed { kind: k, at: 0 }),
+            _ => return Err(Error::Malformed { kind, at: 0 }),
         };
         let mut entries = Vec::new();
         while !r.is_empty() {
             let mut e = InlineeSource {
-                inlinee: r.u32_le().map_err(|_| t(&r))?,
-                file: r.u32_le().map_err(|_| t(&r))?,
-                line: r.u32_le().map_err(|_| t(&r))?,
+                inlinee: r.u32_le().map_err(|_| truncated(&r))?,
+                file: r.u32_le().map_err(|_| truncated(&r))?,
+                line: r.u32_le().map_err(|_| truncated(&r))?,
                 extra_files: Vec::new(),
             };
             if extended {
-                let n = r.u32_le().map_err(|_| t(&r))? as usize;
+                let n = r.u32_le().map_err(|_| truncated(&r))? as usize;
                 if n > r.remaining().len() / 4 {
-                    return Err(t(&r));
+                    return Err(truncated(&r));
                 }
                 for _ in 0..n {
-                    e.extra_files.push(r.u32_le().map_err(|_| t(&r))?);
+                    e.extra_files.push(r.u32_le().map_err(|_| truncated(&r))?);
                 }
             }
             entries.push(e);
@@ -561,36 +561,33 @@ pub struct FrameData {
 impl FrameData {
     /// Reads a frame data subsection's contents.
     pub fn parse(data: &[u8]) -> Result<Self, Error> {
-        let k = kind::DEBUG_S_FRAMEDATA;
+        let kind = subsection::DEBUG_S_FRAMEDATA;
         let mut r = Reader::new(data);
         let base = if data.len() % FRAME_SIZE == 4 {
-            Some(
-                r.u32_le()
-                    .map_err(|_| Error::Truncated { kind: k, at: 0 })?,
-            )
+            Some(r.u32_le().map_err(|_| Error::Truncated { kind, at: 0 })?)
         } else {
             None
         };
         if !r.remaining().len().is_multiple_of(FRAME_SIZE) {
             return Err(Error::Malformed {
-                kind: k,
+                kind,
                 at: r.position(),
             });
         }
         let mut frames = Vec::with_capacity(r.remaining().len() / FRAME_SIZE);
         while !r.is_empty() {
             let at = r.position();
-            let t = |_| Error::Truncated { kind: k, at };
+            let truncated = |_| Error::Truncated { kind, at };
             frames.push(Frame {
-                rva_start: r.u32_le().map_err(t)?,
-                code_size: r.u32_le().map_err(t)?,
-                locals_size: r.u32_le().map_err(t)?,
-                params_size: r.u32_le().map_err(t)?,
-                max_stack: r.u32_le().map_err(t)?,
-                frame_func: r.u32_le().map_err(t)?,
-                prolog_size: r.u16_le().map_err(t)?,
-                saved_regs_size: r.u16_le().map_err(t)?,
-                flags: r.u32_le().map_err(t)?,
+                rva_start: r.u32_le().map_err(truncated)?,
+                code_size: r.u32_le().map_err(truncated)?,
+                locals_size: r.u32_le().map_err(truncated)?,
+                params_size: r.u32_le().map_err(truncated)?,
+                max_stack: r.u32_le().map_err(truncated)?,
+                frame_func: r.u32_le().map_err(truncated)?,
+                prolog_size: r.u16_le().map_err(truncated)?,
+                saved_regs_size: r.u16_le().map_err(truncated)?,
+                flags: r.u32_le().map_err(truncated)?,
             });
         }
         Ok(Self { base, frames })
@@ -633,22 +630,22 @@ pub struct CrossScopeImport {
 /// Reads a cross-scope imports subsection's contents
 /// (`DEBUG_S_CROSSSCOPEIMPORTS`).
 pub fn cross_scope_imports(data: &[u8]) -> Result<Vec<CrossScopeImport>, Error> {
-    let k = kind::DEBUG_S_CROSSSCOPEIMPORTS;
+    let kind = subsection::DEBUG_S_CROSSSCOPEIMPORTS;
     let mut r = Reader::new(data);
     let mut out = Vec::new();
     while !r.is_empty() {
-        let t = |r: &Reader<'_>| Error::Truncated {
-            kind: k,
+        let truncated = |r: &Reader<'_>| Error::Truncated {
+            kind,
             at: r.position(),
         };
-        let module = r.u32_le().map_err(|_| t(&r))?;
-        let n = r.u32_le().map_err(|_| t(&r))? as usize;
+        let module = r.u32_le().map_err(|_| truncated(&r))?;
+        let n = r.u32_le().map_err(|_| truncated(&r))? as usize;
         if n > r.remaining().len() / 4 {
-            return Err(t(&r));
+            return Err(truncated(&r));
         }
         let mut ids = Vec::with_capacity(n);
         for _ in 0..n {
-            ids.push(r.u32_le().map_err(|_| t(&r))?);
+            ids.push(r.u32_le().map_err(|_| truncated(&r))?);
         }
         out.push(CrossScopeImport { module, ids });
     }
@@ -749,25 +746,22 @@ pub struct MergedAssembly<'a> {
 /// Reads a merged assembly input subsection's contents: entries, each
 /// padded to 4 bytes with zeros.
 pub fn merged_assemblies(data: &[u8]) -> Result<Vec<MergedAssembly<'_>>, Error> {
-    let k = kind::DEBUG_S_MERGED_ASSEMBLYINPUT;
+    let kind = subsection::DEBUG_S_MERGED_ASSEMBLYINPUT;
     let mut r = Reader::new(data);
     let mut out = Vec::new();
     while !r.is_empty() {
         let at = r.position();
-        let t = |_| Error::Truncated { kind: k, at };
-        let timestamp = r.u32_le().map_err(t)?;
-        let index = r.u32_le().map_err(t)?;
-        let size = usize::from(r.u16_le().map_err(t)?);
+        let truncated = |_| Error::Truncated { kind, at };
+        let timestamp = r.u32_le().map_err(truncated)?;
+        let index = r.u32_le().map_err(truncated)?;
+        let size = usize::from(r.u16_le().map_err(truncated)?);
         let version = r
-            .bytes(
-                size.checked_sub(2)
-                    .ok_or(Error::Malformed { kind: k, at })?,
-            )
-            .map_err(t)?;
-        let name = r.cstr().map_err(t)?;
-        let pad = r.bytes(padding(r.position() - at)).map_err(t)?;
+            .bytes(size.checked_sub(2).ok_or(Error::Malformed { kind, at })?)
+            .map_err(truncated)?;
+        let name = r.cstr().map_err(truncated)?;
+        let pad = r.bytes(padding(r.position() - at)).map_err(truncated)?;
         if pad.iter().any(|&b| b != 0) {
-            return Err(Error::Malformed { kind: k, at });
+            return Err(Error::Malformed { kind, at });
         }
         out.push(MergedAssembly {
             timestamp,
@@ -796,19 +790,19 @@ pub fn write_merged_assemblies(entries: &[MergedAssembly<'_>], out: &mut Vec<u8>
 /// Reads a symbols subsection's contents: its records, each at its offset
 /// in them. Bytes after the last record are an error.
 pub fn symbol_records(data: &[u8]) -> Result<Vec<SymbolRecord<'_>>, Error> {
-    let k = kind::DEBUG_S_SYMBOLS;
+    let kind = subsection::DEBUG_S_SYMBOLS;
     let mut out = Vec::new();
     let mut at = 0;
     while at < data.len() {
-        let t = Error::Truncated { kind: k, at };
+        let truncated = Error::Truncated { kind, at };
         let len = data
             .get(at..at + 2)
             .map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])))
-            .ok_or(t)?;
+            .ok_or(truncated)?;
         if len < 2 {
-            return Err(Error::Malformed { kind: k, at });
+            return Err(Error::Malformed { kind, at });
         }
-        let body = data.get(at + 2..at + 2 + len).ok_or(t)?;
+        let body = data.get(at + 2..at + 2 + len).ok_or(truncated)?;
         out.push(SymbolRecord {
             offset: at as u32,
             kind: u16::from_le_bytes([body[0], body[1]]),
@@ -858,31 +852,37 @@ impl<'a> Contents<'a> {
     /// Reads the contents of a subsection of `kind`.
     pub fn parse(kind: u32, data: &'a [u8]) -> Result<Self, Error> {
         Ok(match kind {
-            kind::DEBUG_S_SYMBOLS => Contents::Symbols(symbol_records(data)?),
-            kind::DEBUG_S_LINES => Contents::Lines(Lines::parse(data)?),
-            kind::DEBUG_S_IL_LINES => {
+            subsection::DEBUG_S_SYMBOLS => Contents::Symbols(symbol_records(data)?),
+            subsection::DEBUG_S_LINES => Contents::Lines(Lines::parse(data)?),
+            subsection::DEBUG_S_IL_LINES => {
                 Contents::IlLines(Lines::parse(data).map_err(|e| match e {
                     Error::Truncated { at, .. } => Error::Truncated { kind, at },
                     Error::Malformed { at, .. } => Error::Malformed { kind, at },
                     e => e,
                 })?)
             }
-            kind::DEBUG_S_STRINGTABLE => Contents::StringTable(data),
-            kind::DEBUG_S_FILECHKSMS => {
+            subsection::DEBUG_S_STRINGTABLE => Contents::StringTable(data),
+            subsection::DEBUG_S_FILECHKSMS => {
                 Contents::FileChecksums(file_checksums(data)?.into_iter().map(|(_, c)| c).collect())
             }
-            kind::DEBUG_S_FRAMEDATA => Contents::FrameData(FrameData::parse(data)?),
-            kind::DEBUG_S_INLINEELINES => Contents::InlineeLines(InlineeLines::parse(data)?),
-            kind::DEBUG_S_CROSSSCOPEIMPORTS => {
+            subsection::DEBUG_S_FRAMEDATA => Contents::FrameData(FrameData::parse(data)?),
+            subsection::DEBUG_S_INLINEELINES => Contents::InlineeLines(InlineeLines::parse(data)?),
+            subsection::DEBUG_S_CROSSSCOPEIMPORTS => {
                 Contents::CrossScopeImports(cross_scope_imports(data)?)
             }
-            kind::DEBUG_S_CROSSSCOPEEXPORTS => Contents::CrossScopeExports(pairs(kind, data)?),
-            kind::DEBUG_S_FUNC_MDTOKEN_MAP => Contents::FuncTokenMap(TokenMap::parse(kind, data)?),
-            kind::DEBUG_S_TYPE_MDTOKEN_MAP => Contents::TypeTokenMap(TokenMap::parse(kind, data)?),
-            kind::DEBUG_S_MERGED_ASSEMBLYINPUT => {
+            subsection::DEBUG_S_CROSSSCOPEEXPORTS => {
+                Contents::CrossScopeExports(pairs(kind, data)?)
+            }
+            subsection::DEBUG_S_FUNC_MDTOKEN_MAP => {
+                Contents::FuncTokenMap(TokenMap::parse(kind, data)?)
+            }
+            subsection::DEBUG_S_TYPE_MDTOKEN_MAP => {
+                Contents::TypeTokenMap(TokenMap::parse(kind, data)?)
+            }
+            subsection::DEBUG_S_MERGED_ASSEMBLYINPUT => {
                 Contents::MergedAssemblyInput(merged_assemblies(data)?)
             }
-            kind::DEBUG_S_COFF_SYMBOL_RVA => {
+            subsection::DEBUG_S_COFF_SYMBOL_RVA => {
                 if !data.len().is_multiple_of(4) {
                     return Err(Error::Malformed {
                         kind,
@@ -944,7 +944,7 @@ impl<'a> Contents<'a> {
 pub fn fields(kind: u32, data: &[u8], mut visit: impl FnMut(Field)) -> Result<(), Error> {
     let at = |v: usize| v as u32;
     match kind {
-        kind::DEBUG_S_SYMBOLS => {
+        subsection::DEBUG_S_SYMBOLS => {
             for r in symbol_records(data)? {
                 let base = r.offset + 4;
                 symbol_refs::fields(r.kind, r.data, |f| visit(f.shifted(base))).map_err(
@@ -955,7 +955,7 @@ pub fn fields(kind: u32, data: &[u8], mut visit: impl FnMut(Field)) -> Result<()
                 )?;
             }
         }
-        kind::DEBUG_S_LINES | kind::DEBUG_S_IL_LINES => {
+        subsection::DEBUG_S_LINES | subsection::DEBUG_S_IL_LINES => {
             let lines = Lines::parse(data)?;
             visit(Field::Address {
                 offset: core::mem::offset_of!(LinesHeader, offset) as u32,
@@ -968,12 +968,12 @@ pub fn fields(kind: u32, data: &[u8], mut visit: impl FnMut(Field)) -> Result<()
                 pos += line_block_size(b.lines.len(), columns);
             }
         }
-        kind::DEBUG_S_FILECHKSMS => {
+        subsection::DEBUG_S_FILECHKSMS => {
             for (offset, _) in file_checksums(data)? {
                 visit(Field::String(offset));
             }
         }
-        kind::DEBUG_S_INLINEELINES => {
+        subsection::DEBUG_S_INLINEELINES => {
             let lines = InlineeLines::parse(data)?;
             let mut pos = 4;
             for e in &lines.entries {
@@ -989,7 +989,7 @@ pub fn fields(kind: u32, data: &[u8], mut visit: impl FnMut(Field)) -> Result<()
                 }
             }
         }
-        kind::DEBUG_S_FRAMEDATA => {
+        subsection::DEBUG_S_FRAMEDATA => {
             let f = FrameData::parse(data)?;
             let mut pos = 0;
             if f.base.is_some() {
@@ -1001,14 +1001,14 @@ pub fn fields(kind: u32, data: &[u8], mut visit: impl FnMut(Field)) -> Result<()
                 pos += FRAME_SIZE;
             }
         }
-        kind::DEBUG_S_CROSSSCOPEIMPORTS => {
+        subsection::DEBUG_S_CROSSSCOPEIMPORTS => {
             let mut pos = 0;
             for i in cross_scope_imports(data)? {
                 visit(Field::String(at(pos)));
                 pos += 8 + 4 * i.ids.len();
             }
         }
-        kind::DEBUG_S_CROSSSCOPEEXPORTS => {
+        subsection::DEBUG_S_CROSSSCOPEEXPORTS => {
             for i in 0..pairs(kind, data)?.len() {
                 visit(Field::Id(at(8 * i)));
             }

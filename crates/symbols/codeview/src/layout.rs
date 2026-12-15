@@ -106,8 +106,11 @@ struct Cache {
 }
 
 impl Cache {
-    fn size(&mut self, f: &TypeFormatter<'_>, ti: TypeIndex) -> Option<u64> {
-        *self.sizes.entry(ti.0).or_insert_with(|| f.size_of(ti))
+    fn size(&mut self, formatter: &TypeFormatter<'_>, ti: TypeIndex) -> Option<u64> {
+        *self
+            .sizes
+            .entry(ti.0)
+            .or_insert_with(|| formatter.size_of(ti))
     }
 
     fn empty(&mut self, types: &dyn TypeSource, ti: TypeIndex) -> bool {
@@ -127,8 +130,14 @@ fn build(types: &dyn TypeSource, ti: TypeIndex, names: bool, cache: &mut Cache) 
     if udt.is_forward_ref() {
         return None;
     }
-    let f = TypeFormatter { types };
-    let type_name = |t: TypeIndex| if names { f.name(t) } else { String::new() };
+    let formatter = TypeFormatter { types };
+    let type_name = |t: TypeIndex| {
+        if names {
+            formatter.name(t)
+        } else {
+            String::new()
+        }
+    };
     let union = leaf::is_union(rec.kind);
     let mut incomplete = false;
     let mut parts = Vec::new();
@@ -140,10 +149,13 @@ fn build(types: &dyn TypeSource, ti: TypeIndex, names: bool, cache: &mut Cache) 
                 let size = if cache.empty(types, ty) {
                     0
                 } else {
-                    cache.size(&f, ty).filter(|&s| s > 0).unwrap_or_else(|| {
-                        incomplete = true;
-                        0
-                    })
+                    cache
+                        .size(&formatter, ty)
+                        .filter(|&s| s > 0)
+                        .unwrap_or_else(|| {
+                            incomplete = true;
+                            0
+                        })
                 };
                 parts.push(typed(
                     part(
@@ -164,7 +176,7 @@ fn build(types: &dyn TypeSource, ti: TypeIndex, names: bool, cache: &mut Cache) 
                 vbases.push(ty);
             }
             Field::VFuncTab { ty } => {
-                let size = cache.size(&f, ty).filter(|&s| s > 0).unwrap_or(8);
+                let size = cache.size(&formatter, ty).filter(|&s| s > 0).unwrap_or(8);
                 // A base's vfptr is the class's own: only one at offset 0.
                 if !parts
                     .iter()
@@ -186,7 +198,7 @@ fn build(types: &dyn TypeSource, ti: TypeIndex, names: bool, cache: &mut Cache) 
                 let name = String::from_utf8_lossy(name).into_owned();
                 match bitfield(types, ty) {
                     Some((base, len, pos)) => {
-                        let size = cache.size(&f, base).unwrap_or(0);
+                        let size = cache.size(&formatter, base).unwrap_or(0);
                         parts.push(typed(
                             part(
                                 offset,
@@ -202,10 +214,13 @@ fn build(types: &dyn TypeSource, ti: TypeIndex, names: bool, cache: &mut Cache) 
                     None => {
                         // No member is empty: one of size 0 is of a type
                         // with no definition here.
-                        let size = cache.size(&f, ty).filter(|&s| s > 0).unwrap_or_else(|| {
-                            incomplete = true;
-                            0
-                        });
+                        let size = cache
+                            .size(&formatter, ty)
+                            .filter(|&s| s > 0)
+                            .unwrap_or_else(|| {
+                                incomplete = true;
+                                0
+                            });
                         parts.push(typed(
                             part(offset, size, None, PartKind::Member, name, type_name(ty)),
                             ty,
@@ -244,7 +259,7 @@ fn build(types: &dyn TypeSource, ti: TypeIndex, names: bool, cache: &mut Cache) 
             .unwrap_or(0);
         let mut at = end.checked_next_multiple_of(pointer).unwrap_or(u64::MAX);
         for &b in &vbases {
-            let size = cache.size(&f, b).unwrap_or(0);
+            let size = cache.size(&formatter, b).unwrap_or(0);
             let Some(align) = size.clamp(1, pointer).checked_next_power_of_two() else {
                 break;
             };
@@ -392,9 +407,9 @@ fn bitfield(types: &dyn TypeSource, ti: TypeIndex) -> Option<(TypeIndex, u8, u8)
 /// The size of a pointer in this type stream: from a vfptr's type in the
 /// field list, if there is one.
 fn pointer_size(types: &dyn TypeSource, list: TypeIndex) -> Option<u64> {
-    let f = TypeFormatter { types };
+    let formatter = TypeFormatter { types };
     fields(types, list).iter().find_map(|field| match field {
-        Field::VFuncTab { ty } => f.size_of(*ty).filter(|&s| s > 0),
+        Field::VFuncTab { ty } => formatter.size_of(*ty).filter(|&s| s > 0),
         _ => None,
     })
 }

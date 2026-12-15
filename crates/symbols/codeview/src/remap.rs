@@ -15,7 +15,7 @@
 
 use crate::annotations;
 use crate::c13::{self, CV_SIGNATURE_C13};
-use crate::lines::subsection as kind;
+use crate::lines::subsection;
 use crate::symbol_refs::{self, Field, FieldError};
 use crate::type_refs::{self, Ref, RefError};
 use crate::types::{TypeIndex, TypeRecord};
@@ -367,16 +367,16 @@ pub fn subsections(c13: &mut [u8], remap: &mut impl Remap) -> Result<(), Error> 
         let end = start.checked_add(len).ok_or(Error::Truncated { at })?;
         let data = c13.get_mut(start..end).ok_or(Error::Truncated { at })?;
         match kind {
-            kind::DEBUG_S_SYMBOLS => {
+            subsection::DEBUG_S_SYMBOLS => {
                 symbols(data, &mut fields, remap).map_err(|e| shift(e, start))?;
             }
-            kind::DEBUG_S_LINES
-            | kind::DEBUG_S_IL_LINES
-            | kind::DEBUG_S_FILECHKSMS
-            | kind::DEBUG_S_INLINEELINES
-            | kind::DEBUG_S_FRAMEDATA
-            | kind::DEBUG_S_CROSSSCOPEIMPORTS
-            | kind::DEBUG_S_CROSSSCOPEEXPORTS => {
+            subsection::DEBUG_S_LINES
+            | subsection::DEBUG_S_IL_LINES
+            | subsection::DEBUG_S_FILECHKSMS
+            | subsection::DEBUG_S_INLINEELINES
+            | subsection::DEBUG_S_FRAMEDATA
+            | subsection::DEBUG_S_CROSSSCOPEIMPORTS
+            | subsection::DEBUG_S_CROSSSCOPEEXPORTS => {
                 fields.clear();
                 c13::fields(kind, data, |f| fields.push(f))?;
                 let n = data.len();
@@ -433,7 +433,7 @@ pub fn debug_s_indices(section: &[u8], mut visit: impl FnMut(u32, bool)) -> Resu
     };
     if has_symbols_signature(section) {
         let data = &section[4..];
-        return Ok(c13::fields(kind::DEBUG_S_SYMBOLS, data, |f| {
+        return Ok(c13::fields(subsection::DEBUG_S_SYMBOLS, data, |f| {
             index(data, f);
         })?);
     }
@@ -451,14 +451,14 @@ pub fn debug_s_indices(section: &[u8], mut visit: impl FnMut(u32, bool)) -> Resu
             .ok_or(Error::Truncated { at: at + 4 })?;
         let data = &c13[start..end];
         match kind {
-            kind::DEBUG_S_SYMBOLS
-            | kind::DEBUG_S_LINES
-            | kind::DEBUG_S_IL_LINES
-            | kind::DEBUG_S_FILECHKSMS
-            | kind::DEBUG_S_INLINEELINES
-            | kind::DEBUG_S_FRAMEDATA
-            | kind::DEBUG_S_CROSSSCOPEIMPORTS
-            | kind::DEBUG_S_CROSSSCOPEEXPORTS => {
+            subsection::DEBUG_S_SYMBOLS
+            | subsection::DEBUG_S_LINES
+            | subsection::DEBUG_S_IL_LINES
+            | subsection::DEBUG_S_FILECHKSMS
+            | subsection::DEBUG_S_INLINEELINES
+            | subsection::DEBUG_S_FRAMEDATA
+            | subsection::DEBUG_S_CROSSSCOPEIMPORTS
+            | subsection::DEBUG_S_CROSSSCOPEEXPORTS => {
                 c13::fields(kind, data, |f| {
                     index(data, f);
                 })?;

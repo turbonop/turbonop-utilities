@@ -156,9 +156,14 @@ fn v6(data: &[u8]) -> Option<Vec<ApiSet>> {
             let host = text(data, host_off, host_len).unwrap_or_default();
             hosts.push((by, host));
         }
-        let hashed = usize::try_from(hashed / 2)
+        // (In UTF-16 units, which are the name's bytes while it is ASCII;
+        // otherwise cut back to a character's start.)
+        let mut hashed = usize::try_from(hashed / 2)
             .unwrap_or(usize::MAX)
             .min(name.len());
+        while !name.is_char_boundary(hashed) {
+            hashed -= 1;
+        }
         out.push(ApiSet {
             name,
             hashed,
@@ -431,5 +436,17 @@ mod tests {
         let data = v6_schema(&[("api-x-1", 99, &[("", "h.dll")])]);
         let s = ApiSetSchema::parse(&data).unwrap();
         assert_eq!(s.sets[0].hashed, 7);
+    }
+
+    /// A hashed length inside a name's character (the name isn't ASCII):
+    /// cut back to the character's start (finding a set once sliced inside
+    /// it).
+    #[test]
+    fn a_hashed_length_inside_a_character() {
+        let data = v6_schema(&[("z\u{e9}-x", 2, &[("", "h.dll")]), ("api-y-1", 5, &[])]);
+        let s = ApiSetSchema::parse(&data).unwrap();
+        assert_eq!(s.find("api-y-2").map(|s| s.name.as_str()), Some("api-y-1"));
+        assert!(s.find("a").is_none());
+        assert_eq!(s.sets.iter().map(|s| s.hashed).collect::<Vec<_>>(), [5, 1]);
     }
 }

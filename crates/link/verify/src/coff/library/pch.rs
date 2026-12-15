@@ -27,19 +27,24 @@ const PREFIX: &[u8] = b"turbonop-lib-types-";
 /// A user's `LF_PRECOMP`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Use {
+    /// The PCH object's path.
     pub path: Vec<u8>,
+    /// The PCH object's signature.
     pub signature: u32,
+    /// How many type records it takes from the PCH object.
     pub count: u32,
 }
 
 /// A PCH object's identity, as link.exe sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pch {
-    /// `S_OBJNAME`'s path and signature.
+    /// `S_OBJNAME`'s path.
     pub path: Vec<u8>,
+    /// `S_OBJNAME`'s signature.
     pub signature: u32,
-    /// `LF_ENDPRECOMP`'s signature, and how many records come before it.
+    /// `LF_ENDPRECOMP`'s signature.
     pub end_signature: u32,
+    /// How many type records come before `LF_ENDPRECOMP`.
     pub count: u32,
 }
 

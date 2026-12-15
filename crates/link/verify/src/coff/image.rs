@@ -37,7 +37,9 @@ use crate::report::{Report, show};
 /// A program: its image and its PDB, as bytes.
 #[derive(Clone, Copy, Debug)]
 pub struct Program<'a> {
+    /// The PE image's bytes.
     pub image: &'a [u8],
+    /// The PDB's bytes.
     pub pdb: &'a [u8],
 }
 

@@ -392,8 +392,7 @@ impl X64UnwindInfo<'_> {
         {
             return None;
         }
-        let b = self.file.bytes_at_rva(self.tail, 4).ok()?;
-        Some(Rva(u32::from_le_bytes(b.try_into().ok()?)))
+        self.file.u32_at_rva(self.tail).map(Rva)
     }
 
     /// The RVA of the handler's language-specific data.
@@ -408,11 +407,11 @@ impl X64UnwindInfo<'_> {
             return None;
         }
         let b = self.file.bytes_at_rva(self.tail, 12).ok()?;
-        let word = |i: usize| Rva(u32::from_le_bytes(b[i..i + 4].try_into().expect("4 bytes")));
+        let word = |at: usize| turbonop_core::u32_le_at(b, at).map(Rva);
         Some(RuntimeFunction::X64 {
-            begin: word(0),
-            end: word(4),
-            unwind: word(8),
+            begin: word(0)?,
+            end: word(4)?,
+            unwind: word(8)?,
         })
     }
 }
@@ -422,11 +421,7 @@ impl X64UnwindInfo<'_> {
 /// handler's RVA. The two differ only in how the first word packs the
 /// epilog count and code words.
 pub fn arm_xdata_extent(file: &ImageFile<'_>, rva: Rva, arm32: bool) -> Option<(u32, Option<Rva>)> {
-    let word = |at: u32| -> Option<u32> {
-        Some(u32::from_le_bytes(
-            file.bytes_at_rva(Rva(at), 4).ok()?.try_into().ok()?,
-        ))
-    };
+    let word = |at: u32| file.u32_at_rva(Rva(at));
     let first = word(rva.get())?;
     let x = (first >> 20) & 1 != 0;
     let e = (first >> 21) & 1 != 0;
@@ -531,7 +526,7 @@ pub struct Arm64EpilogScope {
 
 impl<'data> Arm64Xdata<'data> {
     pub fn parse(file: &ImageFile<'data>, rva: Rva) -> Option<Self> {
-        let first = u32::from_le_bytes(file.bytes_at_rva(rva, 4).ok()?.try_into().ok()?);
+        let first = file.u32_at_rva(rva)?;
         let mut function_length = (first & 0x3_FFFF) * 4;
         let version = ((first >> 18) & 3) as u8;
         let x = (first >> 20) & 1 != 0;
@@ -540,12 +535,7 @@ impl<'data> Arm64Xdata<'data> {
         let mut code_words = (first >> 27) as u8;
         let mut header_len = 4u32;
         if epilog_count == 0 && code_words == 0 {
-            let second = u32::from_le_bytes(
-                file.bytes_at_rva(Rva(rva.get().checked_add(4)?), 4)
-                    .ok()?
-                    .try_into()
-                    .ok()?,
-            );
+            let second = file.u32_at_rva(Rva(rva.get().checked_add(4)?))?;
             epilog_count = (second & 0xFFFF) as u16;
             code_words = ((second >> 16) & 0xFF) as u8;
             header_len = 8;
@@ -561,11 +551,9 @@ impl<'data> Arm64Xdata<'data> {
         let codes = file.bytes_at_rva(Rva(codes_rva), codes_len).ok()?;
         let mut size = header_len + scopes_len + codes_len;
         let handler = if x {
-            let b = file
-                .bytes_at_rva(Rva(codes_rva.checked_add(codes_len)?), 4)
-                .ok()?;
+            let handler = file.u32_at_rva(Rva(codes_rva.checked_add(codes_len)?))?;
             size += 4;
-            Some(Rva(u32::from_le_bytes(b.try_into().ok()?)))
+            Some(Rva(handler))
         } else {
             None
         };

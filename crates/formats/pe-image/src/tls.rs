@@ -1,6 +1,6 @@
 //! The TLS directory (`IMAGE_TLS_DIRECTORY32/64`).
 
-use turbonop_core::{Rva, Va};
+use turbonop_core::{Rva, Va, u32_le_at, u64_le_at};
 
 use crate::ImageFile;
 use crate::directory;
@@ -31,20 +31,22 @@ impl<'data> ImageFile<'data> {
         let b = self
             .bytes_at_rva(Rva(dir.virtual_address.get()), directory_size(is_64))
             .ok()?;
-        let ptr = |i: usize| -> u64 {
-            let s = &b[i * w as usize..(i + 1) * w as usize];
-            let mut v = [0u8; 8];
-            v[..s.len()].copy_from_slice(s);
-            u64::from_le_bytes(v)
+        // The four addresses, pointer-sized, then the two 32-bit fields.
+        let address = |i: usize| {
+            if is_64 {
+                u64_le_at(b, i * 8).map(Va)
+            } else {
+                u32_le_at(b, i * 4).map(|v| Va(v.into()))
+            }
         };
         let tail = 4 * w as usize;
         Some(TlsDirectory {
-            start_of_raw_data: Va(ptr(0)),
-            end_of_raw_data: Va(ptr(1)),
-            address_of_index: Va(ptr(2)),
-            address_of_callbacks: Va(ptr(3)),
-            size_of_zero_fill: u32::from_le_bytes(b[tail..tail + 4].try_into().ok()?),
-            characteristics: u32::from_le_bytes(b[tail + 4..tail + 8].try_into().ok()?),
+            start_of_raw_data: address(0)?,
+            end_of_raw_data: address(1)?,
+            address_of_index: address(2)?,
+            address_of_callbacks: address(3)?,
+            size_of_zero_fill: u32_le_at(b, tail)?,
+            characteristics: u32_le_at(b, tail + 4)?,
         })
     }
 

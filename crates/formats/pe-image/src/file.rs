@@ -328,6 +328,12 @@ impl<'data> ImageFile<'data> {
         bytes_at(self.data(), offset, u64::from(size))
     }
 
+    /// The little-endian 32-bit value at `rva`, if the file holds its four
+    /// bytes (as [`bytes_at_rva`](Self::bytes_at_rva) finds them).
+    pub fn u32_at_rva(&self, rva: Rva) -> Option<u32> {
+        turbonop_core::u32_le_at(self.bytes_at_rva(rva, 4).ok()?, 0)
+    }
+
     /// The RVA of `va`, if it is at or above the image base.
     pub fn va_to_rva(&self, va: Va) -> Option<Rva> {
         let base = self.optional.image_base().get();

@@ -134,7 +134,7 @@ impl<'data> LoadConfig<'data> {
         let is_64 = file.optional_header().is_64();
         // The structure's own size field wins over the directory's size
         // (which old linkers set to 0x40 for x86 regardless).
-        let size = u32::from_le_bytes(file.bytes_at_rva(rva, 4).ok()?.try_into().ok()?);
+        let size = file.u32_at_rva(rva)?;
         let data = file.bytes_at_rva(rva, size.max(4)).ok()?;
         Some(Self {
             file: *file,
@@ -272,7 +272,7 @@ impl<'data> LoadConfig<'data> {
             .get(field::VOLATILE_METADATA_POINTER)
             .filter(|&v| v != 0)?;
         let rva = self.file.va_to_rva(Va(va))?;
-        let size = u32::from_le_bytes(self.file.bytes_at_rva(rva, 4).ok()?.try_into().ok()?);
+        let size = self.file.u32_at_rva(rva)?;
         let data = self.file.bytes_at_rva(rva, size.max(4)).ok()?;
         Some(VolatileMetadata {
             file: self.file,
@@ -493,7 +493,7 @@ impl<'data> HybridMetadata<'data> {
             .get(field::CHPE_METADATA_POINTER)
             .filter(|&v| v != 0)?;
         let rva = file.va_to_rva(Va(va))?;
-        let version = u32::from_le_bytes(file.bytes_at_rva(rva, 4).ok()?.try_into().ok()?);
+        let version = file.u32_at_rva(rva)?;
         let x86 = matches!(file.machine(), Machine::I386 | Machine::CHPE_X86);
         let count = if x86 {
             chpe_x86::field_count(version)
@@ -527,9 +527,10 @@ impl<'data> HybridMetadata<'data> {
     /// Field `index` (see [`arm64ec`] and [`chpe_x86`]), or 0 if this
     /// version does not have it.
     pub fn field(&self, index: usize) -> u32 {
-        self.data
-            .get(index * 4..index * 4 + 4)
-            .map_or(0, |b| u32::from_le_bytes(b.try_into().expect("4 bytes")))
+        index
+            .checked_mul(4)
+            .and_then(|at| turbonop_core::u32_le_at(self.data, at))
+            .unwrap_or(0)
     }
 
     pub fn code_map_rva(&self) -> Rva {
@@ -683,7 +684,8 @@ impl<'data> EnclaveConfig<'data> {
         (0..count).map_while(move |i| {
             let rva = Rva(list.get().checked_add(i.checked_mul(size)?)?);
             let e = file.bytes_at_rva(rva, 80).ok()?;
-            let u32_at = |o: usize| u32::from_le_bytes(e[o..o + 4].try_into().expect("4 bytes"));
+            // (All within the 80 bytes read.)
+            let u32_at = |at: usize| turbonop_core::u32_le_at(e, at).unwrap_or(0);
             let name_rva = u32_at(72);
             let name = (name_rva != 0)
                 .then(|| {
@@ -711,7 +713,7 @@ impl<'data> LoadConfig<'data> {
             .get(field::ENCLAVE_CONFIGURATION_POINTER)
             .filter(|&v| v != 0)?;
         let rva = self.file.va_to_rva(Va(va))?;
-        let size = u32::from_le_bytes(self.file.bytes_at_rva(rva, 4).ok()?.try_into().ok()?);
+        let size = self.file.u32_at_rva(rva)?;
         let data = self.file.bytes_at_rva(rva, size.max(4)).ok()?;
         Some(EnclaveConfig {
             file: self.file,

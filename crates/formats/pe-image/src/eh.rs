@@ -144,11 +144,7 @@ impl<'data> ImageFile<'data> {
 
     /// A `__C_specific_handler` scope table: a count, then the records.
     pub fn scope_table(&self, rva: Rva) -> &'data [ScopeRecord] {
-        let Some(count) = self
-            .bytes_at_rva(rva, 4)
-            .ok()
-            .map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes")))
-        else {
+        let Some(count) = self.u32_at_rva(rva) else {
             return &[];
         };
         self.table(rva.get().wrapping_add(4), count)

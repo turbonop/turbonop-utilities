@@ -652,27 +652,29 @@ pub fn hash_stream(buckets: &Buckets) -> Vec<u8> {
 }
 
 /// The buckets of the hash stream `stream` (an old PDB's globals' or
-/// publics' table); `None` if it isn't one.
+/// publics' table); `None` if it isn't one, or a record of it names no
+/// offset (its offset plus one isn't positive).
 pub fn read_buckets(stream: &[u8]) -> Option<Buckets> {
     let hash = turbonop_pdb::gsi::SymbolHash::parse(stream).ok()?;
     let records = hash.records();
     let starts = hash.starts();
-    Some(
-        (0..BUCKETS)
-            .map(|b| {
-                let (s, e) = (
-                    starts[b] as usize,
-                    (starts[b + 1] as usize).min(records.len()),
-                );
-                records
-                    .get(s..e)
-                    .unwrap_or(&[])
-                    .iter()
-                    .map(|r| u32::try_from(r.offset.get() - 1).unwrap_or(u32::MAX))
-                    .collect()
-            })
-            .collect(),
-    )
+    (0..BUCKETS)
+        .map(|b| {
+            let (s, e) = (
+                starts[b] as usize,
+                (starts[b + 1] as usize).min(records.len()),
+            );
+            records
+                .get(s..e)
+                .unwrap_or(&[])
+                .iter()
+                .map(|r| {
+                    let offset = r.offset.get().checked_sub(1)?;
+                    u32::try_from(offset).ok()
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// `buckets` with the records at the offsets `removed` dropped and the

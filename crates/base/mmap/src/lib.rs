@@ -497,7 +497,9 @@ impl Output {
     pub fn views(&mut self, size: usize) -> io::Result<Vec<ViewMut<'_>>> {
         /// Windows' allocation granularity: where a view may start.
         const GRANULE: usize = 64 << 10;
-        let size = size.max(1).div_ceil(GRANULE) * GRANULE;
+        // (Saturated: a size past the largest multiple is larger than any
+        // file.)
+        let size = size.max(1).div_ceil(GRANULE).saturating_mul(GRANULE);
         let mut out = Vec::new();
         let mut offset = 0u64;
         while offset < self.len {
@@ -818,6 +820,24 @@ mod tests {
         assert!(Mmap::open_named(std::env::temp_dir()).is_err());
         let path = temp_file("named", b"abc");
         assert_eq!(&*Mmap::open_named(&path).unwrap(), b"abc");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Views of any size are asked for without overflow: one larger than
+    /// the file is the whole file.
+    #[cfg(windows)]
+    #[test]
+    fn views_of_any_size() {
+        let path = std::env::temp_dir().join(format!("turbonop-mmap-{}-views", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let mut output = Output::create_new(&path, 100).unwrap();
+            for size in [0, 1, usize::MAX - 1, usize::MAX] {
+                let views = output.views(size).unwrap();
+                assert_eq!(views.len(), 1, "{size}");
+                assert_eq!(views[0].len(), 100, "{size}");
+            }
+        }
         std::fs::remove_file(&path).unwrap();
     }
 

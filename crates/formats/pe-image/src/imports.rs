@@ -218,7 +218,7 @@ impl<'data> DelayImportedDll<'data> {
         let bias = if self.is_rva_based() {
             0
         } else {
-            file_base(&self.file)
+            self.file.optional_header().image_base().get()
         };
         let file = self.file;
         let iter = match (names, addresses) {
@@ -227,10 +227,6 @@ impl<'data> DelayImportedDll<'data> {
         };
         iter.into_iter().flatten()
     }
-}
-
-fn file_base(file: &ImageFile<'_>) -> u64 {
-    file.optional_header().image_base().get()
 }
 
 #[cfg(test)]

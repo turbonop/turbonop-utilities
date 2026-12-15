@@ -527,7 +527,7 @@ pub struct Arm64EpilogScope {
 impl<'data> Arm64Xdata<'data> {
     pub fn parse(file: &ImageFile<'data>, rva: Rva) -> Option<Self> {
         let first = file.u32_at_rva(rva)?;
-        let mut function_length = (first & 0x3_FFFF) * 4;
+        let function_length = (first & 0x3_FFFF) * 4;
         let version = ((first >> 18) & 3) as u8;
         let x = (first >> 20) & 1 != 0;
         let e = (first >> 21) & 1 != 0;
@@ -540,7 +540,6 @@ impl<'data> Arm64Xdata<'data> {
             code_words = ((second >> 16) & 0xFF) as u8;
             header_len = 8;
         }
-        let _ = &mut function_length;
         let header = file.bytes_at_rva(rva, header_len).ok()?;
         let scopes_len = if e { 0 } else { u32::from(epilog_count) * 4 };
         let epilog_scopes = file

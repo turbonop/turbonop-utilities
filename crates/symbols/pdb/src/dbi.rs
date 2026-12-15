@@ -413,7 +413,7 @@ mod files_tests {
             let off: u32 = if i + 1 == total { 2 } else { 0 };
             d.extend_from_slice(&off.to_le_bytes());
         }
-        d.extend_from_slice(b"a z ");
+        d.extend_from_slice(b"a\0z\0");
         assert_eq!(super::files_of(&d, 2).unwrap(), vec![&b"z"[..]]);
         assert_eq!(super::files_of(&d, 1).unwrap().len(), 40_000);
         assert_eq!(super::files_of(&d, 0).unwrap()[0], b"a");

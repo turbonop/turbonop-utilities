@@ -7,6 +7,9 @@ use crate::layout::{ChunkKind, Target};
 use crate::resolve::{Def, FileKind};
 use turbonop_pe_image::relocation::base_relocation_type::{DIR64, HIGHLOW};
 
+/// Addresses the loader changes, each with its base relocation's type.
+type Sites = Vec<(Rva, u16)>;
+
 /// A block of base relocations without any: page RVA 0, and the size of
 /// its header alone (8).
 const EMPTY_BLOCK: [u8; 8] = [0, 0, 0, 0, 8, 0, 0, 0];
@@ -36,51 +39,54 @@ pub fn base_relocation_blocks(sites: &[(Rva, u16)]) -> Vec<u8> {
     out
 }
 
-impl<'a> Image<'a> {
-    /// The `.reloc` section's contents (none: no section). Without any
-    /// base relocation, but with addresses of absolute symbols (which need
-    /// none) or an EH continuation table (`/GUARD:EHCONT`'s, not empty),
-    /// one block without any, as link.exe's (14.52, x64 and ARM64).
-    pub fn base_relocations(&self) -> Vec<u8> {
-        if self.r.config.fixed() {
-            return Vec::new();
-        }
-        let sites = self.base_relocation_sites();
-        if sites.is_empty()
-            && (!self.l.guard.eh_continuations.is_empty() || self.has_absolute_address())
-        {
-            return EMPTY_BLOCK.to_vec();
-        }
-        base_relocation_blocks(&sites)
-    }
+/// The `.reloc` section's contents, and the room link.exe keeps for them
+/// while it lays out the image.
+pub struct BaseRelocations {
+    /// The blocks (none: no section).
+    pub blocks: Vec<u8>,
+    /// The blocks' size had the addresses of absolute symbols base
+    /// relocations too (link.exe 14.52 counts them so, measured on x64 and
+    /// ARM64): where `/DEBUG`'s sections would go after it, which the map
+    /// shows. At least the blocks' size.
+    pub room: u32,
+}
 
-    /// Whether a section in the image has an absolute symbol's address.
-    fn has_absolute_address(&self) -> bool {
-        let types = self.relocator.types;
-        self.l
-            .sections
-            .iter()
-            .flat_map(|sec| &sec.chunks)
-            .any(|&c| {
-                let ChunkKind::Input(f, s) = self.l.chunks[c].kind else {
-                    return false;
-                };
-                let FileKind::Object { object, .. } = &self.r.files[f].kind else {
-                    return false;
-                };
-                object.sections[s].relocations(object).iter().any(|rel| {
-                    let kind = rel.kind.get();
-                    (Some(kind) == types.addr64() || kind == types.addr32())
-                        && matches!(self.symbol(f, SymbolId::of(rel)), Target::Absolute(_))
-                })
-            })
+impl<'a> Image<'a> {
+    /// The `.reloc` section's contents. Without any base relocation, but
+    /// with addresses of absolute symbols (which need none) or an EH
+    /// continuation table (`/GUARD:EHCONT`'s, not empty), one block without
+    /// any, as link.exe's (14.52, x64 and ARM64).
+    pub fn base_relocations(&self) -> BaseRelocations {
+        if self.r.config.fixed() {
+            return BaseRelocations {
+                blocks: Vec::new(),
+                room: 0,
+            };
+        }
+        let (sites, mut absolute) = self.base_relocation_sites();
+        let blocks = if sites.is_empty()
+            && (!self.l.guard.eh_continuations.is_empty() || !absolute.is_empty())
+        {
+            EMPTY_BLOCK.to_vec()
+        } else {
+            base_relocation_blocks(&sites)
+        };
+        let mut room = crate::n32(blocks.len());
+        if !absolute.is_empty() {
+            absolute.extend_from_slice(&sites);
+            absolute.sort_unstable();
+            room = room.max(crate::n32(base_relocation_blocks(&absolute).len()));
+        }
+        BaseRelocations { blocks, room }
     }
 
     /// Each address in the image that moves with it, and its base
-    /// relocation's type, in order.
-    fn base_relocation_sites(&self) -> Vec<(Rva, u16)> {
+    /// relocation's type, in order; and each address of an absolute symbol
+    /// (which doesn't move), with the type it would have.
+    fn base_relocation_sites(&self) -> (Sites, Sites) {
         // (The input chunks' sites found on every core, a run of chunks
-        // each, the runs in the image's order.)
+        // each, the runs in the image's order. Absolute symbols' addresses
+        // are few: those of the load configuration's counts.)
         let chunks: Vec<ChunkId> = self
             .l
             .sections
@@ -89,6 +95,7 @@ impl<'a> Image<'a> {
             .collect();
         let types = self.relocator.types;
         let (addr64, addr32) = (types.addr64(), types.addr32());
+        let absolute = std::sync::Mutex::new(Vec::new());
         let sites = turbonop_par::map_chunks(&chunks, 4096, |run| {
             let mut sites = Vec::new();
             for &c in run {
@@ -106,8 +113,15 @@ impl<'a> Image<'a> {
                         k if k == addr32 => u16::from(HIGHLOW),
                         _ => continue,
                     };
-                    if let Target::Rva(_) = self.symbol(f, SymbolId::of(rel)) {
-                        sites.push((chunk.rva + rel.virtual_address.get(), ty));
+                    let at = chunk.rva + rel.virtual_address.get();
+                    match self.symbol(f, SymbolId::of(rel)) {
+                        Target::Rva(_) => sites.push((at, ty)),
+                        Target::Absolute(_) => {
+                            if let Ok(mut absolute) = absolute.lock() {
+                                absolute.push((at, ty));
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -120,6 +134,7 @@ impl<'a> Image<'a> {
         if !sites.is_sorted() {
             sites.sort_unstable();
         }
+        let absolute = absolute.into_inner().unwrap_or_default();
         let mut extra = Vec::new();
         // The locally imported symbols' pointers.
         for (&g, &c) in &self.l.local_imports {
@@ -157,7 +172,7 @@ impl<'a> Image<'a> {
         }
         extra.sort_unstable();
         if extra.is_empty() {
-            return sites;
+            return (sites, absolute);
         }
         // (The few others merged in.)
         let mut merged = Vec::with_capacity(sites.len() + extra.len());
@@ -171,6 +186,6 @@ impl<'a> Image<'a> {
             };
             merged.extend(next);
         }
-        merged
+        (merged, absolute)
     }
 }

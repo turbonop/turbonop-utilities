@@ -43,7 +43,12 @@ has its entry. Under `/OPT:NOREF` (`/DEBUG`'s default), every static whose
 section was left out (a COMDAT dropped as a copy, `.volmd`'s `_volmd`) is
 listed at its value as an RVA, against the section its group is in (or section
 0); and each import member loaded, kept or not, has a `.debug$S` static in
-section 0 at minus the image's size, as link.exe lists them. Formatted on every
+section 0 at minus the image's size (with `/DEBUG`; else 0), as link.exe lists
+them. link.exe's "size" there is where it would put the debug sections: after
+the room it kept for the base relocations while laying out, which counts the
+addresses of absolute symbols as base relocations too (as the static debug
+CRT's load configuration has them), so a page or more past the image's end
+when those blocks would be. Formatted on every
 core. hexcavator reads it (`turbonop-linkmap`).
 
 Section 0's entries are listed by value, the linker's own image-base entries

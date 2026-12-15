@@ -209,6 +209,68 @@ fn the_map_lists_every_kind_of_symbol_and_the_exports() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// With /DEBUG, an import's `.debug$S` static is back from where link.exe
+/// would put the debug sections: after the room it keeps for the base
+/// relocations while laying out, which counts the addresses of absolute
+/// symbols too (they need none). Here 3,000 of them, 8 bytes apart (with
+/// base relocations, 6 pages of blocks: 0x17b0 bytes), and one address
+/// that moves: the image's `.reloc` is one page, link.exe's room two
+/// (link.exe 14.52's map: 0000:ffff5000 for this 0xa000-byte image).
+#[test]
+fn the_map_counts_absolute_addresses_in_the_base_relocations_room() {
+    let dir = scratch("map-absolute-room");
+    let count = 3000u32;
+    let mut relocations: Vec<(u32, u32, u16)> = (0..count).map(|k| (8 * k, 8, 1)).collect();
+    relocations.push((8 * count, 6, 1));
+    let main = coff(
+        &[
+            code(&[0xC3], &[], false),
+            crate::common::Section {
+                name: ".data",
+                characteristics: 0xC030_0040,
+                data: vec![0; 8 * count as usize + 8],
+                relocations,
+                comdat: None,
+            },
+            crate::common::Section {
+                name: ".rdata",
+                characteristics: 0x4030_0040,
+                data: vec![0; 8],
+                relocations: vec![(0, 7, 1)],
+                comdat: None,
+            },
+        ],
+        // (Symbols: two per section, then main (6), __imp_f, absolute.)
+        &[
+            Symbol("main", 0, 1, 0x20, 2),
+            Symbol("__imp_f", 0, 0, 0, 2),
+            Symbol("absolute", 0x1234, -1, 0, 2),
+        ],
+    );
+    std::fs::write(dir.join("main.obj"), main).unwrap();
+    let x = archive(&[("x.dll", import("x.dll", "f", 7), &["f", "__imp_f"])]);
+    std::fs::write(dir.join("x.lib"), x).unwrap();
+    let image = run(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/DEBUG",
+            &format!("/MAP:{}", input(&dir, "out.map")),
+            "main.obj",
+            "x.lib",
+        ],
+    )
+    .expect("links");
+    let size = u32_at(&image, optional_header(&image) + 56);
+    assert_eq!(size, 0xA000);
+    let text = String::from_utf8(std::fs::read(dir.join("out.map")).unwrap()).unwrap();
+    let expected = " 0000:ffff5000       .debug$S                   0000000140000000     x:x.dll";
+    assert!(text.lines().any(|l| l == expected), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The map's statics: each import member loaded has a `.debug$S` static
 /// (link.exe makes one for the member it expands), listed at the image's
 /// base in section 0 (with /DEBUG at minus the image's size, else at 0);

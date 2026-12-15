@@ -192,19 +192,35 @@ impl Map<'_> {
     }
 
     /// The line of a `.debug$S`: at the image's base, in section 0, its
-    /// offset back from the image's end with `/DEBUG`, where the debug
-    /// sections would go; else 0.
+    /// offset back from where the debug sections would go with `/DEBUG`
+    /// (the image's end, or for link.exe the end of the room it kept for
+    /// the base relocations, if that is past it); else 0.
     fn debug_section(&self, origin: String) -> Entry {
         let offset = if self.r.config.debug == Debug::None {
             0
         } else {
-            0u32.wrapping_sub(self.l.image_size)
+            0u32.wrapping_sub(self.debug_sections_rva())
         };
         Entry {
             offset,
             origin,
             ..Entry::at_base(self.image.base, b".debug$S")
         }
+    }
+
+    /// Where link.exe would put the debug sections: after the last
+    /// section, the base relocations' as large as the room it kept for
+    /// them ([`crate::layout::Layout::base_relocations_room`]).
+    fn debug_sections_rva(&self) -> u32 {
+        let l = self.l;
+        let Some(relocations) = l.sections.last().filter(|s| s.name == b".reloc") else {
+            return l.image_size;
+        };
+        let page = l.section_align.max(1);
+        let align = |size: u32| size.div_ceil(page).saturating_mul(page);
+        let room = align(l.base_relocations_room);
+        let used = align(relocations.virtual_size);
+        l.image_size.saturating_add(room.saturating_sub(used))
     }
 
     /// Adds each import member's `.debug$S` (link.exe makes one for each

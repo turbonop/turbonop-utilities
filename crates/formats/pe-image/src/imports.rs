@@ -24,7 +24,8 @@ pod! {
     /// `IMAGE_DELAYLOAD_DESCRIPTOR`.
     #[derive(Debug)]
     pub struct DelayLoadDescriptor {
-        /// Bit 0 set: the other fields are RVAs; clear: VAs (Visual C++ 6).
+        /// [`DELAY_LOAD_RVA_BASED`] set: the other fields are RVAs; clear:
+        /// VAs (Visual C++ 6).
         pub attributes: U32Le,
         pub dll_name: U32Le,
         pub module_handle: U32Le,
@@ -35,6 +36,17 @@ pod! {
         pub time_date_stamp: U32Le,
     }
 }
+
+/// `IMAGE_ORDINAL_FLAG32`: a PE32 import name table entry with this bit
+/// set imports by ordinal (its low 16 bits); clear, it is the RVA of a
+/// hint and name.
+pub const ORDINAL_FLAG32: u64 = 1 << 31;
+/// `IMAGE_ORDINAL_FLAG64`: [`ORDINAL_FLAG32`]'s bit in PE32+.
+pub const ORDINAL_FLAG64: u64 = 1 << 63;
+
+/// A delay-load descriptor's attribute (`dlattrRva`): its addresses are
+/// RVAs, not VAs (Visual C++ 6's).
+pub const DELAY_LOAD_RVA_BASED: u32 = 1;
 
 /// One imported function: by name (with a hint) or by ordinal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,9 +104,9 @@ impl<'data> ImageFile<'data> {
     /// Decodes an import name table entry.
     fn import_name(&self, thunk: u64, bias: u64) -> Option<ImportName<'data>> {
         let ordinal_flag = if self.thunk_size() == 8 {
-            1u64 << 63
+            ORDINAL_FLAG64
         } else {
-            1u64 << 31
+            ORDINAL_FLAG32
         };
         if thunk & ordinal_flag != 0 {
             let [lo, hi, ..] = thunk.to_le_bytes();
@@ -196,7 +208,7 @@ impl<'data> ImportedDll<'data> {
 impl<'data> DelayImportedDll<'data> {
     /// Whether the descriptor's addresses are RVAs (otherwise VAs).
     pub fn is_rva_based(&self) -> bool {
-        self.descriptor.attributes.get() & 1 != 0
+        self.descriptor.attributes.get() & DELAY_LOAD_RVA_BASED != 0
     }
 
     /// Converts one of the descriptor's address fields to an RVA.

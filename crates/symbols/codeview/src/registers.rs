@@ -5,80 +5,217 @@
 /// ARM64; others have none here).
 pub use turbonop_core::Arch;
 
+/// x86's registers (`CV_REG_*`), which x64 shares: the first and last of
+/// each run read here.
+#[allow(missing_docs)]
+pub mod x86 {
+    pub const CV_REG_AL: u16 = 1;
+    pub const CV_REG_BL: u16 = 4;
+    pub const CV_REG_AH: u16 = 5;
+    pub const CV_REG_BH: u16 = 8;
+    pub const CV_REG_AX: u16 = 9;
+    pub const CV_REG_DI: u16 = 16;
+    pub const CV_REG_EAX: u16 = 17;
+    pub const CV_REG_EDI: u16 = 24;
+    pub const CV_REG_ES: u16 = 25;
+    pub const CV_REG_GS: u16 = 30;
+    pub const CV_REG_IP: u16 = 31;
+    pub const CV_REG_FLAGS: u16 = 32;
+    pub const CV_REG_EIP: u16 = 33;
+    pub const CV_REG_EFLAGS: u16 = 34;
+    pub const CV_REG_ST0: u16 = 128;
+    pub const CV_REG_ST7: u16 = 135;
+    pub const CV_REG_XMM0: u16 = 154;
+    pub const CV_REG_XMM7: u16 = 161;
+    pub const CV_REG_MXCSR: u16 = 211;
+}
+
+/// x64's own registers (`CV_AMD64_*`): the first and last of each run.
+#[allow(missing_docs)]
+pub mod amd64 {
+    pub const CV_AMD64_XMM8: u16 = 252;
+    pub const CV_AMD64_XMM15: u16 = 259;
+    pub const CV_AMD64_SIL: u16 = 324;
+    pub const CV_AMD64_DIL: u16 = 325;
+    pub const CV_AMD64_BPL: u16 = 326;
+    pub const CV_AMD64_SPL: u16 = 327;
+    pub const CV_AMD64_RAX: u16 = 328;
+    pub const CV_AMD64_R15: u16 = 343;
+    pub const CV_AMD64_R8B: u16 = 344;
+    pub const CV_AMD64_R15B: u16 = 351;
+    pub const CV_AMD64_R8W: u16 = 352;
+    pub const CV_AMD64_R15W: u16 = 359;
+    pub const CV_AMD64_R8D: u16 = 360;
+    pub const CV_AMD64_R15D: u16 = 367;
+    pub const CV_AMD64_YMM0: u16 = 368;
+    pub const CV_AMD64_YMM15: u16 = 383;
+    pub const CV_AMD64_XMM16: u16 = 694;
+    pub const CV_AMD64_XMM31: u16 = 709;
+}
+
+/// ARM64's registers (`CV_ARM64_*`): the first and last of each run.
+#[allow(missing_docs)]
+pub mod arm64 {
+    pub const CV_ARM64_W0: u16 = 10;
+    pub const CV_ARM64_W30: u16 = 40;
+    pub const CV_ARM64_WZR: u16 = 41;
+    pub const CV_ARM64_X0: u16 = 50;
+    pub const CV_ARM64_IP0: u16 = 66;
+    pub const CV_ARM64_IP1: u16 = 67;
+    pub const CV_ARM64_X28: u16 = 78;
+    pub const CV_ARM64_FP: u16 = 79;
+    pub const CV_ARM64_LR: u16 = 80;
+    pub const CV_ARM64_SP: u16 = 81;
+    pub const CV_ARM64_ZR: u16 = 82;
+    pub const CV_ARM64_PC: u16 = 83;
+    pub const CV_ARM64_NZCV: u16 = 90;
+    pub const CV_ARM64_CPSR: u16 = 91;
+    pub const CV_ARM64_S0: u16 = 100;
+    pub const CV_ARM64_S31: u16 = 131;
+    pub const CV_ARM64_D0: u16 = 140;
+    pub const CV_ARM64_D31: u16 = 171;
+    pub const CV_ARM64_Q0: u16 = 180;
+    pub const CV_ARM64_Q31: u16 = 211;
+    pub const CV_ARM64_B0: u16 = 230;
+    pub const CV_ARM64_B31: u16 = 261;
+    pub const CV_ARM64_H0: u16 = 270;
+    pub const CV_ARM64_H31: u16 = 301;
+    pub const CV_ARM64_V0: u16 = 310;
+    pub const CV_ARM64_V31: u16 = 341;
+}
+
+/// 32-bit ARM's registers (`CV_ARM_*`): the first and last of each run.
+#[allow(missing_docs)]
+pub mod arm {
+    pub const CV_ARM_R0: u16 = 10;
+    pub const CV_ARM_R12: u16 = 22;
+    pub const CV_ARM_SP: u16 = 23;
+    pub const CV_ARM_LR: u16 = 24;
+    pub const CV_ARM_PC: u16 = 25;
+    pub const CV_ARM_CPSR: u16 = 26;
+    pub const CV_ARM_FPSCR: u16 = 40;
+    pub const CV_ARM_FS0: u16 = 50;
+    pub const CV_ARM_FS31: u16 = 81;
+    pub const CV_ARM_ND0: u16 = 300;
+    pub const CV_ARM_ND31: u16 = 331;
+    pub const CV_ARM_NQ0: u16 = 400;
+    pub const CV_ARM_NQ15: u16 = 415;
+}
+
+use amd64::*;
+use arm::*;
+use arm64::*;
+use x86::*;
+
 const X86_LOW: [&str; 24] = [
     "al", "cl", "dl", "bl", "ah", "ch", "dh", "bh", "ax", "cx", "dx", "bx", "sp", "bp", "si", "di",
     "eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi",
 ];
+
+const X86_SEGMENTS: [&str; 6] = ["es", "cs", "ss", "ds", "fs", "gs"];
 
 const X64_QWORD: [&str; 16] = [
     "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "r8", "r9", "r10", "r11", "r12", "r13",
     "r14", "r15",
 ];
 
+/// x64's R8..R15: their number (8 on) from the first of a run of them.
+fn r8_on(n: u16, first: u16) -> u16 {
+    n - first + 8
+}
+
 /// Register `n`'s name on `machine`, if it is one of those read here.
 pub fn name(machine: Arch, n: u16) -> Option<String> {
     let s = |x: &str| Some(x.to_string());
+    let x64 = machine == Arch::X64;
     match machine {
         Arch::X86 | Arch::X64 => match n {
-            1..=24 => s(X86_LOW[usize::from(n - 1)]),
-            25..=30 => s(["es", "cs", "ss", "ds", "fs", "gs"][usize::from(n - 25)]),
-            31 => s("ip"),
-            32 => s("flags"),
-            33 => s(if machine == Arch::X64 { "rip" } else { "eip" }),
-            34 => s("eflags"),
-            128..=135 => Some(format!("st({})", n - 128)),
-            211 => s("mxcsr"),
-            154..=161 => Some(format!("xmm{}", n - 154)),
-            252..=259 if machine == Arch::X64 => Some(format!("xmm{}", n - 252 + 8)),
-            324 => s("sil"),
-            325 => s("dil"),
-            326 => s("bpl"),
-            327 => s("spl"),
-            328..=343 if machine == Arch::X64 => s(X64_QWORD[usize::from(n - 328)]),
-            344..=351 => Some(format!("r{}b", n - 344 + 8)),
-            352..=359 => Some(format!("r{}w", n - 352 + 8)),
-            360..=367 => Some(format!("r{}d", n - 360 + 8)),
-            368..=383 => Some(format!("ymm{}", n - 368)),
-            694..=709 if machine == Arch::X64 => Some(format!("xmm{}", n - 694 + 16)),
+            CV_REG_AL..=CV_REG_EDI => s(X86_LOW[usize::from(n - CV_REG_AL)]),
+            CV_REG_ES..=CV_REG_GS => s(X86_SEGMENTS[usize::from(n - CV_REG_ES)]),
+            CV_REG_IP => s("ip"),
+            CV_REG_FLAGS => s("flags"),
+            CV_REG_EIP => s(if x64 { "rip" } else { "eip" }),
+            CV_REG_EFLAGS => s("eflags"),
+            CV_REG_ST0..=CV_REG_ST7 => Some(format!("st({})", n - CV_REG_ST0)),
+            CV_REG_MXCSR => s("mxcsr"),
+            CV_REG_XMM0..=CV_REG_XMM7 => Some(format!("xmm{}", n - CV_REG_XMM0)),
+            CV_AMD64_XMM8..=CV_AMD64_XMM15 if x64 => {
+                Some(format!("xmm{}", r8_on(n, CV_AMD64_XMM8)))
+            }
+            CV_AMD64_SIL => s("sil"),
+            CV_AMD64_DIL => s("dil"),
+            CV_AMD64_BPL => s("bpl"),
+            CV_AMD64_SPL => s("spl"),
+            CV_AMD64_RAX..=CV_AMD64_R15 if x64 => s(X64_QWORD[usize::from(n - CV_AMD64_RAX)]),
+            CV_AMD64_R8B..=CV_AMD64_R15B => Some(format!("r{}b", r8_on(n, CV_AMD64_R8B))),
+            CV_AMD64_R8W..=CV_AMD64_R15W => Some(format!("r{}w", r8_on(n, CV_AMD64_R8W))),
+            CV_AMD64_R8D..=CV_AMD64_R15D => Some(format!("r{}d", r8_on(n, CV_AMD64_R8D))),
+            CV_AMD64_YMM0..=CV_AMD64_YMM15 => Some(format!("ymm{}", n - CV_AMD64_YMM0)),
+            CV_AMD64_XMM16..=CV_AMD64_XMM31 if x64 => {
+                Some(format!("xmm{}", n - CV_AMD64_XMM16 + 16))
+            }
             _ => None,
         },
         Arch::Arm64 => match n {
-            10..=40 => Some(format!("w{}", n - 10)),
-            41 => s("wzr"),
-            50..=78 => Some(match n - 50 {
-                16 => "xip0".to_string(),
-                17 => "xip1".to_string(),
-                r => format!("x{r}"),
-            }),
-            79 => s("fp"),
-            80 => s("lr"),
-            81 => s("sp"),
-            82 => s("xzr"),
-            83 => s("pc"),
-            90 => s("nzcv"),
-            91 => s("cpsr"),
-            100..=131 => Some(format!("s{}", n - 100)),
-            140..=171 => Some(format!("d{}", n - 140)),
-            180..=211 => Some(format!("q{}", n - 180)),
-            230..=261 => Some(format!("b{}", n - 230)),
-            270..=301 => Some(format!("h{}", n - 270)),
-            310..=341 => Some(format!("v{}", n - 310)),
+            CV_ARM64_W0..=CV_ARM64_W30 => Some(format!("w{}", n - CV_ARM64_W0)),
+            CV_ARM64_WZR => s("wzr"),
+            CV_ARM64_IP0 => s("xip0"),
+            CV_ARM64_IP1 => s("xip1"),
+            CV_ARM64_X0..=CV_ARM64_X28 => Some(format!("x{}", n - CV_ARM64_X0)),
+            CV_ARM64_FP => s("fp"),
+            CV_ARM64_LR => s("lr"),
+            CV_ARM64_SP => s("sp"),
+            CV_ARM64_ZR => s("xzr"),
+            CV_ARM64_PC => s("pc"),
+            CV_ARM64_NZCV => s("nzcv"),
+            CV_ARM64_CPSR => s("cpsr"),
+            CV_ARM64_S0..=CV_ARM64_S31 => Some(format!("s{}", n - CV_ARM64_S0)),
+            CV_ARM64_D0..=CV_ARM64_D31 => Some(format!("d{}", n - CV_ARM64_D0)),
+            CV_ARM64_Q0..=CV_ARM64_Q31 => Some(format!("q{}", n - CV_ARM64_Q0)),
+            CV_ARM64_B0..=CV_ARM64_B31 => Some(format!("b{}", n - CV_ARM64_B0)),
+            CV_ARM64_H0..=CV_ARM64_H31 => Some(format!("h{}", n - CV_ARM64_H0)),
+            CV_ARM64_V0..=CV_ARM64_V31 => Some(format!("v{}", n - CV_ARM64_V0)),
             _ => None,
         },
         Arch::Arm => match n {
-            10..=22 => Some(format!("r{}", n - 10)),
-            23 => s("sp"),
-            24 => s("lr"),
-            25 => s("pc"),
-            26 => s("cpsr"),
-            40 => s("fpscr"),
-            50..=81 => Some(format!("s{}", n - 50)),
-            300..=331 => Some(format!("d{}", n - 300)),
-            400..=415 => Some(format!("q{}", n - 400)),
+            CV_ARM_R0..=CV_ARM_R12 => Some(format!("r{}", n - CV_ARM_R0)),
+            CV_ARM_SP => s("sp"),
+            CV_ARM_LR => s("lr"),
+            CV_ARM_PC => s("pc"),
+            CV_ARM_CPSR => s("cpsr"),
+            CV_ARM_FPSCR => s("fpscr"),
+            CV_ARM_FS0..=CV_ARM_FS31 => Some(format!("s{}", n - CV_ARM_FS0)),
+            CV_ARM_ND0..=CV_ARM_ND31 => Some(format!("d{}", n - CV_ARM_ND0)),
+            CV_ARM_NQ0..=CV_ARM_NQ15 => Some(format!("q{}", n - CV_ARM_NQ0)),
             _ => None,
         },
         _ => None,
     }
+}
+
+/// DWARF's register numbers that [`to_dwarf`] maps to (the System V ABIs'
+/// and ARM's DWARF numbering): the first of each run.
+mod dwarf {
+    pub const X86_EIP: u16 = 8;
+    pub const X86_EFLAGS: u16 = 9;
+    pub const X86_ST0: u16 = 11;
+    pub const X86_XMM0: u16 = 21;
+    pub const X86_MXCSR: u16 = 39;
+    pub const X86_ES: u16 = 40;
+    pub const X64_R8: u16 = 8;
+    pub const X64_RIP: u16 = 16;
+    pub const X64_XMM0: u16 = 17;
+    pub const X64_XMM8: u16 = 25;
+    pub const X64_ST0: u16 = 33;
+    pub const X64_RFLAGS: u16 = 49;
+    pub const X64_ES: u16 = 50;
+    pub const X64_MXCSR: u16 = 64;
+    pub const X64_XMM16: u16 = 67;
+    /// SIL, DIL, BPL, SPL: the low bytes of RSI, RDI, RBP, RSP.
+    pub const X64_SIL_SPL: [u16; 4] = [4, 5, 6, 7];
+    pub const ARM64_PC: u16 = 32;
+    pub const ARM64_V0: u16 = 64;
+    pub const ARM_D0: u16 = 256;
 }
 
 /// Part of a register, by DWARF number: bits `lsb..lsb + bits` of DWARF
@@ -116,6 +253,7 @@ const X64_DWARF_BY_CODEVIEW: [u16; 16] = [0, 3, 2, 1, 4, 5, 6, 7, 8, 9, 10, 11, 
 /// not read here. ARM's Q registers span two D registers: Q`k` is the
 /// 128 bits from D`2k`.
 pub fn to_dwarf(machine: Arch, n: u16) -> Option<DwarfPart> {
+    use dwarf::*;
     let x64 = machine == Arch::X64;
     // The general registers' DWARF numbers by encoding: x86's are its
     // encoding.
@@ -126,79 +264,107 @@ pub fn to_dwarf(machine: Arch, n: u16) -> Option<DwarfPart> {
             e
         }
     };
+    let pick = |x64_number: u16, x86_number: u16| if x64 { x64_number } else { x86_number };
     match machine {
         Arch::X86 | Arch::X64 => match n {
             // AL, CL, DL, BL; AH, CH, DH, BH.
-            1..=4 => DwarfPart::new(gpr(n - 1), 0, 8),
-            5..=8 => DwarfPart::new(gpr(n - 5), 8, 8),
+            CV_REG_AL..=CV_REG_BL => DwarfPart::new(gpr(n - CV_REG_AL), 0, 8),
+            CV_REG_AH..=CV_REG_BH => DwarfPart::new(gpr(n - CV_REG_AH), 8, 8),
             // AX..DI; EAX..EDI.
-            9..=16 => DwarfPart::new(gpr(n - 9), 0, 16),
-            17..=24 => DwarfPart::new(gpr(n - 17), 0, 32),
+            CV_REG_AX..=CV_REG_DI => DwarfPart::new(gpr(n - CV_REG_AX), 0, 16),
+            CV_REG_EAX..=CV_REG_EDI => DwarfPart::new(gpr(n - CV_REG_EAX), 0, 32),
             // ES, CS, SS, DS, FS, GS.
-            25..=30 => DwarfPart::new(if x64 { 50 } else { 40 } + (n - 25), 0, 16),
+            CV_REG_ES..=CV_REG_GS => DwarfPart::new(pick(X64_ES, X86_ES) + (n - CV_REG_ES), 0, 16),
             // IP, FLAGS; EIP (x64: RIP), EFLAGS.
-            31 => DwarfPart::new(if x64 { 16 } else { 8 }, 0, 16),
-            32 => DwarfPart::new(if x64 { 49 } else { 9 }, 0, 16),
-            33 => DwarfPart::new(if x64 { 16 } else { 8 }, 0, if x64 { 64 } else { 32 }),
-            34 => DwarfPart::new(if x64 { 49 } else { 9 }, 0, 32),
-            128..=135 => DwarfPart::new(if x64 { 33 } else { 11 } + (n - 128), 0, 80),
-            154..=161 => DwarfPart::new(if x64 { 17 } else { 21 } + (n - 154), 0, 128),
-            211 => DwarfPart::new(if x64 { 64 } else { 39 }, 0, 32),
-            252..=259 if x64 => DwarfPart::new(17 + 8 + (n - 252), 0, 128),
-            // SIL, DIL, BPL, SPL.
-            324..=327 if x64 => DwarfPart::new([4, 5, 6, 7][usize::from(n - 324)], 0, 8),
-            328..=343 if x64 => DwarfPart::new(X64_DWARF_BY_CODEVIEW[usize::from(n - 328)], 0, 64),
+            CV_REG_IP => DwarfPart::new(pick(X64_RIP, X86_EIP), 0, 16),
+            CV_REG_FLAGS => DwarfPart::new(pick(X64_RFLAGS, X86_EFLAGS), 0, 16),
+            CV_REG_EIP => DwarfPart::new(pick(X64_RIP, X86_EIP), 0, pick(64, 32)),
+            CV_REG_EFLAGS => DwarfPart::new(pick(X64_RFLAGS, X86_EFLAGS), 0, 32),
+            CV_REG_ST0..=CV_REG_ST7 => {
+                DwarfPart::new(pick(X64_ST0, X86_ST0) + (n - CV_REG_ST0), 0, 80)
+            }
+            CV_REG_XMM0..=CV_REG_XMM7 => {
+                DwarfPart::new(pick(X64_XMM0, X86_XMM0) + (n - CV_REG_XMM0), 0, 128)
+            }
+            CV_REG_MXCSR => DwarfPart::new(pick(X64_MXCSR, X86_MXCSR), 0, 32),
+            CV_AMD64_XMM8..=CV_AMD64_XMM15 if x64 => {
+                DwarfPart::new(X64_XMM8 + (n - CV_AMD64_XMM8), 0, 128)
+            }
+            CV_AMD64_SIL..=CV_AMD64_SPL if x64 => {
+                DwarfPart::new(X64_SIL_SPL[usize::from(n - CV_AMD64_SIL)], 0, 8)
+            }
+            CV_AMD64_RAX..=CV_AMD64_R15 if x64 => {
+                DwarfPart::new(X64_DWARF_BY_CODEVIEW[usize::from(n - CV_AMD64_RAX)], 0, 64)
+            }
             // R8B..R15B, R8W..R15W, R8D..R15D.
-            344..=351 if x64 => DwarfPart::new(8 + (n - 344), 0, 8),
-            352..=359 if x64 => DwarfPart::new(8 + (n - 352), 0, 16),
-            360..=367 if x64 => DwarfPart::new(8 + (n - 360), 0, 32),
+            CV_AMD64_R8B..=CV_AMD64_R15B if x64 => {
+                DwarfPart::new(X64_R8 + (n - CV_AMD64_R8B), 0, 8)
+            }
+            CV_AMD64_R8W..=CV_AMD64_R15W if x64 => {
+                DwarfPart::new(X64_R8 + (n - CV_AMD64_R8W), 0, 16)
+            }
+            CV_AMD64_R8D..=CV_AMD64_R15D if x64 => {
+                DwarfPart::new(X64_R8 + (n - CV_AMD64_R8D), 0, 32)
+            }
             // YMM0..YMM15: the XMM register, all 256 bits.
-            368..=383 if x64 => DwarfPart::new(17 + (n - 368), 0, 256),
-            694..=709 if x64 => DwarfPart::new(67 + (n - 694), 0, 128),
+            CV_AMD64_YMM0..=CV_AMD64_YMM15 if x64 => {
+                DwarfPart::new(X64_XMM0 + (n - CV_AMD64_YMM0), 0, 256)
+            }
+            CV_AMD64_XMM16..=CV_AMD64_XMM31 if x64 => {
+                DwarfPart::new(X64_XMM16 + (n - CV_AMD64_XMM16), 0, 128)
+            }
             _ => None,
         },
         Arch::Arm64 => match n {
-            10..=40 => DwarfPart::new(n - 10, 0, 32),
-            50..=83 => match n - 50 {
-                // X0..X28, FP, LR, SP; then XZR (none), PC.
-                r @ 0..=31 => DwarfPart::new(r, 0, 64),
-                33 => DwarfPart::new(32, 0, 64),
-                _ => None,
-            },
-            100..=131 => DwarfPart::new(64 + (n - 100), 0, 32),
-            140..=171 => DwarfPart::new(64 + (n - 140), 0, 64),
-            180..=211 => DwarfPart::new(64 + (n - 180), 0, 128),
-            230..=261 => DwarfPart::new(64 + (n - 230), 0, 8),
-            270..=301 => DwarfPart::new(64 + (n - 270), 0, 16),
-            310..=341 => DwarfPart::new(64 + (n - 310), 0, 128),
+            CV_ARM64_W0..=CV_ARM64_W30 => DwarfPart::new(n - CV_ARM64_W0, 0, 32),
+            // X0..X28, FP, LR, SP; then XZR (none), PC.
+            CV_ARM64_X0..=CV_ARM64_SP => DwarfPart::new(n - CV_ARM64_X0, 0, 64),
+            CV_ARM64_PC => DwarfPart::new(ARM64_PC, 0, 64),
+            CV_ARM64_S0..=CV_ARM64_S31 => DwarfPart::new(ARM64_V0 + (n - CV_ARM64_S0), 0, 32),
+            CV_ARM64_D0..=CV_ARM64_D31 => DwarfPart::new(ARM64_V0 + (n - CV_ARM64_D0), 0, 64),
+            CV_ARM64_Q0..=CV_ARM64_Q31 => DwarfPart::new(ARM64_V0 + (n - CV_ARM64_Q0), 0, 128),
+            CV_ARM64_B0..=CV_ARM64_B31 => DwarfPart::new(ARM64_V0 + (n - CV_ARM64_B0), 0, 8),
+            CV_ARM64_H0..=CV_ARM64_H31 => DwarfPart::new(ARM64_V0 + (n - CV_ARM64_H0), 0, 16),
+            CV_ARM64_V0..=CV_ARM64_V31 => DwarfPart::new(ARM64_V0 + (n - CV_ARM64_V0), 0, 128),
             _ => None,
         },
         Arch::Arm => match n {
             // R0..R12, SP, LR, PC.
-            10..=25 => DwarfPart::new(n - 10, 0, 32),
+            CV_ARM_R0..=CV_ARM_PC => DwarfPart::new(n - CV_ARM_R0, 0, 32),
             // S0..S31: halves of D0..D15.
-            50..=81 => DwarfPart::new(256 + (n - 50) / 2, 32 * ((n - 50) % 2), 32),
-            300..=331 => DwarfPart::new(256 + (n - 300), 0, 64),
-            400..=415 => DwarfPart::new(256 + 2 * (n - 400), 0, 128),
+            CV_ARM_FS0..=CV_ARM_FS31 => {
+                let s = n - CV_ARM_FS0;
+                DwarfPart::new(ARM_D0 + s / 2, 32 * (s % 2), 32)
+            }
+            CV_ARM_ND0..=CV_ARM_ND31 => DwarfPart::new(ARM_D0 + (n - CV_ARM_ND0), 0, 64),
+            CV_ARM_NQ0..=CV_ARM_NQ15 => DwarfPart::new(ARM_D0 + 2 * (n - CV_ARM_NQ0), 0, 128),
             _ => None,
         },
         _ => None,
     }
 }
 
-/// The register an S_FRAMEPROC frame pointer encoding names (1 the stack
-/// pointer, 2 the frame pointer, 3 the base pointer).
+/// `S_FRAMEPROC`'s encoded frame pointers (its flags' 2-bit fields):
+/// the stack pointer, the frame pointer, the base pointer.
+pub const FRAME_POINTER_STACK: u8 = 1;
+/// See [`FRAME_POINTER_STACK`].
+pub const FRAME_POINTER_FRAME: u8 = 2;
+/// See [`FRAME_POINTER_STACK`].
+pub const FRAME_POINTER_BASE: u8 = 3;
+
+/// The register an S_FRAMEPROC frame pointer encoding names
+/// ([`FRAME_POINTER_STACK`], ...).
 pub fn frame_pointer(machine: Arch, encoded: u8) -> Option<&'static str> {
     Some(match (machine, encoded) {
-        (Arch::X86, 1) => "esp",
-        (Arch::X86, 2) => "ebp",
-        (Arch::X86, 3) => "ebx",
-        (Arch::X64, 1) => "rsp",
-        (Arch::X64, 2) => "rbp",
-        (Arch::X64, 3) => "r13",
-        (Arch::Arm64, 1) => "sp",
-        (Arch::Arm64, 2) => "fp",
-        (Arch::Arm64, 3) => "x19",
+        (Arch::X86, FRAME_POINTER_STACK) => "esp",
+        (Arch::X86, FRAME_POINTER_FRAME) => "ebp",
+        (Arch::X86, FRAME_POINTER_BASE) => "ebx",
+        (Arch::X64, FRAME_POINTER_STACK) => "rsp",
+        (Arch::X64, FRAME_POINTER_FRAME) => "rbp",
+        (Arch::X64, FRAME_POINTER_BASE) => "r13",
+        (Arch::Arm64, FRAME_POINTER_STACK) => "sp",
+        (Arch::Arm64, FRAME_POINTER_FRAME) => "fp",
+        (Arch::Arm64, FRAME_POINTER_BASE) => "x19",
         _ => return None,
     })
 }

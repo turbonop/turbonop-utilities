@@ -732,6 +732,9 @@ impl<'s> TypeStream<'s> {
             // value naming one is left out, as one past `n` is.)
             let n = (self.header.num_hash_buckets.get() as usize).min(MAX_BUCKETS);
             let values = self.hash_values();
+            // (Values past the last type index there is name no type.)
+            let begin = self.begin().0;
+            let values = &values[..values.len().min((u32::MAX - begin) as usize + 1)];
             let mut starts = vec![0u32; n + 1];
             for v in values {
                 if let Some(s) = starts.get_mut(v.get() as usize + 1) {
@@ -750,7 +753,7 @@ impl<'s> TypeStream<'s> {
                     continue;
                 }
                 if let Some(slot) = fill.get_mut(v.get() as usize) {
-                    members[*slot as usize] = self.begin().0 + i as u32;
+                    members[*slot as usize] = begin + i as u32;
                     *slot += 1;
                 }
             }
@@ -1119,6 +1122,22 @@ mod tests {
             TypeStream::parse(StreamData::Borrowed(&tpi), StreamData::Borrowed(&hash)).unwrap();
         let indexes: Vec<TypeIndex> = types.iter().map(|(ti, _)| ti).collect();
         assert_eq!(indexes, [TypeIndex(u32::MAX)]);
+    }
+
+    /// Hash values past the last type index there is name no type.
+    #[test]
+    fn hash_values_past_the_last_type_index_name_none() {
+        let records = [
+            structure("A", ".?AUA@@", 4, false),
+            structure("B", ".?AUB@@", 4, false),
+        ];
+        let bucket = hash_v1(b"B") % BUCKETS;
+        let (mut tpi, hash) = stream(&records, &[bucket, bucket]);
+        tpi[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        let types =
+            TypeStream::parse(StreamData::Borrowed(&tpi), StreamData::Borrowed(&hash)).unwrap();
+        assert!(!types.bucket_for_name(b"B").contains(&0));
+        assert!(types.bucket_for_name(b"B").contains(&u32::MAX));
     }
 
     #[test]

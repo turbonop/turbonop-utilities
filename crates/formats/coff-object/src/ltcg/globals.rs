@@ -121,7 +121,38 @@ pub enum Storage {
     Static,
     /// A C tentative definition (`int x;`): a common symbol.
     Common,
+    /// A byte not seen.
     Unknown(u8),
+}
+
+/// A function record's storage bytes ([`Storage::of_function`]).
+mod function_storage {
+    /// [`super::Storage::Static`].
+    pub const STATIC: u8 = 0x03;
+    /// [`super::Storage::Declared`].
+    pub const DECLARED: u8 = 0x04;
+    /// [`super::Storage::Defined`].
+    pub const DEFINED: u8 = 0x05;
+    /// [`super::Storage::Exported`].
+    pub const EXPORTED: u8 = 0x09;
+    /// [`super::Storage::Imported`].
+    pub const IMPORTED: u8 = 0x0A;
+}
+
+/// A variable record's storage bytes ([`Storage::of_data`]).
+mod data_storage {
+    /// [`super::Storage::Defined`].
+    pub const DEFINED: u8 = 0x01;
+    /// [`super::Storage::Declared`].
+    pub const DECLARED: u8 = 0x02;
+    /// [`super::Storage::Common`].
+    pub const COMMON: u8 = 0x03;
+    /// [`super::Storage::Static`].
+    pub const STATIC: u8 = 0x04;
+    /// [`super::Storage::Exported`].
+    pub const EXPORTED: u8 = 0x07;
+    /// [`super::Storage::Imported`].
+    pub const IMPORTED: u8 = 0x08;
 }
 
 impl Storage {
@@ -130,6 +161,7 @@ impl Storage {
         matches!(self, Self::Defined | Self::Exported | Self::Common)
     }
 
+    /// Its name, as hexcavator shows it.
     pub fn name(self) -> &'static str {
         match self {
             Self::Defined => "defined",
@@ -142,25 +174,27 @@ impl Storage {
         }
     }
 
-    fn of_function(b: u8) -> Self {
-        match b {
-            0x03 => Self::Static,
-            0x04 => Self::Declared,
-            0x05 => Self::Defined,
-            0x09 => Self::Exported,
-            0x0A => Self::Imported,
+    /// A function record's storage, from its byte.
+    fn of_function(byte: u8) -> Self {
+        match byte {
+            function_storage::STATIC => Self::Static,
+            function_storage::DECLARED => Self::Declared,
+            function_storage::DEFINED => Self::Defined,
+            function_storage::EXPORTED => Self::Exported,
+            function_storage::IMPORTED => Self::Imported,
             other => Self::Unknown(other),
         }
     }
 
-    fn of_data(b: u8) -> Self {
-        match b {
-            0x01 => Self::Defined,
-            0x02 => Self::Declared,
-            0x03 => Self::Common,
-            0x04 => Self::Static,
-            0x07 => Self::Exported,
-            0x08 => Self::Imported,
+    /// A variable record's storage, from its byte.
+    fn of_data(byte: u8) -> Self {
+        match byte {
+            data_storage::DEFINED => Self::Defined,
+            data_storage::DECLARED => Self::Declared,
+            data_storage::COMMON => Self::Common,
+            data_storage::STATIC => Self::Static,
+            data_storage::EXPORTED => Self::Exported,
+            data_storage::IMPORTED => Self::Imported,
             other => Self::Unknown(other),
         }
     }
@@ -1224,13 +1258,9 @@ fn symbol_at(g: &[u8], p: usize) -> Option<(IlSymbol<'_>, usize)> {
         return None;
     }
     let kind = if function {
-        let storage = match a[2] {
-            0x03 => Storage::Static,
-            0x04 => Storage::Declared,
-            0x05 => Storage::Defined,
-            0x09 => Storage::Exported,
-            0x0A => Storage::Imported,
-            _ => return None,
+        let storage = match Storage::of_function(a[2]) {
+            Storage::Unknown(_) => return None,
+            storage => storage,
         };
         SymbolKind::Function {
             storage,
@@ -1246,13 +1276,10 @@ fn symbol_at(g: &[u8], p: usize) -> Option<(IlSymbol<'_>, usize)> {
             0x04 | 0x08 => false,
             _ => return None,
         };
-        let storage = match a[4] {
-            0x01 => Storage::Defined,
-            0x02 => Storage::Declared,
-            0x03 => Storage::Common,
-            0x04 => Storage::Static,
-            0x07 => Storage::Exported,
-            _ => return None,
+        // (A variable found by its head is never dllimport.)
+        let storage = match Storage::of_data(a[4]) {
+            Storage::Unknown(_) | Storage::Imported => return None,
+            storage => storage,
         };
         r.p += 5;
         let size = r.c32()?;

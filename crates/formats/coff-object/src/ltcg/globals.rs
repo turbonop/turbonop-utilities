@@ -72,10 +72,13 @@ pub struct SourceFile<'data> {
 /// `#pragma detect_mismatch`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Directive<'data> {
+    /// What it is.
     pub kind: DirectiveKind,
+    /// Its text: a library's name, or the linker option.
     pub text: &'data [u8],
 }
 
+/// What a linker directive is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DirectiveKind {
     /// A library to search (`#pragma comment(lib)`: `/DEFAULTLIB`).
@@ -83,14 +86,21 @@ pub enum DirectiveKind {
     /// A linker option (`#pragma comment(linker)`, `detect_mismatch`'s
     /// `/FAILIFMISMATCH`).
     Linker,
+    /// Another kind, not seen.
     Other(u8),
 }
 
 impl DirectiveKind {
-    fn of(b: u8) -> Self {
-        match b {
-            0x04 => Self::Library,
-            0x0A => Self::Linker,
+    /// [`DirectiveKind::Library`]'s byte.
+    const LIBRARY: u8 = 0x04;
+    /// [`DirectiveKind::Linker`]'s byte.
+    const LINKER: u8 = 0x0A;
+
+    /// The kind whose byte is `byte`.
+    fn of(byte: u8) -> Self {
+        match byte {
+            Self::LIBRARY => Self::Library,
+            Self::LINKER => Self::Linker,
             other => Self::Other(other),
         }
     }

@@ -501,6 +501,11 @@ fn child_item(
     })
 }
 
+/// How deep archives are flattened into archives: a thin archive that is
+/// its own member (or another's that is its member, ...) would otherwise be
+/// flattened forever.
+const MAX_NESTING: usize = 64;
+
 /// `addChildMember`: an archive's member kept, or (flattening) a member
 /// that is itself an archive's members.
 fn add_child(
@@ -512,15 +517,37 @@ fn add_child(
     m: &Member,
     flatten: bool,
 ) -> Result<(), Stop> {
+    add_nested_child(r, c, out, lib, a, m, flatten, 0)
+}
+
+/// [`add_child`] for a member of an archive flattened `depth` archives
+/// deep.
+#[allow(clippy::too_many_arguments)]
+fn add_nested_child(
+    r: &mut Run<'_>,
+    c: &Command,
+    out: &mut Vec<Item>,
+    lib: &str,
+    a: &Archive,
+    m: &Member,
+    flatten: bool,
+    depth: usize,
+) -> Result<(), Stop> {
     let item = child_item(r, c, lib, a, m, flatten)?;
     if flatten && item.data().starts_with(b"!<arch>\n")
         || flatten && item.data().starts_with(b"!<thin>\n")
     {
         let full = full_name(lib, &m.name);
+        if depth >= MAX_NESTING {
+            return Err(r.fail(
+                &format!("{full}: archives nested more than {MAX_NESTING} deep"),
+                1,
+            ));
+        }
         let inner = library(r, &full)?;
         if !c.thin || inner.thin {
             for x in &inner.members {
-                add_child(r, c, out, &full, &inner, x, c.thin)?;
+                add_nested_child(r, c, out, &full, &inner, x, c.thin, depth + 1)?;
             }
             return Ok(());
         }

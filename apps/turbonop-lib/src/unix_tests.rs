@@ -493,6 +493,25 @@ fn thin() {
     }
 }
 
+/// A thin archive that is its own member is flattened to a depth, then is
+/// an error, not a stack overflow.
+#[test]
+fn thin_archive_of_itself() {
+    let d = Dir::new("thin-self");
+    let mut a = b"!<thin>\n".to_vec();
+    a.extend_from_slice(
+        format!(
+            "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+            "self.a/", 0, 0, 0, 644, 68
+        )
+        .as_bytes(),
+    );
+    d.write("self.a", &a);
+    let o = d.run("llvm-ar", &["rcT", "out.a", "self.a"]);
+    assert_eq!(o.exit, 1);
+    assert!(o.stderr.contains("nested more than"), "{}", o.stderr);
+}
+
 /// `--pch=<path>` (COFF's) is taken by every personality, and changes
 /// nothing for their archives: from the command line, a response file,
 /// and the command line's own options.

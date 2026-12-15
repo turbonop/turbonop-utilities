@@ -11,6 +11,7 @@
 
 use alloc::vec::Vec;
 
+use super::unwind_operation::{self as uwop, EPILOG};
 use super::{UnwindDataError, UnwindHandler, UnwindReferences, unwind_flags};
 
 /// x64 unwind information (`UNWIND_INFO`), versions 1 and 2.
@@ -126,9 +127,6 @@ pub enum X64UnwindTail {
     Chained(X64ChainedFunction),
 }
 
-/// `UWOP_EPILOG`'s operation number.
-const EPILOG: u8 = 6;
-
 impl X64Unwind {
     /// Chained unwind information, as a fragment split from `parent`'s
     /// function has: no prolog of its own, unwinding on as the parent's
@@ -227,34 +225,36 @@ impl X64Unwind {
             let wide =
                 |at: usize| -> Result<u32, UnwindDataError> { Ok(slot(at)? | slot(at + 1)? << 16) };
             let (operation, used) = match (op, info) {
-                (0, register) => (X64UnwindOperation::PushNonvolatile { register }, 1),
-                (1, 0) => (
+                (uwop::PUSH_NONVOL, register) => {
+                    (X64UnwindOperation::PushNonvolatile { register }, 1)
+                }
+                (uwop::ALLOC_LARGE, 0) => (
                     X64UnwindOperation::AllocateLarge {
                         size: slot(i + 1)? * 8,
                         unscaled: false,
                     },
                     2,
                 ),
-                (1, 1) => (
+                (uwop::ALLOC_LARGE, 1) => (
                     X64UnwindOperation::AllocateLarge {
                         size: wide(i + 1)?,
                         unscaled: true,
                     },
                     3,
                 ),
-                (2, info) => (
+                (uwop::ALLOC_SMALL, info) => (
                     X64UnwindOperation::AllocateSmall {
                         size: u32::from(info) * 8 + 8,
                     },
                     1,
                 ),
-                (3, info) => (
+                (uwop::SET_FPREG, info) => (
                     X64UnwindOperation::SetFramePointer {
                         offset: u32::from(info) * 16,
                     },
                     1,
                 ),
-                (4, register) => (
+                (uwop::SAVE_NONVOL, register) => (
                     X64UnwindOperation::SaveNonvolatile {
                         register,
                         offset: slot(i + 1)? * 8,
@@ -262,7 +262,7 @@ impl X64Unwind {
                     },
                     2,
                 ),
-                (5, register) => (
+                (uwop::SAVE_NONVOL_FAR, register) => (
                     X64UnwindOperation::SaveNonvolatile {
                         register,
                         offset: wide(i + 1)?,
@@ -270,7 +270,7 @@ impl X64Unwind {
                     },
                     3,
                 ),
-                (8, register) => (
+                (uwop::SAVE_XMM128, register) => (
                     X64UnwindOperation::SaveXmm128 {
                         register,
                         offset: slot(i + 1)? * 16,
@@ -278,7 +278,7 @@ impl X64Unwind {
                     },
                     2,
                 ),
-                (9, register) => (
+                (uwop::SAVE_XMM128_FAR, register) => (
                     X64UnwindOperation::SaveXmm128 {
                         register,
                         offset: wide(i + 1)?,
@@ -286,13 +286,15 @@ impl X64Unwind {
                     },
                     3,
                 ),
-                (10, 0 | 1) => (
+                (uwop::PUSH_MACHFRAME, 0 | 1) => (
                     X64UnwindOperation::PushMachineFrame {
                         error_code: info == 1,
                     },
                     1,
                 ),
-                (1 | 10, _) => return Err(UnwindDataError::Unsupported("operation info")),
+                (uwop::ALLOC_LARGE | uwop::PUSH_MACHFRAME, _) => {
+                    return Err(UnwindDataError::Unsupported("operation info"));
+                }
                 (EPILOG, _) if version == 2 => {
                     return Err(UnwindDataError::Unsupported(
                         "an epilog code after the prolog's",
@@ -595,35 +597,41 @@ impl X64PrologOperation {
             }
         };
         let (op, info, extra): (u8, u8, Slots) = match self.operation {
-            X64UnwindOperation::PushNonvolatile { register: r } => (0, register(r)?, Slots::None),
+            X64UnwindOperation::PushNonvolatile { register: r } => {
+                (uwop::PUSH_NONVOL, register(r)?, Slots::None)
+            }
             X64UnwindOperation::AllocateSmall { size } => {
                 if !(8..=128).contains(&size) || size % 8 != 0 {
                     return Err(UnwindDataError::OutOfRange("small allocation"));
                 }
                 #[allow(clippy::cast_possible_truncation)]
-                (2, (size / 8 - 1) as u8, Slots::None)
+                (uwop::ALLOC_SMALL, (size / 8 - 1) as u8, Slots::None)
             }
             X64UnwindOperation::AllocateLarge {
                 size,
                 unscaled: false,
-            } => (1, 0, Slots::One(scaled(size, 8, "large allocation")?)),
+            } => (
+                uwop::ALLOC_LARGE,
+                0,
+                Slots::One(scaled(size, 8, "large allocation")?),
+            ),
             X64UnwindOperation::AllocateLarge {
                 size,
                 unscaled: true,
-            } => (1, 1, Slots::Two(size)),
+            } => (uwop::ALLOC_LARGE, 1, Slots::Two(size)),
             X64UnwindOperation::SetFramePointer { offset } => {
                 if offset % 16 != 0 || offset > 240 {
                     return Err(UnwindDataError::OutOfRange("frame pointer offset"));
                 }
                 #[allow(clippy::cast_possible_truncation)]
-                (3, (offset / 16) as u8, Slots::None)
+                (uwop::SET_FPREG, (offset / 16) as u8, Slots::None)
             }
             X64UnwindOperation::SaveNonvolatile {
                 register: r,
                 offset,
                 far: false,
             } => (
-                4,
+                uwop::SAVE_NONVOL,
                 register(r)?,
                 Slots::One(scaled(offset, 8, "save offset")?),
             ),
@@ -631,13 +639,13 @@ impl X64PrologOperation {
                 register: r,
                 offset,
                 far: true,
-            } => (5, register(r)?, Slots::Two(offset)),
+            } => (uwop::SAVE_NONVOL_FAR, register(r)?, Slots::Two(offset)),
             X64UnwindOperation::SaveXmm128 {
                 register: r,
                 offset,
                 far: false,
             } => (
-                8,
+                uwop::SAVE_XMM128,
                 register(r)?,
                 Slots::One(scaled(offset, 16, "XMM save offset")?),
             ),
@@ -645,9 +653,9 @@ impl X64PrologOperation {
                 register: r,
                 offset,
                 far: true,
-            } => (9, register(r)?, Slots::Two(offset)),
+            } => (uwop::SAVE_XMM128_FAR, register(r)?, Slots::Two(offset)),
             X64UnwindOperation::PushMachineFrame { error_code } => {
-                (10, u8::from(error_code), Slots::None)
+                (uwop::PUSH_MACHFRAME, u8::from(error_code), Slots::None)
             }
         };
         out.extend_from_slice(&[self.code_offset, info << 4 | op]);

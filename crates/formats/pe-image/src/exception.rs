@@ -201,6 +201,21 @@ impl<'data> ImageFile<'data> {
     }
 }
 
+/// `UWOP_*`: an x64 unwind code's operation (its slot's low four bits).
+pub mod unwind_operation {
+    pub const PUSH_NONVOL: u8 = 0;
+    pub const ALLOC_LARGE: u8 = 1;
+    pub const ALLOC_SMALL: u8 = 2;
+    pub const SET_FPREG: u8 = 3;
+    pub const SAVE_NONVOL: u8 = 4;
+    pub const SAVE_NONVOL_FAR: u8 = 5;
+    /// Version 2: an epilog (version 1's unused `UWOP_SAVE_XMM`).
+    pub const EPILOG: u8 = 6;
+    pub const SAVE_XMM128: u8 = 8;
+    pub const SAVE_XMM128_FAR: u8 = 9;
+    pub const PUSH_MACHFRAME: u8 = 10;
+}
+
 /// `UNW_FLAG_*`.
 pub mod unwind_flags {
     pub const EHANDLER: u8 = 1;
@@ -302,37 +317,38 @@ pub fn x64_unwind_codes(
             ])))
         };
         core::iter::from_fn(move || {
+            use unwind_operation::*;
             let offset = *codes.get(i * 2)?;
             let byte = *codes.get(i * 2 + 1)?;
             let (op, info) = (byte & 0xF, byte >> 4);
             i += 1;
             let code = match op {
-                0 => X64UnwindCode::PushNonvol { reg: info },
-                1 if info == 0 => {
+                PUSH_NONVOL => X64UnwindCode::PushNonvol { reg: info },
+                ALLOC_LARGE if info == 0 => {
                     let size = slot(i)? * 8;
                     i += 1;
                     X64UnwindCode::AllocLarge { size }
                 }
-                1 => {
+                ALLOC_LARGE => {
                     let size = slot(i)? | slot(i + 1)? << 16;
                     i += 2;
                     X64UnwindCode::AllocLarge { size }
                 }
-                2 => X64UnwindCode::AllocSmall {
+                ALLOC_SMALL => X64UnwindCode::AllocSmall {
                     size: u32::from(info) * 8 + 8,
                 },
-                3 => X64UnwindCode::SetFpreg,
-                4 => {
+                SET_FPREG => X64UnwindCode::SetFpreg,
+                SAVE_NONVOL => {
                     let offset = slot(i)? * 8;
                     i += 1;
                     X64UnwindCode::SaveNonvol { reg: info, offset }
                 }
-                5 => {
+                SAVE_NONVOL_FAR => {
                     let offset = slot(i)? | slot(i + 1)? << 16;
                     i += 2;
                     X64UnwindCode::SaveNonvolFar { reg: info, offset }
                 }
-                6 if version >= 2 => {
+                EPILOG if version >= 2 => {
                     if first_epilog {
                         first_epilog = false;
                         X64UnwindCode::EpilogFirst {
@@ -345,17 +361,17 @@ pub fn x64_unwind_codes(
                         }
                     }
                 }
-                8 => {
+                SAVE_XMM128 => {
                     let offset = slot(i)? * 16;
                     i += 1;
                     X64UnwindCode::SaveXmm128 { reg: info, offset }
                 }
-                9 => {
+                SAVE_XMM128_FAR => {
                     let offset = slot(i)? | slot(i + 1)? << 16;
                     i += 2;
                     X64UnwindCode::SaveXmm128Far { reg: info, offset }
                 }
-                10 => X64UnwindCode::PushMachframe {
+                PUSH_MACHFRAME => X64UnwindCode::PushMachframe {
                     error_code: info != 0,
                 },
                 _ => X64UnwindCode::Unknown { op, info },

@@ -33,7 +33,9 @@ use crate::{Fields, IndexSymbol};
 /// Whether a name is stored in the header itself (`name/`) rather than in
 /// `//` (F15, F54, F60).
 pub fn is_short(name: &[u8], thin: bool, archiver: Archiver) -> bool {
-    !thin && name.len() <= 15 && (archiver == Archiver::GnuAr || !name.contains(&b'/'))
+    !thin
+        && name.len() <= crate::header::MAX_SHORT_NAME
+        && (archiver == Archiver::GnuAr || !name.contains(&b'/'))
 }
 
 pub(super) fn layout(

@@ -73,7 +73,7 @@ pub const MAX_MEMBERS: usize = 0xFFFF;
 
 /// The longest name stored in the header itself (with its `/`, which
 /// fills the name field).
-pub const MAX_SHORT_NAME: usize = header::len(header::NAME) - 1;
+pub const MAX_SHORT_NAME: usize = header::MAX_SHORT_NAME;
 
 /// Which tool's header fields and table padding to write.
 ///

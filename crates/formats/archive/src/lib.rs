@@ -132,6 +132,9 @@ pub mod header {
     pub const TERMINATOR_TEXT: &[u8; 2] = b"`\n";
     /// The largest size the size field holds: ten decimal digits.
     pub const MAX_SIZE: u64 = 9_999_999_999;
+    /// The longest name stored in the name field itself (`name/`: with
+    /// its `/`, which fills the field).
+    pub const MAX_SHORT_NAME: usize = len(NAME) - 1;
 
     /// The length of a field.
     pub const fn len(field: Range<usize>) -> usize {

@@ -43,6 +43,8 @@ use crate::signature::{self, Method, Parameter};
 // ---------------------------------------------------------------------------
 // Windows.
 
+/// `MEMORY_BASIC_INFORMATION` (Windows SDK, x64), which `VirtualQuery`
+/// fills.
 #[repr(C)]
 #[derive(Default)]
 struct MemoryBasicInformation {
@@ -146,8 +148,9 @@ const UNSIZED_BUFFER_BYTES: usize = 18;
 /// The deepest nesting of calls shown by indentation.
 const DEEPEST_INDENT: usize = 40;
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
+/// `text`, as Windows takes it: UTF-16, NUL-terminated.
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(Some(0)).collect()
 }
 
 /// Whether `length` bytes at `address` can be read.
@@ -287,11 +290,13 @@ struct Table {
     /// The interface (`IObjFile2`, or the class's last name:
     /// `XObjHandler10`).
     label: String,
+    /// Its methods, by slot.
     methods: Vec<Method>,
 }
 
 /// Every known vtable, by (module, RVA).
 struct Tables {
+    /// Each vtable's interface, by its module and RVA.
     by_vtable: HashMap<(String, u64), Arc<Table>>,
 }
 
@@ -371,6 +376,7 @@ fn slot_method(slot: &serde_json::Value) -> Method {
     }
 }
 
+/// The vtables, read once.
 fn tables() -> &'static Tables {
     static TABLES: OnceLock<Tables> = OnceLock::new();
     TABLES.get_or_init(Tables::load)
@@ -379,6 +385,8 @@ fn tables() -> &'static Tables {
 // ---------------------------------------------------------------------------
 // The log.
 
+/// The log: `C2PROBE_LOG`, else `c2probe-<pid>.log` beside this DLL (none,
+/// if it can't be made).
 fn log_file() -> &'static Mutex<Option<File>> {
     static LOG: OnceLock<Mutex<Option<File>>> = OnceLock::new();
     LOG.get_or_init(|| {
@@ -394,6 +402,7 @@ fn log_file() -> &'static Mutex<Option<File>> {
     })
 }
 
+/// Writes `line` to the log, after the calling thread's identifier.
 fn log(line: &str) {
     // SAFETY: no arguments.
     let thread = unsafe { GetCurrentThreadId() };
@@ -463,10 +472,13 @@ struct Proxy {
 /// Every proxy, by its object, and the set of proxies.
 #[derive(Default)]
 struct Proxies {
+    /// Each object's proxy, by the object's address.
     by_real: HashMap<usize, usize>,
+    /// Every proxy's address.
     all: HashSet<usize>,
 }
 
+/// Every proxy made.
 fn proxies() -> &'static Mutex<Proxies> {
     static PROXIES: OnceLock<Mutex<Proxies>> = OnceLock::new();
     PROXIES.get_or_init(Mutex::default)
@@ -620,11 +632,15 @@ fn link_data(value: usize) -> String {
 /// by handle once both are known.
 #[derive(Default)]
 struct Handles {
+    /// Each public symbol object's handle.
     handle: HashMap<usize, usize>,
+    /// Each public symbol object's name.
     name: HashMap<usize, String>,
+    /// Each handle's name.
     named: HashMap<usize, String>,
 }
 
+/// The handles and names seen.
 fn handles() -> &'static Mutex<Handles> {
     static HANDLES: OnceLock<Mutex<Handles>> = OnceLock::new();
     HANDLES.get_or_init(Mutex::default)
@@ -727,6 +743,8 @@ fn preview(address: usize, count: usize) -> String {
     }
 }
 
+/// The GUID at `address`, as its text is written (its address if it can't
+/// be read).
 fn guid(address: usize) -> String {
     match bytes(address, 16) {
         Some(b) => format!(

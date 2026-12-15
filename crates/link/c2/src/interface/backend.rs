@@ -244,11 +244,14 @@ fn entry_point(path: &Path) -> Result<EntryPoint, Error> {
 struct Switches {
     /// What `pointers` point into.
     _strings: Vec<Wide>,
+    /// Each string's first unit.
     pointers: Vec<*const u16>,
+    /// How many there are (`argc`).
     count: i32,
 }
 
 impl Switches {
+    /// `switches`, as the back end takes them.
     fn new(switches: &[&str]) -> Result<Switches, Error> {
         let strings: Vec<Wide> = switches.iter().map(Wide::new).collect();
         Ok(Switches {

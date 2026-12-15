@@ -45,6 +45,7 @@ impl Guid {
 
 /// An interface an object can be asked for.
 pub trait Interface {
+    /// Its identifier (`IID`), which `QueryInterface` is given.
     const ID: Guid;
 }
 
@@ -75,6 +76,7 @@ impl<I> Com<I> {
         })
     }
 
+    /// The object's address, as its methods take it (`this`).
     pub fn as_ptr(&self) -> *mut c_void {
         self.object.as_ptr()
     }
@@ -215,11 +217,13 @@ impl<I> Taken for Option<Com<I>> {
 pub struct Wide(Vec<u16>);
 
 impl Wide {
+    /// `text`, as the interfaces take it.
     pub fn new(text: impl AsRef<std::ffi::OsStr>) -> Wide {
         use std::os::windows::ffi::OsStrExt;
         Wide(text.as_ref().encode_wide().chain(Some(0)).collect())
     }
 
+    /// Where its first unit is: valid while it is.
     pub fn as_ptr(&self) -> *const u16 {
         self.0.as_ptr()
     }

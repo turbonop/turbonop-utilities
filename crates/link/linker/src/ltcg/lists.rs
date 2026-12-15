@@ -367,8 +367,7 @@ impl<'a> Walk<'a> {
     /// (kind 4, data, the back end leaves out as it does a COMDAT: link.exe
     /// lists it with them), and its weak aliases' defaults (`??_E`'s
     /// `??_G`): the object refers to it, as a weak external's record does
-    /// [obs: link.exe's dead list for llvm-min-tblgen, 3,655 names,
-    /// matched].
+    /// (docs/turbonop-link-c2.md, "The three lists").
     fn start_il(&mut self) {
         let il = self.il;
         for (object, o) in il.opened.iter().enumerate() {

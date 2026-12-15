@@ -15,8 +15,8 @@
 //!    the IL's COMDATs and data nothing reaches.
 //! 3. The generated object replaces the stand-ins, and the link goes on.
 //!
-//! Still a first version: the back end's code-generation switches are
-//! `-GA` or `-GD`, and `-ThrowingNew`; no incremental LTCG, no PGO.
+//! The back end's code-generation switches are `-GA` or `-GD`, and
+//! `-ThrowingNew`. There is no incremental LTCG, and no PGO.
 
 mod lists;
 
@@ -95,6 +95,7 @@ impl Host {
     }
 }
 
+/// `bytes`, kept for the rest of the link (as the link's inputs are).
 fn leak(bytes: Vec<u8>) -> &'static [u8] {
     Box::leak(bytes.into_boxed_slice())
 }

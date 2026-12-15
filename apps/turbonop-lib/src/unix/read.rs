@@ -421,14 +421,18 @@ impl Reader<'_> {
         }
         if let Some(digits) = raw.strip_prefix(b"#1/") {
             let n = decimal(trim_spaces(digits)).unwrap_or(0);
-            if HEADER_SIZE + n > HEADER_SIZE + c.raw_size {
+            if n > c.raw_size {
                 return Err(malformed(&format!(
                     "long name length: {n} extends past the end of the member or archive for archive member header at offset {at}"
                 )));
             }
-            let s = at + HEADER_LEN;
-            let e = (s + usize::try_from(n).unwrap_or(usize::MAX)).min(self.data.len());
-            let name = &self.data[s..e];
+            // (Cut short where the archive ends: a length past the address
+            // space's end is no overflow.)
+            let start = at.saturating_add(HEADER_LEN);
+            let end = start
+                .saturating_add(usize::try_from(n).unwrap_or(usize::MAX))
+                .min(self.data.len());
+            let name = self.data.get(start..end).unwrap_or_default();
             let name = &name[..name.iter().rposition(|&b| b != 0).map_or(0, |p| p + 1)];
             return Ok(text(name));
         }
@@ -675,5 +679,35 @@ mod tests {
             let _ = gnu(archive(&b[..cut]));
             let _ = llvm(archive(&b[..cut]));
         }
+    }
+
+    /// An archive of one member with a BSD name `#1/<length>` and the
+    /// largest size the header holds.
+    fn bsd_named(length: &str) -> Vec<u8> {
+        let mut d = MAGIC.to_vec();
+        d.extend_from_slice(
+            format!(
+                "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+                format!("#1/{length}"),
+                0,
+                0,
+                0,
+                644,
+                header::MAX_SIZE
+            )
+            .as_bytes(),
+        );
+        d.extend_from_slice(b"name\0\0\0\0data");
+        d
+    }
+
+    /// A BSD name's length that reaches past the end of a 32-bit address
+    /// space is read to the archive's end, not an overflow.
+    #[test]
+    fn bsd_name_past_the_address_space() {
+        let a = llvm(archive(&bsd_named("4294967290"))).unwrap();
+        assert_eq!(names(&a), ["name\0\0\0\0data"]);
+        let a = gnu(archive(&bsd_named("4294967290"))).unwrap();
+        assert_eq!(names(&a), ["name"]);
     }
 }

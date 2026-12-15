@@ -16,7 +16,7 @@
 //!   parentheses.
 
 use super::args::Flavor;
-use super::diag::{Diag, Kind};
+use super::diag::{Diagnostic, Kind};
 use std::borrow::Cow;
 use turbonop_archive::coff::{Definer, Index, MemberSymbol, MemberSymbols, Tool};
 
@@ -104,8 +104,8 @@ pub fn ltcg_symbols(data: &[u8]) -> Option<MemberSymbols<'_>> {
         }
         // x86 C names: `_name`, but `@name@n` for __fastcall, whose
         // attributes' low bits are 4 (seen on one fixture: likely).
-        let fastcall =
-            matches!(s.kind, SymbolKind::Function { attributes, .. } if attributes & 0x0F == 4);
+        let fastcall = matches!(s.kind, SymbolKind::Function { attributes, .. }
+            if attributes & function::CALLING_CONVENTION == function::FASTCALL);
         let name: Cow<'_, [u8]> = if x86 && !s.name.starts_with(b"?") && !s.name.starts_with(b"@") {
             let mut n = if fastcall {
                 b"@".to_vec()
@@ -141,7 +141,7 @@ pub fn member_symbols<'d>(
     data: &'d [u8],
     symbol_table: Option<u32>,
     ec: bool,
-) -> Result<MemberSymbols<'d>, Diag> {
+) -> Result<MemberSymbols<'d>, Diagnostic> {
     use turbonop_archive::coff::symbols::{self, SymbolsError};
     use turbonop_coff_object::import_object::ImportObject;
     // lib.exe archiving import objects again lists more of their names
@@ -187,9 +187,9 @@ pub fn member_symbols<'d>(
         Ok(s) => Ok(s),
         Err(SymbolsError::Ltcg) => ltcg_symbols(data).ok_or_else(|| match flavor {
             Flavor::Lib => {
-                Diag::fatal(1107, "not a file of a known kind, or a damaged one").on(name)
+                Diagnostic::fatal(1107, "not a file of a known kind, or a damaged one").on(name)
             }
-            Flavor::LlvmLib => Diag::llvm(Kind::Fatal, "unreadable /GL object").on(name),
+            Flavor::LlvmLib => Diagnostic::llvm(Kind::Fatal, "unreadable /GL object").on(name),
         }),
         // Resource files and anything else stored whole define nothing.
         Err(_) => Ok(MemberSymbols::default()),
@@ -246,13 +246,18 @@ fn own_aliases_as_definitions(s: &mut MemberSymbols<'_>, data: &[u8], symbol_tab
 /// The names a COFF object defines strongly: outside COMDATs or in a
 /// `NODUPLICATES` COMDAT, the ones LNK4006 is about. Read with the
 /// zero-copy reader: a COMDAT's selection is in its section symbol's
-/// auxiliary record (byte 14). `symbol_table` is as for [`member_symbols`].
+/// auxiliary record. `symbol_table` is as for [`member_symbols`].
 /// The absolute `__turbonop$alias` of libraries an earlier turbonop-lib folded
 /// isn't one (see below).
 pub fn strong_definitions(data: &[u8], symbol_table: Option<u32>) -> Vec<&[u8]> {
+    use turbonop_coff::raw::SectionAuxiliary;
     use turbonop_coff::section_characteristics::LNK_COMDAT;
+    use turbonop_coff::section_number::ABSOLUTE;
     use turbonop_coff::{ComdatSelection, StorageClass};
     use turbonop_coff_object::ObjectFile;
+    /// Where a section definition has its COMDAT selection, in a regular
+    /// object's auxiliary record as in a bigobj's.
+    const SELECTION: usize = std::mem::offset_of!(SectionAuxiliary, selection);
     let file = match symbol_table {
         Some(at) => ObjectFile::parse_at(data, at),
         None => ObjectFile::parse(data),
@@ -271,9 +276,9 @@ pub fn strong_definitions(data: &[u8], symbol_table: Option<u32>) -> Vec<&[u8]> 
             && n >= 1
             && n <= sections.len()
             && let Some(aux) = s.aux().next()
-            && aux.len() > 14
+            && let Some(&selected) = aux.get(SELECTION)
         {
-            selection[n] = ComdatSelection(aux[14]);
+            selection[n] = ComdatSelection(selected);
         }
     }
     let mut out = Vec::new();
@@ -282,7 +287,7 @@ pub fn strong_definitions(data: &[u8], symbol_table: Option<u32>) -> Vec<&[u8]> 
             continue;
         }
         let strong = match s.section {
-            -1 => true,
+            ABSOLUTE => true,
             n if n >= 1 && (n as usize) <= sections.len() => {
                 sections[n as usize - 1].characteristics.get() & LNK_COMDAT == 0
                     || selection[n as usize] == ComdatSelection::NODUPLICATES
@@ -296,7 +301,8 @@ pub fn strong_definitions(data: &[u8], symbol_table: Option<u32>) -> Vec<&[u8]> 
         // warn, or fail under /WX. Folding one again leaves none.)
         if strong
             && let Some(name) = table.name(&s)
-            && !(s.section == -1 && name == turbonop_fold::coff::rewrite::LEGACY_ALIAS_DEFAULT)
+            && !(s.section == ABSOLUTE
+                && name == turbonop_fold::coff::rewrite::LEGACY_ALIAS_DEFAULT)
         {
             out.push(name);
         }
@@ -337,7 +343,7 @@ pub fn shown(name: &[u8]) -> String {
 
 /// LNK4006 for each strong name defined again by a later member. `places`
 /// says how each member is named in messages (`a.obj`, `x.lib(a.obj)`).
-pub fn duplicate_warnings(strong: &[Vec<&[u8]>], places: &[String]) -> Vec<Diag> {
+pub fn duplicate_warnings(strong: &[Vec<&[u8]>], places: &[String]) -> Vec<Diagnostic> {
     let mut first: std::collections::HashMap<&[u8], usize> = std::collections::HashMap::new();
     let mut out = Vec::new();
     for (m, names) in strong.iter().enumerate() {
@@ -347,7 +353,7 @@ pub fn duplicate_warnings(strong: &[Vec<&[u8]>], places: &[String]) -> Vec<Diag>
         for n in sorted {
             match first.get(n) {
                 Some(&f) => out.push(
-                    Diag::warning(
+                    Diagnostic::warning(
                         4006,
                         format!(
                             "{} is also defined in {}, whose definition is used",

@@ -278,16 +278,17 @@ pub fn llvm_windows_words(src: &[u8]) -> Vec<Vec<u8>> {
 /// A response file's text as LLVM reads it: a UTF-16 one (with its byte
 /// order mark) converted, a UTF-8 byte order mark dropped.
 fn llvm_text(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
-    let utf16 = |big: bool| -> Result<Vec<u8>, String> {
-        let units: Vec<u16> = bytes[2..]
+    use crate::byte_order_mark::{UTF8, UTF16_BE, UTF16_LE};
+    let utf16 = |text: &[u8], big: bool| -> Result<Vec<u8>, String> {
+        let units: Vec<u16> = text
             .as_chunks::<2>()
             .0
             .iter()
-            .map(|c| {
+            .map(|&c| {
                 if big {
-                    u16::from_be_bytes([c[0], c[1]])
+                    u16::from_be_bytes(c)
                 } else {
-                    u16::from_le_bytes([c[0], c[1]])
+                    u16::from_le_bytes(c)
                 }
             })
             .collect();
@@ -295,14 +296,14 @@ fn llvm_text(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
             .map(String::into_bytes)
             .map_err(|_| "Could not convert UTF16 to UTF8".to_string())
     };
-    if bytes.starts_with(&[0xFF, 0xFE]) {
-        return utf16(false);
+    if let Some(text) = bytes.strip_prefix(UTF16_LE) {
+        return utf16(text, false);
     }
-    if bytes.starts_with(&[0xFE, 0xFF]) {
-        return utf16(true);
+    if let Some(text) = bytes.strip_prefix(UTF16_BE) {
+        return utf16(text, true);
     }
-    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        return Ok(bytes[3..].to_vec());
+    if let Some(text) = bytes.strip_prefix(UTF8) {
+        return Ok(text.to_vec());
     }
     Ok(bytes)
 }
@@ -338,8 +339,8 @@ pub fn llvm_expand(args: &[String], cwd: &Path, quoting: Quoting) -> (Vec<String
             append(cwd, name)
         };
         let shown = path.to_string_lossy().into_owned();
-        let meta = match std::fs::metadata(&path) {
-            Ok(m) => m,
+        match std::fs::metadata(&path) {
+            Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 i += 1;
                 continue;
@@ -351,8 +352,7 @@ pub fn llvm_expand(args: &[String], cwd: &Path, quoting: Quoting) -> (Vec<String
                 ));
                 break;
             }
-        };
-        let _ = meta;
+        }
         let here = std::fs::canonicalize(&path).ok();
         if let Some(f) = stack
             .iter()

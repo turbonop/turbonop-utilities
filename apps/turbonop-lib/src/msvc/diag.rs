@@ -26,7 +26,7 @@ pub enum Kind {
 
 /// One diagnostic.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Diag {
+pub struct Diagnostic {
     pub kind: Kind,
     /// `lib.exe`'s number (LNK*n*); 0 for messages only `llvm-lib` gives.
     pub code: u32,
@@ -35,9 +35,9 @@ pub struct Diag {
     pub text: String,
 }
 
-impl Diag {
-    pub fn warning(code: u32, text: impl Into<String>) -> Diag {
-        Diag {
+impl Diagnostic {
+    pub fn warning(code: u32, text: impl Into<String>) -> Diagnostic {
+        Diagnostic {
             kind: Kind::Warning,
             code,
             file: None,
@@ -45,8 +45,8 @@ impl Diag {
         }
     }
 
-    pub fn fatal(code: u32, text: impl Into<String>) -> Diag {
-        Diag {
+    pub fn fatal(code: u32, text: impl Into<String>) -> Diagnostic {
+        Diagnostic {
             kind: Kind::Fatal,
             code,
             file: None,
@@ -55,8 +55,8 @@ impl Diag {
     }
 
     /// An `llvm-lib` message, which has no number.
-    pub fn llvm(kind: Kind, text: impl Into<String>) -> Diag {
-        Diag {
+    pub fn llvm(kind: Kind, text: impl Into<String>) -> Diagnostic {
+        Diagnostic {
             kind,
             code: 0,
             file: None,
@@ -64,7 +64,7 @@ impl Diag {
         }
     }
 
-    pub fn on(mut self, file: impl Into<String>) -> Diag {
+    pub fn on(mut self, file: impl Into<String>) -> Diagnostic {
         self.file = Some(file.into());
         self
     }
@@ -89,7 +89,7 @@ impl Diag {
     }
 }
 
-impl fmt::Display for Diag {
+impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.render(Flavor::Lib))
     }
@@ -134,7 +134,7 @@ impl Reporter {
     /// Reports `d`. Returns `Err(())` if the run must stop now: a fatal
     /// error, or a warning `/WX` makes one.
     #[allow(clippy::result_unit_err)]
-    pub fn report(&mut self, d: Diag) -> Result<(), ()> {
+    pub fn report(&mut self, d: Diagnostic) -> Result<(), ()> {
         match d.kind {
             Kind::Warning => {
                 if self.flavor == Flavor::Lib && self.policy.ignored.contains(&d.code) {
@@ -146,7 +146,7 @@ impl Reporter {
                     match self.flavor {
                         Flavor::Lib => {
                             self.lines.push(
-                                Diag {
+                                Diagnostic {
                                     kind: Kind::Error,
                                     code: 1218,
                                     file: None,
@@ -185,7 +185,7 @@ impl Reporter {
         }
     }
 
-    fn code_of(&self, d: &Diag) -> i32 {
+    fn code_of(&self, d: &Diagnostic) -> i32 {
         match self.flavor {
             Flavor::Lib => d.code as i32,
             Flavor::LlvmLib => 1,

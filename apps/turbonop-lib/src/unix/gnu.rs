@@ -12,6 +12,7 @@
 use std::sync::Arc;
 
 use turbonop_archive::unix::Dialect;
+use turbonop_archive::{MAGIC, THIN_MAGIC};
 
 use super::args::{self, Command, Operation, Parsed, Place};
 use super::listing;
@@ -448,9 +449,7 @@ fn new_items(r: &mut Run<'_>, c: &Command, file: &str, thin: bool) -> Result<Vec
             n.to_string()
         }
     };
-    if thin
-        && (map.as_slice().starts_with(b"!<arch>\n") || map.as_slice().starts_with(b"!<thin>\n"))
-    {
+    if thin && (map.as_slice().starts_with(MAGIC) || map.as_slice().starts_with(THIN_MAGIC)) {
         let inner = read::gnu(Arc::clone(&map))
             .map_err(|_| r.fail(&format!("{file}: {NOT_RECOGNIZED}"), 1))?;
         let mut out = Vec::new();
@@ -501,7 +500,7 @@ fn new_items(r: &mut Run<'_>, c: &Command, file: &str, thin: bool) -> Result<Vec
 
 /// A file's modification time.
 fn mtime(r: &Run<'_>, file: &str) -> i64 {
-    std::fs::metadata(r.env.path(file)).map_or(0, |m| run::Stat::of(&m).mtime)
+    std::fs::metadata(r.env.path(file)).map_or(0, |m| run::FileMetadata::of(&m).mtime)
 }
 
 /// `d`, `m`, `q`, `r`.
@@ -771,30 +770,7 @@ pub fn ranlib(r: &mut Run<'_>, args: &[String]) -> i32 {
         }
     };
     r.stderr.push_str(&c.stderr);
-    let command = Command {
-        op: Operation::Index,
-        s: true,
-        index: Some(true),
-        deterministic: Some(c.deterministic),
-        place: None,
-        relpos: None,
-        count: None,
-        create: false,
-        truncate: false,
-        original_dates: false,
-        offsets: false,
-        full_path: false,
-        thin: false,
-        update: false,
-        verbose: false,
-        add_library: false,
-        libdeps: None,
-        archive: String::new(),
-        members: Vec::new(),
-        output: None,
-        target: None,
-        format: args::Format::Default,
-    };
+    let command = Command::index("", c.deterministic);
     for a in &c.archives {
         if let Err(Stop(code)) = index(r, &command, a, c.touch) {
             return code;

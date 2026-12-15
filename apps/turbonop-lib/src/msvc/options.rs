@@ -18,7 +18,7 @@
 //! turbonop-lib's own options are `/TURBONOP:<option>` in both.
 
 use super::args::Flavor;
-use super::diag::{Diag, Kind, WarningPolicy};
+use super::diag::{Diagnostic, Kind, WarningPolicy};
 
 /// A target machine, as `/MACHINE` names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,7 +104,7 @@ pub struct Options {
 
 /// The options in `words`. Diagnostics that don't stop parsing are
 /// returned with the options; a fatal one is the error.
-pub fn parse(flavor: Flavor, words: &[String]) -> Result<(Options, Vec<Diag>), Diag> {
+pub fn parse(flavor: Flavor, words: &[String]) -> Result<(Options, Vec<Diagnostic>), Diagnostic> {
     let mut o = Options {
         index: true,
         ..Default::default()
@@ -125,12 +125,12 @@ pub fn parse(flavor: Flavor, words: &[String]) -> Result<(Options, Vec<Diag>), D
         };
         if !handled {
             match flavor {
-                Flavor::Lib => diags.push(Diag::warning(
+                Flavor::Lib => diags.push(Diagnostic::warning(
                     4044,
                     format!("unknown option '{word}', skipped"),
                 )),
                 Flavor::LlvmLib if word.starts_with('/') => o.inputs.push(word.clone()),
-                Flavor::LlvmLib => diags.push(Diag::llvm(
+                Flavor::LlvmLib => diags.push(Diagnostic::llvm(
                     Kind::Warning,
                     format!("ignoring unknown argument: {word}"),
                 )),
@@ -143,26 +143,26 @@ pub fn parse(flavor: Flavor, words: &[String]) -> Result<(Options, Vec<Diag>), D
 /// `lib.exe`: whether `name` is an option it knows (and if so, applies it).
 fn lib_option(
     o: &mut Options,
-    diags: &mut Vec<Diag>,
+    diags: &mut Vec<Diagnostic>,
     word: &str,
     name: &str,
     value: Option<&str>,
-) -> Result<bool, Diag> {
+) -> Result<bool, Diagnostic> {
     // The value an option must have: missing or empty is LNK1146.
-    let need = |value: Option<&str>| -> Result<String, Diag> {
+    let need = |value: Option<&str>| -> Result<String, Diagnostic> {
         match value {
             Some(v) if !v.is_empty() => Ok(v.to_string()),
-            _ => Err(Diag::fatal(
+            _ => Err(Diagnostic::fatal(
                 1146,
                 format!("a value is missing for option '{word}'"),
             )),
         }
     };
-    let syntax = || Diag::fatal(1117, format!("syntax error in option '{}'", &word[1..]));
+    let syntax = || Diagnostic::fatal(1117, format!("syntax error in option '{}'", &word[1..]));
     // A flag given a value: LNK4056, and the value is ignored.
-    let flag = |diags: &mut Vec<Diag>, value: Option<&str>| {
+    let flag = |diags: &mut Vec<Diagnostic>, value: Option<&str>| {
         if value.is_some() {
-            diags.push(Diag::warning(
+            diags.push(Diagnostic::warning(
                 4056,
                 format!("more values than needed, the rest unused, for option '{word}'"),
             ));
@@ -208,12 +208,12 @@ fn lib_option(
                 "ARM64X" => o.machine = Some(Machine::Arm64X),
                 "EBC" => o.machine = Some(Machine::Ebc),
                 "ARM" | "ARMNT" | "THUMB" => {
-                    return Err(Diag::fatal(
+                    return Err(Diagnostic::fatal(
                         1423,
                         "32-bit ARM isn't supported",
                     ));
                 }
-                _ => diags.push(Diag::warning(
+                _ => diags.push(Diagnostic::warning(
                     4012,
                     format!(
                         "invalid value '{v}', not a machine known here (ARM64, ARM64X, EBC, X64, X86), so the option is skipped"
@@ -261,11 +261,13 @@ fn lib_option(
 }
 
 /// `/WX:` and `/IGNORE:` lists: decimal numbers separated by commas.
-fn numbers(word: &str, v: &str) -> Result<Vec<u32>, Diag> {
+fn numbers(word: &str, v: &str) -> Result<Vec<u32>, Diagnostic> {
     v.split(',')
         .map(|n| n.trim().parse::<u32>())
         .collect::<Result<_, _>>()
-        .map_err(|_| Diag::fatal(1147, format!("not a number this option can take: '{word}'")))
+        .map_err(|_| {
+            Diagnostic::fatal(1147, format!("not a number this option can take: '{word}'"))
+        })
 }
 
 /// `/SUBSYSTEM:name[,major[.minor]]` with a name `lib.exe` lists.
@@ -301,7 +303,7 @@ fn valid_subsystem(v: &str) -> bool {
 /// `llvm-lib`: whether `name` is an option it knows (and if so, applies it).
 /// Its options with values are spelled `name:value`; its flags must match
 /// whole.
-fn llvm_option(o: &mut Options, name: &str, value: Option<&str>) -> Result<bool, Diag> {
+fn llvm_option(o: &mut Options, name: &str, value: Option<&str>) -> Result<bool, Diagnostic> {
     let lower = name.to_ascii_lowercase();
     match (lower.as_str(), value) {
         ("out", Some(v)) => o.out = Some(v.to_string()),
@@ -326,7 +328,7 @@ fn llvm_option(o: &mut Options, name: &str, value: Option<&str>) -> Result<bool,
                 "arm64x" => Machine::Arm64X,
                 "mips" => Machine::Mips,
                 _ => {
-                    return Err(Diag::llvm(
+                    return Err(Diagnostic::llvm(
                         Kind::Fatal,
                         format!("unknown /machine: arg {v}"),
                     ));

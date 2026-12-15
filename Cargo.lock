@@ -1442,6 +1442,7 @@ dependencies = [
  "serde",
  "serde_json",
  "turbonop-archive",
+ "turbonop-bitcode",
  "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-core",

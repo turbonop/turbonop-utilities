@@ -14,7 +14,7 @@ use turbonop_isa_any::{AnyIsa, Config};
 use turbonop_isa_code::{Data, DataField, DataReference};
 use turbonop_pdb::fixup::Fixup;
 use turbonop_pe_image::load_config::{Field, field, guard_flags};
-use turbonop_pe_image::relocation::base_relocation_type;
+use turbonop_pe_image::relocation::{DynamicTable, base_relocation_type};
 use turbonop_pe_image::{ImageFile, directory, model, resources};
 
 use super::debug::{Debug, DebugSymbolKind};
@@ -210,10 +210,9 @@ pub(super) fn refuse(file: &ImageFile<'_>, image: &model::Image<'_>) -> Result<(
         if set(field::CHPE_METADATA_POINTER) {
             return Err(RaiseError::Unsupported(Unsupported::Hybrid));
         }
-        if set(field::DYNAMIC_VALUE_RELOC_TABLE)
-            || set(field::DYNAMIC_VALUE_RELOC_TABLE_OFFSET)
-            || set(field::DYNAMIC_VALUE_RELOC_TABLE_SECTION)
-        {
+        // (WIP, 8.6.7: the table is read whole, but lowering doesn't make
+        // it again yet, so an image with one is still refused.)
+        if dynamic_table(file)?.is_some() {
             return Err(RaiseError::Unsupported(Unsupported::DynamicRelocations));
         }
         if config.guard_flags() & guard_flags::XFG_ENABLED != 0 {
@@ -221,6 +220,49 @@ pub(super) fn refuse(file: &ImageFile<'_>, image: &model::Image<'_>) -> Result<(
         }
     }
     Ok(())
+}
+
+/// The image's dynamic value relocation table, read whole, if it has one:
+/// refused unless it is one this lowers again (version 1, of relocation
+/// blocks and function overrides, read back the same:
+/// [`DynamicRelocationTable::read`](turbonop_pe_image::relocation::DynamicRelocationTable::read)),
+/// named by its section and offset, right after the base relocations in
+/// their section, as link.exe places it.
+pub(super) fn dynamic_table(file: &ImageFile<'_>) -> Result<Option<DynamicTable<u32>>, RaiseError> {
+    let Some(config) = file.load_config() else {
+        return Ok(None);
+    };
+    let value = |f| config.get(f).unwrap_or(0);
+    let (pointer, offset, section) = (
+        value(field::DYNAMIC_VALUE_RELOC_TABLE),
+        value(field::DYNAMIC_VALUE_RELOC_TABLE_OFFSET),
+        value(field::DYNAMIC_VALUE_RELOC_TABLE_SECTION),
+    );
+    if pointer == 0 && offset == 0 && section == 0 {
+        return Ok(None);
+    }
+    let refused = Err(RaiseError::Unsupported(Unsupported::DynamicRelocations));
+    if pointer != 0 {
+        return refused;
+    }
+    let (Some(table), Some(relocations)) = (
+        config.dynamic_relocations(),
+        file.data_directory(directory::BASERELOC),
+    ) else {
+        return refused;
+    };
+    let after = usize::try_from(section)
+        .ok()
+        .and_then(|k| k.checked_sub(1))
+        .and_then(|k| file.sections().get(k))
+        .is_some_and(|s| {
+            s.virtual_address.get() == relocations.virtual_address.get()
+                && u64::from(relocations.size.get()) == offset
+        });
+    match table.read() {
+        Some(t) if after => Ok(Some(t)),
+        _ => refused,
+    }
 }
 
 fn image_error(rva: u32, problem: ImageProblem) -> RaiseError {
@@ -342,6 +384,10 @@ pub(super) struct Layout<'data> {
     /// ARM64's rooms for range-extension thunks, and the branches through
     /// thunks.
     pub(super) rooms: Rooms,
+    /// The dynamic value relocation table, read whole, if the image has
+    /// one ([`dynamic_table`]).
+    #[allow(dead_code)] // (WIP, 8.6.7: lowering doesn't use it yet.)
+    dynamic: Option<DynamicTable<u32>>,
 }
 
 impl Places for Layout<'_> {
@@ -568,6 +614,7 @@ impl<'data> Layout<'data> {
             pages_uncrossed,
             groups,
             rooms,
+            dynamic: dynamic_table(file)?,
             tls: file.tls().and_then(|t| {
                 let rva = |va: turbonop_core::Va| {
                     va.get()
@@ -1763,6 +1810,7 @@ impl<'data> Layout<'data> {
                         first_label,
                         map,
                         data,
+                        marks: &[],
                     },
                 )
             };

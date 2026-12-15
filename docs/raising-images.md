@@ -1925,6 +1925,44 @@ most is still words in data, not broken down further here.
   `ADRP`s are likely and pin whole pages (image-arm64.dll: one cause
   pins 41 pieces).
 
+## Work in progress: 8.6.7
+
+Branch `raise-hybrid`, not yet a PR. Dynamic value relocation tables
+(DVRT) first, then ARM64EC, then ARM64X.
+
+**Measured** (`cargo run --release -p turbonop-raise --example dvrt --
+<directory>...`, this PC's system directory, read only): 4,880 x64 images
+have a DVRT, all version 1, all named by section and offset, all in
+`.reloc` right after the base relocations. Kinds: function overrides in
+4,850 images (5,612 overrides, 201,820 call sites), import control
+transfers in 673 (470,487 sites), indirect control transfers in 702
+(8,020), switch table branches in 197 (1,423), and a value a linker was
+given (`/DYNAMICVALUEFIXUPSYM`, kernel images) in 22 (4,940). No version
+2 (guard RF) and no ARM64X here; no hybrid images on this x64 PC. Every
+one of the 4,880 tables reads whole and writes back byte-identical
+(`DynamicRelocationTable::read`, `DynamicTable::write` in
+turbonop-pe-image).
+
+**Built so far:** the table model and its writer (turbonop-pe-image);
+`code::raise` takes *marks* (offsets that need a label, inside an
+instruction or not: each gets its instruction's label and a distance);
+the raise reads the table (`dynamic_table`) and still refuses it.
+
+**Next:** each place the table names (sites, override originals and
+replacements) a mark in its piece, held in `ImageFormat` as a
+`DynamicTable<Reference>`; lowering writes the table after the base
+relocations in their section (the directory keeps the base relocations'
+size) and patches the load config's DVRT offset; the identity check over
+the system directory. Retpoline sites need their patch room kept with
+them (import calls 12 bytes: the call and a 5-byte `nop`; indirect
+branches and switch-table jumps 5 bytes, `int3`s after a `jmp`): glue the
+blocks in `placements`, or keep the function in order where the room
+runs past its end; `check` should compare every site's instruction and
+room. Fixtures: user-mode retpoline builds with `cl /d2guardretpoline`
+and `link /guard:retpoline` (no WDK needed); function overrides with
+`cl /funcoverride:<function>` and `link /FUNCOVERRIDE`. Hybrid fixtures:
+the MSVC 14.52 toolchain here has `lib\arm64ec`.
+
 ## Decisions
 
 Decided (2026-12-12), all of them:

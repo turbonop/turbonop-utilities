@@ -356,6 +356,346 @@ impl<'data> FunctionOverrides<'data> {
     }
 }
 
+impl DynamicRelocationTable<'_> {
+    /// Its entries' bytes (the table after its 8-byte header).
+    pub fn data(&self) -> &[u8] {
+        self.data
+    }
+
+    /// Whether its symbols are 64-bit (a PE32+ image's).
+    pub fn is_64(&self) -> bool {
+        self.is_64
+    }
+
+    /// The table read whole ([`DynamicTable`]), each site an RVA, if it is
+    /// one [`DynamicTable::write`] writes back to the same bytes: version
+    /// 1, each entry's fixups relocation blocks or function overrides.
+    /// `None` for any other (version 2's prologue and epilogue entries,
+    /// ARM64X's, blocks that don't read, or sites out of order).
+    pub fn read(&self) -> Option<DynamicTable<u32>> {
+        if self.version != 1 {
+            return None;
+        }
+        let mut entries = alloc::vec::Vec::new();
+        for e in self.iter() {
+            let fixups = if e.symbol == dynamic_symbol::FUNCTION_OVERRIDE {
+                let o = e.function_overrides()?;
+                let mut overrides = alloc::vec::Vec::new();
+                for f in o.iter() {
+                    if f.rvas.len() % 4 != 0 {
+                        return None;
+                    }
+                    overrides.push(Override {
+                        original: f.original_rva.get(),
+                        bdd_offset: f.bdd_offset,
+                        rvas: f.rvas().map(Rva::get).collect(),
+                        sites: read_sites(f.fixups, false)?,
+                    });
+                }
+                DynamicFixups::Overrides {
+                    overrides,
+                    bdd: o.bdd.to_vec(),
+                }
+            } else if e.symbol == dynamic_symbol::ARM64X {
+                return None;
+            } else {
+                DynamicFixups::Sites(read_sites(e.fixups, wide_entries(e.symbol))?)
+            };
+            entries.push(DynamicEntry {
+                symbol: e.symbol,
+                fixups,
+            });
+        }
+        let table = DynamicTable {
+            version: self.version,
+            is_64: self.is_64,
+            entries,
+        };
+        // (Only what writes back the same: entries this doesn't read in
+        // full, or in an order it wouldn't write, aren't taken.)
+        let written = table.write();
+        (written.get(8..) == Some(self.data)).then_some(table)
+    }
+}
+
+/// Whether `symbol`'s fixups are 32-bit entries (the import control
+/// transfers': the page offset, then the IAT index and flags), not 16.
+pub const fn wide_entries(symbol: u64) -> bool {
+    matches!(
+        symbol,
+        dynamic_symbol::GUARD_IMPORT_CONTROL_TRANSFER
+            | dynamic_symbol::ARM64_KERNEL_IMPORT_CALL_TRANSFER
+    )
+}
+
+/// Relocation blocks' sites, in order: each entry's RVA and its bits but
+/// the page offset. A 16-bit block's last entry, 0, after an odd number of
+/// others, is padding.
+fn read_sites(fixups: &[u8], wide: bool) -> Option<alloc::vec::Vec<DynamicSite<u32>>> {
+    let mut sites = alloc::vec::Vec::new();
+    let mut r = Reader::new(fixups);
+    while !r.remaining().is_empty() {
+        let page = r.u32_le().ok()?;
+        let size = r.u32_le().ok()? as usize;
+        let entries = r.bytes(size.checked_sub(8)?).ok()?;
+        if page % PAGE_SIZE != 0 {
+            return None;
+        }
+        let values: alloc::vec::Vec<u32> = if wide {
+            entries
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| u32::from_le_bytes(*c))
+                .collect()
+        } else {
+            let mut v: alloc::vec::Vec<u32> = entries
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u32::from(u16::from_le_bytes(*c)))
+                .collect();
+            if v.len() >= 2 && v.len() % 2 == 0 && v.last() == Some(&0) {
+                v.pop();
+            }
+            v
+        };
+        for v in values {
+            sites.push(DynamicSite {
+                rva: page + (v & u32::from(PAGE_OFFSET_MASK)),
+                bits: v >> 12,
+            });
+        }
+    }
+    Some(sites)
+}
+
+/// Sites as relocation blocks, one per 4 KB page, in the sites' order (a
+/// new block wherever the page changes); 16-bit entries padded with a 0
+/// to a multiple of 4 bytes.
+fn write_sites(out: &mut alloc::vec::Vec<u8>, sites: &[DynamicSite<u32>], wide: bool) {
+    let mut at = 0;
+    while at < sites.len() {
+        let page = sites[at].rva & !(PAGE_SIZE - 1);
+        let end = at
+            + sites[at..]
+                .iter()
+                .position(|s| s.rva & !(PAGE_SIZE - 1) != page)
+                .unwrap_or(sites.len() - at);
+        let count = end - at;
+        let size = if wide {
+            8 + 4 * count
+        } else {
+            8 + 2 * (count + count % 2)
+        };
+        out.extend_from_slice(&page.to_le_bytes());
+        // (At most 4,096 entries of 4 bytes, and a header.)
+        #[allow(clippy::cast_possible_truncation)]
+        out.extend_from_slice(&(size as u32).to_le_bytes());
+        for s in &sites[at..end] {
+            let value = (s.bits << 12) | (s.rva & u32::from(PAGE_OFFSET_MASK));
+            if wide {
+                out.extend_from_slice(&value.to_le_bytes());
+            } else {
+                // (The bits above the page offset are four.)
+                #[allow(clippy::cast_possible_truncation)]
+                out.extend_from_slice(&(value as u16).to_le_bytes());
+            }
+        }
+        if !wide && count % 2 != 0 {
+            out.extend_from_slice(&[0, 0]);
+        }
+        at = end;
+    }
+}
+
+/// A dynamic value relocation table read whole, each place it names an
+/// `A`: an RVA as read and written ([`DynamicRelocationTable::read`],
+/// [`DynamicTable::write`]), or what a raise names it by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DynamicTable<A> {
+    pub version: u32,
+    /// Whether its symbols are 64-bit.
+    pub is_64: bool,
+    pub entries: alloc::vec::Vec<DynamicEntry<A>>,
+}
+
+/// One entry of a [`DynamicTable`]: a symbol and its fixups.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DynamicEntry<A> {
+    /// An `IMAGE_DYNAMIC_RELOCATION_*` ([`dynamic_symbol`]), or a value a
+    /// linker was told (`/DYNAMICVALUEFIXUPSYM`).
+    pub symbol: u64,
+    pub fixups: DynamicFixups<A>,
+}
+
+/// What an entry's fixups are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DynamicFixups<A> {
+    /// Sites, in relocation blocks ([`wide_entries`] says how wide).
+    Sites(alloc::vec::Vec<DynamicSite<A>>),
+    /// `FUNCTION_OVERRIDE`'s: the functions overridden, and the branch
+    /// descriptor data (BDD) they choose by, as bytes.
+    Overrides {
+        overrides: alloc::vec::Vec<Override<A>>,
+        bdd: alloc::vec::Vec<u8>,
+    },
+}
+
+/// A fixup's place, and its entry's bits but the page offset (an IAT
+/// index, a register number, flags).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DynamicSite<A> {
+    pub rva: A,
+    pub bits: u32,
+}
+
+/// A function override (`IMAGE_FUNCTION_OVERRIDE_DYNAMIC_RELOCATION`): the
+/// function, its replacements, its decision tree's place in the BDD, and
+/// the branches to patch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Override<A> {
+    pub original: A,
+    pub bdd_offset: u32,
+    pub rvas: alloc::vec::Vec<A>,
+    pub sites: alloc::vec::Vec<DynamicSite<A>>,
+}
+
+impl<A> DynamicTable<A> {
+    /// The same table, each place `f` of what it was.
+    pub fn map<B, E>(&self, mut f: impl FnMut(&A) -> Result<B, E>) -> Result<DynamicTable<B>, E> {
+        let site = |s: &DynamicSite<A>, f: &mut dyn FnMut(&A) -> Result<B, E>| {
+            Ok(DynamicSite {
+                rva: f(&s.rva)?,
+                bits: s.bits,
+            })
+        };
+        let mut entries = alloc::vec::Vec::with_capacity(self.entries.len());
+        for e in &self.entries {
+            let fixups = match &e.fixups {
+                DynamicFixups::Sites(sites) => DynamicFixups::Sites(
+                    sites
+                        .iter()
+                        .map(|s| site(s, &mut f))
+                        .collect::<Result<_, E>>()?,
+                ),
+                DynamicFixups::Overrides { overrides, bdd } => {
+                    let mut out = alloc::vec::Vec::with_capacity(overrides.len());
+                    for o in overrides {
+                        out.push(Override {
+                            original: f(&o.original)?,
+                            bdd_offset: o.bdd_offset,
+                            rvas: o.rvas.iter().map(&mut f).collect::<Result<_, E>>()?,
+                            sites: o
+                                .sites
+                                .iter()
+                                .map(|s| site(s, &mut f))
+                                .collect::<Result<_, E>>()?,
+                        });
+                    }
+                    DynamicFixups::Overrides {
+                        overrides: out,
+                        bdd: bdd.clone(),
+                    }
+                }
+            };
+            entries.push(DynamicEntry {
+                symbol: e.symbol,
+                fixups,
+            });
+        }
+        Ok(DynamicTable {
+            version: self.version,
+            is_64: self.is_64,
+            entries,
+        })
+    }
+
+    /// Every place it names, in order.
+    pub fn places(&self) -> impl Iterator<Item = &A> {
+        self.entries
+            .iter()
+            .flat_map(|e| -> alloc::boxed::Box<dyn Iterator<Item = &A>> {
+                match &e.fixups {
+                    DynamicFixups::Sites(sites) => {
+                        alloc::boxed::Box::new(sites.iter().map(|s| &s.rva))
+                    }
+                    DynamicFixups::Overrides { overrides, .. } => {
+                        alloc::boxed::Box::new(overrides.iter().flat_map(|o| {
+                            core::iter::once(&o.original)
+                                .chain(o.rvas.iter())
+                                .chain(o.sites.iter().map(|s| &s.rva))
+                        }))
+                    }
+                }
+            })
+    }
+}
+
+impl DynamicTable<u32> {
+    /// The table's bytes, its 8-byte header first, as link.exe writes it:
+    /// each entry's sites sorted by RVA (stably), in a relocation block
+    /// for each page.
+    pub fn write(&self) -> alloc::vec::Vec<u8> {
+        let mut out = alloc::vec::Vec::new();
+        out.extend_from_slice(&self.version.to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
+        let sorted = |sites: &[DynamicSite<u32>]| {
+            let mut s = sites.to_vec();
+            s.sort_by_key(|s| s.rva);
+            s
+        };
+        for e in &self.entries {
+            if self.is_64 {
+                out.extend_from_slice(&e.symbol.to_le_bytes());
+            } else {
+                // (A PE32 image's symbols are 32 bits.)
+                #[allow(clippy::cast_possible_truncation)]
+                out.extend_from_slice(&(e.symbol as u32).to_le_bytes());
+            }
+            let size_at = out.len();
+            out.extend_from_slice(&[0; 4]);
+            match &e.fixups {
+                DynamicFixups::Sites(sites) => {
+                    write_sites(&mut out, &sorted(sites), wide_entries(e.symbol));
+                }
+                DynamicFixups::Overrides { overrides, bdd } => {
+                    let list_at = out.len();
+                    out.extend_from_slice(&[0; 4]);
+                    for o in overrides {
+                        out.extend_from_slice(&o.original.to_le_bytes());
+                        out.extend_from_slice(&o.bdd_offset.to_le_bytes());
+                        let rvas = 4 * o.rvas.len();
+                        out.extend_from_slice(&len32(rvas).to_le_bytes());
+                        let blocks_at = out.len();
+                        out.extend_from_slice(&[0; 4]);
+                        for r in &o.rvas {
+                            out.extend_from_slice(&r.to_le_bytes());
+                        }
+                        let start = out.len();
+                        write_sites(&mut out, &sorted(&o.sites), false);
+                        let blocks = len32(out.len() - start);
+                        out[blocks_at..blocks_at + 4].copy_from_slice(&blocks.to_le_bytes());
+                    }
+                    let list = len32(out.len() - list_at - 4);
+                    out[list_at..list_at + 4].copy_from_slice(&list.to_le_bytes());
+                    out.extend_from_slice(bdd);
+                }
+            }
+            let size = len32(out.len() - size_at - 4);
+            out[size_at..size_at + 4].copy_from_slice(&size.to_le_bytes());
+        }
+        let size = len32(out.len() - 8);
+        out[4..8].copy_from_slice(&size.to_le_bytes());
+        out
+    }
+}
+
+/// A length within a table, as 32 bits.
+fn len32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
 impl<'data> LoadConfig<'data> {
     /// The dynamic value relocation table.
     pub fn dynamic_relocations(&self) -> Option<DynamicRelocationTable<'data>> {

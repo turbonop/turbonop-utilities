@@ -95,6 +95,11 @@ pub(crate) struct CodeSection<'a> {
     /// Spans known to be data (sorted, apart): decoded as data from the
     /// first pass.
     pub data: &'a [(u32, u32)],
+    /// Offsets (sorted) that must be found again where the code moves,
+    /// which needn't start an instruction (a field inside one): each gets
+    /// the label of the instruction holding it, or its own in data
+    /// ([`RaisedCode::marks`]).
+    pub marks: &'a [u32],
 }
 
 /// A raised code section.
@@ -102,6 +107,9 @@ pub(crate) struct RaisedCode {
     pub code: AnyCode,
     /// Each anchor's label.
     pub anchors: Vec<Label>,
+    /// Each mark's place: the label of the instruction holding it (or its
+    /// own, in data), and how far past that label it is.
+    pub marks: Vec<(Label, u32)>,
     /// The next label after those the code took.
     pub next_label: u32,
     pub choices: Vec<KindChoice>,
@@ -156,6 +164,7 @@ impl VisitCode for Raise<'_, '_> {
         Some(RaisedCode {
             code: I::any_code(attempt.code),
             anchors: attempt.anchors,
+            marks: attempt.marks,
             next_label: attempt.next_label,
             choices: attempt.choices,
             outside: attempt.outside,
@@ -179,6 +188,7 @@ fn merge(spans: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
 struct Attempt<I: Encode> {
     code: Code<I>,
     anchors: Vec<Label>,
+    marks: Vec<(Label, u32)>,
     next_label: u32,
     choices: Vec<KindChoice>,
     /// Spans of relocations of data types found in data that wasn't
@@ -384,6 +394,18 @@ fn attempt<I: AnyEncode>(
             isa.machine_instruction(cx, i, u64::from(p.at), &symbols)
         }));
     }
+    // The marks': the label of the instruction holding each.
+    let marks: Vec<(Label, u32)> = s
+        .marks
+        .iter()
+        .map(|&m| {
+            let k = instructions.partition_point(|i| i.0 <= m);
+            match k.checked_sub(1).map(|k| instructions[k]) {
+                Some((at, n)) if m < at + n => (symbols.label_at(at), m - at),
+                _ => (symbols.label_at(m), 0),
+            }
+        })
+        .collect();
     let outside = symbols.outside.into_inner();
     let labels = symbols.labels.into_inner();
     let next = symbols.next.get();
@@ -477,6 +499,7 @@ fn attempt<I: AnyEncode>(
     Some(Attempt {
         code,
         anchors,
+        marks,
         next_label: b.next,
         choices: b.choices,
         data: b.data,

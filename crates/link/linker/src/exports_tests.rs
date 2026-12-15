@@ -122,6 +122,71 @@ fn def_sizes_and_versions() {
     assert_eq!(def("VERSION 70000").1.len(), 1);
 }
 
+/// `.def` files link.exe 14.52 reads otherwise than turbonop-link's own
+/// reader did, as measured (link.exe and lib.exe read each alike): C's
+/// white space, a NUL ending a line, `BASE` in any case and in octal,
+/// `WINDOWAPI` and `WINDOWCOMPAT`, text after a quoted name, `strtoll`'s
+/// sizes and `strtoull`'s versions, the section attributes beyond the
+/// five, and a name beginning with `.`.
+#[test]
+fn def_files_as_link_exe_reads_them() {
+    let read = |text: &str| {
+        let (d, m) = def(text);
+        assert!(m.is_empty(), "{text:?}: {m:?}");
+        d
+    };
+    assert_eq!(read("\x0BLIBRARY foo").name.as_deref(), Some("foo"));
+    let d = read("LIBRARY fo\0o\nEXPORTS\n  Ab\0 x @y\n");
+    assert_eq!(d.name.as_deref(), Some("fo"));
+    assert_eq!(d.exports[0].name, "Ab");
+    let d = read("LIBRARY foo\x0BWINDOWAPI");
+    assert_eq!(d.subsystem, Some(crate::config::Subsystem::Windows));
+    assert_eq!(d.directives, " /DLL /OUT:foo.dll /SUBSYSTEM:WINDOWS");
+    let d = read("NAME foo WINDOWCOMPAT");
+    assert_eq!(d.subsystem, Some(crate::config::Subsystem::Console));
+    assert_eq!(read("LIBRARY foo BASE=010").base, Some(8));
+    assert_eq!(read("LIBRARY foo base=0x10000").base, Some(0x10000));
+    assert_eq!(
+        read("LIBRARY \"foo.dll\"x").name.as_deref(),
+        Some("foo.dllx")
+    );
+    assert_eq!(read("LIBRARY .foo").output.as_deref(), Some(".foo"));
+    // A quoted name is quoted in the export object's `/OUT`.
+    assert_eq!(
+        read("LIBRARY \"x.y.dll\"").directives,
+        " /DLL /OUT:\"x.y.dll\""
+    );
+    assert_eq!(read("HEAPSIZE 5, 3").heap, Some((Some(5), Some(3))));
+    assert_eq!(read("HEAPSIZE 12 34").heap, Some((Some(12), None)));
+    assert_eq!(read("HEAPSIZE 0x100k").heap, Some((Some(0x100), None)));
+    assert_eq!(
+        read("STACKSIZE 0xFFFFFFFFFFFFFFFF").stack,
+        Some((Some(0x7FFF_FFFF_FFFF_FFFF), None))
+    );
+    assert_eq!(read("VERSION +5").version, Some((5, 0)));
+    assert_eq!(read("VERSION 1. 2").version, Some((1, 2)));
+    assert_eq!(read("VERSION -4294967295").version, Some((1, 0)));
+    assert_eq!(codes("VERSION 1.2 ; c"), [1118]);
+    let d = read(
+        "LIBRARY foo\nSECTIONS\n .a READONLY\n .b EXECUTEREAD\n .c READWRITE NONSHARED\n \
+         .d EXECUTEONLY",
+    );
+    assert_eq!(
+        d.directives,
+        " /DLL /OUT:foo.dll /SECTION:.a,R /SECTION:.b,ER /SECTION:.c,RW /SECTION:.d,E"
+    );
+    assert_eq!(d.sections.len(), 4);
+    assert_eq!(read("EXPORTS\n\x0Cf").exports[0].name, "f");
+    // The first HEAPSIZE and STACKSIZE count, the last VERSION.
+    let d = read("STACKSIZE 0x9000\nSTACKSIZE 0xA000\nVERSION 2.1\nVERSION 3.4");
+    assert_eq!(
+        (d.stack, d.version),
+        (Some((Some(0x9000), None)), Some((3, 4)))
+    );
+    // A commit alone, above the default reserve, is refused.
+    assert_eq!(codes("STACKSIZE ,2000000"), [1229]);
+}
+
 #[test]
 fn def_exports() {
     let (d, m) = def("EXPORTS\n a=\n b==f\n c = g\n d @3x\n e @3NONAME\n \"f\"\n");

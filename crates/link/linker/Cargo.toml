@@ -22,6 +22,7 @@ turbonop-pe-image.workspace = true
 turbonop-pdb-write.workspace = true
 turbonop-coff.workspace = true
 turbonop-coff-object.workspace = true
+turbonop-moduledef.workspace = true
 sha2.workspace = true
 ruzstd.workspace = true
 turbonop-demangle.workspace = true

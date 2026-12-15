@@ -12,7 +12,7 @@
 
 use core::mem::{offset_of, size_of};
 
-use turbonop_codeview::symbols::{LANGUAGE_LINK, cpu, kind};
+use turbonop_codeview::symbols::{LANGUAGE_LINK, kind};
 use turbonop_coff::raw::{FileHeader, SectionHeader};
 use turbonop_coff::relocation::{Types, amd64};
 use turbonop_coff::section_characteristics as characteristics;
@@ -180,12 +180,7 @@ impl Descriptors<'_> {
         debug_s.extend_from_slice(name);
         // S_COMPILE2_ST: its kind, the flags (the language), the machine,
         // the versions, then the linker's name with a length byte.
-        let processor: u16 = match self.machine {
-            Machine::I386 => cpu::I80386,
-            Machine::ARM64 => cpu::ARM64,
-            Machine::ARM64EC | Machine::ARM64X => cpu::ARM64EC,
-            _ => cpu::X64,
-        };
+        let processor = crate::exp::processor(self.machine);
         let linker_name_len = LINKER_NAME_LENGTH;
         let len = 2 + 4 + 2 + 2 * LINKER_VERSION_COUNT + 1 + u16::from(linker_name_len);
         debug_s.extend_from_slice(&len.to_le_bytes());
@@ -388,6 +383,13 @@ impl Descriptors<'_> {
         set_stamp(&mut bytes, 4, stamp);
         bytes
     }
+}
+
+/// The DLL file name `dll` without its last extension (`foo.bar.baz` gives
+/// `foo.bar`): what the descriptor objects' symbols are named for.
+pub fn stem(dll: &[u8]) -> &[u8] {
+    let dot = dll.iter().rposition(|&b| b == b'.');
+    &dll[..dot.unwrap_or(dll.len())]
 }
 
 /// The descriptor objects' symbols for the DLL named `stem` (without its

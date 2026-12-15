@@ -1500,6 +1500,7 @@ dependencies = [
  "turbonop-isa",
  "turbonop-linkmap",
  "turbonop-mmap",
+ "turbonop-moduledef",
  "turbonop-par",
  "turbonop-pdb",
  "turbonop-pdb-write",

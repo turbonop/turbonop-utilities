@@ -16,6 +16,17 @@
 //!
 //! The time stamps are 0xFFFFFFFF, as link.exe's. What can't be link.exe's
 //! bytes: the linker's path in `S_ENVBLOCK` (turbonop-link's own).
+//!
+//! `.debug$S` and `@feat.00` are `turbonop-moduledef`'s, as `lib.exe`'s
+//! export files have them. The rest stays here, apart from
+//! `turbonop_moduledef::exp::ExportFile`, on purpose: this `.edata` is the
+//! image's own export directory ([`Directory::write`], at 0), which must
+//! be the one the image has, numbered as the link numbered its exports
+//! (with the command line's and the objects' exports, the `.def` file's
+//! dropped repeats, and forwarders found as symbols), where `ExportFile`
+//! numbers a `.def` file's alone as `lib.exe` does and lays out ARM64EC's
+//! thunks. (The records of `.debug$S` are cut to fit here, as the PDB's
+//! are, before `turbonop-moduledef` writes them.)
 
 use crate::address::Rva;
 use crate::coff_records::{self, FILE_HEADER, RELOCATION, SECTION_HEADER, Strings};
@@ -23,15 +34,10 @@ use crate::config::Export;
 use crate::exports::Directory;
 use crate::link_exe;
 use crate::object::scn;
-use turbonop_codeview::c13::CV_SIGNATURE_C13;
-use turbonop_codeview::lines::{checksum_kind, subsection};
-use turbonop_codeview::symbols::{COMPILE3_EXPORT_OBJECT, LANGUAGE_LINK, kind};
 use turbonop_coff::relocation::Types;
-use turbonop_coff::{Machine, StorageClass, object_features};
-
-/// Its `@feat.00`: control flow guard's, and a bit every compiler's object
-/// has.
-const FEATURES: u32 = object_features::GUARD_CF | 0x10;
+use turbonop_coff::{Machine, StorageClass};
+use turbonop_moduledef::ExportKind;
+use turbonop_moduledef::exp;
 
 /// What the `.exp` needs besides the directory.
 pub struct Inputs<'a> {
@@ -179,7 +185,7 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
         coff_records::symbol(&mut symbols, name, value, section, class);
     };
     symbol("@comp.id", link_exe::EXPORT_COMP_ID, -1, STATIC);
-    symbol("@feat.00", FEATURES, -1, STATIC);
+    symbol("@feat.00", exp::FEATURES, -1, STATIC);
     symbol(".edata", 0, 1, STATIC);
     symbol(".debug$S", 0, 2, STATIC);
     for &n in &local_names {
@@ -266,127 +272,105 @@ fn by_own_name(exports: &[Export]) -> Vec<usize> {
 pub struct DebugInformation {
     /// Its symbol records: each one's kind and what follows it.
     pub symbols: Vec<(u16, Vec<u8>)>,
-    /// The `.def` file's path and its contents' SHA-256, if there is one.
+    /// The `.def` file's path and its checksum, if there is one.
     pub def: Option<(String, [u8; 32])>,
 }
 
 impl DebugInformation {
-    /// The `.debug$S` section: the symbols subsection, and with a `.def`
-    /// file its checksum and its name.
+    /// The `.debug$S` section: the symbols subsection (each record cut to
+    /// fit, as the PDB's), and with a `.def` file its checksum and its
+    /// name.
     fn section(&self) -> Vec<u8> {
-        let mut symbols = Vec::new();
-        for (kind, body) in &self.symbols {
-            let body = turbonop_pdb_write::module::fitting(body);
-            symbols.extend_from_slice(&crate::n16(body.len() + 2).to_le_bytes());
-            symbols.extend_from_slice(&kind.to_le_bytes());
-            symbols.extend_from_slice(&body);
-        }
-        let mut out = CV_SIGNATURE_C13.to_le_bytes().to_vec();
-        // (Each subsection on 4 bytes; nothing after the last.)
-        let add = |out: &mut Vec<u8>, kind: u32, body: &[u8]| {
-            while !out.len().is_multiple_of(4) {
-                out.push(0);
-            }
-            out.extend_from_slice(&kind.to_le_bytes());
-            out.extend_from_slice(&crate::n32(body.len()).to_le_bytes());
-            out.extend_from_slice(body);
-        };
-        add(&mut out, subsection::DEBUG_S_SYMBOLS, &symbols);
-        if let Some((path, hash)) = &self.def {
-            // (The name's offset in the strings.)
-            add(&mut out, subsection::DEBUG_S_FILECHKSMS, &checksum(1, hash));
-            let mut b = vec![0u8];
-            b.extend_from_slice(path.as_bytes());
-            b.push(0);
-            add(&mut out, subsection::DEBUG_S_STRINGTABLE, &b);
-        }
-        out
-    }
-}
-
-/// The checksums' entry of a file whose name is at `name` in the strings
-/// and whose contents' SHA-256 is `hash`.
-pub fn checksum(name: u32, hash: &[u8; 32]) -> Vec<u8> {
-    let mut b = name.to_le_bytes().to_vec();
-    b.push(32);
-    b.push(checksum_kind::SHA256);
-    b.extend_from_slice(hash);
-    b.resize(b.len().next_multiple_of(4), 0);
-    b
-}
-
-/// The debug information of the `.exp` object for `dir`.
-pub fn debug_information(dir: &Directory, x: &Inputs<'_>) -> DebugInformation {
-    let mut symbols = Vec::new();
-    let mut record = |kind: u16, body: &[u8]| symbols.push((kind, body.to_vec()));
-    // S_OBJNAME: signature 0, the .exp's name.
-    let mut b = 0u32.to_le_bytes().to_vec();
-    b.extend_from_slice(x.path.display().to_string().as_bytes());
-    b.push(0);
-    record(kind::S_OBJNAME, &b);
-    // S_COMPILE3: LINK, the machine, version 0.0.0.0 / 14.52.37029.0.
-    // (Its flag: an export object.)
-    let mut b = (LANGUAGE_LINK | COMPILE3_EXPORT_OBJECT)
-        .to_le_bytes()
-        .to_vec();
-    b.extend_from_slice(&link_exe::codeview_cpu(x.machine).to_le_bytes());
-    let (major, minor, build) = (link_exe::MAJOR, link_exe::MINOR, link_exe::BUILD);
-    for v in [0, 0, 0, 0, major, minor, build, 0] {
-        b.extend_from_slice(&v.to_le_bytes());
-    }
-    b.extend_from_slice(b"Microsoft (R) LINK\0");
-    record(kind::S_COMPILE3, &b);
-    // S_ENVBLOCK: the directory and the linker.
-    let mut b = vec![0u8];
-    for (k, v) in [("cwd", x.cwd), ("exe", x.exe)] {
-        b.extend_from_slice(k.as_bytes());
-        b.push(0);
-        b.extend_from_slice(v.as_bytes());
-        b.push(0);
-    }
-    b.push(0);
-    record(kind::S_ENVBLOCK, &b);
-    // S_EXPORT per export, by name (not EXPORTAS's): ordinal, flags, the symbol.
-    for i in by_own_name(&dir.exports) {
-        let e = &dir.exports[i];
-        let mut flags = 0u16;
-        if e.constant {
-            flags |= 1;
-        }
-        if e.data {
-            flags |= 2;
-        }
-        if e.private {
-            flags |= 4;
-        }
-        if e.noname {
-            flags |= 8;
-        }
-        if x.ordinals_given.contains(crate::exports::exported_name(e)) {
-            flags |= 0x10;
-        }
-        // A forwarder: flagged, by its own name.
-        let forwarded = dir.forwarders[i].is_some();
-        if forwarded {
-            flags |= 0x20;
-        }
-        let name = if forwarded {
-            crate::exports::import_symbol(e)
-        } else {
-            crate::exports::target(e).to_owned()
-        };
-        let mut b = e.ordinal.unwrap_or(0).to_le_bytes().to_vec();
-        b.extend_from_slice(&flags.to_le_bytes());
-        b.extend_from_slice(name.as_bytes());
-        b.push(0);
-        record(kind::S_EXPORT, &b);
-    }
-    let def = x.def.map(|(path, contents)| {
-        use sha2::Digest;
-        (
-            path.display().to_string(),
-            sha2::Sha256::digest(contents).into(),
+        let fitted: Vec<(u16, std::borrow::Cow<'_, [u8]>)> = self
+            .symbols
+            .iter()
+            .map(|(kind, body)| (*kind, turbonop_pdb_write::module::fitting(body)))
+            .collect();
+        exp::debug_section(
+            fitted.iter().map(|(kind, body)| (*kind, &**body)),
+            self.def
+                .as_ref()
+                .map(|(path, hash)| (path.as_bytes(), hash)),
         )
+    }
+}
+
+/// The debug information of the `.exp` object for `dir`: link.exe's
+/// records ([`exp::symbol_records`]), each export's `S_EXPORT` by its
+/// own name (not `EXPORTAS`'s), a forwarder's by its import's symbol.
+pub fn debug_information(dir: &Directory, x: &Inputs<'_>) -> DebugInformation {
+    let name = x.path.display().to_string();
+    let head = exp::DebugHead {
+        name: name.as_bytes(),
+        processor: link_exe::codeview_cpu(x.machine),
+        cwd: x.cwd.as_bytes(),
+        exe: x.exe.as_bytes(),
+    };
+    let order = by_own_name(&dir.exports);
+    let names: Vec<String> = order
+        .iter()
+        .map(|&i| {
+            let e = &dir.exports[i];
+            if dir.forwarders[i].is_some() {
+                crate::exports::import_symbol(e)
+            } else {
+                crate::exports::target(e).to_owned()
+            }
+        })
+        .collect();
+    let exports = order.iter().zip(&names).map(|(&i, name)| {
+        let e = &dir.exports[i];
+        exp::ExportSymbol {
+            ordinal: e.ordinal.unwrap_or(0),
+            kind: if e.constant {
+                ExportKind::Constant
+            } else if e.data {
+                ExportKind::Data
+            } else {
+                ExportKind::Code
+            },
+            private: e.private,
+            noname: e.noname,
+            ordinal_given: x.ordinals_given.contains(crate::exports::exported_name(e)),
+            forwarder: dir.forwarders[i].is_some(),
+            name: name.as_bytes(),
+        }
     });
+    let symbols = exp::symbol_records(&head, exports);
+    let def = x
+        .def
+        .map(|(path, contents)| (path.display().to_string(), exp::def_hash(contents)));
     DebugInformation { symbols, def }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The `.def` file's checksum, in the export object and the PDB, is
+    /// its contents' SHA-256, or zeros for an empty file (link.exe 14.52's,
+    /// measured; lib.exe's too).
+    #[test]
+    fn an_empty_def_files_checksum_is_zeros() {
+        let directory = crate::exports::plan(Vec::new(), "a.dll", &[], &[]);
+        let checksum = |contents: &[u8]| {
+            let inputs = Inputs {
+                path: std::path::Path::new("a.exp"),
+                dll_name: "a.dll",
+                directives: None,
+                machine: Machine::AMD64,
+                def: Some((std::path::Path::new("a.def"), contents)),
+                cwd: "",
+                exe: "",
+                ordinals_given: &turbonop_hash::Set::default(),
+            };
+            debug_information(&directory, &inputs).def.unwrap().1
+        };
+        assert_eq!(checksum(b""), [0; 32]);
+        assert_eq!(
+            checksum(b"EXPORTS\n")[..4],
+            [0x44, 0xEC, 0x68, 0x16],
+            "SHA-256 of 'EXPORTS\\n'"
+        );
+    }
 }

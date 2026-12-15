@@ -17,298 +17,104 @@
 //!   sorted;
 //! - an export given an ordinal (`@n`) is imported by it, as `NONAME`'s.
 
-use crate::coff_records::{self, FILE_HEADER, RELOCATION, SECTION_HEADER, Strings};
+use std::borrow::Cow;
+
 use crate::config::Export;
-use crate::link_exe;
-use crate::object::scn;
-use turbonop_archive::coff::MAX_SHORT_NAME;
-use turbonop_archive::{HEADER_LEN, MAGIC, header};
-use turbonop_codeview::symbols::{LANGUAGE_LINK, kind};
-use turbonop_coff::relocation::{Types, amd64};
-use turbonop_coff::{Machine, StorageClass};
+use crate::diagnostic::{Code, Diagnostic};
+use turbonop_archive::coff::symbols::import_symbols;
+use turbonop_archive::coff::{MemberSymbol, MemberSymbols, Style, Tool, WriteError};
+use turbonop_coff::Machine;
+use turbonop_coff_object::import_object::{ImportNameType, ImportType};
+use turbonop_moduledef::descriptors::{self, Descriptors, Stamp};
+use turbonop_moduledef::imports::Import;
+use turbonop_moduledef::library::Members;
 
-/// `.debug$S`'s characteristics.
-const DEBUG: u32 = scn::READ_ONLY_DATA | scn::MEM_DISCARDABLE | scn::aligned(1);
-
-/// One member: its name, its data, the symbols it defines, and what the
-/// imports are ordered by (the imported name).
+/// One member (each is named for the DLL): its data, the symbols it
+/// defines, and what the imports are ordered by (the imported name).
 struct Member {
-    name: String,
     data: Vec<u8>,
     symbols: Vec<Vec<u8>>,
     key: Vec<u8>,
 }
 
-/// A section to build: name, characteristics, contents, relocations
-/// (address, symbol, type).
-type BuiltSection = (&'static [u8], u32, Vec<u8>, Vec<(u32, u32, u16)>);
-
-/// A COFF object with initialized-data sections, for the descriptors.
-struct CoffBuilder {
-    machine: Machine,
-    sections: Vec<BuiltSection>,
-    symbols: Vec<(Vec<u8>, u32, i16, StorageClass)>,
-}
-
-impl CoffBuilder {
-    /// An object for `dll`'s descriptors, its `.debug$S` (section 1) and
-    /// `@comp.id` (symbol 0) already in it.
-    fn new(machine: Machine, dll: &str) -> CoffBuilder {
-        let mut o = CoffBuilder {
-            machine,
-            sections: Vec::new(),
-            symbols: Vec::new(),
-        };
-        o.section(b".debug$S", DEBUG, debug_s(dll, machine), Vec::new());
-        o.symbol(b"@comp.id", link_exe::IMPORT_LIBRARY_COMP_ID, -1, STATIC);
-        o
-    }
-
-    fn section(
-        &mut self,
-        name: &'static [u8],
-        chars: u32,
-        data: Vec<u8>,
-        relocs: Vec<(u32, u32, u16)>,
-    ) {
-        self.sections.push((name, chars, data, relocs));
-    }
-
-    /// A symbol: name, value, section number (1-based; 0 undefined, -1
-    /// absolute), storage class.
-    fn symbol(&mut self, name: &[u8], value: u32, section: i16, class: StorageClass) {
-        self.symbols.push((name.to_vec(), value, section, class));
-    }
-
-    fn build(self) -> Vec<u8> {
-        let mut at = FILE_HEADER + SECTION_HEADER * self.sections.len();
-        let mut headers = Vec::new();
-        // A section without relocations has as its pointer to them the
-        // last relocations' before it (0 if none), as link.exe's.
-        let mut relocations_at = 0;
-        for (name, characteristics, data, relocations) in &self.sections {
-            let data_at = at;
-            at += data.len();
-            if !relocations.is_empty() {
-                relocations_at = at;
-            }
-            at += relocations.len() * RELOCATION;
-            let mut name8 = [0u8; 8];
-            name8[..name.len()].copy_from_slice(name);
-            coff_records::Section {
-                name: name8,
-                size: crate::n32(data.len()),
-                at: crate::n32(data_at),
-                relocations_at: crate::n32(relocations_at),
-                relocations: relocations.len(),
-                characteristics: *characteristics,
-            }
-            .write(&mut headers);
-        }
-        let mut out = Vec::new();
-        let symbols = (at, self.symbols.len());
-        coff_records::file_header(&mut out, self.machine, self.sections.len(), 0, symbols);
-        out.extend_from_slice(&headers);
-        for (_, _, data, relocations) in &self.sections {
-            out.extend_from_slice(data);
-            for &(at, symbol, kind) in relocations {
-                coff_records::relocation(&mut out, at, symbol, kind);
-            }
-        }
-        let mut strings = Strings::new();
-        for (name, value, section, class) in &self.symbols {
-            coff_records::symbol(&mut out, strings.name(name), *value, *section, *class);
-        }
-        out.extend(strings.finish().unwrap_or_default());
-        out
-    }
-}
-
-const EXTERNAL: StorageClass = StorageClass::EXTERNAL;
-const STATIC: StorageClass = StorageClass::STATIC;
-const SECTION: StorageClass = StorageClass::SECTION;
-
-/// `IMAGE_REL_*_ADDR32NB` for `machine` (x64's for those without
-/// relocation types here).
-fn addr32nb(machine: Machine) -> u16 {
-    Types::of(machine).map_or(amd64::ADDR32NB, Types::addr32nb)
-}
-
-/// A length-prefixed (Pascal) string, as the `_ST` records hold them.
-fn pascal(out: &mut Vec<u8>, s: &[u8]) {
-    let s = &s[..s.len().min(255)];
-    out.push(u8::try_from(s.len()).unwrap_or(u8::MAX));
-    out.extend_from_slice(s);
-}
-
-/// The descriptors' `.debug$S`: signature 2 (records, no subsections),
-/// `S_OBJNAME_ST` (signature 0, the DLL's name) and `S_COMPILE2_ST` (LINK,
-/// the machine, front end 0.0.0, back end 14.52.37029, "Microsoft (R)
-/// LINK"), not padded.
-fn debug_s(dll: &str, machine: Machine) -> Vec<u8> {
-    let mut out = 2u32.to_le_bytes().to_vec();
-    let mut record = |kind: u16, body: &[u8]| {
-        out.extend_from_slice(&crate::n16(body.len() + 2).to_le_bytes());
-        out.extend_from_slice(&kind.to_le_bytes());
-        out.extend_from_slice(body);
+/// The three descriptor objects of `dll`'s import library, as `lib.exe
+/// /Brepro` makes them (link.exe's are the same): the import descriptor,
+/// the null import descriptor, and the null thunk.
+fn descriptors(dll: &str, machine: Machine) -> Vec<Member> {
+    let descriptors = Descriptors {
+        machine,
+        dll: dll.as_bytes(),
+        stem: descriptors::stem(dll.as_bytes()),
+        tool: Tool::LibExe,
     };
-    let mut b = 0u32.to_le_bytes().to_vec();
-    pascal(&mut b, dll.as_bytes());
-    record(kind::S_OBJNAME_ST, &b);
-    let mut b = LANGUAGE_LINK.to_le_bytes().to_vec();
-    b.extend_from_slice(&link_exe::codeview_cpu(machine).to_le_bytes());
-    for v in [0, 0, 0, link_exe::MAJOR, link_exe::MINOR, link_exe::BUILD] {
-        b.extend_from_slice(&v.to_le_bytes());
-    }
-    pascal(&mut b, b"Microsoft (R) LINK");
-    record(kind::S_COMPILE2_ST, &b);
-    out
-}
-
-/// The library name the descriptors are named for: the DLL's name without
-/// its extension.
-fn stem(dll: &str) -> &str {
-    dll.rsplit_once('.').map_or(dll, |(s, _)| s)
-}
-
-fn descriptor(dll: &str, machine: Machine) -> Member {
-    let lib = stem(dll);
-    let mut o = CoffBuilder::new(machine, dll);
-    let nb = addr32nb(machine);
-    // Relocations to .idata$6 (the name), .idata$4 and .idata$5.
-    o.section(
-        b".idata$2",
-        scn::aligned(4) | scn::DATA,
-        vec![0; 20],
-        vec![(12, 3, nb), (0, 4, nb), (16, 5, nb)],
-    );
-    let mut name = dll.as_bytes().to_vec();
-    name.push(0);
-    if name.len() % 2 == 1 {
-        name.push(0);
-    }
-    o.section(b".idata$6", scn::aligned(2) | scn::DATA, name, Vec::new());
-    let descriptor = format!("__IMPORT_DESCRIPTOR_{lib}").into_bytes();
-    o.symbol(&descriptor, 0, 2, EXTERNAL);
-    o.symbol(b".idata$2", scn::DATA, 2, SECTION);
-    o.symbol(b".idata$6", 0, 3, STATIC);
-    o.symbol(b".idata$4", scn::DATA, 0, SECTION);
-    o.symbol(b".idata$5", scn::DATA, 0, SECTION);
-    o.symbol(b"__NULL_IMPORT_DESCRIPTOR", 0, 0, EXTERNAL);
-    let thunk = format!("\x7f{lib}_NULL_THUNK_DATA").into_bytes();
-    o.symbol(&thunk, 0, 0, EXTERNAL);
-    Member {
-        name: dll.to_owned(),
-        data: o.build(),
-        symbols: vec![descriptor],
-        key: Vec::new(),
-    }
-}
-
-fn null_descriptor(dll: &str, machine: Machine) -> Member {
-    let mut o = CoffBuilder::new(machine, dll);
-    o.section(
-        b".idata$3",
-        scn::aligned(4) | scn::DATA,
-        vec![0; 20],
-        Vec::new(),
-    );
-    o.symbol(b"__NULL_IMPORT_DESCRIPTOR", 0, 2, EXTERNAL);
-    Member {
-        name: dll.to_owned(),
-        data: o.build(),
-        symbols: vec![b"__NULL_IMPORT_DESCRIPTOR".to_vec()],
-        key: Vec::new(),
-    }
-}
-
-fn null_thunk(dll: &str, machine: Machine, is64: bool) -> Member {
-    let lib = stem(dll);
-    let width = if is64 { 8 } else { 4 };
-    let align = if is64 {
-        scn::aligned(8)
-    } else {
-        scn::aligned(4)
-    };
-    let mut o = CoffBuilder::new(machine, dll);
-    o.section(b".idata$5", align | scn::DATA, vec![0; width], Vec::new());
-    o.section(b".idata$4", align | scn::DATA, vec![0; width], Vec::new());
-    let thunk = format!("\x7f{lib}_NULL_THUNK_DATA").into_bytes();
-    o.symbol(&thunk, 0, 2, EXTERNAL);
-    Member {
-        name: dll.to_owned(),
-        data: o.build(),
-        symbols: vec![thunk],
-        key: Vec::new(),
-    }
+    let objects = descriptors.all(Stamp::Brepro);
+    let symbols = descriptors.symbols();
+    objects
+        .into_iter()
+        .zip(symbols)
+        .map(|(data, symbol)| Member {
+            data,
+            symbols: vec![symbol],
+            key: Vec::new(),
+        })
+        .collect()
 }
 
 /// A short import object for `e` (exported by `dll` with ordinal
-/// `e.ordinal` and hint `hint`), by ordinal if `by_ordinal`.
-fn short_import(dll: &str, machine: Machine, e: &Export, hint: u16, by_ordinal: bool) -> Member {
+/// `e.ordinal` and hint `hint`), by ordinal if `by_ordinal`; stamped as
+/// `lib.exe /Brepro` stamps them.
+fn short_import(
+    dll: &str,
+    machine: Machine,
+    e: &Export,
+    hint: u16,
+    by_ordinal: bool,
+) -> Result<Member, Diagnostic> {
     // By ordinal (NONAME, or an ordinal given), or by name: as it is, or
     // undecorated (x86's `_f`, `_f@4`; an undecorated name's match).
     let name_type = if e.noname || by_ordinal {
-        0u16
+        ImportNameType::Ordinal
     } else {
         crate::exports::name_type(e)
     };
-    let ordinal_or_hint = if name_type == 0 {
+    let ordinal_or_hint = if name_type == ImportNameType::Ordinal {
         e.ordinal.unwrap_or(0)
     } else {
         hint
     };
-    // (Code 0, data 1, a constant 2.)
-    let kind: u16 = if e.constant {
-        2
+    let kind = if e.constant {
+        ImportType::Const
     } else if e.data {
-        1
+        ImportType::Data
     } else {
-        0
+        ImportType::Code
     };
     // The symbol programs refer to: the exported name, decorated as the
     // symbol it was found as.
     let symbol = crate::exports::import_symbol(e);
-    let mut names = Vec::new();
-    names.extend_from_slice(symbol.as_bytes());
-    names.push(0);
-    names.extend_from_slice(dll.as_bytes());
-    names.push(0);
-    if let Some(a) = &e.export_as {
-        names.extend_from_slice(a.as_bytes());
-        names.push(0);
-    }
-    let mut data = Vec::with_capacity(20 + names.len());
-    data.extend_from_slice(&0u16.to_le_bytes());
-    data.extend_from_slice(&0xFFFFu16.to_le_bytes());
-    data.extend_from_slice(&0u16.to_le_bytes());
-    data.extend_from_slice(&machine.0.to_le_bytes());
-    data.extend_from_slice(&0u32.to_le_bytes());
-    data.extend_from_slice(&(crate::n32(names.len())).to_le_bytes());
-    data.extend_from_slice(&ordinal_or_hint.to_le_bytes());
-    data.extend_from_slice(&(kind | (name_type << 2)).to_le_bytes());
-    data.extend_from_slice(&names);
-    let mut symbols = vec![[b"__imp_".as_slice(), symbol.as_bytes()].concat()];
-    if !e.data || e.constant {
-        symbols.push(symbol.as_bytes().to_vec());
-    }
-    Member {
-        name: dll.to_owned(),
+    let import = Import {
+        symbol: Cow::Borrowed(symbol.as_bytes()),
+        kind,
+        name_type,
+        ordinal_or_hint,
+        export_name: e.export_as.as_deref().map(|a| Cow::Borrowed(a.as_bytes())),
+    };
+    let data = import
+        .bytes(machine, dll.as_bytes(), Stamp::Brepro)
+        .map_err(|error| {
+            Diagnostic::error(
+                Code::INTERNAL_ERROR,
+                format!("the import of '{symbol}' can't be written: {error}"),
+            )
+        })?;
+    let object = import.object(machine, dll.as_bytes(), 0);
+    let listed = import_symbols(&object, Tool::LibExe, false).symbols;
+    let symbols = listed.into_iter().map(|s| s.name.into_owned()).collect();
+    Ok(Member {
         data,
         symbols,
         key: symbol.into_bytes(),
-    }
-}
-
-/// Sets `member`'s time stamp (at `at`) as link.exe does: the first 4
-/// bytes of the SHA-256 of the member with it 0xFFFFFFFF, little-endian,
-/// with the top two bits set.
-fn stamp(member: &mut [u8], at: usize) {
-    use sha2::Digest;
-    member[at..at + 4].fill(0xFF);
-    let hash = sha2::Sha256::digest(&*member);
-    let s = u32::from_le_bytes([hash[0], hash[1], hash[2], hash[3]]) | 0xC000_0000;
-    member[at..at + 4].copy_from_slice(&s.to_le_bytes());
+    })
 }
 
 /// The import library for `dll`'s `exports` (from
@@ -318,19 +124,11 @@ fn stamp(member: &mut [u8], at: usize) {
 pub fn write(
     dll: &str,
     machine: Machine,
-    is64: bool,
     exports: &[Export],
     hints: &[u16],
     ordinals_given: &turbonop_hash::Set<&str>,
-) -> Result<Vec<u8>, crate::diagnostic::Diagnostic> {
-    let mut members = vec![
-        descriptor(dll, machine),
-        null_descriptor(dll, machine),
-        null_thunk(dll, machine, is64),
-    ];
-    for m in &mut members {
-        stamp(&mut m.data, 4);
-    }
+) -> Result<Vec<u8>, Diagnostic> {
+    let mut members = descriptors(dll, machine);
     let imports: Vec<(&Export, u16)> = exports
         .iter()
         .zip(hints)
@@ -343,140 +141,54 @@ pub fn write(
     // (A SHA-256 each: on every core, for a DLL of many exports.)
     let built = turbonop_par::map(&imports, 256, |&(e, h)| {
         let given = ordinals_given.contains(crate::exports::exported_name(e));
-        let mut m = short_import(dll, machine, e, h, given);
-        stamp(&mut m.data, 8);
-        m
+        short_import(dll, machine, e, h, given)
     });
-    members.extend(built);
-    Ok(archive(members))
-}
-
-fn header(out: &mut Vec<u8>, name: &str, size: usize) {
-    let field = |out: &mut Vec<u8>, s: &str, width: usize| {
-        let b = s.as_bytes();
-        out.extend_from_slice(&b[..b.len().min(width)]);
-        out.extend(std::iter::repeat_n(b' ', width.saturating_sub(b.len())));
-    };
-    field(out, name, header::len(header::NAME));
-    field(out, "-1", header::len(header::DATE));
-    field(out, "", header::len(header::UID));
-    field(out, "", header::len(header::GID));
-    field(out, "0", header::len(header::MODE));
-    field(out, &size.to_string(), header::len(header::SIZE));
-    out.extend_from_slice(header::TERMINATOR_TEXT);
+    for m in built {
+        members.push(m?);
+    }
+    archive(dll, machine, members)
 }
 
 /// A Microsoft archive of `members` (the three descriptors, then the
-/// imports in the exports' order): both linker members, the long names,
-/// then the members, the imports by name.
-fn archive(mut members: Vec<Member>) -> Vec<u8> {
-    for m in &mut members {
-        m.symbols.sort();
-    }
+/// imports in the exports' order), as `lib.exe /Brepro` writes an import
+/// library: the descriptors, then the imports by their names; the index
+/// lists them in the exports' order. LNK1189 past 65,535 members.
+fn archive(dll: &str, machine: Machine, members: Vec<Member>) -> Result<Vec<u8>, Diagnostic> {
     // The members' order in the file: the descriptors, then the imports
     // by their names.
     let mut order: Vec<usize> = (0..members.len()).collect();
     if order.len() > 3 {
         order[3..].sort_by(|&a, &b| members[a].key.cmp(&members[b].key));
     }
-    // Long names (more than 15 bytes) go in `//`, NUL-terminated, each
-    // once.
-    let mut long_names: Vec<u8> = Vec::new();
-    let mut long_at: Vec<(&str, usize)> = Vec::new();
-    let mut names = Vec::with_capacity(members.len());
-    for m in &members {
-        names.push(if m.name.len() <= MAX_SHORT_NAME {
-            format!("{}/", m.name)
-        } else if let Some(&(_, at)) = long_at.iter().find(|(n, _)| *n == m.name) {
-            format!("/{at}")
-        } else {
-            let at = long_names.len();
-            long_at.push((&m.name, at));
-            long_names.extend_from_slice(m.name.as_bytes());
-            long_names.push(0);
-            format!("/{at}")
+    let mut listed = vec![0u32; members.len()];
+    for (at, &i) in order.iter().enumerate() {
+        listed[i] = crate::n32(at);
+    }
+    let mut symbols = Vec::with_capacity(members.len());
+    let mut data: Vec<Option<Vec<u8>>> = Vec::with_capacity(members.len());
+    for m in members {
+        symbols.push(MemberSymbols {
+            symbols: m.symbols.into_iter().map(MemberSymbol::defined).collect(),
+            ec_symbols: Vec::new(),
         });
+        data.push(Some(m.data));
     }
-    let symbol_count: usize = members.iter().map(|m| m.symbols.len()).sum();
-    let string_bytes: usize = members
-        .iter()
-        .flat_map(|m| &m.symbols)
-        .map(|s| s.len() + 1)
-        .sum();
-    let first_size = 4 + 4 * symbol_count + string_bytes;
-    let second_size = 4 + 4 * members.len() + 4 + 2 * symbol_count + string_bytes;
-    let pad = |n: usize| n + (n & 1);
-    let mut at = MAGIC.len() + HEADER_LEN + pad(first_size) + HEADER_LEN + pad(second_size);
-    if !long_names.is_empty() {
-        at += HEADER_LEN + pad(long_names.len());
-    }
-    let mut offsets = vec![0u32; members.len()];
-    for &i in &order {
-        offsets[i] = crate::n32(at);
-        at += HEADER_LEN + pad(members[i].data.len());
-    }
-
-    let mut out = Vec::with_capacity(at);
-    out.extend_from_slice(MAGIC);
-    // The first linker member: big-endian offsets, the symbols in the
-    // members' first order (the exports').
-    header(&mut out, "/", first_size);
-    out.extend_from_slice(&(crate::n32(symbol_count)).to_be_bytes());
-    for (m, &o) in members.iter().zip(&offsets) {
-        for _ in &m.symbols {
-            out.extend_from_slice(&o.to_be_bytes());
-        }
-    }
-    for s in members.iter().flat_map(|m| &m.symbols) {
-        out.extend_from_slice(s);
-        out.push(0);
-    }
-    if first_size % 2 == 1 {
-        out.push(b'\n');
-    }
-    // The second: little-endian, the members by number (in their first
-    // order too, not the file's), the symbols sorted.
-    header(&mut out, "/", second_size);
-    out.extend_from_slice(&(crate::n32(members.len())).to_le_bytes());
-    for o in &offsets {
-        out.extend_from_slice(&o.to_le_bytes());
-    }
-    out.extend_from_slice(&(crate::n32(symbol_count)).to_le_bytes());
-    let mut sorted: Vec<(&[u8], u16)> = members
-        .iter()
-        .enumerate()
-        .flat_map(|(i, m)| {
-            let n = crate::n16(i + 1);
-            m.symbols.iter().map(move |s| (s.as_slice(), n))
+    let library = Members {
+        dll: dll.as_bytes().to_vec(),
+        data: order.iter().filter_map(|&i| data[i].take()).collect(),
+        listed,
+        holes: Vec::new(),
+        machine,
+    };
+    library
+        .write_with_symbols(symbols, Style::LibExeBrepro, Tool::LibExe)
+        .map_err(|e| match e {
+            WriteError::TooManyMembers { .. } => crate::exports::too_many(),
+            e => Diagnostic::error(
+                Code::IMAGE_TOO_LARGE,
+                format!("the import library can't be written: {e}"),
+            ),
         })
-        .collect();
-    sorted.sort();
-    for (_, i) in &sorted {
-        out.extend_from_slice(&i.to_le_bytes());
-    }
-    for (s, _) in &sorted {
-        out.extend_from_slice(s);
-        out.push(0);
-    }
-    if second_size % 2 == 1 {
-        out.push(b'\n');
-    }
-    if !long_names.is_empty() {
-        header(&mut out, "//", long_names.len());
-        out.extend_from_slice(&long_names);
-        if long_names.len() % 2 == 1 {
-            out.push(b'\n');
-        }
-    }
-    for &i in &order {
-        let m = &members[i];
-        header(&mut out, &names[i], m.data.len());
-        out.extend_from_slice(&m.data);
-        if m.data.len() % 2 == 1 {
-            out.push(b'\n');
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -494,7 +206,6 @@ mod tests {
             write(
                 "a.dll",
                 Machine::AMD64,
-                true,
                 &exports[..n],
                 &vec![0; n],
                 &turbonop_hash::Set::default(),
@@ -515,7 +226,6 @@ mod tests {
         let lib = write(
             "a_long_library_name.dll",
             Machine::AMD64,
-            true,
             &[f, d, p],
             &[0, 1, 2],
             &turbonop_hash::Set::default(),

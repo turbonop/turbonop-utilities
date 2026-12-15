@@ -30,7 +30,6 @@ pub(crate) fn write_export_files(
         implib::write(
             &t.dll_name,
             machine.coff(),
-            machine.is_64(),
             &t.directory.exports,
             &hints,
             &ordinals_given(c),

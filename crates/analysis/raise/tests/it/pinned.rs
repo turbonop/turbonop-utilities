@@ -335,3 +335,113 @@ fn tier_b_leaves_free_what_tier_c_does() {
         );
     }
 }
+
+/// Tables that would grow a pinned piece of data (an x64 record whose
+/// epilogs moved, FH4's IP-to-state maps, an ARM64 record re-expressed
+/// from packed unwind data) are written in the overflow section instead,
+/// in tiers B and C, where it can be: no function is kept in order for
+/// them, the image's every unwind record decodes, and the image raises
+/// again to itself; without the overflow section they keep their
+/// functions in order, as before.
+#[test]
+fn grown_tables_overflow() {
+    use turbonop_core::Rva;
+    use turbonop_pe_image::ImageFile;
+    use turbonop_pe_image::exception::{Arm64Unwind, RuntimeFunction, X64Unwind};
+    use turbonop_raise::function::KeepReason;
+    let mut kept_without = 0;
+    for &(image, pdb) in IMAGES {
+        let data = read(image);
+        let pdb_data = read(pdb);
+        let parsed = turbonop_pdb::Pdb::parse(&pdb_data).unwrap();
+        let debug = pe::Debug::read(&parsed).unwrap();
+        for (tier, debug) in [("B", Some(&debug)), ("C", None)] {
+            let mut inference = pe::infer(&data, debug).unwrap();
+            let modules = match debug {
+                Some(_) => pe::read_modules(&parsed).unwrap(),
+                None => Vec::new(),
+            };
+            let (functions, _) =
+                pe::raise_for_moving(&data, &mut inference, &modules, Trust::Certain)
+                    .unwrap_or_else(|e| panic!("{image} {tier}: {e}"));
+            let original = functions.lower_original().unwrap();
+            let fm = &functions.functions;
+            let placements = fm.placements().unwrap();
+            for seed in [1u64, 2] {
+                let orders: Vec<Vec<usize>> = fm
+                    .functions
+                    .iter()
+                    .zip(&placements)
+                    .enumerate()
+                    .map(|(k, (f, p))| {
+                        shuffle_placed(f, p, seed.wrapping_mul(0x9E37_79B9) ^ k as u64)
+                    })
+                    .collect();
+                let what = format!("{image} {tier}, seed {seed}");
+                let lowered = functions
+                    .lower_pinned(&orders, &original, true)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert!(
+                    !lowered
+                        .functions
+                        .lowered
+                        .kept
+                        .iter()
+                        .any(|k| k.reason == KeepReason::Pinned),
+                    "{what}: a function kept for a table that would grow"
+                );
+                let bytes = &lowered.image.image;
+                let file = ImageFile::parse(bytes).unwrap();
+                for e in file.runtime_functions() {
+                    match e.function {
+                        RuntimeFunction::X64 { unwind, .. } => {
+                            let head = file.bytes_at_rva(Rva(unwind.0), 4).unwrap();
+                            // (The header, the codes, and what follows
+                            // them: a chained function's 12 bytes, a
+                            // handler's 4.)
+                            let tail = match head[0] >> 3 {
+                                f if f & 4 != 0 => 12,
+                                f if f & 3 != 0 => 4,
+                                _ => 0,
+                            };
+                            let size = 4 + u32::from(head[2]).div_ceil(2) * 4 + tail;
+                            let record = file.bytes_at_rva(Rva(unwind.0), size).unwrap();
+                            X64Unwind::decode(record)
+                                .unwrap_or_else(|e| panic!("{what}: at {unwind:?}: {e:?}"));
+                        }
+                        RuntimeFunction::Arm { unwind, .. } if unwind & 3 == 0 => {
+                            // (As much as its section holds, up to 4 KB.)
+                            let full = (1..=1024)
+                                .rev()
+                                .find_map(|n| file.bytes_at_rva(Rva(unwind), 4 * n).ok())
+                                .unwrap_or_else(|| panic!("{what}: a record at {unwind:#x}"));
+                            let size = Arm64Unwind::size(full)
+                                .unwrap_or_else(|| panic!("{what}: a record at {unwind:#x}"));
+                            Arm64Unwind::decode(&full[..size])
+                                .unwrap_or_else(|e| panic!("{what}: at {unwind:#x}: {e:?}"));
+                        }
+                        RuntimeFunction::Arm { .. } => {}
+                    }
+                }
+                assert!(
+                    again(bytes, None, &what) == *bytes,
+                    "{what}: raised again, lowered differently"
+                );
+                let without = functions
+                    .lower_pinned(&orders, &original, false)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                kept_without += without
+                    .functions
+                    .lowered
+                    .kept
+                    .iter()
+                    .filter(|k| k.reason == KeepReason::Pinned)
+                    .count();
+            }
+        }
+    }
+    assert!(
+        kept_without > 0,
+        "no table would have grown pinned data: the test tests nothing"
+    );
+}

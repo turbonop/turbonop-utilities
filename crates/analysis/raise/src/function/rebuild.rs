@@ -45,6 +45,10 @@ use super::{Function, FunctionModule, Placement, Unwind};
 use crate::error::LowerError;
 use crate::module::{Contents, Definition, Module, Section, SectionFormat};
 
+/// The name of the section a module lowered with tables overflowing
+/// ([`FunctionModule::lower_with_metadata_overflowing`]) gains for them.
+pub const OVERFLOW_TABLES: &[u8] = b".xdata";
+
 /// A function kept in its original order, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Kept {
@@ -76,7 +80,11 @@ pub enum KeepReason {
     /// function, and the unwinder takes a jump out of a function as an
     /// epilog's.
     LeavesFunction,
-    /// Chained unwind information: a function in parts (step 8.5b).
+    /// x64 chained unwind information whose chain ends in a record that
+    /// names an exception handler whose tables may describe the
+    /// function's code by its place (C++'s, a scope table with a range
+    /// bound inside it, a handler not known), or whose links can't be
+    /// followed.
     Chained,
     /// A procedure over several functions: the padding between them has
     /// less room than it had, a function that didn't move changed length,
@@ -119,7 +127,9 @@ impl fmt::Display for KeepReason {
             KeepReason::LeavesFunction => {
                 f.write_str("a jump added at its end would leave the function")
             }
-            KeepReason::Chained => f.write_str("chained unwind information"),
+            KeepReason::Chained => {
+                f.write_str("chained unwind information whose handler's tables name its code")
+            }
             KeepReason::Padding => f.write_str(
                 "its procedure covers several functions, and the bytes between or after them \
                  don't fit",
@@ -285,21 +295,6 @@ impl Layouts {
 }
 
 /// A section's data, if it is data.
-/// Whether `function`'s x64 unwind information chains to another's.
-fn chained_x64(module: &Module<'_>, function: &Function) -> bool {
-    let Some(info) = function.unwind.as_ref().and_then(|u| u.information) else {
-        return false;
-    };
-    let Some(data) = data_of(module, info.section) else {
-        return false;
-    };
-    // (The flags are the first byte's high five bits, `UNW_FLAG_CHAININFO`
-    // 4; no reference reaches that byte.)
-    data.bytes
-        .get(info.start as usize)
-        .is_some_and(|&b| (b >> 3) & 4 != 0)
-}
-
 fn data_of<'a>(module: &'a Module<'_>, section: SectionId) -> Option<&'a Data<AnyField>> {
     match &module.sections.get(section.0 as usize)?.contents {
         Contents::Data(d) => Some(d),
@@ -488,6 +483,25 @@ impl<'data> FunctionModule<'data> {
     /// [`LowerError`]: as [`lower`](Self::lower), for what isn't a moved
     /// function's.
     pub fn lower_with_metadata(&self, orders: &[Vec<usize>]) -> Result<Lowered<'data>, LowerError> {
+        self.lower_with_metadata_overflowing(orders, false)
+    }
+
+    /// [`lower_with_metadata`](Self::lower_with_metadata), and, where
+    /// `overflow`, a table that would grow a section that keeps its size
+    /// (an image's pinned piece, [`PieceFormat::pinned`](crate::pe::PieceFormat::pinned))
+    /// written anew in a section of its own instead
+    /// ([`OVERFLOW_TABLES`]: a data section the lowered module gains after
+    /// its others, made the first time), what refers to it pointed there,
+    /// rather than its function kept in order ([`KeepReason::Pinned`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`lower_with_metadata`](Self::lower_with_metadata).
+    pub fn lower_with_metadata_overflowing(
+        &self,
+        orders: &[Vec<usize>],
+        overflow: bool,
+    ) -> Result<Lowered<'data>, LowerError> {
         let mut orders: Vec<Vec<usize>> = self
             .functions
             .iter()
@@ -505,31 +519,19 @@ impl<'data> FunctionModule<'data> {
             .collect();
         let old = Layouts::of(&self.module, &code)?;
         let mut kept = Vec::new();
-        // Functions with chained x64 unwind information are kept before
-        // lowering, not after a pass that finds them: each pass lowers
-        // the whole module.
-        if self.machine() == Machine::AMD64 {
-            for (f, function) in self.functions.iter().enumerate() {
-                if !is_identity(&orders[f]) && chained_x64(&self.module, function) {
-                    orders[f] = function.identity();
-                    kept.push(Kept {
-                        function: f,
-                        reason: KeepReason::Chained,
-                    });
-                }
-            }
-        }
         loop {
             let mut keep: Vec<(usize, KeepReason)> = Vec::new();
             let lc = self.lower_code(&orders, true);
             match lc {
-                Ok(mut lowered) => match self.rebuild_metadata(&old, &orders, &mut lowered) {
-                    Ok(()) => {
-                        lowered.kept = kept;
-                        return Ok(lowered);
+                Ok(mut lowered) => {
+                    match self.rebuild_metadata(&old, &orders, &mut lowered, overflow) {
+                        Ok(()) => {
+                            lowered.kept = kept;
+                            return Ok(lowered);
+                        }
+                        Err(failures) => keep = failures,
                     }
-                    Err(failures) => keep = failures,
-                },
+                }
                 Err(LowerError::Assemble { section, error }) => {
                     for (f, function) in self.functions.iter().enumerate() {
                         if function.section == section && !is_identity(&orders[f]) {
@@ -670,6 +672,7 @@ impl<'data> FunctionModule<'data> {
         old: &Layouts,
         orders: &[Vec<usize>],
         lowered: &mut Lowered<'data>,
+        overflow: bool,
     ) -> Result<(), Vec<(usize, KeepReason)>> {
         let moved: Vec<usize> = (0..self.functions.len())
             .filter(|&f| !is_identity(&orders[f]))
@@ -770,6 +773,8 @@ impl<'data> FunctionModule<'data> {
             fh3: BTreeMap::new(),
             fh4_users: BTreeMap::new(),
             new_records: Vec::new(),
+            overflow,
+            overflow_tables: None,
         };
         let module = &mut lowered.module;
         // Who uses each FH4 FuncInfo, to find shared ones.
@@ -1017,6 +1022,12 @@ struct Rebuild<'a, 'data> {
     /// object's new `.xdata` section after its others. Each: the function,
     /// the record, and its `.pdata` entry's place.
     new_records: Vec<(usize, Vec<u8>, SectionId, u32)>,
+    /// Whether a table that would grow a section that keeps its size goes
+    /// to [`OVERFLOW_TABLES`] instead.
+    overflow: bool,
+    /// That section in the lowered module, and the symbol at its start,
+    /// once made.
+    overflow_tables: Option<(SectionId, SymbolId)>,
 }
 
 impl Rebuild<'_, '_> {
@@ -1030,6 +1041,74 @@ impl Rebuild<'_, '_> {
 
     fn is_moved(&self, f: usize) -> bool {
         self.maps.get(f).is_some_and(Option::is_some)
+    }
+
+    /// Where a table that would grow `section` goes: `None` if `section`
+    /// may grow; else, where overflowing is allowed, the overflow section
+    /// ([`OVERFLOW_TABLES`], made the first time) and the symbol at its
+    /// start.
+    fn grown_elsewhere(
+        &mut self,
+        module: &mut Module<'_>,
+        section: SectionId,
+    ) -> Result<Option<(SectionId, SymbolId)>, KeepReason> {
+        if !keeps_size(module, section) {
+            return Ok(None);
+        }
+        self.overflow_section(module).map(Some)
+    }
+
+    /// The overflow section ([`OVERFLOW_TABLES`]) and the symbol at its
+    /// start, made the first time; [`KeepReason::Pinned`] where
+    /// overflowing isn't allowed.
+    fn overflow_section(
+        &mut self,
+        module: &mut Module<'_>,
+    ) -> Result<(SectionId, SymbolId), KeepReason> {
+        use turbonop_coff::section_characteristics as scn;
+        if !self.overflow {
+            return Err(KeepReason::Pinned);
+        }
+        if let Some(t) = self.overflow_tables {
+            return Ok(t);
+        }
+        let id = SectionId(u32::try_from(module.sections.len()).map_err(|_| KeepReason::Pinned)?);
+        let symbol = SymbolId(u32::try_from(module.symbols.len()).map_err(|_| KeepReason::Pinned)?);
+        let label = module.label();
+        module.sections.push(Section {
+            name: alloc::borrow::Cow::Borrowed(OVERFLOW_TABLES),
+            kind: crate::module::SectionKind::Unwind,
+            alignment: 4,
+            flags: u64::from(scn::CNT_INITIALIZED_DATA | scn::MEM_READ),
+            contents: Contents::Data(Data {
+                bytes: Vec::new(),
+                references: Vec::new(),
+                labels: vec![(label, 0)],
+            }),
+            format: SectionFormat::New,
+        });
+        module.symbols.push(crate::module::Symbol {
+            name: alloc::borrow::Cow::Borrowed(b""),
+            binding: crate::module::Binding::Local,
+            definition: Definition::Label { section: id, label },
+            format: crate::module::SymbolFormat::New,
+        });
+        self.overflow_tables = Some((id, symbol));
+        Ok((id, symbol))
+    }
+
+    /// `place` (an `.xdata` section, a symbol in it, and the symbol's
+    /// offset) to append a record to; where that section keeps its size,
+    /// the overflow section's start instead.
+    fn record_place(
+        &mut self,
+        module: &mut Module<'_>,
+        place: (SectionId, SymbolId, u32),
+    ) -> Result<(SectionId, SymbolId, u32), KeepReason> {
+        Ok(match self.grown_elsewhere(module, place.0)? {
+            Some((section, symbol)) => (section, symbol, 0),
+            None => place,
+        })
     }
 
     /// The handler a function's unwind information names, and the place
@@ -1156,12 +1235,17 @@ impl Rebuild<'_, '_> {
             .ok_or(KeepReason::Unwind(UnwindDataError::Truncated))?;
         let size = X64Unwind::size(bytes).ok_or(KeepReason::Unwind(UnwindDataError::Truncated))?;
         let head = X64Unwind::decode(&bytes[..size]).map_err(KeepReason::Unwind)?;
-        let has_handler = match head.tail {
-            X64UnwindTail::Chained(_) => return Err(KeepReason::Chained),
-            X64UnwindTail::Handler { .. } => true,
-            X64UnwindTail::None => false,
+        // (What follows the codes: a handler's RVA, or the function the
+        // record chains to.)
+        let tail = match head.tail {
+            X64UnwindTail::Chained(_) => {
+                self.chain_allows_moving(f, info, size)?;
+                12
+            }
+            X64UnwindTail::Handler { .. } => 4,
+            X64UnwindTail::None => 0,
         };
-        let prefix_len = size - if has_handler { 4 } else { 0 };
+        let prefix_len = size - tail;
         if !prolog_kept(map, u32::from(head.prolog_size)) {
             return Err(KeepReason::Prolog);
         }
@@ -1179,7 +1263,7 @@ impl Rebuild<'_, '_> {
             loop {
                 out.clear();
                 h.encode(&mut out).map_err(KeepReason::Unwind)?;
-                out.truncate(out.len() - if has_handler { 4 } else { 0 });
+                out.truncate(out.len() - tail);
                 if out.len() >= prefix_len {
                     break;
                 }
@@ -1251,7 +1335,10 @@ impl Rebuild<'_, '_> {
                 // (Into the module's non-COMDAT `.xdata` now, as its
                 // object's link does; else later, as a new section's.)
                 return match self.image_xdata_for(section, p.module, module, false) {
-                    Some(place) => point_at_record(module, place, &out, pdata.section, pdata.start),
+                    Some(place) => {
+                        let place = self.record_place(module, place)?;
+                        point_at_record(module, place, &out, pdata.section, pdata.start)
+                    }
                     None => {
                         self.new_records.push((f, out, pdata.section, pdata.start));
                         Ok(())
@@ -1288,6 +1375,107 @@ impl Rebuild<'_, '_> {
         x.encode(&mut out).map_err(KeepReason::Unwind)?;
         out.truncate(out.len() - if has_handler { 4 } else { 0 });
         self.write_record(f, unwind, prefix_len, Some(out), module)
+    }
+
+    /// Whether function `f`, whose x64 record `info` (`size` bytes) is
+    /// chained, may have its blocks reordered: [`KeepReason::Chained`]
+    /// unless the record its chain ends in (followed through the module's
+    /// references, at most 32 links) names no exception handler, names
+    /// `__GSHandlerCheck` (whose data names no code), or names a scope
+    /// table none of whose ranges begins or ends inside `f`'s code. A
+    /// fragment's exception handler is the one its chain ends in, whose
+    /// tables describe the parent's code; a range that the fragment holds
+    /// whole holds it whole in any order, a range bound inside it
+    /// doesn't.
+    fn chain_allows_moving(
+        &self,
+        f: usize,
+        info: crate::function::DataRange,
+        size: usize,
+    ) -> Result<(), KeepReason> {
+        let chained = KeepReason::Chained;
+        let (mut section, mut field) = (info.section, info.start + size as u32 - 4);
+        for _ in 0..32 {
+            let d = data_of(self.old_module, section).ok_or(chained.clone())?;
+            let r = reference_at(d, field).ok_or(chained.clone())?;
+            let (s, at) = self
+                .old
+                .place(self.old_module, &r.reference)
+                .ok_or(chained.clone())?;
+            let record = self
+                .bytes
+                .get(&s.0)
+                .and_then(|b| b.get(at as usize..))
+                .ok_or(chained.clone())?;
+            let size = X64Unwind::size(record).ok_or(chained.clone())? as u32;
+            let flags = record[0] >> 3;
+            // (`UNW_FLAG_CHAININFO` 4; `EHANDLER` 1, `UHANDLER` 2.)
+            if flags & 4 != 0 {
+                (section, field) = (s, at + size - 4);
+                continue;
+            }
+            if flags & 3 == 0 {
+                return Ok(());
+            }
+            // The handler, by its name.
+            let d = data_of(self.old_module, s).ok_or(chained.clone())?;
+            let handler = reference_at(d, at + size - 4).ok_or(chained.clone())?;
+            let Referent::Symbol(h) = handler.reference.referent else {
+                return Err(chained);
+            };
+            let name = self
+                .old_module
+                .symbols
+                .get(h.0 as usize)
+                .map(|s| &s.name[..])
+                .unwrap_or_default();
+            return match handler_kind(name) {
+                Some(HandlerKind::Plain) => Ok(()),
+                Some(HandlerKind::Scopes) => self.scopes_bound_outside(f, s, at + size),
+                _ => Err(chained),
+            };
+        }
+        Err(chained)
+    }
+
+    /// Whether every range of the scope table at `table` in `section`
+    /// begins and ends outside function `f`'s code (or at its ends); else
+    /// [`KeepReason::Chained`].
+    fn scopes_bound_outside(
+        &self,
+        f: usize,
+        section: SectionId,
+        table: u32,
+    ) -> Result<(), KeepReason> {
+        let chained = KeepReason::Chained;
+        let span = self
+            .spans
+            .get(f)
+            .copied()
+            .flatten()
+            .ok_or(chained.clone())?;
+        let code = self.functions[f].section;
+        let bytes = self
+            .bytes
+            .get(&section.0)
+            .and_then(|b| b.get(table as usize..))
+            .ok_or(chained.clone())?;
+        let scopes = ScopeTable::decode(bytes).map_err(|_| chained.clone())?;
+        let d = data_of(self.old_module, section).ok_or(chained.clone())?;
+        for i in 0..scopes.scopes.len() {
+            for field in [0, 4] {
+                let at = table + 4 + 16 * i as u32 + field;
+                let r = reference_at(d, at).ok_or(chained.clone())?;
+                let (s, o) = self
+                    .old
+                    .place(self.old_module, &r.reference)
+                    .ok_or(chained.clone())?;
+                if s == code && span.old_start < o && o < span.old_start + span.old_len {
+                    return Err(chained);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// An ARM64 record's epilogs' new starts.
@@ -1342,10 +1530,16 @@ impl Rebuild<'_, '_> {
                 SectionFormat::Pe(p) => p.module,
                 _ => None,
             };
-            let written = self
-                .image_xdata_for(section, owner, module, true)
-                .ok_or(KeepReason::NoSymbol)
-                .and_then(|place| point_at_record(module, place, &out, pdata, at));
+            // (No `.xdata` piece to put it after, in tier C, which knows
+            // no modules: the overflow section, where it may be.)
+            let place = match self.image_xdata_for(section, owner, module, true) {
+                Some(place) => self.record_place(module, place),
+                None => self
+                    .overflow_section(module)
+                    .map(|(s, symbol)| (s, symbol, 0))
+                    .map_err(|_| KeepReason::NoSymbol),
+            };
+            let written = place.and_then(|place| point_at_record(module, place, &out, pdata, at));
             if let Err(reason) = written {
                 self.failures.push((f, reason));
             }
@@ -1482,14 +1676,14 @@ impl Rebuild<'_, '_> {
             .count()
             > 1;
         let grows = bytes.len() != old_len || shared;
-        if grows && keeps_size(module, info.section) {
-            return Err(KeepReason::Pinned);
-        }
-        let d = data_mut(module, info.section).ok_or(KeepReason::Pdata)?;
         if !grows {
+            let d = data_mut(module, info.section).ok_or(KeepReason::Pdata)?;
             splice(d, info.start, &bytes, references);
             return Ok(());
         }
+        let elsewhere = self.grown_elsewhere(module, info.section)?;
+        let d =
+            data_mut(module, elsewhere.map_or(info.section, |e| e.0)).ok_or(KeepReason::Pdata)?;
         let at = append(d, &bytes, references);
         // The entry's reference to the record, pointed at its copy.
         let field = unwind.entry.start
@@ -1504,6 +1698,11 @@ impl Rebuild<'_, '_> {
             .iter_mut()
             .find(|r| r.offset == field)
             .ok_or(KeepReason::Pdata)?;
+        if let Some((_, symbol)) = elsewhere {
+            r.reference.referent = Referent::Symbol(symbol);
+            r.reference.addend = i64::from(at);
+            return Ok(());
+        }
         let Referent::Symbol(s) = r.reference.referent else {
             return Err(KeepReason::NoSymbol);
         };
@@ -1627,7 +1826,7 @@ impl Rebuild<'_, '_> {
 
     /// Function `f`'s FH4 tables: its IP-to-state map rebuilt over its new
     /// code, and its catch handlers' continuations moved.
-    fn fh4(&self, f: usize, module: &mut Module<'_>) -> Result<(), KeepReason> {
+    fn fh4(&mut self, f: usize, module: &mut Module<'_>) -> Result<(), KeepReason> {
         let map = self.maps[f].as_ref().ok_or(KeepReason::Outside)?;
         let (_, place) = self
             .func_info(&self.functions[f])
@@ -1733,7 +1932,7 @@ impl Rebuild<'_, '_> {
     /// Appends `bytes` (with `references`) to section `section`, and
     /// points the reference `field` bytes past `from` at them.
     fn append_and_point(
-        &self,
+        &mut self,
         module: &mut Module<'_>,
         section: u32,
         bytes: &[u8],
@@ -1741,10 +1940,9 @@ impl Rebuild<'_, '_> {
         from: (u32, u32),
         field: u32,
     ) -> Result<(), KeepReason> {
-        if keeps_size(module, SectionId(section)) {
-            return Err(KeepReason::Pinned);
-        }
-        let d = data_mut(module, SectionId(section)).ok_or(KeepReason::NoSymbol)?;
+        let elsewhere = self.grown_elsewhere(module, SectionId(section))?;
+        let d = data_mut(module, elsewhere.map_or(SectionId(section), |e| e.0))
+            .ok_or(KeepReason::NoSymbol)?;
         let at = append(d, bytes, references);
         let f = data_mut(module, SectionId(from.0)).ok_or(KeepReason::NoSymbol)?;
         let r = f
@@ -1752,6 +1950,11 @@ impl Rebuild<'_, '_> {
             .iter_mut()
             .find(|r| r.offset == from.1 + field)
             .ok_or(KeepReason::NoSymbol)?;
+        if let Some((_, symbol)) = elsewhere {
+            r.reference.referent = Referent::Symbol(symbol);
+            r.reference.addend = i64::from(at);
+            return Ok(());
+        }
         let Referent::Symbol(s) = r.reference.referent else {
             return Err(KeepReason::NoSymbol);
         };
@@ -1789,7 +1992,7 @@ impl Rebuild<'_, '_> {
     }
 
     fn fh3_table(
-        &self,
+        &mut self,
         place: (u32, u32),
         related: &mut BTreeSet<usize>,
         module: &mut Module<'_>,

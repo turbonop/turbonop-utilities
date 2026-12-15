@@ -25,7 +25,7 @@ pub struct Coff<'data> {
     /// header; the section count is `sections.len()`).
     file_header: FileHeader,
     /// A `/bigobj` object: 20-byte symbol records.
-    big: bool,
+    bigobj: bool,
     sections: &'data [SectionHeader],
     strings: StringTable<'data>,
 }
@@ -34,20 +34,20 @@ impl<'data> Coff<'data> {
     /// The parts of the file `data` whose file header is `file_header` (a
     /// `/bigobj` object's: its header's equivalent fields), with
     /// `section_count` section headers at `sections_offset`, and symbol
-    /// records of 20 bytes if `big`, else 18. The string table is located
+    /// records of 20 bytes if `bigobj`, else 18. The string table is located
     /// after the symbol table; a missing one is empty.
     pub fn new(
         data: &'data [u8],
         file_header: FileHeader,
         sections_offset: u64,
         section_count: u64,
-        big: bool,
+        bigobj: bool,
     ) -> Result<Self> {
         let sections = read_slice_at(data, sections_offset, section_count)?;
         let mut coff = Self {
             data,
             file_header,
-            big,
+            bigobj,
             sections,
             strings: StringTable::default(),
         };
@@ -70,7 +70,7 @@ impl<'data> Coff<'data> {
     }
 
     fn record_size(&self) -> u64 {
-        if self.big {
+        if self.bigobj {
             BIGOBJ_SYMBOL_SIZE as u64
         } else {
             SYMBOL_SIZE as u64
@@ -100,7 +100,7 @@ impl<'data> Coff<'data> {
     /// Whether this is a `/bigobj` object (`ANON_OBJECT_HEADER_BIGOBJ`).
     #[inline]
     pub fn is_bigobj(&self) -> bool {
-        self.big
+        self.bigobj
     }
 
     /// The section table.
@@ -124,13 +124,17 @@ impl<'data> Coff<'data> {
             [b'/', rest @ ..] => decode_decimal_offset(rest),
             _ => None,
         };
-        offset.and_then(|o| self.strings.get(o)).unwrap_or(raw)
+        offset
+            .and_then(|offset| self.strings.get(offset))
+            .unwrap_or(raw)
     }
 
     /// The section named `name` (its long name resolved), the first if
     /// several are.
     pub fn section_by_name(&self, name: &[u8]) -> Option<&'data SectionHeader> {
-        self.sections.iter().find(|s| self.section_name(s) == name)
+        self.sections
+            .iter()
+            .find(|section| self.section_name(section) == name)
     }
 
     /// A section's raw data: empty for uninitialized data
@@ -154,7 +158,7 @@ impl<'data> Coff<'data> {
             self.data,
             u64::from(offset),
             u64::from(self.file_header.number_of_symbols.get()),
-            self.big,
+            self.bigobj,
         )
         .map(Some)
     }
@@ -188,9 +192,10 @@ fn decode_decimal_offset(digits: &[u8]) -> Option<u32> {
     if digits.is_empty() {
         return None;
     }
-    digits.iter().try_fold(0u32, |acc, &d| {
-        d.is_ascii_digit()
-            .then(|| acc.checked_mul(10)?.checked_add(u32::from(d - b'0')))?
+    digits.iter().try_fold(0u32, |offset, &digit| {
+        digit
+            .is_ascii_digit()
+            .then(|| offset.checked_mul(10)?.checked_add(u32::from(digit - b'0')))?
     })
 }
 
@@ -200,16 +205,16 @@ fn decode_base64_offset(digits: &[u8]) -> Option<u32> {
     if digits.is_empty() {
         return None;
     }
-    digits.iter().try_fold(0u32, |acc, &d| {
-        let value = match d {
-            b'A'..=b'Z' => d - b'A',
-            b'a'..=b'z' => d - b'a' + 26,
-            b'0'..=b'9' => d - b'0' + 52,
+    digits.iter().try_fold(0u32, |offset, &digit| {
+        let value = match digit {
+            b'A'..=b'Z' => digit - b'A',
+            b'a'..=b'z' => digit - b'a' + 26,
+            b'0'..=b'9' => digit - b'0' + 52,
             b'+' => 62,
             b'/' => 63,
             _ => return None,
         };
-        acc.checked_mul(64)?.checked_add(u32::from(value))
+        offset.checked_mul(64)?.checked_add(u32::from(value))
     })
 }
 

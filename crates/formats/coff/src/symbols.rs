@@ -83,8 +83,9 @@ pub struct CoffSymbol<'data> {
     pub kind: u16,
     pub storage_class: StorageClass,
     /// The auxiliary records, each the size of a symbol record.
-    aux: &'data [u8],
-    stride: usize,
+    auxiliary: &'data [u8],
+    /// The size of a record: [`SYMBOL_SIZE`] or [`BIGOBJ_SYMBOL_SIZE`].
+    record_size: usize,
 }
 
 /// A section definition's auxiliary record (`IMAGE_AUX_SYMBOL.Section`).
@@ -105,12 +106,12 @@ pub struct SectionDefinition {
 impl<'data> CoffSymbol<'data> {
     /// The number of auxiliary records.
     pub fn aux_count(&self) -> usize {
-        self.aux.len() / self.stride
+        self.auxiliary.len() / self.record_size
     }
 
     /// The auxiliary records' bytes, one record each.
     pub fn aux(&self) -> impl Iterator<Item = &'data [u8]> + 'data {
-        self.aux.chunks_exact(self.stride)
+        self.auxiliary.chunks_exact(self.record_size)
     }
 
     /// The section definition, if this is a section's symbol (static, value
@@ -119,9 +120,11 @@ impl<'data> CoffSymbol<'data> {
         if self.storage_class != StorageClass::STATIC || self.value != 0 || self.section <= 0 {
             return None;
         }
-        let a = self.aux().next()?;
-        let u16_at = |o: usize| u16::from_le_bytes([a[o], a[o + 1]]);
-        let u32_at = |o: usize| u32::from_le_bytes([a[o], a[o + 1], a[o + 2], a[o + 3]]);
+        let record = self.aux().next()?;
+        let u16_at = |at: usize| u16::from_le_bytes([record[at], record[at + 1]]);
+        let u32_at = |at: usize| {
+            u32::from_le_bytes([record[at], record[at + 1], record[at + 2], record[at + 3]])
+        };
         // (The fields are where a big-obj record has them, the same as a
         // regular record's but for `HighNumber`, a big-obj record's alone:
         // a regular one's bytes there are unused.)
@@ -131,12 +134,12 @@ impl<'data> CoffSymbol<'data> {
             line_numbers: u16_at(offset_of!(SectionAuxiliary, number_of_linenumbers)),
             checksum: u32_at(offset_of!(SectionAuxiliary, checksum)),
             number: u32::from(u16_at(offset_of!(SectionAuxiliary, number)))
-                | if self.stride == BIGOBJ_SYMBOL_SIZE {
+                | if self.record_size == BIGOBJ_SYMBOL_SIZE {
                     u32::from(u16_at(offset_of!(SectionAuxiliary, high_number))) << 16
                 } else {
                     0
                 },
-            selection: ComdatSelection(a[offset_of!(SectionAuxiliary, selection)]),
+            selection: ComdatSelection(record[offset_of!(SectionAuxiliary, selection)]),
         })
     }
 }
@@ -144,9 +147,11 @@ impl<'data> CoffSymbol<'data> {
 /// The COFF symbol table of an object (or, rarely, an image).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SymbolTable<'data> {
-    /// The records (`count` × `stride` bytes, or fewer if truncated).
+    /// The records (`count` × `record_size` bytes, or fewer if truncated).
     data: &'data [u8],
-    stride: usize,
+    /// The size of a record: [`SYMBOL_SIZE`] or [`BIGOBJ_SYMBOL_SIZE`] (0
+    /// in a default table, which has none).
+    record_size: usize,
     strings: StringTable<'data>,
 }
 
@@ -157,21 +162,25 @@ impl<'data> SymbolTable<'data> {
     }
 
     /// The table at `offset` in `file` of `count` records of 18 bytes, or
-    /// 20 if `big`. A truncated table keeps the records that fit; the
+    /// 20 if `bigobj`. A truncated table keeps the records that fit; the
     /// string table follows the records.
     pub(crate) fn parse(
         file: &'data [u8],
         offset: u64,
         count: u64,
-        big: bool,
+        bigobj: bool,
     ) -> turbonop_core::Result<Self> {
-        let stride = if big { BIGOBJ_SYMBOL_SIZE } else { SYMBOL_SIZE };
-        let size = count.saturating_mul(stride as u64);
+        let record_size = if bigobj {
+            BIGOBJ_SYMBOL_SIZE
+        } else {
+            SYMBOL_SIZE
+        };
+        let size = count.saturating_mul(record_size as u64);
         let data = bytes_at(file, offset, size)?;
         let strings = StringTable::parse(file, offset.saturating_add(size));
         Ok(Self {
             data,
-            stride,
+            record_size,
             strings,
         })
     }
@@ -179,7 +188,7 @@ impl<'data> SymbolTable<'data> {
     /// The number of records, auxiliary records included.
     #[inline]
     pub fn len(&self) -> usize {
-        self.data.len() / self.stride.max(1)
+        self.data.len() / self.record_size.max(1)
     }
 
     #[inline]
@@ -189,7 +198,7 @@ impl<'data> SymbolTable<'data> {
 
     /// The size of each record (18, or 20 for `/bigobj`).
     pub fn record_size(&self) -> usize {
-        self.stride
+        self.record_size
     }
 
     #[inline]
@@ -201,44 +210,50 @@ impl<'data> SymbolTable<'data> {
     /// primary symbol, with the auxiliary records it claims (as many as
     /// remain).
     pub fn get(&self, index: usize) -> Option<CoffSymbol<'data>> {
-        let s = self.stride;
+        let size = self.record_size;
         // (No table: a default one, of an object without symbols.)
-        if s == 0 {
+        if size == 0 {
             return None;
         }
-        let r = self.data.get(index.checked_mul(s)?..)?.get(..s)?;
-        let section = if s == BIGOBJ_SYMBOL_SIZE {
+        let record = self.data.get(index.checked_mul(size)?..)?.get(..size)?;
+        let section = if size == BIGOBJ_SYMBOL_SIZE {
             i32::from_le_bytes([
-                r[SECTION_NUMBER],
-                r[SECTION_NUMBER + 1],
-                r[SECTION_NUMBER + 2],
-                r[SECTION_NUMBER + 3],
+                record[SECTION_NUMBER],
+                record[SECTION_NUMBER + 1],
+                record[SECTION_NUMBER + 2],
+                record[SECTION_NUMBER + 3],
             ])
         } else {
             // (Up to 65,279, a section's; above, the reserved numbers,
             // negative: as the object model and LLVM read them.)
-            let n = u16::from_le_bytes([r[SECTION_NUMBER], r[SECTION_NUMBER + 1]]);
-            if n <= section_number::MAX_REGULAR {
-                i32::from(n)
+            let number = u16::from_le_bytes([record[SECTION_NUMBER], record[SECTION_NUMBER + 1]]);
+            if number <= section_number::MAX_REGULAR {
+                i32::from(number)
             } else {
-                i32::from(n.cast_signed())
+                i32::from(number.cast_signed())
             }
         };
-        let tail = s - KIND_FROM_END; // kind (2), storage class, aux count
-        let aux_count = usize::from(r[tail + 3]);
-        let aux_start = (index + 1) * s;
-        let aux_end = aux_start
-            .saturating_add(aux_count * s)
-            .min(self.data.len() / s * s);
+        // `Type` (2 bytes), `StorageClass`, `NumberOfAuxSymbols`.
+        let tail = size - KIND_FROM_END;
+        let auxiliary_count = usize::from(record[tail + 3]);
+        let auxiliary_start = (index + 1) * size;
+        let auxiliary_end = auxiliary_start
+            .saturating_add(auxiliary_count * size)
+            .min(self.data.len() / size * size);
         Some(CoffSymbol {
             index,
-            raw_name: &r[..NAME_SIZE],
-            value: u32::from_le_bytes([r[VALUE], r[VALUE + 1], r[VALUE + 2], r[VALUE + 3]]),
+            raw_name: &record[..NAME_SIZE],
+            value: u32::from_le_bytes([
+                record[VALUE],
+                record[VALUE + 1],
+                record[VALUE + 2],
+                record[VALUE + 3],
+            ]),
             section,
-            kind: u16::from_le_bytes([r[tail], r[tail + 1]]),
-            storage_class: StorageClass(r[tail + 2]),
-            aux: self.data.get(aux_start..aux_end).unwrap_or(&[]),
-            stride: s,
+            kind: u16::from_le_bytes([record[tail], record[tail + 1]]),
+            storage_class: StorageClass(record[tail + 2]),
+            auxiliary: self.data.get(auxiliary_start..auxiliary_end).unwrap_or(&[]),
+            record_size: size,
         })
     }
 
@@ -255,13 +270,13 @@ impl<'data> SymbolTable<'data> {
 
     /// A symbol's name.
     pub fn name(&self, symbol: &CoffSymbol<'data>) -> Option<&'data [u8]> {
-        let n = symbol.raw_name;
-        if n[..4] == [0; 4] {
+        let field = symbol.raw_name;
+        if field[..4] == [0; 4] {
             self.strings
-                .get(u32::from_le_bytes([n[4], n[5], n[6], n[7]]))
+                .get(u32::from_le_bytes([field[4], field[5], field[6], field[7]]))
         } else {
-            let len = n.iter().position(|&b| b == 0).unwrap_or(NAME_SIZE);
-            Some(&n[..len])
+            let len = field.iter().position(|&b| b == 0).unwrap_or(NAME_SIZE);
+            Some(&field[..len])
         }
     }
 
@@ -288,16 +303,16 @@ impl<'data> SymbolTable<'data> {
         let mut out = alloc::vec![None; sections + 1];
         let mut defined = alloc::vec![false; sections + 1];
         for symbol in self.iter() {
-            let Ok(n) = usize::try_from(symbol.section) else {
+            let Ok(number) = usize::try_from(symbol.section) else {
                 continue;
             };
-            if n == 0 || n > sections {
+            if number == 0 || number > sections {
                 continue;
             }
-            if !defined[n] && symbol.section_definition().is_some() {
-                defined[n] = true;
-            } else if defined[n] && out[n].is_none() {
-                out[n] = Some(symbol);
+            if !defined[number] && symbol.section_definition().is_some() {
+                defined[number] = true;
+            } else if defined[number] && out[number].is_none() {
+                out[number] = Some(symbol);
             }
         }
         out

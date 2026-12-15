@@ -1,12 +1,26 @@
 //! The COFF symbol table and string table.
 //!
-//! Records are 18 bytes (`IMAGE_SYMBOL`), or 20 in `/bigobj` objects
-//! (`IMAGE_SYMBOL_EX`, with a 32-bit section number); auxiliary records are
-//! the same size as the symbols they follow.
+//! Records are 18 bytes ([`SYMBOL_SIZE`], `IMAGE_SYMBOL`), or 20 in
+//! `/bigobj` objects ([`BIGOBJ_SYMBOL_SIZE`], `IMAGE_SYMBOL_EX`, with a
+//! 32-bit section number); auxiliary records are the same size as the
+//! symbols they follow.
 
 use turbonop_core::{U32Le, bytes_at, read_at};
 
-use crate::{ComdatSelection, StorageClass};
+use core::mem::offset_of;
+
+use crate::raw::{BIGOBJ_SYMBOL_SIZE, NAME_SIZE, SYMBOL_SIZE, SectionAuxiliary, Symbol};
+use crate::{ComdatSelection, StorageClass, section_number};
+
+/// Where a symbol record's `Value` is.
+const VALUE: usize = offset_of!(Symbol, value);
+/// Where a symbol record's `SectionNumber` is.
+const SECTION_NUMBER: usize = offset_of!(Symbol, section_number);
+/// How far from a symbol record's end its `Type` is: the same in both
+/// sizes of record, whose last fields are `Type`, `StorageClass`, and
+/// `NumberOfAuxSymbols`.
+const KIND_FROM_END: usize = SYMBOL_SIZE - offset_of!(Symbol, kind);
+const _: () = assert!(KIND_FROM_END == BIGOBJ_SYMBOL_SIZE - offset_of!(crate::raw::SymbolEx, kind));
 
 /// The COFF string table, which holds long section and symbol names.
 ///
@@ -108,20 +122,21 @@ impl<'data> CoffSymbol<'data> {
         let a = self.aux().next()?;
         let u16_at = |o: usize| u16::from_le_bytes([a[o], a[o + 1]]);
         let u32_at = |o: usize| u32::from_le_bytes([a[o], a[o + 1], a[o + 2], a[o + 3]]);
+        // (The fields are where a big-obj record has them, the same as a
+        // regular record's but for `HighNumber`, a big-obj record's alone:
+        // a regular one's bytes there are unused.)
         Some(SectionDefinition {
-            length: u32_at(0),
-            relocations: u16_at(4),
-            line_numbers: u16_at(6),
-            checksum: u32_at(8),
-            // (`HighNumber` is a big-obj record's alone: a regular one's
-            // bytes there are unused.)
-            number: u32::from(u16_at(12))
-                | if self.stride == 20 {
-                    u32::from(u16_at(16)) << 16
+            length: u32_at(offset_of!(SectionAuxiliary, length)),
+            relocations: u16_at(offset_of!(SectionAuxiliary, number_of_relocations)),
+            line_numbers: u16_at(offset_of!(SectionAuxiliary, number_of_linenumbers)),
+            checksum: u32_at(offset_of!(SectionAuxiliary, checksum)),
+            number: u32::from(u16_at(offset_of!(SectionAuxiliary, number)))
+                | if self.stride == BIGOBJ_SYMBOL_SIZE {
+                    u32::from(u16_at(offset_of!(SectionAuxiliary, high_number))) << 16
                 } else {
                     0
                 },
-            selection: ComdatSelection(a[14]),
+            selection: ComdatSelection(a[offset_of!(SectionAuxiliary, selection)]),
         })
     }
 }
@@ -150,7 +165,7 @@ impl<'data> SymbolTable<'data> {
         count: u64,
         big: bool,
     ) -> turbonop_core::Result<Self> {
-        let stride: usize = if big { 20 } else { 18 };
+        let stride = if big { BIGOBJ_SYMBOL_SIZE } else { SYMBOL_SIZE };
         let size = count.saturating_mul(stride as u64);
         let data = bytes_at(file, offset, size)?;
         let strings = StringTable::parse(file, offset.saturating_add(size));
@@ -192,19 +207,24 @@ impl<'data> SymbolTable<'data> {
             return None;
         }
         let r = self.data.get(index.checked_mul(s)?..)?.get(..s)?;
-        let section = if s == 20 {
-            i32::from_le_bytes([r[12], r[13], r[14], r[15]])
+        let section = if s == BIGOBJ_SYMBOL_SIZE {
+            i32::from_le_bytes([
+                r[SECTION_NUMBER],
+                r[SECTION_NUMBER + 1],
+                r[SECTION_NUMBER + 2],
+                r[SECTION_NUMBER + 3],
+            ])
         } else {
             // (Up to 65,279, a section's; above, the reserved numbers,
             // negative: as the object model and LLVM read them.)
-            let n = u16::from_le_bytes([r[12], r[13]]);
-            if n <= 0xFEFF {
+            let n = u16::from_le_bytes([r[SECTION_NUMBER], r[SECTION_NUMBER + 1]]);
+            if n <= section_number::MAX_REGULAR {
                 i32::from(n)
             } else {
                 i32::from(n.cast_signed())
             }
         };
-        let tail = s - 4; // kind (2), storage class, aux count
+        let tail = s - KIND_FROM_END; // kind (2), storage class, aux count
         let aux_count = usize::from(r[tail + 3]);
         let aux_start = (index + 1) * s;
         let aux_end = aux_start
@@ -212,8 +232,8 @@ impl<'data> SymbolTable<'data> {
             .min(self.data.len() / s * s);
         Some(CoffSymbol {
             index,
-            raw_name: &r[..8],
-            value: u32::from_le_bytes([r[8], r[9], r[10], r[11]]),
+            raw_name: &r[..NAME_SIZE],
+            value: u32::from_le_bytes([r[VALUE], r[VALUE + 1], r[VALUE + 2], r[VALUE + 3]]),
             section,
             kind: u16::from_le_bytes([r[tail], r[tail + 1]]),
             storage_class: StorageClass(r[tail + 2]),
@@ -240,7 +260,7 @@ impl<'data> SymbolTable<'data> {
             self.strings
                 .get(u32::from_le_bytes([n[4], n[5], n[6], n[7]]))
         } else {
-            let len = n.iter().position(|&b| b == 0).unwrap_or(8);
+            let len = n.iter().position(|&b| b == 0).unwrap_or(NAME_SIZE);
             Some(&n[..len])
         }
     }

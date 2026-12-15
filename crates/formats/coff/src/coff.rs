@@ -4,7 +4,10 @@
 use turbonop_core::{Result, U32Le, read_at, read_slice_at};
 
 use crate::Machine;
-use crate::raw::{FileHeader, Relocation, SectionHeader};
+use crate::raw::{
+    BIGOBJ_SYMBOL_SIZE, EXTENDED_RELOCATION_COUNT, FileHeader, Relocation, SYMBOL_SIZE,
+    SectionHeader,
+};
 use crate::section_characteristics as scn;
 use crate::symbols::{StringTable, SymbolTable};
 
@@ -67,7 +70,11 @@ impl<'data> Coff<'data> {
     }
 
     fn record_size(&self) -> u64 {
-        if self.big { 20 } else { 18 }
+        if self.big {
+            BIGOBJ_SYMBOL_SIZE as u64
+        } else {
+            SYMBOL_SIZE as u64
+        }
     }
 
     /// The file's bytes.
@@ -166,7 +173,7 @@ impl<'data> Coff<'data> {
         // With more than 0xFFFF relocations, the first one holds the count
         // (itself included).
         if section.characteristics.get() & scn::LNK_NRELOC_OVFL != 0
-            && count == 0xFFFF
+            && count == u64::from(EXTENDED_RELOCATION_COUNT)
             && let Ok(first) = read_at::<Relocation>(self.data, offset)
         {
             count = u64::from(first.virtual_address.get()).saturating_sub(1);

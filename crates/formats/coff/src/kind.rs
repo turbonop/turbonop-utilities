@@ -1,5 +1,9 @@
 //! Which kind of COFF file a file is, from its first bytes.
 
+use core::mem::offset_of;
+
+use crate::raw::{AnonymousHeader, BigObjHeader, FileHeader};
+
 /// `{D1BAA1C7-BAEE-4BA9-AF20-FAF66AA4DCB8}`, the big-obj class ID
 /// (`ANON_OBJECT_HEADER_BIGOBJ`), as stored.
 pub const BIGOBJ_CLASS_ID: [u8; 16] = [
@@ -11,6 +15,23 @@ pub const BIGOBJ_CLASS_ID: [u8; 16] = [
 pub const LTCG_CLASS_ID: [u8; 16] = [
     0x38, 0xFE, 0xB3, 0x0C, 0xA5, 0xD9, 0xAB, 0x4D, 0xAC, 0x9B, 0xD6, 0xB6, 0x22, 0x26, 0x53, 0xC2,
 ];
+
+/// The first four bytes of every anonymous object header (import objects,
+/// big-obj and LTCG objects), as stored: `Sig1`, machine 0
+/// (`IMAGE_FILE_MACHINE_UNKNOWN`), and `Sig2`, 0xFFFF, where a file
+/// header has its section count.
+pub const ANONYMOUS_SIGNATURE: [u8; 4] = [0, 0, 0xFF, 0xFF];
+
+/// An MZ stub's signature (`IMAGE_DOS_SIGNATURE`), its first two bytes.
+pub const MZ_SIGNATURE: [u8; 2] = *b"MZ";
+
+/// Where an MZ stub's DOS header holds the offset of the new header
+/// (`e_lfanew`).
+pub const NEW_HEADER_OFFSET_FIELD: usize = 0x3C;
+
+/// A PE image's new header's signature (`IMAGE_NT_SIGNATURE`), before its
+/// file header.
+pub const PE_SIGNATURE: [u8; 4] = *b"PE\0\0";
 
 /// What a file's first bytes say it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -45,26 +66,27 @@ pub fn file_kind(data: &[u8]) -> Option<FileKind> {
     if is_pe_image(data) {
         return Some(FileKind::Image);
     }
-    if data.len() < 20 {
-        return None;
-    }
-    // Anonymous headers start with machine 0 (`Sig1`) and 0xFFFF in the
-    // section count's place (`Sig2`).
-    if data[..4] != [0, 0, 0xFF, 0xFF] {
+    let header = data.first_chunk::<{ size_of::<FileHeader>() }>()?;
+    if !header.starts_with(&ANONYMOUS_SIGNATURE) {
         return Some(FileKind::Object);
     }
-    let version = u16::from_le_bytes([data[4], data[5]]);
+    const VERSION: usize = offset_of!(AnonymousHeader, version);
+    let version = u16::from_le_bytes([header[VERSION], header[VERSION + 1]]);
     if version == 0 {
         return Some(FileKind::Import);
     }
-    if data.len() < 32 {
+    if data.len() < size_of::<AnonymousHeader>() {
         return Some(FileKind::Anonymous);
     }
-    let class = &data[12..28];
+    const CLASS_ID: usize = offset_of!(AnonymousHeader, class_id);
+    let class = data.get(CLASS_ID..CLASS_ID + BIGOBJ_CLASS_ID.len());
     Some(
-        if version >= 2 && class == BIGOBJ_CLASS_ID && data.len() >= 56 {
+        if version >= 2
+            && class == Some(&BIGOBJ_CLASS_ID[..])
+            && data.len() >= size_of::<BigObjHeader>()
+        {
             FileKind::BigObj
-        } else if class == LTCG_CLASS_ID {
+        } else if class == Some(&LTCG_CLASS_ID[..]) {
             FileKind::Ltcg
         } else {
             FileKind::Anonymous
@@ -74,11 +96,11 @@ pub fn file_kind(data: &[u8]) -> Option<FileKind> {
 
 /// Whether `data` starts with an MZ stub whose new header is `PE\0\0`.
 fn is_pe_image(data: &[u8]) -> bool {
-    data.starts_with(b"MZ")
-        && turbonop_core::u32_le_at(data, 0x3C)
+    data.starts_with(&MZ_SIGNATURE)
+        && turbonop_core::u32_le_at(data, NEW_HEADER_OFFSET_FIELD)
             .and_then(|at| usize::try_from(at).ok())
-            .and_then(|at| data.get(at..at.checked_add(4)?))
-            == Some(b"PE\0\0")
+            .and_then(|at| data.get(at..at.checked_add(PE_SIGNATURE.len())?))
+            == Some(&PE_SIGNATURE[..])
 }
 
 #[cfg(test)]

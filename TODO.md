@@ -1669,6 +1669,51 @@ same but for the PDB's GUID, age, and name.
     LNK4051's rule for trailing empty fields is inferred from probes.
   - The map's statics for a forwarder (the `.exp`'s static named for the
     export, at its string) aren't checked against link.exe's map.
+- **x86 exports, not measured yet** (after #394's export rules):
+  - A directive from a library member loaded after the exports were looked
+    up (the case `drop_late_exports` truncates): its reserved ordinal and
+    import-library slot are kept, and slots past the end are clamped.
+  - `Directives`' `ExportNames` index goes stale when a given export is
+    dropped later; only such late directives read it, with checked access,
+    so at worst LNK4197 compares against the wrong export.
+  - Whether `/ENTRY`'s undecorated matching takes a C candidate over C++
+    ones, as exports do.
+- **Found 2026-12-15, not fixed yet:**
+  - A relink's messages can come out in either order: the worker's stdout
+    and stderr are relayed on two threads (`in_worker`/`relay` in
+    apps/turbonop-link/src/main.rs), so "incremental patch: done" and the
+    `/Brepro` warning race. The outputs are the same; the gate's "what it
+    said" comparison isn't.
+  - An `ADDR64` relocation to an absolute symbol (`@feat.00` in the test):
+    link.exe's and turbonop-link's images match but for the `/Brepro` hash
+    and time stamp, so link.exe's hash takes in something besides the
+    image's bytes. Not looked into further.
+  - turbonop-fuzz's link-relink found one 64-byte input over the 512 MB
+    allocation cap on the ThreadRipper (coverage build, 32 jobs beside
+    256 equivalence jobs). Alone it doesn't reproduce (three runs there,
+    one on the laptop): find what earlier inputs in the same child, or the
+    load, add.
+- **Under the linker, found by the tidies (2026-12-15), left as they were:**
+  - Quadratic on crafted input, no panic: coff-object's `Globals::scan`
+    when the `.cil$gl` walk fails (a head tried at every byte, each to the
+    next NUL) and `find_directives` on repeated `0A 00 00` (turbonop-lib's
+    `ltcg_symbols` and hexcavator, not the linker); linkerlog's
+    `members_by_library`; linkmap's per-symbol search of ld64's sections;
+    turbonop-verify's relocation lookup in pdb.rs (`find` per byte).
+  - turbonop-verify: crafted PDB contribution sizes up to 4 GB allocate
+    that much (`Linked::bytes`, compare); `section_of` assumes sorted PE
+    sections (a wrong answer, no panic, if they aren't).
+  - linkerlog's `symbol_at` takes the first `" ("` where its comment says
+    the last: a display name holding `" ("` splits early.
+  - `turbonop_coff::SymbolTable::name` has its own long-name check
+    (coff-object's `symbol_name_offset` could serve; it is on the linker's
+    hot path, so measure).
+  - Literals that want shared constants: `"@comp.id"` and `"@feat.00"`
+    (ltcg, moduledef, fold); turbonop-fold's private `APPLE_MAGIC`
+    (turbonop-dwarf has one); `0x9E37_79B9_7F4A_7C15` in about 20 crates.
+  - `LtcgObject::parse` reads the COFF header and sections itself, more
+    leniently than `turbonop_coff::Coff`; merging them could change what
+    it accepts.
 - **Byte identity, still different:** the import library and export
   object on other machines than x64 (x86's decorated names; the
   descriptors' CodeView machine for x86 and ARM64 is assumed, 3 and

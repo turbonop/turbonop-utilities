@@ -50,9 +50,13 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use core::mem::size_of;
 use turbonop_archive::coff::Tool;
-use turbonop_coff::Machine;
-use turbonop_coff::arm64ec;
+
+use turbonop_coff::raw::{FileHeader, NAME_SIZE, SectionHeader, Symbol as RawSymbol};
+use turbonop_coff::{
+    Machine, StorageClass, arm64ec, import_names, section_characteristics, weak_search,
+};
 use turbonop_coff_object::import_object::{ImportNameType, ImportObject, ImportType};
 
 use crate::descriptors::{Descriptors, Stamp};
@@ -593,47 +597,75 @@ pub struct LlvmWriteError(pub String);
 /// `@comp.id`, `@feat.00`, the symbol, and the weak external (searching
 /// for an alias), every name of both in the string table.
 pub fn weak_external(symbol: &[u8], weak: &[u8], imp: bool, machine: Machine) -> Vec<u8> {
-    let prefix: &[u8] = if imp { b"__imp_" } else { b"" };
+    /// The symbols: `@comp.id`, `@feat.00`, the symbol, the weak
+    /// external, and its auxiliary record.
+    const SYMBOL_COUNT: u32 = 5;
+    /// The symbol's index (the weak external's default).
+    const SYMBOL_INDEX: u32 = 2;
+    /// A section number of -1 (absolute), as 16 bits.
+    const ABSOLUTE: u16 = u16::MAX;
+    /// The string table's size field, which comes first.
+    const STRING_TABLE_SIZE: usize = 4;
+    let prefix: &[u8] = if imp {
+        import_names::ADDRESS_PREFIX
+    } else {
+        b""
+    };
     let a = [prefix, symbol].concat();
     let b = [prefix, weak].concat();
     let mut o = Vec::new();
     let p16 = |o: &mut Vec<u8>, v: u16| o.extend_from_slice(&v.to_le_bytes());
     let p32 = |o: &mut Vec<u8>, v: u32| o.extend_from_slice(&v.to_le_bytes());
-    // The header: one section, the symbols after its header.
+    // The header: one section, no time stamp, the symbols after its
+    // header, no optional header, no characteristics.
+    let symbol_table = size_of::<FileHeader>() + size_of::<SectionHeader>();
     p16(&mut o, machine.0);
     p16(&mut o, 1);
     p32(&mut o, 0);
-    p32(&mut o, 20 + 40);
-    p32(&mut o, 5);
+    p32(&mut o, u32::try_from(symbol_table).unwrap_or(0));
+    p32(&mut o, SYMBOL_COUNT);
     p16(&mut o, 0);
     p16(&mut o, 0);
-    // .drectve: no data; IMAGE_SCN_LNK_INFO | IMAGE_SCN_LNK_REMOVE.
+    // .drectve: no data, information to remove.
     o.extend_from_slice(b".drectve");
-    o.extend_from_slice(&[0; 28]);
-    p32(&mut o, 0xA00);
-    let symbol_record = |o: &mut Vec<u8>, name: [u8; 8], section: u16, class: u8, aux: u8| {
-        o.extend_from_slice(&name);
-        o.extend_from_slice(&0u32.to_le_bytes());
-        o.extend_from_slice(&section.to_le_bytes());
-        o.extend_from_slice(&0u16.to_le_bytes());
-        o.push(class);
-        o.push(aux);
-    };
-    let offset = |off: u32| {
-        let mut n = [0u8; 8];
-        n[4..].copy_from_slice(&off.to_le_bytes());
+    o.resize(symbol_table - size_of::<u32>(), 0);
+    p32(
+        &mut o,
+        section_characteristics::LNK_INFO | section_characteristics::LNK_REMOVE,
+    );
+    let symbol_record =
+        |o: &mut Vec<u8>, name: [u8; NAME_SIZE], section: u16, class: StorageClass, aux: u8| {
+            o.extend_from_slice(&name);
+            o.extend_from_slice(&0u32.to_le_bytes());
+            o.extend_from_slice(&section.to_le_bytes());
+            o.extend_from_slice(&0u16.to_le_bytes());
+            o.push(class.0);
+            o.push(aux);
+        };
+    // A long name: four zeros, then its offset in the string table.
+    let offset = |off: usize| {
+        let mut n = [0u8; NAME_SIZE];
+        n[4..].copy_from_slice(&u32::try_from(off).unwrap_or(0).to_le_bytes());
         n
     };
-    symbol_record(&mut o, *b"@comp.id", 0xFFFF, 3, 0);
-    symbol_record(&mut o, *b"@feat.00", 0xFFFF, 3, 0);
-    symbol_record(&mut o, offset(4), 0, 2, 0);
-    let second = 4 + u32::try_from(a.len()).unwrap_or(0) + 1;
-    symbol_record(&mut o, offset(second), 0, 105, 1);
-    // The weak external's record: tag 2, IMAGE_WEAK_EXTERN_SEARCH_ALIAS.
-    o.extend_from_slice(&2u32.to_le_bytes());
-    o.extend_from_slice(&3u32.to_le_bytes());
-    o.extend_from_slice(&[0; 10]);
-    let len = 4 + a.len() + 1 + b.len() + 1;
+    symbol_record(&mut o, *b"@comp.id", ABSOLUTE, StorageClass::STATIC, 0);
+    symbol_record(&mut o, *b"@feat.00", ABSOLUTE, StorageClass::STATIC, 0);
+    symbol_record(
+        &mut o,
+        offset(STRING_TABLE_SIZE),
+        0,
+        StorageClass::EXTERNAL,
+        0,
+    );
+    let second = STRING_TABLE_SIZE + a.len() + 1;
+    symbol_record(&mut o, offset(second), 0, StorageClass::WEAK_EXTERNAL, 1);
+    // The weak external's record: its default, and how it is searched for;
+    // then padding to a symbol record's size.
+    let record = o.len();
+    o.extend_from_slice(&SYMBOL_INDEX.to_le_bytes());
+    o.extend_from_slice(&weak_search::ALIAS.to_le_bytes());
+    o.resize(record + size_of::<RawSymbol>(), 0);
+    let len = second + b.len() + 1;
     p32(&mut o, u32::try_from(len).unwrap_or(0));
     o.extend_from_slice(&a);
     o.push(0);

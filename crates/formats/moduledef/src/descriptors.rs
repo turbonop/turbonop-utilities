@@ -10,8 +10,14 @@
 //! first four bytes, little-endian, with the top two bits set
 //! (`| 0xC000_0000`).
 
+use core::mem::{offset_of, size_of};
+
+use turbonop_codeview::symbols::{LANGUAGE_LINK, cpu, kind};
+use turbonop_coff::raw::{FileHeader, SectionHeader};
 use turbonop_coff::relocation::{Types, amd64};
+use turbonop_coff::section_characteristics as characteristics;
 use turbonop_coff::{Machine, StorageClass};
+use turbonop_pe_image::imports::ImportDescriptor;
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -64,13 +70,44 @@ pub fn set_stamp(member: &mut [u8], at: usize, stamp: Stamp) {
 
 /// `IMAGE_SCN_*` of the sections.
 mod scn {
+    use super::characteristics::{
+        CNT_INITIALIZED_DATA, MEM_DISCARDABLE, MEM_READ, MEM_WRITE, aligned,
+    };
+
     /// `.debug$S`: initialized data, 1-byte aligned, discardable, read.
-    pub const DEBUG: u32 = 0x4210_0040;
-    /// Initialized data, read, write, aligned to 2, 4, or 8 bytes.
-    pub const DATA_2: u32 = 0xC020_0040;
-    pub const DATA_4: u32 = 0xC030_0040;
-    pub const DATA_8: u32 = 0xC040_0040;
+    pub const DEBUG: u32 = CNT_INITIALIZED_DATA | aligned(1) | MEM_DISCARDABLE | MEM_READ;
+    /// Initialized data, read, write, aligned to 2 bytes.
+    pub const DATA_2: u32 = CNT_INITIALIZED_DATA | aligned(2) | MEM_READ | MEM_WRITE;
+    /// The same, aligned to 4 bytes.
+    pub const DATA_4: u32 = CNT_INITIALIZED_DATA | aligned(4) | MEM_READ | MEM_WRITE;
+    /// The same, aligned to 8 bytes.
+    pub const DATA_8: u32 = CNT_INITIALIZED_DATA | aligned(8) | MEM_READ | MEM_WRITE;
 }
+
+/// `IMAGE_IMPORT_DESCRIPTOR`'s size: `.idata$2`'s, and the null
+/// descriptor's `.idata$3`'s.
+const IMPORT_DESCRIPTOR_SIZE: usize = size_of::<ImportDescriptor>();
+
+/// Where `.idata$2`'s relocations are, in its `IMAGE_IMPORT_DESCRIPTOR`,
+/// and the symbols they refer to (after the prologue's): the name
+/// (`.idata$6`), the lookup table (`.idata$4`), and the address table
+/// (`.idata$5`), in `lib.exe`'s order.
+const DESCRIPTOR_RELOCATIONS: [(usize, u32); 3] = [
+    (offset_of!(ImportDescriptor, name), 2),
+    (offset_of!(ImportDescriptor, import_name_table), 3),
+    (offset_of!(ImportDescriptor, import_address_table), 4),
+];
+
+/// The linker `lib.exe` is, in `S_COMPILE2_ST`: its name, and its versions
+/// (front end, then back end: major, minor, and build).
+const LINKER_NAME: &[u8] = b"Microsoft (R) LINK";
+const LINKER_VERSIONS: [u16; 6] = [0, 0, 0, 14, 52, 37029];
+/// [`LINKER_NAME`]'s length, as its length byte has it.
+#[allow(clippy::cast_possible_truncation, reason = "the name is 18 bytes")]
+const LINKER_NAME_LENGTH: u8 = LINKER_NAME.len() as u8;
+/// How many [`LINKER_VERSIONS`] there are.
+#[allow(clippy::cast_possible_truncation, reason = "there are 6")]
+const LINKER_VERSION_COUNT: u16 = LINKER_VERSIONS.len() as u16;
 
 /// `lib.exe`'s `@comp.id`: product 0x0101 (the linker's import objects),
 /// build 37029.
@@ -125,37 +162,42 @@ impl Descriptors<'_> {
         [descriptor, b"__NULL_IMPORT_DESCRIPTOR".to_vec(), thunk]
     }
 
-    /// `lib.exe`'s `.debug$S`: signature 2, `S_OBJNAME_ST` (the DLL's name),
-    /// and `S_COMPILE2_ST` (the linker, 14.52.37029).
+    /// `lib.exe`'s `.debug$S`: signature 2 (C11, which `lib.exe` still
+    /// writes), `S_OBJNAME_ST` (the DLL's name), and `S_COMPILE2_ST` (the
+    /// linker, 14.52.37029).
     fn debug_s(&self) -> Vec<u8> {
-        let mut d = 2u32.to_le_bytes().to_vec();
-        // S_OBJNAME_ST: signature 0, then the name, length-prefixed.
+        /// The signature: C11's.
+        const CV_SIGNATURE_C11: u32 = 2;
+        let mut d = CV_SIGNATURE_C11.to_le_bytes().to_vec();
+        // S_OBJNAME_ST: its kind, signature 0, then the name, with a
+        // length byte before it (cut at 255 bytes).
         let name_len = u8::try_from(self.dll.len()).unwrap_or(u8::MAX);
         let name = &self.dll[..usize::from(name_len)];
-        let len = u16::from(name_len) + 7;
+        let len = u16::from(name_len) + 2 + 4 + 1;
         d.extend_from_slice(&len.to_le_bytes());
-        d.extend_from_slice(&0x0009u16.to_le_bytes());
+        d.extend_from_slice(&kind::S_OBJNAME_ST.to_le_bytes());
         d.extend_from_slice(&0u32.to_le_bytes());
         d.push(name_len);
         d.extend_from_slice(name);
-        // S_COMPILE2_ST.
+        // S_COMPILE2_ST: its kind, the flags (the language), the machine,
+        // the versions, then the linker's name with a length byte.
         let cv_machine: u16 = match self.machine {
-            Machine::I386 => 0x03,
-            Machine::ARM64 => 0xF6,
-            Machine::ARM64EC | Machine::ARM64X => 0xF8,
-            _ => 0xD0,
+            Machine::I386 => cpu::I80386,
+            Machine::ARM64 => cpu::ARM64,
+            Machine::ARM64EC | Machine::ARM64X => cpu::ARM64EC,
+            _ => cpu::X64,
         };
-        const LINKER: &[u8; 18] = b"Microsoft (R) LINK";
-        let len: u16 = 2 + 4 + 2 + 12 + 1 + 18;
+        let linker_name_len = LINKER_NAME_LENGTH;
+        let len = 2 + 4 + 2 + 2 * LINKER_VERSION_COUNT + 1 + u16::from(linker_name_len);
         d.extend_from_slice(&len.to_le_bytes());
-        d.extend_from_slice(&0x1013u16.to_le_bytes());
-        d.extend_from_slice(&7u32.to_le_bytes());
+        d.extend_from_slice(&kind::S_COMPILE2_ST.to_le_bytes());
+        d.extend_from_slice(&LANGUAGE_LINK.to_le_bytes());
         d.extend_from_slice(&cv_machine.to_le_bytes());
-        for v in [0u16, 0, 0, 14, 52, 37029] {
+        for v in LINKER_VERSIONS {
             d.extend_from_slice(&v.to_le_bytes());
         }
-        d.push(18);
-        d.extend_from_slice(LINKER);
+        d.push(linker_name_len);
+        d.extend_from_slice(LINKER_NAME);
         d
     }
 
@@ -207,12 +249,12 @@ impl Descriptors<'_> {
         let mut idata2 = Section::new(
             &b".idata$2"[..],
             scn::DATA_4,
-            SectionData::Bytes(vec![0u8; 20].into()),
+            SectionData::Bytes(vec![0u8; IMPORT_DESCRIPTOR_SIZE].into()),
         );
         let kind = self.addr32nb();
-        for (offset, target) in [(0x0C, 2), (0x00, 3), (0x10, 4)] {
+        for (offset, target) in DESCRIPTOR_RELOCATIONS {
             idata2.relocations.push(Relocation {
-                offset,
+                offset: count(offset),
                 symbol: symbol(target),
                 kind,
             });
@@ -265,14 +307,17 @@ impl Descriptors<'_> {
             ),
         ]);
         let mut bytes = write(&o);
-        if lib && bytes.len() >= 20 + 40 * (first_section as usize + 2) {
-            // lib.exe gives .idata$6 (no relocations) .idata$2's pointer
-            // to its relocations; the writer's fresh layout gives it 0.
-            let header = |n: usize| 20 + 40 * n;
-            let at = header(first_section as usize) + 24;
-            let pointer: [u8; 4] = bytes[at..at + 4].try_into().unwrap_or_default();
-            let to = header(first_section as usize + 1) + 24;
-            bytes[to..to + 4].copy_from_slice(&pointer);
+        // lib.exe gives .idata$6 (no relocations) .idata$2's pointer to its
+        // relocations; the writer's fresh layout gives it 0.
+        let header = |n: usize| size_of::<FileHeader>() + size_of::<SectionHeader>() * n;
+        let pointer = offset_of!(SectionHeader, pointer_to_relocations);
+        // (The prologue's sections come first: .idata$2's header's index is
+        // their count.)
+        let idata2 = header(first_section as usize) + pointer;
+        let idata6 = header(first_section as usize + 1) + pointer;
+        if lib && bytes.len() >= header(first_section as usize + 2) {
+            let value: [u8; 4] = bytes[idata2..idata2 + 4].try_into().unwrap_or_default();
+            bytes[idata6..idata6 + 4].copy_from_slice(&value);
         }
         self.stamped(bytes, stamp)
     }
@@ -286,7 +331,7 @@ impl Descriptors<'_> {
         o.sections.push(Section::new(
             &b".idata$3"[..],
             scn::DATA_4,
-            SectionData::Bytes(vec![0u8; 20].into()),
+            SectionData::Bytes(vec![0u8; IMPORT_DESCRIPTOR_SIZE].into()),
         ));
         let id = SectionId::from_number(count(o.sections.len())).unwrap_or(SectionId(0));
         o.symbols.push(Symbol::new(

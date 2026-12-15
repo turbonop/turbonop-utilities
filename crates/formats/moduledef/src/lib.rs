@@ -630,6 +630,22 @@ fn number_prefix(s: &[u8]) -> Option<(u64, usize)> {
     (count > 0).then_some((value, used))
 }
 
+/// The last part of an export read, in a `.def` file or `/EXPORT`: each
+/// part may follow only those before it in this order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ExportPart {
+    /// The name (and internal name): anything may follow.
+    Name,
+    /// The ordinal: `NONAME` may follow it.
+    Ordinal,
+    /// `NONAME`.
+    NoName,
+    /// `DATA` or `CONSTANT`.
+    Kind,
+    /// `PRIVATE` or `EXPORTAS`: nothing may follow.
+    Last,
+}
+
 /// The statements' words.
 const STATEMENTS: [&[u8]; 7] = [
     b"NAME",
@@ -875,15 +891,13 @@ fn export<'a>(
         e.internal = Some(&r[..end]);
         rest = &r[end..];
     }
-    // What may come next: 0 anything, 1 after an ordinal, 2 after NONAME,
-    // 3 after DATA or CONSTANT, 4 nothing.
-    let mut stage = 0;
+    let mut part = ExportPart::Name;
     let mut words = words(rest);
     while let Some(w) = words.next() {
         let error = ParseError::Syntax { line, word: w };
         let is = |k: &[u8]| w.eq_ignore_ascii_case(k);
         if let Some(text) = w.strip_prefix(b"@") {
-            if stage != 0 {
+            if part != ExportPart::Name {
                 return Err(error);
             }
             let text = if text.is_empty() {
@@ -893,15 +907,15 @@ fn export<'a>(
             };
             let ordinal = export_ordinal(text).ok_or(ParseError::InvalidOrdinal { line, text })?;
             e.ordinal = Some(ordinal);
-            stage = 1;
+            part = ExportPart::Ordinal;
         } else if is(b"NONAME") {
-            if stage != 1 {
+            if part != ExportPart::Ordinal {
                 return Err(error);
             }
             e.noname = true;
-            stage = 2;
+            part = ExportPart::NoName;
         } else if is(b"DATA") || is(b"CONSTANT") {
-            if stage > 2 {
+            if part > ExportPart::NoName {
                 return Err(error);
             }
             if is(b"CONSTANT") {
@@ -910,19 +924,19 @@ fn export<'a>(
             } else {
                 e.kind = ExportKind::Data;
             }
-            stage = 3;
+            part = ExportPart::Kind;
         } else if is(b"PRIVATE") {
-            if stage > 3 {
+            if part > ExportPart::Kind {
                 return Err(error);
             }
             e.private = true;
-            stage = 4;
+            part = ExportPart::Last;
         } else if is(b"EXPORTAS") {
-            if stage > 3 {
+            if part > ExportPart::Kind {
                 return Err(error);
             }
             e.export_as = Some(words.next().ok_or(error)?);
-            stage = 4;
+            part = ExportPart::Last;
         } else {
             return Err(error);
         }

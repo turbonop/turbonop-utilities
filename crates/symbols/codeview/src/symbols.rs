@@ -27,6 +27,24 @@ pub mod cpu {
     pub const ARM_NT: u16 = 0xF4;
     /// ARM64.
     pub const ARM64: u16 = 0xF6;
+    /// ARM64EC (and the native half of an ARM64X image).
+    pub const ARM64EC: u16 = 0xF8;
+}
+
+/// `S_EXPORT`'s flags (`EXPORTSYM`'s bit fields).
+pub mod export_flags {
+    /// `CONSTANT` (`fConstant`).
+    pub const CONSTANT: u16 = 0x01;
+    /// `DATA` (`fData`).
+    pub const DATA: u16 = 0x02;
+    /// `PRIVATE` (`fPrivate`).
+    pub const PRIVATE: u16 = 0x04;
+    /// `NONAME` (`fNoName`).
+    pub const NO_NAME: u16 = 0x08;
+    /// An ordinal was given (`fOrdinal`).
+    pub const ORDINAL: u16 = 0x10;
+    /// A forwarder (`fForwarder`).
+    pub const FORWARDER: u16 = 0x20;
 }
 
 /// The language a compiler record gives a linker's own module

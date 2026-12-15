@@ -17,7 +17,7 @@
 //!   (`A,,DATA` is code); a specification that ends with a comma is
 //!   warned of (LNK4051, "/EXPORT has a comma too many").
 
-use crate::{Export, ExportKind};
+use crate::{Export, ExportKind, ExportPart};
 
 /// Why an `/EXPORT` specification can't be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -56,38 +56,37 @@ pub fn parse_export_option(spec: &[u8]) -> Result<ExportOption<'_>, OptionError<
         line: 0,
     };
     let mut extra_delimiter = spec.last() == Some(&b',') || internal == Some(&[][..]);
-    // The fields' order: an ordinal (and NONAME), DATA, PRIVATE, EXPORTAS.
-    let mut stage = 0;
+    let mut part = ExportPart::Name;
     while let Some(f) = fields.next() {
         if f.is_empty() {
             break;
         }
         let is = |k: &[u8]| f.eq_ignore_ascii_case(k);
         if let Some(text) = f.strip_prefix(b"@") {
-            if stage > 0 {
+            if part > ExportPart::Name {
                 return Err(OptionError::Invalid);
             }
             let o = crate::export_ordinal(text).ok_or(OptionError::InvalidOrdinal(text))?;
             e.ordinal = Some(o);
-            stage = 1;
+            part = ExportPart::Ordinal;
         } else if is(b"NONAME") {
-            if stage != 1 {
+            if part != ExportPart::Ordinal {
                 return Err(OptionError::Invalid);
             }
             e.noname = true;
-            stage = 2;
+            part = ExportPart::NoName;
         } else if is(b"DATA") {
-            if stage > 2 {
+            if part > ExportPart::NoName {
                 return Err(OptionError::Invalid);
             }
             e.kind = ExportKind::Data;
-            stage = 3;
+            part = ExportPart::Kind;
         } else if is(b"PRIVATE") {
-            if stage > 3 {
+            if part > ExportPart::Kind {
                 return Err(OptionError::Invalid);
             }
             e.private = true;
-            stage = 4;
+            part = ExportPart::Last;
         } else if is(b"EXPORTAS") {
             let Some(to) = fields.next().filter(|t| !t.is_empty()) else {
                 return Err(OptionError::Invalid);

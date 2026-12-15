@@ -142,9 +142,9 @@ pub(crate) fn hash(
             let r = &records[i];
             let owned;
             let data: &[u8] = match function_attributes(r.kind, r.data) {
-                Some(at) if tagless && r.data[at] & 0x08 != 0 => {
+                Some(at) if tagless && r.data[at] & UNUSED_FUNCTION_ATTRIBUTE != 0 => {
                     let mut d = r.data.to_vec();
-                    d[at] &= !0x08;
+                    d[at] &= !UNUSED_FUNCTION_ATTRIBUTE;
                     owned = d;
                     &owned
                 }
@@ -155,7 +155,7 @@ pub(crate) fn hash(
                 && is_udt(r.kind)
                 && let Some(name) = r.name()
             {
-                h.u64(0xDE);
+                h.u64(BY_NAME);
                 h.bytes(&without_tags(name));
                 return h.finish();
             }
@@ -224,15 +224,24 @@ fn is_udt(kind: u16) -> bool {
     leaf::is_class(kind) || leaf::is_union(kind) || kind == leaf::LF_ENUM
 }
 
+/// The bit of `CV_funcattr_t` that `cvinfo.h` leaves unused and MSVC sets
+/// in some constructors' types (see [`hash`]).
+const UNUSED_FUNCTION_ATTRIBUTE: u8 = 0x08;
+
+/// What a type hashed by its name alone (with `by_name`) begins with, in
+/// place of its kind.
+const BY_NAME: u64 = 0xDE;
+
 /// Where a function type's attributes (`CV_funcattr_t`) are in its
 /// record's data: `LF_MFUNCTION` (return, class, and `this` types, then
 /// the calling convention) and `LF_PROCEDURE` (return type, calling
 /// convention).
 fn function_attributes(kind: u16, data: &[u8]) -> Option<usize> {
     use turbonop_codeview::types::leaf::{LF_MFUNCTION, LF_PROCEDURE};
+    // Each type is an index of 4 bytes, the calling convention a byte.
     let at = match kind {
-        LF_MFUNCTION => 13,
-        LF_PROCEDURE => 5,
+        LF_MFUNCTION => 3 * 4 + 1,
+        LF_PROCEDURE => 4 + 1,
         _ => return None,
     };
     (at < data.len()).then_some(at)

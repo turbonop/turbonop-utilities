@@ -19,6 +19,13 @@ const MAX_ITEMS: usize = 1 << 16;
 /// How deep menus nest at most.
 const MAX_MENU_DEPTH: usize = 32;
 
+/// What an `sz_Or_Ord`'s first unit is when an ordinal follows.
+const ORDINAL_MARKER: u16 = 0xFFFF;
+
+/// What a `DLGTEMPLATEEX` starts with: its version, 1, and its signature,
+/// `0xFFFF`.
+const DIALOG_EX_SIGNATURE: [u8; 4] = [1, 0, 0xFF, 0xFF];
+
 /// A name, or an ordinal (`sz_Or_Ord`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NameOrId {
@@ -51,7 +58,7 @@ fn name_or_id(r: &mut Reader<'_>) -> Option<NameOrId> {
             r.skip(2).ok()?;
             Some(NameOrId::None)
         }
-        0xFFFF => {
+        ORDINAL_MARKER => {
             r.skip(2).ok()?;
             Some(NameOrId::Id(r.u16_le().ok()?))
         }
@@ -210,7 +217,7 @@ fn rect(r: &mut Reader<'_>) -> Option<(i16, i16, i16, i16)> {
 /// Decodes a dialog template.
 pub fn dialog(data: &[u8]) -> Option<Dialog> {
     let mut r = Reader::new(data);
-    let extended = data.get(..4) == Some(&[1, 0, 0xFF, 0xFF]);
+    let extended = data.get(..4) == Some(&DIALOG_EX_SIGNATURE[..]);
     let (style, ex_style, count, rect_) = if extended {
         r.skip(4).ok()?;
         let _help = r.u32_le().ok()?;
@@ -415,6 +422,9 @@ fn menuex_items(r: &mut Reader<'_>, depth: usize, budget: &mut usize) -> Vec<Men
     out
 }
 
+/// The flag that marks an accelerator table's last entry.
+const ACCELERATOR_LAST: u16 = 0x80;
+
 /// An accelerator (`RT_ACCELERATOR`'s `ACCEL`): flags (`FVIRTKEY` 1,
 /// `FSHIFT` 4, `FCONTROL` 8, `FALT` 0x10), the key (a virtual key, or a
 /// character), and the command's ID.
@@ -431,11 +441,11 @@ pub fn accelerators(data: &[u8]) -> Vec<Accelerator> {
     for e in data.as_chunks::<8>().0.iter().take(MAX_ITEMS) {
         let w = |i: usize| u16::from_le_bytes([e[i], e[i + 1]]);
         out.push(Accelerator {
-            flags: w(0) & !0x80,
+            flags: w(0) & !ACCELERATOR_LAST,
             key: w(2),
             id: w(4),
         });
-        if w(0) & 0x80 != 0 {
+        if w(0) & ACCELERATOR_LAST != 0 {
             break;
         }
     }

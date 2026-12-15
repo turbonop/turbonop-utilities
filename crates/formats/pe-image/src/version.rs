@@ -13,17 +13,48 @@ use turbonop_core::{u16_le_at, u32_le_at};
 use crate::ImageFile;
 use crate::resources::{ResourceName, ResourceTarget, resource_type};
 
+/// `VS_FFI_SIGNATURE`: what `VS_FIXEDFILEINFO` starts with.
+pub const FIXED_FILE_INFO_SIGNATURE: u32 = 0xFEEF_04BD;
+/// `VS_FIXEDFILEINFO`'s size.
+pub const FIXED_FILE_INFO_SIZE: usize = 52;
+
+/// `VS_FF_*`: the fixed file information's flags.
+pub mod file_flags {
+    pub const DEBUG: u32 = 0x01;
+    pub const PRERELEASE: u32 = 0x02;
+    pub const PATCHED: u32 = 0x04;
+    pub const PRIVATEBUILD: u32 = 0x08;
+    pub const INFOINFERRED: u32 = 0x10;
+    pub const SPECIALBUILD: u32 = 0x20;
+}
+
+/// `VFT_*`: the fixed file information's file types.
+pub mod file_type {
+    pub const UNKNOWN: u32 = 0;
+    pub const APP: u32 = 1;
+    pub const DLL: u32 = 2;
+    pub const DRV: u32 = 3;
+    pub const FONT: u32 = 4;
+    pub const VXD: u32 = 5;
+    pub const STATIC_LIB: u32 = 7;
+}
+
+/// U.S. English's language ID, the version resource's first choice.
+const LANGUAGE_US_ENGLISH: u16 = 0x0409;
+/// The neutral language's ID, its second.
+const LANGUAGE_NEUTRAL: u16 = 0;
+
 /// `VS_FIXEDFILEINFO`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FixedFileInfo {
     /// The file's version: major, minor, build, revision.
     pub file_version: [u16; 4],
     pub product_version: [u16; 4],
-    /// `VS_FF_*`, masked by the flags mask.
+    /// `VS_FF_*` ([`file_flags`]), masked by the flags mask.
     pub flags: u32,
     /// `VOS_*`.
     pub os: u32,
-    /// `VFT_*` (1: an application, 2: a DLL, 3: a driver, ...).
+    /// `VFT_*` ([`file_type`]).
     pub file_type: u32,
     pub file_subtype: u32,
 }
@@ -32,12 +63,12 @@ impl FixedFileInfo {
     /// The flags, by name.
     pub fn flag_names(&self) -> Vec<&'static str> {
         [
-            (0x1, "debug"),
-            (0x2, "prerelease"),
-            (0x4, "patched"),
-            (0x8, "private build"),
-            (0x10, "info inferred"),
-            (0x20, "special build"),
+            (file_flags::DEBUG, "debug"),
+            (file_flags::PRERELEASE, "prerelease"),
+            (file_flags::PATCHED, "patched"),
+            (file_flags::PRIVATEBUILD, "private build"),
+            (file_flags::INFOINFERRED, "info inferred"),
+            (file_flags::SPECIALBUILD, "special build"),
         ]
         .iter()
         .filter(|(b, _)| self.flags & b != 0)
@@ -48,12 +79,12 @@ impl FixedFileInfo {
     /// The file type's name.
     pub fn type_name(&self) -> &'static str {
         match self.file_type {
-            1 => "application",
-            2 => "DLL",
-            3 => "driver",
-            4 => "font",
-            5 => "virtual device",
-            7 => "static library",
+            file_type::APP => "application",
+            file_type::DLL => "DLL",
+            file_type::DRV => "driver",
+            file_type::FONT => "font",
+            file_type::VXD => "virtual device",
+            file_type::STATIC_LIB => "static library",
             _ => "unknown",
         }
     }
@@ -113,7 +144,7 @@ impl VersionInfo {
         }
         let mut out = VersionInfo::default();
         let v = root.value;
-        if v.len() >= 52 && u32_le_at(v, 0) == Some(0xFEEF_04BD) {
+        if v.len() >= FIXED_FILE_INFO_SIZE && u32_le_at(v, 0) == Some(FIXED_FILE_INFO_SIGNATURE) {
             let w = |at: usize| u32_le_at(v, at).unwrap_or(0);
             // (Each u32 holds two of the four parts, high then low.)
             let halves = |x: u32| x.to_be_bytes();
@@ -282,8 +313,8 @@ impl ImageFile<'_> {
         };
         let target = languages
             .iter()
-            .find(|e| id(e) == Some(0x409))
-            .or_else(|| languages.iter().find(|e| id(e) == Some(0)))
+            .find(|e| id(e) == Some(LANGUAGE_US_ENGLISH))
+            .or_else(|| languages.iter().find(|e| id(e) == Some(LANGUAGE_NEUTRAL)))
             .or_else(|| languages.iter().next())?
             .target;
         let ResourceTarget::Data(rva) = target else {

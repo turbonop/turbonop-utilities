@@ -38,7 +38,10 @@ pub(crate) fn image64_with(
     put(&mut b, o + 24, &0x1_8000_0000u64.to_le_bytes());
     put(&mut b, o + 32, &0x1000u32.to_le_bytes());
     put(&mut b, o + 36, &0x200u32.to_le_bytes());
-    let image_size = (va + vsize).div_ceil(0x1000) * 0x1000;
+    // (A section at the top of the address space makes the image 4 GB,
+    // which the field can't hold: it holds what it can.)
+    let image_size = (u64::from(va) + u64::from(vsize)).div_ceil(0x1000) * 0x1000;
+    let image_size = u32::try_from(image_size).unwrap_or(u32::MAX);
     put(&mut b, o + 56, &image_size.to_le_bytes());
     put(&mut b, o + 60, &0x200u32.to_le_bytes());
     put(&mut b, o + 68, &3u16.to_le_bytes());

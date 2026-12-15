@@ -100,6 +100,9 @@ pub struct Clr<'data> {
     pub streams: Vec<(&'data [u8], u32, u32)>,
 }
 
+/// The CLR header's size (`IMAGE_COR20_HEADER`).
+const CLR_HEADER_SIZE: u32 = 72;
+
 pub const COMIMAGE_FLAGS_ILONLY: u32 = 0x0000_0001;
 pub const COMIMAGE_FLAGS_32BITREQUIRED: u32 = 0x0000_0002;
 pub const COMIMAGE_FLAGS_IL_LIBRARY: u32 = 0x0000_0004;
@@ -108,8 +111,12 @@ pub const COMIMAGE_FLAGS_NATIVE_ENTRYPOINT: u32 = 0x0000_0010;
 pub const COMIMAGE_FLAGS_TRACKDEBUGDATA: u32 = 0x0001_0000;
 pub const COMIMAGE_FLAGS_32BITPREFERRED: u32 = 0x0002_0000;
 
-const RICH: u32 = 0x6863_6952; // "Rich"
-const DANS: u32 = 0x536E_6144; // "DanS"
+/// The Rich header's end marker, `Rich`.
+const RICH: u32 = u32::from_le_bytes(*b"Rich");
+/// The Rich header's start, `DanS`, masked with the key.
+const DANS: u32 = u32::from_le_bytes(*b"DanS");
+/// The CLR metadata root's signature, `BSJB`.
+pub const METADATA_SIGNATURE: u32 = u32::from_le_bytes(*b"BSJB");
 
 impl<'data> ImageFile<'data> {
     /// The Rich header, if the DOS stub has one.
@@ -180,11 +187,14 @@ impl<'data> ImageFile<'data> {
     /// is a file offset).
     pub fn certificates(&self) -> Vec<Certificate<'data>> {
         let mut out = Vec::new();
-        let Some(d) = self.data_directory(directory::SECURITY) else {
+        let Some(entry) = self.data_directory(directory::SECURITY) else {
             return out;
         };
         let data = self.data();
-        let (start, size) = (u64::from(d.virtual_address.get()), u64::from(d.size.get()));
+        let (start, size) = (
+            u64::from(entry.virtual_address.get()),
+            u64::from(entry.size.get()),
+        );
         let end = start.saturating_add(size).min(data.len() as u64);
         let mut at = start;
         while at + 8 <= end && out.len() < MAX_ENTRIES {
@@ -215,10 +225,10 @@ impl<'data> ImageFile<'data> {
     /// The bound imports (from the image's headers).
     pub fn bound_imports(&self) -> Vec<BoundImport<'data>> {
         let mut out = Vec::new();
-        let Some(d) = self.data_directory(directory::BOUND_IMPORT) else {
+        let Some(entry) = self.data_directory(directory::BOUND_IMPORT) else {
             return out;
         };
-        let (rva, size) = (d.virtual_address.get(), d.size.get());
+        let (rva, size) = (entry.virtual_address.get(), entry.size.get());
         // (The table lies in the headers, which map at their file offsets.)
         let Ok(table) = self
             .bytes_at_rva(Rva(rva), size)
@@ -234,29 +244,31 @@ impl<'data> ImageFile<'data> {
         };
         let mut at = 0u64;
         while at + 8 <= table.len() as u64 && out.len() < MAX_ENTRIES {
-            let (Some(stamp), Some(name_off), Some(forwarders)) = (
+            let (Some(stamp), Some(name_offset), Some(forwarder_count)) = (
                 u32_at(table, at),
                 u16_at(table, at + 4),
                 u16_at(table, at + 6),
             ) else {
                 break;
             };
-            if stamp == 0 && name_off == 0 {
+            if stamp == 0 && name_offset == 0 {
                 break;
             }
             at += 8;
-            let mut f = Vec::new();
-            for _ in 0..forwarders {
-                let (Some(s), Some(n)) = (u32_at(table, at), u16_at(table, at + 4)) else {
+            let mut forwarders = Vec::new();
+            for _ in 0..forwarder_count {
+                let (Some(forwarder_stamp), Some(forwarder_name)) =
+                    (u32_at(table, at), u16_at(table, at + 4))
+                else {
                     break;
                 };
-                f.push((name(n), s));
+                forwarders.push((name(forwarder_name), forwarder_stamp));
                 at += 8;
             }
             out.push(BoundImport {
-                name: name(name_off),
+                name: name(name_offset),
                 time_date_stamp: stamp,
-                forwarders: f,
+                forwarders,
             });
         }
         out
@@ -264,17 +276,20 @@ impl<'data> ImageFile<'data> {
 
     /// The CLR header and metadata root, if this is a managed image.
     pub fn clr(&self) -> Option<Clr<'data>> {
-        let d = self.data_directory(directory::COM_DESCRIPTOR)?;
-        let h = self
-            .bytes_at_rva(Rva(d.virtual_address.get()), d.size.get().min(72))
+        let entry = self.data_directory(directory::COM_DESCRIPTOR)?;
+        let header = self
+            .bytes_at_rva(
+                Rva(entry.virtual_address.get()),
+                entry.size.get().min(CLR_HEADER_SIZE),
+            )
             .ok()?;
-        let pair = |at: u64| Some((u32_at(h, at)?, u32_at(h, at + 4)?));
+        let pair = |at: u64| Some((u32_at(header, at)?, u32_at(header, at + 4)?));
         let mut clr = Clr {
-            major_runtime_version: u16_at(h, 4)?,
-            minor_runtime_version: u16_at(h, 6)?,
+            major_runtime_version: u16_at(header, 4)?,
+            minor_runtime_version: u16_at(header, 6)?,
             metadata: pair(8)?,
-            flags: u32_at(h, 16)?,
-            entry_point: u32_at(h, 20)?,
+            flags: u32_at(header, 16)?,
+            entry_point: u32_at(header, 20)?,
             resources: pair(24)?,
             strong_name_signature: pair(32)?,
             code_manager_table: pair(40)?,
@@ -289,7 +304,7 @@ impl<'data> ImageFile<'data> {
         let Ok(root) = self.bytes_at_rva(Rva(clr.metadata.0), clr.metadata.1) else {
             return Some(clr);
         };
-        if u32_at(root, 0) != Some(0x424A_5342) {
+        if u32_at(root, 0) != Some(METADATA_SIGNATURE) {
             return Some(clr);
         }
         let Some(len) = u32_at(root, 12) else {

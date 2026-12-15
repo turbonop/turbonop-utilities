@@ -18,9 +18,9 @@ pub struct DebugEntry<'data> {
 impl<'data> DebugEntry<'data> {
     pub(crate) fn new(file: &ImageFile<'data>, header: &'data DebugDirectory) -> Self {
         let size = u64::from(header.size_of_data.get());
-        let ptr = header.pointer_to_raw_data.get();
-        let data = if ptr != 0 {
-            bytes_at(file.data(), u64::from(ptr), size).ok()
+        let file_offset = header.pointer_to_raw_data.get();
+        let data = if file_offset != 0 {
+            bytes_at(file.data(), u64::from(file_offset), size).ok()
         } else {
             file.bytes_at_rva(
                 Rva(header.address_of_raw_data.get()),
@@ -31,6 +31,7 @@ impl<'data> DebugEntry<'data> {
         Self { header, data }
     }
 
+    /// Its type (`IMAGE_DEBUG_TYPE_*`: [`debug_type`]).
     #[inline]
     pub fn kind(&self) -> u32 {
         self.header.kind.get()
@@ -83,7 +84,7 @@ impl<'data> DebugEntry<'data> {
         }
         let data = self.data?;
         let len = u32::from_le_bytes(data.get(..4)?.try_into().ok()?) as usize;
-        data.get(4..4 + len)
+        data.get(4..)?.get(..len)
     }
 }
 
@@ -113,6 +114,8 @@ pub enum CodeView<'data> {
 }
 
 impl<'data> CodeView<'data> {
+    /// Reads the record at the start of `data`; `None` if it is shorter
+    /// than its signature or its fixed fields.
     pub fn parse(data: &'data [u8]) -> Option<Self> {
         let mut r = Reader::new(data);
         let signature: [u8; 4] = r.bytes(4).ok()?.try_into().ok()?;
@@ -212,5 +215,40 @@ impl<'data> ImageFile<'data> {
     /// The image's PDB reference, from its first CodeView debug entry.
     pub fn codeview(&self) -> Option<CodeView<'data>> {
         self.debug_entries().find_map(|e| e.codeview())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use turbonop_core::U16Le;
+
+    use super::*;
+
+    /// A `/Brepro` entry whose length prefix is past its data: no hash
+    /// (the length plus its prefix's doesn't fit a 32-bit host's `usize`).
+    #[test]
+    fn a_repro_hash_longer_than_its_entry() {
+        let header = DebugDirectory {
+            characteristics: U32Le::new(0),
+            time_date_stamp: U32Le::new(0),
+            major_version: U16Le::new(0),
+            minor_version: U16Le::new(0),
+            kind: U32Le::new(debug_type::REPRO),
+            size_of_data: U32Le::new(8),
+            address_of_raw_data: U32Le::new(0),
+            pointer_to_raw_data: U32Le::new(0),
+        };
+        let mut data = [0xFFu8; 8];
+        let entry = DebugEntry {
+            header: &header,
+            data: Some(&data),
+        };
+        assert_eq!(entry.repro_hash(), None);
+        data[..4].copy_from_slice(&4u32.to_le_bytes());
+        let entry = DebugEntry {
+            header: &header,
+            data: Some(&data),
+        };
+        assert_eq!(entry.repro_hash(), Some(&[0xFF; 4][..]));
     }
 }

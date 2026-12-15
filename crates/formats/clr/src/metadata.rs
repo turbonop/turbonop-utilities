@@ -20,7 +20,7 @@ use crate::tables::{
 };
 
 /// The metadata root's signature, `BSJB`.
-pub const METADATA_SIGNATURE: u32 = 0x424A_5342;
+pub use turbonop_pe_image::extras::METADATA_SIGNATURE;
 
 /// A stream: its header's name and extent, and its bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

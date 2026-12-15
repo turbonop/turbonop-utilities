@@ -20,9 +20,9 @@ impl<'a> Image<'a> {
     /// bit: bit 63, x86's 31).
     fn by_ordinal(&self) -> u64 {
         if self.l.pointer == 4 {
-            1 << 31
+            turbonop_pe_image::imports::ORDINAL_FLAG32
         } else {
-            1 << 63
+            turbonop_pe_image::imports::ORDINAL_FLAG64
         }
     }
 

@@ -24,17 +24,13 @@ use core::ops::Range;
 use turbonop_coff::raw::{FileHeader, SectionHeader};
 use turbonop_core::{Error, ErrorKind, Result, U16Le, U32Le, U64Le, as_bytes};
 
-use crate::raw::{DataDirectory, OptionalHeader32, OptionalHeader64};
+use crate::raw::{CHECKSUM_OFFSET, DataDirectory, OptionalHeader32, OptionalHeader64};
 use crate::{ImageFile, magic};
 
 use turbonop_coff::{NEW_HEADER_OFFSET_FIELD, PE_SIGNATURE};
 
 /// The most `FileAlignment` may be.
 const MAX_FILE_ALIGNMENT: u32 = 0x1_0000;
-
-/// Where the optional header's `CheckSum` is, from its start (in both
-/// widths).
-const CHECKSUM_FIELD: usize = 64;
 
 /// An image's file and optional headers, as numbers. The section count
 /// and the data directories are the [`Image`]'s.
@@ -304,7 +300,7 @@ impl<'data> Image<'data> {
     /// Where the optional header's `CheckSum` is: what [`checksum`] skips.
     #[inline]
     pub fn checksum_offset(&self) -> usize {
-        self.optional_header_offset() + CHECKSUM_FIELD
+        self.optional_header_offset() + CHECKSUM_OFFSET
     }
 
     /// Where the section table is: after the optional header, as long as

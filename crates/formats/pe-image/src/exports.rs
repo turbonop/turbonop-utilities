@@ -7,7 +7,7 @@
 
 use alloc::vec::Vec;
 
-use turbonop_core::{Rva, U16Le, U32Le, cstr_at, pod, read_at, read_slice_at};
+use turbonop_core::{Rva, U16Le, U32Le, pod, read_at, read_slice_at};
 
 use crate::ImageFile;
 use crate::directory;
@@ -109,7 +109,7 @@ impl<'data> Exports<'data> {
     }
 
     fn cstr(&self, rva: u32) -> Option<&'data [u8]> {
-        cstr_at(self.file.data(), self.file.rva_to_offset(Rva(rva))?).ok()
+        self.file.cstr_at_rva(Rva(rva))
     }
 
     /// The DLL's own name, as recorded at link time.

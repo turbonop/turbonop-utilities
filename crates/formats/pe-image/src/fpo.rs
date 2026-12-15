@@ -4,6 +4,18 @@
 
 use alloc::vec::Vec;
 
+/// `FRAME_*`: an FPO record's kind of frame.
+pub mod frame_type {
+    /// No frame pointer: the frame is sized by the record.
+    pub const FPO: u8 = 0;
+    /// A trap frame.
+    pub const TRAP: u8 = 1;
+    /// A task state segment.
+    pub const TSS: u8 = 2;
+    /// A standard frame, with EBP as its frame pointer.
+    pub const NONFPO: u8 = 3;
+}
+
 /// An old-style FPO record (`FPO_DATA`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fpo {
@@ -19,7 +31,7 @@ pub struct Fpo {
     pub has_seh: bool,
     /// Whether the function sets up EBP as a frame pointer.
     pub uses_bp: bool,
-    /// 0 FPO, 1 trap frame, 2 TSS, 3 standard (EBP) frame.
+    /// The kind of frame ([`frame_type`]).
     pub frame: u8,
 }
 

@@ -166,14 +166,15 @@ impl<'data> ObjectFile<'data> {
         let mut next = OBJECT_BASE;
         self.sections()
             .iter()
-            .map(|h| {
-                let c = h.characteristics.get();
-                if c & (scn::LNK_REMOVE | scn::LNK_INFO | scn::MEM_DISCARDABLE) != 0 {
+            .map(|header| {
+                let characteristics = header.characteristics.get();
+                if characteristics & (scn::LNK_REMOVE | scn::LNK_INFO | scn::MEM_DISCARDABLE) != 0 {
                     return 0;
                 }
-                let align = u64::from(scn::alignment(c).unwrap_or(scn::DEFAULT_ALIGNMENT));
+                let align =
+                    u64::from(scn::alignment(characteristics).unwrap_or(scn::DEFAULT_ALIGNMENT));
                 let at = next.checked_next_multiple_of(align).unwrap_or(next);
-                next = at.saturating_add(u64::from(h.size_of_raw_data.get()));
+                next = at.saturating_add(u64::from(header.size_of_raw_data.get()));
                 at
             })
             .collect()

@@ -25,7 +25,7 @@ use turbonop_coff::section_characteristics as scn;
 use turbonop_coff::{CoffSymbol, ComdatSelection};
 use turbonop_coff_object::ObjectFile;
 use turbonop_coff_object::import_object::ImportObject;
-use turbonop_coff_object::ltcg::LtcgObject;
+use turbonop_coff_object::ltcg::{LtcgObject, stream_name};
 use turbonop_core::Result;
 
 use crate::rangemap::{DualMap, Label, Labels};
@@ -229,7 +229,7 @@ fn ltcg_symbols(
         }
     };
     for (s, &label) in g.symbols.iter().zip(&label_of) {
-        add(b".cil$gl", s.offset as u64, s.end as u64, label);
+        add(stream_name::GLOBALS, s.offset as u64, s.end as u64, label);
     }
     let units = l.il_units();
     let locals = l.locals().ok();
@@ -246,20 +246,20 @@ fn ltcg_symbols(
         }
         for (k, &label) in owner.iter().enumerate() {
             if let Some((a, e)) = units.range(k) {
-                add(b".cil$ex", a.into(), e.into(), label);
+                add(stream_name::IL, a.into(), e.into(), label);
             }
             if let Some(f) = locals.functions.get(k) {
-                add(b".cil$sy", f.offset as u64, f.end as u64, label);
+                add(stream_name::LOCALS, f.offset as u64, f.end as u64, label);
             }
         }
     } else {
         // (Units not found: each function's IL from its offset to the
         // next one's.)
-        let len = l.stream(b".cil$ex").map_or(0, <[u8]>::len);
+        let len = l.stream(stream_name::IL).map_or(0, <[u8]>::len);
         for ((s, size), &label) in g.symbols.iter().zip(g.il_sizes(len)).zip(&label_of) {
             if let (Some(il), Some(size)) = (s.il, size) {
                 let a = u64::from(il.il_offset);
-                add(b".cil$ex", a, a + u64::from(size), label);
+                add(stream_name::IL, a, a + u64::from(size), label);
             }
         }
     }
@@ -273,7 +273,12 @@ fn ltcg_symbols(
         by_id.sort_unstable_by_key(|e| e.0);
         for i in &init.list {
             if let Ok(k) = by_id.binary_search_by_key(&i.id, |e| e.0) {
-                add(b".cil$in", i.offset as u64, i.end as u64, by_id[k].1);
+                add(
+                    stream_name::INITIALIZERS,
+                    i.offset as u64,
+                    i.end as u64,
+                    by_id[k].1,
+                );
             }
         }
     }

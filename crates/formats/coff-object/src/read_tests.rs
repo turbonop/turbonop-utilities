@@ -477,3 +477,21 @@ fn cvtres_objects() {
     assert_eq!(differences, [strings]);
     assert_eq!(m.object.characteristics, 0x100);
 }
+
+/// A string-table name 4 GiB long (in a file past 4 GiB) doesn't overflow
+/// the style detector's count of where the next name starts.
+#[test]
+fn style_detector_takes_names_of_any_length() {
+    let detector = StyleDetector {
+        symbols: alloc::vec![(4, usize::MAX), (4, u32::MAX as usize)],
+        sections: Vec::new(),
+        llvm: false,
+    };
+    assert!(!detector.llvm());
+    let detector = StyleDetector {
+        symbols: alloc::vec![(4, u32::MAX as usize - 4), (u32::MAX, 1)],
+        sections: Vec::new(),
+        llvm: false,
+    };
+    assert!(!detector.llvm());
+}

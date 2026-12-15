@@ -22,3 +22,4 @@ turbonop-global-alloc.workspace = true
 turbonop-archive.workspace = true
 turbonop-mmap.workspace = true
 turbonop-par.workspace = true
+turbonop-codeview.workspace = true

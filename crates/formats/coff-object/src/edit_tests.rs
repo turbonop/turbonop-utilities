@@ -409,3 +409,31 @@ fn folding_every_any_comdat_of_a_real_object() {
     }
     round_trip(&o);
 }
+
+/// Removing sections from an object with a symbol in a section that
+/// doesn't exist is refused, not a panic.
+#[test]
+fn removing_sections_with_a_symbol_in_no_section() {
+    let mut o = Object::new(Format::Regular, turbonop_coff::Machine::AMD64);
+    o.push_section(Section::new(
+        ".text",
+        0,
+        SectionData::Bytes(Cow::Borrowed(&[0xC3])),
+    ));
+    o.push_symbol(Symbol::new(
+        "f",
+        0,
+        SectionNumber::Section(SectionId(5)),
+        0,
+        StorageClass::EXTERNAL,
+    ));
+    let before = o.clone();
+    assert_eq!(
+        o.remove_sections(|_, _| true),
+        Err(EditError::SymbolInRemovedSection {
+            symbol: SymbolId(0),
+            section: SectionId(5),
+        })
+    );
+    assert_eq!(o, before);
+}

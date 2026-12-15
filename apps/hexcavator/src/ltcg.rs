@@ -211,14 +211,15 @@ fn guid(b: &[u8; 16]) -> String {
 
 /// What each IL section holds.
 fn stream_role(name: &[u8]) -> &'static str {
+    use ltcg::stream_name;
     match name {
-        b".drectve" => "the back end to load",
-        b".cil$fg" => "the back end's command line",
-        b".cil$gl" => "global symbols, source files, linker directives",
-        b".cil$ex" => "function bodies",
-        b".cil$sy" => "functions' local symbols",
-        b".cil$in" => "initializers",
-        b".cil$db" => "CodeView types and ids",
+        stream_name::DIRECTIVES => "the back end to load",
+        stream_name::BACKEND_ARGS => "the back end's command line",
+        stream_name::GLOBALS => "global symbols, source files, linker directives",
+        stream_name::IL => "function bodies",
+        stream_name::LOCALS => "functions' local symbols",
+        stream_name::INITIALIZERS => "initializers",
+        stream_name::TYPES => "CodeView types and ids",
         _ => "",
     }
 }

@@ -210,6 +210,18 @@ pub fn name_field_text(field: &[u8]) -> &[u8] {
     }
 }
 
+/// The string-table offset a symbol's name field holds, if the name is in
+/// the string table (the field is four zero bytes, then the offset); `None`
+/// for a name in the field itself (or a field shorter than
+/// [`NAME_SIZE`]).
+#[inline]
+pub fn symbol_name_offset(field: &[u8]) -> Option<u32> {
+    match *field {
+        [0, 0, 0, 0, b0, b1, b2, b3, ..] => Some(u32::from_le_bytes([b0, b1, b2, b3])),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,5 +239,13 @@ mod tests {
         assert_eq!(size_of::<WeakAuxiliary>(), size_of::<SymbolEx>());
         assert_eq!(size_of::<Relocation>(), 10);
         assert_eq!(size_of::<LineNumber>(), 6);
+    }
+
+    #[test]
+    fn symbol_name_offsets() {
+        assert_eq!(symbol_name_offset(&[0, 0, 0, 0, 4, 1, 0, 0]), Some(0x104));
+        assert_eq!(symbol_name_offset(&[0; 8]), Some(0));
+        assert_eq!(symbol_name_offset(b"main\0\0\0\0"), None);
+        assert_eq!(symbol_name_offset(&[0, 0, 0, 0, 4]), None);
     }
 }

@@ -229,7 +229,7 @@ impl<'data> ImportObject<'data> {
         dll: &'data [u8],
         export_name: Option<&'data [u8]>,
     ) -> Self {
-        let mut i = Self {
+        let mut import = Self {
             version: 0,
             machine,
             time_date_stamp: 0,
@@ -242,8 +242,8 @@ impl<'data> ImportObject<'data> {
             dll,
             export_name,
         };
-        i.size_of_data = u32::try_from(i.names_len()).unwrap_or(u32::MAX);
-        i
+        import.size_of_data = u32::try_from(import.names_len()).unwrap_or(u32::MAX);
+        import
     }
 
     /// The names' size, each with its NUL.
@@ -262,7 +262,7 @@ impl<'data> ImportObject<'data> {
     /// but `SizeOfData`, which is the names' size), then the names.
     pub fn write_into(&self, out: &mut Vec<u8>) -> core::result::Result<(), ImportWriteError> {
         let names = [Some(self.symbol), Some(self.dll), self.export_name];
-        if names.iter().flatten().any(|n| n.contains(&0)) {
+        if names.iter().flatten().any(|name| name.contains(&0)) {
             return Err(ImportWriteError::NulInName);
         }
         let size = u32::try_from(self.names_len()).map_err(|_| ImportWriteError::TooLarge)?;
@@ -281,8 +281,8 @@ impl<'data> ImportObject<'data> {
             ),
         };
         out.extend_from_slice(as_bytes(&header));
-        for n in names.into_iter().flatten() {
-            out.extend_from_slice(n);
+        for name in names.into_iter().flatten() {
+            out.extend_from_slice(name);
             out.push(0);
         }
         Ok(())
@@ -291,17 +291,17 @@ impl<'data> ImportObject<'data> {
     /// The name the DLL exports, as the loader looks it up; `None` for
     /// imports by ordinal.
     pub fn import_name(&self) -> Option<&'data [u8]> {
-        let strip = |n: &'data [u8]| match n.first() {
-            Some(b'?' | b'@' | b'_') => &n[1..],
-            _ => n,
+        let strip = |name: &'data [u8]| match name.first() {
+            Some(b'?' | b'@' | b'_') => &name[1..],
+            _ => name,
         };
         Some(match self.name_type {
             ImportNameType::Ordinal => return None,
             ImportNameType::Name | ImportNameType::Unknown(_) => self.symbol,
             ImportNameType::NoPrefix => strip(self.symbol),
             ImportNameType::Undecorate => {
-                let n = strip(self.symbol);
-                n.split(|&b| b == b'@').next().unwrap_or(n)
+                let name = strip(self.symbol);
+                name.split(|&b| b == b'@').next().unwrap_or(name)
             }
             ImportNameType::ExportAs => self.export_name.unwrap_or(self.symbol),
         })

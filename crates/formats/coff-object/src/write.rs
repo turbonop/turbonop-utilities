@@ -3,10 +3,11 @@
 
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
+use core::mem::offset_of;
 
 use turbonop_coff::raw::{
-    self, BigObjHeader as RawBigObjHeader, EXTENDED_RELOCATION_COUNT, FileHeader, SectionHeader,
-    name_field_text,
+    self, BigObjHeader as RawBigObjHeader, EXTENDED_RELOCATION_COUNT, FileHeader, NAME_SIZE,
+    SectionHeader, name_field_text, symbol_name_offset,
 };
 use turbonop_coff::section_characteristics as scn;
 use turbonop_coff::{ANONYMOUS_SIG1, ANONYMOUS_SIG2, BIGOBJ_CLASS_ID, section_number};
@@ -21,6 +22,34 @@ use crate::object::{
 use crate::read::{LINE_NUMBER_SIZE, RELOCATION_SIZE, SECTION_HEADER_SIZE};
 use crate::strings::{self, Request};
 
+/// A symbol record's `Value` (the same in both formats).
+const SYMBOL_VALUE: usize = offset_of!(raw::Symbol, value);
+/// A symbol record's `SectionNumber` (the same in both formats; 16 bits
+/// in a regular object, 32 in big-obj).
+const SYMBOL_SECTION_NUMBER: usize = offset_of!(raw::Symbol, section_number);
+/// Where a name field holds a string-table offset (after four zero
+/// bytes).
+const NAME_OFFSET: usize = 4;
+/// A line number record's `Linenumber`.
+const LINE_NUMBER_LINE: usize = offset_of!(raw::LineNumber, line);
+
+/// A symbol record's last fields' offsets in `format`: `Type`,
+/// `StorageClass`, and `NumberOfAuxSymbols`.
+fn symbol_tail(format: Format) -> (usize, usize, usize) {
+    match format {
+        Format::Regular => (
+            offset_of!(raw::Symbol, kind),
+            offset_of!(raw::Symbol, storage_class),
+            offset_of!(raw::Symbol, number_of_aux_symbols),
+        ),
+        Format::BigObj => (
+            offset_of!(raw::SymbolEx, kind),
+            offset_of!(raw::SymbolEx, storage_class),
+            offset_of!(raw::SymbolEx, number_of_aux_symbols),
+        ),
+    }
+}
+
 fn invalid(what: &'static str) -> Error {
     Error::new(ErrorKind::Malformed, 0, what)
 }
@@ -32,10 +61,10 @@ fn too_big(what: &'static str) -> Error {
 /// How a name is written: its field as read, a fresh inline field, or a
 /// string-table request.
 enum NameField {
-    Field([u8; 8]),
+    Field([u8; NAME_SIZE]),
     /// A request in the string table (its index), and the field as read if
     /// it may be kept (it is, if the request gets the same offset).
-    Table(usize, Option<[u8; 8]>),
+    Table(usize, Option<[u8; NAME_SIZE]>),
 }
 
 /// Where the object's parts go.
@@ -126,21 +155,23 @@ struct Out<'o> {
 impl Out<'_> {
     /// The length of the holes before `offset`.
     fn shift(&self, offset: usize) -> usize {
-        let k = self.holes.partition_point(|h| h.0 <= offset);
-        match k.checked_sub(1) {
+        let after = self.holes.partition_point(|h| h.0 <= offset);
+        match after.checked_sub(1) {
             None => 0,
-            Some(j) => self.before[j] + self.holes[j].1,
+            Some(previous) => self.before[previous] + self.holes[previous].1,
         }
     }
 
     fn at(&mut self, offset: usize, len: usize) -> &mut [u8] {
-        let k = self.holes.partition_point(|h| h.0 <= offset);
+        let after = self.holes.partition_point(|h| h.0 <= offset);
         debug_assert!(
-            k == 0 || self.holes[k - 1].0 + self.holes[k - 1].1 <= offset || len == 0,
+            after == 0 || self.holes[after - 1].0 + self.holes[after - 1].1 <= offset || len == 0,
             "a write in a hole"
         );
         debug_assert!(
-            self.holes.get(k).is_none_or(|&(h, _)| offset + len <= h),
+            self.holes
+                .get(after)
+                .is_none_or(|&(h, _)| offset + len <= h),
             "a write across a hole"
         );
         let at = offset - self.shift(offset);
@@ -273,9 +304,9 @@ impl<'data> Object<'data> {
         if let Some((min, holes)) = &mut holes {
             // Every part's range: the candidates', and the others'.
             let mut parts: Vec<(usize, usize, Option<usize>)> = Vec::new();
-            for (i, (s, p)) in self.sections.iter().zip(&plan.sections).enumerate() {
+            for (index, (s, p)) in self.sections.iter().zip(&plan.sections).enumerate() {
                 let size = s.data.size() as usize;
-                let hole = candidate(s, p, *min).then_some(i);
+                let hole = candidate(s, p, *min).then_some(index);
                 parts.push((p.data as usize, size, hole));
                 let count = s.relocations.len() + usize::from(p.extended.is_some());
                 parts.push((p.relocations as usize, count * RELOCATION_SIZE, None));
@@ -301,27 +332,30 @@ impl<'data> Object<'data> {
             // far), and the next starts after its end (sorted by start, any
             // later one that overlaps it overlaps the next too).
             let mut end = 0usize;
-            for (k, &(at, len, hole)) in parts.iter().enumerate() {
-                if let Some(i) = hole {
-                    is_hole[i] = at >= end && parts.get(k + 1).is_none_or(|n| n.0 >= at + len);
+            for (part_index, &(at, len, hole)) in parts.iter().enumerate() {
+                if let Some(index) = hole {
+                    is_hole[index] = at >= end
+                        && parts
+                            .get(part_index + 1)
+                            .is_none_or(|next| next.0 >= at + len);
                 }
                 end = end.max(at + len);
             }
-            for (i, (s, p)) in self.sections.iter().zip(&plan.sections).enumerate() {
+            for (index, (s, p)) in self.sections.iter().zip(&plan.sections).enumerate() {
                 if let SectionData::Bytes(Cow::Borrowed(bytes)) = &s.data
-                    && is_hole[i]
+                    && is_hole[index]
                 {
                     holes.push((p.data as usize, *bytes));
                 }
             }
-            holes.sort_unstable_by_key(|h| h.0);
-            gaps = holes.iter().map(|h| (h.0, h.1.len())).collect();
+            holes.sort_unstable_by_key(|hole| hole.0);
+            gaps = holes.iter().map(|hole| (hole.0, hole.1.len())).collect();
         }
         let mut before = Vec::with_capacity(gaps.len());
         let mut total = 0;
-        for &(_, n) in &gaps {
+        for &(_, hole_len) in &gaps {
             before.push(total);
-            total += n;
+            total += hole_len;
         }
         let start = out.len();
         out.resize(start + plan.len - total, 0);
@@ -337,13 +371,13 @@ impl<'data> Object<'data> {
 
         // The section table, data, relocations, and line numbers.
         let table_at = self.section_table_offset();
-        for (i, (s, p)) in self.sections.iter().zip(&plan.sections).enumerate() {
-            let h = file.at(table_at + i * SECTION_HEADER_SIZE, SECTION_HEADER_SIZE);
-            let field = match section_names[i] {
+        for (index, (s, p)) in self.sections.iter().zip(&plan.sections).enumerate() {
+            let header_bytes = file.at(table_at + index * SECTION_HEADER_SIZE, SECTION_HEADER_SIZE);
+            let field = match section_names[index] {
                 NameField::Field(f) => f,
-                NameField::Table(r, kept) => match kept {
-                    Some(f) if strings::section_name_offset(&f) == Some(offsets[r]) => f,
-                    _ => strings::section_name_field(offsets[r]),
+                NameField::Table(request, kept) => match kept {
+                    Some(f) if strings::section_name_offset(&f) == Some(offsets[request]) => f,
+                    _ => strings::section_name_field(offsets[request]),
                 },
             };
             let extended = p.extended.is_some();
@@ -372,11 +406,11 @@ impl<'data> Object<'data> {
                 number_of_linenumbers: U16Le::new(s.line_numbers.len() as u16),
                 characteristics: U32Le::new(characteristics),
             };
-            h.copy_from_slice(as_bytes(&header));
+            header_bytes.copy_from_slice(as_bytes(&header));
 
             match &s.data {
                 // A hole.
-                _ if is_hole[i] => {}
+                _ if is_hole[index] => {}
                 SectionData::Bytes(bytes) if !bytes.is_empty() => {
                     file.at(p.data as usize, bytes.len()).copy_from_slice(bytes);
                 }
@@ -412,12 +446,12 @@ impl<'data> Object<'data> {
             }
             let mut at = p.line_numbers as usize;
             for line in &s.line_numbers {
-                let r = file.at(at, LINE_NUMBER_SIZE);
+                let record = file.at(at, LINE_NUMBER_SIZE);
                 match *line {
-                    LineNumber::Function(symbol) => put32(r, 0, indices[symbol.index()]),
+                    LineNumber::Function(symbol) => put32(record, 0, indices[symbol.index()]),
                     LineNumber::Line { address, number } => {
-                        put32(r, 0, address);
-                        put16(r, 4, number);
+                        put32(record, 0, address);
+                        put16(record, LINE_NUMBER_LINE, number);
                     }
                 }
                 at += LINE_NUMBER_SIZE;
@@ -431,22 +465,23 @@ impl<'data> Object<'data> {
         };
         let mut at = plan.symbol_table as usize;
         let symbol_table = (at - file.shift(at)) as u32;
+        let (kind_at, storage_class_at, aux_count_at) = symbol_tail(format);
         for (s, name) in self.symbols.iter().zip(&symbol_names) {
-            let r = file.at(at, stride);
+            let record = file.at(at, stride);
             match *name {
-                NameField::Field(f) => r[..8].copy_from_slice(&f),
-                NameField::Table(i, _) => put32(r, 4, offsets[i]),
+                NameField::Field(f) => record[..NAME_SIZE].copy_from_slice(&f),
+                NameField::Table(request, _) => put32(record, NAME_OFFSET, offsets[request]),
             }
-            put32(r, 8, s.value);
+            put32(record, SYMBOL_VALUE, s.value);
             match format {
                 // The number was checked to fit.
-                Format::Regular => put16(r, 12, s.section.raw() as u16),
-                Format::BigObj => put32(r, 12, s.section.raw() as u32),
+                Format::Regular => put16(record, SYMBOL_SECTION_NUMBER, s.section.raw() as u16),
+                Format::BigObj => put32(record, SYMBOL_SECTION_NUMBER, s.section.raw() as u32),
             }
-            put16(r, stride - 4, s.kind);
-            r[stride - 2] = s.storage_class.0;
+            put16(record, kind_at, s.kind);
+            record[storage_class_at] = s.storage_class.0;
             let count = s.aux.count(stride);
-            r[stride - 1] = count as u8;
+            record[aux_count_at] = count as u8;
             at += stride;
             auxiliary::encode(&s.aux, format, &place, file.at(at, count * stride));
             at += count * stride;
@@ -737,7 +772,7 @@ fn section_name<'a>(
             None => {}
         }
     }
-    if bytes.len() <= 8 && strings::section_name_offset(&inline_field(bytes)).is_none() {
+    if bytes.len() <= NAME_SIZE && strings::section_name_offset(&inline_field(bytes)).is_none() {
         NameField::Field(inline_field(bytes))
     } else {
         requests.push(Request {
@@ -757,8 +792,7 @@ fn symbol_name<'a>(
 ) -> NameField {
     let bytes = name.as_bytes();
     if let Some(field) = name.stored {
-        if field[..4] == [0; 4] {
-            let offset = u32::from_le_bytes([field[4], field[5], field[6], field[7]]);
+        if let Some(offset) = symbol_name_offset(&field) {
             if offset == 0 && bytes.is_empty() {
                 return NameField::Field(field);
             }
@@ -775,7 +809,7 @@ fn symbol_name<'a>(
             }
         }
     }
-    if bytes.len() <= 8 {
+    if bytes.len() <= NAME_SIZE {
         NameField::Field(inline_field(bytes))
     } else {
         requests.push(Request {
@@ -786,8 +820,8 @@ fn symbol_name<'a>(
     }
 }
 
-fn inline_field(bytes: &[u8]) -> [u8; 8] {
-    let mut field = [0u8; 8];
+fn inline_field(bytes: &[u8]) -> [u8; NAME_SIZE] {
+    let mut field = [0u8; NAME_SIZE];
     field[..bytes.len()].copy_from_slice(bytes);
     field
 }

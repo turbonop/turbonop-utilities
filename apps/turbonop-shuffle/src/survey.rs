@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use turbonop_raise::pe::{PinReason, Trust};
@@ -99,42 +99,69 @@ fn one(data: &[u8], seed: u64, trust: Trust) -> Outcome {
     }
 }
 
-/// Images over this many bytes are shuffled [`LARGE_AT_ONCE`] at a time (each takes
-/// memory in proportion).
-const LARGE: usize = 16 << 20;
+/// The most bytes of images shuffled at once, by default: each takes some
+/// hundreds of times its size in memory while it is lowered.
+const BUDGET_MB: u64 = 32;
 
-/// How many large images are shuffled at once.
-const LARGE_AT_ONCE: usize = 2;
+/// The largest image shuffled, by default; larger ones are counted and
+/// skipped.
+const MAX_MB: u64 = 16;
 
-/// Takes one of the [`LARGE_AT_ONCE`] slots, if one is free.
-fn claim(running: &AtomicUsize) -> bool {
-    let mut n = running.load(Ordering::Acquire);
-    while n < LARGE_AT_ONCE {
-        match running.compare_exchange_weak(n, n + 1, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => return true,
-            Err(now) => n = now,
-        }
-    }
-    false
+/// The files left, by size (largest last), and the bytes of those being
+/// shuffled.
+struct Queue {
+    files: Vec<(u64, PathBuf)>,
+    in_flight: u64,
 }
 
-/// A large image's slot, given back when dropped.
-struct Slot<'a>(Option<&'a AtomicUsize>);
+/// Takes the largest file left that the budget allows (any, when nothing
+/// is in flight), or else the smallest, if it fits; waits while nothing
+/// fits. `None` when none is left.
+fn take(queue: &Mutex<Queue>, budget: u64) -> Option<(u64, PathBuf)> {
+    loop {
+        {
+            let mut q = queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let room = budget.saturating_sub(q.in_flight);
+            let fits = |size: u64| q.in_flight == 0 || size <= room;
+            let pick = match q.files.last() {
+                None => return None,
+                Some(&(size, _)) if fits(size) => Some(q.files.len() - 1),
+                _ => (!q.files.is_empty() && fits(q.files[0].0)).then_some(0),
+            };
+            if let Some(k) = pick {
+                let f = q.files.remove(k);
+                q.in_flight += f.0;
+                return Some(f);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
 
-impl Drop for Slot<'_> {
+/// A file's share of the budget, given back when dropped.
+struct Share<'a>(&'a Mutex<Queue>, u64);
+
+impl Drop for Share<'_> {
     fn drop(&mut self) {
-        if let Some(n) = self.0 {
-            n.fetch_sub(1, Ordering::AcqRel);
-        }
+        let mut q = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        q.in_flight = q.in_flight.saturating_sub(self.1);
     }
 }
 
-/// Runs `survey [--seed N] [--trust-likely] [--list] <directory>...`.
+/// Runs `survey [--seed N] [--trust-likely] [--list] [--max-mb N]
+/// [--budget-mb N] <directory>...`.
 #[allow(clippy::too_many_lines)]
 pub fn run(args: &[String]) -> Result<i32, String> {
     let mut seed = 1u64;
     let mut trust = Trust::Certain;
     let mut list = false;
+    let mut max_mb = MAX_MB;
+    let mut budget_mb = BUDGET_MB;
     let mut roots = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -149,6 +176,19 @@ pub fn run(args: &[String]) -> Result<i32, String> {
             "--identity" => seed = 0,
             "--trust-likely" => trust = Trust::Likely,
             "--list" => list = true,
+            "--max-mb" | "--budget-mb" => {
+                let which = args[i].clone();
+                i += 1;
+                let n: u64 = args
+                    .get(i)
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| format!("{which} needs a number"))?;
+                if which == "--max-mb" {
+                    max_mb = n;
+                } else {
+                    budget_mb = n;
+                }
+            }
             "-j" => {
                 i += 1;
                 let n: usize = args
@@ -170,48 +210,19 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     for r in &roots {
         walk(Path::new(r), &mut files);
     }
-    // Two queues: the large files, the largest first, at most LARGE_AT_ONCE
-    // at a time (each takes many times its size in memory, mostly on one
-    // core); and the rest, which every thread takes when it can't take a
-    // large one. So no thread waits while there is work.
-    let size = |p: &PathBuf| std::fs::metadata(p).map_or(0, |m| m.len());
+    // The largest first, as many at once as the budget allows, the
+    // smallest filling in: no thread waits while something fits.
     let file_count = files.len();
+    let size = |p: &PathBuf| std::fs::metadata(p).map_or(0, |m| m.len());
     let mut sized: Vec<(u64, PathBuf)> = files.into_iter().map(|p| (size(&p), p)).collect();
-    sized.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    let split = sized.partition_point(|f| f.0 > LARGE as u64);
-    let (large_files, small_files) = sized.split_at(split);
-    let next_large = AtomicUsize::new(0);
-    let next_small = AtomicUsize::new(0);
-    let large_running = AtomicUsize::new(0);
-    let take = || -> Option<(&PathBuf, bool)> {
-        // (A slot for a large one, if one is free.)
-        if next_large.load(Ordering::Relaxed) < large_files.len() && claim(&large_running) {
-            let k = next_large.fetch_add(1, Ordering::Relaxed);
-            if let Some(f) = large_files.get(k) {
-                return Some((&f.1, true));
-            }
-            large_running.fetch_sub(1, Ordering::AcqRel);
-        }
-        let k = next_small.fetch_add(1, Ordering::Relaxed);
-        if let Some(f) = small_files.get(k) {
-            return Some((&f.1, false));
-        }
-        // (Only large ones left: wait for a slot.)
-        loop {
-            if next_large.load(Ordering::Relaxed) >= large_files.len() {
-                return None;
-            }
-            if claim(&large_running) {
-                let k = next_large.fetch_add(1, Ordering::Relaxed);
-                if let Some(f) = large_files.get(k) {
-                    return Some((&f.1, true));
-                }
-                large_running.fetch_sub(1, Ordering::AcqRel);
-                return None;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-    };
+    let too_large = sized.iter().filter(|f| f.0 > max_mb << 20).count() as u64;
+    sized.retain(|f| f.0 <= max_mb << 20);
+    sized.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+    let queue = Mutex::new(Queue {
+        files: sized,
+        in_flight: 0,
+    });
+    let budget = budget_mb << 20;
     let images = AtomicU64::new(0);
     let bytes = AtomicU64::new(0);
     let totals: Mutex<BTreeMap<&'static str, u64>> = Mutex::new(BTreeMap::new());
@@ -221,9 +232,10 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
-                while let Some((path, is_large)) = take() {
-                    // (The large slot, given back however this one ends.)
-                    let _slot = Slot(is_large.then_some(&large_running));
+                while let Some((size, path)) = take(&queue, budget) {
+                    // (Its share, given back however this one ends.)
+                    let _share = Share(&queue, size);
+                    let path = &path;
                     let Ok(data) = std::fs::read(path) else {
                         continue;
                     };
@@ -323,6 +335,9 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         bytes as f64 / 1e6,
         bytes as f64 / 1e6 / elapsed,
     );
+    if too_large > 0 {
+        println!("  skipped, larger than {max_mb} MB: {too_large}");
+    }
     for (what, n) in totals
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

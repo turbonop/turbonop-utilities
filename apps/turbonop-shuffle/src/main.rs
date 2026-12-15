@@ -35,7 +35,8 @@ usage: turbonop-shuffle [options] --out <dir> <object or library>...
        turbonop-shuffle [options] --out <dir> <image> [--pdb <its PDB>] [--tier A|B|C]
        turbonop-shuffle link [options] --out <dir> -- <linker> <its arguments>...
        turbonop-shuffle check <original image> <shuffled image> <moves file>
-       turbonop-shuffle survey [--seed N] [--trust-likely] [--list] <directory>...
+       turbonop-shuffle survey [--seed N] [--trust-likely] [--list] [--max-mb N]
+                [--budget-mb N] <directory>...
 
 Shuffles the basic blocks of each function of the objects, regenerating
 their unwind, exception-handling and debug information, and writes the
@@ -64,6 +65,9 @@ anything differs.
 survey: shuffles every image under the directories in memory, in tier C,
 one image per core, checks each as check does, and prints how many
 shuffled, how much moved, and how many passed. Nothing is written or run.
+Images over --max-mb (default 16) are counted and skipped; those being
+shuffled at once total at most --budget-mb (default 32) unless one alone
+is larger.
 
 options:
   --seed N       the seed (default 1); 0 shuffles nothing

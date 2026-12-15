@@ -499,12 +499,23 @@ fn encoded(data: &[u8], at: &mut usize, enc: u8, base: u64, word: u8) -> Option<
 /// the type and exception-specification entries they reach by what they
 /// name. `None` if it doesn't parse.
 fn lsda_text(p: &Program<'_>, addr: u64, func: u64) -> Option<String> {
-    use std::fmt::Write as _;
     let s = p.section_at(addr)?;
     let data = p.file.section_data(s);
-    let base = s.addr;
-    let mut at = usize::try_from(addr - base).ok()?;
-    let word = p.word();
+    let at = usize::try_from(addr - s.addr).ok()?;
+    lsda_text_in(data, s.addr, at, p.word(), func, &|v| p.render(v))
+}
+
+/// [`lsda_text`] of the LSDA at `at` of `data`, a section at `base`,
+/// naming addresses with `render`.
+fn lsda_text_in(
+    data: &[u8],
+    base: u64,
+    mut at: usize,
+    word: u8,
+    func: u64,
+    render: &dyn Fn(u64) -> String,
+) -> Option<String> {
+    use std::fmt::Write as _;
     let get = |at: &mut usize| -> Option<u8> {
         let b = *data.get(*at)?;
         *at += 1;
@@ -520,12 +531,16 @@ fn lsda_text(p: &Program<'_>, addr: u64, func: u64) -> Option<String> {
         None
     } else {
         let off = uleb(&mut at)?;
-        Some(at + usize::try_from(off).ok()?)
+        Some(at.checked_add(usize::try_from(off).ok()?)?)
     };
     let cs_enc = get(&mut at)?;
     let cs_len = usize::try_from(uleb(&mut at)?).ok()?;
     let cs_end = at.checked_add(cs_len)?;
-    let _ = write!(out, "lpstart {:+} call sites", lpstart as i64 - func as i64);
+    let _ = write!(
+        out,
+        "lpstart {:+} call sites",
+        (lpstart as i64).wrapping_sub(func as i64)
+    );
     let mut actions: Vec<u64> = Vec::new();
     while at < cs_end {
         let start = encoded(data, &mut at, cs_enc, base, word)?;
@@ -543,7 +558,7 @@ fn lsda_text(p: &Program<'_>, addr: u64, func: u64) -> Option<String> {
     out.push_str(" actions");
     let mut seen = std::collections::BTreeSet::new();
     while let Some(a) = actions.pop() {
-        let mut rec = cs_end + usize::try_from(a - 1).ok()?;
+        let mut rec = cs_end.checked_add(usize::try_from(a - 1).ok()?)?;
         let mut chain = String::new();
         let mut steps = 0;
         loop {
@@ -564,7 +579,7 @@ fn lsda_text(p: &Program<'_>, addr: u64, func: u64) -> Option<String> {
             if next == 0 || steps > 1000 {
                 break;
             }
-            rec = usize::try_from(next_at as i64 + next).ok()?;
+            rec = usize::try_from((next_at as i64).checked_add(next)?).ok()?;
         }
         let _ = write!(out, " [{}]", chain.trim());
     }
@@ -578,28 +593,32 @@ fn lsda_text(p: &Program<'_>, addr: u64, func: u64) -> Option<String> {
         };
         out.push_str(" types");
         for k in 1..=max_filter {
-            let mut e = end.checked_sub(size * usize::try_from(k).ok()?)?;
+            let mut e = end.checked_sub(size.checked_mul(usize::try_from(k).ok()?)?)?;
             let v = encoded(data, &mut e, tt_enc, base, word)?;
             let name = if v == 0 {
                 "catch-all".into()
             } else {
-                p.render(v)
+                render(v)
             };
             let _ = write!(out, " {name}");
         }
         for f in specs {
-            let mut e = end + usize::try_from(-f - 1).ok()?;
+            let mut e = end.checked_add(usize::try_from(f.checked_neg()? - 1).ok()?)?;
             out.push_str(" spec");
             loop {
                 let i = uleb(&mut e)?;
                 if i == 0 {
                     break;
                 }
-                let mut t = end.checked_sub(size * usize::try_from(i).ok()?)?;
+                let mut t = end.checked_sub(size.checked_mul(usize::try_from(i).ok()?)?)?;
                 let v = encoded(data, &mut t, tt_enc, base, word)?;
-                let _ = write!(out, " {}", p.render(v));
+                let _ = write!(out, " {}", render(v));
             }
         }
     }
     Some(out)
 }
+
+#[cfg(test)]
+#[path = "tables_tests.rs"]
+mod tests;

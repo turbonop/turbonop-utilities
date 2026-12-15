@@ -27,6 +27,8 @@
 //! whole (its copies are then still held by synthesized members too, which
 //! is allowed: they are identical weak definitions).
 
+use super::{read_le, write_le};
+use crate::Result;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -35,8 +37,6 @@ use turbonop_dwarf::{Abbrevs, Sections, Unit, Value};
 use turbonop_macho_object::{Contents, Object, Relocation, SectionId};
 
 use crate::dwarf::line::{self, Row, Table};
-
-type R<T> = Result<T, &'static str>;
 
 /// Where each old address of a cut object went.
 pub(super) struct AddressMap {
@@ -146,20 +146,9 @@ pub(super) struct Plan {
     low_reloc: Option<Relocation>,
 }
 
-fn read_le(b: &[u8], at: usize, n: usize) -> Option<u64> {
-    let s = b.get(at..at.checked_add(n)?)?;
-    let mut v = [0u8; 8];
-    v[..n].copy_from_slice(s);
-    Some(u64::from_le_bytes(v))
-}
-
-fn write_le(b: &mut [u8], at: usize, n: usize, v: u64) {
-    b[at..at + n].copy_from_slice(&v.to_le_bytes()[..n]);
-}
-
 impl Plan {
     /// Reads `o`'s DWARF (before anything is cut). `None`: there is none.
-    pub(super) fn read(o: &Object<'_>) -> R<Option<Plan>> {
+    pub(super) fn read(o: &Object<'_>) -> Result<Option<Plan>> {
         if o.endian() != turbonop_core::Endian::Little {
             return Err("big-endian DWARF");
         }
@@ -370,7 +359,7 @@ impl Plan {
 
     /// Adjusts `o` (cut, its addresses mapped by `map`). How many list
     /// entries became empty.
-    pub(super) fn apply(&self, o: &mut Object<'_>, map: &AddressMap) -> R<usize> {
+    pub(super) fn apply(&self, o: &mut Object<'_>, map: &AddressMap) -> Result<usize> {
         let mut emptied = 0;
         // The unit's base: where its section's start (or whatever it names)
         // is now, its relocation put back.
@@ -521,7 +510,7 @@ pub type Programs = (Vec<u8>, Vec<u8>);
 /// Decodes and encodes again every line table of `o` (one per object, as
 /// [`Plan::read`] reads it): the program's bytes and the encoded ones. For checking
 /// the encoder against LLVM's on a corpus.
-pub fn line_round_trip(o: &Object<'_>) -> Result<Option<Programs>, &'static str> {
+pub fn line_round_trip(o: &Object<'_>) -> Result<Option<Programs>> {
     let Some(plan) = Plan::read(o)? else {
         return Ok(None);
     };

@@ -19,11 +19,18 @@ fn fold(a: u64, b: u64) -> u64 {
     (p as u64) ^ ((p >> 64) as u64)
 }
 
+/// The lanes' keys, and the keys mixed into each step: arbitrary
+/// constants (the golden ratio's and pi's digits among them), fixed so
+/// that hashes are the same in every run.
 const KEY_A: u64 = 0x9E37_79B9_7F4A_7C15;
 const KEY_B: u64 = 0xD6E8_FEB8_6659_FD93;
+/// Mixed into a single word's step.
 const K1: u64 = 0x243F_6A88_85A3_08D3;
+/// Mixed into a pair of words' step.
 const K2: u64 = 0x1319_8A2E_0370_7344;
 
+/// A 128-bit content hash being computed: two lanes (see the module's
+/// notes).
 pub(crate) struct H128 {
     a: u64,
     b: u64,
@@ -32,6 +39,7 @@ pub(crate) struct H128 {
 impl H128 {
     pub(crate) fn new() -> Self {
         Self {
+            // (Arbitrary, and different, starting states for the lanes.)
             a: 0x5A5A_0000_0000_0001,
             b: 0xA5A5_0000_0000_0002,
         }

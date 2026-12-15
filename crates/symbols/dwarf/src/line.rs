@@ -4,6 +4,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::consts::{DW_LNCT_DIRECTORY_INDEX, DW_LNCT_PATH};
 use crate::*;
 use crate::{Reader, Sections};
 
@@ -162,9 +163,6 @@ enum HeaderValue<'d> {
     Uint(u64),
     Other,
 }
-
-const DW_LNCT_PATH: u64 = 1;
-const DW_LNCT_DIRECTORY_INDEX: u64 = 2;
 
 /// Reads the DWARF 5 directory or file table.
 fn entry_table<'d>(

@@ -13,7 +13,7 @@
 use super::super::{Input, Options, Pull, gathered as rewrite};
 use super::*;
 use crate::hash::H128;
-use turbonop_coff_object::File;
+use turbonop_coff_object::{Aux, File};
 
 pub(crate) fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(
@@ -54,7 +54,7 @@ pub(crate) struct Stream {
 }
 
 pub(crate) fn index_hash(s: &Stream, pch: Option<&Stream>, v: u32) -> u128 {
-    if v < FIRST || s.server {
+    if v < TypeIndex::FIRST_NON_SIMPLE || s.server {
         return u128::from(v);
     }
     if let Some((start, count)) = s.precomp
@@ -69,7 +69,7 @@ pub(crate) fn index_hash(s: &Stream, pch: Option<&Stream>, v: u32) -> u128 {
 /// The structural hashes of a `.debug$T`'s (or `.debug$P`'s) records.
 pub(crate) fn stream_of(data: &[u8], pch: Option<&Stream>) -> Stream {
     let mut s = Stream {
-        base: FIRST,
+        base: TypeIndex::FIRST_NON_SIMPLE,
         precomp: None,
         signature: None,
         hashes: Vec::new(),
@@ -445,7 +445,7 @@ pub(crate) fn well_formed(o: &Object<'_>, name: &[u8]) {
     if let Some(t) = o.sections.iter().find(|s| s.name.as_bytes() == b".debug$T") {
         let mut seen = HashSet::default();
         let mut refs = Vec::new();
-        let mut index = FIRST;
+        let mut index = TypeIndex::FIRST_NON_SIMPLE;
         for (i, r) in remap::type_records(&t.bytes()[4..]).enumerate() {
             let (at, r) = r.unwrap();
             if r.kind == leaf::LF_TYPESERVER2 {
@@ -888,4 +888,69 @@ fn units_without_debug_sections_add_no_codeview() {
             .iter()
             .any(|s| units::is_debug(s.name.as_bytes()))
     );
+}
+
+/// A `.debug$T`: the C13 signature, then `records` (kind and body), each
+/// with its length.
+fn type_stream(records: &[(u16, Vec<u8>)]) -> Vec<u8> {
+    let mut data = CV_SIGNATURE_C13.to_le_bytes().to_vec();
+    for (kind, body) in records {
+        data.extend_from_slice(&(2 + body.len() as u16).to_le_bytes());
+        data.extend_from_slice(&kind.to_le_bytes());
+        data.extend_from_slice(body);
+    }
+    data
+}
+
+#[test]
+fn an_lf_precomp_whose_range_reaches_the_last_index_is_bad_types() {
+    // An LF_PRECOMP of nearly every index, then records past u32::MAX.
+    let mut precomp = TypeIndex::FIRST_NON_SIMPLE.to_le_bytes().to_vec();
+    precomp.extend_from_slice(&(u32::MAX - TypeIndex::FIRST_NON_SIMPLE - 1).to_le_bytes());
+    precomp.extend_from_slice(&[0; 8]);
+    let empty_arguments = (leaf::LF_ARGLIST, 0u32.to_le_bytes().to_vec());
+    let data = type_stream(&[
+        (leaf::LF_PRECOMP, precomp),
+        empty_arguments.clone(),
+        empty_arguments.clone(),
+        empty_arguments,
+    ]);
+    assert!(matches!(read_types(SectionId(0), &data), Types::Bad(_)));
+}
+
+/// `name`'s `.debug$T` with its `LF_PRECOMP`'s count made `count`.
+fn with_precomp_count(name: &str, count: impl Fn(usize) -> u32) -> Vec<u8> {
+    let data = fixture(name);
+    let mut o = object(&data);
+    let t = o
+        .sections
+        .iter()
+        .position(|s| s.name.as_bytes() == b".debug$T")
+        .unwrap();
+    let mut bytes = o.sections[t].bytes().to_vec();
+    let records = remap::type_records(&bytes[4..]).count();
+    let (_, first) = remap::type_records(&bytes[4..]).next().unwrap().unwrap();
+    assert_eq!(first.kind, leaf::LF_PRECOMP);
+    // The signature, the record's length and kind, its start: its count.
+    bytes[12..16].copy_from_slice(&count(records - 1).to_le_bytes());
+    o.sections[t].data = SectionData::Bytes(Cow::Owned(bytes));
+    o.write().unwrap()
+}
+
+#[test]
+fn pch_users_whose_records_reach_the_last_index_fold_without_overflow() {
+    // The users' last records at u32::MAX, and one past it.
+    for past in [0, 1] {
+        let count =
+            |records: usize| u32::MAX - TypeIndex::FIRST_NON_SIMPLE - records as u32 + 1 + past;
+        let datas = vec![
+            fixture("msvc-pch.obj"),
+            with_precomp_count("msvc-u1.obj", count),
+            with_precomp_count("msvc-u2.obj", count),
+        ];
+        let names = ["msvc-pch.obj", "msvc-u1.obj", "msvc-u2.obj"];
+        for options in [RELAXED, RELAXED_LIBRARY] {
+            rewrite(&inputs(&names, &datas), options);
+        }
+    }
 }

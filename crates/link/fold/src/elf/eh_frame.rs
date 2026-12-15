@@ -54,7 +54,7 @@ pub fn records(data: &[u8], big: bool) -> Option<Vec<Record>> {
             // A terminator: whatever follows isn't read by linkers.
             break;
         }
-        let (body, id_at) = if len == 0xFFFF_FFFF {
+        let (body, id_at) = if len == turbonop_dwarf::consts::DW_LENGTH_DWARF64 {
             let lo = u64::from(u32_at(at + 4)?);
             let hi = u64::from(u32_at(at + 8)?);
             let l = if big {

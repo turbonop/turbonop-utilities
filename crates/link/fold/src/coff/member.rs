@@ -20,9 +20,11 @@
 use crate::coff::rewrite::units;
 use crate::hash::{H128, h64};
 use crate::sections::Sections;
+use turbonop_codeview::c13::CV_SIGNATURE_C13;
 use turbonop_codeview::type_refs;
-use turbonop_codeview::types::leaf;
+use turbonop_codeview::types::{TypeIndex, leaf};
 use turbonop_coff::section_characteristics as scn;
+use turbonop_coff::section_number;
 use turbonop_coff::{ComdatSelection, SectionDefinition};
 use turbonop_coff::{Machine, StorageClass};
 use turbonop_coff_object::ObjectFile;
@@ -220,9 +222,6 @@ impl Member {
     }
 }
 
-/// CodeView's signature at the start of `.debug$S` and `.debug$T`.
-const CV_SIGNATURE_C13: u32 = 4;
-
 /// Reads what the member `data` holds.
 pub fn read(data: &[u8]) -> Member {
     read_with(data, Sections::NONE)
@@ -273,7 +272,7 @@ fn coff(pe: &ObjectFile<'_>, size: u64, sections_declared: Sections<'_>) -> Memb
         {
             definitions[s] = Some(d);
         }
-        if sym.section == -1 && symbols.name(&sym) == Some(b"@feat.00") {
+        if sym.section == section_number::ABSOLUTE && symbols.name(&sym) == Some(b"@feat.00") {
             feat00 = Some(sym.value);
         }
     }
@@ -333,18 +332,20 @@ fn coff(pe: &ObjectFile<'_>, size: u64, sections_declared: Sections<'_>) -> Memb
     // relocations, then symbols (by the section they define), then the
     // string table.
     let mut unit_bytes = vec![Bytes::default(); unit_sections.len()];
-    let header = if pe.is_bigobj() { 56 } else { 20 };
+    let header = if pe.is_bigobj() {
+        super::BIGOBJ_HEADER_SIZE
+    } else {
+        super::FILE_HEADER_SIZE
+    };
     member.bytes.add(Category::Other, header);
     for s in 1..=n {
         let h = &sections[s - 1];
         let c = Category::of_section(names[s - 1]);
-        let mut b = 40
+        let mut b = super::SECTION_HEADER_SIZE
             + u64::from(h.size_of_raw_data.get())
                 * u64::from(h.characteristics.get() & scn::CNT_UNINITIALIZED_DATA == 0);
-        b += 10 * pe.relocations(h).len() as u64;
-        if names[s - 1].len() > 8 {
-            b += names[s - 1].len() as u64 + 1;
-        }
+        b += super::RELOCATION_SIZE * pe.relocations(h).len() as u64;
+        b += super::string_table_bytes(names[s - 1]);
         member.bytes.add(c, b);
         if let Some(u) = unit_of[s] {
             unit_bytes[u].add(c, b);
@@ -529,7 +530,6 @@ fn directives(data: &[u8]) -> Vec<&[u8]> {
 
 /// Hashes a `.debug$T` (or `.debug$P`) section's records structurally.
 pub fn types(data: &[u8], pch: bool) -> Types {
-    const FIRST: u32 = 0x1000;
     if data.len() < 4
         || u32::from_le_bytes([data[0], data[1], data[2], data[3]]) != CV_SIGNATURE_C13
     {
@@ -539,7 +539,7 @@ pub fn types(data: &[u8], pch: bool) -> Types {
     let mut records: Vec<Hashed> = Vec::new();
     // The PCH range an LF_PRECOMP names, and its signature.
     let mut precomp: Option<(u32, u32, u32)> = None;
-    let mut base = FIRST;
+    let mut base = TypeIndex::FIRST_NON_SIMPLE;
     let mut forward = 0;
     let mut refs = Vec::new();
     while at + 4 <= data.len() {
@@ -564,9 +564,12 @@ pub fn types(data: &[u8], pch: bool) -> Types {
         }
         refs.clear();
         if let Err(e) = type_refs::refs(kind, body, &mut refs) {
-            return Types::Unreadable(format!("record {:#x}: {e}", base as usize + records.len()));
+            let index = u64::from(base) + records.len() as u64;
+            return Types::Unreadable(format!("record {index:#x}: {e}"));
         }
-        let index = base as usize + records.len();
+        // (In 64 bits: past an LF_PRECOMP's range, indices may pass
+        // u32::MAX.)
+        let index = u64::from(base) + records.len() as u64;
         let mut h = H128::new();
         h.u64(u64::from(kind));
         let mut from = 0;
@@ -574,7 +577,7 @@ pub fn types(data: &[u8], pch: bool) -> Types {
             let o = r.offset as usize;
             h.bytes(&body[from..o]);
             let v = u32::from_le_bytes([body[o], body[o + 1], body[o + 2], body[o + 3]]);
-            if v < FIRST {
+            if v < TypeIndex::FIRST_NON_SIMPLE {
                 h.u64(u64::from(v));
             } else if let Some((start, count, signature)) = precomp
                 && v >= start
@@ -583,7 +586,7 @@ pub fn types(data: &[u8], pch: bool) -> Types {
                 h.u64(2);
                 h.u64(u64::from(signature));
                 h.u64(u64::from(v));
-            } else if v >= base && (v as usize) < index {
+            } else if v >= base && u64::from(v) < index {
                 h.u64(1);
                 h.u128(records[(v - base) as usize].hash);
             } else {

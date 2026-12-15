@@ -39,8 +39,18 @@ pub struct Pointer {
     pub record: (usize, usize),
 }
 
+/// `DW_EH_PE_absptr`: the pointer as it is, applied to nothing.
+pub const DW_EH_PE_ABSPTR: u8 = 0x00;
+/// The bit of a pointer's format that says it is signed (`DW_EH_PE_sdata2`
+/// and the like).
+pub const DW_EH_PE_SIGNED: u8 = 0x08;
+/// The bits of an encoding that say how a pointer is applied
+/// (`DW_EH_PE_absptr`, `DW_EH_PE_pcrel`, and the like).
+pub const DW_EH_PE_APPLICATION_MASK: u8 = 0x70;
 /// `DW_EH_PE_pcrel`: relative to the pointer's own address.
 pub const DW_EH_PE_PCREL: u8 = 0x10;
+/// `DW_EH_PE_indirect`: the address of the pointer, not the pointer.
+pub const DW_EH_PE_INDIRECT: u8 = 0x80;
 /// `DW_EH_PE_omit`: no pointer.
 pub const DW_EH_PE_OMIT: u8 = 0xFF;
 

@@ -31,6 +31,7 @@ use alloc::vec::Vec;
 use core::mem::offset_of;
 use turbonop_coff::raw::{
     AnonymousHeader, FileHeader, NAME_SIZE, SYMBOL_SIZE, SectionHeader, Symbol, name_field_text,
+    symbol_name_offset,
 };
 use turbonop_coff::{ANONYMOUS_SIGNATURE, LTCG_CLASS_ID, Machine};
 use turbonop_core::{Error, ErrorKind, Result, u16_le_at, u32_le_at};
@@ -144,10 +145,9 @@ impl<'data> LtcgObject<'data> {
             &s[..s.iter().position(|&b| b == 0).unwrap_or(s.len())]
         };
         let short = |raw: &'data [u8]| -> &'data [u8] {
-            if raw[..4] == [0, 0, 0, 0] {
-                string(u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]) as usize)
-            } else {
-                name_field_text(raw)
+            match symbol_name_offset(raw) {
+                Some(offset) => string(offset as usize),
+                None => name_field_text(raw),
             }
         };
         let mut streams = Vec::with_capacity(count);

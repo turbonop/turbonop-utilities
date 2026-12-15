@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use turbonop_coff::raw::{
     self, BigObjHeader as RawBigObjHeader, EXTENDED_RELOCATION_COUNT, FileHeader, NAME_SIZE,
-    SectionHeader, name_field_text,
+    SectionHeader, name_field_text, symbol_name_offset,
 };
 use turbonop_coff::section_characteristics as scn;
 use turbonop_coff::{FileKind, Machine, StorageClass, file_kind, section_number};
@@ -443,8 +443,7 @@ impl<'data> Object<'data> {
                 "symbol",
             ))?;
             let field = record.name;
-            let name = if field[..4] == [0; 4] {
-                let offset = u32::from_le_bytes([field[4], field[5], field[6], field[7]]);
+            let name = if let Some(offset) = symbol_name_offset(&field) {
                 let name = strings
                     .and_then(|t| strings::get(t, offset))
                     .or_else(|| (offset == 0).then_some(&[][..]))

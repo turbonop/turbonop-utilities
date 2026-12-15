@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use turbonop_coff::raw::{
     self, BigObjHeader as RawBigObjHeader, EXTENDED_RELOCATION_COUNT, FileHeader, SectionHeader,
-    name_field_text,
+    name_field_text, symbol_name_offset,
 };
 use turbonop_coff::section_characteristics as scn;
 use turbonop_coff::{ANONYMOUS_SIG1, ANONYMOUS_SIG2, BIGOBJ_CLASS_ID, section_number};
@@ -757,8 +757,7 @@ fn symbol_name<'a>(
 ) -> NameField {
     let bytes = name.as_bytes();
     if let Some(field) = name.stored {
-        if field[..4] == [0; 4] {
-            let offset = u32::from_le_bytes([field[4], field[5], field[6], field[7]]);
+        if let Some(offset) = symbol_name_offset(&field) {
             if offset == 0 && bytes.is_empty() {
                 return NameField::Field(field);
             }

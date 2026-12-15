@@ -5,9 +5,11 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use turbonop_coff::raw::SectionHeader;
+use turbonop_coff::raw::{SYMBOL_SIZE, SectionHeader};
 use turbonop_coff::section_characteristics as sc;
-use turbonop_coff::{Coff, ComdatSelection, StorageClass, symbol_type, weak_search};
+use turbonop_coff::{
+    Coff, ComdatSelection, StorageClass, section_number, symbol_type, weak_search,
+};
 use turbonop_core::Endian;
 use turbonop_object::{
     Arch, Binding, Definition, Group, Machine, ObjectFormat, ObjectRelocation, ObjectSection,
@@ -253,7 +255,7 @@ fn definition(s: &crate::Symbol<'_>, format: crate::Format) -> Option<(ComdatSel
     }
     match &s.aux {
         Aux::Section(d) => Some((d.selection, d.number.map_or(0, crate::SectionId::number))),
-        Aux::Raw(a) if a.len() >= 18 => {
+        Aux::Raw(a) if a.len() >= SYMBOL_SIZE => {
             let u16_at = |o: usize| u32::from(u16::from_le_bytes([a[o], a[o + 1]]));
             let high = match format {
                 crate::Format::BigObj => u16_at(16) << 16,
@@ -347,7 +349,7 @@ fn symbol(
             alignment: 0,
         },
         0 => Definition::Undefined,
-        -2 => Definition::Debug,
+        section_number::DEBUG => Definition::Debug,
         // (-1, and the reserved numbers below -2: absolute, as far as this
         // view tells, as ELF's reserved indexes are.)
         _ => Definition::Absolute,

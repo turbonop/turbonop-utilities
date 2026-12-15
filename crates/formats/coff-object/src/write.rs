@@ -4,8 +4,9 @@
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
-use turbonop_coff::BIGOBJ_CLASS_ID;
+use turbonop_coff::raw::EXTENDED_RELOCATION_COUNT;
 use turbonop_coff::section_characteristics as scn;
+use turbonop_coff::{BIGOBJ_CLASS_ID, section_number};
 use turbonop_core::{Error, ErrorKind, Result};
 
 use crate::auxiliary::{self, Place};
@@ -14,7 +15,7 @@ use crate::object::{
     Aux, Format, LineNumber, LineNumberRef, Name, Object, SectionData, SectionId, SectionNumber,
     Style, SymbolId,
 };
-use crate::read::{LINE_NUMBER_SIZE, MAX_REGULAR_SECTIONS, RELOCATION_SIZE, SECTION_HEADER_SIZE};
+use crate::read::{LINE_NUMBER_SIZE, RELOCATION_SIZE, SECTION_HEADER_SIZE};
 use crate::strings::{self, Request};
 
 fn invalid(what: &'static str) -> Error {
@@ -356,7 +357,7 @@ impl<'data> Object<'data> {
                 h,
                 32,
                 if extended {
-                    0xFFFF
+                    EXTENDED_RELOCATION_COUNT
                 } else {
                     s.relocations.len() as u16
                 },
@@ -569,7 +570,7 @@ impl<'data> Object<'data> {
         let stride = format.record_size();
         let sections = self.sections.len();
         let max_sections = match format {
-            Format::Regular => MAX_REGULAR_SECTIONS as usize,
+            Format::Regular => usize::from(section_number::MAX_REGULAR),
             Format::BigObj => i32::MAX as usize,
         };
         if sections > max_sections {
@@ -633,7 +634,9 @@ impl<'data> Object<'data> {
                 SectionNumber::Section(id) => section(id)?,
                 SectionNumber::Other(n) => {
                     let fits = match format {
-                        Format::Regular => (-256..=MAX_REGULAR_SECTIONS as i32).contains(&n),
+                        Format::Regular => (section_number::MIN_REGULAR
+                            ..=i32::from(section_number::MAX_REGULAR))
+                            .contains(&n),
                         Format::BigObj => true,
                     };
                     if !fits {

@@ -80,6 +80,22 @@ pub mod section_number {
     /// (`IMAGE_SYM_SECTION_MAX`): the values above it are negative
     /// numbers, as the object model and LLVM read them.
     pub const MAX_REGULAR: u16 = 0xFEFF;
+    /// The most negative number a regular object's 16-bit field holds:
+    /// 0xFF00, the first above [`MAX_REGULAR`], read as signed.
+    pub const MIN_REGULAR: i32 = -0x100;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::section_number;
+
+    #[test]
+    fn regular_section_numbers() {
+        assert_eq!(
+            section_number::MIN_REGULAR,
+            i32::from((section_number::MAX_REGULAR + 1).cast_signed())
+        );
+    }
 }
 
 /// A symbol's storage class (`IMAGE_SYM_CLASS_*`): what kind of symbol it

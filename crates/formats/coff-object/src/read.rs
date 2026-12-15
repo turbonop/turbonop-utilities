@@ -3,9 +3,12 @@
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
-use turbonop_coff::raw::{self, BigObjHeader as RawBigObjHeader, FileHeader, SectionHeader};
+use turbonop_coff::raw::{
+    self, BigObjHeader as RawBigObjHeader, EXTENDED_RELOCATION_COUNT, FileHeader, NAME_SIZE,
+    SectionHeader,
+};
 use turbonop_coff::section_characteristics as scn;
-use turbonop_coff::{FileKind, Machine, StorageClass, file_kind};
+use turbonop_coff::{FileKind, Machine, StorageClass, file_kind, section_number};
 use turbonop_core::{Error, ErrorKind, Result, from_bytes, slice_from_bytes};
 
 use crate::auxiliary::{self, Primary, Resolve};
@@ -22,9 +25,6 @@ pub(crate) const SECTION_HEADER_SIZE: usize = size_of::<SectionHeader>();
 pub(crate) const RELOCATION_SIZE: usize = size_of::<raw::Relocation>();
 /// The size of a line number record.
 pub(crate) const LINE_NUMBER_SIZE: usize = size_of::<raw::LineNumber>();
-/// The largest section number a regular object's 16-bit field holds:
-/// numbers above it are negative (special) numbers.
-pub(crate) const MAX_REGULAR_SECTIONS: u32 = 0xFEFF;
 
 /// The little-endian `u16` at `b[o..]`, which the caller has checked is
 /// there.
@@ -294,7 +294,7 @@ impl<'data> Object<'data> {
                 }
                 None => {
                     let at = h.section_table + i * SECTION_HEADER_SIZE;
-                    Name::stored(inline_name(&data[at..at + 8]), r.name)
+                    Name::stored(inline_name(&data[at..at + NAME_SIZE]), r.name)
                 }
             };
             let uninitialized = size > 0 && at_data == 0;
@@ -319,7 +319,7 @@ impl<'data> Object<'data> {
                 lines.push((line_numbers, u32::from(line_count), i as u32));
             }
             let extended = characteristics & scn::LNK_NRELOC_OVFL != 0
-                && r.number_of_relocations.get() == 0xFFFF;
+                && r.number_of_relocations.get() == EXTENDED_RELOCATION_COUNT;
             let (relocation_count, extended) = if extended {
                 let at = range(
                     data,
@@ -413,7 +413,7 @@ impl<'data> Object<'data> {
             let number = match format {
                 Format::Regular => {
                     let n = u16_at(r, 12);
-                    if u32::from(n) <= MAX_REGULAR_SECTIONS {
+                    if n <= section_number::MAX_REGULAR {
                         i32::from(n)
                     } else {
                         i32::from(n as i16)
@@ -422,9 +422,9 @@ impl<'data> Object<'data> {
                 Format::BigObj => u32_at(r, 12) as i32,
             };
             let section = match number {
-                0 => SectionNumber::Undefined,
-                -1 => SectionNumber::Absolute,
-                -2 => SectionNumber::Debug,
+                section_number::UNDEFINED => SectionNumber::Undefined,
+                section_number::ABSOLUTE => SectionNumber::Absolute,
+                section_number::DEBUG => SectionNumber::Debug,
                 n if n > 0 && n as u32 <= h.sections => {
                     SectionNumber::Section(SectionId(n as u32 - 1))
                 }

@@ -28,7 +28,11 @@
 //!   then records each framed by a tag and a compressed length).
 
 use alloc::vec::Vec;
-use turbonop_coff::{LTCG_CLASS_ID, Machine};
+use core::mem::offset_of;
+use turbonop_coff::raw::{
+    AnonymousHeader, FileHeader, NAME_SIZE, SYMBOL_SIZE, SectionHeader, Symbol,
+};
+use turbonop_coff::{ANONYMOUS_SIGNATURE, LTCG_CLASS_ID, Machine};
 use turbonop_core::{Error, ErrorKind, Result, u16_le_at, u32_le_at};
 
 mod code;
@@ -42,7 +46,12 @@ pub use init::{InitItem, Initializer, Initializers};
 pub use locals::{FunctionLocals, Local, LocalItem, LocalKind, Locals, Scope};
 
 /// The size of the anonymous object header (version 1).
-pub const HEADER_SIZE: usize = 32;
+pub const HEADER_SIZE: usize = size_of::<AnonymousHeader>();
+
+/// The size of the IL object's file header.
+const FILE_HEADER_SIZE: usize = size_of::<FileHeader>();
+/// The size of one of the IL object's section headers.
+const SECTION_HEADER_SIZE: usize = size_of::<SectionHeader>();
 
 /// A section of the IL object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,10 +98,11 @@ pub struct LtcgObject<'data> {
 impl<'data> LtcgObject<'data> {
     /// Whether `data` starts with an LTCG object's header.
     pub fn is_ltcg(data: &[u8]) -> bool {
+        const CLASS_ID: usize = offset_of!(AnonymousHeader, class_id);
         data.len() >= HEADER_SIZE
-            && data[0..4] == [0, 0, 0xFF, 0xFF]
-            && u16_le_at(data, 4) == Some(1)
-            && data[12..28] == LTCG_CLASS_ID
+            && data.starts_with(&ANONYMOUS_SIGNATURE)
+            && u16_le_at(data, offset_of!(AnonymousHeader, version)) == Some(1)
+            && data[CLASS_ID..CLASS_ID + LTCG_CLASS_ID.len()] == LTCG_CLASS_ID
     }
 
     pub fn parse(data: &'data [u8]) -> Result<Self> {
@@ -101,18 +111,23 @@ impl<'data> LtcgObject<'data> {
         }
         let truncated =
             |at: usize, what: &'static str| Error::new(ErrorKind::Truncated, at as u64, what);
-        let size_of_data = u32_le_at(data, 28).unwrap_or(0);
+        let size_of_data = u32_le_at(data, offset_of!(AnonymousHeader, size_of_data)).unwrap_or(0);
         let end = HEADER_SIZE
             .saturating_add(usize::try_from(size_of_data).unwrap_or(usize::MAX))
             .min(data.len());
         let il = &data[HEADER_SIZE..end];
-        let il_version = u16_le_at(il, 0).ok_or(truncated(HEADER_SIZE, "IL object header"))?;
-        let count =
-            usize::from(u16_le_at(il, 2).ok_or(truncated(HEADER_SIZE, "IL object header"))?);
-        let symtab = u32_le_at(il, 8).ok_or(truncated(HEADER_SIZE, "IL object header"))? as usize;
-        let nsyms = u32_le_at(il, 12).ok_or(truncated(HEADER_SIZE, "IL object header"))? as usize;
-        let optional = usize::from(u16_le_at(il, 16).unwrap_or(0));
-        let strings_at = symtab.saturating_add(nsyms.saturating_mul(18));
+        let truncated_header = || truncated(HEADER_SIZE, "IL object header");
+        const MACHINE: usize = offset_of!(FileHeader, machine);
+        const SECTIONS: usize = offset_of!(FileHeader, number_of_sections);
+        const SYMBOL_TABLE: usize = offset_of!(FileHeader, pointer_to_symbol_table);
+        const SYMBOLS: usize = offset_of!(FileHeader, number_of_symbols);
+        const OPTIONAL: usize = offset_of!(FileHeader, size_of_optional_header);
+        let il_version = u16_le_at(il, MACHINE).ok_or_else(truncated_header)?;
+        let count = usize::from(u16_le_at(il, SECTIONS).ok_or_else(truncated_header)?);
+        let symtab = u32_le_at(il, SYMBOL_TABLE).ok_or_else(truncated_header)? as usize;
+        let nsyms = u32_le_at(il, SYMBOLS).ok_or_else(truncated_header)? as usize;
+        let optional = usize::from(u16_le_at(il, OPTIONAL).unwrap_or(0));
+        let strings_at = symtab.saturating_add(nsyms.saturating_mul(SYMBOL_SIZE));
         let string = |offset: usize| -> &'data [u8] {
             let s = il.get(strings_at.saturating_add(offset)..).unwrap_or(&[]);
             &s[..s.iter().position(|&b| b == 0).unwrap_or(s.len())]
@@ -126,11 +141,11 @@ impl<'data> LtcgObject<'data> {
         };
         let mut streams = Vec::with_capacity(count);
         for i in 0..count {
-            let at = 20 + optional + i * 40;
+            let at = FILE_HEADER_SIZE + optional + i * SECTION_HEADER_SIZE;
             let h = il
-                .get(at..at + 40)
+                .get(at..at + SECTION_HEADER_SIZE)
                 .ok_or(truncated(HEADER_SIZE + at, "IL section headers"))?;
-            let raw_name = &h[..8];
+            let raw_name = &h[..NAME_SIZE];
             let name = if raw_name[0] == b'/' {
                 // ("/<offset>": a long name in the string table.)
                 core::str::from_utf8(&raw_name[1..])
@@ -138,10 +153,12 @@ impl<'data> LtcgObject<'data> {
                     .and_then(|s| s.trim_end_matches('\0').parse::<usize>().ok())
                     .map_or(raw_name, &string)
             } else {
-                &raw_name[..raw_name.iter().position(|&b| b == 0).unwrap_or(8)]
+                &raw_name[..raw_name.iter().position(|&b| b == 0).unwrap_or(NAME_SIZE)]
             };
-            let size = u32_le_at(h, 16).unwrap_or(0) as usize;
-            let ptr = u32_le_at(h, 20).unwrap_or(0) as usize;
+            let size =
+                u32_le_at(h, offset_of!(SectionHeader, size_of_raw_data)).unwrap_or(0) as usize;
+            let ptr =
+                u32_le_at(h, offset_of!(SectionHeader, pointer_to_raw_data)).unwrap_or(0) as usize;
             let body = il
                 .get(ptr..ptr.saturating_add(size))
                 .ok_or(truncated(HEADER_SIZE + ptr, "IL section"))?;
@@ -154,19 +171,23 @@ impl<'data> LtcgObject<'data> {
         let mut symbols = Vec::new();
         let mut i = 0;
         while i < nsyms {
-            let Some(at) = i.checked_mul(18).and_then(|o| o.checked_add(symtab)) else {
+            let Some(at) = i
+                .checked_mul(SYMBOL_SIZE)
+                .and_then(|o| o.checked_add(symtab))
+            else {
                 break;
             };
-            let Some(e) = il.get(at..at.saturating_add(18)) else {
+            let Some(e) = il.get(at..at.saturating_add(SYMBOL_SIZE)) else {
                 break;
             };
+            const SECTION_NUMBER: usize = offset_of!(Symbol, section_number);
             symbols.push(CoffSymbol {
-                name: short(&e[..8]),
-                value: u32_le_at(e, 8).unwrap_or(0),
-                section: i16::from_le_bytes([e[12], e[13]]),
-                storage_class: e[16],
+                name: short(&e[..NAME_SIZE]),
+                value: u32_le_at(e, offset_of!(Symbol, value)).unwrap_or(0),
+                section: i16::from_le_bytes([e[SECTION_NUMBER], e[SECTION_NUMBER + 1]]),
+                storage_class: e[offset_of!(Symbol, storage_class)],
             });
-            i += 1 + usize::from(e[17]);
+            i += 1 + usize::from(e[offset_of!(Symbol, number_of_aux_symbols)]);
         }
         // (The string table: its size leads it.)
         let strings = il
@@ -181,12 +202,14 @@ impl<'data> LtcgObject<'data> {
         };
         Ok(Self {
             version: 1,
-            machine: Machine(u16_le_at(data, 6).unwrap_or(0)),
-            time_date_stamp: u32_le_at(data, 8).unwrap_or(0),
+            machine: Machine(u16_le_at(data, offset_of!(AnonymousHeader, machine)).unwrap_or(0)),
+            time_date_stamp: u32_le_at(data, offset_of!(AnonymousHeader, time_date_stamp))
+                .unwrap_or(0),
             class_id: LTCG_CLASS_ID,
             size_of_data,
             il_version,
-            headers_end: (HEADER_SIZE + 20 + optional + count * 40).min(data.len()),
+            headers_end: (HEADER_SIZE + FILE_HEADER_SIZE + optional + count * SECTION_HEADER_SIZE)
+                .min(data.len()),
             symbol_table,
             streams,
             symbols,

@@ -218,3 +218,21 @@ fn a_section_running_past_2_to_the_64_is_an_error() {
     let a = with_section_address(program(false, 0xC3), 2, u64::MAX - 1);
     assert!(compare(&a, &a).is_err());
 }
+
+#[test]
+fn a_symbol_running_past_2_to_the_64_is_left_out() {
+    let symbol = |value: u64| Sym {
+        name: b"far",
+        value,
+        size: 16,
+        info: FUNC,
+        shndx: 1,
+    };
+    let a = image(&[0xC3], &[0; 8], &[symbol(u64::MAX - 1)], 0x1000);
+    let r = compare(&a, &a).unwrap();
+    assert_eq!(r.checked_count("functions and data"), 0);
+    // (One that fits is a function, though outside its section.)
+    let a = image(&[0xC3], &[0; 8], &[symbol(0x1000)], 0x1000);
+    let r = compare(&a, &a).unwrap();
+    assert_eq!(r.checked_count("functions and data"), 1);
+}

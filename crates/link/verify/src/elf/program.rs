@@ -259,7 +259,8 @@ impl<'a> Program<'a> {
                 self.tls.push((s.value, key.clone()));
                 continue;
             }
-            if !sec.is_alloc() {
+            // (Nor a symbol whose extent runs past 2^64: it names nothing.)
+            if !sec.is_alloc() || s.value.checked_add(s.size).is_none() {
                 continue;
             }
             let global = s.bind != SymbolBinding::LOCAL;

@@ -26,10 +26,17 @@ use crate::unix::{
 };
 use crate::{Fields, IndexSymbol};
 
+/// What a BSD name's NULs (and Darwin's padding of members' data) align
+/// to.
+pub const ALIGNMENT: u64 = 8;
+
+/// The name of the BSD index (with `_64`, the 64-bit one's).
+const SYMDEF: &[u8] = b"__.SYMDEF";
+
 /// The NULs after a BSD name, so that what follows a header at `at` (from
 /// the start of the members) and its name is 8-aligned.
 pub fn name_padding(at: u64, name_len: usize) -> u64 {
-    (8 - (at + HEADER_LEN as u64 + name_len as u64) % 8) % 8
+    (ALIGNMENT - (at + HEADER_LEN as u64 + name_len as u64) % ALIGNMENT) % ALIGNMENT
 }
 
 /// Appends a BSD header at `at`: `#1/<L>`, the fields, the size (`L` and
@@ -57,7 +64,7 @@ pub(super) fn layout(
     for (i, e) in entries.iter().enumerate() {
         // (Readers end a name at its first NUL, the padding's, and take a
         // member whose name starts `__.SYMDEF` for the index.)
-        if e.name.contains(&0) || e.name.starts_with(b"__.SYMDEF") {
+        if e.name.contains(&0) || e.name.starts_with(SYMDEF) {
             return Err(WriteError::BadName { member: i });
         }
         let fields = match &dates {
@@ -106,9 +113,10 @@ pub(super) fn layout(
         };
         let n = symbols.len() as u64;
         let magic = crate::MAGIC.len() as u64;
-        let table32 = align_up(4 + 8 * n + 4 + names.len() as u64, 8);
+        let table32 = align_up(4 + 8 * n + 4 + names.len() as u64, ALIGNMENT);
         // `__.SYMDEF` at 8: `#1/12`.
-        let headers32 = magic + HEADER_LEN as u64 + 12 + table32;
+        let symdef_name = SYMDEF.len() as u64 + name_padding(magic, SYMDEF.len());
+        let headers32 = magic + HEADER_LEN as u64 + symdef_name + table32;
         let wide = headers32 + last >= options.sym64_threshold.unwrap_or(FOUR_GIB);
         let date = table_fields(options.index_date());
         if wide && !is_darwin {
@@ -128,9 +136,9 @@ pub(super) fn layout(
             );
         } else {
             let w: u64 = if wide { 8 } else { 4 };
-            let name: &[u8] = if wide { b"__.SYMDEF_64" } else { b"__.SYMDEF" };
+            let name: &[u8] = if wide { b"__.SYMDEF_64" } else { SYMDEF };
             let unpadded = w + 2 * w * n + w + names.len() as u64;
-            let table = align_up(unpadded, 8);
+            let table = align_up(unpadded, ALIGNMENT);
             let name_len = name.len() as u64 + name_padding(magic, name.len());
             let base = magic + HEADER_LEN as u64 + name_len + table;
             bsd_header(&mut head, magic, name, &date, table);

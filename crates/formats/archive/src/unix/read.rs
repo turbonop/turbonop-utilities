@@ -125,7 +125,10 @@ impl<'a> Contents<'a> {
         } else if linker_members >= 2 {
             Dialect::Coff
         } else if bsd_names {
-            if files.iter().all(|m| m.data.len() % 8 == 0) {
+            if files
+                .iter()
+                .all(|m| (m.data.len() as u64).is_multiple_of(crate::bsd::ALIGNMENT))
+            {
                 Dialect::Darwin
             } else {
                 Dialect::Bsd

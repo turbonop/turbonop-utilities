@@ -99,9 +99,35 @@ fn one(data: &[u8], seed: u64, trust: Trust) -> Outcome {
     }
 }
 
-/// Images over this many bytes are shuffled one at a time (each takes
+/// Images over this many bytes are shuffled [`LARGE_AT_ONCE`] at a time (each takes
 /// memory in proportion).
 const LARGE: usize = 16 << 20;
+
+/// How many large images are shuffled at once.
+const LARGE_AT_ONCE: usize = 2;
+
+/// Takes one of the [`LARGE_AT_ONCE`] slots, if one is free.
+fn claim(running: &AtomicUsize) -> bool {
+    let mut n = running.load(Ordering::Acquire);
+    while n < LARGE_AT_ONCE {
+        match running.compare_exchange_weak(n, n + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return true,
+            Err(now) => n = now,
+        }
+    }
+    false
+}
+
+/// A large image's slot, given back when dropped.
+struct Slot<'a>(Option<&'a AtomicUsize>);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        if let Some(n) = self.0 {
+            n.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
 
 /// Runs `survey [--seed N] [--trust-likely] [--list] <directory>...`.
 #[allow(clippy::too_many_lines)]
@@ -144,9 +170,48 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     for r in &roots {
         walk(Path::new(r), &mut files);
     }
-    files.sort();
-    let next = AtomicUsize::new(0);
-    let large = Mutex::new(());
+    // Two queues: the large files, the largest first, at most LARGE_AT_ONCE
+    // at a time (each takes many times its size in memory, mostly on one
+    // core); and the rest, which every thread takes when it can't take a
+    // large one. So no thread waits while there is work.
+    let size = |p: &PathBuf| std::fs::metadata(p).map_or(0, |m| m.len());
+    let file_count = files.len();
+    let mut sized: Vec<(u64, PathBuf)> = files.into_iter().map(|p| (size(&p), p)).collect();
+    sized.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let split = sized.partition_point(|f| f.0 > LARGE as u64);
+    let (large_files, small_files) = sized.split_at(split);
+    let next_large = AtomicUsize::new(0);
+    let next_small = AtomicUsize::new(0);
+    let large_running = AtomicUsize::new(0);
+    let take = || -> Option<(&PathBuf, bool)> {
+        // (A slot for a large one, if one is free.)
+        if next_large.load(Ordering::Relaxed) < large_files.len() && claim(&large_running) {
+            let k = next_large.fetch_add(1, Ordering::Relaxed);
+            if let Some(f) = large_files.get(k) {
+                return Some((&f.1, true));
+            }
+            large_running.fetch_sub(1, Ordering::AcqRel);
+        }
+        let k = next_small.fetch_add(1, Ordering::Relaxed);
+        if let Some(f) = small_files.get(k) {
+            return Some((&f.1, false));
+        }
+        // (Only large ones left: wait for a slot.)
+        loop {
+            if next_large.load(Ordering::Relaxed) >= large_files.len() {
+                return None;
+            }
+            if claim(&large_running) {
+                let k = next_large.fetch_add(1, Ordering::Relaxed);
+                if let Some(f) = large_files.get(k) {
+                    return Some((&f.1, true));
+                }
+                large_running.fetch_sub(1, Ordering::AcqRel);
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
     let images = AtomicU64::new(0);
     let bytes = AtomicU64::new(0);
     let totals: Mutex<BTreeMap<&'static str, u64>> = Mutex::new(BTreeMap::new());
@@ -156,9 +221,9 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
-                loop {
-                    let k = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(path) = files.get(k) else { break };
+                while let Some((path, is_large)) = take() {
+                    // (The large slot, given back however this one ends.)
+                    let _slot = Slot(is_large.then_some(&large_running));
                     let Ok(data) = std::fs::read(path) else {
                         continue;
                     };
@@ -170,11 +235,6 @@ pub fn run(args: &[String]) -> Result<i32, String> {
                     }
                     images.fetch_add(1, Ordering::Relaxed);
                     bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
-                    let _one_large = (data.len() > LARGE).then(|| {
-                        large
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    });
                     // (A panic is a bug: counted, with its message, so that
                     // the survey goes on.)
                     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -258,7 +318,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     let bytes = bytes.into_inner();
     println!(
         "seed {seed}, tier C: {} files, {} images, {:.1} MB, in {elapsed:.1} s on {threads} threads ({:.2} MB/s)",
-        files.len(),
+        file_count,
         images.into_inner(),
         bytes as f64 / 1e6,
         bytes as f64 / 1e6 / elapsed,

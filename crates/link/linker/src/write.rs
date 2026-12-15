@@ -73,25 +73,18 @@ pub struct Image<'a> {
 impl<'a> Image<'a> {
     /// The image to write.
     pub fn new(r: &'a Resolved, l: &'a Layout) -> Image<'a> {
-        // (The linker's own chunks are a few among millions: looked for on
-        // every core. The thread-local template's from its groups, not by
-        // every input section's name.)
-        const STRETCH: usize = 1 << 16;
-        let chunks = l.chunks.as_slice();
-        let few = turbonop_par::map_range(chunks.len().div_ceil(STRETCH), 1, |n| {
-            let start = n * STRETCH;
-            let stretch = &chunks[start..chunks.len().min(start + STRETCH)];
-            let stretch = stretch.iter().enumerate();
-            stretch
-                .filter(|(_, c)| !c.kind.is_one_of_many())
-                .map(|(i, _)| ChunkId::new(start + i))
-                .collect::<Vec<_>>()
-        });
+        // (The linker's own chunks are a few among millions: one pass on
+        // one core, which measured cheaper in CPU and no slower than on every
+        // core. The thread-local template's from its groups, not by every
+        // input section's name.)
+        let few = (l.chunks.iter().enumerate())
+            .filter(|(_, c)| !c.kind.is_one_of_many())
+            .map(|(i, _)| ChunkId::new(i));
         let mut iat = l.dlls.filled(None);
         let mut delay = turbonop_hash::Map::default();
         let mut own: turbonop_hash::Map<ChunkKind, ChunkId> = turbonop_hash::Map::default();
         let delays = !l.delay_dlls.is_empty();
-        for i in few.into_iter().flatten() {
+        for i in few {
             let Chunk { kind, rva, .. } = l.chunks[i];
             own.entry(kind).or_insert(i);
             if let ChunkKind::ImportAddresses(d) = kind {

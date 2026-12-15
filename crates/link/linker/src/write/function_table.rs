@@ -66,14 +66,11 @@ impl<'a> Image<'a> {
     /// (each after the last; the same one twice isn't): link.exe's
     /// LNK1223, on x64 and ARM64. (Each section on its own: one object's
     /// sections needn't be in order among them.)
+    ///
+    /// (On one core: it runs beside the image's body, and on every core it
+    /// measured more CPU for no less time.)
     pub fn unordered_function_table(&self) -> Option<FileId> {
-        let stretches: Vec<&[ChunkId]> = (self.l.sections.iter())
-            .flat_map(|sec| sec.chunks.chunks(1 << 14))
-            .collect();
-        turbonop_par::map(&stretches, 1, |chunks| self.unordered_among(chunks))
-            .into_iter()
-            .flatten()
-            .next()
+        (self.l.sections.iter()).find_map(|sec| self.unordered_among(&sec.chunks))
     }
 
     /// [`Self::unordered_function_table`], of these chunks alone.

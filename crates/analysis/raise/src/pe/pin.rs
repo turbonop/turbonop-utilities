@@ -15,9 +15,10 @@
 //!   boundary pins both, and an ARM64 `ADRP` every piece its page
 //!   overlaps. (Where such a reference is doesn't matter: what it names
 //!   keeps its place, so its field is written as it was, wherever it is.)
-//! - an aligned 32-bit word in data that no reference's field covers
-//!   lands in it, read as an RVA ([`PinReason::Value`]): a table no format
-//!   defines may hold its address;
+//! - a 32-bit word in data (at any byte: FH4's compressed tables hold
+//!   RVAs unaligned) that no reference's field covers lands in it, read as
+//!   an RVA ([`PinReason::Value`]): a table no format defines may hold its
+//!   address;
 //! - code kept as data names it with a PC-relative operand no reference
 //!   accounts for ([`PinReason::Operand`]);
 //! - x64: an instruction's 32-bit immediate or displacement (not
@@ -409,26 +410,19 @@ pub fn pin(
         .collect();
     let in_code = |v: u32| code_ranges.iter().any(|&(a, b)| a <= v && v <= b);
 
-    // Aligned words in data no reference accounts for, read as RVAs.
+    // Words in data no reference accounts for, read as RVAs: at every
+    // byte, as tables of compressed records (FH4's) hold RVAs unaligned.
     let landed = turbonop_par::map_balanced(&data_pieces, 4, |&(rva, size)| {
         let Ok(bytes) = file.bytes_at_rva(Rva(rva), size) else {
             return Vec::new();
         };
-        let skip = (rva.wrapping_neg() & 3) as usize;
         let mut out = Vec::new();
-        for (j, w) in bytes
-            .get(skip..)
-            .unwrap_or(&[])
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .enumerate()
-        {
-            let v = u32::from_le_bytes(*w);
+        for (j, w) in bytes.windows(4).enumerate() {
+            let v = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
             if !in_code(v) {
                 continue;
             }
-            let at = rva + u32::try_from(skip + 4 * j).unwrap_or(0);
+            let at = rva + u32::try_from(j).unwrap_or(0);
             if !fields.covers(at, 4) {
                 out.push(v);
             }

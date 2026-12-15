@@ -140,6 +140,10 @@ impl core::fmt::Display for ImageKeep {
     }
 }
 
+/// How many pieces [`ImageFunctions::lower_pinned`] takes back from the
+/// overflow section, one lowering each, before it moves none there.
+const STAY: usize = 8;
+
 impl<'data> ImageFunctions<'data> {
     /// `module` (an image's, [`raise`](super::raise)d) as functions of
     /// blocks ([`function::raise`]), with `debug` (its PDB's modules,
@@ -281,6 +285,8 @@ impl<'data> ImageFunctions<'data> {
             .collect();
         // The pieces moved to the overflow section, sorted.
         let mut moved_out: Vec<usize> = Vec::new();
+        // Pieces that went and couldn't reach what they name, sorted.
+        let mut stay: Vec<usize> = Vec::new();
         let mut overflowing = overflow;
         let mut passes = 0;
         loop {
@@ -299,7 +305,9 @@ impl<'data> ImageFunctions<'data> {
                         .restore
                         .iter()
                         .copied()
-                        .filter(|k| moved_out.binary_search(k).is_err())
+                        .filter(|k| {
+                            moved_out.binary_search(k).is_err() && stay.binary_search(k).is_err()
+                        })
                         .collect();
                     let moved = super::overflow(module, &more);
                     if moved.is_empty() {
@@ -338,7 +346,32 @@ impl<'data> ImageFunctions<'data> {
                     continue;
                 }
             }
-            let image = super::lower(&lowered.lowered.module)?;
+            let image = match super::lower(&lowered.lowered.module) {
+                Ok(image) => image,
+                // (Where code in the overflow section can't reach what it
+                // names, ARM64's shorter branches and `ADR`: none goes
+                // there, and what grew keeps its order instead.)
+                Err(e) if !moved_out.is_empty() => {
+                    // (The piece that can't reach stays, if it is one that
+                    // went; after a few, or if it isn't, none go.)
+                    let k = match e {
+                        LowerError::Value { section, .. } => Some(section.0 as usize),
+                        _ => None,
+                    };
+                    match k.map(|k| moved_out.binary_search(&k)) {
+                        Some(Ok(i)) if stay.len() < STAY => {
+                            stay.push(moved_out.remove(i));
+                            stay.sort_unstable();
+                        }
+                        _ => {
+                            moved_out.clear();
+                            overflowing = false;
+                        }
+                    }
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             return Ok(PinnedLowering {
                 functions: lowered,
                 image,

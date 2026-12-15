@@ -714,6 +714,14 @@ pub fn fit(module: &Module<'_>, count: usize, original: &[u32]) -> Result<Fit, L
                 address.checked_add(extent).ok_or(LowerError::Layout)?
             }
             OutputContents::Pieces => {
+                // (A section with a pinned piece starts where it did: after
+                // one that shrank, past a gap.)
+                if p.by_output[i].iter().any(|&k| pinned(k))
+                    && let Some(va) = image.sections.get(i).map(|s| s.virtual_address)
+                    && va > address
+                {
+                    address = va;
+                }
                 let limit = if later[i] {
                     image
                         .sections
@@ -1397,15 +1405,19 @@ fn lay_out(
                 let has_pinned = by_output[i]
                     .iter()
                     .any(|&k| piece_format(module, k).is_some_and(|p| p.pinned));
-                // (Pinned pieces keep their section's place too.)
-                if has_pinned
-                    && format.image.sections.get(i).map(|s| s.virtual_address) != Some(address)
-                {
-                    let first = by_output[i]
-                        .iter()
-                        .find_map(|&k| piece_format(module, k).filter(|p| p.pinned))
-                        .map_or(address, |p| p.rva);
-                    return Err(LowerError::Pinned { rva: first });
+                // (Pinned pieces keep their section's place too: after a
+                // section that shrank, a gap.)
+                if has_pinned {
+                    match format.image.sections.get(i).map(|s| s.virtual_address) {
+                        Some(va) if va >= address => address = va,
+                        _ => {
+                            let first = by_output[i]
+                                .iter()
+                                .find_map(|&k| piece_format(module, k).filter(|p| p.pinned))
+                                .map_or(address, |p| p.rva);
+                            return Err(LowerError::Pinned { rva: first });
+                        }
+                    }
                 }
                 let (rvas, end) = place_pieces(module, &by_output[i], address, span)?;
                 let mut held = 0;
@@ -1435,6 +1447,19 @@ fn lay_out(
                 (size, size)
             }
         };
+        // (Before a section with a pinned piece, one that shrank keeps
+        // its old end in memory, so that the next starts where it did.)
+        let mut extent = extent;
+        if let Some(next) = by_output.get(i + 1)
+            && next
+                .iter()
+                .any(|&k| piece_format(module, k).is_some_and(|p| p.pinned))
+            && let Some(va) = format.image.sections.get(i + 1).map(|s| s.virtual_address)
+            && let Some(end) = address.checked_add(extent)
+            && align_up(end, section_alignment) < va
+        {
+            extent = va - address;
+        }
         let raw = align_up(held, file_alignment);
         placed[i] = Placed {
             rva: address,

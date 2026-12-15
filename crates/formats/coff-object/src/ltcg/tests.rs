@@ -267,3 +267,13 @@ fn il_unit_ending_before_its_start() {
     assert_eq!(units.size_at(0x58), Some(0x100 - 0x58));
     assert_eq!(units.size_at(0x100), None);
 }
+
+/// The source files' checksum kinds are CodeView's.
+#[test]
+fn checksum_kinds_are_codeview_s() {
+    use turbonop_codeview::lines::checksum_kind as codeview;
+    assert_eq!(checksum_kind::NONE, codeview::NONE);
+    assert_eq!(checksum_kind::MD5, codeview::MD5);
+    assert_eq!(checksum_kind::SHA1, codeview::SHA1);
+    assert_eq!(checksum_kind::SHA256, codeview::SHA256);
+}

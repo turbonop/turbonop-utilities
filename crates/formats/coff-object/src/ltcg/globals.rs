@@ -62,7 +62,8 @@ pub mod tag {
 pub struct SourceFile<'data> {
     pub id: u32,
     pub path: &'data [u8],
-    /// CodeView's checksum kind: 1 MD5, 2 SHA-1, 3 SHA-256.
+    /// CodeView's checksum kind (`CV_SourceChksum_t`, [`checksum_kind`]):
+    /// MD5, SHA-1, or SHA-256 (or none).
     pub checksum_kind: u8,
     pub checksum: &'data [u8],
 }
@@ -857,6 +858,27 @@ fn function_record<'d>(r: &mut Reader<'d>, offset: usize) -> Option<IlSymbol<'d>
     })
 }
 
+/// A source file's checksum kinds: CodeView's (`CV_SourceChksum_t`,
+/// turbonop-codeview's `lines::checksum_kind`, a crate this one comes
+/// before), those the IL has been seen to hold.
+pub mod checksum_kind {
+    /// None.
+    pub const NONE: u8 = 0;
+    /// MD5.
+    pub const MD5: u8 = 1;
+    /// SHA-1.
+    pub const SHA1: u8 = 2;
+    /// SHA-256.
+    pub const SHA256: u8 = 3;
+}
+
+/// The size of an MD5 digest.
+const MD5_SIZE: usize = 16;
+/// The size of a SHA-1 digest.
+const SHA1_SIZE: usize = 20;
+/// The size of a SHA-256 digest.
+const SHA256_SIZE: usize = 32;
+
 /// The source file whose record (tag 0x12, id, path, checksum's length
 /// and kind, checksum) starts at `p`, and where it ends.
 fn file_at(g: &[u8], p: usize) -> Option<(SourceFile<'_>, usize)> {
@@ -871,7 +893,13 @@ fn file_at(g: &[u8], p: usize) -> Option<(SourceFile<'_>, usize)> {
     let plausible = path.len() >= 2
         && path.iter().all(|&b| b >= 0x20)
         && (path.contains(&b'\\') || path.contains(&b'/'))
-        && matches!((checksum_kind, len), (1, 16) | (2, 20) | (3, 32) | (0, 0));
+        && matches!(
+            (checksum_kind, len),
+            (checksum_kind::MD5, MD5_SIZE)
+                | (checksum_kind::SHA1, SHA1_SIZE)
+                | (checksum_kind::SHA256, SHA256_SIZE)
+                | (checksum_kind::NONE, 0)
+        );
     if !plausible {
         return None;
     }

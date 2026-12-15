@@ -44,17 +44,39 @@ pub enum InitItem<'data> {
     /// a small value (sign-extended for a signed kind), else `size` bytes,
     /// little-endian.
     Integer {
+        /// Signed, unsigned, a pointer, or not known.
         kind: u8,
+        /// Its size in bytes.
         size: u32,
+        /// Its value's bytes.
         raw: &'data [u8],
     },
     /// A floating-point value (tag 0x01, kind 5): its bytes.
-    Float { size: u32, bytes: &'data [u8] },
+    Float {
+        /// Its size in bytes.
+        size: u32,
+        /// Its bytes.
+        bytes: &'data [u8],
+    },
     /// A symbol's address plus `addend` (tag 0x02), `size` bytes.
-    Address { target: u32, addend: u32, size: u32 },
+    Address {
+        /// The symbol's id.
+        target: u32,
+        /// What is added to its address.
+        addend: u32,
+        /// The address's size in bytes.
+        size: u32,
+    },
     /// A symbol's address relative to the image's base (tag 0x12: RTTI's
     /// 32-bit offsets), plus `addend`, `size` bytes.
-    ImageRelative { target: u32, addend: u32, size: u32 },
+    ImageRelative {
+        /// The symbol's id.
+        target: u32,
+        /// What is added to its offset.
+        addend: u32,
+        /// The offset's size in bytes.
+        size: u32,
+    },
     /// Bytes as they are (tag 0x03: strings, arrays of bytes).
     Bytes(&'data [u8]),
     /// So many zero bytes (tag 0x08: the rest of an aggregate, padding).
@@ -99,12 +121,14 @@ impl InitItem<'_> {
 /// A variable's initializer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Initializer<'data> {
-    /// Where it starts and ends (past its end tag) in `.cil$in`.
+    /// Where it starts in `.cil$in`.
     pub offset: usize,
+    /// Where it ends (past its end tag) in `.cil$in`.
     pub end: usize,
     /// The variable's id (a `.cil$gl` record's, a local static's, or one
     /// with no record: a variable nothing refers to).
     pub id: u32,
+    /// Its items, in order.
     pub items: Vec<InitItem<'data>>,
 }
 
@@ -119,6 +143,7 @@ impl Initializer<'_> {
 /// `.cil$in`, read.
 #[derive(Clone, Debug)]
 pub struct Initializers<'data> {
+    /// The initializers, in order.
     pub list: Vec<Initializer<'data>>,
     /// Whether it was walked to its end tag at its end; else where the
     /// first item not understood starts.
@@ -135,6 +160,8 @@ impl Default for Initializers<'_> {
 }
 
 impl<'data> Initializers<'data> {
+    /// Reads `.cil$in` (empty: none), as far as it is understood
+    /// ([`Initializers::walked`]).
     pub fn parse(d: &'data [u8]) -> Result<Self> {
         let mut out = Self::default();
         if d.is_empty() {

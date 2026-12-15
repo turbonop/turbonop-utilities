@@ -463,6 +463,9 @@ impl<'data> Types<'data> {
     /// The first record's index.
     pub const FIRST_INDEX: u32 = 0x1000;
 
+    /// Reads `.cil$db`'s records up to what follows the ids (which is not
+    /// read). Fails if the section is shorter than its header, or a record
+    /// or an id list is cut short.
     pub fn parse(d: &'data [u8]) -> Result<Self> {
         let bad = |at: usize, what: &'static str| Error::new(ErrorKind::Malformed, at as u64, what);
         let mut r = Reader::new(d, TYPES_HEADER);

@@ -60,11 +60,14 @@ pub mod tag {
 /// header), with its checksum.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SourceFile<'data> {
+    /// Its record's id.
     pub id: u32,
+    /// Its path, as the compiler opened it.
     pub path: &'data [u8],
     /// CodeView's checksum kind (`CV_SourceChksum_t`, [`checksum_kind`]):
     /// MD5, SHA-1, or SHA-256 (or none).
     pub checksum_kind: u8,
+    /// Its checksum (empty for none).
     pub checksum: &'data [u8],
 }
 
@@ -209,9 +212,11 @@ pub mod function {
     pub const FASTCALL: u8 = 4;
     /// The callee pops its arguments (`__stdcall`, x86 `__thiscall`).
     pub const CALLEE_POPS: u8 = 0x10;
+    /// It is inline (`inline`, `__forceinline`, or defined in its class).
     pub const INLINE: u8 = 0x20;
     /// It takes variable arguments.
     pub const VARARGS: u8 = 0x40;
+    /// It doesn't return (`__declspec(noreturn)`, `[[noreturn]]`).
     pub const NORETURN: u8 = 0x80;
     /// [`super::FunctionIl::body_flags`]: the definition is emitted
     /// whether or not anything refers to it (a function not inline, an
@@ -235,9 +240,13 @@ pub mod data {
     pub const VFTABLE: u8 = 0x10;
 }
 
+/// What a global symbol is: a function or a variable, and what its record
+/// says of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SymbolKind {
+    /// A function.
     Function {
+        /// How it is defined or declared.
         storage: Storage,
         /// [`function`]'s bits.
         attributes: u8,
@@ -245,8 +254,11 @@ pub enum SymbolKind {
         /// 0x10 a virtual function declared).
         body: bool,
     },
+    /// A variable.
     Data {
+        /// How it is defined or declared.
         storage: Storage,
+        /// Whether it is writable (not `const`).
         writable: bool,
         /// Its size, as the IL sees it (pointers that will become RVAs
         /// counted at pointer size).
@@ -262,14 +274,17 @@ pub struct Ids<'data> {
 }
 
 impl Ids<'_> {
+    /// How many ids there are.
     pub fn len(&self) -> usize {
         self.count as usize
     }
 
+    /// Whether there are none.
     pub fn is_empty(&self) -> bool {
         self.count == 0
     }
 
+    /// The ids, in order.
     pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
         let mut r = Reader::new(self.data, 0);
         (0..self.count).map_while(move |_| r.id())
@@ -291,10 +306,12 @@ pub struct Refs<'data> {
 }
 
 impl Refs<'_> {
+    /// How many symbols are referred to.
     pub fn len(&self) -> usize {
         self.count as usize
     }
 
+    /// Whether none are.
     pub fn is_empty(&self) -> bool {
         self.count == 0
     }
@@ -449,6 +466,7 @@ pub struct IlSymbol<'data> {
     /// Where the record ends (its name's end, if the record was found by
     /// its head rather than walked).
     pub end: usize,
+    /// Its id, by which other records refer to it.
     pub id: u32,
     /// The byte before the name: 0x26 for special members, RTTI, and
     /// vftables the compiler made, 0x25 for string literals, 0x24 for
@@ -457,6 +475,7 @@ pub struct IlSymbol<'data> {
     pub flags: u8,
     /// Its decorated name (x86 C names without the leading underscore).
     pub name: &'data [u8],
+    /// A function or a variable, and what its record says of it.
     pub kind: SymbolKind,
     /// A function with a body: its IL, type, and what it refers to.
     pub il: Option<FunctionIl<'data>>,
@@ -483,6 +502,7 @@ pub struct IlSymbol<'data> {
 }
 
 impl<'data> IlSymbol<'data> {
+    /// How it is defined or declared.
     pub fn storage(&self) -> Storage {
         match self.kind {
             SymbolKind::Function { storage, .. } | SymbolKind::Data { storage, .. } => storage,
@@ -526,8 +546,11 @@ impl<'data> IlSymbol<'data> {
 /// `data_seg`, `__declspec(allocate)`, `code_seg`) or the compiler does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Section<'data> {
+    /// The record's offset in `.cil$gl`.
     pub offset: usize,
+    /// Its id, by which symbols' records refer to it.
     pub id: u32,
+    /// Its name.
     pub name: &'data [u8],
     /// Flags (0x01, 0x04, 0x07, 0x1D seen; what they mean is not known).
     pub flags: u8,
@@ -541,8 +564,11 @@ pub struct Section<'data> {
 /// A namespace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Namespace<'data> {
+    /// The record's offset in `.cil$gl`.
     pub offset: usize,
+    /// Its name.
     pub name: &'data [u8],
+    /// The common fields.
     pub traits: Traits<'data>,
 }
 
@@ -550,11 +576,15 @@ pub struct Namespace<'data> {
 /// as written, not decorated).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NamedType<'data> {
+    /// The record's offset in its section.
     pub offset: usize,
+    /// Its id.
     pub id: u32,
+    /// Its qualified name.
     pub name: &'data [u8],
     /// Its index in `.cil$db` (or a CodeView primitive's).
     pub type_index: u32,
+    /// The common fields.
     pub traits: Traits<'data>,
 }
 
@@ -562,11 +592,17 @@ pub struct NamedType<'data> {
 /// keeps (in the record, not in `.cil$in`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Constant<'data> {
+    /// The record's offset in its section.
     pub offset: usize,
+    /// Its id.
     pub id: u32,
+    /// Its decorated name.
     pub name: &'data [u8],
+    /// Its type's index in `.cil$db` (or a CodeView primitive's).
     pub type_index: u32,
+    /// Its value's type (as [`IlSymbol::machine_type`]).
     pub machine_type: u8,
+    /// The class of its type (as [`IlSymbol::type_class`]).
     pub type_class: u8,
     /// Its type's size.
     pub size: u8,
@@ -595,10 +631,13 @@ impl Constant<'_> {
 /// `[[msvc::forceinline]]`), which the records it applies to list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attribute<'data> {
+    /// The record's offset in `.cil$gl`.
     pub offset: usize,
+    /// Its id, by which the records it applies to list it.
     pub id: u32,
     /// Its namespace (`msvc`), or none.
     pub scope: &'data [u8],
+    /// Its name (`nodiscard`, `forceinline`).
     pub name: &'data [u8],
     /// Its arguments: each a kind (0 a string) and its text.
     pub args: Vec<(u8, &'data [u8])>,
@@ -609,13 +648,21 @@ pub struct Attribute<'data> {
 pub struct Globals<'data> {
     /// The 30-byte header (what it holds is not known).
     pub header: &'data [u8],
+    /// The source files, in order.
     pub source_files: Vec<SourceFile<'data>>,
+    /// The functions and variables, in order.
     pub symbols: Vec<IlSymbol<'data>>,
+    /// The linker directives.
     pub directives: Vec<Directive<'data>>,
+    /// The section records.
     pub sections: Vec<Section<'data>>,
+    /// The namespaces.
     pub namespaces: Vec<Namespace<'data>>,
+    /// The named types.
     pub types: Vec<NamedType<'data>>,
+    /// The constants.
     pub constants: Vec<Constant<'data>>,
+    /// The attributes.
     pub attributes: Vec<Attribute<'data>>,
     /// The predefined records' values (tag 0x18).
     pub predefined: Vec<[u16; 3]>,
@@ -1063,6 +1110,9 @@ fn directives_at(g: &[u8], at: usize) -> Option<Vec<Directive<'_>>> {
 }
 
 impl<'data> Globals<'data> {
+    /// Reads `.cil$gl`: walks its records, and if one is not understood,
+    /// searches what follows ([`Globals::walked`]). Fails only if the
+    /// section is too short for its header and a directives record.
     pub fn parse(g: &'data [u8]) -> Result<Self> {
         if g.len() < GLOBALS_HEADER + DIRECTIVES_MIN_SIZE {
             return Err(Error::new(ErrorKind::Truncated, 0, ".cil$gl header"));

@@ -20,10 +20,13 @@ const SCOPE: u8 = 0x03;
 /// seen).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Scope<'data> {
+    /// The record's offset in `.cil$sy`.
     pub offset: usize,
     /// Its depth, it seems (1 the function's).
     pub level: u8,
+    /// Its id.
     pub id: u32,
+    /// What it is (see [`Scope`]).
     pub kind: u8,
     /// A label's name (none for others).
     pub name: &'data [u8],
@@ -38,28 +41,42 @@ pub enum LocalKind<'data> {
     Variable {
         /// 3 a parameter, 1 an automatic variable (as seen).
         class: u8,
+        /// Its size.
         size: u32,
+        /// Its type's index in `.cil$db` (or a CodeView primitive's).
         type_index: u32,
+        /// Its value's type (as [`IlSymbol::machine_type`](super::IlSymbol::machine_type)).
         machine_type: u8,
+        /// The class of its type (as [`IlSymbol::type_class`](super::IlSymbol::type_class)).
         type_class: u8,
         /// An aggregate's alignment.
         alignment: Option<u8>,
+        /// The common fields.
         traits: Traits<'data>,
     },
     /// A temporary the compiler made (tag 0x1A), with no name.
     Unnamed {
+        /// Its size.
         size: u32,
+        /// Its type's index in `.cil$db` (or a CodeView primitive's).
         type_index: u32,
+        /// Its value's type.
         machine_type: u8,
+        /// The class of its type.
         type_class: u8,
+        /// The common fields.
         traits: Traits<'data>,
     },
     /// A local static (tag 0x07): the global variable it is (by its id;
     /// its record in `.cil$gl`, if anything refers to it).
     Static {
+        /// Its size.
         size: u32,
+        /// Its type's index in `.cil$db` (or a CodeView primitive's).
         type_index: u32,
+        /// Its value's type.
         machine_type: u8,
+        /// The global variable's id.
         global: u32,
     },
 }
@@ -67,35 +84,46 @@ pub enum LocalKind<'data> {
 /// A local symbol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Local<'data> {
+    /// The record's offset in `.cil$sy`.
     pub offset: usize,
     /// The number of the scope it is in (its [`LocalItem::Begin`]).
     pub scope: u8,
+    /// Its id.
     pub id: u32,
+    /// The byte before its name (as [`IlSymbol::flags`](super::IlSymbol::flags); 0 for
+    /// records without one).
     pub flags: u8,
     /// Its name: undecorated for parameters and automatic variables,
     /// decorated for a local static.
     pub name: &'data [u8],
+    /// What it is.
     pub kind: LocalKind<'data>,
 }
 
 /// One of a function's records.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LocalItem<'data> {
+    /// A scope.
     Scope(Scope<'data>),
     /// A scope's start: its number (1 the parameters', 2 the function
     /// body's, and on in order).
     Begin(u8),
+    /// A local symbol.
     Local(Local<'data>),
+    /// A named type the function declares.
     Type(NamedType<'data>),
+    /// A constant the function declares.
     Constant(Constant<'data>),
 }
 
 /// One function's stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FunctionLocals<'data> {
-    /// Where it starts and ends (past its end tag) in `.cil$sy`.
+    /// Where it starts in `.cil$sy`.
     pub offset: usize,
+    /// Where it ends (past its end tag) in `.cil$sy`.
     pub end: usize,
+    /// Its records, in order.
     pub items: Vec<LocalItem<'data>>,
 }
 
@@ -120,6 +148,7 @@ impl<'data> FunctionLocals<'data> {
 /// `.cil$sy`, read.
 #[derive(Clone, Debug)]
 pub struct Locals<'data> {
+    /// Each function's stream, in order.
     pub functions: Vec<FunctionLocals<'data>>,
     /// Whether every stream was walked to the section's end; else where
     /// the first record not understood starts (the streams before it are
@@ -137,6 +166,7 @@ impl Default for Locals<'_> {
 }
 
 impl<'data> Locals<'data> {
+    /// Reads `.cil$sy`, as far as it is understood ([`Locals::walked`]).
     pub fn parse(sy: &'data [u8]) -> Result<Self> {
         let mut out = Self::default();
         let mut r = Reader::new(sy, 0);

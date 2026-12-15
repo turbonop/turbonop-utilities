@@ -58,10 +58,12 @@ impl IlUnits {
         Self { starts, len }
     }
 
+    /// How many units there are.
     pub fn len(&self) -> usize {
         self.starts.len()
     }
 
+    /// Whether there are none.
     pub fn is_empty(&self) -> bool {
         self.starts.is_empty()
     }

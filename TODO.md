@@ -19,13 +19,14 @@ leave this list when they ship.
   - The overflow section: an `S_SECTION` record for it in the tier B
     PDB's `* Linker *` module; ARM64 pieces with short branches out
     (`TBZ`, `B.cond`) placed in reach rather than kept.
-  - Speed: layer 3's lowering of a whole image runs on one core
-    (hexcavator.exe: minutes per pass); `lower_pinned` lowers again for
-    each round of fitting. Memory: lowering takes some hundreds of times
-    an image's size and faults pages in fast (a process's faults are
-    served one at a time), so the survey of this PC's system directory
-    covered only images up to 2 MB (with those of 2 to 16 MB, it ran for
-    hours).
+  - Memory (docs/raising-images.md, *As built: lowering at speed*):
+    shuffling an image still peaks at some 200 times its size
+    (hexcavator.exe: 4.5 GB), and its remaining page faults are first
+    touches of that: the raise to functions' module, the PDB's module
+    streams laid in as `.debug$S`, lowering's copy of the module. Tier
+    C's raise to functions (inference and pinning, 4.7 s of
+    hexcavator.exe's 7.3 s); the largest `.debug$S` module's rebuild
+    (most of a second alone); the PDB rewrite (1.5 s).
   - Tier C's cuts: functions reached only through tables the image
     doesn't describe (jump tables in data, vtables) start no piece, so
     references into them name the piece before plus an offset.

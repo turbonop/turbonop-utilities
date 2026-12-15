@@ -153,9 +153,23 @@ struct Cu<'p, 'd> {
     /// references name (dsymutil's, uniquing types across units), by their
     /// offsets.
     foreign: Option<&'p Foreign<'d>>,
+    /// How many identities are being computed, each for a reference of
+    /// the one before (see [`Cu::id`]).
+    nesting: usize,
 }
 
+/// The identity of a DIE whose identity is being computed: one that a
+/// reference of its own reaches again.
 const IN_PROGRESS: u128 = u128::MAX;
+
+/// The identity of a DIE reached through more references than
+/// [`MAX_NESTING`] (a crafted chain), and of one [`IN_PROGRESS`] reaches.
+const UNKNOWN: u128 = 1;
+
+/// How many references deep identities are computed: deeper than any
+/// compiler's chains of unnamed types, shallow enough for any thread's
+/// stack.
+const MAX_NESTING: usize = 256;
 
 /// The rows of `rows` (each with its sequence's number, by address) over
 /// the range of `length` bytes from `start`, as [`Cu::lines`] lists them:
@@ -291,6 +305,7 @@ impl<'p, 'd> Cu<'p, 'd> {
             comp_dir,
             ranges_base,
             foreign: None,
+            nesting: 0,
         })
     }
 
@@ -435,13 +450,19 @@ impl<'p, 'd> Cu<'p, 'd> {
     fn id(&mut self, i: usize) -> u128 {
         match self.ids[i] {
             0 => {}
-            IN_PROGRESS => return 1,
+            IN_PROGRESS => return UNKNOWN,
             v => return v,
+        }
+        // (Not kept: reached through fewer references, it is known.)
+        if self.nesting >= MAX_NESTING {
+            return UNKNOWN;
         }
         self.ids[i] = IN_PROGRESS;
         let mut h = H128::new();
+        self.nesting += 1;
         self.identity(i, &mut h);
-        let v = h.finish().max(2);
+        self.nesting -= 1;
+        let v = h.finish().max(UNKNOWN + 1);
         self.ids[i] = if v == IN_PROGRESS { 3 } else { v };
         self.ids[i]
     }

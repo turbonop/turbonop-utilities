@@ -193,7 +193,7 @@ impl Drop for Share<'_> {
 }
 
 /// Runs `survey [--seed N] [--trust-likely] [--list] [--max-mb N]
-/// [--budget-mb N] [--reserve-mb N] <directory>...`.
+/// [--budget-mb N] [--reserve-mb N] [--part K/N] <directory>...`.
 #[allow(clippy::too_many_lines)]
 pub fn run(args: &[String]) -> Result<i32, String> {
     let mut seed = 1u64;
@@ -202,6 +202,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     let mut max_mb = MAX_MB;
     let mut budget_mb = BUDGET_MB;
     let mut reserve_mb = RESERVE_MB;
+    let mut part = (0u64, 1u64);
     let mut roots = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -215,6 +216,15 @@ pub fn run(args: &[String]) -> Result<i32, String> {
             }
             "--identity" => seed = 0,
             "--trust-likely" => trust = Trust::Likely,
+            "--part" => {
+                i += 1;
+                part = args
+                    .get(i)
+                    .and_then(|s| s.split_once('/'))
+                    .and_then(|(k, n)| Some((k.parse().ok()?, n.parse().ok()?)))
+                    .filter(|&(k, n)| k < n)
+                    .ok_or("--part needs K/N, K less than N")?;
+            }
             "--list" => list = true,
             "--max-mb" | "--budget-mb" | "--reserve-mb" => {
                 let which = args[i].clone();
@@ -252,9 +262,21 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     }
     // The largest first, as many at once as the budget allows, the
     // smallest filling in: no thread waits while something fits.
-    let file_count = files.len();
     let size = |p: &PathBuf| std::fs::metadata(p).map_or(0, |m| m.len());
     let mut sized: Vec<(u64, PathBuf)> = files.into_iter().map(|p| (size(&p), p)).collect();
+    sized.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+    // (Part K of N: every Nth file by size, so that the parts, run as
+    // processes of their own, take alike. A process's page faults are
+    // served one at a time, and lowering faults a lot: several processes
+    // keep more cores busy than more threads in one.)
+    let (k, n) = part;
+    let mut sized: Vec<(u64, PathBuf)> = sized
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| *i as u64 % n == k)
+        .map(|(_, f)| f)
+        .collect();
+    let file_count = sized.len();
     let too_large = sized.iter().filter(|f| f.0 > max_mb << 20).count() as u64;
     sized.retain(|f| f.0 <= max_mb << 20);
     sized.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));

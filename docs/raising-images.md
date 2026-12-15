@@ -1179,7 +1179,11 @@ size suggests, so the images in flight total at most `--budget-mb`
 (64 MB; one larger alone), the largest that fits taken first and the
 smallest filling in; while less memory than `--reserve-mb` (6 GB) is
 available, no image starts but the first; and images over `--max-mb`
-(16 MB) are counted and skipped.
+(16 MB) are counted and skipped. Lowering faults pages in fast (some
+200,000 a second), and a process's faults are served one at a time: one
+survey process kept 3 to 4 of 8 cores busy however many threads it ran.
+`--part K/N` surveys every Nth image by size, so N processes share the
+work.
 
 **tools/shuffle/tiers.py** builds run.py's MSVC programs (eh.cpp FH4
 and FH3, seh.c; `/O2 /Zi` and `/Od /Z7`) by link.exe and turbonop-link

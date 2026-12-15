@@ -36,7 +36,7 @@ usage: turbonop-shuffle [options] --out <dir> <object or library>...
        turbonop-shuffle link [options] --out <dir> -- <linker> <its arguments>...
        turbonop-shuffle check <original image> <shuffled image> <moves file>
        turbonop-shuffle survey [--seed N] [--trust-likely] [--list] [--max-mb N]
-                [--budget-mb N] [--reserve-mb N] <directory>...
+                [--budget-mb N] [--reserve-mb N] [--part K/N] <directory>...
 
 Shuffles the basic blocks of each function of the objects, regenerating
 their unwind, exception-handling and debug information, and writes the
@@ -68,7 +68,9 @@ shuffled, how much moved, and how many passed. Nothing is written or run.
 Images over --max-mb (default 16) are counted and skipped; those being
 shuffled at once total at most --budget-mb (default 64) unless one alone
 is larger, and while less memory than --reserve-mb (default 6144) is
-available, no image starts but the first.
+available, no image starts but the first. --part K/N surveys every Nth
+image by size from the Kth (from 0): N processes, one per part, keep
+more cores busy than one, whose page faults are served one at a time.
 
 options:
   --seed N       the seed (default 1); 0 shuffles nothing

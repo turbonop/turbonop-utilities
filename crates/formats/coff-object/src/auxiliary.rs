@@ -95,9 +95,9 @@ const WEAK_CHARACTERISTICS: usize = offset_of!(WeakAuxiliary, characteristics);
 /// Where a weak external's fields end: the bytes after are unused.
 const WEAK_FIELDS_END: usize = offset_of!(WeakAuxiliary, unused);
 
-/// Whether `b` is all zero.
-fn zero(b: &[u8]) -> bool {
-    b.iter().all(|&x| x == 0)
+/// Whether `bytes` is all zero.
+fn zero(bytes: &[u8]) -> bool {
+    bytes.iter().all(|&x| x == 0)
 }
 
 /// What a symbol's primary record says about the form of its auxiliary
@@ -139,14 +139,14 @@ pub(crate) fn decode<'data>(
 }
 
 fn decode_typed<'data>(
-    p: &Primary,
+    primary: &Primary,
     aux: &'data [u8],
     count: usize,
     format: Format,
     resolve: &impl Resolve,
 ) -> Option<Aux<'data>> {
     let stride = format.record_size();
-    if p.storage_class == StorageClass::FILE {
+    if primary.storage_class == StorageClass::FILE {
         let len = aux.iter().position(|&b| b == 0).unwrap_or(aux.len());
         let name = &aux[..len];
         let extra_records = u8::try_from(count - len.div_ceil(stride)).ok()?;
@@ -158,84 +158,88 @@ fn decode_typed<'data>(
     if count != 1 {
         return None;
     }
-    let a = aux;
-    let tail_zero = zero(&a[FUNCTION_FIELDS_END..]);
+    let record = aux;
+    let tail_zero = zero(&record[FUNCTION_FIELDS_END..]);
     let optional = |index: u32| match index {
         0 => Some(None),
         i => resolve.symbol(i).map(Some),
     };
-    match p.storage_class {
+    match primary.storage_class {
         StorageClass::FUNCTION => {
             use begin_end::{LINENUMBER, POINTER_TO_NEXT_FUNCTION};
-            let ok = zero(&a[..LINENUMBER])
-                && zero(&a[LINENUMBER + size_of::<u16>()..POINTER_TO_NEXT_FUNCTION])
+            let ok = zero(&record[..LINENUMBER])
+                && zero(&record[LINENUMBER + size_of::<u16>()..POINTER_TO_NEXT_FUNCTION])
                 && tail_zero;
             ok.then_some(())?;
             Some(Aux::BeginEnd(BeginEnd {
-                line: u16_le_at(a, LINENUMBER)?,
-                next: optional(u32_le_at(a, POINTER_TO_NEXT_FUNCTION)?)?,
+                line: u16_le_at(record, LINENUMBER)?,
+                next: optional(u32_le_at(record, POINTER_TO_NEXT_FUNCTION)?)?,
             }))
         }
         StorageClass::CLR_TOKEN => {
             use clr_token::{AUX_TYPE, RESERVED, SYMBOL_TABLE_INDEX};
             let end = SYMBOL_TABLE_INDEX + size_of::<u32>();
-            (a[RESERVED] == 0 && zero(&a[end..])).then_some(())?;
+            (record[RESERVED] == 0 && zero(&record[end..])).then_some(())?;
             Some(Aux::ClrToken(ClrToken {
-                aux_type: a[AUX_TYPE],
-                symbol: resolve.symbol(u32_le_at(a, SYMBOL_TABLE_INDEX)?)?,
+                aux_type: record[AUX_TYPE],
+                symbol: resolve.symbol(u32_le_at(record, SYMBOL_TABLE_INDEX)?)?,
             }))
         }
-        _ if is_weak_external(p) => {
-            zero(&a[WEAK_FIELDS_END..]).then_some(())?;
+        _ if is_weak_external(primary) => {
+            zero(&record[WEAK_FIELDS_END..]).then_some(())?;
             Some(Aux::WeakExternal(WeakExternal {
-                tag: resolve.symbol(u32_le_at(a, WEAK_TAG_INDEX)?)?,
-                search: u32_le_at(a, WEAK_CHARACTERISTICS)?,
+                tag: resolve.symbol(u32_le_at(record, WEAK_TAG_INDEX)?)?,
+                search: u32_le_at(record, WEAK_CHARACTERISTICS)?,
             }))
         }
-        _ if is_function_definition(p) => {
+        _ if is_function_definition(primary) => {
             use function_definition::{
                 POINTER_TO_LINENUMBER, POINTER_TO_NEXT_FUNCTION, TAG_INDEX, TOTAL_SIZE,
             };
             tail_zero.then_some(())?;
-            let line_numbers = match u32_le_at(a, POINTER_TO_LINENUMBER)? {
+            let line_numbers = match u32_le_at(record, POINTER_TO_LINENUMBER)? {
                 0 => None,
                 offset => Some(resolve.line_number(offset)?),
             };
             Some(Aux::Function(FunctionDefinition {
-                tag: optional(u32_le_at(a, TAG_INDEX)?)?,
-                total_size: u32_le_at(a, TOTAL_SIZE)?,
+                tag: optional(u32_le_at(record, TAG_INDEX)?)?,
+                total_size: u32_le_at(record, TOTAL_SIZE)?,
                 line_numbers,
-                next: optional(u32_le_at(a, POINTER_TO_NEXT_FUNCTION)?)?,
+                next: optional(u32_le_at(record, POINTER_TO_NEXT_FUNCTION)?)?,
             }))
         }
-        _ if is_section_definition(p.storage_class, p.section) => {
-            let reserved = a[SECTION_RESERVED];
+        _ if is_section_definition(primary.storage_class, primary.section) => {
+            let reserved = record[SECTION_RESERVED];
             let (high, unused) = match format {
                 Format::Regular => (
                     0,
-                    [reserved, a[SECTION_HIGH_NUMBER], a[SECTION_HIGH_NUMBER + 1]],
-                ),
-                Format::BigObj => (
-                    u32::from(u16_le_at(a, SECTION_HIGH_NUMBER)?),
                     [
                         reserved,
-                        a[SECTION_BIGOBJ_UNUSED],
-                        a[SECTION_BIGOBJ_UNUSED + 1],
+                        record[SECTION_HIGH_NUMBER],
+                        record[SECTION_HIGH_NUMBER + 1],
+                    ],
+                ),
+                Format::BigObj => (
+                    u32::from(u16_le_at(record, SECTION_HIGH_NUMBER)?),
+                    [
+                        reserved,
+                        record[SECTION_BIGOBJ_UNUSED],
+                        record[SECTION_BIGOBJ_UNUSED + 1],
                     ],
                 ),
             };
-            let low = u32::from(u16_le_at(a, SECTION_NUMBER)?);
+            let low = u32::from(u16_le_at(record, SECTION_NUMBER)?);
             let number = match low | (high << SECTION_HIGH_NUMBER_SHIFT) {
                 0 => None,
                 n => Some(resolve.section(n)?),
             };
             Some(Aux::Section(SectionDefinition {
-                length: u32_le_at(a, SECTION_LENGTH)?,
-                relocations: u16_le_at(a, SECTION_RELOCATIONS)?,
-                line_numbers: u16_le_at(a, SECTION_LINE_NUMBERS)?,
-                checksum: u32_le_at(a, SECTION_CHECKSUM)?,
+                length: u32_le_at(record, SECTION_LENGTH)?,
+                relocations: u16_le_at(record, SECTION_RELOCATIONS)?,
+                line_numbers: u16_le_at(record, SECTION_LINE_NUMBERS)?,
+                checksum: u32_le_at(record, SECTION_CHECKSUM)?,
                 number,
-                selection: ComdatSelection(a[SECTION_SELECTION]),
+                selection: ComdatSelection(record[SECTION_SELECTION]),
                 unused,
             }))
         }
@@ -246,21 +250,21 @@ fn decode_typed<'data>(
 /// A weak external: storage class `WEAK_EXTERNAL`, or (the form the PE
 /// specification gives) an undefined external of value 0 with an
 /// auxiliary record.
-fn is_weak_external(p: &Primary) -> bool {
-    p.storage_class == StorageClass::WEAK_EXTERNAL
-        || (p.storage_class == StorageClass::EXTERNAL
-            && p.section == SectionNumber::Undefined
-            && p.value == 0)
+fn is_weak_external(primary: &Primary) -> bool {
+    primary.storage_class == StorageClass::WEAK_EXTERNAL
+        || (primary.storage_class == StorageClass::EXTERNAL
+            && primary.section == SectionNumber::Undefined
+            && primary.value == 0)
 }
 
 /// A function definition: a function defined in a section, external (as
 /// the PE specification has it) or a label (as `armasm64` writes for some).
-fn is_function_definition(p: &Primary) -> bool {
+fn is_function_definition(primary: &Primary) -> bool {
     matches!(
-        p.storage_class,
+        primary.storage_class,
         StorageClass::EXTERNAL | StorageClass::LABEL
-    ) && p.kind & symbol_type::COMPLEX_MASK == symbol_type::FUNCTION
-        && matches!(p.section, SectionNumber::Section(_))
+    ) && primary.kind & symbol_type::COMPLEX_MASK == symbol_type::FUNCTION
+        && matches!(primary.section, SectionNumber::Section(_))
 }
 
 /// Whether a symbol of `storage_class` in `section` with an auxiliary

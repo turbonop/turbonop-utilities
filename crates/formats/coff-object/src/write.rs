@@ -155,21 +155,23 @@ struct Out<'o> {
 impl Out<'_> {
     /// The length of the holes before `offset`.
     fn shift(&self, offset: usize) -> usize {
-        let k = self.holes.partition_point(|h| h.0 <= offset);
-        match k.checked_sub(1) {
+        let after = self.holes.partition_point(|h| h.0 <= offset);
+        match after.checked_sub(1) {
             None => 0,
-            Some(j) => self.before[j] + self.holes[j].1,
+            Some(previous) => self.before[previous] + self.holes[previous].1,
         }
     }
 
     fn at(&mut self, offset: usize, len: usize) -> &mut [u8] {
-        let k = self.holes.partition_point(|h| h.0 <= offset);
+        let after = self.holes.partition_point(|h| h.0 <= offset);
         debug_assert!(
-            k == 0 || self.holes[k - 1].0 + self.holes[k - 1].1 <= offset || len == 0,
+            after == 0 || self.holes[after - 1].0 + self.holes[after - 1].1 <= offset || len == 0,
             "a write in a hole"
         );
         debug_assert!(
-            self.holes.get(k).is_none_or(|&(h, _)| offset + len <= h),
+            self.holes
+                .get(after)
+                .is_none_or(|&(h, _)| offset + len <= h),
             "a write across a hole"
         );
         let at = offset - self.shift(offset);
@@ -302,9 +304,9 @@ impl<'data> Object<'data> {
         if let Some((min, holes)) = &mut holes {
             // Every part's range: the candidates', and the others'.
             let mut parts: Vec<(usize, usize, Option<usize>)> = Vec::new();
-            for (i, (s, p)) in self.sections.iter().zip(&plan.sections).enumerate() {
+            for (index, (s, p)) in self.sections.iter().zip(&plan.sections).enumerate() {
                 let size = s.data.size() as usize;
-                let hole = candidate(s, p, *min).then_some(i);
+                let hole = candidate(s, p, *min).then_some(index);
                 parts.push((p.data as usize, size, hole));
                 let count = s.relocations.len() + usize::from(p.extended.is_some());
                 parts.push((p.relocations as usize, count * RELOCATION_SIZE, None));
@@ -330,27 +332,30 @@ impl<'data> Object<'data> {
             // far), and the next starts after its end (sorted by start, any
             // later one that overlaps it overlaps the next too).
             let mut end = 0usize;
-            for (k, &(at, len, hole)) in parts.iter().enumerate() {
-                if let Some(i) = hole {
-                    is_hole[i] = at >= end && parts.get(k + 1).is_none_or(|n| n.0 >= at + len);
+            for (part_index, &(at, len, hole)) in parts.iter().enumerate() {
+                if let Some(index) = hole {
+                    is_hole[index] = at >= end
+                        && parts
+                            .get(part_index + 1)
+                            .is_none_or(|next| next.0 >= at + len);
                 }
                 end = end.max(at + len);
             }
-            for (i, (s, p)) in self.sections.iter().zip(&plan.sections).enumerate() {
+            for (index, (s, p)) in self.sections.iter().zip(&plan.sections).enumerate() {
                 if let SectionData::Bytes(Cow::Borrowed(bytes)) = &s.data
-                    && is_hole[i]
+                    && is_hole[index]
                 {
                     holes.push((p.data as usize, *bytes));
                 }
             }
-            holes.sort_unstable_by_key(|h| h.0);
-            gaps = holes.iter().map(|h| (h.0, h.1.len())).collect();
+            holes.sort_unstable_by_key(|hole| hole.0);
+            gaps = holes.iter().map(|hole| (hole.0, hole.1.len())).collect();
         }
         let mut before = Vec::with_capacity(gaps.len());
         let mut total = 0;
-        for &(_, n) in &gaps {
+        for &(_, hole_len) in &gaps {
             before.push(total);
-            total += n;
+            total += hole_len;
         }
         let start = out.len();
         out.resize(start + plan.len - total, 0);
@@ -366,13 +371,13 @@ impl<'data> Object<'data> {
 
         // The section table, data, relocations, and line numbers.
         let table_at = self.section_table_offset();
-        for (i, (s, p)) in self.sections.iter().zip(&plan.sections).enumerate() {
-            let h = file.at(table_at + i * SECTION_HEADER_SIZE, SECTION_HEADER_SIZE);
-            let field = match section_names[i] {
+        for (index, (s, p)) in self.sections.iter().zip(&plan.sections).enumerate() {
+            let header_bytes = file.at(table_at + index * SECTION_HEADER_SIZE, SECTION_HEADER_SIZE);
+            let field = match section_names[index] {
                 NameField::Field(f) => f,
-                NameField::Table(r, kept) => match kept {
-                    Some(f) if strings::section_name_offset(&f) == Some(offsets[r]) => f,
-                    _ => strings::section_name_field(offsets[r]),
+                NameField::Table(request, kept) => match kept {
+                    Some(f) if strings::section_name_offset(&f) == Some(offsets[request]) => f,
+                    _ => strings::section_name_field(offsets[request]),
                 },
             };
             let extended = p.extended.is_some();
@@ -401,11 +406,11 @@ impl<'data> Object<'data> {
                 number_of_linenumbers: U16Le::new(s.line_numbers.len() as u16),
                 characteristics: U32Le::new(characteristics),
             };
-            h.copy_from_slice(as_bytes(&header));
+            header_bytes.copy_from_slice(as_bytes(&header));
 
             match &s.data {
                 // A hole.
-                _ if is_hole[i] => {}
+                _ if is_hole[index] => {}
                 SectionData::Bytes(bytes) if !bytes.is_empty() => {
                     file.at(p.data as usize, bytes.len()).copy_from_slice(bytes);
                 }
@@ -441,12 +446,12 @@ impl<'data> Object<'data> {
             }
             let mut at = p.line_numbers as usize;
             for line in &s.line_numbers {
-                let r = file.at(at, LINE_NUMBER_SIZE);
+                let record = file.at(at, LINE_NUMBER_SIZE);
                 match *line {
-                    LineNumber::Function(symbol) => put32(r, 0, indices[symbol.index()]),
+                    LineNumber::Function(symbol) => put32(record, 0, indices[symbol.index()]),
                     LineNumber::Line { address, number } => {
-                        put32(r, 0, address);
-                        put16(r, LINE_NUMBER_LINE, number);
+                        put32(record, 0, address);
+                        put16(record, LINE_NUMBER_LINE, number);
                     }
                 }
                 at += LINE_NUMBER_SIZE;
@@ -462,21 +467,21 @@ impl<'data> Object<'data> {
         let symbol_table = (at - file.shift(at)) as u32;
         let (kind_at, storage_class_at, aux_count_at) = symbol_tail(format);
         for (s, name) in self.symbols.iter().zip(&symbol_names) {
-            let r = file.at(at, stride);
+            let record = file.at(at, stride);
             match *name {
-                NameField::Field(f) => r[..NAME_SIZE].copy_from_slice(&f),
-                NameField::Table(i, _) => put32(r, NAME_OFFSET, offsets[i]),
+                NameField::Field(f) => record[..NAME_SIZE].copy_from_slice(&f),
+                NameField::Table(request, _) => put32(record, NAME_OFFSET, offsets[request]),
             }
-            put32(r, SYMBOL_VALUE, s.value);
+            put32(record, SYMBOL_VALUE, s.value);
             match format {
                 // The number was checked to fit.
-                Format::Regular => put16(r, SYMBOL_SECTION_NUMBER, s.section.raw() as u16),
-                Format::BigObj => put32(r, SYMBOL_SECTION_NUMBER, s.section.raw() as u32),
+                Format::Regular => put16(record, SYMBOL_SECTION_NUMBER, s.section.raw() as u16),
+                Format::BigObj => put32(record, SYMBOL_SECTION_NUMBER, s.section.raw() as u32),
             }
-            put16(r, kind_at, s.kind);
-            r[storage_class_at] = s.storage_class.0;
+            put16(record, kind_at, s.kind);
+            record[storage_class_at] = s.storage_class.0;
             let count = s.aux.count(stride);
-            r[aux_count_at] = count as u8;
+            record[aux_count_at] = count as u8;
             at += stride;
             auxiliary::encode(&s.aux, format, &place, file.at(at, count * stride));
             at += count * stride;

@@ -729,6 +729,28 @@ fn show_out(p: &Param, v: usize, next: Option<usize>, callee: &str) -> Option<St
     }
 }
 
+/// A method's arguments, shown before the call: those its parameters say
+/// (no more than the forwarded ones), or the first six as numbers.
+fn shown_arguments(method: &Method, args: &[usize; 12]) -> String {
+    if method.known {
+        method
+            .params
+            .iter()
+            .zip(args)
+            .enumerate()
+            .map(|(i, (p, &v))| show_in(p, v, i.checked_sub(1).map(|j| args[j]), &method.name))
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        args[..6]
+            .iter()
+            .map(|v| format!("{v:#x}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+            + ", ..."
+    }
+}
+
 /// A call through slot `slot` of a proxy: logged and forwarded.
 ///
 /// # Safety
@@ -767,22 +789,7 @@ unsafe fn call(slot: usize, this: *mut Proxy, a: [u64; 12]) -> u64 {
         v
     });
     let indent = "  ".repeat(depth.min(40));
-    let shown_args = if method.known {
-        method
-            .params
-            .iter()
-            .enumerate()
-            .map(|(i, p)| show_in(p, args[i], i.checked_sub(1).map(|j| args[j]), &method.name))
-            .collect::<Vec<_>>()
-            .join(", ")
-    } else {
-        args[..6]
-            .iter()
-            .map(|v| format!("{v:#x}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-            + ", ..."
-    };
+    let shown_args = shown_arguments(method, &args);
     log(&format!(
         "{indent}> {}.{}({shown_args})  [{callee}]",
         px.table.label, method.name
@@ -842,7 +849,7 @@ unsafe fn call(slot: usize, this: *mut Proxy, a: [u64; 12]) -> u64 {
         }
         outs.push(format!("[{}]", got.join(" ")));
     } else if method.known {
-        for (i, p) in method.params.iter().enumerate() {
+        for (i, p) in method.params.iter().enumerate().take(args.len()) {
             if hr < 0 && matches!(p, Param::OutIface(_)) {
                 continue;
             }
@@ -1058,5 +1065,21 @@ mod tests {
                 "{own}"
             );
         }
+    }
+
+    /// A method of more parameters than are forwarded has those forwarded
+    /// shown (that was a panic).
+    #[test]
+    fn only_the_forwarded_arguments_are_shown() {
+        let method = Method {
+            name: "Many".into(),
+            params: vec![Param::Scalar; 13],
+            known: true,
+        };
+        let shown = shown_arguments(&method, &std::array::from_fn(|i| i));
+        assert_eq!(
+            shown,
+            "0x0, 0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0x8, 0x9, 0xa, 0xb"
+        );
     }
 }

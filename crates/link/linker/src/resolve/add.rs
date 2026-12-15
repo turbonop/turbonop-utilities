@@ -10,6 +10,7 @@ use super::library::{Disallowed, lib_stem};
 use crate::config::OptionProblem;
 use crate::diagnostic::{Code, Diagnostic, member_name, shown_name};
 use crate::object::{Object, SymbolKind};
+use turbonop_coff::import_names;
 use turbonop_coff_object::import_object::ImportType;
 
 /// Whether a file may join a `/KERNEL` image without a word: `@feat.00`
@@ -299,15 +300,18 @@ impl Linker {
                     // (An import library's descriptor objects' names start
                     // `__` or 0x7F: other names aren't compared.)
                     if let SymbolKind::Defined { .. } = s.kind
-                        && matches!(symbol_name.first(), Some(b'_' | 0x7f))
+                        && matches!(
+                            symbol_name.first().copied(),
+                            Some(b'_' | import_names::NULL_THUNK_FIRST)
+                        )
                     {
-                        if let Some(x) = symbol_name.strip_prefix(b"__IMPORT_DESCRIPTOR_") {
+                        if let Some(x) = symbol_name.strip_prefix(import_names::DESCRIPTOR_PREFIX) {
                             idata = Some(IdataPiece::Descriptor(x.to_vec()));
-                        } else if symbol_name == b"__NULL_IMPORT_DESCRIPTOR" {
+                        } else if symbol_name == import_names::NULL_DESCRIPTOR {
                             idata = Some(IdataPiece::NullDescriptor);
                         } else if let Some(x) = symbol_name
-                            .strip_prefix(b"\x7f")
-                            .and_then(|n| n.strip_suffix(b"_NULL_THUNK_DATA"))
+                            .strip_prefix(&[import_names::NULL_THUNK_FIRST][..])
+                            .and_then(|n| n.strip_suffix(import_names::NULL_THUNK_SUFFIX))
                         {
                             idata = Some(IdataPiece::NullThunk(x.to_vec()));
                         }
@@ -359,7 +363,7 @@ impl Linker {
             }
             LoadedKind::Il { data, path } => self.add_il(name, data, path),
             LoadedKind::Import(import) => {
-                let mut imp = b"__imp_".to_vec();
+                let mut imp = import_names::ADDRESS_PREFIX.to_vec();
                 imp.extend_from_slice(import.symbol);
                 let address = self.intern(Box::leak(imp.into_boxed_slice()));
                 self.define_import(address, Def::ImportAddress(place), &name);
@@ -392,7 +396,8 @@ impl Linker {
                     // An import wants its DLL's import descriptor (from its
                     // library), as link.exe's do: where that loads orders
                     // the import directory and the DLLs' names.
-                    let descriptor = [&b"__IMPORT_DESCRIPTOR_"[..], dll_stem(import.dll)].concat();
+                    let descriptor =
+                        [import_names::DESCRIPTOR_PREFIX, dll_stem(import.dll)].concat();
                     let d = self.intern(Box::leak(descriptor.into_boxed_slice()));
                     let global = &mut self.globals[d];
                     global.optional = true;

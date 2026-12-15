@@ -9,6 +9,7 @@ use super::names::shown_symbol;
 use crate::diagnostic::{Code, Diagnostic, shown_name};
 use crate::index::{FileId, GlobalId, List, Place, SectionId, SymbolId};
 use crate::object::{Choice, ComdatCopy, Object, Selection, SymbolKind};
+use turbonop_coff::weak_search;
 
 impl Linker {
     /// Defines global `g` as an import: over a common and an alias, as
@@ -48,11 +49,13 @@ impl Linker {
             SymbolKind::Undefined => {}
             SymbolKind::Weak { default, search } => {
                 // The first weak external of the name, but a regular one
-                // over an anti-dependency (`IMAGE_WEAK_EXTERN_ANTI_DEPENDENCY`,
-                // 4), as link.exe takes them.
+                // over an anti-dependency, as link.exe takes them.
                 let replaces = match global.weak {
                     None => true,
-                    Some((_, _, old)) => old == 4 && search != 4,
+                    Some((_, _, old)) => {
+                        old == weak_search::ANTI_DEPENDENCY
+                            && search != weak_search::ANTI_DEPENDENCY
+                    }
                 };
                 if replaces {
                     global.weak = Some((place, default, search));

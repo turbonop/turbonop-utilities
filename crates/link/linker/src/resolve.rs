@@ -76,6 +76,16 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use turbonop_hash::{Map, Set};
 
+/// The end of a function override's name (`f_$fo$`): one nothing defines is
+/// the image's base (see [`Linker::intern_hashed`]).
+const FUNCTION_OVERRIDE_SUFFIX: &[u8] = b"_$fo$";
+
+/// How many threads touch a PDB's inputs' debug records as they load
+/// ([`crate::warm`]). More contend in the kernel for page faults, with
+/// resolution's own: chrome.dll took 246 s of CPU with 8, 240 with 4, 234
+/// with 2, 242 with 1.
+const WARMING_THREADS: usize = 2;
+
 /// A link, as its symbols are resolved.
 #[derive(Default)]
 struct Linker {
@@ -208,7 +218,7 @@ impl Linker {
         // no library is searched for it, and an /ALTERNATENAME for it is not
         // used (memcpy.obj's memcpy_$fo$; checkcfg.obj's
         // _guard_check_icall_$fo$). Only that suffix: `f$fo$` is searched for.
-        let def = if name.ends_with(b"_$fo$") {
+        let def = if name.ends_with(FUNCTION_OVERRIDE_SUFFIX) {
             Def::Synthetic(Synthetic::ImageBase)
         } else {
             Def::Undefined
@@ -241,14 +251,12 @@ pub fn resolve_with(
     errors: &mut Vec<Diagnostic>,
 ) -> Option<Resolved> {
     // (A PDB's: its objects' type and symbol records touched as they load,
-    // while resolution leaves most processors idle. On 2 threads: faults
-    // on more contend in the kernel, with resolution's own too; chrome.dll
-    // took 246 s of CPU with 8, 240 with 4, 234 with 2, 242 with 1.)
+    // while resolution leaves most processors idle.)
     let has_pdb = config.debug != crate::config::Debug::None;
     let mut l = Linker {
         config,
         ltcg,
-        warm: has_pdb.then(|| crate::warm::Warm::start(2)),
+        warm: has_pdb.then(|| crate::warm::Warm::start(WARMING_THREADS)),
         lib_env: library_directories(),
         errors: std::mem::take(errors),
         ..Linker::default()

@@ -171,7 +171,7 @@ impl Linker {
                 .iter()
                 .any(|name| self.config.symbol(name)[..] == *g.name)
                 || g.name
-                    .strip_prefix(b"__imp_")
+                    .strip_prefix(turbonop_coff::import_names::ADDRESS_PREFIX)
                     .and_then(|x| self.names.get(x))
                     .is_some_and(|x| {
                         let x = &self.globals[x];

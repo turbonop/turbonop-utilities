@@ -185,6 +185,25 @@ pub mod object_features {
     pub const KNOWS_KERNEL: u32 = 0x8000_0000;
 }
 
+/// The names of the symbols an import library defines (`lib.exe`'s, and what
+/// every linker looks for): an import's, and its library's own objects'.
+pub mod import_names {
+    /// Before an imported name: the symbol of its import address table's
+    /// entry (`__imp_f`).
+    pub const ADDRESS_PREFIX: &[u8] = b"__imp_";
+    /// Before a DLL's name without its extension: the symbol of its import
+    /// descriptor (`__IMPORT_DESCRIPTOR_KERNEL32`).
+    pub const DESCRIPTOR_PREFIX: &[u8] = b"__IMPORT_DESCRIPTOR_";
+    /// The null import descriptor's symbol: the import directory's end.
+    pub const NULL_DESCRIPTOR: &[u8] = b"__NULL_IMPORT_DESCRIPTOR";
+    /// The first byte of a null thunk's symbol, before its DLL's name
+    /// without its extension (`\x7fKERNEL32_NULL_THUNK_DATA`): the end of the
+    /// DLL's import lookup and address tables.
+    pub const NULL_THUNK_FIRST: u8 = 0x7F;
+    /// The end of a null thunk's symbol.
+    pub const NULL_THUNK_SUFFIX: &[u8] = b"_NULL_THUNK_DATA";
+}
+
 /// `IMAGE_WEAK_EXTERN_SEARCH_*`: how a weak external's default is used.
 pub mod weak_search {
     /// No library search for the symbol: the default is used if no object

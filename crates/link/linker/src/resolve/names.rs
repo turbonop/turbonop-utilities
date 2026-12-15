@@ -18,7 +18,11 @@ pub fn undecorated(name: &[u8], x86: bool) -> &[u8] {
 /// f(int)" (?f@@YAHH@Z)`), one imported with `__declspec(dllimport)`
 /// before it; any other as it is.
 pub fn shown_symbol(name: &str) -> String {
-    let (import, decorated) = match name.strip_prefix("__imp_") {
+    let prefix = turbonop_coff::import_names::ADDRESS_PREFIX;
+    let imported = (name.as_bytes().starts_with(prefix))
+        .then(|| name.get(prefix.len()..))
+        .flatten();
+    let (import, decorated) = match imported {
         Some(imported) => ("__declspec(dllimport) ", imported),
         None => ("", name),
     };

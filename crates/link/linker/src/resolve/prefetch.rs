@@ -5,6 +5,7 @@ use super::library::member_bytes;
 use crate::diagnostic::{Code, Diagnostic};
 use crate::object::SymbolKind;
 use turbonop_archive::Archive;
+use turbonop_coff::weak_search;
 use turbonop_hash::{Map, Set};
 
 /// Library members parsed ahead of a walk, by helper threads that last the
@@ -115,7 +116,11 @@ impl Prefetch {
                 // (Not for a weak external that searches no library.)
                 if matches!(
                     sym.kind,
-                    SymbolKind::Undefined | SymbolKind::Weak { search: 2 | 4, .. }
+                    SymbolKind::Undefined
+                        | SymbolKind::Weak {
+                            search: weak_search::LIBRARY | weak_search::ANTI_DEPENDENCY,
+                            ..
+                        }
                 ) && let Some(&m) = index.get_hashed(hash, sym.name(object))
                 {
                     next.push(m);

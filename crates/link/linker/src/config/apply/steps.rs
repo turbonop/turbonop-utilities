@@ -159,6 +159,15 @@ pub(super) fn ltcg(c: &mut Config, given: &mut Given<'_>) {
     }
 }
 
+/// The type library resource IDs `/TLBID` takes.
+const TLB_IDS: std::ops::RangeInclusive<u32> = 1..=0xFFFF;
+
+/// The thread counts `/CGTHREADS` takes.
+const CODE_GENERATION_THREADS: std::ops::RangeInclusive<u32> = 1..=64;
+
+/// The back end's threads when `/CGTHREADS` gives none it takes.
+const DEFAULT_CODE_GENERATION_THREADS: u32 = 4;
+
 /// Options otherwise ignored whose values link.exe checks; and
 /// `/PDBPAGESIZE`.
 pub(super) fn checked_number(c: &mut Config, given: &mut Given<'_>) {
@@ -169,14 +178,20 @@ pub(super) fn checked_number(c: &mut Config, given: &mut Given<'_>) {
     #[allow(clippy::cast_possible_truncation)]
     let n32 = n as u32;
     match given.option {
-        LinkOption::TlbId if !(1..=65535).contains(&n32) => given.push(OptionProblem::warning(
+        LinkOption::TlbId if !TLB_IDS.contains(&n32) => given.push(OptionProblem::warning(
             Code::BAD_TLB_ID,
             format!("/TLBID can't be {n32}; using the default"),
         )),
-        LinkOption::CgThreads if !(1..=64).contains(&n32) => given.push(OptionProblem::warning(
-            Code::BAD_THREAD_COUNT,
-            format!("/CGTHREADS takes 1 to 64 threads, not {n32}; using 4"),
-        )),
+        LinkOption::CgThreads if !CODE_GENERATION_THREADS.contains(&n32) => {
+            given.push(OptionProblem::warning(
+                Code::BAD_THREAD_COUNT,
+                format!(
+                    "/CGTHREADS takes {} to {} threads, not {n32}; using {DEFAULT_CODE_GENERATION_THREADS}",
+                    CODE_GENERATION_THREADS.start(),
+                    CODE_GENERATION_THREADS.end()
+                ),
+            ));
+        }
         LinkOption::CgThreads => c.back_end_switches.push(format!("-cgthreads{n32}")),
         LinkOption::PdbPageSize if !turbonop_pdb::msf::LINK_BLOCK_SIZES.contains(&n32) => {
             return given.push(OptionProblem::error(

@@ -41,16 +41,17 @@ impl Subsystem {
 
     /// The optional header's `Subsystem` number.
     pub fn number(self) -> u16 {
+        use turbonop_pe_image::subsystem as number;
         match self {
-            Subsystem::Native => 1,
-            Subsystem::Windows => 2,
-            Subsystem::Console => 3,
-            Subsystem::Posix => 7,
-            Subsystem::EfiApplication => 10,
-            Subsystem::EfiBootServiceDriver => 11,
-            Subsystem::EfiRuntimeDriver => 12,
-            Subsystem::EfiRom => 13,
-            Subsystem::BootApplication => 16,
+            Subsystem::Native => number::NATIVE,
+            Subsystem::Windows => number::WINDOWS_GUI,
+            Subsystem::Console => number::WINDOWS_CUI,
+            Subsystem::Posix => number::POSIX_CUI,
+            Subsystem::EfiApplication => number::EFI_APPLICATION,
+            Subsystem::EfiBootServiceDriver => number::EFI_BOOT_SERVICE_DRIVER,
+            Subsystem::EfiRuntimeDriver => number::EFI_RUNTIME_DRIVER,
+            Subsystem::EfiRom => number::EFI_ROM,
+            Subsystem::BootApplication => number::WINDOWS_BOOT_APPLICATION,
         }
     }
 

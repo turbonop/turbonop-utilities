@@ -5,7 +5,13 @@ use super::global::{Def, Global};
 use super::library::Searched;
 use super::prefetch::{Prefetch, PrefetchState, Session};
 use crate::index::{GlobalId, Place};
+use turbonop_coff::weak_search;
 use turbonop_hash::Set;
+
+/// How many times as many names as a library's index has must be pending for
+/// its first walk to look its names up among the link's, not the pending
+/// names in it.
+const SMALL_LIBRARY: usize = 4;
 
 /// The pending names' members in a library, as a walk starts: (position,
 /// member) for those it has, by position, among the first `upto`.
@@ -37,12 +43,11 @@ impl Linker {
         match g.def {
             Def::Undefined => match g.weak {
                 // A weak external that searches no library takes its
-                // default instead: `IMAGE_WEAK_EXTERN_SEARCH_NOLIBRARY`
-                // (1), and `IMAGE_WEAK_EXTERN_SEARCH_ALIAS` (3), which
+                // default instead: `NOLIBRARY`'s, and `ALIAS`'s, which
                 // link.exe doesn't search for either, even for a name
                 // other objects refer to plainly (clang-cl's `??_E`
                 // destructors alias `??_G` so; Chromium's chrome.dll).
-                Some((_, _, 1 | 3)) => false,
+                Some((_, _, weak_search::NOLIBRARY | weak_search::ALIAS)) => false,
                 _ => g.referenced_by.is_some() || g.optional,
             },
             // (An /ALTERNATENAME's source is still looked for.)
@@ -174,7 +179,7 @@ impl Linker {
                 // link's, rather than every pending name looked for in it:
                 // what it has of them is the same.)
                 if self.libraries[lib].looked_upto == 0
-                    && self.libraries[lib].index.built.len() * 4 < self.pending.len()
+                    && self.libraries[lib].index.built.len() * SMALL_LIBRARY < self.pending.len()
                 {
                     let mut found: Vec<(GlobalId, u64)> = self.libraries[lib]
                         .index

@@ -199,10 +199,18 @@ pub fn library_directories() -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// The longest library name [`Linker::add_default_lib`] lowers on the stack.
+const LOWERED_ON_STACK: usize = 256;
+
+/// A library's extension, as link.exe adds it to a name without one.
+const LIBRARY_EXTENSION: &str = ".lib";
+
 /// A library name's stem: lower case, without `.lib`.
 pub(super) fn lib_stem(name: &str) -> String {
     let key = name.to_ascii_lowercase();
-    key.strip_suffix(".lib").unwrap_or(&key).to_owned()
+    key.strip_suffix(LIBRARY_EXTENSION)
+        .unwrap_or(&key)
+        .to_owned()
 }
 
 /// A library `name` as link.exe shows it: with `.lib`, if it has no
@@ -211,7 +219,7 @@ pub(super) fn with_lib(name: &str) -> String {
     if Path::new(name).extension().is_some() {
         name.to_owned()
     } else {
-        format!("{name}.lib")
+        format!("{name}{LIBRARY_EXTENSION}")
     }
 }
 
@@ -269,7 +277,7 @@ impl Linker {
 
     pub fn add_default_lib(&mut self, name: &str) {
         // (Lowered on the stack: every object names its libraries again.)
-        let mut buf = [0u8; 256];
+        let mut buf = [0u8; LOWERED_ON_STACK];
         let lowered;
         let key: &str = match buf.get_mut(..name.len()) {
             Some(b) => {
@@ -283,7 +291,7 @@ impl Linker {
                 &lowered
             }
         };
-        let stem = key.strip_suffix(".lib").unwrap_or(key);
+        let stem = key.strip_suffix(LIBRARY_EXTENSION).unwrap_or(key);
         // (Seen already, as most are, object after object: nothing more
         // to do, whatever /NODEFAULTLIB says now.)
         if self.default_libs_seen.contains(stem) {
@@ -292,9 +300,9 @@ impl Linker {
         match &self.config.no_default_lib {
             NoDefaultLib::All => return,
             NoDefaultLib::These(list)
-                if list
-                    .iter()
-                    .any(|n| n == key || n.strip_suffix(".lib").unwrap_or(n) == stem) =>
+                if list.iter().any(|n| {
+                    n == key || n.strip_suffix(LIBRARY_EXTENSION).unwrap_or(n) == stem
+                }) =>
             {
                 return;
             }
@@ -311,8 +319,11 @@ impl Linker {
         let same_stem = |p: &Path, wanted: &str| {
             p.file_name().is_some_and(|f| {
                 let f = f.to_string_lossy();
-                let f = match f.len().checked_sub(4) {
-                    Some(n) if f.is_char_boundary(n) && f[n..].eq_ignore_ascii_case(".lib") => {
+                let f = match f.len().checked_sub(LIBRARY_EXTENSION.len()) {
+                    Some(n)
+                        if f.is_char_boundary(n)
+                            && f[n..].eq_ignore_ascii_case(LIBRARY_EXTENSION) =>
+                    {
                         &f[..n]
                     }
                     _ => &f[..],
@@ -322,7 +333,8 @@ impl Linker {
         };
         let wanted = Path::new(name).file_name().map(|f| {
             let f = f.to_string_lossy().to_ascii_lowercase();
-            f.strip_suffix(".lib").map_or(f.clone(), str::to_owned)
+            f.strip_suffix(LIBRARY_EXTENSION)
+                .map_or(f.clone(), str::to_owned)
         });
         if let Some(wanted) = wanted
             && (self

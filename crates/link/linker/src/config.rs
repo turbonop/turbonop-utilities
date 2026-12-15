@@ -38,6 +38,23 @@ const EFI_ROM_FILE_ALIGNMENT: u32 = 0x10;
 /// What an x86 EFI ROM image's sections are aligned to in memory.
 const EFI_ROM_X86_SECTION_ALIGNMENT: u32 = 0x40;
 
+/// Where a 64-bit EXE is based by default.
+const EXE_BASE_64: u64 = 0x1_4000_0000;
+
+/// Where a 64-bit DLL is based by default.
+const DLL_BASE_64: u64 = 0x1_8000_0000;
+
+/// Where a 32-bit EXE is based by default, and an x64 EXE that isn't large
+/// address aware.
+const EXE_BASE_32: u64 = 0x40_0000;
+
+/// Where a 32-bit DLL is based by default.
+const DLL_BASE_32: u64 = 0x1000_0000;
+
+/// What the stack and the heap reserve by default (`/STACK`, `/HEAP`, a
+/// `.def` file's `STACKSIZE` and `HEAPSIZE`): 1 MB.
+pub const DEFAULT_RESERVE: u64 = 0x10_0000;
+
 /// `/DEBUG`'s kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Debug {
@@ -642,9 +659,9 @@ impl Default for Config {
             allow_bind: true,
             allow_isolation: true,
             integrity_check: false,
-            stack: (0x10_0000, None),
+            stack: (DEFAULT_RESERVE, None),
             stack_given: false,
-            heap: (0x10_0000, None),
+            heap: (DEFAULT_RESERVE, None),
             heap_given: false,
             align: None,
             file_align: None,
@@ -741,20 +758,20 @@ impl Default for Config {
 }
 
 impl Config {
-    /// The image's base: `/BASE`, or the default (0x140000000 for a 64-bit
-    /// EXE, 0x180000000 for a 64-bit DLL; 0x400000 and 0x10000000 for 32-bit;
-    /// an x64 EXE not large address aware 0x400000, as link.exe's).
+    /// The image's base: `/BASE`, or the default for the machine and the
+    /// kind of image (an x64 EXE not large address aware a 32-bit EXE's, as
+    /// link.exe's).
     pub fn image_base(&self) -> u64 {
         if let Some(base) = self.base {
             return base;
         }
         let machine = self.machine.unwrap_or(Machine::DEFAULT);
         match (machine.is_64(), self.dll) {
-            (true, false) if machine == Machine::X64 && self.small_addresses() => 0x40_0000,
-            (true, false) => 0x1_4000_0000,
-            (true, true) => 0x1_8000_0000,
-            (false, false) => 0x40_0000,
-            (false, true) => 0x1000_0000,
+            (true, false) if machine == Machine::X64 && self.small_addresses() => EXE_BASE_32,
+            (true, false) => EXE_BASE_64,
+            (true, true) => DLL_BASE_64,
+            (false, false) => EXE_BASE_32,
+            (false, true) => DLL_BASE_32,
         }
     }
 
@@ -1021,14 +1038,25 @@ impl Config {
 
     /// The extended DLL characteristics the options give (the debug
     /// directory's `IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS` entry, if not
-    /// 0): CET compatible (1), strict (2), context IP validation relaxed
-    /// (4), dynamic APIs allowed in process (8); hot patch compatible (0x80).
+    /// 0).
     pub fn ex_dll_characteristics(&self) -> u32 {
-        u32::from(self.cet_compat)
-            | u32::from(self.cet_compat_strict) << 1
-            | u32::from(self.cet_ip_validation_relaxed) << 2
-            | u32::from(self.cet_dynamic_apis_in_proc) << 3
-            | u32::from(self.hot_patch_compatible) << 7
+        use turbonop_pe_image::ex_dll_characteristics as flag;
+        [
+            (self.cet_compat, flag::CET_COMPAT),
+            (self.cet_compat_strict, flag::CET_COMPAT_STRICT_MODE),
+            (
+                self.cet_ip_validation_relaxed,
+                flag::CET_SET_CONTEXT_IP_VALIDATION_RELAXED_MODE,
+            ),
+            (
+                self.cet_dynamic_apis_in_proc,
+                flag::CET_DYNAMIC_APIS_ALLOW_IN_PROC,
+            ),
+            (self.hot_patch_compatible, flag::HOTPATCH_COMPATIBLE),
+        ]
+        .into_iter()
+        .filter(|&(given, _)| given)
+        .fold(0, |all, (_, bit)| all | bit)
     }
 
     /// Whether `/IGNORE` leaves `d` unsaid: one it names, of those it can.

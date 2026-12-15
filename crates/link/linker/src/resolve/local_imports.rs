@@ -5,6 +5,7 @@ use super::global::globals_where;
 use super::unresolved::referring_function;
 use super::{Def, FileKind, Linker, definition};
 use crate::diagnostic::{Code, Diagnostic, member_name, shown_name};
+use turbonop_coff::import_names;
 
 impl Linker {
     /// `__imp_x` still undefined while `x` is defined: link.exe points it
@@ -22,7 +23,7 @@ impl Linker {
         for &g in &still_undefined {
             let global = &self.globals[g];
             let by = global.referenced_by;
-            if let Some(x) = global.name.strip_prefix(b"__imp_")
+            if let Some(x) = global.name.strip_prefix(import_names::ADDRESS_PREFIX)
                 && let Some(t) = self.names.get(x)
             {
                 let t = &mut self.globals[t];
@@ -38,7 +39,7 @@ impl Linker {
         }
         for g in still_undefined {
             let global = &self.globals[g];
-            let Some(x) = global.name.strip_prefix(b"__imp_") else {
+            let Some(x) = global.name.strip_prefix(import_names::ADDRESS_PREFIX) else {
                 continue;
             };
             let Some(t) = self.names.get(x) else {

@@ -80,8 +80,8 @@ mod symbols;
 
 pub use coff::{Coff, section_name_offset};
 pub use definitions::{
-    ComdatSelection, StorageClass, file_characteristics, object_features, section_characteristics,
-    section_number, symbol_type, weak_search,
+    ComdatSelection, StorageClass, file_characteristics, import_names, object_features,
+    section_characteristics, section_number, symbol_type, weak_search,
 };
 pub use kind::{
     ANONYMOUS_SIG1, ANONYMOUS_SIG2, ANONYMOUS_SIGNATURE, BIGOBJ_CLASS_ID, FileKind, LTCG_CLASS_ID,

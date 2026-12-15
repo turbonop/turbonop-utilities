@@ -6,6 +6,7 @@ use super::global::Referrer;
 use super::global::{Def, globals_where};
 use crate::index::GlobalId;
 use crate::object::SymbolKind;
+use turbonop_coff::weak_search;
 use turbonop_hash::Set;
 
 impl Linker {
@@ -57,7 +58,7 @@ impl Linker {
                 let anti_chain = target.is_some_and(|t| {
                     let t = &self.globals[t];
                     matches!(t.def, Def::Undefined | Def::Alias(_))
-                        && matches!(t.weak, Some((_, _, 4)))
+                        && matches!(t.weak, Some((_, _, weak_search::ANTI_DEPENDENCY)))
                 });
                 if anti_chain {
                     continue;
@@ -106,7 +107,7 @@ impl Linker {
                 if let Some(t) = self.names.get(to.as_bytes()) {
                     let t = &self.globals[t];
                     if matches!(t.def, Def::Undefined | Def::Alias(_))
-                        && matches!(t.weak, Some((_, _, 4)))
+                        && matches!(t.weak, Some((_, _, weak_search::ANTI_DEPENDENCY)))
                     {
                         continue;
                     }

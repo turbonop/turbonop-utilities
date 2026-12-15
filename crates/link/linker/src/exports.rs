@@ -190,7 +190,7 @@ pub fn parse_def(text: &str, shown: &str) -> (DefFile, Vec<Diagnostic>) {
                     return (def, messages);
                 };
                 if let Some(c) = commit
-                    && c > reserve.unwrap_or(0x10_0000)
+                    && c > reserve.unwrap_or(crate::config::DEFAULT_RESERVE)
                 {
                     messages.push(
                         Diagnostic::error(

@@ -73,12 +73,15 @@ pub(super) fn parse_version(s: &str) -> Option<(u16, u16)> {
     Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
 }
 
+/// What link.exe rounds `/STACK`'s and `/HEAP`'s sizes up to a multiple of.
+const SIZE_GRANULE: u64 = 4;
+
 /// `/STACK` and `/HEAP`'s `[reserve][,commit]` as link.exe 14.52 reads
-/// it: each a number ([`parse_number`]) rounded up to 4 (in 64 bits that
-/// wrap); the reserve may be left out (`,4`), not the commit (`4,` is
-/// LNK1147); a third part ignored (LNK4056, by the caller).
+/// it: each a number ([`parse_number`]) rounded up to [`SIZE_GRANULE`] (in
+/// 64 bits that wrap); the reserve may be left out (`,4`), not the commit
+/// (`4,` is LNK1147); a third part ignored (LNK4056, by the caller).
 pub(super) fn parse_sizes(s: &str) -> Option<(Option<u64>, Option<u64>, bool)> {
-    let round = |n: u64| n.wrapping_add(3) & !3;
+    let round = |n: u64| n.wrapping_add(SIZE_GRANULE - 1) & !(SIZE_GRANULE - 1);
     let mut parts = s.splitn(3, ',');
     let reserve = match parts.next().unwrap_or_default() {
         "" => None,

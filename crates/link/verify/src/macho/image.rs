@@ -185,6 +185,14 @@ fn rva_of(base: u64, addr: u64) -> u32 {
     addr.wrapping_sub(base) as u32
 }
 
+/// The fixups of `fixes` (by address) in `[addr, addr + len)`: up to the
+/// end of the address space, for a crafted personality's address.
+fn fixes_in(fixes: &[Fix], addr: u64, len: u64) -> &[Fix] {
+    let lo = fixes.partition_point(|f| f.addr < addr);
+    let hi = fixes.partition_point(|f| f.addr < addr.saturating_add(len));
+    &fixes[lo..hi]
+}
+
 /// The address of `rva` from the image's base (see [`rva_of`]).
 fn address_of(base: u64, rva: u32) -> u64 {
     base.wrapping_add(u64::from(rva))
@@ -610,9 +618,7 @@ impl<'a> Image<'a> {
     }
 
     fn fixes_in(&self, addr: u64, len: u64) -> &[Fix] {
-        let lo = self.fixes.partition_point(|f| f.addr < addr);
-        let hi = self.fixes.partition_point(|f| f.addr < addr + len);
-        &self.fixes[lo..hi]
+        fixes_in(&self.fixes, addr, len)
     }
 
     fn isa(&self) -> Isa {
@@ -939,7 +945,7 @@ fn unwind(img: &Image<'_>) -> BTreeMap<String, String> {
             personalities
                 .get(p as usize - 1)
                 .map(|&o| {
-                    let at = img.base + u64::from(o);
+                    let at = address_of(img.base, o);
                     img.fixes_in(at, 8)
                         .first()
                         .map_or_else(|| img.render_of(at), |f| f.text(img))

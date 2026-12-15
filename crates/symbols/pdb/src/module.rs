@@ -22,6 +22,7 @@ pub struct ModuleStream<'s> {
 }
 
 impl<'s> ModuleStream<'s> {
+    /// The stream `data` of `module` (whose entry gives its parts' sizes).
     pub fn new(data: StreamData<'s>, module: &Module<'_>) -> Self {
         let h = module.header;
         Self {

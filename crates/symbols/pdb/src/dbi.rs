@@ -7,6 +7,8 @@ use turbonop_core::{
 };
 
 pod! {
+    /// The DBI stream's header (`NewDBIHdr`): its version, the indexes of
+    /// the symbol streams, and the sizes of the substreams that follow.
     #[derive(Debug)]
     pub struct DbiHeader {
         pub version_signature: I32Le,
@@ -45,6 +47,8 @@ pod! {
         pub reloc_crc: U32Le,
     }
 
+    /// A module's entry in the module info substream (`MODI`), before its
+    /// name and its object's name.
     #[derive(Debug)]
     pub struct ModInfoHeader {
         pub unused: U32Le,
@@ -61,6 +65,8 @@ pod! {
         pub pdb_file_path_name_index: U32Le,
     }
 
+    /// An entry of the section map substream: a logical segment of the
+    /// image.
     #[derive(Debug)]
     pub struct SectionMapEntry {
         pub flags: U16Le,
@@ -106,26 +112,43 @@ const MODULE_INFO_ALIGNMENT: usize = 4;
 
 /// A section map entry's flags.
 pub mod section_map_flags {
+    /// The segment is readable.
     pub const READ: u16 = 0x0001;
+    /// The segment is writable.
     pub const WRITE: u16 = 0x0002;
+    /// The segment is executable.
     pub const EXECUTE: u16 = 0x0004;
+    /// The segment's addresses are 32-bit.
     pub const ADDRESS_IS_32_BIT: u16 = 0x0008;
+    /// The frame is a selector.
     pub const IS_SELECTOR: u16 = 0x0100;
+    /// The frame is an absolute address.
     pub const IS_ABSOLUTE_ADDRESS: u16 = 0x0200;
 }
 
 /// Indexes of the optional debug header's streams.
 pub mod dbg_stream {
+    /// Frame pointer omission records (`FPO_DATA`).
     pub const FPO: usize = 0;
+    /// Exception data.
     pub const EXCEPTION: usize = 1;
+    /// The relocations the linker applied ([`crate::fixup`]).
     pub const FIXUP: usize = 2;
+    /// The address map from a rewritten image's addresses to the original's.
     pub const OMAP_TO_SRC: usize = 3;
+    /// The address map from the original image's addresses to the rewritten's.
     pub const OMAP_FROM_SRC: usize = 4;
+    /// The image's section headers.
     pub const SECTION_HEADERS: usize = 5;
+    /// The map of metadata tokens to record ids.
     pub const TOKEN_RID_MAP: usize = 6;
+    /// A copy of the image's `.xdata`.
     pub const XDATA: usize = 7;
+    /// A copy of the image's `.pdata`.
     pub const PDATA: usize = 8;
+    /// Frame data records (`FRAMEDATA`).
     pub const NEW_FPO: usize = 9;
+    /// The original image's section headers, before it was rewritten.
     pub const SECTION_HEADERS_ORIG: usize = 10;
     /// How many there are.
     pub const COUNT: usize = 11;
@@ -170,14 +193,17 @@ impl<'s> SectionContribs<'s> {
         self.stride != size_of::<SectionContrib>()
     }
 
+    /// How many contributions there are.
     pub fn len(&self) -> usize {
         self.entries.len() / self.stride
     }
 
+    /// Whether there are none.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
+    /// Contribution `index`.
     pub fn get(&self, index: usize) -> Option<&'s SectionContrib> {
         let offset = index.checked_mul(self.stride)?;
         if index >= self.len() {
@@ -197,6 +223,7 @@ impl<'s> SectionContribs<'s> {
             .map(|v| v.get())
     }
 
+    /// Every contribution, in order.
     pub fn iter(&self) -> impl Iterator<Item = &'s SectionContrib> + 's {
         let this = *self;
         // `get` cannot fail for an index below `len`.
@@ -220,6 +247,7 @@ impl Module<'_> {
         (s != SN_NIL).then_some(u32::from(s))
     }
 
+    /// The module's name, as text (lossily).
     pub fn name_str(&self) -> std::borrow::Cow<'_, str> {
         String::from_utf8_lossy(self.name)
     }
@@ -239,6 +267,8 @@ pub struct DbiStream<'s> {
 }
 
 impl<'s> DbiStream<'s> {
+    /// The DBI stream `data`: its header, its modules, and where each
+    /// substream is.
     pub fn parse(data: &'s [u8]) -> Result<Self> {
         let header: &DbiHeader = read_at(data, 0)?;
         if header.version_signature.get() != SIGNATURE {
@@ -288,24 +318,27 @@ impl<'s> DbiStream<'s> {
         })
     }
 
+    /// The modules, in order.
     pub fn modules(&self) -> &[Module<'s>] {
         &self.modules
     }
 
+    /// The image's machine (`IMAGE_FILE_MACHINE_*`).
     pub fn machine(&self) -> u16 {
         self.header.machine.get()
     }
 
-    /// Stream indexes of the global and public symbol hashes and the symbol
-    /// record stream.
+    /// The stream index of the global symbols' hash (the GSI).
     pub fn globals_stream(&self) -> u32 {
         u32::from(self.header.global_stream_index.get())
     }
 
+    /// The stream index of the public symbols' hash (the PSI).
     pub fn publics_stream(&self) -> u32 {
         u32::from(self.header.public_stream_index.get())
     }
 
+    /// The stream index of the symbol records the hashes index.
     pub fn symbol_records_stream(&self) -> u32 {
         u32::from(self.header.sym_record_stream.get())
     }
@@ -343,6 +376,7 @@ impl<'s> DbiStream<'s> {
         .then_some(c)
     }
 
+    /// The section map's entries.
     pub fn section_map(&self) -> Result<&'s [SectionMapEntry]> {
         if self.section_map.len() < SECTION_MAP_HEADER_SIZE {
             return Ok(&[]);

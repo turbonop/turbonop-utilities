@@ -83,13 +83,20 @@ pub const MAGIC: &[u8; 32] = b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0";
 pub const OLD_MAGIC: &[u8] = b"Microsoft C/C++ program database 2.00";
 
 pod! {
+    /// The superblock: block 0, which says how the file is laid out.
     #[derive(Debug)]
     pub struct SuperBlock {
+        /// [`MAGIC`].
         pub magic: [u8; 32],
+        /// The size of each block (one of [`BLOCK_SIZES`]).
         pub block_size: U32Le,
+        /// Which of the two free block maps is current (1 or 2).
         pub free_block_map_block: U32Le,
+        /// How many blocks the file has.
         pub num_blocks: U32Le,
+        /// The stream directory's size.
         pub num_directory_bytes: U32Le,
+        /// Unused.
         pub unknown: U32Le,
         /// The block holding the list of the directory's blocks.
         pub block_map_addr: U32Le,
@@ -151,6 +158,8 @@ pub const NIL_STREAM_SIZE: u32 = u32::MAX;
 const DIRECTORY_WORD: usize = size_of::<U32Le>();
 
 impl<'data> Msf<'data> {
+    /// The MSF whose (mapped) bytes are `data`: its superblock and
+    /// stream directory read.
     pub fn parse(data: &'data [u8]) -> Result<Self> {
         Self::of(Bytes::Mapped(data))
     }
@@ -160,6 +169,7 @@ impl<'data> Msf<'data> {
         Self::of(Bytes::Read(source))
     }
 
+    /// The MSF of `data`: its superblock and stream directory read.
     fn of(data: Bytes<'data>) -> Result<Self> {
         let head = data.get(0, size_of::<SuperBlock>() as u64)?;
         let super_block: &SuperBlock = read_at(&head, 0)?;
@@ -238,6 +248,7 @@ impl<'data> Msf<'data> {
         })
     }
 
+    /// The size of the file's blocks.
     #[inline]
     pub fn block_size(&self) -> u32 {
         self.block_size
@@ -249,6 +260,7 @@ impl<'data> Msf<'data> {
         self.data.len()
     }
 
+    /// How many streams the directory lists (nil ones too).
     #[inline]
     pub fn stream_count(&self) -> usize {
         self.streams.len()

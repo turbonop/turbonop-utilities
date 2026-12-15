@@ -14,6 +14,7 @@ pub const VERSION_1: u32 = 1;
 /// The version whose hash is [`hash_v2`].
 pub const VERSION_2: u32 = 2;
 
+/// A parsed `/names` string table.
 #[derive(Debug)]
 pub struct StringTable<'s> {
     version: u32,
@@ -22,6 +23,7 @@ pub struct StringTable<'s> {
 }
 
 impl<'s> StringTable<'s> {
+    /// The table `data` (an empty stream is an empty table).
     pub fn parse(data: &'s [u8]) -> Result<Self> {
         if data.is_empty() {
             return Ok(Self {

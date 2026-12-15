@@ -24,6 +24,8 @@ pub const COUNTED_RECORD: u32 = 12;
 const BITMAP_WORDS: usize = (BUCKETS + 1).div_ceil(u32::BITS as usize);
 
 pod! {
+    /// A symbol hash's header: its signature and version, and the sizes
+    /// of its records and buckets.
     #[derive(Debug)]
     pub struct GsiHeader {
         pub signature: U32Le,
@@ -39,6 +41,8 @@ pod! {
         pub cref: I32Le,
     }
 
+    /// The publics stream's header: the sizes of its hash, address map
+    /// and incremental-link thunk table, then the hash follows.
     #[derive(Debug)]
     pub struct PsiHeader {
         pub sym_hash_size: U32Le,
@@ -104,6 +108,7 @@ impl<'s> SymbolHash<'s> {
         Ok(Self { records, starts })
     }
 
+    /// The hash's records, bucket by bucket.
     pub fn records(&self) -> &'s [HashRecord] {
         self.records
     }
@@ -136,6 +141,7 @@ pub struct PublicsStream<'s> {
 }
 
 impl<'s> PublicsStream<'s> {
+    /// The publics stream `data`: its header, hash and address map.
     pub fn parse(data: &'s [u8]) -> Result<Self> {
         let header: &PsiHeader = read_at(data, 0)?;
         let hash_start = size_of::<PsiHeader>();

@@ -51,10 +51,16 @@ pub(crate) const VERSION_TAG: u32 = 0xEFFE_0000;
 
 /// Fixed stream indexes.
 pub mod stream {
+    /// The stream directory as it was before the last write (unused when
+    /// read).
     pub const OLD_DIRECTORY: u32 = 0;
+    /// The PDB info stream ([`crate::info`]).
     pub const INFO: u32 = 1;
+    /// The type stream ([`crate::tpi`]).
     pub const TPI: u32 = 2;
+    /// The debug info stream ([`crate::dbi`]).
     pub const DBI: u32 = 3;
+    /// The id stream ([`crate::tpi`]).
     pub const IPI: u32 = 4;
 }
 
@@ -72,6 +78,8 @@ pub struct Pdb<'data> {
 }
 
 impl<'data> Pdb<'data> {
+    /// The PDB whose (mapped) bytes are `data`: its MSF and info stream
+    /// read, the rest as it is asked for.
     pub fn parse(data: &'data [u8]) -> Result<Self> {
         Self::of(Msf::parse(data)?)
     }
@@ -88,6 +96,7 @@ impl<'data> Pdb<'data> {
         Self::of(Msf::parse_source(source)?)
     }
 
+    /// The PDB of `msf`.
     fn of(msf: Msf<'data>) -> Result<Self> {
         let info = msf.stream(stream::INFO)?;
         InfoStream::parse(&info)?;
@@ -105,18 +114,22 @@ impl<'data> Pdb<'data> {
         })
     }
 
+    /// The MSF container.
     pub fn msf(&self) -> &Msf<'data> {
         &self.msf
     }
 
+    /// The info stream (read once when parsed: this never fails).
     pub fn info(&self) -> InfoStream<'_> {
         InfoStream::parse(&self.info).expect("validated in parse")
     }
 
+    /// The DBI stream: modules, section contributions, other streams.
     pub fn dbi(&self) -> Result<DbiStream<'_>> {
         DbiStream::parse(&self.dbi_data)
     }
 
+    /// Stream `index` (empty if none, or unreadable), read into `cell` once.
     fn cached<'a>(&'a self, cell: &'a OnceLock<StreamData<'data>>, index: Option<u32>) -> &'a [u8] {
         cell.get_or_init(|| {
             index
@@ -173,16 +186,19 @@ impl<'data> Pdb<'data> {
             .collect()
     }
 
+    /// The public symbols' hash and address map (the PSI).
     pub fn publics(&self) -> Result<PublicsStream<'_>> {
         let index = self.dbi().ok().map(|d| d.publics_stream());
         PublicsStream::parse(self.cached(&self.publics_data, index))
     }
 
+    /// The global symbols' hash (the GSI).
     pub fn globals(&self) -> Result<SymbolHash<'_>> {
         let index = self.dbi().ok().map(|d| d.globals_stream());
         SymbolHash::parse(self.cached(&self.globals_data, index))
     }
 
+    /// Type stream `index` (the TPI or IPI): its header, records and hash stream.
     fn type_stream(&self, index: u32) -> Result<TypeStream<'data>> {
         // The header read first, then the records alone gathered (not the
         // whole stream, then moved down over its header).

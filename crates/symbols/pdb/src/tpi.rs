@@ -16,12 +16,15 @@ use crate::msf::{Msf, Run, SN_NIL, StreamData};
 use turbonop_codeview::types::{TypeIndex, TypeRecord, TypeSource, leaf};
 
 pod! {
+    /// A range of the hash stream: its offset and length.
     #[derive(Debug)]
     pub struct EmbeddedBuf {
         pub offset: U32Le,
         pub length: U32Le,
     }
 
+    /// A TPI or IPI stream's header: its version, its type indexes and
+    /// record bytes, and where its hash stream's parts are.
     #[derive(Debug)]
     pub struct TpiHeader {
         pub version: U32Le,
@@ -38,6 +41,8 @@ pod! {
         pub hash_adj_buffer: EmbeddedBuf,
     }
 
+    /// An entry of the hash stream's index: a record's type index and its
+    /// offset among the records.
     #[derive(Debug)]
     pub struct TypeIndexOffset {
         pub type_index: U32Le,
@@ -568,22 +573,27 @@ impl<'s> TypeStream<'s> {
         }
     }
 
+    /// The stream's header.
     pub fn header(&self) -> &TpiHeader {
         &self.header
     }
 
+    /// The first type index.
     pub fn begin(&self) -> TypeIndex {
         TypeIndex(self.header.type_index_begin.get())
     }
 
+    /// One past the last type index.
     pub fn end(&self) -> TypeIndex {
         TypeIndex(self.header.type_index_end.get())
     }
 
+    /// How many records the header says there are.
     pub fn len(&self) -> usize {
         (self.end().0.saturating_sub(self.begin().0)) as usize
     }
 
+    /// Whether there are none.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

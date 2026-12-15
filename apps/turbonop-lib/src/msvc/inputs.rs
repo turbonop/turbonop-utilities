@@ -60,11 +60,6 @@ const RES_HEADER: [u8; 32] = [
     0, 0, 0, 0, 0,
 ];
 
-/// LLVM bitcode, bare or in its wrapper.
-fn is_bitcode(data: &[u8]) -> bool {
-    data.starts_with(b"BC\xC0\xDE") || data.starts_with(&[0xDE, 0xC0, 0x17, 0x0B])
-}
-
 /// Classifies `data`, an input named `name`; an input the tool won't take
 /// is the error.
 pub fn classify(flavor: Flavor, name: &str, data: &[u8]) -> Result<InputKind, Diag> {
@@ -87,7 +82,7 @@ pub fn classify(flavor: Flavor, name: &str, data: &[u8]) -> Result<InputKind, Di
     if let Ok(f) = turbonop_coff_object::ObjectFile::parse(data) {
         return Ok(InputKind::Object(f.machine()));
     }
-    if flavor == Flavor::LlvmLib && is_bitcode(data) {
+    if flavor == Flavor::LlvmLib && turbonop_bitcode::is_bitcode(data) {
         return Ok(InputKind::Bitcode);
     }
     Err(match flavor {

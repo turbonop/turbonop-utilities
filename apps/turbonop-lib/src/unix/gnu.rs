@@ -770,30 +770,7 @@ pub fn ranlib(r: &mut Run<'_>, args: &[String]) -> i32 {
         }
     };
     r.stderr.push_str(&c.stderr);
-    let command = Command {
-        op: Operation::Index,
-        s: true,
-        index: Some(true),
-        deterministic: Some(c.deterministic),
-        place: None,
-        relpos: None,
-        count: None,
-        create: false,
-        truncate: false,
-        original_dates: false,
-        offsets: false,
-        full_path: false,
-        thin: false,
-        update: false,
-        verbose: false,
-        add_library: false,
-        libdeps: None,
-        archive: String::new(),
-        members: Vec::new(),
-        output: None,
-        target: None,
-        format: args::Format::Default,
-    };
+    let command = Command::index("", c.deterministic);
     for a in &c.archives {
         if let Err(Stop(code)) = index(r, &command, a, c.touch) {
             return code;

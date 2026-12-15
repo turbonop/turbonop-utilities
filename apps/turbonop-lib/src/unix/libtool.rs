@@ -292,7 +292,7 @@ impl Reader<'_, '_> {
     /// Adds a member that must be a Mach-O object (`verifyAndAddMachOObject`).
     fn add_object(&mut self, item: Item, file: &str) -> Result<(), Fatal> {
         let data = item.data();
-        if data.starts_with(b"BC\xC0\xDE") || data.get(..4) == Some(&[0xDE, 0xC0, 0x17, 0x0B]) {
+        if turbonop_bitcode::is_bitcode(data) {
             return Err(self.error(format!(
                 "'{}': LLVM bitcode members aren't read by turbonop-lib",
                 item.name
@@ -355,7 +355,7 @@ impl Reader<'_, '_> {
                 continue;
             }
             let fields = if self.deterministic {
-                Fields::new(b"0", b"0", b"0", b"644").unwrap_or(Fields::BLANK)
+                run::deterministic_fields()
             } else {
                 let mode = std::str::from_utf8(m.mode)
                     .ok()
@@ -367,7 +367,7 @@ impl Reader<'_, '_> {
             };
             let at = m.data.as_ptr() as usize - base + start;
             let item = Item {
-                name: String::from_utf8_lossy(&m.name).into_owned(),
+                name: crate::bytes::text(&m.name),
                 origin: None,
                 fields,
                 size: m.data.len() as u64,
@@ -421,7 +421,7 @@ impl Reader<'_, '_> {
                     let item = Item {
                         name: name.clone(),
                         origin: None,
-                        fields: Fields::new(b"0", b"0", b"0", b"644").unwrap_or(Fields::BLANK),
+                        fields: run::deterministic_fields(),
                         size: len as u64,
                         bytes: Some(Bytes {
                             map: Arc::clone(&map),

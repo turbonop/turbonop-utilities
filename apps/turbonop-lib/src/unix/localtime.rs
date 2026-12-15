@@ -23,10 +23,10 @@ pub const SECONDS_PER_HOUR: i64 = 60 * SECONDS_PER_MINUTE;
 pub const SECONDS_PER_DAY: i64 = 24 * SECONDS_PER_HOUR;
 /// Days in 400 years of the Gregorian calendar: an era, after which its
 /// days of the week and leap years repeat.
-pub const DAYS_PER_ERA: i64 = 146_097;
+const DAYS_PER_ERA: i64 = 146_097;
 /// Days from 0000-03-01 (where the eras are counted from, so that a leap
 /// day ends a year) to 1970-01-01.
-pub const DAYS_FROM_ERAS_TO_1970: i64 = 719_468;
+const DAYS_FROM_ERAS_TO_1970: i64 = 719_468;
 
 /// When a POSIX TZ rule's daylight saving time starts or ends without a
 /// time given: 02:00 local time.
@@ -343,17 +343,23 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * DAYS_PER_ERA + doe - DAYS_FROM_ERAS_TO_1970
 }
 
-/// The year `t` (seconds since 1970) is in.
-fn year_of(t: i64) -> i64 {
-    let days = t.div_euclid(SECONDS_PER_DAY);
+/// The civil date `days` after 1970-01-01: year, month (1 to 12), day (1
+/// to 31).
+pub fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let z = days + DAYS_FROM_ERAS_TO_1970;
     let era = z.div_euclid(DAYS_PER_ERA);
     let doe = z - era * DAYS_PER_ERA;
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    yoe + era * 400 + i64::from(m <= 2)
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+/// The year `t` (seconds since 1970) is in.
+fn year_of(t: i64) -> i64 {
+    civil_from_days(t.div_euclid(SECONDS_PER_DAY)).0
 }
 
 impl Day {

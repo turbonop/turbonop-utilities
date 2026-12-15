@@ -14,6 +14,7 @@
 //! it is reached (`Child::getNext`, `getName`): a damaged one is an error
 //! after the members before it are listed.
 
+use crate::bytes::{text, trim_trailing_spaces};
 use std::sync::Arc;
 
 use turbonop_archive::unix::Dialect;
@@ -101,14 +102,6 @@ pub enum Refusal {
     Malformed(String),
 }
 
-fn trim_spaces(b: &[u8]) -> &[u8] {
-    &b[..b.iter().rposition(|&c| c != b' ').map_or(0, |p| p + 1)]
-}
-
-fn text(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
-}
-
 fn decimal(b: &[u8]) -> Option<u64> {
     if b.is_empty() || !b.iter().all(u8::is_ascii_digit) {
         return None;
@@ -146,8 +139,8 @@ pub fn gnu(map: Arc<Mmap>) -> Result<Archive, Refusal> {
         if &h[header::TERMINATOR] != header::TERMINATOR_TEXT {
             return Err(bad());
         }
-        let size = decimal(trim_spaces(&h[header::SIZE])).ok_or_else(bad)?;
-        let field = trim_spaces(&h[header::NAME]);
+        let size = decimal(trim_trailing_spaces(&h[header::SIZE])).ok_or_else(bad)?;
+        let field = trim_trailing_spaces(&h[header::NAME]);
         let body = pos + HEADER_LEN;
         let data_end = body as u64 + size;
         let mut data_offset = body as u64;
@@ -204,7 +197,7 @@ pub fn gnu(map: Arc<Mmap>) -> Result<Archive, Refusal> {
                 let raw = &h[header::NAME];
                 match raw.iter().position(|&c| c == b'/') {
                     Some(p) => raw[..p].to_vec(),
-                    None => trim_spaces(raw).to_vec(),
+                    None => trim_trailing_spaces(raw).to_vec(),
                 }
             }
         };
@@ -215,10 +208,10 @@ pub fn gnu(map: Arc<Mmap>) -> Result<Archive, Refusal> {
                 header: pos as u64,
                 data_offset,
                 size: data_size,
-                date: text(trim_spaces(&h[header::DATE])),
-                uid: text(trim_spaces(&h[header::UID])),
-                gid: text(trim_spaces(&h[header::GID])),
-                mode: text(trim_spaces(&h[header::MODE])),
+                date: text(trim_trailing_spaces(&h[header::DATE])),
+                uid: text(trim_trailing_spaces(&h[header::UID])),
+                gid: text(trim_trailing_spaces(&h[header::GID])),
+                mode: text(trim_trailing_spaces(&h[header::MODE])),
                 origin,
             });
         }
@@ -273,7 +266,7 @@ struct Reader<'d> {
     strings: &'d [u8],
 }
 
-impl Reader<'_> {
+impl<'d> Reader<'d> {
     /// The raw name (`getRawName`): up to a space after a name starting
     /// `/` or `#` (or in BSD kinds), else up to a `/`.
     fn raw_name(&self, h: &[u8], at: usize) -> Result<Vec<u8>, String> {
@@ -332,7 +325,7 @@ impl Reader<'_> {
             )));
         }
         let raw = self.raw_name(h, at)?;
-        let size_field = trim_spaces(&h[header::SIZE]);
+        let size_field = trim_trailing_spaces(&h[header::SIZE]);
         let raw_size = decimal(size_field).ok_or_else(|| {
             malformed(&format!(
                 "characters in size field in archive member header are not all decimal numbers: '{}' for the archive member header at offset {at}",
@@ -341,7 +334,7 @@ impl Reader<'_> {
         })?;
         let mut start_of_file = HEADER_SIZE;
         if let Some(digits) = raw.strip_prefix(b"#1/") {
-            let digits = trim_spaces(digits);
+            let digits = trim_trailing_spaces(digits);
             let n = decimal(digits).ok_or_else(|| {
                 malformed(&format!(
                     "long name length characters after the #1/ are not all decimal numbers: '{}' for archive member header at offset {at}",
@@ -358,8 +351,7 @@ impl Reader<'_> {
     }
 
     fn is_thin_member(&self, c: &Child) -> bool {
-        let h = &self.data[c.header..c.header + HEADER_LEN];
-        let raw = self.raw_name(h, c.header).unwrap_or_default();
+        let raw = self.raw_name_of(c).unwrap_or_default();
         self.thin && raw != b"/" && raw != b"//" && raw != b"/SYM64/"
     }
 
@@ -389,14 +381,13 @@ impl Reader<'_> {
     /// A child's name (`Child::getName`).
     fn name(&self, c: &Child) -> Result<String, String> {
         let at = c.header;
-        let h = &self.data[at..at + HEADER_LEN];
-        let raw = self.raw_name(h, at)?;
+        let raw = self.raw_name_of(c)?;
         if raw[0] == b'/' {
             if raw.len() == 1 || raw == b"//" || raw == b"/<XFGHASHMAP>/" || raw == b"/<ECSYMBOLS>/"
             {
                 return Ok(text(&raw));
             }
-            let digits = trim_spaces(&raw[1..]);
+            let digits = trim_trailing_spaces(&raw[1..]);
             let offset = decimal(digits).ok_or_else(|| {
                 malformed(&format!(
                     "long name offset characters after the '/' are not all decimal numbers: '{}' for archive member header at offset {at}",
@@ -427,7 +418,7 @@ impl Reader<'_> {
             ));
         }
         if let Some(digits) = raw.strip_prefix(b"#1/") {
-            let n = decimal(trim_spaces(digits)).unwrap_or(0);
+            let n = decimal(trim_trailing_spaces(digits)).unwrap_or(0);
             if n > c.raw_size {
                 return Err(malformed(&format!(
                     "long name length: {n} extends past the end of the member or archive for archive member header at offset {at}"
@@ -444,7 +435,7 @@ impl Reader<'_> {
             return Ok(text(name));
         }
         if raw.last() != Some(&b'/') {
-            return Ok(text(trim_spaces(&raw)));
+            return Ok(text(trim_trailing_spaces(&raw)));
         }
         Ok(text(&raw[..raw.len() - 1]))
     }
@@ -455,6 +446,23 @@ impl Reader<'_> {
             .map_or(usize::MAX, |start| c.header.saturating_add(start));
         let len = c.raw_size.saturating_sub(c.start_of_file - HEADER_SIZE);
         (s, usize::try_from(len).unwrap_or(usize::MAX))
+    }
+
+    /// A child's header (a child is made only where its header fits).
+    fn header_of(&self, c: &Child) -> &'d [u8] {
+        &self.data[c.header..c.header + HEADER_LEN]
+    }
+
+    /// A child's raw name ([`raw_name`](Self::raw_name)).
+    fn raw_name_of(&self, c: &Child) -> Result<Vec<u8>, String> {
+        self.raw_name(self.header_of(c), c.header)
+    }
+
+    /// The bytes of a child's data that are in the archive.
+    fn bytes_of(&self, c: &Child) -> &'d [u8] {
+        let (s, l) = self.data_of(c);
+        let end = self.data.len();
+        &self.data[s.min(end)..s.saturating_add(l).min(end)]
     }
 }
 
@@ -481,9 +489,7 @@ pub fn llvm(map: Arc<Mmap>) -> Result<Archive, Refusal> {
     let mut first: Option<Child> = None;
     if d.len() > MAGIC.len() {
         let mut c = r.child(MAGIC.len()).map_err(refuse)?;
-        let raw = r
-            .raw_name(&d[MAGIC.len()..MAGIC.len() + HEADER_LEN], MAGIC.len())
-            .map_err(refuse)?;
+        let raw = r.raw_name_of(&c).map_err(refuse)?;
         let step = |r: &Reader<'_>, c: &Child| r.next(c);
         if raw == b"__.SYMDEF" || raw == b"__.SYMDEF_64" {
             r.kind = if raw == b"__.SYMDEF" {
@@ -515,9 +521,7 @@ pub fn llvm(map: Arc<Mmap>) -> Result<Archive, Refusal> {
                 wide = raw == b"/SYM64/";
                 match step(&r, &c).map_err(refuse)? {
                     Some(n) => {
-                        raw = r
-                            .raw_name(&d[n.header..n.header + HEADER_LEN], n.header)
-                            .map_err(refuse)?;
+                        raw = r.raw_name_of(&n).map_err(refuse)?;
                         c = n;
                     }
                     None => have = None,
@@ -526,8 +530,7 @@ pub fn llvm(map: Arc<Mmap>) -> Result<Archive, Refusal> {
             if have.is_some() {
                 if raw == b"//" {
                     r.kind = if wide { Kind::Gnu64 } else { Kind::Gnu };
-                    let (s, l) = r.data_of(&c);
-                    r.strings = &d[s.min(d.len())..s.saturating_add(l).min(d.len())];
+                    r.strings = r.bytes_of(&c);
                     first = step(&r, &c).map_err(refuse)?;
                 } else if raw[0] != b'/' {
                     r.kind = if wide { Kind::Gnu64 } else { Kind::Gnu };
@@ -541,18 +544,13 @@ pub fn llvm(map: Arc<Mmap>) -> Result<Archive, Refusal> {
                     match step(&r, &c).map_err(refuse)? {
                         None => {}
                         Some(mut n) => {
-                            let mut raw = r
-                                .raw_name(&d[n.header..n.header + HEADER_LEN], n.header)
-                                .map_err(refuse)?;
+                            let mut raw = r.raw_name_of(&n).map_err(refuse)?;
                             let mut end = false;
                             if raw == b"//" {
-                                let (s, l) = r.data_of(&n);
-                                r.strings = &d[s.min(d.len())..s.saturating_add(l).min(d.len())];
+                                r.strings = r.bytes_of(&n);
                                 match step(&r, &n).map_err(refuse)? {
                                     Some(m) => {
-                                        raw = r
-                                            .raw_name(&d[m.header..m.header + HEADER_LEN], m.header)
-                                            .map_err(refuse)?;
+                                        raw = r.raw_name_of(&m).map_err(refuse)?;
                                         n = m;
                                     }
                                     None => end = true,
@@ -584,7 +582,7 @@ pub fn llvm(map: Arc<Mmap>) -> Result<Archive, Refusal> {
                 break;
             }
         };
-        let h = &d[c.header..c.header + HEADER_LEN];
+        let h = r.header_of(&c);
         let (s, l) = r.data_of(&c);
         let thin_member = r.is_thin_member(&c);
         members.push(Member {
@@ -592,10 +590,10 @@ pub fn llvm(map: Arc<Mmap>) -> Result<Archive, Refusal> {
             header: c.header as u64,
             data_offset: s as u64,
             size: if thin_member { c.raw_size } else { l as u64 },
-            date: text(trim_spaces(&h[header::DATE])),
-            uid: text(trim_spaces(&h[header::UID])),
-            gid: text(trim_spaces(&h[header::GID])),
-            mode: text(trim_spaces(&h[header::MODE])),
+            date: text(trim_trailing_spaces(&h[header::DATE])),
+            uid: text(trim_trailing_spaces(&h[header::UID])),
+            gid: text(trim_trailing_spaces(&h[header::GID])),
+            mode: text(trim_trailing_spaces(&h[header::MODE])),
             origin: None,
         });
         match r.next(&c) {

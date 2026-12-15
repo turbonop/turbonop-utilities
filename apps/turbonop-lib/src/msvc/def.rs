@@ -28,6 +28,7 @@ use super::diag::{Diag, Kind, Reporter};
 use super::inputs::{self, InputKind, MachineCheck};
 use super::options::Options;
 use super::run::{Env, now, read_input, resolve, write_file};
+use crate::bytes;
 use std::borrow::Cow;
 use turbonop_archive::coff::{Style, Tool};
 use turbonop_moduledef::descriptors::Stamp;
@@ -132,13 +133,13 @@ fn llvm(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
 }
 
 /// The file name of `path` (after its last `\` or `/`).
-fn file_name(path: &str) -> &str {
+pub(super) fn file_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
 /// `path` with its last extension (in its file name) replaced by `ext`,
 /// or `ext` added.
-fn with_extension(path: &str, ext: &str) -> String {
+pub(super) fn with_extension(path: &str, ext: &str) -> String {
     let base = path.len() - file_name(path).len();
     match path[base..].rfind('.') {
         Some(dot) => format!("{}.{ext}", &path[..base + dot]),
@@ -174,10 +175,6 @@ fn first_word(text: &[u8], line: usize) -> String {
     String::from_utf8_lossy(w).into_owned()
 }
 
-fn show(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
-}
-
 /// A warning `lib.exe` gives even under `/IGNORE`.
 fn report_unignorable(r: &mut Reporter, d: Diag) -> Result<(), ()> {
     let saved = r.policy.ignored.clone();
@@ -198,7 +195,7 @@ fn def_warnings(r: &mut Reporter, def: &DefText, w: &[Warning<'_>]) -> Result<()
                     4017,
                     format!(
                         "{} means nothing for this machine; skipped",
-                        show(statement)
+                        bytes::text(statement)
                     ),
                 )
                 .on(at(line)),
@@ -232,7 +229,7 @@ fn def_warnings(r: &mut Reporter, def: &DefText, w: &[Warning<'_>]) -> Result<()
                     4197,
                     format!(
                         "'{}' is exported more than once; the first export counts",
-                        show(name)
+                        bytes::text(name)
                     ),
                 )
                 .on(def.name.clone()),
@@ -246,12 +243,16 @@ fn def_warnings(r: &mut Reporter, def: &DefText, w: &[Warning<'_>]) -> Result<()
 fn def_error(def: &DefText, e: &ParseError<'_>) -> Diag {
     let at = |line: usize| format!("{}({line})", def.name);
     match *e {
-        ParseError::Syntax { line, word } => {
-            Diag::fatal(1118, format!("syntax error in '{}' statement", show(word))).on(at(line))
-        }
-        ParseError::InvalidOrdinal { line, text } => {
-            Diag::fatal(1119, format!("not an export ordinal: '{}'", show(text))).on(at(line))
-        }
+        ParseError::Syntax { line, word } => Diag::fatal(
+            1118,
+            format!("syntax error in '{}' statement", bytes::text(word)),
+        )
+        .on(at(line)),
+        ParseError::InvalidOrdinal { line, text } => Diag::fatal(
+            1119,
+            format!("not an export ordinal: '{}'", bytes::text(text)),
+        )
+        .on(at(line)),
         ParseError::DuplicateOrdinal { ordinal } => {
             Diag::fatal(1121, format!("two exports have ordinal {ordinal}")).on(def.name.clone())
         }
@@ -331,7 +332,7 @@ fn option_error(e: OptionError<'_>) -> Diag {
     match e {
         OptionError::Invalid => Diag::fatal(1161, "malformed export"),
         OptionError::InvalidOrdinal(t) => {
-            Diag::fatal(1119, format!("not an export ordinal: '{}'", show(t)))
+            Diag::fatal(1119, format!("not an export ordinal: '{}'", bytes::text(t)))
         }
     }
 }
@@ -409,7 +410,7 @@ fn lib(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
                         4197,
                         format!(
                             "'{}' is exported more than once; the first export counts",
-                            show(e.name)
+                            bytes::text(e.name)
                         ),
                     ))?;
                 }
@@ -651,11 +652,14 @@ fn unresolved(
             Unresolved::Missing(n) => n.clone(),
             Unresolved::Ambiguous(n, matches) => {
                 r.report(
-                    Diag::warning(4022, format!("more than one symbol could be '{}'", show(n)))
-                        .on(at.clone()),
+                    Diag::warning(
+                        4022,
+                        format!("more than one symbol could be '{}'", bytes::text(n)),
+                    )
+                    .on(at.clone()),
                 )?;
                 for m in matches {
-                    let text = show(m);
+                    let text = bytes::text(m);
                     let plain =
                         turbonop_demangle::msvc::demangle(&text, 0).unwrap_or_else(|| text.clone());
                     let object = objects
@@ -675,7 +679,7 @@ fn unresolved(
             kind: Kind::Error,
             code: 2001,
             file: Some(at.clone()),
-            text: format!("undefined symbol {}", show(&name)),
+            text: format!("undefined symbol {}", bytes::text(&name)),
         };
         r.report(d)?;
     }

@@ -70,7 +70,7 @@ pub fn ranlib(r: &mut Run<'_>, args: &[String]) -> i32 {
         Err(e) => return exit(r, &e),
     };
     for a in &archives {
-        let mut c = index_command(a, deterministic);
+        let mut c = Command::index(a, deterministic);
         if let Err(Stop(code)) = perform(r, &mut c) {
             return code;
         }
@@ -82,34 +82,6 @@ pub fn ranlib(r: &mut Run<'_>, args: &[String]) -> i32 {
         return 1;
     }
     0
-}
-
-/// `s` on `archive`.
-pub fn index_command(archive: &str, deterministic: bool) -> Command {
-    Command {
-        op: Operation::Index,
-        s: true,
-        index: Some(true),
-        deterministic: Some(deterministic),
-        place: None,
-        relpos: None,
-        count: None,
-        create: false,
-        truncate: false,
-        original_dates: false,
-        offsets: false,
-        full_path: false,
-        thin: false,
-        update: false,
-        verbose: false,
-        add_library: false,
-        libdeps: None,
-        archive: archive.to_string(),
-        members: Vec::new(),
-        output: None,
-        target: None,
-        format: Format::Default,
-    }
 }
 
 /// `normalizePath`.

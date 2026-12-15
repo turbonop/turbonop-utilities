@@ -8,6 +8,8 @@
 
 use turbonop_global_alloc as _;
 
+mod bytes;
+mod clock;
 #[cfg(test)]
 mod defaults;
 mod guard;
@@ -408,23 +410,24 @@ fn personality(argv0: &str) -> Option<msvc::Flavor> {
 /// is the number of the error that stopped it (up to 4 digits), so it
 /// can't be an `ExitCode`.
 fn run_msvc(flavor: msvc::Flavor, args: &[String]) -> ! {
-    use std::io::Write;
     let outcome = msvc::run(flavor, args, &msvc::Env::from_process());
-    let _ = std::io::stdout().write_all(outcome.stdout.as_bytes());
+    print_and_exit(outcome.stdout.as_bytes(), &outcome.stderr, outcome.exit)
+}
+
+/// Prints a run's output and error text, then exits with `code`.
+fn print_and_exit(stdout: &[u8], stderr: &str, code: i32) -> ! {
+    use std::io::Write;
+    let _ = std::io::stdout().write_all(stdout);
     let _ = std::io::stdout().flush();
-    let _ = std::io::stderr().write_all(outcome.stderr.as_bytes());
-    std::process::exit(outcome.exit)
+    let _ = std::io::stderr().write_all(stderr.as_bytes());
+    std::process::exit(code)
 }
 
 /// Runs an `ar` personality and exits with its code.
 fn run_unix(flavor: unix::Flavor, argv0: &str, args: &[String]) -> ! {
-    use std::io::Write;
     let env = unix::Env::from_process(true);
     let outcome = unix::run(flavor, argv0, args, &env);
-    let _ = std::io::stdout().write_all(&outcome.stdout);
-    let _ = std::io::stdout().flush();
-    let _ = std::io::stderr().write_all(outcome.stderr.as_bytes());
-    std::process::exit(outcome.exit)
+    print_and_exit(&outcome.stdout, &outcome.stderr, outcome.exit)
 }
 
 /// Whether the program's name selects the `libtool -static` personality:
@@ -441,13 +444,9 @@ fn is_libtool(argv0: &str) -> bool {
 
 /// Runs the `libtool -static` personality and exits with its code.
 fn run_libtool(argv0: &str, args: &[String]) -> ! {
-    use std::io::Write;
     let env = unix::Env::from_process(false);
     let outcome = unix::libtool::run(argv0, args, &env);
-    let _ = std::io::stdout().write_all(&outcome.stdout);
-    let _ = std::io::stdout().flush();
-    let _ = std::io::stderr().write_all(outcome.stderr.as_bytes());
-    std::process::exit(outcome.exit)
+    print_and_exit(&outcome.stdout, &outcome.stderr, outcome.exit)
 }
 
 fn main() -> ExitCode {

@@ -250,6 +250,34 @@ pub struct Command {
 }
 
 impl Command {
+    /// `s` on `archive`.
+    pub fn index(archive: &str, deterministic: bool) -> Command {
+        Command {
+            op: Operation::Index,
+            s: true,
+            index: Some(true),
+            deterministic: Some(deterministic),
+            place: None,
+            relpos: None,
+            count: None,
+            create: false,
+            truncate: false,
+            original_dates: false,
+            offsets: false,
+            full_path: false,
+            thin: false,
+            update: false,
+            verbose: false,
+            add_library: false,
+            libdeps: None,
+            archive: archive.to_string(),
+            members: Vec::new(),
+            output: None,
+            target: None,
+            format: Format::Default,
+        }
+    }
+
     /// Deterministic mode (`D`, the default).
     pub fn is_deterministic(&self) -> bool {
         self.deterministic.unwrap_or(true)

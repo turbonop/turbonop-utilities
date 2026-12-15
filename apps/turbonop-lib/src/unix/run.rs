@@ -15,6 +15,7 @@ use turbonop_archive::{Fields, IndexSymbol};
 use turbonop_mmap::Mmap;
 
 use super::args::Flavor;
+use crate::clock::Clock;
 use crate::settings::Settings;
 
 /// Standard input, for `-M`.
@@ -118,14 +119,11 @@ pub struct Run<'e> {
     pub settings: Settings,
     /// In an MRI script, the line being run (`llvm-ar`'s errors say it).
     pub script_line: Option<usize>,
-    start: std::time::Instant,
-    last: std::time::Instant,
-    laps: Vec<(&'static str, std::time::Duration)>,
+    clock: Clock,
 }
 
 impl<'e> Run<'e> {
     pub fn new(flavor: Flavor, argv0: &str, env: &'e Env) -> Self {
-        let now = std::time::Instant::now();
         Run {
             flavor,
             prog: argv0.to_string(),
@@ -134,29 +132,18 @@ impl<'e> Run<'e> {
             stderr: String::new(),
             settings: Settings::default(),
             script_line: None,
-            start: now,
-            last: now,
-            laps: Vec::new(),
+            clock: Clock::new(),
         }
     }
 
     /// Notes that `what` is done (for `--stats`).
     pub fn stage(&mut self, what: &'static str) {
-        let now = std::time::Instant::now();
-        self.laps.push((what, now - self.last));
-        self.last = now;
+        self.clock.lap(what);
     }
 
     /// The stages' times, as `--stats` prints them.
     pub fn stages(&self) -> String {
-        let mut s = format!(
-            "turbonop-lib: {:.3} s:",
-            (self.last - self.start).as_secs_f64()
-        );
-        for (what, d) in &self.laps {
-            s.push_str(&format!(" {what} {:.3}", d.as_secs_f64()));
-        }
-        s
+        self.clock.report()
     }
 
     /// Whose conventions the run writes.

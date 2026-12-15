@@ -7,11 +7,14 @@
 //! `lib.exe` prints Microsoft's, unless `/NOLOGO` is given.
 
 use super::args::{self, Flavor};
+use super::def::{file_name, with_extension};
 use super::diag::{Diag, Kind, Reporter};
 use super::inputs::{self, InputKind, MachineCheck};
 use super::library;
 use super::options::{self, Options};
 use super::order::{self, Input};
+use crate::bytes::{text, trim_trailing_spaces};
+use crate::clock::Clock;
 use crate::output;
 use crate::settings::{Fold, Inject, Locals, Pick, Precomp, Pull, Settings, Verify};
 use std::borrow::Cow;
@@ -370,12 +373,6 @@ pub(super) fn files_of<'d>(
         .collect()
 }
 
-/// A member's name as text (names are bytes; lib.exe writes them in the
-/// code page it runs under, and llvm-lib in UTF-8).
-fn text(name: &[u8]) -> String {
-    String::from_utf8_lossy(name).into_owned()
-}
-
 fn run_mode(
     flavor: Flavor,
     opts: &Options,
@@ -470,7 +467,7 @@ fn extract(flavor: Flavor, opts: &Options, env: &Env, r: &mut Reporter) -> Resul
             Some(o) => o.clone(),
             None => {
                 let n = text(&member.name);
-                n.rsplit(['\\', '/']).next().unwrap_or(&n).to_string()
+                file_name(&n).to_string()
             }
         };
         // (A thin library's member from its file.)
@@ -708,7 +705,9 @@ fn build(
                 let member = &members_of[i][m];
                 let fields = match style {
                     Style::LibExe { .. } => Fields::of(member),
-                    Style::LibExeBrepro => Fields::new(b"-1", b"", b"", trim(member.mode)),
+                    Style::LibExeBrepro => {
+                        Fields::new(b"-1", b"", b"", trim_trailing_spaces(member.mode))
+                    }
                     Style::LlvmLib => None,
                 }
                 .unwrap_or_else(|| style.object_fields(0, false));
@@ -1619,41 +1618,6 @@ fn self_check(
     }
 }
 
-/// How long each stage took, for `--stats`.
-struct Clock {
-    start: std::time::Instant,
-    last: std::time::Instant,
-    laps: Vec<(&'static str, std::time::Duration)>,
-}
-
-impl Clock {
-    fn new() -> Clock {
-        let now = std::time::Instant::now();
-        Clock {
-            start: now,
-            last: now,
-            laps: Vec::new(),
-        }
-    }
-
-    fn lap(&mut self, stage: &'static str) {
-        let now = std::time::Instant::now();
-        self.laps.push((stage, now - self.last));
-        self.last = now;
-    }
-
-    fn report(&self) -> String {
-        let mut s = format!(
-            "turbonop-lib: {:.3} s:",
-            (self.last - self.start).as_secs_f64()
-        );
-        for (stage, d) in &self.laps {
-            s.push_str(&format!(" {stage} {:.3}", d.as_secs_f64()));
-        }
-        s
-    }
-}
-
 /// One member as written: after folding, its data may be new.
 struct Final<'d> {
     name: &'d [u8],
@@ -1992,7 +1956,7 @@ fn diagnose_lines(r: &rewrite::Report, members: &[Placed<'_>], sections: bool) -
 /// `x.lib(b.obj)` in LNK4006), `llvm-lib` as given.
 fn shown_file(flavor: Flavor, name: &str) -> String {
     match flavor {
-        Flavor::Lib => name.rsplit(['\\', '/']).next().unwrap_or(name).to_string(),
+        Flavor::Lib => file_name(name).to_string(),
         Flavor::LlvmLib => name.to_string(),
     }
 }
@@ -2004,11 +1968,6 @@ struct Placed<'d> {
     data: &'d [u8],
     /// How messages name it: `a.obj`, or `x.lib(a.obj)`.
     place: String,
-}
-
-fn trim(field: &[u8]) -> &[u8] {
-    let end = field.iter().rposition(|&b| b != b' ').map_or(0, |p| p + 1);
-    &field[..end]
 }
 
 /// Seconds since 1970, now.
@@ -2038,12 +1997,7 @@ fn output_path(opts: &Options, read: &[Read]) -> String {
     if let Some(o) = &opts.out {
         return o.clone();
     }
-    let first = &read[0].name;
-    let base = first.rfind(['\\', '/']).map_or(0, |i| i + 1);
-    match first[base..].rfind('.') {
-        Some(dot) => format!("{}.lib", &first[..base + dot]),
-        None => format!("{first}.lib"),
-    }
+    with_extension(&read[0].name, "lib")
 }
 
 fn write_error(flavor: Flavor, e: &WriteError) -> Diag {

@@ -69,7 +69,7 @@ use turbonop_coff_object::{
 
 use crate::descriptors::count;
 use crate::exports::Resolved;
-use crate::{ExportKind, ModuleDefinition, ModuleKind, ModuleOption, SectionAttribute, Statement};
+use crate::{ExportKind, ModuleDefinition, ModuleKind, ModuleOption, Statement};
 
 /// The `.def` file, as the export file records it.
 #[derive(Clone, Copy, Debug)]
@@ -291,24 +291,7 @@ pub fn directives(def: &ModuleDefinition<'_>, def_stem: &[u8]) -> Vec<u8> {
             Statement::Version(v) => put(format!("/VERSION:{}.{}", v.major, v.minor).as_bytes()),
             Statement::Section(i) => {
                 let s = &def.sections[i];
-                let (mut d, mut e, mut r, mut sh, mut w) = (false, false, false, false, false);
-                for a in &s.attributes {
-                    match a {
-                        SectionAttribute::Read | SectionAttribute::ReadOnly => r = true,
-                        SectionAttribute::Write => w = true,
-                        SectionAttribute::ReadWrite => (r, w) = (true, true),
-                        SectionAttribute::Execute | SectionAttribute::ExecuteOnly => e = true,
-                        SectionAttribute::ExecuteRead => (e, r) = (true, true),
-                        SectionAttribute::Shared => sh = true,
-                        SectionAttribute::Discardable => d = true,
-                        SectionAttribute::NonShared => {}
-                    }
-                }
-                let letters: Vec<u8> = [(d, b'D'), (e, b'E'), (r, b'R'), (sh, b'S'), (w, b'W')]
-                    .iter()
-                    .filter(|(on, _)| *on)
-                    .map(|&(_, l)| l)
-                    .collect();
+                let letters = s.letters();
                 if !letters.is_empty() {
                     let mut directive = b"/SECTION:".to_vec();
                     directive.extend_from_slice(s.name);

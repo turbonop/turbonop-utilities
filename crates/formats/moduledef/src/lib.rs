@@ -371,6 +371,33 @@ pub struct Section<'a> {
     pub line: usize,
 }
 
+impl Section<'_> {
+    /// Its attributes as `/SECTION`'s letters, each once, in the order
+    /// `D`, `E`, `R`, `S`, `W` (`READONLY` is `R`, `READWRITE` `RW`,
+    /// `EXECUTEONLY` `E`, `EXECUTEREAD` `ER`, `NONSHARED` none): the export
+    /// file's directive, and what a linker gives the section.
+    pub fn letters(&self) -> Vec<u8> {
+        let (mut d, mut e, mut r, mut sh, mut w) = (false, false, false, false, false);
+        for a in &self.attributes {
+            match a {
+                SectionAttribute::Read | SectionAttribute::ReadOnly => r = true,
+                SectionAttribute::Write => w = true,
+                SectionAttribute::ReadWrite => (r, w) = (true, true),
+                SectionAttribute::Execute | SectionAttribute::ExecuteOnly => e = true,
+                SectionAttribute::ExecuteRead => (e, r) = (true, true),
+                SectionAttribute::Shared => sh = true,
+                SectionAttribute::Discardable => d = true,
+                SectionAttribute::NonShared => {}
+            }
+        }
+        [(d, b'D'), (e, b'E'), (r, b'R'), (sh, b'S'), (w, b'W')]
+            .iter()
+            .filter(|(on, _)| *on)
+            .map(|&(_, l)| l)
+            .collect()
+    }
+}
+
 /// `HEAPSIZE` or `STACKSIZE`: a reserve, a commit, or both.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Sizes {
@@ -674,7 +701,25 @@ enum Mode {
 
 /// Reads a module-definition file.
 pub fn parse(text: &[u8]) -> Result<ModuleDefinition<'_>, ParseError<'_>> {
+    let (def, error) = parse_reporting(text);
+    match error {
+        Some(e) => Err(e),
+        None => Ok(def),
+    }
+}
+
+/// Reads a module-definition file as a linker reports it: what was read
+/// up to the error that ends it (its warnings to be said before the
+/// error, as `lib.exe` and `link.exe` say them), and that error, if any.
+pub fn parse_reporting(text: &[u8]) -> (ModuleDefinition<'_>, Option<ParseError<'_>>) {
     let mut def = ModuleDefinition::default();
+    let error = parse_into(text, &mut def).err();
+    (def, error)
+}
+
+/// Reads `text` into `def`, which holds what was read when an error ends
+/// it.
+fn parse_into<'a>(text: &'a [u8], def: &mut ModuleDefinition<'a>) -> Result<(), ParseError<'a>> {
     let mut mode = Mode::Top;
     for (i, raw) in text.split(|&b| b == b'\n').enumerate() {
         let line = i + 1;
@@ -785,7 +830,7 @@ pub fn parse(text: &[u8]) -> Result<ModuleDefinition<'_>, ParseError<'_>> {
             }
         }
     }
-    Ok(def)
+    Ok(())
 }
 
 /// The `NAME` or `LIBRARY` statement (`statement_word`) whose arguments are

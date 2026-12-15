@@ -23,17 +23,24 @@
 /// Which linker wrote a map.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Linker {
+    /// lld, for ELF (and wasm-ld).
     Lld,
+    /// GNU ld.
     Gnu,
+    /// gold.
     Gold,
+    /// ld64, and lld's Mach-O port.
     Ld64,
 }
 
 /// An output section.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputSection {
+    /// Its name (`.text`; for ld64, `segment,section`).
     pub name: String,
+    /// Its address.
     pub address: u64,
+    /// Its size in bytes.
     pub size: u64,
 }
 
@@ -43,6 +50,7 @@ pub struct OutputSection {
 pub struct Piece {
     /// Its address (0 for wasm-ld's code, which has none: see `offset`).
     pub address: u64,
+    /// Its size in bytes.
     pub size: u64,
     /// Where it is in the output file, where the map says (wasm-ld's
     /// `Off`; 0 for what isn't in the file, as `.bss`).
@@ -58,29 +66,39 @@ pub struct Piece {
 /// A symbol.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MapSymbol {
+    /// Its address.
     pub address: u64,
     /// Its size, if the map says (ld64's do).
     pub size: Option<u64>,
+    /// Its name.
     pub name: String,
-    /// Its input, if the map says.
+    /// Its input, an index into [`UnixMap::files`], if the map says.
     pub file: Option<usize>,
 }
 
 /// What the linker removed (ld64's dead-stripped symbols).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dead {
+    /// The symbol's name.
     pub name: String,
+    /// Its size in bytes.
     pub size: u64,
+    /// Its input, an index into [`UnixMap::files`], if the map says.
     pub file: Option<usize>,
 }
 
 /// A Unix linker's map.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnixMap {
+    /// The linker that wrote it.
     pub linker: Linker,
+    /// The output sections, in the map's order.
     pub sections: Vec<OutputSection>,
+    /// What each input contributed, in the map's order.
     pub pieces: Vec<Piece>,
+    /// The symbols, in the map's order.
     pub symbols: Vec<MapSymbol>,
+    /// What the linker removed.
     pub dead: Vec<Dead>,
     /// The inputs, as the map names them.
     pub files: Vec<String>,

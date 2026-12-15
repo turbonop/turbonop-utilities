@@ -32,7 +32,7 @@ which `hexcavator licenses` prints; a test keeps it current.
   [`crates/formats/macho-object`](crates/formats/macho-object/LICENSE-LLVM),
   [`crates/formats/bitcode`](crates/formats/bitcode/LICENSE-LLVM),
   [`crates/isa/llvm-ir`](crates/isa/llvm-ir/LICENSE-LLVM),
-  [`crates/formats/moduledef`](crates/formats/moduledef/LICENSE-LLVM),
+  [`crates/link/moduledef`](crates/link/moduledef/LICENSE-LLVM),
   [`crates/formats/archive`](crates/formats/archive/LICENSE-LLVM),
   [`apps/turbonop-lib`](apps/turbonop-lib/LICENSE-LLVM), and
   [`apps/hexcavator`](apps/hexcavator/LICENSE-LLVM))
@@ -93,7 +93,7 @@ which `hexcavator licenses` prints; a test keeps it current.
   `BitcodeReader.cpp`, `MetadataLoader.cpp`, and `AsmWriter.cpp`'s names
   (`crates/isa/llvm-ir`); `.def` files and
   import libraries port `COFFModuleDefinition.cpp` and `COFFImportFile.cpp`
-  (`crates/formats/moduledef`), and ARM64EC's names `Mangler.cpp`'s
+  (`crates/link/moduledef`), and ARM64EC's names `Mangler.cpp`'s
   manglings (`crates/formats/coff`);
   `llvm-ar`'s archives follow `ArchiveWriter.cpp`
   (`crates/formats/archive`), and turbonop-lib's `llvm-ar` and `llvm-ranlib`

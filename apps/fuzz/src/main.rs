@@ -59,7 +59,7 @@ unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let live = LIVE.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
         if live > CAP.load(Ordering::Relaxed) {
-            over_cap(live);
+            over_cap(live, layout.size());
         }
         // SAFETY: the caller's contract is the inner allocator's.
         unsafe { INNER.alloc(layout) }
@@ -68,7 +68,7 @@ unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         let live = LIVE.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
         if live > CAP.load(Ordering::Relaxed) {
-            over_cap(live);
+            over_cap(live, layout.size());
         }
         // SAFETY: as above (memory the allocator zeroes, often already
         // zero from the system, rather than zeroed here again).
@@ -85,7 +85,7 @@ unsafe impl GlobalAlloc for Counting {
         if new > layout.size() {
             let live = LIVE.fetch_add(new - layout.size(), Ordering::Relaxed) + new - layout.size();
             if live > CAP.load(Ordering::Relaxed) {
-                over_cap(live);
+                over_cap(live, layout.size());
             }
         } else {
             LIVE.fetch_sub(layout.size() - new, Ordering::Relaxed);
@@ -95,10 +95,24 @@ unsafe impl GlobalAlloc for Counting {
     }
 }
 
-fn over_cap(live: usize) -> ! {
-    // (No allocating here: write what is known and leave.)
+fn over_cap(live: usize, asked: usize) -> ! {
+    // (No allocating here: write what is known and leave. The cap lifted
+    // first: leaving runs threads' destructors, which allocate, and one over
+    // the cap again would wait on standard error, which this one holds.)
+    CAP.store(usize::MAX, Ordering::Relaxed);
+    // (What was live, and asked for: whether this allocation is the big
+    // one or the last of many. Written before the supervisor's message.)
+    let _ = writeln!(
+        std::io::stderr(),
+        "over the cap: {live} bytes live, {asked} asked for"
+    );
+    // (Where, the cap lifted: a finding's first question.)
+    let _ = writeln!(
+        std::io::stderr(),
+        "{}",
+        std::backtrace::Backtrace::force_capture()
+    );
     let _ = std::io::stderr().write_all(b"\x01over-cap\n");
-    let _ = live;
     std::process::exit(OVER_CAP);
 }
 

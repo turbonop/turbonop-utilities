@@ -18,9 +18,9 @@ pub struct DebugEntry<'data> {
 impl<'data> DebugEntry<'data> {
     pub(crate) fn new(file: &ImageFile<'data>, header: &'data DebugDirectory) -> Self {
         let size = u64::from(header.size_of_data.get());
-        let ptr = header.pointer_to_raw_data.get();
-        let data = if ptr != 0 {
-            bytes_at(file.data(), u64::from(ptr), size).ok()
+        let file_offset = header.pointer_to_raw_data.get();
+        let data = if file_offset != 0 {
+            bytes_at(file.data(), u64::from(file_offset), size).ok()
         } else {
             file.bytes_at_rva(
                 Rva(header.address_of_raw_data.get()),

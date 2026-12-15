@@ -25,28 +25,29 @@ pub const fn directory_size(is_64: bool) -> u32 {
 impl<'data> ImageFile<'data> {
     /// The TLS directory.
     pub fn tls(&self) -> Option<TlsDirectory> {
-        let dir = self.data_directory(directory::TLS)?;
+        let entry = self.data_directory(directory::TLS)?;
         let is_64 = self.optional_header().is_64();
-        let w = if is_64 { 8 } else { 4 };
-        let b = self
-            .bytes_at_rva(Rva(dir.virtual_address.get()), directory_size(is_64))
+        let bytes = self
+            .bytes_at_rva(Rva(entry.virtual_address.get()), directory_size(is_64))
             .ok()?;
         // The four addresses, pointer-sized, then the two 32-bit fields.
-        let address = |i: usize| {
+        let pointer_size = if is_64 { 8 } else { 4 };
+        let address = |index: usize| {
+            let at = index * pointer_size;
             if is_64 {
-                u64_le_at(b, i * 8).map(Va)
+                u64_le_at(bytes, at).map(Va)
             } else {
-                u32_le_at(b, i * 4).map(|v| Va(v.into()))
+                u32_le_at(bytes, at).map(|v| Va(v.into()))
             }
         };
-        let tail = 4 * w as usize;
+        let tail = 4 * pointer_size;
         Some(TlsDirectory {
             start_of_raw_data: address(0)?,
             end_of_raw_data: address(1)?,
             address_of_index: address(2)?,
             address_of_callbacks: address(3)?,
-            size_of_zero_fill: u32_le_at(b, tail)?,
-            characteristics: u32_le_at(b, tail + 4)?,
+            size_of_zero_fill: u32_le_at(bytes, tail)?,
+            characteristics: u32_le_at(bytes, tail + 4)?,
         })
     }
 
@@ -57,11 +58,11 @@ impl<'data> ImageFile<'data> {
             .tls()
             .map(|t| t.address_of_callbacks)
             .filter(|v| v.get() != 0);
-        let w: u64 = if self.optional_header().is_64() { 8 } else { 4 };
-        (0u64..).map_while(move |i| {
-            let va = Va(start?.get().checked_add(i * w)?);
-            let v = file.thunk(file.va_to_rva(va)?)?;
-            (v != 0).then_some(Va(v))
+        let pointer_size: u64 = if self.optional_header().is_64() { 8 } else { 4 };
+        (0u64..).map_while(move |index| {
+            let va = Va(start?.get().checked_add(index * pointer_size)?);
+            let callback = file.thunk(file.va_to_rva(va)?)?;
+            (callback != 0).then_some(Va(callback))
         })
     }
 }

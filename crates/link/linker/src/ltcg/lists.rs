@@ -95,7 +95,7 @@ impl<'a> Il<'a> {
         };
         for (object, o) in opened.iter().enumerate() {
             il.by_place.insert(o.place, object);
-            for &index in &o.defs {
+            for &index in &o.definitions {
                 il.first_definition
                     .entry(&o.object.publics[index].name)
                     .or_insert(Public { object, index });
@@ -123,7 +123,7 @@ impl<'a> Il<'a> {
         };
         let &object = self.by_place.get(&file)?;
         let definition = section.index().checked_sub(1)?;
-        let &index = self.opened[object].defs.get(definition)?;
+        let &index = self.opened[object].definitions.get(definition)?;
         Some(Public { object, index })
     }
 
@@ -143,7 +143,7 @@ impl<'a> Il<'a> {
     /// `object`'s definitions named `name`.
     fn definitions(&self, object: usize, name: &[u8]) -> impl Iterator<Item = Public> {
         let o = &self.opened[object];
-        o.defs
+        o.definitions
             .iter()
             .filter(move |&&index| o.object.publics[index].name == name)
             .map(move |&index| Public { object, index })
@@ -173,7 +173,7 @@ impl<'a> Il<'a> {
     fn dead(&self, live: &Set<Public>) -> Vec<Handle> {
         let mut dead = Vec::new();
         for (object, o) in self.opened.iter().enumerate() {
-            for &index in &o.defs {
+            for &index in &o.definitions {
                 let public = Public { object, index };
                 let p = self.public(public);
                 let global = self.link.names.get(&p.name);
@@ -405,11 +405,11 @@ impl<'a> Walk<'a> {
     /// What global `g` leads to (aliases followed): an IL definition (a
     /// root, if `from_native`), or a native section.
     fn reach(&mut self, g: GlobalId, from_native: bool) {
-        /// The longest chain of aliases followed.
-        const CHAIN: usize = 64;
+        /// The longest chain of aliases followed, so that a cycle ends.
+        const LONGEST_ALIAS_CHAIN: usize = 64;
         let il = self.il;
         let mut t = g;
-        for _ in 0..CHAIN {
+        for _ in 0..LONGEST_ALIAS_CHAIN {
             let global = &il.link.globals[t];
             // (A weak external not yet defined: its default.)
             if global.def == Def::Undefined
@@ -502,7 +502,12 @@ impl<'a> Walk<'a> {
         let il = self.il;
         // (Handle 0 refers to nothing: an empty field, as a throw's
         // information has.)
-        for &handle in il.public(p).refs.iter().filter(|&&h| h != Handle::NONE) {
+        for &handle in il
+            .public(p)
+            .references
+            .iter()
+            .filter(|&&h| h != Handle::NONE)
+        {
             let Some(r) = il.referred(p.object, handle) else {
                 continue;
             };

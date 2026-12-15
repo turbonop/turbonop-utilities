@@ -354,7 +354,7 @@ impl Com<IPublicSym> {
         } else {
             0
         };
-        let refs = match kind {
+        let references = match kind {
             PublicKind::Definition | PublicKind::Data | PublicKind::Static => self.references()?,
             _ => Vec::new(),
         };
@@ -369,7 +369,7 @@ impl Com<IPublicSym> {
             kind,
             handle,
             comdat: (is_comdat != 0).then_some(ComdatSelection(selection)),
-            refs,
+            references,
             size,
             default,
         })

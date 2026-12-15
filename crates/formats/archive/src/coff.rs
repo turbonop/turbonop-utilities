@@ -367,20 +367,28 @@ fn sort_here(v: &mut Vec<u32>, cmp: &(dyn Fn(&u32, &u32) -> core::cmp::Ordering 
     v.sort_unstable_by(cmp);
 }
 
+/// [`name_hash`]'s starting state (before the name's length is mixed in):
+/// 2^64 divided by the golden ratio.
+const NAME_HASH_START: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// What [`name_hash`] multiplies each word of a name by: an odd constant
+/// of well-mixed bits.
+const NAME_HASH_MULTIPLIER: u128 = 0xD6E8_FEB8_6659_FD93;
+
 /// A hash of a symbol's name, for [`one_of_each`]'s table: eight bytes at a
 /// time, multiplied and folded.
 #[allow(clippy::cast_possible_truncation)] // the fold keeps each half
 fn name_hash(name: &[u8]) -> u64 {
-    let mut h: u64 = 0x9E37_79B9_7F4A_7C15 ^ name.len() as u64;
+    let mut hash: u64 = NAME_HASH_START ^ name.len() as u64;
     let (words, rest) = name.as_chunks::<8>();
-    for w in words {
-        let p = u128::from(h ^ u64::from_le_bytes(*w)) * 0xD6E8_FEB8_6659_FD93;
-        h = (p as u64) ^ ((p >> 64) as u64);
+    for word in words {
+        let product = u128::from(hash ^ u64::from_le_bytes(*word)) * NAME_HASH_MULTIPLIER;
+        hash = (product as u64) ^ ((product >> 64) as u64);
     }
     let mut last = [0u8; 8];
     last[..rest.len()].copy_from_slice(rest);
-    let p = u128::from(h ^ u64::from_le_bytes(last)) * 0xD6E8_FEB8_6659_FD93;
-    (p as u64) ^ ((p >> 64) as u64)
+    let product = u128::from(hash ^ u64::from_le_bytes(last)) * NAME_HASH_MULTIPLIER;
+    (product as u64) ^ ((product >> 64) as u64)
 }
 
 /// `symbols` (each with its member) with each name once: the first's, or

@@ -271,11 +271,11 @@ pub(super) fn mark(
         commons.extend(c);
     }
     if r.config.time {
-        eprintln!(
+        crate::tell(&format!(
             "turbonop-link:     mark: setup {:.3} ms, traversal {:.3} ms, {total} sections",
             setup.as_secs_f64() * 1e3,
             (started.elapsed() - setup).as_secs_f64() * 1e3
-        );
+        ));
     }
     // Commons go at the end of .bss, by the first file that defines each
     // (link.exe allocates them module by module): the command line's, then

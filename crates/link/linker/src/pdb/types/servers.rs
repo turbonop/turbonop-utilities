@@ -220,7 +220,7 @@ fn hashed(
     let (last, now) = server_hashes_now(&server.source, kept.of_path.servers.get(&key));
     if timing {
         let taken = started.elapsed().as_secs_f64() * 1000.0;
-        eprintln!("  server: chunks: {taken:.1} ms");
+        crate::tell(&format!("  server: chunks: {taken:.1} ms"));
     }
     let empty = [Vec::new(), Vec::new()];
     let [types, ids] = last.map_or(&empty, |k| &k.hashes);

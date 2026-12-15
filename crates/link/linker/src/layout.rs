@@ -240,10 +240,10 @@ impl Laps {
     /// Ends a step, `what`.
     fn lap(&mut self, what: &str) {
         if self.print {
-            eprintln!(
+            crate::tell(&format!(
                 "turbonop-link:   layout, {what}: {:.3} ms",
                 self.step.elapsed().as_secs_f64() * 1e3
-            );
+            ));
         }
         self.step = std::time::Instant::now();
     }

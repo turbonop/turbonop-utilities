@@ -87,3 +87,56 @@ fn a_worker_ends_with_its_parent() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(ended.and_then(|s| s.code()), Some(1));
 }
+
+/// A worker's notes (its error output: `/TIME`'s here) and messages (its
+/// output) come out in the order written, as a link in this process writes
+/// them, when both go to one file: they were passed on by two threads,
+/// and two pipes, which kept no order between them.
+#[test]
+fn a_workers_notes_and_messages_keep_their_order() {
+    let testdata = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/coff");
+    let dir = std::env::temp_dir().join(format!("turbonop-link-order-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for file in ["objects-zi.obj", "objects-zi.pdb", "imports.lib"] {
+        std::fs::copy(testdata.join(file), dir.join(file)).unwrap();
+    }
+    // (Both streams to one file; the times' digits left out.)
+    let said = |more: &[&str]| -> String {
+        let log = dir.join("said.txt");
+        let file = std::fs::File::create(&log).unwrap();
+        let status = Command::new(env!("CARGO_BIN_EXE_turbonop-link"))
+            .current_dir(&dir)
+            .args([
+                "/DLL",
+                "/NOENTRY",
+                "/NODEFAULTLIB",
+                "/FORCE:UNRESOLVED",
+                "/DEBUG",
+                "/TIME",
+                "/BOGUS",
+                "objects-zi.obj",
+                "imports.lib",
+                "/OUT:x.dll",
+            ])
+            .args(more)
+            .env_remove("LINK")
+            .env_remove("_LINK_")
+            .stdout(file.try_clone().unwrap())
+            .stderr(file)
+            .status()
+            .unwrap();
+        assert!(status.code().is_some());
+        let text = std::fs::read_to_string(&log).unwrap();
+        text.chars().filter(|c| !c.is_ascii_digit()).collect()
+    };
+    let here = said(&["/TURBONOP:in-process"]);
+    assert!(
+        here.contains("LNK") && here.contains("turbonop-link: "),
+        "{here}"
+    );
+    for _ in 0..5 {
+        assert_eq!(said(&[]), here);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

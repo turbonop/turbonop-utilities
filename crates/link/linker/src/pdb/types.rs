@@ -144,10 +144,10 @@ pub fn types(
         let started = std::time::Instant::now();
         work.prepared.find_definitions();
         if r.config.time_detail {
-            eprintln!(
+            crate::tell(&format!(
                 "pdb: definitions found: {:.1} ms",
                 started.elapsed().as_secs_f64() * 1000.0
-            );
+            ));
         }
     }
     work
@@ -195,7 +195,7 @@ pub fn types_of(request: &TypeRequest<'_>) -> TypeWork {
     let mut lap = |what: &str| {
         if request.timing {
             let taken = step.elapsed().as_secs_f64() * 1000.0;
-            eprintln!("pdb: {what}: {taken:.1} ms");
+            crate::tell(&format!("pdb: {what}: {taken:.1} ms"));
         }
         step = Instant::now();
     };

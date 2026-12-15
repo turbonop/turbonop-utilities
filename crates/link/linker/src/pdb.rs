@@ -223,10 +223,10 @@ pub fn build(
     let mut last = std::time::Instant::now();
     let mut lap = |what: &str| {
         if timing {
-            eprintln!(
+            crate::tell(&format!(
                 "pdb: {what}: {:.1} ms",
                 last.elapsed().as_secs_f64() * 1000.0
-            );
+            ));
         }
         last = std::time::Instant::now();
     };

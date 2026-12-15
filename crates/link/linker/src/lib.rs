@@ -137,12 +137,36 @@ pub(crate) fn link_is_long() {
 /// Writes a line to the error output (`/TIME`, `/VERBOSE`).
 pub fn tell(line: &str) {
     use std::io::Write;
+    if TELL_ON_OUTPUT.load(std::sync::atomic::Ordering::Relaxed) {
+        // (Each line marked, on the output with the messages: in the order
+        // written, which two pipes wouldn't keep.)
+        let mut text = Vec::with_capacity(line.len() + 2);
+        for l in line.split('\n') {
+            text.push(TOLD);
+            text.extend_from_slice(l.as_bytes());
+            text.push(b'\n');
+        }
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(&text);
+        let _ = out.flush();
+        return;
+    }
     let mut text = line.to_owned();
     text.push('\n');
     let mut err = std::io::stderr().lock();
     let _ = err.write_all(text.as_bytes());
     let _ = err.flush();
 }
+
+/// Set in a worker whose parent passes its output on: [`tell`]'s lines go
+/// to the output too, each after [`TOLD`], and the parent writes them to
+/// its error output. One pipe keeps them in order with [`say`]'s.
+pub static TELL_ON_OUTPUT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// What starts a line of the error output that a worker writes to its
+/// output (see [`TELL_ON_OUTPUT`]).
+pub const TOLD: u8 = 0x02;
 
 /// `n` (a count or size the link computed) as a `u32`: an image and what
 /// it holds are smaller than 4 GB.

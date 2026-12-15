@@ -58,6 +58,8 @@ fn main() -> ExitCode {
     if argv.first().is_some_and(|a| a == WORKER) {
         argv.remove(0);
         let _ = turbonop_linker::LINK_IS_LONG.set(end_with_parent);
+        // (Its notes on the output, in order with its messages.)
+        turbonop_linker::TELL_ON_OUTPUT.store(true, std::sync::atomic::Ordering::Relaxed);
         let code = run(argv);
         // (The sign to the parent, last on each: its output is all written.)
         let mark = [DONE, code.to_string().as_bytes(), b"\n"].concat();
@@ -108,8 +110,10 @@ fn in_process(argv: &[String]) -> bool {
 /// `None` if the worker can't be started.
 fn in_worker() -> Option<i32> {
     use std::io::{BufRead, Read, Write};
-    // Each stream's lines passed on until the worker's sign: its code.
-    fn relay(from: impl Read, to: &mut dyn Write) -> Option<i32> {
+    // Each stream's lines passed on until the worker's sign: its code. (The
+    // output's lines marked as the error output's go there: see
+    // `TELL_ON_OUTPUT`.)
+    fn relay(from: impl Read, to: &mut dyn Write, told: &mut dyn Write) -> Option<i32> {
         let mut from = std::io::BufReader::new(from);
         let mut line = Vec::new();
         loop {
@@ -121,6 +125,11 @@ fn in_worker() -> Option<i32> {
             if let Some(code) = line.strip_prefix(DONE) {
                 return std::str::from_utf8(code).ok()?.trim().parse().ok();
             }
+            if let Some(told_line) = line.strip_prefix(&[turbonop_linker::TOLD]) {
+                let _ = told.write_all(told_line);
+                let _ = told.flush();
+                continue;
+            }
             let _ = to.write_all(&line);
             let _ = to.flush();
         }
@@ -128,7 +137,13 @@ fn in_worker() -> Option<i32> {
     // (The errors' thread before the worker: without one, there is none.)
     let (errors_of, errors) = std::sync::mpsc::channel::<std::process::ChildStderr>();
     let relayed = std::thread::Builder::new()
-        .spawn(move || relay(errors.recv().ok()?, &mut std::io::stderr()))
+        .spawn(move || {
+            relay(
+                errors.recv().ok()?,
+                &mut std::io::stderr(),
+                &mut std::io::stderr(),
+            )
+        })
         .ok()?;
     let exe = std::env::current_exe().ok()?;
     let mut child = std::process::Command::new(exe)
@@ -143,7 +158,7 @@ fn in_worker() -> Option<i32> {
     let _alive = child.stdin.take();
     let out = child.stdout.take()?;
     errors_of.send(child.stderr.take()?).ok()?;
-    let a = relay(out, &mut std::io::stdout());
+    let a = relay(out, &mut std::io::stdout(), &mut std::io::stderr());
     let b = relayed.join().ok().flatten();
     match (a, b) {
         (Some(code), Some(_)) => Some(code),

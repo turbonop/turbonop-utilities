@@ -649,8 +649,10 @@ impl ExportFile<'_> {
         text.relocations = relocations;
         object.sections.push(text);
         let mut gfids = Vec::with_capacity(size_of::<u32>() * thunks.len());
+        // (Every symbol's index at once: one at a time is quadratic.)
+        let indices = object.symbol_table_indices();
         for s in thunks {
-            let index = object.symbol_table_index(*s).unwrap_or(0);
+            let index = indices.get(s.index()).copied().unwrap_or(0);
             gfids.extend_from_slice(&index.to_le_bytes());
         }
         object.sections.push(Section::new(

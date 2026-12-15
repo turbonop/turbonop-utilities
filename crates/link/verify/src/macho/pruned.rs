@@ -662,6 +662,11 @@ fn apple_entries(b: &[u8], str: &[u8]) -> Result<Vec<Entry>, &'static str> {
             _ => return Err("an atom of a form not known"),
         };
         if kind == 1 {
+            // (Read as 4 bytes: a narrower one would run into the next
+            // atom, or past the entry.)
+            if w < 4 {
+                return Err("DIE offsets narrower than 4 bytes");
+            }
             die_at = Some(size);
         }
         size += w;

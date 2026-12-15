@@ -72,6 +72,13 @@ fn accelerator(atoms: &[(u16, u16)], buckets: &[u32], hashes: &[u32], data: &[u8
     t
 }
 
+/// The DJB hash of `name`, as the tables hash names.
+fn djb(name: &[u8]) -> u32 {
+    name.iter().fold(5381u32, |h, &c| {
+        h.wrapping_mul(33).wrapping_add(u32::from(c))
+    })
+}
+
 #[test]
 fn an_accelerator_table_without_buckets_is_read_without_dividing_by_zero() {
     // Two hashes and no buckets, so the first bucket reads as the first
@@ -79,4 +86,16 @@ fn an_accelerator_table_without_buckets_is_read_without_dividing_by_zero() {
     // divides by the bucket count. (Neither hash has names.)
     let table = accelerator(&[(1, DW_FORM_DATA4)], &[], &[0, 1], &0u32.to_le_bytes());
     assert_eq!(apple_entries(&table, b"\0"), Ok(Vec::new()));
+}
+
+#[test]
+fn an_accelerator_table_with_one_byte_die_offsets_is_an_error() {
+    // A DIE offset of one byte, the only atom: an entry is one byte.
+    let h = djb(b"f");
+    let mut data = Vec::new();
+    data.extend(1u32.to_le_bytes());
+    data.extend(1u32.to_le_bytes());
+    data.extend([7, 0, 0, 0, 0]);
+    let table = accelerator(&[(1, DW_FORM_DATA1)], &[0], &[h], &data);
+    assert!(apple_entries(&table, b"\0f\0").is_err());
 }

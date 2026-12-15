@@ -101,34 +101,73 @@ fn one(data: &[u8], seed: u64, trust: Trust) -> Outcome {
 
 /// The most bytes of images shuffled at once, by default: each takes some
 /// hundreds of times its size in memory while it is lowered.
-const BUDGET_MB: u64 = 32;
+const BUDGET_MB: u64 = 64;
 
 /// The largest image shuffled, by default; larger ones are counted and
 /// skipped.
 const MAX_MB: u64 = 16;
 
-/// The files left, by size (largest last), and the bytes of those being
-/// shuffled.
+/// The memory to leave available, by default: while less is, no image
+/// starts but the first.
+const RESERVE_MB: u64 = 6 << 10;
+
+/// The files left, by size (largest last), the bytes of those being
+/// shuffled, and the memory available when last read.
 struct Queue {
     files: Vec<(u64, PathBuf)>,
     in_flight: u64,
+    memory: Memory,
+}
+
+/// The machine's available memory, read at most every quarter second.
+struct Memory {
+    collector: Option<turbonop_process::Collector>,
+    read: Option<(Instant, u64)>,
+}
+
+impl Memory {
+    /// The bytes available now (as of the last quarter second); `None` if
+    /// this machine's can't be read.
+    fn available(&mut self) -> Option<u64> {
+        if let Some((at, bytes)) = self.read
+            && at.elapsed() < std::time::Duration::from_millis(250)
+        {
+            return Some(bytes);
+        }
+        let bytes = self
+            .collector
+            .as_mut()?
+            .snapshot()
+            .ok()?
+            .system
+            .memory_available;
+        self.read = Some((Instant::now(), bytes));
+        Some(bytes)
+    }
 }
 
 /// Takes the largest file left that the budget allows (any, when nothing
 /// is in flight), or else the smallest, if it fits; waits while nothing
-/// fits. `None` when none is left.
-fn take(queue: &Mutex<Queue>, budget: u64) -> Option<(u64, PathBuf)> {
+/// fits, or while less memory than `reserve` is available and something
+/// is in flight. `None` when none is left.
+fn take(queue: &Mutex<Queue>, budget: u64, reserve: u64) -> Option<(u64, PathBuf)> {
     loop {
         {
             let mut q = queue
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if q.files.is_empty() {
+                return None;
+            }
+            let low = q.in_flight > 0 && q.memory.available().is_some_and(|a| a < reserve);
             let room = budget.saturating_sub(q.in_flight);
             let fits = |size: u64| q.in_flight == 0 || size <= room;
-            let pick = match q.files.last() {
-                None => return None,
-                Some(&(size, _)) if fits(size) => Some(q.files.len() - 1),
-                _ => (!q.files.is_empty() && fits(q.files[0].0)).then_some(0),
+            let pick = if low {
+                None
+            } else if fits(q.files[q.files.len() - 1].0) {
+                Some(q.files.len() - 1)
+            } else {
+                fits(q.files[0].0).then_some(0)
             };
             if let Some(k) = pick {
                 let f = q.files.remove(k);
@@ -154,7 +193,7 @@ impl Drop for Share<'_> {
 }
 
 /// Runs `survey [--seed N] [--trust-likely] [--list] [--max-mb N]
-/// [--budget-mb N] <directory>...`.
+/// [--budget-mb N] [--reserve-mb N] <directory>...`.
 #[allow(clippy::too_many_lines)]
 pub fn run(args: &[String]) -> Result<i32, String> {
     let mut seed = 1u64;
@@ -162,6 +201,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     let mut list = false;
     let mut max_mb = MAX_MB;
     let mut budget_mb = BUDGET_MB;
+    let mut reserve_mb = RESERVE_MB;
     let mut roots = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -176,17 +216,17 @@ pub fn run(args: &[String]) -> Result<i32, String> {
             "--identity" => seed = 0,
             "--trust-likely" => trust = Trust::Likely,
             "--list" => list = true,
-            "--max-mb" | "--budget-mb" => {
+            "--max-mb" | "--budget-mb" | "--reserve-mb" => {
                 let which = args[i].clone();
                 i += 1;
                 let n: u64 = args
                     .get(i)
                     .and_then(|s| s.parse().ok())
                     .ok_or_else(|| format!("{which} needs a number"))?;
-                if which == "--max-mb" {
-                    max_mb = n;
-                } else {
-                    budget_mb = n;
+                match which.as_str() {
+                    "--max-mb" => max_mb = n,
+                    "--budget-mb" => budget_mb = n,
+                    _ => reserve_mb = n,
                 }
             }
             "-j" => {
@@ -221,6 +261,10 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     let queue = Mutex::new(Queue {
         files: sized,
         in_flight: 0,
+        memory: Memory {
+            collector: turbonop_process::Collector::new().ok(),
+            read: None,
+        },
     });
     let budget = budget_mb << 20;
     let images = AtomicU64::new(0);
@@ -232,7 +276,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
-                while let Some((size, path)) = take(&queue, budget) {
+                while let Some((size, path)) = take(&queue, budget, reserve_mb << 20) {
                     // (Its share, given back however this one ends.)
                     let _share = Share(&queue, size);
                     let path = &path;

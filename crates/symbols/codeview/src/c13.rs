@@ -19,7 +19,7 @@
 //! [`Field`]s as symbol records').
 
 use crate::lines::subsection as kind;
-use crate::lines::{CV_LINES_HAVE_COLUMNS, FileChecksum};
+use crate::lines::{CV_LINES_HAVE_COLUMNS, ColumnEntry, FileChecksum, LineEntry, LinesHeader};
 use crate::symbol_refs::{self, Field, FieldError};
 use crate::symbols::SymbolRecord;
 use turbonop_core::Reader;
@@ -226,6 +226,16 @@ pub struct LineBlock {
     pub columns: Vec<(u16, u16)>,
 }
 
+/// A lines subsection's block header's size: its file, count of lines,
+/// and size (`CV_SourceFile`).
+const LINE_BLOCK_HEADER_SIZE: usize = 12;
+
+/// The size of a block of `lines` lines, with their columns if `columns`.
+fn line_block_size(lines: usize, columns: bool) -> usize {
+    let line = size_of::<LineEntry>() + if columns { size_of::<ColumnEntry>() } else { 0 };
+    LINE_BLOCK_HEADER_SIZE + line * lines
+}
+
 impl Lines {
     /// Reads a lines subsection's contents.
     pub fn parse(data: &[u8]) -> Result<Self, Error> {
@@ -290,7 +300,7 @@ impl Lines {
         let columns = self.flags & CV_LINES_HAVE_COLUMNS != 0;
         for b in &self.blocks {
             let n = b.lines.len();
-            let size = 12 + 8 * n + if columns { 4 * n } else { 0 };
+            let size = line_block_size(n, columns);
             out.extend_from_slice(&b.file.to_le_bytes());
             out.extend_from_slice(&(n as u32).to_le_bytes());
             out.extend_from_slice(&(size as u32).to_le_bytes());
@@ -534,6 +544,8 @@ pub struct Frame {
 
 /// A frame's size in a frame data subsection.
 const FRAME_SIZE: usize = 32;
+/// Where a frame's program (`frameFunc`) is in it.
+const FRAME_FUNC_OFFSET: usize = 20;
 
 /// A frame data subsection (`DEBUG_S_FRAMEDATA`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -946,14 +958,14 @@ pub fn fields(kind: u32, data: &[u8], mut visit: impl FnMut(Field)) -> Result<()
         kind::DEBUG_S_LINES | kind::DEBUG_S_IL_LINES => {
             let lines = Lines::parse(data)?;
             visit(Field::Address {
-                offset: 0,
-                section: 4,
+                offset: core::mem::offset_of!(LinesHeader, offset) as u32,
+                section: core::mem::offset_of!(LinesHeader, segment) as u32,
             });
             let columns = lines.flags & CV_LINES_HAVE_COLUMNS != 0;
-            let mut pos = 12;
+            let mut pos = size_of::<LinesHeader>();
             for b in &lines.blocks {
                 visit(Field::Checksum(at(pos)));
-                pos += 12 + b.lines.len() * if columns { 12 } else { 8 };
+                pos += line_block_size(b.lines.len(), columns);
             }
         }
         kind::DEBUG_S_FILECHKSMS => {
@@ -985,7 +997,7 @@ pub fn fields(kind: u32, data: &[u8], mut visit: impl FnMut(Field)) -> Result<()
                 pos = 4;
             }
             for _ in &f.frames {
-                visit(Field::String(at(pos + 20)));
+                visit(Field::String(at(pos + FRAME_FUNC_OFFSET)));
                 pos += FRAME_SIZE;
             }
         }

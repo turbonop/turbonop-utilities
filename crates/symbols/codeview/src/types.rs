@@ -273,6 +273,84 @@ pub mod leaf {
     pub const LF_UTF8STRING: u16 = 0x801B;
     pub const LF_REAL16: u16 = 0x801C;
 
+    /// Padding bytes between members, and after a record: `LF_PADn` says
+    /// to skip `n` bytes, itself included.
+    pub const LF_PAD1: u8 = 0xF1;
+    pub const LF_PAD2: u8 = 0xF2;
+    pub const LF_PAD3: u8 = 0xF3;
+
+    // Kinds compilers no longer write, or write rarely, whose layouts
+    // `type_refs` knows.
+    pub const LF_COBOL1: u16 = 0x000C;
+    pub const LF_NULL: u16 = 0x000F;
+    pub const LF_NOTTRAN: u16 = 0x0010;
+    pub const LF_TYPESERVER_ST: u16 = 0x0016;
+    pub const LF_REFSYM: u16 = 0x020C;
+    pub const LF_ARRAY_ST: u16 = 0x1003;
+    pub const LF_CLASS_ST: u16 = 0x1004;
+    pub const LF_STRUCTURE_ST: u16 = 0x1005;
+    pub const LF_UNION_ST: u16 = 0x1006;
+    pub const LF_ENUM_ST: u16 = 0x1007;
+    pub const LF_COBOL0: u16 = 0x100A;
+    pub const LF_BARRAY: u16 = 0x100B;
+    pub const LF_DIMARRAY_ST: u16 = 0x100C;
+    pub const LF_VFTPATH: u16 = 0x100D;
+    pub const LF_PRECOMP_ST: u16 = 0x100E;
+    pub const LF_OEM: u16 = 0x100F;
+    pub const LF_ALIAS_ST: u16 = 0x1010;
+    pub const LF_OEM2: u16 = 0x1011;
+    pub const LF_SKIP: u16 = 0x1200;
+    pub const LF_DEFARG_ST: u16 = 0x1202;
+    pub const LF_DERIVED: u16 = 0x1204;
+    pub const LF_DIMCONU: u16 = 0x1207;
+    pub const LF_DIMCONLU: u16 = 0x1208;
+    pub const LF_DIMVARU: u16 = 0x1209;
+    pub const LF_DIMVARLU: u16 = 0x120A;
+    pub const LF_DIMARRAY: u16 = 0x1508;
+    pub const LF_ALIAS: u16 = 0x150A;
+    pub const LF_DEFARG: u16 = 0x150B;
+    pub const LF_STRIDED_ARRAY: u16 = 0x1516;
+    pub const LF_HLSL: u16 = 0x1517;
+    pub const LF_MODIFIER_EX: u16 = 0x1518;
+    pub const LF_VECTOR: u16 = 0x151B;
+    pub const LF_MATRIX: u16 = 0x151C;
+
+    // Field-list members besides those above.
+    pub const LF_FRIENDCLS: u16 = 0x140A;
+    pub const LF_VFUNCOFF: u16 = 0x140C;
+    pub const LF_FRIENDFCN: u16 = 0x150C;
+    pub const LF_NESTTYPEEX: u16 = 0x1512;
+    pub const LF_MEMBERMODIFY: u16 = 0x1513;
+    pub const LF_MANAGED: u16 = 0x1514;
+    // The same members with length-prefixed names (`*_ST`).
+    pub const LF_ENUMERATE_ST: u16 = 0x0403;
+    pub const LF_FRIENDFCN_ST: u16 = 0x1403;
+    pub const LF_MEMBER_ST: u16 = 0x1405;
+    pub const LF_STMEMBER_ST: u16 = 0x1406;
+    pub const LF_METHOD_ST: u16 = 0x1407;
+    pub const LF_NESTTYPE_ST: u16 = 0x1408;
+    pub const LF_ONEMETHOD_ST: u16 = 0x140B;
+    pub const LF_NESTTYPEEX_ST: u16 = 0x140D;
+    pub const LF_MEMBERMODIFY_ST: u16 = 0x140E;
+    pub const LF_MANAGED_ST: u16 = 0x140F;
+
+    // The first and last of runs of kinds from before 32-bit type indices
+    // (`*_16t`), whose indices are 16 bits wide.
+    pub const LF_MODIFIER_16T: u16 = 0x0001;
+    pub const LF_MFUNCTION_16T: u16 = 0x0009;
+    pub const LF_COBOL0_16T: u16 = 0x000B;
+    pub const LF_BARRAY_16T: u16 = 0x000D;
+    pub const LF_DIMARRAY_16T: u16 = 0x0011;
+    pub const LF_PRECOMP_16T: u16 = 0x0013;
+    pub const LF_OEM_16T: u16 = 0x0015;
+    pub const LF_SKIP_16T: u16 = 0x0200;
+    pub const LF_DIMVARLU_16T: u16 = 0x020B;
+    // And of field-list members.
+    pub const LF_BCLASS_16T: u16 = 0x0400;
+    pub const LF_IVBCLASS_16T: u16 = 0x0402;
+    pub const LF_FRIENDFCN_16T: u16 = 0x0404;
+    pub const LF_VFUNCOFF_16T: u16 = 0x040D;
+
     /// A short name for a leaf kind.
     pub fn name(kind: u16) -> &'static str {
         match kind {
@@ -438,11 +516,14 @@ impl Udt<'_> {
     }
 }
 
+/// The bytes of a GUID.
+const GUID_SIZE: usize = 16;
+
 /// The PDB an `LF_TYPESERVER2` record names (a `/Zi` object's
 /// `.debug$T`): its GUID, its age, and its path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TypeServer<'a> {
-    pub guid: [u8; 16],
+    pub guid: [u8; GUID_SIZE],
     pub age: u32,
     /// The path, up to its NUL.
     pub name: &'a [u8],
@@ -456,9 +537,10 @@ impl<'a> TypeRecord<'a> {
         if self.kind != leaf::LF_TYPESERVER2 {
             return None;
         }
-        let guid = self.data.get(..16)?.try_into().ok()?;
-        let age = u32::from_le_bytes(self.data.get(16..20)?.try_into().ok()?);
-        let rest = &self.data[20..];
+        let mut r = self.reader();
+        let guid = r.bytes(GUID_SIZE).ok()?.try_into().ok()?;
+        let age = r.u32_le().ok()?;
+        let rest = r.remaining();
         let name = &rest[..rest.iter().position(|&b| b == 0).unwrap_or(rest.len())];
         Some(TypeServer { guid, age, name })
     }

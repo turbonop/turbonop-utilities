@@ -12,6 +12,18 @@
 //! which of the two it names ([`Ref::id`]).
 
 use crate::types::field_attr::introduces_virtual;
+use crate::types::leaf::{
+    LF_ALIAS, LF_ALIAS_ST, LF_ARRAY_ST, LF_BARRAY, LF_BARRAY_16T, LF_BCLASS_16T, LF_CLASS_ST,
+    LF_COBOL0, LF_COBOL0_16T, LF_COBOL1, LF_DEFARG, LF_DEFARG_ST, LF_DERIVED, LF_DIMARRAY,
+    LF_DIMARRAY_16T, LF_DIMARRAY_ST, LF_DIMCONLU, LF_DIMCONU, LF_DIMVARLU, LF_DIMVARLU_16T,
+    LF_DIMVARU, LF_ENUM_ST, LF_ENUMERATE_ST, LF_FRIENDCLS, LF_FRIENDFCN, LF_FRIENDFCN_16T,
+    LF_FRIENDFCN_ST, LF_HLSL, LF_IVBCLASS_16T, LF_MANAGED, LF_MANAGED_ST, LF_MATRIX, LF_MEMBER_ST,
+    LF_MEMBERMODIFY, LF_MEMBERMODIFY_ST, LF_METHOD_ST, LF_MFUNCTION_16T, LF_MODIFIER_16T,
+    LF_MODIFIER_EX, LF_NESTTYPE_ST, LF_NESTTYPEEX, LF_NESTTYPEEX_ST, LF_NOTTRAN, LF_NULL, LF_OEM,
+    LF_OEM_16T, LF_OEM2, LF_ONEMETHOD_ST, LF_PRECOMP_16T, LF_PRECOMP_ST, LF_REFSYM, LF_SKIP,
+    LF_SKIP_16T, LF_STMEMBER_ST, LF_STRIDED_ARRAY, LF_STRUCTURE_ST, LF_TYPESERVER_ST, LF_UNION_ST,
+    LF_VECTOR, LF_VFTPATH, LF_VFUNCOFF, LF_VFUNCOFF_16T,
+};
 use crate::types::{leaf, read_numeric};
 use turbonop_core::Reader;
 
@@ -102,7 +114,7 @@ pub fn refs(kind: u16, body: &[u8], refs: &mut Vec<Ref>) -> Result<(), RefError>
         | leaf::LF_PRECOMP
         | LF_PRECOMP_ST
         | leaf::LF_TYPESERVER2
-        | LF_TYPESERVER
+        | leaf::LF_TYPESERVER
         | LF_TYPESERVER_ST
         | LF_SKIP
         | LF_NULL
@@ -254,9 +266,12 @@ pub fn refs(kind: u16, body: &[u8], refs: &mut Vec<Ref>) -> Result<(), RefError>
         leaf::LF_UDT_MOD_SRC_LINE => out.at(0, 1, false),
 
         // Before 32-bit type indices.
-        0x0001..=0x0009 | 0x000B | 0x000D | 0x0011..=0x0013 | 0x0015 | 0x0200..=0x020B => {
-            Err(RefError::Legacy(kind))
-        }
+        LF_MODIFIER_16T..=LF_MFUNCTION_16T
+        | LF_COBOL0_16T
+        | LF_BARRAY_16T
+        | LF_DIMARRAY_16T..=LF_PRECOMP_16T
+        | LF_OEM_16T
+        | LF_SKIP_16T..=LF_DIMVARLU_16T => Err(RefError::Legacy(kind)),
 
         _ => Err(RefError::Unknown(kind)),
     }
@@ -281,61 +296,8 @@ fn ref_sym(body: &[u8], out: &mut Out<'_>) -> Result<(), RefError> {
     Ok(())
 }
 
-// Kinds the `leaf` module doesn't name (cvinfo.h's values).
-const LF_SKIP: u16 = 0x1200;
-const LF_TYPESERVER: u16 = 0x1501;
-const LF_TYPESERVER_ST: u16 = 0x0016;
-const LF_NULL: u16 = 0x000F;
-const LF_NOTTRAN: u16 = 0x0010;
-const LF_COBOL1: u16 = 0x000C;
-const LF_REFSYM: u16 = 0x020C;
-const LF_ARRAY_ST: u16 = 0x1003;
-const LF_CLASS_ST: u16 = 0x1004;
-const LF_STRUCTURE_ST: u16 = 0x1005;
-const LF_UNION_ST: u16 = 0x1006;
-const LF_ENUM_ST: u16 = 0x1007;
-const LF_COBOL0: u16 = 0x100A;
-const LF_BARRAY: u16 = 0x100B;
-const LF_DIMARRAY_ST: u16 = 0x100C;
-const LF_VFTPATH: u16 = 0x100D;
-const LF_PRECOMP_ST: u16 = 0x100E;
-const LF_ALIAS_ST: u16 = 0x1010;
-const LF_OEM2: u16 = 0x1011;
-const LF_DEFARG_ST: u16 = 0x1202;
-const LF_DERIVED: u16 = 0x1204;
-const LF_DIMCONU: u16 = 0x1207;
-const LF_DIMCONLU: u16 = 0x1208;
-const LF_DIMVARU: u16 = 0x1209;
-const LF_DIMVARLU: u16 = 0x120A;
-const LF_DIMARRAY: u16 = 0x1508;
-const LF_DEFARG: u16 = 0x150B;
-const LF_ALIAS: u16 = 0x150A;
-const LF_OEM: u16 = 0x100F;
-const LF_STRIDED_ARRAY: u16 = 0x1516;
-const LF_HLSL: u16 = 0x1517;
-const LF_MODIFIER_EX: u16 = 0x1518;
-const LF_VECTOR: u16 = 0x151B;
-const LF_MATRIX: u16 = 0x151C;
-
-// Field-list members. (LF_FRIENDCLS is 0x140A, as cvinfo.h and LLVM have
-// it; 0x140B is LF_ONEMETHOD_ST.)
-const LF_FRIENDCLS: u16 = 0x140A;
-const LF_VFUNCOFF: u16 = 0x140C;
-const LF_FRIENDFCN: u16 = 0x150C;
-const LF_NESTTYPEEX: u16 = 0x1512;
-const LF_MEMBERMODIFY: u16 = 0x1513;
-const LF_MANAGED: u16 = 0x1514;
-// The same members with length-prefixed names (`*_ST`).
-const LF_ENUMERATE_ST: u16 = 0x0403;
-const LF_FRIENDFCN_ST: u16 = 0x1403;
-const LF_MEMBER_ST: u16 = 0x1405;
-const LF_STMEMBER_ST: u16 = 0x1406;
-const LF_METHOD_ST: u16 = 0x1407;
-const LF_NESTTYPE_ST: u16 = 0x1408;
-const LF_ONEMETHOD_ST: u16 = 0x140B;
-const LF_NESTTYPEEX_ST: u16 = 0x140D;
-const LF_MEMBERMODIFY_ST: u16 = 0x140E;
-const LF_MANAGED_ST: u16 = 0x140F;
+/// An `LF_PADn` byte's `n`: its low four bits.
+const PAD_LENGTH_MASK: u8 = 0x0F;
 
 /// Skips a member's name: length-prefixed for the `*_ST` members, else
 /// zero-terminated.
@@ -371,7 +333,7 @@ fn field_list(body: &[u8], out: &mut Out<'_>) -> Result<(), RefError> {
         if let Some(&b) = r.remaining().first()
             && b > leaf::LF_PAD0 as u8
         {
-            r.skip(usize::from(b & 0x0F).max(1))
+            r.skip(usize::from(b & PAD_LENGTH_MASK).max(1))
                 .map_err(|_| malformed(leaf::LF_FIELDLIST))?;
             continue;
         }
@@ -459,7 +421,9 @@ fn field_list(body: &[u8], out: &mut Out<'_>) -> Result<(), RefError> {
                 skip_name(&mut r, member).map_err(m)?;
             }
             // Members before 32-bit type indices.
-            0x0400..=0x0402 | 0x0404..=0x040D => return Err(RefError::Legacy(member)),
+            LF_BCLASS_16T..=LF_IVBCLASS_16T | LF_FRIENDFCN_16T..=LF_VFUNCOFF_16T => {
+                return Err(RefError::Legacy(member));
+            }
             _ => return Err(RefError::Unknown(member)),
         }
         debug_assert!(r.position() > start);

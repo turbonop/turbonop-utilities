@@ -1464,9 +1464,6 @@ same but for the PDB's GUID, age, and name.
     lists a target in its kept `.text`: link.exe's image has no EH
     continuation table (its `.reloc`'s empty block all the same),
     turbonop-link's has one.
-  - The map of a `/DEBUG` delay-loading program: link.exe's empty
-    `.edata` group sits 2 bytes before the end of `.didat$7`'s room
-    (0x...ea where turbonop-link has 0x...ec); the image is the same.
   - A map without `/Brepro` prints its time stamp's time in UTC; link.exe's
     in local time.
   - Rust: `aarch64-pc-windows-msvc` links of this repository's crates,

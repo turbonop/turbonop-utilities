@@ -1,0 +1,157 @@
+ delay-map
+
+ Timestamp is a4ad015e (reproducible build file hash)
+
+ Preferred load address is 00400000
+
+ Start         Length     Name                   Class
+ 0001:00000000 00000263H .text$mn                CODE
+ 0002:00000000 00000010H .idata$5                DATA
+ 0002:00000010 00000000H .gfids$y                DATA
+ 0002:00000010 0000018cH .rdata                  DATA
+ 0002:0000019c 00000018H .rdata$T                DATA
+ 0002:000001b4 00000018H .rdata$voltmd           DATA
+ 0002:000001cc 00000260H .rdata$zzzdbg           DATA
+ 0002:0000042c 00000004H .tls                    DATA
+ 0002:00000430 00000004H .tls$                   DATA
+ 0002:00000434 00000004H .tls$ZZZ                DATA
+ 0002:00000438 00000020H .didat$2                DATA
+ 0002:00000458 00000020H .didat$3                DATA
+ 0002:00000478 0000000cH .didat$4                DATA
+ 0002:00000484 0000000cH .didat$6                DATA
+ 0002:00000490 00000110H .didat$7                DATA
+ 0002:0000059d 00000000H .edata                  DATA
+ 0002:000005a0 00000014H .idata$2                DATA
+ 0002:000005b4 00000014H .idata$3                DATA
+ 0002:000005c8 00000010H .idata$4                DATA
+ 0002:000005d8 00000024H .idata$6                DATA
+ 0003:00000000 00000028H .data                   DATA
+ 0003:00000028 00000010H .didat$5                DATA
+ 0003:00000038 000004bcH .bss                    DATA
+ 0004:00000000 00000004H .CRT$XIA                DATA
+ 0004:00000004 00000004H .CRT$XIC                DATA
+ 0004:00000008 00000004H .CRT$XIZ                DATA
+ 0004:0000000c 00000004H .CRT$XLA                DATA
+ 0004:00000010 00000004H .CRT$XLZ                DATA
+
+  Address         Publics by Value              Rva+Base       Lib:Object
+
+ 0000:00000000       ___AbsoluteZero            00000000     <absolute>
+ 0000:00000000       ___arm64x_extra_rfe_table  00000000     <absolute>
+ 0000:00000000       ___arm64x_extra_rfe_table_size 00000000     <absolute>
+ 0000:00000000       ___arm64x_native_entrypoint 00000000     <absolute>
+ 0000:00000000       ___arm64x_redirection_metadata 00000000     <absolute>
+ 0000:00000000       ___arm64x_redirection_metadata_count 00000000     <absolute>
+ 0000:00000000       ___dynamic_value_reloc_table 00000000     <absolute>
+ 0000:00000000       ___enclave_config          00000000     <absolute>
+ 0000:00000000       ___guard_check_icall_a64n_fptr 00000000     <absolute>
+ 0000:00000000       ___guard_eh_cont_count     00000000     <absolute>
+ 0000:00000000       ___guard_eh_cont_table     00000000     <absolute>
+ 0000:00000000       ___guard_fids_count        00000000     <absolute>
+ 0000:00000000       ___guard_fids_table        00000000     <absolute>
+ 0000:00000000       ___guard_iat_count         00000000     <absolute>
+ 0000:00000000       ___guard_iat_table         00000000     <absolute>
+ 0000:00000000       ___guard_longjmp_count     00000000     <absolute>
+ 0000:00000000       ___guard_longjmp_table     00000000     <absolute>
+ 0000:00000000       ___hybrid_auxiliary_delayload_iat 00000000     <absolute>
+ 0000:00000000       ___hybrid_auxiliary_delayload_iat_copy 00000000     <absolute>
+ 0000:00000000       ___hybrid_auxiliary_iat    00000000     <absolute>
+ 0000:00000000       ___hybrid_auxiliary_iat_copy 00000000     <absolute>
+ 0000:00000000       ___hybrid_code_map         00000000     <absolute>
+ 0000:00000000       ___hybrid_code_map_count   00000000     <absolute>
+ 0000:00000000       ___hybrid_image_info_bitfield 00000000     <absolute>
+ 0000:00000000       ___safe_se_handler_count   00000000     <absolute>
+ 0000:00000000       ___safe_se_handler_table   00000000     <absolute>
+ 0000:00000000       ___x64_code_ranges_to_entry_points 00000000     <absolute>
+ 0000:00000000       ___x64_code_ranges_to_entry_points_count 00000000     <absolute>
+ 0000:0000002c       __tls_array                0000002c     <absolute>
+ 0000:00000100       ___guard_flags             00000100     <absolute>
+ 0001:0000000c       ?same_one@@YAHH@Z          0040100c f   main.obj
+ 0001:00000020       ?same_two@@YAHH@Z          00401020 f   main.obj
+ 0001:00000034       ??0?$Square@$02@@QAE@XZ    00401034 f i main.obj
+ 0001:0000003d       ??0?$Square@$04@@QAE@XZ    0040103d f i main.obj
+ 0001:00000046       ??0Shape@@QAE@XZ           00401046 f i main.obj
+ 0001:0000004f       ?area@?$Square@$02@@UBEHXZ 0040104f f i main.obj
+ 0001:00000053       ?area@?$Square@$04@@UBEHXZ 00401053 f i main.obj
+ 0001:00000057       ?shared_count@@YAHH@Z      00401057 f i main.obj
+ 0001:00000066       ?sides@Shape@@UBEHXZ       00401066 f i main.obj
+ 0001:0000006a       ?unused@@YAHH@Z            0040106a f   main.obj
+ 0001:00000085       _entry                     00401085 f   main.obj
+ 0001:000001d1       ___delayLoadHelper2@8      004011d1 f   late.obj
+ 0001:000001d6       _more                      004011d6 f   late.obj
+ 0001:000001f6       __purecall                 004011f6 f   support.obj
+ 0001:000001f9       _from_library              004011f9 f   library:library1.obj
+ 0001:00000208       _library_next              00401208 f   library:library2.obj
+ 0001:00000226       _host_add                  00401226 f   host:host.dll
+ 0001:0000022c       _host_say                  0040122c f   host:host.dll
+ 0001:00000232       __imp_load__late_once      00401232 f   late:late.dll
+ 0001:0000023c       _late_once                 0040123c f   late:late.dll
+ 0001:00000242       __tailMerge_late_dll       00401242     late:late.dll
+ 0001:00000253       __imp_load__late_twice     00401253 f   late:late.dll
+ 0001:0000025d       _late_twice                0040125d f   late:late.dll
+ 0002:00000000       __imp__host_say            00402000     host:host.dll
+ 0002:00000004       __imp__host_level          00402004     host:host.dll
+ 0002:00000008       __imp__host_add            00402008     host:host.dll
+ 0002:0000000c       \177host_NULL_THUNK_DATA   0040200c     host:host.dll
+ 0002:00000010       ?chosen@@3QBHB             00402010     main.obj
+ 0002:00000020       ??_C@_03OHDNLOHO@one@      00402020     main.obj
+ 0002:00000024       ??_C@_03IJDNBOJF@two@      00402024     main.obj
+ 0002:00000028       ??_C@_05OAGMNDDJ@three@    00402028     main.obj
+ 0002:00000030       ??_7Shape@@6B@             00402030     main.obj
+ 0002:00000048       ??_7?$Square@$02@@6B@      00402048     main.obj
+ 0002:00000050       ??_7?$Square@$04@@6B@      00402050     main.obj
+ 0002:00000058       ___guard_check_icall_fptr  00402058     support.obj
+ 0002:0000005c       ___guard_dispatch_icall_fptr 0040205c     support.obj
+ 0002:00000060       __load_config_used         00402060     support.obj
+ 0002:00000120       __sz_late_dll              00402120     late:late.dll
+ 0002:0000019c       __tls_used                 0040219c     support.obj
+ 0002:000001b4       ___volatile_metadata       004021b4     <linker-defined>
+ 0002:0000042c       __tls_start                0040242c     support.obj
+ 0002:00000430       ?per_thread@@3HA           00402430     main.obj
+ 0002:00000434       __tls_end                  00402434     support.obj
+ 0002:00000438       __DELAY_IMPORT_DESCRIPTOR_late_dll 00402438     late:late.dll
+ 0002:00000458       __NULL_DELAY_IMPORT_DESCRIPTOR 00402458     late:late.dll
+ 0002:00000480       \177late_NULL_THUNK_DATA_DLN 00402480     late:late.dll
+ 0002:00000494       \177late_NULL_THUNK_DATA_DLB 00402494     late:late.dll
+ 0002:000005a0       __IMPORT_DESCRIPTOR_host   004025a0     host:host.dll
+ 0002:000005b4       __NULL_IMPORT_DESCRIPTOR   004025b4     host:host.dll
+ 0003:00000000       ?counted@@3HA              00403000     main.obj
+ 0003:0000000c       ___security_cookie         0040300c     support.obj
+ 0003:00000010       __fltused                  00403010     support.obj
+ 0003:00000014       ?library_data@@3PAHA       00403014     library:library2.obj
+ 0003:00000028       __imp__late_twice          00403028     late:late.dll
+ 0003:0000002c       __imp__late_once           0040302c     late:late.dll
+ 0003:00000030       \177late_NULL_THUNK_DATA_DLA 00403030     late:late.dll
+ 0003:00000038       ?cleared@@3PAHA            00403038     main.obj
+ 0003:000004e8       ?calls@?1??shared_count@@YAHH@Z@4HA 004034e8     main.obj
+ 0003:000004ec       __hmod__late_dll           004034ec     late:late.dll
+ 0003:000004f0       __tls_index                004034f0     <common>
+ 0004:00000000       _first_initializer         00404000     main.obj
+ 0004:00000004       _begin_initializer         00404004     main.obj
+ 0004:00000008       _last_initializer          00404008     main.obj
+ 0004:0000000c       _callbacks_start           0040400c     support.obj
+ 0004:00000010       _callbacks_end             00404010     support.obj
+
+ entry point at        0001:00000085
+
+ Static symbols
+
+ 0002:ffffe000       __guard_fids__             00400000     main.obj
+ 0002:ffffe000       __guard_fids__             00400000     main.obj
+ 0002:ffffe000       __guard_fids__             00400000     main.obj
+ 0002:ffffe000       __guard_fids__             00400000     main.obj
+ 0002:ffffe000       __guard_fids__             00400000     support.obj
+ 0000:ffffa000       .debug$S                   00400000     host:host.dll
+ 0000:ffffa000       .debug$S                   00400000     host:host.dll
+ 0000:ffffa000       .debug$S                   00400000     host:host.dll
+ 0000:ffffa000       .debug$S                   00400000     late:late.dll
+ 0000:ffffa000       .debug$S                   00400000     late:late.dll
+ 0002:ffffe004       __guard_fids__             00400004     main.obj
+ 0002:ffffe004       __guard_fids__             00400004     support.obj
+ 0002:ffffe008       __guard_fids__             00400008     main.obj
+ 0001:00000000       ?begin@@YAHXZ              00401000 f   main.obj
+ 0001:000001f3       _nothing                   004011f3 f   support.obj
+ 0002:00000038       ?names@@3QBQBDB            00402038     main.obj
+ 0002:000005f2       .idata$6                   004025f2     host:host.dll
+ 0003:00000004       ?chosen_one@@3R6AHH@ZA     00403004     main.obj
+ 0003:00000008       ?chosen_two@@3R6AHH@ZA     00403008     main.obj

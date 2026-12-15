@@ -35,27 +35,31 @@ pub enum Stamp {
 /// The time stamp `lib.exe /Brepro` gives `member`, whose own stamp is the
 /// four bytes at `at` (4 in a COFF object, 8 in an import object): the
 /// first four bytes of the SHA-256 of the member with those bytes
-/// `0xFFFFFFFF`, little-endian, with the top two bits set.
-pub fn brepro_stamp(member: &[u8], at: usize) -> u32 {
+/// `0xFFFFFFFF`, little-endian, with the top two bits set. `None` for a
+/// member too short to hold a stamp there.
+pub fn brepro_stamp(member: &[u8], at: usize) -> Option<u32> {
+    let (before, after) = (member.get(..at)?, member.get(at.checked_add(4)?..)?);
     let mut h = Sha256::new();
-    h.update(&member[..at]);
+    h.update(before);
     h.update([0xFF; 4]);
-    h.update(&member[at + 4..]);
+    h.update(after);
     let d = h.finalize();
-    u32::from_le_bytes([d[0], d[1], d[2], d[3]]) | 0xC000_0000
+    Some(u32::from_le_bytes([d[0], d[1], d[2], d[3]]) | 0xC000_0000)
 }
 
 /// Sets the time stamp at `at` in `member` to `stamp` (none in a member
 /// too short to hold one: one a writer refused, which is empty).
 pub fn set_stamp(member: &mut [u8], at: usize, stamp: Stamp) {
-    if member.len() < at + 4 {
-        return;
-    }
-    let v = match stamp {
+    let value = match stamp {
         Stamp::Time(t) => t,
-        Stamp::Brepro => brepro_stamp(member, at),
+        Stamp::Brepro => match brepro_stamp(member, at) {
+            Some(v) => v,
+            None => return,
+        },
     };
-    member[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    if let Some(field) = at.checked_add(4).and_then(|end| member.get_mut(at..end)) {
+        field.copy_from_slice(&value.to_le_bytes());
+    }
 }
 
 /// `IMAGE_SCN_*` of the sections.

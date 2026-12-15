@@ -78,6 +78,17 @@ fn the_fixtures_descriptors() {
     assert!(checked >= 120, "{checked}");
 }
 
+/// A member too short for its stamp has none (its slicing panicked).
+#[test]
+fn brepro_stamp_of_a_short_member() {
+    assert_eq!(brepro_stamp(&[1, 2, 3], 2), None);
+    assert_eq!(brepro_stamp(&[], usize::MAX), None);
+    let mut member = [7u8; 6];
+    set_stamp(&mut member, 4, Stamp::Brepro);
+    set_stamp(&mut member, usize::MAX, Stamp::Time(1));
+    assert_eq!(member, [7; 6]);
+}
+
 #[test]
 fn brepro_stamps_of_import_objects() {
     let mut checked = 0;
@@ -88,7 +99,7 @@ fn brepro_stamps_of_import_objects() {
         let ar = Archive::parse(&data).unwrap();
         for m in ar.files().skip(3) {
             let ts = u32::from_le_bytes(m.data[8..12].try_into().unwrap());
-            assert_eq!(brepro_stamp(m.data, 8), ts, "{file}");
+            assert_eq!(brepro_stamp(m.data, 8), Some(ts), "{file}");
             checked += 1;
         }
     }

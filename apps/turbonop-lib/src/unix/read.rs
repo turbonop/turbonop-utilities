@@ -59,28 +59,36 @@ pub struct Archive {
 }
 
 impl Archive {
+    /// Where a member's data is in the archive (nowhere for a thin one's;
+    /// cut short where the archive is).
+    fn data_range(&self, m: &Member) -> std::ops::Range<usize> {
+        if self.thin {
+            return 0..0;
+        }
+        let len = self.map.as_slice().len();
+        let start = usize::try_from(m.data_offset)
+            .unwrap_or(usize::MAX)
+            .min(len);
+        let end = usize::try_from(m.data_offset.saturating_add(m.size))
+            .unwrap_or(usize::MAX)
+            .min(len);
+        start..end
+    }
+
     /// A member's data in the archive (none for a thin one's; cut short
     /// where the archive is).
     pub fn data(&self, m: &Member) -> &[u8] {
-        if self.thin {
-            return &[];
-        }
-        let d = self.map.as_slice();
-        let s = usize::try_from(m.data_offset)
-            .unwrap_or(usize::MAX)
-            .min(d.len());
-        let e = usize::try_from(m.data_offset.saturating_add(m.size))
-            .unwrap_or(usize::MAX)
-            .min(d.len());
-        &d[s..e]
+        self.map
+            .as_slice()
+            .get(self.data_range(m))
+            .unwrap_or_default()
     }
 
     /// Where a member's data starts in the archive, and its length (as
-    /// [`Archive::data`] gives it).
+    /// [`Archive::data`] gives it; 0 and 0 for none).
     pub fn range(&self, m: &Member) -> (usize, usize) {
-        let d = self.data(m);
-        let at = d.as_ptr() as usize - self.map.as_slice().as_ptr() as usize;
-        (if d.is_empty() { 0 } else { at }, d.len())
+        let r = self.data_range(m);
+        (if r.is_empty() { 0 } else { r.start }, r.len())
     }
 }
 
@@ -711,6 +719,18 @@ mod tests {
         assert_eq!(names(&a), ["name\0\0\0\0data"]);
         let a = gnu(archive(&bsd_named("4294967290"))).unwrap();
         assert_eq!(names(&a), ["name"]);
+    }
+
+    /// A thin archive's member has no data in the archive: its range is
+    /// empty, not an overflow.
+    #[test]
+    fn thin_member_range() {
+        let mut d = THIN_MAGIC.to_vec();
+        d.extend_from_slice(&header("a.o/", 3));
+        let a = gnu(archive(&d)).unwrap();
+        assert_eq!(names(&a), ["a.o"]);
+        assert_eq!(a.range(&a.members[0]), (0, 0));
+        assert!(a.data(&a.members[0]).is_empty());
     }
 
     /// A BSD name's length that puts the member's data past the end of a

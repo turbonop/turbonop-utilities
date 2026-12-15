@@ -10,12 +10,12 @@ use crate::ilk::{Ilk, kind};
 use crate::incremental::{self, GsiState, Hashes, PdbKey, References, SymbolPlace};
 use crate::index::{ChunkId, FileId, GlobalId, List, Place};
 use crate::layout::Layout;
-use crate::output::Held;
+use crate::output::{Held, HeldFile};
 use crate::pdb::BuiltPdb;
 use crate::pdb::types::TypeWork;
 use crate::resolve::Resolved;
-use crate::write::Image;
-use std::path::Path;
+use crate::write::{Image, MapBody};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -56,7 +56,10 @@ pub(super) struct Made {
     /// In the incremental layout, the state for the next link.
     pub state: Option<MadeState>,
     /// The map's, if there is to be one, but for its header.
-    pub map_body: Option<Vec<u8>>,
+    pub map_body: Option<MapBody>,
+    /// The map written (but for its header) to its temporary, if it could
+    /// be.
+    pub map_file: Option<HeldFile>,
     /// An object whose `.pdata` entries are out of order: LNK1223.
     pub unordered: Option<FileId>,
 }
@@ -196,14 +199,8 @@ impl Making<'_> {
             // the objects' function tables are in order; the image; the state
             // for the next link (written last, once they are); and the PDB,
             // once its types are done.
-            let ((map_body, unordered), ((made_image, state), pdb)) = turbonop_par::join(
-                || {
-                    let wanted = resolved.config.map.is_some();
-                    turbonop_par::join(
-                        || wanted.then(|| image.map_body(path)),
-                        || image.unordered_function_table(),
-                    )
-                },
+            let ((map, unordered), ((made_image, state), pdb)) = turbonop_par::join(
+                || turbonop_par::join(|| self.map(&image), || image.unordered_function_table()),
                 || {
                     turbonop_par::join(
                         || {
@@ -225,15 +222,33 @@ impl Making<'_> {
                     )
                 },
             );
+            let (map_body, map_file) = match map {
+                Some((body, file)) => (Some(body), file),
+                None => (None, None),
+            };
             Ok(Made {
                 layout,
                 image: made_image,
                 pdb,
                 state,
                 map_body,
+                map_file,
                 unordered,
             })
         })
+    }
+
+    /// The map's body, if there is to be a map, and the map written but for
+    /// its header (which waits for the image's time stamp) to its
+    /// temporary, if it could be.
+    fn map(&self, image: &Image<'_>) -> Option<(MapBody, Option<HeldFile>)> {
+        let config = &self.resolved.config;
+        let map_path = map_path(config, self.path)?;
+        let body = image.map_body(self.path);
+        let started = Instant::now();
+        let held = HeldFile::write(&map_path, image.map_header_len(self.path), body.parts());
+        self.timed("turbonop-link:   map written (but its header)", started);
+        Some((body, held.ok()))
     }
 
     /// The image's bytes, and if nothing is wrong with them, written to its
@@ -393,4 +408,11 @@ fn pdb_page_size(path: &Path) -> Option<u32> {
         .read_exact(&mut header)
         .ok()?;
     turbonop_core::u32_le_at(&header, 32)
+}
+
+/// Where the map goes (`/MAP`'s file, else the image's name, `path`, as a
+/// `.map`), if there is to be one.
+pub(super) fn map_path(config: &crate::config::Config, path: &Path) -> Option<PathBuf> {
+    let map = config.map.as_ref()?;
+    Some(map.clone().unwrap_or_else(|| path.with_extension("map")))
 }

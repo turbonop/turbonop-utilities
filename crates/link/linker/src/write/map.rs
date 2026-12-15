@@ -17,7 +17,7 @@ use super::Image;
 use crate::address::Rva;
 use crate::image_headers::{ImageHeaders, u32_at};
 use crate::object::scn;
-use entry::{sort, write_entries};
+use entry::{Ordered, write_entries};
 use places::Map;
 use std::path::Path;
 
@@ -37,12 +37,50 @@ impl Text {
     }
 }
 
+/// A map's text after its header ([`Image::map_body`]), in parts (its
+/// lines formatted on every core, each part on one), in order: never
+/// copied into one.
+#[derive(Default)]
+pub struct MapBody(Vec<Vec<u8>>);
+
+impl MapBody {
+    /// Adds a line.
+    fn line(&mut self, line: impl AsRef<[u8]>) {
+        if self.0.last().is_none() {
+            self.0.push(Vec::new());
+        }
+        if let Some(last) = self.0.last_mut() {
+            last.extend_from_slice(line.as_ref());
+            last.extend_from_slice(b"\r\n");
+        }
+    }
+
+    /// Adds `parts`, each whole lines; the lines after them in a part of
+    /// their own.
+    fn extend(&mut self, parts: Vec<Vec<u8>>) {
+        self.0.extend(parts);
+        self.0.push(Vec::new());
+    }
+
+    /// Its parts, in order.
+    pub fn parts(&self) -> &[Vec<u8>] {
+        &self.0
+    }
+
+    /// How many bytes it is.
+    pub fn len(&self) -> usize {
+        self.0.iter().map(Vec::len).sum()
+    }
+}
+
 impl Image<'_> {
     /// The map of the image named `path`, its time stamp `stamp` (for one
     /// made before the image is written: `/PDBINJECT:MAPFILE`'s).
     pub fn map_stamped(&self, stamp: u32, path: &Path) -> Vec<u8> {
         let mut out = self.map_header_stamped(stamp, path);
-        out.extend_from_slice(&self.map_body(path));
+        for part in self.map_body(path).parts() {
+            out.extend_from_slice(part);
+        }
         out
     }
 
@@ -54,6 +92,12 @@ impl Image<'_> {
             .and_then(|headers| u32_at(bytes, headers.time_stamp()))
             .unwrap_or(0);
         self.map_header_stamped(stamp, path)
+    }
+
+    /// How long the map's header is ([`Image::map_header`]'s, whatever
+    /// the image's time stamp).
+    pub fn map_header_len(&self, path: &Path) -> usize {
+        self.map_header_stamped(0, path).len()
     }
 
     /// [`Image::map_header`] for the time stamp `stamp`.
@@ -75,7 +119,7 @@ impl Image<'_> {
 
     /// The map after its header: everything the layout says (made while
     /// the image and the PDB are written).
-    pub fn map_body(&self, path: &Path) -> Vec<u8> {
+    pub fn map_body(&self, path: &Path) -> MapBody {
         let config = &self.r.config;
         let wide = config.target_machine().is_64();
         // (With /TIME+, each step's time.)
@@ -90,7 +134,7 @@ impl Image<'_> {
             lap_at = std::time::Instant::now();
         };
         let map = Map::new(self);
-        let mut out = Text::default();
+        let mut out = MapBody::default();
         out.line("");
         // (A 32-bit image's in 8 digits.)
         let width = if wide { 16 } else { 8 };
@@ -99,9 +143,9 @@ impl Image<'_> {
         map.write_groups(&mut out);
         lap("groups");
 
-        let mut publics = map.publics();
+        let publics = map.publics();
         lap("publics");
-        sort(&mut publics);
+        let publics = Ordered::publics(publics);
         lap("publics sorted");
         out.line("");
         out.line(if wide {
@@ -110,7 +154,7 @@ impl Image<'_> {
             "  Address         Publics by Value              Rva+Base       Lib:Object"
         });
         out.line("");
-        write_entries(&mut out.0, &publics, wide);
+        out.extend(write_entries(&publics, wide));
         lap("publics written");
 
         let entry = self.r.entry.and_then(|g| self.rva_of(g));
@@ -123,18 +167,18 @@ impl Image<'_> {
         lap("statics");
         out.line(" Static symbols");
         out.line("");
-        write_entries(&mut out.0, &statics, wide);
+        out.extend(write_entries(&statics, wide));
         lap("statics written");
         if config.map_exports {
             map.write_exports(&mut out);
         }
-        out.0
+        out
     }
 }
 
 impl Map<'_> {
     /// The groups of each section, empty ones too.
-    fn write_groups(&self, out: &mut Text) {
+    fn write_groups(&self, out: &mut MapBody) {
         let l = self.l;
         out.line(" Start         Length     Name                   Class");
         let listed = l.sections.iter().enumerate();
@@ -200,7 +244,7 @@ impl Map<'_> {
     }
 
     /// The exports (`/MAPINFO:EXPORTS`).
-    fn write_exports(&self, out: &mut Text) {
+    fn write_exports(&self, out: &mut MapBody) {
         let Some(t) = &self.l.exports else {
             return;
         };

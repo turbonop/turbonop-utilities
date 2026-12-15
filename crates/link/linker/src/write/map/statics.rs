@@ -1,7 +1,7 @@
 //! The statics: the objects' static symbols, and what link.exe lists as
 //! such of its own.
 
-use super::entry::Entry;
+use super::entry::{Entry, Ordered, order_by};
 use super::places::{Map, origin};
 use crate::address::Rva;
 use crate::config::Debug;
@@ -9,6 +9,7 @@ use crate::index::{FileId, SectionId, SymbolId};
 use crate::layout::ChunkKind;
 use crate::object::{Selection, SymbolKind};
 use crate::resolve::{Def, FileKind, IdataPiece};
+use std::borrow::Cow;
 use std::path::Path;
 
 /// What a static is from, which the statics' order goes by.
@@ -23,11 +24,11 @@ enum Source {
 }
 
 /// A static, and what it is from.
-type Static = (Source, Entry);
+type Static<'a> = (Source, Entry<'a>);
 
 impl Map<'_> {
     /// The statics of the map at `path`, in link.exe's order.
-    pub fn statics(&self, path: &Path) -> Vec<Entry> {
+    pub fn statics(&self, path: &Path) -> Ordered<'_> {
         let r = self.r;
         // (With `/MAPINFO:PDATA`, the function table's statics: once the
         // table is sorted, where their entries went.)
@@ -37,8 +38,15 @@ impl Map<'_> {
             .then(|| self.image.function_table_moves());
         let moved = |rva: Rva| moves.as_ref().map_or(rva, |m| m(rva));
         let files: Vec<FileId> = r.files.places().collect();
-        let found = turbonop_par::map(&files, 16, |&f| self.object_statics(f, &moved));
-        let mut statics: Vec<Static> = found.into_iter().flatten().collect();
+        // (The largest objects first: their sizes differ a thousandfold.)
+        let symbols = |i: usize| match &r.files[files[i]].kind {
+            FileKind::Object { object, .. } => object.symbols.len() as u64,
+            _ => 0,
+        };
+        let found = turbonop_par::map_costed(files.len(), symbols, |i| {
+            self.object_statics(files[i], &moved)
+        });
+        let mut statics: Vec<Static<'_>> = Vec::new();
         self.add_import_debug(&mut statics);
         self.add_resources(&mut statics);
         self.add_tail_merges(&mut statics);
@@ -52,6 +60,15 @@ impl Map<'_> {
             .with_extension("exp");
         let exp = origin(&exp.display().to_string(), false);
         self.add_exports(&exp, &mut statics);
+        let exp = exp.as_bytes();
+        // (What each line is from, beside it.)
+        let count = found.iter().map(Vec::len).sum::<usize>() + statics.len();
+        let mut sources = Vec::with_capacity(count);
+        let mut entries = Vec::with_capacity(count);
+        for (source, entry) in found.into_iter().flatten().chain(statics) {
+            sources.push(source);
+            entries.push(entry);
+        }
         // (At one address: the command line's objects, then libraries'
         // members, each by its whole name as the link has it (a library's
         // path, then the member's), then by name.)
@@ -59,7 +76,7 @@ impl Map<'_> {
         let key = |source: Source| -> (u8, &[u8]) {
             let (f, k) = match source {
                 Source::File(f, k) => (f, k),
-                Source::ExportObject => return (0, exp.as_bytes()),
+                Source::ExportObject => return (0, exp),
                 Source::Nowhere => return (2, &[]),
             };
             let file = &r.files[f];
@@ -70,15 +87,18 @@ impl Map<'_> {
             }
             (u8::from(file.library.is_some()), file.name.as_bytes())
         };
-        turbonop_par::sort_by(&mut statics, |(fa, a), (fb, b)| {
-            (a.va, key(*fa), &a.name).cmp(&(b.va, key(*fb), &b.name))
-        });
-        statics.into_iter().map(|(_, e)| e).collect()
+        let tie = |a: usize, b: usize| {
+            key(sources[a])
+                .cmp(&key(sources[b]))
+                .then_with(|| entries[a].name.cmp(&entries[b].name))
+        };
+        let order = order_by(entries.iter().map(|e| u128::from(e.va)).collect(), tie);
+        Ordered { entries, order }
     }
 
     /// Object `f`'s static symbols (not its sections' or labels), where they
     /// are in the image (`moved`: where a function table's entry went).
-    fn object_statics(&self, f: FileId, moved: &(dyn Fn(Rva) -> Rva + Sync)) -> Vec<Static> {
+    fn object_statics(&self, f: FileId, moved: &(dyn Fn(Rva) -> Rva + Sync)) -> Vec<Static<'_>> {
         /// The names of the DLLs: an import descriptor's static.
         const NAMES: &[u8] = b".idata$6";
         let r = self.r;
@@ -107,7 +127,13 @@ impl Map<'_> {
             let name = sym.name(object);
             let chunk = self.chunk_of(f, section);
             let unplaced = |group: &[u8]| {
-                let from = origin(&file.name, file.library.is_some());
+                // (The file's own name: for the code generated for /GL
+                // objects too.)
+                let from = if file.name == crate::resolve::LTCG_FILE {
+                    Cow::Owned(origin(&file.name, file.library.is_some()))
+                } else {
+                    self.file_origin(f)
+                };
                 self.at_value(value, group, name, from)
             };
             let entry = if chunk.is_none() && self.is_listed_anyway(f, section, section_name) {
@@ -118,7 +144,7 @@ impl Map<'_> {
                     continue;
                 }
                 match self.dll_name_rva(piece) {
-                    Some(rva) => self.at(rva, name.to_vec(), self.file_origin(f)),
+                    Some(rva) => self.at(rva, name, self.file_origin(f)),
                     // A DLL none of whose imports is left (all of them
                     // dead): link.exe lists its name's static anyway, at the
                     // image's base, by the section the names would be in
@@ -133,7 +159,7 @@ impl Map<'_> {
                 };
                 // (A function table entry's: where the sorted table has it.)
                 let rva = moved(self.l.chunks[c].rva.wrapping_add(value));
-                let entry = self.at(rva, name.to_vec(), self.symbol_origin(f, Some(k)));
+                let entry = self.at(rva, name, self.symbol_origin(f, Some(k)));
                 if turbonop_coff::symbol_type::is_function(sym.ty) {
                     entry.of_function(self.is_inline(c))
                 } else {
@@ -194,7 +220,7 @@ impl Map<'_> {
     /// The line of a `.debug$S`: at the image's base, in section 0, its
     /// offset back from the image's end with `/DEBUG`, where the debug
     /// sections would go; else 0.
-    fn debug_section(&self, origin: String) -> Entry {
+    fn debug_section<'m>(&self, origin: Cow<'m, str>) -> Entry<'m> {
         let offset = if self.r.config.debug == Debug::None {
             0
         } else {
@@ -203,13 +229,13 @@ impl Map<'_> {
         Entry {
             offset,
             origin,
-            ..Entry::at_base(self.image.base, b".debug$S")
+            ..Entry::at_base(self.image.base, b".debug$S".as_slice())
         }
     }
 
     /// Adds each import member's `.debug$S` (link.exe makes one for each
     /// import it loads, kept or not).
-    fn add_import_debug(&self, statics: &mut Vec<Static>) {
+    fn add_import_debug<'m>(&'m self, statics: &mut Vec<Static<'m>>) {
         if !self.lists_debug_sections() {
             return;
         }
@@ -223,7 +249,7 @@ impl Map<'_> {
 
     /// Adds the resources' data, as cvtres names it (`$R000000`), from each
     /// `.res` file.
-    fn add_resources(&self, statics: &mut Vec<Static>) {
+    fn add_resources(&self, statics: &mut Vec<Static<'_>>) {
         let Some(resources) = &self.l.resources else {
             return;
         };
@@ -237,6 +263,7 @@ impl Map<'_> {
             }
             let from = self.r.resources.get(source as usize);
             let from = from.map_or_else(String::new, |(n, _)| origin(n, false));
+            let from = Cow::Owned(from);
             let entry = self.at(c.rva + offset, name.into_bytes(), from);
             statics.push((Source::Nowhere, entry));
         }
@@ -244,7 +271,7 @@ impl Map<'_> {
 
     /// Adds each delay-loaded DLL's tail merge's unwind data, `xdata`
     /// (x64's: ARM64's is packed in its function table entry).
-    fn add_tail_merges(&self, statics: &mut Vec<Static>) {
+    fn add_tail_merges<'m>(&'m self, statics: &mut Vec<Static<'m>>) {
         if self.r.config.target_machine().is_arm64() {
             return;
         }
@@ -252,7 +279,7 @@ impl Map<'_> {
             if let Some(&first) = dll.imports.first()
                 && let Some(rva) = self.image.delay_rva(ChunkKind::TailMergeUnwind(d))
             {
-                let entry = self.at(rva, b"xdata".to_vec(), self.file_origin(first));
+                let entry = self.at(rva, b"xdata".as_slice(), self.file_origin(first));
                 statics.push((Source::File(first, None), entry));
             }
         }
@@ -262,18 +289,22 @@ impl Map<'_> {
     /// member's. (With `/NOEXP` link.exe's object is a temporary file,
     /// `lnk{GUID}.tmp`, a new GUID each link, and lists only its `.debug$S`:
     /// not done, its name being no one's to repeat.)
-    fn add_exports(&self, exp: &str, statics: &mut Vec<Static>) {
+    fn add_exports(&self, exp: &str, statics: &mut Vec<Static<'_>>) {
         if let Some(t) = &self.l.exports
             && let Some(c) = self.image.own_chunk(ChunkKind::Exports)
             && !self.r.config.no_exp
         {
             let from = Source::ExportObject;
             for (name, offset) in t.directory.symbols(&t.dll_name) {
-                let entry = self.at(c.rva + offset, name.into_bytes(), exp.to_owned());
+                let entry = self.at(
+                    c.rva + offset,
+                    name.into_bytes(),
+                    Cow::Owned(exp.to_owned()),
+                );
                 statics.push((from, entry));
             }
             if self.lists_debug_sections() {
-                statics.push((from, self.debug_section(exp.to_owned())));
+                statics.push((from, self.debug_section(Cow::Owned(exp.to_owned()))));
             }
         }
     }

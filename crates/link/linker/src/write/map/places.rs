@@ -8,6 +8,7 @@ use crate::layout::{ChunkKind, Layout};
 use crate::object::Selection;
 use crate::resolve::{FileKind, IdataPiece, Resolved};
 use crate::write::Image;
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 /// An object's associative sections: each one's parent, and it; sorted.
@@ -22,6 +23,8 @@ pub(super) struct Map<'a> {
     sections: Vec<(Rva, Rva)>,
     /// Each object's associative sections, for those asked about.
     children: List<FileId, Children>,
+    /// What each file is called ([`Map::file_origin`]).
+    origins: List<FileId, String>,
 }
 
 /// What a file is called in a map: `lib:member` for a library's member (the
@@ -53,6 +56,16 @@ impl<'a> Map<'a> {
                 .map(|s| (s.rva, s.rva + s.virtual_size))
                 .collect(),
             children: r.files.iter().map(|_| Children::new()).collect(),
+            origins: r
+                .files
+                .iter()
+                .map(|file| {
+                    // (The code generated for /GL objects: as a library's
+                    // member.)
+                    let generated = file.name == crate::resolve::LTCG_FILE;
+                    origin(&file.name, file.library.is_some() || generated)
+                })
+                .collect(),
         }
     }
 
@@ -68,13 +81,18 @@ impl<'a> Map<'a> {
     }
 
     /// The line of the symbol `name`, from `origin`, at `rva`.
-    pub fn at(&self, rva: Rva, name: Vec<u8>, origin: String) -> Entry {
+    pub fn at<'e>(
+        &self,
+        rva: Rva,
+        name: impl Into<Cow<'e, [u8]>>,
+        origin: Cow<'e, str>,
+    ) -> Entry<'e> {
         let (section, offset) = self.place(rva);
         Entry {
             va: self.image.base + u64::from(rva),
             section,
             offset,
-            name,
+            name: name.into(),
             function: false,
             inline: false,
             origin,
@@ -83,13 +101,19 @@ impl<'a> Map<'a> {
 
     /// The line of a symbol whose section isn't in the image: at its `value`
     /// as an RVA, by the section that `group` is in, or section 0.
-    pub fn at_value(&self, value: u32, group: &[u8], name: &[u8], origin: String) -> Entry {
+    pub fn at_value<'e>(
+        &self,
+        value: u32,
+        group: &[u8],
+        name: &'e [u8],
+        origin: Cow<'e, str>,
+    ) -> Entry<'e> {
         let (section, start) = self.section_of_group(group).unwrap_or_default();
         Entry {
             va: self.image.base + u64::from(value),
             section,
             offset: value.wrapping_sub(start.raw()),
-            name: name.to_vec(),
+            name: Cow::Borrowed(name),
             function: false,
             inline: false,
             origin,
@@ -104,21 +128,18 @@ impl<'a> Map<'a> {
     }
 
     /// What file `f` is called.
-    pub fn file_origin(&self, f: FileId) -> String {
-        let file = &self.r.files[f];
-        // (The code generated for /GL objects: as a library's member.)
-        let generated = file.name == crate::resolve::LTCG_FILE;
-        origin(&file.name, file.library.is_some() || generated)
+    pub fn file_origin(&self, f: FileId) -> Cow<'_, str> {
+        Cow::Borrowed(&self.origins[f])
     }
 
     /// What the object of symbol `k` of file `f` is called: for a generated
     /// one, the `/GL` object its definition came from (as link.exe names
     /// it), else its file.
-    pub fn symbol_origin(&self, f: FileId, k: Option<SymbolId>) -> String {
+    pub fn symbol_origin(&self, f: FileId, k: Option<SymbolId>) -> Cow<'_, str> {
         if self.r.files[f].name == crate::resolve::LTCG_FILE
             && let Some(object) = k.and_then(|k| self.r.gl_object(k))
         {
-            return origin(&object.name, object.library.is_some());
+            return Cow::Owned(origin(&object.name, object.library.is_some()));
         }
         self.file_origin(f)
     }

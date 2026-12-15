@@ -7,6 +7,7 @@ use crate::image_headers::DELAY_LOAD_DESCRIPTOR;
 use crate::index::{FileId, GlobalId, List, Place, SymbolId};
 use crate::layout::{ChunkKind, Target};
 use crate::resolve::{Def, FileKind, Synthetic};
+use std::borrow::Cow;
 
 /// The absolute symbols link.exe defines in every x64 image (listed whether
 /// or not anything refers to them), each 0 unless the link gives it a
@@ -45,7 +46,7 @@ const ABSOLUTES: &[&[u8]] = &[
 
 impl Map<'_> {
     /// The publics, in no order.
-    pub fn publics(&self) -> Vec<Entry> {
+    pub fn publics(&self) -> Vec<Entry<'_>> {
         let (r, machine) = (self.r, self.r.config.target_machine());
         // (x86's decorated, but for the SafeSEH table's names, which are the
         // same on every machine.)
@@ -59,7 +60,7 @@ impl Map<'_> {
                 }
             })
             .collect();
-        let mut publics: Vec<Entry> = absolutes.iter().map(|name| self.linkers(name)).collect();
+        let mut publics: Vec<Entry<'_>> = absolutes.iter().map(|name| self.linkers(name)).collect();
         // With /GUARD and no load configuration (LNK4266), link.exe lists
         // `_load_config_used` at the image base, its own.
         let load_config = machine.symbol(b"_load_config_used");
@@ -67,7 +68,7 @@ impl Map<'_> {
             && let Some(g) = r.names.get(&load_config[..])
             && r.globals[g].def == Def::Undefined
         {
-            publics.push(Entry::at_base(self.image.base, &load_config));
+            publics.push(Entry::at_base(self.image.base, load_config.clone()));
         }
         // (Each global's place, on every core: its symbol in its defining
         // object found by an index made once, not by a search of the
@@ -97,32 +98,32 @@ impl Map<'_> {
 
     /// The line of `name`, one of [`ABSOLUTES`]: where it is (a `/GUARD`
     /// table's), or its value.
-    fn linkers(&self, name: &[u8]) -> Entry {
+    fn linkers(&self, name: &[u8]) -> Entry<'_> {
         match self.r.names.get(name).map(|g| self.image.global(g)) {
             Some(Target::Rva(rva)) => self.at(rva, name.to_vec(), LINKER_DEFINED.into()),
-            Some(Target::Absolute(v)) => Entry::absolute(v, name),
-            _ => Entry::absolute(0, name),
+            Some(Target::Absolute(v)) => Entry::absolute(v, name.to_vec()),
+            _ => Entry::absolute(0, name.to_vec()),
         }
     }
 
     /// Adds global `g`'s lines: where its definition is. (`symbol_of`:
     /// [`symbols_of_globals`].)
-    fn add_global(
-        &self,
+    fn add_global<'m>(
+        &'m self,
         g: GlobalId,
         symbol_of: &List<GlobalId, Option<SymbolId>>,
-        publics: &mut Vec<Entry>,
+        publics: &mut Vec<Entry<'m>>,
     ) {
         let (r, image) = (self.r, self.image);
         let name = r.globals[g].name;
-        let linker_defined = |rva: Rva| self.at(rva, name.to_vec(), LINKER_DEFINED.into());
+        let linker_defined = |rva: Rva| self.at(rva, name, LINKER_DEFINED.into());
         match r.globals[g].def {
             Def::Section { file, .. } => {
                 // An import library's own pieces: where turbonop-link's tables
                 // put them.
                 if let Some(piece) = &r.files[file].idata {
                     if let Some(rva) = self.piece_rva(piece, name) {
-                        publics.push(self.at(rva, name.to_vec(), self.file_origin(file)));
+                        publics.push(self.at(rva, name, self.file_origin(file)));
                     }
                 } else {
                     let origin = |k| self.symbol_origin(file, k);
@@ -144,7 +145,7 @@ impl Map<'_> {
             }
             Def::Common { .. } => {
                 let rva = image.rva_of(g);
-                publics.extend(rva.map(|rva| self.at(rva, name.to_vec(), "<common>".into())));
+                publics.extend(rva.map(|rva| self.at(rva, name, "<common>".into())));
             }
             Def::ImportAddress(f) => {
                 publics.extend(self.import_address(f, name));
@@ -184,13 +185,13 @@ impl Map<'_> {
     /// The line of `name`, which is global `g`, in an object's section;
     /// `origin` says what the object is called by `g`'s symbol there (its
     /// index), if it has one.
-    fn in_section(
-        &self,
+    fn in_section<'m>(
+        &'m self,
         g: GlobalId,
-        name: &[u8],
+        name: &'static [u8],
         symbol_of: &List<GlobalId, Option<SymbolId>>,
-        origin: impl FnOnce(Option<SymbolId>) -> String,
-    ) -> Option<Entry> {
+        origin: impl FnOnce(Option<SymbolId>) -> Cow<'m, str>,
+    ) -> Option<Entry<'m>> {
         let Def::Section {
             file,
             section,
@@ -208,7 +209,7 @@ impl Map<'_> {
         };
         let k = symbol_of[g].filter(|&k| globals.get(k) == Some(&Some(g)));
         let rva = self.l.chunks[c].rva.wrapping_add(value);
-        let entry = self.at(rva, name.to_vec(), origin(k));
+        let entry = self.at(rva, name, origin(k));
         let function = k
             .and_then(|k| object.symbols.get(k))
             .is_some_and(|s| turbonop_coff::symbol_type::is_function(s.ty));
@@ -220,22 +221,22 @@ impl Map<'_> {
     }
 
     /// The line of `name`, import file `f`'s thunk.
-    fn thunk(&self, f: FileId, name: &[u8]) -> Option<Entry> {
+    fn thunk(&self, f: FileId, name: &'static [u8]) -> Option<Entry<'_>> {
         let &c = self.l.thunk_chunks.get(&f)?;
         let rva = self.l.chunks[c].rva;
-        let entry = self.at(rva, name.to_vec(), self.file_origin(f));
+        let entry = self.at(rva, name, self.file_origin(f));
         Some(entry.of_function(false))
     }
 
     /// The line of `name`, import file `f`'s slot in the address table.
-    fn import_address(&self, f: FileId, name: &[u8]) -> Option<Entry> {
+    fn import_address(&self, f: FileId, name: &'static [u8]) -> Option<Entry<'_>> {
         let rva = self.image.import_slot(f)?;
-        Some(self.at(rva, name.to_vec(), self.file_origin(f)))
+        Some(self.at(rva, name, self.file_origin(f)))
     }
 
     /// Adds the delay-load tables' symbols, as link.exe names what it builds
     /// for each delay-loaded DLL (from its first import's library).
-    fn add_delay_loaded(&self, publics: &mut Vec<Entry>) {
+    fn add_delay_loaded<'m>(&'m self, publics: &mut Vec<Entry<'m>>) {
         let l = self.l;
         for (d, dll) in l.delay_dlls.enumerate() {
             let Some(&first) = dll.imports.first() else {

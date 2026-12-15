@@ -409,15 +409,15 @@ if it doesn't show.
 
 | | What | Where |
 |---|---|---|
-| C1 | The addresses are assigned three to five times in a link, each time for the whole image | `layout` |
-| C2 | A pinned relink hashes every object's types twice, and the second is used only for a message | `incremental` |
-| C3 | `/Brepro` copies the whole image (473 MB for chrome.dll) to blank a few fields before hashing | `write` |
-| C4 | The index of where things are is built three times, on one thread | `write` |
-| C5 | Resources are built twice, and once more for each piece written | `write` |
-| C6 | One search runs alone after the PDB is done (the unordered function table) | `write` |
-| C7 | Reading the whole image to find its imports in a relink; several searches that grow with the square of the objects | `patch` |
-| C8 | `/ORDER`'s sort repeats a lookup for every comparison | `layout` |
-| C9 | `/TURBONOP:threads` doesn't limit the output's writers | `output` |
+| C1 | **Done: once, then `.reloc`'s section alone; the PDB's name is known when the image is laid out.** The addresses are assigned three to five times in a link, each time for the whole image | `layout` |
+| C2 | **Done: hashed once, kept for the state.** A pinned relink hashes every object's types twice, and the second is used only for a message | `incremental` |
+| C3 | **Done: hashed in place.** `/Brepro` copies the whole image (473 MB for chrome.dll) to blank a few fields before hashing | `write` |
+| C4 | **Done: the linker's own chunks looked for on every core.** The index of where things are is built three times, on one thread | `write` |
+| C5 | **Done: the directory and the data each written alone.** Resources are built twice, and once more for each piece written | `write` |
+| C6 | **Done: beside the map and the image, on every core.** One search runs alone after the PDB is done (the unordered function table) | `write` |
+| C7 | **Done: the searches are lookups. (The image was mapped already, and only the import tables' pages read).** Reading the whole image to find its imports in a relink; several searches that grow with the square of the objects | `patch` |
+| C8 | **Done: each chunk's key found once.** `/ORDER`'s sort repeats a lookup for every comparison | `layout` |
+| C9 | **Done.** `/TURBONOP:threads` doesn't limit the output's writers | `output` |
 
 **Open:** the bug fixes since #366 made the symbol stage slower on
 chrome.dll, by about 0.1 s of 13.8 s. Later work won that back in total, but

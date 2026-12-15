@@ -104,10 +104,26 @@ def read_text(path):
 def stamps_of(image):
     """What in an image says when it was linked: its time stamp, and its PDB's
     GUID if it has one."""
-    header = int.from_bytes(image[60:64], "little")
+    number = lambda at, size=4: int.from_bytes(image[at:at + size], "little")
+    header = number(60)
     stamps = [image[header + 8:header + 12]]
-    at = image.find(b"RSDS")
-    return stamps if at < 0 else [*stamps, image[at + 4:at + 20]]
+    # (The CodeView record the debug directory points to: "RSDS" may be in
+    # the image's data too.)
+    optional = header + 24
+    directories = optional + (112 if number(optional, 2) == 0x20B else 96)
+    rva, size = number(directories + 6 * 8), number(directories + 6 * 8 + 4)
+    sections = optional + number(header + 20, 2)
+    for s in range(number(header + 6, 2)):
+        at = sections + 40 * s
+        start, raw, offset = number(at + 12), number(at + 16), number(at + 20)
+        if start <= rva < start + raw:
+            directory = offset + rva - start
+            for e in range(directory, directory + size, 28):
+                record = number(e + 24)
+                if number(e + 12) == 2 and image[record:record + 4] == b"RSDS":
+                    stamps.append(image[record + 4:record + 20])
+            break
+    return stamps
 
 
 class Workload:

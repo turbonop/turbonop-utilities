@@ -126,8 +126,7 @@ fn classify(ty: &str) -> Param {
     let base = base.join(" ");
     let is_wide = matches!(base.as_str(), "unsigned short" | "wchar_t");
     let is_interface = base.starts_with('I')
-        && base.len() > 1
-        && base[1..2].chars().all(|c| c.is_ascii_uppercase())
+        && base.as_bytes().get(1).is_some_and(u8::is_ascii_uppercase)
         && base.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     let is_enum = ty.trim_start().starts_with("enum ");
     match (stars, reference) {
@@ -246,6 +245,14 @@ mod tests {
         let (name, p) =
             parse("public: virtual long __cdecl CCOFFSym::XCOFFSymRW::SetISection(int)").unwrap();
         assert_eq!((name.as_str(), p), ("SetISection", vec![Param::Scalar]));
+    }
+
+    /// A type whose second character isn't ASCII is no interface (it was a
+    /// panic: the name was cut inside that character).
+    #[test]
+    fn a_type_of_other_characters_is_shown_as_its_bits() {
+        let (_, p) = parse("public: virtual long __cdecl X::F(struct I\u{e9}t *)").unwrap();
+        assert_eq!(p, [Param::Raw]);
     }
 
     #[test]

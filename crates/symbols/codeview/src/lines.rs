@@ -97,11 +97,28 @@ pub struct LineBlock<'a> {
     pub columns: &'a [ColumnEntry],
 }
 
+/// File checksum kinds (`CV_SourceChksum_t`).
+pub mod checksum_kind {
+    /// No checksum.
+    pub const CHKSUM_TYPE_NONE: u8 = 0;
+    /// MD5 (16 bytes).
+    pub const CHKSUM_TYPE_MD5: u8 = 1;
+    /// SHA-1 (20 bytes).
+    pub const CHKSUM_TYPE_SHA1: u8 = 2;
+    /// SHA-256 (32 bytes).
+    pub const CHKSUM_TYPE_SHA_256: u8 = 3;
+    /// SHA-384 (48 bytes).
+    pub const CHKSUM_TYPE_SHA_384: u8 = 4;
+    /// SHA-512 (64 bytes).
+    pub const CHKSUM_TYPE_SHA_512: u8 = 5;
+}
+
 /// A file checksum entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileChecksum<'a> {
     /// Offset of the file name in the string table (`/names` in a PDB).
     pub name: u32,
+    /// The checksum's kind ([`checksum_kind`]).
     pub kind: u8,
     pub checksum: &'a [u8],
 }

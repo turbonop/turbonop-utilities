@@ -5,7 +5,7 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::com::{Com, E_NOINTERFACE, Guid, HResult, S_OK};
+use super::com::{Com, E_NOINTERFACE, Guid, HResult, QueryInterface, S_OK};
 use super::tables::{ILinkDataRO, ILinkError2, IUnknown};
 use crate::Events;
 
@@ -20,8 +20,7 @@ const LINK_NOTIFY2: Guid = Guid::new(0xc0c2_1495_7642_4e6b_8181_94ca_7789_b241);
 /// `IUnknown`'s three methods, first in every vtable.
 #[repr(C)]
 struct UnknownTable {
-    query_interface:
-        unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HResult,
+    query_interface: QueryInterface,
     add_reference: extern "system" fn(*mut c_void) -> u32,
     release: extern "system" fn(*mut c_void) -> u32,
 }

@@ -58,7 +58,9 @@ pub struct Com<I> {
     interface: PhantomData<I>,
 }
 
-type QueryInterface =
+/// `IUnknown::QueryInterface`: the object's interface asked for, with a
+/// reference for the caller.
+pub type QueryInterface =
     unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HResult;
 type Count = unsafe extern "system" fn(*mut c_void) -> u32;
 

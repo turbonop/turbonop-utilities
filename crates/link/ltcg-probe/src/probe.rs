@@ -249,11 +249,7 @@ fn module_of(address: usize) -> Option<(usize, String)> {
     if ok == 0 {
         return None;
     }
-    let mut buffer = [0u16; MOST_PATH_UNITS];
-    // SAFETY: writes at most `buffer.len()` units.
-    let n =
-        unsafe { GetModuleFileNameW(module, buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
-    let path = String::from_utf16_lossy(&buffer[..n]);
+    let path = module_file_name(module);
     let name = path.rsplit('\\').next().unwrap_or(&path).to_lowercase();
     let name = if name == "c2real.dll" {
         "c2.dll".to_string()
@@ -274,12 +270,17 @@ fn own_directory() -> PathBuf {
             &raw mut module,
         );
     }
+    let path = PathBuf::from(module_file_name(module));
+    path.parent().map(PathBuf::from).unwrap_or_default()
+}
+
+/// The path of the file of `module` (the process's program if it's null).
+fn module_file_name(module: *mut c_void) -> String {
     let mut buffer = [0u16; MOST_PATH_UNITS];
     // SAFETY: writes at most `buffer.len()` units.
     let n =
         unsafe { GetModuleFileNameW(module, buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
-    let path = PathBuf::from(String::from_utf16_lossy(&buffer[..n]));
-    path.parent().map(PathBuf::from).unwrap_or_default()
+    String::from_utf16_lossy(&buffer[..n])
 }
 
 // ---------------------------------------------------------------------------
@@ -604,20 +605,8 @@ fn object(value: usize) -> String {
 
 /// A link data object's bytes, summarized (its `GetDataPointer`, slot 3).
 fn link_data(value: usize) -> String {
-    let real = as_proxy(value).map_or(value, |p| p.real);
-    let Some(vtable) = word(real) else {
+    let Some((result, data, count)) = data_pointer(value) else {
         return String::new();
-    };
-    let Some(f) = element(vtable, GET_DATA_POINTER_SLOT, WORD).and_then(word) else {
-        return String::new();
-    };
-    let mut data: usize = 0;
-    let mut count: i32 = 0;
-    // SAFETY: GetDataPointer(this, BYTE**, int*), the object's own slot 3.
-    let result = unsafe {
-        let f: unsafe extern "system" fn(usize, *mut usize, *mut i32) -> i32 =
-            std::mem::transmute::<usize, _>(f);
-        f(real, &raw mut data, &raw mut count)
     };
     if result < 0 {
         return format!(" data:hr={result:#x}");
@@ -662,6 +651,17 @@ fn note_symbol(object: usize, handle: Option<usize>, name: Option<String>) {
 
 /// A link data object's bytes (its `GetDataPointer`, slot 3).
 fn link_data_bytes(value: usize) -> Option<Vec<u8>> {
+    let (result, data, count) = data_pointer(value)?;
+    if result < 0 {
+        return None;
+    }
+    bytes(data, usize::try_from(count).ok()?.min(MOST_NAME_BYTES))
+}
+
+/// What a link data object's (or its proxy's) `GetDataPointer` gives: its
+/// result, where its bytes are, and how many. `None` if its vtable can't be
+/// read.
+fn data_pointer(value: usize) -> Option<(i32, usize, i32)> {
     let real = as_proxy(value).map_or(value, |p| p.real);
     let f = word(element(word(real)?, GET_DATA_POINTER_SLOT, WORD)?)?;
     let mut data: usize = 0;
@@ -672,10 +672,7 @@ fn link_data_bytes(value: usize) -> Option<Vec<u8>> {
             std::mem::transmute::<usize, _>(f);
         f(real, &raw mut data, &raw mut count)
     };
-    if result < 0 {
-        return None;
-    }
-    bytes(data, usize::try_from(count).ok()?.min(MOST_NAME_BYTES))
+    Some((result, data, count))
 }
 
 /// The names of an array, of `count` bytes, of the back end's symbol

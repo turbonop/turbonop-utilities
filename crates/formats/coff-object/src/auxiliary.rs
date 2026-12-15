@@ -103,9 +103,13 @@ fn zero(b: &[u8]) -> bool {
 /// What a symbol's primary record says about the form of its auxiliary
 /// records.
 pub(crate) struct Primary {
+    /// `Value`.
     pub value: u32,
+    /// `SectionNumber`.
     pub section: SectionNumber,
+    /// `Type`.
     pub kind: u16,
+    /// `StorageClass`.
     pub storage_class: StorageClass,
 }
 

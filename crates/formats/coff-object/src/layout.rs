@@ -31,8 +31,11 @@ use crate::object::Format;
 /// The layout of a file that was read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Layout<'data> {
+    /// The header the file had.
     pub format: Format,
+    /// The optional header's size.
     pub optional_header: usize,
+    /// Where each section's parts were, by section.
     pub sections: Vec<Placement>,
     /// `PointerToSymbolTable`.
     pub symbol_table: u32,
@@ -73,6 +76,7 @@ pub(crate) struct Placement {
 }
 
 impl Layout<'_> {
+    /// The layout with what it borrows copied.
     pub fn into_owned(self) -> Layout<'static> {
         Layout {
             format: self.format,

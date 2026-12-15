@@ -86,7 +86,9 @@ pub(crate) fn section_name_field(offset: u32) -> [u8; 8] {
 /// A name the table must hold, and where it was in the table read, if
 /// anywhere.
 pub(crate) struct Request<'a> {
+    /// The name.
     pub name: &'a [u8],
+    /// Its offset in the table read, if it had one there.
     pub hint: Option<u32>,
 }
 

@@ -23,7 +23,8 @@ use crate::config::Export;
 use crate::exports::Directory;
 use crate::link_exe;
 use crate::object::scn;
-use turbonop_codeview::lines::subsection;
+use turbonop_codeview::c13::CV_SIGNATURE_C13;
+use turbonop_codeview::lines::{checksum_kind, subsection};
 use turbonop_codeview::symbols::{COMPILE3_EXPORT_OBJECT, LANGUAGE_LINK, kind};
 use turbonop_coff::relocation::Types;
 use turbonop_coff::{Machine, StorageClass, object_features};
@@ -280,7 +281,7 @@ impl DebugInformation {
             symbols.extend_from_slice(&kind.to_le_bytes());
             symbols.extend_from_slice(&body);
         }
-        let mut out = 4u32.to_le_bytes().to_vec();
+        let mut out = CV_SIGNATURE_C13.to_le_bytes().to_vec();
         // (Each subsection on 4 bytes; nothing after the last.)
         let add = |out: &mut Vec<u8>, kind: u32, body: &[u8]| {
             while !out.len().is_multiple_of(4) {
@@ -308,7 +309,7 @@ impl DebugInformation {
 pub fn checksum(name: u32, hash: &[u8; 32]) -> Vec<u8> {
     let mut b = name.to_le_bytes().to_vec();
     b.push(32);
-    b.push(3); // SHA-256
+    b.push(checksum_kind::CHKSUM_TYPE_SHA_256);
     b.extend_from_slice(hash);
     b.resize(b.len().next_multiple_of(4), 0);
     b

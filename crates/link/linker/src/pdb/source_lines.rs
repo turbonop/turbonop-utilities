@@ -48,7 +48,7 @@ pub fn add(merged: &mut Merged, names: &mut StringTable, source_module: &[Module
         n[8..12].copy_from_slice(&name.to_le_bytes());
         n[12..16].copy_from_slice(&line.to_le_bytes());
         n[16..18].copy_from_slice(&module.number().to_le_bytes());
-        n[18..20].copy_from_slice(&[0xF2, 0xF1]);
+        n[18..20].copy_from_slice(&[leaf::LF_PAD2, leaf::LF_PAD1]);
         ids.offsets.push(crate::n32(ids.records.len()));
         ids.hashes.push(turbonop_pdb_write::streams::type_hash(&n));
         ids.sources.push(source);

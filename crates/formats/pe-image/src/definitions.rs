@@ -55,6 +55,13 @@ pub mod ex_dll_characteristics {
     /// CET's dynamic APIs allowed in the process only
     /// (`/CETDYNAMICAPISINPROC`).
     pub const CET_DYNAMIC_APIS_ALLOW_IN_PROC: u32 = 0x08;
+    /// Reserved for CET.
+    pub const CET_RESERVED_1: u32 = 0x10;
+    /// Reserved for CET.
+    pub const CET_RESERVED_2: u32 = 0x20;
+    /// Compatible with forward control-flow integrity: Intel's indirect
+    /// branch tracking, ARM64's branch target identification.
+    pub const FORWARD_CFI_COMPAT: u32 = 0x40;
     /// Compatible with hot patching (`/HOTPATCHCOMPATIBLE`).
     pub const HOTPATCH_COMPATIBLE: u32 = 0x80;
 }

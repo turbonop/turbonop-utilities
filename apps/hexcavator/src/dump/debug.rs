@@ -150,15 +150,22 @@ fn ex_dll_characteristics(out: &mut dyn Write, file: &ImageFile<'_>, flags: u32)
         Machine::ARM64 | Machine::ARM64EC | Machine::ARM64X => "Branch Target Indentification",
         _ => "Indirect Branch Tracking",
     };
+    use turbonop_pe_image::ex_dll_characteristics as flag;
     let names: [(u32, &str); 8] = [
-        (0x01, "CET compatible"),
-        (0x02, "CET compatible strict mode"),
-        (0x04, "CET set context IP validation relaxed mode"),
-        (0x08, "CET dynamic code APIs allow in-proc callers"),
-        (0x10, "CET reserved bit 1"),
-        (0x20, "CET reserved bit 2"),
-        (0x40, forward_cfi),
-        (0x80, "Hotpatch compatible"),
+        (flag::CET_COMPAT, "CET compatible"),
+        (flag::CET_COMPAT_STRICT_MODE, "CET compatible strict mode"),
+        (
+            flag::CET_SET_CONTEXT_IP_VALIDATION_RELAXED_MODE,
+            "CET set context IP validation relaxed mode",
+        ),
+        (
+            flag::CET_DYNAMIC_APIS_ALLOW_IN_PROC,
+            "CET dynamic code APIs allow in-proc callers",
+        ),
+        (flag::CET_RESERVED_1, "CET reserved bit 1"),
+        (flag::CET_RESERVED_2, "CET reserved bit 2"),
+        (flag::FORWARD_CFI_COMPAT, forward_cfi),
+        (flag::HOTPATCH_COMPATIBLE, "Hotpatch compatible"),
     ];
     writeln!(out, "\n        {flags:08X} extended DLL characteristics")?;
     for (bit, name) in names {

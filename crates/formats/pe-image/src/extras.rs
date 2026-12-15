@@ -108,8 +108,12 @@ pub const COMIMAGE_FLAGS_NATIVE_ENTRYPOINT: u32 = 0x0000_0010;
 pub const COMIMAGE_FLAGS_TRACKDEBUGDATA: u32 = 0x0001_0000;
 pub const COMIMAGE_FLAGS_32BITPREFERRED: u32 = 0x0002_0000;
 
-const RICH: u32 = 0x6863_6952; // "Rich"
-const DANS: u32 = 0x536E_6144; // "DanS"
+/// The Rich header's end marker, `Rich`.
+const RICH: u32 = u32::from_le_bytes(*b"Rich");
+/// The Rich header's start, `DanS`, masked with the key.
+const DANS: u32 = u32::from_le_bytes(*b"DanS");
+/// The CLR metadata root's signature, `BSJB`.
+pub const METADATA_SIGNATURE: u32 = u32::from_le_bytes(*b"BSJB");
 
 impl<'data> ImageFile<'data> {
     /// The Rich header, if the DOS stub has one.
@@ -289,7 +293,7 @@ impl<'data> ImageFile<'data> {
         let Ok(root) = self.bytes_at_rva(Rva(clr.metadata.0), clr.metadata.1) else {
             return Some(clr);
         };
-        if u32_at(root, 0) != Some(0x424A_5342) {
+        if u32_at(root, 0) != Some(METADATA_SIGNATURE) {
             return Some(clr);
         }
         let Some(len) = u32_at(root, 12) else {

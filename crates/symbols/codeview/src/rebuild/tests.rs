@@ -846,3 +846,20 @@ fn frame_register_kept() {
     let moved = rebuild_function(&records, &swapped(), &InCode).unwrap();
     assert_eq!(&*moved.records[1].body, &frame_register[..]);
 }
+
+/// A def-range at the end of a function 4 GB long, whose gap's offset
+/// reaches past 2^32: its code ends where the function's does, without
+/// overflow.
+#[test]
+fn def_range_gap_past_the_address_space() {
+    let len = u32::MAX;
+    let p = procedure(len, (0, len), 0);
+    let d = def_range(len - 0x100, 0x100, &[(0xFFFF, 0xFFFF)]);
+    let records = [
+        record(S_GPROC32, &p),
+        record(S_DEFRANGE_REGISTER, &d),
+        record(S_END, &[]),
+    ];
+    let same = rebuild_function(&records, &CodeMap::identity(len), &InCode).unwrap();
+    assert_eq!(&*same.records[1].body, &d[..]);
+}

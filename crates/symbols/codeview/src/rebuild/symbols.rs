@@ -494,7 +494,8 @@ fn rebuild_annotations(
 }
 
 /// A def-range's code: `len` bytes from `start` but its gaps (each an
-/// offset from `start` and a length).
+/// offset from `start` and a length). `start + len` is in the function, but
+/// a gap may reach past 2^32: it is clamped there, past the code's end.
 fn def_range_code(start: u32, len: u32, gaps: &[u8]) -> Vec<(u32, u32)> {
     let end = start + len;
     let mut holes: Vec<(u32, u32)> = gaps
@@ -502,8 +503,11 @@ fn def_range_code(start: u32, len: u32, gaps: &[u8]) -> Vec<(u32, u32)> {
         .0
         .iter()
         .map(|g| {
-            let at = start + u32::from(u16::from_le_bytes([g[0], g[1]]));
-            (at, at + u32::from(u16::from_le_bytes([g[2], g[3]])))
+            let at = start.saturating_add(u32::from(u16::from_le_bytes([g[0], g[1]])));
+            (
+                at,
+                at.saturating_add(u32::from(u16::from_le_bytes([g[2], g[3]]))),
+            )
         })
         .collect();
     holes = normalized(holes);

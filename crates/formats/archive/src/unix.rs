@@ -239,6 +239,10 @@ pub struct Layout {
     pub(crate) size: u64,
 }
 
+/// 4 GiB: the offset from which an index's offsets need 64 bits (unless
+/// `llvm-ar`'s `SYM64_THRESHOLD` says otherwise, F24).
+pub(crate) const FOUR_GIB: u64 = 1 << 32;
+
 /// The padding bytes after members' data: newlines.
 pub(crate) const NEWLINES: [u8; 8] = [b'\n'; 8];
 

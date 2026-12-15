@@ -25,8 +25,8 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use crate::unix::{
-    Archiver, Entry, HEADER_LEN, Layout, Options, Placed, WriteError, align_up, decimal, finish,
-    header, index_names, relative_offsets, table_fields,
+    Archiver, Entry, FOUR_GIB, HEADER_LEN, Layout, Options, Placed, WriteError, align_up, decimal,
+    finish, header, index_names, relative_offsets, table_fields,
 };
 use crate::{Fields, IndexSymbol};
 
@@ -35,9 +35,6 @@ use crate::{Fields, IndexSymbol};
 pub fn is_short(name: &[u8], thin: bool, archiver: Archiver) -> bool {
     !thin && name.len() <= 15 && (archiver == Archiver::GnuAr || !name.contains(&b'/'))
 }
-
-/// The 2^32 threshold of the 64-bit index.
-const FOUR_GIB: u64 = 1 << 32;
 
 pub(super) fn layout(
     entries: &[Entry<'_>],

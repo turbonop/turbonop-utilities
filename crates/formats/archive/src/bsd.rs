@@ -21,13 +21,10 @@ use alloc::vec::Vec;
 
 use crate::darwin;
 use crate::unix::{
-    Archiver, Dialect, Entry, HEADER_LEN, Layout, Options, Placed, WriteError, align_up, decimal,
-    finish, header, index_names, relative_offsets, table_fields,
+    Archiver, Dialect, Entry, FOUR_GIB, HEADER_LEN, Layout, Options, Placed, WriteError, align_up,
+    decimal, finish, header, index_names, relative_offsets, table_fields,
 };
 use crate::{Fields, IndexSymbol};
-
-/// The 2^32 threshold of the 64-bit index.
-const FOUR_GIB: u64 = 1 << 32;
 
 /// The NULs after a BSD name, so that what follows a header at `at` (from
 /// the start of the members) and its name is 8-aligned.

@@ -13,7 +13,8 @@ use alloc::vec::Vec;
 
 use crate::coff::{self as microsoft, Conventions, MemberHeader, MemberSymbol, MemberSymbols};
 use crate::unix::{
-    Archiver, Dialect, Entry, Layout, Options, Placed, WriteError, by_member, table_fields,
+    Archiver, Dialect, Entry, FOUR_GIB, Layout, Options, Placed, WriteError, by_member,
+    table_fields,
 };
 use crate::{Fields, IndexSymbol, gnu};
 
@@ -70,7 +71,7 @@ pub(crate) fn layout(
         tables_padded_inside: true,
         padding: b'\n',
     };
-    let threshold = options.sym64_threshold.unwrap_or(1 << 32);
+    let threshold = options.sym64_threshold.unwrap_or(FOUR_GIB);
     let l = match microsoft::Layout::new(
         &headers,
         &index,

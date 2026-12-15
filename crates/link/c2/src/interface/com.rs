@@ -10,8 +10,20 @@ use crate::{Error, Handle, Token};
 /// An `HRESULT`: negative if the call failed.
 pub type HResult = i32;
 
+/// Success (`S_OK`).
 pub const S_OK: HResult = 0;
+
+/// The object hasn't the interface asked for (`E_NOINTERFACE`, from the
+/// Windows SDK's `winerror.h`).
 pub const E_NOINTERFACE: HResult = 0x8000_4002_u32.cast_signed();
+
+/// `IUnknown`'s methods' slots, first in every COM object's vtable (COM's
+/// binary standard): `QueryInterface`, `AddRef`, `Release`.
+const QUERY_INTERFACE_SLOT: usize = 0;
+/// `AddRef`'s slot: see [`QUERY_INTERFACE_SLOT`].
+const ADD_REFERENCE_SLOT: usize = 1;
+/// `Release`'s slot: see [`QUERY_INTERFACE_SLOT`].
+const RELEASE_SLOT: usize = 2;
 
 /// An interface's identifier (or a class's).
 #[repr(C)]
@@ -33,6 +45,7 @@ impl Guid {
 
 /// An interface an object can be asked for.
 pub trait Interface {
+    /// Its identifier (`IID`), which `QueryInterface` is given.
     const ID: Guid;
 }
 
@@ -45,7 +58,9 @@ pub struct Com<I> {
     interface: PhantomData<I>,
 }
 
-type QueryInterface =
+/// `IUnknown::QueryInterface`: the object's interface asked for, with a
+/// reference for the caller.
+pub type QueryInterface =
     unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HResult;
 type Count = unsafe extern "system" fn(*mut c_void) -> u32;
 
@@ -63,6 +78,7 @@ impl<I> Com<I> {
         })
     }
 
+    /// The object's address, as its methods take it (`this`).
     pub fn as_ptr(&self) -> *mut c_void {
         self.object.as_ptr()
     }
@@ -85,10 +101,11 @@ impl<I> Com<I> {
     /// The object's interface `J`.
     pub fn query<J: Interface>(&self) -> Result<Com<J>, Error> {
         let mut out = std::ptr::null_mut();
-        // SAFETY: slot 0 of every COM object; what it gives has the
-        // interface it was asked for, with a reference for the caller.
+        // SAFETY: `QueryInterface`, in every COM object's vtable; what it
+        // gives has the interface it was asked for, with a reference for
+        // the caller.
         let (result, object) = unsafe {
-            let query = self.method::<QueryInterface>(0);
+            let query = self.method::<QueryInterface>(QUERY_INTERFACE_SLOT);
             let result = query(self.as_ptr(), &J::ID, &raw mut out);
             (result, if result < 0 { None } else { Com::new(out) })
         };
@@ -100,8 +117,8 @@ impl<I> Com<I> {
 
     /// Another reference to the object.
     pub fn add_reference(&self) -> Com<I> {
-        // SAFETY: slot 1 of every COM object.
-        unsafe { self.method::<Count>(1)(self.as_ptr()) };
+        // SAFETY: `AddRef`, in every COM object's vtable.
+        unsafe { self.method::<Count>(ADD_REFERENCE_SLOT)(self.as_ptr()) };
         Com {
             object: self.object,
             interface: PhantomData,
@@ -110,9 +127,9 @@ impl<I> Com<I> {
 
     /// Lets the object go.
     pub fn release(self) {
-        // SAFETY: slot 2 of every COM object; `self`, the reference let go,
-        // is used no more.
-        unsafe { self.method::<Count>(2)(self.as_ptr()) };
+        // SAFETY: `Release`, in every COM object's vtable; `self`, the
+        // reference let go, is used no more.
+        unsafe { self.method::<Count>(RELEASE_SLOT)(self.as_ptr()) };
     }
 }
 
@@ -202,11 +219,13 @@ impl<I> Taken for Option<Com<I>> {
 pub struct Wide(Vec<u16>);
 
 impl Wide {
+    /// `text`, as the interfaces take it.
     pub fn new(text: impl AsRef<std::ffi::OsStr>) -> Wide {
         use std::os::windows::ffi::OsStrExt;
         Wide(text.as_ref().encode_wide().chain(Some(0)).collect())
     }
 
+    /// Where its first unit is: valid while it is.
     pub fn as_ptr(&self) -> *const u16 {
         self.0.as_ptr()
     }

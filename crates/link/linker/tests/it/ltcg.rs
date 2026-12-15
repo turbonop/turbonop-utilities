@@ -22,7 +22,7 @@ fn public(name: &str, kind: PublicKind, comdat: Option<ComdatSelection>) -> Publ
         kind,
         handle: Handle::NONE,
         comdat,
-        refs: Vec::new(),
+        references: Vec::new(),
         size: 0,
         default: None,
     }

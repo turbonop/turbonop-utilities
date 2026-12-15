@@ -38,11 +38,13 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use crate::sig::{self, Method, Param};
+use crate::signature::{self, Method, Parameter};
 
 // ---------------------------------------------------------------------------
 // Windows.
 
+/// `MEMORY_BASIC_INFORMATION` (Windows SDK, x64), which `VirtualQuery`
+/// fills.
 #[repr(C)]
 #[derive(Default)]
 struct MemoryBasicInformation {
@@ -60,31 +62,106 @@ struct MemoryBasicInformation {
 unsafe extern "system" {
     fn LoadLibraryW(name: *const u16) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
-    fn GetModuleHandleExW(flags: u32, addr: *const c_void, out: *mut *mut c_void) -> i32;
-    fn GetModuleFileNameW(module: *mut c_void, buf: *mut u16, len: u32) -> u32;
+    fn GetModuleHandleExW(flags: u32, address: *const c_void, out: *mut *mut c_void) -> i32;
+    fn GetModuleFileNameW(module: *mut c_void, buffer: *mut u16, len: u32) -> u32;
     fn GetCurrentThreadId() -> u32;
     fn GetCurrentProcessId() -> u32;
     fn GetCommandLineW() -> *const u16;
-    fn VirtualQuery(addr: *const c_void, info: *mut MemoryBasicInformation, len: usize) -> usize;
+    fn VirtualQuery(address: *const c_void, info: *mut MemoryBasicInformation, len: usize)
+    -> usize;
 }
 
+/// `GetModuleHandleExW`: the module is the one at an address
+/// (`GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS`, Windows SDK).
 const FROM_ADDRESS: u32 = 4;
+/// `GetModuleHandleExW`: the module's reference count is left as it is
+/// (`GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT`, Windows SDK).
 const UNCHANGED_REFCOUNT: u32 = 2;
+/// `VirtualQuery`'s state of committed memory (`MEM_COMMIT`, Windows SDK).
 const MEM_COMMIT: u32 = 0x1000;
+/// Memory that can't be read (`PAGE_NOACCESS`, Windows SDK).
 const PAGE_NOACCESS: u32 = 0x01;
+/// A guard page, which faults when it's read (`PAGE_GUARD`, Windows SDK).
 const PAGE_GUARD: u32 = 0x100;
+/// An unspecified failure (`E_FAIL`, Windows SDK): what the probe's exports
+/// return without a real back end.
+const E_FAIL: u32 = 0x8000_4005;
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
+/// The lowest address Windows maps: the first 64 KB are never, so a number
+/// below it is no pointer.
+const LOWEST_ADDRESS: usize = 0x1_0000;
+
+/// A pointer's size, and so a vtable slot's and a handle's (x64).
+const WORD: usize = size_of::<usize>();
+
+/// `ILinkDataRO::GetDataPointer`'s slot (docs/turbonop-link-c2.md).
+const GET_DATA_POINTER_SLOT: usize = 3;
+
+/// The arguments a proxy's slot forwards after `this`: more than any method
+/// link.exe and the back end were seen to call takes (`CodeGen6`'s nine).
+const FORWARDED_ARGUMENTS: usize = 12;
+
+/// The slots of the proxies' vtable: more than any of these interfaces'
+/// vtables was seen to have.
+const SLOTS: usize = 128;
+
+/// The most characters of a module's path read.
+const MOST_PATH_UNITS: usize = 1024;
+
+/// The most characters of a string argument shown (twice `MAX_PATH`).
+const MOST_SHOWN_UNITS: usize = 520;
+
+/// The most characters of an argument vector's string shown, or one
+/// returned.
+const MOST_SWITCH_UNITS: usize = 1024;
+
+/// The most characters of the command line read: Windows's limit for one.
+const MOST_COMMAND_LINE_UNITS: usize = 32_768;
+
+/// The most strings of an argument vector shown.
+const MOST_SWITCHES: usize = 256;
+
+/// The most of anything listed (handles named, objects an enumerator
+/// gives).
+const MOST_LISTED: usize = 4096;
+
+/// The most bytes of link data read for a public's name.
+const MOST_NAME_BYTES: usize = 1 << 20;
+
+/// The most handles of `RgISymRefs`' array shown.
+const MOST_REFERENCES: usize = 1 << 16;
+
+/// The most bytes shown of data that isn't text.
+const SHOWN_BINARY_BYTES: usize = 64;
+
+/// The most bytes shown of data that is text: symbol names are long.
+const SHOWN_TEXT_BYTES: usize = 4096;
+
+/// A buffer argument's size is the parameter after it if that is below
+/// this; else it isn't a size.
+const LARGEST_BUFFER: usize = 1 << 30;
+
+/// The bytes shown of a buffer of no known size: as many as an auxiliary
+/// symbol record has, what `ICOFFAuxSym::ImgAuxSym`'s buffer holds.
+const UNSIZED_BUFFER_BYTES: usize = 18;
+
+/// The deepest nesting of calls shown by indentation.
+const DEEPEST_INDENT: usize = 40;
+
+/// `text`, as Windows takes it: UTF-16, NUL-terminated.
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(Some(0)).collect()
 }
 
-/// Whether `len` bytes at `addr` can be read.
-fn readable(addr: usize, len: usize) -> bool {
-    if addr < 0x10000 || addr.checked_add(len).is_none() {
+/// Whether `length` bytes at `address` can be read.
+fn readable(address: usize, length: usize) -> bool {
+    if address < LOWEST_ADDRESS {
         return false;
     }
-    let mut at = addr;
-    let end = addr + len.max(1);
+    let Some(end) = address.checked_add(length.max(1)) else {
+        return false;
+    };
+    let mut at = address;
     while at < end {
         let mut info = MemoryBasicInformation::default();
         // SAFETY: VirtualQuery writes at most `size_of` bytes of `info`.
@@ -107,24 +184,30 @@ fn readable(addr: usize, len: usize) -> bool {
     true
 }
 
-/// The word at `addr`, if it can be read.
-fn word(addr: usize) -> Option<usize> {
-    // SAFETY: checked readable.
-    readable(addr, 8).then(|| unsafe { (addr as *const usize).read_unaligned() })
+/// The address of element `index` of an array at `address` of `size`-byte
+/// elements; `None` past the address space.
+fn element(address: usize, index: usize, size: usize) -> Option<usize> {
+    address.checked_add(index.checked_mul(size)?)
 }
 
-/// `len` bytes at `addr`, if they can be read.
-fn bytes(addr: usize, len: usize) -> Option<Vec<u8>> {
+/// The word at `address`, if it can be read.
+fn word(address: usize) -> Option<usize> {
     // SAFETY: checked readable.
-    readable(addr, len)
-        .then(|| unsafe { std::slice::from_raw_parts(addr as *const u8, len) }.to_vec())
+    readable(address, WORD).then(|| unsafe { (address as *const usize).read_unaligned() })
 }
 
-/// The NUL-terminated wide string at `addr` (up to `max` units).
-fn wstr(addr: usize, max: usize) -> Option<String> {
+/// `length` bytes at `address`, if they can be read.
+fn bytes(address: usize, length: usize) -> Option<Vec<u8>> {
+    // SAFETY: checked readable.
+    readable(address, length)
+        .then(|| unsafe { std::slice::from_raw_parts(address as *const u8, length) }.to_vec())
+}
+
+/// The NUL-terminated wide string at `address` (up to `max` units).
+fn wide_string(address: usize, max: usize) -> Option<String> {
     let mut units = Vec::new();
     while units.len() < max {
-        let at = addr + 2 * units.len();
+        let at = address + 2 * units.len();
         if !readable(at, 2) {
             return None;
         }
@@ -138,11 +221,11 @@ fn wstr(addr: usize, max: usize) -> Option<String> {
     Some(String::from_utf16_lossy(&units) + "...")
 }
 
-/// The NUL-terminated narrow string at `addr` (up to `max` bytes).
-fn cstr(addr: usize, max: usize) -> Option<String> {
+/// The NUL-terminated narrow string at `address` (up to `max` bytes).
+fn narrow_string(address: usize, max: usize) -> Option<String> {
     let mut out = Vec::new();
     while out.len() < max {
-        let b = *bytes(addr + out.len(), 1)?.first()?;
+        let b = *bytes(address + out.len(), 1)?.first()?;
         if b == 0 {
             return Some(String::from_utf8_lossy(&out).into_owned());
         }
@@ -151,25 +234,22 @@ fn cstr(addr: usize, max: usize) -> Option<String> {
     Some(String::from_utf8_lossy(&out).into_owned() + "...")
 }
 
-/// The module `addr` is in: its base and its file's name (lowercase, the
+/// The module `address` is in: its base and its file's name (lowercase, the
 /// real back end's as `c2.dll`).
-fn module_of(addr: usize) -> Option<(usize, String)> {
+fn module_of(address: usize) -> Option<(usize, String)> {
     let mut module = std::ptr::null_mut();
     // SAFETY: a lookup by address, the handle not kept counted.
     let ok = unsafe {
         GetModuleHandleExW(
             FROM_ADDRESS | UNCHANGED_REFCOUNT,
-            addr as *const c_void,
+            address as *const c_void,
             &raw mut module,
         )
     };
     if ok == 0 {
         return None;
     }
-    let mut buf = [0u16; 1024];
-    // SAFETY: writes at most `buf.len()` units.
-    let n = unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    let path = String::from_utf16_lossy(&buf[..n]);
+    let path = module_file_name(module);
     let name = path.rsplit('\\').next().unwrap_or(&path).to_lowercase();
     let name = if name == "c2real.dll" {
         "c2.dll".to_string()
@@ -180,21 +260,27 @@ fn module_of(addr: usize) -> Option<(usize, String)> {
 }
 
 /// This DLL's directory.
-fn own_dir() -> PathBuf {
+fn own_directory() -> PathBuf {
     let mut module = std::ptr::null_mut();
     // SAFETY: a lookup by the address of this function.
     unsafe {
         GetModuleHandleExW(
             FROM_ADDRESS | UNCHANGED_REFCOUNT,
-            own_dir as *const c_void,
+            own_directory as *const c_void,
             &raw mut module,
         );
     }
-    let mut buf = [0u16; 1024];
-    // SAFETY: writes at most `buf.len()` units.
-    let n = unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    let path = PathBuf::from(String::from_utf16_lossy(&buf[..n]));
+    let path = PathBuf::from(module_file_name(module));
     path.parent().map(PathBuf::from).unwrap_or_default()
+}
+
+/// The path of the file of `module` (the process's program if it's null).
+fn module_file_name(module: *mut c_void) -> String {
+    let mut buffer = [0u16; MOST_PATH_UNITS];
+    // SAFETY: writes at most `buffer.len()` units.
+    let n =
+        unsafe { GetModuleFileNameW(module, buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    String::from_utf16_lossy(&buffer[..n])
 }
 
 // ---------------------------------------------------------------------------
@@ -205,18 +291,20 @@ struct Table {
     /// The interface (`IObjFile2`, or the class's last name:
     /// `XObjHandler10`).
     label: String,
+    /// Its methods, by slot.
     methods: Vec<Method>,
 }
 
 /// Every known vtable, by (module, RVA).
 struct Tables {
-    by: HashMap<(String, u64), Arc<Table>>,
+    /// Each vtable's interface, by its module and RVA.
+    by_vtable: HashMap<(String, u64), Arc<Table>>,
 }
 
 impl Tables {
     fn load() -> Self {
-        let dir = std::env::var_os("C2PROBE_META").map_or_else(own_dir, PathBuf::from);
-        let mut by = HashMap::new();
+        let dir = std::env::var_os("C2PROBE_META").map_or_else(own_directory, PathBuf::from);
+        let mut by_vtable = HashMap::new();
         for module in ["c2.dll", "link.exe"] {
             let path = dir.join(format!("{module}.vtables.json"));
             let Ok(text) = std::fs::read_to_string(&path) else {
@@ -249,23 +337,23 @@ impl Tables {
                     .flatten()
                     .map(slot_method)
                     .collect();
-                by.insert(
+                by_vtable.insert(
                     (module.to_string(), rva),
                     Arc::new(Table { label, methods }),
                 );
             }
         }
-        Self { by }
+        Self { by_vtable }
     }
 }
 
 /// A slot's method: its function's name and parameters, or (folded with
 /// others) its candidates' names.
 fn slot_method(slot: &serde_json::Value) -> Method {
-    if let Some((name, params)) = slot["name"].as_str().and_then(sig::parse) {
+    if let Some((name, parameters)) = slot["name"].as_str().and_then(signature::parse) {
         return Method {
             name,
-            params,
+            parameters,
             known: true,
         };
     }
@@ -276,19 +364,20 @@ fn slot_method(slot: &serde_json::Value) -> Method {
         .flatten()
         .filter_map(serde_json::Value::as_str)
         .collect();
-    let shown = if own > 0 { &names[..own] } else { &names[..] };
+    let shown = names.get(..own).filter(|_| own > 0).unwrap_or(&names);
     let name = shown
         .iter()
-        .filter_map(|n| sig::parse(n).map(|(m, _)| m))
+        .filter_map(|n| signature::parse(n).map(|(m, _)| m))
         .collect::<Vec<_>>()
         .join("|");
     Method {
         name: if name.is_empty() { "?".into() } else { name },
-        params: Vec::new(),
+        parameters: Vec::new(),
         known: false,
     }
 }
 
+/// The vtables, read once.
 fn tables() -> &'static Tables {
     static TABLES: OnceLock<Tables> = OnceLock::new();
     TABLES.get_or_init(Tables::load)
@@ -297,6 +386,8 @@ fn tables() -> &'static Tables {
 // ---------------------------------------------------------------------------
 // The log.
 
+/// The log: `C2PROBE_LOG`, else `c2probe-<pid>.log` beside this DLL (none,
+/// if it can't be made).
 fn log_file() -> &'static Mutex<Option<File>> {
     static LOG: OnceLock<Mutex<Option<File>>> = OnceLock::new();
     LOG.get_or_init(|| {
@@ -304,7 +395,7 @@ fn log_file() -> &'static Mutex<Option<File>> {
             || {
                 // SAFETY: no arguments.
                 let pid = unsafe { GetCurrentProcessId() };
-                own_dir().join(format!("c2probe-{pid}.log"))
+                own_directory().join(format!("c2probe-{pid}.log"))
             },
             PathBuf::from,
         );
@@ -312,12 +403,13 @@ fn log_file() -> &'static Mutex<Option<File>> {
     })
 }
 
+/// Writes `line` to the log, after the calling thread's identifier.
 fn log(line: &str) {
     // SAFETY: no arguments.
-    let tid = unsafe { GetCurrentThreadId() };
+    let thread = unsafe { GetCurrentThreadId() };
     let mut g = log_file().lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(f) = g.as_mut() {
-        let _ = writeln!(f, "[{tid:>5}] {line}");
+        let _ = writeln!(f, "[{thread:>5}] {line}");
     }
 }
 
@@ -325,13 +417,13 @@ thread_local! {
     static DEPTH: Cell<usize> = const { Cell::new(0) };
     /// The count the last `CRefs` returned on this thread: how many
     /// handles the `RgISymRefs` after it fills.
-    static LAST_CREFS: Cell<usize> = const { Cell::new(0) };
+    static LAST_REFERENCE_COUNT: Cell<usize> = const { Cell::new(0) };
 }
 
 // ---------------------------------------------------------------------------
 // Proxies.
 
-type Real = unsafe extern "system" fn(
+type RealMethod = unsafe extern "system" fn(
     *mut c_void,
     u64,
     u64,
@@ -367,11 +459,11 @@ type Thunk = unsafe extern "system" fn(
 #[repr(C)]
 struct Proxy {
     /// Its vtable: the generic slots (first, as COM has it).
-    vtbl: *const Thunk,
+    vtable: *const Thunk,
     /// The object.
     real: usize,
     /// The object's vtable (to tell a reused address from the object).
-    real_vtbl: usize,
+    real_vtable: usize,
     /// The module that owns the object.
     owner: String,
     /// Its interface.
@@ -381,102 +473,115 @@ struct Proxy {
 /// Every proxy, by its object, and the set of proxies.
 #[derive(Default)]
 struct Proxies {
+    /// Each object's proxy, by the object's address.
     by_real: HashMap<usize, usize>,
+    /// Every proxy's address.
     all: HashSet<usize>,
 }
 
+/// Every proxy made.
 fn proxies() -> &'static Mutex<Proxies> {
-    static P: OnceLock<Mutex<Proxies>> = OnceLock::new();
-    P.get_or_init(Mutex::default)
+    static PROXIES: OnceLock<Mutex<Proxies>> = OnceLock::new();
+    PROXIES.get_or_init(Mutex::default)
 }
 
-/// The proxy `addr` is, if it is one.
-fn as_proxy(addr: usize) -> Option<&'static Proxy> {
+/// The proxy `address` is, if it is one.
+fn as_proxy(address: usize) -> Option<&'static Proxy> {
     let p = proxies().lock().unwrap_or_else(PoisonError::into_inner);
     // SAFETY: proxies are leaked boxes, never freed.
     p.all
-        .contains(&addr)
-        .then(|| unsafe { &*(addr as *const Proxy) })
+        .contains(&address)
+        .then(|| unsafe { &*(address as *const Proxy) })
 }
 
-/// The owner of the object at `addr` (by its vtable's module), and its
+/// The owner of the object at `address` (by its vtable's module), and its
 /// table, if known.
-fn identify(addr: usize) -> Option<(usize, String, Option<Arc<Table>>)> {
-    let vtbl = word(addr)?;
-    let (base, module) = module_of(vtbl)?;
+fn identify(address: usize) -> Option<(usize, String, Option<Arc<Table>>)> {
+    let vtable = word(address)?;
+    let (base, module) = module_of(vtable)?;
     let table = tables()
-        .by
-        .get(&(module.clone(), (vtbl - base) as u64))
+        .by_vtable
+        .get(&(module.clone(), (vtable - base) as u64))
         .cloned();
-    Some((vtbl, module, table))
+    Some((vtable, module, table))
 }
 
-/// A proxy for the object at `addr` (the same one each time), if its
+/// A proxy for the object at `address` (the same one each time), if its
 /// interface is known.
-fn wrap(addr: usize) -> Option<usize> {
-    let (vtbl, owner, table) = identify(addr)?;
+fn wrap(address: usize) -> Option<usize> {
+    let (vtable, owner, table) = identify(address)?;
     let Some(table) = table else {
         log(&format!(
-            "(not wrapped: an object at {addr:#x} of an unknown vtable in {owner})"
+            "(not wrapped: an object at {address:#x} of an unknown vtable in {owner})"
         ));
         return None;
     };
     let mut p = proxies().lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(&px) = p.by_real.get(&addr) {
+    if let Some(&proxy) = p.by_real.get(&address) {
         // SAFETY: proxies are leaked boxes, never freed.
-        if unsafe { &*(px as *const Proxy) }.real_vtbl == vtbl {
-            return Some(px);
+        if unsafe { &*(proxy as *const Proxy) }.real_vtable == vtable {
+            return Some(proxy);
         }
     }
     let label = table.label.clone();
-    let px = Box::into_raw(Box::new(Proxy {
-        vtbl: THUNKS.as_ptr(),
-        real: addr,
-        real_vtbl: vtbl,
+    let proxy = Box::into_raw(Box::new(Proxy {
+        vtable: THUNKS.as_ptr(),
+        real: address,
+        real_vtable: vtable,
         owner: owner.clone(),
         table,
     })) as usize;
-    p.by_real.insert(addr, px);
-    p.all.insert(px);
+    p.by_real.insert(address, proxy);
+    p.all.insert(proxy);
     drop(p);
-    log(&format!("(new {label} of {owner}: {addr:#x}, as {px:#x})"));
-    Some(px)
+    log(&format!(
+        "(new {label} of {owner}: {address:#x}, as {proxy:#x})"
+    ));
+    Some(proxy)
 }
 
-/// What to pass a callee owned by `callee` for the object or proxy `v`.
-fn into(v: usize, callee: &str) -> usize {
-    if v == 0 {
+/// What to pass a callee owned by `callee` for the object or proxy `value`.
+fn into(value: usize, callee: &str) -> usize {
+    if value == 0 {
         return 0;
     }
-    if let Some(px) = as_proxy(v) {
-        return if px.owner == callee { px.real } else { v };
+    if let Some(proxy) = as_proxy(value) {
+        return if proxy.owner == callee {
+            proxy.real
+        } else {
+            value
+        };
     }
-    match identify(v) {
-        Some((_, owner, _)) if owner != callee => wrap(v).unwrap_or(v),
-        _ => v,
+    match identify(value) {
+        Some((_, owner, _)) if owner != callee => wrap(value).unwrap_or(value),
+        _ => value,
     }
 }
 
 /// What to give the caller of a callee owned by `callee` for the object or
-/// proxy `v` it returned.
-fn out_of(v: usize, callee: &str) -> usize {
-    if v == 0 {
+/// proxy `value` it returned.
+fn out_of(value: usize, callee: &str) -> usize {
+    if value == 0 {
         return 0;
     }
-    if let Some(px) = as_proxy(v) {
-        return if px.owner == callee { v } else { px.real };
+    if let Some(proxy) = as_proxy(value) {
+        return if proxy.owner == callee {
+            value
+        } else {
+            proxy.real
+        };
     }
-    match identify(v) {
-        Some((_, owner, _)) if owner == callee => wrap(v).unwrap_or(v),
-        _ => v,
+    match identify(value) {
+        Some((_, owner, _)) if owner == callee => wrap(value).unwrap_or(value),
+        _ => value,
     }
 }
 
 /// Fixes up an interface returned through `slot` (a `T**`).
-fn fix_out(slot: usize, callee: &str) -> Option<usize> {
-    let v = word(slot)?;
-    let w = out_of(v, callee);
-    if w != v {
+fn fix_returned(slot: usize, callee: &str) -> Option<usize> {
+    let value = word(slot)?;
+    let w = out_of(value, callee);
+    if w != value {
         // SAFETY: the slot was read (so is mapped), and the callee wrote it.
         unsafe { (slot as *mut usize).write_unaligned(w) };
     }
@@ -484,43 +589,31 @@ fn fix_out(slot: usize, callee: &str) -> Option<usize> {
 }
 
 /// A name for an object or proxy: its interface and address.
-fn object(v: usize) -> String {
-    if v == 0 {
+fn object(value: usize) -> String {
+    if value == 0 {
         return "null".into();
     }
-    if let Some(px) = as_proxy(v) {
-        return format!("{}@{:#x}", px.table.label, px.real);
+    if let Some(proxy) = as_proxy(value) {
+        return format!("{}@{:#x}", proxy.table.label, proxy.real);
     }
-    match identify(v) {
-        Some((_, _, Some(t))) => format!("{}@{v:#x}", t.label),
-        Some((vtbl, owner, None)) => format!("?{owner}+vtbl{vtbl:#x}@{v:#x}"),
-        None => format!("{v:#x}"),
+    match identify(value) {
+        Some((_, _, Some(t))) => format!("{}@{value:#x}", t.label),
+        Some((vtable, owner, None)) => format!("?{owner}+vtbl{vtable:#x}@{value:#x}"),
+        None => format!("{value:#x}"),
     }
 }
 
 /// A link data object's bytes, summarized (its `GetDataPointer`, slot 3).
-fn link_data(v: usize) -> String {
-    let real = as_proxy(v).map_or(v, |p| p.real);
-    let Some(vtbl) = word(real) else {
+fn link_data(value: usize) -> String {
+    let Some((result, data, count)) = data_pointer(value) else {
         return String::new();
     };
-    let Some(f) = word(vtbl + 3 * 8) else {
-        return String::new();
-    };
-    let mut pb: usize = 0;
-    let mut cb: i32 = 0;
-    // SAFETY: GetDataPointer(this, BYTE**, int*), the object's own slot 3.
-    let hr = unsafe {
-        let f: unsafe extern "system" fn(usize, *mut usize, *mut i32) -> i32 =
-            std::mem::transmute::<usize, _>(f);
-        f(real, &raw mut pb, &raw mut cb)
-    };
-    if hr < 0 {
-        return format!(" data:hr={hr:#x}");
+    if result < 0 {
+        return format!(" data:hr={result:#x}");
     }
-    let n = usize::try_from(cb).unwrap_or(0);
-    let strings = pointed_strings(pb, n);
-    format!(" data[{n}]={}{strings}", preview(pb, n))
+    let n = usize::try_from(count).unwrap_or(0);
+    let strings = pointed_strings(data, n);
+    format!(" data[{n}]={}{strings}", preview(data, n))
 }
 
 /// The back end's symbol handles (`IPublicSym::ISym`'s) and names
@@ -528,58 +621,70 @@ fn link_data(v: usize) -> String {
 /// by handle once both are known.
 #[derive(Default)]
 struct Handles {
+    /// Each public symbol object's handle.
     handle: HashMap<usize, usize>,
+    /// Each public symbol object's name.
     name: HashMap<usize, String>,
+    /// Each handle's name.
     named: HashMap<usize, String>,
 }
 
+/// The handles and names seen.
 fn handles() -> &'static Mutex<Handles> {
-    static H: OnceLock<Mutex<Handles>> = OnceLock::new();
-    H.get_or_init(Mutex::default)
+    static HANDLES: OnceLock<Mutex<Handles>> = OnceLock::new();
+    HANDLES.get_or_init(Mutex::default)
 }
 
 /// Notes a public symbol object's handle or name.
 fn note_symbol(object: usize, handle: Option<usize>, name: Option<String>) {
     let mut h = handles().lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(v) = handle {
-        h.handle.insert(object, v);
+    if let Some(value) = handle {
+        h.handle.insert(object, value);
     }
     if let Some(n) = name {
         h.name.insert(object, n);
     }
-    if let (Some(&v), Some(n)) = (h.handle.get(&object), h.name.get(&object).cloned()) {
-        h.named.insert(v, n);
+    if let (Some(&value), Some(n)) = (h.handle.get(&object), h.name.get(&object).cloned()) {
+        h.named.insert(value, n);
     }
 }
 
 /// A link data object's bytes (its `GetDataPointer`, slot 3).
-fn link_data_bytes(v: usize) -> Option<Vec<u8>> {
-    let real = as_proxy(v).map_or(v, |p| p.real);
-    let f = word(word(real)? + 3 * 8)?;
-    let mut pb: usize = 0;
-    let mut cb: i32 = 0;
-    // SAFETY: GetDataPointer(this, BYTE**, int*), the object's own slot 3.
-    let hr = unsafe {
-        let f: unsafe extern "system" fn(usize, *mut usize, *mut i32) -> i32 =
-            std::mem::transmute::<usize, _>(f);
-        f(real, &raw mut pb, &raw mut cb)
-    };
-    if hr < 0 {
+fn link_data_bytes(value: usize) -> Option<Vec<u8>> {
+    let (result, data, count) = data_pointer(value)?;
+    if result < 0 {
         return None;
     }
-    bytes(pb, usize::try_from(cb).ok()?.min(1 << 20))
+    bytes(data, usize::try_from(count).ok()?.min(MOST_NAME_BYTES))
 }
 
-/// The names of an array of the back end's symbol handles, if every word of
-/// it is one, as ` -> [a b]`.
-fn pointed_strings(addr: usize, n: usize) -> String {
-    if n == 0 || !n.is_multiple_of(8) {
+/// What a link data object's (or its proxy's) `GetDataPointer` gives: its
+/// result, where its bytes are, and how many. `None` if its vtable can't be
+/// read.
+fn data_pointer(value: usize) -> Option<(i32, usize, i32)> {
+    let real = as_proxy(value).map_or(value, |p| p.real);
+    let f = word(element(word(real)?, GET_DATA_POINTER_SLOT, WORD)?)?;
+    let mut data: usize = 0;
+    let mut count: i32 = 0;
+    // SAFETY: GetDataPointer(this, BYTE**, int*), the object's own slot 3.
+    let result = unsafe {
+        let f: unsafe extern "system" fn(usize, *mut usize, *mut i32) -> i32 =
+            std::mem::transmute::<usize, _>(f);
+        f(real, &raw mut data, &raw mut count)
+    };
+    Some((result, data, count))
+}
+
+/// The names of an array, of `count` bytes, of the back end's symbol
+/// handles, if every word of it is one, as ` -> [a b]`.
+fn pointed_strings(address: usize, count: usize) -> String {
+    if count == 0 || !count.is_multiple_of(WORD) {
         return String::new();
     }
     let h = handles().lock().unwrap_or_else(PoisonError::into_inner);
     let mut out = Vec::new();
-    for i in 0..(n / 8).min(4096) {
-        let Some(p) = word(addr + 8 * i) else {
+    for i in 0..(count / WORD).min(MOST_LISTED) {
+        let Some(p) = element(address, i, WORD).and_then(word) else {
             return String::new();
         };
         match h.named.get(&p) {
@@ -590,21 +695,24 @@ fn pointed_strings(addr: usize, n: usize) -> String {
     format!(" -> symbols [{}]", out.join(" "))
 }
 
-/// The first bytes at `addr` of `n`: as text if they are, else as hex.
-fn preview(addr: usize, n: usize) -> String {
-    // (Text in full, up to 4 KB: symbol names are long; anything else,
-    // its first 64 bytes.)
-    let first = n.min(64);
-    let Some(b) = bytes(addr, first) else {
-        return format!("{addr:#x}(unreadable)");
+/// The first of the `count` bytes at `address`: as text if they are, else
+/// as hex.
+fn preview(address: usize, count: usize) -> String {
+    let first = count.min(SHOWN_BINARY_BYTES);
+    let Some(b) = bytes(address, first) else {
+        return format!("{address:#x}(unreadable)");
     };
     let text = b
         .iter()
         .take_while(|&&c| c != 0)
         .all(|&c| (0x20..0x7f).contains(&c) || c == b'\t');
-    let take = if text { n.min(4096) } else { first };
+    let take = if text {
+        count.min(SHOWN_TEXT_BYTES)
+    } else {
+        first
+    };
     let b = if take > first {
-        bytes(addr, take).unwrap_or(b)
+        bytes(address, take).unwrap_or(b)
     } else {
         b
     };
@@ -625,15 +733,17 @@ fn preview(addr: usize, n: usize) -> String {
             s
         })
     };
-    if n > take {
+    if count > take {
         format!("{shown}...")
     } else {
         shown
     }
 }
 
-fn guid(addr: usize) -> String {
-    match bytes(addr, 16) {
+/// The GUID at `address`, as its text is written (its address if it can't
+/// be read).
+fn guid(address: usize) -> String {
+    match bytes(address, 16) {
         Some(b) => format!(
             "{{{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}}}",
             u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
@@ -648,72 +758,92 @@ fn guid(addr: usize) -> String {
             b[14],
             b[15]
         ),
-        None => format!("{addr:#x}"),
+        None => format!("{address:#x}"),
     }
 }
 
 /// An argument, shown before the call.
-fn show_in(p: &Param, v: usize, prev: Option<usize>, method: &str) -> String {
-    match p {
-        Param::Scalar => format!("{v:#x}"),
-        Param::Guid => guid(v),
-        Param::WStr | Param::WStrOrOut => match wstr(v, 520) {
-            Some(s) if v != 0 => format!("{s:?}"),
-            _ => format!("{v:#x}"),
-        },
-        Param::WStrs if method.starts_with("CodeGen") || method == "Init" => {
-            // An argument vector of `prev` strings.
-            let n = prev.unwrap_or(0).min(256);
+fn show_argument(
+    parameter: &Parameter,
+    value: usize,
+    previous: Option<usize>,
+    method: &str,
+) -> String {
+    match parameter {
+        Parameter::Scalar => format!("{value:#x}"),
+        Parameter::Guid => guid(value),
+        Parameter::WideString | Parameter::WideStringOrOut => {
+            match wide_string(value, MOST_SHOWN_UNITS) {
+                Some(s) if value != 0 => format!("{s:?}"),
+                _ => format!("{value:#x}"),
+            }
+        }
+        Parameter::WideStrings if method.starts_with("CodeGen") || method == "Init" => {
+            // An argument vector of `previous` strings.
+            let n = previous.unwrap_or(0).min(MOST_SWITCHES);
             let mut s = String::from("[");
             for i in 0..n {
-                let a = word(v + 8 * i).and_then(|p| wstr(p, 1024));
+                let string = element(value, i, WORD)
+                    .and_then(word)
+                    .and_then(|p| wide_string(p, MOST_SWITCH_UNITS));
                 let _ = write!(
                     s,
                     "{}{:?}",
                     if i > 0 { " " } else { "" },
-                    a.unwrap_or_default()
+                    string.unwrap_or_default()
                 );
             }
             s.push(']');
             s
         }
-        Param::Str => match cstr(v, 520) {
-            Some(s) if v != 0 => format!("{s:?}"),
-            _ => format!("{v:#x}"),
+        Parameter::NarrowString => match narrow_string(value, MOST_SHOWN_UNITS) {
+            Some(s) if value != 0 => format!("{s:?}"),
+            _ => format!("{value:#x}"),
         },
-        Param::Iface(name) => {
-            let data = if name.starts_with("ILinkData") && v != 0 {
-                link_data(v)
+        Parameter::Interface(name) => {
+            let data = if name.starts_with("ILinkData") && value != 0 {
+                link_data(value)
             } else {
                 String::new()
             };
-            format!("{}{data}", object(v))
+            format!("{}{data}", object(value))
         }
-        Param::WStrs | Param::OutIface(_) | Param::OutScalar(_) | Param::Bytes | Param::Raw => {
-            format!("{v:#x}")
+        Parameter::WideStrings
+        | Parameter::OutInterface(_)
+        | Parameter::OutScalar(_)
+        | Parameter::Bytes
+        | Parameter::Raw => {
+            format!("{value:#x}")
         }
     }
 }
 
 /// An argument, shown after the call (what it returned, for an out
 /// parameter), if anything.
-fn show_out(p: &Param, v: usize, next: Option<usize>, callee: &str) -> Option<String> {
-    if v == 0 {
+fn show_returned(
+    parameter: &Parameter,
+    value: usize,
+    next: Option<usize>,
+    callee: &str,
+) -> Option<String> {
+    if value == 0 {
         return None;
     }
-    match p {
-        Param::OutScalar(w) => {
-            let b = bytes(v, usize::from(*w))?;
+    match parameter {
+        Parameter::OutScalar(w) => {
+            let b = bytes(value, usize::from(*w))?;
             let mut x = [0u8; 8];
             x[..b.len()].copy_from_slice(&b);
             Some(format!("{:#x}", u64::from_le_bytes(x)))
         }
-        Param::WStrOrOut => bytes(v, 2).map(|b| format!("{:#x}", u16::from_le_bytes([b[0], b[1]]))),
-        Param::WStrs => word(v)
-            .and_then(|s| wstr(s, 1024))
+        Parameter::WideStringOrOut => {
+            bytes(value, 2).map(|b| format!("{:#x}", u16::from_le_bytes([b[0], b[1]])))
+        }
+        Parameter::WideStrings => word(value)
+            .and_then(|s| wide_string(s, MOST_SWITCH_UNITS))
             .map(|s| format!("{s:?}")),
-        Param::OutIface(name) => {
-            let w = fix_out(v, callee)?;
+        Parameter::OutInterface(name) => {
+            let w = fix_returned(value, callee)?;
             let data = if name.starts_with("ILinkData") && w != 0 {
                 link_data(w)
             } else {
@@ -721,11 +851,42 @@ fn show_out(p: &Param, v: usize, next: Option<usize>, callee: &str) -> Option<St
             };
             Some(format!("{}{data}", object(w)))
         }
-        Param::Bytes => {
-            let n = next.filter(|&n| n > 0 && n < 1 << 30).unwrap_or(18);
-            Some(preview(v, n))
+        Parameter::Bytes => {
+            let n = next
+                .filter(|&n| n > 0 && n < LARGEST_BUFFER)
+                .unwrap_or(UNSIZED_BUFFER_BYTES);
+            Some(preview(value, n))
         }
         _ => None,
+    }
+}
+
+/// A method's arguments, shown before the call: those its parameters say
+/// (no more than the forwarded ones), or the first six as numbers.
+fn shown_arguments(method: &Method, arguments: &[usize; FORWARDED_ARGUMENTS]) -> String {
+    if method.known {
+        method
+            .parameters
+            .iter()
+            .zip(arguments)
+            .enumerate()
+            .map(|(i, (p, &value))| {
+                show_argument(
+                    p,
+                    value,
+                    i.checked_sub(1).map(|j| arguments[j]),
+                    &method.name,
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        arguments[..6]
+            .iter()
+            .map(|value| format!("{value:#x}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+            + ", ..."
     }
 }
 
@@ -733,169 +894,165 @@ fn show_out(p: &Param, v: usize, next: Option<usize>, callee: &str) -> Option<St
 ///
 /// # Safety
 ///
-/// `this` is a proxy, and the caller called its slot `slot` with `a`.
-unsafe fn call(slot: usize, this: *mut Proxy, a: [u64; 12]) -> u64 {
+/// `this` is a proxy, and the caller called its slot `slot` with `forwarded`.
+unsafe fn call(slot: usize, this: *mut Proxy, forwarded: [u64; FORWARDED_ARGUMENTS]) -> u64 {
     // SAFETY: a proxy (the caller holds it: it is never freed).
-    let px = unsafe { &*this };
-    let callee = px.owner.as_str();
+    let proxy = unsafe { &*this };
+    let callee = proxy.owner.as_str();
     let unknown = Method {
         name: format!("slot{slot}"),
-        params: Vec::new(),
+        parameters: Vec::new(),
         known: false,
     };
-    let method = px.table.methods.get(slot).unwrap_or(&unknown);
-    let mut args = a.map(|v| v as usize);
+    let method = proxy.table.methods.get(slot).unwrap_or(&unknown);
+    let mut arguments = forwarded.map(|value| value as usize);
     // Proxies of the callee's own objects, unwrapped; interfaces of the
     // caller's given, wrapped.
-    for v in &mut args {
-        if let Some(p) = as_proxy(*v)
+    for value in &mut arguments {
+        if let Some(p) = as_proxy(*value)
             && p.owner == callee
         {
-            *v = p.real;
+            *value = p.real;
         }
     }
-    let is_qi = method.name == "QueryInterface";
-    for (i, p) in method.params.iter().enumerate().take(12) {
-        if let Param::Iface(_) = p {
-            args[i] = into(args[i], callee);
+    let is_query_interface = method.name == "QueryInterface";
+    for (i, p) in method
+        .parameters
+        .iter()
+        .enumerate()
+        .take(FORWARDED_ARGUMENTS)
+    {
+        if let Parameter::Interface(_) = p {
+            arguments[i] = into(arguments[i], callee);
         }
     }
     // The call, shown.
     let depth = DEPTH.with(|d| {
-        let v = d.get();
-        d.set(v + 1);
-        v
+        let value = d.get();
+        d.set(value + 1);
+        value
     });
-    let indent = "  ".repeat(depth.min(40));
-    let shown_args = if method.known {
-        method
-            .params
-            .iter()
-            .enumerate()
-            .map(|(i, p)| show_in(p, args[i], i.checked_sub(1).map(|j| args[j]), &method.name))
-            .collect::<Vec<_>>()
-            .join(", ")
-    } else {
-        args[..6]
-            .iter()
-            .map(|v| format!("{v:#x}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-            + ", ..."
-    };
+    let indent = "  ".repeat(depth.min(DEEPEST_INDENT));
+    let shown = shown_arguments(method, &arguments);
     log(&format!(
-        "{indent}> {}.{}({shown_args})  [{callee}]",
-        px.table.label, method.name
+        "{indent}> {}.{}({shown})  [{callee}]",
+        proxy.table.label, method.name
     ));
     // SAFETY: the object's slot `slot`, called as the caller called ours
     // (see the module's documentation).
     let r = unsafe {
-        let vtbl = (px.real as *const *const Real).read();
-        let f = vtbl.add(slot).read();
+        let vtable = (proxy.real as *const *const RealMethod).read();
+        let f = vtable.add(slot).read();
         f(
-            px.real as *mut c_void,
-            args[0] as u64,
-            args[1] as u64,
-            args[2] as u64,
-            args[3] as u64,
-            args[4] as u64,
-            args[5] as u64,
-            args[6] as u64,
-            args[7] as u64,
-            args[8] as u64,
-            args[9] as u64,
-            args[10] as u64,
-            args[11] as u64,
+            proxy.real as *mut c_void,
+            arguments[0] as u64,
+            arguments[1] as u64,
+            arguments[2] as u64,
+            arguments[3] as u64,
+            arguments[4] as u64,
+            arguments[5] as u64,
+            arguments[6] as u64,
+            arguments[7] as u64,
+            arguments[8] as u64,
+            arguments[9] as u64,
+            arguments[10] as u64,
+            arguments[11] as u64,
         )
     };
     DEPTH.with(|d| d.set(depth));
-    let hr = r as u32 as i32;
+    let result = r as u32 as i32;
     // What it returned: interfaces wrapped or unwrapped for the caller.
-    let mut outs = Vec::new();
-    if is_qi {
-        if hr >= 0 {
-            outs.push(format!(
+    let mut shown_outputs = Vec::new();
+    if is_query_interface {
+        if result >= 0 {
+            shown_outputs.push(format!(
                 "{} -> {}",
-                guid(args[0]),
-                object(fix_out(args[1], callee).unwrap_or(0))
+                guid(arguments[0]),
+                object(fix_returned(arguments[1], callee).unwrap_or(0))
             ));
         } else {
-            outs.push(guid(args[0]));
+            shown_outputs.push(guid(arguments[0]));
         }
     } else if method.name == "Next"
         && matches!(
-            method.params.as_slice(),
-            [Param::Scalar, Param::OutIface(_), Param::OutScalar(_)]
+            method.parameters.as_slice(),
+            [
+                Parameter::Scalar,
+                Parameter::OutInterface(_),
+                Parameter::OutScalar(_)
+            ]
         )
     {
         // An enumerator's: `n` asked for, `*fetched` given.
-        let fetched = if args[2] == 0 {
-            if hr == 0 { args[0] } else { 0 }
+        let fetched = if arguments[2] == 0 {
+            if result == 0 { arguments[0] } else { 0 }
         } else {
-            bytes(args[2], 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+            bytes(arguments[2], 4)
+                .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
         };
         let mut got = Vec::new();
-        for i in 0..fetched.min(4096) {
-            if let Some(w) = fix_out(args[1] + 8 * i, callee) {
+        for i in 0..fetched.min(MOST_LISTED) {
+            if let Some(w) = element(arguments[1], i, WORD).and_then(|at| fix_returned(at, callee))
+            {
                 got.push(object(w));
             }
         }
-        outs.push(format!("[{}]", got.join(" ")));
+        shown_outputs.push(format!("[{}]", got.join(" ")));
     } else if method.known {
-        for (i, p) in method.params.iter().enumerate() {
-            if hr < 0 && matches!(p, Param::OutIface(_)) {
+        for (i, p) in method.parameters.iter().enumerate().take(arguments.len()) {
+            if result < 0 && matches!(p, Parameter::OutInterface(_)) {
                 continue;
             }
-            if let Some(s) = show_out(p, args[i], args.get(i + 1).copied(), callee) {
-                outs.push(format!("#{i}={s}"));
+            if let Some(s) = show_returned(p, arguments[i], arguments.get(i + 1).copied(), callee) {
+                shown_outputs.push(format!("#{i}={s}"));
             }
         }
     }
     // A definition's references: `CRefs`' count, then the handles
     // `RgISymRefs` fills (as the linker reads them).
-    if hr >= 0 && method.name == "CRefs" {
-        let n = bytes(args[0], 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-        LAST_CREFS.with(|c| c.set(n as usize));
+    if result >= 0 && method.name == "CRefs" {
+        let n = bytes(arguments[0], 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        LAST_REFERENCE_COUNT.with(|c| c.set(n as usize));
     }
-    if hr >= 0 && method.name == "RgISymRefs" {
+    if result >= 0 && method.name == "RgISymRefs" {
         // (Its argument receives a pointer to the array: ULONGLONG**.)
-        let n = LAST_CREFS.with(Cell::get).min(1 << 16);
-        let array = word(args[0]).unwrap_or(0);
+        let n = LAST_REFERENCE_COUNT.with(Cell::get).min(MOST_REFERENCES);
+        let array = word(arguments[0]).unwrap_or(0);
         let handles: Vec<String> = (0..n)
-            .filter_map(|i| bytes(array + 8 * i, 8))
+            .filter_map(|i| bytes(element(array, i, WORD)?, WORD))
             .map(|b| {
                 let mut x = [0u8; 8];
                 x.copy_from_slice(&b[..8]);
                 format!("{:#x}", u64::from_le_bytes(x))
             })
             .collect();
-        outs.push(format!("refs=[{}]", handles.join(" ")));
+        shown_outputs.push(format!("refs=[{}]", handles.join(" ")));
     }
     // A public symbol's handle and name, remembered (to name the handles
     // the linker passes back).
-    if hr >= 0 && px.table.label.starts_with("XPublicSym") {
+    if result >= 0 && proxy.table.label.starts_with("XPublicSym") {
         match method.name.as_str() {
-            "ISym" => note_symbol(px.real, word(args[0]), None),
+            "ISym" => note_symbol(proxy.real, word(arguments[0]), None),
             "SzName" => {
-                let name = word(args[0]).and_then(link_data_bytes).map(|b| {
+                let name = word(arguments[0]).and_then(link_data_bytes).map(|b| {
                     String::from_utf8_lossy(b.split(|&c| c == 0).next().unwrap_or(&[])).into_owned()
                 });
-                note_symbol(px.real, None, name);
+                note_symbol(proxy.real, None, name);
             }
             _ => {}
         }
     }
-    let result = if matches!(method.name.as_str(), "AddRef" | "Release") {
+    let shown_result = if matches!(method.name.as_str(), "AddRef" | "Release") {
         format!("{}", r as u32)
     } else {
-        format!("{hr:#x}")
+        format!("{result:#x}")
     };
     log(&format!(
-        "{indent}< {}.{} = {result}{}{}",
-        px.table.label,
+        "{indent}< {}.{} = {shown_result}{}{}",
+        proxy.table.label,
         method.name,
-        if outs.is_empty() { "" } else { "  " },
-        outs.join(", ")
+        if shown_outputs.is_empty() { "" } else { "  " },
+        shown_outputs.join(", ")
     ));
     r
 }
@@ -925,7 +1082,7 @@ macro_rules! thunks {
 }
 
 /// The proxies' vtable.
-static THUNKS: [Thunk; 128] = thunks!(
+static THUNKS: [Thunk; SLOTS] = thunks!(
     0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31
     32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60
     61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89
@@ -940,13 +1097,17 @@ static THUNKS: [Thunk; 128] = thunks!(
 fn real() -> usize {
     static REAL: OnceLock<usize> = OnceLock::new();
     *REAL.get_or_init(|| {
-        let path = own_dir().join("c2real.dll");
+        let path = own_directory().join("c2real.dll");
         let w = wide(&path.to_string_lossy());
         // SAFETY: a NUL-terminated path.
         let m = unsafe { LoadLibraryW(w.as_ptr()) } as usize;
         // SAFETY: no arguments; the command line is NUL-terminated.
-        let cmd = wstr(unsafe { GetCommandLineW() } as usize, 32768).unwrap_or_default();
-        log(&format!("(probe: {cmd})"));
+        let command_line = wide_string(
+            unsafe { GetCommandLineW() } as usize,
+            MOST_COMMAND_LINE_UNITS,
+        )
+        .unwrap_or_default();
+        log(&format!("(probe: {command_line})"));
         log(&format!("(real back end {}: {m:#x})", path.display()));
         m
     })
@@ -982,21 +1143,21 @@ pub unsafe extern "system" fn DllGetObjHandler(
     ));
     if f == 0 {
         log("< DllGetObjHandler: no real back end");
-        return 0x8000_4005_u32 as i32;
+        return E_FAIL.cast_signed();
     }
     // SAFETY: the real export, with this one's arguments.
-    let hr = unsafe {
+    let result = unsafe {
         let f: unsafe extern "system" fn(*const c_void, *const c_void, *mut *mut c_void) -> i32 =
             std::mem::transmute::<usize, _>(f);
         f(clsid, iid, out)
     };
-    let got = if hr >= 0 {
-        fix_out(out as usize, "c2.dll").map_or_else(|| "?".into(), object)
+    let got = if result >= 0 {
+        fix_returned(out as usize, "c2.dll").map_or_else(|| "?".into(), object)
     } else {
         String::new()
     };
-    log(&format!("< DllGetObjHandler = {hr:#x}  {got}"));
-    hr
+    log(&format!("< DllGetObjHandler = {result:#x}  {got}"));
+    result
 }
 
 /// Forwards an export the linker doesn't call through the handler: the
@@ -1015,7 +1176,7 @@ macro_rules! forward {
             let f = export(concat!(stringify!($name), "\0").as_bytes());
             log(concat!("(forwarded ", stringify!($name), ")"));
             if f == 0 {
-                return 0x8000_4005;
+                return E_FAIL.into();
             }
             // SAFETY: the real export, with this one's arguments (see the
             // module's documentation: integers and pointers only).
@@ -1033,3 +1194,58 @@ forward!(
     UtcBldCompileSerializedFile UtcBldGetFormatVersion UtcBldRustDemangleFree
     UtcBldRustDemangleWithBuffer
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folded slot's method is named by its own candidates, or by all of
+    /// them if it says it has more than there are (that was a panic).
+    #[test]
+    fn a_folded_slot_is_named_by_its_candidates() {
+        let names = serde_json::json!([
+            "public: virtual long __cdecl A::Init(int)",
+            "public: virtual long __cdecl A::RequestPchSymbol(int)",
+        ]);
+        for (own, expected) in [
+            (0, "Init|RequestPchSymbol"),
+            (1, "Init"),
+            (3, "Init|RequestPchSymbol"),
+        ] {
+            let method = slot_method(&serde_json::json!({ "own": own, "names": names }));
+            assert_eq!(
+                (method.name.as_str(), method.known),
+                (expected, false),
+                "{own}"
+            );
+        }
+    }
+
+    /// A method of more parameters than are forwarded has those forwarded
+    /// shown (that was a panic).
+    #[test]
+    fn only_the_forwarded_arguments_are_shown() {
+        let method = Method {
+            name: "Many".into(),
+            parameters: vec![Parameter::Scalar; 13],
+            known: true,
+        };
+        let shown = shown_arguments(&method, &std::array::from_fn(|i| i));
+        assert_eq!(
+            shown,
+            "0x0, 0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0x8, 0x9, 0xa, 0xb"
+        );
+    }
+    /// An object whose vtable's address is at the end of the address space
+    /// has no data shown, and an array there no elements (that was a
+    /// panic).
+    #[test]
+    fn addresses_past_the_end_are_unreadable() {
+        let object: usize = usize::MAX - 8;
+        assert_eq!(link_data(std::ptr::from_ref(&object) as usize), "");
+        assert_eq!(link_data_bytes(std::ptr::from_ref(&object) as usize), None);
+        assert!(!readable(usize::MAX, 0));
+        assert_eq!(element(usize::MAX - 4, 1, WORD), None);
+        assert_eq!(element(LOWEST_ADDRESS, 2, WORD), Some(LOWEST_ADDRESS + 16));
+    }
+}

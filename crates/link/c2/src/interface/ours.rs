@@ -5,18 +5,22 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::com::{Com, E_NOINTERFACE, Guid, HResult, S_OK};
+use super::com::{Com, E_NOINTERFACE, Guid, HResult, QueryInterface, S_OK};
 use super::tables::{ILinkDataRO, ILinkError2, IUnknown};
 use crate::Events;
 
+/// `IMemCoordinator`'s identifier, which the back end asks the linker's
+/// object for (observed: docs/turbonop-link-c2.md, "Interface IDs").
 const MEM_COORDINATOR: Guid = Guid::new(0x02e3_7a58_b410_44f5_88e5_83fe_d6d9_9711);
+
+/// `ILinkNotify2`'s identifier, which the back end asks the linker's object
+/// for (observed: docs/turbonop-link-c2.md, "Interface IDs").
 const LINK_NOTIFY2: Guid = Guid::new(0xc0c2_1495_7642_4e6b_8181_94ca_7789_b241);
 
 /// `IUnknown`'s three methods, first in every vtable.
 #[repr(C)]
 struct UnknownTable {
-    query_interface:
-        unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HResult,
+    query_interface: QueryInterface,
     add_reference: extern "system" fn(*mut c_void) -> u32,
     release: extern "system" fn(*mut c_void) -> u32,
 }
@@ -177,7 +181,8 @@ static NOTIFY: NotifyTable = NotifyTable {
 };
 
 unsafe extern "system" fn on_error(this: *mut c_void, error: *mut c_void) -> HResult {
-    /// `ErrorType` of an error that ends the link.
+    /// `ErrorType` of an error that ends the link: a switch the back end
+    /// doesn't know, say (observed: docs/turbonop-link-c2.md).
     const FATAL: i32 = 5;
     // SAFETY: a `Notify`: only its table has this method; and the back end's
     // error.

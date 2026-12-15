@@ -67,7 +67,7 @@ pod! {
         pub sig1: U16Le,
         /// 0xFFFF.
         pub sig2: U16Le,
-        /// 2 or later.
+        /// [`BIGOBJ_VERSION`](crate::BIGOBJ_VERSION) or later.
         pub version: U16Le,
         pub machine: U16Le,
         pub time_date_stamp: U32Le,

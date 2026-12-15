@@ -4,10 +4,14 @@
 use std::collections::HashMap;
 
 use turbonop_coff::raw::{
-    BigObjHeader, Relocation, SectionAuxiliary, SectionHeader, SymbolEx, WeakAuxiliary,
+    BigObjHeader, EXTENDED_RELOCATION_COUNT, NAME_SIZE, Relocation, SectionAuxiliary,
+    SectionHeader, SymbolEx, WeakAuxiliary,
 };
 use turbonop_coff::section_characteristics::{CNT_CODE, LNK_NRELOC_OVFL};
-use turbonop_coff::{BIGOBJ_CLASS_ID, ComdatSelection, Machine, StorageClass};
+use turbonop_coff::{
+    ANONYMOUS_SIG1, ANONYMOUS_SIG2, BIGOBJ_CLASS_ID, BIGOBJ_VERSION, ComdatSelection, Machine,
+    StorageClass,
+};
 use turbonop_core::{U32Le, as_bytes};
 
 use crate::{Error, Token};
@@ -73,7 +77,7 @@ pub enum Auxiliary {
 /// A symbol's name: in its record, or where it is among the long ones.
 #[derive(Clone, Copy, Debug)]
 enum Name {
-    Short([u8; 8]),
+    Short([u8; NAME_SIZE]),
     Long(usize),
 }
 
@@ -84,7 +88,8 @@ pub struct Generated {
     pub sections: Vec<Section>,
     /// Its symbols.
     symbols: Vec<(Name, Symbol)>,
-    /// The symbols' names longer than 8 bytes, each NUL-terminated.
+    /// The symbols' names longer than their records' fields
+    /// ([`NAME_SIZE`]), each NUL-terminated.
     long_names: Vec<u8>,
     /// The code's sections, by number, in the order link.exe lays them out
     /// (`CodeGen6`'s first output).
@@ -105,7 +110,7 @@ impl Generated {
 
     /// Adds a symbol, after the others.
     pub fn add_symbol(&mut self, name: &[u8], symbol: Symbol) {
-        let mut short = [0; 8];
+        let mut short = [0; NAME_SIZE];
         let name = if let Some(field) = short.get_mut(..name.len()) {
             field.copy_from_slice(name);
             Name::Short(short)
@@ -218,9 +223,9 @@ impl Generated {
         // symbols' names can be tens of megabytes).
         let mut strings = vec![0u8; size_of::<U32Le>()];
         let mut at_string: HashMap<&[u8], usize> = HashMap::new();
-        let mut names: Vec<[u8; 8]> = Vec::with_capacity(self.sections.len());
+        let mut names: Vec<[u8; NAME_SIZE]> = Vec::with_capacity(self.sections.len());
         for section in &self.sections {
-            let mut field = [0; 8];
+            let mut field = [0; NAME_SIZE];
             if let Some(field) = field.get_mut(..section.name.len()) {
                 field.copy_from_slice(&section.name);
             } else {
@@ -256,9 +261,9 @@ impl Generated {
 
         let mut file = Vec::with_capacity(size);
         file.extend_from_slice(as_bytes(&BigObjHeader {
-            sig1: 0.into(),
-            sig2: 0xFFFF.into(),
-            version: 2.into(),
+            sig1: ANONYMOUS_SIG1.into(),
+            sig2: ANONYMOUS_SIG2.into(),
+            version: BIGOBJ_VERSION.into(),
             machine: Machine::AMD64.0.into(),
             time_date_stamp: 0.into(),
             class_id: BIGOBJ_CLASS_ID,
@@ -308,7 +313,7 @@ fn relocation_count(section: &Section) -> usize {
 /// included, if its header can't (`LNK_NRELOC_OVFL`: 65,535 or more).
 fn counting_record(section: &Section) -> Option<Relocation> {
     let count = relocation_count(section);
-    (count >= usize::from(u16::MAX)).then(|| Relocation {
+    (count >= usize::from(EXTENDED_RELOCATION_COUNT)).then(|| Relocation {
         virtual_address: u32::try_from(count + 1).unwrap_or(u32::MAX).into(),
         symbol_table_index: 0.into(),
         kind: 0.into(),
@@ -325,7 +330,7 @@ fn size_in_file(section: &Section) -> usize {
 /// and relocations are at `at`: moved past them.
 fn section_header(
     section: &Section,
-    name: [u8; 8],
+    name: [u8; NAME_SIZE],
     at: &mut usize,
 ) -> Result<SectionHeader, Error> {
     let place = |size: usize, at: usize| field32(if size == 0 { 0 } else { at });
@@ -343,7 +348,9 @@ fn section_header(
         pointer_to_raw_data: place(section.contents.len(), *at)?,
         pointer_to_relocations: place(count, *at + section.contents.len())?,
         pointer_to_linenumbers: 0.into(),
-        number_of_relocations: u16::try_from(count).unwrap_or(u16::MAX).into(),
+        number_of_relocations: u16::try_from(count)
+            .unwrap_or(EXTENDED_RELOCATION_COUNT)
+            .into(),
         number_of_linenumbers: 0.into(),
         characteristics: (section.characteristics | overflow).into(),
     };

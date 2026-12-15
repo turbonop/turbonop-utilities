@@ -116,7 +116,7 @@ pub struct Public {
     /// What a definition refers to: publics of its object, definitions and
     /// references (none for a reference; [`Handle::NONE`] where there is
     /// nothing).
-    pub refs: Vec<Handle>,
+    pub references: Vec<Handle>,
     /// Its size in bytes (0 for a reference).
     pub size: u32,
     /// A weak alias's default.

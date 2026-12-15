@@ -7,7 +7,9 @@ use std::ffi::c_void;
 use super::com::{Com, Given, Guid, HResult, Interface, Memory, Taken, Wide, interface};
 use crate::{Error, Handle, Token};
 
-/// The class whose objects `DllGetObjHandler` makes.
+/// The class whose objects `DllGetObjHandler` makes (`CLSID`), as link.exe
+/// asks for it (observed: docs/turbonop-link-c2.md, "Getting in"). The
+/// same as a `/GL` object's class ID, `turbonop_coff::LTCG_CLASS_ID`.
 pub const OBJECT_HANDLER_CLASS: Guid = Guid::new(0x0cb3_fe38_d9a5_4dab_ac9b_d6b6_2226_53c2);
 
 interface! {
@@ -57,7 +59,8 @@ interface! {
         /// Generates code for the objects that are open, with the `argc`
         /// switches at `argv` and link.exe's three lists of handles.
         /// (`code_order` and `address_taken`: records of a token and a
-        /// section's number.)
+        /// section's number. `flag` and `third` were 0 and an empty buffer
+        /// in every test, and what they are isn't known.)
         15: fn generate_with(
                 argc: i32, argv: Memory<*const u16>,
                 roots: &Com<ILinkDataRO>, imports: &Com<ILinkDataRO>, dead: &Com<ILinkDataRO>
@@ -144,7 +147,8 @@ interface! {
 }
 
 interface! {
-    /// A public, and the C++ module it's in.
+    /// A public, and the C++ module it's in. (What `a`, `b` and `c` say
+    /// isn't known: link.exe asks for them, and so does the linker.)
     IPublicSym5 (0xf23a_afa9_3655_4b33_a84d_1eeb_fce2_32d3) {
         13: fn module() -> (a: i32, b: i32, c: i32, name: Option<Com<ILinkDataRO>>)
             = "CxxModuleInfo";

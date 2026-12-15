@@ -1,10 +1,11 @@
 //! A whole file planned, then written.
 
 use super::parts::{
-    Allocator, Superblock, block_map, copy_block, directory, directory_blocks, fill_all_used,
-    fill_blocks, first_mapped, stream_len,
+    ALL_FREE, Allocator, FIRST_FREE_MAP, SUPERBLOCK, Superblock, block_map, copy_block, directory,
+    directory_blocks, fill_all_used, fill_blocks, first_mapped, stream_len,
 };
 use super::{Layout, Pieces, Placed, TooLarge, copy_from, data_block, piece_starts};
+use turbonop_pdb::msf::BLOCKS_BEFORE_DATA;
 
 /// What a block of the file holds.
 #[derive(Clone, Copy)]
@@ -57,23 +58,22 @@ impl Plan {
         used: u32,
         block_size: u32,
     ) -> Result<Plan, TooLarge> {
-        let bs = block_size;
-        if bs < 3 {
-            return Err(TooLarge(format!("a block size of {bs}")));
+        if block_size < BLOCKS_BEFORE_DATA {
+            return Err(TooLarge(format!("a block size of {block_size}")));
         }
         let mut alloc = Allocator {
             reuse: Vec::new().into_iter(),
-            next: data_block(bs, used),
-            block_size: bs,
+            next: data_block(block_size, used),
+            block_size,
         };
         let stream_blocks: Vec<Vec<u32>> = lens
             .iter()
             .enumerate()
             .map(|(s, &len)| match placed.get(s).copied().flatten() {
-                Some(p) => (p.first..p.first + p.block_count(bs))
-                    .map(|i| data_block(bs, i))
+                Some(p) => (p.first..p.first + p.block_count(block_size))
+                    .map(|i| data_block(block_size, i))
                     .collect(),
-                None => alloc.many(len.div_ceil(bs as usize)),
+                None => alloc.many(len.div_ceil(block_size as usize)),
             })
             .collect();
         let sizes: Vec<u32> = lens
@@ -81,16 +81,16 @@ impl Plan {
             .map(|&len| stream_len(len))
             .collect::<Result<_, _>>()?;
         let directory = directory(&sizes, &stream_blocks)?;
-        let dir_blocks = alloc.many(directory_blocks(&directory, bs)?);
+        let dir_blocks = alloc.many(directory_blocks(&directory, block_size)?);
         let map_block = alloc.one();
         let num_blocks = alloc.next as usize;
         // What each block holds: every block is used (the free block maps
-        // repeat every `bs` blocks: their first map's bytes in blocks 1,
-        // 1 + bs, ..., the second's in 2, 2 + bs, ...).
+        // repeat every `block_size` blocks: their first map's bytes in blocks 1,
+        // 1 + block_size, ..., the second's in 2, 2 + block_size, ...).
         let mut blocks = vec![Block::SecondMap; num_blocks];
-        blocks[0] = Block::Super;
-        for k in (1..alloc.next).step_by(bs as usize) {
-            blocks[k as usize] = Block::FirstMap(first_mapped(k, bs));
+        blocks[SUPERBLOCK as usize] = Block::Super;
+        for k in (FIRST_FREE_MAP..alloc.next).step_by(block_size as usize) {
+            blocks[k as usize] = Block::FirstMap(first_mapped(k, block_size));
         }
         for (s, bl) in stream_blocks.iter().enumerate() {
             let ahead = placed.get(s).copied().flatten().is_some();
@@ -98,26 +98,26 @@ impl Plan {
                 blocks[b as usize] = if ahead {
                     Block::Ahead
                 } else {
-                    Block::Stream(crate::n32(s), i * bs as usize)
+                    Block::Stream(crate::n32(s), i * block_size as usize)
                 };
             }
         }
         for (i, &b) in dir_blocks.iter().enumerate() {
-            blocks[b as usize] = Block::Directory(i * bs as usize);
+            blocks[b as usize] = Block::Directory(i * block_size as usize);
         }
         blocks[map_block as usize] = Block::Map;
         let map = block_map(&dir_blocks);
         let mut all = stream_blocks;
         all.push(dir_blocks);
         Ok(Plan {
-            block_size: bs,
+            block_size,
             blocks,
             directory,
             map,
             map_block,
             lens: lens.to_vec(),
             layout: Layout {
-                block_size: bs,
+                block_size,
                 blocks: all,
             },
         })
@@ -164,10 +164,10 @@ impl Plan {
         offset: usize,
         dst: &mut [u8],
     ) {
-        let bs = self.block_size as usize;
-        debug_assert_eq!(offset % bs, 0);
-        for (i, dst) in dst.chunks_mut(bs).enumerate() {
-            let b = offset / bs + i;
+        let block_size = self.block_size as usize;
+        debug_assert_eq!(offset % block_size, 0);
+        for (i, dst) in dst.chunks_mut(block_size).enumerate() {
+            let b = offset / block_size + i;
             let Some(&what) = self.blocks.get(b) else {
                 dst.fill(0);
                 continue;
@@ -176,7 +176,7 @@ impl Plan {
                 Block::Super => {
                     let superblock = Superblock {
                         block_size: self.block_size,
-                        free_map: 1,
+                        free_map: FIRST_FREE_MAP,
                         num_blocks: crate::n32(self.blocks.len()),
                         directory_len: self.directory.len(),
                         map_block: self.map_block,
@@ -188,7 +188,7 @@ impl Plan {
                     dst.len()
                 }
                 Block::SecondMap => {
-                    dst.fill(0xFF);
+                    dst.fill(ALL_FREE);
                     dst.len()
                 }
                 Block::Stream(s, at) => {
@@ -216,9 +216,9 @@ pub fn write(streams: &[Pieces<'_>], block_size: u32) -> Result<(Vec<u8>, Layout
     let plan = Plan::new(&lens, block_size)?;
     let starts = piece_starts(streams);
     let mut out = vec![0u8; plan.size()];
-    let bs = block_size as usize;
-    fill_blocks(&mut out, bs, |b, dst| {
-        plan.fill(streams, &starts, b * bs, dst);
+    let block_size = block_size as usize;
+    fill_blocks(&mut out, block_size, |b, dst| {
+        plan.fill(streams, &starts, b * block_size, dst);
     });
     Ok((out, plan.layout.clone()))
 }

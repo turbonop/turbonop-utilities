@@ -7,6 +7,7 @@
 //! the record at its place in it.
 
 use turbonop_codeview::type_refs::{self, Ref};
+use turbonop_codeview::types::TypeIndex;
 
 /// `.debug$H`'s first 4 bytes.
 pub const MAGIC: u32 = 0x0133_C9C5;
@@ -61,7 +62,7 @@ pub fn record(
         h.update(&body[at..o]);
         let field = [body[o], body[o + 1], body[o + 2], body[o + 3]];
         let ti = u32::from_le_bytes(field);
-        if ti < 0x1000 {
+        if ti < TypeIndex::FIRST_NON_SIMPLE {
             h.update(&field);
         } else {
             let Some(t) = hash_of(ti, r.id) else {
@@ -87,7 +88,8 @@ pub fn of_object<'r>(records: impl IntoIterator<Item = &'r [u8]>) -> Result<Vec<
     let mut refs = Vec::new();
     for r in records {
         let h = record(r, &mut refs, |ti, _| {
-            out.get((ti - 0x1000) as usize).copied().filter(|&h| h != 0)
+            let place = ti - TypeIndex::FIRST_NON_SIMPLE;
+            out.get(place as usize).copied().filter(|&h| h != 0)
         })?;
         out.push(h.unwrap_or(0));
     }

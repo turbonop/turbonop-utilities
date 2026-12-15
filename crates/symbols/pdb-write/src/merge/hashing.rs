@@ -66,7 +66,7 @@ const K: [u64; 4] = [
 /// `x` times `y`, its two halves folded together.
 fn fold(x: u64, y: u64) -> u64 {
     let p = u128::from(x) * u128::from(y);
-    crate::lo(p) ^ crate::hi(p)
+    crate::low_half(p) ^ crate::high_half(p)
 }
 
 impl Hasher {
@@ -141,7 +141,7 @@ fn global_hash(
     hash_of: impl Fn(SourceIndex, bool) -> Option<u128>,
 ) -> Result<u128, String> {
     let global = crate::ghash::record(record, refs, |ti, id| {
-        hash_of(SourceIndex::new(ti), id).map(crate::lo)
+        hash_of(SourceIndex::new(ti), id).map(crate::low_half)
     })?;
     global.map(widened).ok_or_else(|| {
         let kind = kind_of(record);
@@ -175,8 +175,8 @@ fn folded_hash(
             let t = hash_of(SourceIndex::new(ti), r.id).ok_or_else(|| {
                 format!("a type record (kind {kind:#06x}) refers to {ti:#x}, not an earlier record")
             })?;
-            h.word(crate::hi(t));
-            h.word(crate::lo(t));
+            h.word(crate::high_half(t));
+            h.word(crate::low_half(t));
         }
         at = o + 4;
     }

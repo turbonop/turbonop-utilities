@@ -114,6 +114,16 @@ pub mod dbg_stream {
     pub const COUNT: usize = 11;
 }
 
+/// A record of the `FPO` debug stream (`FPO_DATA`): its length.
+pub const FPO_RECORD_SIZE: usize = 16;
+
+/// A record of the `NEW_FPO` debug stream (`FRAMEDATA`): its length.
+pub const FRAME_DATA_RECORD_SIZE: usize = 32;
+
+/// Where a `FRAMEDATA` record names its frame's program (`frameFunc`: an
+/// offset in `/names`).
+pub const FRAME_DATA_PROGRAM: usize = 20;
+
 /// The section contribution substream: an array of [`SectionContrib`]s,
 /// 28 bytes each in the original version and 32 in V2 (which appends the
 /// contribution's COFF section index in its object).

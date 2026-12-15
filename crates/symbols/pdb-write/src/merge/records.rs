@@ -115,11 +115,11 @@ impl<'a> ObjectRecords<'a> {
     /// The records with clang's hashes of them: `section`, the object's
     /// `.debug$H`, if it is BLAKE3's and has one for each record (else
     /// they're hashed as others are: the same hashes).
-    #[must_use]
     ///
     /// (Each record's flags found now, as its kind is read where its start
     /// was just found, while the section is in the cache: not read again
     /// by the merge, which then reads none of the records to hash them.)
+    #[must_use]
     pub fn with_global_hashes(mut self, section: &'a [u8]) -> ObjectRecords<'a> {
         if let ObjectRecords::Packed {
             data,

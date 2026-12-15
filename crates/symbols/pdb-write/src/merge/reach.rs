@@ -234,20 +234,26 @@ impl<'x> Unpruned<'x> {
                     let p = &w.place;
                     let r = self.record(p);
                     let kind = kind_of(r);
-                    if !is_source_line(kind) || r.len() < 16 {
+                    // (After the record's length and kind: the UDT's
+                    // index, its file's (a string id's, or a `/names`
+                    // offset's), and its line.)
+                    const UDT: usize = 4;
+                    const FILE: usize = 8;
+                    const LINE: usize = 12;
+                    if !is_source_line(kind) || r.len() < LINE + 4 {
                         continue;
                     }
                     let s = p.source as usize;
-                    let Some((false, udt)) = self.target(s, source_index_at(r, 4), false) else {
+                    let Some((false, udt)) = self.target(s, source_index_at(r, UDT), false) else {
                         continue;
                     };
                     if !kept[udt.place()] {
                         continue;
                     }
-                    let Some(file) = self.udt_file(s, kind, index_at(r, 8)) else {
+                    let Some(file) = self.udt_file(s, kind, index_at(r, FILE)) else {
                         continue;
                     };
-                    out.push((udt, file, index_at(r, 12), p.source));
+                    out.push((udt, file, index_at(r, LINE), p.source));
                 }
                 out
             });

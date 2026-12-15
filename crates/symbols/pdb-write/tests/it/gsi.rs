@@ -58,3 +58,20 @@ fn a_hash_table_updated_is_one_built_afresh() {
     let offsets: Vec<u32> = left.iter().map(|x| x.1).collect();
     assert_eq!(hash_stream(&buckets), hash_table(&names, &offsets));
 }
+
+/// A table whose record names no offset (its offset plus one 0, or the
+/// least there is) isn't one to update: not a panic, nor a table that
+/// can't be written again.
+#[test]
+fn a_hash_table_with_a_record_of_no_offset_is_none() {
+    use turbonop_pdb_write::gsi::{hash_table, read_buckets};
+    let table = hash_table(&[b"f", b"g"], &[0, 16]);
+    // (The header, then each record: its offset plus one, its count.)
+    let first = size_of::<turbonop_pdb::gsi::GsiHeader>();
+    for bad in [0, i32::MIN] {
+        let mut damaged = table.clone();
+        damaged[first..first + 4].copy_from_slice(&bad.to_le_bytes());
+        assert!(read_buckets(&damaged).is_none(), "{bad}");
+    }
+    assert!(read_buckets(&table).is_some());
+}

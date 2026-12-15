@@ -126,7 +126,7 @@ fn save_gsi(ilk: &Arc<Ilk>, key: PdbKey, state: incremental::GsiState) -> GsiSav
 /// written again.
 fn write_by_parts(path: &Path, written: &mut turbonop_pdb_write::Written) -> std::io::Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
-    use turbonop_pdb_write::{GUID_UNIT, PART, part_hash};
+    use turbonop_pdb_write::{GUID_UNIT, PART, unit_hash};
     let writer = output::PartWriter::create(path, written.len(), PART)?;
     let content = written.guid_from_content();
     let mut written_all = || -> std::io::Result<()> {
@@ -139,7 +139,7 @@ fn write_by_parts(path: &Path, written: &mut turbonop_pdb_write::Written) -> std
             if content {
                 for (k, unit) in dst.chunks(GUID_UNIT).enumerate() {
                     let u = i * (PART / GUID_UNIT) + k;
-                    hashes[u].store(part_hash(u, unit), Ordering::Relaxed);
+                    hashes[u].store(unit_hash(u, unit), Ordering::Relaxed);
                 }
             }
         })?;

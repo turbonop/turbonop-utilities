@@ -269,7 +269,7 @@ impl std::hash::Hasher for PassThrough {
     }
 
     fn write_u128(&mut self, i: u128) {
-        self.0 = crate::hi(i);
+        self.0 = crate::high_half(i);
     }
 }
 
@@ -302,7 +302,7 @@ impl ShardMap {
         match (kept, kind) {
             (Some(ShardMap::Global(mut table)), TypeHash::Global) => {
                 table.clear();
-                table.reserve(n, |e| crate::hi(widened(e.0)));
+                table.reserve(n, |e| crate::high_half(widened(e.0)));
                 ShardMap::Global(table)
             }
             (Some(ShardMap::Wide(mut map)), TypeHash::Folded) => {
@@ -319,8 +319,8 @@ impl ShardMap {
     fn slot(&mut self, hash: u128, new: impl FnOnce() -> u32) -> u32 {
         match self {
             ShardMap::Global(table) => {
-                let global = crate::lo(hash);
-                let mixed = |g: u64| crate::hi(widened(g));
+                let global = crate::low_half(hash);
+                let mixed = |g: u64| crate::high_half(widened(g));
                 table
                     .entry(mixed(global), |e| e.0 == global, |e| mixed(e.0))
                     .or_insert_with(|| (global, new()))

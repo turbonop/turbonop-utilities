@@ -181,15 +181,6 @@ pub fn prepare_hashed_by<'s, 'a>(sources: &'s [Source<'a>], kind: TypeHash) -> P
     }
 }
 
-/// The merge's first part ([`Prepared`]), of sources it keeps (and frees
-/// with it).
-pub fn prepare_owned<'a>(sources: Vec<Source<'a>>) -> Prepared<'a, 'a> {
-    prepare_inputs(
-        sources.into_iter().map(SourceOrPrehashed::Source).collect(),
-        TypeHash::Folded,
-    )
-}
-
 /// The merge's first part ([`Prepared`]), of inputs it keeps (and frees
 /// with it): those hashed already aren't hashed again (by `kind`, as the
 /// rest are hashed: the caller's to see).

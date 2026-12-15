@@ -24,6 +24,8 @@ pub enum Subsystem {
 }
 
 impl Subsystem {
+    /// The subsystem `/SUBSYSTEM`'s value `v` (without its version) names,
+    /// in any case.
     pub fn parse(v: &str) -> Option<Subsystem> {
         Some(match v.to_ascii_lowercase().as_str() {
             "console" => Subsystem::Console,

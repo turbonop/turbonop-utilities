@@ -181,6 +181,8 @@ impl Linker {
         }
     }
 
+    /// Adds file `name`: an object's directives, then its symbols; an
+    /// import's; a `/GL` object's stand-in.
     pub fn add_file(&mut self, name: String, kind: LoadedKind) {
         let place = self.files.next_place();
         match kind {

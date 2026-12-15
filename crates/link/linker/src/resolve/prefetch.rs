@@ -14,6 +14,7 @@ use turbonop_hash::{Map, Set};
 /// loads). A walk never waits for the helpers but for a member one is
 /// parsing.
 pub(super) struct Prefetch {
+    /// What the walk and the helpers share.
     pub state: std::sync::Mutex<PrefetchState>,
     /// Signalled when there's a member to parse, or the search is over.
     pub work: std::sync::Condvar,
@@ -40,8 +41,11 @@ pub(super) struct PrefetchState {
 
 /// One walk of a library, as [`Prefetch`] parses its members.
 pub(super) struct Session {
+    /// The library's index.
     pub index: std::sync::Arc<turbonop_hash::Names<'static, u64>>,
+    /// The library.
     pub archive: Archive<'static>,
+    /// Its path, as messages name it.
     pub path: std::sync::Arc<str>,
     /// The members to parse, the walk's first.
     pub queue: std::collections::VecDeque<u64>,

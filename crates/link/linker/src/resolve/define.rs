@@ -202,6 +202,7 @@ impl Linker {
         }
     }
 
+    /// Section `section` of file `file`, if it is an object's.
     fn section_of(&self, file: FileId, section: SectionId) -> Option<&crate::object::Section> {
         match &self.files.get(file)?.kind {
             FileKind::Object { object, .. } => object.sections.get(section),
@@ -231,6 +232,8 @@ impl Linker {
         }
     }
 
+    /// LNK2005 for global `g`, defined again by `file` (LNK4006 with
+    /// `/FORCE:MULTIPLE`).
     fn duplicate(&mut self, g: GlobalId, file: &str) {
         // (link.exe has stopped at a fatal error.)
         if self.errors.last().is_some_and(Diagnostic::is_fatal) {

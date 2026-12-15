@@ -75,7 +75,7 @@ pub struct Capitals(u64);
 
 impl Capitals {
     /// How many of a name's letters it has a bit for.
-    const LETTERS: usize = u64::BITS as usize;
+    pub const LETTERS: usize = u64::BITS as usize;
 
     /// `name`'s, as written.
     pub fn of(name: &str) -> Capitals {

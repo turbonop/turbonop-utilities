@@ -18,6 +18,7 @@ pub(super) struct Unopened {
     stem: String,
     /// Its place among the default libraries ([`Library::order`]).
     order: u32,
+    /// Why it couldn't be opened.
     pub error: Diagnostic,
 }
 
@@ -25,7 +26,9 @@ pub(super) struct Unopened {
 /// index).
 #[derive(Clone, Copy)]
 pub(super) enum Searched {
+    /// One of the libraries.
     Library(usize),
+    /// One of the default libraries that couldn't be opened.
     Unopened(usize),
 }
 
@@ -42,22 +45,26 @@ pub(super) struct Library {
     /// named it (a default library the command line names later is the
     /// command line's, where it names it, as link.exe searches it).
     order: u32,
+    /// Where it is.
     pub path: PathBuf,
+    /// Its contents.
     pub archive: Archive<'static>,
     /// Each symbol's member (its header's offset), the first member that
     /// defines it.
     pub index: LibraryIndex,
+    /// The members loaded (their headers' offsets).
     pub loaded: Set<u64>,
     /// The names whose lookups loaded its members (their globals), with
-    /// the members (their headers' offsets), in order: what a patch needs to know whether a name now another
-    /// member's first would have taken another member.
+    /// the members (their headers' offsets), in order: what a patch needs
+    /// to know whether a name now another member's first would have taken
+    /// another member.
     pub found_by: Vec<(GlobalId, u64)>,
     /// Members parsed ahead and not loaded (yet): kept from walk to walk,
     /// so that none is parsed twice.
     pub parsed: Map<u64, Parsed>,
     /// Each member's place among those of its name (see
-    /// [`File::member_ordinal`](super::file::File::member_ordinal)), by offset: worked out once a member is
-    /// loaded.
+    /// [`File::member_ordinal`](super::file::File::member_ordinal)), by
+    /// offset: worked out once a member is loaded.
     pub ordinals: Option<Map<u64, u32>>,
     /// The globals below this were looked up in its index by its last
     /// walk (every one pending then: a name not pending then isn't again,
@@ -105,7 +112,9 @@ pub(super) fn file_machine(data: &[u8]) -> Option<turbonop_coff::Machine> {
 /// failed) is called off, one begun waited for: no thread reads an input
 /// once the link is over (see `inputs::quiesce`).
 pub(super) struct LibraryIndex {
+    /// The build, until it is waited for.
     building: Option<turbonop_par::Task<turbonop_hash::Names<'static, u64>>>,
+    /// The index, once built: each name's member.
     pub built: std::sync::Arc<turbonop_hash::Names<'static, u64>>,
 }
 
@@ -271,6 +280,10 @@ impl Linker {
             .find(|p| p.is_file())
     }
 
+    /// Adds default library `name` (`/DEFAULTLIB`'s, the command line's or
+    /// an object's) to those searched: once, and not one `/NODEFAULTLIB`
+    /// leaves out or that is an input already. One that can't be opened is
+    /// an error only when the search comes to it.
     pub fn add_default_lib(&mut self, name: &str) {
         // (Lowered on the stack: every object names its libraries again.)
         let mut buf = [0u8; LOWERED_ON_STACK];

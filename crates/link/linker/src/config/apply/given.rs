@@ -8,10 +8,13 @@ use crate::options::{LinkOption, ValueRule};
 
 /// An option as it was given.
 pub(super) struct Given<'a> {
+    /// Which option.
     pub(super) option: LinkOption,
     /// Its value, if it has one and takes one.
     pub(super) value: Option<&'a str>,
+    /// The word that gives it.
     arg: &'a Arg,
+    /// Where what is wrong with it goes.
     problems: &'a mut Vec<OptionProblem>,
 }
 
@@ -63,6 +66,7 @@ impl<'a> Given<'a> {
         self.option.name().to_ascii_uppercase()
     }
 
+    /// Reports `problem`.
     pub(super) fn push(&mut self, problem: OptionProblem) {
         self.problems.push(problem);
     }

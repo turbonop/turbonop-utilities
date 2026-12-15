@@ -32,6 +32,7 @@ impl Machine {
         }
     }
 
+    /// The machine `/MACHINE`'s value `v` names, in any case.
     pub fn parse(v: &str) -> Option<Machine> {
         Some(match v.to_ascii_lowercase().as_str() {
             "x64" | "amd64" => Machine::X64,

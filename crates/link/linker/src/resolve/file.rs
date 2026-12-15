@@ -86,8 +86,9 @@ pub enum FileKind {
 pub struct GlObject {
     /// Its name in the link, as a file's.
     pub name: String,
-    /// The library it was a member of, and the member's offset.
+    /// The library it was a member of.
     pub library: Option<u32>,
+    /// Its offset in that library.
     pub member: Option<u64>,
     /// How many of `files` came before it (the generated object aside).
     pub after: u32,

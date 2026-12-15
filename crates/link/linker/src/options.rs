@@ -37,9 +37,13 @@ pub enum Place {
 
 /// What the table says of an option.
 struct Row {
+    /// The option.
     option: LinkOption,
+    /// Its name, in lower case.
     name: &'static str,
+    /// Which values it takes.
     value: ValueRule,
+    /// Where it may be given.
     place: Place,
 }
 
@@ -300,6 +304,7 @@ impl LinkOption {
             .map(|i| TABLE[i].option)
     }
 
+    /// Its row of the table.
     fn row(self) -> &'static Row {
         &TABLE[self as usize]
     }

@@ -117,13 +117,19 @@ pub enum Manifest {
 /// | `worker` | (internal: the worker process's mark) |
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Turbonop {
+    /// `c2=<path>`.
     pub c2: Option<PathBuf>,
+    /// `in-process`.
     pub in_process: bool,
+    /// `threads=<n>`.
     pub threads: Option<usize>,
+    /// `ltcg-keep=<path>`.
     pub ltcg_keep: Option<PathBuf>,
+    /// `ltcg-keep-raw=<path>`.
     pub ltcg_keep_raw: Option<PathBuf>,
+    /// `worker`.
     pub worker: bool,
-    /// `incremental`: a full link in the incremental layout (being built:
+    /// `incremental`: a full link in the incremental layout (see
     /// docs/turbonop-link-incremental.md): the sections link.exe keeps apart
     /// in an incremental image (.idata, .didat, .00cfg, .tls) not merged,
     /// and room after each contribution of code and data. No folding.
@@ -209,7 +215,9 @@ pub enum StrippedPdb {
 /// A file the command line puts in the PDB.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PdbSource {
+    /// What it is.
     pub kind: PdbSourceKind,
+    /// Where it is.
     pub path: PathBuf,
 }
 
@@ -236,7 +244,9 @@ pub enum Entry {
 /// A `/MERGE`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Merge {
+    /// The section merged.
     pub from: String,
+    /// The section it is merged into.
     pub into: String,
     /// The object whose directive gave it (none: the command line).
     pub by: Option<String>,
@@ -255,9 +265,9 @@ pub struct Config {
     pub dll: bool,
     /// `/ENTRY` or `/NOENTRY`.
     pub entry: Entry,
-    /// `/SUBSYSTEM` and its version.
+    /// `/SUBSYSTEM`.
     pub subsystem: Option<Subsystem>,
-    /// `/SUBSYSTEM:x,major.minor`.
+    /// `/SUBSYSTEM:x,major.minor`'s version.
     pub subsystem_version: Option<(u16, u16)>,
     /// That version as given (`4.0`), for LNK4010.
     pub subsystem_version_text: Option<String>,
@@ -313,18 +323,18 @@ pub struct Config {
     /// `/GUARDSYM:name,S` (a directive: the CRT's `__C_specific_handler`):
     /// functions whose guard metadata says "suppressed" (flag 1).
     pub guard_symbols: Vec<String>,
-    /// `/HIGHENTROPYVA` aside, `/ALLOWBIND`; `false`: `NO_BIND`.
+    /// `/ALLOWBIND`; `false`: `NO_BIND`.
     pub allow_bind: bool,
     /// `/ALLOWISOLATION`; `false`: `NO_ISOLATION`.
     pub allow_isolation: bool,
     /// `/INTEGRITYCHECK`.
     pub integrity_check: bool,
-    /// `/STACK`: reserve, commit.
+    /// `/STACK`: reserve, and commit if given.
     pub stack: (u64, Option<u64>),
     /// Whether `/STACK` was given: a `.def`'s `STACKSIZE` then counts for
     /// nothing.
     pub stack_given: bool,
-    /// `/HEAP`: reserve, commit.
+    /// `/HEAP`: reserve, and commit if given.
     pub heap: (u64, Option<u64>),
     /// Whether `/HEAP` was given (a `.def`'s `HEAPSIZE` then for nothing).
     pub heap_given: bool,
@@ -349,11 +359,12 @@ pub struct Config {
     /// hash): a pair given again (as C++/WinRT's objects each give the same
     /// thousands) not added again.
     alternate_index: turbonop_hash::Map<u64, u32>,
-    /// `/MERGE:from=to`.
+    /// `/MERGE:from=to`s, in order.
     pub merges: Vec<Merge>,
-    /// `/SECTION`s.
+    /// `/SECTION`s, in order.
     pub sections: Vec<SectionAttributes>,
-    /// `/EXPORT`s.
+    /// The exports: the `.def` file's, then the options' (`/EXPORT`), then
+    /// the objects' directives' ([`Config::exports_given`]).
     pub exports: Vec<Export>,
     /// `/DEF`.
     pub def: Option<PathBuf>,
@@ -438,7 +449,7 @@ pub struct Config {
     pub stub: Option<PathBuf>,
     /// `/DRIVER`: a kernel-mode driver.
     pub driver: Option<Driver>,
-    /// `/SWAPRUN:CD`, `/SWAPRUN:NET`.
+    /// `/SWAPRUN:CD`.
     pub swap_run_cd: bool,
     /// `/SWAPRUN:NET`.
     pub swap_run_net: bool,
@@ -471,7 +482,7 @@ pub struct Config {
     pub manifest_file: Option<PathBuf>,
     /// `/MANIFESTINPUT`s.
     pub manifest_inputs: Vec<PathBuf>,
-    /// `/FAILIFMISMATCH:key=value`s.
+    /// `/FAILIFMISMATCH:key=value`s: keys and values.
     pub fail_if_mismatch: Vec<(String, String)>,
     /// `/WX` (warnings are errors; `/WX:nnnn,...`: these).
     pub warnings_as_errors: Option<Vec<Code>>,
@@ -489,7 +500,9 @@ pub struct Config {
     pub turbonop: Turbonop,
     /// `/LTCG` (any form): link-time code generation is asked for.
     pub ltcg: bool,
-    /// `/INCREMENTAL`; turbonop-link links fully, always.
+    /// `/INCREMENTAL`, as given: what link.exe's messages go by
+    /// ([`Config::link_exe_incremental`]). turbonop-link's own incremental
+    /// layout is `/TURBONOP:incremental`'s.
     pub incremental: Option<bool>,
     /// The switches `/CGTHREADS`, `/D2` and `/LTCGASMLIST` give the
     /// compiler's back end for `/GL` objects, in order.
@@ -901,8 +914,8 @@ impl Config {
     /// `/STUB`'s, `/BASE:@`'s, `/MANIFESTINPUT`'s) in the options' hash, so
     /// that an incremental relink sees one that changed. (Not `/DEF`'s,
     /// with which no relink is a patch, nor `/NATVIS`'s and
-    /// `/SOURCELINK`'s, which a patch compares with the PDB's.) One that can't be read counts as none: the
-    /// link says so when it needs it.
+    /// `/SOURCELINK`'s, which a patch compares with the PDB's.) One that
+    /// can't be read counts as none: the link says so when it needs it.
     pub fn count_files(&mut self) {
         use crate::identity::ContentHash;
         let id = |p: &Path| std::fs::read(p).map_or(ContentHash::NONE, |b| ContentHash::of(&[&b]));

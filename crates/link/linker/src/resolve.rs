@@ -163,13 +163,15 @@ struct Linker {
     ltcg_origins: List<SymbolId, Option<u32>>,
     /// The generated object's address-taken sections (see [`Resolved`]).
     ltcg_address_taken: List<SectionId, bool>,
-    /// Time spent: reading libraries' indexes, parsing members, adding
-    /// files' symbols.
+    /// The time spent waiting for libraries' indexes (for `/TIME+`).
     index_time: std::time::Duration,
+    /// The time spent parsing libraries' members, or waiting for them.
     member_time: std::time::Duration,
-    /// (For `/TIME+`: the libraries' walks, and the names they looked up.)
+    /// How many walks of a library there were (for `/TIME+`).
     walks: usize,
+    /// How many walks were skipped, as they would have found nothing new.
     walks_skipped: usize,
+    /// How many names the walks looked up.
     walk_lookups: usize,
     /// /FAILIFMISMATCH's keys: the first value each was given, and by
     /// which file.
@@ -181,10 +183,12 @@ struct Linker {
     forced: bool,
     /// `/DISALLOWLIB`'s libraries, each once.
     disallowed: Vec<Disallowed>,
+    /// The time spent adding files' symbols (for `/TIME+`).
     adding_time: std::time::Duration,
 }
 
 impl Linker {
+    /// The global named `name`, made if there is none.
     fn intern(&mut self, name: &'static [u8]) -> GlobalId {
         self.intern_hashed(name, turbonop_hash::name_hash(name))
     }

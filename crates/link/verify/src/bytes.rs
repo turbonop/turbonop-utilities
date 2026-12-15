@@ -455,8 +455,10 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
 ) {
     use turbonop_x86::{Mnemonic, Mode, Operand, Register, RegisterClass, decode};
     let len = hard.len();
-    let base_a = a.image.image_base() + u64::from(a.rva);
-    let base_b = b.image.image_base() + u64::from(b.rva);
+    // (Wrapping: an address past 2^64, from a header's image base, names
+    // nothing, as a target that wraps does.)
+    let base_a = a.image.image_base().wrapping_add(u64::from(a.rva));
+    let base_b = b.image.image_base().wrapping_add(u64::from(b.rva));
     // A TLS access as mold relaxes the dynamic models to local-exec:
     // `mov %fs:(...),R; sub $S,R`, S the TLS block's aligned size, leaves R
     // at the block's start (where `__tls_get_addr` returned the module's
@@ -508,7 +510,10 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
             block.clear();
             continue;
         }
-        let (pa, pb) = (base_a + at as u64, base_b + at as u64);
+        let (pa, pb) = (
+            base_a.wrapping_add(at as u64),
+            base_b.wrapping_add(at as u64),
+        );
         let (Ok(ia), Ok(ib)) = (
             decode(&a.bytes[at..len], Mode::Bits64),
             decode(&b.bytes[at..len], Mode::Bits64),
@@ -1053,8 +1058,16 @@ fn arm64<A: Names + ?Sized, B: Names + ?Sized>(
     let w = |x: &[u8], i: usize| {
         u32::from_le_bytes([x[4 * i], x[4 * i + 1], x[4 * i + 2], x[4 * i + 3]])
     };
-    let va_a = |i: usize| a.image.image_base() + u64::from(a.rva) + 4 * i as u64;
-    let va_b = |i: usize| b.image.image_base() + u64::from(b.rva) + 4 * i as u64;
+    let va_a = |i: usize| {
+        a.image
+            .image_base()
+            .wrapping_add(u64::from(a.rva) + 4 * i as u64)
+    };
+    let va_b = |i: usize| {
+        b.image
+            .image_base()
+            .wrapping_add(u64::from(b.rva) + 4 * i as u64)
+    };
     let name_a = |t: u64| {
         t.checked_sub(a.image.image_base())
             .and_then(|r| u32::try_from(r).ok())

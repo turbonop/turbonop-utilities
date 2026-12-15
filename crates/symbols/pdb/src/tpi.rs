@@ -7,21 +7,24 @@
 //! hash stream also gives each record's hash bucket, so a lookup by name
 //! only has to look at records in the name's bucket.
 
-use std::sync::OnceLock as OnceCell;
+use std::sync::OnceLock;
 
 use turbonop_core::{Error, ErrorKind, Reader, Result, U16Le, U32Le, pod, read_at, read_slice_at};
 
 use crate::hash::hash_v1;
-use crate::msf::{Msf, SN_NIL, StreamData};
+use crate::msf::{Msf, Run, SN_NIL, StreamData};
 use turbonop_codeview::types::{TypeIndex, TypeRecord, TypeSource, leaf};
 
 pod! {
+    /// A range of the hash stream: its offset and length.
     #[derive(Debug)]
     pub struct EmbeddedBuf {
         pub offset: U32Le,
         pub length: U32Le,
     }
 
+    /// A TPI or IPI stream's header: its version, its type indexes and
+    /// record bytes, and where its hash stream's parts are.
     #[derive(Debug)]
     pub struct TpiHeader {
         pub version: U32Le,
@@ -38,6 +41,8 @@ pod! {
         pub hash_adj_buffer: EmbeddedBuf,
     }
 
+    /// An entry of the hash stream's index: a record's type index and its
+    /// offset among the records.
     #[derive(Debug)]
     pub struct TypeIndexOffset {
         pub type_index: U32Le,
@@ -48,19 +53,30 @@ pod! {
 /// The stream's version, since Visual C++ 8.0.
 pub const VERSION_V80: u32 = 20_040_203;
 
+/// The size of each hash value the hash stream gives a record (the only
+/// size read).
+pub const HASH_KEY_SIZE: u32 = 4;
+
+/// The least a record takes: its length and its kind. (A header's count of
+/// records is no bound on what to allocate: the bytes, over this, are.)
+const MIN_RECORD_SIZE: usize = 4;
+
+/// The least each part of a stream walked in parts at once holds.
+const MIN_PARALLEL_PART: usize = 4 << 20;
+
 /// The most records `TypeStream::record` walks from an index entry before
 /// finding every record's offset instead (MSVC indexes every 8 KB).
-const MAX_WALK: u32 = 4096;
+const MAX_RECORDS_WALKED: u32 = 4096;
 
 /// How many lookups walk from the hash stream's index before every
 /// record's offset is found (4 bytes a record) for the rest.
-const MAX_WALKS: u32 = 256;
+const MAX_WALKING_LOOKUPS: u32 = 256;
 /// The most hash buckets indexed (MSVC uses 0x3FFFF).
 const MAX_BUCKETS: usize = 1 << 20;
 
 /// The most bytes [`LazyTypeStream::with_record`] reads for a record (from
 /// the index entry before it to the next): MSVC and LLVM index every 8 KB.
-const MAX_LAZY: u32 = 1 << 20;
+const MAX_LAZY_READ: u32 = 1 << 20;
 
 /// A TPI or IPI stream read a record at a time: its header and its hash
 /// stream's index, then, for each lookup, only the records from the index
@@ -78,14 +94,13 @@ impl<'m, 'data> LazyTypeStream<'m, 'data> {
     /// Stream `stream` (the TPI or IPI) of `msf`, and its hash stream's
     /// index.
     pub fn new(msf: &'m Msf<'data>, stream: u32) -> Result<Self> {
-        let head = msf.read(stream, 0, std::mem::size_of::<TpiHeader>() as u64)?;
-        let header: TpiHeader = *read_at::<TpiHeader>(&head, 0)?;
+        let header = read_header(msf, stream)?;
         let hash = u32::from(header.hash_stream_index.get());
         let b = &header.index_offset_buffer;
         let mut index = Vec::new();
         if hash != u32::from(SN_NIL) && msf.stream_size(hash).is_some() {
             let data = msf.read(hash, u64::from(b.offset.get()), u64::from(b.length.get()))?;
-            let n = data.len() as u64 / 8;
+            let n = (data.len() / size_of::<TypeIndexOffset>()) as u64;
             let entries: &[TypeIndexOffset] = read_slice_at(&data, 0, n).unwrap_or(&[]);
             index = entries
                 .iter()
@@ -121,7 +136,7 @@ impl<'m, 'data> LazyTypeStream<'m, 'data> {
             .index
             .get(i)
             .map_or(self.header.type_record_bytes.get(), |e| e.1);
-        let len = to.checked_sub(from).filter(|&n| n <= MAX_LAZY)?;
+        let len = to.checked_sub(from).filter(|&n| n <= MAX_LAZY_READ)?;
         let start = u64::from(self.header.header_size.get()) + u64::from(from);
         let data = self.msf.read(self.stream, start, u64::from(len)).ok()?;
         let mut r = Reader::new(&data);
@@ -197,7 +212,7 @@ impl PackedRecords {
 /// [`whole_records_in_place`], packed ([`PackedRecords`]). Unsupported for
 /// a file of 2 GB or more (its offsets don't fit).
 pub fn whole_records_packed(msf: &Msf<'_>, stream: u32) -> Result<PackedRecords> {
-    let (out, large) = match packed_in_parallel(msf, stream, 4 << 20)? {
+    let (out, large) = match packed_in_parallel(msf, stream, MIN_PARALLEL_PART as u64)? {
         Some(done) => done,
         None => {
             let mut packer = Packer::default();
@@ -333,7 +348,7 @@ fn packed_in_parallel(
     let mut out = Packer::default();
     out.out
         .offsets
-        .reserve(count.min(usize::try_from((end - start) / 4).unwrap_or(0)));
+        .reserve(count.min(usize::try_from((end - start) / MIN_RECORD_SIZE as u64).unwrap_or(0)));
     for (part, fits) in walked {
         if !fits {
             return Ok(None);
@@ -364,9 +379,17 @@ fn walk_whole<'data>(
     };
     // (Each record takes 4 bytes at least: the header is no bound on what
     // to allocate.)
-    each(Whole::Expect(count.min((end - start) as usize / 4)));
+    each(Whole::Expect(
+        count.min((end - start) as usize / MIN_RECORD_SIZE),
+    ));
     let runs = msf.stream_runs(stream).unwrap_or_default();
     walk_part(msf, stream, &runs, start, end, end, each).map(|_| ())
+}
+
+/// The header of stream `stream` (the TPI or IPI) of `msf`, read alone.
+fn read_header(msf: &Msf<'_>, stream: u32) -> Result<TpiHeader> {
+    let head = msf.read(stream, 0, size_of::<TpiHeader>() as u64)?;
+    read_at::<TpiHeader>(&head, 0).copied()
 }
 
 /// Stream `stream`'s records: where they begin and end in it, and how
@@ -375,8 +398,7 @@ fn whole_bounds(msf: &Msf<'_>, stream: u32) -> Result<Option<(u64, u64, usize)>>
     if stream == u32::from(SN_NIL) || msf.stream_size(stream).is_none() {
         return Ok(None);
     }
-    let head = msf.read(stream, 0, std::mem::size_of::<TpiHeader>() as u64)?;
-    let header: TpiHeader = *read_at::<TpiHeader>(&head, 0)?;
+    let header = read_header(msf, stream)?;
     let start = u64::from(header.header_size.get());
     let end = start + u64::from(header.type_record_bytes.get());
     // (A stream shorter than its header says is an error, as for
@@ -397,7 +419,7 @@ fn whole_bounds(msf: &Msf<'_>, stream: u32) -> Result<Option<(u64, u64, usize)>>
 fn walk_part<'data>(
     msf: &Msf<'data>,
     stream: u32,
-    runs: &[(u64, u64, u64)],
+    runs: &[Run],
     from: u64,
     until: u64,
     end: u64,
@@ -407,19 +429,19 @@ fn walk_part<'data>(
     // once (when the file is mapped); one that crosses into the next run is
     // read on its own.
     let mut at = from;
-    let mut run = runs.partition_point(|r| r.0 + r.2 <= at);
+    let mut run = runs.partition_point(|r| r.stream_end() <= at);
     // The current run: its offset in the stream, in the file, and its bytes.
     let mut current: Option<(u64, u64, &'data [u8])> = None;
     while at < until && at + 2 <= end {
-        while run < runs.len() && runs[run].0 + runs[run].2 <= at {
+        while run < runs.len() && runs[run].stream_end() <= at {
             run += 1;
             current = None;
         }
         if current.is_none()
-            && let Some(&(s, f, n)) = runs.get(run)
-            && let Ok(StreamData::Borrowed(b)) = msf.file_bytes(f, n)
+            && let Some(r) = runs.get(run)
+            && let Ok(StreamData::Borrowed(b)) = msf.file_bytes(r.file_offset, r.len)
         {
-            current = Some((s, f, b));
+            current = Some((r.stream_offset, r.file_offset, b));
         }
         // (Where `n` bytes from `at` are in the current run: their offset
         // in the file, and the bytes.)
@@ -464,7 +486,7 @@ fn walk(records: &[u8], at: usize, count: usize) -> (Vec<u32>, usize, bool) {
     let rest = records.get(at..).unwrap_or(&[]);
     // (Each record takes 4 bytes at least: the header's count of them is no
     // bound on what to allocate.)
-    let mut out = Vec::with_capacity(count.min(rest.len() / 4));
+    let mut out = Vec::with_capacity(count.min(rest.len() / MIN_RECORD_SIZE));
     let mut r = Reader::new(rest);
     while !r.is_empty() && out.len() < count {
         out.push((at + r.position()) as u32);
@@ -482,12 +504,12 @@ pub struct TypeStream<'s> {
     records: StreamData<'s>,
     hash: StreamData<'s>,
     /// Lazily built: offset of every record.
-    offsets: OnceCell<Vec<u32>>,
+    offsets: OnceLock<Vec<u32>>,
     /// How many lookups have walked from the hash stream's index (after
-    /// [`MAX_WALKS`] of them, every record's offset is found once).
+    /// [`MAX_WALKING_LOOKUPS`] of them, every record's offset is found once).
     walks: std::sync::atomic::AtomicU32,
     /// Lazily built: records by hash bucket (CSR layout).
-    buckets: OnceCell<(Vec<u32>, Vec<u32>)>,
+    buckets: OnceLock<(Vec<u32>, Vec<u32>)>,
 }
 
 impl std::fmt::Debug for TypeStream<'_> {
@@ -502,39 +524,27 @@ impl<'s> TypeStream<'s> {
     /// Parses a type stream, given its contents and its hash stream's.
     pub fn parse(stream: StreamData<'s>, hash: StreamData<'s>) -> Result<Self> {
         if stream.is_empty() {
-            let header = *turbonop_core::from_bytes::<TpiHeader>(&[0u8; 56]).expect("56 bytes");
-            return Ok(Self {
-                header,
-                records: StreamData::Borrowed(&[]),
-                hash,
-                offsets: OnceCell::new(),
-                walks: std::sync::atomic::AtomicU32::new(0),
-                buckets: OnceCell::new(),
-            });
+            let header = *turbonop_core::from_bytes::<TpiHeader>(&[0u8; size_of::<TpiHeader>()])
+                .expect("as many bytes as a header");
+            return Ok(Self::of(header, StreamData::Borrowed(&[]), hash));
         }
         let header: TpiHeader = *read_at::<TpiHeader>(&stream, 0)?;
         let start = header.header_size.get() as usize;
         let len = header.type_record_bytes.get() as usize;
-        if stream.len() < start + len {
-            return Err(Error::new(ErrorKind::Truncated, 0, "type records"));
-        }
+        let end = start
+            .checked_add(len)
+            .filter(|&end| end <= stream.len())
+            .ok_or(Error::new(ErrorKind::Truncated, 0, "type records"))?;
         let records = match stream {
-            StreamData::Borrowed(b) => StreamData::Borrowed(&b[start..start + len]),
+            StreamData::Borrowed(b) => StreamData::Borrowed(&b[start..end]),
             // (In place: a large stream isn't copied a second time.)
             StreamData::Owned(mut v) => {
-                v.truncate(start + len);
+                v.truncate(end);
                 v.drain(..start);
                 StreamData::Owned(v)
             }
         };
-        Ok(Self {
-            header,
-            records,
-            hash,
-            offsets: OnceCell::new(),
-            walks: std::sync::atomic::AtomicU32::new(0),
-            buckets: OnceCell::new(),
-        })
+        Ok(Self::of(header, records, hash))
     }
 
     /// A stream of `header`'s records, read apart from it (`records`: the
@@ -547,45 +557,57 @@ impl<'s> TypeStream<'s> {
         if records.len() != header.type_record_bytes.get() as usize {
             return Err(Error::new(ErrorKind::Truncated, 0, "type records"));
         }
-        Ok(Self {
+        Ok(Self::of(header, records, hash))
+    }
+
+    /// The stream of `header`, its `records` and its `hash` stream, nothing
+    /// of it found yet.
+    fn of(header: TpiHeader, records: StreamData<'s>, hash: StreamData<'s>) -> Self {
+        Self {
             header,
             records,
             hash,
-            offsets: OnceCell::new(),
+            offsets: OnceLock::new(),
             walks: std::sync::atomic::AtomicU32::new(0),
-            buckets: OnceCell::new(),
-        })
+            buckets: OnceLock::new(),
+        }
     }
 
+    /// The stream's header.
     pub fn header(&self) -> &TpiHeader {
         &self.header
     }
 
+    /// The first type index.
     pub fn begin(&self) -> TypeIndex {
         TypeIndex(self.header.type_index_begin.get())
     }
 
+    /// One past the last type index.
     pub fn end(&self) -> TypeIndex {
         TypeIndex(self.header.type_index_end.get())
     }
 
+    /// How many records the header says there are.
     pub fn len(&self) -> usize {
         (self.end().0.saturating_sub(self.begin().0)) as usize
     }
 
+    /// Whether there are none.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// Iterates over all records in order.
+    /// Iterates over all records in order (as far as the last type index
+    /// there is).
     pub fn iter(&self) -> impl Iterator<Item = (TypeIndex, TypeRecord<'_>)> + '_ {
         let mut r = Reader::new(&self.records);
-        let mut ti = self.begin().0;
+        let mut next = Some(self.begin().0);
         std::iter::from_fn(move || {
+            let ti = next?;
             let rec = TypeRecord::read(&mut r).ok()?;
-            let item = (TypeIndex(ti), rec);
-            ti += 1;
-            Some(item)
+            next = ti.checked_add(1);
+            Some((TypeIndex(ti), rec))
         })
     }
 
@@ -608,7 +630,7 @@ impl<'s> TypeStream<'s> {
         read_slice_at(
             &self.hash,
             u64::from(b.offset.get()),
-            u64::from(b.length.get() / 8),
+            u64::from(b.length.get()) / size_of::<TypeIndexOffset>() as u64,
         )
         .unwrap_or(&[])
     }
@@ -636,7 +658,7 @@ impl<'s> TypeStream<'s> {
             .walks
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             .saturating_add(1);
-        if ti.0 - cur.min(ti.0) > MAX_WALK || walks > MAX_WALKS {
+        if ti.0 - cur.min(ti.0) > MAX_RECORDS_WALKED || walks > MAX_WALKING_LOOKUPS {
             let off = *self.build_offsets().get((ti.0 - self.begin().0) as usize)?;
             return TypeRecord::read(&mut Reader::new(self.records.get(off as usize..)?)).ok();
         }
@@ -668,14 +690,13 @@ impl<'s> TypeStream<'s> {
     /// the stream is small, or its index disagrees with the records (each
     /// part must end where the next begins).
     fn offsets_in_parallel(&self) -> Option<Vec<u32>> {
-        const MIN_PART: usize = 4 << 20;
         let threads = turbonop_par::threads();
-        if threads < 2 || self.records.len() < 2 * MIN_PART {
+        if threads < 2 || self.records.len() < 2 * MIN_PARALLEL_PART {
             return None;
         }
         let (begin, len) = (self.begin().0, self.len());
         let index = self.index_offsets();
-        let parts = (self.records.len() / MIN_PART).clamp(2, threads * 4);
+        let parts = (self.records.len() / MIN_PARALLEL_PART).clamp(2, threads * 4);
         let step = index.len().div_ceil(parts).max(1);
         // Starts (records before it, offset): the first record, then index
         // entries in order, within the stream.
@@ -701,7 +722,7 @@ impl<'s> TypeStream<'s> {
             let (offsets, end, whole) = walk(&self.records, at, count);
             (offsets, next == usize::MAX || (whole && end == next))
         });
-        let mut out = Vec::with_capacity(len.min(self.records.len() / 4));
+        let mut out = Vec::with_capacity(len.min(self.records.len() / MIN_RECORD_SIZE));
         for (offsets, fits) in walked {
             if !fits {
                 return None;
@@ -714,13 +735,13 @@ impl<'s> TypeStream<'s> {
     /// Each record's hash bucket, from the hash stream.
     pub fn hash_values(&self) -> &[U32Le] {
         let b = &self.header.hash_value_buffer;
-        if self.header.hash_key_size.get() != 4 {
+        if self.header.hash_key_size.get() != HASH_KEY_SIZE {
             return &[];
         }
         read_slice_at(
             &self.hash,
             u64::from(b.offset.get()),
-            u64::from(b.length.get() / 4),
+            u64::from(b.length.get()) / size_of::<U32Le>() as u64,
         )
         .unwrap_or(&[])
     }
@@ -731,6 +752,9 @@ impl<'s> TypeStream<'s> {
             // value naming one is left out, as one past `n` is.)
             let n = (self.header.num_hash_buckets.get() as usize).min(MAX_BUCKETS);
             let values = self.hash_values();
+            // (Values past the last type index there is name no type.)
+            let begin = self.begin().0;
+            let values = &values[..values.len().min((u32::MAX - begin) as usize + 1)];
             let mut starts = vec![0u32; n + 1];
             for v in values {
                 if let Some(s) = starts.get_mut(v.get() as usize + 1) {
@@ -749,7 +773,7 @@ impl<'s> TypeStream<'s> {
                     continue;
                 }
                 if let Some(slot) = fill.get_mut(v.get() as usize) {
-                    members[*slot as usize] = self.begin().0 + i as u32;
+                    members[*slot as usize] = begin + i as u32;
                     *slot += 1;
                 }
             }
@@ -802,7 +826,10 @@ impl<'s> TypeStream<'s> {
     /// Resolves a forward reference to its definition (by unique name, or
     /// name), as debuggers do.
     pub fn resolve_forward(&self, ti: TypeIndex) -> TypeIndex {
-        let Some(udt) = self.record(ti).and_then(|r| r.udt()) else {
+        let Some(record) = self.record(ti) else {
+            return ti;
+        };
+        let Some(udt) = record.udt() else {
             return ti;
         };
         if !udt.is_forward_ref() {
@@ -818,7 +845,7 @@ impl<'s> TypeStream<'s> {
                     continue;
                 };
                 let Some(d) = rec.udt() else { continue };
-                if leaf::same_udt_family(rec.kind, udt_kind(ti, self))
+                if leaf::same_udt_family(rec.kind, record.kind)
                     && !d.is_forward_ref()
                     && (d.unique_name.unwrap_or(d.name) == key)
                 {
@@ -847,10 +874,6 @@ impl TypeSource for TypeStream<'_> {
     }
 }
 
-fn udt_kind(ti: TypeIndex, s: &TypeStream<'_>) -> u16 {
-    s.record(ti).map_or(leaf::LF_STRUCTURE, |r| r.kind)
-}
-
 /// Reads the TPI/IPI header's hash stream index.
 pub fn hash_stream_of(stream: &[u8]) -> Option<u32> {
     let h: &TpiHeader = read_at(stream, 0).ok()?;
@@ -861,6 +884,7 @@ pub fn hash_stream_of(stream: &[u8]) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use turbonop_codeview::types::prop;
 
     const BUCKETS: u32 = 4096;
 
@@ -869,7 +893,7 @@ mod tests {
     fn structure(name: &str, unique: &str, size: u16, forward: bool) -> Vec<u8> {
         let mut body = Vec::new();
         body.extend_from_slice(&0u16.to_le_bytes()); // member count
-        let property: u16 = 0x200 | if forward { 0x80 } else { 0 }; // has unique name
+        let property = prop::HAS_UNIQUE_NAME | if forward { prop::FWDREF } else { 0 };
         body.extend_from_slice(&property.to_le_bytes());
         body.extend_from_slice(&[0; 12]); // field list, derived, vshape
         body.extend_from_slice(&size.to_le_bytes()); // numeric leaf (< 0x8000)
@@ -893,7 +917,7 @@ mod tests {
         let mut header = Vec::new();
         for v in [
             VERSION_V80,
-            56,
+            size_of::<TpiHeader>() as u32,
             0x1000,
             0x1000 + records.len() as u32,
             bytes.len() as u32,
@@ -901,11 +925,20 @@ mod tests {
             header.extend_from_slice(&v.to_le_bytes());
         }
         header.extend_from_slice(&1u16.to_le_bytes()); // hash stream
-        header.extend_from_slice(&0xFFFFu16.to_le_bytes());
-        for v in [4u32, BUCKETS, 0, 4 * buckets.len() as u32, 0, 0, 0, 0] {
+        header.extend_from_slice(&SN_NIL.to_le_bytes());
+        for v in [
+            HASH_KEY_SIZE,
+            BUCKETS,
+            0,
+            4 * buckets.len() as u32,
+            0,
+            0,
+            0,
+            0,
+        ] {
             header.extend_from_slice(&v.to_le_bytes());
         }
-        assert_eq!(header.len(), 56);
+        assert_eq!(header.len(), size_of::<TpiHeader>());
         header.extend_from_slice(&bytes);
         let hash: Vec<u8> = buckets.iter().flat_map(|b| b.to_le_bytes()).collect();
         (header, hash)
@@ -918,7 +951,7 @@ mod tests {
         let mut header = Vec::new();
         for v in [
             VERSION_V80,
-            56,
+            size_of::<TpiHeader>() as u32,
             0x1000,
             0x1000 + records.len() as u32,
             bytes.len() as u32,
@@ -926,9 +959,9 @@ mod tests {
             header.extend_from_slice(&v.to_le_bytes());
         }
         header.extend_from_slice(&1u16.to_le_bytes());
-        header.extend_from_slice(&0xFFFFu16.to_le_bytes());
+        header.extend_from_slice(&SN_NIL.to_le_bytes());
         let len = 8 * index.len() as u32;
-        for v in [4u32, BUCKETS, 0, 0, 0, len, 0, 0] {
+        for v in [HASH_KEY_SIZE, BUCKETS, 0, 0, 0, len, 0, 0] {
             header.extend_from_slice(&v.to_le_bytes());
         }
         header.extend_from_slice(&bytes);
@@ -1102,6 +1135,50 @@ mod tests {
                 assert_eq!(packed.offsets, one.out.offsets);
             }
         }
+    }
+
+    /// A stream whose first type index is the last there is: iterating
+    /// its records ends at the last index, not past it.
+    #[test]
+    fn records_end_at_the_last_type_index() {
+        let records = [
+            structure("A", ".?AUA@@", 4, false),
+            structure("B", ".?AUB@@", 4, false),
+        ];
+        let (mut tpi, hash) = stream(&records, &[1, 2]);
+        tpi[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        let types =
+            TypeStream::parse(StreamData::Borrowed(&tpi), StreamData::Borrowed(&hash)).unwrap();
+        let indexes: Vec<TypeIndex> = types.iter().map(|(ti, _)| ti).collect();
+        assert_eq!(indexes, [TypeIndex(u32::MAX)]);
+    }
+
+    /// Hash values past the last type index there is name no type.
+    #[test]
+    fn hash_values_past_the_last_type_index_name_none() {
+        let records = [
+            structure("A", ".?AUA@@", 4, false),
+            structure("B", ".?AUB@@", 4, false),
+        ];
+        let bucket = hash_v1(b"B") % BUCKETS;
+        let (mut tpi, hash) = stream(&records, &[bucket, bucket]);
+        tpi[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        let types =
+            TypeStream::parse(StreamData::Borrowed(&tpi), StreamData::Borrowed(&hash)).unwrap();
+        assert!(!types.bucket_for_name(b"B").contains(&0));
+        assert!(types.bucket_for_name(b"B").contains(&u32::MAX));
+    }
+
+    /// A header and records whose sizes sum past what a 32-bit target's
+    /// `usize` holds are a truncated stream (not an overflow).
+    #[test]
+    fn records_past_32_bits_are_truncated() {
+        let (mut tpi, hash) = stream(&[structure("A", "", 4, false)], &[1]);
+        tpi[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        tpi[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(
+            TypeStream::parse(StreamData::Borrowed(&tpi), StreamData::Borrowed(&hash)).is_err()
+        );
     }
 
     #[test]

@@ -157,6 +157,40 @@ struct Cu<'p, 'd> {
 
 const IN_PROGRESS: u128 = u128::MAX;
 
+/// The rows of `rows` (each with its sequence's number, by address) over
+/// the range of `length` bytes from `start`, as [`Cu::lines`] lists them:
+/// those in it, and the end of a sequence at either end only where the
+/// sequence has rows in it.
+fn range_rows(
+    rows: &[(turbonop_dwarf::Row, u64)],
+    start: u64,
+    length: u64,
+) -> impl Iterator<Item = &turbonop_dwarf::Row> {
+    // (Saturated: a crafted length can run past 2^64.)
+    let end = start.saturating_add(length);
+    let lo = rows.partition_point(|r| r.0.address < start);
+    // The sequences with rows in the range: an end of sequence at either
+    // end is another sequence's unless it is one of them.
+    let mut sequences: Vec<u64> = rows[lo..]
+        .iter()
+        .take_while(|r| r.0.address < end)
+        .filter(|r| !r.0.end_sequence)
+        .map(|r| r.1)
+        .collect();
+    sequences.sort_unstable();
+    sequences.dedup();
+    rows[lo..]
+        .iter()
+        .take_while(move |(r, _)| r.address <= end)
+        // (Nothing at the range's end: a sequence's end there says what
+        // the range's end says, and a section's code may be one sequence,
+        // or each function's its own.)
+        .filter(move |(r, sequence)| {
+            r.address != end && (!r.end_sequence || sequences.binary_search(sequence).is_ok())
+        })
+        .map(|(r, _)| r)
+}
+
 impl<'p, 'd> Cu<'p, 'd> {
     fn read(p: &'p dyn Addresses, s: Sections<'d>, offset: u64) -> Option<Self> {
         Self::read_split(p, s, offset, None)
@@ -912,30 +946,7 @@ impl<'p, 'd> Cu<'p, 'd> {
         for &(s, n) in ranges {
             out.sep(" range ");
             self.address(out, s);
-            let lo = rows.partition_point(|r| r.0.address < s);
-            // The sequences with rows in the range: an end of sequence at
-            // either end is another sequence's unless it is one of them.
-            let mut seqs: Vec<u64> = rows[lo..]
-                .iter()
-                .take_while(|r| r.0.address < s + n)
-                .filter(|r| !r.0.end_sequence)
-                .map(|r| r.1)
-                .collect();
-            seqs.sort_unstable();
-            seqs.dedup();
-            for (r, seq) in &rows[lo..] {
-                if r.address > s + n {
-                    break;
-                }
-                // (Nothing at the range's end: a sequence's end there says
-                // what the range's end says, and a section's code may be
-                // one sequence, or each function's its own.)
-                if r.address == s + n {
-                    continue;
-                }
-                if r.end_sequence && seqs.binary_search(seq).is_err() {
-                    continue;
-                }
+            for r in range_rows(rows, s, n) {
                 out.sep(" row +");
                 out.num(r.address - s);
                 out.text(self.file(r.file).as_bytes());
@@ -1721,3 +1732,7 @@ pub(crate) fn compare_with<'d>(
     }
     rep
 }
+
+#[cfg(test)]
+#[path = "dwarf_tests.rs"]
+mod tests;

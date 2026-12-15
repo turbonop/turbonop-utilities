@@ -89,40 +89,33 @@ pub fn function_keys(fm: &FunctionModule<'_>) -> Vec<u64> {
     let Some(isa) = fm.module.isa.as_ref() else {
         return vec![0; fm.functions.len()];
     };
-    let layouts: Vec<Option<(Vec<u64>, Vec<bool>)>> = fm
-        .module
-        .sections
-        .iter()
-        .enumerate()
-        .map(|(i, s)| match &s.contents {
+    let indexes: Vec<usize> = (0..fm.module.sections.len()).collect();
+    let layouts: Vec<Option<(Vec<u64>, Vec<bool>)>> =
+        turbonop_par::map_balanced(&indexes, 16, |&i| match &fm.module.sections[i].contents {
             Contents::Code(code) => u32::try_from(i)
                 .ok()
                 .and_then(|i| item_offsets(isa, code, SectionId(i)).ok())
                 .map(|(offsets, _)| (offsets, turbonop_isa_code::any::visit(isa, Labels(code)))),
             _ => None,
-        })
-        .collect();
-    fm.functions
-        .iter()
-        .map(|f| {
-            let Some(Some((offsets, labels))) = layouts.get(f.section.0 as usize) else {
-                return 0;
-            };
-            let at = |k: usize| offsets.get(k).copied().unwrap_or(0);
-            let mut h = mix(f.blocks.len() as u64);
-            for b in &f.blocks {
-                let items = b
-                    .items
-                    .clone()
-                    .filter(|&k| !labels.get(k).copied().unwrap_or(true));
-                let end = at(b.items.end);
-                h = mix(h ^ (end - at(b.items.start)));
-                h = mix(h ^ items.count() as u64);
-                h = mix(h ^ b.terminator as u64);
-            }
-            h
-        })
-        .collect()
+        });
+    turbonop_par::map(&fm.functions, 256, |f| {
+        let Some(Some((offsets, labels))) = layouts.get(f.section.0 as usize) else {
+            return 0;
+        };
+        let at = |k: usize| offsets.get(k).copied().unwrap_or(0);
+        let mut h = mix(f.blocks.len() as u64);
+        for b in &f.blocks {
+            let items = b
+                .items
+                .clone()
+                .filter(|&k| !labels.get(k).copied().unwrap_or(true));
+            let end = at(b.items.end);
+            h = mix(h ^ (end - at(b.items.start)));
+            h = mix(h ^ items.count() as u64);
+            h = mix(h ^ b.terminator as u64);
+        }
+        h
+    })
 }
 
 /// Which items are labels.

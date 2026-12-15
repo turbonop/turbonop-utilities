@@ -431,9 +431,9 @@ impl core::error::Error for AssembleError {}
 /// caller.
 struct Layout<'a, R: ?Sized> {
     place: u64,
-    /// Each label's offset, by number (`None`: not bound here).
+    /// Each bound label's offset, by its slot (`None`: not bound here).
     offsets: &'a [Option<u64>],
-    first: u32,
+    slots: &'a LabelSlots,
     caller: &'a R,
 }
 
@@ -441,8 +441,8 @@ impl<R: Resolver + ?Sized> Resolver for Layout<'_, R> {
     #[allow(clippy::cast_possible_wrap)] // An address's bits.
     fn value(&self, r: &Reference) -> Option<i64> {
         if let (Referent::Label(l), Relation::Address) = (r.referent, r.relation)
-            && let Some(k) = l.0.checked_sub(self.first)
-            && let Some(Some(offset)) = self.offsets.get(k as usize)
+            && let Some(k) = self.slots.slot(l)
+            && let Some(Some(offset)) = self.offsets.get(k)
         {
             return Some((self.place.wrapping_add(*offset) as i64).wrapping_add(r.addend));
         }
@@ -472,24 +472,7 @@ pub fn assemble<I: Encode, R: Resolver + ?Sized>(
     resolver: &R,
 ) -> Result<Section<I::Field>, AssembleError> {
     let items = &code.items;
-    // The labels bound here, by number from the least.
-    let (first, last) = items
-        .iter()
-        .flat_map(bound_labels)
-        .fold((u32::MAX, 0u32), |(a, b), l| (a.min(l.0), b.max(l.0)));
-    let span = if first == u32::MAX {
-        0
-    } else {
-        (last - first) as usize + 1
-    };
-    let mut bound = vec![false; span];
-    for l in items.iter().flat_map(bound_labels) {
-        let k = (l.0 - first) as usize;
-        if bound[k] {
-            return Err(AssembleError::Rebound(l));
-        }
-        bound[k] = true;
-    }
+    let slots = LabelSlots::of(items)?;
     // Each instruction's length, to start: as it was disassembled, else
     // its shortest.
     let hinted = code.lengths.len() == items.len();
@@ -507,11 +490,11 @@ pub fn assemble<I: Encode, R: Resolver + ?Sized>(
     let mut scratch = vec![0u8; I::MAX_LENGTH.max(64)];
     let mut pass = 0;
     loop {
-        let offsets = layout(items, &lengths, place, first, span)?;
+        let offsets = layout(items, &lengths, place, &slots)?;
         let resolve = Layout {
             place,
             offsets: &offsets.labels,
-            first,
+            slots: &slots,
             caller: resolver,
         };
         let mut changed = false;
@@ -546,6 +529,77 @@ pub fn assemble<I: Encode, R: Resolver + ?Sized>(
 }
 
 /// The labels an item binds: a label, or those in data.
+/// Where [`assemble`] keeps each label bound in the code: by its number
+/// from the least, where the numbers are dense enough; else by its rank
+/// among them. (A module numbers its labels across its sections, and
+/// labels bound later, such as layer 3's blocks', take numbers far from
+/// the section's first: a table spanning them would cost each section
+/// the module's every label.)
+enum LabelSlots {
+    Dense { first: u32, span: usize },
+    Sparse(Vec<u32>),
+}
+
+impl LabelSlots {
+    /// The labels `items` bind.
+    ///
+    /// # Errors
+    ///
+    /// [`AssembleError::Rebound`]: a label is bound twice (the first so
+    /// bound, in the items' order).
+    fn of<M, F>(items: &[Item<M, F>]) -> Result<LabelSlots, AssembleError> {
+        let (first, last, count) = items
+            .iter()
+            .flat_map(bound_labels)
+            .fold((u32::MAX, 0u32, 0usize), |(a, b, n), l| {
+                (a.min(l.0), b.max(l.0), n + 1)
+            });
+        let slots = if first == u32::MAX {
+            LabelSlots::Dense { first: 0, span: 0 }
+        } else {
+            let span = (last - first) as usize + 1;
+            if span <= count.saturating_mul(4).saturating_add(64) {
+                LabelSlots::Dense { first, span }
+            } else {
+                let mut numbers: Vec<u32> =
+                    items.iter().flat_map(bound_labels).map(|l| l.0).collect();
+                numbers.sort_unstable();
+                numbers.dedup();
+                LabelSlots::Sparse(numbers)
+            }
+        };
+        let mut bound = vec![false; slots.len()];
+        for l in items.iter().flat_map(bound_labels) {
+            let Some(seen) = slots.slot(l).and_then(|k| bound.get_mut(k)) else {
+                continue;
+            };
+            if *seen {
+                return Err(AssembleError::Rebound(l));
+            }
+            *seen = true;
+        }
+        Ok(slots)
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            LabelSlots::Dense { span, .. } => *span,
+            LabelSlots::Sparse(numbers) => numbers.len(),
+        }
+    }
+
+    /// Label `l`'s slot, if the code binds it.
+    fn slot(&self, l: Label) -> Option<usize> {
+        match self {
+            LabelSlots::Dense { first, span } => {
+                let k = l.0.checked_sub(*first)? as usize;
+                (k < *span).then_some(k)
+            }
+            LabelSlots::Sparse(numbers) => numbers.binary_search(&l.0).ok(),
+        }
+    }
+}
+
 fn bound_labels<M, F>(item: &Item<M, F>) -> impl Iterator<Item = Label> + '_ {
     let (one, data): (Option<Label>, &[(Label, u32)]) = match item {
         Item::Label(l) => (Some(*l), &[]),
@@ -626,21 +680,25 @@ fn layout<M, F>(
     items: &[Item<M, F>],
     lengths: &[u64],
     place: u64,
-    first: u32,
-    span: usize,
+    slots: &LabelSlots,
 ) -> Result<Offsets, AssembleError> {
     let mut at = 0u64;
     let mut out = Offsets {
         items: Vec::with_capacity(items.len()),
-        labels: vec![None; span],
+        labels: vec![None; slots.len()],
+    };
+    let mut set = |l: Label, at: u64| {
+        if let Some(slot) = slots.slot(l).and_then(|k| out.labels.get_mut(k)) {
+            *slot = Some(at);
+        }
     };
     for (k, item) in items.iter().enumerate() {
         out.items.push(at);
         match item {
-            Item::Label(l) => out.labels[(l.0 - first) as usize] = Some(at),
+            Item::Label(l) => set(*l, at),
             Item::Data(d) => {
                 for (l, offset) in &d.labels {
-                    out.labels[(l.0 - first) as usize] = Some(at + u64::from(*offset));
+                    set(*l, at + u64::from(*offset));
                 }
                 at += lengths[k];
             }

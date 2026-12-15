@@ -356,10 +356,11 @@ pub fn raise(mut module: Module<'_>) -> Result<FunctionModule<'_>, FunctionError
     let n = module.sections.len();
     let section_id = |i: usize| SectionId(u32::try_from(i).unwrap_or(u32::MAX));
 
-    // Each code section, assembled and decoded.
-    let mut analyses: Vec<Option<Analysis>> = Vec::with_capacity(n);
-    for (i, s) in module.sections.iter().enumerate() {
-        analyses.push(match &s.contents {
+    // Each code section, assembled and decoded, in parallel (the first
+    // that doesn't lay out, by section order, the error).
+    let indexes: Vec<usize> = (0..n).collect();
+    let analyses: Vec<Option<Analysis>> =
+        turbonop_par::map_balanced(&indexes, 16, |&i| match &module.sections[i].contents {
             Contents::Code(code) => Some(
                 turbonop_isa_code::any::visit(
                     &isa,
@@ -370,11 +371,13 @@ pub fn raise(mut module: Module<'_>) -> Result<FunctionModule<'_>, FunctionError
                 )
                 .ok_or(FunctionError::Layout {
                     section: section_id(i),
-                })?,
+                }),
             ),
             _ => None,
-        });
-    }
+        })
+        .into_iter()
+        .map(Option::transpose)
+        .collect::<Result<_, _>>()?;
 
     // Where every label and symbol is.
     let positions = positions(&module, &analyses);

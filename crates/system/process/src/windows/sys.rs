@@ -481,6 +481,8 @@ impl Collector {
                         cycles: Some(r.cycles),
                         resident: r.working_set,
                         private: r.private,
+                        peak_resident: Some(r.peak_working_set),
+                        peak_private: Some(r.peak_private),
                         virtual_size: r.virtual_size,
                         threads: r.threads,
                         handles: Some(r.handles),

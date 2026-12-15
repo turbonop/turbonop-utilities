@@ -50,7 +50,9 @@ impl Builder {
             e[100..104].copy_from_slice(&p.session.to_ne_bytes());
             e[120..128].copy_from_slice(&p.virtual_size.to_ne_bytes());
             e[128..132].copy_from_slice(&p.page_faults.to_ne_bytes());
+            e[136..144].copy_from_slice(&p.peak_working_set.to_ne_bytes());
             e[144..152].copy_from_slice(&p.working_set.to_ne_bytes());
+            e[192..200].copy_from_slice(&p.peak_private.to_ne_bytes());
             e[200..208].copy_from_slice(&p.private.to_ne_bytes());
             e[208..216].copy_from_slice(&p.read_ops.to_ne_bytes());
             e[216..224].copy_from_slice(&p.write_ops.to_ne_bytes());
@@ -82,7 +84,9 @@ fn raw(pid: u32, ppid: u32, name: &str) -> Raw {
         session: 1,
         base_priority: 8,
         working_set: 1 << 20,
+        peak_working_set: 3 << 20,
         private: 2 << 20,
+        peak_private: 4 << 20,
         virtual_size: 1 << 40,
         page_faults: 77,
         read_ops: 1,

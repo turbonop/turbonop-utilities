@@ -152,6 +152,8 @@ impl Collector {
                         cycles: None,
                         resident: resident * page,
                         private: resident.saturating_sub(shared) * page,
+                        peak_resident: None,
+                        peak_private: None,
                         virtual_size: vsize * page,
                         threads: s.threads,
                         handles: r.fds,

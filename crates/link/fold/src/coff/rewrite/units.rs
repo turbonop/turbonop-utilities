@@ -342,7 +342,7 @@ pub fn directives(data: &[u8]) -> Vec<&[u8]> {
 /// The `S_COMPILE3` record's body in a `.debug$S` section, if any.
 fn compile3(section: &[u8]) -> Option<Vec<u8>> {
     use turbonop_codeview::c13;
-    const S_COMPILE3: u16 = 0x113C;
+    use turbonop_codeview::symbols::kind::S_COMPILE3;
     let subsections = c13::section_subsections(section).ok()?;
     for s in subsections {
         if s.kind != turbonop_codeview::lines::subsection::DEBUG_S_SYMBOLS {
@@ -842,7 +842,7 @@ pub fn find_with<'a>(object: &Object<'a>, mode: Mode<'_>) -> Result<Facts<'a>, U
             .iter()
             .map(|&s| {
                 let sec = &object.sections[s.index()];
-                u64::from(sec.size()) + 10 * sec.relocations.len() as u64
+                u64::from(sec.size()) + crate::coff::RELOCATION_SIZE * sec.relocations.len() as u64
             })
             .sum();
         u.bytes = unit_bytes(object, u);
@@ -857,26 +857,22 @@ pub fn find_with<'a>(object: &Object<'a>, mode: Mode<'_>) -> Result<Facts<'a>, U
 
 /// What unit `u`'s records take in `object`'s file (see [`UnitBytes`]).
 fn unit_bytes(object: &Object<'_>, u: &Unit<'_>) -> UnitBytes {
-    use turbonop_coff::raw::{LineNumber, Relocation, SectionHeader};
-    const SECTION_HEADER: u64 = size_of::<SectionHeader>() as u64;
-    const RELOCATION: u64 = size_of::<Relocation>() as u64;
-    const LINE_NUMBER: u64 = size_of::<LineNumber>() as u64;
+    use crate::coff::{LINE_NUMBER_SIZE, RELOCATION_SIZE, SECTION_HEADER_SIZE, string_table_bytes};
     let stride = object.format.record_size();
-    let long = |n: &[u8]| if n.len() > 8 { n.len() as u64 + 1 } else { 0 };
     let mut b = UnitBytes::default();
     for &id in &u.sections {
         let sec = &object.sections[id.index()];
         let relocations = sec.relocations.len() + usize::from(sec.needs_extended_relocations());
-        let bytes = SECTION_HEADER
+        let bytes = SECTION_HEADER_SIZE
             + sec.bytes().len() as u64
-            + RELOCATION * relocations as u64
-            + LINE_NUMBER * sec.line_numbers.len() as u64;
+            + RELOCATION_SIZE * relocations as u64
+            + LINE_NUMBER_SIZE * sec.line_numbers.len() as u64;
         b.sections += bytes;
         if is_debug(sec.name.as_bytes()) {
             b.debug_sections += bytes;
         }
         b.section_count += 1;
-        b.long_names += long(sec.name.as_bytes());
+        b.long_names += string_table_bytes(sec.name.as_bytes());
     }
     for &id in &u.symbols {
         let s = &object.symbols[id.index()];
@@ -885,7 +881,7 @@ fn unit_bytes(object: &Object<'_>, u: &Unit<'_>) -> UnitBytes {
             b.external_aux += aux as u32;
         } else {
             b.statics += (stride * (1 + aux)) as u64;
-            b.long_names += long(s.name.as_bytes());
+            b.long_names += string_table_bytes(s.name.as_bytes());
         }
     }
     b

@@ -54,7 +54,7 @@ pub(crate) struct Stream {
 }
 
 pub(crate) fn index_hash(s: &Stream, pch: Option<&Stream>, v: u32) -> u128 {
-    if v < FIRST || s.server {
+    if v < TypeIndex::FIRST_NON_SIMPLE || s.server {
         return u128::from(v);
     }
     if let Some((start, count)) = s.precomp
@@ -69,7 +69,7 @@ pub(crate) fn index_hash(s: &Stream, pch: Option<&Stream>, v: u32) -> u128 {
 /// The structural hashes of a `.debug$T`'s (or `.debug$P`'s) records.
 pub(crate) fn stream_of(data: &[u8], pch: Option<&Stream>) -> Stream {
     let mut s = Stream {
-        base: FIRST,
+        base: TypeIndex::FIRST_NON_SIMPLE,
         precomp: None,
         signature: None,
         hashes: Vec::new(),
@@ -445,7 +445,7 @@ pub(crate) fn well_formed(o: &Object<'_>, name: &[u8]) {
     if let Some(t) = o.sections.iter().find(|s| s.name.as_bytes() == b".debug$T") {
         let mut seen = HashSet::default();
         let mut refs = Vec::new();
-        let mut index = FIRST;
+        let mut index = TypeIndex::FIRST_NON_SIMPLE;
         for (i, r) in remap::type_records(&t.bytes()[4..]).enumerate() {
             let (at, r) = r.unwrap();
             if r.kind == leaf::LF_TYPESERVER2 {

@@ -78,7 +78,7 @@ use turbonop_codeview::remap::{self, Remap};
 use turbonop_codeview::symbol_refs::{self, Field};
 use turbonop_codeview::symbols::kind as sym;
 use turbonop_codeview::type_refs::{self, Ref};
-use turbonop_codeview::types::leaf;
+use turbonop_codeview::types::{TypeIndex, leaf};
 use turbonop_codeview::write;
 use turbonop_coff_object::{
     Aux, Object, Section, SectionData, SectionDefinition, SectionId, SectionNumber,
@@ -86,11 +86,10 @@ use turbonop_coff_object::{
 use turbonop_coff_object::{Name, Symbol};
 use turbonop_hash::{Map as HashMap, Set as HashSet};
 
-/// The first index that isn't a built-in type.
-pub(super) const FIRST: u32 = 0x1000;
-/// MSVC's per-object `.debug$S` and `.debug$T`: initialized, discardable,
-/// read-only, 1-byte aligned.
-const DEBUG_CHARACTERISTICS: u32 = 0x4210_0040;
+/// MSVC's `.debug$S`, `.debug$T`, and `.debug$P`: initialized,
+/// discardable, read-only, 1-byte aligned.
+pub(super) const DEBUG_CHARACTERISTICS: u32 =
+    scn::CNT_INITIALIZED_DATA | scn::aligned(1) | scn::MEM_DISCARDABLE | scn::MEM_READ;
 
 /// A member's types (its `.debug$T`, or a PCH object's `.debug$P`).
 #[derive(Clone, Debug, Default)]
@@ -184,7 +183,7 @@ pub(super) fn key(p: &Parsed<'_>) -> u64 {
 /// Whether member `m`'s index `v` is kept as it is: a built-in type, or
 /// a PCH user's index into its PCH that the synthesized member names too.
 fn kept(parsed: &[Parsed<'_>], m: usize, v: u32) -> bool {
-    v < FIRST
+    v < TypeIndex::FIRST_NON_SIMPLE
         || parsed[m]
             .debug
             .named()
@@ -211,7 +210,7 @@ pub(super) fn read_types(section: SectionId, data: &[u8]) -> Types {
     let mut offsets = Vec::new();
     let mut precomp = None;
     let mut end_precomp = None;
-    let mut base = FIRST;
+    let mut base = TypeIndex::FIRST_NON_SIMPLE;
     let mut refs = Vec::new();
     for r in remap::type_records(&data[4..]) {
         let Ok((at, record)) = r else {
@@ -229,7 +228,9 @@ pub(super) fn read_types(section: SectionId, data: &[u8]) -> Types {
                     count: le32(record.data, 4),
                     signature: le32(record.data, 8),
                 };
-                if p.start != FIRST || p.count >= u32::MAX - FIRST {
+                if p.start != TypeIndex::FIRST_NON_SIMPLE
+                    || p.count >= u32::MAX - TypeIndex::FIRST_NON_SIMPLE
+                {
                     return Types::Bad(format!("LF_PRECOMP from {:#x}", p.start));
                 }
                 base = p.start + p.count;
@@ -250,7 +251,7 @@ pub(super) fn read_types(section: SectionId, data: &[u8]) -> Types {
         }
         for r in &refs {
             let v = le32(record.data, r.offset as usize);
-            let earlier = v < FIRST
+            let earlier = v < TypeIndex::FIRST_NON_SIMPLE
                 || (base..index).contains(&v)
                 || precomp.is_some_and(|p: Precomp| v >= p.start && v - p.start < p.count);
             if !earlier {
@@ -517,7 +518,7 @@ fn check_field(d: &Facts, data: &[u8], f: Field) -> Result<(), String> {
 }
 
 fn index_ok(types: &Types, v: u32) -> bool {
-    if v < FIRST {
+    if v < TypeIndex::FIRST_NON_SIMPLE {
         return true;
     }
     match types {
@@ -744,13 +745,13 @@ pub(super) struct Builder<'p, 'a> {
     plan: Option<&'p precomp::Plan>,
     /// The precompiled-types member it names, if it uses the shared types.
     sharing: Option<&'p precomp::Pch>,
-    /// Its type records, from `FIRST`, and where each starts.
+    /// Its type records, from the first non-simple index, and where each starts.
     types: Vec<u8>,
     starts: Vec<u32>,
     /// New records by a hash of their bytes (collisions in `collided`).
     by_hash: HashMap<u64, u32>,
     collided: HashMap<Vec<u8>, u32>,
-    /// (member, index) to new index, for indices from `FIRST`.
+    /// (member, index) to new index, for indices from the first non-simple index.
     merged: HashMap<(u32, u32), u32>,
     /// The type server named, for `/Zi` units.
     server: Option<Vec<u8>>,
@@ -848,7 +849,7 @@ impl<'p, 'a> Builder<'p, 'a> {
             inlined: HashSet::default(),
             moved: HashMap::default(),
             main: None,
-            base: FIRST,
+            base: TypeIndex::FIRST_NON_SIMPLE,
             precomp: None,
         }
     }
@@ -883,7 +884,7 @@ impl<'p, 'a> Builder<'p, 'a> {
         {
             // The library's shared types: its records that are shared are
             // the precompiled-types member's.
-            self.base = FIRST + pch.count;
+            self.base = TypeIndex::FIRST_NON_SIMPLE + pch.count;
             self.precomp = Some((pch.precomp.clone(), pch.symbol.clone()));
             self.sharing = Some(pch);
         }

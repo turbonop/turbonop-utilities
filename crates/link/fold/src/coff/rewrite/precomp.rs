@@ -42,15 +42,15 @@
 
 use turbonop_coff::{Machine, StorageClass};
 
-use super::Parsed;
-use super::debug::{self, FIRST, Types, le32};
+use super::debug::{self, DEBUG_CHARACTERISTICS, Types, le32};
+use super::{Parsed, cost};
 use crate::hash::H128;
 use std::borrow::Cow;
 use turbonop_codeview::c13::{self, CV_SIGNATURE_C13};
 use turbonop_codeview::lines::subsection as sub;
 use turbonop_codeview::remap;
 use turbonop_codeview::type_refs::{self, Ref};
-use turbonop_codeview::types::leaf;
+use turbonop_codeview::types::{TypeIndex, leaf};
 use turbonop_codeview::write;
 use turbonop_coff_object::{
     Aux, Format, Name, Object, Section, SectionData, SectionDefinition, SectionId, SectionNumber,
@@ -135,7 +135,7 @@ pub(super) struct Plan {
 pub(super) struct Pch {
     pub machine: Machine,
     pub group: u32,
-    /// Its records (from index `FIRST`).
+    /// Its records (from the first non-simple index).
     pub count: u32,
     pub records: Vec<u8>,
     pub signature: u32,
@@ -213,7 +213,7 @@ pub(super) struct Scan<'a> {
     /// Why its `.debug$S` can't be renumbered (an index that is neither
     /// one of its records nor its PCH's, or a field not known), if so.
     why_not: Option<String>,
-    /// The positions (from `FIRST`) of its PCH's records that its
+    /// The positions (from the first non-simple index) of its PCH's records that its
     /// `.debug$S` names, ascending.
     reach: Vec<u32>,
     /// The names of its undefined externals (`--precomp=clustered`: what
@@ -268,7 +268,7 @@ pub(super) fn scan<'a>(object: &Object<'a>, debug: &debug::Facts, clustered: boo
                 return;
             }
             match precomp {
-                Some(rg) if v - rg.start < rg.count => reach.push(v - FIRST),
+                Some(rg) if v - rg.start < rg.count => reach.push(v - TypeIndex::FIRST_NON_SIMPLE),
                 _ => {
                     bad.get_or_insert(v);
                 }
@@ -381,13 +381,13 @@ fn hash_member(parsed: &[Parsed<'_>], m: usize, role: Role, pch: Option<&Member>
             let o = r.offset as usize;
             h.bytes(&body[from..o]);
             let v = le32(body, o);
-            if v < FIRST {
+            if v < TypeIndex::FIRST_NON_SIMPLE {
                 h.u64(0);
                 h.u64(u64::from(v));
             } else if let (Some(rg), Some(pch)) = (range, pch)
                 && v - rg.start < rg.count
             {
-                let j = (v - FIRST) as usize;
+                let j = (v - TypeIndex::FIRST_NON_SIMPLE) as usize;
                 h.u64(1);
                 h.u128(pch.hashes[j]);
                 depth = depth.max(pch.depth[j] + 1);
@@ -437,7 +437,7 @@ fn hash_member(parsed: &[Parsed<'_>], m: usize, role: Role, pch: Option<&Member>
         out.role = Role::None;
         out.why_not = Some(format!(
             "its .debug$S names {:#x}, not one of its records",
-            FIRST + p.scan.reach[0]
+            TypeIndex::FIRST_NON_SIMPLE + p.scan.reach[0]
         ));
         return out;
     }
@@ -524,7 +524,7 @@ fn build_only(
     }
 }
 
-/// The hash of member `m`'s index `v` (from `FIRST`), if it is hashed.
+/// The hash of member `m`'s index `v` (from the first non-simple index), if it is hashed.
 fn hash_of(parsed: &[Parsed<'_>], members: &[Member], m: usize, v: u32) -> Option<u128> {
     let (cm, cv) = debug::canonical(parsed, m, v);
     let mem = members.get(cm)?;
@@ -714,7 +714,10 @@ pub(super) fn plan(parsed: &[Parsed<'_>], min: u32, clustering: Option<&Clusteri
                 _ => runs.push((c.group, i, i + 1)),
             }
             let start = runs.last().map_or(0, |g| g.1);
-            pairs.push(((c.group, c.hash), FIRST + (i - start) as u32));
+            pairs.push((
+                (c.group, c.hash),
+                TypeIndex::FIRST_NON_SIMPLE + (i - start) as u32,
+            ));
         }
         let lookup = Lookup::new(&pairs);
         drop(pairs);
@@ -734,7 +737,7 @@ pub(super) fn plan(parsed: &[Parsed<'_>], min: u32, clustering: Option<&Clusteri
                 for r in &refs {
                     let at = start + 4 + r.offset as usize;
                     let v = le32(&bytes, at);
-                    if v < FIRST {
+                    if v < TypeIndex::FIRST_NON_SIMPLE {
                         continue;
                     }
                     match hash_of(parsed, &members, c.member as usize, v)
@@ -1119,7 +1122,7 @@ type Built = (Vec<u8>, Vec<(u32, u128)>);
 
 /// The first index of a candidate's member's own records.
 fn base_of(parsed: &[Parsed<'_>], c: &Candidate) -> u32 {
-    records(&parsed[c.member as usize]).map_or(FIRST, |r| r.1)
+    records(&parsed[c.member as usize]).map_or(TypeIndex::FIRST_NON_SIMPLE, |r| r.1)
 }
 
 /// A machine's precompiled-types member's facts.
@@ -1144,7 +1147,7 @@ fn pch(
     symbol.extend_from_slice(format!("{hash:032x}").as_bytes());
     let name = format!("turbonop-lib-types-{:016x}.obj", (hash >> 64) as u64).into_bytes();
     let mut precomp = Vec::new();
-    write::precomp(FIRST, count, signature, &name)
+    write::precomp(TypeIndex::FIRST_NON_SIMPLE, count, signature, &name)
         .write_type(&mut precomp)
         .expect("a short record");
     // (Kind and body, as the other records' facts are kept.)
@@ -1185,9 +1188,6 @@ impl TypesSize {
     }
 }
 
-/// An archive member's header.
-const ARCHIVE_HEADER: u64 = turbonop_archive::HEADER_SIZE;
-
 /// What sharing changes in one member: new contents for some of its
 /// sections (by their numbers in the member as read), and the PCH symbol
 /// it refers to.
@@ -1198,10 +1198,6 @@ pub(super) struct Edit {
     pub before: u64,
     pub after: u64,
 }
-
-/// MSVC's `.debug$S`, `.debug$T`, and `.debug$P`: initialized,
-/// discardable, read-only, 1-byte aligned.
-const DEBUG_CHARACTERISTICS: u32 = 0x4210_0040;
 
 impl Plan {
     /// The precompiled-types member of `group`, if its members share
@@ -1235,7 +1231,7 @@ impl Plan {
         self.pch(g as u32)
     }
 
-    /// The index in `pch` of member `m`'s record `v` (from `FIRST`), if it
+    /// The index in `pch` of member `m`'s record `v` (from the first non-simple index), if it
     /// is shared there.
     pub(super) fn shared(&self, pch: &Pch, parsed: &[Parsed<'_>], m: usize, v: u32) -> Option<u32> {
         self.lookup
@@ -1272,7 +1268,7 @@ impl Plan {
         let source = p.debug.pch.map(|s| (s, &self.members[s]));
         let mut own_new = vec![0u32; offsets.len()];
         let mut pch_new = vec![0u32; range.map_or(0, |r| r.count as usize)];
-        let mut next = FIRST + pch.count;
+        let mut next = TypeIndex::FIRST_NON_SIMPLE + pch.count;
         let mut kept = Vec::new();
         let mut any = false;
         let mut refs = Vec::new();
@@ -1298,7 +1294,11 @@ impl Plan {
                     }
                     None => {
                         let start = kept.len();
-                        kept.extend_from_slice(debug::record(parsed, s, FIRST + j));
+                        kept.extend_from_slice(debug::record(
+                            parsed,
+                            s,
+                            TypeIndex::FIRST_NON_SIMPLE + j,
+                        ));
                         renumber(&mut kept[start..], &own_new, &pch_new, &mut refs);
                         next += 1;
                         next - 1
@@ -1381,7 +1381,10 @@ impl Plan {
                     .flatten();
                 match shared {
                     Some(_) => any = true,
-                    None => size += debug::record(parsed, s, FIRST + j).len() as u64,
+                    None => {
+                        size +=
+                            debug::record(parsed, s, TypeIndex::FIRST_NON_SIMPLE + j).len() as u64;
+                    }
                 }
             }
         }
@@ -1418,7 +1421,9 @@ impl Plan {
                 .and_then(|g| self.pch(g))
                 .map_or(0, |p| p.symbol.len() as u64);
             match self.edited_size(parsed, m) {
-                Some(after) if after < before => after + 18 + symbol + 1,
+                Some(after) if after < before => {
+                    after + turbonop_coff::raw::SYMBOL_SIZE as u64 + symbol + 1
+                }
                 _ => before,
             }
         })
@@ -1432,13 +1437,13 @@ impl Plan {
             .map(|p| {
                 let symbol = p.symbol.len() as u64 + 1;
                 Plan::member(p).bytes.len() as u64
-                    + ARCHIVE_HEADER
+                    + turbonop_archive::HEADER_SIZE
                     + p.name.len() as u64
                     + 1
                     + 3 * symbol
-                    + 4
-                    + 6
-                    + 2
+                    + cost::MEMBER_OFFSET
+                    + (cost::MEMBER_INDEX + cost::MEMBER_OFFSET)
+                    + cost::MEMBER_INDEX
             })
             .sum();
         TypesSize { pchs, members }
@@ -1519,7 +1524,7 @@ pub(super) fn reached_bytes(parsed: &[Parsed<'_>], pch: usize, users: &[usize]) 
     }
     (0..n)
         .filter(|&j| reach[j])
-        .map(|j| debug::record(parsed, pch, FIRST + j as u32).len() as u64)
+        .map(|j| debug::record(parsed, pch, TypeIndex::FIRST_NON_SIMPLE + j as u32).len() as u64)
         .sum()
 }
 
@@ -1532,14 +1537,14 @@ fn map(
     own_new: &[u32],
     pch_new: &[u32],
 ) -> Option<u32> {
-    if v < FIRST {
+    if v < TypeIndex::FIRST_NON_SIMPLE {
         return Some(v);
     }
     if let Some(r) = range
         && v - r.start < r.count
     {
         return pch_new
-            .get((v - FIRST) as usize)
+            .get((v - TypeIndex::FIRST_NON_SIMPLE) as usize)
             .copied()
             .filter(|&n| n != 0);
     }

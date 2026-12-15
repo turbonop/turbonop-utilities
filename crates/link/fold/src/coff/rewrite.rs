@@ -57,6 +57,7 @@ pub mod units;
 use turbonop_coff::section_characteristics as scn;
 use turbonop_coff::{ComdatSelection, Machine, StorageClass, weak_search};
 
+use crate::coff::CHECKSUM_SIZE;
 use crate::hash::H128;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -1281,7 +1282,9 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
             &|_, _| unreachable!("no member is rewritten while members are measured"),
             &|n, objects| synthesized(members[n], &anchors[n], &names[n], objects),
         );
-        let long_names = inputs.iter().any(|i| i.name.len() > 15);
+        let long_names = inputs
+            .iter()
+            .any(|i| i.name.len() > turbonop_archive::coff::MAX_SHORT_NAME);
         let net: Vec<i64> = list
             .iter()
             .zip(&measured)
@@ -1360,7 +1363,7 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
                         let piece = &facts.pieces[p as usize];
                         report.locals.pieces_copied += 1;
                         report.locals.bytes_copied += u64::from(piece.end - piece.start)
-                            + 10 * piece.relocations.len() as u64;
+                            + crate::coff::RELOCATION_SIZE * piece.relocations.len() as u64;
                     }
                 }
             }
@@ -2119,7 +2122,7 @@ fn strip<'a>(
     let sections = object.sections.len();
     for (i, s) in object.sections.iter().enumerate() {
         let name = s.name.as_bytes();
-        if (name == b".chks64" && s.size() as usize != 8 * sections)
+        if (name == b".chks64" && s.size() as usize != CHECKSUM_SIZE * sections)
             || (edit.is_some() && name == b".debug$H")
         {
             removed[i] = true;
@@ -2524,14 +2527,14 @@ fn checksums(original: &AsRead<'_>, object: &mut Object<'_>, renumbering: &Renum
             of_new[n.index()] = Some(i);
         }
     }
-    let mut data = Vec::with_capacity(8 * object.sections.len());
+    let mut data = Vec::with_capacity(CHECKSUM_SIZE * object.sections.len());
     for (j, s) in object.sections.iter().enumerate() {
         let b = s.bytes();
         let entry = match of_new[j] {
             Some(i) if j != c && original.sections[i] == (b.as_ptr(), b.len()) => {
-                &old[8 * i..8 * i + 8]
+                &old[CHECKSUM_SIZE * i..CHECKSUM_SIZE * (i + 1)]
             }
-            _ => &[0; 8][..],
+            _ => &[0; CHECKSUM_SIZE][..],
         };
         data.extend_from_slice(entry);
     }
@@ -2861,7 +2864,7 @@ fn checksums_of<'o>(object: &'o Object<'_>) -> Option<&'o [u8]> {
         .iter()
         .find(|s| s.name.as_bytes() == b".chks64")?;
     let b = s.bytes();
-    (b.len() == 8 * object.sections.len()).then_some(b)
+    (b.len() == CHECKSUM_SIZE * object.sections.len()).then_some(b)
 }
 
 /// A synthesized member's `.chks64`, if every member it was made from
@@ -2886,18 +2889,18 @@ fn synthesized_checksums(
         return;
     }
     let count = o.sections.len() + 1;
-    let mut data = Vec::with_capacity(8 * count);
+    let mut data = Vec::with_capacity(CHECKSUM_SIZE * count);
     for (j, s) in o.sections.iter().enumerate() {
         let entry = given.get(&(j as u32)).and_then(|&(m, id)| {
             let giver = objects.get(m);
             let sums = checksums_of(giver)?;
             (giver.sections[id.index()].bytes() == s.bytes())
-                .then(|| &sums[8 * id.index()..8 * id.index() + 8])
+                .then(|| &sums[CHECKSUM_SIZE * id.index()..CHECKSUM_SIZE * (id.index() + 1)])
         });
-        data.extend_from_slice(entry.unwrap_or(&[0; 8]));
+        data.extend_from_slice(entry.unwrap_or(&[0; CHECKSUM_SIZE]));
     }
     // (And its own: 0.)
-    data.extend_from_slice(&[0; 8]);
+    data.extend_from_slice(&[0; CHECKSUM_SIZE]);
     let id = o.push_section(Section::new(
         Name::new(b".chks64".to_vec()),
         scn::LNK_INFO | scn::LNK_REMOVE,

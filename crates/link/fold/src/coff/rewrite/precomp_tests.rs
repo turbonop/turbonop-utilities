@@ -93,7 +93,10 @@ fn check_pch(data: &[u8], name: &[u8]) -> (Vec<u8>, u32, usize) {
         type_refs::refs(*kind, &bytes[4..], &mut refs).unwrap();
         for r in &refs {
             let v = le32(&bytes[4..], r.offset as usize);
-            assert!(v < FIRST + i as u32, "record {i} names {v:#x}");
+            assert!(
+                v < TypeIndex::FIRST_NON_SIMPLE + i as u32,
+                "record {i} names {v:#x}"
+            );
         }
         assert!(seen.insert(bytes.clone()), "a duplicate");
     }
@@ -206,7 +209,10 @@ pub(crate) fn check_members_through<'a>(
             .collect();
         sharing += 1;
         let (_, body) = first_record(&after).unwrap();
-        assert_eq!((le32(&body, 0), le32(&body, 4)), (FIRST, count as u32));
+        assert_eq!(
+            (le32(&body, 0), le32(&body, 4)),
+            (TypeIndex::FIRST_NON_SIMPLE, count as u32)
+        );
         let mut want_name = pch_name.clone();
         want_name.push(0);
         assert_eq!(&body[12..12 + want_name.len()], &want_name[..]);

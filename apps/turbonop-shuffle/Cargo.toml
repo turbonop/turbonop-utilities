@@ -16,6 +16,7 @@ path = "src/main.rs"
 turbonop-global-alloc.workspace = true
 turbonop-archive.workspace = true
 turbonop-coff.workspace = true
+turbonop-core.workspace = true
 turbonop-image.workspace = true
 turbonop-isa.workspace = true
 turbonop-isa-code.workspace = true
@@ -26,6 +27,7 @@ turbonop-process.workspace = true
 turbonop-raise.workspace = true
 turbonop-symbolize.workspace = true
 turbonop-unwind.workspace = true
+turbonop-x86.workspace = true
 turbonop-codeview.workspace = true
 
 [lints]

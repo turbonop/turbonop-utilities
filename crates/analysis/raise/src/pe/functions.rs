@@ -71,7 +71,93 @@ pub fn read_modules(pdb: &turbonop_pdb::Pdb<'_>) -> Result<Vec<ModuleDebug>, tur
             c13,
         })
     });
-    Ok(read.into_iter().flatten().collect())
+    let mut out: Vec<ModuleDebug> = read.into_iter().flatten().collect();
+    if let Some(frames) = frames(pdb, &dbi, &out)? {
+        out.push(frames);
+    }
+    Ok(out)
+}
+
+/// x86: the PDB's frame records (the DBI's frame data and FPO streams: a
+/// linker moves its objects' `DEBUG_S_FRAMEDATA` and `.debug$F` there) as
+/// `DEBUG_S_FRAMEDATA` subsections of a module of their own. Frame data
+/// is a subsection for each procedure with records, its base the
+/// procedure's start, as an object's is; an FPO record (in frame data's
+/// form: its start, size, and prolog) is a subsection of its own, its
+/// base its start, as an object relocates each one's start. So layer 3
+/// finds each function's frame records as it finds an object's (and the
+/// same labels in its code), and keeps each one's prolog whole. (Lowering
+/// drops the module: the PDB's rewrite moves the records themselves.)
+/// `None` if the PDB has none.
+fn frames(
+    pdb: &turbonop_pdb::Pdb<'_>,
+    dbi: &turbonop_pdb::dbi::DbiStream<'_>,
+    modules: &[ModuleDebug],
+) -> Result<Option<ModuleDebug>, turbonop_core::Error> {
+    use turbonop_pdb::dbi::dbg_stream;
+    let stream = |which: usize| -> Result<Vec<u8>, turbonop_core::Error> {
+        match dbi.debug_stream(which) {
+            Some(s) => Ok(pdb.msf().stream(s)?.into_owned()),
+            None => Ok(Vec::new()),
+        }
+    };
+    let records: Vec<[u8; 32]> = stream(dbg_stream::NEW_FPO)?.as_chunks::<32>().0.to_vec();
+    let fpo = stream(dbg_stream::FPO)?;
+    if records.is_empty() && fpo.len() < 16 {
+        return Ok(None);
+    }
+    let mut c13 = Vec::new();
+    for f in fpo.as_chunks::<16>().0 {
+        // (Its base, then the record: start 0, its size, its prolog.)
+        let mut data = [0u8; 36];
+        data[..4].copy_from_slice(&f[..4]);
+        data[8..12].copy_from_slice(&f[4..8]);
+        data[4 + 24] = f[14];
+        turbonop_codeview::c13::push_subsection(&mut c13, 0xF5, &data);
+    }
+    // The procedures: (start RVA, length), sorted.
+    let sections = pdb.sections()?;
+    let mut procedures: Vec<(u32, u32)> = Vec::new();
+    for m in modules {
+        for r in SymbolIter::new(&m.symbols, 0) {
+            if is_procedure(r.kind)
+                && let (Some(len), Some(offset), Some(section)) =
+                    (word(r.data, 12), word(r.data, 28), half(r.data, 32))
+                && let Some(s) = usize::from(section)
+                    .checked_sub(1)
+                    .and_then(|k| sections.get(k))
+            {
+                procedures.push((s.0.wrapping_add(offset), len));
+            }
+        }
+    }
+    procedures.sort_unstable();
+    // Each record by the procedure holding it (else by its own start).
+    let mut by_base: BTreeMap<u32, Vec<[u8; 32]>> = BTreeMap::new();
+    for mut r in records {
+        let start = word(&r, 0).unwrap_or(0);
+        let k = procedures.partition_point(|p| p.0 <= start);
+        let base = k
+            .checked_sub(1)
+            .map(|k| procedures[k])
+            .filter(|&(s, len)| start - s < len.max(1))
+            .map_or(start, |p| p.0);
+        r[..4].copy_from_slice(&(start - base).to_le_bytes());
+        by_base.entry(base).or_default().push(r);
+    }
+    for (base, list) in by_base {
+        let mut data = Vec::with_capacity(4 + 32 * list.len());
+        data.extend_from_slice(&base.to_le_bytes());
+        for r in list {
+            data.extend_from_slice(&r);
+        }
+        turbonop_codeview::c13::push_subsection(&mut c13, 0xF5, &data);
+    }
+    Ok(Some(ModuleDebug {
+        module: u16::MAX,
+        symbols: Vec::new(),
+        c13,
+    }))
 }
 
 /// An image's module raised to functions of blocks, with its PDB's
@@ -415,8 +501,10 @@ impl Pieces {
 /// symbol at the procedure's start (its offset a `SectionRelative`
 /// addend, its section a `SectionIndex`), as an object relocates it; each
 /// address in code of a record outside procedures (an assembler's label),
-/// one to the symbol before it in its piece; and each lines subsection's
-/// start, a reference to the symbol there. The
+/// one to the symbol before it in its piece; each lines subsection's
+/// start, a reference to the symbol there; and each x86 frame data
+/// subsection's base, an image-relative reference to the symbol before it
+/// in its piece. The
 /// procedures: (section, record offset, RVA), sorted.
 fn lay_in(module: &mut Module<'_>, debug: &[ModuleDebug]) -> Vec<(SectionId, u32, u32)> {
     let FormatData::Pe(format) = &module.format else {
@@ -609,6 +697,7 @@ fn section_of(
         }
     }
     // Each lines subsection's start.
+    let mut frame_references = Vec::new();
     if let Ok(subsections) = turbonop_codeview::c13::subsections(&m.c13) {
         let mut at = c13_at;
         for s in subsections {
@@ -620,9 +709,33 @@ fn section_of(
             {
                 reference(&mut bytes, data, data + 4, symbol, 0);
             }
+            // x86's frame data, with a base (an RVA, which an object's
+            // relocation makes): a reference to the symbol before it in
+            // its piece.
+            if s.kind == 0xF5
+                && s.data.len() % 32 == 4
+                && let Some(rva) = word(s.data, 0)
+                && let Some(piece) = pieces.holding(rva).filter(|&k| pieces.code[k])
+                && let Some((&from, &symbol)) =
+                    at_rva.range(pieces.starts[piece].0..=rva).next_back()
+            {
+                bytes[data as usize..data as usize + 4].fill(0);
+                frame_references.push(DataReference {
+                    offset: data,
+                    field: DataField::Width(4),
+                    reference: Reference {
+                        referent: Referent::Symbol(symbol),
+                        addend: i64::from(rva - from),
+                        relation: Relation::ImageRelative,
+                        part: Part::Whole,
+                        certainty: Certainty::Certain,
+                    },
+                });
+            }
             at = data + len + (len.wrapping_neg() & 3);
         }
     }
+    references.extend(frame_references);
     references.sort_by_key(|r| r.offset);
     (
         Data {

@@ -301,8 +301,8 @@ Each is refused with a clear reason, never raised wrong:
   table, and DVRT ARM64X fixups. They come after x64 and ARM64. We have
   no hybrid test images yet, and turbonop-link can't make them.
 - **`/clr` and IL-only images**: raised as pinned bytes at most.
-- **x86**, until x86's EH tables are values and SafeSEH and FPO
-  regeneration exist. It comes after x64 and ARM64, before hybrids.
+- **x86 in tiers B and C**: tier A raises x86 (*As built, 8.6.6*);
+  inference doesn't read x86's operands and tables yet.
 - **XFG**: the hash before each function moves with it, as part of the
   function's piece. That needs the piece to start at the hash, which
   the PDB's contribution does; it is checked, not assumed.
@@ -367,7 +367,7 @@ real bottlenecks named.
 | 8.6.3 | The PDB rewritten for the new layout, with a new FIXUP stream; the spread check; `compare-images` | 2 days | publics' address map; section contributions under ICF — **done**, see *As built, 8.6.3* below |
 | 8.6.4 | Layer 3 on images, and `turbonop-shuffle` on images within functions: the two-roads check, shuffled programs running; then ARM64, with range thunks | 2 days | 8.5; ARM64 thunk placement — **done**, see *As built, 8.6.4* below (x64, then ARM64) |
 | 8.6.5 | Tiers B and C: inference without FIXUP, pinned data, scored against tier A; the identity check over this PC's system directory | 2–3 days | `ADRP` pairs across blocks; RVAs in data no table defines — **done**, see *As built, 8.6.5* below (moving: *Moving in tiers B and C*) |
-| 8.6.6 | x86: SafeSEH, FPO and frame data, x86 EH tables as values | 2 days | x86 EH tables |
+| 8.6.6 | x86: SafeSEH, FPO and frame data, x86 EH tables as values | 2 days | x86 EH tables — **done** (tier A), see *As built, 8.6.6* below |
 | 8.6.7 | ARM64EC and ARM64X | 3 days | hybrid test images; DVRT ARM64X fixups as values |
 
 Shuffling across functions (8.5b) applies to images as soon as it works
@@ -1284,6 +1284,111 @@ reference that isn't certain 13,716, by an immediate or displacement
 code kept as data 470, and in images without base relocations 110. So
 the `Value` rule pins most: narrowing it (TODO) is where tier C gains
 most.
+
+## As built, 8.6.6
+
+Tier A raises and lowers x86 (32-bit, machine `0x14c`) images linked
+with `/DEBUGTYPE:CV,FIXUP`, through the x64 path; what is x86's own:
+
+- **References:** `DIR32` (`HIGHLOW`, given a base relocation),
+  `DIR32NB` and `REL32` from FIXUP, as an object's relocations of those
+  types. x86 code is padded with `int3`, as x64's.
+- **Functions:** x86 has no `.pdata`, so functions start at the PDB's
+  procedures, its publics marked as functions, and a FIXUP record's
+  target marked as a function's (`0x8000`: an object's function symbol
+  named it). The last is how a catch block (`__catch$...`, which no
+  procedure or public names) starts a function of its own, as it does
+  raised from its object.
+- **The SafeSEH table** (the load config's `SEHandlerTable`, 4-byte
+  RVAs): a table lowering sorts, as the guard tables are.
+- **x86's EH and SEH tables** (FuncInfo, its try and unwind maps,
+  `_except_handler4`'s scope tables with their `/GS` cookie offsets):
+  values. Their code addresses are `DIR32` references, so they name
+  labels and move with the code. The state numbers are stored by the
+  code itself (no IP-to-state map), so nothing is regenerated.
+- **FPO and frame data:** the PDB's FPO stream (16-byte `FPO_DATA`) and
+  the DBI's new FPO stream (32-byte `FRAMEDATA`; link.exe writes no
+  `DEBUG_S_FRAMEDATA` in the modules) are read as a module of their own:
+  frame data in a subsection for each procedure, an FPO record in one of
+  its own whose base is its start (as an object relocates each). Layer 3
+  finds a function's frame records there as it finds an object's (and an
+  object's `.debug$F`), and keeps each record's prolog in one block run.
+  The PDB's rewrite moves a record in a function whose code moved in
+  pieces by rebuilding it (`turbonop_codeview::rebuild::rebuild_frames`):
+  the old code is cut into runs by the record found there (records nest
+  and overlap: one from the function's start, one after each push of its
+  prolog, one for an `__except` block's code; the one found is the last
+  to start that still holds the address), and each run's new ranges
+  become parts of its record, so each new address finds the record its
+  old address found. The part at a record's start keeps its prolog and
+  function-start flag; the others have neither.
+- **Placing pieces as link.exe does:** link.exe never lets a field a base
+  relocation patches cross a page (it moves a piece on until none does),
+  in an image that may move anywhere. x86's code is full of such fields,
+  so a gap before a piece that this explains is no gap piece: lowering
+  places every piece so (the image flag `pages_uncrossed`, set where the
+  original has no field across a page). PE32's `BaseOfData` follows the
+  first section that isn't code.
+- **Jump tables:** an indirect jump's table is data in the same object
+  (the same PDB module) that refers into the function. An image's raise
+  sees other objects' references too (an x87 helper's labels, named from
+  another object's table); counting them would move a function its
+  object's raise keeps whole.
+
+`compare-images` (turbonop-verify) decodes x86 code by its instructions
+too; a switch table in code (a `[disp32 + reg*4]` operand naming a place
+later in the function) is compared as data.
+
+`turbonop-shuffle check` on x86 compares, at each moved instruction, the
+frame record found (its sizes, saved registers, program and flags; not
+its start or size), the offset into its prolog, how the frame unwinds,
+and the caller's registers unwound with memory hashed, plus the line and
+inline frames, as for x64.
+It also checks every absolute address in data (the k-th `HIGHLOW` site
+outside code in each image): one naming a moved function names the place
+its code moved to. Without a PDB, x86 instructions are compared by
+mnemonic.
+
+**Fixtures** (testdata/raise-image, `tools/raise-image/build-x86.cmd`,
+the `raise-image-x86` step of tools/fixtures.py): image-x86.dll
+(image.cpp, `/O2 /guard:cf /SAFESEH`) and fixup-x86.exe (fixup.cpp:
+C++ EH, SEH, a delay load, TLS, `/SAFESEH /guard:cf`), each linked by
+link.exe and by turbonop-link (`-tnl`), and fixup-x86-od.exe (`/Od`:
+frames with EBP, `_except_handler4`'s scope tables).
+
+**Results:**
+
+- Identity: all five lower to their own bytes, raised as modules and as
+  functions of blocks, and their PDBs rewrite to themselves.
+- The spread check (1, 16 and 4,096 bytes before each code piece): every
+  image equivalent by `compare-images`, its frame records at their moved
+  addresses, raised again from the new PDB to the same bytes; the moved
+  programs print what the originals print.
+- Shuffled (seeds 1–3, 15 shuffles): 32–48 functions moved per image,
+  24,011 instructions checked, 0 differences; 238 addresses in data
+  checked. The shuffled programs and DLLs (loaded by a host program of
+  our own) print what the originals print under WOW64 (but for
+  fixup.cpp's tick count).
+- Two roads, one image (tools/shuffle/roads.py `--arch x86`: eh.cpp
+  with FH4 and FH3 and seh.c, `/O2` and `/Od`, with the static CRT; seeds
+  0–3): all 24 byte-identical, from link.exe's and turbonop-link's links
+  alike. 36 road 2 images checked (each about 26,000 instructions of
+  450–490 moved functions), 0 differences; each printed what its
+  original prints; seed 0 gave the originals' bytes. The x64 and ARM64
+  roads (48) stay byte-identical with the rules above.
+
+Getting the two roads to one image took, besides the frame records: the
+`.debug$F` prologs glued (an assembler function's FPO record), the
+labels an FPO record's start makes in the image as in the object, the
+page rule, catch blocks as functions, jump tables of the same object
+only, and `BaseOfData`.
+
+**Not done:** an object's `DEBUG_S_FRAMEDATA` and `.debug$F` records
+aren't rebuilt when its functions move (road 1's PDB has them as they
+were: its image is right, its frame records describe the old code); the
+two roads haven't been tried with delay loads on x86 (turbonop-link's
+x86 delay-load thunks are laid out unlike link.exe's); x86 in tiers B
+and C.
 
 ## Decisions
 

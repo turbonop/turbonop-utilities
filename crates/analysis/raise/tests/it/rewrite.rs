@@ -15,10 +15,12 @@
 //!     that lowers to the same bytes;
 //!   - the symbolizer (turbonop-symbolize) gives each line's address and
 //!     each function's start in the lowered image the function and line
-//!     it gave the original address.
+//!     it gave the original address;
+//!   - x86's FPO and frame data records are at their moved addresses.
 
 use turbonop_codeview::symbols::Symbol;
 use turbonop_pdb::Pdb;
+use turbonop_pdb::dbi::dbg_stream;
 use turbonop_raise::pe::{self, Debug, Lowered, WithPdb};
 
 /// What the identity check found.
@@ -174,6 +176,8 @@ pub struct Moved {
     pub symbolized: usize,
     /// The records of the FIXUP stream the image raised again from.
     pub fixups: usize,
+    /// x86's FPO and frame data records found at their moved addresses.
+    pub frames: usize,
 }
 
 /// The move check: `data` (with its PDB, `pdb`, read as `debug`)
@@ -270,7 +274,7 @@ pub fn moved(data: &[u8], pdb: &[u8], debug: &Debug<'_>, padding: u32) -> Result
         old_pdb.dbi().map_err(|e| e.to_string())?,
         new_pdb.dbi().map_err(|e| e.to_string())?,
     );
-    let (mut n_procedures, mut n_lines) = (0, 0);
+    let (mut n_procedures, mut n_lines, mut frames) = (0, 0, 0);
     let mut line_addresses: Vec<u32> = Vec::new();
     for (m, n) in old_dbi.modules().iter().zip(new_dbi.modules()) {
         let (Ok(Some(ms)), Ok(Some(ns))) = (old_pdb.module_stream(m), new_pdb.module_stream(n))
@@ -335,6 +339,38 @@ pub fn moved(data: &[u8], pdb: &[u8], debug: &Debug<'_>, padding: u32) -> Result
         n_lines += a.len();
     }
 
+    // x86's FPO and frame data: every record at its start's moved
+    // address, the same otherwise (the functions moved whole).
+    for (slot, stride) in [(dbg_stream::FPO, 16), (dbg_stream::NEW_FPO, 32)] {
+        let records = |p: &Pdb<'_>, dbi: &turbonop_pdb::dbi::DbiStream<'_>, old: bool| {
+            let Some(s) = dbi.debug_stream(slot) else {
+                return Ok(Vec::new());
+            };
+            let data = p.msf().stream(s).map_err(|e| e.to_string())?;
+            let mut out: Vec<Vec<u8>> = data
+                .chunks_exact(stride)
+                .map(|r| {
+                    let mut r = r.to_vec();
+                    if old {
+                        let start = u32::from_le_bytes(r[..4].try_into().unwrap());
+                        r[..4].copy_from_slice(&with.map.point(start).to_le_bytes());
+                    }
+                    r
+                })
+                .collect();
+            out.sort();
+            Ok::<_, String>(out)
+        };
+        let (a, b) = (
+            records(&old_pdb, &old_dbi, true)?,
+            records(&new_pdb, &new_dbi, false)?,
+        );
+        if a != b {
+            return Err(format!("the frame records (debug stream {slot}) differ"));
+        }
+        frames += a.len();
+    }
+
     // Raised again from the new FIXUP stream, and lowered to the same.
     let again_debug = Debug::read(&new_pdb).map_err(|e| e.to_string())?;
     let again = pe::raise(&with.image, &again_debug).map_err(|e| format!("raised again: {e}"))?;
@@ -395,5 +431,6 @@ pub fn moved(data: &[u8], pdb: &[u8], debug: &Debug<'_>, padding: u32) -> Result
         lines: n_lines,
         symbolized,
         fixups: n_fixups,
+        frames,
     })
 }

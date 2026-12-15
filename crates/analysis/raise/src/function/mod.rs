@@ -276,6 +276,15 @@ pub struct DebugRecords {
     pub procedures: Vec<DataRange>,
     /// Each line table (`DEBUG_S_LINES` subsection) for the function.
     pub lines: Vec<DataRange>,
+    /// x86: each frame data subsection (`DEBUG_S_FRAMEDATA`, its contents:
+    /// the base, then the records) whose base is in the function's code,
+    /// and the base as an offset from the entry. Its records' starts are
+    /// offsets from the base.
+    pub frames: Vec<(DataRange, u32)>,
+    /// x86: each FPO record (`FPO_DATA`, in a `.debug$F` section) whose
+    /// start is in the function's code, and that start as an offset from
+    /// the entry.
+    pub fpo: Vec<(DataRange, u32)>,
 }
 
 /// A reference to a symbol plus an addend that lands in code elsewhere

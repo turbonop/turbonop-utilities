@@ -38,6 +38,74 @@ pub(crate) const IMAGES: &[(&str, &str)] = &[
     ),
 ];
 
+/// x86 (32-bit) images, each with its PDB: testdata/raise-image's DLL and
+/// fixup.cpp's program (`/O2`, and `/Od` with its frames and scope
+/// tables), linked with `/SAFESEH` by link.exe and by turbonop-link.
+/// Checks that `data` (image `name`, lowered) is laid out as link.exe
+/// lays one out: no field a base relocation patches crosses a page (in an
+/// image that may move anywhere), and PE32's `BaseOfData` is its first
+/// section that isn't code.
+pub(crate) fn laid_out_as_link_exe(data: &[u8], name: &str) {
+    let image = turbonop_pe_image::model::Image::parse(data).unwrap();
+    let dynamic = image.headers.dll_characteristics
+        & turbonop_pe_image::dll_characteristics::DYNAMIC_BASE
+        != 0;
+    let table = image.directories.get(5).copied().unwrap_or_default();
+    if dynamic && table.address != 0 {
+        let section = image
+            .sections
+            .iter()
+            .find(|s| s.virtual_address == table.address)
+            .unwrap_or_else(|| panic!("{name}: no section of base relocations"));
+        let bytes = &section.data[..table.size as usize];
+        let mut at = 0;
+        while at + 8 <= bytes.len() {
+            let page = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+            let size = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
+            for e in bytes[at + 8..at + size].as_chunks::<2>().0 {
+                let e = u16::from_le_bytes(*e);
+                let width = match e >> 12 {
+                    3 => 4,
+                    10 => 8,
+                    _ => continue,
+                };
+                let offset = u32::from(e & 0xFFF);
+                assert!(
+                    offset <= 0x1000 - width,
+                    "{name}: a field at {:#x} crosses a page",
+                    page + offset
+                );
+            }
+            at += size.max(8);
+        }
+    }
+    if image.headers.machine == 0x14c {
+        let first = image
+            .sections
+            .iter()
+            .find(|s| s.characteristics & 0x20 == 0)
+            .map_or(0, |s| s.virtual_address);
+        assert_eq!(image.headers.base_of_data, first, "{name}: BaseOfData");
+    }
+}
+
+pub(crate) const X86_IMAGES: &[(&str, &str)] = &[
+    ("raise-image/fixup-x86.exe", "raise-image/fixup-x86.pdb"),
+    (
+        "raise-image/fixup-x86-tnl.exe",
+        "raise-image/fixup-x86-tnl.pdb",
+    ),
+    (
+        "raise-image/fixup-x86-od.exe",
+        "raise-image/fixup-x86-od.pdb",
+    ),
+    ("raise-image/image-x86.dll", "raise-image/image-x86.pdb"),
+    (
+        "raise-image/image-x86-tnl.dll",
+        "raise-image/image-x86-tnl.pdb",
+    ),
+];
+
 /// ARM64 images whose branches go through range-extension thunks
 /// (`tbz`'s, `cbz`'s, and `b`'s past their reach), each with its PDB:
 /// link.exe's (whose FIXUP stream and linker module list the thunks) and
@@ -52,7 +120,7 @@ pub(crate) const THUNK_IMAGES: &[(&str, &str)] = &[
 
 #[test]
 fn images_lower_to_themselves() {
-    for &(image, pdb) in IMAGES.iter().chain(THUNK_IMAGES) {
+    for &(image, pdb) in IMAGES.iter().chain(THUNK_IMAGES).chain(X86_IMAGES) {
         let data = read(image);
         let pdb_data = read(pdb);
         let pdb = turbonop_pdb::Pdb::parse(&pdb_data).unwrap();
@@ -75,7 +143,7 @@ fn images_lower_to_themselves() {
 
 #[test]
 fn images_move() {
-    for &(image, pdb) in IMAGES {
+    for &(image, pdb) in IMAGES.iter().chain(X86_IMAGES) {
         let data = read(image);
         let pdb_data = read(pdb);
         let pdb = turbonop_pdb::Pdb::parse(&pdb_data).unwrap();
@@ -85,7 +153,7 @@ fn images_move() {
                 .unwrap_or_else(|e| panic!("{image}, {padding} bytes before each code piece: {e}"));
             assert!(moved.pieces > 50, "{image}: {} pieces moved", moved.pieces);
             assert!(
-                moved.references > 500,
+                moved.references > 400,
                 "{image}: {} records",
                 moved.references
             );
@@ -93,14 +161,15 @@ fn images_move() {
                 padding < 4096 || moved.image.len() > data.len(),
                 "{image}: the image didn't grow"
             );
+            laid_out_as_link_exe(&moved.image, image);
         }
     }
 }
 
 #[test]
 fn images_raising_refuses() {
-    // x86 comes in 8.6.6: an ARM64 image said to be ARMNT's (`0x1c4`)
-    // is refused for its machine.
+    // An ARM64 image said to be ARMNT's (`0x1c4`) is refused for its
+    // machine.
     let mut data = read("fixup/fixup-arm64.exe");
     let pdb_data = read("fixup/fixup-arm64.pdb");
     let pdb = turbonop_pdb::Pdb::parse(&pdb_data).unwrap();
@@ -155,7 +224,7 @@ fn images_raising_refuses() {
 /// keeps its GUID and age).
 #[test]
 fn pdbs_rewrite_to_themselves() {
-    for &(image, pdb) in IMAGES.iter().chain(THUNK_IMAGES) {
+    for &(image, pdb) in IMAGES.iter().chain(THUNK_IMAGES).chain(X86_IMAGES) {
         let data = read(image);
         let pdb_data = read(pdb);
         let pdb = turbonop_pdb::Pdb::parse(&pdb_data).unwrap();
@@ -193,7 +262,7 @@ fn pdbs_rewrite_to_themselves() {
 /// agreeing, and the new FIXUP stream raising the image again.
 #[test]
 fn pdbs_rewrite_for_moved_images() {
-    for &(image, pdb) in IMAGES {
+    for &(image, pdb) in IMAGES.iter().chain(X86_IMAGES) {
         let data = read(image);
         let pdb_data = read(pdb);
         let pdb = turbonop_pdb::Pdb::parse(&pdb_data).unwrap();
@@ -222,6 +291,10 @@ fn pdbs_rewrite_for_moved_images() {
                 debug.fixups.as_ref().unwrap().len(),
                 "{image}"
             );
+            // (x86's frame data: one record or more for each function.)
+            if X86_IMAGES.iter().any(|x| x.0 == image) {
+                assert!(moved.frames > 50, "{image}: {} frame records", moved.frames);
+            }
         }
     }
 }

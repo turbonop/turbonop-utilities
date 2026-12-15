@@ -178,6 +178,7 @@ pub fn lower_pieces(module: &Module<'_>, count: usize) -> Result<Lowered, LowerE
         outs,
         by_output,
         rooms,
+        places,
         size_of_headers,
         file_alignment,
         section_alignment,
@@ -191,6 +192,7 @@ pub fn lower_pieces(module: &Module<'_>, count: usize) -> Result<Lowered, LowerE
         &by_output,
         &outs,
         &rooms,
+        &places,
         map,
         size_of_headers,
         file_alignment,
@@ -474,6 +476,19 @@ pub fn lower_pieces(module: &Module<'_>, count: usize) -> Result<Lowered, LowerE
     {
         h.base_of_code = b;
     }
+    // (PE32's first section that isn't code, as link.exe has it, where
+    // the original's was that.)
+    let first_data = |sections: &[model::Section<'_>]| {
+        sections
+            .iter()
+            .find(|s| s.characteristics & scn::CNT_CODE == 0)
+            .map(|s| s.virtual_address)
+    };
+    if let Some(b) = first_data(&new.sections)
+        && first_data(&image.sections) == Some(image.headers.base_of_data)
+    {
+        h.base_of_data = b;
+    }
     h.size_of_code = code;
     h.size_of_initialized_data = initialized;
     h.size_of_uninitialized_data = uninitialized;
@@ -562,6 +577,9 @@ struct Prepared<'a, 'data> {
     by_output: Vec<Vec<usize>>,
     /// ARM64's room for range-extension thunks after each piece.
     rooms: Vec<u32>,
+    /// Each piece's fields a base relocation patches, if no page may
+    /// cross them ([`pages_uncrossed`](super::ImageFormat::pages_uncrossed)).
+    places: Vec<Vec<(u32, u32)>>,
     size_of_headers: u32,
     file_alignment: u32,
     section_alignment: u32,
@@ -591,6 +609,13 @@ fn prepare<'a, 'data>(
     let outs =
         turbonop_par::map_balanced(&indexes, 16, |&k| lower_piece(module, k, pieces[k], map));
     let outs: Vec<Out> = outs.into_iter().collect::<Result<_, _>>()?;
+    let places: Vec<Vec<(u32, u32)>> = if format.pages_uncrossed {
+        (0..outs.len())
+            .map(|k| piece_places(module, &outs, map, k))
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     // The layout: each output section after the last, as the format
     // model's `lay_out` places them; each piece at its alignment.
@@ -639,6 +664,7 @@ fn prepare<'a, 'data>(
                     &by_output,
                     &outs,
                     &none,
+                    &places,
                     map,
                     size_of_headers,
                     file_alignment,
@@ -661,6 +687,7 @@ fn prepare<'a, 'data>(
         outs,
         by_output,
         rooms,
+        places,
         size_of_headers,
         file_alignment,
         section_alignment,
@@ -749,7 +776,7 @@ pub fn fit(module: &Module<'_>, count: usize, original: &[u32]) -> Result<Fit, L
                 // Where the section ends with the first `m` that grew at
                 // their old sizes.
                 let end = |m: usize| {
-                    place_pieces(module, pieces, address, |k| {
+                    place_pieces(module, pieces, address, &p.places, |k| {
                         if rank[k] < m {
                             original.get(k).copied()
                         } else {
@@ -898,8 +925,10 @@ pub fn overflow(module: &mut Module<'_>, pieces: &[usize]) -> Vec<usize> {
 }
 
 /// Places output section `pieces` from `address`, each `span(k)` long:
-/// a pinned piece at its RVA, each other after the last at its alignment,
-/// past any pinned piece it would overlap (unless a sorted table is more
+/// a pinned piece at its RVA, each other after the last at its alignment
+/// (and on until none of its `places`, offsets and widths of fields a base
+/// relocation patches, crosses a page), past any pinned piece it would
+/// overlap (unless a sorted table is more
 /// than one piece, [`unsorted_tables`](super::ImageFormat::unsorted_tables): moving a piece past
 /// another would leave its entries out of order). Each piece's RVA (by the
 /// order of `pieces`) and the end of the last.
@@ -914,6 +943,7 @@ fn place_pieces(
     module: &Module<'_>,
     pieces: &[usize],
     address: u32,
+    places: &[Vec<(u32, u32)>],
     span: impl Fn(usize) -> Option<u32>,
 ) -> Result<(Vec<u32>, u32), LowerError> {
     // Pinned pieces keep their RVAs; each other piece goes after the last,
@@ -952,8 +982,13 @@ fn place_pieces(
             None => {
                 let alignment = module.sections[k].alignment;
                 let mut rva = align_up(cursor, alignment);
-                // (Past each pinned piece it would overlap.)
+                // (Past each pinned piece it would overlap; and on until
+                // none of its fields a base relocation patches crosses a
+                // page.)
                 loop {
+                    if let Some(places) = places.get(k).filter(|p| !p.is_empty()) {
+                        rva = super::raise::uncrossed(0, rva, alignment, places);
+                    }
                     while pinned.get(next_pinned).is_some_and(|q| q.1 <= rva) {
                         next_pinned += 1;
                     }
@@ -1081,6 +1116,35 @@ impl VisitCode for LowerCode<'_> {
         })?;
         code::lower(isa, code, self.section, self.map, self.choices)
     }
+}
+
+/// Piece `k`'s fields a base relocation patches (its absolute references'
+/// of 4 or 8 bytes): offsets and widths.
+fn piece_places(
+    module: &Module<'_>,
+    outs: &[Out],
+    map: &RelocationMap,
+    k: usize,
+) -> Vec<(u32, u32)> {
+    let mut places = Vec::new();
+    for r in &outs[k].relocations {
+        if let Some(m) = map.mapping(r.kind)
+            && super::raise::is_absolute(m)
+            && matches!(m.addend.width(), 4 | 8)
+        {
+            places.push((r.offset, m.addend.width()));
+        }
+    }
+    if let Contents::Data(data) = &module.sections[k].contents {
+        for r in &data.references {
+            if r.reference.relation == Relation::Address
+                && let DataField::Width(w @ (4 | 8)) = r.field
+            {
+                places.push((r.offset, u32::from(w)));
+            }
+        }
+    }
+    places
 }
 
 /// The sites of every absolute reference, with their base relocation
@@ -1387,6 +1451,7 @@ fn lay_out(
     by_output: &[Vec<usize>],
     outs: &[Out],
     rooms: &[u32],
+    places: &[Vec<(u32, u32)>],
     map: &RelocationMap,
     size_of_headers: u32,
     file_alignment: u32,
@@ -1419,7 +1484,7 @@ fn lay_out(
                         }
                     }
                 }
-                let (rvas, end) = place_pieces(module, &by_output[i], address, span)?;
+                let (rvas, end) = place_pieces(module, &by_output[i], address, places, span)?;
                 let mut held = 0;
                 for (&k, &rva) in by_output[i].iter().zip(&rvas) {
                     piece_rvas[k] = rva;

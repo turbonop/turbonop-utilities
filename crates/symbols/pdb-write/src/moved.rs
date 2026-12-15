@@ -21,8 +21,9 @@
 //!   publics' address map, sorted again (stably: publics at one address
 //!   keep their order). The hash tables are of names, so they stay.
 //! - **The section headers** stream: the new image's.
-//! - **FPO and frame data** (x86's): each record's start moved, sorted
-//!   again.
+//! - **FPO and frame data** (x86's): each record's start moved; in a
+//!   function whose code moved in pieces, its records rebuilt over the
+//!   function's map ([`rebuild_frames`]); sorted again.
 //! - **The FIXUP stream**: the given one; with none given, an old one is
 //!   dropped (its records name the old layout's places).
 //! - **ARM64's range-extension thunks**, if lowering made them anew
@@ -45,7 +46,8 @@ use std::collections::HashMap;
 use turbonop_codeview::c13::{self, Lines};
 use turbonop_codeview::lines::subsection;
 use turbonop_codeview::rebuild::{
-    self, CodeMap, CodeMapError, FieldMove, MovedFunction, Piece, rebuild_lines, rebuild_symbols,
+    self, CodeMap, CodeMapError, FieldMove, FrameRange, MovedFunction, Piece, rebuild_frames,
+    rebuild_lines, rebuild_symbols,
 };
 use turbonop_codeview::symbol_refs::{self, Field};
 use turbonop_codeview::symbols::{SymbolIter, kind};
@@ -906,6 +908,42 @@ fn module_stream(
             data.clear();
             new_lines.write(&mut data);
             out.addresses += 1;
+        } else if s.kind == subsection::DEBUG_S_FRAMEDATA
+            && let Ok(frames) = c13::FrameData::parse(s.data)
+            && frames.frames.iter().any(|f| {
+                let start = frames.base.unwrap_or(0).wrapping_add(f.rva_start);
+                let k = functions.partition_point(|g| g.0 <= start);
+                k.checked_sub(1)
+                    .is_some_and(|k| start - functions[k].0 < functions[k].1.old_len())
+            })
+        {
+            // (Only where a function moved in pieces: otherwise the
+            // records stay, in their order, and only the base moves.)
+            // x86's frame data: each record's start (from the base, if it
+            // has one) moved, or rebuilt where its function moved in
+            // pieces; then from the base's new place.
+            let base = frames.base.unwrap_or(0);
+            let head = usize::from(frames.base.is_some()) * 4;
+            let records: Vec<(u32, &[u8])> = s.data[head..]
+                .as_chunks::<32>()
+                .0
+                .iter()
+                .map(|r| (base.wrapping_add(u32_at(r, 0).unwrap_or(0)), &r[..]))
+                .collect();
+            let new_base = if frames.base.is_some() {
+                map.point(base)
+            } else {
+                0
+            };
+            data.truncate(head);
+            if frames.base.is_some() {
+                put32(&mut data, 0, new_base);
+            }
+            for (at, mut r) in move_frames(&records, map, functions) {
+                put32(&mut r, 0, at.wrapping_sub(new_base));
+                data.extend_from_slice(&r);
+            }
+            out.addresses += records.len() + usize::from(frames.base.is_some());
         } else {
             let mut places: Vec<(Option<usize>, usize)> = Vec::new();
             let _ = c13::fields(s.kind, s.data, |f| match f {
@@ -1314,23 +1352,91 @@ fn rooms_replaced(
 }
 
 /// The FPO (16 bytes each) or frame data (32) records `data`, each start
-/// (its first word, an RVA) moved, sorted again by it.
-fn frames(data: &[u8], stride: usize, map: &AddressMap) -> Vec<u8> {
+/// (its first word, an RVA) moved, sorted again by it: a record in a
+/// function whose code moved in pieces rebuilt over its map
+/// ([`move_frames`]).
+fn frames(data: &[u8], stride: usize, map: &AddressMap, functions: &[(u32, CodeMap)]) -> Vec<u8> {
     let whole = data.len() / stride * stride;
-    let mut records: Vec<Vec<u8>> = data[..whole]
+    let records: Vec<(u32, &[u8])> = data[..whole]
         .chunks(stride)
-        .map(|r| {
-            let mut r = r.to_vec();
-            if let Some(rva) = u32_at(&r, 0) {
-                put32(&mut r, 0, map.point(rva));
-            }
-            r
-        })
+        .map(|r| (u32_at(r, 0).unwrap_or(0), r))
         .collect();
-    records.sort_by_key(|r| u32_at(r, 0));
-    let mut out = records.concat();
+    let mut out: Vec<u8> = move_frames(&records, map, functions)
+        .into_iter()
+        .flat_map(|(_, r)| r)
+        .collect();
     out.extend_from_slice(&data[whole..]);
     out
+}
+
+/// x86's frame records (FPO data's 16 bytes, frame data's 32), each with
+/// its start as an old RVA, moved: each one's start moved as a point, but
+/// a record in a function whose code moved in pieces is rebuilt over the
+/// function's map, a part for each run of code where the old code found
+/// it, as each range of that run went ([`rebuild_frames`]); a part but
+/// the first has no prolog, and isn't a function's start. The records come
+/// back with their new starts, sorted by them (and, at one start, by their
+/// old starts, then in their order).
+fn move_frames(
+    records: &[(u32, &[u8])],
+    map: &AddressMap,
+    functions: &[(u32, CodeMap)],
+) -> Vec<(u32, Vec<u8>)> {
+    // The function holding an old RVA, by its index in `functions`.
+    let function_of = |rva: u32| -> Option<usize> {
+        let k = functions.partition_point(|f| f.0 <= rva).checked_sub(1)?;
+        let (start, m) = &functions[k];
+        (rva - start < m.old_len()).then_some(k)
+    };
+    // (new start, old start, order, bytes)
+    let mut out: Vec<(u32, u32, usize, Vec<u8>)> = Vec::with_capacity(records.len());
+    let mut grouped: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (k, &(start, bytes)) in records.iter().enumerate() {
+        match function_of(start) {
+            Some(f) => grouped.entry(f).or_default().push(k),
+            None => {
+                let mut r = bytes.to_vec();
+                put32(&mut r, 0, map.point(start));
+                out.push((map.point(start), start, k, r));
+            }
+        }
+    }
+    for (f, members) in grouped {
+        let (old, m) = &functions[f];
+        let new = map.point(*old);
+        let ranges: Vec<FrameRange> = members
+            .iter()
+            .map(|&k| {
+                let (start, bytes) = records[k];
+                FrameRange {
+                    start: start - old,
+                    size: u32_at(bytes, 4).unwrap_or(0),
+                }
+            })
+            .collect();
+        for part in rebuild_frames(&ranges, m) {
+            let k = members[part.record];
+            let (start, bytes) = records[k];
+            let mut r = bytes.to_vec();
+            let at = new.saturating_add(part.start);
+            put32(&mut r, 0, at);
+            put32(&mut r, 4, part.size);
+            if !part.first {
+                if r.len() == 32 {
+                    // (FRAMEDATA: cbProlog, and fIsFunctionStart.)
+                    r[24..26].fill(0);
+                    let flags = u32_at(&r, 28).unwrap_or(0) & !4;
+                    put32(&mut r, 28, flags);
+                } else if let Some(prolog) = r.get_mut(14) {
+                    // (FPO_DATA: cbProlog.)
+                    *prolog = 0;
+                }
+            }
+            out.push((at, start, k, r));
+        }
+    }
+    out.sort_by_key(|r| (r.0, r.1, r.2));
+    out.into_iter().map(|(at, _, _, r)| (at, r)).collect()
 }
 
 /// The publics stream with its address map sorted again by the records'
@@ -1566,7 +1672,7 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
     for (slot, stride) in [(dbg_stream::FPO, 16), (dbg_stream::NEW_FPO, 32)] {
         if let Some(s) = dbi.debug_stream(slot) {
             let data = msf.stream(s).map_err(read("FPO or frame data"))?;
-            frame_streams.push((s, frames(&data, stride, map)));
+            frame_streams.push((s, frames(&data, stride, map, image.functions)));
         }
     }
 
@@ -1652,4 +1758,111 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
         blocks_widened: modules_out.iter().map(|m| m.blocks_widened).sum(),
         addresses: modules_out.iter().map(|m| m.addresses).sum::<usize>() + record_addresses,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A frame data record: start, size, prolog, flags (the rest 0).
+    fn frame_data(start: u32, size: u32, prolog: u16, flags: u32) -> Vec<u8> {
+        let mut r = vec![0u8; 32];
+        r[..4].copy_from_slice(&start.to_le_bytes());
+        r[4..8].copy_from_slice(&size.to_le_bytes());
+        r[24..26].copy_from_slice(&prolog.to_le_bytes());
+        r[28..32].copy_from_slice(&flags.to_le_bytes());
+        r
+    }
+
+    /// Old code at 0x1000: entry `0..0x10`, then `0x10..0x20`, then
+    /// `0x20..0x30`; new, at 0x2000: entry, the last piece, 2 inserted
+    /// bytes, the middle piece.
+    fn moved() -> (AddressMap, Vec<(u32, CodeMap)>) {
+        let piece = |old_start, new_start, len| Piece {
+            old_start,
+            new_start,
+            len,
+        };
+        let code = CodeMap::new(
+            0x30,
+            0x32,
+            vec![
+                piece(0, 0, 0x10),
+                piece(0x10, 0x22, 0x10),
+                piece(0x20, 0x10, 0x10),
+            ],
+        )
+        .unwrap();
+        let map = AddressMap::new(vec![Stretch {
+            old: 0x1000,
+            new: 0x2000,
+            old_len: 0x30,
+            new_len: 0x32,
+        }])
+        .unwrap();
+        (map, vec![(0x1000, code)])
+    }
+
+    #[test]
+    fn frame_records_of_a_function_moved_in_pieces_are_rebuilt() {
+        let (map, functions) = moved();
+        // The function's record (a 3-byte prolog, the function-start
+        // flag), and a block's in the middle and last pieces.
+        let function = frame_data(0x1000, 0x30, 3, 4);
+        let block = frame_data(0x1018, 0x10, 0, 0);
+        let records = [(0x1000, &function[..]), (0x1018, &block[..])];
+        let out = move_frames(&records, &map, &functions);
+        let got: Vec<(u32, u32, u16, u32)> = out
+            .iter()
+            .map(|(at, r)| {
+                (
+                    *at,
+                    u32_at(r, 4).unwrap(),
+                    u16::from_le_bytes([r[24], r[25]]),
+                    u32_at(r, 28).unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                // (The function's from its entry to the block; the
+                // block's 0x20..0x28, now at 0x10; the function's after
+                // the block with the inserted jump and its 0x10..0x18; the
+                // block's start, now at 0x2a.)
+                (0x2000, 0x10, 3, 4),
+                (0x2010, 8, 0, 0),
+                (0x2018, 0x12, 0, 0),
+                (0x202a, 8, 0, 0),
+            ]
+        );
+        for (at, r) in &out {
+            assert_eq!(u32_at(r, 0), Some(*at));
+        }
+    }
+
+    #[test]
+    fn an_fpo_record_but_its_first_part_has_no_prolog() {
+        let (map, functions) = moved();
+        let mut fpo = [0u8; 16];
+        fpo[..4].copy_from_slice(&0x1000u32.to_le_bytes());
+        fpo[4..8].copy_from_slice(&0x30u32.to_le_bytes());
+        fpo[14] = 3;
+        let out = move_frames(&[(0x1000, &fpo[..])], &map, &functions);
+        let got: Vec<(u32, u8)> = out.iter().map(|(at, r)| (*at, r[14])).collect();
+        // (Its whole code: the entry's piece, then the rest, as one.)
+        assert_eq!(got, vec![(0x2000, 3)]);
+        assert_eq!(u32_at(&out[0].1, 4), Some(0x32));
+    }
+
+    #[test]
+    fn a_record_outside_the_functions_moves_as_a_point() {
+        let (map, functions) = moved();
+        let record = frame_data(0x1004, 4, 1, 0);
+        // (No function holds it: the map moves its start.)
+        let out = move_frames(&[(0x1004, &record[..])], &map, &[]);
+        assert_eq!(out[0].0, 0x2004);
+        assert_eq!(u32_at(&out[0].1, 4), Some(4));
+        let _ = functions;
+    }
 }

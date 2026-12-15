@@ -2,7 +2,7 @@
 """Two roads, one image: shuffling a program's objects and linking them,
 and shuffling the image linked from them, must give the same bytes.
 
-    python tools/shuffle/roads.py --work <dir> [--seeds 1,2,3] [--arch x64,arm64]
+    python tools/shuffle/roads.py --work <dir> [--seeds 1,2,3] [--arch x64,arm64,x86]
 
 Each of run.py's MSVC builds (eh.cpp with FH4 and FH3, seh.c; /O2 /Zi and
 /Od /Z7) is linked with /NODEFAULTLIB and the static CRT's libraries by
@@ -17,10 +17,10 @@ path (so that road 1 shuffles them too), /DEBUGTYPE:CV,FIXUP, /Brepro,
 The two images must be byte-identical. Road 2 is also taken from
 link.exe's link of the same objects. Every road 2 image is checked
 (`turbonop-shuffle check`: every moved instruction unwinds as the
-original's does, with its line and inline frames), x64's are run and
-must print what the original prints (ARM64's are checked statically,
-unless this machine runs ARM64 code), and seed 0 must give the original's
-bytes. Prints a line per link, and exits 1 if anything failed.
+original's does, with its line and inline frames; x86's frames by the
+PDB's frame data), x64's and x86's are run and must print what the
+original prints (ARM64's are checked statically, unless this machine runs
+ARM64 code), and seed 0 must give the original's bytes. Prints a line per link, and exits 1 if anything failed.
 """
 
 import argparse
@@ -165,8 +165,9 @@ def main():
     turbonop_link = os.path.join(target, "release", "turbonop-link.exe")
     failed = False
     for arch in args.arch.split(","):
-        env = vs_environment({"x64": "amd64", "arm64": "amd64_arm64"}[arch])
-        runs = arch == "x64" or runs_arm64()
+        env = vs_environment({"x64": "amd64", "arm64": "amd64_arm64", "x86": "amd64_x86"}[arch])
+        # (x86 runs here too, under WOW64.)
+        runs = arch in ("x64", "x86") or runs_arm64()
         libraries = [find_library(n, env) for n in LIBRARIES]
         for name, compiler, source, flags in builds(arch, None):
             if args.only and not name.startswith(args.only):

@@ -46,8 +46,7 @@ pub enum RaiseError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Unsupported {
-    /// Its machine: only x64 is raised (ARM64 comes in 8.6.4, x86 in
-    /// 8.6.6).
+    /// Its machine: only x64, ARM64, and x86 images are raised.
     Machine(Machine),
     /// The PDB describes another machine's image.
     DebugMachine(Machine),
@@ -159,7 +158,7 @@ impl fmt::Display for RaiseError {
             RaiseError::Unsupported(u) => match u {
                 Unsupported::Machine(m) => write!(
                     f,
-                    "machine {:#06x}: only x64 and ARM64 images are raised (x86 comes in 8.6.6)",
+                    "machine {:#06x}: only x64, ARM64, and x86 images are raised",
                     m.0
                 ),
                 Unsupported::DebugMachine(m) => {

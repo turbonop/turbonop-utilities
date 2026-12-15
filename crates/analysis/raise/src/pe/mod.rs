@@ -102,6 +102,10 @@ pub struct ImageFormat<'data> {
     /// that only each piece's entries are sorted: lowering then keeps the
     /// pieces in their order, placing none past a pinned one.
     pub unsorted_tables: bool,
+    /// Whether the image may move anywhere (`DYNAMIC_BASE`) and no field a
+    /// base relocation patches crosses a page in it: link.exe moves a
+    /// piece on until none of its does, and lowering places pieces so.
+    pub pages_uncrossed: bool,
     /// ARM64: whether the image had room for range-extension thunks after
     /// its pieces of code that branch out of themselves (link.exe's, under
     /// `/DEBUG`, once the code is 32 KB); `None` if it had no such piece,
@@ -200,6 +204,9 @@ pub enum SortedTable {
     GuardLongJumpTargets,
     /// The guard EH continuation table.
     GuardEhContinuations,
+    /// x86's SafeSEH table: the RVAs of the image's exception handlers
+    /// (the load config's `SEHandlerTable`).
+    SafeSehHandlers,
 }
 
 /// What of a symbol of an image the module doesn't interpret: where in

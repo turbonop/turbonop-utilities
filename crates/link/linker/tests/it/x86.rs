@@ -423,6 +423,52 @@ fn x86_exports_find_their_decorated_definitions() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An x86 export given `_f` that nothing is (no `__f`) is the export given
+/// `f`, found as `_f`, as link.exe 14.52 takes it: dropped without a word,
+/// its ordinal counted in the range, an empty place in the import
+/// library's index where it was. Alone, or beside an `f` found otherwise,
+/// it is undefined.
+#[test]
+fn an_x86_export_given_with_an_underscore_is_the_one_without() {
+    let dir = scratch("x86-export-underscore");
+    let o = coff_for(
+        0x14C,
+        &[code(&[0xC3, 0xC3], &[], false)],
+        &[
+            feat(1),
+            Symbol("_f", 0, 1, 0x20, 2),
+            Symbol("_g", 1, 1, 0x20, 2),
+        ],
+    );
+    std::fs::write(dir.join("a.obj"), o).unwrap();
+    let base = ["/BREPRO", "/DLL", "/NOENTRY", "a.obj"];
+    let words = ["/EXPORT:g", "/EXPORT:_f,@5", "/EXPORT:f"];
+    let image = run(&dir, &[&base[..], &words].concat()).expect("links");
+    let opt = optional_header(&image);
+    let header = at_rva(&image, u32_at(&image, opt + 96), 40);
+    // (Base 5, f and g numbered 5 and 6: two functions, two names.)
+    assert_eq!(
+        (u32_at(header, 16), u32_at(header, 20), u32_at(header, 24)),
+        (5, 2, 2)
+    );
+    let lib = std::fs::read(dir.join("out.lib")).expect("the import library");
+    let (_, second) = archive_members(&lib)[1];
+    let count = usize::try_from(u32_at(second, 0)).unwrap();
+    let list: Vec<u32> = (0..count).map(|k| u32_at(second, 4 + 4 * k)).collect();
+    assert_eq!(list.len(), 6);
+    assert_eq!(list[4], 0, "{list:?}");
+    assert!(
+        list.iter()
+            .enumerate()
+            .all(|(k, &at)| (k == 4) == (at == 0))
+    );
+    for alone in [&["/EXPORT:_f"][..], &["/EXPORT:_f", "/EXPORT:h=f"]] {
+        let lines = output_lines(&dir, &[&base[..], alone].concat());
+        assert!(lines.iter().any(|l| l.contains("LNK2001")), "{lines:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An x86 export given `f` is `_f` only if no other symbol but a C++ one
 /// is `f` undecorated: with `@f@4` too, it is ambiguous (LNK4022, an
 /// LNK4002 for each, then LNK2001 and LNK1120, and no files), as link.exe

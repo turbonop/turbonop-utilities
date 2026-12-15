@@ -158,6 +158,9 @@ impl Linker {
     /// x86 `_f` only if no other symbol but C++ names is `f` (`_f` and
     /// `@f@4` are two). More than one is LNK4022, with an LNK4002 for each,
     /// about the `.def` file for its exports, and the export unresolved.
+    /// On x86 one named `_f` that is found as nothing is the one named `f`,
+    /// if that was found as given, as link.exe takes it: dropped
+    /// ([`crate::config::Config::drop_given_export`]).
     ///
     /// What isn't an object's definition yet doesn't count: an alternate
     /// name, a weak external's default, what the linker defines itself. A
@@ -196,17 +199,20 @@ impl Linker {
         let def_name = self.config.def.as_ref().map(|d| d.display().to_string());
         let def_exports = self.config.def_file.exports;
         let mut warnings = Vec::new();
+        // (The exports found as given, and those found as nothing.)
+        let mut found_as_given: Vec<usize> = Vec::new();
+        let mut unfound: Vec<usize> = Vec::new();
         for (k, name, exact) in &looked_for {
             let found = by_name.get(name.as_bytes()).map_or(&[][..], Vec::as_slice);
             let symbols: Vec<&[u8]> = found.iter().map(|c| c.symbol).collect();
             match undecorated_match(&symbols, exact.as_deref()) {
-                UndecoratedMatch::Exact => {}
+                UndecoratedMatch::Exact => found_as_given.push(*k),
                 UndecoratedMatch::One(i) => {
                     if let (Some(one), Some(e)) = (found.get(i), self.config.exports.get_mut(*k)) {
                         e.symbol = Some(String::from_utf8_lossy(one.symbol).into_owned());
                     }
                 }
-                UndecoratedMatch::None => self.exports.missing.push(*k),
+                UndecoratedMatch::None => unfound.push(*k),
                 UndecoratedMatch::Several => {
                     if let Some(e) = self.config.exports.get_mut(*k) {
                         e.symbol = None;
@@ -221,6 +227,33 @@ impl Linker {
             }
         }
         self.errors.extend(warnings);
+        // (x86: `_f`, found as nothing, is `f`'s, found as given.)
+        let found_as_given: turbonop_hash::Set<&str> = (found_as_given.iter())
+            .filter_map(|&k| self.config.exports.get(k))
+            .map(|e| e.name.as_str())
+            .collect();
+        let mut dropped: Vec<usize> = Vec::new();
+        for k in unfound {
+            let is_another = x86
+                && (self.config.exports.get(k))
+                    .and_then(|e| e.name.strip_prefix('_'))
+                    .is_some_and(|name| found_as_given.contains(name));
+            if is_another {
+                dropped.push(k);
+            } else {
+                self.exports.missing.push(k);
+            }
+        }
+        drop(found_as_given);
+        if dropped.is_empty() {
+            return;
+        }
+        for &k in dropped.iter().rev() {
+            self.config.drop_given_export(k);
+        }
+        for k in &mut self.exports.missing {
+            *k -= dropped.partition_point(|&d| d < *k);
+        }
     }
 
     /// Whether an object defines `symbol`, or a library that was opened has

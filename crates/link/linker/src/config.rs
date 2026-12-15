@@ -600,8 +600,10 @@ pub struct Found {
     pub option_exports: usize,
     /// For each object's export dropped as a `.def` file's or the command
     /// line's by its undecorated name
-    /// ([`crate::exports::given_by_undecorated_name`]), but a `PRIVATE`
-    /// one, how many of [`Config::exports`] come before it: link.exe's
+    /// ([`crate::exports::given_by_undecorated_name`]), and each given one
+    /// dropped as another's ([`Config::drop_given_export`]), but a
+    /// `PRIVATE` one, how many of [`Config::exports`] come before it
+    /// (ascending): link.exe's
     /// import library keeps it a place in its index (the second linker
     /// member's list), empty (offset 0), after their members (measured).
     pub export_holes: Vec<usize>,
@@ -1097,6 +1099,34 @@ impl Config {
         d.is_let_through()
             && !self.ignores(d)
             && (named.is_empty() || d.code.is_some_and(|c| named.contains(&c)))
+    }
+
+    /// Takes away given export `k` (the `.def` file's or the options'), as
+    /// one of another's names: its ordinal still counts in the ordinals'
+    /// range (see [`DefFile::dropped_ordinals`]), and the import library's
+    /// index keeps its place, empty, but a `PRIVATE` one's
+    /// ([`Found::export_holes`], whose places after it move with the
+    /// exports).
+    pub fn drop_given_export(&mut self, k: usize) {
+        if k >= self.exports_given() || k >= self.exports.len() {
+            return;
+        }
+        let e = self.exports.remove(k);
+        if k < self.def_file.exports {
+            self.def_file.exports -= 1;
+        } else {
+            self.found.option_exports = self.found.option_exports.saturating_sub(1);
+        }
+        self.def_file.dropped_ordinals.extend(e.ordinal);
+        for hole in &mut self.found.export_holes {
+            if *hole > k {
+                *hole -= 1;
+            }
+        }
+        if !e.private {
+            let at = self.found.export_holes.partition_point(|&h| h <= k);
+            self.found.export_holes.insert(at, k);
+        }
     }
 
     /// How many of [`Config::exports`] the `.def` file and the options gave:

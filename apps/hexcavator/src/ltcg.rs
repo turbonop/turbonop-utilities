@@ -323,9 +323,9 @@ fn dump_object(
             writeln!(out, "  Source files ({})", g.source_files.len())?;
             for f in &g.source_files {
                 let kind = match f.checksum_kind {
-                    checksum_kind::CHKSUM_TYPE_MD5 => "MD5",
-                    checksum_kind::CHKSUM_TYPE_SHA1 => "SHA-1",
-                    checksum_kind::CHKSUM_TYPE_SHA_256 => "SHA-256",
+                    checksum_kind::MD5 => "MD5",
+                    checksum_kind::SHA1 => "SHA-1",
+                    checksum_kind::SHA256 => "SHA-256",
                     _ => "checksum",
                 };
                 let hex: String = f.checksum.iter().map(|b| format!("{b:02x}")).collect();

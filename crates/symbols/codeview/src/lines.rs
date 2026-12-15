@@ -47,6 +47,10 @@ pub mod checksum_kind {
     pub const SHA1: u8 = 2;
     /// SHA-256.
     pub const SHA256: u8 = 3;
+    /// SHA-384.
+    pub const SHA384: u8 = 4;
+    /// SHA-512.
+    pub const SHA512: u8 = 5;
 }
 
 /// A lines subsection's flag: each line has a column entry
@@ -118,22 +122,6 @@ pub struct LineBlock<'a> {
     pub lines: &'a [LineEntry],
     /// Their columns, if the subsection has them (else none).
     pub columns: &'a [ColumnEntry],
-}
-
-/// File checksum kinds (`CV_SourceChksum_t`).
-pub mod checksum_kind {
-    /// No checksum.
-    pub const CHKSUM_TYPE_NONE: u8 = 0;
-    /// MD5 (16 bytes).
-    pub const CHKSUM_TYPE_MD5: u8 = 1;
-    /// SHA-1 (20 bytes).
-    pub const CHKSUM_TYPE_SHA1: u8 = 2;
-    /// SHA-256 (32 bytes).
-    pub const CHKSUM_TYPE_SHA_256: u8 = 3;
-    /// SHA-384 (48 bytes).
-    pub const CHKSUM_TYPE_SHA_384: u8 = 4;
-    /// SHA-512 (64 bytes).
-    pub const CHKSUM_TYPE_SHA_512: u8 = 5;
 }
 
 /// A file checksum entry.

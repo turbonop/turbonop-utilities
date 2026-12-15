@@ -309,7 +309,7 @@ impl DebugInformation {
 pub fn checksum(name: u32, hash: &[u8; 32]) -> Vec<u8> {
     let mut b = name.to_le_bytes().to_vec();
     b.push(32);
-    b.push(checksum_kind::CHKSUM_TYPE_SHA_256);
+    b.push(checksum_kind::SHA256);
     b.extend_from_slice(hash);
     b.resize(b.len().next_multiple_of(4), 0);
     b

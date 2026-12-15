@@ -20,6 +20,21 @@ mod verify;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+/// A kibibyte, in bytes.
+const KIB: u64 = 1 << 10;
+/// A mebibyte, in bytes.
+const MIB: u64 = 1 << 20;
+
+/// Byte order marks: what starts a text file to say its encoding.
+mod byte_order_mark {
+    /// UTF-8's.
+    pub const UTF8: &[u8] = &[0xEF, 0xBB, 0xBF];
+    /// UTF-16's, little-endian.
+    pub const UTF16_LE: &[u8] = &[0xFF, 0xFE];
+    /// UTF-16's, big-endian.
+    pub const UTF16_BE: &[u8] = &[0xFE, 0xFF];
+}
 use std::time::{Duration, Instant};
 use turbonop_fold::coff::analyze::{self, Library, MODES, Summary};
 use turbonop_fold::coff::member::Category;
@@ -181,8 +196,8 @@ fn size(n: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut v = n as f64;
     let mut u = 0;
-    while v >= 1024.0 && u + 1 < UNITS.len() {
-        v /= 1024.0;
+    while v >= KIB as f64 && u + 1 < UNITS.len() {
+        v /= KIB as f64;
         u += 1;
     }
     if u == 0 {
@@ -366,7 +381,7 @@ fn run(o: &Options) -> Result<(), String> {
             libs.len(),
             size(total.size),
             all,
-            total.size as f64 / 1_048_576.0 / all.as_secs_f64().max(1e-9),
+            total.size as f64 / MIB as f64 / all.as_secs_f64().max(1e-9),
             turbonop_par::threads(),
             times.open,
             times.analyze

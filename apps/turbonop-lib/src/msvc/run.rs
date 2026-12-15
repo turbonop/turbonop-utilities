@@ -834,7 +834,10 @@ fn build(
                         holes += m.holes.len();
                     }
                 }
-                format!("{:.1} MiB ({holes} holes)", bytes as f64 / 1_048_576.0)
+                format!(
+                    "{:.1} MiB ({holes} holes)",
+                    bytes as f64 / crate::MIB as f64
+                )
             };
             r.lines.push(format!(
                 "turbonop-lib: held: rewritten members {}, synthesized {}",
@@ -1718,7 +1721,7 @@ fn odr_lines(r: &rewrite::Report) -> Vec<String> {
 }
 
 fn stats_lines(r: &rewrite::Report, members: &[Placed<'_>]) -> Vec<String> {
-    let mb = |b: u64| b as f64 / 1_048_576.0;
+    let mb = |b: u64| b as f64 / crate::MIB as f64;
     let mut out = vec![
         format!(
             "turbonop-lib: {} members, {} fold units; {} groups folded, {} copies removed",

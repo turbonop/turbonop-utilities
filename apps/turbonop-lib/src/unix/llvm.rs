@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use turbonop_archive::unix::{Dialect, symbols};
+use turbonop_archive::{MAGIC, THIN_MAGIC};
 
 use super::args::{self, Command, Format, Operation, Parsed, Place};
 use super::listing;
@@ -534,9 +535,7 @@ fn add_nested_child(
     depth: usize,
 ) -> Result<(), Stop> {
     let item = child_item(r, c, lib, a, m, flatten)?;
-    if flatten && item.data().starts_with(b"!<arch>\n")
-        || flatten && item.data().starts_with(b"!<thin>\n")
-    {
+    if flatten && item.data().starts_with(MAGIC) || flatten && item.data().starts_with(THIN_MAGIC) {
         let full = full_name(lib, &m.name);
         if depth >= MAX_NESTING {
             return Err(r.fail(
@@ -566,7 +565,7 @@ fn add_file(
 ) -> Result<(), Stop> {
     let item = file_member(r, c, file)?;
     let d = item.data();
-    if flatten && (d.starts_with(b"!<arch>\n") || d.starts_with(b"!<thin>\n")) {
+    if flatten && (d.starts_with(MAGIC) || d.starts_with(THIN_MAGIC)) {
         let lib = library(r, file)?;
         if !c.thin || lib.thin {
             for m in &lib.members {

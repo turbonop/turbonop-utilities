@@ -104,8 +104,8 @@ pub fn ltcg_symbols(data: &[u8]) -> Option<MemberSymbols<'_>> {
         }
         // x86 C names: `_name`, but `@name@n` for __fastcall, whose
         // attributes' low bits are 4 (seen on one fixture: likely).
-        let fastcall =
-            matches!(s.kind, SymbolKind::Function { attributes, .. } if attributes & 0x0F == 4);
+        let fastcall = matches!(s.kind, SymbolKind::Function { attributes, .. }
+            if attributes & function::CALLING_CONVENTION == function::FASTCALL);
         let name: Cow<'_, [u8]> = if x86 && !s.name.starts_with(b"?") && !s.name.starts_with(b"@") {
             let mut n = if fastcall {
                 b"@".to_vec()
@@ -246,12 +246,16 @@ fn own_aliases_as_definitions(s: &mut MemberSymbols<'_>, data: &[u8], symbol_tab
 /// The names a COFF object defines strongly: outside COMDATs or in a
 /// `NODUPLICATES` COMDAT, the ones LNK4006 is about. Read with the
 /// zero-copy reader: a COMDAT's selection is in its section symbol's
-/// auxiliary record (byte 14). `symbol_table` is as for [`member_symbols`].
+/// auxiliary record. `symbol_table` is as for [`member_symbols`].
 /// The absolute `__turbonop$alias` of libraries an earlier turbonop-lib folded
 /// isn't one (see below).
 pub fn strong_definitions(data: &[u8], symbol_table: Option<u32>) -> Vec<&[u8]> {
+    use turbonop_coff::raw::SectionAuxiliary;
     use turbonop_coff::section_characteristics::LNK_COMDAT;
+    use turbonop_coff::section_number::ABSOLUTE;
     use turbonop_coff::{ComdatSelection, StorageClass};
+    // (Where a regular object's section definition has it too.)
+    const SELECTION: usize = std::mem::offset_of!(SectionAuxiliary, selection);
     use turbonop_coff_object::ObjectFile;
     let file = match symbol_table {
         Some(at) => ObjectFile::parse_at(data, at),
@@ -271,9 +275,9 @@ pub fn strong_definitions(data: &[u8], symbol_table: Option<u32>) -> Vec<&[u8]> 
             && n >= 1
             && n <= sections.len()
             && let Some(aux) = s.aux().next()
-            && aux.len() > 14
+            && let Some(&selected) = aux.get(SELECTION)
         {
-            selection[n] = ComdatSelection(aux[14]);
+            selection[n] = ComdatSelection(selected);
         }
     }
     let mut out = Vec::new();
@@ -282,7 +286,7 @@ pub fn strong_definitions(data: &[u8], symbol_table: Option<u32>) -> Vec<&[u8]> 
             continue;
         }
         let strong = match s.section {
-            -1 => true,
+            ABSOLUTE => true,
             n if n >= 1 && (n as usize) <= sections.len() => {
                 sections[n as usize - 1].characteristics.get() & LNK_COMDAT == 0
                     || selection[n as usize] == ComdatSelection::NODUPLICATES
@@ -296,7 +300,8 @@ pub fn strong_definitions(data: &[u8], symbol_table: Option<u32>) -> Vec<&[u8]> 
         // warn, or fail under /WX. Folding one again leaves none.)
         if strong
             && let Some(name) = table.name(&s)
-            && !(s.section == -1 && name == turbonop_fold::coff::rewrite::LEGACY_ALIAS_DEFAULT)
+            && !(s.section == ABSOLUTE
+                && name == turbonop_fold::coff::rewrite::LEGACY_ALIAS_DEFAULT)
         {
             out.push(name);
         }

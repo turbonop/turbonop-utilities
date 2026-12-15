@@ -15,6 +15,37 @@
 
 use turbonop_core::{i32_be_at, i64_be_at};
 
+/// Seconds in a minute.
+pub const SECONDS_PER_MINUTE: i64 = 60;
+/// Seconds in an hour.
+pub const SECONDS_PER_HOUR: i64 = 60 * SECONDS_PER_MINUTE;
+/// Seconds in a day.
+pub const SECONDS_PER_DAY: i64 = 24 * SECONDS_PER_HOUR;
+/// Days in 400 years of the Gregorian calendar: an era, after which its
+/// days of the week and leap years repeat.
+pub const DAYS_PER_ERA: i64 = 146_097;
+/// Days from 0000-03-01 (where the eras are counted from, so that a leap
+/// day ends a year) to 1970-01-01.
+pub const DAYS_FROM_ERAS_TO_1970: i64 = 719_468;
+
+/// When a POSIX TZ rule's daylight saving time starts or ends without a
+/// time given: 02:00 local time.
+const DEFAULT_TRANSITION_TIME: i64 = 2 * SECONDS_PER_HOUR;
+
+/// What starts a TZif file (and its version 2 part).
+const TZIF_MAGIC: &[u8; 4] = b"TZif";
+/// Where a TZif header has its version.
+const TZIF_VERSION: usize = 4;
+/// Where a TZif header has its six counts, each 32 bits.
+const TZIF_COUNTS: usize = 20;
+/// The size of a TZif header.
+const TZIF_HEADER_LEN: usize = 44;
+/// The size of a TZif local time type record (`ttinfo`): its UTC offset (32
+/// bits), whether it is daylight saving time, and its name's index.
+const TZIF_TYPE_LEN: usize = 6;
+/// Where a `ttinfo` has whether it is daylight saving time.
+const TZIF_TYPE_IS_DST: usize = 4;
+
 /// Which C library call the dates are converted with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Call {
@@ -44,7 +75,7 @@ pub fn offset_at(t: i64, tz: Option<&str>, call: Call) -> i64 {
         }
     };
     match zone {
-        Some(bytes) if bytes.starts_with(b"TZif") => tzif(&bytes, t).unwrap_or(0),
+        Some(bytes) if bytes.starts_with(TZIF_MAGIC) => tzif(&bytes, t).unwrap_or(0),
         Some(bytes) => std::str::from_utf8(&bytes)
             .ok()
             .and_then(|r| Rule::parse(r.trim()))
@@ -80,33 +111,37 @@ fn zone(b: &[u8]) -> Option<Zone> {
             .and_then(|v| usize::try_from(v).ok())
     };
     let header = |at: usize| -> Option<[usize; 6]> {
-        let field = |offset: usize| count(at.checked_add(offset)?);
+        let field = |k: usize| count(at.checked_add(TZIF_COUNTS + k * 4)?);
         Some([
-            field(20)?,
-            field(24)?,
-            field(28)?,
-            field(32)?,
-            field(36)?,
-            field(40)?,
+            field(0)?,
+            field(1)?,
+            field(2)?,
+            field(3)?,
+            field(4)?,
+            field(5)?,
         ])
     };
-    let version = *b.get(4)?;
+    let version = *b.get(TZIF_VERSION)?;
     let [isut, isstd, leap, times, types, chars] = header(0)?;
     let v1_len = times
         .checked_mul(5)?
-        .checked_add(types.checked_mul(6)?)?
+        .checked_add(types.checked_mul(TZIF_TYPE_LEN)?)?
         .checked_add(chars)?
         .checked_add(leap.checked_mul(8)?)?
         .checked_add(isstd)?
         .checked_add(isut)?;
     let (start, wide, counts) = if version >= b'2' {
-        let second = v1_len.checked_add(44)?;
-        if b.get(second..second.checked_add(4)?) != Some(b"TZif") {
+        let second = v1_len.checked_add(TZIF_HEADER_LEN)?;
+        if b.get(second..second.checked_add(TZIF_MAGIC.len())?) != Some(TZIF_MAGIC) {
             return None;
         }
-        (second.checked_add(44)?, true, header(second)?)
+        (second.checked_add(TZIF_HEADER_LEN)?, true, header(second)?)
     } else {
-        (44, false, [isut, isstd, leap, times, types, chars])
+        (
+            TZIF_HEADER_LEN,
+            false,
+            [isut, isstd, leap, times, types, chars],
+        )
     };
     let [isut, isstd, leap, times, types, chars] = counts;
     let w = if wide { 8 } else { 4 };
@@ -121,7 +156,7 @@ fn zone(b: &[u8]) -> Option<Zone> {
     let types_at = index_at.checked_add(times)?;
     let end = || {
         types_at
-            .checked_add(types.checked_mul(6)?)?
+            .checked_add(types.checked_mul(TZIF_TYPE_LEN)?)?
             .checked_add(chars)?
             .checked_add(leap.checked_mul(w + 4)?)?
             .checked_add(isstd)?
@@ -138,10 +173,10 @@ fn zone(b: &[u8]) -> Option<Zone> {
         z.kinds.push(usize::from(*b.get(index_at + i)?));
     }
     for k in 0..types {
-        let at = types_at.checked_add(k.checked_mul(6)?)?;
+        let at = types_at.checked_add(k.checked_mul(TZIF_TYPE_LEN)?)?;
         z.types.push((
             i32_be_at(b, at).map(i64::from)?,
-            *b.get(at.checked_add(4)?)? != 0,
+            *b.get(at.checked_add(TZIF_TYPE_IS_DST)?)? != 0,
         ));
     }
     if wide {
@@ -184,7 +219,7 @@ fn posixrules(b: &[u8], rule: &Rule, t: i64, call: Call) -> Option<i64> {
         if start <= t && t < end {
             return Some(dst);
         }
-        if start > t.saturating_add(366 * 86_400) {
+        if start > t.saturating_add(366 * SECONDS_PER_DAY) {
             break;
         }
     }
@@ -240,7 +275,10 @@ fn hms(s: &str) -> Option<(i64, &str)> {
     };
     let mut total = 0i64;
     let mut rest = s;
-    for (i, scale) in [3600, 60, 1].into_iter().enumerate() {
+    for (i, scale) in [SECONDS_PER_HOUR, SECONDS_PER_MINUTE, 1]
+        .into_iter()
+        .enumerate()
+    {
         if i > 0 {
             match rest.strip_prefix(':') {
                 Some(r) => rest = r,
@@ -302,15 +340,15 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let mp = (m + 9) % 12;
     let doy = (153 * mp + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    era * DAYS_PER_ERA + doe - DAYS_FROM_ERAS_TO_1970
 }
 
 /// The year `t` (seconds since 1970) is in.
 fn year_of(t: i64) -> i64 {
-    let days = t.div_euclid(86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
+    let days = t.div_euclid(SECONDS_PER_DAY);
+    let z = days + DAYS_FROM_ERAS_TO_1970;
+    let era = z.div_euclid(DAYS_PER_ERA);
+    let doe = z - era * DAYS_PER_ERA;
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
@@ -363,7 +401,7 @@ impl Rule {
         let r = zone_name(r)?;
         let (dst_offset, r) = match hms(r) {
             Some((west, rest)) => (-west, rest),
-            None => (std.saturating_add(3600), r),
+            None => (std.saturating_add(SECONDS_PER_HOUR), r),
         };
         let implicit = !r.starts_with(',');
         let (start, start_time, end, end_time) = match r.strip_prefix(',') {
@@ -371,17 +409,22 @@ impl Rule {
                 let (start, r) = day(r)?;
                 let (start_time, r) = match r.strip_prefix('/') {
                     Some(r) => hms(r)?,
-                    None => (7200, r),
+                    None => (DEFAULT_TRANSITION_TIME, r),
                 };
                 let (end, r) = day(r.strip_prefix(',')?)?;
                 let (end_time, _) = match r.strip_prefix('/') {
                     Some(r) => hms(r)?,
-                    None => (7200, r),
+                    None => (DEFAULT_TRANSITION_TIME, r),
                 };
                 (start, start_time, end, end_time)
             }
             // The US rules, as glibc assumes without them.
-            None => (Day::Month(3, 2, 0), 7200, Day::Month(11, 1, 0), 7200),
+            None => (
+                Day::Month(3, 2, 0),
+                DEFAULT_TRANSITION_TIME,
+                Day::Month(11, 1, 0),
+                DEFAULT_TRANSITION_TIME,
+            ),
         };
         Some(Rule {
             std,
@@ -399,12 +442,12 @@ impl Rule {
         // daylight saving time.
         let on = start
             .in_year(y)
-            .saturating_mul(86_400)
+            .saturating_mul(SECONDS_PER_DAY)
             .saturating_add(start_time)
             .saturating_sub(self.std);
         let off = end
             .in_year(y)
-            .saturating_mul(86_400)
+            .saturating_mul(SECONDS_PER_DAY)
             .saturating_add(end_time)
             .saturating_sub(dst);
         let in_dst = if on < off {

@@ -369,7 +369,7 @@ pub fn gnu(r: &mut Run<'_>) -> i32 {
                 let copied = if k == Keyword::Open {
                     std::fs::copy(r.env.path(name), &path).map(|_| ())
                 } else {
-                    std::fs::write(&path, b"!<arch>\n")
+                    std::fs::write(&path, turbonop_archive::MAGIC)
                 };
                 let _ = copied;
                 current = Some(Current {

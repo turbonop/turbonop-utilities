@@ -402,7 +402,8 @@ pub fn write_beside(
     padding: u8,
     sources: Sources<'_>,
 ) -> io::Result<Temp> {
-    let headers: Vec<[u8; 60]> = (0..members.len()).map(|i| layout.header(i)).collect();
+    let headers: Vec<[u8; turbonop_archive::HEADER_LEN]> =
+        (0..members.len()).map(|i| layout.header(i)).collect();
     let pad = [padding];
     let mut pieces: Vec<&[u8]> = vec![layout.head()];
     let mut at = layout.head().len() as u64;
@@ -558,11 +559,22 @@ impl Drop for Temp {
 /// How long a rename onto an output another process holds open is tried.
 pub const RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Windows' `ERROR_ACCESS_DENIED`.
+const ERROR_ACCESS_DENIED: i32 = 5;
+/// Windows' `ERROR_SHARING_VIOLATION`.
+const ERROR_SHARING_VIOLATION: i32 = 32;
+/// Windows' `ERROR_LOCK_VIOLATION`.
+const ERROR_LOCK_VIOLATION: i32 = 33;
+
 /// Whether `e` is what Windows says while another process has a file open
 /// without sharing it for deletion, or a scanner has it locked: access
-/// denied (5), a sharing violation (32), a lock violation (33).
+/// denied, a sharing violation, a lock violation.
 fn transient(e: &io::Error) -> bool {
-    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
+    cfg!(windows)
+        && matches!(
+            e.raw_os_error(),
+            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+        )
 }
 
 /// `f`, tried again while it fails transiently and `worth` says so, for

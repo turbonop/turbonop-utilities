@@ -322,7 +322,8 @@ impl Reader<'_> {
                     b'\n' => shown.push_str("\\n"),
                     b'\\' => shown.push_str("\\\\"),
                     b'"' => shown.push_str("\\\""),
-                    0x20..=0x7E => shown.push(char::from(c)),
+                    b' ' => shown.push(' '),
+                    c if c.is_ascii_graphic() => shown.push(char::from(c)),
                     _ => shown.push_str(&format!("\\{c:02X}")),
                 }
             }
@@ -366,7 +367,7 @@ impl Reader<'_> {
 
     /// The child after `c` (`Child::getNext`): `None` at the end.
     fn next(&self, c: &Child) -> Result<Option<Child>, String> {
-        let mut size = 60u64;
+        let mut size = HEADER_SIZE;
         if !self.is_thin_member(c) {
             size += c.raw_size;
         }

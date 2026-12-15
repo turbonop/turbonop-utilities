@@ -12,6 +12,7 @@
 use std::sync::Arc;
 
 use turbonop_archive::unix::Dialect;
+use turbonop_archive::{MAGIC, THIN_MAGIC};
 
 use super::args::{self, Command, Operation, Parsed, Place};
 use super::listing;
@@ -448,9 +449,7 @@ fn new_items(r: &mut Run<'_>, c: &Command, file: &str, thin: bool) -> Result<Vec
             n.to_string()
         }
     };
-    if thin
-        && (map.as_slice().starts_with(b"!<arch>\n") || map.as_slice().starts_with(b"!<thin>\n"))
-    {
+    if thin && (map.as_slice().starts_with(MAGIC) || map.as_slice().starts_with(THIN_MAGIC)) {
         let inner = read::gnu(Arc::clone(&map))
             .map_err(|_| r.fail(&format!("{file}: {NOT_RECOGNIZED}"), 1))?;
         let mut out = Vec::new();

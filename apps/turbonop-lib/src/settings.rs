@@ -435,8 +435,8 @@ fn parse_auto(v: &str) -> Option<turbonop_fold::coff::rewrite::budget::Auto> {
     for w in words {
         if let Some(b) = w.strip_prefix("min=") {
             let (n, unit) = match b.as_bytes().last()? {
-                b'k' => (&b[..b.len() - 1], 1024),
-                b'm' => (&b[..b.len() - 1], 1024 * 1024),
+                b'k' => (&b[..b.len() - 1], crate::KIB),
+                b'm' => (&b[..b.len() - 1], crate::MIB),
                 _ => (b, 1),
             };
             rule.min_bytes = n.parse::<u64>().ok()?.checked_mul(unit)?;

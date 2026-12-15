@@ -136,11 +136,13 @@ pub fn decode(bytes: &[u8]) -> String {
             .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
             .collect()
     };
-    match bytes {
-        [0xFF, 0xFE, rest @ ..] => utf16(rest, true),
-        [0xFE, 0xFF, rest @ ..] => utf16(rest, false),
-        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
-        _ => String::from_utf8_lossy(bytes).into_owned(),
+    use crate::byte_order_mark::{UTF8, UTF16_BE, UTF16_LE};
+    if let Some(rest) = bytes.strip_prefix(UTF16_LE) {
+        utf16(rest, true)
+    } else if let Some(rest) = bytes.strip_prefix(UTF16_BE) {
+        utf16(rest, false)
+    } else {
+        String::from_utf8_lossy(bytes.strip_prefix(UTF8).unwrap_or(bytes)).into_owned()
     }
 }
 

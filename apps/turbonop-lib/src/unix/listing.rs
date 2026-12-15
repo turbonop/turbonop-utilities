@@ -3,7 +3,10 @@
 //! the size right-aligned in 6 columns, and the date as
 //! `strftime("%b %e %H:%M %Y")` of local time.
 
-use super::localtime::{Call, offset_at};
+use super::localtime::{
+    Call, DAYS_FROM_ERAS_TO_1970, DAYS_PER_ERA, SECONDS_PER_DAY, SECONDS_PER_HOUR,
+    SECONDS_PER_MINUTE, offset_at,
+};
 
 /// A mode's 9 letters as GNU `ar` shows them: `s`/`S` for set-user-ID and
 /// set-group-ID in the execute places, `t`/`T` for sticky.
@@ -43,11 +46,11 @@ const MONTHS: [&str; 12] = [
 /// `t` (seconds since 1970) as a civil date and time: year, month (1 to
 /// 12), day, hour, minute.
 pub fn civil(t: i64) -> (i64, u32, u32, u32, u32) {
-    let days = t.div_euclid(86_400);
-    let secs = t.rem_euclid(86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
+    let days = t.div_euclid(SECONDS_PER_DAY);
+    let secs = t.rem_euclid(SECONDS_PER_DAY);
+    let z = days + DAYS_FROM_ERAS_TO_1970;
+    let era = z.div_euclid(DAYS_PER_ERA);
+    let doe = z - era * DAYS_PER_ERA;
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
@@ -55,7 +58,13 @@ pub fn civil(t: i64) -> (i64, u32, u32, u32, u32) {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     let n = |v: i64| u32::try_from(v).unwrap_or(0);
-    (y, n(m), n(d), n(secs / 3600), n(secs % 3600 / 60))
+    (
+        y,
+        n(m),
+        n(d),
+        n(secs / SECONDS_PER_HOUR),
+        n(secs % SECONDS_PER_HOUR / SECONDS_PER_MINUTE),
+    )
 }
 
 /// `t` as `%b %e %H:%M %Y` in the local time `tz` (`TZ`) gives.

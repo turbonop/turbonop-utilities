@@ -215,7 +215,12 @@ impl StyleDetector {
         let mut next = 4u32;
         for &(offset, len) in self.symbols.iter().chain(&self.sections) {
             match offset.cmp(&next) {
-                core::cmp::Ordering::Equal => next = next.saturating_add(len as u32 + 1),
+                // (A string of 4 GiB or more, in a file past 4 GiB, ends
+                // past every offset.)
+                core::cmp::Ordering::Equal => {
+                    let len = u32::try_from(len).unwrap_or(u32::MAX);
+                    next = next.saturating_add(len).saturating_add(1);
+                }
                 core::cmp::Ordering::Greater => return true,
                 core::cmp::Ordering::Less => {}
             }

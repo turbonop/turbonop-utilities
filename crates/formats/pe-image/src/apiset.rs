@@ -439,8 +439,8 @@ mod tests {
     }
 
     /// A hashed length inside a name's character (the name isn't ASCII):
-    /// cut back to the character's start (finding a set once sliced inside
-    /// it).
+    /// cut back to the character's start, so that finding a set never
+    /// slices inside it.
     #[test]
     fn a_hashed_length_inside_a_character() {
         let data = v6_schema(&[("z\u{e9}-x", 2, &[("", "h.dll")]), ("api-y-1", 5, &[])]);

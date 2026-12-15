@@ -155,6 +155,7 @@ impl<'data> LoadConfig<'data> {
         self.data
     }
 
+    /// Whether it is the PE32+ layout (`IMAGE_LOAD_CONFIG_DIRECTORY64`).
     #[inline]
     pub fn is_64(&self) -> bool {
         self.is_64
@@ -186,6 +187,8 @@ impl<'data> LoadConfig<'data> {
         self.get(field).is_some()
     }
 
+    /// `GuardFlags` ([`guard_flags`]), or 0 if the structure is too
+    /// small to hold them.
     pub fn guard_flags(&self) -> u32 {
         self.get(field::GUARD_FLAGS)
             .and_then(|v| u32::try_from(v).ok())
@@ -297,14 +300,17 @@ pub struct GuardEntry {
 }
 
 impl GuardTable<'_> {
+    /// The number of entries.
     pub fn len(&self) -> usize {
         self.data.len() / self.stride
     }
 
+    /// Whether it has no entries.
     pub fn is_empty(&self) -> bool {
         self.data.is_empty()
     }
 
+    /// Entry `index`, if there is one.
     pub fn get(&self, index: usize) -> Option<GuardEntry> {
         let e = self
             .data
@@ -315,6 +321,7 @@ impl GuardTable<'_> {
         })
     }
 
+    /// The entries, in order.
     pub fn iter(&self) -> impl Iterator<Item = GuardEntry> + '_ {
         (0..self.len()).filter_map(|i| self.get(i))
     }
@@ -332,6 +339,7 @@ impl<'data> VolatileMetadata<'data> {
         turbonop_core::u32_le_at(self.data, offset).unwrap_or(0)
     }
 
+    /// `Size`: the structure's size, as it says.
     pub fn size(&self) -> u32 {
         self.u32_at(0)
     }
@@ -341,18 +349,22 @@ impl<'data> VolatileMetadata<'data> {
         self.u32_at(4)
     }
 
+    /// `VolatileAccessTable`: the access table's RVA.
     pub fn access_table_rva(&self) -> Rva {
         Rva(self.u32_at(8))
     }
 
+    /// `VolatileAccessTableSize`, in bytes.
     pub fn access_table_size(&self) -> u32 {
         self.u32_at(12)
     }
 
+    /// `VolatileInfoRangeTable`: the info range table's RVA.
     pub fn info_range_table_rva(&self) -> Rva {
         Rva(self.u32_at(16))
     }
 
+    /// `VolatileInfoRangeTableSize`, in bytes.
     pub fn info_range_table_size(&self) -> u32 {
         self.u32_at(20)
     }
@@ -467,6 +479,7 @@ pub mod chpe_x86 {
     /// Version 3 and later.
     pub const WOWA64_RDTSC_FUNCTION_POINTER: usize = 11;
 
+    /// The number of fields in a structure of `version`.
     pub const fn field_count(version: u32) -> usize {
         match version {
             0 | 1 => 10,
@@ -506,6 +519,7 @@ impl<'data> HybridMetadata<'data> {
         Some(Self { file, data, x86 })
     }
 
+    /// The metadata's version (its first field).
     pub fn version(&self) -> u32 {
         self.field(0)
     }
@@ -520,6 +534,7 @@ impl<'data> HybridMetadata<'data> {
         self.data.len() / 4
     }
 
+    /// Whether it has no fields.
     pub fn is_empty(&self) -> bool {
         self.data.is_empty()
     }
@@ -533,10 +548,12 @@ impl<'data> HybridMetadata<'data> {
             .unwrap_or(0)
     }
 
+    /// The code range map's RVA.
     pub fn code_map_rva(&self) -> Rva {
         Rva(self.field(arm64ec::CODE_MAP))
     }
 
+    /// The code range map's number of entries.
     pub fn code_map_count(&self) -> u32 {
         self.field(arm64ec::CODE_MAP_COUNT)
     }
@@ -627,36 +644,47 @@ impl<'data> EnclaveConfig<'data> {
         turbonop_core::u32_le_at(self.data, offset).unwrap_or(0)
     }
 
+    /// `Size`: the structure's size, as it says.
     pub fn size(&self) -> u32 {
         self.u32_at(0)
     }
+    /// `MinimumRequiredConfigSize`.
     pub fn minimum_required_config_size(&self) -> u32 {
         self.u32_at(4)
     }
+    /// `PolicyFlags` (`IMAGE_ENCLAVE_POLICY_*`).
     pub fn policy_flags(&self) -> u32 {
         self.u32_at(8)
     }
+    /// `NumberOfImports`.
     pub fn number_of_imports(&self) -> u32 {
         self.u32_at(12)
     }
+    /// `ImportList`: the imports' RVA.
     pub fn import_list(&self) -> Rva {
         Rva(self.u32_at(16))
     }
+    /// `ImportEntrySize`: each import's size.
     pub fn import_entry_size(&self) -> u32 {
         self.u32_at(20)
     }
+    /// `FamilyID` (16 bytes, or fewer if the structure is cut short).
     pub fn family_id(&self) -> &'data [u8] {
         self.data.get(24..40).unwrap_or(&[])
     }
+    /// `ImageID` (16 bytes, or fewer if the structure is cut short).
     pub fn image_id(&self) -> &'data [u8] {
         self.data.get(40..56).unwrap_or(&[])
     }
+    /// `ImageVersion`.
     pub fn image_version(&self) -> u32 {
         self.u32_at(56)
     }
+    /// `SecurityVersion`.
     pub fn security_version(&self) -> u32 {
         self.u32_at(60)
     }
+    /// `EnclaveSize`: pointer-sized.
     pub fn enclave_size(&self) -> u64 {
         if self.is_64 {
             u64::from(self.u32_at(64)) | u64::from(self.u32_at(68)) << 32
@@ -667,13 +695,16 @@ impl<'data> EnclaveConfig<'data> {
     fn tail(&self) -> usize {
         if self.is_64 { 72 } else { 68 }
     }
+    /// `NumberOfThreads`.
     pub fn number_of_threads(&self) -> u32 {
         self.u32_at(self.tail())
     }
+    /// `EnclaveFlags` (`IMAGE_ENCLAVE_FLAG_*`).
     pub fn enclave_flags(&self) -> u32 {
         self.u32_at(self.tail() + 4)
     }
 
+    /// The images the enclave may load, as many as can be read.
     pub fn imports(&self) -> impl Iterator<Item = EnclaveImport<'data>> + 'data {
         let file = self.file;
         let (list, count, size) = (

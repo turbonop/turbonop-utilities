@@ -3,7 +3,8 @@
 //!
 //! Each handler defines its own data. The common ones:
 //!
-//! - `__C_specific_handler` (SEH, `__try`/`__except`): a [`ScopeTable`].
+//! - `__C_specific_handler` (SEH, `__try`/`__except`): a scope table
+//!   ([`ImageFile::scope_table`]).
 //! - `__CxxFrameHandler3` (C++ EH): the RVA of a [`FuncInfo`].
 //! - `__GSHandlerCheck`: a GS cookie offset (and, for `__GSHandlerCheck_EH`
 //!   and `_SEH`, the C++ or SEH data before it).
@@ -95,10 +96,12 @@ pod! {
 }
 
 impl FuncInfo {
+    /// The magic number ([`magic`]), without the BBT flags.
     pub fn magic(&self) -> u32 {
         self.magic_and_bbt_flags.get() & 0x1FFF_FFFF
     }
 
+    /// Whether the magic number is one this layout has.
     pub fn is_valid(&self) -> bool {
         (magic::VC6..=magic::VC8).contains(&self.magic())
     }
@@ -124,19 +127,23 @@ impl<'data> ImageFile<'data> {
         info.is_valid().then_some(info)
     }
 
+    /// `info`'s unwind map: an entry per state (none if it can't be read).
     pub fn unwind_map(&self, info: &FuncInfo) -> &'data [UnwindMapEntry] {
         let n = u32::try_from(info.max_state.get()).unwrap_or(0);
         self.table(info.unwind_map.get(), n)
     }
 
+    /// `info`'s try blocks (none if they can't be read).
     pub fn try_block_map(&self, info: &FuncInfo) -> &'data [TryBlockMapEntry] {
         self.table(info.try_block_map.get(), info.try_blocks.get())
     }
 
+    /// `info`'s IP-to-state map (empty if it can't be read).
     pub fn ip_to_state_map(&self, info: &FuncInfo) -> &'data [IpToStateMapEntry] {
         self.table(info.ip_to_state_map.get(), info.ip_map_entries.get())
     }
 
+    /// A try block's `catch` clauses (none if they can't be read).
     pub fn catch_handlers(&self, entry: &TryBlockMapEntry) -> &'data [HandlerType] {
         let n = u32::try_from(entry.catches.get()).unwrap_or(0);
         self.table(entry.handler_array.get(), n)

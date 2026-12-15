@@ -250,8 +250,8 @@ mod tests {
     use crate::testutil::image64_with;
 
     /// A name thunk whose hint is the address space's last two bytes: the
-    /// name after it has no RVA, and the import is dropped (it once
-    /// overflowed).
+    /// name after it has no RVA (rather than one that wraps around), and
+    /// the import is dropped.
     #[test]
     fn a_hint_at_the_top_of_the_address_space() {
         let section = 0xFFFF_F000u32;

@@ -32,6 +32,7 @@ macro_rules! common_fields {
 }
 
 impl OptionalHeader<'_> {
+    /// Whether it is PE32+ (`IMAGE_OPTIONAL_HEADER64`).
     #[inline]
     pub fn is_64(&self) -> bool {
         matches!(self, OptionalHeader::Pe64(_))
@@ -73,6 +74,7 @@ impl OptionalHeader<'_> {
         }
     }
 
+    /// `ImageBase`: where the image prefers to load.
     #[inline]
     pub fn image_base(&self) -> Va {
         Va(match self {
@@ -81,6 +83,7 @@ impl OptionalHeader<'_> {
         })
     }
 
+    /// `SizeOfStackReserve`, in either width.
     #[inline]
     pub fn size_of_stack_reserve(&self) -> u64 {
         match self {
@@ -89,6 +92,7 @@ impl OptionalHeader<'_> {
         }
     }
 
+    /// `SizeOfStackCommit`, in either width.
     #[inline]
     pub fn size_of_stack_commit(&self) -> u64 {
         match self {
@@ -97,6 +101,7 @@ impl OptionalHeader<'_> {
         }
     }
 
+    /// `SizeOfHeapReserve`, in either width.
     #[inline]
     pub fn size_of_heap_reserve(&self) -> u64 {
         match self {
@@ -105,6 +110,7 @@ impl OptionalHeader<'_> {
         }
     }
 
+    /// `SizeOfHeapCommit`, in either width.
     #[inline]
     pub fn size_of_heap_commit(&self) -> u64 {
         match self {

@@ -31,6 +31,7 @@ impl<'data> DebugEntry<'data> {
         Self { header, data }
     }
 
+    /// Its type (`IMAGE_DEBUG_TYPE_*`: [`debug_type`]).
     #[inline]
     pub fn kind(&self) -> u32 {
         self.header.kind.get()
@@ -113,6 +114,8 @@ pub enum CodeView<'data> {
 }
 
 impl<'data> CodeView<'data> {
+    /// Reads the record at the start of `data`; `None` if it is shorter
+    /// than its signature or its fixed fields.
     pub fn parse(data: &'data [u8]) -> Option<Self> {
         let mut r = Reader::new(data);
         let signature: [u8; 4] = r.bytes(4).ok()?.try_into().ok()?;
@@ -222,7 +225,7 @@ mod tests {
     use super::*;
 
     /// A `/Brepro` entry whose length prefix is past its data: no hash
-    /// (the length once overflowed a 32-bit host's `usize`).
+    /// (the length plus its prefix's doesn't fit a 32-bit host's `usize`).
     #[test]
     fn a_repro_hash_longer_than_its_entry() {
         let header = DebugDirectory {

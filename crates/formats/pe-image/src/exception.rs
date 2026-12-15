@@ -45,6 +45,7 @@ pub enum RuntimeFunction {
 }
 
 impl RuntimeFunction {
+    /// The function's first byte.
     pub fn begin(&self) -> Rva {
         match *self {
             RuntimeFunction::X64 { begin, .. } | RuntimeFunction::Arm { begin, .. } => begin,
@@ -290,6 +291,7 @@ pub enum X64UnwindCode {
 }
 
 impl<'data> X64UnwindInfo<'data> {
+    /// The number of code slots (two bytes each).
     pub fn count_of_codes(&self) -> usize {
         self.codes.len() / 2
     }
@@ -487,6 +489,8 @@ pub struct Arm64PackedUnwind {
 }
 
 impl Arm64PackedUnwind {
+    /// Decodes a `.pdata` entry's second word; `None` unless its flag is
+    /// 1 or 2 (packed).
     pub fn decode(word: u32) -> Option<Self> {
         let flag = (word & 3) as u8;
         if flag == 0 || flag == 3 {
@@ -541,6 +545,8 @@ pub struct Arm64EpilogScope {
 }
 
 impl<'data> Arm64Xdata<'data> {
+    /// Reads the record at `rva`; `None` if any of it lies outside the
+    /// file's data.
     pub fn parse(file: &ImageFile<'data>, rva: Rva) -> Option<Self> {
         let first = file.u32_at_rva(rva)?;
         let function_length = (first & 0x3_FFFF) * 4;
@@ -587,6 +593,7 @@ impl<'data> Arm64Xdata<'data> {
         })
     }
 
+    /// The epilog scopes, decoded.
     pub fn epilog_scopes(&self) -> impl Iterator<Item = Arm64EpilogScope> + 'data {
         self.epilog_scopes.as_chunks::<4>().0.iter().map(|c| {
             let w = u32::from_le_bytes(*c);
@@ -1120,7 +1127,7 @@ mod tests {
     }
 
     /// x64 unwind information at the address space's top: what lies past
-    /// it has no RVA (it once overflowed).
+    /// it has no RVA, rather than one that wraps around.
     #[test]
     fn x64_unwind_information_at_the_top_of_the_address_space() {
         // One code slot, which would follow the header past the top.
@@ -1136,7 +1143,7 @@ mod tests {
     }
 
     /// An ARM64 `.xdata` record at the address space's top: its second
-    /// header word has no RVA (it once overflowed).
+    /// header word has no RVA, rather than one that wraps around.
     #[test]
     fn arm64_xdata_at_the_top_of_the_address_space() {
         let data = image_ending_with(&[0; 4]);

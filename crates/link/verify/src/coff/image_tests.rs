@@ -219,6 +219,20 @@ fn a_tls_template_running_past_4_gb_names_nothing_there() {
     assert_eq!(p.tls_at(4), None);
 }
 
+#[test]
+fn a_procedure_running_past_4_gb_has_no_end() {
+    use crate::bytes::Names;
+    let a = program("link-1");
+    let mut p = Linked::read(&a.0, &a.1, "the program").unwrap();
+    // A procedure whose RVA and length (from the PDB) run past 2^32.
+    p.code = vec![program::Code {
+        rva: u32::MAX - 1,
+        len: 16,
+    }];
+    assert!(Names::in_code(&p, u32::MAX));
+    assert_eq!(Names::procedure_end(&p, u32::MAX), None);
+}
+
 #[path = "image_equiv_tests.rs"]
 mod equiv;
 

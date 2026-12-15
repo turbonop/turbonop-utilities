@@ -602,7 +602,13 @@ impl crate::bytes::Names for Linked<'_> {
     fn procedure_end(&self, rva: u32) -> Option<u32> {
         let i = self.code.partition_point(|c| c.rva <= rva).checked_sub(1)?;
         let c = self.code[i];
-        (rva - c.rva < c.len).then_some(c.rva + c.len)
+        // (None for a procedure whose RVA and length, from the PDB, run
+        // past 4 GB.)
+        if rva - c.rva < c.len {
+            c.rva.checked_add(c.len)
+        } else {
+            None
+        }
     }
 
     fn tls_in_section(&self) -> bool {

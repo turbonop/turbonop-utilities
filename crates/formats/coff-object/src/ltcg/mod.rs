@@ -170,9 +170,13 @@ impl<'data> LtcgObject<'data> {
                 u32_le_at(h, offset_of!(SectionHeader, size_of_raw_data)).unwrap_or(0) as usize;
             let ptr =
                 u32_le_at(h, offset_of!(SectionHeader, pointer_to_raw_data)).unwrap_or(0) as usize;
-            let body = il
-                .get(ptr..ptr.saturating_add(size))
-                .ok_or(truncated(HEADER_SIZE + ptr, "IL section"))?;
+            let body = il.get(ptr..ptr.saturating_add(size)).ok_or_else(|| {
+                Error::new(
+                    ErrorKind::Truncated,
+                    HEADER_SIZE as u64 + ptr as u64,
+                    "IL section",
+                )
+            })?;
             streams.push(Stream {
                 name,
                 offset: (HEADER_SIZE + ptr) as u64,

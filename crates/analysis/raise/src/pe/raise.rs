@@ -1307,7 +1307,8 @@ impl<'data> Layout<'data> {
             let place = rva.and_then(|rva| self.place(rva));
             let binding = match s.kind {
                 DebugSymbolKind::Public { .. } => Binding::Global,
-                DebugSymbolKind::Procedure { global } | DebugSymbolKind::Data { global, .. } => {
+                DebugSymbolKind::Procedure { global, .. }
+                | DebugSymbolKind::Data { global, .. } => {
                     if global {
                         Binding::Global
                     } else {

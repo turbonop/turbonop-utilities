@@ -12,10 +12,17 @@ leave this list when they ship.
   - Tables that grow (FH3/FH4 IP-to-state maps, ARM64 epilog scopes) in
     pinned `.xdata`: written anew in the overflow section (`.moved`)
     rather than keeping the function in order.
-  - Fewer pins: LLVM's jump tables (distances from the table) found, so
-    a function with one needn't keep its place; `Value` (any data word
-    that reads as an RVA of code, at every byte) narrowed by what reads
-    the data.
+  - Fewer pins (docs/raising-images.md, *Free to move*): x64 LLVM jump
+    tables whose base is loaded outside the jump's run of code (`lea r14,
+    [table]` hoisted), or whose bound a `cmov` or the type gives, aren't
+    found and pin their function; ARM64's jump tables (MSVC's, in code,
+    byte entries scaled by 4) aren't read, so their cases' `ADRP`s are
+    likely and pin whole pages.
+  - Tier C keeps in order every function whose exception handler it
+    can't name (a statically linked `__C_specific_handler`,
+    `__GSHandlerCheck_EH4`, ...): the handler's kind found from its code
+    or its data would let them move. Tier A keeps functions with chained
+    x64 unwind information (layer 3 doesn't rewrite chains).
   - The overflow section: an `S_SECTION` record for it in the tier B
     PDB's `* Linker *` module; ARM64 pieces with short branches out
     (`TBZ`, `B.cond`) placed in reach rather than kept.

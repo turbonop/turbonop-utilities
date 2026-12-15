@@ -4,7 +4,11 @@
 
 use std::path::{Path, PathBuf};
 
+use turbonop_isa::{Label, SectionId};
 use turbonop_raise::function;
+use turbonop_raise::function::{
+    Block, DebugRecords, Function, Placement, Terminator, movable_units, shuffle_placed,
+};
 
 use crate::check;
 use turbonop_raise::{RaiseError, coff};
@@ -164,4 +168,64 @@ fn a_branch_out_of_reach_widens() {
     assert_eq!(flows[1].target, Some(t - 1));
     assert_eq!(format.bytes.len(), 131 + 4 + 2);
     assert!(check::check(&data, &[1, 2, 3, 4]).is_ok());
+}
+
+// Orders that move something (`function::shuffle_placed`,
+// `function::movable_units`).
+
+/// A function of `blocks` blocks, each its own unit.
+fn of_blocks(blocks: u32) -> Function {
+    Function {
+        section: SectionId(0),
+        symbols: Vec::new(),
+        entry: Label(0),
+        end: Label(blocks),
+        items: 0..blocks as usize,
+        blocks: (0..blocks)
+            .map(|b| Block {
+                label: Label(b),
+                items: b as usize..b as usize + 1,
+                terminator: Terminator::Branch,
+                successors: Vec::new(),
+                fall_through: None,
+                region: None,
+                data: Vec::new(),
+            })
+            .collect(),
+        regions: Vec::new(),
+        unwind: None,
+        debug: DebugRecords::default(),
+    }
+}
+
+/// A function with 2 or more units that may move never gets its
+/// original order back, whatever the seed; with fewer, it always does.
+#[test]
+fn a_function_that_can_reorder_always_does() {
+    for blocks in 1..7u32 {
+        let f = of_blocks(blocks);
+        let p = Placement::default();
+        let movable = movable_units(&f, &p);
+        assert_eq!(movable, blocks.saturating_sub(1) as usize);
+        for seed in 0..500u64 {
+            let order = shuffle_placed(&f, &p, seed);
+            assert_eq!(order[0], 0);
+            let mut sorted = order.clone();
+            sorted.sort_unstable();
+            assert_eq!(sorted, f.identity());
+            assert_eq!(
+                order == f.identity(),
+                movable < 2,
+                "{blocks} blocks, seed {seed}"
+            );
+        }
+    }
+    // Glued blocks make one unit; the last block is out of the draw.
+    let f = of_blocks(4);
+    let p = Placement {
+        glued: vec![false, true, false, false],
+        last: Some(3),
+    };
+    assert_eq!(movable_units(&f, &p), 1);
+    assert!((0..100).all(|s| shuffle_placed(&f, &p, s) == f.identity()));
 }

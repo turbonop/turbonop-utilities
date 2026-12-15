@@ -14,10 +14,11 @@ pub fn shuffle(function: &Function, seed: u64) -> Vec<usize> {
     shuffle_placed(function, &Placement::default(), seed)
 }
 
-/// [`shuffle`], keeping what `placement` asks: each block it glues
-/// followed by the next, and the block it puts last (with its unit) last.
-pub fn shuffle_placed(function: &Function, placement: &Placement, seed: u64) -> Vec<usize> {
-    // The units that move: pinned regions, and single blocks.
+/// The units of `function` that an order may move, as
+/// [`shuffle_placed`] makes them: pinned regions, and single blocks, each
+/// glued to the next where `placement` says; and, apart, the unit that
+/// must end the function (`None` if there is none, or it is the entry's).
+fn units(function: &Function, placement: &Placement) -> (Vec<Range<usize>>, Option<Range<usize>>) {
     let mut units: Vec<Range<usize>> = Vec::new();
     let mut b = 0;
     while b < function.blocks.len() {
@@ -36,12 +37,30 @@ pub fn shuffle_placed(function: &Function, placement: &Placement, seed: u64) -> 
             _ => units.push(unit),
         }
     }
-    // (The unit that must end the function, out of the shuffle.)
     let last = placement
         .last
         .and_then(|b| units.iter().position(|u| u.contains(&b)))
         .filter(|&k| k > 0)
         .map(|k| units.remove(k));
+    (units, last)
+}
+
+/// How many of `function`'s units an order may put in another place,
+/// keeping what `placement` asks: those after the entry's, but the one
+/// that must end the function. With fewer than 2, every order
+/// [`shuffle_placed`] gives is the original: the function can't reorder.
+#[must_use]
+pub fn movable_units(function: &Function, placement: &Placement) -> usize {
+    units(function, placement).0.len().saturating_sub(1)
+}
+
+/// [`shuffle`], keeping what `placement` asks: each block it glues
+/// followed by the next, and the block it puts last (with its unit) last.
+/// Where the function has 2 or more [`movable_units`], the order is never
+/// the original: a draw that gives it has its first two movable units
+/// swapped.
+pub fn shuffle_placed(function: &Function, placement: &Placement, seed: u64) -> Vec<usize> {
+    let (mut units, last) = units(function, placement);
     let mut state = seed;
     let mut next = move || {
         // (SplitMix64.)
@@ -55,6 +74,11 @@ pub fn shuffle_placed(function: &Function, placement: &Placement, seed: u64) -> 
     for k in (2..units.len()).rev() {
         let j = 1 + usize::try_from(next() % k as u64).unwrap_or(0);
         units.swap(k, j);
+    }
+    // (A draw of the original order would move nothing: its first two
+    // movable units change places instead.)
+    if units.len() >= 3 && units.windows(2).all(|w| w[0].end == w[1].start) {
+        units.swap(1, 2);
     }
     units.extend(last);
     units.into_iter().flatten().collect()

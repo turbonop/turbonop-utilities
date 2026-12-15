@@ -12,9 +12,11 @@ use std::time::{Duration, Instant};
 use turbonop_process::{Collector, Counters};
 
 use turbonop_pdb::Pdb;
-use turbonop_raise::pe::{self, Debug, ImageFunctions, ImageKeep, PinReason, Pinning, Trust};
+use turbonop_raise::pe::{
+    self, Debug, Freedom, ImageFunctions, ImageKeep, PinReason, Pinning, Trust,
+};
 
-use crate::shuffle::{Move, moves, orders, procedure_name};
+use crate::shuffle::{Move, moves, orders_and_units, procedure_name};
 
 /// How an image is raised.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +66,8 @@ pub struct ShuffledImage {
     pub kept: Vec<(String, String)>,
     /// Lexical blocks widened.
     pub widenings: u64,
+    /// How free the code was to move (none for seed 0).
+    pub freedom: Option<Freedom>,
     /// Where each moved function's code went.
     pub moves: Vec<Move>,
     /// Each step: how long it took, and (measured) what it cost.
@@ -138,12 +142,18 @@ pub fn image(
         .map_err(|e| format!("doesn't lower: {e}"))?;
     lap("lower as raised");
     let fm = &functions.functions;
-    let orders = orders(fm, seed)?;
+    let (orders, units) = if seed == 0 {
+        (fm.identity(), Vec::new())
+    } else {
+        orders_and_units(fm, seed)?
+    };
     lap("shuffle");
     let lowered = functions
         .lower_pinned(&orders, &original, tier != Tier::A)
         .map_err(|e| format!("doesn't lower: {e}"))?;
     lap("lower functions and the image");
+    // (Seed 0 moves nothing: there is nothing to measure.)
+    let freedom = (seed != 0).then(|| pe::freedom(&functions, &lowered, &units));
     let image = &lowered.image;
     let (image_bytes, pdb_out, map) = match pdb {
         Some(pdb) => {
@@ -249,6 +259,7 @@ pub fn image(
         pinned: pinning.as_ref().map(counts),
         kept,
         widenings: l.widenings.len() as u64,
+        freedom,
         moves,
         times,
         passes: lowered.passes,

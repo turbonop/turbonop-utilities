@@ -228,3 +228,110 @@ fn x86_calls_follow_moved_code() {
         );
     }
 }
+
+/// Each piece of code of `module` (in an executable section) as an RVA
+/// range, and whether `pinning` pins it.
+fn code_pieces(
+    module: &turbonop_raise::Module<'_>,
+    pinning: &pe::Pinning,
+) -> Vec<(u32, u32, bool)> {
+    let turbonop_raise::FormatData::Pe(format) = &module.format else {
+        return Vec::new();
+    };
+    let mut out: Vec<(u32, u32, bool)> = module
+        .sections
+        .iter()
+        .enumerate()
+        .filter_map(|(k, s)| {
+            let SectionFormat::Pe(p) = &s.format else {
+                return None;
+            };
+            let executable = format
+                .image
+                .sections
+                .get(usize::from(p.output))
+                .is_some_and(|o| o.characteristics & 0x2000_0020 != 0);
+            (executable && !matches!(s.contents, Contents::Uninitialized(_)))
+                .then(|| (p.rva, p.rva + p.size, pinning.is_pinned(k)))
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// Tier B knows all tier C does and more (docs/raising-images.md, *Tier B
+/// from tier C*): of the code tier C leaves free, tier B pins at most
+/// 0.5% (alignment), and once lowered (seed 1), tier B leaves at least as
+/// large a share of its code free to move as tier C.
+#[test]
+fn tier_b_leaves_free_what_tier_c_does() {
+    for &(image, pdb) in IMAGES.iter().chain(THUNK_IMAGES).chain(X86_IMAGES) {
+        let data = read(image);
+        let pdb_data = read(pdb);
+        let parsed = turbonop_pdb::Pdb::parse(&pdb_data).unwrap();
+        let debug = pe::Debug::read(&parsed).unwrap();
+        let modules = pe::read_modules(&parsed).unwrap();
+        let mut tiers = Vec::new();
+        for (tier, debug, modules) in [("B", Some(&debug), &modules[..]), ("C", None, &[][..])] {
+            let mut inference = pe::infer(&data, debug).unwrap();
+            let (functions, pinning) =
+                pe::raise_for_moving(&data, &mut inference, modules, Trust::Certain)
+                    .unwrap_or_else(|e| panic!("{image} {tier}: {e}"));
+            let pieces = code_pieces(&functions.functions.module, &pinning);
+            let original = functions.lower_original().unwrap();
+            let fm = &functions.functions;
+            let placements = fm.placements().unwrap();
+            let orders: Vec<Vec<usize>> = fm
+                .functions
+                .iter()
+                .zip(&placements)
+                .enumerate()
+                .map(|(k, (f, p))| shuffle_placed(f, p, 0x9E37_79B9 ^ k as u64))
+                .collect();
+            let units: Vec<usize> = fm
+                .functions
+                .iter()
+                .zip(&placements)
+                .map(|(f, p)| turbonop_raise::function::movable_units(f, p))
+                .collect();
+            let lowered = functions
+                .lower_pinned(&orders, &original, true)
+                .unwrap_or_else(|e| panic!("{image} {tier}: {e}"));
+            let freedom = pe::freedom(&functions, &lowered, &units);
+            tiers.push((pieces, freedom));
+        }
+        let [(b, b_free), (c, c_free)] = &tiers[..] else {
+            unreachable!()
+        };
+        // Tier C's free bytes, as ranges: hardly any in a piece tier B
+        // pins. (Tier B keeps what leads up to a contribution's first
+        // function with it, an assembler's alignment, where tier C may
+        // leave it with the function before.)
+        let free: Vec<(u32, u32)> = c.iter().filter(|p| !p.2).map(|p| (p.0, p.1)).collect();
+        let mut pinned_free = 0u64;
+        for &(from, to, pinned) in b {
+            if !pinned {
+                continue;
+            }
+            let i = free.partition_point(|f| f.1 <= from);
+            for f in free[i..].iter().take_while(|f| f.0 < to) {
+                pinned_free += u64::from(f.1.min(to) - f.0.max(from));
+            }
+        }
+        let code: u64 = c.iter().map(|p| u64::from(p.1 - p.0)).sum();
+        assert!(
+            pinned_free * 200 <= code,
+            "{image}: tier B pins {pinned_free} bytes tier C leaves free, of {code}"
+        );
+        // (As shares: tier C may take for code what tier B knows is data.)
+        assert!(
+            u128::from(b_free.free_bytes) * u128::from(c_free.code_bytes)
+                >= u128::from(c_free.free_bytes) * u128::from(b_free.code_bytes),
+            "{image}: tier B leaves {} of {} bytes free, tier C {} of {}",
+            b_free.free_bytes,
+            b_free.code_bytes,
+            c_free.free_bytes,
+            c_free.code_bytes
+        );
+    }
+}

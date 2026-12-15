@@ -286,8 +286,8 @@ impl Ids<'_> {
 
     /// The ids, in order.
     pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
-        let mut r = Reader::new(self.data, 0);
-        (0..self.count).map_while(move |_| r.id())
+        let mut reader = Reader::new(self.data, 0);
+        (0..self.count).map_while(move |_| reader.id())
     }
 }
 
@@ -318,10 +318,10 @@ impl Refs<'_> {
 
     /// Each symbol's id, and how many times it is named.
     pub fn iter(&self) -> impl Iterator<Item = (u32, u16)> + '_ {
-        let mut r = Reader::new(self.data, 0);
+        let mut reader = Reader::new(self.data, 0);
         (0..self.count).map_while(move |_| {
-            let id = r.id()?;
-            let uses = r.c16()?;
+            let id = reader.id()?;
+            let uses = reader.compressed_u16()?;
             Some((id, uses))
         })
     }
@@ -809,23 +809,23 @@ fn is_name(name: &[u8]) -> bool {
 /// The common fields ([`Traits`]), but for the attributes, which follow
 /// the record's end. `function`: a function's record (whose kind brings
 /// other fields than a variable's).
-pub(super) fn traits<'d>(r: &mut Reader<'d>, function: bool) -> Option<Traits<'d>> {
-    let attributes = r.u8()?;
-    let flags = r.u8()?;
+pub(super) fn traits<'d>(reader: &mut Reader<'d>, function: bool) -> Option<Traits<'d>> {
+    let attributes = reader.u8()?;
+    let flags = reader.u8()?;
     let extra = if flags & traits_flag::EXTRA != 0 {
-        Some(r.u16()?)
+        Some(reader.u16()?)
     } else {
         None
     };
     let section = if flags & traits_flag::SECTION != 0 {
-        Some(r.id()?)
+        Some(reader.id()?)
     } else {
         None
     };
-    if r.u32()? != ALWAYS_ONE {
+    if reader.u32()? != ALWAYS_ONE {
         return None;
     }
-    let kind = r.u32()?.to_le_bytes();
+    let kind = reader.u32()?.to_le_bytes();
     let mut t = Traits {
         attributes,
         flags,
@@ -837,22 +837,22 @@ pub(super) fn traits<'d>(r: &mut Reader<'d>, function: bool) -> Option<Traits<'d
     let k = kind[0];
     if function {
         if k & traits_kind::VIRTUAL != 0 {
-            let first = r.u8()?;
-            let n = r.u8()?;
-            let start = r.p;
+            let first = reader.u8()?;
+            let n = reader.u8()?;
+            let start = reader.position;
             for _ in 0..n {
-                r.id()?;
+                reader.id()?;
             }
             t.virtual_classes = Some((
                 first,
                 Ids {
-                    data: &r.d[start..r.p],
+                    data: &reader.data[start..reader.position],
                     count: n.into(),
                 },
             ));
         }
         if k & traits_kind::SPECIAL != 0 {
-            t.special = Some([r.u8()?, r.u8()?]);
+            t.special = Some([reader.u8()?, reader.u8()?]);
         }
         if k & traits_kind::FUNCTION_UNKNOWN != 0 {
             return None;
@@ -861,11 +861,11 @@ pub(super) fn traits<'d>(r: &mut Reader<'d>, function: bool) -> Option<Traits<'d
         match k & traits_kind::DATA_MASK {
             0 => {}
             traits_kind::DESCRIPTOR => {
-                let p = r.u8()?;
-                let q = r.u8()?;
+                let p = reader.u8()?;
+                let q = reader.u8()?;
                 t.special = Some([p, q]);
                 if p & traits_kind::DESCRIBES_TYPE != 0 {
-                    t.described_type = Some(r.leb()?);
+                    t.described_type = Some(reader.uleb128()?);
                 }
             }
             _ => return None,
@@ -875,15 +875,15 @@ pub(super) fn traits<'d>(r: &mut Reader<'d>, function: bool) -> Option<Traits<'d
 }
 
 /// The attributes that end a record, if its kind says it has them.
-pub(super) fn attribute_list<'d>(r: &mut Reader<'d>, t: &mut Traits<'d>) -> Option<()> {
+pub(super) fn attribute_list<'d>(reader: &mut Reader<'d>, t: &mut Traits<'d>) -> Option<()> {
     if t.has_attributes() {
-        let n = r.c16()?;
-        let start = r.p;
+        let n = reader.compressed_u16()?;
+        let start = reader.position;
         for _ in 0..n {
-            r.id()?;
+            reader.id()?;
         }
         t.attribute_ids = Ids {
-            data: &r.d[start..r.p],
+            data: &reader.data[start..reader.position],
             count: n.into(),
         };
     }
@@ -891,45 +891,45 @@ pub(super) fn attribute_list<'d>(r: &mut Reader<'d>, t: &mut Traits<'d>) -> Opti
 }
 
 /// `count` references: each an id, and how many times it is named.
-fn refs<'d>(r: &mut Reader<'d>, count: u32) -> Option<Refs<'d>> {
-    let start = r.p;
+fn refs<'d>(reader: &mut Reader<'d>, count: u32) -> Option<Refs<'d>> {
+    let start = reader.position;
     for _ in 0..count {
-        r.id()?;
-        r.c16()?;
+        reader.id()?;
+        reader.compressed_u16()?;
     }
     Some(Refs {
-        data: &r.d[start..r.p],
+        data: &reader.data[start..reader.position],
         count,
     })
 }
 
 /// A value's type: its machine type (and the byte an explicit alignment
 /// brings) and its class.
-pub(super) fn value_type(r: &mut Reader<'_>) -> Option<(u8, u8)> {
-    let mt = r.u8()?;
+pub(super) fn value_type(reader: &mut Reader<'_>) -> Option<(u8, u8)> {
+    let mt = reader.u8()?;
     if mt & EXPLICIT_ALIGNMENT != 0 {
-        r.u8()?;
+        reader.u8()?;
     }
-    Some((mt, r.u8()?))
+    Some((mt, reader.u8()?))
 }
 
 /// A variable's record from its tag (0x01 or 0x02) on: `local`, a
 /// `.cil$sy` local's (whose fields after its name are the same).
-pub(super) fn data_record<'d>(r: &mut Reader<'d>, offset: usize) -> Option<IlSymbol<'d>> {
-    let tag = r.u8()?;
-    let _scope = r.u8()?;
-    let id = r.id()?;
-    let flags = r.u8()?;
-    let name = r.sz()?;
-    let (machine_type, type_class) = value_type(r)?;
-    let _zero = r.u8()?;
-    let writable = r.u8()? == WRITABLE;
-    let storage = Storage::of_data(r.u8()?);
-    let size = r.c32()?;
-    let mut traits = traits(r, false)?;
-    let type_index = r.c32()?;
+pub(super) fn data_record<'d>(reader: &mut Reader<'d>, offset: usize) -> Option<IlSymbol<'d>> {
+    let tag = reader.u8()?;
+    let _scope = reader.u8()?;
+    let id = reader.id()?;
+    let flags = reader.u8()?;
+    let name = reader.c_string()?;
+    let (machine_type, type_class) = value_type(reader)?;
+    let _zero = reader.u8()?;
+    let writable = reader.u8()? == WRITABLE;
+    let storage = Storage::of_data(reader.u8()?);
+    let size = reader.compressed_u32()?;
+    let mut traits = traits(reader, false)?;
+    let type_index = reader.compressed_u32()?;
     let alignment = if tag == tag::AGGREGATE {
-        Some(r.u8()?)
+        Some(reader.u8()?)
     } else {
         None
     };
@@ -939,17 +939,17 @@ pub(super) fn data_record<'d>(r: &mut Reader<'d>, offset: usize) -> Option<IlSym
         .extra
         .is_some_and(|extra| extra & EXTRA_DYNAMIC_INITIALIZER != 0)
     {
-        refs(r, 2)?
+        refs(reader, 2)?
     } else if traits.attributes & data::INITIALIZED != 0 {
-        let n = r.c32()?;
-        refs(r, n)?
+        let n = reader.compressed_u32()?;
+        refs(reader, n)?
     } else {
         Refs::default()
     };
-    attribute_list(r, &mut traits)?;
+    attribute_list(reader, &mut traits)?;
     Some(IlSymbol {
         offset,
-        end: r.p,
+        end: reader.position,
         id,
         flags,
         name,
@@ -970,30 +970,30 @@ pub(super) fn data_record<'d>(r: &mut Reader<'d>, offset: usize) -> Option<IlSym
     })
 }
 
-fn function_record<'d>(r: &mut Reader<'d>, offset: usize) -> Option<IlSymbol<'d>> {
-    let tag = r.u8()?;
-    let id = r.id()?;
-    let flags = r.u8()?;
-    let name = r.sz()?;
-    let (machine_type, type_class) = value_type(r)?;
-    let storage = Storage::of_function(r.u8()?);
-    let _return_size = r.u8()?;
-    let mut traits = traits(r, true)?;
-    let type_index = r.c32()?;
-    let id_index = r.u32()?;
+fn function_record<'d>(reader: &mut Reader<'d>, offset: usize) -> Option<IlSymbol<'d>> {
+    let tag = reader.u8()?;
+    let id = reader.id()?;
+    let flags = reader.u8()?;
+    let name = reader.c_string()?;
+    let (machine_type, type_class) = value_type(reader)?;
+    let storage = Storage::of_function(reader.u8()?);
+    let _return_size = reader.u8()?;
+    let mut traits = traits(reader, true)?;
+    let type_index = reader.compressed_u32()?;
+    let id_index = reader.u32()?;
     let mut il = None;
     let mut scalar_deleting = None;
     if tag == tag::BODY {
-        let il_offset = r.c32()?;
-        let symbols_offset = r.c32()?;
-        let weight = r.c16()?;
-        if r.u32()? != ALWAYS_ONE {
+        let il_offset = reader.compressed_u32()?;
+        let symbols_offset = reader.compressed_u32()?;
+        let weight = reader.compressed_u16()?;
+        if reader.u32()? != ALWAYS_ONE {
             return None;
         }
-        let body_flags = r.u32()?;
-        let params = r.c16()?;
-        let n = r.c32()?;
-        let refs = refs(r, n)?;
+        let body_flags = reader.u32()?;
+        let params = reader.compressed_u16()?;
+        let n = reader.compressed_u32()?;
+        let refs = refs(reader, n)?;
         il = Some(FunctionIl {
             type_index,
             id_index,
@@ -1005,12 +1005,12 @@ fn function_record<'d>(r: &mut Reader<'d>, offset: usize) -> Option<IlSymbol<'d>
             refs,
         });
     } else if tag == tag::VECTOR_DELETING {
-        scalar_deleting = Some(r.id()?);
+        scalar_deleting = Some(reader.id()?);
     }
-    attribute_list(r, &mut traits)?;
+    attribute_list(reader, &mut traits)?;
     Some(IlSymbol {
         offset,
-        end: r.p,
+        end: reader.position,
         id,
         flags,
         name,
@@ -1058,11 +1058,11 @@ fn file_at(g: &[u8], p: usize) -> Option<(SourceFile<'_>, usize)> {
     if *g.get(p)? != tag::SOURCE_FILE {
         return None;
     }
-    let mut r = Reader::new(g, p + 1);
-    let id = r.id()?;
-    let path = r.sz()?;
-    let len = usize::from(r.u8()?);
-    let checksum_kind = r.u8()?;
+    let mut reader = Reader::new(g, p + 1);
+    let id = reader.id()?;
+    let path = reader.c_string()?;
+    let len = usize::from(reader.u8()?);
+    let checksum_kind = reader.u8()?;
     let plausible = path.len() >= 2
         && path.iter().all(|&b| b >= 0x20)
         && (path.contains(&b'\\') || path.contains(&b'/'))
@@ -1076,7 +1076,7 @@ fn file_at(g: &[u8], p: usize) -> Option<(SourceFile<'_>, usize)> {
     if !plausible {
         return None;
     }
-    let checksum = r.take(len)?;
+    let checksum = reader.take(len)?;
     Some((
         SourceFile {
             id,
@@ -1084,20 +1084,20 @@ fn file_at(g: &[u8], p: usize) -> Option<(SourceFile<'_>, usize)> {
             checksum_kind,
             checksum,
         },
-        r.p,
+        reader.position,
     ))
 }
 
 fn directives_at(g: &[u8], at: usize) -> Option<Vec<Directive<'_>>> {
-    let mut r = Reader::new(g, at.checked_add(DIRECTIVES_HEAD.len())?);
+    let mut reader = Reader::new(g, at.checked_add(DIRECTIVES_HEAD.len())?);
     if g.get(at..at.checked_add(DIRECTIVES_HEAD.len())?)? != DIRECTIVES_HEAD {
         return None;
     }
-    let count = r.u8()?;
+    let count = reader.u8()?;
     let mut out = Vec::with_capacity(count.into());
     for _ in 0..count {
-        let kind = r.u8()?;
-        let text = r.sz()?;
+        let kind = reader.u8()?;
+        let text = reader.c_string()?;
         if text.is_empty() || !text.iter().all(|&b| b >= 0x20) {
             return None;
         }
@@ -1106,7 +1106,7 @@ fn directives_at(g: &[u8], at: usize) -> Option<Vec<Directive<'_>>> {
             text,
         });
     }
-    (r.p == g.len()).then_some(out)
+    (reader.position == g.len()).then_some(out)
 }
 
 impl<'data> Globals<'data> {
@@ -1157,7 +1157,7 @@ impl<'data> Globals<'data> {
     /// directives (the last); `None` if it is not understood.
     fn record(&mut self, g: &'data [u8], p: usize) -> Option<Option<usize>> {
         let tag = *g.get(p)?;
-        let mut r = Reader::new(g, p);
+        let mut reader = Reader::new(g, p);
         match tag {
             tag::DIRECTIVES => {
                 self.directives = directives_at(g, p)?;
@@ -1165,21 +1165,25 @@ impl<'data> Globals<'data> {
                 return Some(None);
             }
             tag::PREDEFINED => {
-                r.u8()?;
-                self.predefined.push([r.c16()?, r.c16()?, r.c16()?]);
+                reader.u8()?;
+                self.predefined.push([
+                    reader.compressed_u16()?,
+                    reader.compressed_u16()?,
+                    reader.compressed_u16()?,
+                ]);
             }
             tag::SOURCE_FILE => {
                 let (file, end) = file_at(g, p)?;
                 self.source_files.push(file);
-                r.p = end;
+                reader.position = end;
             }
             tag::SECTION => {
-                r.u8()?;
-                let id = r.id()?;
-                let name = r.sz()?;
-                let flags = r.u8()?;
-                let class = r.sz()?;
-                let characteristics = r.u32()?;
+                reader.u8()?;
+                let id = reader.id()?;
+                let name = reader.c_string()?;
+                let flags = reader.u8()?;
+                let class = reader.c_string()?;
+                let characteristics = reader.u32()?;
                 self.sections.push(Section {
                     offset: p,
                     id,
@@ -1190,10 +1194,10 @@ impl<'data> Globals<'data> {
                 });
             }
             tag::NAMESPACE => {
-                r.u8()?;
-                let name = r.sz()?;
-                let mut traits = traits(&mut r, false)?;
-                attribute_list(&mut r, &mut traits)?;
+                reader.u8()?;
+                let name = reader.c_string()?;
+                let mut traits = traits(&mut reader, false)?;
+                attribute_list(&mut reader, &mut traits)?;
                 self.namespaces.push(Namespace {
                     offset: p,
                     name,
@@ -1201,32 +1205,32 @@ impl<'data> Globals<'data> {
                 });
             }
             tag::TYPE => {
-                let t = named_type_at(&mut r, p)?;
+                let t = named_type_at(&mut reader, p)?;
                 self.types.push(t);
             }
             tag::CONSTANT => {
-                let c = constant_at(&mut r, p)?;
+                let c = constant_at(&mut reader, p)?;
                 self.constants.push(c);
             }
             tag::ATTRIBUTE => {
-                let a = attribute(&mut r, p)?;
+                let a = attribute(&mut reader, p)?;
                 self.attributes.push(a);
             }
             tag::CXX20 => {
-                r.take(CXX20_SIZE)?;
+                reader.take(CXX20_SIZE)?;
             }
             tag::SCALAR | tag::AGGREGATE => {
-                let s = data_record(&mut r, p)?;
+                let s = data_record(&mut reader, p)?;
                 self.symbols.push(s);
             }
             tag::BODY | tag::FUNCTION | tag::VECTOR_DELETING => {
-                let s = function_record(&mut r, p)?;
+                let s = function_record(&mut reader, p)?;
                 self.symbols.push(s);
             }
             _ => return None,
         }
-        self.spans.push((p, r.p, tag));
-        Some(Some(r.p))
+        self.spans.push((p, reader.position, tag));
+        Some(Some(reader.position))
     }
 
     /// What follows a record not understood (at `from`): the directives,
@@ -1287,15 +1291,15 @@ impl<'data> Globals<'data> {
     }
 }
 
-pub(super) fn named_type_at<'d>(r: &mut Reader<'d>, offset: usize) -> Option<NamedType<'d>> {
-    r.u8()?;
-    let _scope = r.u8()?;
-    let id = r.id()?;
-    let name = r.sz()?;
-    let _zero = r.u8()?;
-    let type_index = r.c32()?;
-    let mut traits = traits(r, false)?;
-    attribute_list(r, &mut traits)?;
+pub(super) fn named_type_at<'d>(reader: &mut Reader<'d>, offset: usize) -> Option<NamedType<'d>> {
+    reader.u8()?;
+    let _scope = reader.u8()?;
+    let id = reader.id()?;
+    let name = reader.c_string()?;
+    let _zero = reader.u8()?;
+    let type_index = reader.compressed_u32()?;
+    let mut traits = traits(reader, false)?;
+    attribute_list(reader, &mut traits)?;
     Some(NamedType {
         offset,
         id,
@@ -1305,17 +1309,17 @@ pub(super) fn named_type_at<'d>(r: &mut Reader<'d>, offset: usize) -> Option<Nam
     })
 }
 
-pub(super) fn constant_at<'d>(r: &mut Reader<'d>, offset: usize) -> Option<Constant<'d>> {
-    r.u8()?;
-    let _scope = r.u8()?;
-    let id = r.id()?;
-    let name = r.sz()?;
-    let type_index = r.c32()?;
-    let (machine_type, type_class) = value_type(r)?;
-    let _zero = r.u8()?;
-    let size = r.u8()?;
-    let len = r.u8()?;
-    let value = r.take(len.into())?;
+pub(super) fn constant_at<'d>(reader: &mut Reader<'d>, offset: usize) -> Option<Constant<'d>> {
+    reader.u8()?;
+    let _scope = reader.u8()?;
+    let id = reader.id()?;
+    let name = reader.c_string()?;
+    let type_index = reader.compressed_u32()?;
+    let (machine_type, type_class) = value_type(reader)?;
+    let _zero = reader.u8()?;
+    let size = reader.u8()?;
+    let len = reader.u8()?;
+    let value = reader.take(len.into())?;
     Some(Constant {
         offset,
         id,
@@ -1328,16 +1332,16 @@ pub(super) fn constant_at<'d>(r: &mut Reader<'d>, offset: usize) -> Option<Const
     })
 }
 
-fn attribute<'d>(r: &mut Reader<'d>, offset: usize) -> Option<Attribute<'d>> {
-    r.u8()?;
-    let id = r.id()?;
-    let scope = r.lstr()?;
-    let name = r.lstr()?;
-    let n = r.u8()?;
+fn attribute<'d>(reader: &mut Reader<'d>, offset: usize) -> Option<Attribute<'d>> {
+    reader.u8()?;
+    let id = reader.id()?;
+    let scope = reader.counted_string()?;
+    let name = reader.counted_string()?;
+    let n = reader.u8()?;
     let mut args = Vec::with_capacity(n.into());
     for _ in 0..n {
-        let kind = r.u8()?;
-        args.push((kind, r.lstr()?));
+        let kind = reader.u8()?;
+        args.push((kind, reader.counted_string()?));
     }
     Some(Attribute {
         offset,
@@ -1358,11 +1362,11 @@ fn symbol_at(g: &[u8], p: usize) -> Option<(IlSymbol<'_>, usize)> {
         return None;
     }
     // A record walked from here is the record.
-    let mut r = Reader::new(g, p);
+    let mut reader = Reader::new(g, p);
     let walked = if function {
-        function_record(&mut r, p)
+        function_record(&mut reader, p)
     } else {
-        data_record(&mut r, p)
+        data_record(&mut reader, p)
     };
     if let Some(s) = walked
         && is_name(s.name)
@@ -1370,21 +1374,21 @@ fn symbol_at(g: &[u8], p: usize) -> Option<(IlSymbol<'_>, usize)> {
         let name_end = s.end;
         return Some((s, name_end));
     }
-    let mut r = Reader::new(g, p + 1);
-    if data && r.u8()? != 0 {
+    let mut reader = Reader::new(g, p + 1);
+    if data && reader.u8()? != 0 {
         return None;
     }
-    let id = r.id()?;
-    let flags = r.u8()?;
+    let id = reader.id()?;
+    let flags = reader.u8()?;
     if flags > HEAD_FLAGS_MAX {
         return None;
     }
-    let name = r.sz()?;
+    let name = reader.c_string()?;
     if !is_name(name) {
         return None;
     }
-    let end = r.p;
-    let a = g.get(r.p..r.p.checked_add(HEAD_FIELDS)?)?;
+    let end = reader.position;
+    let a = g.get(reader.position..reader.position.checked_add(HEAD_FIELDS)?)?;
     if a[0] & MACHINE_TYPE_HIGH_MASK != MACHINE_TYPE_HIGH {
         return None;
     }
@@ -1412,8 +1416,8 @@ fn symbol_at(g: &[u8], p: usize) -> Option<(IlSymbol<'_>, usize)> {
             Storage::Unknown(_) | Storage::Imported => return None,
             storage => storage,
         };
-        r.p += DATA_HEAD_BEFORE_SIZE;
-        let size = r.c32()?;
+        reader.position += DATA_HEAD_BEFORE_SIZE;
+        let size = reader.compressed_u32()?;
         SymbolKind::Data {
             storage,
             writable,
@@ -1460,17 +1464,17 @@ fn function_il(g: &[u8], p: usize) -> Option<FunctionIl<'_>> {
                 (Some(t), Some(i)) if t >= first && t < INDEX_LIMIT && i > t && i < INDEX_LIMIT
             )
     })?;
-    let mut r = Reader::new(g, at);
-    let type_index = r.c32()?;
-    let id_index = r.u32()?;
-    let il_offset = r.c32()?;
-    let symbols_offset = r.c32()?;
-    let weight = r.c16()?;
-    r.u32()?;
-    let body_flags = r.u32()?;
-    let params = r.c16()?;
-    let n = r.c32()?;
-    let refs = refs(&mut r, n)?;
+    let mut reader = Reader::new(g, at);
+    let type_index = reader.compressed_u32()?;
+    let id_index = reader.u32()?;
+    let il_offset = reader.compressed_u32()?;
+    let symbols_offset = reader.compressed_u32()?;
+    let weight = reader.compressed_u16()?;
+    reader.u32()?;
+    let body_flags = reader.u32()?;
+    let params = reader.compressed_u16()?;
+    let n = reader.compressed_u32()?;
+    let refs = refs(&mut reader, n)?;
     Some(FunctionIl {
         type_index,
         id_index,

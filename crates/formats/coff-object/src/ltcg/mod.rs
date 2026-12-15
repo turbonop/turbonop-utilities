@@ -344,36 +344,41 @@ const ID_FIRST_BITS: u32 = 15;
 /// A reader of the IL's encodings, every read bounds-checked.
 #[derive(Clone)]
 pub(crate) struct Reader<'a> {
-    pub(crate) d: &'a [u8],
-    pub(crate) p: usize,
+    /// The bytes read.
+    pub(crate) data: &'a [u8],
+    /// Where the next read starts.
+    pub(crate) position: usize,
 }
 
 impl<'a> Reader<'a> {
-    pub(crate) fn new(d: &'a [u8], p: usize) -> Self {
-        Self { d, p }
+    /// A reader of `data` from `position`.
+    pub(crate) fn new(data: &'a [u8], position: usize) -> Self {
+        Self { data, position }
     }
 
     pub(crate) fn u8(&mut self) -> Option<u8> {
-        let b = *self.d.get(self.p)?;
-        self.p += 1;
+        let b = *self.data.get(self.position)?;
+        self.position += 1;
         Some(b)
     }
 
     pub(crate) fn u16(&mut self) -> Option<u16> {
-        let v = u16_le_at(self.d, self.p)?;
-        self.p += 2;
+        let v = u16_le_at(self.data, self.position)?;
+        self.position += 2;
         Some(v)
     }
 
     pub(crate) fn u32(&mut self) -> Option<u32> {
-        let v = u32_le_at(self.d, self.p)?;
-        self.p += 4;
+        let v = u32_le_at(self.data, self.position)?;
+        self.position += 4;
         Some(v)
     }
 
     pub(crate) fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        let s = self.d.get(self.p..self.p.checked_add(n)?)?;
-        self.p += n;
+        let s = self
+            .data
+            .get(self.position..self.position.checked_add(n)?)?;
+        self.position += n;
         Some(s)
     }
 
@@ -389,7 +394,7 @@ impl<'a> Reader<'a> {
 
     /// A compressed 16-bit value: a byte below 0x80, else 0x80 and the
     /// value.
-    pub(crate) fn c16(&mut self) -> Option<u16> {
+    pub(crate) fn compressed_u16(&mut self) -> Option<u16> {
         match self.u8()? {
             byte if byte < COMPRESSED_32 => Some(byte.into()),
             COMPRESSED_32 => self.u16(),
@@ -398,7 +403,7 @@ impl<'a> Reader<'a> {
     }
 
     /// A compressed 32-bit value.
-    pub(crate) fn c32(&mut self) -> Option<u32> {
+    pub(crate) fn compressed_u32(&mut self) -> Option<u32> {
         match self.u8()? {
             byte if byte < COMPRESSED_32 => Some(byte.into()),
             COMPRESSED_32 => self.u32(),
@@ -407,7 +412,7 @@ impl<'a> Reader<'a> {
     }
 
     /// An unsigned LEB128 value (at most 32 bits).
-    pub(crate) fn leb(&mut self) -> Option<u32> {
+    pub(crate) fn uleb128(&mut self) -> Option<u32> {
         let mut v = 0u32;
         for shift in [0, 7, 14, 21, 28] {
             let b = self.u8()?;
@@ -424,16 +429,16 @@ impl<'a> Reader<'a> {
     }
 
     /// A NUL-terminated string (without its NUL).
-    pub(crate) fn sz(&mut self) -> Option<&'a [u8]> {
-        let rest = self.d.get(self.p..)?;
+    pub(crate) fn c_string(&mut self) -> Option<&'a [u8]> {
+        let rest = self.data.get(self.position..)?;
         let n = rest.iter().position(|&b| b == 0)?;
-        self.p += n + 1;
+        self.position += n + 1;
         Some(&rest[..n])
     }
 
     /// A string led by its compressed length.
-    pub(crate) fn lstr(&mut self) -> Option<&'a [u8]> {
-        let n = self.c16()?;
+    pub(crate) fn counted_string(&mut self) -> Option<&'a [u8]> {
+        let n = self.compressed_u16()?;
         self.take(n.into())
     }
 }
@@ -468,18 +473,19 @@ impl<'data> Types<'data> {
     /// or an id list is cut short.
     pub fn parse(d: &'data [u8]) -> Result<Self> {
         let bad = |at: usize, what: &'static str| Error::new(ErrorKind::Malformed, at as u64, what);
-        let mut r = Reader::new(d, TYPES_HEADER);
+        let mut reader = Reader::new(d, TYPES_HEADER);
         if d.len() < TYPES_HEADER {
             return Err(Error::new(ErrorKind::Truncated, 0, ".cil$db header"));
         }
         let mut records = Vec::new();
         let mut type_count = None;
-        while r.p < d.len() {
-            let at = r.p;
-            match r.u8() {
+        while reader.position < d.len() {
+            let at = reader.position;
+            match reader.u8() {
                 Some(TYPE_RECORD) => {
-                    let len = usize::from(r.c16().ok_or(bad(at, ".cil$db record"))?);
-                    let rec = r
+                    let len =
+                        usize::from(reader.compressed_u16().ok_or(bad(at, ".cil$db record"))?);
+                    let rec = reader
                         .take(len)
                         .filter(|rec| rec.len() >= LEAF_KIND_SIZE)
                         .ok_or(bad(at, ".cil$db record"))?;
@@ -489,14 +495,18 @@ impl<'data> Types<'data> {
                 // Four lists of ids, between the types and the ids.
                 Some(first) if first == ID_LISTS[0] && type_count.is_none() => {
                     type_count = Some(records.len());
-                    r.p = at;
+                    reader.position = at;
                     for list_tag in ID_LISTS {
-                        if r.u8() != Some(list_tag) {
-                            return Err(bad(r.p - 1, ".cil$db id lists"));
+                        if reader.u8() != Some(list_tag) {
+                            return Err(bad(reader.position - 1, ".cil$db id lists"));
                         }
-                        let n = r.c16().ok_or(bad(r.p, ".cil$db id lists"))?;
+                        let n = reader
+                            .compressed_u16()
+                            .ok_or(bad(reader.position, ".cil$db id lists"))?;
                         for _ in 0..n {
-                            r.id().ok_or(bad(r.p, ".cil$db id lists"))?;
+                            reader
+                                .id()
+                                .ok_or(bad(reader.position, ".cil$db id lists"))?;
                         }
                     }
                 }

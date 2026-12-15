@@ -2,31 +2,31 @@ use super::*;
 
 #[test]
 fn readers() {
-    let mut r = Reader::new(
+    let mut reader = Reader::new(
         &[
             0x2d, 0x1f, 0xaf, 0x97, 0x01, 0x00, 0x74, 0x80, 0x05, 0x10, 0, 0, 0x80, 0xff, 0xff,
         ],
         0,
     );
-    assert_eq!(r.id(), Some(0x1f2d));
-    assert_eq!(r.id(), Some(0x97af));
-    assert_eq!(r.c32(), Some(0x74));
-    assert_eq!(r.c32(), Some(0x1005));
-    assert_eq!(r.c16(), Some(0xffff));
-    assert_eq!(r.u8(), None);
+    assert_eq!(reader.id(), Some(0x1f2d));
+    assert_eq!(reader.id(), Some(0x97af));
+    assert_eq!(reader.compressed_u32(), Some(0x74));
+    assert_eq!(reader.compressed_u32(), Some(0x1005));
+    assert_eq!(reader.compressed_u16(), Some(0xffff));
+    assert_eq!(reader.u8(), None);
     // LEB128: a type descriptor's type (0x1000, 0x1FD2, 0x74).
-    let mut r = Reader::new(
+    let mut reader = Reader::new(
         &[0x80, 0x20, 0xD2, 0x3F, 0x74, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F],
         0,
     );
-    assert_eq!(r.leb(), Some(0x1000));
-    assert_eq!(r.leb(), Some(0x1FD2));
-    assert_eq!(r.leb(), Some(0x74));
+    assert_eq!(reader.uleb128(), Some(0x1000));
+    assert_eq!(reader.uleb128(), Some(0x1FD2));
+    assert_eq!(reader.uleb128(), Some(0x74));
     // (More than 32 bits.)
-    assert_eq!(r.leb(), None);
-    let mut r = Reader::new(&[3, b'a', b'b', b'c', 0x80, 0x05, 0x00, b'x'], 0);
-    assert_eq!(r.lstr(), Some(&b"abc"[..]));
-    assert_eq!(r.lstr(), None);
+    assert_eq!(reader.uleb128(), None);
+    let mut reader = Reader::new(&[3, b'a', b'b', b'c', 0x80, 0x05, 0x00, b'x'], 0);
+    assert_eq!(reader.counted_string(), Some(&b"abc"[..]));
+    assert_eq!(reader.counted_string(), None);
 }
 
 #[test]
@@ -63,8 +63,8 @@ fn section_at_the_end_of_the_address_space() {
 /// A `.cil$gl` of a header and the records given, and the directives.
 fn table(records: &[&[u8]]) -> Vec<u8> {
     let mut g = alloc::vec![0u8; 30];
-    for r in records {
-        g.extend_from_slice(r);
+    for record in records {
+        g.extend_from_slice(record);
     }
     g.extend_from_slice(&[0x0A, 0, 0, 1, 0x04, b'k', b'.', b'l', b'i', b'b', 0]);
     g

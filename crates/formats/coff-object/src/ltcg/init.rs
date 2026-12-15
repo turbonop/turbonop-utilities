@@ -167,12 +167,12 @@ impl<'data> Initializers<'data> {
         if d.is_empty() {
             return Ok(out);
         }
-        let mut r = Reader::new(d, 0);
+        let mut reader = Reader::new(d, 0);
         loop {
-            let at = r.p;
-            match r.u8() {
-                Some(tag::SECTION_END) if r.p == d.len() => return Ok(out),
-                Some(tag::START) => match initializer(&mut r, at) {
+            let at = reader.position;
+            match reader.u8() {
+                Some(tag::SECTION_END) if reader.position == d.len() => return Ok(out),
+                Some(tag::START) => match initializer(&mut reader, at) {
                     Some(i) => out.list.push(i),
                     None => {
                         out.walked = Err(at);
@@ -194,45 +194,45 @@ impl<'data> Initializers<'data> {
 }
 
 /// An initializer, from past its tag (at `offset`).
-fn initializer<'d>(r: &mut Reader<'d>, offset: usize) -> Option<Initializer<'d>> {
-    let id = r.id()?;
+fn initializer<'d>(reader: &mut Reader<'d>, offset: usize) -> Option<Initializer<'d>> {
+    let id = reader.id()?;
     // (Zero where seen.)
-    let _unknown = r.c32()?;
+    let _unknown = reader.compressed_u32()?;
     let mut items = Vec::new();
     loop {
-        let item = match r.u8()? {
+        let item = match reader.u8()? {
             tag::END => {
                 return Some(Initializer {
                     offset,
-                    end: r.p,
+                    end: reader.position,
                     id,
                     items,
                 });
             }
             tag::VALUE => {
-                let kind = r.u8()?;
-                let size = r.c32()?;
+                let kind = reader.u8()?;
+                let size = reader.compressed_u32()?;
                 if kind == value_kind::FLOAT {
                     InitItem::Float {
                         size,
-                        bytes: r.take(size as usize)?,
+                        bytes: reader.take(size as usize)?,
                     }
                 } else {
                     // (A byte-sized value is its byte, whatever it is.)
-                    let first = *r.d.get(r.p)?;
+                    let first = *reader.data.get(reader.position)?;
                     let raw = if size == 1 || first != COMPRESSED_32 {
-                        r.take(1)?
+                        reader.take(1)?
                     } else {
-                        r.p += 1;
-                        r.take(size as usize)?
+                        reader.position += 1;
+                        reader.take(size as usize)?
                     };
                     InitItem::Integer { kind, size, raw }
                 }
             }
             t @ (tag::ADDRESS | tag::IMAGE_RELATIVE) => {
-                let target = r.id()?;
-                let addend = r.c32()?;
-                let size = r.c32()?;
+                let target = reader.id()?;
+                let addend = reader.compressed_u32()?;
+                let size = reader.compressed_u32()?;
                 if t == tag::ADDRESS {
                     InitItem::Address {
                         target,
@@ -248,10 +248,10 @@ fn initializer<'d>(r: &mut Reader<'d>, offset: usize) -> Option<Initializer<'d>>
                 }
             }
             tag::BYTES => {
-                let n = r.c16()?;
-                InitItem::Bytes(r.take(n.into())?)
+                let n = reader.compressed_u16()?;
+                InitItem::Bytes(reader.take(n.into())?)
             }
-            tag::ZEROS => InitItem::Zeros(r.c32()?),
+            tag::ZEROS => InitItem::Zeros(reader.compressed_u32()?),
             _ => return None,
         };
         items.push(item);

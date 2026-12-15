@@ -54,9 +54,9 @@ use super::{Parsed, Pending, Synth, alias_default};
 use turbonop_coff_object::{Object, Style};
 
 /// An archive member's header.
-const ARCHIVE_HEADER: u64 = 60;
+const ARCHIVE_HEADER: u64 = turbonop_archive::HEADER_SIZE;
 /// A COFF file header.
-const FILE_HEADER: u64 = 20;
+const FILE_HEADER: u64 = size_of::<turbonop_coff::raw::FileHeader>() as u64;
 /// The length of an anchor's name (`__turbonop$anchor$` and 32 hex
 /// digits; see `anchor_name`).
 pub(super) const ANCHOR: u64 = 18 + 32;

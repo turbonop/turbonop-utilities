@@ -9,11 +9,7 @@ use turbonop_pe_image::imports::{DelayLoadDescriptor, ImportDescriptor};
 use turbonop_pe_image::magic;
 use turbonop_pe_image::raw::{DataDirectory, DebugDirectory, OptionalHeader32, OptionalHeader64};
 
-/// `e_lfanew`'s offset in the image: the PE header's offset is there.
-pub const PE_OFFSET_AT: usize = 0x3C;
-
-/// What starts the PE header, before the file header.
-pub const PE_SIGNATURE: [u8; 4] = *b"PE\0\0";
+pub use turbonop_coff::{NEW_HEADER_OFFSET_FIELD, PE_SIGNATURE};
 
 /// How many data directories an image has.
 pub const DIRECTORIES: usize = 16;
@@ -90,7 +86,7 @@ impl ImageHeaders {
     /// Those of the image `bytes` start with, if its file header and the
     /// start of its optional header are there.
     pub fn of(bytes: &[u8]) -> Option<ImageHeaders> {
-        let pe = u32_at(bytes, PE_OFFSET_AT)? as usize;
+        let pe = u32_at(bytes, NEW_HEADER_OFFSET_FIELD)? as usize;
         let file = pe.checked_add(PE_SIGNATURE.len())?;
         let at = |field: usize| u16_at(bytes, file.checked_add(field)?);
         let optional = file.checked_add(size_of::<FileHeader>())?;
@@ -211,7 +207,7 @@ mod tests {
     #[test]
     fn broken_headers_are_not_read() {
         let mut image = vec![0u8; 0x400];
-        image[PE_OFFSET_AT..][..4].copy_from_slice(&0x80u32.to_le_bytes());
+        image[NEW_HEADER_OFFSET_FIELD..][..4].copy_from_slice(&0x80u32.to_le_bytes());
         image[0x86..0x88].copy_from_slice(&2u16.to_le_bytes());
         image[0x94..0x96].copy_from_slice(&240u16.to_le_bytes());
         image[0x98..0x9A].copy_from_slice(&magic::PE32_PLUS.to_le_bytes());
@@ -235,7 +231,7 @@ mod tests {
         for len in [0, 0x3C, 0x40, 0x80, 0x99] {
             assert_eq!(ImageHeaders::of(&image[..len]), None, "{len}");
         }
-        image[PE_OFFSET_AT..][..4].fill(0xFF);
+        image[NEW_HEADER_OFFSET_FIELD..][..4].fill(0xFF);
         assert_eq!(ImageHeaders::of(&image), None);
     }
 }

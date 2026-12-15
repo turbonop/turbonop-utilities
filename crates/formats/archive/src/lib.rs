@@ -107,7 +107,7 @@ pub const THIN_MAGIC: &[u8; 8] = b"!<thin>\n";
 /// The size of a member header.
 pub const HEADER_SIZE: u64 = HEADER_LEN as u64;
 /// The size of a member header, as a length.
-const HEADER_LEN: usize = header::TERMINATOR.end;
+pub const HEADER_LEN: usize = header::TERMINATOR.end;
 
 /// Where each field of a member header is. Each holds text, left-aligned
 /// and padded with spaces.
@@ -134,7 +134,7 @@ pub mod header {
     pub const MAX_SIZE: u64 = 9_999_999_999;
 
     /// The length of a field.
-    pub(crate) const fn len(field: Range<usize>) -> usize {
+    pub const fn len(field: Range<usize>) -> usize {
         field.end - field.start
     }
 }

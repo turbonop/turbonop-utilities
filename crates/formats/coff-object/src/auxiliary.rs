@@ -75,25 +75,25 @@ const SECTION_LINE_NUMBERS: usize = offset_of!(SectionAuxiliary, number_of_linen
 /// A section definition's `CheckSum`.
 const SECTION_CHECKSUM: usize = offset_of!(SectionAuxiliary, checksum);
 /// A section definition's `Number` (its low half, in big-obj).
-const SECTION_NUMBER: usize = offset_of!(SectionAuxiliary, number);
+pub(crate) const SECTION_NUMBER: usize = offset_of!(SectionAuxiliary, number);
 /// A section definition's `Selection`.
-const SECTION_SELECTION: usize = offset_of!(SectionAuxiliary, selection);
+pub(crate) const SECTION_SELECTION: usize = offset_of!(SectionAuxiliary, selection);
 /// A section definition's `bReserved`.
 const SECTION_RESERVED: usize = offset_of!(SectionAuxiliary, reserved);
 /// A big-obj section definition's `HighNumber`; a regular one's unused
 /// bytes.
-const SECTION_HIGH_NUMBER: usize = offset_of!(SectionAuxiliary, high_number);
+pub(crate) const SECTION_HIGH_NUMBER: usize = offset_of!(SectionAuxiliary, high_number);
 /// A big-obj section definition's unused bytes after `HighNumber`.
 const SECTION_BIGOBJ_UNUSED: usize = offset_of!(SectionAuxiliary, unused);
 /// How far `HighNumber` shifts the section number.
-const SECTION_HIGH_NUMBER_SHIFT: u32 = 16;
+pub(crate) const SECTION_HIGH_NUMBER_SHIFT: u32 = 16;
 
 /// A weak external's `TagIndex`.
-const WEAK_TAG_INDEX: usize = offset_of!(WeakAuxiliary, tag_index);
+pub(crate) const WEAK_TAG_INDEX: usize = offset_of!(WeakAuxiliary, tag_index);
 /// A weak external's `Characteristics`.
-const WEAK_CHARACTERISTICS: usize = offset_of!(WeakAuxiliary, characteristics);
+pub(crate) const WEAK_CHARACTERISTICS: usize = offset_of!(WeakAuxiliary, characteristics);
 /// Where a weak external's fields end: the bytes after are unused.
-const WEAK_FIELDS_END: usize = offset_of!(WeakAuxiliary, unused);
+pub(crate) const WEAK_FIELDS_END: usize = offset_of!(WeakAuxiliary, unused);
 
 /// Whether `bytes` is all zero.
 fn zero(bytes: &[u8]) -> bool {

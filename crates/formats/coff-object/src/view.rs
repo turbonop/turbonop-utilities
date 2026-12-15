@@ -17,6 +17,10 @@ use turbonop_object::{
     WeakSearch,
 };
 
+use crate::auxiliary::{
+    SECTION_HIGH_NUMBER, SECTION_HIGH_NUMBER_SHIFT, SECTION_NUMBER, SECTION_SELECTION,
+    WEAK_CHARACTERISTICS, WEAK_FIELDS_END, WEAK_TAG_INDEX,
+};
 use crate::{Aux, Object, ObjectFile, SectionData, SectionNumber};
 
 impl<'data> ObjectView<'data> for ObjectFile<'data> {
@@ -166,7 +170,7 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
                     let tag = indices.get(w.tag.index()).map_or(usize::MAX, |&i| index(i));
                     Some(weak_external(tag, w.search))
                 }
-                Aux::Raw(records) if records.len() >= 8 => {
+                Aux::Raw(records) if records.len() >= WEAK_FIELDS_END => {
                     let u32_at = |offset: usize| {
                         u32::from_le_bytes([
                             records[offset],
@@ -175,7 +179,10 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
                             records[offset + 3],
                         ])
                     };
-                    Some(weak_external(index(u32_at(0)), u32_at(4)))
+                    Some(weak_external(
+                        index(u32_at(WEAK_TAG_INDEX)),
+                        u32_at(WEAK_CHARACTERISTICS),
+                    ))
                 }
                 _ => None,
             };
@@ -273,10 +280,13 @@ fn definition(symbol: &crate::Symbol<'_>, format: crate::Format) -> Option<(Comd
                 u32::from(u16::from_le_bytes([records[offset], records[offset + 1]]))
             };
             let high = match format {
-                crate::Format::BigObj => u16_at(16) << 16,
+                crate::Format::BigObj => u16_at(SECTION_HIGH_NUMBER) << SECTION_HIGH_NUMBER_SHIFT,
                 crate::Format::Regular => 0,
             };
-            Some((ComdatSelection(records[14]), u16_at(12) | high))
+            Some((
+                ComdatSelection(records[SECTION_SELECTION]),
+                u16_at(SECTION_NUMBER) | high,
+            ))
         }
         _ => None,
     }

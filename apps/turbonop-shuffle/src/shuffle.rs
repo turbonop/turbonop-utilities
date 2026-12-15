@@ -61,15 +61,32 @@ pub fn orders(fm: &FunctionModule<'_>, seed: u64) -> Result<Vec<Vec<usize>>, Str
     if seed == 0 {
         return Ok(fm.identity());
     }
+    orders_and_units(fm, seed).map(|(orders, _)| orders)
+}
+
+/// [`orders`] for a seed other than 0, and each function's
+/// [`movable_units`](function::movable_units): with fewer than 2, its
+/// order can't change.
+pub fn orders_and_units(
+    fm: &FunctionModule<'_>,
+    seed: u64,
+) -> Result<(Vec<Vec<usize>>, Vec<usize>), String> {
     let placements = fm.placements().map_err(|e| e.to_string())?;
     let keys = function_keys(fm);
-    Ok(fm
+    let orders = fm
         .functions
         .iter()
         .zip(&placements)
         .zip(&keys)
         .map(|((f, p), &key)| shuffle_placed(f, p, function_seed(seed, key)))
-        .collect())
+        .collect();
+    let units = fm
+        .functions
+        .iter()
+        .zip(&placements)
+        .map(|(f, p)| function::movable_units(f, p))
+        .collect();
+    Ok((orders, units))
 }
 
 /// A function's own seed: `seed` and the function's `key` mixed. A

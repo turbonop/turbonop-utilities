@@ -1270,6 +1270,7 @@ pub(crate) fn image_raise(data: &[u8], _: &crate::Scratch) {
         contributions,
         modules: vec![std::borrow::Cow::Borrowed(&b"fuzz.obj"[..])],
         symbols: Vec::new(),
+        lines: Vec::new(),
         machine: 0,
     };
     let Ok(module) = turbonop_raise::pe::raise(data, &debug) else {

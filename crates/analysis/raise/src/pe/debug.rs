@@ -8,7 +8,8 @@ use turbonop_pdb::Pdb;
 use turbonop_pdb::fixup::Fixup;
 
 /// What raising an image reads from its PDB: the FIXUP stream, the
-/// section contributions, the modules' names, and the symbols.
+/// section contributions, the modules' names, the symbols, and the code
+/// the modules' lines cover.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Debug<'a> {
     /// The FIXUP stream's records, in the stream's order; `None` if the
@@ -24,6 +25,10 @@ pub struct Debug<'a> {
     pub symbols: Vec<DebugSymbol<'a>>,
     /// The PDB's machine (the DBI's).
     pub machine: u16,
+    /// The code each module's lines subsections (`DEBUG_S_LINES`) cover:
+    /// (section from 1, offset, size). An assembler's covers its whole
+    /// section, which may hold more than one procedure.
+    pub lines: Vec<(u16, u32, u32)>,
 }
 
 /// One section contribution: an object's section, as the linker placed it.
@@ -66,6 +71,8 @@ pub enum DebugSymbolKind {
     Procedure {
         /// Global, not local.
         global: bool,
+        /// Its code's length.
+        len: u32,
     },
     /// Data (`S_GDATA32`, `S_LDATA32`, and their thread-local forms).
     Data {
@@ -137,18 +144,33 @@ impl<'a> Debug<'a> {
                 symbols.push(s);
             }
         }
-        // Each module's procedures and data, in parallel.
+        // Each module's procedures and data, and the code its lines
+        // cover, in parallel.
         let per_module = turbonop_par::map_balanced(dbi.modules(), 2, |m| {
             let Ok(Some(stream)) = pdb.module_stream(m) else {
-                return Vec::new();
+                return (Vec::new(), Vec::new());
             };
-            stream
+            let symbols = stream
                 .symbols()
                 .filter_map(|r| addressed(r.parse().ok()?, |name| Cow::Owned(name.to_vec())))
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            // (A lines subsection's header: offset, section, flags, size.)
+            let lines = stream
+                .subsections()
+                .filter(|&(kind, _)| kind == DEBUG_S_LINES)
+                .filter_map(|(_, data)| {
+                    let offset = u32::from_le_bytes(data.get(0..4)?.try_into().ok()?);
+                    let section = u16::from_le_bytes(data.get(4..6)?.try_into().ok()?);
+                    let size = u32::from_le_bytes(data.get(8..12)?.try_into().ok()?);
+                    Some((section, offset, size))
+                })
+                .collect::<Vec<_>>();
+            (symbols, lines)
         });
-        for s in per_module {
+        let mut lines = Vec::new();
+        for (s, l) in per_module {
             symbols.extend(s);
+            lines.extend(l);
         }
         Ok(Debug {
             fixups,
@@ -156,9 +178,13 @@ impl<'a> Debug<'a> {
             modules,
             symbols,
             machine: dbi.machine(),
+            lines,
         })
     }
 }
+
+/// A module's lines subsection's kind.
+const DEBUG_S_LINES: u32 = 0xF2;
 
 /// `symbol`, if it is a procedure or data with an address.
 fn addressed<'a, 'r>(
@@ -168,11 +194,17 @@ fn addressed<'a, 'r>(
     let (kind, section, offset, n) = match symbol {
         Symbol::Procedure {
             global,
+            len,
             offset,
             segment,
             name,
             ..
-        } => (DebugSymbolKind::Procedure { global }, segment, offset, name),
+        } => (
+            DebugSymbolKind::Procedure { global, len },
+            segment,
+            offset,
+            name,
+        ),
         Symbol::Data {
             global,
             thread,

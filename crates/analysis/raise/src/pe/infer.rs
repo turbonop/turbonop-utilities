@@ -97,6 +97,9 @@ pub enum Source {
     ImageBaseOperand,
     /// A switch table's entry.
     SwitchTable,
+    /// A jump table's entry: a case's distance from the table, LLVM's
+    /// (found from the code that reads it, bounded).
+    JumpTable,
     /// A `.pdata` entry's field.
     RuntimeFunction,
     /// Unwind information's field: a chained entry, a handler.
@@ -129,6 +132,7 @@ impl Source {
             Source::Operand => "PC-relative operand",
             Source::ImageBaseOperand => "image-base operand",
             Source::SwitchTable => "switch table",
+            Source::JumpTable => "jump table",
             Source::RuntimeFunction => ".pdata",
             Source::Unwind => "unwind information",
             Source::ExceptionTable => "EH table",
@@ -153,6 +157,18 @@ pub struct Inferred {
     pub source: Source,
 }
 
+/// A jump table found from the code that reads it: the jump, the table,
+/// and how many entries it has (each a [`Source::JumpTable`] record).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct JumpTable {
+    /// The indirect jump's RVA.
+    pub jump: u32,
+    /// The table's RVA.
+    pub table: u32,
+    /// Its entries, 4 bytes each.
+    pub entries: u32,
+}
+
 /// What [`infer`] gives: the tier, what the raise reads in place of a PDB
 /// (tier B's own, without its FIXUP stream; tier C's made from the image),
 /// and the inferred references.
@@ -173,8 +189,12 @@ pub struct Inference<'data> {
     /// their pieces stay data.
     pub short_branches: u32,
     /// Handlers' tables that didn't read (their functions' unwind
-    /// information names a handler whose data couldn't be followed).
+    /// information names a handler whose data couldn't be followed: one not
+    /// known here, or tables that didn't decode).
     pub unread_tables: u32,
+    /// The jump tables found, each entry a record, by the jump's RVA
+    /// (sorted): their jumps' targets are known.
+    pub jump_tables: Vec<JumpTable>,
     /// The RVAs (sorted) of code pieces kept as data whatever they hold:
     /// pieces that layer 3 couldn't raise to functions
     /// ([`raise_for_moving`](super::raise_for_moving)). Empty from
@@ -250,6 +270,7 @@ pub fn infer<'data>(
                     !rva.is_some_and(|rva| start <= rva && rva < end)
                 });
             }
+            split_code(&file, &image, machine, &mut d);
             (Tier::B, d)
         }
         None => (Tier::C, made(&file, &image, machine)),
@@ -296,7 +317,7 @@ pub fn infer<'data>(
     cx.imports(&mut found);
     cx.guard_tables(&mut found);
     cx.rtti(&mut found);
-    let (code, spans, short_branches) = cx.code();
+    let (code, spans, short_branches, mut jump_tables) = cx.code();
     // (An operand naming the inside of a table lowering sorts is data
     // decoded as code: dropped, so that its piece is kept as data.)
     let sorted = cx.sorted_tables();
@@ -329,6 +350,16 @@ pub fn infer<'data>(
         }
         inferred.push(i);
     }
+    // A jump table some of whose entries gave way to another record isn't
+    // known whole: its jump's targets aren't known.
+    jump_tables.retain(|t| {
+        (0..t.entries).all(|e| {
+            let site = t.table + 4 * e;
+            inferred
+                .binary_search_by_key(&site, |i| i.record.site)
+                .is_ok_and(|k| inferred[k].source == Source::JumpTable)
+        })
+    });
     // ARM64's range-extension thunks: where the image's code has the
     // rooms its linker leaves for them, found as tier A finds them, a
     // branch through a thunk names the thunk's target, and the rooms'
@@ -356,6 +387,7 @@ pub fn infer<'data>(
         dropped,
         short_branches,
         unread_tables,
+        jump_tables,
         as_data: Vec::new(),
     })
 }
@@ -487,21 +519,21 @@ fn alignment_at(rva: u32) -> u32 {
     (log + 1) << 20
 }
 
-/// Tier C's stand-in for a PDB: the pieces made from the image, one
-/// module, and the exports' names as publics.
-#[allow(clippy::too_many_lines)]
-fn made<'data>(
-    file: &ImageFile<'data>,
-    image: &model::Image<'data>,
+/// The functions `.pdata` gives (x64 and ARM64; x86 has none): each one's
+/// end by its start, a part of a function (x64's chained unwind
+/// information, ARM64's packed unwind data for a fragment, or unwind data
+/// with no prolog) that abuts the function before it counted in that
+/// function.
+fn pdata_functions(
+    file: &ImageFile<'_>,
+    image: &model::Image<'_>,
     machine: Machine,
-) -> Debug<'data> {
+) -> BTreeMap<u32, u32> {
     let dir = |index: usize| image.directories.get(index).copied().unwrap_or_default();
-    let base = image.headers.image_base;
     let read32 = |rva: u32| -> Option<u32> {
         let b = file.bytes_at_rva(Rva(rva), 4).ok()?;
         Some(u32::from_le_bytes(b.try_into().ok()?))
     };
-    // Functions' starts and, from `.pdata`, ends.
     let mut ends: BTreeMap<u32, u32> = BTreeMap::new();
     let exception = dir(directory::EXCEPTION);
     let stride = if machine == Machine::ARM64 { 8 } else { 12 };
@@ -553,47 +585,194 @@ fn made<'data>(
             }
         }
     }
-    let mut starts: BTreeSet<u32> = ends.keys().copied().collect();
-    // What the functions `.pdata` gives call: functions too (a leaf
-    // function has no `.pdata` entry).
-    let functions: Vec<(u32, u32)> = ends.iter().map(|(&b, &e)| (b, e)).collect();
-    let calls = turbonop_par::map_balanced(&functions, 64, |&(begin, end)| {
-        let Ok(bytes) = file.bytes_at_rva(Rva(begin), end - begin) else {
-            return Vec::new();
+    ends
+}
+
+/// The pieces that the code `bytes` (the code section's held bytes, at
+/// `va`) from `from` to `to` is cut into at `starts` (sorted; those
+/// outside are ignored): each from its start up to the next, or to its
+/// `.pdata` end (`ends`) where only the code's fill (`0xCC`; ARM64's 0,
+/// after its range-extension thunks) follows it. As `(start, end)`.
+fn cut_code(
+    bytes: &[u8],
+    va: u32,
+    (from, to): (u32, u32),
+    starts: &BTreeSet<u32>,
+    ends: &BTreeMap<u32, u32>,
+    machine: Machine,
+) -> Vec<(u32, u32)> {
+    let fill = if machine == Machine::ARM64 { 0 } else { 0xCC };
+    let mut here: Vec<u32> = starts.range(from..to).copied().collect();
+    if here.first() != Some(&from) {
+        here.insert(0, from);
+    }
+    let at = |rva: u32| (rva - va) as usize;
+    let mut out = Vec::with_capacity(here.len());
+    for (i, &start) in here.iter().enumerate() {
+        let next = here.get(i + 1).copied().unwrap_or(to);
+        // (Up to its `.pdata` end, where only fill follows, or ARM64's
+        // room for range-extension thunks: thunks, then zeros.)
+        let after = |e: u32| {
+            let Some(bytes) = bytes.get(at(e)..at(next)) else {
+                return false;
+            };
+            let thunks = if machine == Machine::ARM64 {
+                bytes
+                    .as_chunks::<{ super::thunks::THUNK as usize }>()
+                    .0
+                    .iter()
+                    .enumerate()
+                    .take_while(|&(i, slot)| {
+                        let at = e.saturating_add(
+                            super::thunks::THUNK.saturating_mul(u32::try_from(i).unwrap_or(0)),
+                        );
+                        super::thunks::thunk_target(at, slot).is_some()
+                    })
+                    .count()
+            } else {
+                0
+            };
+            bytes[thunks * super::thunks::THUNK as usize..]
+                .iter()
+                .all(|&b| b == fill)
         };
-        calls_from(bytes, begin, machine)
-    });
-    let code_range = |rva: u32| {
-        image.sections.iter().any(|s| {
-            s.characteristics & scn::MEM_EXECUTE != 0
-                && s.virtual_address <= rva
-                && rva < s.virtual_address + s.extent()
-        })
-    };
-    for list in calls {
-        for c in list {
-            // (Not into a function `.pdata` gives, but its start.)
-            let inside = ends
-                .range(..=c)
-                .next_back()
-                .is_some_and(|(&b, &e)| b < c && c < e);
-            if !inside && code_range(c) {
-                starts.insert(c);
+        let end = match ends.get(&start) {
+            Some(&e) if e > start && e < next && after(e) => e,
+            _ => next,
+        };
+        out.push((start, end));
+    }
+    out
+}
+
+/// Tier B's pieces of code cut as finely as tier C's, and at the PDB's
+/// functions too: a linker may list a run of one object's sections of code
+/// as one contribution (link.exe does), and a piece is pinned whole, so a
+/// word that pins one function in tier C would pin the whole run in tier B.
+/// Each contribution of code is cut where a function starts inside it: a
+/// function `.pdata` gives, one the format lists ([`listed_functions`]),
+/// and the PDB's procedures and publics marked as functions; each piece up
+/// to its `.pdata` end where only fill follows ([`cut_code`]), as tier C
+/// cuts (docs/raising-images.md, *Tier B from tier C*). (Tier C's cuts at
+/// the targets of direct calls aren't taken: the PDB names those
+/// functions.)
+fn split_code(file: &ImageFile<'_>, image: &model::Image<'_>, machine: Machine, d: &mut Debug<'_>) {
+    let mut ends = pdata_functions(file, image, machine);
+    let mut starts: BTreeSet<u32> = ends.keys().copied().collect();
+    starts.extend(listed_functions(file, image));
+    // (Each procedure's code: no cut inside it, where the PDB says it's
+    // one function's, but at its start; nor inside the code a module's
+    // lines subsection covers.)
+    let mut procedures = Vec::new();
+    for s in &d.symbols {
+        let function = match s.kind {
+            DebugSymbolKind::Procedure { len, .. } => {
+                if let Some(rva) = symbol_rva(image, s) {
+                    procedures.push((rva, rva.saturating_add(len)));
+                }
+                true
             }
+            DebugSymbolKind::Public { flags } => flags & 2 != 0,
+            DebugSymbolKind::Data { .. } => false,
+        };
+        if function && let Some(rva) = symbol_rva(image, s) {
+            starts.insert(rva);
         }
     }
+    // (And each lines subsection's code: the PDB's rewrite keeps it one
+    // function's, its first piece first.)
+    for &(section, offset, size) in &d.lines {
+        if let Some(s) = usize::from(section)
+            .checked_sub(1)
+            .and_then(|k| image.sections.get(k))
+        {
+            let rva = s.virtual_address.wrapping_add(offset);
+            procedures.push((rva, rva.saturating_add(size)));
+        }
+    }
+    procedures.sort_unstable();
+    // (The spans merged: a start inside one isn't a cut.)
+    let mut spans: Vec<(u32, u32)> = Vec::with_capacity(procedures.len());
+    for (from, to) in procedures {
+        match spans.last_mut() {
+            Some(last) if from < last.1 => last.1 = last.1.max(to),
+            _ => spans.push((from, to)),
+        }
+    }
+    let inside = |rva: u32| {
+        let k = spans.partition_point(|s| s.0 <= rva);
+        k.checked_sub(1)
+            .is_some_and(|k| spans[k].0 != rva && rva < spans[k].1)
+    };
+    starts.retain(|&rva| !inside(rva));
+    // (Nor a piece's end before the fill after it, where the procedure
+    // goes on.)
+    ends.retain(|_, &mut end| !inside(end));
+    let mut out = Vec::with_capacity(d.contributions.len() + starts.len());
+    for c in &d.contributions {
+        let section = usize::from(c.section)
+            .checked_sub(1)
+            .and_then(|k| image.sections.get(k));
+        let Some(section) = section
+            .filter(|s| s.characteristics & (scn::CNT_CODE | scn::MEM_EXECUTE) != 0 && c.size != 0)
+        else {
+            out.push(*c);
+            continue;
+        };
+        let va = section.virtual_address;
+        let from = va.wrapping_add(c.offset);
+        let to = from.saturating_add(c.size);
+        if starts
+            .range(from.saturating_add(1)..to.max(from.saturating_add(1)))
+            .next()
+            .is_none()
+        {
+            out.push(*c);
+            continue;
+        }
+        let mut pieces = cut_code(&section.data, va, (from, to), &starts, &ends, machine);
+        // (What leads up to the first function, as an assembler's alignment
+        // before its procedure, stays with it: the PDB's lines for the
+        // contribution start where it does.)
+        if !starts.contains(&from) && pieces.len() >= 2 {
+            let second = pieces.remove(1);
+            pieces[0].1 = second.1;
+        }
+        for (k, (start, end)) in pieces.into_iter().enumerate() {
+            out.push(Contribution {
+                offset: start - va,
+                size: end - start,
+                // (The first keeps the contribution's alignment; the others
+                // take what their places bear out, as tier C's.)
+                characteristics: if k == 0 {
+                    c.characteristics
+                } else {
+                    c.characteristics & !0x00F0_0000 | alignment_at(start)
+                },
+                ..*c
+            });
+        }
+    }
+    d.contributions = out;
+}
+
+/// The functions the image's format lists: the entry point, the exports
+/// (those with an RVA), the guard CF table's functions, and x86's SafeSEH
+/// handlers.
+fn listed_functions(file: &ImageFile<'_>, image: &model::Image<'_>) -> BTreeSet<u32> {
+    let base = image.headers.image_base;
+    let read32 = |rva: u32| -> Option<u32> {
+        let b = file.bytes_at_rva(Rva(rva), 4).ok()?;
+        Some(u32::from_le_bytes(b.try_into().ok()?))
+    };
+    let mut starts = BTreeSet::new();
     if image.headers.address_of_entry_point != 0 {
         starts.insert(image.headers.address_of_entry_point);
     }
-    let mut symbols = Vec::new();
-    let mut exported: Vec<(u32, &'data [u8])> = Vec::new();
     if let Some(exports) = file.exports() {
         for e in exports.iter() {
             if let turbonop_pe_image::exports::ExportTarget::Rva(rva) = e.target {
                 starts.insert(rva.get());
-                if let Some(name) = e.name {
-                    exported.push((rva.get(), name));
-                }
             }
         }
     }
@@ -624,6 +803,63 @@ fn made<'data>(
                     break;
                 };
                 starts.insert(rva);
+            }
+        }
+    }
+    starts
+}
+
+/// Tier C's stand-in for a PDB: the pieces made from the image, one
+/// module, and the exports' names as publics.
+#[allow(clippy::too_many_lines)]
+fn made<'data>(
+    file: &ImageFile<'data>,
+    image: &model::Image<'data>,
+    machine: Machine,
+) -> Debug<'data> {
+    let dir = |index: usize| image.directories.get(index).copied().unwrap_or_default();
+    let base = image.headers.image_base;
+    // Functions' starts and, from `.pdata`, ends.
+    let ends = pdata_functions(file, image, machine);
+    let exception = dir(directory::EXCEPTION);
+    let mut starts: BTreeSet<u32> = ends.keys().copied().collect();
+    // What the functions `.pdata` gives call: functions too (a leaf
+    // function has no `.pdata` entry).
+    let functions: Vec<(u32, u32)> = ends.iter().map(|(&b, &e)| (b, e)).collect();
+    let calls = turbonop_par::map_balanced(&functions, 64, |&(begin, end)| {
+        let Ok(bytes) = file.bytes_at_rva(Rva(begin), end - begin) else {
+            return Vec::new();
+        };
+        calls_from(bytes, begin, machine)
+    });
+    let code_range = |rva: u32| {
+        image.sections.iter().any(|s| {
+            s.characteristics & scn::MEM_EXECUTE != 0
+                && s.virtual_address <= rva
+                && rva < s.virtual_address + s.extent()
+        })
+    };
+    for list in calls {
+        for c in list {
+            // (Not into a function `.pdata` gives, but its start.)
+            let inside = ends
+                .range(..=c)
+                .next_back()
+                .is_some_and(|(&b, &e)| b < c && c < e);
+            if !inside && code_range(c) {
+                starts.insert(c);
+            }
+        }
+    }
+    starts.extend(listed_functions(file, image));
+    let mut symbols = Vec::new();
+    let mut exported: Vec<(u32, &'data [u8])> = Vec::new();
+    if let Some(exports) = file.exports() {
+        for e in exports.iter() {
+            if let turbonop_pe_image::exports::ExportTarget::Rva(rva) = e.target
+                && let Some(name) = e.name
+            {
+                exported.push((rva.get(), name));
             }
         }
     }
@@ -685,42 +921,9 @@ fn made<'data>(
         }
         let code = s.characteristics & (scn::CNT_CODE | scn::MEM_EXECUTE) != 0;
         if code {
-            let fill = if machine == Machine::ARM64 { 0 } else { 0xCC };
             // (A section at the top of the address space ends there.)
             let top = va.saturating_add(held);
-            let mut here: Vec<u32> = starts.range(va..top).copied().collect();
-            if here.first() != Some(&va) {
-                here.insert(0, va);
-            }
-            for (i, &start) in here.iter().enumerate() {
-                let next = here.get(i + 1).copied().unwrap_or(top);
-                // (Up to its `.pdata` end, where only fill follows, or
-                // ARM64's room for range-extension thunks: thunks, then
-                // zeros.)
-                let after = |e: u32| {
-                    let bytes = &s.data[(e - va) as usize..(next - va) as usize];
-                    let thunks = if machine == Machine::ARM64 {
-                        bytes
-                            .as_chunks::<{ super::thunks::THUNK as usize }>()
-                            .0
-                            .iter()
-                            .enumerate()
-                            .take_while(|&(i, slot)| {
-                                let at = e + super::thunks::THUNK * u32::try_from(i).unwrap_or(0);
-                                super::thunks::thunk_target(at, slot).is_some()
-                            })
-                            .count()
-                    } else {
-                        0
-                    };
-                    bytes[thunks * super::thunks::THUNK as usize..]
-                        .iter()
-                        .all(|&b| b == fill)
-                };
-                let end = match ends.get(&start) {
-                    Some(&e) if e > start && e < next && after(e) => e,
-                    _ => next,
-                };
+            for (start, end) in cut_code(&s.data, va, (va, top), &starts, &ends, machine) {
                 contributions.push(Contribution {
                     section,
                     offset: start - va,
@@ -814,6 +1017,7 @@ fn made<'data>(
         modules: vec![Cow::Borrowed(b"* Image *")],
         symbols,
         machine: 0,
+        lines: Vec::new(),
     }
 }
 
@@ -1469,7 +1673,12 @@ impl Context<'_, '_> {
         let h = self.read32(field)?;
         self.rva_field(out, field, h, false, Source::Unwind);
         let data = field + 4;
-        let kind = self.names.get(&h).and_then(|n| handler(n))?;
+        // (A handler not known here: its data isn't followed, and may hold
+        // anything, RVAs unaligned among them.)
+        let Some(kind) = self.names.get(&h).and_then(|n| handler(n)) else {
+            *unread += 1;
+            return None;
+        };
         let ok = match kind {
             Handler::Plain => true,
             Handler::Scopes => self.scope_table(out, data),
@@ -1918,7 +2127,8 @@ impl Context<'_, '_> {
     /// The references decoded code holds, every code piece on every core:
     /// those found, the spans of code that are data, and the short
     /// branches leaving their pieces.
-    fn code(&self) -> (Vec<Inferred>, Vec<(u32, u32)>, u32) {
+    #[allow(clippy::type_complexity)]
+    fn code(&self) -> (Vec<Inferred>, Vec<(u32, u32)>, u32, Vec<JumpTable>) {
         let layout = self.layout;
         let pieces: Vec<usize> = (0..layout.pieces.len())
             .filter(|&k| {
@@ -1949,23 +2159,97 @@ impl Context<'_, '_> {
         };
         let swept = turbonop_par::map_balanced(&pieces, 16, |&k| {
             if self.machine == Machine::AMD64 {
-                self.sweep_x64(k)
+                let (mut f, s, n) = self.sweep_x64(k);
+                let (t, tables) = self.jump_tables_x64(k);
+                f.extend(t);
+                (f, s, n, tables)
             } else if self.machine == Machine::I386 {
-                self.sweep_x86(k, &labels)
+                let (f, s, n) = self.sweep_x86(k, &labels);
+                (f, s, n, Vec::new())
             } else {
-                self.sweep_arm64(k)
+                let (f, s, n) = self.sweep_arm64(k);
+                (f, s, n, Vec::new())
             }
         });
         let mut found = Vec::new();
         let mut spans = Vec::new();
         let mut short = 0;
-        for (f, s, n) in swept {
+        let mut tables = Vec::new();
+        for (f, s, n, t) in swept {
             found.extend(f);
             spans.extend(s);
             short += n;
+            tables.extend(t);
         }
         spans.sort_unstable();
-        (found, spans, short)
+        tables.sort_unstable();
+        (found, spans, short, tables)
+    }
+
+    /// LLVM's jump tables in x64 piece `k` (a function's code), whose
+    /// entries are each case's distance from the table, in data
+    /// ([`llvm_jump_tables`] finds their shapes), each entry naming an
+    /// instruction's start in the piece. Each entry is a `REL32` record to
+    /// its case (its addend the table's distance from the entry's end),
+    /// certain: the code says where the table is, how many entries it has,
+    /// and what each means. The records, and each table found: (the jump's
+    /// RVA, the table's RVA, its entries).
+    fn jump_tables_x64(&self, k: usize) -> (Vec<Inferred>, Vec<JumpTable>) {
+        let layout = self.layout;
+        let p = layout.pieces[k];
+        if !layout.is_code(&p) {
+            return (Vec::new(), Vec::new());
+        }
+        let bytes = layout.held(&p);
+        let Some((starts, shapes)) = llvm_jump_tables(bytes, p.rva) else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut out = Vec::new();
+        let mut tables = Vec::new();
+        for (jump, t, count) in shapes {
+            // The table: in data, each entry naming an instruction's start
+            // in this piece.
+            let Some((tk, _)) = layout.place(t) else {
+                continue;
+            };
+            if layout.is_code(&layout.pieces[tk]) {
+                continue;
+            }
+            let mut entries = Vec::with_capacity(count as usize);
+            for e in 0..count {
+                let site = t + 4 * e;
+                let Some(v) = self.read32(site) else {
+                    break;
+                };
+                let case = i64::from(t) + i64::from(v as i32);
+                let Some(o) = case
+                    .checked_sub(i64::from(p.rva))
+                    .and_then(|o| usize::try_from(o).ok())
+                    .filter(|&o| o < bytes.len() && starts[o])
+                else {
+                    break;
+                };
+                // (A case: its label, the place itself.)
+                let case = p.rva + u32::try_from(o).unwrap_or(0);
+                entries.push(Self::record(
+                    amd64::REL32,
+                    site,
+                    case,
+                    Confidence::Certain,
+                    Source::JumpTable,
+                ));
+            }
+            if entries.len() != count as usize {
+                continue;
+            }
+            out.extend(entries);
+            tables.push(JumpTable {
+                jump: p.rva + u32::try_from(jump).unwrap_or(0),
+                table: t,
+                entries: count,
+            });
+        }
+        (out, tables)
     }
 
     /// Where decoding piece `k` starts again: its symbols (tier B), as
@@ -2802,6 +3086,257 @@ impl Context<'_, '_> {
         }
         (out, Vec::new(), 0)
     }
+}
+
+/// The shapes of LLVM's x64 jump tables in the code `bytes` at `rva`, as
+/// inference finds them (`llvm_jump_tables`): each indirect jump's
+/// offset in `bytes`, its table's RVA, and its entries. None where the
+/// code doesn't decode.
+#[must_use]
+pub fn jump_table_shapes(bytes: &[u8], rva: u32) -> Vec<(usize, u32, u32)> {
+    llvm_jump_tables(bytes, rva)
+        .map(|s| s.1)
+        .unwrap_or_default()
+}
+
+/// LLVM's jump tables' shapes in x64 code `bytes` at `rva`:
+///
+/// ```text
+/// cmp   index, N        ; the bound: N + 1 entries (`jae`: N), or
+/// ja    default         ; `and index, M`: M + 1
+/// lea   table, [rip + T]
+/// movsxd target, dword ptr [table + index*4]
+/// add   target, table
+/// jmp   target
+/// ```
+///
+/// in one run of code that no branch enters after the bound's check or
+/// the `lea` (so both hold at the jump), with other instructions between
+/// them that transfer no control and write only their first operand's
+/// register, never one the shape still needs (`movzx` of the index's own
+/// low bits only makes it smaller). Each jump's offset, its table's RVA,
+/// and its entries, with which offsets start instructions; `None` where
+/// the code doesn't decode.
+#[allow(clippy::too_many_lines)]
+#[allow(clippy::type_complexity)]
+fn llvm_jump_tables(bytes: &[u8], rva: u32) -> Option<(Vec<bool>, Vec<(usize, u32, u32)>)> {
+    use turbonop_x86::{Mnemonic, Mode, Operand, RegisterClass, decode};
+    // Each instruction: its offset, length, mnemonic, and operands.
+    let mut list = Vec::new();
+    let mut at = 0usize;
+    let mut starts = vec![false; bytes.len() + 1];
+    let mut targets = vec![false; bytes.len() + 1];
+    let mut jumps = Vec::new();
+    while at < bytes.len() {
+        let Ok(i) = decode(&bytes[at..], Mode::Bits64) else {
+            // (Where decoding fails, nothing here is known.)
+            return None;
+        };
+        let n = i.len().max(1);
+        starts[at] = true;
+        let ops = i.operands();
+        let ops = ops.as_slice().to_vec();
+        for op in &ops {
+            if let Operand::Relative(r) = op
+                && let Ok(t) = usize::try_from(r.target((at + n) as u64))
+                && t < targets.len()
+            {
+                targets[t] = true;
+            }
+        }
+        if i.mnemonic() == Mnemonic::Jmp && matches!(ops.as_slice(), [Operand::Register(_)]) {
+            jumps.push(list.len());
+        }
+        list.push((at, n, i.mnemonic(), ops));
+        at += n;
+    }
+    let gpr64 = |o: &Operand| match o {
+        Operand::Register(r) if r.class() == RegisterClass::Gpr64 => Some(r.index()),
+        _ => None,
+    };
+    let gpr = |o: &Operand| match o {
+        Operand::Register(r)
+            if matches!(r.class(), RegisterClass::Gpr64 | RegisterClass::Gpr32) =>
+        {
+            Some(r.index())
+        }
+        _ => None,
+    };
+    // An instruction that may stand between the pattern's: no control
+    // transfer, and nothing written but its first operand's register
+    // (if that's a register).
+    let plain = |m: Mnemonic| {
+        matches!(
+            m,
+            Mnemonic::Mov
+                | Mnemonic::Movzx
+                | Mnemonic::Movsx
+                | Mnemonic::Movsxd
+                | Mnemonic::Lea
+                | Mnemonic::Add
+                | Mnemonic::Sub
+                | Mnemonic::And
+                | Mnemonic::Or
+                | Mnemonic::Xor
+                | Mnemonic::Shl
+                | Mnemonic::Shr
+                | Mnemonic::Sar
+                | Mnemonic::Inc
+                | Mnemonic::Dec
+                | Mnemonic::Neg
+                | Mnemonic::Not
+                | Mnemonic::Cmp
+                | Mnemonic::Test
+        )
+    };
+    // The register an instruction writes, if any (of a plain one).
+    let written = |(_, _, m, ops): &(usize, usize, Mnemonic, Vec<Operand>)| match (m, ops.first()) {
+        (Mnemonic::Cmp | Mnemonic::Test, _) => None,
+        (_, Some(Operand::Register(r))) => Some(r.index()),
+        _ => None,
+    };
+    let mut shapes = Vec::new();
+    for j in jumps {
+        let jmp = &list[j];
+        let Some(target) = gpr64(&jmp.3[0]) else {
+            continue;
+        };
+        // Back from the jump: `add target, table`, then the load,
+        // through plain instructions that leave what's needed alone.
+        let mut i = j;
+        let mut table = None;
+        let mut load = None;
+        while let Some(h) = i.checked_sub(1) {
+            i = h;
+            let ins = &list[i];
+            if let Some(table) = table
+                && let (Mnemonic::Movsxd, [d, Operand::Memory(m)]) = (ins.2, ins.3.as_slice())
+                && gpr64(d) == Some(target)
+            {
+                load = Some((i, table, *m));
+                break;
+            }
+            if !plain(ins.2) {
+                break;
+            }
+            if table.is_none()
+                && let (Mnemonic::Add, [a, b]) = (ins.2, ins.3.as_slice())
+                && gpr64(a) == Some(target)
+                && let Some(b) = gpr64(b)
+                && b != target
+            {
+                table = Some(b);
+                continue;
+            }
+            let w = written(ins);
+            if w == Some(target) || (w.is_some() && w == table) {
+                break;
+            }
+        }
+        // movsxd target, dword ptr [table + index*4]
+        let Some((l, table, m)) = load else {
+            continue;
+        };
+        if m.base.map(turbonop_x86::Register::index) != Some(table)
+            || m.base.is_some_and(|r| r.class() != RegisterClass::Gpr64)
+            || m.scale != 4
+            || m.displacement != 0
+            || m.segment.is_some()
+        {
+            continue;
+        }
+        let Some(index) = m
+            .index
+            .filter(|r| r.class() == RegisterClass::Gpr64)
+            .map(turbonop_x86::Register::index)
+        else {
+            continue;
+        };
+        if index == table {
+            continue;
+        }
+        // Back from the load: `lea table, [rip + T]`, and the bound on
+        // the index (`cmp index, N` then `ja`/`jae` default, or `and
+        // index, mask`), through plain instructions that leave the
+        // index (and the table, until its `lea`) alone.
+        let mut lea = None;
+        let mut bound = None;
+        let mut i = l;
+        while lea.is_none() || bound.is_none() {
+            let Some(h) = i.checked_sub(1) else {
+                break;
+            };
+            i = h;
+            let ins = &list[i];
+            if lea.is_none()
+                && let (Mnemonic::Lea, [d, Operand::Memory(m)]) = (ins.2, ins.3.as_slice())
+                && gpr64(d) == Some(table)
+                && m.is_rip_relative()
+            {
+                lea = Some((i, i64::from(rva) + (ins.0 + ins.1) as i64 + m.displacement));
+                continue;
+            }
+            if bound.is_none()
+                && matches!(ins.2, Mnemonic::Ja | Mnemonic::Jae)
+                && let Some(c) = i.checked_sub(1)
+                && let (Mnemonic::Cmp, [x, Operand::Immediate(n)]) =
+                    (list[c].2, list[c].3.as_slice())
+                && gpr(x) == Some(index)
+                && let Ok(n) = u32::try_from(n.value)
+            {
+                let count = if ins.2 == Mnemonic::Ja {
+                    n.checked_add(1)
+                } else {
+                    Some(n)
+                };
+                bound = Some((c, count));
+                i = c;
+                continue;
+            }
+            if bound.is_none()
+                && let (Mnemonic::And, [x, Operand::Immediate(n)]) = (ins.2, ins.3.as_slice())
+                && gpr(x) == Some(index)
+                && let Ok(n) = u32::try_from(n.value)
+            {
+                bound = Some((i, n.checked_add(1)));
+                continue;
+            }
+            // (`movzx index, index's low byte or word` only makes it
+            // smaller.)
+            if let (Mnemonic::Movzx, [Operand::Register(d), Operand::Register(r)]) =
+                (ins.2, ins.3.as_slice())
+                && d.index() == index
+                && r.index() == index
+            {
+                continue;
+            }
+            if !plain(ins.2) {
+                break;
+            }
+            let w = written(ins);
+            if w.is_some()
+                && ((bound.is_none() && w == Some(index)) || (lea.is_none() && w == Some(table)))
+            {
+                break;
+            }
+        }
+        let (Some((lea, t)), Some((check, count))) = (lea, bound) else {
+            continue;
+        };
+        let Ok(t) = u32::try_from(t) else {
+            continue;
+        };
+        let Some(count) = count.filter(|&c| c > 0 && c <= 1 << 16) else {
+            continue;
+        };
+        // (No branch enters after the bound's check or the table's
+        // `lea`: both hold at the jump.)
+        if list[lea.min(check) + 1..=j].iter().any(|e| targets[e.0]) {
+            continue;
+        }
+        shapes.push((jmp.0, t, count));
+    }
+    Some((starts, shapes))
 }
 
 /// A completion of an ARM64 `ADRP`: its word, its type and the low

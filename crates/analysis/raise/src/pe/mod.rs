@@ -35,6 +35,7 @@
 //! header sizes, and the checksum.
 
 mod debug;
+mod freedom;
 mod functions;
 mod infer;
 mod lower;
@@ -45,12 +46,13 @@ mod thunks;
 mod value;
 
 pub use debug::{Contribution, Debug, DebugSymbol, DebugSymbolKind};
+pub use freedom::{Freedom, freedom};
 pub use functions::{
     ImageFunctions, ImageKeep, LoweredFunctions, ModuleDebug, PinnedLowering, read_modules,
 };
 pub use infer::{
-    Confidence, Inference, Inferred, Score, ScoreLine, Source, Tier, infer, inferred_references,
-    raise_inferred, score,
+    Confidence, Inference, Inferred, JumpTable, Score, ScoreLine, Source, Tier, infer,
+    inferred_references, jump_table_shapes, raise_inferred, score,
 };
 pub use lower::{
     Fit, LabelPlace, Lowered, OVERFLOW, Relocation, SortedPiece, fit, lower, lower_pieces, overflow,

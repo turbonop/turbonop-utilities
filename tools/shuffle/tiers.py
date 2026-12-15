@@ -23,8 +23,12 @@ with --images, nothing is run unless
 --run says how: `--run "<arguments>"`, run in the image's directory; never
 use it for programs not built here). Each tier B or C shuffle is compared
 with tier A's of the same image and seed: of the functions both moved,
-how many moved the same way (their code in the same order). Prints a line
-per shuffle, and exits 1 if anything failed.
+how many moved the same way (their code in the same order). Tier B, with
+the PDB, must leave at least as large a share of its code free to move as
+tier C (docs/raising-images.md, *Free to move*). Prints a line per
+shuffle, then per tier the share of code bytes and blocks free to move
+and of the reorderable functions reordered, and exits 1 if anything
+failed.
 """
 
 import argparse
@@ -106,6 +110,20 @@ def numbers(stderr):
     return None, None
 
 
+def freedom(stderr):
+    """How free the shuffle was, from turbonop-shuffle's lines: (free code
+    bytes, code bytes, free blocks, blocks, reorderable functions, those
+    reordered); None without them (seed 0)."""
+    import re
+
+    a = re.search(r"free to move: \S+ of code bytes \((\d+) of (\d+)\), \S+ of blocks "
+                  r"\((\d+) of (\d+)\)", stderr)
+    b = re.search(r"reorderable functions: (\d+), \d+ free, (\d+) reordered", stderr)
+    if not a or not b:
+        return None
+    return tuple(int(x) for x in a.groups() + b.groups())
+
+
 def shuffle_tiers(shuffle, image, pdb, out, seeds, expected, run_args, env, rows, name):
     """Shuffles `image` in each tier it allows, for seed 0 and `seeds`.
     Whether any failed."""
@@ -113,6 +131,7 @@ def shuffle_tiers(shuffle, image, pdb, out, seeds, expected, run_args, env, rows
     tiers = (["A"] if pdb and has_fixup(pdb) else []) + (["B"] if pdb else []) + ["C"]
     for seed in [0] + seeds:
         a_moves = None
+        free = {}
         for tier in tiers:
             d = os.path.join(out, f"{tier}-seed{seed}")
             os.makedirs(d, exist_ok=True)
@@ -126,6 +145,12 @@ def shuffle_tiers(shuffle, image, pdb, out, seeds, expected, run_args, env, rows
             r = subprocess.run(command, capture_output=True, text=True)
             status = []
             functions, moved = numbers(r.stderr)
+            f = freedom(r.stderr)
+            if f is not None:
+                free[tier] = f
+                status.append(f"free: {100.0 * f[0] / max(f[1], 1):.1f}% of code bytes, "
+                              f"{100.0 * f[2] / max(f[3], 1):.1f}% of blocks; "
+                              f"{f[5]} of {f[4]} reorderable reordered")
             if r.returncode != 0:
                 status.append("SHUFFLE FAILED: " + r.stderr.strip()[-300:])
                 failed = True
@@ -155,7 +180,12 @@ def shuffle_tiers(shuffle, image, pdb, out, seeds, expected, run_args, env, rows
                     same = sum(1 for rva in both if m[rva] == a_moves[rva])
                     status.append(f"against tier A: {len(both)} moved by both, {same} the same "
                                   f"way, {len(m) - len(both)} by this tier alone")
-            rows.append((name, tier, seed, functions, moved))
+            # (As shares: tier C may take for code what tier B knows is data.)
+            if (tier == "C" and "B" in free and "C" in free
+                    and free["B"][0] * free["C"][1] < free["C"][0] * free["B"][1]):
+                status.append("TIER B LEAVES LESS FREE THAN TIER C")
+                failed = True
+            rows.append((name, tier, seed, functions, moved, free.get(tier)))
             print(f"{name:32} tier {tier} seed {seed}: {functions} functions, {moved} moved; "
                   + "; ".join(status), flush=True)
     return failed
@@ -231,16 +261,25 @@ def main():
                     failed |= shuffle_tiers(shuffle, image, pdb, os.path.join(d, tag + "-tiers"),
                                             seeds, expected, [], env, rows,
                                             f"{arch} {name} {tag}")
-    # The functions moved, per tier, over every shuffle with a seed.
+    # Per tier, over every shuffle with a seed: the code free to move, the
+    # reorderable functions reordered, and the functions moved.
     totals = {}
-    for _, tier, seed, functions, moved in rows:
+    for _, tier, seed, functions, moved, free in rows:
         if seed != 0 and functions is not None:
-            t = totals.setdefault(tier, [0, 0])
+            t = totals.setdefault(tier, [0] * 8)
             t[0] += functions
             t[1] += moved
-    for tier, (functions, moved) in sorted(totals.items()):
-        share = 100.0 * moved / functions if functions else 0.0
-        print(f"tier {tier}: {moved} of {functions} functions moved ({share:.1f}%)")
+            for k, v in enumerate(free or ()):
+                t[2 + k] += v
+
+    def share(part, whole):
+        return 100.0 * part / whole if whole else 0.0
+
+    for tier, t in sorted(totals.items()):
+        print(f"tier {tier}: free to move {share(t[2], t[3]):.1f}% of code bytes "
+              f"({t[2]} of {t[3]}), {share(t[4], t[5]):.1f}% of blocks; "
+              f"{t[7]} of {t[6]} reorderable functions reordered ({share(t[7], t[6]):.1f}%); "
+              f"{t[1]} of {t[0]} functions moved ({share(t[1], t[0]):.1f}%)")
     sys.exit(1 if failed else 0)
 
 

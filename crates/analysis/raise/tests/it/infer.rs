@@ -311,3 +311,137 @@ fn x86_inferred_calls_leave_no_code_unread() {
     assert!(calls > 500, "{calls} calls");
     assert!(missing.is_empty(), "calls without a record: {missing:x?}");
 }
+
+/// Tier B knows all tier C does (docs/raising-images.md, *Tier B from tier
+/// C*): of tier A's references to code, each that tier C is certain of,
+/// tier B is certain of too where it has a record there (where it has
+/// none, the reference is inside a piece of its, decoded with it). (A
+/// reference to data where one object's ends and the next's starts is
+/// one of two in tier B, which knows the objects; tier C, which doesn't,
+/// may call it certain. Data stays where it is: what moves is code.)
+#[test]
+fn tier_b_is_certain_where_tier_c_is() {
+    for &(image, pdb) in IMAGES.iter().chain(THUNK_IMAGES).chain(X86_IMAGES) {
+        let data = read(image);
+        let pdb_data = read(pdb);
+        let pdb = turbonop_pdb::Pdb::parse(&pdb_data).unwrap();
+        let debug = pe::Debug::read(&pdb).unwrap();
+        let truth: std::collections::BTreeSet<u32> = pe::references(&data, &debug)
+            .unwrap()
+            .iter()
+            .map(|r| r.site)
+            .collect();
+        let b = pe::infer(&data, Some(&debug)).unwrap();
+        let c = pe::infer(&data, None).unwrap();
+        let image_model = turbonop_pe_image::model::Image::parse(&data).unwrap();
+        let in_code = |rva: u32| {
+            image_model.sections.iter().any(|s| {
+                s.characteristics & turbonop_coff::section_characteristics::MEM_EXECUTE != 0
+                    && rva >= s.virtual_address
+                    && rva < s.virtual_address + s.extent()
+            })
+        };
+        let uncertain_in_b: std::collections::BTreeSet<u32> = b
+            .inferred
+            .iter()
+            .filter(|i| i.confidence != Confidence::Certain)
+            .map(|i| i.record.site)
+            .collect();
+        let lost: Vec<u32> = c
+            .inferred
+            .iter()
+            .filter(|i| {
+                i.confidence == Confidence::Certain
+                    && truth.contains(&i.record.site)
+                    && in_code(i.record.target)
+            })
+            .map(|i| i.record.site)
+            .filter(|site| uncertain_in_b.contains(site))
+            .collect();
+        assert!(
+            lost.is_empty(),
+            "{image}: certain in tier C, uncertain in tier B: {lost:x?}"
+        );
+    }
+}
+
+// LLVM's x64 jump tables (`pe::jump_table_shapes`): found where the code
+// bounds the index, not where the bound may not hold.
+
+/// The jump tables' shapes found in `code` at RVA 0x1000.
+fn shapes(code: &[u8]) -> Vec<(usize, u32, u32)> {
+    pe::jump_table_shapes(code, 0x1000)
+}
+
+#[test]
+fn a_bounded_jump_table_is_found() {
+    let code = [
+        0x0F, 0xB6, 0x01, // movzx eax, byte ptr [rcx]
+        0x48, 0x83, 0xF8, 0x03, // cmp rax, 3
+        0x0F, 0x87, 0x10, 0x00, 0x00, 0x00, // ja +0x10
+        0x48, 0x8D, 0x15, 0x00, 0x10, 0x00, 0x00, // lea rdx, [rip + 0x1000]
+        0x48, 0x63, 0x04, 0x82, // movsxd rax, dword ptr [rdx + rax*4]
+        0x48, 0x01, 0xD0, // add rax, rdx
+        0xFF, 0xE0, // jmp rax
+        0xC3, // ret
+    ];
+    // (The table: after the lea, 0x1000 on.)
+    assert_eq!(shapes(&code), [(0x1B, 0x1000 + 0x14 + 0x1000, 4)]);
+    // `jae`: N entries.
+    let mut jae = code;
+    jae[8] = 0x83;
+    assert_eq!(shapes(&jae), [(0x1B, 0x2014, 3)]);
+}
+
+#[test]
+fn a_jump_table_with_other_instructions_between_is_found() {
+    let code = [
+        0x41, 0x83, 0xF8, 0x0A, // cmp r8d, 10
+        0x0F, 0x87, 0x1D, 0x00, 0x00, 0x00, // ja +0x1D (the ret)
+        0x89, 0xD7, // mov edi, edx
+        0xC1, 0xEF, 0x04, // shr edi, 4
+        0x4C, 0x8D, 0x0D, 0x00, 0x20, 0x00, 0x00, // lea r9, [rip + 0x2000]
+        0x4F, 0x63, 0x04, 0x81, // movsxd r8, dword ptr [r9 + r8*4]
+        0x4D, 0x01, 0xC8, // add r8, r9
+        0x48, 0x8D, 0x0D, 0x00, 0x00, 0x00, 0x00, // lea rcx, [rip]
+        0x41, 0xFF, 0xE0, // jmp r8
+        0xC3, // ret
+    ];
+    assert_eq!(shapes(&code), [(0x24, 0x1000 + 0x16 + 0x2000, 11)]);
+    // `and index, 3`: four entries.
+    let code = [
+        0x83, 0xE0, 0x03, // and eax, 3
+        0x48, 0x8D, 0x0D, 0x00, 0x10, 0x00, 0x00, // lea rcx, [rip + 0x1000]
+        0x48, 0x63, 0x04, 0x81, // movsxd rax, dword ptr [rcx + rax*4]
+        0x48, 0x01, 0xC8, // add rax, rcx
+        0xFF, 0xE0, // jmp rax
+    ];
+    assert_eq!(shapes(&code), [(0x11, 0x200A, 4)]);
+}
+
+#[test]
+fn a_jump_table_whose_bound_may_not_hold_is_not_found() {
+    let bounded = [
+        0x48, 0x83, 0xF8, 0x03, // cmp rax, 3
+        0x0F, 0x87, 0x40, 0x00, 0x00, 0x00, // ja +0x40 (past the code)
+        0x48, 0x8D, 0x15, 0x00, 0x10, 0x00, 0x00, // lea rdx, [rip + 0x1000]
+        0x48, 0x63, 0x04, 0x82, // movsxd rax, dword ptr [rdx + rax*4]
+        0x48, 0x01, 0xD0, // add rax, rdx
+        0xFF, 0xE0, // jmp rax
+    ];
+    assert_eq!(shapes(&bounded).len(), 1);
+    // The index written after its check.
+    let mut written = bounded.to_vec();
+    written.splice(10..10, [0x48, 0x89, 0xC8]); // mov rax, rcx
+    assert_eq!(shapes(&written), []);
+    // No check: nothing bounds the index.
+    assert_eq!(shapes(&bounded[10..]), []);
+    // A branch entering after the check.
+    let mut entered = vec![0xEB, 0x0A]; // jmp +10 (to the lea)
+    entered.extend_from_slice(&bounded);
+    assert_eq!(shapes(&entered), []);
+    // A call between: it may write what the shape needs.
+    let mut called = bounded.to_vec();
+    called.splice(21..21, [0xE8, 0, 0, 0, 0]); // call +0
+    assert_eq!(shapes(&called), []);
+}

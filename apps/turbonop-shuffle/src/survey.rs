@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use turbonop_raise::pe::{PinReason, Trust};
+use turbonop_raise::pe::{Freedom, PinReason, Trust};
 
 use crate::check;
 use crate::image::{self, Tier};
@@ -66,6 +66,7 @@ enum Outcome {
         instructions: u64,
         differences: u64,
         identical: bool,
+        freedom: Freedom,
     },
     /// It didn't, and why.
     Failed(String),
@@ -96,6 +97,7 @@ fn one(data: &[u8], seed: u64, trust: Trust) -> Outcome {
         instructions: s.instructions,
         differences: s.failures.len() as u64,
         identical: r.image == data,
+        freedom: r.freedom.unwrap_or_default(),
     }
 }
 
@@ -293,6 +295,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     let bytes = AtomicU64::new(0);
     let totals: Mutex<BTreeMap<&'static str, u64>> = Mutex::new(BTreeMap::new());
     let pins: Mutex<BTreeMap<PinReason, u64>> = Mutex::new(BTreeMap::new());
+    let free: Mutex<Freedom> = Mutex::new(Freedom::default());
     let failures: Mutex<BTreeMap<String, (u64, Vec<String>)>> = Mutex::new(BTreeMap::new());
     let threads = turbonop_par::threads();
     std::thread::scope(|s| {
@@ -342,7 +345,14 @@ pub fn run(args: &[String]) -> Result<i32, String> {
                             instructions,
                             differences,
                             identical,
+                            freedom,
                         } => {
+                            {
+                                let mut f = free
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                *f = *f + freedom;
+                            }
                             let mut t = totals
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -415,6 +425,12 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
     {
         println!("  {what}: {n}");
+    }
+    let free = free
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for line in crate::freedom_lines(&free) {
+        println!("  {line}");
     }
     for (reason, n) in pins
         .into_inner()

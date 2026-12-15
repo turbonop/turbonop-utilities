@@ -280,6 +280,11 @@ fn shuffle_image(o: &Options, input: &Path) -> Result<(), String> {
         elapsed.as_secs_f64(),
         mb / elapsed.as_secs_f64().max(1e-9),
     );
+    if let Some(f) = &r.freedom {
+        for line in freedom_lines(f) {
+            eprintln!("  {line}");
+        }
+    }
     if let Some((pieces, by)) = &r.pinned {
         let pinned: usize = by.iter().map(|b| b.1).sum();
         eprintln!("  pieces of code: {pieces}, {pinned} pinned");
@@ -304,6 +309,42 @@ fn shuffle_image(o: &Options, input: &Path) -> Result<(), String> {
         eprintln!("  kept in order: {n}: {reason}");
     }
     Ok(())
+}
+
+/// A share in percent.
+fn percent(part: u64, whole: u64) -> f64 {
+    if whole == 0 {
+        0.0
+    } else {
+        100.0 * part as f64 / whole as f64
+    }
+}
+
+/// How free a shuffle was, said in two lines (`tools/shuffle/tiers.py`
+/// reads them).
+fn freedom_lines(f: &turbonop_raise::pe::Freedom) -> [String; 2] {
+    [
+        format!(
+            "free to move: {:.1}% of code bytes ({} of {}), {:.1}% of blocks ({} of {}), {:.1}% of functions ({} of {})",
+            percent(f.free_bytes, f.code_bytes),
+            f.free_bytes,
+            f.code_bytes,
+            percent(f.free_blocks, f.blocks),
+            f.free_blocks,
+            f.blocks,
+            percent(f.free_functions, f.functions),
+            f.free_functions,
+            f.functions,
+        ),
+        format!(
+            "reorderable functions: {}, {} free, {} reordered ({:.1}% of the reorderable, {:.1}% of the free)",
+            f.reorderable,
+            f.free_reorderable,
+            f.reordered,
+            percent(f.reordered, f.reorderable),
+            percent(f.reordered, f.free_reorderable),
+        ),
+    ]
 }
 
 /// The base name of a path (either separator).

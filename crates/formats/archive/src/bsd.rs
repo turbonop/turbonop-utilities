@@ -40,7 +40,7 @@ pub fn name_padding(at: u64, name_len: usize) -> u64 {
 fn bsd_header(out: &mut Vec<u8>, at: u64, name: &[u8], fields: &Fields, size: u64) {
     let pad = name_padding(at, name.len());
     let len = name.len() as u64 + pad;
-    let mut field = Vec::with_capacity(16);
+    let mut field = Vec::with_capacity(crate::header::len(crate::header::NAME));
     field.extend_from_slice(b"#1/");
     decimal(&mut field, len);
     header(out, &field, fields, len + size);

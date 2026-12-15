@@ -64,14 +64,16 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use crate::{
-    Archive, ArchiveSymbol, Fields, HEADER_LEN, IndexSymbol, MAGIC, Member, MemberKind, number,
+    Archive, ArchiveSymbol, Fields, HEADER_LEN, IndexSymbol, MAGIC, Member, MemberKind, header,
+    number,
 };
 
 /// The most members an index can number (its member numbers are 16-bit).
 pub const MAX_MEMBERS: usize = 0xFFFF;
 
-/// The longest name stored in the header itself (with its `/`).
-pub const MAX_SHORT_NAME: usize = 15;
+/// The longest name stored in the header itself (with its `/`, which
+/// fills the name field).
+pub const MAX_SHORT_NAME: usize = header::len(header::NAME) - 1;
 
 /// Which tool's header fields and table padding to write.
 ///
@@ -561,17 +563,20 @@ fn padded(len: usize, inside: bool) -> usize {
     if inside { len + (len & 1) } else { len }
 }
 
+/// A member header: `name` (as stored, cut to its field), `fields`, and
+/// `size` (cut to its field's ten digits).
 fn header(name: &[u8], fields: &Fields, size: u64) -> [u8; HEADER_LEN] {
     let mut h = [b' '; HEADER_LEN];
-    h[..name.len().min(16)].copy_from_slice(&name[..name.len().min(16)]);
-    h[16..28].copy_from_slice(&fields.date);
-    h[28..34].copy_from_slice(&fields.uid);
-    h[34..40].copy_from_slice(&fields.gid);
-    h[40..48].copy_from_slice(&fields.mode);
-    let (s, sl) = number(size, 10);
-    h[48..48 + sl.min(10)].copy_from_slice(&s[..sl.min(10)]);
-    h[58] = b'`';
-    h[59] = b'\n';
+    let name = &name[..name.len().min(header::len(header::NAME))];
+    h[header::NAME.start..][..name.len()].copy_from_slice(name);
+    h[header::DATE].copy_from_slice(&fields.date);
+    h[header::UID].copy_from_slice(&fields.uid);
+    h[header::GID].copy_from_slice(&fields.gid);
+    h[header::MODE].copy_from_slice(&fields.mode);
+    let (digits, len) = number(size, 10);
+    let len = len.min(header::len(header::SIZE));
+    h[header::SIZE.start..][..len].copy_from_slice(&digits[..len]);
+    h[header::TERMINATOR].copy_from_slice(header::TERMINATOR_TEXT);
     h
 }
 
@@ -706,7 +711,7 @@ impl<'a> Layout<'a> {
         let mut seen: BTreeMap<&[u8], u32> = BTreeMap::new();
         let mut fields = Vec::with_capacity(members.len());
         for (i, m) in members.iter().enumerate() {
-            if m.size > 9_999_999_999 {
+            if m.size > header::MAX_SIZE {
                 return Err(WriteError::MemberTooLarge { member: i });
             }
             // (An empty name would be `/`, the linker members'.)
@@ -874,14 +879,14 @@ impl<'a> Layout<'a> {
         let (m, f, _) = &self.members[i];
         match f {
             NameField::Short => {
-                let mut name = [b' '; 16];
+                let mut name = [b' '; header::len(header::NAME)];
                 name[..m.name.len()].copy_from_slice(m.name);
                 name[m.name.len()] = b'/';
                 header(&name, &m.fields, m.size)
             }
             NameField::Long(at) => {
                 let (d, dl) = number(u64::from(*at), 10);
-                let mut name = [b' '; 16];
+                let mut name = [b' '; header::len(header::NAME)];
                 name[0] = b'/';
                 name[1..=dl].copy_from_slice(&d[..dl]);
                 header(&name, &m.fields, m.size)

@@ -105,8 +105,43 @@ pub const MAGIC: &[u8; 8] = b"!<arch>\n";
 /// The signature of a thin archive.
 pub const THIN_MAGIC: &[u8; 8] = b"!<thin>\n";
 /// The size of a member header.
-pub const HEADER_SIZE: u64 = 60;
-const HEADER_LEN: usize = 60;
+pub const HEADER_SIZE: u64 = HEADER_LEN as u64;
+/// The size of a member header, as a length.
+const HEADER_LEN: usize = header::TERMINATOR.end;
+
+/// Where each field of a member header is. Each holds text, left-aligned
+/// and padded with spaces.
+pub mod header {
+    use core::ops::Range;
+
+    /// The member's name (or a reference to it).
+    pub const NAME: Range<usize> = 0..16;
+    /// The date, in seconds since 1970.
+    pub const DATE: Range<usize> = 16..28;
+    /// The owner's user ID.
+    pub const UID: Range<usize> = 28..34;
+    /// The group ID.
+    pub const GID: Range<usize> = 34..40;
+    /// The mode, in octal.
+    pub const MODE: Range<usize> = 40..48;
+    /// The data's size, in decimal.
+    pub const SIZE: Range<usize> = 48..58;
+    /// `` `\n ``, which ends every header.
+    pub const TERMINATOR: Range<usize> = 58..60;
+    /// What [`TERMINATOR`] holds.
+    pub const TERMINATOR_TEXT: &[u8; 2] = b"`\n";
+    /// The largest size the size field holds: ten decimal digits.
+    pub const MAX_SIZE: u64 = 9_999_999_999;
+
+    /// The length of a field.
+    pub(crate) const fn len(field: Range<usize>) -> usize {
+        field.end - field.start
+    }
+}
+
+/// The most symbols a table's count makes room for before they're read: a
+/// damaged count can't ask for more.
+const MAX_PREALLOCATED_SYMBOLS: usize = 1 << 20;
 
 /// At most this many members are read.
 const MAX_MEMBERS: usize = 1 << 22;
@@ -174,10 +209,10 @@ impl Member<'_> {
 /// holds, left-aligned and padded with spaces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Fields {
-    date: [u8; 12],
-    uid: [u8; 6],
-    gid: [u8; 6],
-    mode: [u8; 8],
+    date: [u8; header::len(header::DATE)],
+    uid: [u8; header::len(header::UID)],
+    gid: [u8; header::len(header::GID)],
+    mode: [u8; header::len(header::MODE)],
 }
 
 fn field<const N: usize>(text: &[u8]) -> Option<[u8; N]> {
@@ -211,10 +246,10 @@ pub(crate) fn number(n: u64, radix: u64) -> ([u8; 20], usize) {
 impl Fields {
     /// Every field blank, as `llvm-lib` writes the long names' header.
     pub const BLANK: Fields = Fields {
-        date: [b' '; 12],
-        uid: [b' '; 6],
-        gid: [b' '; 6],
-        mode: [b' '; 8],
+        date: [b' '; header::len(header::DATE)],
+        uid: [b' '; header::len(header::UID)],
+        gid: [b' '; header::len(header::GID)],
+        mode: [b' '; header::len(header::MODE)],
     };
 
     /// The fields holding this text; `None` if one is too long for its
@@ -234,7 +269,13 @@ impl Fields {
         let (d, dl) = number(date, 10);
         let (m, ml) = number(u64::from(mode), 8);
         // (20 digits don't fit a date's 12; such a date is cut.)
-        Self::new(&d[..dl.min(12)], b"", b"", &m[..ml.min(8)]).unwrap_or(Self::BLANK)
+        Self::new(
+            &d[..dl.min(header::len(header::DATE))],
+            b"",
+            b"",
+            &m[..ml.min(header::len(header::MODE))],
+        )
+        .unwrap_or(Self::BLANK)
     }
 
     /// The fields a member read from an archive has (which the reader gives
@@ -505,16 +546,15 @@ impl<'data> Archive<'data> {
     fn member_at(&self, offset: u64, long_names: &'data [u8]) -> Option<Member<'data>> {
         let start = usize::try_from(offset).ok()?;
         let header = self.data.get(start..start.checked_add(HEADER_LEN)?)?;
-        // The header ends with "`\n".
-        if &header[58..60] != b"`\n" {
+        if &header[header::TERMINATOR] != header::TERMINATOR_TEXT {
             return None;
         }
-        let raw_name = &header[0..16];
-        let date = trim(&header[16..28]);
-        let uid = trim(&header[28..34]);
-        let gid = trim(&header[34..40]);
-        let mode = trim(&header[40..48]);
-        let size = decimal(&header[48..58])?;
+        let raw_name = &header[header::NAME];
+        let date = trim(&header[header::DATE]);
+        let uid = trim(&header[header::UID]);
+        let gid = trim(&header[header::GID]);
+        let mode = trim(&header[header::MODE]);
+        let size = decimal(&header[header::SIZE])?;
         let body_offset = offset + HEADER_SIZE;
         let name_field = trim(raw_name);
         let mut origin = None;
@@ -673,7 +713,7 @@ impl<'data> Archive<'data> {
         let count = usize::try_from(le32(ec.data.get(..4)?)).ok()?;
         let indexes = ec.data.get(4..4usize.checked_add(count.checked_mul(2)?)?)?;
         let mut names = &ec.data[4 + count * 2..];
-        let mut out = Vec::with_capacity(count.min(1 << 20));
+        let mut out = Vec::with_capacity(count.min(MAX_PREALLOCATED_SYMBOLS));
         for i in indexes.as_chunks::<2>().0 {
             let index = usize::from(u16::from_le_bytes(*i));
             let end = turbonop_core::find_nul(names)?;
@@ -710,7 +750,7 @@ fn gnu(data: &[u8], wide: bool) -> Option<Vec<ArchiveSymbol<'_>>> {
     let count = usize::try_from(be(data.get(..w)?)).ok()?;
     let offsets = data.get(w..w.checked_add(count.checked_mul(w)?)?)?;
     let mut names = &data[w + count * w..];
-    let mut out = Vec::with_capacity(count.min(1 << 20));
+    let mut out = Vec::with_capacity(count.min(MAX_PREALLOCATED_SYMBOLS));
     for o in offsets.chunks_exact(w) {
         let end = turbonop_core::find_nul(names)?;
         out.push(ArchiveSymbol {
@@ -734,7 +774,7 @@ fn microsoft_second(data: &[u8]) -> Option<Vec<ArchiveSymbol<'_>>> {
     let indexes =
         data.get(indexes_start..indexes_start.checked_add(symbol_count.checked_mul(2)?)?)?;
     let mut names = &data[indexes_start + symbol_count * 2..];
-    let mut out = Vec::with_capacity(symbol_count.min(1 << 20));
+    let mut out = Vec::with_capacity(symbol_count.min(MAX_PREALLOCATED_SYMBOLS));
     for i in indexes.as_chunks::<2>().0 {
         let index = usize::from(u16::from_le_bytes([i[0], i[1]]));
         let end = turbonop_core::find_nul(names)?;

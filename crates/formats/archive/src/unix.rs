@@ -55,7 +55,7 @@ pub mod symbols;
 
 pub use read::{Contents, ReadError};
 
-use crate::{Fields, IndexSymbol, bsd, coff, gnu};
+use crate::{Fields, IndexSymbol, bsd, coff, gnu, header};
 
 /// The size of a member header.
 pub const HEADER_LEN: usize = crate::HEADER_LEN;
@@ -338,22 +338,23 @@ pub(crate) fn pad_to(out: &mut Vec<u8>, start: usize, width: usize) {
 /// A 60-byte member header: `name` (already as stored), `fields`, `size`.
 pub(crate) fn header(out: &mut Vec<u8>, name: &[u8], fields: &Fields, size: u64) {
     let start = out.len();
-    out.extend_from_slice(&name[..name.len().min(16)]);
-    pad_to(out, start, 16);
-    for (text, width) in [
-        (fields.date(), 12),
-        (fields.uid(), 6),
-        (fields.gid(), 6),
-        (fields.mode(), 8),
+    let name_len = header::len(header::NAME);
+    out.extend_from_slice(&name[..name.len().min(name_len)]);
+    pad_to(out, start, name_len);
+    for (text, field) in [
+        (fields.date(), header::DATE),
+        (fields.uid(), header::UID),
+        (fields.gid(), header::GID),
+        (fields.mode(), header::MODE),
     ] {
         let at = out.len();
         out.extend_from_slice(text);
-        pad_to(out, at, width);
+        pad_to(out, at, header::len(field));
     }
     let at = out.len();
     decimal(out, size);
-    pad_to(out, at, 10);
-    out.extend_from_slice(b"`\n");
+    pad_to(out, at, header::len(header::SIZE));
+    out.extend_from_slice(header::TERMINATOR_TEXT);
 }
 
 /// A table's header fields: its date, owner 0, group 0, mode 0 (F8, F11).
@@ -362,9 +363,6 @@ pub(crate) fn table_fields(date: i64) -> Fields {
     signed(&mut d, date);
     Fields::new(&d, b"0", b"0", b"0").unwrap_or(Fields::BLANK)
 }
-
-/// The most a header's size field holds.
-const MAX_SIZE: u64 = 9_999_999_999;
 
 /// Checks the symbols name members in order, and hold no NUL.
 fn check_symbols(symbols: &[IndexSymbol<'_>], members: usize) -> Result<(), WriteError> {
@@ -393,7 +391,7 @@ pub fn layout(
         check_symbols(s, entries.len())?;
     }
     for (i, e) in entries.iter().enumerate() {
-        if e.size > MAX_SIZE {
+        if e.size > header::MAX_SIZE {
             return Err(WriteError::MemberTooLarge { member: i });
         }
     }

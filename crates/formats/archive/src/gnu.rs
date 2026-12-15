@@ -57,7 +57,7 @@ pub(super) fn layout(
         if e.name.is_empty() {
             return Err(WriteError::BadName { member: i });
         }
-        let mut field = Vec::with_capacity(16);
+        let mut field = Vec::with_capacity(crate::header::len(crate::header::NAME));
         if is_short(e.name, thin, archiver) {
             previous = None;
             field.extend_from_slice(e.name);
@@ -92,7 +92,7 @@ pub(super) fn layout(
                 decimal(&mut field, o);
             }
         }
-        if field.len() > 16 {
+        if field.len() > crate::header::len(crate::header::NAME) {
             return Err(WriteError::BadName { member: i });
         }
         let mut h = Vec::with_capacity(HEADER_LEN);

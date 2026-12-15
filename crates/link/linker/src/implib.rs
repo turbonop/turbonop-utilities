@@ -17,10 +17,16 @@
 //!   sorted;
 //! - an export given an ordinal (`@n`) is imported by it, as `NONAME`'s.
 
+use std::borrow::Cow;
+
 use crate::config::Export;
+use crate::diagnostic::{Code, Diagnostic};
+use turbonop_archive::coff::symbols::import_symbols;
 use turbonop_archive::coff::{MemberSymbol, MemberSymbols, Style, Tool, WriteError};
 use turbonop_coff::Machine;
-use turbonop_moduledef::descriptors::{self, Descriptors, Stamp, set_stamp};
+use turbonop_coff_object::import_object::{ImportNameType, ImportType};
+use turbonop_moduledef::descriptors::{self, Descriptors, Stamp};
+use turbonop_moduledef::imports::Import;
 use turbonop_moduledef::library::Members;
 
 /// One member (each is named for the DLL): its data, the symbols it
@@ -55,59 +61,60 @@ fn descriptors(dll: &str, machine: Machine) -> Vec<Member> {
 }
 
 /// A short import object for `e` (exported by `dll` with ordinal
-/// `e.ordinal` and hint `hint`), by ordinal if `by_ordinal`.
-fn short_import(dll: &str, machine: Machine, e: &Export, hint: u16, by_ordinal: bool) -> Member {
+/// `e.ordinal` and hint `hint`), by ordinal if `by_ordinal`; stamped as
+/// `lib.exe /Brepro` stamps them.
+fn short_import(
+    dll: &str,
+    machine: Machine,
+    e: &Export,
+    hint: u16,
+    by_ordinal: bool,
+) -> Result<Member, Diagnostic> {
     // By ordinal (NONAME, or an ordinal given), or by name: as it is, or
     // undecorated (x86's `_f`, `_f@4`; an undecorated name's match).
     let name_type = if e.noname || by_ordinal {
-        0u16
+        ImportNameType::Ordinal
     } else {
         crate::exports::name_type(e)
     };
-    let ordinal_or_hint = if name_type == 0 {
+    let ordinal_or_hint = if name_type == ImportNameType::Ordinal {
         e.ordinal.unwrap_or(0)
     } else {
         hint
     };
-    // (Code 0, data 1, a constant 2.)
-    let kind: u16 = if e.constant {
-        2
+    let kind = if e.constant {
+        ImportType::Const
     } else if e.data {
-        1
+        ImportType::Data
     } else {
-        0
+        ImportType::Code
     };
     // The symbol programs refer to: the exported name, decorated as the
     // symbol it was found as.
     let symbol = crate::exports::import_symbol(e);
-    let mut names = Vec::new();
-    names.extend_from_slice(symbol.as_bytes());
-    names.push(0);
-    names.extend_from_slice(dll.as_bytes());
-    names.push(0);
-    if let Some(a) = &e.export_as {
-        names.extend_from_slice(a.as_bytes());
-        names.push(0);
-    }
-    let mut data = Vec::with_capacity(20 + names.len());
-    data.extend_from_slice(&0u16.to_le_bytes());
-    data.extend_from_slice(&0xFFFFu16.to_le_bytes());
-    data.extend_from_slice(&0u16.to_le_bytes());
-    data.extend_from_slice(&machine.0.to_le_bytes());
-    data.extend_from_slice(&0u32.to_le_bytes());
-    data.extend_from_slice(&(crate::n32(names.len())).to_le_bytes());
-    data.extend_from_slice(&ordinal_or_hint.to_le_bytes());
-    data.extend_from_slice(&(kind | (name_type << 2)).to_le_bytes());
-    data.extend_from_slice(&names);
-    let mut symbols = vec![[b"__imp_".as_slice(), symbol.as_bytes()].concat()];
-    if !e.data || e.constant {
-        symbols.push(symbol.as_bytes().to_vec());
-    }
-    Member {
+    let import = Import {
+        symbol: Cow::Borrowed(symbol.as_bytes()),
+        kind,
+        name_type,
+        ordinal_or_hint,
+        export_name: e.export_as.as_deref().map(|a| Cow::Borrowed(a.as_bytes())),
+    };
+    let data = import
+        .bytes(machine, dll.as_bytes(), Stamp::Brepro)
+        .map_err(|error| {
+            Diagnostic::error(
+                Code::INTERNAL_ERROR,
+                format!("the import of '{symbol}' can't be written: {error}"),
+            )
+        })?;
+    let object = import.object(machine, dll.as_bytes(), 0);
+    let listed = import_symbols(&object, Tool::LibExe, false).symbols;
+    let symbols = listed.into_iter().map(|s| s.name.into_owned()).collect();
+    Ok(Member {
         data,
         symbols,
         key: symbol.into_bytes(),
-    }
+    })
 }
 
 /// The import library for `dll`'s `exports` (from
@@ -120,7 +127,7 @@ pub fn write(
     exports: &[Export],
     hints: &[u16],
     ordinals_given: &turbonop_hash::Set<&str>,
-) -> Result<Vec<u8>, crate::diagnostic::Diagnostic> {
+) -> Result<Vec<u8>, Diagnostic> {
     let mut members = descriptors(dll, machine);
     let imports: Vec<(&Export, u16)> = exports
         .iter()
@@ -134,11 +141,11 @@ pub fn write(
     // (A SHA-256 each: on every core, for a DLL of many exports.)
     let built = turbonop_par::map(&imports, 256, |&(e, h)| {
         let given = ordinals_given.contains(crate::exports::exported_name(e));
-        let mut m = short_import(dll, machine, e, h, given);
-        set_stamp(&mut m.data, 8, Stamp::Brepro);
-        m
+        short_import(dll, machine, e, h, given)
     });
-    members.extend(built);
+    for m in built {
+        members.push(m?);
+    }
     archive(dll, machine, members)
 }
 
@@ -146,11 +153,7 @@ pub fn write(
 /// imports in the exports' order), as `lib.exe /Brepro` writes an import
 /// library: the descriptors, then the imports by their names; the index
 /// lists them in the exports' order. LNK1189 past 65,535 members.
-fn archive(
-    dll: &str,
-    machine: Machine,
-    members: Vec<Member>,
-) -> Result<Vec<u8>, crate::diagnostic::Diagnostic> {
+fn archive(dll: &str, machine: Machine, members: Vec<Member>) -> Result<Vec<u8>, Diagnostic> {
     // The members' order in the file: the descriptors, then the imports
     // by their names.
     let mut order: Vec<usize> = (0..members.len()).collect();
@@ -181,8 +184,8 @@ fn archive(
         .write_with_symbols(symbols, Style::LibExeBrepro, Tool::LibExe)
         .map_err(|e| match e {
             WriteError::TooManyMembers { .. } => crate::exports::too_many(),
-            e => crate::diagnostic::Diagnostic::error(
-                crate::diagnostic::Code::IMAGE_TOO_LARGE,
+            e => Diagnostic::error(
+                Code::IMAGE_TOO_LARGE,
                 format!("the import library can't be written: {e}"),
             ),
         })

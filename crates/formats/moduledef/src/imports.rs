@@ -115,8 +115,13 @@
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
+use core::mem::offset_of;
+
 use turbonop_coff::Machine;
-use turbonop_coff_object::import_object::{ImportNameType, ImportObject, ImportType};
+use turbonop_coff::raw::ImportHeader;
+use turbonop_coff_object::import_object::{
+    ImportNameType, ImportObject, ImportType, ImportWriteError,
+};
 
 use turbonop_archive::coff::Tool;
 
@@ -159,6 +164,19 @@ impl Import<'_> {
         );
         o.time_date_stamp = time_date_stamp;
         o
+    }
+
+    /// The short import object's bytes, for `machine`, of `dll`, with
+    /// `stamp`; an error for a name holding a NUL.
+    pub fn bytes(
+        &self,
+        machine: Machine,
+        dll: &[u8],
+        stamp: Stamp,
+    ) -> Result<Vec<u8>, ImportWriteError> {
+        let mut bytes = self.object(machine, dll, 0).to_vec()?;
+        set_stamp(&mut bytes, IMPORT_STAMP_AT, stamp);
+        Ok(bytes)
     }
 }
 
@@ -313,9 +331,11 @@ fn sorted(imports: &[Import<'_>]) -> Vec<usize> {
     order
 }
 
-/// An import object's bytes, with `stamp`.
+/// An import object's bytes, with `stamp` (none, empty, for one whose
+/// names hold a NUL: see [`Import::bytes`]).
 pub fn import_bytes(import: &Import<'_>, machine: Machine, dll: &[u8], stamp: Stamp) -> Vec<u8> {
-    let mut bytes = import.object(machine, dll, 0).to_vec().unwrap_or_default();
-    set_stamp(&mut bytes, 8, stamp);
-    bytes
+    import.bytes(machine, dll, stamp).unwrap_or_default()
 }
+
+/// Where an import object's time stamp is: its header's `TimeDateStamp`.
+pub const IMPORT_STAMP_AT: usize = offset_of!(ImportHeader, time_date_stamp);

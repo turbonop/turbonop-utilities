@@ -6,6 +6,7 @@ use crate::address::Rva;
 use crate::diagnostic::{Code, Diagnostic};
 use crate::index::GlobalId;
 use std::fmt::Write as _;
+use turbonop_coff_object::import_object::ImportNameType;
 
 use crate::config::{Config, Export};
 
@@ -779,8 +780,10 @@ pub fn exported_name(e: &Export) -> &str {
     match &e.export_as {
         Some(a) => a,
         None => match name_type(e) {
-            UNDECORATE if !e.as_symbol => e.name.split('@').next().unwrap_or_default(),
-            NO_PREFIX if e.as_symbol => &e.name[1..],
+            ImportNameType::Undecorate if !e.as_symbol => {
+                e.name.split('@').next().unwrap_or_default()
+            }
+            ImportNameType::NoPrefix if e.as_symbol => &e.name[1..],
             _ => &e.name,
         },
     }
@@ -810,17 +813,6 @@ pub fn decorated(name: &str) -> bool {
     name.contains('@')
 }
 
-/// An import's name types (the import object's): the symbol's name is
-/// the name it imports, ...
-pub const NAME: u16 = 1;
-/// ... without its first character (`_f`: `f`), ...
-pub const NO_PREFIX: u16 = 2;
-/// ... without its first character if `_`, `@` or `?`, and to the first
-/// `@` after it (`_f@4`, `@f@4`, `?f@@YAXXZ`: `f`), ...
-pub const UNDECORATE: u16 = 3;
-/// ... or the name `EXPORTAS` gives.
-pub const EXPORT_AS: u16 = 4;
-
 /// What is before and after the name given in the symbol found
 /// ([`Export::symbol`]), when that isn't it: a prefix (`_`, `@`, `?`, or
 /// none) and a suffix (from the `@` after the name, `@4`, `@@YAXXZ`). A
@@ -836,27 +828,32 @@ fn decoration(e: &Export) -> Option<(&str, &str)> {
     Some((prefix, rest.strip_prefix(given)?))
 }
 
-/// The import library's name type for an export (see [`import_symbol`]).
-pub fn name_type(e: &Export) -> u16 {
+/// The import library's name type for an export imported by name (see
+/// [`import_symbol`]): the symbol's name is the name it imports
+/// (`Name`), without its first character (`NoPrefix`: `_f`, `f`),
+/// without its first character if `_`, `@` or `?` and to the first `@`
+/// after it (`Undecorate`: `_f@4`, `@f@4`, `?f@@YAXXZ`, `f`), or the name
+/// `EXPORTAS` gives (`ExportAs`).
+pub fn name_type(e: &Export) -> ImportNameType {
     if e.export_as.is_some() {
-        return EXPORT_AS;
+        return ImportNameType::ExportAs;
     }
     if e.as_symbol {
         return if e.name.starts_with('_') && !decorated(&e.name) {
-            NO_PREFIX
+            ImportNameType::NoPrefix
         } else {
-            NAME
+            ImportNameType::Name
         };
     }
     match decoration(e) {
-        None => NAME,
+        None => ImportNameType::Name,
         Some((prefix, suffix)) => {
             if !suffix.is_empty() || matches!(prefix, "@" | "?") {
-                UNDECORATE
+                ImportNameType::Undecorate
             } else if !prefix.is_empty() {
-                NO_PREFIX
+                ImportNameType::NoPrefix
             } else {
-                NAME
+                ImportNameType::Name
             }
         }
     }

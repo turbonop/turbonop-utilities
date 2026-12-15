@@ -564,9 +564,12 @@ pub fn types(data: &[u8], pch: bool) -> Types {
         }
         refs.clear();
         if let Err(e) = type_refs::refs(kind, body, &mut refs) {
-            return Types::Unreadable(format!("record {:#x}: {e}", base as usize + records.len()));
+            let index = u64::from(base) + records.len() as u64;
+            return Types::Unreadable(format!("record {index:#x}: {e}"));
         }
-        let index = base as usize + records.len();
+        // (In 64 bits: past an LF_PRECOMP's range, indices may pass
+        // u32::MAX.)
+        let index = u64::from(base) + records.len() as u64;
         let mut h = H128::new();
         h.u64(u64::from(kind));
         let mut from = 0;
@@ -583,7 +586,7 @@ pub fn types(data: &[u8], pch: bool) -> Types {
                 h.u64(2);
                 h.u64(u64::from(signature));
                 h.u64(u64::from(v));
-            } else if v >= base && (v as usize) < index {
+            } else if v >= base && u64::from(v) < index {
                 h.u64(1);
                 h.u128(records[(v - base) as usize].hash);
             } else {

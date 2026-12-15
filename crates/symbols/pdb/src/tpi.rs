@@ -577,15 +577,16 @@ impl<'s> TypeStream<'s> {
         self.len() == 0
     }
 
-    /// Iterates over all records in order.
+    /// Iterates over all records in order (as far as the last type index
+    /// there is).
     pub fn iter(&self) -> impl Iterator<Item = (TypeIndex, TypeRecord<'_>)> + '_ {
         let mut r = Reader::new(&self.records);
-        let mut ti = self.begin().0;
+        let mut next = Some(self.begin().0);
         std::iter::from_fn(move || {
+            let ti = next?;
             let rec = TypeRecord::read(&mut r).ok()?;
-            let item = (TypeIndex(ti), rec);
-            ti += 1;
-            Some(item)
+            next = ti.checked_add(1);
+            Some((TypeIndex(ti), rec))
         })
     }
 
@@ -1102,6 +1103,22 @@ mod tests {
                 assert_eq!(packed.offsets, one.out.offsets);
             }
         }
+    }
+
+    /// A stream whose first type index is the last there is: iterating
+    /// its records ends at the last index, not past it.
+    #[test]
+    fn records_end_at_the_last_type_index() {
+        let records = [
+            structure("A", ".?AUA@@", 4, false),
+            structure("B", ".?AUB@@", 4, false),
+        ];
+        let (mut tpi, hash) = stream(&records, &[1, 2]);
+        tpi[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        let types =
+            TypeStream::parse(StreamData::Borrowed(&tpi), StreamData::Borrowed(&hash)).unwrap();
+        let indexes: Vec<TypeIndex> = types.iter().map(|(ti, _)| ti).collect();
+        assert_eq!(indexes, [TypeIndex(u32::MAX)]);
     }
 
     #[test]

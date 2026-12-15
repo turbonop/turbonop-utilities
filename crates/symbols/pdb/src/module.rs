@@ -65,8 +65,10 @@ impl<'s> ModuleStream<'s> {
     }
 
     fn c13(&self) -> &[u8] {
-        let start = self.symbols_len + self.c11_len;
-        self.data.get(start..start + self.c13_len).unwrap_or(&[])
+        let start = self.symbols_len.saturating_add(self.c11_len);
+        self.data
+            .get(start..start.saturating_add(self.c13_len))
+            .unwrap_or(&[])
     }
 
     /// The C13 subsections: (kind, contents).
@@ -116,12 +118,35 @@ impl<'s> ModuleStream<'s> {
     /// Global references: offsets (into the global symbol stream) of the
     /// globals this module refers to.
     pub fn global_refs(&self) -> &[U32Le] {
-        let start = self.symbols_len + self.c11_len + self.c13_len;
+        let start = self
+            .symbols_len
+            .saturating_add(self.c11_len)
+            .saturating_add(self.c13_len);
         let Some(rest) = self.data.get(start..) else {
             return &[];
         };
         let mut r = Reader::new(rest);
         let Ok(len) = r.u32_le() else { return &[] };
         r.read_slice((len / 4) as usize).unwrap_or(&[])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sizes whose sum is past what a 32-bit target's `usize` holds name
+    /// nothing in the stream (and don't overflow).
+    #[test]
+    fn sizes_summed_past_32_bits_are_nothing() {
+        let data = [0u8; 64];
+        let stream = ModuleStream {
+            data: StreamData::Borrowed(&data),
+            symbols_len: u32::MAX as usize,
+            c11_len: u32::MAX as usize,
+            c13_len: u32::MAX as usize,
+        };
+        assert_eq!(stream.subsections().count(), 0);
+        assert!(stream.global_refs().is_empty());
     }
 }

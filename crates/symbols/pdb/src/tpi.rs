@@ -515,14 +515,15 @@ impl<'s> TypeStream<'s> {
         let header: TpiHeader = *read_at::<TpiHeader>(&stream, 0)?;
         let start = header.header_size.get() as usize;
         let len = header.type_record_bytes.get() as usize;
-        if stream.len() < start + len {
-            return Err(Error::new(ErrorKind::Truncated, 0, "type records"));
-        }
+        let end = start
+            .checked_add(len)
+            .filter(|&end| end <= stream.len())
+            .ok_or(Error::new(ErrorKind::Truncated, 0, "type records"))?;
         let records = match stream {
-            StreamData::Borrowed(b) => StreamData::Borrowed(&b[start..start + len]),
+            StreamData::Borrowed(b) => StreamData::Borrowed(&b[start..end]),
             // (In place: a large stream isn't copied a second time.)
             StreamData::Owned(mut v) => {
-                v.truncate(start + len);
+                v.truncate(end);
                 v.drain(..start);
                 StreamData::Owned(v)
             }
@@ -1138,6 +1139,18 @@ mod tests {
             TypeStream::parse(StreamData::Borrowed(&tpi), StreamData::Borrowed(&hash)).unwrap();
         assert!(!types.bucket_for_name(b"B").contains(&0));
         assert!(types.bucket_for_name(b"B").contains(&u32::MAX));
+    }
+
+    /// A header and records whose sizes sum past what a 32-bit target's
+    /// `usize` holds are a truncated stream (not an overflow).
+    #[test]
+    fn records_past_32_bits_are_truncated() {
+        let (mut tpi, hash) = stream(&[structure("A", "", 4, false)], &[1]);
+        tpi[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        tpi[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(
+            TypeStream::parse(StreamData::Borrowed(&tpi), StreamData::Borrowed(&hash)).is_err()
+        );
     }
 
     #[test]

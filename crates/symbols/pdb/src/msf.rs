@@ -176,16 +176,20 @@ impl<'data> Msf<'data> {
                 first_block: next,
                 block_count,
             }));
-            next += block_count;
+            // (Checked as it is summed: on a 32-bit target, the sum of
+            // every stream's blocks could overflow.)
+            next = next
+                .checked_add(block_count)
+                .filter(|&n| n as u64 <= file_blocks)
+                .ok_or_else(|| {
+                    Error::new(
+                        ErrorKind::Malformed,
+                        0,
+                        "MSF streams hold more blocks than the file",
+                    )
+                })?;
         }
-        // Validate the block list fits in the directory, and the file.
-        if next as u64 > file_blocks {
-            return Err(Error::new(
-                ErrorKind::Malformed,
-                0,
-                "MSF streams hold more blocks than the file",
-            ));
-        }
+        // The block list must fit in the directory.
         read_slice_at::<U32Le>(&directory, blocks_start as u64, next as u64)?;
         Ok(Self {
             data,
@@ -377,7 +381,7 @@ fn gather_range<'data>(
     }
     let count = (size as usize).div_ceil(block).min(blocks.len());
     let blocks = &blocks[..count];
-    let to = to.min(size as usize).min(count * block);
+    let to = to.min(size as usize).min(count.saturating_mul(block));
     let from = from.min(to);
     let mut out = vec![0u8; to - from];
     // Copies the stream's bytes from offset `at` into `dest`: a block at a
@@ -608,5 +612,37 @@ pub(crate) mod tests {
         for len in 0..file.len() {
             let _ = Msf::parse(&file[..len]).map(|m| m.stream(0).map(|s| s.len()));
         }
+    }
+
+    /// Streams whose blocks, summed, are past what a 32-bit target's
+    /// `usize` holds (513 of 4 GB, in blocks of 512 bytes) are more than
+    /// the file has (not an overflow).
+    #[test]
+    fn stream_blocks_summed_past_32_bits() {
+        const BLOCK: usize = 512;
+        let streams = 513;
+        let mut directory = Vec::new();
+        directory.extend_from_slice(&u32::try_from(streams).unwrap().to_le_bytes());
+        for _ in 0..streams {
+            directory.extend_from_slice(&(u32::MAX - 1).to_le_bytes());
+        }
+        // The superblock and the free block maps, the directory, then the
+        // block that lists the directory's blocks.
+        let directory_blocks = directory.len().div_ceil(BLOCK);
+        let first = 3;
+        let map = first + directory_blocks;
+        let mut file = vec![0u8; (map + 1) * BLOCK];
+        file[..32].copy_from_slice(MAGIC);
+        file[32..36].copy_from_slice(&u32::try_from(BLOCK).unwrap().to_le_bytes());
+        file[36..40].copy_from_slice(&1u32.to_le_bytes());
+        file[40..44].copy_from_slice(&u32::try_from(map + 1).unwrap().to_le_bytes());
+        file[44..48].copy_from_slice(&u32::try_from(directory.len()).unwrap().to_le_bytes());
+        file[52..56].copy_from_slice(&u32::try_from(map).unwrap().to_le_bytes());
+        file[first * BLOCK..first * BLOCK + directory.len()].copy_from_slice(&directory);
+        for k in 0..directory_blocks {
+            let at = map * BLOCK + 4 * k;
+            file[at..at + 4].copy_from_slice(&u32::try_from(first + k).unwrap().to_le_bytes());
+        }
+        assert!(Msf::parse(&file).is_err());
     }
 }

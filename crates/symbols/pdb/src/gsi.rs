@@ -138,12 +138,11 @@ impl<'s> PublicsStream<'s> {
     pub fn parse(data: &'s [u8]) -> Result<Self> {
         let header: &PsiHeader = read_at(data, 0)?;
         let hash_start = size_of::<PsiHeader>();
-        let hash_end = hash_start + header.sym_hash_size.get() as usize;
-        let hash = SymbolHash::parse(data.get(hash_start..hash_end).ok_or(Error::new(
-            ErrorKind::Truncated,
-            0,
-            "PSI",
-        ))?)?;
+        let truncated = || Error::new(ErrorKind::Truncated, 0, "PSI");
+        let hash_end = hash_start
+            .checked_add(header.sym_hash_size.get() as usize)
+            .ok_or_else(truncated)?;
+        let hash = SymbolHash::parse(data.get(hash_start..hash_end).ok_or_else(truncated)?)?;
         let addr_map = turbonop_core::read_slice_at(
             data,
             hash_end as u64,
@@ -249,5 +248,14 @@ mod tests {
         let data = hash_of_one(b"main", 5);
         let hash = SymbolHash::parse(&data).unwrap();
         assert_eq!(hash.bucket(b"main").collect::<Vec<_>>(), [4]);
+    }
+
+    /// A symbol hash's size past what a 32-bit target's `usize` holds
+    /// is a truncated stream (not an overflow).
+    #[test]
+    fn a_publics_hash_past_32_bits_is_truncated() {
+        let mut data = vec![0u8; size_of::<PsiHeader>()];
+        data[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(PublicsStream::parse(&data).is_err());
     }
 }

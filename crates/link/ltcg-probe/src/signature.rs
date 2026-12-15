@@ -6,24 +6,24 @@
 
 /// How an argument is shown, and what the probe does with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Param {
+pub enum Parameter {
     /// A number (an integer, a `bool`, an enumeration).
     Scalar,
     /// A `GUID const &` (an interface's identifier).
     Guid,
     /// A wide string (`unsigned short const *`, `wchar_t const *`).
-    WStr,
+    WideString,
     /// `unsigned short *`: a wide string given, or a number returned.
-    WStrOrOut,
+    WideStringOrOut,
     /// `unsigned short * *`: an array of wide strings (after an `int`
     /// count: an argument vector), or a string returned.
-    WStrs,
+    WideStrings,
     /// A narrow string (`char const *`).
-    Str,
+    NarrowString,
     /// An interface given (`struct ILinkDataRO *`).
-    Iface(String),
+    Interface(String),
     /// An interface returned (`struct IObjFile2 * *`).
-    OutIface(String),
+    OutInterface(String),
     /// A scalar returned through a pointer (`unsigned long *`), of this
     /// many bytes.
     OutScalar(u8),
@@ -40,14 +40,14 @@ pub struct Method {
     /// when the slot's function was folded with others.
     pub name: String,
     /// Its parameters (none known for a folded slot's).
-    pub params: Vec<Param>,
+    pub parameters: Vec<Parameter>,
     /// Whether its parameters are known (one candidate).
     pub known: bool,
 }
 
 /// The method a demangled name is (with its class's `::` prefix and
-/// parameter list): `Some(("CodeGen", params))`.
-pub fn parse(demangled: &str) -> Option<(String, Vec<Param>)> {
+/// parameter list): `Some(("CodeGen", parameters))`.
+pub fn parse(demangled: &str) -> Option<(String, Vec<Parameter>)> {
     // The parameter list: the last top-level parenthesized group (a
     // `const` may follow it).
     let close = demangled.rfind(')')?;
@@ -72,21 +72,21 @@ pub fn parse(demangled: &str) -> Option<(String, Vec<Param>)> {
     let head = head.split('`').next().unwrap_or(head);
     let name = head.rsplit("::").next()?.trim().to_string();
     let list = demangled[open + 1..close].trim();
-    let params = if list == "void" || list.is_empty() {
+    let parameters = if list == "void" || list.is_empty() {
         Vec::new()
     } else {
         split(list)
             .into_iter()
-            .map(|p| classify(p.trim()))
+            .map(|parameter| classify(parameter.trim()))
             .collect()
     };
-    Some((name, params))
+    Some((name, parameters))
 }
 
 /// A parameter list's parameters (commas inside template arguments and
 /// function types are theirs).
 fn split(list: &str) -> Vec<&str> {
-    let mut out = Vec::new();
+    let mut parameters = Vec::new();
     let mut depth = 0i32;
     let mut start = 0;
     for (i, c) in list.char_indices() {
@@ -94,20 +94,20 @@ fn split(list: &str) -> Vec<&str> {
             '<' | '(' => depth += 1,
             '>' | ')' => depth -= 1,
             ',' if depth == 0 => {
-                out.push(&list[start..i]);
+                parameters.push(&list[start..i]);
                 start = i + 1;
             }
             _ => {}
         }
     }
-    out.push(&list[start..]);
-    out
+    parameters.push(&list[start..]);
+    parameters
 }
 
 /// What one parameter's type is.
-fn classify(ty: &str) -> Param {
-    let constant = ty.contains("const");
-    let words: Vec<&str> = ty
+fn classify(type_name: &str) -> Parameter {
+    let constant = type_name.contains("const");
+    let words: Vec<&str> = type_name
         .split_whitespace()
         .filter(|w| {
             !matches!(
@@ -128,20 +128,20 @@ fn classify(ty: &str) -> Param {
     let is_interface = base.starts_with('I')
         && base.as_bytes().get(1).is_some_and(u8::is_ascii_uppercase)
         && base.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    let is_enum = ty.trim_start().starts_with("enum ");
+    let is_enum = type_name.trim_start().starts_with("enum ");
     match (stars, reference) {
-        (0, true) if base == "_GUID" => Param::Guid,
-        (0, false) => Param::Scalar,
-        (1, false) if is_wide && constant => Param::WStr,
-        (1, false) if is_wide => Param::WStrOrOut,
-        (1, false) if base == "char" => Param::Str,
-        (1, false) if base == "unsigned char" => Param::Bytes,
-        (1, false) if is_interface || base == "IUnknown" => Param::Iface(base),
-        (1, false) if is_enum => Param::OutScalar(4),
-        (1, false) if is_scalar(&base) => Param::OutScalar(width(&base)),
-        (2, false) if is_wide => Param::WStrs,
-        (2, false) if is_interface || base == "IUnknown" => Param::OutIface(base),
-        _ => Param::Raw,
+        (0, true) if base == "_GUID" => Parameter::Guid,
+        (0, false) => Parameter::Scalar,
+        (1, false) if is_wide && constant => Parameter::WideString,
+        (1, false) if is_wide => Parameter::WideStringOrOut,
+        (1, false) if base == "char" => Parameter::NarrowString,
+        (1, false) if base == "unsigned char" => Parameter::Bytes,
+        (1, false) if is_interface || base == "IUnknown" => Parameter::Interface(base),
+        (1, false) if is_enum => Parameter::OutScalar(4),
+        (1, false) if is_scalar(&base) => Parameter::OutScalar(width(&base)),
+        (2, false) if is_wide => Parameter::WideStrings,
+        (2, false) if is_interface || base == "IUnknown" => Parameter::OutInterface(base),
+        _ => Parameter::Raw,
     }
 }
 
@@ -178,18 +178,18 @@ mod tests {
 
     #[test]
     fn code_generation_s_parameters() {
-        let (name, params) = parse(
+        let (name, parameters) = parse(
             "public: virtual long __cdecl CC2::XObjHandler10::CodeGen(int,unsigned short * *,struct ILinkDataRO *,struct ILinkDataRO * *)",
         )
         .unwrap();
         assert_eq!(name, "CodeGen");
         assert_eq!(
-            params,
+            parameters,
             [
-                Param::Scalar,
-                Param::WStrs,
-                Param::Iface("ILinkDataRO".into()),
-                Param::OutIface("ILinkDataRO".into()),
+                Parameter::Scalar,
+                Parameter::WideStrings,
+                Parameter::Interface("ILinkDataRO".into()),
+                Parameter::OutInterface("ILinkDataRO".into()),
             ]
         );
     }
@@ -203,13 +203,13 @@ mod tests {
         assert_eq!(
             p,
             [
-                Param::WStrOrOut,
-                Param::Scalar,
-                Param::Scalar,
-                Param::Scalar,
-                Param::Scalar,
-                Param::Scalar,
-                Param::OutIface("IObjFile2".into()),
+                Parameter::WideStringOrOut,
+                Parameter::Scalar,
+                Parameter::Scalar,
+                Parameter::Scalar,
+                Parameter::Scalar,
+                Parameter::Scalar,
+                Parameter::OutInterface("IObjFile2".into()),
             ]
         );
         let (name, p) = parse(
@@ -217,18 +217,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(name, "QueryInterface");
-        assert_eq!(p, [Param::Guid, Param::Raw]);
+        assert_eq!(p, [Parameter::Guid, Parameter::Raw]);
         let (_, p) = parse(
             "public: virtual long __cdecl CPublicSym::XPublicSym5::SymType(enum __MIDL___MIDL_itf_objint_0000_0000_0001 *)",
         )
         .unwrap();
-        assert_eq!(p, [Param::OutScalar(4)]);
+        assert_eq!(p, [Parameter::OutScalar(4)]);
         let (_, p) = parse("public: virtual long __cdecl CC2::XObjHandler10::SetPdbDll(unsigned short const *,unsigned short * *)").unwrap();
-        assert_eq!(p, [Param::WStr, Param::WStrs]);
+        assert_eq!(p, [Parameter::WideString, Parameter::WideStrings]);
         let (_, p) =
             parse("public: virtual long __cdecl CC2::XArm64XObj::MarkDefinedECSym(char const *)")
                 .unwrap();
-        assert_eq!(p, [Param::Str]);
+        assert_eq!(p, [Parameter::NarrowString]);
     }
 
     #[test]
@@ -244,7 +244,7 @@ mod tests {
         assert_eq!((name.as_str(), p.len()), ("Release", 0));
         let (name, p) =
             parse("public: virtual long __cdecl CCOFFSym::XCOFFSymRW::SetISection(int)").unwrap();
-        assert_eq!((name.as_str(), p), ("SetISection", vec![Param::Scalar]));
+        assert_eq!((name.as_str(), p), ("SetISection", vec![Parameter::Scalar]));
     }
 
     /// A type whose second character isn't ASCII is no interface (it was a
@@ -252,7 +252,7 @@ mod tests {
     #[test]
     fn a_type_of_other_characters_is_shown_as_its_bits() {
         let (_, p) = parse("public: virtual long __cdecl X::F(struct I\u{e9}t *)").unwrap();
-        assert_eq!(p, [Param::Raw]);
+        assert_eq!(p, [Parameter::Raw]);
     }
 
     #[test]

@@ -19,7 +19,7 @@
 //! The probe is Windows x64 only (where every method of these interfaces
 //! takes integers and pointers only: see `probe`).
 
-pub mod sig;
+pub mod signature;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod probe;

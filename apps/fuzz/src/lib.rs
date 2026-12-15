@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use turbonop_image::ImageView;
 
 pub mod link;
+
 mod models;
 
 /// One target: what it reads, where its seeds come from, and how to run
@@ -2518,4 +2519,24 @@ pub fn target(name: &str) -> Option<&'static Target> {
         return Some(&SELFTEST);
     }
     TARGETS.iter().find(|t| t.name == name)
+}
+
+/// How many times an input's file is written before it is given up on (a
+/// file just written can be held a while, by a virus scanner say, on a busy
+/// machine).
+pub const RECORD_TRIES: u32 = 1000;
+
+/// Writes `data` to `current`, trying `tries` times: whether it was. An
+/// input that isn't recorded isn't run, so that a finding's file is always
+/// its own input, never the one before it.
+pub fn record(current: &Path, data: &[u8], tries: u32) -> bool {
+    for k in 0..tries.max(1) {
+        if k > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if std::fs::write(current, data).is_ok() {
+            return true;
+        }
+    }
+    false
 }

@@ -63,3 +63,23 @@ fn findings_stay_fixed() {
     });
     assert!(failed.is_empty(), "findings back:\n{}", failed.join("\n"));
 }
+
+#[test]
+fn an_input_is_recorded_as_given() {
+    let path =
+        std::env::temp_dir().join(format!("turbonop-fuzz-record-{}.bin", std::process::id()));
+    assert!(turbonop_fuzz::record(&path, b"one", 1));
+    assert!(turbonop_fuzz::record(&path, b"two", 1));
+    assert_eq!(std::fs::read(&path).expect("the recorded input"), b"two");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn an_input_that_cannot_be_recorded_says_so() {
+    // (A directory where the file would be: every write fails.)
+    let path =
+        std::env::temp_dir().join(format!("turbonop-fuzz-record-dir-{}", std::process::id()));
+    std::fs::create_dir_all(&path).expect("a directory");
+    assert!(!turbonop_fuzz::record(&path, b"one", 3));
+    let _ = std::fs::remove_dir_all(&path);
+}

@@ -490,7 +490,7 @@ fn child(t: &Target, seed: u64, batch: u64, count: u64, current: &Path) -> ExitC
     // What the pool reaches already isn't new.
     // (Each written first too, as a mutation is: a seed can fail.)
     for data in pool.iter().take(4096) {
-        if !record(current, data, RECORD_TRIES) {
+        if !turbonop_fuzz::record(current, data, turbonop_fuzz::RECORD_TRIES) {
             continue;
         }
         tell_input(data);
@@ -509,7 +509,7 @@ fn child(t: &Target, seed: u64, batch: u64, count: u64, current: &Path) -> ExitC
         };
         let other = rng.below(pool.len());
         let data = mutate(&pool[base], &pool[other], &mut rng);
-        if !record(current, &data, RECORD_TRIES) {
+        if !turbonop_fuzz::record(current, &data, turbonop_fuzz::RECORD_TRIES) {
             continue;
         }
         tell_input(&data);
@@ -528,26 +528,6 @@ fn child(t: &Target, seed: u64, batch: u64, count: u64, current: &Path) -> ExitC
     let _ = std::fs::remove_dir_all(&scratch.dir);
     let _ = writeln!(err, "\x01done");
     ExitCode::SUCCESS
-}
-
-/// How many times an input's file is written before it is given up on (a
-/// file just written can be held a while, by a virus scanner say, on a busy
-/// machine).
-const RECORD_TRIES: u32 = 1000;
-
-/// Writes `data` to `current`, trying `tries` times: whether it was. An
-/// input that isn't recorded isn't run, so that a finding's file is always
-/// its own input, never the one before it.
-fn record(current: &Path, data: &[u8], tries: u32) -> bool {
-    for k in 0..tries.max(1) {
-        if k > 0 {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        if std::fs::write(current, data).is_ok() {
-            return true;
-        }
-    }
-    false
 }
 
 /// Tells the supervisor the fingerprint of the input about to run, which it
@@ -1150,30 +1130,5 @@ fn main() -> ExitCode {
             eprintln!("{USAGE}");
             ExitCode::from(2)
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_input_is_recorded_as_given() {
-        let path =
-            std::env::temp_dir().join(format!("turbonop-fuzz-record-{}.bin", std::process::id()));
-        assert!(record(&path, b"one", 1));
-        assert!(record(&path, b"two", 1));
-        assert_eq!(std::fs::read(&path).unwrap(), b"two");
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn an_input_that_cannot_be_recorded_says_so() {
-        // (A directory where the file would be: every write fails.)
-        let path =
-            std::env::temp_dir().join(format!("turbonop-fuzz-record-dir-{}", std::process::id()));
-        std::fs::create_dir_all(&path).unwrap();
-        assert!(!record(&path, b"one", 3));
-        let _ = std::fs::remove_dir_all(&path);
     }
 }

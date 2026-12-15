@@ -317,8 +317,8 @@ pub fn stand_in(object: &IlObject) -> Option<Vec<u8>> {
     let symbols_at = headers_size + object.directives.len();
     let mut o = Vec::with_capacity(symbols_at + symbols.len() + strings.len());
     o.extend_from_slice(as_bytes(&BigObjHeader {
-        sig1: 0.into(),
-        sig2: 0xFFFF.into(),
+        sig1: turbonop_coff::ANONYMOUS_SIG1.into(),
+        sig2: turbonop_coff::ANONYMOUS_SIG2.into(),
         version: 2.into(),
         machine: turbonop_coff::Machine::AMD64.0.into(),
         time_date_stamp: 0.into(),

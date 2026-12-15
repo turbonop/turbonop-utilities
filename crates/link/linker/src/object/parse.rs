@@ -172,7 +172,9 @@ fn relocations(data: &[u8], header: &SectionHeader) -> Result<Span, BadObject> {
     let characteristics = header.characteristics.get();
     let mut count = u64::from(header.number_of_relocations.get());
     let mut at = u64::from(header.pointer_to_relocations.get());
-    if characteristics & scn::LNK_NRELOC_OVFL != 0 && count == 0xFFFF {
+    if characteristics & scn::LNK_NRELOC_OVFL != 0
+        && count == u64::from(turbonop_coff::raw::EXTENDED_RELOCATION_COUNT)
+    {
         // The first record's address is the count, itself included.
         let first: &[Relocation] =
             read_slice_at(data, at, 1).map_err(|_| BadObject::cannot_read(at + SIZE))?;

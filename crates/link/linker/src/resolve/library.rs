@@ -83,8 +83,12 @@ pub(super) fn library_machine(library: &Library) -> Option<turbonop_coff::Machin
 /// (or a big object's); `None` if it is neither or says none.
 fn member_machine(data: &[u8]) -> Option<turbonop_coff::Machine> {
     let u16_at = |o: usize| data.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
-    let m = if u16_at(0)? == 0 && u16_at(2)? == 0xFFFF {
-        u16_at(6)?
+    // (An anonymous header's machine is after its signature and version.)
+    let m = if data.starts_with(&turbonop_coff::ANONYMOUS_SIGNATURE) {
+        u16_at(core::mem::offset_of!(
+            turbonop_coff::raw::AnonymousHeader,
+            machine
+        ))?
     } else {
         u16_at(0)?
     };

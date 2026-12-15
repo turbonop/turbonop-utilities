@@ -12,7 +12,7 @@
 use alloc::vec::Vec;
 
 use turbonop_archive::coff::symbols::{SymbolsError, is_import_descriptor, member_symbols};
-use turbonop_archive::coff::{Index, NewMember, SizeLimit, Style, Tool, WriteError};
+use turbonop_archive::coff::{Index, MemberSymbols, NewMember, SizeLimit, Style, Tool, WriteError};
 use turbonop_coff::Machine;
 
 /// Why an import library can't be written.
@@ -71,9 +71,24 @@ impl Members {
                 s.ec_symbols
                     .extend(descriptors.cloned().collect::<Vec<_>>());
             }
-            symbols.push((at, s));
+            symbols.push(s);
         }
-        let mut index = Index::build(symbols, tool, ec);
+        self.write_with_symbols(symbols, style, tool)
+            .map_err(LibraryError::Write)
+    }
+
+    /// The archive, with `style`'s header fields, and the index `tool`
+    /// builds of `symbols`: each listed member's (in [`Members::listed`]'s
+    /// order), as a writer that made the members knows them without
+    /// reading them back (the linker, for a DLL's import library).
+    pub fn write_with_symbols<'s>(
+        &self,
+        symbols: impl IntoIterator<Item = MemberSymbols<'s>>,
+        style: Style,
+        tool: Tool,
+    ) -> Result<Vec<u8>, WriteError> {
+        let ec = matches!(self.machine, Machine::ARM64EC | Machine::ARM64X);
+        let mut index = Index::build(self.listed.iter().copied().zip(symbols), tool, ec);
         if !self.holes.is_empty() {
             let mut list: Vec<Option<u32>> = self.listed.iter().copied().map(Some).collect();
             for &h in &self.holes {
@@ -92,6 +107,5 @@ impl Members {
             })
             .collect();
         turbonop_archive::coff::write(&members, &index, style, SizeLimit::FourGiB)
-            .map_err(LibraryError::Write)
     }
 }

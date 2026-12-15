@@ -21,19 +21,18 @@ use crate::coff_records::{self, FILE_HEADER, RELOCATION, SECTION_HEADER, Strings
 use crate::config::Export;
 use crate::link_exe;
 use crate::object::scn;
-use turbonop_archive::coff::MAX_SHORT_NAME;
-use turbonop_archive::{HEADER_LEN, MAGIC, header};
+use turbonop_archive::coff::{MemberSymbol, MemberSymbols, Style, Tool, WriteError};
 use turbonop_codeview::symbols::{LANGUAGE_LINK, kind};
 use turbonop_coff::relocation::{Types, amd64};
 use turbonop_coff::{Machine, StorageClass};
+use turbonop_moduledef::library::Members;
 
 /// `.debug$S`'s characteristics.
 const DEBUG: u32 = scn::READ_ONLY_DATA | scn::MEM_DISCARDABLE | scn::aligned(1);
 
-/// One member: its name, its data, the symbols it defines, and what the
-/// imports are ordered by (the imported name).
+/// One member (each is named for the DLL): its data, the symbols it
+/// defines, and what the imports are ordered by (the imported name).
 struct Member {
-    name: String,
     data: Vec<u8>,
     symbols: Vec<Vec<u8>>,
     key: Vec<u8>,
@@ -198,7 +197,6 @@ fn descriptor(dll: &str, machine: Machine) -> Member {
     let thunk = format!("\x7f{lib}_NULL_THUNK_DATA").into_bytes();
     o.symbol(&thunk, 0, 0, EXTERNAL);
     Member {
-        name: dll.to_owned(),
         data: o.build(),
         symbols: vec![descriptor],
         key: Vec::new(),
@@ -215,7 +213,6 @@ fn null_descriptor(dll: &str, machine: Machine) -> Member {
     );
     o.symbol(b"__NULL_IMPORT_DESCRIPTOR", 0, 2, EXTERNAL);
     Member {
-        name: dll.to_owned(),
         data: o.build(),
         symbols: vec![b"__NULL_IMPORT_DESCRIPTOR".to_vec()],
         key: Vec::new(),
@@ -236,7 +233,6 @@ fn null_thunk(dll: &str, machine: Machine, is64: bool) -> Member {
     let thunk = format!("\x7f{lib}_NULL_THUNK_DATA").into_bytes();
     o.symbol(&thunk, 0, 2, EXTERNAL);
     Member {
-        name: dll.to_owned(),
         data: o.build(),
         symbols: vec![thunk],
         key: Vec::new(),
@@ -293,7 +289,6 @@ fn short_import(dll: &str, machine: Machine, e: &Export, hint: u16, by_ordinal: 
         symbols.push(symbol.as_bytes().to_vec());
     }
     Member {
-        name: dll.to_owned(),
         data,
         symbols,
         key: symbol.into_bytes(),
@@ -348,135 +343,53 @@ pub fn write(
         m
     });
     members.extend(built);
-    Ok(archive(members))
-}
-
-fn header(out: &mut Vec<u8>, name: &str, size: usize) {
-    let field = |out: &mut Vec<u8>, s: &str, width: usize| {
-        let b = s.as_bytes();
-        out.extend_from_slice(&b[..b.len().min(width)]);
-        out.extend(std::iter::repeat_n(b' ', width.saturating_sub(b.len())));
-    };
-    field(out, name, header::len(header::NAME));
-    field(out, "-1", header::len(header::DATE));
-    field(out, "", header::len(header::UID));
-    field(out, "", header::len(header::GID));
-    field(out, "0", header::len(header::MODE));
-    field(out, &size.to_string(), header::len(header::SIZE));
-    out.extend_from_slice(header::TERMINATOR_TEXT);
+    archive(dll, machine, members)
 }
 
 /// A Microsoft archive of `members` (the three descriptors, then the
-/// imports in the exports' order): both linker members, the long names,
-/// then the members, the imports by name.
-fn archive(mut members: Vec<Member>) -> Vec<u8> {
-    for m in &mut members {
-        m.symbols.sort();
-    }
+/// imports in the exports' order), as `lib.exe /Brepro` writes an import
+/// library: the descriptors, then the imports by their names; the index
+/// lists them in the exports' order. LNK1189 past 65,535 members.
+fn archive(
+    dll: &str,
+    machine: Machine,
+    members: Vec<Member>,
+) -> Result<Vec<u8>, crate::diagnostic::Diagnostic> {
     // The members' order in the file: the descriptors, then the imports
     // by their names.
     let mut order: Vec<usize> = (0..members.len()).collect();
     if order.len() > 3 {
         order[3..].sort_by(|&a, &b| members[a].key.cmp(&members[b].key));
     }
-    // Long names (more than 15 bytes) go in `//`, NUL-terminated, each
-    // once.
-    let mut long_names: Vec<u8> = Vec::new();
-    let mut long_at: Vec<(&str, usize)> = Vec::new();
-    let mut names = Vec::with_capacity(members.len());
-    for m in &members {
-        names.push(if m.name.len() <= MAX_SHORT_NAME {
-            format!("{}/", m.name)
-        } else if let Some(&(_, at)) = long_at.iter().find(|(n, _)| *n == m.name) {
-            format!("/{at}")
-        } else {
-            let at = long_names.len();
-            long_at.push((&m.name, at));
-            long_names.extend_from_slice(m.name.as_bytes());
-            long_names.push(0);
-            format!("/{at}")
+    let mut listed = vec![0u32; members.len()];
+    for (at, &i) in order.iter().enumerate() {
+        listed[i] = crate::n32(at);
+    }
+    let mut symbols = Vec::with_capacity(members.len());
+    let mut data: Vec<Option<Vec<u8>>> = Vec::with_capacity(members.len());
+    for m in members {
+        symbols.push(MemberSymbols {
+            symbols: m.symbols.into_iter().map(MemberSymbol::defined).collect(),
+            ec_symbols: Vec::new(),
         });
+        data.push(Some(m.data));
     }
-    let symbol_count: usize = members.iter().map(|m| m.symbols.len()).sum();
-    let string_bytes: usize = members
-        .iter()
-        .flat_map(|m| &m.symbols)
-        .map(|s| s.len() + 1)
-        .sum();
-    let first_size = 4 + 4 * symbol_count + string_bytes;
-    let second_size = 4 + 4 * members.len() + 4 + 2 * symbol_count + string_bytes;
-    let pad = |n: usize| n + (n & 1);
-    let mut at = MAGIC.len() + HEADER_LEN + pad(first_size) + HEADER_LEN + pad(second_size);
-    if !long_names.is_empty() {
-        at += HEADER_LEN + pad(long_names.len());
-    }
-    let mut offsets = vec![0u32; members.len()];
-    for &i in &order {
-        offsets[i] = crate::n32(at);
-        at += HEADER_LEN + pad(members[i].data.len());
-    }
-
-    let mut out = Vec::with_capacity(at);
-    out.extend_from_slice(MAGIC);
-    // The first linker member: big-endian offsets, the symbols in the
-    // members' first order (the exports').
-    header(&mut out, "/", first_size);
-    out.extend_from_slice(&(crate::n32(symbol_count)).to_be_bytes());
-    for (m, &o) in members.iter().zip(&offsets) {
-        for _ in &m.symbols {
-            out.extend_from_slice(&o.to_be_bytes());
-        }
-    }
-    for s in members.iter().flat_map(|m| &m.symbols) {
-        out.extend_from_slice(s);
-        out.push(0);
-    }
-    if first_size % 2 == 1 {
-        out.push(b'\n');
-    }
-    // The second: little-endian, the members by number (in their first
-    // order too, not the file's), the symbols sorted.
-    header(&mut out, "/", second_size);
-    out.extend_from_slice(&(crate::n32(members.len())).to_le_bytes());
-    for o in &offsets {
-        out.extend_from_slice(&o.to_le_bytes());
-    }
-    out.extend_from_slice(&(crate::n32(symbol_count)).to_le_bytes());
-    let mut sorted: Vec<(&[u8], u16)> = members
-        .iter()
-        .enumerate()
-        .flat_map(|(i, m)| {
-            let n = crate::n16(i + 1);
-            m.symbols.iter().map(move |s| (s.as_slice(), n))
+    let library = Members {
+        dll: dll.as_bytes().to_vec(),
+        data: order.iter().filter_map(|&i| data[i].take()).collect(),
+        listed,
+        holes: Vec::new(),
+        machine,
+    };
+    library
+        .write_with_symbols(symbols, Style::LibExeBrepro, Tool::LibExe)
+        .map_err(|e| match e {
+            WriteError::TooManyMembers { .. } => crate::exports::too_many(),
+            e => crate::diagnostic::Diagnostic::error(
+                crate::diagnostic::Code::IMAGE_TOO_LARGE,
+                format!("the import library can't be written: {e}"),
+            ),
         })
-        .collect();
-    sorted.sort();
-    for (_, i) in &sorted {
-        out.extend_from_slice(&i.to_le_bytes());
-    }
-    for (s, _) in &sorted {
-        out.extend_from_slice(s);
-        out.push(0);
-    }
-    if second_size % 2 == 1 {
-        out.push(b'\n');
-    }
-    if !long_names.is_empty() {
-        header(&mut out, "//", long_names.len());
-        out.extend_from_slice(&long_names);
-        if long_names.len() % 2 == 1 {
-            out.push(b'\n');
-        }
-    }
-    for &i in &order {
-        let m = &members[i];
-        header(&mut out, &names[i], m.data.len());
-        out.extend_from_slice(&m.data);
-        if m.data.len() % 2 == 1 {
-            out.push(b'\n');
-        }
-    }
-    out
 }
 
 #[cfg(test)]

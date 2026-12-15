@@ -719,10 +719,7 @@ impl<'data> EnclaveConfig<'data> {
             let u32_at = |at: usize| turbonop_core::u32_le_at(e, at).unwrap_or(0);
             let name_rva = u32_at(72);
             let name = (name_rva != 0)
-                .then(|| {
-                    let offset = file.rva_to_offset(Rva(name_rva))?;
-                    turbonop_core::cstr_at(file.data(), offset).ok()
-                })
+                .then(|| file.cstr_at_rva(Rva(name_rva)))
                 .flatten();
             Some(EnclaveImport {
                 match_type: u32_at(0),

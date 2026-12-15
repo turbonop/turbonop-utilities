@@ -4,7 +4,7 @@ use turbonop_coff::raw::{FileHeader, SectionHeader};
 use turbonop_coff::{
     Coff, Machine, NEW_HEADER_OFFSET_FIELD, PE_SIGNATURE, SymbolTable, file_characteristics,
 };
-use turbonop_core::{Error, ErrorKind, Result, Rva, Va, bytes_at, read_at, read_slice_at};
+use turbonop_core::{Error, ErrorKind, Result, Rva, Va, bytes_at, cstr_at, read_at, read_slice_at};
 use turbonop_mz::{MzFile, NewHeaderKind};
 
 use crate::raw::{
@@ -346,6 +346,12 @@ impl<'data> ImageFile<'data> {
     /// bytes (as [`bytes_at_rva`](Self::bytes_at_rva) finds them).
     pub fn u32_at_rva(&self, rva: Rva) -> Option<u32> {
         turbonop_core::u32_le_at(self.bytes_at_rva(rva, 4).ok()?, 0)
+    }
+
+    /// The NUL-terminated string at `rva` (without its NUL), if the file
+    /// holds its first byte and its end.
+    pub(crate) fn cstr_at_rva(&self, rva: Rva) -> Option<&'data [u8]> {
+        cstr_at(self.data(), self.rva_to_offset(rva)?).ok()
     }
 
     /// The RVA of `va`, if it is at or above the image base.

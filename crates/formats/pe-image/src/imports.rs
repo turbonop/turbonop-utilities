@@ -1,7 +1,7 @@
 //! Imports (`IMAGE_IMPORT_DESCRIPTOR`) and delay-load imports
 //! (`IMAGE_DELAYLOAD_DESCRIPTOR`).
 
-use turbonop_core::{Rva, U32Le, cstr_at, pod, read_at};
+use turbonop_core::{Rva, U32Le, pod, read_at};
 
 use crate::ImageFile;
 use crate::directory;
@@ -95,10 +95,6 @@ impl<'data> ImageFile<'data> {
             8 => u64::from_le_bytes(b.try_into().ok()?),
             _ => u64::from(u32::from_le_bytes(b.try_into().ok()?)),
         })
-    }
-
-    fn cstr_at_rva(&self, rva: Rva) -> Option<&'data [u8]> {
-        cstr_at(self.data(), self.rva_to_offset(rva)?).ok()
     }
 
     /// Decodes an import name table entry.

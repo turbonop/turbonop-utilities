@@ -140,13 +140,19 @@ directory's range, in a read-only section, needs testing.
 - resources changed;
 - an exported symbol or the entry point would move and its address isn't a
   stub's;
-- the hash of the whole image is asked for (`/Brepro`);
 - the import library or its `.exp` is gone;
 - a changed member's name is also another member's of its library, or a
   changed object's name another's;
 - a COMDAT or weak selection changed;
 - the state file is missing, stale or damaged;
 - anything not yet handled happens.
+
+With `/Brepro`, a relink patches as link.exe's does, and warns. The full
+link's time stamp is a hash of the whole image. A patch would have to read
+all of it to hash it again, so, as link.exe's patch does, it puts the time in
+the file header and leaves the debug directory's stamps and hash as the full
+link wrote them. The image is then no longer reproducible until the next
+full link, which the warning says.
 
 Each fallback records why. The fuzzer counts the reasons, so we know which
 ones are common enough to handle.

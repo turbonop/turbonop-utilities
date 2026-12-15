@@ -173,7 +173,9 @@ pub fn relink(
         .chain(headers)
         .map(|object| as_file(object, &last))
         .collect();
-    let stamp = crate::write::timestamp(config);
+    // (With /Brepro, the time too, as link.exe's patch has it: the image's
+    // hash would take reading all of it.)
+    let stamp = crate::write::time_now();
     let gsi = gsi_ahead.join().ok().flatten();
     laps.lap("the GSI's state waited for");
     let making = pdb::Making {
@@ -204,7 +206,9 @@ pub fn relink(
     if let Some(padding) = plan.rich_padding {
         file.move_pe_header(padding)?;
     }
-    file.identify(stamp, &guid, age)?;
+    // (With /Brepro, the file header's alone, as link.exe's patch: the debug
+    // directory's stamps and hash stay the full link's.)
+    file.identify(stamp, !config.repro, &guid, age)?;
     drop(file);
     laps.lap("image and PDB written");
 
@@ -224,7 +228,9 @@ pub fn relink(
     laps.lap("the .ilk committed");
     Ok(Patched {
         changed,
-        warnings: built.warnings,
+        warnings: (config.repro.then(repro_patched).into_iter())
+            .chain(built.warnings)
+            .collect(),
     })
 }
 
@@ -260,4 +266,12 @@ fn write_pdb(config: &Config, pdb: &Path, built: &crate::pdb::BuiltPdb) -> Resul
     }
     crate::stripped::write(config, pdb).map_err(|e| Failed(e.message))?;
     Ok(())
+}
+
+/// What a patch under `/Brepro` says: its image's time stamp is no hash.
+fn repro_patched() -> Diagnostic {
+    Diagnostic::warning(
+        None,
+        "/Brepro: the image was patched, so its time stamp is the time of this link and not a hash of its contents; a full link makes it reproducible again",
+    )
 }

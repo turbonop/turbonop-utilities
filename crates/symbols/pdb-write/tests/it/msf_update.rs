@@ -57,13 +57,13 @@ fn blocks_of(msf: &Msf<'_>) -> Vec<Vec<u32>> {
 /// directory and the directory's block map.
 fn used_blocks(file: &[u8], first: usize) -> HashSet<u32> {
     let msf = Msf::parse(file).unwrap();
-    let bs = msf.block_size();
+    let block_size = msf.block_size();
     let mut used: HashSet<u32> = blocks_of(&msf).into_iter().skip(first).flatten().collect();
     let map = u32_at(file, 52);
     used.insert(map);
-    let dir_blocks = u32_at(file, 44).div_ceil(bs);
+    let dir_blocks = u32_at(file, 44).div_ceil(block_size);
     for i in 0..dir_blocks {
-        used.insert(u32_at(file, (map * bs + 4 * i) as usize));
+        used.insert(u32_at(file, (map * block_size + 4 * i) as usize));
     }
     used
 }
@@ -128,7 +128,7 @@ pub(crate) fn expected(old: &[Option<Vec<u8>>], streams: &[NewStream<'_>]) -> Ve
 /// but the superblock's.
 fn update(old: &[u8], streams: &[NewStream<'_>]) -> (Vec<u8>, usize) {
     let old_msf = Msf::parse(old).unwrap();
-    let bs = old_msf.block_size();
+    let block_size = old_msf.block_size();
     let old_streams = streams_of(old);
     let old_blocks = blocks_of(&old_msf);
     let old_used = used_blocks(old, 0);
@@ -141,18 +141,18 @@ fn update(old: &[u8], streams: &[NewStream<'_>]) -> (Vec<u8>, usize) {
     // The superblock last, and alone in block 0.
     let (last, rest) = writes.split_last().unwrap();
     assert_eq!(last.offset, 0);
-    assert!(last.bytes.len() <= bs as usize);
+    assert!(last.bytes.len() <= block_size as usize);
     // No other write touches a block the old file uses: its streams',
     // directory's, block map's, superblock, or its free block map's.
     for w in rest {
-        assert_eq!(w.offset % u64::from(bs), 0);
-        let first = u32::try_from(w.offset / u64::from(bs)).unwrap();
-        let end = first + u32::try_from(w.bytes.len().div_ceil(bs as usize)).unwrap();
+        assert_eq!(w.offset % u64::from(block_size), 0);
+        let first = u32::try_from(w.offset / u64::from(block_size)).unwrap();
+        let end = first + u32::try_from(w.bytes.len().div_ceil(block_size as usize)).unwrap();
         for b in first..end {
             assert_ne!(b, 0, "the superblock written early");
             assert!(!old_used.contains(&b), "block {b} of the old file written");
             assert!(
-                b >= old_num_blocks || b % bs != old_free_map,
+                b >= old_num_blocks || b % block_size != old_free_map,
                 "block {b} of the old free block map written"
             );
         }
@@ -161,7 +161,7 @@ fn update(old: &[u8], streams: &[NewStream<'_>]) -> (Vec<u8>, usize) {
     let before = apply(old, rest, len);
     assert_eq!(before[..old.len()].len(), old.len());
     assert_eq!(streams_of(&before), old_streams);
-    assert_eq!(&before[..bs as usize], &old[..bs as usize]);
+    assert_eq!(&before[..block_size as usize], &old[..block_size as usize]);
 
     let new = apply(old, &writes, len);
     assert_eq!(new.len() as u64, len);
@@ -174,14 +174,15 @@ fn update(old: &[u8], streams: &[NewStream<'_>]) -> (Vec<u8>, usize) {
     let new_free_map = u32_at(&new, 36);
     assert_eq!(new_free_map, 3 - old_free_map);
     let num_blocks = u32_at(&new, 40);
-    assert_eq!(u64::from(num_blocks) * u64::from(bs), len);
+    assert_eq!(u64::from(num_blocks) * u64::from(block_size), len);
     let new_blocks = blocks_of(&msf);
     let layout = update.layout();
     assert_eq!(&layout.blocks[..streams.len()], &new_blocks[..]);
 
     // Kept blocks are the old ones; written ones are new: the old file's
     // free blocks, or past its end.
-    let old_end = old_num_blocks.max(u32::try_from(old.len().div_ceil(bs as usize)).unwrap());
+    let old_end =
+        old_num_blocks.max(u32::try_from(old.len().div_ceil(block_size as usize)).unwrap());
     for (s, stream) in streams.iter().enumerate() {
         let mine = &new_blocks[s];
         match stream {
@@ -195,12 +196,12 @@ fn update(old: &[u8], streams: &[NewStream<'_>]) -> (Vec<u8>, usize) {
                     NewStream::Splice { keep, .. } => (*keep).min(whole),
                     _ => whole,
                 };
-                let theirs = &old_blocks[*o as usize][..old_len.div_ceil(bs as usize)];
-                let partial = !old_len.is_multiple_of(bs as usize);
+                let theirs = &old_blocks[*o as usize][..old_len.div_ceil(block_size as usize)];
+                let partial = !old_len.is_multiple_of(block_size as usize);
                 let tail_len: usize = tail.iter().map(|p| p.len()).sum();
                 for (i, &b) in mine.iter().enumerate() {
                     let kept = i < theirs.len()
-                        && i * (bs as usize) >= head.len()
+                        && i * (block_size as usize) >= head.len()
                         && !(i + 1 == theirs.len() && partial && tail_len > 0);
                     if kept {
                         assert_eq!(b, theirs[i], "stream {s}, block {i}");
@@ -220,10 +221,10 @@ fn update(old: &[u8], streams: &[NewStream<'_>]) -> (Vec<u8>, usize) {
                 tail,
             } => {
                 let old_len = old_streams[*o as usize].as_ref().unwrap().len();
-                let theirs = &old_blocks[*o as usize][..old_len.div_ceil(bs as usize)];
-                let partial = !old_len.is_multiple_of(bs as usize);
+                let theirs = &old_blocks[*o as usize][..old_len.div_ceil(block_size as usize)];
+                let partial = !old_len.is_multiple_of(block_size as usize);
                 let tail_len: usize = tail.iter().map(|p| p.len()).sum();
-                let bsz = bs as usize;
+                let bsz = block_size as usize;
                 for (i, &b) in mine.iter().enumerate() {
                     let edited = edits.iter().any(|&(at, bytes)| {
                         !bytes.is_empty() && at / bsz <= i && i <= (at + bytes.len() - 1) / bsz
@@ -245,8 +246,8 @@ fn update(old: &[u8], streams: &[NewStream<'_>]) -> (Vec<u8>, usize) {
                 let was = old_streams[*o as usize].as_ref().unwrap();
                 let now = pieces.concat();
                 for (i, &b) in mine.iter().enumerate() {
-                    let at = i * bs as usize;
-                    let end = now.len().min(at + bs as usize);
+                    let at = i * block_size as usize;
+                    let end = now.len().min(at + block_size as usize);
                     let same = i < theirs.len() && was.len() >= end && was[at..end] == now[at..end];
                     if same {
                         assert_eq!(b, theirs[i], "stream {s}, block {i}");
@@ -261,7 +262,7 @@ fn update(old: &[u8], streams: &[NewStream<'_>]) -> (Vec<u8>, usize) {
     let new_all = used_blocks(&new, 0);
     if num_blocks > old_end {
         for b in 1..old_end {
-            let fpm = b % bs == 1 || b % bs == 2;
+            let fpm = b % block_size == 1 || b % block_size == 2;
             assert!(
                 fpm || old_used.contains(&b) || new_all.contains(&b) || b == u32_at(&new, 52),
                 "block {b} free in the old file, unused, and the file grew"
@@ -274,14 +275,14 @@ fn update(old: &[u8], streams: &[NewStream<'_>]) -> (Vec<u8>, usize) {
     // (but stream 0's, as MSVC counts them), directory's and block map's;
     // those past the file free too.
     let new_used = used_blocks(&new, 1);
-    let bits = 8 * bs;
+    let bits = 8 * block_size;
     let last_interval = (num_blocks - 1) / bits;
     for k in 0..(last_interval + 1) * bits {
-        let map_block = (k / bits) * bs + new_free_map;
-        let byte = new[(map_block * bs + (k % bits) / 8) as usize];
+        let map_block = (k / bits) * block_size + new_free_map;
+        let byte = new[(map_block * block_size + (k % bits) / 8) as usize];
         let free = byte & (1 << (k % 8)) != 0;
-        let used =
-            k < num_blocks && (k == 0 || k % bs == 1 || k % bs == 2 || new_used.contains(&k));
+        let used = k < num_blocks
+            && (k == 0 || k % block_size == 1 || k % block_size == 2 || new_used.contains(&k));
         assert_eq!(free, !used, "block {k}");
     }
     // Every new free block map block in the file is written.
@@ -289,12 +290,12 @@ fn update(old: &[u8], streams: &[NewStream<'_>]) -> (Vec<u8>, usize) {
     while k < num_blocks {
         assert!(
             writes.iter().any(|w| {
-                let at = u64::from(k) * u64::from(bs);
+                let at = u64::from(k) * u64::from(block_size);
                 w.offset <= at && at < w.offset + w.bytes.len() as u64
             }),
             "free block map block {k} not written"
         );
-        k += bs;
+        k += block_size;
     }
     let written = rest.iter().map(|w| w.bytes.len()).sum();
     (new, written)
@@ -306,12 +307,22 @@ fn update(old: &[u8], streams: &[NewStream<'_>]) -> (Vec<u8>, usize) {
 /// of the updated file, back to the first free block map.
 #[test]
 fn an_update_writes_only_what_changed() {
-    let bs = 4096usize;
-    let old: Vec<Vec<u8>> = [0, 100, 3 * bs + 100, 2 * bs, 0, 1, 5 * bs, 7000, 300]
-        .iter()
-        .zip(1..)
-        .map(|(&n, seed)| bytes(n, seed))
-        .collect();
+    let block_size = 4096usize;
+    let old: Vec<Vec<u8>> = [
+        0,
+        100,
+        3 * block_size + 100,
+        2 * block_size,
+        0,
+        1,
+        5 * block_size,
+        7000,
+        300,
+    ]
+    .iter()
+    .zip(1..)
+    .map(|(&n, seed)| bytes(n, seed))
+    .collect();
     let file = file_of(&old, 4096);
     let (info, head2, tail2) = (bytes(200, 50), bytes(56, 51), bytes(10_000, 52));
     let (head3, tail3, new8) = (bytes(8, 53), bytes(5000, 54), bytes(20_000, 55));
@@ -349,7 +360,7 @@ fn an_update_writes_only_what_changed() {
     // Written: stream 1's block, stream 2's 4 (head, partial, 2 new),
     // stream 3's 3 (head, 2 new), 5 of stream 8, 2 of stream 10 (its
     // head's): 15 blocks; the directory and its map; free block map 2.
-    assert_eq!(written, (15 + 2 + 1) * bs);
+    assert_eq!(written, (15 + 2 + 1) * block_size);
 
     // Again: back to free block map 1, the new file's blocks kept.
     let tail = bytes(9000, 60);
@@ -660,12 +671,12 @@ fn a_pdb_updated_with_appended_types_is_as_written_whole() {
 /// the one before freed: the file stops growing.
 #[test]
 fn updates_reuse_the_blocks_freed_before() {
-    let bs = 4096usize;
-    let kept = bytes(40 * bs, 1);
-    let mut file = file_of(&[vec![], kept.clone(), bytes(10 * bs + 7, 2)], 4096);
+    let block_size = 4096usize;
+    let kept = bytes(40 * block_size, 1);
+    let mut file = file_of(&[vec![], kept.clone(), bytes(10 * block_size + 7, 2)], 4096);
     let mut lens = Vec::new();
     for round in 0..8u32 {
-        let fresh = bytes(10 * bs + 7, 10 + round);
+        let fresh = bytes(10 * block_size + 7, 10 + round);
         let types = bytes(300, 20 + round);
         let streams = [
             NewStream::Fresh(vec![]),
@@ -697,7 +708,10 @@ fn updates_reuse_the_blocks_freed_before() {
     // blocks), its directory and map; the file grows only by the
     // appended stream's bytes (a block every 13 or so rounds).
     let grown = lens[7] - lens[2];
-    assert!(grown <= 2 * bs, "the file grew {grown} bytes: {lens:?}");
+    assert!(
+        grown <= 2 * block_size,
+        "the file grew {grown} bytes: {lens:?}"
+    );
 }
 
 /// A stream made again whole: the blocks whose bytes are what they were
@@ -705,22 +719,22 @@ fn updates_reuse_the_blocks_freed_before() {
 /// end as it grows, and a stream that shrank).
 #[test]
 fn a_stream_made_again_writes_only_its_changed_blocks() {
-    let bs = 4096usize;
-    let old: Vec<Vec<u8>> = [0, 6 * bs + 100, 3 * bs]
+    let block_size = 4096usize;
+    let old: Vec<Vec<u8>> = [0, 6 * block_size + 100, 3 * block_size]
         .iter()
         .zip(1..)
         .map(|(&n, seed)| bytes(n, seed))
         .collect();
     let file = file_of(&old, 4096);
     let mut one = old[1].clone();
-    one[2 * bs + 7] ^= 0xFF;
-    one.extend(bytes(bs, 70));
-    let two = old[2][..2 * bs + 10].to_vec();
+    one[2 * block_size + 7] ^= 0xFF;
+    one.extend(bytes(block_size, 70));
+    let two = old[2][..2 * block_size + 10].to_vec();
     let streams = [
         NewStream::Fresh(vec![]),
         NewStream::Replace {
             old: 1,
-            pieces: vec![&one[..bs + 3], &one[bs + 3..]],
+            pieces: vec![&one[..block_size + 3], &one[block_size + 3..]],
         },
         NewStream::Replace {
             old: 2,
@@ -732,7 +746,7 @@ fn a_stream_made_again_writes_only_its_changed_blocks() {
     // full) and one new; none of stream 2's (its first two whole blocks
     // and the first bytes of its third are as they were); the directory
     // and its map; the free block map.
-    assert_eq!(written, (3 + 2 + 1) * bs);
+    assert_eq!(written, (3 + 2 + 1) * block_size);
 }
 
 /// A splice keeps a stream's first bytes in their blocks (unread), drops
@@ -740,12 +754,19 @@ fn a_stream_made_again_writes_only_its_changed_blocks() {
 /// block, at a block's end, of the whole stream, and of none of it.
 #[test]
 fn a_spliced_stream_keeps_its_first_blocks() {
-    let bs = 4096usize;
-    let old: Vec<Vec<u8>> = [0, 10, 5 * bs + 300, 3 * bs, 2 * bs + 7, 100]
-        .iter()
-        .zip(1..)
-        .map(|(&n, seed)| bytes(n, seed))
-        .collect();
+    let block_size = 4096usize;
+    let old: Vec<Vec<u8>> = [
+        0,
+        10,
+        5 * block_size + 300,
+        3 * block_size,
+        2 * block_size + 7,
+        100,
+    ]
+    .iter()
+    .zip(1..)
+    .map(|(&n, seed)| bytes(n, seed))
+    .collect();
     let file = file_of(&old, 4096);
     let (tail2, tail3, tail4, head4) =
         (bytes(9000, 70), bytes(10, 71), bytes(5, 72), bytes(16, 73));
@@ -756,21 +777,21 @@ fn a_spliced_stream_keeps_its_first_blocks() {
         NewStream::Splice {
             old: 2,
             head: &[],
-            keep: 2 * bs + 1000,
+            keep: 2 * block_size + 1000,
             tail: vec![&tail2],
         },
         // (At block 2's end: blocks 0 and 1 kept, one new.)
         NewStream::Splice {
             old: 3,
             head: &[],
-            keep: 2 * bs,
+            keep: 2 * block_size,
             tail: vec![&tail3],
         },
         // (All of it, a head rewritten too.)
         NewStream::Splice {
             old: 4,
             head: &head4,
-            keep: 2 * bs + 7,
+            keep: 2 * block_size + 7,
             tail: vec![&tail4],
         },
         // (None of it.)
@@ -785,7 +806,7 @@ fn a_spliced_stream_keeps_its_first_blocks() {
     // Written: stream 2's partial block and 2 more (9000 bytes after 1000);
     // stream 3's one; stream 4's head block and its partial last; stream
     // 5's one: 7 blocks; the directory and its map; free block map 2.
-    assert_eq!(written, (7 + 2 + 1) * bs);
+    assert_eq!(written, (7 + 2 + 1) * block_size);
 }
 
 /// An edited stream: its bytes rewritten in place in a few blocks (one
@@ -793,8 +814,8 @@ fn a_spliced_stream_keeps_its_first_blocks() {
 /// written again too.
 #[test]
 fn an_edited_stream_writes_only_the_blocks_its_edits_are_in() {
-    let bs = 4096usize;
-    let old: Vec<Vec<u8>> = [0, 6 * bs + 300, 4 * bs, 3 * bs + 9]
+    let block_size = 4096usize;
+    let old: Vec<Vec<u8>> = [0, 6 * block_size + 300, 4 * block_size, 3 * block_size + 9]
         .iter()
         .zip(1..)
         .map(|(&n, seed)| bytes(n, seed))
@@ -812,13 +833,17 @@ fn an_edited_stream_writes_only_the_blocks_its_edits_are_in() {
         // (Block 1, across blocks 2 and 3, and the last's middle; a tail.)
         NewStream::Edit {
             old: 1,
-            edits: vec![(bs + 16, &a), (3 * bs - 50, &b), (6 * bs + 100, &c)],
+            edits: vec![
+                (block_size + 16, &a),
+                (3 * block_size - 50, &b),
+                (6 * block_size + 100, &c),
+            ],
             tail: vec![&tail],
         },
         // (One edit, no tail: one block written.)
         NewStream::Edit {
             old: 2,
-            edits: vec![(2 * bs + 5, &d)],
+            edits: vec![(2 * block_size + 5, &d)],
             tail: vec![],
         },
         // (No edits, no tail: all kept.)

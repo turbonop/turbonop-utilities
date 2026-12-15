@@ -132,14 +132,14 @@ pub struct TpiOut<'a>(std::sync::Mutex<&'a mut Ahead>);
 
 impl merge::RecordsOut for TpiOut<'_> {
     fn records(&self, len: usize, offsets: &[u32], fill: &(dyn Fn(usize, &mut [u8]) + Sync)) {
-        let mut a = self
+        let mut ahead = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let head = streams::tpi_head(len, offsets, n16(stream::TPI_HASH));
-        let p = a.place(head.len() + len);
-        a.writer.write_filled(p, &head, fill);
-        a.tpi_written = Some((p, len));
+        let placed = ahead.place(head.len() + len);
+        ahead.writer.write_filled(placed, &head, fill);
+        ahead.tpi_written = Some((placed, len));
     }
 }
 
@@ -410,8 +410,8 @@ impl AheadWriter {
         let Some(&(first, _)) = streams.first() else {
             return;
         };
-        let bs = self.block_size as usize;
-        let zeros = vec![0u8; bs];
+        let block_size = self.block_size as usize;
+        let zeros = vec![0u8; block_size];
         let mut pieces: Vec<&[u8]> = Vec::with_capacity(streams.len() * 4);
         let mut len = 0usize;
         let mut next = first.first;
@@ -419,7 +419,7 @@ impl AheadWriter {
             debug_assert_eq!(p.first, next, "placed one after another");
             next = p.first + p.block_count(self.block_size);
             pieces.extend_from_slice(bytes);
-            let pad = p.len.next_multiple_of(bs) - p.len;
+            let pad = p.len.next_multiple_of(block_size) - p.len;
             if pad > 0 {
                 pieces.push(&zeros[..pad]);
             }
@@ -438,21 +438,25 @@ impl AheadWriter {
     /// length), each run's blocks one after another in the file, at most
     /// `most` bytes.
     fn runs(&self, p: msf::Placed, most: usize) -> Vec<(u64, usize, usize)> {
-        let bs = self.block_size;
-        let most = (most / bs as usize).max(1);
+        let block_size = self.block_size;
+        let most = (most / block_size as usize).max(1);
         let mut runs: Vec<(u64, usize, usize)> = Vec::new();
         let mut last = u32::MAX - 1;
         let mut count = 0usize;
-        for i in 0..p.block_count(bs) {
-            let b = msf::data_block(bs, p.first + i);
-            let from = i as usize * bs as usize;
+        for i in 0..p.block_count(block_size) {
+            let b = msf::data_block(block_size, p.first + i);
+            let from = i as usize * block_size as usize;
             match runs.last_mut() {
                 Some(r) if b == last + 1 && count < most => {
-                    r.2 += bs as usize;
+                    r.2 += block_size as usize;
                     count += 1;
                 }
                 _ => {
-                    runs.push((u64::from(b) * u64::from(bs), from, bs as usize));
+                    runs.push((
+                        u64::from(b) * u64::from(block_size),
+                        from,
+                        block_size as usize,
+                    ));
                     count = 1;
                 }
             }
@@ -470,7 +474,7 @@ impl AheadWriter {
             hashes.extend(
                 dst.chunks(GUID_UNIT)
                     .enumerate()
-                    .map(|(k, c)| part_hash(first + k, c)),
+                    .map(|(k, c)| unit_hash(first + k, c)),
             );
         });
         match r {
@@ -637,7 +641,7 @@ impl Written {
     /// shorter), for a writer that fills a buffer of its own for each part
     /// and writes it (unbuffered, say): see [`Filler`]. The GUID is in
     /// place if it was given; else, once each part is hashed
-    /// ([`part_hash`]), [`Written::set_content_guid`] gives it, and the
+    /// ([`unit_hash`]), [`Written::set_content_guid`] gives it, and the
     /// parts it is in are filled and written again.
     pub fn filler(&self) -> Filler<'_> {
         let pieces = self.parts.pieces();
@@ -656,11 +660,11 @@ impl Written {
         !self.given
     }
 
-    /// The content's GUID, from each [`GUID_UNIT`]'s [`part_hash`], in
+    /// The content's GUID, from each [`GUID_UNIT`]'s [`unit_hash`], in
     /// order: the PDB's from now on (as [`Written::write_into`] gives it).
     /// Returns the parts ([`PART`]s) it is in (to fill and write again).
     pub fn set_content_guid(&mut self, unit_hashes: &[u64]) -> Vec<usize> {
-        self.guid = guid_of_parts(unit_hashes.len(), |i| unit_hashes[i]);
+        self.guid = guid_of_units(unit_hashes.len(), |i| unit_hashes[i]);
         self.given = true;
         let mut parts: Vec<usize> = self.guid_at.iter().map(|&at| at / PART).collect();
         parts.dedup();
@@ -687,8 +691,8 @@ impl Written {
         };
         let pieces = self.parts.pieces();
         let starts = msf::piece_starts(&pieces);
-        let bs = self.plan.block_size() as usize;
-        let most = (PART / bs).max(1);
+        let block_size = self.plan.block_size() as usize;
+        let most = (PART / block_size).max(1);
         let mut runs: Vec<(usize, usize)> = Vec::new();
         for (first, n) in self.plan.unwritten_runs() {
             let mut b = first;
@@ -702,8 +706,8 @@ impl Written {
         let guid_at = self.guid_at;
         let given = self.given.then_some(self.guid);
         let write = |b: usize, k: usize, guid: Option<&[u8; 16]>| {
-            let at = b * bs;
-            ahead.write_run(at as u64, k * bs, &mut |dst| {
+            let at = b * block_size;
+            ahead.write_run(at as u64, k * block_size, &mut |dst| {
                 plan.fill(&pieces, &starts, at, dst);
                 if let Some(guid) = guid {
                     put_guid(guid, &guid_at, at, dst);
@@ -748,8 +752,8 @@ impl Written {
             if flat.len() != units {
                 return Err(std::io::Error::other("the PDB's end not written"));
             }
-            let guid = guid_of_parts(units, |i| flat[i]);
-            let mut blocks: Vec<usize> = guid_at.iter().map(|&a| a / bs).collect();
+            let guid = guid_of_units(units, |i| flat[i]);
+            let mut blocks: Vec<usize> = guid_at.iter().map(|&a| a / block_size).collect();
             blocks.dedup();
             for b in blocks {
                 write(b, 1, Some(&guid));
@@ -1181,13 +1185,13 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool, types: TypesPlaced) -> Par
 }
 
 /// [`content_guid`] of a file of `len` bytes in `views` ((offset, bytes),
-/// covering it): each 1 MB part hashed where it lies, or gathered if it
+/// covering it): each unit ([`GUID_UNIT`]) hashed where it lies, or gathered if it
 /// crosses views.
 fn content_guid_of(len: usize, views: &[(usize, &mut [u8])]) -> [u8; 16] {
     // (The views by offset, to find each unit's.)
     let mut sorted: Vec<(usize, &[u8])> = views.iter().map(|(o, v)| (*o, &v[..])).collect();
     sorted.sort_unstable_by_key(|&(o, _)| o);
-    let part = |i: usize| -> std::borrow::Cow<'_, [u8]> {
+    let unit = |i: usize| -> std::borrow::Cow<'_, [u8]> {
         let (from, to) = (i * GUID_UNIT, len.min((i + 1) * GUID_UNIT));
         let k = sorted.partition_point(|&(o, _)| o <= from);
         if let Some(&(o, v)) = k.checked_sub(1).and_then(|k| sorted.get(k))
@@ -1204,10 +1208,10 @@ fn content_guid_of(len: usize, views: &[(usize, &mut [u8])]) -> [u8; 16] {
         }
         std::borrow::Cow::Owned(out)
     };
-    guid_of_parts(len.div_ceil(GUID_UNIT), |i| part_hash(i, &part(i)))
+    guid_of_units(len.div_ceil(GUID_UNIT), |i| unit_hash(i, &unit(i)))
 }
 
-/// The unit [`content_guid`] hashes ([`part_hash`]): 4 KB, of which every
+/// The unit [`content_guid`] hashes ([`unit_hash`]): 4 KB, of which every
 /// block size a PDB written ahead has is a multiple, so that each block
 /// is hashed as it is written, wherever and whenever that is.
 pub const GUID_UNIT: usize = 4096;
@@ -1260,23 +1264,23 @@ fn put_guid(guid: &[u8; 16], places: &[usize; 16], at: usize, dst: &mut [u8]) {
 /// A GUID from `bytes` (a 128-bit hash of them, in parallel chunks, with
 /// the version and variant bits of a version 4 GUID).
 pub fn content_guid(bytes: &[u8]) -> [u8; 16] {
-    guid_of_parts(bytes.len().div_ceil(GUID_UNIT), |i| {
-        part_hash(
+    guid_of_units(bytes.len().div_ceil(GUID_UNIT), |i| {
+        unit_hash(
             i,
             &bytes[i * GUID_UNIT..bytes.len().min((i + 1) * GUID_UNIT)],
         )
     })
 }
 
-/// The hash of [`content_guid`]'s part `i`, `c`; and of a [`Filler`]'s
-/// part (filled before the GUID is known), for
-/// [`Written::set_content_guid`].
-pub fn part_hash(i: usize, c: &[u8]) -> u64 {
-    let mut h = PART_SEED ^ i as u64;
-    let (words, rest) = c.as_chunks::<8>();
+/// The hash of [`content_guid`]'s unit `unit` ([`GUID_UNIT`] bytes, the
+/// last shorter), `bytes`: also of each unit of a [`Filler`]'s parts
+/// (filled before the GUID is known), for [`Written::set_content_guid`].
+pub fn unit_hash(unit: usize, bytes: &[u8]) -> u64 {
+    let mut h = UNIT_SEED ^ unit as u64;
+    let (words, rest) = bytes.as_chunks::<8>();
     for w in words {
-        let p = u128::from(h ^ u64::from_le_bytes(*w)) * u128::from(PART_MULTIPLIER);
-        h = lo(p) ^ hi(p);
+        let p = u128::from(h ^ u64::from_le_bytes(*w)) * u128::from(UNIT_MULTIPLIER);
+        h = low_half(p) ^ high_half(p);
     }
     for &b in rest {
         h = (h ^ u64::from(b)).wrapping_mul(FNV_PRIME);
@@ -1284,24 +1288,24 @@ pub fn part_hash(i: usize, c: &[u8]) -> u64 {
     h
 }
 
-/// [`part_hash`]'s first value (before the part's number is mixed in):
+/// [`unit_hash`]'s first value (before the unit's number is mixed in):
 /// the fraction of pi's first 64 bits, a constant with nothing up its
 /// sleeve.
-const PART_SEED: u64 = 0x243F_6A88_85A3_08D3;
+const UNIT_SEED: u64 = 0x243F_6A88_85A3_08D3;
 
-/// [`part_hash`]'s multiplier for each 8 bytes: 2^64 over the golden
+/// [`unit_hash`]'s multiplier for each 8 bytes: 2^64 over the golden
 /// ratio.
-const PART_MULTIPLIER: u64 = 0x9E37_79B9_7F4A_7C15;
+const UNIT_MULTIPLIER: u64 = 0x9E37_79B9_7F4A_7C15;
 
-/// [`part_hash`]'s multiplier for each byte past the last 8: FNV-1a's
+/// [`unit_hash`]'s multiplier for each byte past the last 8: FNV-1a's
 /// 64-bit prime.
 const FNV_PRIME: u64 = 0x100_0000_01B3;
 
-/// [`guid_of_parts`]' two lanes' first values: pi's fraction's next 128
+/// [`guid_of_units`]' two lanes' first values: pi's fraction's next 128
 /// bits.
 const GUID_SEEDS: [u64; 2] = [0x1319_8A2E_0370_7344, 0xA409_3822_299F_31D0];
 
-/// [`guid_of_parts`]' two lanes' multipliers (xxHash64's second and
+/// [`guid_of_units`]' two lanes' multipliers (xxHash64's second and
 /// third primes).
 const GUID_MULTIPLIERS: [u64; 2] = [0xC2B2_AE3D_27D4_EB4F, 0x1656_67B1_9E37_79F9];
 
@@ -1311,15 +1315,15 @@ const GUID_MULTIPLIERS: [u64; 2] = [0xC2B2_AE3D_27D4_EB4F, 0x1656_67B1_9E37_79F9
 const GUID_VERSION: (usize, u8, u8) = (7, 0x0F, 0x40);
 const GUID_VARIANT: (usize, u8, u8) = (8, 0x3F, 0x80);
 
-/// The GUID of `n` parts, each hashed (`hash`) on every core.
-fn guid_of_parts(n: usize, hash: impl Fn(usize) -> u64 + Sync) -> [u8; 16] {
+/// The GUID of `n` units, each hashed (`hash`) on every core.
+fn guid_of_units(n: usize, hash: impl Fn(usize) -> u64 + Sync) -> [u8; 16] {
     let parts: Vec<u64> = turbonop_par::map_range(n, 1, hash);
     let [mut a, mut b] = GUID_SEEDS;
     for p in parts {
         let x = u128::from(a ^ p) * u128::from(GUID_MULTIPLIERS[0]);
-        a = lo(x) ^ hi(x);
+        a = low_half(x) ^ high_half(x);
         let y = u128::from(b ^ p.rotate_left(31)) * u128::from(GUID_MULTIPLIERS[1]);
-        b = lo(y) ^ hi(y);
+        b = low_half(y) ^ high_half(y);
     }
     let mut g = [0u8; 16];
     g[..8].copy_from_slice(&a.to_le_bytes());
@@ -1336,12 +1340,12 @@ pub(crate) fn n32(n: usize) -> u32 {
 }
 
 /// The low 64 bits of `x` (a product's half, folded).
-pub(crate) fn lo(x: u128) -> u64 {
+pub(crate) fn low_half(x: u128) -> u64 {
     u64::try_from(x & u128::from(u64::MAX)).expect("masked")
 }
 
 /// The high 64 bits of `x`.
-pub(crate) fn hi(x: u128) -> u64 {
+pub(crate) fn high_half(x: u128) -> u64 {
     u64::try_from(x >> 64).expect("shifted")
 }
 

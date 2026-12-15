@@ -557,9 +557,9 @@ fn move_address(
     let (Some(o), Some(s)) = (u32_at(b, offset), u16_at(b, section)) else {
         return false;
     };
-    let (s2, o2) = sections.moved(map, s, o);
-    put32(b, offset, o2);
-    put16(b, section, s2);
+    let (new_section, new_offset) = sections.moved(map, s, o);
+    put32(b, offset, new_offset);
+    put16(b, section, new_section);
     true
 }
 
@@ -630,10 +630,10 @@ fn move_records(
                     sections.new_start(section),
                 ) {
                     let (new, new_size) = map.range(rva, size);
-                    let (s2, o2) = sections.at(section, start, new);
+                    let (new_section, new_offset) = sections.at(section, start, new);
                     put32(records, body + SIZE, new_size);
-                    put32(records, body + OFFSET, o2);
-                    put16(records, body + SECTION, s2);
+                    put32(records, body + OFFSET, new_offset);
+                    put16(records, body + SECTION, new_section);
                     moved += 1;
                 }
             }
@@ -648,10 +648,10 @@ fn move_records(
                         if let (Some(rva), Some(start)) =
                             (sections.old_rva(sec, value), sections.new_start(sec))
                         {
-                            let (s2, o2) =
+                            let (new_section, new_offset) =
                                 sections.at(sec, start, rva.wrapping_sub(old).wrapping_add(new));
-                            put32(records, o, o2);
-                            put16(records, s, s2);
+                            put32(records, o, new_offset);
+                            put16(records, s, new_section);
                             moved += 1;
                         }
                     } else if move_address(records, o, s, sections, map) {
@@ -941,9 +941,9 @@ fn module_stream(
                 None => map.end(rva.saturating_add(lines.code_size)),
             };
             let start = sections.new_start(lines.segment).unwrap_or(0);
-            let (s2, o2) = sections.at(lines.segment, start, moved.new);
-            new_lines.segment = s2;
-            new_lines.offset = o2;
+            let (new_section, new_offset) = sections.at(lines.segment, start, moved.new);
+            new_lines.segment = new_section;
+            new_lines.offset = new_offset;
             new_lines.code_size = new_end.saturating_sub(moved.new);
             data.clear();
             new_lines.write(&mut data);
@@ -1089,9 +1089,9 @@ fn move_contribution(
     {
         crcs.fill(0);
     }
-    let (s2, o2) = sections.at(section, start, new);
-    put16(c, contribution::SECTION, s2);
-    put32(c, contribution::OFFSET, o2);
+    let (new_section, new_offset) = sections.at(section, start, new);
+    put16(c, contribution::SECTION, new_section);
+    put32(c, contribution::OFFSET, new_offset);
     put32(c, contribution::SIZE, new_size);
 }
 

@@ -810,10 +810,10 @@ pub fn publics_made(publics: Vec<Public>) -> PublicsMade {
     lap("publics sorted");
     // (Their places first, then their records made into stretches of one
     // buffer at once: not a buffer each, gathered one after another.)
-    let mut pub_offsets = Vec::with_capacity(publics.len());
+    let mut public_offsets = Vec::with_capacity(publics.len());
     let mut total = 0usize;
     for p in &publics {
-        pub_offsets.push(u32::try_from(total).expect("under 4 GB"));
+        public_offsets.push(u32::try_from(total).expect("under 4 GB"));
         total += public_len(p);
     }
     // (Each part of them written in its own place in the one buffer, at
@@ -838,10 +838,10 @@ pub fn publics_made(publics: Vec<Public>) -> PublicsMade {
         });
     }
     lap("publics' records made");
-    let pub_names: Vec<&[u8]> = publics.iter().map(|p| &p.name[..]).collect();
-    let pub_table = hash_table(&pub_names, &pub_offsets);
+    let public_names: Vec<&[u8]> = publics.iter().map(|p| &p.name[..]).collect();
+    let public_table = hash_table(&public_names, &public_offsets);
     lap("publics' hash table");
-    let stream = publics_stream(&publics, &pub_offsets, pub_table);
+    let stream = publics_stream(&publics, &public_offsets, public_table);
     lap("address map");
     PublicsMade { records, stream }
 }
@@ -940,14 +940,14 @@ pub fn build_with(publics: PublicsMade, globals: &[Vec<u8>]) -> Built {
         .map(|(g, _)| *g)
         .collect();
     lap("globals' copies");
-    let mut glob_offsets = Vec::with_capacity(kept.len());
+    let mut global_offsets = Vec::with_capacity(kept.len());
     // (Every record's offset: a copy's, its first's.)
     let mut offsets = vec![0u32; globals.len()];
     let mut at = public_records.len();
     for (i, g) in globals.iter().enumerate() {
         if keep[i] {
             let o = u32::try_from(at).expect("under 4 GB");
-            glob_offsets.push(o);
+            global_offsets.push(o);
             offsets[i] = o;
             at += g.len();
         }
@@ -955,8 +955,8 @@ pub fn build_with(publics: PublicsMade, globals: &[Vec<u8>]) -> Built {
     for &(i, first) in &copies {
         offsets[i] = offsets[first];
     }
-    let glob_names: Vec<&[u8]> = turbonop_par::map(&kept, 4096, |r| name_of(r));
-    let globals_table = hash_table(&glob_names, &glob_offsets);
+    let global_names: Vec<&[u8]> = turbonop_par::map(&kept, 4096, |r| name_of(r));
+    let globals_table = hash_table(&global_names, &global_offsets);
     lap("globals' hash table");
     Built {
         records: public_records,

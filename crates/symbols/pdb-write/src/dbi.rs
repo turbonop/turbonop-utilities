@@ -161,14 +161,15 @@ fn file_names(modules: &[ModuleInfo]) -> (Vec<u8>, Vec<u32>) {
 /// and each module's (padded to 4 bytes).
 fn file_info(modules: &[ModuleInfo]) -> Vec<u8> {
     let (names, offsets) = file_names(modules);
-    let mut fi = Vec::new();
-    let nmods = u16::try_from(modules.len()).unwrap_or(u16::MAX);
-    fi.extend_from_slice(&nmods.to_le_bytes());
-    fi.extend_from_slice(&(u16::try_from(offsets.len()).unwrap_or(u16::MAX)).to_le_bytes());
+    let mut file_info_bytes = Vec::new();
+    let module_count = u16::try_from(modules.len()).unwrap_or(u16::MAX);
+    file_info_bytes.extend_from_slice(&module_count.to_le_bytes());
+    file_info_bytes
+        .extend_from_slice(&(u16::try_from(offsets.len()).unwrap_or(u16::MAX)).to_le_bytes());
     let mut start = 0usize;
     for m in modules {
         // (Truncated, as the reference implementation's field is.)
-        fi.extend_from_slice(
+        file_info_bytes.extend_from_slice(
             &u16::try_from(start & usize::from(u16::MAX))
                 .unwrap_or(0)
                 .to_le_bytes(),
@@ -176,18 +177,21 @@ fn file_info(modules: &[ModuleInfo]) -> Vec<u8> {
         start += m.files.len();
     }
     for m in modules {
-        fi.extend_from_slice(
+        file_info_bytes.extend_from_slice(
             &u16::try_from(m.files.len())
                 .unwrap_or(u16::MAX)
                 .to_le_bytes(),
         );
     }
     for o in &offsets {
-        fi.extend_from_slice(&o.to_le_bytes());
+        file_info_bytes.extend_from_slice(&o.to_le_bytes());
     }
-    fi.extend_from_slice(&names);
-    fi.resize(fi.len().next_multiple_of(SUBSTREAM_ALIGNMENT), 0);
-    fi
+    file_info_bytes.extend_from_slice(&names);
+    file_info_bytes.resize(
+        file_info_bytes.len().next_multiple_of(SUBSTREAM_ALIGNMENT),
+        0,
+    );
+    file_info_bytes
 }
 
 /// A DBI's file info substream kept as it was, and how many files each
@@ -241,7 +245,7 @@ pub struct Header {
 /// The DBI stream. `sections` is each image section's characteristics and
 /// size; `contribs` sorted by section and offset.
 pub fn dbi_stream(
-    h: Header,
+    header: Header,
     modules: &[ModuleInfo],
     contribs: &[Contrib],
     sections: &[(u32, u32)],
@@ -249,13 +253,13 @@ pub fn dbi_stream(
     debug_streams: &[u16; debug_stream::COUNT],
     kept_files: Option<&KeptFiles>,
 ) -> Vec<u8> {
-    let mut modi = Vec::new();
+    let mut module_info = Vec::new();
     for (i, m) in modules.iter().enumerate() {
         let files = match kept_files {
             Some(k) => k.counts.get(i).copied().unwrap_or(0),
             None => u16::try_from(m.files.len()).unwrap_or(u16::MAX),
         };
-        modi.extend_from_slice(as_bytes(&ModInfoHeader {
+        module_info.extend_from_slice(as_bytes(&ModInfoHeader {
             unused: 0.into(),
             section_contrib: m.first.record(),
             flags: 0.into(),
@@ -269,15 +273,15 @@ pub fn dbi_stream(
             source_file_name_index: 0.into(),
             pdb_file_path_name_index: m.pdb_path_ni.into(),
         }));
-        modi.extend_from_slice(&m.name);
-        modi.push(0);
-        modi.extend_from_slice(&m.obj);
-        modi.push(0);
-        modi.resize(modi.len().next_multiple_of(SUBSTREAM_ALIGNMENT), 0);
+        module_info.extend_from_slice(&m.name);
+        module_info.push(0);
+        module_info.extend_from_slice(&m.obj);
+        module_info.push(0);
+        module_info.resize(module_info.len().next_multiple_of(SUBSTREAM_ALIGNMENT), 0);
     }
     // (The section contributions written last, in place: tens of
     // megabytes on a large link.)
-    let sc_len = size_of::<u32>() + CONTRIB_BYTES * contribs.len();
+    let contributions_len = size_of::<u32>() + CONTRIB_BYTES * contribs.len();
     // The section map: its count of entries and of segments (the same),
     // then each section's, then the absolute "section"'s, unnamed.
     let mut map = Vec::new();
@@ -312,7 +316,7 @@ pub fn dbi_stream(
     entry(map_flags::IS_ABSOLUTE_ADDRESS, 0, u32::MAX);
     // Source files: kept, or per module, offsets of its files' names.
     let made;
-    let fi: &[u8] = match kept_files {
+    let file_info_bytes: &[u8] = match kept_files {
         Some(k) => &k.substream,
         None => {
             made = file_info(modules);
@@ -320,35 +324,42 @@ pub fn dbi_stream(
         }
     };
     let ec = ec_names.serialize();
-    let dbg: Vec<u8> = debug_streams.iter().flat_map(|s| s.to_le_bytes()).collect();
+    let debug_stream_numbers: Vec<u8> =
+        debug_streams.iter().flat_map(|s| s.to_le_bytes()).collect();
 
     let mut out = Vec::with_capacity(
-        size_of::<DbiHeader>() + modi.len() + sc_len + map.len() + fi.len() + ec.len() + dbg.len(),
+        size_of::<DbiHeader>()
+            + module_info.len()
+            + contributions_len
+            + map.len()
+            + file_info_bytes.len()
+            + ec.len()
+            + debug_stream_numbers.len(),
     );
     let size = |n: usize| crate::n32(n).cast_signed().into();
     out.extend_from_slice(as_bytes(&DbiHeader {
         version_signature: SIGNATURE.into(),
         version_header: VERSION_V70.into(),
-        age: h.age.into(),
-        global_stream_index: h.globals.into(),
+        age: header.age.into(),
+        global_stream_index: header.globals.into(),
         build_number: BUILD_NUMBER.into(),
-        public_stream_index: h.publics.into(),
+        public_stream_index: header.publics.into(),
         pdb_dll_version: 0.into(),
-        sym_record_stream: h.records.into(),
+        sym_record_stream: header.records.into(),
         pdb_dll_rbld: 0.into(),
-        mod_info_size: size(modi.len()),
-        section_contribution_size: size(sc_len),
+        mod_info_size: size(module_info.len()),
+        section_contribution_size: size(contributions_len),
         section_map_size: size(map.len()),
-        source_info_size: size(fi.len()),
+        source_info_size: size(file_info_bytes.len()),
         type_server_map_size: 0.into(),
         mfc_type_server_index: 0.into(),
-        optional_dbg_header_size: size(dbg.len()),
+        optional_dbg_header_size: size(debug_stream_numbers.len()),
         ec_substream_size: size(ec.len()),
-        flags: if h.stripped { FLAG_STRIPPED } else { 0 }.into(),
-        machine: h.machine.into(),
+        flags: if header.stripped { FLAG_STRIPPED } else { 0 }.into(),
+        machine: header.machine.into(),
         padding: 0.into(),
     }));
-    out.extend_from_slice(&modi);
+    out.extend_from_slice(&module_info);
     out.extend_from_slice(&SC_VER60.to_le_bytes());
     let start = out.len();
     out.resize(start + CONTRIB_BYTES * contribs.len(), 0);
@@ -363,9 +374,9 @@ pub fn dbi_stream(
     });
     drop(slots);
     out.extend_from_slice(&map);
-    out.extend_from_slice(fi);
+    out.extend_from_slice(file_info_bytes);
     out.extend_from_slice(&ec);
-    out.extend_from_slice(&dbg);
+    out.extend_from_slice(&debug_stream_numbers);
     out
 }
 
@@ -442,7 +453,7 @@ mod tests {
                 ..ModuleInfo::default()
             })
             .collect();
-        let h = || Header {
+        let header = || Header {
             age: 2,
             machine: 0x8664,
             globals: 7,
@@ -453,7 +464,7 @@ mod tests {
         let contribs = [Contrib::default()];
         let ec = StringTable::default();
         let debug = [0xFFFF; debug_stream::COUNT];
-        let whole = dbi_stream(h(), &modules, &contribs, &[(0, 16)], &ec, &debug, None);
+        let whole = dbi_stream(header(), &modules, &contribs, &[(0, 16)], &ec, &debug, None);
         let kept = KeptFiles {
             substream: file_info(&modules),
             counts: modules
@@ -468,7 +479,15 @@ mod tests {
                 ..m.clone()
             })
             .collect();
-        let with_kept = dbi_stream(h(), &bare, &contribs, &[(0, 16)], &ec, &debug, Some(&kept));
+        let with_kept = dbi_stream(
+            header(),
+            &bare,
+            &contribs,
+            &[(0, 16)],
+            &ec,
+            &debug,
+            Some(&kept),
+        );
         assert_eq!(with_kept, whole);
     }
 }

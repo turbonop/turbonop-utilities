@@ -33,8 +33,8 @@ pub struct Layout {
 impl Layout {
     /// The file offset of byte `offset` of stream `stream`.
     pub fn file_offset(&self, stream: usize, offset: usize) -> usize {
-        let bs = self.block_size as usize;
-        self.blocks[stream][offset / bs] as usize * bs + offset % bs
+        let block_size = self.block_size as usize;
+        self.blocks[stream][offset / block_size] as usize * block_size + offset % block_size
     }
 }
 

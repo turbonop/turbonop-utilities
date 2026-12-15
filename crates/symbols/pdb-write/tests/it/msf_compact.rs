@@ -14,13 +14,13 @@ use crate::msf_update::{bytes, expected, file_of, streams_of, u32_at};
 fn check(old: &[u8], streams: &[NewStream<'_>], new: &[u8]) {
     assert_eq!(streams_of(new), expected(&streams_of(old), streams));
     let msf = Msf::parse(new).unwrap();
-    let bs = msf.block_size();
+    let block_size = msf.block_size();
     let num_blocks = u32_at(new, 40);
-    assert_eq!(new.len(), num_blocks as usize * bs as usize);
+    assert_eq!(new.len(), num_blocks as usize * block_size as usize);
     assert_eq!(u32_at(new, 36), 1);
     let mut used = vec![false; num_blocks as usize];
     used[0] = true;
-    for b in (1..num_blocks).filter(|b| b % bs == 1 || b % bs == 2) {
+    for b in (1..num_blocks).filter(|b| b % block_size == 1 || b % block_size == 2) {
         used[b as usize] = true;
     }
     let mut mark = |b: u32| {
@@ -36,17 +36,21 @@ fn check(old: &[u8], streams: &[NewStream<'_>], new: &[u8]) {
     }
     let map_block = u32_at(new, 52);
     mark(map_block);
-    let dir_count = u32_at(new, 44).div_ceil(bs);
+    let dir_count = u32_at(new, 44).div_ceil(block_size);
     for k in 0..dir_count as usize {
-        mark(u32_at(new, map_block as usize * bs as usize + 4 * k));
+        mark(u32_at(
+            new,
+            map_block as usize * block_size as usize + 4 * k,
+        ));
     }
     assert!(used.iter().all(|&u| u), "dead blocks");
     // The free block map: a set bit is free, only past the file.
-    for interval in (1..num_blocks).step_by(bs as usize) {
-        let map = &new[interval as usize * bs as usize..][..bs as usize];
+    for interval in (1..num_blocks).step_by(block_size as usize) {
+        let map = &new[interval as usize * block_size as usize..][..block_size as usize];
         for (j, &byte) in map.iter().enumerate() {
             for bit in 0..8 {
-                let block = (interval / bs) * bs * 8 + u32::try_from(j * 8 + bit).unwrap();
+                let block =
+                    (interval / block_size) * block_size * 8 + u32::try_from(j * 8 + bit).unwrap();
                 assert_eq!(byte >> bit & 1 == 1, block >= num_blocks, "block {block}");
             }
         }
@@ -56,17 +60,17 @@ fn check(old: &[u8], streams: &[NewStream<'_>], new: &[u8]) {
 /// A file with no dead blocks, every stream kept, comes out as it was.
 #[test]
 fn a_file_with_no_dead_blocks_is_kept_as_it_is() {
-    for bs in [512, 4096] {
+    for block_size in [512, 4096] {
         let old: Vec<Vec<u8>> = [0, 300_000, 1000, 512, 0, 7]
             .iter()
             .zip(1..)
             .map(|(&n, seed)| bytes(n, seed))
             .collect();
-        let file = file_of(&old, bs);
+        let file = file_of(&old, block_size);
         let streams: Vec<NewStream<'_>> = (0..6).map(NewStream::Keep).collect();
         let (new, _) = msf::compact(&file, &streams).unwrap();
         check(&file, &streams, &new);
-        assert!(new == file, "block size {bs}");
+        assert!(new == file, "block size {block_size}");
     }
 }
 

@@ -175,7 +175,7 @@ pub(super) fn bin_run(run: &mut [Option<RunSource<'_>>]) -> Bins {
             let known_widened = global.is_some();
             for (_, hash) in binned(list, fixed, skip, global) {
                 starts[shard(hash) * m + j + 1] += 1;
-                all_widened &= known_widened || widened(crate::lo(hash)) == hash;
+                all_widened &= known_widened || widened(crate::low_half(hash)) == hash;
             }
         }
     }
@@ -201,9 +201,9 @@ pub(super) fn bin_run(run: &mut [Option<RunSource<'_>>]) -> Bins {
                 let x = shard(hash) * m + j;
                 let o = at[x] as usize;
                 at[x] += 1;
-                low[o] = crate::lo(hash);
+                low[o] = crate::low_half(hash);
                 if !all_widened {
-                    high[o] = crate::hi(hash);
+                    high[o] = crate::high_half(hash);
                 }
                 entries[o] = t << ENTRY_TABLE_SHIFT | crate::n32(i);
             }

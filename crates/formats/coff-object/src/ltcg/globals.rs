@@ -157,6 +157,11 @@ impl Storage {
 
 /// A function's attributes ([`SymbolKind::Function`]'s `attributes`).
 pub mod function {
+    /// The low bits that say the calling convention (seen on x86 objects).
+    pub const CALLING_CONVENTION: u8 = 0x0F;
+    /// [`CALLING_CONVENTION`]'s value for `__fastcall` (seen on one
+    /// fixture's x86 functions: likely).
+    pub const FASTCALL: u8 = 4;
     /// The callee pops its arguments (`__stdcall`, x86 `__thiscall`).
     pub const CALLEE_POPS: u8 = 0x10;
     pub const INLINE: u8 = 0x20;

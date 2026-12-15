@@ -305,12 +305,19 @@ pub fn build(
     lap("freed memory given back");
     // (The types' records, in a whole PDB written into its file as they
     // are made, not held: 2.2 GB on chrome.dll.)
-    let mut merged = if incremental {
+    let merged = if incremental {
         prepared.finish_all()
     } else if let Some(a) = ahead.as_mut() {
         prepared.finish_claiming_into(roots, &a.records_out())
     } else {
         prepared.finish_claiming(roots)
+    };
+    let mut merged = match merged {
+        Ok(merged) => merged,
+        Err(e) => {
+            warnings.extend(too_large(e));
+            return Err(warnings);
+        }
     };
     lap("merge");
     // (Each record's hash, for the next incremental link's merge; else

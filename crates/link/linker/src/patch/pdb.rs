@@ -228,7 +228,8 @@ impl ObjectTypes {
             },
         });
         let last = last.ok_or("the last PDB's types aren't known")?;
-        let merged = prepared.finish_all();
+        // (Too large, a whole link's to report.)
+        let merged = prepared.finish_all().map_err(|e| e.0)?;
         // (A full link says whose, and links it without its types.)
         if let Some(e) = merged.maps.iter().find_map(|m| m.error.as_ref()) {
             return Err(format!("a changed object's types: {e}").into());

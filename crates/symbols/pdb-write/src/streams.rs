@@ -472,7 +472,8 @@ fn buffers(values: u32, index: u32) -> [EmbeddedBuf; 3] {
 /// each 8 KB on, as if the records had been written with the old); and how
 /// many of the old hash stream's first bytes (its values) are kept, not
 /// read. `None` if the old streams aren't ones this writes (values first,
-/// the index after them, no adjusters).
+/// the index after them, no adjusters), or the records with the old ones
+/// are more than a stream holds ([`crate::merge::MOST_RECORD_BYTES`]).
 pub fn tpi_streams_appended(
     old_head: &[u8],
     old_index: &[u8],
@@ -508,15 +509,20 @@ pub fn tpi_streams_appended(
         let len = next - o as usize;
         if (size + len) / INDEX_EVERY > size / INDEX_EVERY {
             index_offsets.extend_from_slice(as_bytes(&TypeIndexOffset {
-                type_index: (end + u32::try_from(i).ok()?).into(),
-                offset: (bytes + o).into(),
+                type_index: end.checked_add(u32::try_from(i).ok()?)?.into(),
+                offset: bytes.checked_add(o)?.into(),
             }));
         }
         size += len;
     }
     tail.extend_from_slice(&index_offsets);
-    head.type_index_end = (end + u32::try_from(offsets.len()).ok()?).into();
-    head.type_record_bytes = (bytes + u32::try_from(records.len()).ok()?).into();
+    head.type_index_end = end.checked_add(u32::try_from(offsets.len()).ok()?)?.into();
+    // (Too many with the old ones, past a stream's 4 GB: none.)
+    let record_bytes = bytes.checked_add(u32::try_from(records.len()).ok()?)?;
+    if u64::from(record_bytes) > crate::merge::MOST_RECORD_BYTES {
+        return None;
+    }
+    head.type_record_bytes = record_bytes.into();
     let index_len = u32::try_from(index_offsets.len()).ok()?;
     [
         head.hash_value_buffer,
@@ -614,7 +620,21 @@ fn tpi_head_of(
 
 #[cfg(test)]
 mod tests {
-    use super::same_name;
+    use super::{same_name, tpi_head_of, tpi_streams_appended};
+    use crate::merge::MOST_RECORD_BYTES;
+
+    /// Records appended to a TPI's are refused (`None`) if they and the
+    /// old ones are more than a stream holds; as many are appended.
+    #[test]
+    fn appended_type_records_fit_a_stream() {
+        let most = usize::try_from(MOST_RECORD_BYTES).unwrap();
+        let record = [0u8; 8];
+        for (old, fits) in [(most - 8, true), (most - 4, false), (most, false)] {
+            let head = tpi_head_of(old, 1, 4, 0, 7);
+            let appended = tpi_streams_appended(&head, &[], &record, &[0], &[1]);
+            assert_eq!(appended.is_some(), fits, "{old}");
+        }
+    }
 
     /// The plain definition `same_name` is compared with.
     fn slow(a: &[u8], b: &[u8]) -> bool {

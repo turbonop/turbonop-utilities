@@ -1020,8 +1020,23 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
     let mut parts = parts_of(input, &guid, gsi_update.is_none(), None);
     lap("the streams made");
     let appended = |head: &[u8], index: &[u8], m: &merge::Stream| {
-        streams::tpi_streams_appended(head, index, &m.records, &m.offsets, &m.hashes)
-            .ok_or_else(|| "the last PDB's type streams aren't ones this writes".to_owned())
+        streams::tpi_streams_appended(head, index, &m.records, &m.offsets, &m.hashes).ok_or_else(
+            || {
+                let old = turbonop_core::read_at::<TpiHeader>(head, 0)
+                    .map_or(0, |h| u64::from(h.type_record_bytes.get()));
+                let all = old + m.records.len() as u64;
+                if all > merge::MOST_RECORD_BYTES {
+                    UpdateFailed::TooLarge(msf::TooLarge(format!(
+                        "its type records would be {all} bytes, more than the {} a stream holds",
+                        merge::MOST_RECORD_BYTES
+                    )))
+                } else {
+                    "the last PDB's type streams aren't ones this writes"
+                        .to_owned()
+                        .into()
+                }
+            },
+        )
     };
     let (tpi_head, tpi_tail, tpi_keep) = appended(&tpi_old, &tpi_index, &parts.merged.types)?;
     let (ipi_head, ipi_tail, ipi_keep) = appended(&ipi_old, &ipi_index, &parts.merged.ids)?;
@@ -1380,6 +1395,13 @@ fn guid_of_parts(n: usize, hash: impl Fn(usize) -> u64 + Sync) -> [u8; 16] {
     g
 }
 
+/// An offset in a stream as a `u32` field has it: `u32::MAX` for one at 4
+/// GB or past, in a stream that is then too long for a PDB (refused when
+/// its file is planned: [`msf::Plan`], [`msf::Update`]), not a panic.
+pub(crate) fn stream_offset(at: usize) -> u32 {
+    u32::try_from(at).unwrap_or(u32::MAX)
+}
+
 /// `n` as a `u32` (a stream's records are under 4 GB).
 pub(crate) fn n32(n: usize) -> u32 {
     u32::try_from(n).expect("under 4 GB")
@@ -1398,6 +1420,16 @@ pub(crate) fn hi(x: u128) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A symbol record's offset past 4 GB is `u32::MAX`, not a panic; its
+    /// stream, so long, is too long for a file ([`msf::Plan`]).
+    #[test]
+    fn an_offset_past_4_gb_is_saturated() {
+        assert_eq!(stream_offset(0x1234), 0x1234);
+        assert_eq!(stream_offset(u32::MAX as usize), u32::MAX);
+        assert_eq!(stream_offset(5 << 30), u32::MAX);
+        assert!(msf::Plan::new(&[0, 5 << 30], 32768).is_err());
+    }
 
     /// The GUID of a file in views is the file's, however the views split
     /// it (along the hashed parts or across them).

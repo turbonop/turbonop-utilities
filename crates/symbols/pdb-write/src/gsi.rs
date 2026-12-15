@@ -237,7 +237,7 @@ pub fn publics_at(publics: Vec<Public>, base: u32) -> (Vec<u8>, Vec<u8>) {
     let mut records = Vec::with_capacity(made.iter().map(Vec::len).sum());
     let mut offsets = Vec::with_capacity(publics.len());
     for r in &made {
-        offsets.push(base + u32::try_from(records.len()).expect("under 4 GB"));
+        offsets.push(base.saturating_add(crate::stream_offset(records.len())));
         records.extend_from_slice(r);
     }
     let names: Vec<&[u8]> = publics.iter().map(|p| &p.name[..]).collect();
@@ -311,7 +311,7 @@ pub fn publics_reused(publics: Vec<Public>, base: u32, old: &[(u32, &[u8])]) -> 
                 offsets.push(at);
             }
             None => {
-                offsets.push(base + u32::try_from(records.len()).expect("under 4 GB"));
+                offsets.push(base.saturating_add(crate::stream_offset(records.len())));
                 put_public(p, &mut records);
             }
         }
@@ -799,7 +799,7 @@ pub fn publics_made(publics: Vec<Public>) -> PublicsMade {
     let mut pub_offsets = Vec::with_capacity(publics.len());
     let mut total = 0usize;
     for p in &publics {
-        pub_offsets.push(u32::try_from(total).expect("under 4 GB"));
+        pub_offsets.push(crate::stream_offset(total));
         total += public_len(p);
     }
     // (Each part of them written in its own place in the one buffer, at
@@ -932,7 +932,7 @@ pub fn build_with(publics: PublicsMade, globals: &[Vec<u8>]) -> Built {
     let mut at = public_records.len();
     for (i, g) in globals.iter().enumerate() {
         if keep[i] {
-            let o = u32::try_from(at).expect("under 4 GB");
+            let o = crate::stream_offset(at);
             glob_offsets.push(o);
             offsets[i] = o;
             at += g.len();

@@ -1,5 +1,10 @@
 use turbonop_pdb_write::merge::*;
 
+/// [`turbonop_pdb_write::merge::merge`], which these records fit.
+fn merge(sources: &[Source<'_>], roots: impl FnOnce(&[IndexMap]) -> Vec<IndicesFound>) -> Merged {
+    turbonop_pdb_write::merge::merge(sources, roots).unwrap()
+}
+
 /// Roots that keep every record: each source's every index.
 fn keep_all(maps: &[IndexMap]) -> Vec<IndicesFound> {
     let mut t = Vec::new();
@@ -209,7 +214,8 @@ fn prehashed_sources_merge_as_sources() {
             ],
             TypeHash::Folded,
         )
-        .finish(keep_all);
+        .finish(keep_all)
+        .unwrap();
         assert_eq!(m.types.records, plain.types.records);
         assert_eq!(m.ids.records, plain.ids.records);
         assert_eq!(m.maps[1].types, plain.maps[1].types);
@@ -266,7 +272,8 @@ fn a_merges_kept_hashes_are_its_pdbs() {
         ],
         TypeHash::Folded,
     )
-    .finish(keep_all);
+    .finish(keep_all)
+    .unwrap();
     assert_eq!(m.types.records, plain.types.records);
     assert_eq!(m.ids.records, plain.ids.records);
     assert_eq!(m.maps[1].types, plain.maps[1].types);
@@ -320,7 +327,8 @@ fn a_merge_appends_to_a_known_pdb_what_a_whole_merge_would() {
         ],
         TypeHash::Folded,
     )
-    .finish(keep_all);
+    .finish(keep_all)
+    .unwrap();
     assert_eq!(
         appended.known,
         [u32::try_from(n).unwrap(), u32::try_from(m).unwrap()]
@@ -401,7 +409,8 @@ fn a_merge_appends_to_a_known_table_what_a_whole_merge_would() {
         ],
         TypeHash::Folded,
     )
-    .finish_all();
+    .finish_all()
+    .unwrap();
     assert_eq!(appended.known, [n32, m32]);
     let tail = |s: &turbonop_pdb_write::merge::Stream, k: usize| {
         s.offsets
@@ -451,7 +460,8 @@ fn a_merge_keeping_all_is_one_rooted_in_every_record() {
             .collect(),
         TypeHash::Folded,
     )
-    .finish_all();
+    .finish_all()
+    .unwrap();
     assert_eq!(records_of(&all.types), records_of(&rooted.types));
     assert_eq!(records_of(&all.ids), records_of(&rooted.ids));
     for (x, y) in all.maps.iter().zip(&rooted.maps) {
@@ -477,7 +487,8 @@ fn an_object_with_its_headers_hashes_kept_merges_as_one_hashed_whole() {
         ))],
         TypeHash::Folded,
     )
-    .finish(keep_all);
+    .finish(keep_all)
+    .unwrap();
     assert_eq!(records_of(&kept.types), records_of(&whole.types));
     assert_eq!(records_of(&kept.ids), records_of(&whole.ids));
     assert_eq!(kept.maps[0].types, whole.maps[0].types);
@@ -530,7 +541,8 @@ fn a_type_server_hashed_on_from_kept_hashes_merges_as_one_hashed_whole() {
             vec![SourceOrPrehashed::Prehashed(std::sync::Arc::new(p))],
             TypeHash::Folded,
         )
-        .finish(keep_all);
+        .finish(keep_all)
+        .unwrap();
         assert_eq!(records_of(&kept.types), records_of(&whole.types));
         assert_eq!(records_of(&kept.ids), records_of(&whole.ids));
         assert_eq!(kept.hashes, whole.hashes);
@@ -589,6 +601,7 @@ fn a_type_servers_fixed_indices_merge_as_looked_up() {
             TypeHash::Folded,
         )
         .finish_all()
+        .unwrap()
     };
     let looked_up = run([Vec::new(), Vec::new()]);
     let fixed = [
@@ -673,7 +686,8 @@ fn many_sources_merge_in_order_of_first_occurrence() {
             .collect(),
         TypeHash::Folded,
     )
-    .finish(keep_all);
+    .finish(keep_all)
+    .unwrap();
     assert_eq!(mixed.types.records, plain.types.records);
     for s in 0..n as usize {
         assert_eq!(mixed.maps[s].types, plain.maps[s].types, "source {s}");
@@ -710,7 +724,7 @@ fn records_with_clangs_hashes_merge_as_records_hashed() {
     ];
     // (Clang's hashes, taken; and ours, made: the same.)
     for kind in [TypeHash::Global, TypeHash::Folded] {
-        let both = prepare_hashed_by(&sources, kind).finish(keep_all);
+        let both = prepare_hashed_by(&sources, kind).finish(keep_all).unwrap();
         assert_eq!(both.types.records, hashed.types.records);
         assert_eq!(both.ids.records, hashed.ids.records);
         assert_eq!(both.maps[1].types, both.maps[0].types);
@@ -723,7 +737,8 @@ fn records_with_clangs_hashes_merge_as_records_hashed() {
         )],
         TypeHash::Global,
     )
-    .finish(keep_all);
+    .finish(keep_all)
+    .unwrap();
     assert_eq!(one.types.records, hashed.types.records);
     // (A hash taken as it is: a wrong one, a record not the same as its
     // twin, kept apart.)
@@ -736,7 +751,8 @@ fn records_with_clangs_hashes_merge_as_records_hashed() {
         ],
         TypeHash::Global,
     )
-    .finish(keep_all);
+    .finish(keep_all)
+    .unwrap();
     assert!(apart.types.records.len() > hashed.types.records.len());
 }
 
@@ -815,15 +831,18 @@ fn records_given_out_by_pieces_are_those_held() {
             })
             .collect()
     };
-    let held = prepare_inputs(sources(), TypeHash::Folded).finish_claiming(claiming);
+    let held = prepare_inputs(sources(), TypeHash::Folded)
+        .finish_claiming(claiming)
+        .unwrap();
     assert!(held.tags.hashes.len() >= 41);
     for sizes in [&[1usize][..], &[7, 13, 1000], &[13]] {
         let out = Pieces {
             sizes,
             bytes: std::sync::Mutex::new(Vec::new()),
         };
-        let given =
-            prepare_inputs(sources(), TypeHash::Folded).finish_claiming_into(claiming, &out);
+        let given = prepare_inputs(sources(), TypeHash::Folded)
+            .finish_claiming_into(claiming, &out)
+            .unwrap();
         assert!(given.types.records.is_empty());
         assert_eq!(*out.bytes.lock().unwrap(), held.types.records, "{sizes:?}");
         assert_eq!(given.types.offsets, held.types.offsets);

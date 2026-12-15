@@ -45,7 +45,7 @@ pub fn stream_len(len: usize) -> Result<u32, TooLarge> {
     u32::try_from(len)
         .ok()
         .filter(|&n| n != NIL)
-        .ok_or_else(|| TooLarge("a stream over 4 GB".into()))
+        .ok_or_else(|| TooLarge(format!("a stream of {len} bytes: a stream is under 4 GB")))
 }
 
 /// The directory of streams of `sizes` ([`stream_len`], or [`NIL`]) in

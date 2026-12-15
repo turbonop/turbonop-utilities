@@ -628,13 +628,8 @@ impl Written {
         if !self.given {
             self.guid = content_guid_of(self.len(), views);
         }
-        for (&at, b) in self.guid_at.iter().zip(self.guid) {
-            if let Some((o, v)) = views
-                .iter_mut()
-                .find(|(o, v)| (*o..*o + v.len()).contains(&at))
-            {
-                v[at - *o] = b;
-            }
+        for (at, view) in views.iter_mut() {
+            put_guid(&self.guid, &self.guid_at, *at, view);
         }
     }
 
@@ -705,20 +700,13 @@ impl Written {
         }
         let plan = &self.plan;
         let guid_at = self.guid_at;
-        let patch = |at: usize, dst: &mut [u8], guid: &[u8; 16]| {
-            for (&p, &b) in guid_at.iter().zip(guid) {
-                if (at..at + dst.len()).contains(&p) {
-                    dst[p - at] = b;
-                }
-            }
-        };
         let given = self.given.then_some(self.guid);
         let write = |b: usize, k: usize, guid: Option<&[u8; 16]>| {
             let at = b * bs;
             ahead.write_run(at as u64, k * bs, &mut |dst| {
                 plan.fill(&pieces, &starts, at, dst);
-                if let Some(g) = guid {
-                    patch(at, dst, g);
+                if let Some(guid) = guid {
+                    put_guid(guid, &guid_at, at, dst);
                 }
             });
         };
@@ -855,7 +843,7 @@ pub fn write(mut input: Input, block_size: u32) -> Result<Written, msf::TooLarge
         )
     });
     let parts = parts_of(input, &[0; 16], true, types);
-    let started = std::time::Instant::now();
+    let mut lap = laps("  write");
     let lens: Vec<usize> = parts
         .pieces()
         .iter()
@@ -868,12 +856,7 @@ pub fn write(mut input: Input, block_size: u32) -> Result<Written, msf::TooLarge
     let used = ahead.as_ref().map_or(0, |a| a.used);
     let block_size = ahead.as_ref().map_or(block_size, |a| a.block_size);
     let plan = msf::Plan::with_placed(&lens, &parts.placed, used, block_size)?;
-    if timing() {
-        eprintln!(
-            "  write: msf: {:.1} ms",
-            started.elapsed().as_secs_f64() * 1000.0
-        );
-    }
+    lap("msf");
     // The GUID, in the info stream's header (zero until written).
     let guid_at: [usize; 16] = std::array::from_fn(|i| {
         plan.layout()
@@ -924,17 +907,7 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
         return Err("streams written ahead of an update".to_owned());
     }
     let gsi_update = input.gsi_update.take();
-    let timing = timing();
-    let mut lap_at = std::time::Instant::now();
-    let mut lap = |what: &str| {
-        if timing {
-            eprintln!(
-                "  update: {what}: {:.1} ms",
-                lap_at.elapsed().as_secs_f64() * 1000.0
-            );
-        }
-        lap_at = std::time::Instant::now();
-    };
+    let mut lap = laps("  update");
     let last = turbonop_pdb::Pdb::parse(old).map_err(|e| e.to_string())?;
     let guid = last.info().guid();
     let msf = turbonop_pdb::Msf::parse(old).map_err(|e| e.to_string())?;
@@ -1114,17 +1087,7 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool, types: TypesPlaced) -> Par
             },
         ),
     };
-    let timing = timing();
-    let mut last = std::time::Instant::now();
-    let mut lap = |what: &str| {
-        if timing {
-            eprintln!(
-                "  write: {what}: {:.1} ms",
-                last.elapsed().as_secs_f64() * 1000.0
-            );
-        }
-        last = std::time::Instant::now();
-    };
+    let mut lap = laps("  write");
     lap("tpi");
     let gsi = if gsi {
         match gsi_built {
@@ -1279,11 +1242,17 @@ impl Filler<'_> {
         let at = i * PART;
         self.plan.fill(&self.pieces, &self.starts, at, dst);
         if let Some((guid, places)) = &self.guid {
-            for (&p, &b) in places.iter().zip(guid) {
-                if (at..at + dst.len()).contains(&p) {
-                    dst[p - at] = b;
-                }
-            }
+            put_guid(guid, places, at, dst);
+        }
+    }
+}
+
+/// Puts the bytes of `guid` that are at `places` in the file into `dst`,
+/// the file's bytes from `at`: those of them it holds.
+fn put_guid(guid: &[u8; 16], places: &[usize; 16], at: usize, dst: &mut [u8]) {
+    for (&place, &byte) in places.iter().zip(guid) {
+        if (at..at + dst.len()).contains(&place) {
+            dst[place - at] = byte;
         }
     }
 }

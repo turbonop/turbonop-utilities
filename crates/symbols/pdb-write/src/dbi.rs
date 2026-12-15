@@ -146,7 +146,7 @@ fn file_names(modules: &[ModuleInfo]) -> (Vec<u8>, Vec<u32>) {
     for m in modules {
         for f in &m.files {
             let o = *name_at.entry(f).or_insert_with(|| {
-                let o = u32_of(names.len());
+                let o = crate::n32(names.len());
                 names.extend_from_slice(f);
                 names.push(0);
                 o
@@ -238,10 +238,6 @@ pub struct Header {
     pub stripped: bool,
 }
 
-fn u32_of(n: usize) -> u32 {
-    u32::try_from(n).expect("a DBI stream under 4 GB")
-}
-
 /// The DBI stream. `sections` is each image section's characteristics and
 /// size; `contribs` sorted by section and offset.
 pub fn dbi_stream(
@@ -329,7 +325,7 @@ pub fn dbi_stream(
     let mut out = Vec::with_capacity(
         size_of::<DbiHeader>() + modi.len() + sc_len + map.len() + fi.len() + ec.len() + dbg.len(),
     );
-    let size = |n: usize| u32_of(n).cast_signed().into();
+    let size = |n: usize| crate::n32(n).cast_signed().into();
     out.extend_from_slice(as_bytes(&DbiHeader {
         version_signature: SIGNATURE.into(),
         version_header: VERSION_V70.into(),
@@ -422,7 +418,7 @@ mod tests {
             let mut offsets = Vec::new();
             for f in modules.iter().flat_map(|m| &m.files) {
                 let o = *at.entry(f).or_insert_with(|| {
-                    let o = u32_of(names.len());
+                    let o = crate::n32(names.len());
                     names.extend_from_slice(f);
                     names.push(0);
                     o
@@ -501,7 +497,7 @@ impl ModuleFiles {
             return;
         }
         self.bytes.extend_from_slice(name);
-        self.ends.push(u32_of(self.bytes.len()));
+        self.ends.push(crate::n32(self.bytes.len()));
     }
 
     /// How many names.

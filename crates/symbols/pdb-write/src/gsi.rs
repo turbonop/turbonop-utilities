@@ -5,6 +5,7 @@
 //! publics' address map. After LLVM's `GSIStreamBuilder` (Apache-2.0 WITH
 //! LLVM-exception), which follows the reference implementation's `gsi.cpp`.
 
+use std::mem::offset_of;
 use turbonop_codeview::SymbolRecord;
 use turbonop_codeview::symbols::kind::{S_CONSTANT, S_GDATA32, S_GTHREAD32, S_PUB32, S_UDT};
 use turbonop_core::as_bytes;
@@ -12,6 +13,11 @@ use turbonop_pdb::gsi::{
     BUCKETS, COUNTED_RECORD, GSI_SIGNATURE, GSI_V70, GsiHeader, HashRecord, PsiHeader,
 };
 use turbonop_pdb::hash::hash_v1;
+
+/// The little-endian `u32` at `at` in `b`, if it is there.
+fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
 
 /// The publics stream's header's length.
 const PUBLICS_HEADER: usize = size_of::<PsiHeader>();
@@ -378,11 +384,8 @@ pub fn publics_changed(
     if moved.len() + added.len() > MOST {
         return None;
     }
-    let u32_at = |b: &[u8], at: usize| -> Option<u32> {
-        Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
-    };
-    let table_len = u32_at(stream, 0)? as usize;
-    let map_len = u32_at(stream, 4)? as usize;
+    let table_len = u32_at(stream, offset_of!(PsiHeader, sym_hash_size))? as usize;
+    let map_len = u32_at(stream, offset_of!(PsiHeader, addr_map_size))? as usize;
     let header = stream.get(8..PUBLICS_HEADER)?;
     let mut buckets = read_buckets(stream.get(PUBLICS_HEADER..PUBLICS_HEADER + table_len)?)?;
     let mut map: Vec<u32> = stream
@@ -536,11 +539,8 @@ pub fn publics_changed(
 /// record stream is `records`) lists: each one's offset and bytes, by its
 /// address map.
 pub fn publics_of<'a>(stream: &[u8], records: &'a [u8]) -> Option<Vec<(u32, &'a [u8])>> {
-    let u32_at = |b: &[u8], at: usize| -> Option<u32> {
-        Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
-    };
-    let table = u32_at(stream, 0)? as usize;
-    let map = u32_at(stream, 4)? as usize;
+    let table = u32_at(stream, offset_of!(PsiHeader, sym_hash_size))? as usize;
+    let map = u32_at(stream, offset_of!(PsiHeader, addr_map_size))? as usize;
     let at = PUBLICS_HEADER + table;
     let offsets = stream.get(at..at + map)?;
     let offsets: Vec<u32> = offsets
@@ -748,13 +748,9 @@ pub fn deduplicated(record: &[u8]) -> bool {
         )
 }
 
-/// A global record's name (its hash table's key).
+/// A global record's name (its hash table's key): `record` whole (length
+/// and kind first).
 pub fn name_of(record: &[u8]) -> &[u8] {
-    record_name(record)
-}
-
-/// The name of a whole symbol record (length and kind first).
-fn record_name(record: &[u8]) -> &[u8] {
     if record.len() < 4 {
         return b"";
     }
@@ -959,7 +955,7 @@ pub fn build_with(publics: PublicsMade, globals: &[Vec<u8>]) -> Built {
     for &(i, first) in &copies {
         offsets[i] = offsets[first];
     }
-    let glob_names: Vec<&[u8]> = turbonop_par::map(&kept, 4096, |r| record_name(r));
+    let glob_names: Vec<&[u8]> = turbonop_par::map(&kept, 4096, |r| name_of(r));
     let globals_table = hash_table(&glob_names, &glob_offsets);
     lap("globals' hash table");
     Built {

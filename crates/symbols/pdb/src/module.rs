@@ -35,33 +35,34 @@ impl<'s> ModuleStream<'s> {
     /// The module's symbol records' bytes, as they are (the signature
     /// aside).
     pub fn symbol_bytes(&self) -> &[u8] {
-        let end = self.symbols_len.min(self.data.len());
+        let end = self.symbols_end();
         self.data.get(SIGNATURE_SIZE..end).unwrap_or(&[])
     }
 
     /// The module's symbols. Offsets are relative to the stream start (as
     /// S_PROCREF and parent/end fields use them).
     pub fn symbols(&self) -> SymbolIter<'_> {
-        let end = self.symbols_len.min(self.data.len());
-        SymbolIter::new(
-            self.data.get(SIGNATURE_SIZE..end).unwrap_or(&[]),
-            SIGNATURE_SIZE as u32,
-        )
+        SymbolIter::new(self.symbol_bytes(), SIGNATURE_SIZE as u32)
     }
 
     /// The symbol at `offset`.
     pub fn symbol_at(&self, offset: u32) -> Option<SymbolRecord<'_>> {
-        let end = self.symbols_len.min(self.data.len());
+        let end = self.symbols_end();
         SymbolIter::new(self.data.get(offset as usize..end)?, offset).next()
     }
 
     /// The module's symbols from the one at `offset` on (an offset as
     /// [`ModuleStream::symbols`] gives them); none if it is out of range.
     pub fn symbols_from(&self, offset: u32) -> SymbolIter<'_> {
-        let end = self.symbols_len.min(self.data.len());
+        let end = self.symbols_end();
         let at = (offset as usize).max(SIGNATURE_SIZE);
         let data = self.data.get(at..end).unwrap_or(&[]);
         SymbolIter::new(data, u32::try_from(at).unwrap_or(u32::MAX))
+    }
+
+    /// Where the symbols end: at their size, or the stream's end.
+    fn symbols_end(&self) -> usize {
+        self.symbols_len.min(self.data.len())
     }
 
     fn c13(&self) -> &[u8] {

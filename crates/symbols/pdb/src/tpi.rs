@@ -89,8 +89,7 @@ impl<'m, 'data> LazyTypeStream<'m, 'data> {
     /// Stream `stream` (the TPI or IPI) of `msf`, and its hash stream's
     /// index.
     pub fn new(msf: &'m Msf<'data>, stream: u32) -> Result<Self> {
-        let head = msf.read(stream, 0, std::mem::size_of::<TpiHeader>() as u64)?;
-        let header: TpiHeader = *read_at::<TpiHeader>(&head, 0)?;
+        let header = read_header(msf, stream)?;
         let hash = u32::from(header.hash_stream_index.get());
         let b = &header.index_offset_buffer;
         let mut index = Vec::new();
@@ -382,14 +381,19 @@ fn walk_whole<'data>(
     walk_part(msf, stream, &runs, start, end, end, each).map(|_| ())
 }
 
+/// The header of stream `stream` (the TPI or IPI) of `msf`, read alone.
+fn read_header(msf: &Msf<'_>, stream: u32) -> Result<TpiHeader> {
+    let head = msf.read(stream, 0, size_of::<TpiHeader>() as u64)?;
+    read_at::<TpiHeader>(&head, 0).copied()
+}
+
 /// Stream `stream`'s records: where they begin and end in it, and how
 /// many its header says there are; `None` if there's no such stream.
 fn whole_bounds(msf: &Msf<'_>, stream: u32) -> Result<Option<(u64, u64, usize)>> {
     if stream == u32::from(SN_NIL) || msf.stream_size(stream).is_none() {
         return Ok(None);
     }
-    let head = msf.read(stream, 0, std::mem::size_of::<TpiHeader>() as u64)?;
-    let header: TpiHeader = *read_at::<TpiHeader>(&head, 0)?;
+    let header = read_header(msf, stream)?;
     let start = u64::from(header.header_size.get());
     let end = start + u64::from(header.type_record_bytes.get());
     // (A stream shorter than its header says is an error, as for
@@ -517,14 +521,7 @@ impl<'s> TypeStream<'s> {
         if stream.is_empty() {
             let header = *turbonop_core::from_bytes::<TpiHeader>(&[0u8; size_of::<TpiHeader>()])
                 .expect("as many bytes as a header");
-            return Ok(Self {
-                header,
-                records: StreamData::Borrowed(&[]),
-                hash,
-                offsets: OnceLock::new(),
-                walks: std::sync::atomic::AtomicU32::new(0),
-                buckets: OnceLock::new(),
-            });
+            return Ok(Self::of(header, StreamData::Borrowed(&[]), hash));
         }
         let header: TpiHeader = *read_at::<TpiHeader>(&stream, 0)?;
         let start = header.header_size.get() as usize;
@@ -542,14 +539,7 @@ impl<'s> TypeStream<'s> {
                 StreamData::Owned(v)
             }
         };
-        Ok(Self {
-            header,
-            records,
-            hash,
-            offsets: OnceLock::new(),
-            walks: std::sync::atomic::AtomicU32::new(0),
-            buckets: OnceLock::new(),
-        })
+        Ok(Self::of(header, records, hash))
     }
 
     /// A stream of `header`'s records, read apart from it (`records`: the
@@ -562,14 +552,20 @@ impl<'s> TypeStream<'s> {
         if records.len() != header.type_record_bytes.get() as usize {
             return Err(Error::new(ErrorKind::Truncated, 0, "type records"));
         }
-        Ok(Self {
+        Ok(Self::of(header, records, hash))
+    }
+
+    /// The stream of `header`, its `records` and its `hash` stream, nothing
+    /// of it found yet.
+    fn of(header: TpiHeader, records: StreamData<'s>, hash: StreamData<'s>) -> Self {
+        Self {
             header,
             records,
             hash,
             offsets: OnceLock::new(),
             walks: std::sync::atomic::AtomicU32::new(0),
             buckets: OnceLock::new(),
-        })
+        }
     }
 
     pub fn header(&self) -> &TpiHeader {
@@ -820,7 +816,10 @@ impl<'s> TypeStream<'s> {
     /// Resolves a forward reference to its definition (by unique name, or
     /// name), as debuggers do.
     pub fn resolve_forward(&self, ti: TypeIndex) -> TypeIndex {
-        let Some(udt) = self.record(ti).and_then(|r| r.udt()) else {
+        let Some(record) = self.record(ti) else {
+            return ti;
+        };
+        let Some(udt) = record.udt() else {
             return ti;
         };
         if !udt.is_forward_ref() {
@@ -836,7 +835,7 @@ impl<'s> TypeStream<'s> {
                     continue;
                 };
                 let Some(d) = rec.udt() else { continue };
-                if leaf::same_udt_family(rec.kind, udt_kind(ti, self))
+                if leaf::same_udt_family(rec.kind, record.kind)
                     && !d.is_forward_ref()
                     && (d.unique_name.unwrap_or(d.name) == key)
                 {
@@ -863,10 +862,6 @@ impl TypeSource for TypeStream<'_> {
         self.build_offsets();
         Box::new(self.iter())
     }
-}
-
-fn udt_kind(ti: TypeIndex, s: &TypeStream<'_>) -> u16 {
-    s.record(ti).map_or(leaf::LF_STRUCTURE, |r| r.kind)
 }
 
 /// Reads the TPI/IPI header's hash stream index.

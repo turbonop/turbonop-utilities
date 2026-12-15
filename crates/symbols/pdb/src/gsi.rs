@@ -90,19 +90,14 @@ impl<'s> SymbolHash<'s> {
         // records, so divide by 12 to get an index.
         let mut bucket_reader = Reader::new(buckets);
         let bitmap: &[U32Le] = bucket_reader.read_slice(BITMAP_WORDS)?;
+        let present = |b: usize| bitmap[b / 32].get() & (1 << (b % 32)) != 0;
         let mut starts = vec![records.len() as u32; BUCKETS + 1];
-        let mut present = Vec::new();
-        for b in 0..BUCKETS {
-            if bitmap[b / 32].get() & (1 << (b % 32)) != 0 {
-                present.push(b);
-            }
-        }
-        for &b in &present {
+        for b in (0..BUCKETS).filter(|&b| present(b)) {
             starts[b] = bucket_reader.u32_le()? / COUNTED_RECORD;
         }
         // Empty buckets start where the next non-empty one does.
         for b in (0..BUCKETS).rev() {
-            if !present.binary_search(&b).is_ok() {
+            if !present(b) {
                 starts[b] = starts[b + 1];
             }
         }

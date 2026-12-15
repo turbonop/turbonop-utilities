@@ -373,10 +373,7 @@ impl<'s> DbiStream<'s> {
             return Ok(Vec::new());
         }
         let mut r = Reader::new(self.file_info);
-        let modules = usize::from(r.u16_le()?);
-        let _ignored = r.u16_le()?;
-        let _indices: &[U16Le] = r.read_slice(modules)?;
-        let counts: &[U16Le] = r.read_slice(modules)?;
+        let counts = file_counts(&mut r)?;
         Ok(counts.iter().map(|c| c.get()).collect())
     }
 
@@ -384,6 +381,16 @@ impl<'s> DbiStream<'s> {
     pub fn ec_names(&self) -> Result<crate::names::StringTable<'s>> {
         crate::names::StringTable::parse(self.ec)
     }
+}
+
+/// The file info substream's count of each module's files, `r` left after
+/// them (at the files' name offsets). Its 16-bit total and start indices
+/// are passed over: past 65,535 files they wrap.
+fn file_counts<'s>(r: &mut Reader<'s>) -> Result<&'s [U16Le]> {
+    let modules = usize::from(r.u16_le()?);
+    let _total_files: u16 = r.u16_le()?;
+    let _start_indices: &[U16Le] = r.read_slice(modules)?;
+    r.read_slice(modules)
 }
 
 /// Module `module`'s source files, from the DBI's file info substream
@@ -394,10 +401,7 @@ fn files_of(file_info: &[u8], module: usize) -> Result<Vec<&[u8]>> {
         return Ok(Vec::new());
     }
     let mut r = Reader::new(file_info);
-    let modules = usize::from(r.u16_le()?);
-    let _ignored = r.u16_le()?;
-    let _indices: &[U16Le] = r.read_slice(modules)?;
-    let counts: &[U16Le] = r.read_slice(modules)?;
+    let counts = file_counts(&mut r)?;
     let total: usize = counts.iter().map(|c| usize::from(c.get())).sum();
     let offsets: &[U32Le] = r.read_slice(total)?;
     let names = r.remaining();

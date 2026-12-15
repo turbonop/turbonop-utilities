@@ -385,6 +385,33 @@ fn statements() {
     assert_eq!(names, [&b"A"[..], b"B@4"]);
     assert!(def.warnings.is_empty());
     assert_eq!(ok("; only\n"), ModuleDefinition::default());
+    // C's white space starts a line, and follows EXPORTS and SECTIONS
+    // (measured); it doesn't end a word.
+    let def = ok(concat!(
+        "\x0B\x0C\rLIBRARY foo\nEXPORTS \x0Bf\n\x0Bg\n \x0Bh\n\x0B\n",
+        "SECTIONS \x0B.x READ\n\x0B.y READ\n\x0BFOO\n"
+    ));
+    assert_eq!(s(&def.file_name(b"out")), "foo.dll");
+    let names: Vec<&[u8]> = def.entries.iter().map(|e| e.name).collect();
+    assert_eq!(names, [&b"f"[..], b"g", b"h"]);
+    let sections: Vec<&[u8]> = def.sections.iter().map(|x| x.name).collect();
+    assert_eq!(sections, [&b".x"[..], b".y", b"FOO"]);
+    assert!(def.warnings.is_empty());
+    let def = ok("\x0BFOO\nEXPORTS\x0Bf\nVERSION\t\x0B1.2\n");
+    assert_eq!(
+        def.warnings,
+        [
+            Warning::Ignored {
+                line: 1,
+                statement: b"FOO"
+            },
+            Warning::Ignored {
+                line: 2,
+                statement: b"EXPORTS\x0Bf"
+            }
+        ]
+    );
+    assert_eq!(def.version, Some(Version { major: 1, minor: 2 }));
 }
 
 #[test]

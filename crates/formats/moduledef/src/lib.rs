@@ -8,8 +8,11 @@
 //! **Lines and comments.** A file is lines (ending with `\n`, and a `\r`
 //! before it is dropped); a NUL ends its line, the rest ignored (measured:
 //! `  Ab\0 x @y` exports `Ab`, `LIBRARY fo\0o` names `fo.dll`). `;` starts a comment to the end of the line,
-//! even inside quotes (`"a;b"` is `"a`), but in `VERSION` (below). Words
-//! are separated by spaces and tabs. A line's first word is a statement
+//! even inside quotes (`"a;b"` is `"a`), but in `VERSION` (below). White
+//! space as C's `isspace` has it (with `\v`, `\f`, and `\r`) before a
+//! line's first word is skipped, as is that after `EXPORTS` and `SECTIONS`
+//! (measured: `\vLIBRARY foo` names `foo.dll`); words
+//! are separated by spaces and tabs (`EXPORTS\vf` is one word). A line's first word is a statement
 //! if it is one of `NAME`, `LIBRARY`, `EXPORTS`, `SECTIONS`, `HEAPSIZE`,
 //! `STACKSIZE`, and `VERSION`, spelled in capitals; any other first word
 //! is an entry of the `EXPORTS` or `SECTIONS` statement before it, or
@@ -567,6 +570,12 @@ fn export_ordinal(text: &[u8]) -> Option<u16> {
     u16::try_from(low_32_bits(value)).ok().filter(|&o| o != 0)
 }
 
+/// `s` without the white space ([`is_c_space`]) it starts with.
+fn trim_start_c_space(s: &[u8]) -> &[u8] {
+    let at = s.iter().position(|&b| !is_c_space(b)).unwrap_or(s.len());
+    &s[at..]
+}
+
 fn skip_space(s: &[u8]) -> &[u8] {
     let at = s.iter().position(|&b| !is_space(b)).unwrap_or(s.len());
     &s[at..]
@@ -646,6 +655,9 @@ pub fn parse(text: &[u8]) -> Result<ModuleDefinition<'_>, ParseError<'_>> {
         let raw = &raw[..raw.iter().position(|&b| b == 0).unwrap_or(raw.len())];
         let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
         let content = &raw[..raw.iter().position(|&b| b == b';').unwrap_or(raw.len())];
+        // (White space as C has it starts a line, and words end at spaces
+        // and tabs.)
+        let content = trim_start_c_space(content);
         let Some(first) = words(content).next() else {
             continue;
         };
@@ -665,8 +677,7 @@ pub fn parse(text: &[u8]) -> Result<ModuleDefinition<'_>, ParseError<'_>> {
             continue;
         }
         // The statement's arguments: what follows its word.
-        let start = content.len() - skip_space(content).len() + first.len();
-        let rest = &content[start..];
+        let rest = &content[first.len()..];
         mode = Mode::Top;
         match first {
             b"NAME" | b"LIBRARY" => {
@@ -684,13 +695,15 @@ pub fn parse(text: &[u8]) -> Result<ModuleDefinition<'_>, ParseError<'_>> {
             }
             b"EXPORTS" => {
                 mode = Mode::Exports;
-                if words(rest).next().is_some() {
+                let rest = trim_start_c_space(rest);
+                if !rest.is_empty() {
                     def.entries.push(export(rest, line, &mut def.warnings)?);
                 }
             }
             b"SECTIONS" => {
                 mode = Mode::Sections;
-                if words(rest).next().is_some() {
+                let rest = trim_start_c_space(rest);
+                if !rest.is_empty() {
                     def.sections.push(section(rest, line)?);
                     def.statements
                         .push(Statement::Section(def.sections.len() - 1));
@@ -708,6 +721,7 @@ pub fn parse(text: &[u8]) -> Result<ModuleDefinition<'_>, ParseError<'_>> {
             }
             _ => {
                 // VERSION: the raw line, its comment and spaces included.
+                let start = raw.len() - content.len() + first.len();
                 let raw_rest = skip_space(&raw[start..]);
                 let v = version(raw_rest).ok_or(ParseError::Syntax {
                     line,

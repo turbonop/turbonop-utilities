@@ -49,9 +49,13 @@ const RESERVED_SHIFT: u16 = 5;
 /// What an import is (`IMPORT_OBJECT_TYPE`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ImportType {
+    /// A function (`IMPORT_OBJECT_CODE`): the import gives a thunk too.
     Code,
+    /// A variable (`IMPORT_OBJECT_DATA`).
     Data,
+    /// A constant (`IMPORT_OBJECT_CONST`).
     Const,
+    /// Another value, kept to be written back.
     Unknown(u8),
 }
 
@@ -80,6 +84,7 @@ pub enum ImportNameType {
     Undecorate,
     /// The name given after the DLL's name.
     ExportAs,
+    /// Another value, kept to be written back.
     Unknown(u8),
 }
 
@@ -100,19 +105,27 @@ impl ImportNameType {
 /// A short import object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImportObject<'data> {
+    /// The header's `Version` (0).
     pub version: u16,
+    /// The machine the DLL is for.
     pub machine: Machine,
+    /// `TimeDateStamp`.
     pub time_date_stamp: u32,
     /// The size of the data after the header (the names).
     pub size_of_data: u32,
+    /// The ordinal to import by ([`ImportNameType::Ordinal`]), or else
+    /// where the loader looks for the name first.
     pub ordinal_or_hint: u16,
+    /// What is imported.
     pub kind: ImportType,
+    /// How the name to import is found.
     pub name_type: ImportNameType,
     /// The 11 bits after the name type (0 in every import seen).
     pub reserved: u16,
     /// The public symbol the import defines (`__imp_` is added for the
     /// import address table entry).
     pub symbol: &'data [u8],
+    /// The DLL's name.
     pub dll: &'data [u8],
     /// A third name, after the DLL's: for [`ImportNameType::ExportAs`],
     /// the name to import.
@@ -147,6 +160,8 @@ impl<'data> ImportObject<'data> {
             && data.get(ANONYMOUS_SIGNATURE.len()..ANONYMOUS_SIGNATURE.len() + 2) == Some(&[0, 0])
     }
 
+    /// Reads an import object: its header and its names. A damaged object
+    /// whose names run past its data keeps what it has.
     pub fn parse(data: &'data [u8]) -> Result<Self> {
         let header: &ImportHeader = from_bytes(data)
             .filter(|_| Self::is_import_object(data))

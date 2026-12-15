@@ -56,9 +56,11 @@ const SECTION_HEADER_SIZE: usize = size_of::<SectionHeader>();
 /// A section of the IL object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stream<'data> {
+    /// The section's name.
     pub name: &'data [u8],
     /// Its offset in the file.
     pub offset: u64,
+    /// Its bytes.
     pub data: &'data [u8],
 }
 
@@ -66,9 +68,13 @@ pub struct Stream<'data> {
 /// sections').
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CoffSymbol<'data> {
+    /// Its name.
     pub name: &'data [u8],
+    /// `Value`.
     pub value: u32,
+    /// `SectionNumber`.
     pub section: i16,
+    /// `StorageClass`.
     pub storage_class: u8,
 }
 
@@ -77,8 +83,11 @@ pub struct CoffSymbol<'data> {
 pub struct LtcgObject<'data> {
     /// The anonymous header's version (1).
     pub version: u16,
+    /// The machine the code is for.
     pub machine: Machine,
+    /// `TimeDateStamp`.
     pub time_date_stamp: u32,
+    /// [`LTCG_CLASS_ID`].
     pub class_id: [u8; 16],
     /// The size of what follows the header (the IL object).
     pub size_of_data: u32,
@@ -105,6 +114,8 @@ impl<'data> LtcgObject<'data> {
             && data[CLASS_ID..CLASS_ID + LTCG_CLASS_ID.len()] == LTCG_CLASS_ID
     }
 
+    /// Reads an LTCG object's header, the IL object's section table, and
+    /// its COFF symbols; the IL itself is read on demand.
     pub fn parse(data: &'data [u8]) -> Result<Self> {
         if !Self::is_ltcg(data) {
             return Err(Error::new(ErrorKind::BadMagic, 0, "LTCG object header"));

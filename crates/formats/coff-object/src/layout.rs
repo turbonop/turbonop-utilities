@@ -58,10 +58,14 @@ pub(crate) struct Placement {
     pub relocations: u32,
     /// `PointerToLinenumbers`.
     pub line_numbers: u32,
-    /// `SizeOfRawData`, and whether the section had no data in the file.
+    /// `SizeOfRawData`.
     pub size: u32,
+    /// Whether the section had no data in the file (a size, but no data
+    /// pointer).
     pub uninitialized: bool,
+    /// The number of relocations (the extended count, if there is one).
     pub relocation_count: u32,
+    /// `NumberOfLinenumbers`.
     pub line_count: u32,
     /// Whether the relocation count was in the first relocation
     /// (`IMAGE_SCN_LNK_NRELOC_OVFL`), and that record's other fields.

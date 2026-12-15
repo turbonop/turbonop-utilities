@@ -10,13 +10,12 @@
 //! | Weak external | `TagIndex` 0, `Characteristics` 4 |
 //! | File | the name, across all the records |
 //! | Section definition | `Length` 0, `NumberOfRelocations` 4, `NumberOfLinenumbers` 6, `CheckSum` 8, `Number` 12, `Selection` 14, `HighNumber` 16 (big-obj only) |
-//!
-//! (A section definition keeps its unused bytes, which a tool has been seen
-//! to fill: see [`SectionDefinition::unused`].)
 //! | CLR token | `bAuxType` 0, `SymbolTableIndex` 2 |
 //!
 //! Every other byte is unused, and a record is read in its typed form only
-//! if those bytes are zero.
+//! if those bytes are zero, but a section definition's: it keeps its unused
+//! bytes, which a tool has been seen to fill (see
+//! [`SectionDefinition::unused`]).
 
 use alloc::borrow::Cow;
 

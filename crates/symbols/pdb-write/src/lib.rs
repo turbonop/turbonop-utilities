@@ -815,7 +815,7 @@ pub(crate) fn laps(what: &'static str) -> impl FnMut(&str) {
 
 /// Fixed streams' numbers: the format's first five, then those this
 /// writer gives the others a PDB always has; the modules' after them.
-mod stream {
+pub mod stream {
     pub const OLD_DIRECTORY: usize = turbonop_pdb::stream::OLD_DIRECTORY as usize;
     pub const INFO: usize = turbonop_pdb::stream::INFO as usize;
     pub const TPI: usize = turbonop_pdb::stream::TPI as usize;
@@ -828,9 +828,11 @@ mod stream {
     pub const RECORDS: usize = 10;
     pub const SECTION_HEADERS: usize = 11;
     pub const NEW_FPO: usize = 12;
+    /// The first module's stream; the rest follow it, then the debug streams.
     pub const FIRST_MODULE: usize = 13;
 }
 
+/// (Its callers' numbers are checked first: see [`parts_of`].)
 fn n16(n: usize) -> u16 {
     u16::try_from(n).expect("fewer than 65536 streams")
 }
@@ -847,7 +849,7 @@ pub fn write(mut input: Input, block_size: u32) -> Result<Written, msf::TooLarge
             std::mem::take(&mut t.ipi_hash),
         )
     });
-    let parts = parts_of(input, &[0; 16], true, types);
+    let parts = parts_of(input, &[0; 16], true, types)?;
     let mut lap = laps("  write");
     let lens: Vec<usize> = parts
         .pieces()
@@ -956,7 +958,7 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
     let age = input.age;
     // (Updated as changes: the tables aren't made afresh, only to be
     // dropped.)
-    let mut parts = parts_of(input, &guid, gsi_update.is_none(), None);
+    let mut parts = parts_of(input, &guid, gsi_update.is_none(), None).map_err(|e| e.0)?;
     lap("the streams made");
     let appended = |head: &[u8], index: &[u8], m: &merge::Stream| {
         streams::tpi_streams_appended(head, index, &m.records, &m.offsets, &m.hashes)
@@ -1053,7 +1055,12 @@ type TypesPlaced = Option<(msf::Placed, Vec<u8>, msf::Placed, Vec<u8>)>;
 /// The streams `input` makes, the info stream's GUID `guid`; the GSI's
 /// only if `gsi` (else empty); the type streams' places and hash streams
 /// if they were written ahead (`types`).
-fn parts_of(input: Input, guid: &[u8; 16], gsi: bool, types: TypesPlaced) -> Parts {
+fn parts_of(
+    input: Input,
+    guid: &[u8; 16],
+    gsi: bool,
+    types: TypesPlaced,
+) -> Result<Parts, msf::TooLarge> {
     let Input {
         machine,
         age,
@@ -1111,6 +1118,16 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool, types: TypesPlaced) -> Par
         gsi::Built::default()
     };
     lap("gsi");
+    // (Each module's stream and each debug stream numbered in 16 bits, the
+    // last number, SN_NIL, none.)
+    let streams = (modules.iter().filter(|(_, s)| s.is_some()).count())
+        .saturating_add(stream::FIRST_MODULE)
+        .saturating_add(debug_streams.len());
+    if streams > usize::from(SN_NIL) {
+        return Err(msf::TooLarge(format!(
+            "{streams} streams, of modules and debug data, where a PDB numbers at most {SN_NIL}"
+        )));
+    }
     let mut infos = Vec::with_capacity(modules.len());
     let mut module_streams = Vec::new();
     let mut placed = vec![None; stream::FIRST_MODULE];
@@ -1176,7 +1193,7 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool, types: TypesPlaced) -> Par
             .collect::<Vec<_>>(),
     );
     lap("dbi, names, info");
-    Parts {
+    Ok(Parts {
         info,
         placed,
         tpi,
@@ -1190,7 +1207,7 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool, types: TypesPlaced) -> Par
         new_fpo,
         module_streams,
         debug_streams,
-    }
+    })
 }
 
 /// [`content_guid`] of a file of `len` bytes in `views` ((offset, bytes),

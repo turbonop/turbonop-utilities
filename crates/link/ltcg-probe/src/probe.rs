@@ -150,12 +150,12 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-/// Whether `len` bytes at `address` can be read.
-fn readable(address: usize, len: usize) -> bool {
+/// Whether `length` bytes at `address` can be read.
+fn readable(address: usize, length: usize) -> bool {
     if address < LOWEST_ADDRESS {
         return false;
     }
-    let Some(end) = address.checked_add(len.max(1)) else {
+    let Some(end) = address.checked_add(length.max(1)) else {
         return false;
     };
     let mut at = address;
@@ -193,11 +193,11 @@ fn word(address: usize) -> Option<usize> {
     readable(address, WORD).then(|| unsafe { (address as *const usize).read_unaligned() })
 }
 
-/// `len` bytes at `address`, if they can be read.
-fn bytes(address: usize, len: usize) -> Option<Vec<u8>> {
+/// `length` bytes at `address`, if they can be read.
+fn bytes(address: usize, length: usize) -> Option<Vec<u8>> {
     // SAFETY: checked readable.
-    readable(address, len)
-        .then(|| unsafe { std::slice::from_raw_parts(address as *const u8, len) }.to_vec())
+    readable(address, length)
+        .then(|| unsafe { std::slice::from_raw_parts(address as *const u8, length) }.to_vec())
 }
 
 /// The NUL-terminated wide string at `address` (up to `max` units).

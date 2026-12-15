@@ -794,7 +794,7 @@ impl ExportFile<'_> {
             // SHA-256, and padding.
             const SHA256_SIZE: u8 = 32;
             let mut b = 1u32.to_le_bytes().to_vec();
-            b.extend_from_slice(&[SHA256_SIZE, checksum_kind::SHA256]);
+            b.extend_from_slice(&[SHA256_SIZE, checksum_kind::CHKSUM_TYPE_SHA_256]);
             if def.contents.is_empty() {
                 b.extend_from_slice(&[0; SHA256_SIZE as usize]);
             } else {

@@ -32,23 +32,23 @@ const OPENING_SIZE: usize = 12;
 const OPENING_FIRST: u8 = 0x4F;
 
 /// Whether a unit opens at `at`: `4F 1F 80 xx xx xx xx 4F 20 80 FE 00`.
-fn opens(ex: &[u8], at: usize) -> bool {
+fn opens(section: &[u8], at: usize) -> bool {
     matches!(
-        ex.get(at..at + OPENING_SIZE),
+        section.get(at..at + OPENING_SIZE),
         Some([0x4F, 0x1F, 0x80, _, _, _, _, 0x4F, 0x20, 0x80, 0xFE, 0x00])
     )
 }
 
 impl IlUnits {
-    /// The units of `ex` (`.cil$ex`), found by their opening.
-    pub fn find(ex: &[u8]) -> Self {
-        let len = u32::try_from(ex.len()).unwrap_or(u32::MAX);
+    /// The units of `section` (`.cil$ex`), found by their opening.
+    pub fn find(section: &[u8]) -> Self {
+        let len = u32::try_from(section.len()).unwrap_or(u32::MAX);
         let mut starts = Vec::new();
         let mut at = IL_HEADER;
-        while at + OPENING_SIZE <= ex.len() {
-            if ex[at] == OPENING_FIRST && opens(ex, at) {
-                if let Ok(a) = u32::try_from(at) {
-                    starts.push(a);
+        while at + OPENING_SIZE <= section.len() {
+            if section[at] == OPENING_FIRST && opens(section, at) {
+                if let Ok(start) = u32::try_from(at) {
+                    starts.push(start);
                 }
                 at += OPENING_SIZE;
             } else {
@@ -68,10 +68,10 @@ impl IlUnits {
         self.starts.is_empty()
     }
 
-    /// Unit `i`'s start and end.
-    pub fn range(&self, i: usize) -> Option<(u32, u32)> {
-        let start = *self.starts.get(i)?;
-        let end = self.starts.get(i + 1).copied().unwrap_or(self.len);
+    /// Unit `index`'s start and end.
+    pub fn range(&self, index: usize) -> Option<(u32, u32)> {
+        let start = *self.starts.get(index)?;
+        let end = self.starts.get(index + 1).copied().unwrap_or(self.len);
         Some((start, end))
     }
 

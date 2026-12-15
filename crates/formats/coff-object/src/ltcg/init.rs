@@ -107,13 +107,13 @@ impl InitItem<'_> {
         }
         let negative =
             raw.len() == 1 && kind == value_kind::SIGNED && size > 1 && raw[0] & 0x80 != 0;
-        let mut b = if negative { [0xFF; 8] } else { [0; 8] };
-        b[..raw.len()].copy_from_slice(raw);
-        let v = u64::from_le_bytes(b);
+        let mut bytes = if negative { [0xFF; 8] } else { [0; 8] };
+        bytes[..raw.len()].copy_from_slice(raw);
+        let value = u64::from_le_bytes(bytes);
         Some(if size == 8 {
-            v
+            value
         } else {
-            v & ((1u64 << (size * 8)) - 1)
+            value & ((1u64 << (size * 8)) - 1)
         })
     }
 }
@@ -162,16 +162,16 @@ impl Default for Initializers<'_> {
 impl<'data> Initializers<'data> {
     /// Reads `.cil$in` (empty: none), as far as it is understood
     /// ([`Initializers::walked`]).
-    pub fn parse(d: &'data [u8]) -> Result<Self> {
+    pub fn parse(section: &'data [u8]) -> Result<Self> {
         let mut out = Self::default();
-        if d.is_empty() {
+        if section.is_empty() {
             return Ok(out);
         }
-        let mut reader = Reader::new(d, 0);
+        let mut reader = Reader::new(section, 0);
         loop {
             let at = reader.position;
             match reader.u8() {
-                Some(tag::SECTION_END) if reader.position == d.len() => return Ok(out),
+                Some(tag::SECTION_END) if reader.position == section.len() => return Ok(out),
                 Some(tag::START) => match initializer(&mut reader, at) {
                     Some(i) => out.list.push(i),
                     None => {
@@ -189,7 +189,7 @@ impl<'data> Initializers<'data> {
 
     /// The initializer of the variable whose id is `id`.
     pub fn of(&self, id: u32) -> Option<&Initializer<'data>> {
-        self.list.iter().find(|i| i.id == id)
+        self.list.iter().find(|initializer| initializer.id == id)
     }
 }
 
@@ -229,11 +229,11 @@ fn initializer<'d>(reader: &mut Reader<'d>, offset: usize) -> Option<Initializer
                     InitItem::Integer { kind, size, raw }
                 }
             }
-            t @ (tag::ADDRESS | tag::IMAGE_RELATIVE) => {
+            item_tag @ (tag::ADDRESS | tag::IMAGE_RELATIVE) => {
                 let target = reader.id()?;
                 let addend = reader.compressed_u32()?;
                 let size = reader.compressed_u32()?;
-                if t == tag::ADDRESS {
+                if item_tag == tag::ADDRESS {
                     InitItem::Address {
                         target,
                         addend,
@@ -248,8 +248,8 @@ fn initializer<'d>(reader: &mut Reader<'d>, offset: usize) -> Option<Initializer
                 }
             }
             tag::BYTES => {
-                let n = reader.compressed_u16()?;
-                InitItem::Bytes(reader.take(n.into())?)
+                let len = reader.compressed_u16()?;
+                InitItem::Bytes(reader.take(len.into())?)
             }
             tag::ZEROS => InitItem::Zeros(reader.compressed_u32()?),
             _ => return None,

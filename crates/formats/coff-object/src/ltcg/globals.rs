@@ -533,8 +533,8 @@ impl<'data> IlSymbol<'data> {
             SymbolKind::Data { storage, .. } => match storage {
                 Storage::Common => true,
                 Storage::Defined | Storage::Exported | Storage::Static => {
-                    let a = self.traits.attributes;
-                    a & data::COMDAT == 0 || a & data::SELECTANY != 0
+                    let attributes = self.traits.attributes;
+                    attributes & data::COMDAT == 0 || attributes & data::SELECTANY != 0
                 }
                 _ => false,
             },
@@ -613,17 +613,17 @@ pub struct Constant<'data> {
 impl Constant<'_> {
     /// Its value as an integer (sign-extended from its bytes).
     pub fn integer(&self) -> Option<i64> {
-        let v = self.value;
-        if v.is_empty() || v.len() > 8 {
+        let value = self.value;
+        if value.is_empty() || value.len() > 8 {
             return None;
         }
-        let mut b = if v[v.len() - 1] & 0x80 != 0 {
+        let mut bytes = if value[value.len() - 1] & 0x80 != 0 {
             [0xFF; 8]
         } else {
             [0; 8]
         };
-        b[..v.len()].copy_from_slice(v);
-        Some(i64::from_le_bytes(b))
+        bytes[..value.len()].copy_from_slice(value);
+        Some(i64::from_le_bytes(bytes))
     }
 }
 
@@ -801,8 +801,9 @@ fn is_name(name: &[u8]) -> bool {
     matches!(
         name.first(),
         Some(b'?' | b'_' | b'$' | b'@' | b'a'..=b'z' | b'A'..=b'Z')
-    ) && name.iter().all(|&b| {
-        b.is_ascii_alphanumeric() || matches!(b, b'?' | b'@' | b'$' | b'_' | b'<' | b'>' | b'-')
+    ) && name.iter().all(|&byte| {
+        byte.is_ascii_alphanumeric()
+            || matches!(byte, b'?' | b'@' | b'$' | b'_' | b'<' | b'>' | b'-')
     })
 }
 

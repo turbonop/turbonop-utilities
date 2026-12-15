@@ -136,13 +136,13 @@ impl<'data> LtcgObject<'data> {
         const OPTIONAL: usize = offset_of!(FileHeader, size_of_optional_header);
         let il_version = u16_le_at(il, MACHINE).ok_or_else(truncated_header)?;
         let count = usize::from(u16_le_at(il, SECTIONS).ok_or_else(truncated_header)?);
-        let symtab = u32_le_at(il, SYMBOL_TABLE).ok_or_else(truncated_header)? as usize;
-        let nsyms = u32_le_at(il, SYMBOLS).ok_or_else(truncated_header)? as usize;
+        let symbols_at = u32_le_at(il, SYMBOL_TABLE).ok_or_else(truncated_header)? as usize;
+        let symbol_count = u32_le_at(il, SYMBOLS).ok_or_else(truncated_header)? as usize;
         let optional = usize::from(u16_le_at(il, OPTIONAL).unwrap_or(0));
-        let strings_at = symtab.saturating_add(nsyms.saturating_mul(SYMBOL_SIZE));
+        let strings_at = symbols_at.saturating_add(symbol_count.saturating_mul(SYMBOL_SIZE));
         let string = |offset: usize| -> &'data [u8] {
-            let s = il.get(strings_at.saturating_add(offset)..).unwrap_or(&[]);
-            &s[..s.iter().position(|&b| b == 0).unwrap_or(s.len())]
+            let text = il.get(strings_at.saturating_add(offset)..).unwrap_or(&[]);
+            &text[..text.iter().position(|&b| b == 0).unwrap_or(text.len())]
         };
         let short = |raw: &'data [u8]| -> &'data [u8] {
             match symbol_name_offset(raw) {
@@ -151,25 +151,25 @@ impl<'data> LtcgObject<'data> {
             }
         };
         let mut streams = Vec::with_capacity(count);
-        for i in 0..count {
-            let at = FILE_HEADER_SIZE + optional + i * SECTION_HEADER_SIZE;
-            let h = il
+        for index in 0..count {
+            let at = FILE_HEADER_SIZE + optional + index * SECTION_HEADER_SIZE;
+            let header = il
                 .get(at..at + SECTION_HEADER_SIZE)
                 .ok_or(truncated(HEADER_SIZE + at, "IL section headers"))?;
-            let raw_name = &h[..NAME_SIZE];
+            let raw_name = &header[..NAME_SIZE];
             let name = if raw_name[0] == b'/' {
                 // ("/<offset>": a long name in the string table.)
                 core::str::from_utf8(&raw_name[1..])
                     .ok()
-                    .and_then(|s| s.trim_end_matches('\0').parse::<usize>().ok())
+                    .and_then(|text| text.trim_end_matches('\0').parse::<usize>().ok())
                     .map_or(raw_name, &string)
             } else {
                 name_field_text(raw_name)
             };
-            let size =
-                u32_le_at(h, offset_of!(SectionHeader, size_of_raw_data)).unwrap_or(0) as usize;
-            let ptr =
-                u32_le_at(h, offset_of!(SectionHeader, pointer_to_raw_data)).unwrap_or(0) as usize;
+            let size = u32_le_at(header, offset_of!(SectionHeader, size_of_raw_data)).unwrap_or(0)
+                as usize;
+            let ptr = u32_le_at(header, offset_of!(SectionHeader, pointer_to_raw_data)).unwrap_or(0)
+                as usize;
             let body = il.get(ptr..ptr.saturating_add(size)).ok_or_else(|| {
                 Error::new(
                     ErrorKind::Truncated,
@@ -184,36 +184,38 @@ impl<'data> LtcgObject<'data> {
             });
         }
         let mut symbols = Vec::new();
-        let mut i = 0;
-        while i < nsyms {
-            let Some(at) = i
+        let mut index = 0;
+        while index < symbol_count {
+            let Some(at) = index
                 .checked_mul(SYMBOL_SIZE)
-                .and_then(|o| o.checked_add(symtab))
+                .and_then(|offset| offset.checked_add(symbols_at))
             else {
                 break;
             };
-            let Some(e) = il.get(at..at.saturating_add(SYMBOL_SIZE)) else {
+            let Some(record) = il.get(at..at.saturating_add(SYMBOL_SIZE)) else {
                 break;
             };
             const SECTION_NUMBER: usize = offset_of!(Symbol, section_number);
             symbols.push(CoffSymbol {
-                name: short(&e[..NAME_SIZE]),
-                value: u32_le_at(e, offset_of!(Symbol, value)).unwrap_or(0),
-                section: i16::from_le_bytes([e[SECTION_NUMBER], e[SECTION_NUMBER + 1]]),
-                storage_class: e[offset_of!(Symbol, storage_class)],
+                name: short(&record[..NAME_SIZE]),
+                value: u32_le_at(record, offset_of!(Symbol, value)).unwrap_or(0),
+                section: i16::from_le_bytes([record[SECTION_NUMBER], record[SECTION_NUMBER + 1]]),
+                storage_class: record[offset_of!(Symbol, storage_class)],
             });
-            i += 1 + usize::from(e[offset_of!(Symbol, number_of_aux_symbols)]);
+            index += 1 + usize::from(record[offset_of!(Symbol, number_of_aux_symbols)]);
         }
         // (The string table: its size leads it.)
         let strings = il
             .get(strings_at..)
-            .and_then(|s| u32_le_at(s, 0))
-            .map_or(0, |n| (n as usize).min(il.len().saturating_sub(strings_at)));
-        let symbol_table = if symtab == 0 || symtab >= il.len() {
+            .and_then(|text| u32_le_at(text, 0))
+            .map_or(0, |size| {
+                (size as usize).min(il.len().saturating_sub(strings_at))
+            });
+        let symbol_table = if symbols_at == 0 || symbols_at >= il.len() {
             (0, 0)
         } else {
-            let len = strings_at.min(il.len()).saturating_sub(symtab) + strings;
-            ((HEADER_SIZE + symtab) as u64, len as u64)
+            let len = strings_at.min(il.len()).saturating_sub(symbols_at) + strings;
+            ((HEADER_SIZE + symbols_at) as u64, len as u64)
         };
         Ok(Self {
             version: 1,
@@ -272,23 +274,29 @@ impl<'data> LtcgObject<'data> {
 
     /// The back end the linker is to load: `.drectve`'s `-compiler:` path.
     pub fn compiler(&self) -> Option<&'data [u8]> {
-        let d = self.stream(b".drectve")?;
+        let directives = self.stream(b".drectve")?;
         let key = b"-compiler:";
-        let at = d.windows(key.len()).position(|w| w == key)? + key.len();
-        let rest = &d[at..];
+        let at = directives.windows(key.len()).position(|w| w == key)? + key.len();
+        let rest = &directives[at..];
         Some(match rest.strip_prefix(b"\"") {
-            Some(q) => &q[..q.iter().position(|&b| b == b'"').unwrap_or(q.len())],
+            Some(quoted) => {
+                &quoted[..quoted
+                    .iter()
+                    .position(|&b| b == b'"')
+                    .unwrap_or(quoted.len())]
+            }
             None => &rest[..rest.iter().position(|&b| b == b' ').unwrap_or(rest.len())],
         })
     }
 
     /// The back end's command line (`.cil$fg`): its arguments.
     pub fn backend_args(&self) -> Vec<&'data [u8]> {
-        let Some(d) = self.stream(b".cil$fg") else {
+        let Some(arguments) = self.stream(b".cil$fg") else {
             return Vec::new();
         };
-        let count = u32_le_at(d, 0).unwrap_or(0) as usize;
-        d.get(4..)
+        let count = u32_le_at(arguments, 0).unwrap_or(0) as usize;
+        arguments
+            .get(4..)
             .unwrap_or(&[])
             .split(|&b| b == 0)
             .take(count)
@@ -297,22 +305,22 @@ impl<'data> LtcgObject<'data> {
 
     /// The global symbol table (`.cil$gl`).
     pub fn globals(&self) -> Result<Globals<'data>> {
-        let g = self.stream(b".cil$gl").ok_or(Error::new(
+        let section = self.stream(b".cil$gl").ok_or(Error::new(
             ErrorKind::Malformed,
             0,
             "no .cil$gl section",
         ))?;
-        Globals::parse(g)
+        Globals::parse(section)
     }
 
     /// The CodeView type and id records (`.cil$db`), in index order.
     pub fn types(&self) -> Result<Types<'data>> {
-        let d = self.stream(b".cil$db").ok_or(Error::new(
+        let section = self.stream(b".cil$db").ok_or(Error::new(
             ErrorKind::Malformed,
             0,
             "no .cil$db section",
         ))?;
-        Types::parse(d)
+        Types::parse(section)
     }
 
     /// The functions' scopes and local symbols (`.cil$sy`), a stream per
@@ -357,29 +365,29 @@ impl<'a> Reader<'a> {
     }
 
     pub(crate) fn u8(&mut self) -> Option<u8> {
-        let b = *self.data.get(self.position)?;
+        let byte = *self.data.get(self.position)?;
         self.position += 1;
-        Some(b)
+        Some(byte)
     }
 
     pub(crate) fn u16(&mut self) -> Option<u16> {
-        let v = u16_le_at(self.data, self.position)?;
+        let value = u16_le_at(self.data, self.position)?;
         self.position += 2;
-        Some(v)
+        Some(value)
     }
 
     pub(crate) fn u32(&mut self) -> Option<u32> {
-        let v = u32_le_at(self.data, self.position)?;
+        let value = u32_le_at(self.data, self.position)?;
         self.position += 4;
-        Some(v)
+        Some(value)
     }
 
     pub(crate) fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        let s = self
+        let bytes = self
             .data
             .get(self.position..self.position.checked_add(n)?)?;
         self.position += n;
-        Some(s)
+        Some(bytes)
     }
 
     /// An id: a 16-bit unit, and another when the first's top bit is set.
@@ -413,16 +421,16 @@ impl<'a> Reader<'a> {
 
     /// An unsigned LEB128 value (at most 32 bits).
     pub(crate) fn uleb128(&mut self) -> Option<u32> {
-        let mut v = 0u32;
+        let mut value = 0u32;
         for shift in [0, 7, 14, 21, 28] {
-            let b = self.u8()?;
-            let bits = u32::from(b & 0x7F);
+            let byte = self.u8()?;
+            let bits = u32::from(byte & 0x7F);
             if shift == 28 && bits > 0x0F {
                 return None;
             }
-            v |= bits << shift;
-            if b < 0x80 {
-                return Some(v);
+            value |= bits << shift;
+            if byte < 0x80 {
+                return Some(value);
             }
         }
         None
@@ -431,15 +439,15 @@ impl<'a> Reader<'a> {
     /// A NUL-terminated string (without its NUL).
     pub(crate) fn c_string(&mut self) -> Option<&'a [u8]> {
         let rest = self.data.get(self.position..)?;
-        let n = rest.iter().position(|&b| b == 0)?;
-        self.position += n + 1;
-        Some(&rest[..n])
+        let len = rest.iter().position(|&b| b == 0)?;
+        self.position += len + 1;
+        Some(&rest[..len])
     }
 
     /// A string led by its compressed length.
     pub(crate) fn counted_string(&mut self) -> Option<&'a [u8]> {
-        let n = self.compressed_u16()?;
-        self.take(n.into())
+        let len = self.compressed_u16()?;
+        self.take(len.into())
     }
 }
 
@@ -471,25 +479,25 @@ impl<'data> Types<'data> {
     /// Reads `.cil$db`'s records up to what follows the ids (which is not
     /// read). Fails if the section is shorter than its header, or a record
     /// or an id list is cut short.
-    pub fn parse(d: &'data [u8]) -> Result<Self> {
+    pub fn parse(section: &'data [u8]) -> Result<Self> {
         let bad = |at: usize, what: &'static str| Error::new(ErrorKind::Malformed, at as u64, what);
-        let mut reader = Reader::new(d, TYPES_HEADER);
-        if d.len() < TYPES_HEADER {
+        let mut reader = Reader::new(section, TYPES_HEADER);
+        if section.len() < TYPES_HEADER {
             return Err(Error::new(ErrorKind::Truncated, 0, ".cil$db header"));
         }
         let mut records = Vec::new();
         let mut type_count = None;
-        while reader.position < d.len() {
+        while reader.position < section.len() {
             let at = reader.position;
             match reader.u8() {
                 Some(TYPE_RECORD) => {
                     let len =
                         usize::from(reader.compressed_u16().ok_or(bad(at, ".cil$db record"))?);
-                    let rec = reader
+                    let record = reader
                         .take(len)
-                        .filter(|rec| rec.len() >= LEAF_KIND_SIZE)
+                        .filter(|record| record.len() >= LEAF_KIND_SIZE)
                         .ok_or(bad(at, ".cil$db record"))?;
-                    let (kind, rest) = rec.split_at(LEAF_KIND_SIZE);
+                    let (kind, rest) = record.split_at(LEAF_KIND_SIZE);
                     records.push((u16::from_le_bytes([kind[0], kind[1]]), rest));
                 }
                 // Four lists of ids, between the types and the ids.
@@ -500,10 +508,10 @@ impl<'data> Types<'data> {
                         if reader.u8() != Some(list_tag) {
                             return Err(bad(reader.position - 1, ".cil$db id lists"));
                         }
-                        let n = reader
+                        let count = reader
                             .compressed_u16()
                             .ok_or(bad(reader.position, ".cil$db id lists"))?;
-                        for _ in 0..n {
+                        for _ in 0..count {
                             reader
                                 .id()
                                 .ok_or(bad(reader.position, ".cil$db id lists"))?;

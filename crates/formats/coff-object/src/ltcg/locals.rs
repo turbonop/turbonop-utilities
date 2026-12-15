@@ -130,16 +130,16 @@ pub struct FunctionLocals<'data> {
 impl<'data> FunctionLocals<'data> {
     /// Its local symbols.
     pub fn locals(&self) -> impl Iterator<Item = &Local<'data>> + '_ {
-        self.items.iter().filter_map(|i| match i {
-            LocalItem::Local(l) => Some(l),
+        self.items.iter().filter_map(|item| match item {
+            LocalItem::Local(local) => Some(local),
             _ => None,
         })
     }
 
     /// Its function scope's id (the first scope).
     pub fn scope_id(&self) -> Option<u32> {
-        self.items.iter().find_map(|i| match i {
-            LocalItem::Scope(s) => Some(s.id),
+        self.items.iter().find_map(|item| match item {
+            LocalItem::Scope(scope) => Some(scope.id),
             _ => None,
         })
     }
@@ -167,10 +167,10 @@ impl Default for Locals<'_> {
 
 impl<'data> Locals<'data> {
     /// Reads `.cil$sy`, as far as it is understood ([`Locals::walked`]).
-    pub fn parse(sy: &'data [u8]) -> Result<Self> {
+    pub fn parse(section: &'data [u8]) -> Result<Self> {
         let mut out = Self::default();
-        let mut reader = Reader::new(sy, 0);
-        while reader.position < sy.len() {
+        let mut reader = Reader::new(section, 0);
+        while reader.position < section.len() {
             let start = reader.position;
             match function(&mut reader) {
                 Some(items) => out.functions.push(FunctionLocals {
@@ -189,11 +189,11 @@ impl<'data> Locals<'data> {
 
     /// The stream that starts at `offset`.
     pub fn at(&self, offset: u32) -> Option<&FunctionLocals<'data>> {
-        let i = self
+        let index = self
             .functions
-            .binary_search_by_key(&(offset as usize), |f| f.offset)
+            .binary_search_by_key(&(offset as usize), |function| function.offset)
             .ok()?;
-        self.functions.get(i)
+        self.functions.get(index)
     }
 }
 
@@ -202,8 +202,8 @@ fn function<'d>(reader: &mut Reader<'d>) -> Option<Vec<LocalItem<'d>>> {
     let mut items = Vec::new();
     loop {
         let at = reader.position;
-        let t = *reader.data.get(at)?;
-        let item = match t {
+        let item_tag = *reader.data.get(at)?;
+        let item = match item_tag {
             tag::END => {
                 reader.position += 1;
                 return Some(items);
@@ -241,7 +241,7 @@ fn function<'d>(reader: &mut Reader<'d>) -> Option<Vec<LocalItem<'d>>> {
                 let size = reader.compressed_u32()?;
                 let mut traits = traits(reader, false)?;
                 let type_index = reader.compressed_u32()?;
-                let alignment = if t == tag::AGGREGATE {
+                let alignment = if item_tag == tag::AGGREGATE {
                     Some(reader.u8()?)
                 } else {
                     None

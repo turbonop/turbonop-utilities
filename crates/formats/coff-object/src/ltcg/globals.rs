@@ -348,10 +348,57 @@ pub struct Traits<'data> {
     pub attribute_ids: Ids<'data>,
 }
 
+/// [`Traits::flags`]' bits that bring fields.
+mod traits_flag {
+    /// [`super::Traits::extra`] follows.
+    pub const EXTRA: u8 = 0x80;
+    /// [`super::Traits::section`] follows.
+    pub const SECTION: u8 = 0x02;
+}
+
+/// [`Traits::kind`]'s bits.
+mod traits_kind {
+    /// A function's first byte: a virtual member
+    /// ([`super::Traits::virtual_classes`] follows).
+    pub const VIRTUAL: u8 = 0x01;
+    /// A function's first byte: a special member or operator
+    /// ([`super::Traits::special`] follows).
+    pub const SPECIAL: u8 = 0x02;
+    /// A function's first byte: the bits not known (a record with any is
+    /// not understood; 0x80 and 0x08 bring nothing).
+    pub const FUNCTION_UNKNOWN: u8 = 0x74;
+    /// A variable's first byte: the bits that say what follows.
+    pub const DATA_MASK: u8 = 0x7F;
+    /// A variable's first byte, masked: a vftable or type descriptor
+    /// ([`super::Traits::special`] follows).
+    pub const DESCRIPTOR: u8 = 0x02;
+    /// The first byte of a descriptor's [`super::Traits::special`]: the
+    /// type described follows ([`super::Traits::described_type`]).
+    pub const DESCRIBES_TYPE: u8 = 0x01;
+    /// The third byte: attributes follow the record.
+    pub const HAS_ATTRIBUTES: u8 = 0x01;
+}
+
+/// A 32-bit field of the common fields, and of a function's body, that
+/// is 1 in every record seen (a record with another value is not
+/// understood).
+const ALWAYS_ONE: u32 = 1;
+
+/// [`Traits::extra`]'s bit on a dynamic initializer and its pointer (whose
+/// references come without a count).
+const EXTRA_DYNAMIC_INITIALIZER: u16 = 0x80;
+
+/// A variable record's byte for a writable variable.
+const WRITABLE: u8 = 0x02;
+
+/// [`IlSymbol::machine_type`]'s bit for an explicit alignment (a byte
+/// follows it).
+const EXPLICIT_ALIGNMENT: u8 = 0x40;
+
 impl Traits<'_> {
     /// Whether attributes follow the record.
     fn has_attributes(&self) -> bool {
-        self.kind[2] & 1 != 0
+        self.kind[2] & traits_kind::HAS_ATTRIBUTES != 0
     }
 }
 
@@ -684,18 +731,17 @@ fn is_name(name: &[u8]) -> bool {
 pub(super) fn traits<'d>(r: &mut Reader<'d>, function: bool) -> Option<Traits<'d>> {
     let attributes = r.u8()?;
     let flags = r.u8()?;
-    let extra = if flags & 0x80 != 0 {
+    let extra = if flags & traits_flag::EXTRA != 0 {
         Some(r.u16()?)
     } else {
         None
     };
-    let section = if flags & 0x02 != 0 {
+    let section = if flags & traits_flag::SECTION != 0 {
         Some(r.id()?)
     } else {
         None
     };
-    // (Always 1 where seen.)
-    if r.u32()? != 1 {
+    if r.u32()? != ALWAYS_ONE {
         return None;
     }
     let kind = r.u32()?.to_le_bytes();
@@ -709,7 +755,7 @@ pub(super) fn traits<'d>(r: &mut Reader<'d>, function: bool) -> Option<Traits<'d
     };
     let k = kind[0];
     if function {
-        if k & 0x01 != 0 {
+        if k & traits_kind::VIRTUAL != 0 {
             let first = r.u8()?;
             let n = r.u8()?;
             let start = r.p;
@@ -724,21 +770,20 @@ pub(super) fn traits<'d>(r: &mut Reader<'d>, function: bool) -> Option<Traits<'d
                 },
             ));
         }
-        if k & 0x02 != 0 {
+        if k & traits_kind::SPECIAL != 0 {
             t.special = Some([r.u8()?, r.u8()?]);
         }
-        // (0x80 and 0x08 bring nothing; other bits are not known.)
-        if k & 0x74 != 0 {
+        if k & traits_kind::FUNCTION_UNKNOWN != 0 {
             return None;
         }
     } else {
-        match k & 0x7F {
+        match k & traits_kind::DATA_MASK {
             0 => {}
-            2 => {
+            traits_kind::DESCRIPTOR => {
                 let p = r.u8()?;
                 let q = r.u8()?;
                 t.special = Some([p, q]);
-                if p & 1 != 0 {
+                if p & traits_kind::DESCRIBES_TYPE != 0 {
                     t.described_type = Some(r.leb()?);
                 }
             }
@@ -779,9 +824,9 @@ fn refs<'d>(r: &mut Reader<'d>, count: u32) -> Option<Refs<'d>> {
 
 /// A value's type: its machine type (and the byte an explicit alignment
 /// brings) and its class.
-fn value_type(r: &mut Reader<'_>) -> Option<(u8, u8)> {
+pub(super) fn value_type(r: &mut Reader<'_>) -> Option<(u8, u8)> {
     let mt = r.u8()?;
-    if mt & 0x40 != 0 {
+    if mt & EXPLICIT_ALIGNMENT != 0 {
         r.u8()?;
     }
     Some((mt, r.u8()?))
@@ -797,7 +842,7 @@ pub(super) fn data_record<'d>(r: &mut Reader<'d>, offset: usize) -> Option<IlSym
     let name = r.sz()?;
     let (machine_type, type_class) = value_type(r)?;
     let _zero = r.u8()?;
-    let writable = r.u8()? == 0x02;
+    let writable = r.u8()? == WRITABLE;
     let storage = Storage::of_data(r.u8()?);
     let size = r.c32()?;
     let mut traits = traits(r, false)?;
@@ -809,7 +854,10 @@ pub(super) fn data_record<'d>(r: &mut Reader<'d>, offset: usize) -> Option<IlSym
     };
     // (A dynamic initializer's pointer lists the variable and the
     // initializer without a count.)
-    let data_refs = if traits.extra.is_some_and(|x| x & 0x80 != 0) {
+    let data_refs = if traits
+        .extra
+        .is_some_and(|extra| extra & EXTRA_DYNAMIC_INITIALIZER != 0)
+    {
         refs(r, 2)?
     } else if traits.attributes & data::INITIALIZED != 0 {
         let n = r.c32()?;
@@ -858,7 +906,7 @@ fn function_record<'d>(r: &mut Reader<'d>, offset: usize) -> Option<IlSymbol<'d>
         let il_offset = r.c32()?;
         let symbols_offset = r.c32()?;
         let weight = r.c16()?;
-        if r.u32()? != 1 {
+        if r.u32()? != ALWAYS_ONE {
             return None;
         }
         let body_flags = r.u32()?;

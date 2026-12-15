@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use turbonop_core::Result;
 
 use super::Reader;
-use super::globals::{Constant, NamedType, Traits, attribute_list, tag, traits};
+use super::globals::{Constant, NamedType, Traits, attribute_list, tag, traits, value_type};
 
 /// A scope: the function's own (kind 0x1F), a block's (0x1E), a label
 /// (0, named), and others (`try`, `__try`, a coroutine's: 0x08 to 0x48
@@ -287,12 +287,4 @@ fn function<'d>(r: &mut Reader<'d>) -> Option<Vec<LocalItem<'d>>> {
         };
         items.push(item);
     }
-}
-
-fn value_type(r: &mut Reader<'_>) -> Option<(u8, u8)> {
-    let mt = r.u8()?;
-    if mt & 0x40 != 0 {
-        r.u8()?;
-    }
-    Some((mt, r.u8()?))
 }

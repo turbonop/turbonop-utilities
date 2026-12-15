@@ -1456,18 +1456,10 @@ same but for the PDB's GUID, age, and name.
   - The PDB: `* Linker *` contributions for the `/DEBUG` room for thunks;
     the publics of assembler labels in code (flags 0 in link.exe's) and
     the `_$fo_default$` absolutes link.exe doesn't list.
-  - The map of `/GUARD:CF` `/DEBUG` with the static debug CRT: each
-    import's `.debug$S` line's offset is back from 0x1000 past the
-    image's end in link.exe's (0000:ffeed000 for a 0x112000-byte image;
-    turbonop-link: ffeee000); the image is the same.
-  - x64 (ARM64 not measured): an object of `.gehcont$y` with no relocations
-    and `/GUARD:EHCONT`: link.exe's image has a `.reloc` section and a Rich
-    header that turbonop-link's lacks (the tables are the same).
-  - The map of a `/DEBUG` delay-loading program: link.exe's empty
-    `.edata` group sits 2 bytes before the end of `.didat$7`'s room
-    (0x...ea where turbonop-link has 0x...ec); the image is the same.
-  - A map without `/Brepro` prints its time stamp's time in UTC; link.exe's
-    in local time.
+  - x64: a `/DLL /NOENTRY` with `/GUARD:EHCONT` whose object's `.gehcont$y`
+    lists a target in its kept `.text`: link.exe's image has no EH
+    continuation table (its `.reloc`'s empty block all the same),
+    turbonop-link's has one.
   - Rust: `aarch64-pc-windows-msvc` links of this repository's crates,
     replayed through both linkers.
 - **x86, the rest** (docs/link-exe/x86.md; x86 links byte for

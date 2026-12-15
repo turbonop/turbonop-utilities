@@ -188,8 +188,9 @@ impl Making<'_> {
                 (prepared.ids, prepared.hashes)
             });
             laps.lap("layout", out);
-            let blocks = Image::new(resolved, &layout).base_relocations();
-            layout.add_base_relocations(blocks);
+            let relocations = Image::new(resolved, &layout).base_relocations();
+            layout.base_relocations_room = relocations.room;
+            layout.add_base_relocations(relocations.blocks);
             super::stop_at(crate::base_address::impossible(&layout), out)?;
             checks::after_layout(resolved, &layout, &merges, path, out)?;
             laps.lap("base relocations", out);

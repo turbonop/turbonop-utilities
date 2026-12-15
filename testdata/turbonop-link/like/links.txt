@@ -69,6 +69,8 @@ two-resources.dll | x64 | resources.res more.res /DLL /NOENTRY /MACHINE:X64
 debug.dll | all | {program} exported.obj /DLL /DEBUG /PDBALTPATH:%_PDB% /OPT:REF /OPT:ICF /GUARD:CF
 debug-type.exe | all | {program} /DEBUG /PDBALTPATH:%_PDB% /DEBUGTYPE:CV,FIXUP /INCREMENTAL:NO
 delay.exe | all | main.obj late.obj support.obj library.lib host.lib late.lib /ENTRY:entry /SUBSYSTEM:CONSOLE /DELAYLOAD:late.dll
+delay-map.exe | all | main.obj late.obj support.obj library.lib host.lib late.lib /ENTRY:entry /SUBSYSTEM:CONSOLE /DELAYLOAD:late.dll /DEBUG /PDBALTPATH:%_PDB% /INCREMENTAL:NO /MAP
+delay-map-ref.exe | arm64 | main.obj late.obj support.obj library.lib host.lib late.lib /ENTRY:entry /SUBSYSTEM:CONSOLE /DELAYLOAD:late.dll /OPT:REF /MAP
 delay-unload.exe | all | main.obj late.obj support.obj library.lib host.lib late.lib /ENTRY:entry /SUBSYSTEM:CONSOLE /DELAYLOAD:late.dll /DELAY:UNLOAD /DELAY:NOBIND
 not-delayed.exe | all | main.obj late.obj support.obj library.lib host.lib late.lib /ENTRY:entry /SUBSYSTEM:CONSOLE
 no-handlers.exe | x86 | {program} /SAFESEH:NO

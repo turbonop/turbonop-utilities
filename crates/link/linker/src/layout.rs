@@ -214,6 +214,9 @@ pub struct Layout {
     pub dll_name_offsets: List<DllId, u32>,
     /// The base relocations' page RVAs and entries, once computed.
     pub base_relocations: Vec<u8>,
+    /// The room link.exe keeps for the base relocations while laying out
+    /// (`BaseRelocations::room`): at least their size.
+    pub base_relocations_room: u32,
     /// The exports, for a DLL that has any.
     pub exports: Option<crate::exports::ExportTable>,
     /// The resources, if there are any.

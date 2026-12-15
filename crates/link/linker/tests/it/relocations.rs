@@ -2,8 +2,8 @@
 
 use crate::common::{
     Section, Sym, Symbol, Typed, arm64_code, at_rva, code, coff, coff_for, debug_link, defining,
-    directory, input, linked_apart, object, object_typed, output_lines, procedures_with_types, run,
-    run_warning, scratch, sections, u16_at, u32_at,
+    directory, feat, input, linked_apart, object, object_typed, output_lines,
+    procedures_with_types, run, run_warning, scratch, sections, u16_at, u32_at,
 };
 
 /// `SECREL7`: the byte (signed) plus the target's offset in its section,
@@ -244,6 +244,87 @@ fn an_absolute_address_alone_makes_an_empty_relocation_block() {
     assert_eq!(relocations(&["a.obj"]), Some((0, 8, 8)));
     assert_eq!(relocations(&["a.obj", "b.obj"]), Some((0x2000, 12, 12)));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An EH continuation table (`/GUARD:EHCONT`'s, its object's `.gehcont$y`
+/// listing a target) in an image with no base relocations gives it a
+/// `.reloc` of one block with none, on x64 and ARM64 (link.exe 14.52's);
+/// an empty table, `/GUARD:CF` alone, or a fixed image (x64's
+/// `/DYNAMICBASE:NO` too), none. With base
+/// relocations, only theirs.
+#[test]
+fn an_eh_continuation_table_alone_makes_an_empty_relocation_block() {
+    for machine in [0x8664u16, 0xAA64] {
+        let dir = scratch(&format!("eh-continuation-reloc-{machine:x}"));
+        // main at 0, a continuation target e at 0x10.
+        let text = || {
+            if machine == 0x8664 {
+                let mut text = vec![0xCC; 0x11];
+                text[0] = 0xC3;
+                text[0x10] = 0xC3;
+                code(&text, &[], false)
+            } else {
+                arm64_code(&[0xD65F_03C0; 5], &[])
+            }
+        };
+        let listing = |symbols: &[u32]| Section {
+            name: ".gehcont$y",
+            characteristics: 0x4030_0040,
+            data: symbols.iter().flat_map(|k| k.to_le_bytes()).collect(),
+            relocations: Vec::new(),
+            comdat: None,
+        };
+        // (Symbols: two per section, then main, e: with two sections 4
+        // and 5, with three 6 and 7.)
+        let pointer = Section {
+            name: ".data",
+            characteristics: 0xC030_0040,
+            data: vec![0; 8],
+            relocations: vec![(0, 6, if machine == 0x8664 { 1 } else { 0xE })],
+            comdat: None,
+        };
+        let object = |sections: &[Section]| {
+            let symbols = [
+                Symbol("main", 0, 1, 0x20, 2),
+                Symbol("e", 0x10, 1, 0, 3),
+                feat(0x4800),
+            ];
+            coff_for(machine, sections, &symbols)
+        };
+        let one = object(&[text(), listing(&[5])]);
+        std::fs::write(dir.join("one.obj"), one).unwrap();
+        std::fs::write(dir.join("none.obj"), object(&[text(), listing(&[])])).unwrap();
+        let pointed = object(&[text(), listing(&[7]), pointer]);
+        std::fs::write(dir.join("pointed.obj"), pointed).unwrap();
+        let relocations = |words: &[&str]| {
+            let base = ["/NODEFAULTLIB", "/ENTRY:main", "/SUBSYSTEM:CONSOLE"];
+            // (LNK4266: no load configuration.)
+            let image = run_warning(&[4266], &dir, &[&base[..], words].concat()).unwrap();
+            let (rva, size) = directory(&image, 5);
+            let block = (size > 0).then(|| at_rva(&image, rva, size as usize).to_vec());
+            block.map(|b| (u32_at(&b, 0), u32_at(&b, 4), b.len()))
+        };
+        let empty = Some((0, 8, 8));
+        assert_eq!(relocations(&["/GUARD:EHCONT", "one.obj"]), empty);
+        assert_eq!(
+            relocations(&["/GUARD:CF", "/GUARD:EHCONT", "one.obj"]),
+            empty
+        );
+        assert_eq!(relocations(&["/GUARD:CF", "one.obj"]), None);
+        assert_eq!(relocations(&["/GUARD:EHCONT", "none.obj"]), None);
+        // (ARM64 refuses /FIXED and /DYNAMICBASE:NO.)
+        if machine == 0x8664 {
+            assert_eq!(relocations(&["/GUARD:EHCONT", "/FIXED", "one.obj"]), None);
+            let not_dynamic = ["/GUARD:EHCONT", "/DYNAMICBASE:NO", "one.obj"];
+            assert_eq!(relocations(&not_dynamic), None);
+        }
+        // (main's address in .data: its page's block, one entry and its
+        // padding.)
+        let (page, size, _) = relocations(&["/GUARD:EHCONT", "pointed.obj"]).unwrap();
+        assert_ne!(page, 0);
+        assert_eq!(size, 12);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// What a relocation can't be applied to, as link.exe says it: errors, then

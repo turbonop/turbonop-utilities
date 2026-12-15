@@ -288,13 +288,10 @@ pub(super) fn delay_tables(
         .rev()
         .find_map(|p| p.1)
         .is_some_and(|f| live[f]);
-    // (ARM64's to 4 bytes: link.exe's 0x104 where x64's is 0x101 or 0x102.
-    // x86's pointers are 4 bytes.)
-    let arm64 = r.config.target_machine().is_arm64();
-    let pointer = r.config.target_machine().pointer_size();
+    let machine = r.config.target_machine();
     let room = last_live.then(|| {
-        let room = 0x100 + pointer * crate::n32(pieces.len()) / 10;
-        if arm64 { align_up(room, 4) } else { room }
+        let aligned = machine.is_arm64() && r.config.gc_sections();
+        bound_room(pieces.len(), machine.pointer_size(), aligned)
     });
     crate::fixed_tie_sort::sort_with_fixed_ties(&mut pieces, |a, b| {
         a.0.cmp(&b.0).then(a.1.is_none().cmp(&b.1.is_none()))
@@ -319,6 +316,19 @@ pub(super) fn delay_tables(
     (order, tables, room)
 }
 
+/// The room after the bound tables (`.didat$7`), for `pieces` delay-loaded
+/// imports loaded and DLLs' ends, of `pointer` bytes each: 0x100 bytes and a
+/// tenth of the tables' size; to 4 bytes if `aligned` (ARM64's with
+/// `/OPT:REF`, link.exe 14.52's: 0x104 where without it, and on x64 with
+/// or without, it is 0x101 or 0x102).
+fn bound_room(pieces: usize, pointer: u32, aligned: bool) -> u32 {
+    let room = BOUND_ROOM + pointer * crate::n32(pieces) / 10;
+    if aligned { align_up(room, 4) } else { room }
+}
+
+/// The least room link.exe leaves after the bound tables: [`bound_room`].
+const BOUND_ROOM: u32 = 0x100;
+
 /// A delay-loaded DLL's tail merge's name: `__tailMerge_kernel32_dll`.
 pub fn tail_merge_name(dll: &[u8]) -> Vec<u8> {
     let mut name = b"__tailMerge_".to_vec();
@@ -327,4 +337,34 @@ pub fn tail_merge_name(dll: &[u8]) -> Vec<u8> {
         b => b.to_ascii_lowercase(),
     }));
     name
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bound_room;
+
+    /// The bound tables' room, as link.exe 14.52 leaves it for 1 to 9
+    /// imports of one DLL (and its end): x64's and ARM64's without
+    /// `/OPT:REF` the same, ARM64's with it to 4 bytes; x86's for 4-byte
+    /// pointers.
+    #[test]
+    fn the_bound_tables_room_is_link_exes() {
+        // (imports, x64's, ARM64's with /OPT:REF.)
+        let measured = [
+            (1, 0x101, 0x104),
+            (2, 0x102, 0x104),
+            (3, 0x103, 0x104),
+            (4, 0x104, 0x104),
+            (5, 0x104, 0x104),
+            (6, 0x105, 0x108),
+            (7, 0x106, 0x108),
+            (9, 0x108, 0x108),
+        ];
+        for (imports, plain, aligned) in measured {
+            assert_eq!(bound_room(imports + 1, 8, false), plain, "{imports}");
+            assert_eq!(bound_room(imports + 1, 8, true), aligned, "{imports}");
+        }
+        // (x86: 3 pieces of 4 bytes.)
+        assert_eq!(bound_room(3, 4, false), 0x101);
+    }
 }

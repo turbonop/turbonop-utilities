@@ -13,8 +13,9 @@ An x64 image's `HIGH_ENTROPY_VA` is on unless `/HIGHENTROPYVA:NO`, even with
 relocations) unless `/FIXED:NO`; a DLL's isn't. `/FIXED` and `/DYNAMICBASE`
 both given, as they last are, is LNK1295, even with `/PROFILE`. Otherwise
 `/PROFILE` keeps the relocations, with LNK4075 if `/FIXED` was given. An image
-whose only addresses are absolute symbols' has a `.reloc` of one block without
-entries, at page 0.
+without base relocations, but whose only addresses are absolute symbols' or
+with an EH continuation table (`/GUARD:EHCONT`, x64 and ARM64; not an empty
+one), has a `.reloc` of one block without entries, at page 0.
 
 ## What can't be the image
 

@@ -3,8 +3,9 @@
 Tests: `map.rs` (in `crates/link/linker/tests/it` unless said otherwise).
 
 The map (`/MAP`, `crates/link/linker/src/write/map.rs`) is link.exe's, line for line,
-but the time stamp's (link.exe prints its date in local time; turbonop-link in
-UTC). CRLF lines: the output's stem, `Timestamp is`, `Preferred load address
+but the time stamp's (link.exe prints its date in local time, as the CRT's
+`localtime` gives it: `TZ`, else the Windows time zone; turbonop-link always in
+UTC, on every platform, by decision of 2026-12-15). CRLF lines: the output's stem, `Timestamp is`, `Preferred load address
 is`, then every section's groups but `.reloc`'s (`SSSS:OOOOOOOO LLLLLLLLH name
 CODE|DATA`), empty ones too: a group with contents runs to the next group with
 any, an empty one starts where what's before it ends and has no length
@@ -43,7 +44,12 @@ has its entry. Under `/OPT:NOREF` (`/DEBUG`'s default), every static whose
 section was left out (a COMDAT dropped as a copy, `.volmd`'s `_volmd`) is
 listed at its value as an RVA, against the section its group is in (or section
 0); and each import member loaded, kept or not, has a `.debug$S` static in
-section 0 at minus the image's size, as link.exe lists them. Formatted on every
+section 0 at minus the image's size (with `/DEBUG`; else 0), as link.exe lists
+them. link.exe's "size" there is where it would put the debug sections: after
+the room it kept for the base relocations while laying out, which counts the
+addresses of absolute symbols as base relocations too (as the static debug
+CRT's load configuration has them), so a page or more past the image's end
+when those blocks would be. Formatted on every
 core. hexcavator reads it (`turbonop-linkmap`).
 
 Section 0's entries are listed by value, the linker's own image-base entries

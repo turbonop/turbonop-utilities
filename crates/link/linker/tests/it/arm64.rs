@@ -508,6 +508,69 @@ fn arm64_delay_loading_is_link_exes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// ARM64's room after the bound delay-load tables (`.didat$7`, here what
+/// ends `.rdata`): 0x100 bytes and a tenth of the tables' size, as x64's,
+/// but with `/OPT:REF` to 4 bytes (link.exe 14.52: 0x104 for one import,
+/// 0x101 without).
+#[test]
+fn arm64_bound_tables_room_is_aligned_with_opt_ref() {
+    let dir = scratch("arm64-delay-room");
+    let f = coff_for(
+        0xAA64,
+        &[arm64_code(&[0xD65F_03C0], &[])],
+        &[Symbol("f", 0, 1, 0x20, 2)],
+    );
+    std::fs::write(dir.join("f.obj"), f).unwrap();
+    run(
+        &dir,
+        &["/DLL", "/NOENTRY", "/NODEFAULTLIB", "/EXPORT:f", "f.obj"],
+    )
+    .expect("the DLL links");
+    std::fs::rename(dir.join("out.lib"), dir.join("f.lib")).unwrap();
+    // main: ldr through __imp_f (adrp; ldr), then calls the helper's
+    // stand-in so that it is kept.
+    let main = coff_for(
+        0xAA64,
+        &[
+            arm64_code(
+                &[0x9000_0010, 0xF940_0210, 0xD63F_0200, 0xD65F_03C0],
+                &[(0, 5, 0x04), (4, 5, 0x07)],
+            ),
+            arm64_code(&[0xD65F_03C0], &[]),
+        ],
+        &[
+            Symbol("main", 0, 1, 0x20, 2),
+            Symbol("__imp_f", 0, 0, 0, 2),
+            Symbol("__delayLoadHelper2", 0, 2, 0x20, 2),
+        ],
+    );
+    std::fs::write(dir.join("main.obj"), main).unwrap();
+    for (option, room) in [("/OPT:REF", 0x104), ("/OPT:NOREF", 0x101)] {
+        let image = run(
+            &dir,
+            &[
+                "/NODEFAULTLIB",
+                "/ENTRY:main",
+                "/SUBSYSTEM:CONSOLE",
+                "/DELAYLOAD:out.img",
+                option,
+                "main.obj",
+                "f.lib",
+            ],
+        )
+        .expect("links");
+        let (descriptors, _) = directory(&image, 13);
+        let bound = u32_at(at_rva(&image, descriptors, 32), 20);
+        let rdata = sections(&image)
+            .into_iter()
+            .find(|s| s.0 == ".rdata")
+            .expect(".rdata");
+        // (One import and the table's end, 8 bytes each, then the room.)
+        assert_eq!(rdata.2 + rdata.1, bound + 0x10 + room, "{option}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The toolset's ARM64 libraries are hybrid (ARM64X): their first members
 /// ARM64EC's. An ARM64 image searches them all the same: no LNK4272
 /// (link.exe 14.52's, as for one of ARM64EC members only), its members

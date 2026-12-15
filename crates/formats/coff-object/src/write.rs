@@ -4,10 +4,12 @@
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
-use turbonop_coff::raw::EXTENDED_RELOCATION_COUNT;
+use turbonop_coff::raw::{
+    self, BigObjHeader as RawBigObjHeader, EXTENDED_RELOCATION_COUNT, FileHeader, SectionHeader,
+};
 use turbonop_coff::section_characteristics as scn;
-use turbonop_coff::{BIGOBJ_CLASS_ID, section_number};
-use turbonop_core::{Error, ErrorKind, Result};
+use turbonop_coff::{ANONYMOUS_SIG1, ANONYMOUS_SIG2, BIGOBJ_CLASS_ID, section_number};
+use turbonop_core::{Error, ErrorKind, Result, U16Le, U32Le, as_bytes};
 
 use crate::auxiliary::{self, Place};
 use crate::layout::{Layout, Placement};
@@ -343,26 +345,7 @@ impl<'data> Object<'data> {
                     _ => strings::section_name_field(offsets[r]),
                 },
             };
-            h[..8].copy_from_slice(&field);
-            put32(h, 8, s.virtual_size);
-            put32(h, 12, s.virtual_address);
-            put32(h, 16, s.size());
-            put32(h, 20, p.data);
-            put32(h, 24, p.relocations);
-            put32(h, 28, p.line_numbers);
             let extended = p.extended.is_some();
-            // Counts were checked against the format (and a recorded
-            // layout's counts are the counts).
-            put16(
-                h,
-                32,
-                if extended {
-                    EXTENDED_RELOCATION_COUNT
-                } else {
-                    s.relocations.len() as u16
-                },
-            );
-            put16(h, 34, s.line_numbers.len() as u16);
             let mut characteristics = s.characteristics;
             if fits.is_none() {
                 characteristics &= !scn::LNK_NRELOC_OVFL;
@@ -370,7 +353,25 @@ impl<'data> Object<'data> {
                     characteristics |= scn::LNK_NRELOC_OVFL;
                 }
             }
-            put32(h, 36, characteristics);
+            let header = SectionHeader {
+                name: field,
+                virtual_size: U32Le::new(s.virtual_size),
+                virtual_address: U32Le::new(s.virtual_address),
+                size_of_raw_data: U32Le::new(s.size()),
+                pointer_to_raw_data: U32Le::new(p.data),
+                pointer_to_relocations: U32Le::new(p.relocations),
+                pointer_to_linenumbers: U32Le::new(p.line_numbers),
+                // Counts were checked against the format (and a recorded
+                // layout's counts are the counts).
+                number_of_relocations: U16Le::new(if extended {
+                    EXTENDED_RELOCATION_COUNT
+                } else {
+                    s.relocations.len() as u16
+                }),
+                number_of_linenumbers: U16Le::new(s.line_numbers.len() as u16),
+                characteristics: U32Le::new(characteristics),
+            };
+            h.copy_from_slice(as_bytes(&header));
 
             match &s.data {
                 // A hole.
@@ -381,18 +382,31 @@ impl<'data> Object<'data> {
                 _ => {}
             }
             let mut at = p.relocations as usize;
+            let mut put_relocation = |at: usize, relocation: raw::Relocation| {
+                file.at(at, RELOCATION_SIZE)
+                    .copy_from_slice(as_bytes(&relocation));
+            };
             if let Some((symbol, kind)) = p.extended {
-                let r = file.at(at, RELOCATION_SIZE);
-                put32(r, 0, s.relocations.len() as u32 + 1);
-                put32(r, 4, symbol);
-                put16(r, 8, kind);
+                // (The first relocation holds the count, itself included.)
+                put_relocation(
+                    at,
+                    raw::Relocation {
+                        virtual_address: U32Le::new(s.relocations.len() as u32 + 1),
+                        symbol_table_index: U32Le::new(symbol),
+                        kind: U16Le::new(kind),
+                    },
+                );
                 at += RELOCATION_SIZE;
             }
-            for rel in &s.relocations {
-                let r = file.at(at, RELOCATION_SIZE);
-                put32(r, 0, rel.offset);
-                put32(r, 4, indices[rel.symbol.index()]);
-                put16(r, 8, rel.kind);
+            for relocation in &s.relocations {
+                put_relocation(
+                    at,
+                    raw::Relocation {
+                        virtual_address: U32Le::new(relocation.offset),
+                        symbol_table_index: U32Le::new(indices[relocation.symbol.index()]),
+                        kind: U16Le::new(relocation.kind),
+                    },
+                );
                 at += RELOCATION_SIZE;
             }
             let mut at = p.line_numbers as usize;
@@ -529,36 +543,43 @@ impl<'data> Object<'data> {
         })
     }
 
+    /// Writes the header (and a regular object's optional header) into
+    /// `file`, which is their size.
     fn write_header(&self, file: &mut [u8], plan: &Plan, records: u32) {
-        let put16 = |b: &mut [u8], o: usize, v: u16| b[o..o + 2].copy_from_slice(&v.to_le_bytes());
-        let put32 = |b: &mut [u8], o: usize, v: u32| b[o..o + 4].copy_from_slice(&v.to_le_bytes());
         // Counts were checked to fit.
         let sections = self.sections.len() as u32;
         match self.format {
             Format::Regular => {
-                put16(file, 0, self.machine.0);
-                put16(file, 2, sections as u16);
-                put32(file, 4, self.time_date_stamp);
-                put32(file, 8, plan.symbol_table);
-                put32(file, 12, records);
-                put16(file, 16, self.optional_header.len() as u16);
-                put16(file, 18, self.characteristics);
-                file[20..20 + self.optional_header.len()].copy_from_slice(&self.optional_header);
+                let header = FileHeader {
+                    machine: U16Le::new(self.machine.0),
+                    number_of_sections: U16Le::new(sections as u16),
+                    time_date_stamp: U32Le::new(self.time_date_stamp),
+                    pointer_to_symbol_table: U32Le::new(plan.symbol_table),
+                    number_of_symbols: U32Le::new(records),
+                    size_of_optional_header: U16Le::new(self.optional_header.len() as u16),
+                    characteristics: U16Le::new(self.characteristics),
+                };
+                let (header_bytes, optional) = file.split_at_mut(size_of::<FileHeader>());
+                header_bytes.copy_from_slice(as_bytes(&header));
+                optional.copy_from_slice(&self.optional_header);
             }
             Format::BigObj => {
-                put16(file, 0, 0);
-                put16(file, 2, 0xFFFF);
-                put16(file, 4, self.bigobj.version);
-                put16(file, 6, self.machine.0);
-                put32(file, 8, self.time_date_stamp);
-                file[12..28].copy_from_slice(&BIGOBJ_CLASS_ID);
-                put32(file, 28, self.bigobj.size_of_data);
-                put32(file, 32, self.bigobj.flags);
-                put32(file, 36, self.bigobj.meta_data_size);
-                put32(file, 40, self.bigobj.meta_data_offset);
-                put32(file, 44, sections);
-                put32(file, 48, plan.symbol_table);
-                put32(file, 52, records);
+                let header = RawBigObjHeader {
+                    sig1: U16Le::new(ANONYMOUS_SIG1),
+                    sig2: U16Le::new(ANONYMOUS_SIG2),
+                    version: U16Le::new(self.bigobj.version),
+                    machine: U16Le::new(self.machine.0),
+                    time_date_stamp: U32Le::new(self.time_date_stamp),
+                    class_id: BIGOBJ_CLASS_ID,
+                    size_of_data: U32Le::new(self.bigobj.size_of_data),
+                    flags: U32Le::new(self.bigobj.flags),
+                    meta_data_size: U32Le::new(self.bigobj.meta_data_size),
+                    meta_data_offset: U32Le::new(self.bigobj.meta_data_offset),
+                    number_of_sections: U32Le::new(sections),
+                    pointer_to_symbol_table: U32Le::new(plan.symbol_table),
+                    number_of_symbols: U32Le::new(records),
+                };
+                file.copy_from_slice(as_bytes(&header));
             }
         }
     }

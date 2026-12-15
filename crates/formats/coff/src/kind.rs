@@ -16,11 +16,22 @@ pub const LTCG_CLASS_ID: [u8; 16] = [
     0x38, 0xFE, 0xB3, 0x0C, 0xA5, 0xD9, 0xAB, 0x4D, 0xAC, 0x9B, 0xD6, 0xB6, 0x22, 0x26, 0x53, 0xC2,
 ];
 
+/// An anonymous object header's `Sig1`: machine 0
+/// (`IMAGE_FILE_MACHINE_UNKNOWN`), where a file header has its machine.
+pub const ANONYMOUS_SIG1: u16 = 0;
+
+/// An anonymous object header's `Sig2`, where a file header has its
+/// section count.
+pub const ANONYMOUS_SIG2: u16 = 0xFFFF;
+
 /// The first four bytes of every anonymous object header (import objects,
-/// big-obj and LTCG objects), as stored: `Sig1`, machine 0
-/// (`IMAGE_FILE_MACHINE_UNKNOWN`), and `Sig2`, 0xFFFF, where a file
-/// header has its section count.
-pub const ANONYMOUS_SIGNATURE: [u8; 4] = [0, 0, 0xFF, 0xFF];
+/// big-obj and LTCG objects), as stored: [`ANONYMOUS_SIG1`] and
+/// [`ANONYMOUS_SIG2`].
+pub const ANONYMOUS_SIGNATURE: [u8; 4] = {
+    let [sig1_low, sig1_high] = ANONYMOUS_SIG1.to_le_bytes();
+    let [sig2_low, sig2_high] = ANONYMOUS_SIG2.to_le_bytes();
+    [sig1_low, sig1_high, sig2_low, sig2_high]
+};
 
 /// An MZ stub's signature (`IMAGE_DOS_SIGNATURE`), its first two bytes.
 pub const MZ_SIGNATURE: [u8; 2] = *b"MZ";

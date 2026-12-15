@@ -93,3 +93,8 @@ pod! {
         pub pointer_to_raw_data: U32Le,
     }
 }
+
+/// Where the optional header's `CheckSum` is, from its start: the same in
+/// both widths. An Authenticode hash and the checksum itself skip it.
+pub const CHECKSUM_OFFSET: usize = core::mem::offset_of!(OptionalHeader32, check_sum);
+const _: () = assert!(CHECKSUM_OFFSET == core::mem::offset_of!(OptionalHeader64, check_sum));

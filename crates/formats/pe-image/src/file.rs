@@ -1,11 +1,15 @@
 //! Images read in place: [`ImageFile`].
 
 use turbonop_coff::raw::{FileHeader, SectionHeader};
-use turbonop_coff::{Coff, Machine, SymbolTable, file_characteristics};
+use turbonop_coff::{
+    Coff, Machine, NEW_HEADER_OFFSET_FIELD, PE_SIGNATURE, SymbolTable, file_characteristics,
+};
 use turbonop_core::{Error, ErrorKind, Result, Rva, Va, bytes_at, read_at, read_slice_at};
 use turbonop_mz::{MzFile, NewHeaderKind};
 
-use crate::raw::{DataDirectory, DebugDirectory, OptionalHeader32, OptionalHeader64};
+use crate::raw::{
+    CHECKSUM_OFFSET, DataDirectory, DebugDirectory, OptionalHeader32, OptionalHeader64,
+};
 use crate::{debug_type, directory, magic};
 
 /// The optional header of an image, in either of its two widths.
@@ -139,8 +143,12 @@ impl<'data> ImageFile<'data> {
         let new_header = mz
             .new_header()
             .filter(|h| h.kind == NewHeaderKind::Pe)
-            .ok_or(Error::new(ErrorKind::BadMagic, 0x3C, "PE signature"))?;
-        let file_header_offset = new_header.offset + 4;
+            .ok_or(Error::new(
+                ErrorKind::BadMagic,
+                NEW_HEADER_OFFSET_FIELD as u64,
+                "PE signature",
+            ))?;
+        let file_header_offset = new_header.offset + PE_SIGNATURE.len() as u64;
         let file_header: &FileHeader = read_at(data, file_header_offset)?;
         let optional_offset = file_header_offset + size_of::<FileHeader>() as u64;
         let optional_size = u64::from(file_header.size_of_optional_header.get());
@@ -231,7 +239,7 @@ impl<'data> ImageFile<'data> {
         let at = self.file_header_offset + size_of::<FileHeader>() as u64;
         let entry = (index < self.directories.len())
             .then(|| at + self.optional.fixed_size() + (index * size_of::<DataDirectory>()) as u64);
-        (at + 64, entry)
+        (at + CHECKSUM_OFFSET as u64, entry)
     }
 
     /// The optional header.

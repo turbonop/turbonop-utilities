@@ -11,6 +11,8 @@ impl TypeIndex {
     /// are simple types (see [`simple`]).
     pub const FIRST_NON_SIMPLE: u32 = 0x1000;
 
+    /// Whether it is a simple (built-in) type, below
+    /// [`FIRST_NON_SIMPLE`](Self::FIRST_NON_SIMPLE).
     #[inline]
     pub fn is_simple(self) -> bool {
         self.0 < Self::FIRST_NON_SIMPLE
@@ -220,32 +222,6 @@ pub mod leaf {
     pub const LF_UNION2: u16 = 0x160A;
     pub const LF_INTERFACE2: u16 = 0x160B;
 
-    /// Classes, structures, and interfaces (in either form).
-    pub fn is_class(kind: u16) -> bool {
-        matches!(
-            kind,
-            LF_CLASS | LF_STRUCTURE | LF_INTERFACE | LF_CLASS2 | LF_STRUCTURE2 | LF_INTERFACE2
-        )
-    }
-
-    /// Unions (in either form).
-    pub fn is_union(kind: u16) -> bool {
-        matches!(kind, LF_UNION | LF_UNION2)
-    }
-
-    /// Records a forward reference and its definition can both be: the
-    /// same family, whichever form each uses (`LF_CLASS` and `LF_CLASS2`).
-    pub fn same_udt_family(a: u16, b: u16) -> bool {
-        let family = |k: u16| match k {
-            LF_CLASS | LF_CLASS2 => 1,
-            LF_STRUCTURE | LF_STRUCTURE2 => 2,
-            LF_INTERFACE | LF_INTERFACE2 => 3,
-            LF_UNION | LF_UNION2 => 4,
-            LF_ENUM => 5,
-            _ => 0,
-        };
-        family(a) != 0 && family(a) == family(b)
-    }
     pub const LF_VFTABLE: u16 = 0x151D;
     pub const LF_FUNC_ID: u16 = 0x1601;
     pub const LF_MFUNC_ID: u16 = 0x1602;
@@ -351,6 +327,33 @@ pub mod leaf {
     pub const LF_FRIENDFCN_16T: u16 = 0x0404;
     pub const LF_VFUNCOFF_16T: u16 = 0x040D;
 
+    /// Classes, structures, and interfaces (in either form).
+    pub fn is_class(kind: u16) -> bool {
+        matches!(
+            kind,
+            LF_CLASS | LF_STRUCTURE | LF_INTERFACE | LF_CLASS2 | LF_STRUCTURE2 | LF_INTERFACE2
+        )
+    }
+
+    /// Unions (in either form).
+    pub fn is_union(kind: u16) -> bool {
+        matches!(kind, LF_UNION | LF_UNION2)
+    }
+
+    /// Records a forward reference and its definition can both be: the
+    /// same family, whichever form each uses (`LF_CLASS` and `LF_CLASS2`).
+    pub fn same_udt_family(a: u16, b: u16) -> bool {
+        let family = |k: u16| match k {
+            LF_CLASS | LF_CLASS2 => 1,
+            LF_STRUCTURE | LF_STRUCTURE2 => 2,
+            LF_INTERFACE | LF_INTERFACE2 => 3,
+            LF_UNION | LF_UNION2 => 4,
+            LF_ENUM => 5,
+            _ => 0,
+        };
+        family(a) != 0 && family(a) == family(b)
+    }
+
     /// A short name for a leaf kind.
     pub fn name(kind: u16) -> &'static str {
         match kind {
@@ -409,21 +412,29 @@ pub mod prop {
 /// A type or id record: its kind and the bytes after the kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TypeRecord<'a> {
+    /// Its kind (`LF_*`).
     pub kind: u16,
+    /// Its body: the bytes after its kind.
     pub data: &'a [u8],
 }
 
 /// A numeric leaf value.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Numeric {
+    /// A signed integer (`LF_CHAR`, `LF_SHORT`, `LF_LONG`, `LF_QUADWORD`).
     Signed(i64),
+    /// An unsigned integer: the leaf itself, or `LF_USHORT`, `LF_ULONG`,
+    /// `LF_UQUADWORD`.
     Unsigned(u64),
+    /// A floating-point value (`LF_REAL32`, `LF_REAL64`).
     Float(f64),
     /// A value kind we do not decode (shown as raw).
     Other(u16),
 }
 
 impl Numeric {
+    /// The value as an unsigned integer: a signed one's bits, a float's
+    /// integer part (saturated), 0 for one not decoded.
     pub fn as_u64(self) -> u64 {
         match self {
             Numeric::Signed(v) => v as u64,
@@ -497,20 +508,30 @@ pub fn read_numeric(r: &mut Reader<'_>) -> Result<Numeric> {
 /// A class, structure, interface, union, or enum.
 #[derive(Clone, Copy, Debug)]
 pub struct Udt<'a> {
+    /// Its record's kind.
     pub kind: u16,
+    /// How many members its field list has.
     pub count: u16,
+    /// Its properties ([`prop`]; the 32-bit field's low 16 bits).
     pub properties: u16,
+    /// Its members (`LF_FIELDLIST`).
     pub field_list: TypeIndex,
+    /// The classes derived from it (`LF_DERIVED`), if listed.
     pub derived: TypeIndex,
+    /// Its virtual function table's shape (`LF_VTSHAPE`).
     pub vshape: TypeIndex,
     /// For enums: the underlying type.
     pub underlying: TypeIndex,
+    /// Its size in bytes (0 for enums).
     pub size: u64,
+    /// Its name.
     pub name: &'a [u8],
+    /// Its unique (decorated) name, if it has one.
     pub unique_name: Option<&'a [u8]>,
 }
 
 impl Udt<'_> {
+    /// Whether it is a forward reference, not a definition.
     pub fn is_forward_ref(&self) -> bool {
         self.properties & prop::FWDREF != 0
     }
@@ -523,7 +544,9 @@ const GUID_SIZE: usize = 16;
 /// `.debug$T`): its GUID, its age, and its path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TypeServer<'a> {
+    /// The PDB's GUID.
     pub guid: [u8; GUID_SIZE],
+    /// The PDB's age.
     pub age: u32,
     /// The path, up to its NUL.
     pub name: &'a [u8],
@@ -560,6 +583,8 @@ impl<'a> TypeRecord<'a> {
         Reader::new(self.data)
     }
 
+    /// The class, structure, interface, union, or enum the record is, if
+    /// it is one and reads.
     pub fn udt(&self) -> Option<Udt<'a>> {
         let mut r = self.reader();
         let mut u = Udt {
@@ -680,11 +705,14 @@ impl<'a> TypeRecord<'a> {
 /// A member of a field list.
 #[derive(Clone, Copy, Debug)]
 pub enum Field<'a> {
+    /// LF_BCLASS, LF_BINTERFACE: a base class at an offset.
     BaseClass {
         attributes: u16,
         ty: TypeIndex,
         offset: u64,
     },
+    /// LF_VBCLASS, LF_IVBCLASS: a virtual base class (indirect: inherited
+    /// through another), found through the vbtable.
     VirtualBaseClass {
         indirect: bool,
         attributes: u16,
@@ -693,49 +721,49 @@ pub enum Field<'a> {
         vbptr_offset: u64,
         vbtable_index: u64,
     },
+    /// LF_MEMBER: a data member.
     Member {
         attributes: u16,
         ty: TypeIndex,
         offset: u64,
         name: &'a [u8],
     },
+    /// LF_STMEMBER: a static data member.
     StaticMember {
         attributes: u16,
         ty: TypeIndex,
         name: &'a [u8],
     },
+    /// LF_METHOD: an overloaded method's overloads (an LF_METHODLIST).
     Method {
         count: u16,
         method_list: TypeIndex,
         name: &'a [u8],
     },
+    /// LF_ONEMETHOD: a method that isn't overloaded.
     OneMethod {
         attributes: u16,
         ty: TypeIndex,
         vtable_offset: Option<u32>,
         name: &'a [u8],
     },
-    NestedType {
-        ty: TypeIndex,
-        name: &'a [u8],
-    },
+    /// LF_NESTTYPE: a type declared in the class.
+    NestedType { ty: TypeIndex, name: &'a [u8] },
+    /// LF_ENUMERATE: an enumerator.
     Enumerate {
         attributes: u16,
         value: Numeric,
         name: &'a [u8],
     },
-    VFuncTab {
-        ty: TypeIndex,
-    },
+    /// LF_VFUNCTAB: the virtual function table pointer.
+    VFuncTab { ty: TypeIndex },
     /// Continues in another field list.
-    Index {
-        ty: TypeIndex,
-    },
-    Unknown {
-        kind: u16,
-    },
+    Index { ty: TypeIndex },
+    /// A member kind not read here (the rest of the list is skipped).
+    Unknown { kind: u16 },
 }
 
+/// The members of a field list ([`TypeRecord::fields`]).
 pub struct FieldIter<'a> {
     r: Reader<'a>,
 }
@@ -910,7 +938,7 @@ pub fn simple_type_name(ti: TypeIndex) -> String {
         T_BOOL64 => "__bool64",
         T_CPLX32 => "_Complex float",
         T_CPLX64 => "_Complex double",
-        // cvinfo.h names 0x60 T_BIT; this reader has always printed it so.
+        // (cvinfo.h names 0x60 `T_BIT`.)
         T_BIT => "std::nullptr_t",
         _ => "<unknown simple type>",
     };
@@ -927,10 +955,12 @@ const MAX_DEPTH: u32 = 20;
 /// Formats type indexes as C++-style names, looking up records in a type
 /// stream.
 pub struct TypeFormatter<'t> {
+    /// Where the records come from.
     pub types: &'t dyn TypeSource,
 }
 
 impl TypeFormatter<'_> {
+    /// The C++-style name of type `ti`.
     pub fn name(&self, ti: TypeIndex) -> String {
         let mut out = String::new();
         self.write(ti, &mut out, 0);

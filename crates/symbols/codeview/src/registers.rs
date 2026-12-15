@@ -223,8 +223,11 @@ mod dwarf {
 /// unwinders use).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DwarfPart {
+    /// The DWARF register.
     pub register: u16,
+    /// The part's lowest bit.
     pub lsb: u16,
+    /// How many bits the part has.
     pub bits: u16,
 }
 

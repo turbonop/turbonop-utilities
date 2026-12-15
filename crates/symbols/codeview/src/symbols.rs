@@ -2,7 +2,7 @@
 
 use turbonop_core::{Reader, Result};
 
-use crate::types::TypeIndex;
+use crate::types::{Numeric, TypeIndex, read_numeric};
 
 /// `COMPILESYM3`'s flags: the language (`iLanguage`) is the low 8 bits.
 pub const COMPILE3_LANGUAGE_MASK: u32 = 0xFF;
@@ -14,7 +14,6 @@ pub const COMPILE3_EXPORT_OBJECT: u32 = 1 << 19;
 pub const CV_OFFSET_PARENT_LENGTH_LIMIT: u32 = 12;
 /// The mask of `offParent`.
 pub const OFFSET_PARENT_MASK: u32 = (1 << CV_OFFSET_PARENT_LENGTH_LIMIT) - 1;
-use crate::types::{Numeric, read_numeric};
 
 /// What a compiler record (`S_COMPILE2`, `S_COMPILE3`) says the code is for
 /// (`CV_CFL_*`): the CPUs a linker names.
@@ -292,6 +291,8 @@ pub mod kind {
         )
     }
 
+    /// Whether a symbol closes the scope the last [`opens_scope`] kind
+    /// opened.
     pub fn closes_scope(kind: u16) -> bool {
         matches!(kind, S_END | S_PROC_ID_END | S_INLINESITE_END)
     }
@@ -301,8 +302,11 @@ pub mod kind {
 /// stream (which other records use to refer to it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SymbolRecord<'a> {
+    /// Where the record (its length) starts in its stream.
     pub offset: u32,
+    /// Its kind (`S_*`).
     pub kind: u16,
+    /// Its body: the bytes after its kind.
     pub data: &'a [u8],
 }
 
@@ -313,6 +317,7 @@ pub struct SymbolIter<'a> {
 }
 
 impl<'a> SymbolIter<'a> {
+    /// The records of `data`, which starts at `base` in its stream.
     pub fn new(data: &'a [u8], base: u32) -> Self {
         Self {
             r: Reader::new(data),
@@ -349,12 +354,14 @@ impl<'a> Iterator for SymbolIter<'a> {
 /// A decoded symbol. Variants hold borrowed names.
 #[derive(Clone, Copy, Debug)]
 pub enum Symbol<'a> {
+    /// S_PUB32: a public symbol.
     Public {
         flags: u32,
         offset: u32,
         segment: u16,
         name: &'a [u8],
     },
+    /// S_GPROC32, S_LPROC32, their `_ID` and `_DPC` forms: a function.
     Procedure {
         global: bool,
         id: bool,
@@ -370,6 +377,8 @@ pub enum Symbol<'a> {
         flags: u8,
         name: &'a [u8],
     },
+    /// S_GDATA32, S_LDATA32, S_GTHREAD32, S_LTHREAD32: a global or static
+    /// variable, or a thread-local one.
     Data {
         global: bool,
         thread: bool,
@@ -378,10 +387,9 @@ pub enum Symbol<'a> {
         segment: u16,
         name: &'a [u8],
     },
-    Udt {
-        ty: TypeIndex,
-        name: &'a [u8],
-    },
+    /// S_UDT: a type's name.
+    Udt { ty: TypeIndex, name: &'a [u8] },
+    /// S_CONSTANT: a named constant.
     Constant {
         ty: TypeIndex,
         value: Numeric,
@@ -395,27 +403,32 @@ pub enum Symbol<'a> {
         module: u16,
         name: &'a [u8],
     },
+    /// S_REGREL32: a variable at an offset from a register.
     RegisterRelative {
         offset: i32,
         ty: TypeIndex,
         register: u16,
         name: &'a [u8],
     },
+    /// S_BPREL32: a variable at an offset from the frame pointer.
     BpRelative {
         offset: i32,
         ty: TypeIndex,
         name: &'a [u8],
     },
+    /// S_REGISTER: a variable in a register.
     Register {
         ty: TypeIndex,
         register: u16,
         name: &'a [u8],
     },
+    /// S_LOCAL: a variable whose places the S_DEFRANGE records after it give.
     Local {
         ty: TypeIndex,
         flags: u16,
         name: &'a [u8],
     },
+    /// S_BLOCK32: a lexical block.
     Block {
         parent: u32,
         end: u32,
@@ -424,12 +437,14 @@ pub enum Symbol<'a> {
         segment: u16,
         name: &'a [u8],
     },
+    /// S_LABEL32: a code label.
     Label {
         offset: u32,
         segment: u16,
         flags: u8,
         name: &'a [u8],
     },
+    /// S_THUNK32: a thunk.
     Thunk {
         parent: u32,
         end: u32,
@@ -440,10 +455,9 @@ pub enum Symbol<'a> {
         ordinal: u8,
         name: &'a [u8],
     },
-    ObjName {
-        signature: u32,
-        name: &'a [u8],
-    },
+    /// S_OBJNAME: the object's path and signature.
+    ObjName { signature: u32, name: &'a [u8] },
+    /// S_COMPILE3: the compiler, its versions, and what the code is for.
     Compile3 {
         flags: u32,
         machine: u16,
@@ -451,6 +465,7 @@ pub enum Symbol<'a> {
         backend: [u16; 4],
         version: &'a [u8],
     },
+    /// S_FRAMEPROC: a function's frame.
     FrameProc {
         frame_size: u32,
         pad_size: u32,
@@ -460,6 +475,7 @@ pub enum Symbol<'a> {
         eh_section: u16,
         flags: u32,
     },
+    /// S_SECTION: an image's section.
     Section {
         section: u16,
         alignment: u8,
@@ -468,6 +484,7 @@ pub enum Symbol<'a> {
         characteristics: u32,
         name: &'a [u8],
     },
+    /// S_COFFGROUP: a COFF group (`.text$mn`, ...) of an image's section.
     CoffGroup {
         size: u32,
         characteristics: u32,
@@ -475,9 +492,8 @@ pub enum Symbol<'a> {
         segment: u16,
         name: &'a [u8],
     },
-    BuildInfo {
-        id: TypeIndex,
-    },
+    /// S_BUILDINFO: the module's build information (an `LF_BUILDINFO`).
+    BuildInfo { id: TypeIndex },
     /// S_SEPCODE: a block of a function's code separated from its body
     /// (by PGO, into a cold region, say).
     SeparatedCode {
@@ -499,6 +515,7 @@ pub enum Symbol<'a> {
         strings: &'a [u8],
         count: u16,
     },
+    /// S_INLINESITE, S_INLINESITE2: an inlined call.
     InlineSite {
         parent: u32,
         end: u32,
@@ -506,13 +523,9 @@ pub enum Symbol<'a> {
         annotations: &'a [u8],
     },
     /// S_DEFRANGE_*: where a preceding S_LOCAL lives over a range of code.
-    DefRange {
-        kind: u16,
-        data: &'a [u8],
-    },
-    End {
-        kind: u16,
-    },
+    DefRange { kind: u16, data: &'a [u8] },
+    /// S_END, S_PROC_ID_END, S_INLINESITE_END: the end of a scope.
+    End { kind: u16 },
     /// S_POGODATA (`POGOINFO`): what PGO's training counted of the
     /// function it is in.
     PogoData {
@@ -525,10 +538,8 @@ pub enum Symbol<'a> {
         /// How many of them ran at all (were "live").
         live_instructions: u32,
     },
-    Other {
-        kind: u16,
-        data: &'a [u8],
-    },
+    /// Any other kind: its body, undecoded.
+    Other { kind: u16, data: &'a [u8] },
 }
 
 impl<'a> SymbolRecord<'a> {

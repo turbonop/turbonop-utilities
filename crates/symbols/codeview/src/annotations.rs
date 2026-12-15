@@ -112,7 +112,7 @@ pub fn decode(annotations: &[u8]) -> Site {
     let mut offset: u32 = 0;
     let mut line: i32 = 0;
     let mut file: Option<u32> = None;
-    // (Offsets never wrap: a hostile one is clamped.)
+    /// Starts a line entry at `at`.
     fn entry(
         site: &mut Site,
         entries: &mut Vec<(u32, Option<u32>)>,
@@ -123,6 +123,7 @@ pub fn decode(annotations: &[u8]) -> Site {
         entries.push((at, len));
         site.lines.push((at, line, file));
     }
+    // (Offsets never wrap: a hostile one is clamped.)
     while let Some(code) = uncompress(&mut r) {
         match code {
             op::BA_OP_INVALID => break,

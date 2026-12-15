@@ -50,15 +50,20 @@ pod! {
     /// A lines subsection's header (`CV_LineSection`).
     #[derive(Debug)]
     pub struct LinesHeader {
+        /// The code's offset in its section.
         pub offset: U32Le,
+        /// The code's section.
         pub segment: U16Le,
+        /// `CV_LINES_HAVE_COLUMNS`.
         pub flags: U16Le,
+        /// The code's size.
         pub code_size: U32Le,
     }
 
     /// A line (`CV_Line_t`).
     #[derive(Debug)]
     pub struct LineEntry {
+        /// The line's code: its offset from the code's start.
         pub offset: U32Le,
         /// Bits 0-23: start line; 24-30: delta to end line; 31: is statement.
         pub flags: U32Le,
@@ -67,7 +72,9 @@ pod! {
     /// A line's columns (`CV_Column_t`).
     #[derive(Debug)]
     pub struct ColumnEntry {
+        /// The first column.
         pub start: U16Le,
+        /// The column after the last.
         pub end: U16Le,
     }
 }
@@ -87,13 +94,17 @@ impl LineEntry {
 /// A block of lines for one source file within a lines subsection.
 #[derive(Clone, Copy, Debug)]
 pub struct LineBlock<'a> {
+    /// The section of the code the lines describe.
     pub segment: u16,
     /// The offset of the code the lines describe.
     pub offset: u32,
+    /// The size of the code the lines describe.
     pub code_size: u32,
     /// Offset of the file's entry in the file checksums subsection.
     pub file: u32,
+    /// The lines.
     pub lines: &'a [LineEntry],
+    /// Their columns, if the subsection has them (else none).
     pub columns: &'a [ColumnEntry],
 }
 
@@ -120,6 +131,7 @@ pub struct FileChecksum<'a> {
     pub name: u32,
     /// The checksum's kind ([`checksum_kind`]).
     pub kind: u8,
+    /// The checksum's bytes.
     pub checksum: &'a [u8],
 }
 

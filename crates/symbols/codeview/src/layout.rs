@@ -19,16 +19,20 @@ use crate::types::{TypeIndex, TypeSource};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PartKind {
+    /// A base class.
     Base,
+    /// A virtual base class.
     VirtualBase,
     /// The virtual function table pointer.
     VfPtr,
     /// The virtual base table pointer.
     VbPtr,
+    /// A data member.
     Member,
 }
 
 impl PartKind {
+    /// What the part is, in words.
     pub fn label(self) -> &'static str {
         match self {
             PartKind::Base => "base",
@@ -43,10 +47,13 @@ impl PartKind {
 /// One part of a layout.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
+    /// Its offset in the type, in bytes.
     pub offset: u64,
+    /// Its size in bytes.
     pub size: u64,
     /// For a bitfield (or bit padding): its first bit and how many bits.
     pub bits: Option<(u8, u8)>,
+    /// What it is.
     pub kind: PartKind,
     /// The member's name (empty for others).
     pub name: String,
@@ -62,6 +69,7 @@ pub struct Part {
 pub struct Layout {
     /// Its record.
     pub ti: TypeIndex,
+    /// Its name.
     pub name: String,
     /// What tells it from others of its name: its unique (decorated) name,
     /// if it has one (anonymous types all share the name `<unnamed-tag>`).
@@ -69,7 +77,9 @@ pub struct Layout {
     /// Whether some part's size is unknown (a member of a type with no
     /// definition here): its padding is then not known either.
     pub incomplete: bool,
+    /// Its size in bytes, as its record says.
     pub size: u64,
+    /// Whether it is a union (its parts overlap).
     pub union: bool,
     /// By offset (and bit).
     pub parts: Vec<Part>,
@@ -296,11 +306,11 @@ fn typed(mut p: Part, ty: TypeIndex) -> Part {
     p
 }
 
-/// The fields of a field list and the lists it continues in.
 /// The most field lists chained by `LF_INDEX` that are followed (a hostile
 /// chain could otherwise loop).
 const MAX_FIELD_LISTS: u32 = 1024;
 
+/// The fields of a field list and the lists it continues in.
 fn fields<'a>(types: &'a dyn TypeSource, list: TypeIndex) -> Vec<Field<'a>> {
     let mut out = Vec::new();
     let mut next = Some(list);

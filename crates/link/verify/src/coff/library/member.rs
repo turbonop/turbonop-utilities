@@ -521,8 +521,18 @@ pub fn directives(data: &[u8]) -> Vec<&[u8]> {
     out
 }
 
+/// Whether `s` starts with `prefix`, ASCII case ignored.
 pub(super) fn starts_with_ignore_case(s: &[u8], prefix: &[u8]) -> bool {
     s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
+/// The name a directive `/INCLUDE`s (`/include:` or `-include:`, case
+/// ignored), if it is one.
+pub(super) fn included(directive: &[u8]) -> Option<&[u8]> {
+    const PREFIX: usize = b"/include:".len();
+    (starts_with_ignore_case(directive, b"/include:")
+        || starts_with_ignore_case(directive, b"-include:"))
+    .then(|| &directive[PREFIX..])
 }
 
 /// Whether a section's name makes it a table of side effects (outside a
@@ -771,9 +781,8 @@ fn coff<'d>(o: &Object<'d>, reading: Reading<'_>) -> Coff<'d> {
                     || starts_with_ignore_case(d, b"-failifmismatch:")
                 {
                     mismatches.push(d);
-                } else if (starts_with_ignore_case(d, b"/include:")
-                    || starts_with_ignore_case(d, b"-include:"))
-                    && !starts_with_ignore_case(&d[9..], b"__@@_pchsym_")
+                } else if included(d)
+                    .is_some_and(|name| !starts_with_ignore_case(name, b"__@@_pchsym_"))
                 {
                     c.side_effects = true;
                 }

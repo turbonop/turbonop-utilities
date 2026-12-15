@@ -301,8 +301,6 @@ Each is refused with a clear reason, never raised wrong:
   table, and DVRT ARM64X fixups. They come after x64 and ARM64. We have
   no hybrid test images yet, and turbonop-link can't make them.
 - **`/clr` and IL-only images**: raised as pinned bytes at most.
-- **x86 in tiers B and C**: tier A raises x86 (*As built, 8.6.6*);
-  inference doesn't read x86's operands and tables yet.
 - **XFG**: the hash before each function moves with it, as part of the
   function's piece. That needs the piece to start at the hash, which
   the PDB's contribution does; it is checked, not assumed.
@@ -367,7 +365,7 @@ real bottlenecks named.
 | 8.6.3 | The PDB rewritten for the new layout, with a new FIXUP stream; the spread check; `compare-images` | 2 days | publics' address map; section contributions under ICF — **done**, see *As built, 8.6.3* below |
 | 8.6.4 | Layer 3 on images, and `turbonop-shuffle` on images within functions: the two-roads check, shuffled programs running; then ARM64, with range thunks | 2 days | 8.5; ARM64 thunk placement — **done**, see *As built, 8.6.4* below (x64, then ARM64) |
 | 8.6.5 | Tiers B and C: inference without FIXUP, pinned data, scored against tier A; the identity check over this PC's system directory | 2–3 days | `ADRP` pairs across blocks; RVAs in data no table defines — **done**, see *As built, 8.6.5* below (moving: *Moving in tiers B and C*) |
-| 8.6.6 | x86: SafeSEH, FPO and frame data, x86 EH tables as values | 2 days | x86 EH tables — **done** (tier A), see *As built, 8.6.6* below |
+| 8.6.6 | x86: SafeSEH, FPO and frame data, x86 EH tables as values | 2 days | x86 EH tables — **done** (tiers A, B and C), see *As built, 8.6.6* below |
 | 8.6.7 | ARM64EC and ARM64X | 3 days | hybrid test images; DVRT ARM64X fixups as values |
 
 Shuffling across functions (8.5b) applies to images as soon as it works
@@ -1387,8 +1385,126 @@ only, and `BaseOfData`.
 aren't rebuilt when its functions move (road 1's PDB has them as they
 were: its image is right, its frame records describe the old code); the
 two roads haven't been tried with delay loads on x86 (turbonop-link's
-x86 delay-load thunks are laid out unlike link.exe's); x86 in tiers B
-and C.
+x86 delay-load thunks are laid out unlike link.exe's).
+
+### x86 in tiers B and C
+
+Inference reads x86 as it reads x64, but for what is x86's own:
+
+- **References:** every absolute address has a base relocation
+  (`HIGHLOW`): a `DIR32` record, certain. Decoding (32-bit) adds the
+  `REL32` branches and calls that leave their piece, and thread-locals'
+  offsets (`SECREL`: `mov ecx, [_tls_index]`, `mov eax, fs:[2Ch]`,
+  `mov eax, [eax + ecx*4]`, then `[eax + offset]`). The import tables'
+  entries are 4 bytes (PE32), and an import thunk is `jmp [slot]`.
+  There is no `.pdata`, and RTTI's fields are absolute addresses (base
+  relocations), so neither is read for image-relative fields. The
+  SafeSEH table is a guard table to infer and to cut at.
+- **Switch tables** are in code, after the function, their entries
+  absolute addresses: an operand's absolute address later in its piece
+  starts a span of data, which ends at the next anchor, the next place an
+  absolute address names in code (a case, or code after the table), or
+  the next place a branch in the piece goes to.
+- **Tier C's functions:** without `.pdata`, code is cut at the entry
+  point, the exports, the guard CF and SafeSEH tables' functions, and
+  the targets of the direct calls in the code reached from those and
+  from the places absolute addresses name in code (vtables, callbacks,
+  cases), decoding along the flow of control (stopping at an indirect
+  jump, a trap, or a base relocation's site). Each piece of code is a
+  function (a public named by its RVA).
+
+Three bugs found on the way, each with a regression test:
+
+- **The base relocations' table** was made before the pieces of a
+  section after it were placed: the overflow section (`.moved`, after
+  the original's last section, `.reloc`) had its sites at their offsets
+  in the section, not their RVAs. The table is now made from where every
+  piece ends up, and the layout repeated until its size agrees (it
+  starts from the original's size: one pass where nothing moves).
+- **`fit`** failed where restoring every piece that grew didn't fit:
+  pieces that shrank move what follows them earlier, and on x86 a piece
+  then needs room to keep a field from crossing a page, or no longer
+  fits before a pinned piece and goes past it. It now restores those
+  that shrank after those that grew, and where even all of them don't
+  fit by its estimate (it can't know a restored piece's fields), it
+  restores them all and lets lowering try.
+- **A switch table's span** ran on to the next anchor (in tier C, the
+  piece's end), over code after it; that code's calls got no records,
+  so a moved callee left them naming its old place (an `int3`).
+
+**Results** (seeds 1–3 unless said):
+
+- The fixtures: all five lower to their own bytes in tiers B and C. Scored
+  against tier A (tier B, fixup-x86.exe): 746 of 749 references found
+  (727 the same, 19 at the same place), 3 a boundary's other side, none
+  missed, wrong, or made up; every certain one names tier A's place.
+  Tier C: 745 found, 3 on a boundary's other side, 1 a label. The DLLs:
+  tier B finds 523 of 526 (3 a boundary's other side), tier C all 526
+  (20 at the same place); none missed, wrong, or made up.
+- seh-x86.exe (tools/shuffle/seh.c with the static CRT, no PDB): moved
+  in tier C with three seeds, every direct call names where its callee
+  went, and it raises again to itself.
+- tools/shuffle's programs (`tiers.py --arch x86`: eh.cpp with FH4 and
+  FH3, seh.c, `/O2` and `/Od`, linked by link.exe and turbonop-link with
+  the FIXUP stream and by link.exe without; run under WOW64):
+
+| | Shuffles | Functions moved | Instructions checked | Differences | Printed the same |
+|---|---|---|---|---|---|
+| x86, tier A | 36 | 16,916 of 25,038 (67.6%) | 947,390 | 0 | 36 of 36 |
+| x86, tier B | 54 | 18,471 of 36,387 (50.8%) | 828,249 | 0 | 54 of 54 |
+| x86, tier C | 54 | 16,623 of 32,526 (51.1%) | 763,635 | 0 | 54 of 54 |
+
+  Seed 0 gave every image's bytes (48 of 48). Against tier A: tier B
+  moved 12,314 functions tier A moved too, 12,290 the same way; the 24
+  others are one function in each program (the CRT's
+  `CallUnexpected`), whose first run tier B cuts into blocks where tier A
+  doesn't. Tier C moved 8,776 that tier A moved (868 the same way, its
+  keys differing as on x64) and 2,306 that tier A didn't.
+
+**This PC's system directory**, again, with x86 raised (the same 9,387
+images as 8.6.5's survey, the same options; 8 processes of one thread,
+idle priority, every core busy): 2,162 MB of images in 1,292 s (1.7 MB/s
+read, 0.41 MB/s shuffled; 8.6.5's: 1,398 s). 724 images over 2 MB were
+skipped.
+
+| | Images | 8.6.5 |
+|---|---|---|
+| shuffled and checked | 4,278 (528 MB) | 1,297 (392 MB) |
+| ... with a function moved | 795 | 719 |
+| ... with a difference in `check` | 0 | 0 |
+| refused: a dynamic value relocation table | 4,720 | 4,720 |
+| refused: x86 | 0 | 3,220 |
+| refused: /clr or IL-only | 354 | 121 |
+| refused: `.pdata` entry naming no function | 15 | 15 |
+| refused: XFG | 14 | 14 |
+| refused: a reference's target in no piece | 5 | — |
+| refused: a FIXUP record's field in no one piece | 1 | — |
+
+Of the shuffled images' 1,021,217 functions, 348,786 moved, and `check`
+unwound all 18,818,040 of their instructions as the originals did; the
+images 8.6.5 refused as x86 add (likely, the x64 images' counts barely
+changing) 192,010 functions, 125,880 of them moved, and 7.3 M
+instructions checked. Most of the x86 images are resource-only language
+images, nothing to move. Pinned: 359,826 of 1,095,267 pieces of code
+(281,833 by a data word no reference accounts for).
+
+The five refused for a target in no piece were language images whose
+POGO entry names a group (`.rsrc$02`) starting past the image: the tool
+that took the resources out left it. A table's field past the image is
+now named from the image's last piece, as a group's end past it was
+(regression test: `a_pogo_group_past_the_image_lowers_to_itself`); all
+of the directory's language images then lower to their own bytes. The
+one image refused for a FIXUP record's field is a printer driver with a
+record in its FIXUP stream whose field straddles two pieces (not looked
+into: TODO).
+
+**The identity check over this PC's system directory** with x86 (tier
+C, read only, 8 threads, idle priority): 9,870 images, 8,878.5 MB, in
+440 s to 564 s (15.7 to 20.2 MB/s; the files' cache warm or not).
+Raised and lowered: 4,611 images, **all 4,611 byte-identical (6,374.4
+MB)** (8.6.5: 1,569), 121.1 M references inferred, 8.1 M code pieces.
+Refused: 4,880 with a dynamic value relocation table, 364 `/clr` or
+IL-only, 14 XFG, and the printer driver above; none for x86.
 
 ## Decisions
 

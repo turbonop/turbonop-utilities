@@ -9,7 +9,10 @@ rem   fixup-x86.exe, fixup-x86-tnl.exe: tools\fixup\fixup.cpp (C++ EH,
 rem     SEH, a delay load, TLS, /guard:cf; x86 has no /guard:ehcont),
 rem     /O2, linked by link.exe and by turbonop-link;
 rem   fixup-x86-od.exe: the same, /Od (frames with EBP, _except_handler4's
-rem     scope tables, /GS cookies), linked by link.exe.
+rem     scope tables, /GS cookies), linked by link.exe;
+rem   seh-x86.exe: tools\shuffle\seh.c, /O2 with the static CRT (switch
+rem     tables in code with more code after them), linked by link.exe
+rem     without a PDB: for tier C.
 rem turbonop-link is built with cargo (CARGO_TARGET_DIR, if set, says where).
 setlocal
 rem (Run from R:, the repository mapped: see ..\neutral.cmd.)
@@ -39,5 +42,8 @@ link %FLAGS% /PDB:fixup-x86.pdb fixup.obj user32.lib delayimp.lib /OUT:fixup-x86
 mkdir od
 cl /nologo /c /Od /MD /Gy /EHsc /Zi /guard:cf /Fdod\fixup.pdb /Food\fixup.obj "%~dp0..\fixup\fixup.cpp" || exit /b 1
 link %FLAGS% /PDB:fixup-x86-od.pdb od\fixup.obj user32.lib delayimp.lib /OUT:fixup-x86-od.exe >nul || exit /b 1
-for %%f in (image-x86.dll image-x86.pdb image-x86-tnl.dll image-x86-tnl.pdb fixup-x86.exe fixup-x86.pdb fixup-x86-tnl.exe fixup-x86-tnl.pdb fixup-x86-od.exe fixup-x86-od.pdb) do copy /y %%f "%OUT%\%%f" >nul || exit /b 1
+mkdir seh
+cl /nologo /c /O2 /MT /GS- /EHsc /Brepro /Foseh\seh.obj "%~dp0..\shuffle\seh.c" || exit /b 1
+link /nologo /INCREMENTAL:NO /Brepro /OPT:REF /OPT:NOICF /SAFESEH seh\seh.obj /OUT:seh-x86.exe >nul || exit /b 1
+for %%f in (image-x86.dll image-x86.pdb image-x86-tnl.dll image-x86-tnl.pdb fixup-x86.exe fixup-x86.pdb fixup-x86-tnl.exe fixup-x86-tnl.pdb fixup-x86-od.exe fixup-x86-od.pdb seh-x86.exe) do copy /y %%f "%OUT%\%%f" >nul || exit /b 1
 exit /b 0

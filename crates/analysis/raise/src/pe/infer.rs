@@ -6,17 +6,21 @@
 //!   its symbols name what a value lands in.
 //! - **Tier C** has the image alone: code is cut into pieces at the
 //!   functions `.pdata`, the exports, the entry point, and the guard CF
-//!   table give; data is cut only where the format's tables start and end.
+//!   and SafeSEH tables give, and the direct calls' targets (x86, which
+//!   has no `.pdata`: in the code reached from those along the flow of
+//!   control); data is cut only where the format's tables start and end.
 //!
 //! The sites come from:
 //!
 //! - the base relocations: every absolute address's site, for certain;
-//! - decoded code: x64's RIP-relative operands and branches, ARM64's
+//! - decoded code: x64's RIP-relative operands and branches, x86's
+//!   branches and thread-locals' offsets, ARM64's
 //!   branches, `ADR`s, and `ADRP`s with the instructions that complete
 //!   them, each leaving its piece (within a piece, a branch is to a
 //!   label, as for objects);
 //! - MSVC's x64 switch tables: `[base + index*4 + table]` with `base` the
-//!   image's own address, and the table's entries;
+//!   image's own address, and the table's entries; x86's, in code after
+//!   the jump (their entries have base relocations), kept as data;
 //! - the tables the format defines: `.pdata`, unwind information and the
 //!   exception-handling tables its handler names (SEH scope tables, FH3,
 //!   FH4), imports and delay-load imports; and the raise's own (exports,
@@ -37,7 +41,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use turbonop_coff::Machine;
-use turbonop_coff::relocation::{amd64, arm64};
+use turbonop_coff::relocation::{amd64, arm64, i386};
 use turbonop_coff::section_characteristics as scn;
 use turbonop_core::Rva;
 use turbonop_pdb::fixup::Fixup;
@@ -50,7 +54,8 @@ use turbonop_pe_image::{ImageFile, directory, model};
 
 use super::debug::{Contribution, Debug, DebugSymbol, DebugSymbolKind};
 use super::raise::{
-    Hints, Layout, arm64_reached, literal_loads, raise_with, references_with, refuse,
+    GUARD_TABLES, Hints, Layout, arm64_reached, literal_loads, raise_with, references_with, refuse,
+    stride_of,
 };
 use super::{ImageReference, OutputContents};
 use crate::error::{ImageProblem, RaiseError, Unsupported};
@@ -208,7 +213,7 @@ pub fn infer<'data>(
     let file = ImageFile::parse(data)?;
     let image = model::Image::parse(data)?;
     let machine = Machine(image.headers.machine);
-    if machine != Machine::AMD64 && machine != Machine::ARM64 {
+    if machine != Machine::AMD64 && machine != Machine::ARM64 && machine != Machine::I386 {
         return Err(RaiseError::Unsupported(Unsupported::Machine(machine)));
     }
     if let Some(d) = debug
@@ -421,7 +426,12 @@ fn symbol_rva(image: &model::Image<'_>, s: &DebugSymbol<'_>) -> Option<u32> {
 
 /// A record type's field size; 0 for a type no record here has.
 fn width(machine: Machine, kind: u16) -> u32 {
-    if machine == Machine::AMD64 {
+    if machine == Machine::I386 {
+        match kind {
+            i386::DIR32 | i386::DIR32NB | i386::REL32 | i386::SECREL => 4,
+            _ => 0,
+        }
+    } else if machine == Machine::AMD64 {
         match kind {
             amd64::ADDR64 => 8,
             amd64::ADDR32
@@ -461,7 +471,9 @@ fn width_of(machine: Machine, i: &Inferred) -> u32 {
 
 /// The image-relative type of the machine.
 fn addr32nb(machine: Machine) -> u16 {
-    if machine == Machine::AMD64 {
+    if machine == Machine::I386 {
+        i386::DIR32NB
+    } else if machine == Machine::AMD64 {
         amd64::ADDR32NB
     } else {
         arm64::ADDR32NB
@@ -493,7 +505,8 @@ fn made<'data>(
     let mut ends: BTreeMap<u32, u32> = BTreeMap::new();
     let exception = dir(directory::EXCEPTION);
     let stride = if machine == Machine::ARM64 { 8 } else { 12 };
-    if exception.address != 0 {
+    // (x86 has no `.pdata`.)
+    if exception.address != 0 && machine != Machine::I386 {
         let mut entries: Vec<(u32, u32, bool)> = Vec::new();
         for i in 0..exception.size / stride {
             let at = exception.address + i * stride;
@@ -599,6 +612,26 @@ fn made<'data>(
                 starts.insert(rva);
             }
         }
+        // x86's SafeSEH handlers: functions.
+        if let (Some(va), Some(n)) = (
+            config.get(turbonop_pe_image::load_config::field::SE_HANDLER_TABLE),
+            config.get(turbonop_pe_image::load_config::field::SE_HANDLER_COUNT),
+        ) && let Some(table) = va.checked_sub(base).and_then(|r| u32::try_from(r).ok())
+            && va != 0
+        {
+            for i in 0..u32::try_from(n).unwrap_or(0).min(1 << 24) {
+                let Some(rva) = read32(table + 4 * i) else {
+                    break;
+                };
+                starts.insert(rva);
+            }
+        }
+    }
+    // x86, without `.pdata`: what the code reached from those calls is a
+    // function too.
+    if machine == Machine::I386 {
+        let calls = x86_calls(file, image, &starts);
+        starts.extend(calls.into_iter().filter(|&c| code_range(c)));
     }
 
     // Where data is cut: the directories' and the guard tables' bounds,
@@ -611,8 +644,9 @@ fn made<'data>(
         }
     }
     if let Some(config) = file.load_config() {
-        let stride = 4 + u32::try_from(config.guard_table_stride()).unwrap_or(0);
-        for (table, count) in GUARD_TABLES {
+        let guard_stride = 4 + u32::try_from(config.guard_table_stride()).unwrap_or(0);
+        for (table, count, which) in GUARD_TABLES {
+            let stride = stride_of(which, guard_stride);
             if let (Some(va), Some(n)) = (config.get(table), config.get(count))
                 && va != 0
                 && let Some(rva) = va.checked_sub(base).and_then(|r| u32::try_from(r).ok())
@@ -651,7 +685,7 @@ fn made<'data>(
         }
         let code = s.characteristics & (scn::CNT_CODE | scn::MEM_EXECUTE) != 0;
         if code {
-            let fill = if machine == Machine::AMD64 { 0xCC } else { 0 };
+            let fill = if machine == Machine::ARM64 { 0 } else { 0xCC };
             let mut here: Vec<u32> = starts.range(va..va + held).copied().collect();
             if here.first() != Some(&va) {
                 here.insert(0, va);
@@ -730,6 +764,28 @@ fn made<'data>(
         }
     }
 
+    // x86's functions, which no `.pdata` gives: each piece of code's
+    // start, named by its RVA (an export's by its name, below).
+    if machine == Machine::I386 {
+        let exported: BTreeSet<u32> = exported.iter().map(|&(rva, _)| rva).collect();
+        for c in &contributions {
+            let Some(s) = usize::from(c.section)
+                .checked_sub(1)
+                .and_then(|k| image.sections.get(k))
+            else {
+                continue;
+            };
+            let rva = s.virtual_address + c.offset;
+            if c.characteristics & scn::CNT_CODE != 0 && !exported.contains(&rva) {
+                symbols.push(DebugSymbol {
+                    name: Cow::Owned(alloc::format!("function_{rva:08x}").into_bytes()),
+                    section: c.section,
+                    offset: c.offset,
+                    kind: DebugSymbolKind::Public { flags: 2 },
+                });
+            }
+        }
+    }
     for (rva, name) in exported {
         if let Some((k, s)) = image
             .sections
@@ -825,31 +881,79 @@ fn calls_from(code: &[u8], rva: u32, machine: Machine) -> Vec<u32> {
     out
 }
 
-/// The guard tables' pointers and counts in the load config.
-const GUARD_TABLES: [(
-    turbonop_pe_image::load_config::Field,
-    turbonop_pe_image::load_config::Field,
-); 4] = {
-    use turbonop_pe_image::load_config::field;
-    [
-        (
-            field::GUARD_CF_FUNCTION_TABLE,
-            field::GUARD_CF_FUNCTION_COUNT,
-        ),
-        (
-            field::GUARD_ADDRESS_TAKEN_IAT_ENTRY_TABLE,
-            field::GUARD_ADDRESS_TAKEN_IAT_ENTRY_COUNT,
-        ),
-        (
-            field::GUARD_LONG_JUMP_TARGET_TABLE,
-            field::GUARD_LONG_JUMP_TARGET_COUNT,
-        ),
-        (
-            field::GUARD_EH_CONTINUATION_TABLE,
-            field::GUARD_EH_CONTINUATION_COUNT,
-        ),
-    ]
-};
+/// x86's calls: the direct calls' targets in the code reached from
+/// `roots` and from the code the image's absolute addresses name (virtual
+/// functions' tables, callbacks, switch tables' cases), decoding along
+/// the flow of control: through each instruction that falls through, each
+/// direct jump's target, and each call's. Decoding stops at a trap, at an
+/// indirect jump, outside code, and at a base relocation's site (a switch
+/// table's entry: data). (An address that is itself a site's is a
+/// table's, not code's.)
+fn x86_calls(file: &ImageFile<'_>, image: &model::Image<'_>, roots: &BTreeSet<u32>) -> Vec<u32> {
+    use turbonop_isa::{FlowKind, Target};
+    use turbonop_x86::{Mode, decode};
+    let code: Vec<(u32, &[u8])> = image
+        .sections
+        .iter()
+        .filter(|s| s.characteristics & scn::MEM_EXECUTE != 0)
+        .map(|s| {
+            (
+                s.virtual_address,
+                &s.data[..s.data.len().min(s.extent() as usize)],
+            )
+        })
+        .collect();
+    let bytes_at = |rva: u32| -> Option<&[u8]> {
+        code.iter().find_map(|&(va, bytes)| {
+            let at = rva.checked_sub(va)? as usize;
+            bytes.get(at..).filter(|b| !b.is_empty())
+        })
+    };
+    let base = image.headers.image_base;
+    let sites: BTreeSet<u32> = file
+        .base_relocations()
+        .filter(|r| r.kind == base_relocation_type::HIGHLOW)
+        .map(|r| r.rva.get())
+        .collect();
+    let mut todo: Vec<u32> = roots.iter().copied().collect();
+    for &site in &sites {
+        if let Ok(b) = file.bytes_at_rva(Rva(site), 4)
+            && let Some(v) = u64::from(u32::from_le_bytes(b.try_into().unwrap_or([0; 4])))
+                .checked_sub(base)
+                .and_then(|v| u32::try_from(v).ok())
+            && bytes_at(v).is_some()
+            && !sites.contains(&v)
+        {
+            todo.push(v);
+        }
+    }
+    let mut seen: BTreeSet<u32> = BTreeSet::new();
+    let mut calls: BTreeSet<u32> = BTreeSet::new();
+    while let Some(mut at) = todo.pop() {
+        while seen.insert(at) && !sites.contains(&at) {
+            let Some(bytes) = bytes_at(at) else { break };
+            let Ok(i) = decode(bytes, Mode::Bits32) else {
+                break;
+            };
+            let n = u32::try_from(i.len()).unwrap_or(1).max(1);
+            let flow = i.flow(u64::from(at));
+            if let Target::Direct(t) = flow.target
+                && let Ok(t) = u32::try_from(t)
+                && bytes_at(t).is_some()
+            {
+                if flow.kind == FlowKind::Call {
+                    calls.insert(t);
+                }
+                todo.push(t);
+            }
+            if !flow.falls_through() {
+                break;
+            }
+            at += n;
+        }
+    }
+    calls.into_iter().collect()
+}
 
 /// Names of code: the PDB's symbols (tier B), and import thunks (`jmp
 /// [IAT slot]`) by what they import, so a handler is known by its name.
@@ -867,37 +971,44 @@ fn names<'data>(
     }
     // Each IAT slot's name.
     let mut slots: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
+    // (PE32's entries, x86's, are 4 bytes; PE32+'s 8.)
+    let size = if machine == Machine::I386 { 4 } else { 8 };
     for (lookup, iat) in import_tables(file) {
         let mut i = 0u32;
-        while let Ok(b) = file.bytes_at_rva(Rva(lookup + 8 * i), 8) {
-            let v = u64::from_le_bytes(b.try_into().unwrap_or([0; 8]));
+        while let Ok(b) = file.bytes_at_rva(Rva(lookup + size * i), size) {
+            let v = b.iter().rev().fold(0u64, |v, &x| v << 8 | u64::from(x));
             if v == 0 || i > 1 << 20 {
                 break;
             }
-            if v >> 63 == 0
+            if v >> (8 * size - 1) == 0
                 && let Ok(name) = file.bytes_at_rva(Rva(u32::try_from(v).unwrap_or(0) + 2), 1)
                 && name.len() == 1
                 && let Some(name) = c_string(file, u32::try_from(v).unwrap_or(0) + 2)
             {
-                slots.insert(iat + 8 * i, name);
+                slots.insert(iat + size * i, name);
             }
             i += 1;
         }
     }
-    // Each thunk to a slot: x64's `jmp [rip+slot]`; ARM64's `adrp x16,
-    // slot; ldr x16, [x16, slot]; br x16`.
+    // Each thunk to a slot: x64's `jmp [rip+slot]`; x86's `jmp [slot]`;
+    // ARM64's `adrp x16, slot; ldr x16, [x16, slot]; br x16`.
     for s in &image.sections {
         if s.characteristics & scn::MEM_EXECUTE == 0 {
             continue;
         }
         let bytes = &s.data[..s.data.len().min(s.extent() as usize)];
         let va = s.virtual_address;
-        if machine == Machine::AMD64 {
+        if machine == Machine::AMD64 || machine == Machine::I386 {
             for (at, w) in bytes.windows(6).enumerate() {
                 if w[0] == 0xFF && w[1] == 0x25 {
                     let disp = i32::from_le_bytes([w[2], w[3], w[4], w[5]]);
                     let rva = va + u32::try_from(at).unwrap_or(0);
-                    let slot = i64::from(rva) + 6 + i64::from(disp);
+                    let slot = if machine == Machine::I386 {
+                        i64::from(u32::from_le_bytes([w[2], w[3], w[4], w[5]]))
+                            - i64::try_from(image.headers.image_base & 0xFFFF_FFFF).unwrap_or(0)
+                    } else {
+                        i64::from(rva) + 6 + i64::from(disp)
+                    };
                     if let Ok(slot) = u32::try_from(slot)
                         && let Some(name) = slots.get(&slot)
                     {
@@ -1155,7 +1266,10 @@ impl Context<'_, '_> {
 
     /// Every base relocation, an absolute reference.
     fn base_relocations(&self, out: &mut Vec<Inferred>) -> Result<(), RaiseError> {
-        let (addr64, addr32) = if self.machine == Machine::AMD64 {
+        // (x86 has no 64-bit type: a `DIR64` base relocation is refused.)
+        let (addr64, addr32) = if self.machine == Machine::I386 {
+            (u16::MAX, i386::DIR32)
+        } else if self.machine == Machine::AMD64 {
             (amd64::ADDR64, amd64::ADDR32)
         } else {
             (arm64::ADDR64, arm64::ADDR32)
@@ -1164,7 +1278,7 @@ impl Context<'_, '_> {
             let site = r.rva.get();
             let (kind, value) = match r.kind {
                 base_relocation_type::ABSOLUTE => continue,
-                base_relocation_type::DIR64 => {
+                base_relocation_type::DIR64 if self.machine != Machine::I386 => {
                     let Ok(b) = self.file.bytes_at_rva(Rva(site), 8) else {
                         return Err(image_error(site, ImageProblem::SiteUninitialized));
                     };
@@ -1246,7 +1360,8 @@ impl Context<'_, '_> {
             return;
         };
         let (start, size) = (d.virtual_address.get(), d.size.get());
-        if start == 0 {
+        // (x86 has no `.pdata`: its exception directory isn't used.)
+        if start == 0 || self.machine == Machine::I386 {
             return;
         }
         let x64 = self.machine == Machine::AMD64;
@@ -1482,8 +1597,9 @@ impl Context<'_, '_> {
         let Some(config) = self.file.load_config() else {
             return;
         };
-        let stride = 4 + u32::try_from(config.guard_table_stride()).unwrap_or(0);
-        for (table, count) in GUARD_TABLES {
+        let guard_stride = 4 + u32::try_from(config.guard_table_stride()).unwrap_or(0);
+        for (table, count, which) in GUARD_TABLES {
+            let stride = stride_of(which, guard_stride);
             let (Some(va), Some(n)) = (config.get(table), config.get(count)) else {
                 continue;
             };
@@ -1523,8 +1639,9 @@ impl Context<'_, '_> {
             out.push((start, start.saturating_add(d.size.get())));
         }
         if let Some(config) = self.file.load_config() {
-            let stride = 4 + u32::try_from(config.guard_table_stride()).unwrap_or(0);
-            for (table, count) in GUARD_TABLES {
+            let guard_stride = 4 + u32::try_from(config.guard_table_stride()).unwrap_or(0);
+            for (table, count, which) in GUARD_TABLES {
+                let stride = stride_of(which, guard_stride);
                 if let (Some(va), Some(n)) = (config.get(table), config.get(count))
                     && let Some(start) = va
                         .checked_sub(self.base)
@@ -1551,6 +1668,11 @@ impl Context<'_, '_> {
     /// [`Source::Rtti`]): every image-relative field, `Likely`.
     #[allow(clippy::too_many_lines)]
     fn rtti(&self, out: &mut Vec<Inferred>) {
+        // (x86's RTTI holds absolute addresses, each with its base
+        // relocation.)
+        if self.machine == Machine::I386 {
+            return;
+        }
         // The data the file holds, outside code, `.pdata`, and the base
         // relocations: 4-byte words, by RVA.
         let mut words: Vec<(u32, &[u8])> = Vec::new();
@@ -1760,18 +1882,19 @@ impl Context<'_, '_> {
             return;
         }
 
-        // (PE32+ only: x64 and ARM64.)
-        let size = 8;
+        // (PE32's entries, x86's, are 4 bytes, the ordinal flag their top
+        // bit; PE32+'s 8.)
+        let size = if self.machine == Machine::I386 { 4 } else { 8 };
         for i in 0..1u32 << 20 {
             let site = at + size * i;
             let Ok(b) = self.file.bytes_at_rva(Rva(site), size) else {
                 break;
             };
-            let v = u64::from_le_bytes(b.try_into().unwrap_or([0; 8]));
+            let v = b.iter().rev().fold(0u64, |v, &x| v << 8 | u64::from(x));
             if v == 0 {
                 break;
             }
-            if v >> 63 == 0
+            if v >> (8 * size - 1) == 0
                 && let Ok(v) = u32::try_from(v)
             {
                 self.rva_field(out, site, v, false, source);
@@ -1793,9 +1916,29 @@ impl Context<'_, '_> {
                     && !layout.held(p).is_empty()
             })
             .collect();
+        // (x86: where the absolute addresses land in code, sorted: a
+        // switch table's cases, the code after its table among them.)
+        let labels: Vec<u32> = if self.machine == Machine::I386 {
+            let mut v: Vec<u32> = self
+                .file
+                .base_relocations()
+                .filter(|r| r.kind == base_relocation_type::HIGHLOW)
+                .filter_map(|r| self.read32(r.rva.get()))
+                .filter_map(|v| u64::from(v).checked_sub(self.base & 0xFFFF_FFFF))
+                .filter_map(|v| u32::try_from(v).ok())
+                .filter(|&v| self.in_code(v))
+                .collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        } else {
+            Vec::new()
+        };
         let swept = turbonop_par::map_balanced(&pieces, 16, |&k| {
             if self.machine == Machine::AMD64 {
                 self.sweep_x64(k)
+            } else if self.machine == Machine::I386 {
+                self.sweep_x86(k, &labels)
             } else {
                 self.sweep_arm64(k)
             }
@@ -2030,7 +2173,7 @@ impl Context<'_, '_> {
             if let Some(t) = self.tls
                 && code
             {
-                self.thread_locals_x64(&i, ops, ib, p.rva + at, &disp_at, t, &mut tls, &mut out);
+                self.thread_locals_x86(&i, ops, ib, p.rva + at, &disp_at, t, &mut tls, &mut out);
             }
             // (A register written isn't the image's address any more.)
             if let Some(Operand::Register(r)) = ops.first()
@@ -2060,15 +2203,167 @@ impl Context<'_, '_> {
         (out, merged, short)
     }
 
-    /// x64's thread-locals: what instruction `i` (at `rva`, its bytes
-    /// `ib`) tells of the registers `tls` tracks, and a `SECREL` record for
-    /// an offset it adds to this image's TLS block.
+    /// x86 piece `k` decoded: its relative branches and calls that leave
+    /// it, its thread-locals' offsets, and its switch tables (an
+    /// operand's absolute address in the piece after the instruction: a
+    /// table of cases, or of their indices), data to the next anchor or the
+    /// first of `labels` after it (the places absolute addresses name in
+    /// code, sorted: MSVC's tables are followed by cases, or another
+    /// function). (Its absolute addresses are the base relocations'.)
+    fn sweep_x86(&self, k: usize, labels: &[u32]) -> (Vec<Inferred>, Vec<(u32, u32)>, u32) {
+        use turbonop_x86::{Mode, Operand, decode};
+        let layout = self.layout;
+        let p = layout.pieces[k];
+        let code = layout.is_code(&p);
+        let bytes = layout.held(&p);
+        let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+        let anchors = self.anchors(k);
+        let operand_confidence = if code {
+            Confidence::Certain
+        } else {
+            Confidence::Likely
+        };
+        let base = self.base & 0xFFFF_FFFF;
+        let mut out = Vec::new();
+        let mut tables: Vec<u32> = Vec::new();
+        let mut short = 0;
+        // Thread-locals' registers, as x64's.
+        let mut tls = TlsRegisters::default();
+        let mut at = 0u32;
+        let next_anchor = |at: u32| -> u32 {
+            let i = anchors.partition_point(|&a| a <= at);
+            anchors.get(i).copied().unwrap_or(len).min(len)
+        };
+        // Branches' targets in the piece, as offsets.
+        let mut targets: BTreeSet<u32> = BTreeSet::new();
+        // (A table's end: the next anchor, the next label in code, or the
+        // next branch's target.)
+        let table_end = |at: u32, targets: &BTreeSet<u32>| -> u32 {
+            let i = labels.partition_point(|&l| l <= p.rva + at);
+            let label = labels.get(i).map_or(len, |&l| l.saturating_sub(p.rva));
+            let target = targets.range(at + 1..).next().copied().unwrap_or(len);
+            next_anchor(at).min(label).min(target)
+        };
+        while at < len {
+            if tables.contains(&(p.rva + at)) {
+                at = table_end(at, &targets);
+                tls = TlsRegisters::default();
+                continue;
+            }
+            let end = next_anchor(at);
+            if anchors.binary_search(&at).is_ok() {
+                tls = TlsRegisters::default();
+            }
+            let Ok(i) = decode(&bytes[at as usize..end as usize], Mode::Bits32) else {
+                at += 1;
+                tls = TlsRegisters::default();
+                continue;
+            };
+            let n = u32::try_from(i.len()).unwrap_or(1).max(1);
+            let next = at + n;
+            let pc_next = i64::from(p.rva + next);
+            let ib = &bytes[at as usize..next as usize];
+            let ops = i.operands();
+            let ops = ops.as_slice();
+            for op in ops {
+                match op {
+                    Operand::Memory(m) if m.displacement_size == 4 && m.segment.is_none() => {
+                        let Some(t) = u64::try_from(m.displacement.rem_euclid(1 << 32))
+                            .ok()
+                            .and_then(|d| d.checked_sub(base))
+                            .and_then(|t| u32::try_from(t).ok())
+                        else {
+                            continue;
+                        };
+                        if t > p.rva + at && t < p.rva + len && !tables.contains(&t) {
+                            tables.push(t);
+                        }
+                    }
+                    Operand::Relative(r) => {
+                        let target = i64::try_from(r.target(u64::try_from(pc_next).unwrap_or(0)))
+                            .unwrap_or(-1);
+                        let outside = target < i64::from(p.rva) || target >= i64::from(p.end());
+                        if !outside {
+                            if let Ok(t) = u32::try_from(target - i64::from(p.rva)) {
+                                targets.insert(t);
+                            }
+                            continue;
+                        }
+                        let field = ib.get((n as usize).saturating_sub(4)..);
+                        let rel32 = n >= 5
+                            && field.is_some_and(|f| {
+                                i64::from(i32::from_le_bytes([f[0], f[1], f[2], f[3]])) + pc_next
+                                    == target
+                            });
+                        let named = u32::try_from(target).ok().and_then(|t| self.entry_of(t));
+                        if rel32 && let Some((t, c)) = named {
+                            out.push(Self::record(
+                                i386::REL32,
+                                p.rva + next - 4,
+                                t,
+                                operand_confidence.max(c),
+                                Source::Operand,
+                            ));
+                        } else if code {
+                            short += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(t) = self.tls
+                && code
+            {
+                // (A displacement's field: 4 bytes before the immediate
+                // after it, if any.)
+                let imm = ops.iter().find_map(|o| match o {
+                    Operand::Immediate(x) => Some(*x),
+                    _ => None,
+                });
+                let disp_at = |disp: i64| -> Option<u32> {
+                    let tails: &[u32] = if imm.is_some() { &[1, 2, 4] } else { &[0] };
+                    tails.iter().find_map(|&t| {
+                        let o = n.checked_sub(4 + t)?;
+                        let f = ib.get(o as usize..o as usize + 4)?;
+                        let v = i64::from(i32::from_le_bytes([f[0], f[1], f[2], f[3]]));
+                        let low = |x: u64| {
+                            let tail = &ib[(o + 4) as usize..];
+                            tail.iter().zip(x.to_le_bytes()).all(|(&b, x)| b == x)
+                        };
+                        (o > 0 && v == disp && imm.is_none_or(|x| low(x.value))).then_some(o)
+                    })
+                };
+                self.thread_locals_x86(&i, ops, ib, p.rva + at, &disp_at, t, &mut tls, &mut out);
+            }
+            at = next;
+        }
+        // Each table, to the next anchor: data.
+        let mut spans = Vec::new();
+        for &t in &tables {
+            let to = table_end(t - p.rva, &targets);
+            spans.push((t, p.rva + to));
+        }
+        spans.sort_unstable();
+        let mut merged: Vec<(u32, u32)> = Vec::new();
+        for (a, b) in spans {
+            match merged.last_mut() {
+                Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                _ => merged.push((a, b)),
+            }
+        }
+        (out, merged, short)
+    }
+
+    /// x64's and x86's thread-locals: what instruction `i` (at `rva`, its
+    /// bytes `ib`) tells of the registers `tls` tracks, and a `SECREL`
+    /// record for an offset it adds to this image's TLS block.
     ///
     /// MSVC reads a thread-local as `mov eax, [_tls_index]`, `mov rcx,
-    /// gs:[58h]`, `mov rcx, [rcx + rax*8]`, then `[rcx + offset]`, the
-    /// offset a displacement or a register loaded with `mov r32, imm32`.
+    /// gs:[58h]`, `mov rcx, [rcx + rax*8]` (x86: `mov ecx, fs:[2Ch]`,
+    /// `mov ecx, [ecx + eax*4]`), then `[rcx + offset]`, the offset a
+    /// displacement or a register loaded with `mov r32, imm32`.
     #[allow(clippy::too_many_arguments)]
-    fn thread_locals_x64(
+    fn thread_locals_x86(
         &self,
         i: &turbonop_x86::EncodedInstruction,
         ops: &[turbonop_x86::Operand],
@@ -2085,12 +2380,31 @@ impl Context<'_, '_> {
             matches!(r.class(), RegisterClass::Gpr64 | RegisterClass::Gpr32)
         };
         let n = u32::try_from(ib.len()).unwrap_or(0);
+        let x86 = self.machine == Machine::I386;
+        // (The thread's array of blocks: x64's `gs:[58h]`, x86's
+        // `fs:[2Ch]`; each entry's size.)
+        let (segment, array, entry) = if x86 { (4, 0x2C, 4) } else { (5, 0x58, 8) };
+        // (`[_tls_index]`: x64's RIP-relative, x86's absolute.)
+        let index_at = |m: &turbonop_x86::Memory| {
+            if x86 {
+                m.base.is_none()
+                    && m.index.is_none()
+                    && m.segment.is_none()
+                    && u64::try_from(m.displacement.rem_euclid(1 << 32))
+                        .ok()
+                        .and_then(|d| d.checked_sub(self.base & 0xFFFF_FFFF))
+                        == Some(u64::from(t.index))
+            } else {
+                m.is_rip_relative() && i64::from(rva + n) + m.displacement == i64::from(t.index)
+            }
+        };
+        let kind = if x86 { i386::SECREL } else { amd64::SECREL };
         let mut emit = |site: u32, value: u32| {
             if value < t.size
                 && let Some((target, _)) = self.target_of(t.start + value)
             {
                 out.push(Self::record(
-                    amd64::SECREL,
+                    kind,
                     site,
                     target,
                     Confidence::Likely,
@@ -2133,18 +2447,15 @@ impl Context<'_, '_> {
             && gpr(d)
         {
             match source {
-                Operand::Memory(m)
-                    if m.is_rip_relative()
-                        && i64::from(rva + n) + m.displacement == i64::from(t.index) =>
-                {
+                Operand::Memory(m) if index_at(m) => {
                     defined = Some((d.index(), 0));
                 }
                 Operand::Memory(m)
-                    if m.segment
-                        .is_some_and(|s| s.class() == RegisterClass::Segment && s.index() == 5)
-                        && m.base.is_none()
+                    if m.segment.is_some_and(|s| {
+                        s.class() == RegisterClass::Segment && s.index() == segment
+                    }) && m.base.is_none()
                         && m.index.is_none()
-                        && m.displacement == 0x58 =>
+                        && m.displacement == array =>
                 {
                     defined = Some((d.index(), 1));
                 }
@@ -2153,7 +2464,7 @@ impl Context<'_, '_> {
                     if m.displacement == 0
                         && m.base.is_some_and(|b| tls.array & bit(b) != 0)
                         && match m.index {
-                            Some(x) => m.scale == 8 && tls.index & bit(x) != 0,
+                            Some(x) => m.scale == entry && tls.index & bit(x) != 0,
                             None => true,
                         } =>
                 {
@@ -2183,7 +2494,8 @@ impl Context<'_, '_> {
             }
         }
         if i.mnemonic() == Mnemonic::Call {
-            written |= 0b1111_0000_0111; // rax, rcx, rdx, r8-r11
+            // x64: rax, rcx, rdx, r8-r11; x86: eax, ecx, edx.
+            written |= if x86 { 0b111 } else { 0b1111_0000_0111 };
         }
         for k in 0..32 {
             if written & (1 << k) != 0 && defined.is_none_or(|(d, _)| usize::from(d & 31) != k) {
@@ -2736,6 +3048,14 @@ pub fn score<'data>(
         if r.table {
             return "table";
         }
+        if machine == Machine::I386 {
+            return match r.kind {
+                i386::DIR32 => "absolute",
+                i386::DIR32NB => "image-relative",
+                i386::REL32 => "PC-relative",
+                _ => "section",
+            };
+        }
         let (a64, a32, nb) = if machine == Machine::AMD64 {
             (amd64::ADDR64, amd64::ADDR32, amd64::ADDR32NB)
         } else {
@@ -2798,7 +3118,17 @@ pub fn score<'data>(
             Some(_) => line.wrong += 1,
             None => {
                 let pc = matches!(class(t), "PC-relative" | "branch");
-                if pc && piece_of(i64::from(t.site)) == piece_of(point(t)) {
+                // (A branch to its own piece's start, as a recursive call
+                // is, is to a label too: the start is the piece's, and
+                // its end the one's before.)
+                let holding = |rva: i64| {
+                    u32::try_from(rva)
+                        .ok()
+                        .and_then(|r| layout.piece_holding(r))
+                };
+                let same = piece_of(i64::from(t.site)) == piece_of(point(t))
+                    || holding(i64::from(t.site)).is_some_and(|k| holding(point(t)) == Some(k));
+                if pc && same {
                     line.label += 1;
                 } else {
                     line.missed += 1;
@@ -2811,7 +3141,9 @@ pub fn score<'data>(
     let truth_by_site: BTreeMap<u32, &ImageReference> = truth.iter().map(|r| (r.site, r)).collect();
     let mut branches_across_cuts = 0;
     let branch = |kind: u16| {
-        if machine == Machine::AMD64 {
+        if machine == Machine::I386 {
+            kind == i386::REL32
+        } else if machine == Machine::AMD64 {
             kind == amd64::REL32
         } else {
             matches!(kind, arm64::BRANCH26 | arm64::BRANCH19 | arm64::BRANCH14)

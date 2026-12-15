@@ -31,12 +31,15 @@ leave this list when they ship.
     references into them name the piece before plus an offset.
   - Images refused today that tier C could take once modelled: dynamic
     value relocation tables (4,880 in the identity check), XFG (14).
-- **Raising x86** (docs/raising-images.md, *As built, 8.6.6*): tier A
-  raises, lowers byte-identical, shuffles, and gives two roads one
-  image; left:
-  - Tiers B and C on x86: inference of x86's operands (absolute
-    addresses with base relocations, `REL32` branches), its EH and SEH
-    tables and the SafeSEH table.
+- **Raising x86** (docs/raising-images.md, *As built, 8.6.6*): tiers A,
+  B and C raise, lower byte-identical and shuffle; tier A gives two
+  roads one image; left:
+  - Tier B cuts the CRT's `CallUnexpected` into blocks where tier A
+    doesn't (one function per program): find the label it adds.
+  - One x86 printer driver in this PC's system directory is refused
+    (its FIXUP stream read): a record whose field isn't inside one
+    piece. Find what the record is (a field straddling two
+    contributions?).
   - An object's frame records when its functions move (road 1):
     `DEBUG_S_FRAMEDATA` rebuilt as the PDB's rewrite does
     (`rebuild_frames`), and `.debug$F` records split or resized; today

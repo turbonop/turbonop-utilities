@@ -3,7 +3,7 @@
 in tiers B and C*): how much of each moves, whether it still works, and
 whether tiers B and C move it as tier A does.
 
-    python tools/shuffle/tiers.py --work <dir> [--seeds 1,2] [--arch x64,arm64]
+    python tools/shuffle/tiers.py --work <dir> [--seeds 1,2] [--arch x64,arm64,x86]
     python tools/shuffle/tiers.py --work <dir> --images <image>... [--no-run]
 
 Without --images, each of run.py's MSVC builds (eh.cpp with FH4 and FH3,
@@ -18,7 +18,8 @@ PDB has a FIXUP stream, in tier B where it has a PDB, and in tier C, with
 seed 0 and each seed given. Seed 0 must give the image's bytes. For each
 other seed, `turbonop-shuffle check` must find no difference (unwinding,
 and, with a PDB, lines and inline frames), and a program built here
-must print what the original prints (with --images, nothing is run unless
+must print what the original prints (x64's and x86's, x86's under WOW64;
+with --images, nothing is run unless
 --run says how: `--run "<arguments>"`, run in the image's directory; never
 use it for programs not built here). Each tier B or C shuffle is compared
 with tier A's of the same image and seed: of the functions both moved,
@@ -199,8 +200,9 @@ def main():
                                     None, rows, os.path.basename(image))
     else:
         for arch in args.arch.split(","):
-            env = vs_environment({"x64": "amd64", "arm64": "amd64_arm64"}[arch])
-            runs = arch == "x64"
+            env = vs_environment(
+                {"x64": "amd64", "arm64": "amd64_arm64", "x86": "amd64_x86"}[arch])
+            runs = arch in ("x64", "x86")
             libraries = [find_library(n, env) for n in LIBRARIES]
             for name, compiler, source, flags in builds(arch, None):
                 if args.only and not name.startswith(args.only):

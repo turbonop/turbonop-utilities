@@ -49,9 +49,9 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
     }
 
     fn section(&self, number: turbonop_object::SectionNumber) -> Option<ObjectSection<'data>> {
-        let i = usize::try_from(number.0).ok()?.checked_sub(1)?;
-        let h = ObjectFile::sections(self).get(i)?;
-        Some(section(self.coff(), i, h))
+        let index = usize::try_from(number.0).ok()?.checked_sub(1)?;
+        let header = ObjectFile::sections(self).get(index)?;
+        Some(section(self.coff(), index, header))
     }
 
     fn symbols(&self) -> impl Iterator<Item = ObjectSymbol<'data>> {
@@ -83,30 +83,31 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
 
     fn groups(&self) -> Vec<Group<'data>> {
         let headers = ObjectFile::sections(self);
-        let n = headers.len();
+        let count = headers.len();
         let Ok(Some(table)) = ObjectFile::symbols(self) else {
             return Vec::new();
         };
         // Each section's definition (its first), and COMDAT symbol.
-        let mut definitions = vec![None; n + 1];
-        for s in table.iter() {
-            if let (Ok(i), Some(d)) = (usize::try_from(s.section), s.section_definition())
-                && i <= n
-                && definitions[i].is_none()
+        let mut definitions = vec![None; count + 1];
+        for symbol in table.iter() {
+            if let (Ok(number), Some(definition)) =
+                (usize::try_from(symbol.section), symbol.section_definition())
+                && number <= count
+                && definitions[number].is_none()
             {
-                definitions[i] = Some((d.selection, d.number));
+                definitions[number] = Some((definition.selection, definition.number));
             }
         }
-        let comdat_symbols = table.comdat_symbols(n);
-        let comdat = |i: usize| {
+        let comdat_symbols = table.comdat_symbols(count);
+        let comdat = |number: usize| {
             headers
-                .get(i.wrapping_sub(1))
+                .get(number.wrapping_sub(1))
                 .is_some_and(|h| h.characteristics.get() & sc::LNK_COMDAT != 0)
         };
-        groups(n, &definitions, comdat, |i| {
-            comdat_symbols[i]
+        groups(count, &definitions, comdat, |number| {
+            comdat_symbols[number]
                 .as_ref()
-                .and_then(|s| table.name(s))
+                .and_then(|symbol| table.name(symbol))
                 .unwrap_or_default()
         })
     }
@@ -145,16 +146,16 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
     }
 
     fn section(&self, number: turbonop_object::SectionNumber) -> Option<ObjectSection<'m>> {
-        let i = usize::try_from(number.0).ok()?.checked_sub(1)?;
-        self.sections().nth(i)
+        let index = usize::try_from(number.0).ok()?.checked_sub(1)?;
+        self.sections().nth(index)
     }
 
     fn symbols(&self) -> impl Iterator<Item = ObjectSymbol<'m>> {
-        let o: &'m Object<'_> = self;
-        let stride = o.format.record_size();
-        let indices = o.symbol_table_indices();
+        let object: &'m Object<'_> = self;
+        let stride = object.format.record_size();
+        let indices = object.symbol_table_indices();
         let mut at = 0usize;
-        o.symbols.iter().map(move |s| {
+        object.symbols.iter().map(move |s| {
             let table_index = at;
             at += 1 + s.aux.count(stride);
             // (A weak external's record: typed, or the raw records of one
@@ -165,9 +166,15 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
                     let tag = indices.get(w.tag.index()).map_or(usize::MAX, |&i| index(i));
                     Some(weak_external(tag, w.search))
                 }
-                Aux::Raw(a) if a.len() >= 8 => {
-                    let u32_at =
-                        |o: usize| u32::from_le_bytes([a[o], a[o + 1], a[o + 2], a[o + 3]]);
+                Aux::Raw(records) if records.len() >= 8 => {
+                    let u32_at = |offset: usize| {
+                        u32::from_le_bytes([
+                            records[offset],
+                            records[offset + 1],
+                            records[offset + 2],
+                            records[offset + 3],
+                        ])
+                    };
                     Some(weak_external(index(u32_at(0)), u32_at(4)))
                 }
                 _ => None,
@@ -179,7 +186,7 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
                 s.section.raw(),
                 s.value,
                 s.kind,
-                definition(s, o.format).is_some(),
+                definition(s, object.format).is_some(),
                 weak,
             )
         })
@@ -210,35 +217,38 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
     }
 
     fn groups(&self) -> Vec<Group<'m>> {
-        let o: &'m Object<'_> = self;
-        let n = o.sections.len();
+        let object: &'m Object<'_> = self;
+        let count = object.sections.len();
         // Each section's definition (its first), and COMDAT symbol (the
         // first symbol after it in its section).
-        let mut definitions = vec![None; n + 1];
-        let mut comdat_symbols: Vec<Option<&'m [u8]>> = vec![None; n + 1];
-        for s in &o.symbols {
-            let SectionNumber::Section(id) = s.section else {
+        let mut definitions = vec![None; count + 1];
+        let mut comdat_symbols: Vec<Option<&'m [u8]>> = vec![None; count + 1];
+        for symbol in &object.symbols {
+            let SectionNumber::Section(id) = symbol.section else {
                 continue;
             };
-            let i = id.index() + 1;
-            if i > n {
+            let number = id.index() + 1;
+            if number > count {
                 continue;
             }
-            match definition(s, o.format) {
-                Some(d) if definitions[i].is_none() => definitions[i] = Some(d),
-                _ if definitions[i].is_some() && comdat_symbols[i].is_none() => {
-                    comdat_symbols[i] = Some(s.name.as_bytes());
+            match definition(symbol, object.format) {
+                Some(definition) if definitions[number].is_none() => {
+                    definitions[number] = Some(definition);
+                }
+                _ if definitions[number].is_some() && comdat_symbols[number].is_none() => {
+                    comdat_symbols[number] = Some(symbol.name.as_bytes());
                 }
                 _ => {}
             }
         }
-        let comdat = |i: usize| {
-            o.sections
-                .get(i.wrapping_sub(1))
-                .is_some_and(|s| s.characteristics & sc::LNK_COMDAT != 0)
+        let comdat = |number: usize| {
+            object
+                .sections
+                .get(number.wrapping_sub(1))
+                .is_some_and(|section| section.characteristics & sc::LNK_COMDAT != 0)
         };
-        groups(n, &definitions, comdat, |i| {
-            comdat_symbols[i].unwrap_or_default()
+        groups(count, &definitions, comdat, |number| {
+            comdat_symbols[number].unwrap_or_default()
         })
     }
 }
@@ -249,49 +259,56 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
 /// typed definition, or the raw records of one the model didn't type: its
 /// first record read as one). Its selection and associated section's
 /// number.
-fn definition(s: &crate::Symbol<'_>, format: crate::Format) -> Option<(ComdatSelection, u32)> {
-    if s.storage_class != StorageClass::STATIC || s.value != 0 || s.section.raw() <= 0 {
+fn definition(symbol: &crate::Symbol<'_>, format: crate::Format) -> Option<(ComdatSelection, u32)> {
+    if symbol.storage_class != StorageClass::STATIC
+        || symbol.value != 0
+        || symbol.section.raw() <= 0
+    {
         return None;
     }
-    match &s.aux {
+    match &symbol.aux {
         Aux::Section(d) => Some((d.selection, d.number.map_or(0, crate::SectionId::number))),
-        Aux::Raw(a) if a.len() >= SYMBOL_SIZE => {
-            let u16_at = |o: usize| u32::from(u16::from_le_bytes([a[o], a[o + 1]]));
+        Aux::Raw(records) if records.len() >= SYMBOL_SIZE => {
+            let u16_at = |offset: usize| {
+                u32::from(u16::from_le_bytes([records[offset], records[offset + 1]]))
+            };
             let high = match format {
                 crate::Format::BigObj => u16_at(16) << 16,
                 crate::Format::Regular => 0,
             };
-            Some((ComdatSelection(a[14]), u16_at(12) | high))
+            Some((ComdatSelection(records[14]), u16_at(12) | high))
         }
         _ => None,
     }
 }
 
-/// The COMDAT groups of an object of `n` sections, by each section's
+/// The COMDAT groups of an object of `count` sections, by each section's
 /// definition (its selection and associated section's number, by section
 /// number), whether it is a COMDAT, and its COMDAT symbol's name.
 fn groups<'n>(
-    n: usize,
+    count: usize,
     definitions: &[Option<(ComdatSelection, u32)>],
     comdat: impl Fn(usize) -> bool,
     signature: impl Fn(usize) -> &'n [u8],
 ) -> Vec<Group<'n>> {
     let mut out = Vec::new();
-    for i in 1..=n {
-        let Some((selection, _)) = definitions[i].filter(|_| comdat(i)) else {
+    for leader in 1..=count {
+        let Some((selection, _)) = definitions[leader].filter(|_| comdat(leader)) else {
             continue;
         };
         if selection == ComdatSelection::ASSOCIATIVE {
             continue;
         }
-        let mut members = vec![section_number(i)];
-        members.extend((1..=n).filter_map(|j| {
-            let (s, number) = definitions[j]?;
-            (comdat(j) && s == ComdatSelection::ASSOCIATIVE && index(number) == i)
-                .then_some(section_number(j))
+        let mut members = vec![section_number(leader)];
+        members.extend((1..=count).filter_map(|member| {
+            let (member_selection, number) = definitions[member]?;
+            (comdat(member)
+                && member_selection == ComdatSelection::ASSOCIATIVE
+                && index(number) == leader)
+                .then_some(section_number(member))
         }));
         out.push(Group {
-            signature: signature(i),
+            signature: signature(leader),
             members,
             selection: match selection {
                 ComdatSelection::ANY => Selection::Any,
@@ -379,71 +396,75 @@ fn symbol(
     }
 }
 
-/// The section at index `i` (from 0) of `coff`'s table, its header `h`.
-fn section<'data>(coff: &Coff<'data>, i: usize, h: &'data SectionHeader) -> ObjectSection<'data> {
-    let c = h.characteristics.get();
+/// The section at index `index` (from 0) of `coff`'s table, whose header is `header`.
+fn section<'data>(
+    coff: &Coff<'data>,
+    index: usize,
+    header: &'data SectionHeader,
+) -> ObjectSection<'data> {
+    let characteristics = header.characteristics.get();
     // (Contents wherever the file has them, as the model reads them: an
     // uninitialized-data section's too, if it has a data pointer.)
-    let contents = (h.pointer_to_raw_data.get() != 0).then(|| {
-        let at = u64::from(h.pointer_to_raw_data.get());
-        turbonop_core::bytes_at(coff.data(), at, u64::from(h.size_of_raw_data.get()))
+    let contents = (header.pointer_to_raw_data.get() != 0).then(|| {
+        let at = u64::from(header.pointer_to_raw_data.get());
+        turbonop_core::bytes_at(coff.data(), at, u64::from(header.size_of_raw_data.get()))
             .unwrap_or_default()
     });
     section_of(
-        i,
-        coff.section_name(h),
-        c,
-        h.size_of_raw_data.get(),
+        index,
+        coff.section_name(header),
+        characteristics,
+        header.size_of_raw_data.get(),
         contents,
     )
 }
 
-/// The section at index `i` (from 0), of `name`, characteristics `c`,
+/// The section at index `index` (from 0), of `name`, its characteristics,
 /// size, and contents.
 fn section_of<'data>(
-    i: usize,
+    index: usize,
     name: &'data [u8],
-    c: u32,
+    characteristics: u32,
     size: u32,
     contents: Option<&'data [u8]>,
 ) -> ObjectSection<'data> {
-    let kind = if c & sc::CNT_CODE != 0 {
+    let kind = if characteristics & sc::CNT_CODE != 0 {
         SectionKind::Code
-    } else if c & sc::CNT_UNINITIALIZED_DATA != 0 {
+    } else if characteristics & sc::CNT_UNINITIALIZED_DATA != 0 {
         SectionKind::ZeroFill
-    } else if c & sc::LNK_INFO != 0 {
+    } else if characteristics & sc::LNK_INFO != 0 {
         SectionKind::LinkerInfo
     } else if name.starts_with(b".debug") {
         SectionKind::Debug
-    } else if c & sc::LNK_REMOVE != 0 {
+    } else if characteristics & sc::LNK_REMOVE != 0 {
         SectionKind::Other
-    } else if c & sc::MEM_WRITE != 0 {
+    } else if characteristics & sc::MEM_WRITE != 0 {
         SectionKind::Data
-    } else if c & sc::CNT_INITIALIZED_DATA != 0 {
+    } else if characteristics & sc::CNT_INITIALIZED_DATA != 0 {
         SectionKind::ReadOnlyData
     } else {
         SectionKind::Other
     };
     ObjectSection {
-        number: section_number(i + 1),
+        number: section_number(index + 1),
         name,
         segment: b"",
         size: u64::from(size),
-        alignment: u64::from(sc::alignment(c).unwrap_or(1)),
+        alignment: u64::from(sc::alignment(characteristics).unwrap_or(1)),
         contents,
         kind,
-        flags: u64::from(c),
+        flags: u64::from(characteristics),
     }
 }
 
-/// The section numbered `n` (from 1).
-fn section_number(n: usize) -> turbonop_object::SectionNumber {
-    turbonop_object::SectionNumber(u32::try_from(n).unwrap_or(u32::MAX))
+/// The section numbered `number` (from 1).
+fn section_number(number: usize) -> turbonop_object::SectionNumber {
+    turbonop_object::SectionNumber(u32::try_from(number).unwrap_or(u32::MAX))
 }
 
 /// A table index, as an index.
-fn index(i: u32) -> usize {
-    usize::try_from(i).unwrap_or(usize::MAX)
+fn index(table_index: u32) -> usize {
+    usize::try_from(table_index).unwrap_or(usize::MAX)
 }
 
 /// The view's symbols of `file`: every one, or (`external`) those of the

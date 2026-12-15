@@ -327,7 +327,7 @@ pub(crate) fn open_thin(archive: &str, m: &turbonop_archive::Member<'_>) -> Resu
 
 /// Each input's thin members' bytes, in the order of its `files()` (none
 /// for other inputs), mapped on many threads. Neither tool has an answer
-/// to copy (measured 2026-12-10): lib.exe can't read a thin library
+/// to copy (measured): lib.exe can't read a thin library
 /// (LNK1107; `/LIST` lists nothing), and making a library of one, llvm-lib
 /// crashes, and `lld-link /lib` crashes (Chromium's LLD 24) or indexes
 /// almost none of the members' symbols (LLVM at c74b358f44c3). Members keep

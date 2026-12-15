@@ -254,9 +254,10 @@ pub fn strong_definitions(data: &[u8], symbol_table: Option<u32>) -> Vec<&[u8]> 
     use turbonop_coff::section_characteristics::LNK_COMDAT;
     use turbonop_coff::section_number::ABSOLUTE;
     use turbonop_coff::{ComdatSelection, StorageClass};
-    // (Where a regular object's section definition has it too.)
-    const SELECTION: usize = std::mem::offset_of!(SectionAuxiliary, selection);
     use turbonop_coff_object::ObjectFile;
+    /// Where a section definition has its COMDAT selection, in a regular
+    /// object's auxiliary record as in a bigobj's.
+    const SELECTION: usize = std::mem::offset_of!(SectionAuxiliary, selection);
     let file = match symbol_table {
         Some(at) => ObjectFile::parse_at(data, at),
         None => ObjectFile::parse(data),

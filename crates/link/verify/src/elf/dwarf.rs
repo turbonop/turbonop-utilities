@@ -744,29 +744,32 @@ impl<'p, 'd> Cu<'p, 'd> {
         Some((entry, r))
     }
 
+    /// Whether attribute `name` may hold a DWARF expression, or a
+    /// location list (by its offset).
     fn location_like(name: u16) -> bool {
         matches!(
             name,
-            0x02 | 0x19
-                | 0x2a
-                | 0x2f
-                | 0x37
-                | 0x38
-                | 0x40
-                | 0x46
-                | 0x48
-                | 0x4a
-                | 0x4d
-                | 0x4e
-                | 0x4f
-                | 0x50
-                | 0x7e
-                | 0x83
-                | 0x85
-                | 0x86
-                | 0x2111
-                | 0x2112
-                | 0x2113
+            DW_AT_LOCATION
+                | DW_AT_STRING_LENGTH
+                | DW_AT_RETURN_ADDR
+                | DW_AT_UPPER_BOUND
+                | DW_AT_COUNT
+                | DW_AT_DATA_MEMBER_LOCATION
+                | DW_AT_FRAME_BASE
+                | DW_AT_SEGMENT
+                | DW_AT_STATIC_LINK
+                | DW_AT_USE_LOCATION
+                | DW_AT_VTABLE_ELEM_LOCATION
+                | DW_AT_ALLOCATED
+                | DW_AT_ASSOCIATED
+                | DW_AT_DATA_LOCATION
+                | DW_AT_CALL_VALUE
+                | DW_AT_CALL_TARGET
+                | DW_AT_CALL_DATA_LOCATION
+                | DW_AT_CALL_DATA_VALUE
+                | DW_AT_GNU_CALL_SITE_VALUE
+                | DW_AT_GNU_CALL_SITE_DATA_VALUE
+                | DW_AT_GNU_CALL_SITE_TARGET
         )
     }
 
@@ -836,10 +839,10 @@ impl<'p, 'd> Cu<'p, 'd> {
                 | DW_AT_RNGLISTS_BASE
                 | DW_AT_LOCLISTS_BASE
                 | DW_AT_GNU_ADDR_BASE
-                | 0x2134
+                | DW_AT_GNU_PUBNAMES
                 | DW_AT_MACROS
                 | DW_AT_MACRO_INFO
-                | 0x2119 => continue,
+                | DW_AT_GNU_MACROS => continue,
                 _ => {}
             }
             out.sep(" a");

@@ -722,7 +722,11 @@ fn split_code(file: &ImageFile<'_>, image: &model::Image<'_>, machine: Machine, 
         let va = section.virtual_address;
         let from = va.wrapping_add(c.offset);
         let to = from.saturating_add(c.size);
-        if starts.range(from.saturating_add(1)..to.max(from.saturating_add(1))).next().is_none() {
+        if starts
+            .range(from.saturating_add(1)..to.max(from.saturating_add(1)))
+            .next()
+            .is_none()
+        {
             out.push(*c);
             continue;
         }

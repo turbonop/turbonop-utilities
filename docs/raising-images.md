@@ -1620,6 +1620,311 @@ copy of the module); tier C's raise to functions (4.7 s of hexcavator.exe's
 7.3 s, mostly the inference and pinning); one `.debug$S` module's
 rebuild that takes most of a second alone; and the PDB rewrite (1.5 s).
 
+## As built: moving more in tiers B and C
+
+Tiers B and C moved far less than tier A (hexcavator.exe: 16.5% and
+31.5% of functions moved, tier A 57.3%), tier B less than tier C, and
+"functions moved" didn't say how much could have. This step measures
+what is free to move, makes tier B know at least what tier C knows, and
+pins less.
+
+### Free to move
+
+`turbonop-shuffle` (and `survey`, and `tools/shuffle/tiers.py`) now
+print, after each shuffle with a seed (`pe::freedom`,
+crates/analysis/raise/src/pe/freedom.rs):
+
+- **free to move:** the share of the code's bytes and blocks (and
+  functions) in no pinned piece and in no function kept in order (by
+  layer 3, or by `ImageKeep` for room): what a shuffle may move;
+- **reorderable functions:** those with 2 or more units an order may move
+  (`function::movable_units`: blocks or glued runs after the entry's,
+  but the one that must end the function), how many of them are free,
+  and how many the shuffle reordered.
+
+A function with 2 or more movable units now always gets a new order:
+`shuffle_placed` swaps its first two movable units where the draw gave
+the original. So of the free reorderable functions, every one is
+reordered; the old count, functions moved of all functions, stays (a
+function with one block can't move, in any tier). (Tier A's free bytes
+can drop a little with the swap: a function that drew its own order was
+never tried, and one with chained unwind information is now kept.)
+
+**The pinning rule, narrowed** (crates/analysis/raise/src/pe/pin.rs). A
+word in data that no reference accounts for (`Value`) pinned what it
+landed in, read at every byte. Of hexcavator.exe's tier C words that
+did, 419,000 landed inside an instruction, 90,000 on an instruction's
+start, 14,600 on a piece's start. Now a word pins a piece only where a
+code address may be:
+
+- never inside an instruction: no table a compiler or linker makes
+  names a place there (every piece of code is decoded first, the spans
+  of data inference found in it skipped; where decoding fails, every
+  byte after counts);
+- outside `.xdata`, only where code is entered: a piece's start, a
+  direct branch's target, the instruction after a transfer or a call
+  (a return address). Tables that name code (vtables, callbacks, guard
+  tables, scope tables' handlers) name functions or labels control
+  reaches by a jump; a label inside a block is a range's bound, which
+  only exception handlers' tables hold, and those are in `.xdata`;
+- in `.xdata`, where some handler's data wasn't read
+  (`Inference::unread_tables`, now also counting a handler inference
+  doesn't know), at any instruction's start, and at every byte: FH4's
+  compressed tables hold RVAs unaligned. The POGO entry gives
+  `.xdata`'s groups; without one, every section counts. Elsewhere, and
+  everywhere where every handler's data was read, words are read
+  aligned only. (x86 has no FH4.)
+- and a piece's end (a range's end).
+
+An instruction's immediate or displacement (`Immediate`) pins only at
+an instruction's start.
+
+**LLVM's x64 jump tables** (`Inference::jump_tables`;
+`pe::jump_table_shapes`): an indirect jump whose shape is
+
+```text
+cmp   index, N            ; or `and index, M`
+ja    default             ; (`jae`: N entries, `ja`: N + 1)
+lea   table, [rip + T]
+movsxd target, dword ptr [table + index*4]
+add   target, table
+jmp   target
+```
+
+with no branch entering after the bound's check or the `lea`, and only
+instructions between that transfer no control and write none of the
+registers the shape still needs (`movzx` of the index's own low bits
+only makes it smaller), and whose table is in data, each entry naming
+an instruction's start in the jump's piece, gives each entry a `REL32`
+record to its case, certain, and the jump no longer pins its piece. A
+table some of whose entries gave way to another record is dropped.
+hexcavator.exe: 755 tables found (175 in the strict 6-instruction
+form); 505 pieces of code still hold a jump whose table isn't found. Not found: tables whose base register
+is loaded outside the jump's run of code (`lea r14, [table]` hoisted to
+the function's start), and those whose bound a `cmov` or the type gives
+(Rust's enum discriminants); they still pin.
+
+### Tier B from tier C
+
+Tier B (the image and its PDB) moved less than tier C (the image alone):
+hexcavator.exe 16.5% against 31.5%. What was proved:
+
+- **Coarse pieces (proved, fixed).** Tier B's pieces are the PDB's
+  contributions, and link.exe gives a run of one object's sections of
+  code one contribution; a piece is pinned whole, so a word that pins
+  one function in tier C pinned the whole run in tier B. Before this
+  step, of hexcavator.exe's code, tier B pinned 1.19 MB (2,810 pieces)
+  that tier C left free, all of it so. Tier B now cuts each contribution
+  of code where a function starts inside it (`.pdata`, the format's
+  lists, the PDB's procedures and functions' publics), as tier C cuts
+  (`split_code`), but never inside a procedure (its code must stay one
+  function's, its entry first, for the PDB to be rewritten) nor inside
+  one block of a module's line numbers (a `DEBUG_S_LINES` subsection,
+  which must stay in one piece for the PDB to be rewritten; an
+  assembler's may span two procedures, as the ARM64 CRT's `wcslen` and
+  `wcsnlen` do), and keeps
+  what leads up to a contribution's first function (an assembler's
+  alignment) with it.
+- **LLVM's funclets (proved, remains).** LLVM puts a function's
+  cleanup funclets after its body, inside the procedure's length, each
+  with its own `.pdata` entry. Tier C cuts there and moves them alone;
+  tier B can't (the procedure's pieces must keep its entry first), so a
+  pin on either keeps both. hexcavator.exe has 32,248 places to cut,
+  20,111 of them inside procedures; its tier B pieces are 12,143, tier
+  C's 31,527. Moving a funclet apart would need the PDB's code map for a
+  procedure in pieces placed apart, its entry still first.
+- **Tables in pinned data (proved, both tiers).** Tier B reads the
+  `__CxxFrameHandler3` tables of Rust's functions and keeps 5,116 of
+  hexcavator.exe's in order because a table would grow in pinned
+  `.xdata`; tier C names no handler (its symbols carry no names) and
+  keeps 5,024 because the handler's data isn't known.
+- **Identical code folding (hypothesis, not seen):** one reference that
+  is one of two pins one piece in tier B on hexcavator.exe.
+
+`tier_b_leaves_free_what_tier_c_does` (tests/it/pinned.rs) checks every
+fixture: of the code tier C leaves free, tier B pins at most 0.5% (the
+alignment above), and lowered, tier B leaves at least as large a share
+of its code free as tier C. `tier_b_is_certain_where_tier_c_is`
+(tests/it/infer.rs): of tier A's references to code, each tier C is
+certain of, tier B is certain of where it has a record. (A reference to
+data where one object ends and the next starts is one of two in tier B,
+which knows the objects, and tier C, which doesn't, may call it
+certain; fixup-x64.exe has more than 100. Data doesn't move.)
+`tiers.py` fails a shuffle where tier B leaves a smaller share free than
+tier C.
+
+`cargo run --release -p turbonop-raise --example pins -- <image>
+[<pdb>]` prints the code each tier pins by reason, what tier B pins that
+tier C leaves free and the converse, and with `--causes REASON` what
+pinned each piece (module and symbol).
+
+### Measurements
+
+Before is main with only the measuring added (no swap, no new cuts,
+the old pinning rule); after is this step. Seed 1 unless said.
+
+**hexcavator.exe** (release, 19.5 MB, linked by link.exe with
+`/DEBUGTYPE:CV,FIXUP`):
+
+| Tier | Code bytes free | Blocks free | Reordered of the reorderable | Functions moved |
+|---|---|---|---|---|
+| A | 99.7% → 99.7% | 99.7% → 99.7% | 18,623 of 20,396 (91.3%) → 20,256 of 20,396 (99.3%) | 18,623 → 20,256 of 32,485 |
+| B | 10.4% → 39.0% | 12.0% → 39.7% | 5,401 of 23,955 (22.5%) → 13,823 of 21,893 (63.1%) | 5,401 → 13,823 of 32,477 |
+| C | 18.7% → 42.0% | 17.9% → 39.9% | 9,874 of 22,334 (44.2%) → 16,010 of 22,097 (72.5%) | 9,874 → 16,010 of 31,277 |
+
+(The reorderable count moves in tiers B and C: a jump table found gives
+its cases' blocks.) `check` finds no unwinding difference in any tier
+(line differences: tier A 398, the same before and after, from
+identical code folding; tier B 183). Each shuffled hexcavator.exe
+printed what the original prints for 12 commands on a fixture (12 of 12
+in each tier).
+
+Pinned pieces of code, by reason (a piece counts once, under the first
+reason found):
+
+| Reason | Tier B before | Tier B after | Tier C before | Tier C after |
+|---|---|---|---|---|
+| a word in data no reference accounts for (`Value`) | 5,604 | 336 | 9,836 | 895 |
+| an indirect jump whose targets aren't known | 293 | 525 | 292 | 505 |
+| an instruction's immediate or displacement | 6 | 24 | 12 | 37 |
+| it didn't raise as code | 2 | 2 | 3 | 3 |
+| a reference that may name it isn't certain | 1 | 1 | 0 | 0 |
+| **pinned, of all pieces** | 5,906 of 12,143 | 888 of 12,143 | 10,143 of 31,527 | 1,440 of 31,527 |
+
+(Indirect jumps and immediates rise because a piece no longer pinned by
+a word shows its next reason; likely all of the rise, not counted.)
+
+Functions kept in order, by reason:
+
+| Reason | Tier B before | Tier B after | Tier C before | Tier C after |
+|---|---|---|---|---|
+| its piece is pinned | 14,124 | 2,814 | 7,546 | 932 |
+| a table of its would grow data that keeps its place | 2,089 | 5,116 | | |
+| an exception handler whose data isn't known | | | 2,514 | 5,024 |
+| chained unwind information | 18 | 140 | 14 | 131 |
+
+(More functions reach the table and handler checks once their pieces
+are free.) Tier A keeps 140 functions, all for chained unwind
+information (135 before: 5 more are tried now that every reorderable
+function is).
+
+**testdata's fixtures** (all 45 shuffles: `check` 0 differences):
+
+| image | tier | code bytes free | blocks free | reordered of the reorderable |
+|---|---|---|---|---|
+| fixup-x64.exe | A | 89.0% → 89.0% | 92.2% → 92.2% | 33 of 39 → 37 of 39 |
+| fixup-x64.exe | B | 62.0% → 66.3% | 67.2% → 71.4% | 27 of 39 → 32 of 39 |
+| fixup-x64.exe | C | 59.6% → 64.1% | 65.6% → 69.6% | 22 of 35 → 29 of 35 |
+| fixup-x64-ltcg.exe | A | 89.1% → 87.8% | 92.3% → 91.7% | 33 of 40 → 37 of 40 |
+| fixup-x64-ltcg.exe | B | 63.9% → 65.4% | 68.6% → 70.7% | 27 of 40 → 32 of 40 |
+| fixup-x64-ltcg.exe | C | 61.7% → 64.3% | 68.4% → 70.0% | 23 of 36 → 30 of 36 |
+| fixup-arm64.exe | A | 100.0% → 100.0% | 100.0% → 100.0% | 41 of 43 → 43 of 43 |
+| fixup-arm64.exe | B | 32.8% → 37.3% | 33.9% → 39.5% | 12 of 43 → 17 of 43 |
+| fixup-arm64.exe | C | 23.7% → 27.1% | 24.8% → 29.0% | 9 of 35 → 13 of 35 |
+| fixup-tnl.exe | A | 89.0% → 89.0% | 92.2% → 92.2% | 33 of 39 → 37 of 39 |
+| fixup-tnl.exe | B | 62.0% → 66.3% | 67.1% → 71.4% | 27 of 39 → 32 of 39 |
+| fixup-tnl.exe | C | 59.6% → 64.1% | 65.6% → 69.6% | 22 of 35 → 29 of 35 |
+| image.dll | A | 82.5% → 82.5% | 88.0% → 88.0% | 33 of 38 → 36 of 38 |
+| image.dll | B | 42.1% → 49.4% | 46.4% → 51.3% | 24 of 38 → 28 of 38 |
+| image.dll | C | 36.4% → 45.7% | 41.3% → 46.2% | 17 of 29 → 22 of 29 |
+| image-tnl.dll | A | 82.5% → 82.5% | 88.0% → 88.0% | 33 of 38 → 36 of 38 |
+| image-tnl.dll | B | 42.1% → 49.4% | 46.4% → 51.3% | 24 of 38 → 28 of 38 |
+| image-tnl.dll | C | 36.4% → 45.7% | 41.3% → 46.2% | 17 of 29 → 22 of 29 |
+| fixup-arm64-tnl.exe | A | 100.0% → 100.0% | 100.0% → 100.0% | 41 of 43 → 43 of 43 |
+| fixup-arm64-tnl.exe | B | 32.7% → 37.2% | 33.8% → 39.4% | 12 of 43 → 17 of 43 |
+| fixup-arm64-tnl.exe | C | 23.7% → 27.1% | 24.8% → 29.0% | 9 of 35 → 13 of 35 |
+| image-arm64.dll | A | 100.0% → 100.0% | 100.0% → 100.0% | 34 of 37 → 37 of 37 |
+| image-arm64.dll | B | 9.9% → 10.1% | 10.3% → 10.6% | 2 of 37 → 2 of 37 |
+| image-arm64.dll | C | 8.3% → 8.3% | 6.6% → 6.6% | 3 of 28 → 3 of 28 |
+| image-arm64-tnl.dll | A | 100.0% → 100.0% | 100.0% → 100.0% | 34 of 37 → 37 of 37 |
+| image-arm64-tnl.dll | B | 9.9% → 10.1% | 10.3% → 10.6% | 2 of 37 → 2 of 37 |
+| image-arm64-tnl.dll | C | 8.3% → 8.3% | 6.6% → 6.6% | 3 of 28 → 3 of 28 |
+| thunk-arm64.exe | A | 100.0% → 100.0% | 100.0% → 100.0% | 2 of 2 → 2 of 2 |
+| thunk-arm64.exe | B | 0.0% → 0.0% | 0.0% → 0.0% | 0 of 2 → 0 of 2 |
+| thunk-arm64.exe | C | 0.0% → 0.0% | 0.0% → 0.0% | 0 of 2 → 0 of 2 |
+| fixup-x86.exe | A | 100.0% → 100.0% | 100.0% → 100.0% | 47 of 49 → 49 of 49 |
+| fixup-x86.exe | B | 71.1% → 92.0% | 76.3% → 91.4% | 39 of 48 → 44 of 48 |
+| fixup-x86.exe | C | 65.7% → 91.3% | 79.8% → 93.8% | 58 of 71 → 65 of 71 |
+| fixup-x86-tnl.exe | A | 100.0% → 100.0% | 100.0% → 100.0% | 47 of 49 → 49 of 49 |
+| fixup-x86-tnl.exe | B | 71.1% → 92.0% | 76.3% → 91.4% | 39 of 48 → 44 of 48 |
+| fixup-x86-tnl.exe | C | 65.7% → 91.3% | 79.8% → 93.8% | 58 of 71 → 65 of 71 |
+| fixup-x86-od.exe | A | 100.0% → 100.0% | 100.0% → 100.0% | 49 of 51 → 51 of 51 |
+| fixup-x86-od.exe | B | 73.9% → 91.4% | 78.4% → 90.0% | 38 of 49 → 44 of 49 |
+| fixup-x86-od.exe | C | 67.2% → 90.9% | 79.8% → 94.5% | 69 of 81 → 75 of 81 |
+| image-x86.dll | A | 100.0% → 100.0% | 100.0% → 100.0% | 37 of 39 → 39 of 39 |
+| image-x86.dll | B | 68.3% → 100.0% | 76.7% → 100.0% | 31 of 38 → 38 of 38 |
+| image-x86.dll | C | 64.8% → 87.2% | 84.6% → 95.4% | 44 of 53 → 50 of 53 |
+| image-x86-tnl.dll | A | 100.0% → 100.0% | 100.0% → 100.0% | 37 of 39 → 39 of 39 |
+| image-x86-tnl.dll | B | 68.3% → 100.0% | 76.7% → 100.0% | 31 of 38 → 38 of 38 |
+| image-x86-tnl.dll | C | 64.8% → 87.2% | 84.6% → 95.4% | 44 of 53 → 50 of 53 |
+
+**tools/shuffle's programs** (`tiers.py --arch x64,arm64,x86`, seeds 1
+and 2; each tier's mean over its programs and linkers):
+
+| machine | tier | shuffles | code bytes free (mean) | blocks free (mean) | reordered of the reorderable |
+|---|---|---|---|---|---|
+| arm64 | A | 24 | 99.7% → 99.7% | 99.7% → 99.7% | 10,370 of 10,876 (95.3%) → 10,828 of 10,876 (99.6%) |
+| arm64 | B | 36 | 19.9% → 28.5% | 19.5% → 28.7% | 3,282 of 16,314 (20.1%) → 5,052 of 16,314 (31.0%) |
+| arm64 | C | 36 | 12.8% → 18.1% | 12.6% → 18.2% | 1,815 of 14,022 (12.9%) → 2,700 of 14,022 (19.3%) |
+| x64 | A | 24 | 94.0% → 93.9% | 93.9% → 93.8% | 9,892 of 11,320 (87.4%) → 10,648 of 11,320 (94.1%) |
+| x64 | B | 36 | 41.0% → 69.9% | 42.6% → 69.9% | 9,261 of 16,842 (55.0%) → 13,428 of 16,980 (79.1%) |
+| x64 | C | 36 | 29.7% → 50.1% | 31.8% → 51.7% | 5,631 of 13,422 (42.0%) → 8,550 of 13,422 (63.7%) |
+| x86 | A | 24 | 98.3% → 98.3% | 99.4% → 99.4% | 11,254 of 12,244 (91.9%) → 12,148 of 12,244 (99.2%) |
+| x86 | B | 36 | 55.4% → 87.8% | 58.3% → 90.0% | 12,279 of 18,078 (67.9%) → 17,298 of 18,078 (95.7%) |
+| x86 | C | 36 | 44.8% → 78.7% | 50.7% → 84.0% | 11,103 of 18,012 (61.6%) → 16,314 of 18,012 (90.6%) |
+
+All 432 shuffles pass: seed 0 gives the image's bytes (144), `check`
+finds no difference (288), and every x64 and x86 program prints what it
+printed (192). (Without the line-number rule above, ARM64's tier B
+failed on every program here during this work: the CRT's `wcslen`
+block.)
+Over all three machines, tier B leaves 60.5% of code bytes free and
+tier C 48.4% (before: 37.8% and 28.9%); tier A 97.3%.
+
+**This PC's system directory** (read only, tier C, images up to 2 MB,
+seed 1; the same 20,661 files and 9,387 images before and after):
+
+| | Before | After |
+|---|---|---|
+| images shuffled (the rest refused or larger) | 4,283 | 4,283 |
+| images with a function moved | 795 | 806 |
+| `check` differences | 0 | 0 |
+| code bytes free | 26.9% (69.4 of 257.9 MB) | 35.8% (92.4 MB) |
+| blocks free | 33.0% | 43.0% |
+| reordered of the reorderable | 348,786 of 802,340 (43.5%) | 435,454 of 802,327 (54.3%) |
+| functions moved | 348,786 of 1,021,217 | 435,454 of 1,021,217 |
+| pieces of code pinned | 359,826 of 1,095,267 | 235,051 of 1,095,267 |
+
+Pinned, by reason (before → after): a word in data no reference
+accounts for 281,833 → 152,887; it didn't raise as code 46,199 →
+46,199; a reference that may name it isn't certain 13,720 → 13,720;
+an instruction's immediate or displacement 6,080 → 9,098; code falls
+through between it and its neighbour 6,320 → 6,350; an indirect jump
+whose targets aren't known 3,529 → 3,890; code kept as data names it
+2,035 → 2,797; no base relocations 110 → 110. Refused, the same in
+both: a dynamic value relocation table 4,720, `/clr` 354, XFG 14, a
+`.pdata` entry that names no function 15, one FIXUP field. The system's
+images are mostly MSVC's with no jump tables of LLVM's; what pins them
+most is still words in data, not broken down further here.
+
+### What still keeps code from moving
+
+- **Tier A** (99.7% of hexcavator.exe's bytes, 92.6–100% of the small
+  programs'): only functions with chained x64 unwind information, which
+  layer 3 keeps (it doesn't rewrite chains). Making it rewrite them is
+  the way to 100%.
+- **Tier B:** tables that would grow in pinned `.xdata` (5,116 of
+  hexcavator.exe's functions; TODO's *tables that grow*), indirect
+  jumps whose tables aren't found (525 pieces), the words that still
+  land where code is entered (336), and LLVM's funclets, which tier B
+  can't cut from their parents.
+- **Tier C:** exception handlers it can't name (5,024 functions: the
+  handler's kind from its code would let them move), the same jump
+  tables (505 pieces) and words (895).
+- **ARM64:** MSVC's jump tables, in code, aren't read, so their cases'
+  `ADRP`s are likely and pin whole pages (image-arm64.dll: one cause
+  pins 41 pieces).
+
 ## Decisions
 
 Decided (2026-12-12), all of them:

@@ -1460,9 +1460,10 @@ same but for the PDB's GUID, age, and name.
     import's `.debug$S` line's offset is back from 0x1000 past the
     image's end in link.exe's (0000:ffeed000 for a 0x112000-byte image;
     turbonop-link: ffeee000); the image is the same.
-  - x64 (ARM64 not measured): an object of `.gehcont$y` with no relocations
-    and `/GUARD:EHCONT`: link.exe's image has a `.reloc` section and a Rich
-    header that turbonop-link's lacks (the tables are the same).
+  - x64: a `/DLL /NOENTRY` with `/GUARD:EHCONT` whose object's `.gehcont$y`
+    lists a target in its kept `.text`: link.exe's image has no EH
+    continuation table (its `.reloc`'s empty block all the same),
+    turbonop-link's has one.
   - The map of a `/DEBUG` delay-loading program: link.exe's empty
     `.edata` group sits 2 bytes before the end of `.didat$7`'s room
     (0x...ea where turbonop-link has 0x...ec); the image is the same.

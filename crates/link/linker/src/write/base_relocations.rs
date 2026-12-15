@@ -7,6 +7,10 @@ use crate::layout::{ChunkKind, Target};
 use crate::resolve::{Def, FileKind};
 use turbonop_pe_image::relocation::base_relocation_type::{DIR64, HIGHLOW};
 
+/// A block of base relocations without any: page RVA 0, and the size of
+/// its header alone (8).
+const EMPTY_BLOCK: [u8; 8] = [0, 0, 0, 0, 8, 0, 0, 0];
+
 /// The `.reloc` section's contents for `sites` (sorted): a block per page.
 pub fn base_relocation_blocks(sites: &[(Rva, u16)]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -33,16 +37,19 @@ pub fn base_relocation_blocks(sites: &[(Rva, u16)]) -> Vec<u8> {
 }
 
 impl<'a> Image<'a> {
-    /// The `.reloc` section's contents (none: no section). With addresses
-    /// of absolute symbols alone, which need no base relocation, one block
-    /// without any, as link.exe's.
+    /// The `.reloc` section's contents (none: no section). Without any
+    /// base relocation, but with addresses of absolute symbols (which need
+    /// none) or an EH continuation table (`/GUARD:EHCONT`'s, not empty),
+    /// one block without any, as link.exe's (14.52, x64 and ARM64).
     pub fn base_relocations(&self) -> Vec<u8> {
         if self.r.config.fixed() {
             return Vec::new();
         }
         let sites = self.base_relocation_sites();
-        if sites.is_empty() && self.has_absolute_address() {
-            return [0u32.to_le_bytes(), 8u32.to_le_bytes()].concat();
+        if sites.is_empty()
+            && (!self.l.guard.eh_continuations.is_empty() || self.has_absolute_address())
+        {
+            return EMPTY_BLOCK.to_vec();
         }
         base_relocation_blocks(&sites)
     }

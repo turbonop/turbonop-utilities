@@ -12,7 +12,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, Hasher};
 
-use turbonop_codeview::types::{TypeIndex, TypeRecord};
+use turbonop_codeview::symbols::kind;
+use turbonop_codeview::types::{TypeIndex, TypeRecord, leaf};
 use turbonop_codeview::{Symbol, SymbolIter, SymbolRecord};
 use turbonop_pdb::Pdb;
 
@@ -50,7 +51,7 @@ fn hasher() -> turbonop_hash::Hash {
 /// An index as canonical text: a simple type's own number, else its
 /// record's hash.
 fn index_text(ti: u32, stream: Option<&Canonical>) -> String {
-    if ti < 0x1000 {
+    if ti < TypeIndex::FIRST_NON_SIMPLE {
         return format!("T{ti:#x}");
     }
     match stream.and_then(|s| s.get(ti)) {
@@ -113,7 +114,7 @@ fn canonicalize<'r>(
                 } else {
                     types.and_then(|t| t.get(ti))
                 };
-                match (ti < 0x1000, target) {
+                match (ti < TypeIndex::FIRST_NON_SIMPLE, target) {
                     (true, _) => {
                         h.write_u8(0);
                         h.write_u32(ti);
@@ -134,7 +135,7 @@ fn canonicalize<'r>(
         // an offset into the PDB's string table, whose layout is the
         // PDB's own: hashed as the string.
         let rest = record.data.get(at..).unwrap_or(&[]);
-        if record.kind == 0x1607 && rest.len() >= 4 {
+        if record.kind == leaf::LF_UDT_MOD_SRC_LINE && rest.len() >= 4 {
             let off = u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]);
             match names.and_then(|n| n.get(off)) {
                 Some(s) => h.write(s),
@@ -159,7 +160,7 @@ fn canonicalize<'r>(
         }
         let own = h.finish();
         c.hashes.push(own);
-        if equivalent && record.kind == 0x1001 && record.data.len() >= 6 {
+        if equivalent && record.kind == leaf::LF_MODIFIER && record.data.len() >= 6 {
             let d = record.data;
             let ti = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
             let flags = u16::from_le_bytes([d[4], d[5]]);
@@ -169,7 +170,7 @@ fn canonicalize<'r>(
             };
             modifiers.insert(index, (flags, under));
             let mut h = hasher();
-            h.write_u16(0x1001);
+            h.write_u16(leaf::LF_MODIFIER);
             h.write_u16(flags);
             h.write_u64(under);
             c.as_ref.push(h.finish());
@@ -188,8 +189,8 @@ fn canonicalize<'r>(
                         // (Its family: a class, structure and interface are
                         // one; a union; an enum.)
                         h.write_u8(match record.kind {
-                            0x1506 | 0x160A => 1,
-                            0x1507 => 2,
+                            leaf::LF_UNION | leaf::LF_UNION2 => 1,
+                            leaf::LF_ENUM => 2,
                             _ => 0,
                         });
                         h.write(name);
@@ -199,7 +200,7 @@ fn canonicalize<'r>(
                 None => own,
             });
         }
-        let name = if record.kind == 0x1607 && record.data.len() >= 14 {
+        let name = if record.kind == leaf::LF_UDT_MOD_SRC_LINE && record.data.len() >= 14 {
             // (udt, file, line, module)
             let u32_at = |o: usize| {
                 u32::from_le_bytes([
@@ -404,7 +405,7 @@ fn other_symbol(
     let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
     match kind {
         // S_CALLEES, S_CALLERS, S_INLINEES
-        0x115A | 0x115B | 0x1168 => {
+        kind::S_CALLEES | kind::S_CALLERS | kind::S_INLINEES => {
             let n = u32_at(0).unwrap_or(0) as usize;
             let list: Vec<String> = (0..n.min(data.len() / 4))
                 .filter_map(|i| u32_at(4 + 4 * i))
@@ -414,7 +415,7 @@ fn other_symbol(
         }
         // S_HEAPALLOCSITE (offset, section, length, type); S_CALLSITEINFO
         // (offset, section, padding, type)
-        0x115E | 0x1139 if data.len() >= 12 => format!(
+        kind::S_HEAPALLOCSITE | kind::S_CALLSITEINFO if data.len() >= 12 => format!(
             "{name} at {}:{:#x} {} type={}",
             u16::from_le_bytes([data[4], data[5]]),
             u32_at(0).unwrap_or(0),
@@ -423,7 +424,7 @@ fn other_symbol(
         ),
         // S_STATICLOCAL (the static's offset, its function's, the static's
         // section, the function's)
-        0x1176 if data.len() >= 12 => format!(
+        kind::S_STATICLOCAL if data.len() >= 12 => format!(
             "{name} at {}:{:#x} function at {}:{:#x}{}",
             u16::from_le_bytes([data[8], data[9]]),
             u32_at(0).unwrap_or(0),
@@ -433,10 +434,14 @@ fn other_symbol(
         ),
         // The S_DEFRANGE kinds: what precedes the range (its length by
         // kind), the range (offset, section, length), and its gaps.
-        0x113F..=0x1143 | 0x1145 => {
+        kind::S_DEFRANGE..=kind::S_DEFRANGE_SUBFIELD_REGISTER | kind::S_DEFRANGE_REGISTER_REL => {
             let before = match kind {
-                0x113F | 0x1141 | 0x1142 => 4,
-                0x1140 | 0x1143 | 0x1145 => 8,
+                kind::S_DEFRANGE
+                | kind::S_DEFRANGE_REGISTER
+                | kind::S_DEFRANGE_FRAMEPOINTER_REL => 4,
+                kind::S_DEFRANGE_SUBFIELD
+                | kind::S_DEFRANGE_SUBFIELD_REGISTER
+                | kind::S_DEFRANGE_REGISTER_REL => 8,
                 _ => 0,
             };
             match data.get(before..before + 8) {
@@ -454,7 +459,7 @@ fn other_symbol(
         // S_FILESTATIC (type, module's file name offset, flags, name)
         // S_FILESTATIC: type, the module file name's offset in the
         // string table (which each link lays out its own way), flags, name.
-        0x1153 if data.len() >= 10 => format!(
+        kind::S_FILESTATIC if data.len() >= 10 => format!(
             "{name} type={} file={} flags={} {}",
             u32_at(0).map_or_else(String::new, |t| index_text(t, types)),
             u32_at(4).and_then(|o| names?.get(o)).map_or_else(
@@ -1096,7 +1101,11 @@ fn module_text(s: &Side<'_>, index: usize) -> ModuleText {
                     procedures.push((extent, String::from_utf8_lossy(name).into_owned()));
                 }
                 // S_THUNK32, S_BLOCK32, S_SEPCODE: within the procedure.
-                _ if matches!(rec.kind, 0x1102 | 0x1103 | 0x1132) => {
+                _ if matches!(
+                    rec.kind,
+                    kind::S_THUNK32 | kind::S_BLOCK32 | kind::S_SEPCODE
+                ) =>
+                {
                     scopes.push(scopes.last().copied().flatten());
                 }
                 // S_END

@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use turbonop_codeview::TypeIndex;
+use turbonop_codeview::lines::subsection;
 use turbonop_codeview::symbols::{Symbol, kind};
 use turbonop_codeview::types::{Field, TypeFormatter, leaf};
 use turbonop_pdb::{Pdb, info::format_guid};
@@ -399,13 +400,13 @@ fn sizes(out: &mut dyn Write, pdb: &Pdb<'_>, dbi: &turbonop_pdb::DbiStream<'_>) 
         let mut sub = 0;
         for (kind, body) in stream.subsections() {
             let name = match kind {
-                0xF2 => "lines",
-                0xF3 => "string table",
-                0xF4 => "file checksums",
-                0xF5 => "frame data",
-                0xF6 => "inlinee lines",
-                0xF7 => "cross-scope imports",
-                0xF8 => "cross-scope exports",
+                subsection::DEBUG_S_LINES => "lines",
+                subsection::DEBUG_S_STRINGTABLE => "string table",
+                subsection::DEBUG_S_FILECHKSMS => "file checksums",
+                subsection::DEBUG_S_FRAMEDATA => "frame data",
+                subsection::DEBUG_S_INLINEELINES => "inlinee lines",
+                subsection::DEBUG_S_CROSSSCOPEIMPORTS => "cross-scope imports",
+                subsection::DEBUG_S_CROSSSCOPEEXPORTS => "cross-scope exports",
                 _ => "other C13",
             };
             let bytes = 8 + body.len().next_multiple_of(4) as u64;

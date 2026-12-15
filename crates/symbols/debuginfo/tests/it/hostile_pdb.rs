@@ -5,18 +5,12 @@
 
 use std::time::{Duration, Instant};
 
+use turbonop_codeview::types::leaf::{
+    LF_ARGLIST, LF_ARRAY, LF_ENUM, LF_FIELDLIST, LF_MEMBER, LF_MODIFIER, LF_POINTER, LF_PROCEDURE,
+    LF_STRUCTURE,
+};
 use turbonop_debuginfo::value::{self, Limits};
 use turbonop_debuginfo::{DebugInfo, TypeRef};
-
-const LF_MODIFIER: u16 = 0x1001;
-const LF_POINTER: u16 = 0x1002;
-const LF_PROCEDURE: u16 = 0x1008;
-const LF_ARGLIST: u16 = 0x1201;
-const LF_FIELDLIST: u16 = 0x1203;
-const LF_ARRAY: u16 = 0x1503;
-const LF_STRUCTURE: u16 = 0x1505;
-const LF_ENUM: u16 = 0x1507;
-const LF_MEMBER: u16 = 0x150D;
 
 fn u32s(values: &[u32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_le_bytes()).collect()

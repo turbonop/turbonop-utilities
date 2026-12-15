@@ -13,17 +13,15 @@
 //! signature match, whose `LF_ENDPRECOMP` signature matches too, and whose
 //! records before `LF_ENDPRECOMP` number what the user's `LF_PRECOMP` says.
 
+use turbonop_codeview::c13::CV_SIGNATURE_C13;
+use turbonop_codeview::lines::subsection::DEBUG_S_SYMBOLS;
+use turbonop_codeview::symbols::kind::S_OBJNAME;
+use turbonop_codeview::types::leaf::{LF_ENDPRECOMP, LF_PRECOMP};
 use turbonop_coff_object::{File, Object};
 use turbonop_core::{u16_le_at, u32_le_at};
 
 /// The file names turbonop-lib gives its precompiled-types members.
 const PREFIX: &[u8] = b"turbonop-lib-types-";
-
-const CV_SIGNATURE_C13: u32 = 4;
-const DEBUG_S_SYMBOLS: u32 = 0xF1;
-const S_OBJNAME: u16 = 0x1101;
-const LF_PRECOMP: u16 = 0x1509;
-const LF_ENDPRECOMP: u16 = 0x0014;
 
 /// A user's `LF_PRECOMP`.
 #[derive(Clone, Debug, PartialEq, Eq)]

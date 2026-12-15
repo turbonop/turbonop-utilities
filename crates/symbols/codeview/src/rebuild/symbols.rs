@@ -124,6 +124,20 @@ const BLOCK_LEN: usize = 8;
 const BLOCK_OFFSET: usize = 12;
 const BLOCK_SECTION: usize = 16;
 
+/// An inline site's (`S_INLINESITE`, `S_INLINESITE2`) inlinee, and where
+/// each kind's annotations start.
+const INLINE_SITE_INLINEE: usize = 8;
+const INLINE_SITE_ANNOTATIONS: usize = 12;
+const INLINE_SITE2_ANNOTATIONS: usize = 16;
+
+/// A `CV_LVAR_ADDR_RANGE`'s fields, from its start: its section, its
+/// length (2 bytes), and its size (gaps follow it).
+const RANGE_SECTION: usize = 4;
+const RANGE_LENGTH: usize = 6;
+const RANGE_SIZE: usize = 8;
+/// A gap's size (`CV_LVAR_GAP`).
+const GAP_SIZE: usize = 4;
+
 /// Where a def-range's `CV_LVAR_ADDR_RANGE` starts (after its kind's own
 /// fields), for the kinds whose range is followed by gaps.
 fn def_range_header(kind: u16) -> Option<usize> {
@@ -271,8 +285,13 @@ impl<C: FunctionContext> Function<'_, C> {
         let map = self.map;
         match r.kind {
             S_INLINESITE | S_INLINESITE2 => {
-                let at = if r.kind == S_INLINESITE { 12 } else { 16 };
-                let (Some(annotations), Some(inlinee)) = (r.data.get(at..), u32_at(r.data, 8))
+                let at = if r.kind == S_INLINESITE {
+                    INLINE_SITE_ANNOTATIONS
+                } else {
+                    INLINE_SITE2_ANNOTATIONS
+                };
+                let (Some(annotations), Some(inlinee)) =
+                    (r.data.get(at..), u32_at(r.data, INLINE_SITE_INLINEE))
                 else {
                     return Err(malformed);
                 };
@@ -331,22 +350,22 @@ impl<C: FunctionContext> Function<'_, C> {
                 Ok(Outcome::Bodies(vec![body], widening))
             }
             k if def_range_header(k).is_some() => {
-                let h = def_range_header(k).unwrap_or_default();
+                let header = def_range_header(k).unwrap_or_default();
                 let field = Field::Address {
-                    offset: h as u32,
-                    section: h as u32 + 4,
+                    offset: header as u32,
+                    section: (header + RANGE_SECTION) as u32,
                 };
                 if !self.context.in_code(i, field) {
                     return Ok(Outcome::Keep);
                 }
                 let (Some(offset), Some(len), Some(gaps)) = (
-                    u32_at(r.data, h),
-                    u16_at(r.data, h + 6),
-                    r.data.get(h + 8..),
+                    u32_at(r.data, header),
+                    u16_at(r.data, header + RANGE_LENGTH),
+                    r.data.get(header + RANGE_SIZE..),
                 ) else {
                     return Err(malformed);
                 };
-                if !gaps.len().is_multiple_of(4) {
+                if !gaps.len().is_multiple_of(GAP_SIZE) {
                     return Err(malformed);
                 }
                 let start = self.relative(offset, u32::from(len), i, r.kind)?;
@@ -356,10 +375,10 @@ impl<C: FunctionContext> Function<'_, C> {
                     return Ok(Outcome::Keep);
                 }
                 let mut bodies = Vec::new();
-                for range in def_range_records(&new, h) {
-                    let mut body = r.data[..h + 8].to_vec();
-                    set_u32(&mut body, h, self.value(range.start, i, r.kind)?);
-                    set_u16(&mut body, h + 6, range.len as u16);
+                for range in def_range_records(&new, header) {
+                    let mut body = r.data[..header + RANGE_SIZE].to_vec();
+                    set_u32(&mut body, header, self.value(range.start, i, r.kind)?);
+                    set_u16(&mut body, header + RANGE_LENGTH, range.len as u16);
                     for (at, n) in range.gaps {
                         body.extend_from_slice(&(at as u16).to_le_bytes());
                         body.extend_from_slice(&(n as u16).to_le_bytes());
@@ -494,16 +513,20 @@ fn rebuild_annotations(
 }
 
 /// A def-range's code: `len` bytes from `start` but its gaps (each an
-/// offset from `start` and a length).
+/// offset from `start` and a length). `start + len` is in the function, but
+/// a gap may reach past 2^32: it is clamped there, past the code's end.
 fn def_range_code(start: u32, len: u32, gaps: &[u8]) -> Vec<(u32, u32)> {
     let end = start + len;
     let mut holes: Vec<(u32, u32)> = gaps
-        .as_chunks::<4>()
+        .as_chunks::<GAP_SIZE>()
         .0
         .iter()
         .map(|g| {
-            let at = start + u32::from(u16::from_le_bytes([g[0], g[1]]));
-            (at, at + u32::from(u16::from_le_bytes([g[2], g[3]])))
+            let at = start.saturating_add(u32::from(u16::from_le_bytes([g[0], g[1]])));
+            (
+                at,
+                at.saturating_add(u32::from(u16::from_le_bytes([g[2], g[3]]))),
+            )
         })
         .collect();
     holes = normalized(holes);
@@ -538,9 +561,10 @@ struct DefRange {
 /// range in pieces of [`MAX_DEF_RANGE`]. `header` is the bytes of the
 /// kind's own fields.
 fn def_range_records(code: &[(u32, u32)], header: usize) -> Vec<DefRange> {
-    // The record's length field counts its kind (2), the fields, the range
-    // (8), and 4 bytes a gap.
-    let max_gaps = (crate::write::MAX_RECORD_LEN - 2 - header - 8) / 4;
+    // The record's length field counts its kind, the fields, the range,
+    // and each gap (`CV_LVAR_GAP`: its offset and length, 2 bytes each).
+    let max_gaps =
+        (crate::write::MAX_RECORD_LEN - size_of::<u16>() - header - RANGE_SIZE) / GAP_SIZE;
     let mut out = Vec::new();
     let mut i = 0;
     while let Some(&(begin, first_end)) = code.get(i) {

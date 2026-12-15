@@ -6,6 +6,7 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use turbonop_codeview::TypeIndex;
+use turbonop_codeview::lines::checksum_kind;
 use turbonop_codeview::types::{TypeFormatter, TypeRecord, TypeSource, leaf};
 use turbonop_coff_object::{
     ltcg, ltcg::DirectiveKind, ltcg::LtcgObject, ltcg::Storage, ltcg::SymbolKind,
@@ -322,9 +323,9 @@ fn dump_object(
             writeln!(out, "  Source files ({})", g.source_files.len())?;
             for f in &g.source_files {
                 let kind = match f.checksum_kind {
-                    1 => "MD5",
-                    2 => "SHA-1",
-                    3 => "SHA-256",
+                    checksum_kind::CHKSUM_TYPE_MD5 => "MD5",
+                    checksum_kind::CHKSUM_TYPE_SHA1 => "SHA-1",
+                    checksum_kind::CHKSUM_TYPE_SHA_256 => "SHA-256",
                     _ => "checksum",
                 };
                 let hex: String = f.checksum.iter().map(|b| format!("{b:02x}")).collect();

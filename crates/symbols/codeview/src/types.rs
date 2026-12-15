@@ -11,6 +11,8 @@ impl TypeIndex {
     /// are simple types (see [`simple`]).
     pub const FIRST_NON_SIMPLE: u32 = 0x1000;
 
+    /// Whether it is a simple (built-in) type, below
+    /// [`FIRST_NON_SIMPLE`](Self::FIRST_NON_SIMPLE).
     #[inline]
     pub fn is_simple(self) -> bool {
         self.0 < Self::FIRST_NON_SIMPLE
@@ -164,6 +166,17 @@ pub mod field_attr {
     pub const CV_MTINTRO: u16 = 0x04;
     pub const CV_MTPUREVIRT: u16 = 0x05;
     pub const CV_MTPUREINTRO: u16 = 0x06;
+
+    /// Whether a method's attributes' property (`mprop`) introduces a
+    /// virtual function (`CV_MTintro`, `CV_MTpureintro`): then its record
+    /// holds its offset in the vtable.
+    #[inline]
+    pub fn introduces_virtual(attributes: u16) -> bool {
+        matches!(
+            (attributes >> MPROP_SHIFT) & MPROP_MASK,
+            CV_MTINTRO | CV_MTPUREINTRO
+        )
+    }
 }
 
 /// Leaf kinds.
@@ -209,32 +222,6 @@ pub mod leaf {
     pub const LF_UNION2: u16 = 0x160A;
     pub const LF_INTERFACE2: u16 = 0x160B;
 
-    /// Classes, structures, and interfaces (in either form).
-    pub fn is_class(kind: u16) -> bool {
-        matches!(
-            kind,
-            LF_CLASS | LF_STRUCTURE | LF_INTERFACE | LF_CLASS2 | LF_STRUCTURE2 | LF_INTERFACE2
-        )
-    }
-
-    /// Unions (in either form).
-    pub fn is_union(kind: u16) -> bool {
-        matches!(kind, LF_UNION | LF_UNION2)
-    }
-
-    /// Records a forward reference and its definition can both be: the
-    /// same family, whichever form each uses (`LF_CLASS` and `LF_CLASS2`).
-    pub fn same_udt_family(a: u16, b: u16) -> bool {
-        let family = |k: u16| match k {
-            LF_CLASS | LF_CLASS2 => 1,
-            LF_STRUCTURE | LF_STRUCTURE2 => 2,
-            LF_INTERFACE | LF_INTERFACE2 => 3,
-            LF_UNION | LF_UNION2 => 4,
-            LF_ENUM => 5,
-            _ => 0,
-        };
-        family(a) != 0 && family(a) == family(b)
-    }
     pub const LF_VFTABLE: u16 = 0x151D;
     pub const LF_FUNC_ID: u16 = 0x1601;
     pub const LF_MFUNC_ID: u16 = 0x1602;
@@ -261,6 +248,111 @@ pub mod leaf {
     pub const LF_UOCTWORD: u16 = 0x8018;
     pub const LF_UTF8STRING: u16 = 0x801B;
     pub const LF_REAL16: u16 = 0x801C;
+
+    /// Padding bytes between members, and after a record: `LF_PADn` says
+    /// to skip `n` bytes, itself included.
+    pub const LF_PAD1: u8 = 0xF1;
+    pub const LF_PAD2: u8 = 0xF2;
+    pub const LF_PAD3: u8 = 0xF3;
+
+    // Kinds compilers no longer write, or write rarely, whose layouts
+    // `type_refs` knows.
+    pub const LF_COBOL1: u16 = 0x000C;
+    pub const LF_NULL: u16 = 0x000F;
+    pub const LF_NOTTRAN: u16 = 0x0010;
+    pub const LF_TYPESERVER_ST: u16 = 0x0016;
+    pub const LF_REFSYM: u16 = 0x020C;
+    pub const LF_ARRAY_ST: u16 = 0x1003;
+    pub const LF_CLASS_ST: u16 = 0x1004;
+    pub const LF_STRUCTURE_ST: u16 = 0x1005;
+    pub const LF_UNION_ST: u16 = 0x1006;
+    pub const LF_ENUM_ST: u16 = 0x1007;
+    pub const LF_COBOL0: u16 = 0x100A;
+    pub const LF_BARRAY: u16 = 0x100B;
+    pub const LF_DIMARRAY_ST: u16 = 0x100C;
+    pub const LF_VFTPATH: u16 = 0x100D;
+    pub const LF_PRECOMP_ST: u16 = 0x100E;
+    pub const LF_OEM: u16 = 0x100F;
+    pub const LF_ALIAS_ST: u16 = 0x1010;
+    pub const LF_OEM2: u16 = 0x1011;
+    pub const LF_SKIP: u16 = 0x1200;
+    pub const LF_DEFARG_ST: u16 = 0x1202;
+    pub const LF_DERIVED: u16 = 0x1204;
+    pub const LF_DIMCONU: u16 = 0x1207;
+    pub const LF_DIMCONLU: u16 = 0x1208;
+    pub const LF_DIMVARU: u16 = 0x1209;
+    pub const LF_DIMVARLU: u16 = 0x120A;
+    pub const LF_DIMARRAY: u16 = 0x1508;
+    pub const LF_ALIAS: u16 = 0x150A;
+    pub const LF_DEFARG: u16 = 0x150B;
+    pub const LF_STRIDED_ARRAY: u16 = 0x1516;
+    pub const LF_HLSL: u16 = 0x1517;
+    pub const LF_MODIFIER_EX: u16 = 0x1518;
+    pub const LF_VECTOR: u16 = 0x151B;
+    pub const LF_MATRIX: u16 = 0x151C;
+
+    // Field-list members besides those above.
+    pub const LF_FRIENDCLS: u16 = 0x140A;
+    pub const LF_VFUNCOFF: u16 = 0x140C;
+    pub const LF_FRIENDFCN: u16 = 0x150C;
+    pub const LF_NESTTYPEEX: u16 = 0x1512;
+    pub const LF_MEMBERMODIFY: u16 = 0x1513;
+    pub const LF_MANAGED: u16 = 0x1514;
+    // The same members with length-prefixed names (`*_ST`).
+    pub const LF_ENUMERATE_ST: u16 = 0x0403;
+    pub const LF_FRIENDFCN_ST: u16 = 0x1403;
+    pub const LF_MEMBER_ST: u16 = 0x1405;
+    pub const LF_STMEMBER_ST: u16 = 0x1406;
+    pub const LF_METHOD_ST: u16 = 0x1407;
+    pub const LF_NESTTYPE_ST: u16 = 0x1408;
+    pub const LF_ONEMETHOD_ST: u16 = 0x140B;
+    pub const LF_NESTTYPEEX_ST: u16 = 0x140D;
+    pub const LF_MEMBERMODIFY_ST: u16 = 0x140E;
+    pub const LF_MANAGED_ST: u16 = 0x140F;
+
+    // The first and last of runs of kinds from before 32-bit type indices
+    // (`*_16t`), whose indices are 16 bits wide.
+    pub const LF_MODIFIER_16T: u16 = 0x0001;
+    pub const LF_MFUNCTION_16T: u16 = 0x0009;
+    pub const LF_COBOL0_16T: u16 = 0x000B;
+    pub const LF_BARRAY_16T: u16 = 0x000D;
+    pub const LF_DIMARRAY_16T: u16 = 0x0011;
+    pub const LF_PRECOMP_16T: u16 = 0x0013;
+    pub const LF_OEM_16T: u16 = 0x0015;
+    pub const LF_SKIP_16T: u16 = 0x0200;
+    pub const LF_DIMVARLU_16T: u16 = 0x020B;
+    // And of field-list members.
+    pub const LF_BCLASS_16T: u16 = 0x0400;
+    pub const LF_IVBCLASS_16T: u16 = 0x0402;
+    pub const LF_FRIENDFCN_16T: u16 = 0x0404;
+    pub const LF_VFUNCOFF_16T: u16 = 0x040D;
+
+    /// Classes, structures, and interfaces (in either form).
+    pub fn is_class(kind: u16) -> bool {
+        matches!(
+            kind,
+            LF_CLASS | LF_STRUCTURE | LF_INTERFACE | LF_CLASS2 | LF_STRUCTURE2 | LF_INTERFACE2
+        )
+    }
+
+    /// Unions (in either form).
+    pub fn is_union(kind: u16) -> bool {
+        matches!(kind, LF_UNION | LF_UNION2)
+    }
+
+    /// Records a forward reference and its definition can both be: the
+    /// same family, whichever form each uses (`LF_CLASS` and `LF_CLASS2`).
+    pub fn same_udt_family(a: u16, b: u16) -> bool {
+        let family = |k: u16| match k {
+            LF_CLASS | LF_CLASS2 => 1,
+            LF_STRUCTURE | LF_STRUCTURE2 => 2,
+            LF_INTERFACE | LF_INTERFACE2 => 3,
+            LF_UNION | LF_UNION2 => 4,
+            LF_ENUM => 5,
+            _ => 0,
+        };
+        family(a) != 0 && family(a) == family(b)
+    }
 
     /// A short name for a leaf kind.
     pub fn name(kind: u16) -> &'static str {
@@ -320,21 +412,29 @@ pub mod prop {
 /// A type or id record: its kind and the bytes after the kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TypeRecord<'a> {
+    /// Its kind (`LF_*`).
     pub kind: u16,
+    /// Its body: the bytes after its kind.
     pub data: &'a [u8],
 }
 
 /// A numeric leaf value.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Numeric {
+    /// A signed integer (`LF_CHAR`, `LF_SHORT`, `LF_LONG`, `LF_QUADWORD`).
     Signed(i64),
+    /// An unsigned integer: the leaf itself, or `LF_USHORT`, `LF_ULONG`,
+    /// `LF_UQUADWORD`.
     Unsigned(u64),
+    /// A floating-point value (`LF_REAL32`, `LF_REAL64`).
     Float(f64),
     /// A value kind we do not decode (shown as raw).
     Other(u16),
 }
 
 impl Numeric {
+    /// The value as an unsigned integer: a signed one's bits, a float's
+    /// integer part (saturated), 0 for one not decoded.
     pub fn as_u64(self) -> u64 {
         match self {
             Numeric::Signed(v) => v as u64,
@@ -408,34 +508,45 @@ pub fn read_numeric(r: &mut Reader<'_>) -> Result<Numeric> {
 /// A class, structure, interface, union, or enum.
 #[derive(Clone, Copy, Debug)]
 pub struct Udt<'a> {
+    /// Its record's kind.
     pub kind: u16,
+    /// How many members its field list has.
     pub count: u16,
+    /// Its properties ([`prop`]; the 32-bit field's low 16 bits).
     pub properties: u16,
+    /// Its members (`LF_FIELDLIST`).
     pub field_list: TypeIndex,
+    /// The classes derived from it (`LF_DERIVED`), if listed.
     pub derived: TypeIndex,
+    /// Its virtual function table's shape (`LF_VTSHAPE`).
     pub vshape: TypeIndex,
     /// For enums: the underlying type.
     pub underlying: TypeIndex,
+    /// Its size in bytes (0 for enums).
     pub size: u64,
+    /// Its name.
     pub name: &'a [u8],
+    /// Its unique (decorated) name, if it has one.
     pub unique_name: Option<&'a [u8]>,
 }
 
 impl Udt<'_> {
+    /// Whether it is a forward reference, not a definition.
     pub fn is_forward_ref(&self) -> bool {
         self.properties & prop::FWDREF != 0
     }
 }
 
-fn ti(r: &mut Reader<'_>) -> Result<TypeIndex> {
-    r.u32_le().map(TypeIndex)
-}
+/// The bytes of a GUID.
+const GUID_SIZE: usize = 16;
 
 /// The PDB an `LF_TYPESERVER2` record names (a `/Zi` object's
 /// `.debug$T`): its GUID, its age, and its path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TypeServer<'a> {
-    pub guid: [u8; 16],
+    /// The PDB's GUID.
+    pub guid: [u8; GUID_SIZE],
+    /// The PDB's age.
     pub age: u32,
     /// The path, up to its NUL.
     pub name: &'a [u8],
@@ -449,9 +560,10 @@ impl<'a> TypeRecord<'a> {
         if self.kind != leaf::LF_TYPESERVER2 {
             return None;
         }
-        let guid = self.data.get(..16)?.try_into().ok()?;
-        let age = u32::from_le_bytes(self.data.get(16..20)?.try_into().ok()?);
-        let rest = &self.data[20..];
+        let mut r = self.reader();
+        let guid = r.bytes(GUID_SIZE).ok()?.try_into().ok()?;
+        let age = r.u32_le().ok()?;
+        let rest = r.remaining();
         let name = &rest[..rest.iter().position(|&b| b == 0).unwrap_or(rest.len())];
         Some(TypeServer { guid, age, name })
     }
@@ -471,9 +583,11 @@ impl<'a> TypeRecord<'a> {
         Reader::new(self.data)
     }
 
+    /// The class, structure, interface, union, or enum the record is, if
+    /// it is one and reads.
     pub fn udt(&self) -> Option<Udt<'a>> {
         let mut r = self.reader();
-        let mut u = Udt {
+        let mut udt = Udt {
             kind: self.kind,
             count: 0,
             properties: 0,
@@ -487,54 +601,54 @@ impl<'a> TypeRecord<'a> {
         };
         match self.kind {
             leaf::LF_CLASS | leaf::LF_STRUCTURE | leaf::LF_INTERFACE => {
-                u.count = r.u16_le().ok()?;
-                u.properties = r.u16_le().ok()?;
-                u.field_list = ti(&mut r).ok()?;
-                u.derived = ti(&mut r).ok()?;
-                u.vshape = ti(&mut r).ok()?;
-                u.size = read_numeric(&mut r).ok()?.as_u64();
+                udt.count = r.u16_le().ok()?;
+                udt.properties = r.u16_le().ok()?;
+                udt.field_list = read_type_index(&mut r).ok()?;
+                udt.derived = read_type_index(&mut r).ok()?;
+                udt.vshape = read_type_index(&mut r).ok()?;
+                udt.size = read_numeric(&mut r).ok()?.as_u64();
             }
             leaf::LF_UNION => {
-                u.count = r.u16_le().ok()?;
-                u.properties = r.u16_le().ok()?;
-                u.field_list = ti(&mut r).ok()?;
-                u.size = read_numeric(&mut r).ok()?.as_u64();
+                udt.count = r.u16_le().ok()?;
+                udt.properties = r.u16_le().ok()?;
+                udt.field_list = read_type_index(&mut r).ok()?;
+                udt.size = read_numeric(&mut r).ok()?.as_u64();
             }
             // The 32-bit property field's flags that matter here are all
             // in its low 16 bits.
             leaf::LF_CLASS2 | leaf::LF_STRUCTURE2 | leaf::LF_INTERFACE2 => {
-                u.properties = r.u32_le().ok()? as u16;
-                u.field_list = ti(&mut r).ok()?;
-                u.derived = ti(&mut r).ok()?;
-                u.vshape = ti(&mut r).ok()?;
-                u.count = r.u16_le().ok()?;
-                u.size = read_numeric(&mut r).ok()?.as_u64();
+                udt.properties = r.u32_le().ok()? as u16;
+                udt.field_list = read_type_index(&mut r).ok()?;
+                udt.derived = read_type_index(&mut r).ok()?;
+                udt.vshape = read_type_index(&mut r).ok()?;
+                udt.count = r.u16_le().ok()?;
+                udt.size = read_numeric(&mut r).ok()?.as_u64();
             }
             leaf::LF_UNION2 => {
-                u.properties = r.u32_le().ok()? as u16;
-                u.field_list = ti(&mut r).ok()?;
-                u.count = r.u16_le().ok()?;
-                u.size = read_numeric(&mut r).ok()?.as_u64();
+                udt.properties = r.u32_le().ok()? as u16;
+                udt.field_list = read_type_index(&mut r).ok()?;
+                udt.count = r.u16_le().ok()?;
+                udt.size = read_numeric(&mut r).ok()?.as_u64();
             }
             leaf::LF_ENUM => {
-                u.count = r.u16_le().ok()?;
-                u.properties = r.u16_le().ok()?;
-                u.underlying = ti(&mut r).ok()?;
-                u.field_list = ti(&mut r).ok()?;
+                udt.count = r.u16_le().ok()?;
+                udt.properties = r.u16_le().ok()?;
+                udt.underlying = read_type_index(&mut r).ok()?;
+                udt.field_list = read_type_index(&mut r).ok()?;
             }
             _ => return None,
         }
-        u.name = r.cstr().ok()?;
-        if u.properties & prop::HAS_UNIQUE_NAME != 0 {
-            u.unique_name = r.cstr().ok();
+        udt.name = r.cstr().ok()?;
+        if udt.properties & prop::HAS_UNIQUE_NAME != 0 {
+            udt.unique_name = r.cstr().ok();
         }
-        Some(u)
+        Some(udt)
     }
 
     /// The name of a record that has one (UDTs, ids, labels).
     pub fn name(&self) -> Option<&'a [u8]> {
-        if let Some(u) = self.udt() {
-            return Some(u.name);
+        if let Some(udt) = self.udt() {
+            return Some(udt.name);
         }
         let mut r = self.reader();
         match self.kind {
@@ -565,9 +679,11 @@ impl<'a> TypeRecord<'a> {
             return out;
         }
         let mut r = self.reader();
-        while let (Ok(attributes), Ok(_pad), Ok(ty)) = (r.u16_le(), r.u16_le(), ti(&mut r)) {
+        while let (Ok(attributes), Ok(_pad), Ok(ty)) =
+            (r.u16_le(), r.u16_le(), read_type_index(&mut r))
+        {
             out.push((attributes, ty));
-            if introduces_vtable_slot(attributes) && r.u32_le().is_err() {
+            if field_attr::introduces_virtual(attributes) && r.u32_le().is_err() {
                 break;
             }
         }
@@ -589,11 +705,14 @@ impl<'a> TypeRecord<'a> {
 /// A member of a field list.
 #[derive(Clone, Copy, Debug)]
 pub enum Field<'a> {
+    /// LF_BCLASS, LF_BINTERFACE: a base class at an offset.
     BaseClass {
         attributes: u16,
         ty: TypeIndex,
         offset: u64,
     },
+    /// LF_VBCLASS, LF_IVBCLASS: a virtual base class (indirect: inherited
+    /// through another), found through the vbtable.
     VirtualBaseClass {
         indirect: bool,
         attributes: u16,
@@ -602,61 +721,51 @@ pub enum Field<'a> {
         vbptr_offset: u64,
         vbtable_index: u64,
     },
+    /// LF_MEMBER: a data member.
     Member {
         attributes: u16,
         ty: TypeIndex,
         offset: u64,
         name: &'a [u8],
     },
+    /// LF_STMEMBER: a static data member.
     StaticMember {
         attributes: u16,
         ty: TypeIndex,
         name: &'a [u8],
     },
+    /// LF_METHOD: an overloaded method's overloads (an LF_METHODLIST).
     Method {
         count: u16,
         method_list: TypeIndex,
         name: &'a [u8],
     },
+    /// LF_ONEMETHOD: a method that isn't overloaded.
     OneMethod {
         attributes: u16,
         ty: TypeIndex,
         vtable_offset: Option<u32>,
         name: &'a [u8],
     },
-    NestedType {
-        ty: TypeIndex,
-        name: &'a [u8],
-    },
+    /// LF_NESTTYPE: a type declared in the class.
+    NestedType { ty: TypeIndex, name: &'a [u8] },
+    /// LF_ENUMERATE: an enumerator.
     Enumerate {
         attributes: u16,
         value: Numeric,
         name: &'a [u8],
     },
-    VFuncTab {
-        ty: TypeIndex,
-    },
+    /// LF_VFUNCTAB: the virtual function table pointer.
+    VFuncTab { ty: TypeIndex },
     /// Continues in another field list.
-    Index {
-        ty: TypeIndex,
-    },
-    Unknown {
-        kind: u16,
-    },
+    Index { ty: TypeIndex },
+    /// A member kind not read here (the rest of the list is skipped).
+    Unknown { kind: u16 },
 }
 
+/// The members of a field list ([`TypeRecord::fields`]).
 pub struct FieldIter<'a> {
     r: Reader<'a>,
-}
-
-/// Whether a method's property (`mprop`) gives it a vtable offset: it
-/// introduces a virtual function.
-fn introduces_vtable_slot(attributes: u16) -> bool {
-    use field_attr::*;
-    matches!(
-        (attributes >> MPROP_SHIFT) & MPROP_MASK,
-        CV_MTINTRO | CV_MTPUREINTRO
-    )
 }
 
 impl<'a> Iterator for FieldIter<'a> {
@@ -677,7 +786,7 @@ impl<'a> Iterator for FieldIter<'a> {
         let field = match kind {
             leaf::LF_BCLASS | leaf::LF_BINTERFACE => {
                 let attributes = r.u16_le().ok()?;
-                let ty = ti(r).ok()?;
+                let ty = read_type_index(r).ok()?;
                 let offset = read_numeric(r).ok()?.as_u64();
                 Field::BaseClass {
                     attributes,
@@ -687,8 +796,8 @@ impl<'a> Iterator for FieldIter<'a> {
             }
             leaf::LF_VBCLASS | leaf::LF_IVBCLASS => {
                 let attributes = r.u16_le().ok()?;
-                let ty = ti(r).ok()?;
-                let vbptr = ti(r).ok()?;
+                let ty = read_type_index(r).ok()?;
+                let vbptr = read_type_index(r).ok()?;
                 let vbptr_offset = read_numeric(r).ok()?.as_u64();
                 let vbtable_index = read_numeric(r).ok()?.as_u64();
                 Field::VirtualBaseClass {
@@ -702,7 +811,7 @@ impl<'a> Iterator for FieldIter<'a> {
             }
             leaf::LF_MEMBER => {
                 let attributes = r.u16_le().ok()?;
-                let ty = ti(r).ok()?;
+                let ty = read_type_index(r).ok()?;
                 let offset = read_numeric(r).ok()?.as_u64();
                 Field::Member {
                     attributes,
@@ -713,7 +822,7 @@ impl<'a> Iterator for FieldIter<'a> {
             }
             leaf::LF_STMEMBER => {
                 let attributes = r.u16_le().ok()?;
-                let ty = ti(r).ok()?;
+                let ty = read_type_index(r).ok()?;
                 Field::StaticMember {
                     attributes,
                     ty,
@@ -722,7 +831,7 @@ impl<'a> Iterator for FieldIter<'a> {
             }
             leaf::LF_METHOD => {
                 let count = r.u16_le().ok()?;
-                let method_list = ti(r).ok()?;
+                let method_list = read_type_index(r).ok()?;
                 Field::Method {
                     count,
                     method_list,
@@ -731,8 +840,8 @@ impl<'a> Iterator for FieldIter<'a> {
             }
             leaf::LF_ONEMETHOD => {
                 let attributes = r.u16_le().ok()?;
-                let ty = ti(r).ok()?;
-                let vtable_offset = if introduces_vtable_slot(attributes) {
+                let ty = read_type_index(r).ok()?;
+                let vtable_offset = if field_attr::introduces_virtual(attributes) {
                     Some(r.u32_le().ok()?)
                 } else {
                     None
@@ -746,7 +855,7 @@ impl<'a> Iterator for FieldIter<'a> {
             }
             leaf::LF_NESTTYPE => {
                 let _pad0 = r.u16_le().ok()?;
-                let ty = ti(r).ok()?;
+                let ty = read_type_index(r).ok()?;
                 Field::NestedType {
                     ty,
                     name: r.cstr().ok()?,
@@ -763,11 +872,15 @@ impl<'a> Iterator for FieldIter<'a> {
             }
             leaf::LF_VFUNCTAB => {
                 let _pad0 = r.u16_le().ok()?;
-                Field::VFuncTab { ty: ti(r).ok()? }
+                Field::VFuncTab {
+                    ty: read_type_index(r).ok()?,
+                }
             }
             leaf::LF_INDEX => {
                 let _pad0 = r.u16_le().ok()?;
-                Field::Index { ty: ti(r).ok()? }
+                Field::Index {
+                    ty: read_type_index(r).ok()?,
+                }
             }
             _ => {
                 // Unknown field kinds have unknown sizes: stop.
@@ -825,7 +938,7 @@ pub fn simple_type_name(ti: TypeIndex) -> String {
         T_BOOL64 => "__bool64",
         T_CPLX32 => "_Complex float",
         T_CPLX64 => "_Complex double",
-        // cvinfo.h names 0x60 T_BIT; this reader has always printed it so.
+        // (cvinfo.h names 0x60 `T_BIT`.)
         T_BIT => "std::nullptr_t",
         _ => "<unknown simple type>",
     };
@@ -842,10 +955,12 @@ const MAX_DEPTH: u32 = 20;
 /// Formats type indexes as C++-style names, looking up records in a type
 /// stream.
 pub struct TypeFormatter<'t> {
+    /// Where the records come from.
     pub types: &'t dyn TypeSource,
 }
 
 impl TypeFormatter<'_> {
+    /// The C++-style name of type `ti`.
     pub fn name(&self, ti: TypeIndex) -> String {
         let mut out = String::new();
         self.write(ti, &mut out, 0);
@@ -871,88 +986,110 @@ impl TypeFormatter<'_> {
             out.push_str("...");
             return;
         }
-        let Some(rec) = self.types.record(ti) else {
+        let Some(record) = self.types.record(ti) else {
             out.push_str(&format!("<type {:#x}>", ti.0));
             return;
         };
-        let mut r = Reader::new(rec.data);
-        match rec.kind {
+        let mut r = Reader::new(record.data);
+        match record.kind {
             k if leaf::is_class(k) || leaf::is_union(k) || k == leaf::LF_ENUM => {
-                if let Some(u) = rec.udt() {
-                    out.push_str(&String::from_utf8_lossy(u.name));
+                if let Some(udt) = record.udt() {
+                    out.push_str(&String::from_utf8_lossy(udt.name));
                 }
             }
             leaf::LF_MODIFIER => {
-                let (Ok(base), Ok(mods)) = (ti_read(&mut r), r.u16_le()) else {
+                let (Ok(base), Ok(modifiers)) = (read_type_index(&mut r), r.u16_le()) else {
                     return;
                 };
-                if mods & modifier::MOD_CONST != 0 {
+                if modifiers & modifier::MOD_CONST != 0 {
                     out.push_str("const ");
                 }
-                if mods & modifier::MOD_VOLATILE != 0 {
+                if modifiers & modifier::MOD_VOLATILE != 0 {
                     out.push_str("volatile ");
                 }
-                if mods & modifier::MOD_UNALIGNED != 0 {
+                if modifiers & modifier::MOD_UNALIGNED != 0 {
                     out.push_str("__unaligned ");
                 }
                 self.write(base, out, depth + 1);
             }
             leaf::LF_POINTER => {
-                let (Ok(base), Ok(attrs)) = (ti_read(&mut r), r.u32_le()) else {
+                let (Ok(base), Ok(attributes)) = (read_type_index(&mut r), r.u32_le()) else {
                     return;
                 };
                 self.write(base, out, depth + 1);
                 use pointer::*;
-                out.push_str(match (attrs >> PTRMODE_SHIFT) & PTRMODE_MASK {
+                out.push_str(match (attributes >> PTRMODE_SHIFT) & PTRMODE_MASK {
                     CV_PTR_MODE_LVREF => " &",
                     CV_PTR_MODE_PMEM | CV_PTR_MODE_PMFUNC => " ::*",
                     CV_PTR_MODE_RVREF => " &&",
                     _ => " *",
                 });
-                if attrs & ISCONST != 0 {
+                if attributes & ISCONST != 0 {
                     out.push_str(" const");
                 }
-                if attrs & ISVOLATILE != 0 {
+                if attributes & ISVOLATILE != 0 {
                     out.push_str(" volatile");
                 }
             }
             leaf::LF_ARRAY => {
-                let (Ok(elem), Ok(_index), Ok(size)) =
-                    (ti_read(&mut r), ti_read(&mut r), read_numeric(&mut r))
-                else {
+                let (Ok(element), Ok(_index), Ok(size)) = (
+                    read_type_index(&mut r),
+                    read_type_index(&mut r),
+                    read_numeric(&mut r),
+                ) else {
                     return;
                 };
-                self.write(elem, out, depth + 1);
-                let elem_size = self.size_of(elem);
-                match elem_size {
+                self.write(element, out, depth + 1);
+                let element_size = self.size_of(element);
+                match element_size {
                     Some(n) if n > 0 => out.push_str(&format!("[{}]", size.as_u64() / n)),
                     _ => out.push_str("[]"),
                 }
             }
             leaf::LF_PROCEDURE => {
-                let (Ok(ret), Ok(_cc), Ok(_attrs), Ok(_count), Ok(args)) =
-                    (ti_read(&mut r), r.u8(), r.u8(), r.u16_le(), ti_read(&mut r))
+                let (
+                    Ok(return_type),
+                    Ok(_calling_convention),
+                    Ok(_attributes),
+                    Ok(_count),
+                    Ok(args),
+                ) = (
+                    read_type_index(&mut r),
+                    r.u8(),
+                    r.u8(),
+                    r.u16_le(),
+                    read_type_index(&mut r),
+                )
                 else {
                     return;
                 };
-                self.write(ret, out, depth + 1);
+                self.write(return_type, out, depth + 1);
                 out.push_str(" (");
                 self.write_args(args, out, depth);
                 out.push(')');
             }
             leaf::LF_MFUNCTION => {
-                let (Ok(ret), Ok(class), Ok(_this), Ok(_cc), Ok(_attrs), Ok(_count), Ok(args)) = (
-                    ti_read(&mut r),
-                    ti_read(&mut r),
-                    ti_read(&mut r),
+                let (
+                    Ok(return_type),
+                    Ok(class),
+                    Ok(_this),
+                    Ok(_calling_convention),
+                    Ok(_attributes),
+                    Ok(_count),
+                    Ok(args),
+                ) = (
+                    read_type_index(&mut r),
+                    read_type_index(&mut r),
+                    read_type_index(&mut r),
                     r.u8(),
                     r.u8(),
                     r.u16_le(),
-                    ti_read(&mut r),
-                ) else {
+                    read_type_index(&mut r),
+                )
+                else {
                     return;
                 };
-                self.write(ret, out, depth + 1);
+                self.write(return_type, out, depth + 1);
                 out.push_str(" (");
                 self.write(class, out, depth + 1);
                 out.push_str("::*)(");
@@ -960,7 +1097,7 @@ impl TypeFormatter<'_> {
                 out.push(')');
             }
             leaf::LF_BITFIELD => {
-                let (Ok(base), Ok(len), Ok(pos)) = (ti_read(&mut r), r.u8(), r.u8()) else {
+                let (Ok(base), Ok(len), Ok(pos)) = (read_type_index(&mut r), r.u8(), r.u8()) else {
                     return;
                 };
                 self.write(base, out, depth + 1);
@@ -972,17 +1109,19 @@ impl TypeFormatter<'_> {
     }
 
     fn write_args(&self, args: TypeIndex, out: &mut String, depth: u32) {
-        let Some(rec) = self.types.record(args) else {
+        let Some(record) = self.types.record(args) else {
             return;
         };
-        let mut r = Reader::new(rec.data);
+        let mut r = Reader::new(record.data);
         let Ok(count) = r.u32_le() else { return };
         for i in 0..count {
-            let Ok(a) = ti_read(&mut r) else { return };
+            let Ok(argument) = read_type_index(&mut r) else {
+                return;
+            };
             if i > 0 {
                 out.push_str(", ");
             }
-            self.write(a, out, depth + 1);
+            self.write(argument, out, depth + 1);
         }
     }
 
@@ -1029,22 +1168,25 @@ impl TypeFormatter<'_> {
             }));
         }
         let ti = self.types.resolve_forward(ti);
-        let rec = self.types.record(ti)?;
-        let mut r = Reader::new(rec.data);
-        match rec.kind {
-            k if leaf::is_class(k) || leaf::is_union(k) => rec.udt().map(|u| Step::Size(u.size)),
-            leaf::LF_ENUM => Some(Step::Follow(rec.udt()?.underlying)),
-            leaf::LF_MODIFIER => Some(Step::Follow(ti_read(&mut r).ok()?)),
+        let record = self.types.record(ti)?;
+        let mut r = Reader::new(record.data);
+        match record.kind {
+            k if leaf::is_class(k) || leaf::is_union(k) => {
+                record.udt().map(|udt| Step::Size(udt.size))
+            }
+            leaf::LF_ENUM => Some(Step::Follow(record.udt()?.underlying)),
+            leaf::LF_MODIFIER => Some(Step::Follow(read_type_index(&mut r).ok()?)),
             leaf::LF_POINTER => {
-                let _ = ti_read(&mut r).ok()?;
-                let attrs = r.u32_le().ok()?;
+                let _ = read_type_index(&mut r).ok()?;
+                let attributes = r.u32_le().ok()?;
                 Some(Step::Size(u64::from(
-                    (attrs >> pointer::SIZE_SHIFT) & pointer::SIZE_MASK,
+                    (attributes >> pointer::SIZE_SHIFT) & pointer::SIZE_MASK,
                 )))
             }
             leaf::LF_ARRAY => {
                 // lfArray: elemtype, idxtype, then the size.
-                let (_elem, _index) = (ti_read(&mut r).ok()?, ti_read(&mut r).ok()?);
+                let (_elem, _index) =
+                    (read_type_index(&mut r).ok()?, read_type_index(&mut r).ok()?);
                 Some(Step::Size(read_numeric(&mut r).ok()?.as_u64()))
             }
             _ => None,
@@ -1065,7 +1207,8 @@ enum Step {
     Follow(TypeIndex),
 }
 
-fn ti_read(r: &mut Reader<'_>) -> Result<TypeIndex> {
+/// Reads a type index (4 bytes).
+fn read_type_index(r: &mut Reader<'_>) -> Result<TypeIndex> {
     r.u32_le().map(TypeIndex)
 }
 

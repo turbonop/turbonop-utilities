@@ -237,6 +237,20 @@ def without_linker_version(data):
     return bytes(out)
 
 
+COMP_ID = b"@comp.id"
+
+
+def without_comp_id(data):
+    """An object, or an archive of them, but for its `@comp.id` symbols'
+    values: the linker's product and build."""
+    out = bytearray(data)
+    at = data.find(COMP_ID)
+    while at >= 0:
+        out[at + len(COMP_ID):at + len(COMP_ID) + 4] = bytes(4)
+        at = data.find(COMP_ID, at + 1)
+    return bytes(out)
+
+
 def exports_object(data):
     """What an export object (.exp) says, but for its linker's path: its
     sections, but the one that holds the path, and its symbols' names."""
@@ -294,6 +308,8 @@ def check(ours, reference, only):
                         x = without_time(name, x, image_time(a[3]))
                         y = without_time(name, y, image_time(b[3]))
                         x, y = without_linker_version(x), without_linker_version(y)
+                        if name.endswith((".lib", ".exp")):
+                            x, y = without_comp_id(x), without_comp_id(y)
                         if name.endswith(".lib"):
                             x, y = without_member_times(x), without_member_times(y)
                         if name.endswith(".exp"):

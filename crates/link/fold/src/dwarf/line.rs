@@ -4,6 +4,7 @@
 //! addresses move by different amounts (code cut out of a section) or
 //! whose rows are taken apart (a moved function's rows).
 
+use crate::Result;
 use std::ops::Range;
 
 use turbonop_core::leb128;
@@ -83,8 +84,6 @@ pub(crate) struct Sequence {
     pub set_address: Option<usize>,
 }
 
-type R<T> = Result<T, &'static str>;
-
 const BAD: &str = "a line table that doesn't read";
 
 /// The line table at `at` of `data` (`.debug_line`'s bytes): 32-bit DWARF,
@@ -94,7 +93,7 @@ pub(crate) fn table(
     at: usize,
     address_size: u8,
     endian: turbonop_core::Endian,
-) -> R<Table> {
+) -> Result<Table> {
     let mut r = Reader::new(data, at, endian);
     let (_, end, dwarf64) = r.initial_length().ok_or(BAD)?;
     if dwarf64 {
@@ -156,7 +155,7 @@ pub(crate) fn decode(
     t: &Table,
     endian: turbonop_core::Endian,
     address: &dyn Fn(usize, u8) -> Option<u64>,
-) -> R<Vec<Sequence>> {
+) -> Result<Vec<Sequence>> {
     let p = &t.params;
     if p.max_ops != 1 {
         return Err("a line table for VLIW code");
@@ -324,7 +323,7 @@ pub(crate) fn encode(
     p: &Params,
     sequences: &[&[Row]],
     endian: turbonop_core::Endian,
-) -> R<(Vec<u8>, Vec<usize>)> {
+) -> Result<(Vec<u8>, Vec<usize>)> {
     let mut out = Vec::new();
     let mut at = Vec::with_capacity(sequences.len());
     let min = u64::from(p.min_inst.max(1));

@@ -13,7 +13,7 @@
 use super::super::{Input, Options, Pull, gathered as rewrite};
 use super::*;
 use crate::hash::H128;
-use turbonop_coff_object::File;
+use turbonop_coff_object::{Aux, File};
 
 pub(crate) fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(

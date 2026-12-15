@@ -12,7 +12,7 @@ use super::super::debug::tests::{
 use super::super::{Options, Output, OutputMember, Precomp, gathered as rewrite};
 use super::*;
 use turbonop_codeview::symbols::kind as sym;
-use turbonop_coff_object::File;
+use turbonop_coff_object::{File, Section, SectionData};
 use turbonop_hash::Set as HashSet;
 
 pub(crate) const LIBRARY: Options = Options {
@@ -445,10 +445,10 @@ fn types_object(records: &[u8], udt: u32) -> Vec<u8> {
     u.write_symbol(&mut symbols, 4).unwrap();
     let mut s = CV_SIGNATURE_C13.to_le_bytes().to_vec();
     c13::push_subsection(&mut s, sub::DEBUG_S_SYMBOLS, &symbols);
-    push(&mut o, b".debug$S", DEBUG_CHARACTERISTICS, s);
+    push_section(&mut o, b".debug$S", DEBUG_CHARACTERISTICS, s);
     let mut t = CV_SIGNATURE_C13.to_le_bytes().to_vec();
     t.extend_from_slice(records);
-    push(&mut o, b".debug$T", DEBUG_CHARACTERISTICS, t);
+    push_section(&mut o, b".debug$T", DEBUG_CHARACTERISTICS, t);
     o.sync_section_definitions();
     o.write().unwrap()
 }
@@ -547,7 +547,7 @@ fn precomputed_type_hashes_go_with_shared_types() {
     let mut o = object(&fixture("msvc-a.obj")).into_owned();
     let mut h = vec![0x0D, 0x3E, 0xA3, 0xF2, 0, 0, 2, 0];
     h.extend_from_slice(&[0xAB; 16]);
-    push(&mut o, b".debug$H", DEBUG_CHARACTERISTICS, h);
+    push_section(&mut o, b".debug$H", DEBUG_CHARACTERISTICS, h);
     o.sync_section_definitions();
     let a = o.write().unwrap();
     let names = ["a.obj", "b.obj"];

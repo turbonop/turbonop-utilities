@@ -3038,6 +3038,18 @@ impl Names {
     }
 }
 
+/// Adds a section of `data` and its section symbol.
+fn push_section(o: &mut Object<'_>, name: &[u8], characteristics: u32, data: Vec<u8>) -> SectionId {
+    let id = o.push_section(Section::new(
+        Name::new(name.to_vec()),
+        characteristics,
+        SectionData::Bytes(Cow::Owned(data)),
+    ));
+    o.push_symbol(section_symbol(name, id, SectionDefinition::default()));
+    id
+}
+
+/// Section `id`'s symbol, named `name`, with its definition `def`.
 fn section_symbol(name: &[u8], id: SectionId, def: SectionDefinition) -> Symbol<'static> {
     let mut s = Symbol::new(
         Name::new(name.to_vec()),

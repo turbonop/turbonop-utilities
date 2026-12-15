@@ -57,6 +57,7 @@
 //! changes that cascade, and with it some classes' versions (see the
 //! plan's 7.6).
 
+use crate::Result;
 use std::collections::BTreeSet;
 
 use turbonop_dwarf::consts::*;
@@ -65,7 +66,6 @@ use turbonop_macho_object::{Object, SectionId};
 
 use crate::dwarf::key;
 
-type R<T> = Result<T, &'static str>;
 type HashSet<K> = turbonop_hash::Set<K>;
 
 const NONE: u32 = u32::MAX;
@@ -147,7 +147,7 @@ fn aggregate(tag: u16) -> bool {
 /// `o` gives the dSYM of every link that loads it whole; `gone_syms` are
 /// its symbols that name moved code (x86-64's debug relocations to moved
 /// functions are external). `Ok(None)` if it has no DWARF.
-pub(super) fn reach(o: &Object<'_>, gone_syms: &BTreeSet<u32>) -> R<Option<HashSet<u128>>> {
+pub(super) fn reach(o: &Object<'_>, gone_syms: &BTreeSet<u32>) -> Result<Option<HashSet<u128>>> {
     if o.endian() != turbonop_core::Endian::Little {
         return Err("big-endian DWARF");
     }

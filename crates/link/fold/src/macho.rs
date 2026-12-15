@@ -395,10 +395,6 @@ struct Parsed<'a> {
 /// The size of a compact unwind entry (64-bit).
 const UNWIND_ENTRY: u64 = 32;
 
-fn h128(h: &H128) -> u128 {
-    h.finish()
-}
-
 /// The environment of `o`.
 fn environment(o: &Object<'_>) -> (u128, Vec<Command<'static>>) {
     let mut h = H128::new();
@@ -425,7 +421,7 @@ fn environment(o: &Object<'_>) -> (u128, Vec<Command<'static>>) {
             });
         }
     }
-    (h128(&h), keep)
+    (h.finish(), keep)
 }
 
 /// Whether `y` is one of LLVM's section-start labels (`ltmp0` and on,
@@ -483,11 +479,22 @@ fn atom_at(atoms: &[(Range<u64>, Vec<u32>)], off: u64) -> Option<usize> {
     (off < atoms[k].0.end).then_some(k)
 }
 
-fn le(bytes: &[u8], at: u64, n: u8) -> Option<u64> {
-    let b = bytes.get(at as usize..at as usize + usize::from(n))?;
+/// The little-endian value of `n` bytes (at most 8) at `b[at..]`.
+fn read_le(b: &[u8], at: usize, n: usize) -> Option<u64> {
+    let s = b.get(at..at.checked_add(n)?)?;
     let mut v = [0u8; 8];
-    v[..b.len()].copy_from_slice(b);
+    v[..n].copy_from_slice(s);
     Some(u64::from_le_bytes(v))
+}
+
+/// Writes `v`'s low `n` bytes (at most 8) at `b[at..]`, little-endian.
+fn write_le(b: &mut [u8], at: usize, n: usize, v: u64) {
+    b[at..at + n].copy_from_slice(&v.to_le_bytes()[..n]);
+}
+
+/// [`read_le`] at a file offset.
+fn le(bytes: &[u8], at: u64, n: u8) -> Option<u64> {
+    read_le(bytes, usize::try_from(at).ok()?, usize::from(n))
 }
 
 /// A pointer's value as its encoding's format reads it (sign-extended for
@@ -1244,7 +1251,7 @@ fn parse<'a>(input: &Input<'a>, sections_declared: Sections<'_>) -> Parsed<'a> {
                 }
             }
         }
-        u.hash = h128(&h);
+        u.hash = h.finish();
     }
     let unit_of_name: BTreeMap<&[u8], usize> = units
         .iter()
@@ -1524,7 +1531,7 @@ pub fn fold(inputs: &[Input<'_>], options: &Options<'_>) -> (Vec<Output>, Report
         for &(m, k) in &s.units {
             h.u128(parsed[m].units[k].hash);
         }
-        let v = h128(&h);
+        let v = h.finish();
         s.anchor = [ANCHOR_PREFIX, format!("{v:032x}").as_bytes()].concat();
         s.name = format!("__turbonop.{i}.o").into_bytes();
     }

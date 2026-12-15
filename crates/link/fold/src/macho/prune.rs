@@ -59,6 +59,8 @@
 //! forms. Anything else is refused, and the giver keeps its DWARF as it
 //! is (the dead DIEs tombstoned).
 
+use super::{read_le, write_le};
+use crate::Result;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
@@ -66,8 +68,6 @@ use turbonop_dwarf::consts::*;
 use turbonop_dwarf::ops::{self, Operand};
 use turbonop_dwarf::{Abbrevs, Reader, Sections, Unit};
 use turbonop_macho_object::{Contents, Object, SectionId};
-
-type R<T> = Result<T, &'static str>;
 
 /// What [`prune`] removed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -188,17 +188,6 @@ fn is_loclist(name: u16) -> bool {
     )
 }
 
-fn read_le(b: &[u8], at: usize, n: usize) -> Option<u64> {
-    let s = b.get(at..at.checked_add(n)?)?;
-    let mut v = [0u8; 8];
-    v[..n].copy_from_slice(s);
-    Some(u64::from_le_bytes(v))
-}
-
-fn write_le(b: &mut [u8], at: usize, n: usize, v: u64) {
-    b[at..at + n].copy_from_slice(&v.to_le_bytes()[..n]);
-}
-
 /// The opcodes whose operands name DIEs (`DW_OP_call2`, `call4`,
 /// `call_ref`, `const_type`, `regval_type`, `deref_type`, `convert`,
 /// `reinterpret`, `implicit_pointer`, `entry_value`, and GNU's), or hold
@@ -228,7 +217,7 @@ const DIE_OPS: [u8; 19] = [
 /// Refuses an expression that names a DIE (its operand can't be moved).
 /// (An expression none of whose bytes is such an opcode has none: most,
 /// which aren't decoded. The rest are, and must decode.)
-fn check_expr(e: &[u8], address_size: u8) -> R<()> {
+fn check_expr(e: &[u8], address_size: u8) -> Result<()> {
     if !e.iter().any(|b| DIE_OPS.contains(b)) {
         return Ok(());
     }
@@ -306,7 +295,7 @@ const SELECT: u8 = 2;
 
 /// Every DIE of `u` (with its parent, extent, and entity), and the values
 /// of its attributes that name what may move.
-fn walk(u: &Unit<'_>, abbrevs: &Abbrevs) -> R<(Vec<Die>, Vec<At>)> {
+fn walk(u: &Unit<'_>, abbrevs: &Abbrevs) -> Result<(Vec<Die>, Vec<At>)> {
     let bad = "a DIE that doesn't read";
     let data = u.sections().info;
     let mut r = Reader::new(data, u.dies as usize, u.sections().endian);
@@ -472,7 +461,7 @@ struct List {
 
 /// The lists of a DWARF 4 list section, in order (each to its end-of-list
 /// entry).
-fn lists(b: &[u8], address_size: u8, loc: bool) -> R<Vec<List>> {
+fn lists(b: &[u8], address_size: u8, loc: bool) -> Result<Vec<List>> {
     let bad = "a list that doesn't read";
     let n = usize::from(address_size);
     let max = if n == 8 {
@@ -550,7 +539,7 @@ type Name = (u32, u32, Vec<u8>);
 /// `HASH`.
 const APPLE_MAGIC: u32 = 0x4841_5348;
 
-fn apple(b: &[u8]) -> R<Apple> {
+fn apple(b: &[u8]) -> Result<Apple> {
     let bad = "an accelerator table that doesn't read";
     let u32_at = |at: usize| read_le(b, at, 4).map(|v| v as u32).ok_or(bad);
     let u16_at = |at: usize| read_le(b, at, 2).map(|v| v as u16).ok_or(bad);
@@ -693,7 +682,7 @@ pub(super) fn prune(
     o: &mut Object<'_>,
     gone: &BTreeSet<u32>,
     gone_syms: &BTreeSet<u32>,
-) -> R<Option<Pruned>> {
+) -> Result<Option<Pruned>> {
     if o.endian() != turbonop_core::Endian::Little {
         return Err("big-endian DWARF");
     }
@@ -809,7 +798,7 @@ pub(super) fn prune(
     // The lists.
     let range_lists = lists(d.ranges, u.address_size, false)?;
     let loc_lists = lists(d.loc, u.address_size, true)?;
-    let list_at = |v: &[List], off: u32| -> R<usize> {
+    let list_at = |v: &[List], off: u32| -> Result<usize> {
         let i = v.partition_point(|l| l.start < off);
         match v.get(i) {
             Some(l) if l.start == off => Ok(i),
@@ -1023,7 +1012,7 @@ pub(super) fn prune(
             at += z + 1;
         }
     }
-    let string_of = |off: u32| -> R<usize> {
+    let string_of = |off: u32| -> Result<usize> {
         match str_index.get(off as usize) {
             Some(&k) if k != 0 => Ok(k as usize - 1),
             Some(_) => Ok(strings.partition_point(|r| r.end <= off)),
@@ -1098,7 +1087,7 @@ pub(super) fn prune(
         }
     }
     let strs = Shift::new(str_cuts);
-    let str_map = |off: u32| -> R<u32> {
+    let str_map = |off: u32| -> Result<u32> {
         let k = string_of(off)?;
         Ok(str_new[k] + (off - strings[k].start))
     };
@@ -1155,7 +1144,7 @@ pub(super) fn prune(
         let names: Vec<Name> = names
             .into_iter()
             .map(|(h, s, e)| Ok((h, str_map(s)?, e)))
-            .collect::<R<_>>()?;
+            .collect::<Result<_>>()?;
         let mut b = write_apple(&t, &names, None);
         if b.len() > old_len {
             // (LLVM's count for fewer hashes may be larger: 16 buckets for
@@ -1233,7 +1222,7 @@ pub(super) fn prune(
 /// reads and [`write_apple`] writes it again as the same bytes (with
 /// LLVM's bucket count): for checking the writer against LLVM's on a
 /// corpus.
-pub fn apple_round_trip(o: &Object<'_>) -> Vec<(Vec<u8>, R<bool>)> {
+pub fn apple_round_trip(o: &Object<'_>) -> Vec<(Vec<u8>, Result<bool>)> {
     let mut out = Vec::new();
     for s in o.sections() {
         if s.segment_name() != b"__DWARF" || !KNOWN[APPLE].contains(&s.name()) {

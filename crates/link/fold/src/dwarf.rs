@@ -56,6 +56,7 @@
 //! sections, split units, a unit referring outside itself) gives the
 //! synthesized member no debug information, as before, with the reason.
 
+use crate::Result;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use turbonop_elf::{Machine, SymbolBinding, SymbolType, relocation, section_flags};
@@ -377,8 +378,6 @@ pub(crate) struct A<'d> {
     pub(crate) value: Value<'d>,
 }
 
-type R<T> = Result<T, &'static str>;
-
 /// The relocation types Mach-O's debug addresses are given here (x86-64
 /// ELF's, whatever the machine): a 4-byte address.
 pub(crate) const MACHO_ABS32: u32 = relocation::x86_64::R_X86_64_32;
@@ -411,7 +410,7 @@ fn core_endian(e: Endian) -> turbonop_core::Endian {
 impl<'p> Source<'p> {
     /// Reads `obj`'s DWARF. `owner` gives each section's unit, so that only
     /// sections of units get roots.
-    pub(crate) fn new(obj: &'p Object<'p>, owner: &[Option<usize>], dwo: Dwo<'_>) -> R<Self> {
+    pub(crate) fn new(obj: &'p Object<'p>, owner: &[Option<usize>], dwo: Dwo<'_>) -> Result<Self> {
         let machine = obj.header.machine;
         let (abs32, abs64) = match machine {
             Machine::X86_64 => (
@@ -619,7 +618,7 @@ impl<'p> Source<'p> {
     }
 
     /// The address of `n` bytes at `offset` of `k`.
-    fn addr_at(&self, k: Kind, offset: u64, n: usize) -> R<Addr> {
+    fn addr_at(&self, k: Kind, offset: u64, n: usize) -> Result<Addr> {
         if let Some(r) = self.rel_at(k, offset)
             && self
                 .sym_kind
@@ -640,7 +639,7 @@ impl<'p> Source<'p> {
     }
 
     /// The address at `index` of the unit's `.debug_addr` entries.
-    fn indexed(&self, cu: &Cu, index: u64) -> R<Addr> {
+    fn indexed(&self, cu: &Cu, index: u64) -> Result<Addr> {
         let n = u64::from(cu.address_size);
         let at = cu
             .addr_base
@@ -680,7 +679,7 @@ impl<'p> Source<'p> {
         }
     }
 
-    fn unit<'s>(&'s self, cu: &Cu) -> R<Unit<'s>> {
+    fn unit<'s>(&'s self, cu: &Cu) -> Result<Unit<'s>> {
         let mut u = Unit::at(self.dwarf(), cu.offset).ok_or("a unit that doesn't read")?;
         u.addr_base = cu.addr_base;
         u.str_offsets_base = cu.str_offsets_base;
@@ -693,7 +692,7 @@ impl<'p> Source<'p> {
     /// its `.dwo` file with `dwo`, and puts the `.dwo`'s sections in place
     /// of the member's, but for `.debug_addr` and `.debug_line`, which the
     /// skeleton's unit keeps in the member.
-    fn split(&mut self, dwo: Dwo<'_>) -> R<()> {
+    fn split(&mut self, dwo: Dwo<'_>) -> Result<()> {
         let dwarf = self.dwarf();
         // DWARF 5's skeleton unit, or GNU's DWARF 4 one: a compile unit
         // with `DW_AT_GNU_dwo_id`.
@@ -849,7 +848,7 @@ impl<'p> Source<'p> {
         self.skeleton = Some(skeleton);
         Ok(())
     }
-    fn read_units(&mut self, owner: &[Option<usize>]) -> R<()> {
+    fn read_units(&mut self, owner: &[Option<usize>]) -> Result<()> {
         let dwarf = self.dwarf();
         let units: Vec<Unit<'_>> =
             Unit::iter(dwarf, turbonop_dwarf::UnitSection::Info, 0).collect();
@@ -1004,7 +1003,7 @@ impl<'p> Source<'p> {
         let mut roots: BTreeMap<usize, BTreeSet<(usize, usize)>> = BTreeMap::new();
         for (ci, cu) in out.iter().enumerate() {
             let n = cu.dies.len();
-            let found: Vec<R<Vec<(usize, usize)>>> =
+            let found: Vec<Result<Vec<(usize, usize)>>> =
                 turbonop_par::map_range(n.div_ceil(CHUNK), 1, |c| {
                     let unit = me.unit(cu)?;
                     let mut v = Vec::new();
@@ -1049,7 +1048,7 @@ impl<'p> Source<'p> {
     }
 
     /// The address an address-class attribute holds.
-    fn attr_addr(&self, cu: &Cu, a: &A<'_>) -> R<Addr> {
+    fn attr_addr(&self, cu: &Cu, a: &A<'_>) -> Result<Addr> {
         match a.value {
             Value::Addr(_) => self.addr_at(Kind::Info, a.pos, usize::from(cu.address_size)),
             Value::AddrIndex(i) => self.indexed(cu, i),
@@ -1061,7 +1060,7 @@ impl<'p> Source<'p> {
 
     /// The addresses an attribute holds or names (through a range list or
     /// an expression's `DW_OP_addr`), for finding roots.
-    fn addresses_of(&self, cu: &Cu, unit: &Unit<'_>, a: &A<'_>) -> R<Vec<Addr>> {
+    fn addresses_of(&self, cu: &Cu, unit: &Unit<'_>, a: &A<'_>) -> Result<Vec<Addr>> {
         let mut out = Vec::new();
         match a.form {
             DW_FORM_ADDR
@@ -1118,7 +1117,7 @@ impl<'p> Source<'p> {
     }
 
     /// The offset of the list a range- or location-list attribute names.
-    fn list_offset(&self, cu: &Cu, unit: &Unit<'_>, a: &A<'_>, ranges: bool) -> R<u64> {
+    fn list_offset(&self, cu: &Cu, unit: &Unit<'_>, a: &A<'_>, ranges: bool) -> Result<u64> {
         match (a.form, a.value) {
             (DW_FORM_RNGLISTX, Value::ListIndex(i)) => {
                 unit.rnglist_offset(i).ok_or("a bad range list index")
@@ -1137,7 +1136,7 @@ impl<'p> Source<'p> {
     }
 
     /// The entries of the range list at `off`: (start, length).
-    fn range_list(&self, cu: &Cu, off: u64) -> R<Vec<(Addr, u64)>> {
+    fn range_list(&self, cu: &Cu, off: u64) -> Result<Vec<(Addr, u64)>> {
         let n = usize::from(cu.address_size);
         let mut out = Vec::new();
         let bad = "a range list that doesn't read";
@@ -1217,7 +1216,11 @@ impl<'p> Source<'p> {
 
     /// The line table at `off`: its extent, its header, and its sequences.
     #[allow(clippy::type_complexity)]
-    fn sequences(&self, off: u64, address_size: u8) -> R<((u64, u64, u64), LineHeader, Vec<Seq>)> {
+    fn sequences(
+        &self,
+        off: u64,
+        address_size: u8,
+    ) -> Result<((u64, u64, u64), LineHeader, Vec<Seq>)> {
         let bad = "a line table that doesn't read";
         let data = self.sec(Kind::Line);
         let mut r = Reader::new(data, off as usize, core_endian(self.endian));
@@ -1403,7 +1406,7 @@ impl<'p> Source<'p> {
     /// Mach-O: the rows of `cu`'s line table (at `off`), by real section,
     /// each row's address an offset in its section (what the sequence's
     /// `DW_LNE_set_address` relocation names).
-    fn rows(&self, cu: &mut Cu, off: u64) -> R<()> {
+    fn rows(&self, cu: &mut Cu, off: u64) -> Result<()> {
         let data = self.sec(Kind::Line);
         let e = core_endian(self.endian);
         let t = line::table(data, off as usize, cu.address_size, e)?;
@@ -1444,7 +1447,7 @@ impl<'p> Source<'p> {
         atoms: Vec<Vec<(u64, u64, usize)>>,
         sections: Vec<Sect>,
         owner: &[Option<usize>],
-    ) -> R<Self> {
+    ) -> Result<Self> {
         let (abs32, abs64) = (MACHO_ABS32, MACHO_ABS64);
         let mut secs: Vec<Option<Sec>> = (0..KINDS).map(|_| None).collect();
         for (name, bytes, rels) in debug {
@@ -1527,7 +1530,7 @@ impl<'p> Source<'p> {
     }
 
     /// The file indexes sequence `s` sets (`DW_LNS_set_file`).
-    fn files_set(&self, h: &LineHeader, s: &Seq, out: &mut BTreeSet<u64>) -> R<()> {
+    fn files_set(&self, h: &LineHeader, s: &Seq, out: &mut BTreeSet<u64>) -> Result<()> {
         let bad = "a line table that doesn't read";
         let data = self.sec(Kind::Line);
         let mut r = Reader::new(data, s.start as usize, core_endian(self.endian));
@@ -1607,7 +1610,7 @@ pub(crate) fn read_die<'d, 'a>(
     unit: &Unit<'d>,
     abbrevs: &'a Abbrevs,
     offset: u64,
-) -> R<(&'a Abbrev, Vec<A<'d>>)> {
+) -> Result<(&'a Abbrev, Vec<A<'d>>)> {
     let mut out = Vec::new();
     let a = read_die_into(unit, abbrevs, offset, &mut out)?;
     Ok((a, out))
@@ -1620,7 +1623,7 @@ fn read_die_into<'d, 'a>(
     abbrevs: &'a Abbrevs,
     offset: u64,
     out: &mut Vec<A<'d>>,
-) -> R<&'a Abbrev> {
+) -> Result<&'a Abbrev> {
     let bad = "a DIE that doesn't read";
     out.clear();
     let data = unit.sections().info;
@@ -1841,7 +1844,7 @@ impl Shapes {
 }
 
 /// Every DIE of `unit`, in order, with its parent and extent.
-fn walk(unit: &Unit<'_>, abbrevs: &Abbrevs) -> R<Vec<Die>> {
+fn walk(unit: &Unit<'_>, abbrevs: &Abbrevs) -> Result<Vec<Die>> {
     let bad = "a DIE that doesn't read";
     let shapes = Shapes::new(unit, abbrevs);
     let data = unit.sections().info;
@@ -2325,7 +2328,7 @@ fn is_file(name: u16) -> bool {
 }
 
 /// A file-index attribute's value.
-fn file_value(unit: &Unit<'_>, a: &A<'_>) -> R<u64> {
+fn file_value(unit: &Unit<'_>, a: &A<'_>) -> Result<u64> {
     match a.value {
         Value::Sint(v) => u64::try_from(v).map_err(|_| "a negative file index"),
         v => unit.uint(&v).ok_or("a file index of a form not known"),
@@ -2416,7 +2419,7 @@ impl<'s, 'p> Builder<'s, 'p> {
 
     /// Copies `[start, end)` of section `k` (relocated bytes), its
     /// relocations mapped.
-    fn copy(&mut self, k: Kind, start: u64, end: u64, p: &mut Piece) -> R<()> {
+    fn copy(&mut self, k: Kind, start: u64, end: u64, p: &mut Piece) -> Result<()> {
         let src = self.src;
         let data = src.sec(k);
         let bytes = data
@@ -2484,7 +2487,7 @@ impl<'s, 'p> Builder<'s, 'p> {
 
     /// Rewrites an expression of unit `cu` that lies at `at` of section
     /// `k` (see the module's documentation).
-    fn expression(&mut self, cu: &Cu, k: Kind, expr: &[u8], at: u64) -> R<Piece> {
+    fn expression(&mut self, cu: &Cu, k: Kind, expr: &[u8], at: u64) -> Result<Piece> {
         let list = ops::decode(
             expr,
             core_endian(self.endian()),
@@ -2622,7 +2625,7 @@ impl<'s, 'p> Builder<'s, 'p> {
     }
 
     /// The DIEs an expression refers to.
-    fn expression_refs(&self, cu: &Cu, expr: &[u8], out: &mut Vec<usize>) -> R<()> {
+    fn expression_refs(&self, cu: &Cu, expr: &[u8], out: &mut Vec<usize>) -> Result<()> {
         let list = ops::decode(
             expr,
             core_endian(self.endian()),
@@ -2654,7 +2657,7 @@ impl<'s, 'p> Builder<'s, 'p> {
     }
 
     /// The entries of the location list at `off`.
-    fn location_list(&self, cu: &Cu, off: u64) -> R<Vec<LocEntry<'s>>> {
+    fn location_list(&self, cu: &Cu, off: u64) -> Result<Vec<LocEntry<'s>>> {
         let src = self.src;
         let n = usize::from(cu.address_size);
         let bad = "a location list that doesn't read";
@@ -2664,7 +2667,7 @@ impl<'s, 'p> Builder<'s, 'p> {
             let k = Kind::Loclists;
             let data = src.sec(k);
             let mut r = Reader::new(data, off as usize, core_endian(src.endian));
-            let expr = |r: &mut Reader<'s>| -> R<(&'s [u8], u64)> {
+            let expr = |r: &mut Reader<'s>| -> Result<(&'s [u8], u64)> {
                 let len = r.uleb().ok_or(bad)?;
                 let at = r.pos as u64;
                 Ok((r.bytes(len).ok_or(bad)?, at))
@@ -2752,7 +2755,7 @@ impl<'s, 'p> Builder<'s, 'p> {
             // but with a 4-byte length and 2-byte expression lengths).
             let data = src.sec(Kind::Loc);
             let mut r = Reader::new(data, off as usize, core_endian(src.endian));
-            let expr = |r: &mut Reader<'s>| -> R<(&'s [u8], u64)> {
+            let expr = |r: &mut Reader<'s>| -> Result<(&'s [u8], u64)> {
                 let len = r.uint(2).ok_or(bad)?;
                 let at = r.pos as u64;
                 Ok((r.bytes(len).ok_or(bad)?, at))
@@ -2886,7 +2889,7 @@ impl<'s, 'p> Builder<'s, 'p> {
         cu: &Cu,
         entries: &[LocEntry<'s>],
         views: Option<u64>,
-    ) -> R<(u64, Option<u64>)> {
+    ) -> Result<(u64, Option<u64>)> {
         let n = usize::from(cu.address_size);
         let e = self.endian();
         let (lk, bounded) = (
@@ -3012,7 +3015,7 @@ impl<'s, 'p> Builder<'s, 'p> {
         unit: &Unit<'s>,
         kept: &[usize],
         keep: &Keep<'_>,
-    ) -> R<()> {
+    ) -> Result<()> {
         let mut attrs = Vec::new();
         for &i in std::iter::once(&0).chain(kept.iter().filter(|&&i| i != 0)) {
             read_die_into(unit, &cu.abbrevs, cu.dies[i].offset, &mut attrs)?;
@@ -3041,7 +3044,7 @@ impl<'s, 'p> Builder<'s, 'p> {
 
     /// Writes unit `cu` of the source, with the roots `roots`, into the
     /// output.
-    fn unit(&mut self, cu: &Cu, roots: &[usize]) -> R<()> {
+    fn unit(&mut self, cu: &Cu, roots: &[usize]) -> Result<()> {
         let src = self.src;
         let unit = src.unit(cu)?;
         let dies = &cu.dies;
@@ -3277,7 +3280,7 @@ impl<'s, 'p> Builder<'s, 'p> {
     }
 
     /// The unit's DIE (see the module's documentation).
-    fn top_die(&mut self, cu: &Cu, unit: &Unit<'s>, children: bool) -> R<Piece> {
+    fn top_die(&mut self, cu: &Cu, unit: &Unit<'s>, children: bool) -> Result<Piece> {
         let (abbrev, attrs) = read_die(unit, &cu.abbrevs, cu.dies[0].offset)?;
         let e = self.endian();
         let n = usize::from(cu.address_size);
@@ -3380,7 +3383,7 @@ impl<'s, 'p> Builder<'s, 'p> {
     /// files (and their directories) in `self.files`, renumbered, then the
     /// moved sections' sequences, their `DW_LNS_set_file`s renumbered. Its
     /// offset.
-    fn line_table(&mut self, cu: &Cu, (start, _program, _end): (u64, u64, u64)) -> R<u64> {
+    fn line_table(&mut self, cu: &Cu, (start, _program, _end): (u64, u64, u64)) -> Result<u64> {
         let h = &cu.header;
         let e = self.endian();
         let v5 = h.version >= 5;
@@ -3532,7 +3535,7 @@ impl<'s, 'p> Builder<'s, 'p> {
     }
 
     /// Copies a sequence, its `DW_LNS_set_file`s renumbered.
-    fn sequence(&mut self, h: &LineHeader, s: &Seq, p: &mut Piece) -> R<()> {
+    fn sequence(&mut self, h: &LineHeader, s: &Seq, p: &mut Piece) -> Result<()> {
         let bad = "a line table that doesn't read";
         let src = self.src;
         let data = src.sec(Kind::Line);
@@ -3578,7 +3581,14 @@ impl<'s, 'p> Builder<'s, 'p> {
 
     /// A DIE other than the unit's; as a declaration (its name only), if
     /// `decl`.
-    fn die(&mut self, cu: &Cu, unit: &Unit<'s>, i: usize, children: bool, decl: bool) -> R<Piece> {
+    fn die(
+        &mut self,
+        cu: &Cu,
+        unit: &Unit<'s>,
+        i: usize,
+        children: bool,
+        decl: bool,
+    ) -> Result<Piece> {
         let (abbrev, attrs) = read_die(unit, &cu.abbrevs, cu.dies[i].offset)?;
         let mut shape = Shape {
             tag: abbrev.tag,
@@ -3615,7 +3625,7 @@ impl<'s, 'p> Builder<'s, 'p> {
         all: &[A<'s>],
         shape: &mut Shape,
         p: &mut Piece,
-    ) -> R<()> {
+    ) -> Result<()> {
         let e = self.endian();
         let n = usize::from(cu.address_size);
         let src = self.src;
@@ -3785,7 +3795,7 @@ fn write_fix(
     fix: Fix,
     e: Endian,
     abs32: u32,
-) -> R<()> {
+) -> Result<()> {
     let put = |p: &mut Piece, v: u64, n: usize| {
         let b = match e {
             Endian::Little => v.to_le_bytes(),
@@ -3840,7 +3850,7 @@ pub(crate) fn build(
     src: &Source<'_>,
     moved: &BTreeSet<usize>,
     supplied: Option<&HashSet<u128>>,
-) -> R<Option<Out>> {
+) -> Result<Option<Out>> {
     // The roots, by unit.
     let mut by_unit: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     for s in moved {

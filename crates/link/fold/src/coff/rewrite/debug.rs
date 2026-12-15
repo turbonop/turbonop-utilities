@@ -68,7 +68,7 @@
 use turbonop_coff::StorageClass;
 use turbonop_coff::section_characteristics as scn;
 
-use super::{Parsed, Unfoldable, precomp, units};
+use super::{Parsed, Unfoldable, precomp, push_section, units};
 use crate::hash::h64;
 use std::borrow::Cow;
 use turbonop_codeview::annotations;
@@ -80,10 +80,8 @@ use turbonop_codeview::symbols::kind as sym;
 use turbonop_codeview::type_refs::{self, Ref};
 use turbonop_codeview::types::{TypeIndex, leaf};
 use turbonop_codeview::write;
-use turbonop_coff_object::{
-    Aux, Object, Section, SectionData, SectionDefinition, SectionId, SectionNumber,
-};
 use turbonop_coff_object::{Name, Symbol};
+use turbonop_coff_object::{Object, Section, SectionData, SectionId, SectionNumber};
 use turbonop_hash::{Map as HashMap, Set as HashSet};
 
 /// MSVC's `.debug$S`, `.debug$T`, and `.debug$P`: initialized,
@@ -900,7 +898,7 @@ impl<'p, 'a> Builder<'p, 'a> {
             .debug
             .characteristics
             .unwrap_or(DEBUG_CHARACTERISTICS);
-        self.main = Some(push(o, b".debug$S", characteristics, Vec::new()));
+        self.main = Some(push_section(o, b".debug$S", characteristics, Vec::new()));
     }
 
     /// The new index of member `m`'s index `v`, merging the record and
@@ -1307,28 +1305,9 @@ impl<'p, 'a> Builder<'p, 'a> {
             None => None,
         };
         if let Some(t) = types {
-            push(o, b".debug$T", characteristics, t);
+            push_section(o, b".debug$T", characteristics, t);
         }
     }
-}
-
-/// Adds a section and its section symbol.
-fn push(o: &mut Object<'_>, name: &[u8], characteristics: u32, data: Vec<u8>) -> SectionId {
-    let id = o.push_section(Section::new(
-        Name::new(name.to_vec()),
-        characteristics,
-        SectionData::Bytes(Cow::Owned(data)),
-    ));
-    let mut s = Symbol::new(
-        Name::new(name.to_vec()),
-        0,
-        SectionNumber::Section(id),
-        0,
-        StorageClass::STATIC,
-    );
-    s.aux = Aux::Section(SectionDefinition::default());
-    o.push_symbol(s);
-    id
 }
 
 #[cfg(test)]

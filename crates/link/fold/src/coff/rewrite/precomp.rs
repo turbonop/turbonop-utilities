@@ -43,7 +43,7 @@
 use turbonop_coff::{Machine, StorageClass};
 
 use super::debug::{self, DEBUG_CHARACTERISTICS, Types, le32};
-use super::{Parsed, cost};
+use super::{Parsed, cost, push_section};
 use crate::hash::H128;
 use std::borrow::Cow;
 use turbonop_codeview::c13::{self, CV_SIGNATURE_C13};
@@ -52,10 +52,7 @@ use turbonop_codeview::remap;
 use turbonop_codeview::type_refs::{self, Ref};
 use turbonop_codeview::types::{TypeIndex, leaf};
 use turbonop_codeview::write;
-use turbonop_coff_object::{
-    Aux, Format, Name, Object, Section, SectionData, SectionDefinition, SectionId, SectionNumber,
-    Skeleton, Symbol,
-};
+use turbonop_coff_object::{Format, Name, Object, SectionId, SectionNumber, Skeleton, Symbol};
 use turbonop_hash::Map as HashMap;
 
 pub mod cluster;
@@ -1475,13 +1472,13 @@ impl Plan {
             .expect("a short record");
         let mut s = CV_SIGNATURE_C13.to_le_bytes().to_vec();
         c13::push_subsection(&mut s, sub::DEBUG_S_SYMBOLS, &symbols);
-        push(&mut o, b".debug$S", DEBUG_CHARACTERISTICS, s);
+        push_section(&mut o, b".debug$S", DEBUG_CHARACTERISTICS, s);
         let mut p = CV_SIGNATURE_C13.to_le_bytes().to_vec();
         p.extend_from_slice(&pch.records);
         write::end_precomp(pch.signature)
             .write_type(&mut p)
             .expect("a short record");
-        push(&mut o, b".debug$P", DEBUG_CHARACTERISTICS, p);
+        push_section(&mut o, b".debug$P", DEBUG_CHARACTERISTICS, p);
         o.push_symbol(Symbol::new(
             Name::new(pch.symbol.clone()),
             0,
@@ -1552,25 +1549,6 @@ fn map(
         .get(v.checked_sub(base)? as usize)
         .copied()
         .filter(|&n| n != 0)
-}
-
-/// Adds a section and its section symbol.
-fn push(o: &mut Object<'_>, name: &[u8], characteristics: u32, data: Vec<u8>) -> SectionId {
-    let id = o.push_section(Section::new(
-        Name::new(name.to_vec()),
-        characteristics,
-        SectionData::Bytes(Cow::Owned(data)),
-    ));
-    let mut s = Symbol::new(
-        Name::new(name.to_vec()),
-        0,
-        SectionNumber::Section(id),
-        0,
-        StorageClass::STATIC,
-    );
-    s.aux = Aux::Section(SectionDefinition::default());
-    o.push_symbol(s);
-    id
 }
 
 #[cfg(test)]

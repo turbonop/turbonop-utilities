@@ -17,6 +17,7 @@
 //! an address of anything else (a name the member doesn't define) is the
 //! tombstone, all ones, without a relocation.
 
+use crate::Result;
 use std::collections::BTreeMap;
 
 use turbonop_macho::section_flags;
@@ -32,10 +33,8 @@ pub(super) struct Debug<'p> {
     pub unit_atom: Vec<usize>,
 }
 
-type R<T> = Result<T, &'static str>;
-
 /// Reads member `p`'s DWARF.
-pub(super) fn read<'p>(p: &Parsed<'p>) -> R<Debug<'p>> {
+pub(super) fn read<'p>(p: &Parsed<'p>) -> Result<Debug<'p>> {
     let o = p.obj.as_ref().ok_or("no object")?;
     if o.endian() != turbonop_core::Endian::Little {
         return Err("a big-endian object");
@@ -221,7 +220,7 @@ pub(super) fn fill(
     bytes: &mut [u8],
     refs: &[(u64, usize, Target, i64)],
     atom: &dyn Fn(usize) -> Option<(usize, u64)>,
-) -> R<(Vec<Relocation>, usize)> {
+) -> Result<(Vec<Relocation>, usize)> {
     let mut rels = Vec::new();
     let mut tombstoned = 0;
     for &(at, n, ref t, addend) in refs {
@@ -265,7 +264,7 @@ pub(super) fn build(
     d: &Debug<'_>,
     units: &[usize],
     supplied: Option<&turbonop_hash::Set<u128>>,
-) -> R<Option<Out>> {
+) -> Result<Option<Out>> {
     let moved = units.iter().map(|&k| d.unit_atom[k]).collect();
     dwarf::build(&d.src, &moved, supplied)
 }

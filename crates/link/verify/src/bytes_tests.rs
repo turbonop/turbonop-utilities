@@ -907,3 +907,18 @@ fn code_at_the_top_of_the_address_space_is_compared_without_overflow() {
         assert!(rep.passed(), "{isa:?}: {}", rep.text());
     }
 }
+
+#[test]
+fn a_region_running_past_4_gb_is_compared_without_overflow() {
+    // A contribution whose RVA and size (from a PDB) run past 2^32.
+    let edge = Edge { base: BASE };
+    // call +0; ret (x64); bl +0, twice (ARM64).
+    let rva = u32::MAX - 3;
+    let x64 = [0xE8, 0, 0, 0, 0, 0xC3];
+    let mut arm64 = 0x9400_0000u32.to_le_bytes().to_vec();
+    arm64.extend(0x9400_0000u32.to_le_bytes());
+    for (isa, code) in [(Isa::X64, &x64[..]), (Isa::Arm64, &arm64[..])] {
+        let (rep, _) = run(&edge, rva, code, &edge, rva, code, isa);
+        assert!(rep.passed(), "{isa:?}: {}", rep.text());
+    }
+}

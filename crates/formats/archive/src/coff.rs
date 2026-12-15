@@ -64,8 +64,8 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use crate::{
-    Archive, ArchiveSymbol, Fields, HEADER_LEN, IndexSymbol, MAGIC, Member, MemberKind, header,
-    number,
+    Archive, ArchiveSymbol, Fields, HEADER_LEN, IndexSymbol, MAGIC, Member, MemberKind, digits,
+    header,
 };
 
 /// The most members an index can number (its member numbers are 16-bit).
@@ -126,8 +126,8 @@ impl Style {
         match self {
             Style::LibExe { .. } => Fields::dated(mtime, mode),
             Style::LibExeBrepro => {
-                let (m, ml) = number(u64::from(mode), 8);
-                Fields::new(b"-1", b"", b"", &m[..ml]).unwrap_or(Fields::BLANK)
+                let (mode, mode_len) = digits(u64::from(mode), 8);
+                Fields::new(b"-1", b"", b"", &mode[..mode_len]).unwrap_or(Fields::BLANK)
             }
             Style::LlvmLib => Fields::new(b"0", b"0", b"0", b"644").unwrap_or(Fields::BLANK),
         }
@@ -573,9 +573,9 @@ fn header(name: &[u8], fields: &Fields, size: u64) -> [u8; HEADER_LEN] {
     h[header::UID].copy_from_slice(&fields.uid);
     h[header::GID].copy_from_slice(&fields.gid);
     h[header::MODE].copy_from_slice(&fields.mode);
-    let (digits, len) = number(size, 10);
+    let (size, len) = digits(size, 10);
     let len = len.min(header::len(header::SIZE));
-    h[header::SIZE.start..][..len].copy_from_slice(&digits[..len]);
+    h[header::SIZE.start..][..len].copy_from_slice(&size[..len]);
     h[header::TERMINATOR].copy_from_slice(header::TERMINATOR_TEXT);
     h
 }
@@ -885,10 +885,10 @@ impl<'a> Layout<'a> {
                 header(&name, &m.fields, m.size)
             }
             NameField::Long(at) => {
-                let (d, dl) = number(u64::from(*at), 10);
+                let (offset, offset_len) = digits(u64::from(*at), 10);
                 let mut name = [b' '; header::len(header::NAME)];
                 name[0] = b'/';
-                name[1..=dl].copy_from_slice(&d[..dl]);
+                name[1..=offset_len].copy_from_slice(&offset[..offset_len]);
                 header(&name, &m.fields, m.size)
             }
         }

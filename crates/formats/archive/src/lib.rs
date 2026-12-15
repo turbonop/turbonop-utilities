@@ -224,23 +224,24 @@ fn field<const N: usize>(text: &[u8]) -> Option<[u8; N]> {
     Some(f)
 }
 
-/// `n` in decimal (or, with `radix` 8, octal).
-pub(crate) fn number(n: u64, radix: u64) -> ([u8; 20], usize) {
-    let mut buf = [0u8; 20];
-    let mut at = buf.len();
+/// The digits of `n` in decimal (or, with `radix` 8, octal), and how many
+/// there are.
+pub(crate) fn digits(n: u64, radix: u64) -> ([u8; 20], usize) {
+    let mut text = [0u8; 20];
+    let mut at = text.len();
     let mut n = n;
     loop {
         at -= 1;
         // (A digit is less than the radix, at most 10.)
-        buf[at] = b'0' + u8::try_from(n % radix).unwrap_or(0);
+        text[at] = b'0' + u8::try_from(n % radix).unwrap_or(0);
         n /= radix;
         if n == 0 {
             break;
         }
     }
-    let len = buf.len() - at;
-    buf.copy_within(at.., 0);
-    (buf, len)
+    let len = text.len() - at;
+    text.copy_within(at.., 0);
+    (text, len)
 }
 
 impl Fields {
@@ -266,14 +267,14 @@ impl Fields {
     /// A date in seconds since 1970, blank owner and group, and a mode (in
     /// octal), as `lib.exe` writes them.
     pub fn dated(date: u64, mode: u32) -> Self {
-        let (d, dl) = number(date, 10);
-        let (m, ml) = number(u64::from(mode), 8);
+        let (date, date_len) = digits(date, 10);
+        let (mode, mode_len) = digits(u64::from(mode), 8);
         // (20 digits don't fit a date's 12; such a date is cut.)
         Self::new(
-            &d[..dl.min(header::len(header::DATE))],
+            &date[..date_len.min(header::len(header::DATE))],
             b"",
             b"",
-            &m[..ml.min(header::len(header::MODE))],
+            &mode[..mode_len.min(header::len(header::MODE))],
         )
         .unwrap_or(Self::BLANK)
     }
@@ -709,15 +710,14 @@ impl<'data> Archive<'data> {
             .find(|m| m.kind == MemberKind::EcSymbolTable)?;
         let second = tables.iter().filter(|m| &*m.name == b"/").nth(1)?;
         let offsets = member_offsets(second.data)?;
-        let le32 = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-        let count = usize::try_from(le32(ec.data.get(..4)?)).ok()?;
+        let count = usize::try_from(turbonop_core::u32_le_at(ec.data, 0)?).ok()?;
         let indexes = ec.data.get(4..4usize.checked_add(count.checked_mul(2)?)?)?;
         let mut names = &ec.data[4 + count * 2..];
         let mut out = Vec::with_capacity(count.min(MAX_PREALLOCATED_SYMBOLS));
-        for i in indexes.as_chunks::<2>().0 {
-            let index = usize::from(u16::from_le_bytes(*i));
+        for index in indexes.as_chunks::<2>().0 {
+            let number = usize::from(u16::from_le_bytes(*index));
             let end = turbonop_core::find_nul(names)?;
-            let member = *offsets.get(index.checked_sub(1)?)?;
+            let member = *offsets.get(number.checked_sub(1)?)?;
             out.push(ArchiveSymbol {
                 name: &names[..end],
                 member,
@@ -745,17 +745,21 @@ fn member_offsets(data: &[u8]) -> Option<Vec<u64>> {
 /// GNU (and Microsoft's first linker member): a big-endian count, that many
 /// big-endian member offsets (4 or 8 bytes), then NUL-terminated names.
 fn gnu(data: &[u8], wide: bool) -> Option<Vec<ArchiveSymbol<'_>>> {
-    let w = if wide { 8 } else { 4 };
-    let be = |b: &[u8]| -> u64 { b.iter().fold(0u64, |a, &x| (a << 8) | u64::from(x)) };
-    let count = usize::try_from(be(data.get(..w)?)).ok()?;
-    let offsets = data.get(w..w.checked_add(count.checked_mul(w)?)?)?;
-    let mut names = &data[w + count * w..];
+    let width = if wide { 8 } else { 4 };
+    let big_endian = |bytes: &[u8]| -> u64 {
+        bytes
+            .iter()
+            .fold(0u64, |value, &byte| (value << 8) | u64::from(byte))
+    };
+    let count = usize::try_from(big_endian(data.get(..width)?)).ok()?;
+    let offsets = data.get(width..width.checked_add(count.checked_mul(width)?)?)?;
+    let mut names = &data[width + count * width..];
     let mut out = Vec::with_capacity(count.min(MAX_PREALLOCATED_SYMBOLS));
-    for o in offsets.chunks_exact(w) {
+    for offset in offsets.chunks_exact(width) {
         let end = turbonop_core::find_nul(names)?;
         out.push(ArchiveSymbol {
             name: &names[..end],
-            member: be(o),
+            member: big_endian(offset),
         });
         names = &names[end + 1..];
     }
@@ -765,23 +769,23 @@ fn gnu(data: &[u8], wide: bool) -> Option<Vec<ArchiveSymbol<'_>>> {
 /// Microsoft's second linker member: a little-endian member count, member
 /// offsets, a symbol count, 1-based 16-bit member indexes, then names.
 fn microsoft_second(data: &[u8]) -> Option<Vec<ArchiveSymbol<'_>>> {
-    let le32 = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-    let member_count = usize::try_from(le32(data.get(..4)?)).ok()?;
+    let u32_at = |at: usize| turbonop_core::u32_le_at(data, at);
+    let member_count = usize::try_from(u32_at(0)?).ok()?;
     let offsets_end = 4usize.checked_add(member_count.checked_mul(4)?)?;
     let offsets = data.get(4..offsets_end)?;
-    let symbol_count = usize::try_from(le32(data.get(offsets_end..offsets_end + 4)?)).ok()?;
+    let symbol_count = usize::try_from(u32_at(offsets_end)?).ok()?;
     let indexes_start = offsets_end + 4;
     let indexes =
         data.get(indexes_start..indexes_start.checked_add(symbol_count.checked_mul(2)?)?)?;
     let mut names = &data[indexes_start + symbol_count * 2..];
     let mut out = Vec::with_capacity(symbol_count.min(MAX_PREALLOCATED_SYMBOLS));
-    for i in indexes.as_chunks::<2>().0 {
-        let index = usize::from(u16::from_le_bytes([i[0], i[1]]));
+    for index in indexes.as_chunks::<2>().0 {
+        let number = usize::from(u16::from_le_bytes(*index));
         let end = turbonop_core::find_nul(names)?;
-        let member = index
+        let member = number
             .checked_sub(1)
-            .and_then(|k| offsets.get(k * 4..k * 4 + 4))
-            .map(|b| u64::from(le32(b)))?;
+            .and_then(|k| turbonop_core::u32_le_at(offsets, k * 4))
+            .map(u64::from)?;
         out.push(ArchiveSymbol {
             name: &names[..end],
             member,
@@ -795,18 +799,26 @@ fn microsoft_second(data: &[u8]) -> Option<Vec<ArchiveSymbol<'_>>> {
 /// offset; 4 or 8 bytes each), the entries, a string-table byte count, and
 /// the strings. Little-endian (as Darwin writes them).
 fn bsd(data: &[u8], wide: bool) -> Option<Vec<ArchiveSymbol<'_>>> {
-    let w = if wide { 8 } else { 4 };
-    let le = |b: &[u8]| -> u64 { b.iter().rev().fold(0u64, |a, &x| (a << 8) | u64::from(x)) };
-    let ranlib_bytes = usize::try_from(le(data.get(..w)?)).ok()?;
-    let entries = data.get(w..w.checked_add(ranlib_bytes)?)?;
-    let strings_start = w + ranlib_bytes;
-    let strings_len = usize::try_from(le(data.get(strings_start..strings_start + w)?)).ok()?;
-    let strings = data.get(strings_start + w..)?;
+    let width = if wide { 8 } else { 4 };
+    let little_endian = |bytes: &[u8]| -> u64 {
+        bytes
+            .iter()
+            .rev()
+            .fold(0u64, |value, &byte| (value << 8) | u64::from(byte))
+    };
+    let ranlib_bytes = usize::try_from(little_endian(data.get(..width)?)).ok()?;
+    let entries = data.get(width..width.checked_add(ranlib_bytes)?)?;
+    let strings_start = width + ranlib_bytes;
+    let strings_len = usize::try_from(little_endian(
+        data.get(strings_start..strings_start + width)?,
+    ))
+    .ok()?;
+    let strings = data.get(strings_start + width..)?;
     let strings = &strings[..strings_len.min(strings.len())];
     let mut out = Vec::new();
-    for e in entries.chunks_exact(2 * w) {
-        let name_at = usize::try_from(le(&e[..w])).ok()?;
-        let member = le(&e[w..]);
+    for entry in entries.chunks_exact(2 * width) {
+        let name_at = usize::try_from(little_endian(&entry[..width])).ok()?;
+        let member = little_endian(&entry[width..]);
         let rest = strings.get(name_at..)?;
         let end = turbonop_core::find_nul(rest).unwrap_or(rest.len());
         out.push(ArchiveSymbol {

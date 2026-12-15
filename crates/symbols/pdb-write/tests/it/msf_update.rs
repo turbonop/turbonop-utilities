@@ -830,3 +830,38 @@ fn an_edited_stream_writes_only_the_blocks_its_edits_are_in() {
     ];
     update(&file, &streams);
 }
+
+/// A last PDB of the greatest age there is can't be updated (its age
+/// one more): an error, not a panic.
+#[test]
+fn a_pdb_of_the_greatest_age_is_not_updated() {
+    let input = |age: u32| turbonop_pdb_write::Input {
+        machine: 0x8664,
+        age,
+        signature: 0x1234_5678,
+        stripped: false,
+        merged: turbonop_pdb_write::merge::Merged::default(),
+        modules: Vec::new(),
+        contribs: Vec::new(),
+        sections: Vec::new(),
+        section_headers: vec![0; 40],
+        publics: Vec::new(),
+        globals: Vec::new(),
+        names: turbonop_pdb_write::StringTable::default(),
+        ec_names: turbonop_pdb_write::StringTable::default(),
+        new_fpo: Vec::new(),
+        debug_streams: Vec::new(),
+        named_streams: Vec::new(),
+        gsi_update: None,
+        gsi_built: None,
+        file_info: None,
+        ahead: None,
+    };
+    let old = turbonop_pdb_write::write(input(u32::MAX), 4096)
+        .unwrap()
+        .to_vec();
+    assert!(turbonop_pdb_write::update(&old, input(1), &[]).is_err());
+    let younger = turbonop_pdb_write::write(input(7), 4096).unwrap().to_vec();
+    let updated = turbonop_pdb_write::update(&younger, input(1), &[]).unwrap();
+    assert_eq!(updated.age, 8);
+}

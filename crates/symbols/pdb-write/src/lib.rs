@@ -955,7 +955,8 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
     let ((tpi_hash_old, tpi_index), (ipi_hash_old, ipi_index)) =
         (index_of(&tpi_old)?, index_of(&ipi_old)?);
     lap("the last hash streams' indices read");
-    input.age = last.info().age() + 1;
+    input.age = (last.info().age().checked_add(1))
+        .ok_or_else(|| "the last PDB's age is the greatest there is".to_owned())?;
     let age = input.age;
     // (Updated as changes: the tables aren't made afresh, only to be
     // dropped.)

@@ -290,3 +290,35 @@ fn lengths_hint() {
         long
     );
 }
+
+/// Labels whose numbers are far apart (a module numbers its labels across
+/// its sections, and labels bound later take numbers far from a section's
+/// first) assemble as near ones do, in memory for the labels bound, not
+/// for the numbers between them; and one bound twice is still an error.
+#[test]
+fn far_apart_labels() {
+    let far = Label(4_000_000_000);
+    let mut code: Code<Mini> = Code::new(10);
+    let near = code.label();
+    code.bind(near);
+    code.push(Machine::Jump {
+        target: Reference::to(far),
+        long: false,
+    });
+    code.push(Machine::Return);
+    code.bind(far);
+    code.push(Machine::Jump {
+        target: Reference::to(near),
+        long: false,
+    });
+    let s = assemble(&Mini, &(), &code, 0x1000, &Numeric).unwrap();
+    // jmp +1 (over the ret); ret; jmp -5 (to the start).
+    assert_eq!(s.bytes, [0xEB, 0x01, 0xC3, 0xEB, 0xFB]);
+    assert_eq!(label_offset(&s.labels, near), 0);
+    assert_eq!(label_offset(&s.labels, far), 3);
+    code.bind(far);
+    assert_eq!(
+        assemble(&Mini, &(), &code, 0x1000, &Numeric),
+        Err(AssembleError::Rebound(far))
+    );
+}

@@ -73,7 +73,7 @@ enum Outcome {
 
 /// `data` shuffled with `seed` in tier C, and checked.
 fn one(data: &[u8], seed: u64, trust: Trust) -> Outcome {
-    let r = match image::image(data, None, seed, Some(Tier::C), trust) {
+    let r = match image::image(data, None, seed, Some(Tier::C), trust, false) {
         Ok(r) => r,
         Err(e) => return Outcome::Failed(e),
     };

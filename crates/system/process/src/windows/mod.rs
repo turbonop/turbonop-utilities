@@ -35,8 +35,11 @@ pub(crate) struct Raw {
     pub session: u32,
     pub base_priority: i32,
     pub working_set: u64,
+    pub peak_working_set: u64,
     /// Private bytes (`PrivatePageCount`, which counts bytes).
     pub private: u64,
+    /// Peak private bytes (`PeakPagefileUsage`).
+    pub peak_private: u64,
     pub virtual_size: u64,
     pub page_faults: u32,
     pub read_ops: u64,
@@ -99,7 +102,9 @@ pub(crate) fn parse_processes(buf: &[u8], base: u64) -> Vec<Raw> {
             session: u32_at(e, 100).unwrap_or(0),
             base_priority: i32_at(e, 72).unwrap_or(0),
             working_set: ptr(144),
+            peak_working_set: ptr(136),
             private: ptr(200),
+            peak_private: ptr(192),
             virtual_size: ptr(120),
             page_faults: u32_at(e, 128).unwrap_or(0),
             read_ops: ptr(208),

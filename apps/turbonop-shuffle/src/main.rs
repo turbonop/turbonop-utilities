@@ -84,7 +84,9 @@ options:
                  one of two at a boundary) name, as certain ones' (by
                  default, it keeps its place)
   -j N           use N threads (default: one per core)
-  -v             list the functions kept in their order, and why
+  -v             list the functions kept in their order, and why; for an
+                 image, each step's time, CPU time, page faults, and
+                 working set
 ";
 
 struct Options {
@@ -216,7 +218,7 @@ fn shuffle_image(o: &Options, input: &Path) -> Result<(), String> {
         }
     };
     let started = std::time::Instant::now();
-    let r = image::image(&data, pdb.as_deref(), o.seed, o.tier, o.trust)
+    let r = image::image(&data, pdb.as_deref(), o.seed, o.tier, o.trust, o.verbose)
         .map_err(|e| format!("{}: {e}", input.display()))?;
     let elapsed = started.elapsed();
     let name = input.file_name().ok_or("the image has no name")?;
@@ -287,8 +289,8 @@ fn shuffle_image(o: &Options, input: &Path) -> Result<(), String> {
     }
     if o.verbose {
         eprintln!("  the functions lowered {} times", r.passes);
-        for (what, t) in &r.times {
-            eprintln!("  {what}: {:.3} s", t.as_secs_f64());
+        for step in &r.times {
+            eprintln!("  {step}");
         }
     }
     let mut kept: BTreeMap<&str, u64> = BTreeMap::new();
@@ -666,12 +668,13 @@ mod tests {
         let data = signed(read("raise-image/image-arm64.dll"));
         let pdb = read("raise-image/image-arm64.pdb");
         for tier in [Tier::A, Tier::B, Tier::C] {
-            let same =
-                crate::image::image(&data, Some(&pdb), 0, Some(tier), Trust::Certain).unwrap();
+            let same = crate::image::image(&data, Some(&pdb), 0, Some(tier), Trust::Certain, false)
+                .unwrap();
             assert!(!same.certificate_dropped);
             assert!(same.image == data);
             let shuffled =
-                crate::image::image(&data, Some(&pdb), 1, Some(tier), Trust::Certain).unwrap();
+                crate::image::image(&data, Some(&pdb), 1, Some(tier), Trust::Certain, false)
+                    .unwrap();
             assert!(shuffled.moved > 0);
             assert!(shuffled.certificate_dropped);
             assert_eq!(security(&shuffled.image), [0; 8]);

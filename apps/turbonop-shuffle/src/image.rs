@@ -9,6 +9,8 @@
 
 use std::time::{Duration, Instant};
 
+use turbonop_process::{Collector, Counters};
+
 use turbonop_pdb::Pdb;
 use turbonop_raise::pe::{self, Debug, ImageFunctions, ImageKeep, PinReason, Pinning, Trust};
 
@@ -64,8 +66,8 @@ pub struct ShuffledImage {
     pub widenings: u64,
     /// Where each moved function's code went.
     pub moves: Vec<Move>,
-    /// How long each step took.
-    pub times: Vec<(&'static str, Duration)>,
+    /// Each step: how long it took, and (measured) what it cost.
+    pub times: Vec<Step>,
     /// How many times the functions were lowered.
     pub passes: usize,
     /// Whether the image was signed, so its certificate was dropped.
@@ -83,14 +85,11 @@ pub fn image(
     seed: u64,
     tier: Option<Tier>,
     trust: Trust,
+    measure: bool,
 ) -> Result<ShuffledImage, String> {
+    let mut meter = Meter::new(measure);
     let mut times = Vec::new();
-    let mut clock = Instant::now();
-    let mut lap = |what: &'static str| {
-        let now = Instant::now();
-        times.push((what, now - clock));
-        clock = now;
-    };
+    let mut lap = |what: &'static str| times.push(meter.lap(what));
     let pdb = if tier == Some(Tier::C) { None } else { pdb };
     let parsed = pdb
         .map(|p| Pdb::parse(p).map_err(|e| format!("the PDB: {e}")))
@@ -269,4 +268,99 @@ fn module_names<'a>(module: &turbonop_raise::Module<'a>) -> Vec<std::borrow::Cow
 fn counts(p: &Pinning) -> (usize, Vec<(PinReason, usize)>) {
     let (n, by) = p.code_counts();
     (n, by.into_iter().collect())
+}
+
+/// A step of a shuffle: how long it took; measured, the CPU time it took,
+/// the page faults it took, and the process's working set and peak
+/// working set after it.
+#[derive(Clone, Copy, Debug)]
+pub struct Step {
+    pub what: &'static str,
+    pub wall: Duration,
+    pub cost: Option<Cost>,
+}
+
+/// What a step cost the process.
+#[derive(Clone, Copy, Debug)]
+pub struct Cost {
+    pub cpu: Duration,
+    pub faults: u64,
+    pub resident: u64,
+    pub peak_resident: Option<u64>,
+}
+
+impl core::fmt::Display for Step {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let wall = self.wall.as_secs_f64();
+        write!(f, "{}: {wall:.3} s", self.what)?;
+        if let Some(c) = &self.cost {
+            let cpu = c.cpu.as_secs_f64();
+            let mb = |b: u64| b as f64 / f64::from(1u32 << 20);
+            write!(
+                f,
+                "; CPU {cpu:.3} s ({:.1} cores); {} page faults ({:.0}/s); working set {:.0} MB",
+                cpu / wall.max(1e-9),
+                c.faults,
+                c.faults as f64 / wall.max(1e-9),
+                mb(c.resident),
+            )?;
+            if let Some(p) = c.peak_resident {
+                write!(f, ", peak {:.0} MB", mb(p))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Times steps, and where asked, reads the process's counters after each.
+struct Meter {
+    clock: Instant,
+    collector: Option<Collector>,
+    last: Option<Counters>,
+}
+
+impl Meter {
+    fn new(measure: bool) -> Meter {
+        let mut collector = measure.then(Collector::new).and_then(Result::ok);
+        let last = collector.as_mut().and_then(own_counters);
+        Meter {
+            clock: Instant::now(),
+            collector,
+            last,
+        }
+    }
+
+    fn lap(&mut self, what: &'static str) -> Step {
+        let counters = self.collector.as_mut().and_then(own_counters);
+        let now = Instant::now();
+        let cost = match (&self.last, &counters) {
+            (Some(a), Some(b)) => Some(Cost {
+                cpu: Duration::from_nanos(b.cpu_ns.saturating_sub(a.cpu_ns)),
+                faults: b.page_faults.saturating_sub(a.page_faults),
+                resident: b.resident,
+                peak_resident: b.peak_resident,
+            }),
+            _ => None,
+        };
+        let step = Step {
+            what,
+            wall: now - self.clock,
+            cost,
+        };
+        self.last = counters;
+        // (The snapshot's own time isn't the next step's.)
+        self.clock = Instant::now();
+        step
+    }
+}
+
+/// This process's counters, now.
+fn own_counters(collector: &mut Collector) -> Option<Counters> {
+    let snapshot = collector.snapshot().ok()?;
+    let pid = std::process::id();
+    snapshot
+        .processes
+        .iter()
+        .find(|p| p.key.pid == pid)
+        .map(|p| p.counters)
 }

@@ -789,7 +789,8 @@ piece's layout more than once (for the orders' placements, for the
 old layout, for the new) and materializing every data section's bytes
 (the PDB's module streams among them) on one thread; and the image
 lowering of a module whose code carries every block's label (15 s,
-against 0.1 s for the image as raised).
+against 0.1 s for the image as raised). (All since fixed: *As built: lowering
+at speed*.)
 
 **Refused,** each with its reason: an image without a FIXUP stream;
 ARM64EC and ARM64X (8.6.7); anything 8.5
@@ -1505,6 +1506,119 @@ Raised and lowered: 4,611 images, **all 4,611 byte-identical (6,374.4
 MB)** (8.6.5: 1,569), 121.1 M references inferred, 8.1 M code pieces.
 Refused: 4,880 with a dynamic value relocation table, 364 `/clr` or
 IL-only, 14 XFG, and the printer driver above; none for x86.
+
+## As built: lowering at speed
+
+Shuffling an image was minutes of work for seconds of output: 8.6.4's
+hexcavator.exe took 162 s, and the survey of 8.6.5 kept 3 to 4 cores
+busy faulting pages in. Measured first (`turbonop-shuffle -v` now gives
+each step's CPU time, page faults, and working set: turbonop-process
+reads a process's peak working set and peak commit too), then fixed,
+with every output byte for byte as before.
+
+**What it was**, found by timing each step and the work within it
+(the first change measured alone):
+
+- *The assembler's label table spanned every label number between a
+  section's least and greatest.* A module numbers its labels across its
+  sections, and layer 3 binds each block's label after the raise has
+  numbered every piece's: so every piece of an image raised to functions
+  spans nearly the module's every label, and each assembly of each piece
+  allocated, zeroed and faulted in a table that long (hexcavator.exe:
+  31,000 pieces, each assembled several times). This was nearly all of the page
+  faults, and every step that assembled code (the lowering as raised,
+  the shuffle's placements and keys, layer 3's layouts, the image's
+  lowering) paid it. `assemble` now keeps a dense table only where the
+  numbers are dense, and else the bound labels sorted
+  (`far_apart_labels` in turbonop-isa-code's tests). Alone, hexcavator.exe
+  seed 1 went from 332 s to 39 s, and its page faults from 27 M to 1.8 M.
+- *Layer 3 assembled, lowered and rebuilt one section at a time.* Each
+  code section's assembly and decoding (the raise to functions), the
+  layouts old and new, each section's lowering, the displaced
+  references' assembly, the placements and the shuffle's keys now run on
+  every core (`turbonop_par`), the first error by section order kept.
+- *The `.debug$S` rebuild ran one module at a time, and on a failure
+  cloned the whole module for each procedure.* Each module's records are
+  now rebuilt apart, in parallel, into new contents applied in order;
+  what fails alone is found without a copy. A function's place in
+  scope and FH3 tables was found by a scan of every function
+  (`function_at`); now of its section's.
+- *Lowering cloned each code section before replacing it*; now it copies
+  only what it keeps.
+
+Suspected and not so: mimalloc's returning freed memory. With
+`MIMALLOC_PURGE_DELAY` long (as `for_batch_work` sets for the linker),
+hexcavator.exe's faults fell by a fifth but its peak rose and its wall
+time grew, so turbonop-shuffle keeps mimalloc's defaults. Lowering the
+whole image as one module on each pass costs little now (one pass:
+0.2 s of assembly), so incremental fitting wasn't needed.
+
+**Before and after**, release, this laptop (8 cores, normal priority,
+before and after alike; one run each, so wall times vary by some tens
+of percent from run to run), each image linked
+by turbonop-link with `/DEBUGTYPE:CV,FIXUP` (hexcavator.exe 19.5 MB,
+turbonop-link.exe 8.6 MB, turbonop-shuffle.exe 10.2 MB); CPU time, page
+faults and the peak working set are the process's over all steps; every
+output (image, PDB, moves file) byte-identical before and after:
+
+| Image | Tier | Seed | Wall s (before → after) | CPU s | Page faults | Peak working set MB |
+|---|---|---|---|---|---|---|
+| turbonop-link | A | 0 | 39.0 → 3.7 (10×) | 81 → 10 | 3.93 M → 0.71 M (6×) | 2,930 → 2,202 |
+| turbonop-link | A | 1 | 138.4 → 8.4 (16×) | 213 → 31 | 11.18 M → 1.06 M (11×) | 3,309 → 2,768 |
+| turbonop-link | B | 0 | 38.3 → 3.1 (12×) | 109 → 10 | 4.76 M → 0.74 M (6×) | 3,038 → 2,158 |
+| turbonop-link | B | 1 | 134.3 → 6.0 (22×) | 250 → 20 | 13.34 M → 1.15 M (12×) | 3,093 → 2,742 |
+| turbonop-link | C | 0 | 140.0 → 4.2 (33×) | 337 → 18 | 13.91 M → 0.71 M (20×) | 2,302 → 1,482 |
+| turbonop-link | C | 1 | 316.3 → 5.6 (56×) | 634 → 23 | 29.33 M → 0.91 M (32×) | 2,393 → 1,742 |
+| turbonop-shuffle | A | 0 | 27.8 → 2.3 (12×) | 64 → 6 | 3.06 M → 0.53 M (6×) | 2,310 → 1,656 |
+| turbonop-shuffle | A | 1 | 103.5 → 4.0 (26×) | 139 → 16 | 9.01 M → 0.69 M (13×) | 2,586 → 1,968 |
+| turbonop-shuffle | B | 0 | 34.4 → 2.5 (14×) | 91 → 7 | 4.34 M → 0.54 M (8×) | 2,387 → 1,669 |
+| turbonop-shuffle | B | 1 | 88.6 → 3.8 (23×) | 163 → 12 | 8.79 M → 0.75 M (12×) | 2,555 → 2,008 |
+| turbonop-shuffle | C | 0 | 134.2 → 2.9 (46×) | 169 → 12 | 13.17 M → 0.49 M (27×) | 1,810 → 1,112 |
+| turbonop-shuffle | C | 1 | 352.8 → 4.3 (82×) | 322 → 15 | 30.63 M → 0.62 M (50×) | 1,778 → 1,234 |
+| hexcavator | A | 0 | 159.0 → 6.0 (27×) | 126 → 16 | 14.43 M → 1.28 M (11×) | 4,275 → 3,639 |
+| hexcavator | A | 1 | 446.8 → 9.5 (47×) | 335 → 43 | 35.13 M → 1.72 M (20×) | 4,833 → 4,496 |
+| hexcavator | B | 0 | 113.0 → 4.5 (25×) | 184 → 15 | 13.95 M → 1.27 M (11×) | 4,347 → 3,641 |
+| hexcavator | B | 1 | 266.6 → 6.7 (40×) | 399 → 24 | 26.88 M → 1.82 M (15×) | 4,548 → 4,587 |
+| hexcavator | C | 0 | 192.6 → 6.1 (31×) | 399 → 28 | 19.08 M → 1.26 M (15×) | 3,362 → 2,422 |
+| hexcavator | C | 1 | 544.3 → 7.3 (75×) | 691 → 33 | 56.20 M → 1.52 M (37×) | 3,359 → 2,845 |
+
+hexcavator.exe, tier A, seed 1, by step:
+
+| Step | Wall s | CPU s | Page faults |
+|---|---|---|---|
+| read the PDB | 0.1 → 0.05 | 0.2 → 0.1 | 42,182 → 41,937 |
+| raise | 2.4 → 0.97 | 8.1 → 5.7 | 294,815 → 276,754 |
+| raise to functions | 11.4 → 1.98 | 8.5 → 7.3 | 494,269 → 501,695 |
+| lower as raised | 25.7 → 0.20 | 39.3 → 0.5 | 5,571,203 → 25,924 |
+| shuffle | 73.8 → 0.23 | 55.5 → 1.1 | 4,707,168 → 40,201 |
+| lower functions and the image | 284.5 → 3.17 | 212.4 → 18.4 | 23,732,325 → 616,467 |
+| rewrite the PDB | 5.3 → 1.50 | 11.3 → 9.9 | 283,469 → 221,152 |
+
+Tier C, seed 1, by step:
+
+| Step | Wall s | CPU s | Page faults |
+|---|---|---|---|
+| read the PDB | 0.0 → 0.00 | 0.0 → 0.0 | 1,205 → 880 |
+| infer | 0.3 → 0.18 | 1.0 → 0.7 | 12,438 → 12,526 |
+| raise to functions | 31.8 → 4.70 | 31.9 → 25.1 | 1,080,707 → 933,170 |
+| lower as raised | 26.2 → 0.14 | 83.7 → 0.5 | 6,675,368 → 19,928 |
+| shuffle | 118.9 → 0.25 | 105.9 → 0.9 | 7,230,455 → 42,805 |
+| lower functions and the image | 312.0 → 1.27 | 468.4 → 5.3 | 41,195,270 → 502,709 |
+| rewrite the PDB | 0.1 → 0.04 | 0.1 → 0.0 | 6,783 → 4,370 |
+
+The same outputs, byte for byte, before and after, too: testdata's 13
+raise-image fixtures in tiers A, B and C with seeds 0, 1 and 2 (117
+shuffles), and tools/shuffle/tiers.py's 54 x64, x86 and ARM64 programs
+(by link.exe with and without FIXUP, and by turbonop-link) in each tier
+and seeds 0 to 2 (432 shuffles); tiers.py itself passes (seed 0 the same
+bytes, `check` 0 differences, the programs print what they printed).
+
+What is left: the memory (a 20 MB image still peaks at some 200 times
+its size, and the faults that remain are first touches of it: the raise
+to functions' module, the PDB's module streams laid in, and lowering's
+copy of the module); tier C's raise to functions (4.7 s of hexcavator.exe's
+7.3 s, mostly the inference and pinning); one `.debug$S` module's
+rebuild that takes most of a second alone; and the PDB rewrite (1.5 s).
 
 ## Decisions
 

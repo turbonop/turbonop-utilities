@@ -155,6 +155,12 @@ pub struct Counters {
     /// Memory that is the process's alone (private bytes, anonymous
     /// memory, macOS's footprint), in bytes.
     pub private: u64,
+    /// The most physical memory it has used (peak working set), in
+    /// bytes, where the platform keeps it (Windows).
+    pub peak_resident: Option<u64>,
+    /// The most private memory it has committed (peak pagefile usage), in
+    /// bytes, where the platform keeps it (Windows).
+    pub peak_private: Option<u64>,
     /// Address space reserved, in bytes.
     pub virtual_size: u64,
     /// Its threads.

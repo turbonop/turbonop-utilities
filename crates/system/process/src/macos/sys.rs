@@ -297,6 +297,8 @@ impl Collector {
                         cycles: None,
                         resident: t.resident,
                         private: r.rusage.map_or(t.resident, |u| u.footprint),
+                        peak_resident: None,
+                        peak_private: None,
                         virtual_size: t.virtual_size,
                         threads: t.threads,
                         handles: r.fds,

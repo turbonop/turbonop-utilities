@@ -16,7 +16,7 @@ use turbonop_codeview::rebuild::{CodeMap, Widening};
 use super::rebuild::{Kept, ProcedureMap, RebuiltProcedure};
 use super::{Function, FunctionModule, Piece, ReferenceLocation};
 use crate::error::LowerError;
-use crate::module::{Contents, Definition, Module};
+use crate::module::{Contents, Definition, Module, Section, Uninitialized};
 
 /// A module lowered from functions of blocks.
 #[derive(Clone, Debug)]
@@ -116,42 +116,103 @@ impl<'data> FunctionModule<'data> {
                 None => identity.get(f).map_or(&[], |o| &o[..]),
             }
         };
-        let mut module = self.module.clone();
-        let mut origins = Vec::with_capacity(self.sections.len());
-        let mut changed = vec![false; module.sections.len()];
-        for layout in &self.sections {
-            let s = layout.section.0 as usize;
-            let mut moved = false;
-            for p in &layout.pieces {
-                if let Piece::Function(f) = *p {
-                    let order = order_of(f);
-                    if !order.is_empty() {
-                        check_order(&self.functions[f], f, order)?;
-                        moved |= !is_identity(order);
+        // Each code section's functions' orders checked, and whether any
+        // moved.
+        let checked: Vec<Result<bool, LowerError>> = self
+            .sections
+            .iter()
+            .map(|layout| {
+                let mut any = false;
+                for p in &layout.pieces {
+                    if let Piece::Function(f) = *p {
+                        let order = order_of(f);
+                        if !order.is_empty() {
+                            check_order(&self.functions[f], f, order)?;
+                            any |= !is_identity(order);
+                        }
                     }
                 }
+                Ok(any)
+            })
+            .collect();
+        let moved: Vec<bool> = checked.iter().map(|c| matches!(c, Ok(true))).collect();
+        // The module, but for the code sections lowering makes again (each
+        // a placeholder until it is).
+        let mut lowered_here = vec![false; self.module.sections.len()];
+        for layout in &self.sections {
+            if let Some(slot) = lowered_here.get_mut(layout.section.0 as usize) {
+                *slot = true;
             }
-            let Contents::Code(code) = &self.module.sections[s].contents else {
-                return Err(LowerError::NoInstructionSet {
-                    section: layout.section,
-                });
-            };
-            let isa = module.isa.as_ref().ok_or(LowerError::NoInstructionSet {
+        }
+        let mut module = Module {
+            isa: self.module.isa.clone(),
+            sections: self
+                .module
+                .sections
+                .iter()
+                .zip(&lowered_here)
+                .map(|(s, &here)| {
+                    if here {
+                        Section {
+                            name: s.name.clone(),
+                            kind: s.kind,
+                            alignment: s.alignment,
+                            flags: s.flags,
+                            contents: Contents::Uninitialized(Uninitialized::default()),
+                            format: s.format.clone(),
+                        }
+                    } else {
+                        s.clone()
+                    }
+                })
+                .collect(),
+            symbols: self.module.symbols.clone(),
+            groups: self.module.groups.clone(),
+            labels: self.module.labels,
+            format: self.module.format.clone(),
+        };
+        // Each code section lowered, in parallel.
+        let isa = self.module.isa.as_ref();
+        let indexes: Vec<usize> = (0..self.sections.len()).collect();
+        let lowered = turbonop_par::map_balanced(&indexes, 16, |&k| {
+            if checked[k].is_err() {
+                return Ok(None);
+            }
+            let layout = &self.sections[k];
+            let s = layout.section.0 as usize;
+            let missing = LowerError::NoInstructionSet {
                 section: layout.section,
-            })?;
-            let (code, from) = turbonop_isa_code::any::visit(
+            };
+            let Some(Section {
+                contents: Contents::Code(code),
+                ..
+            }) = self.module.sections.get(s)
+            else {
+                return Err(missing);
+            };
+            let isa = isa.ok_or(missing)?;
+            turbonop_isa_code::any::visit(
                 isa,
                 LowerSection {
                     code,
                     functions: &self.functions,
                     pieces: &layout.pieces,
                     orders: &|f| order_of(f),
-                    align: moved,
-                    keep_lengths: moved && keep_lengths,
+                    align: moved[k],
+                    keep_lengths: moved[k] && keep_lengths,
                 },
-            )?;
+            )
+            .map(Some)
+        });
+        let mut origins = Vec::with_capacity(self.sections.len());
+        let mut changed = vec![false; module.sections.len()];
+        // (The first error by section, an order's before its code's.)
+        for ((layout, result), check) in self.sections.iter().zip(lowered).zip(checked) {
+            let s = layout.section.0 as usize;
+            let any = check?;
+            let (code, from) = result?.ok_or(LowerError::Layout)?;
             module.sections[s].contents = Contents::Code(code);
-            changed[s] = moved;
+            changed[s] = any;
             origins.push(from);
         }
         if changed.iter().any(|&c| c) {
@@ -181,18 +242,21 @@ impl<'data> FunctionModule<'data> {
         };
         // Each changed section's labels' offsets.
         let mut offsets: Vec<Option<u64>> = vec![None; module.labels as usize];
-        for (s, section) in module.sections.iter().enumerate() {
-            if !changed[s] {
-                continue;
-            }
-            let Contents::Code(code) = &section.contents else {
-                continue;
+        let wanted: Vec<usize> = (0..module.sections.len())
+            .filter(|&s| changed[s] && matches!(module.sections[s].contents, Contents::Code(_)))
+            .collect();
+        let sections = &module.sections;
+        let assembled = turbonop_par::map_balanced(&wanted, 16, |&s| {
+            let Contents::Code(code) = &sections[s].contents else {
+                return Ok(Vec::new());
             };
             let id = SectionId(u32::try_from(s).unwrap_or(u32::MAX));
-            let assembled = code
-                .assemble(&isa, 0, &Own(id))
-                .map_err(|error| LowerError::Assemble { section: id, error })?;
-            for (l, o) in assembled.labels {
+            code.assemble(&isa, 0, &Own(id))
+                .map(|a| a.labels)
+                .map_err(|error| LowerError::Assemble { section: id, error })
+        });
+        for labels in assembled {
+            for (l, o) in labels? {
                 if let Some(slot) = offsets.get_mut(l.0 as usize) {
                     *slot = Some(o);
                 }

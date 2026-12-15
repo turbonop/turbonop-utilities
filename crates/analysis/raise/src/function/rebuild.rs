@@ -43,7 +43,7 @@ use turbonop_pe_image::exception::{
 use super::lower::{Lowered, Own};
 use super::{Function, FunctionModule, Placement, Unwind};
 use crate::error::LowerError;
-use crate::module::{Contents, Definition, Module, SectionFormat};
+use crate::module::{Contents, Definition, Module, Section, SectionFormat};
 
 /// A function kept in its original order, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -201,26 +201,46 @@ impl Layouts {
                 *slot = Some(at);
             }
         };
+        // (The code sections assembled in parallel, the first error by
+        // section order kept.)
+        let wanted: Vec<usize> = (0..module.sections.len())
+            .filter(|&i| {
+                sections.get(i).copied().unwrap_or(false)
+                    && matches!(module.sections[i].contents, Contents::Code(_))
+            })
+            .collect();
+        let assembled = turbonop_par::map_balanced(&wanted, 16, |&i| {
+            let id = SectionId(i as u32);
+            let Contents::Code(c) = &module.sections[i].contents else {
+                return Err(LowerError::NoInstructionSet { section: id });
+            };
+            let isa: &AnyIsa = module
+                .isa
+                .as_ref()
+                .ok_or(LowerError::NoInstructionSet { section: id })?;
+            let assembled = c
+                .assemble(isa, 0, &Own(id))
+                .map_err(|error| LowerError::Assemble { section: id, error })?;
+            Ok((
+                assembled.labels,
+                CodeLayout {
+                    items: assembled.items.iter().map(|&o| o as u32).collect(),
+                    kinds: turbonop_isa_code::any::visit(isa, Kinds(c)),
+                    size: assembled.bytes.len() as u32,
+                    bytes: assembled.bytes,
+                },
+            ))
+        });
+        let mut assembled = assembled.into_iter();
         for (i, s) in module.sections.iter().enumerate() {
             let id = SectionId(i as u32);
             match &s.contents {
-                Contents::Code(c) if sections.get(i).copied().unwrap_or(false) => {
-                    let isa: &AnyIsa = module
-                        .isa
-                        .as_ref()
-                        .ok_or(LowerError::NoInstructionSet { section: id })?;
-                    let assembled = c
-                        .assemble(isa, 0, &Own(id))
-                        .map_err(|error| LowerError::Assemble { section: id, error })?;
-                    for &(l, o) in &assembled.labels {
+                Contents::Code(_) if sections.get(i).copied().unwrap_or(false) => {
+                    let (labels, layout) = assembled.next().ok_or(LowerError::Layout)??;
+                    for (l, o) in labels {
                         set(l, (id, o as u32));
                     }
-                    code.push(Some(CodeLayout {
-                        items: assembled.items.iter().map(|&o| o as u32).collect(),
-                        kinds: turbonop_isa_code::any::visit(isa, Kinds(c)),
-                        size: assembled.bytes.len() as u32,
-                        bytes: assembled.bytes,
-                    }));
+                    code.push(Some(layout));
                 }
                 Contents::Data(d) => {
                     for &(l, o) in &d.labels {
@@ -501,7 +521,8 @@ impl<'data> FunctionModule<'data> {
         }
         loop {
             let mut keep: Vec<(usize, KeepReason)> = Vec::new();
-            match self.lower_code(&orders, true) {
+            let lc = self.lower_code(&orders, true);
+            match lc {
                 Ok(mut lowered) => match self.rebuild_metadata(&old, &orders, &mut lowered) {
                     Ok(()) => {
                         lowered.kept = kept;
@@ -566,84 +587,80 @@ impl<'data> FunctionModule<'data> {
                 bytes.insert(info.section.0, materialize(d));
             }
         }
-        Ok(self
-            .functions
-            .iter()
-            .map(|function| {
-                let mut placement = Placement {
-                    glued: vec![false; function.blocks.len()],
-                    last: None,
-                };
-                let Some(Some(o)) = old.code.get(function.section.0 as usize) else {
-                    return placement;
-                };
-                let start = o.items.get(function.items.start).copied().unwrap_or(0);
-                let starts: Vec<u32> = function
-                    .blocks
-                    .iter()
-                    .map(|b| o.items.get(b.items.start).copied().unwrap_or(0) - start)
-                    .collect();
-                // Spans that must stay together: the prolog, the epilogs.
-                let mut spans: Vec<(u32, u32)> = Vec::new();
-                if let Some(u) = &function.unwind {
-                    let length = function
-                        .items
-                        .end
-                        .checked_sub(1)
-                        .and_then(|k| o.items.get(k))
-                        .map_or(0, |&e| e - start);
-                    spans.extend(unwind_spans(u, &bytes, &self.module, x64, length));
+        Ok(turbonop_par::map(&self.functions, 256, |function| {
+            let mut placement = Placement {
+                glued: vec![false; function.blocks.len()],
+                last: None,
+            };
+            let Some(Some(o)) = old.code.get(function.section.0 as usize) else {
+                return placement;
+            };
+            let start = o.items.get(function.items.start).copied().unwrap_or(0);
+            let starts: Vec<u32> = function
+                .blocks
+                .iter()
+                .map(|b| o.items.get(b.items.start).copied().unwrap_or(0) - start)
+                .collect();
+            // Spans that must stay together: the prolog, the epilogs.
+            let mut spans: Vec<(u32, u32)> = Vec::new();
+            if let Some(u) = &function.unwind {
+                let length = function
+                    .items
+                    .end
+                    .checked_sub(1)
+                    .and_then(|k| o.items.get(k))
+                    .map_or(0, |&e| e - start);
+                spans.extend(unwind_spans(u, &bytes, &self.module, x64, length));
+            }
+            // x86: each frame data record's prolog (its unwinder takes
+            // the bytes after the record's start as the prolog's).
+            for (range, base) in &function.debug.frames {
+                if let Some(d) = data_of(&self.module, range.section) {
+                    spans.extend(
+                        frame_spans(&d.bytes, range.start, range.end)
+                            .into_iter()
+                            .map(|(s, e)| (base + s, base + e)),
+                    );
                 }
-                // x86: each frame data record's prolog (its unwinder takes
-                // the bytes after the record's start as the prolog's).
-                for (range, base) in &function.debug.frames {
-                    if let Some(d) = data_of(&self.module, range.section) {
-                        spans.extend(
-                            frame_spans(&d.bytes, range.start, range.end)
-                                .into_iter()
-                                .map(|(s, e)| (base + s, base + e)),
-                        );
-                    }
+            }
+            // (And each FPO record's: its prolog size at byte 14.)
+            for (range, start) in &function.debug.fpo {
+                let prolog = data_of(&self.module, range.section)
+                    .and_then(|d| d.bytes.get(range.start as usize + 14))
+                    .map_or(0, |&b| u32::from(b));
+                if prolog > 0 {
+                    spans.push((*start, start.saturating_add(prolog)));
                 }
-                // (And each FPO record's: its prolog size at byte 14.)
-                for (range, start) in &function.debug.fpo {
-                    let prolog = data_of(&self.module, range.section)
-                        .and_then(|d| d.bytes.get(range.start as usize + 14))
-                        .map_or(0, |&b| u32::from(b));
-                    if prolog > 0 {
-                        spans.push((*start, start.saturating_add(prolog)));
-                    }
+            }
+            for (b, block) in function.blocks.iter().enumerate() {
+                let next = function.blocks.get(b + 1);
+                if block.fall_through == Some(function.end) && x64 {
+                    placement.last = Some(b);
                 }
-                for (b, block) in function.blocks.iter().enumerate() {
-                    let next = function.blocks.get(b + 1);
-                    if block.fall_through == Some(function.end) && x64 {
-                        placement.last = Some(b);
-                    }
-                    let Some(next) = next else { continue };
-                    let falls = block.fall_through == Some(next.label);
-                    // Its last instruction an epilog's.
-                    let last = (block.items.start..block.items.end)
-                        .rev()
-                        .find(|&k| o.len(k) > 0 && o.kinds.get(k) == Some(&ItemKind::Instruction));
-                    if x64
-                        && falls
-                        && let Some(k) = last
-                    {
-                        let at = o.items[k] as usize;
-                        if is_x64_epilog_instruction(
-                            o.bytes.get(at..at + o.len(k) as usize).unwrap_or(&[]),
-                        ) {
-                            placement.glued[b] = true;
-                        }
-                    }
-                    let boundary = starts[b + 1];
-                    if spans.iter().any(|&(s, e)| s < boundary && boundary < e) {
+                let Some(next) = next else { continue };
+                let falls = block.fall_through == Some(next.label);
+                // Its last instruction an epilog's.
+                let last = (block.items.start..block.items.end)
+                    .rev()
+                    .find(|&k| o.len(k) > 0 && o.kinds.get(k) == Some(&ItemKind::Instruction));
+                if x64
+                    && falls
+                    && let Some(k) = last
+                {
+                    let at = o.items[k] as usize;
+                    if is_x64_epilog_instruction(
+                        o.bytes.get(at..at + o.len(k) as usize).unwrap_or(&[]),
+                    ) {
                         placement.glued[b] = true;
                     }
                 }
-                placement
-            })
-            .collect())
+                let boundary = starts[b + 1];
+                if spans.iter().any(|&(s, e)| s < boundary && boundary < e) {
+                    placement.glued[b] = true;
+                }
+            }
+            placement
+        }))
     }
 
     /// Regenerates the moved functions' metadata in `lowered`; or says
@@ -742,6 +759,13 @@ impl<'data> FunctionModule<'data> {
             spans: &spans,
             maps: &lowered.maps,
             moved: &moved,
+            by_section: {
+                let mut by: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+                for (f, function) in self.functions.iter().enumerate() {
+                    by.entry(function.section.0).or_default().push(f);
+                }
+                by
+            },
             failures: Vec::new(),
             fh3: BTreeMap::new(),
             fh4_users: BTreeMap::new(),
@@ -980,6 +1004,8 @@ struct Rebuild<'a, 'data> {
     spans: &'a [Option<Span>],
     maps: &'a [Option<CodeMap>],
     moved: &'a [usize],
+    /// Each code section's functions, in order.
+    by_section: BTreeMap<u32, Vec<usize>>,
     failures: Vec<(usize, KeepReason)>,
     /// FH3 `FuncInfo`s, by place, and the functions whose handler data
     /// names each.
@@ -1028,11 +1054,10 @@ impl Rebuild<'_, '_> {
     /// The function whose old code holds `offset` in `section` (its end
     /// too, if `end`), and the offset in it.
     fn function_at(&self, section: SectionId, offset: u32, end: bool) -> Option<(usize, u32)> {
-        self.functions.iter().enumerate().find_map(|(f, function)| {
+        self.by_section.get(&section.0)?.iter().find_map(|&f| {
             let span = self.spans.get(f).copied().flatten()?;
             let rel = offset.checked_sub(span.old_start)?;
-            (function.section == section && (rel < span.old_len || (end && rel == span.old_len)))
-                .then_some((f, rel))
+            (rel < span.old_len || (end && rel == span.old_len)).then_some((f, rel))
         })
     }
 
@@ -1901,46 +1926,93 @@ impl Rebuild<'_, '_> {
             }
         }
         let inlinee_files = self.inlinee_files();
-        for (section, all) in by_section {
-            // (One that failed is in its old order next time.)
-            let jobs: Vec<_> = all
-                .into_iter()
-                .filter(|x| {
-                    !x.functions
+        // (One that failed is in its old order next time.)
+        let failed: BTreeSet<usize> = self.failures.iter().map(|y| y.0).collect();
+        let sections: Vec<(u32, Vec<DebugProcedure>)> = by_section
+            .into_iter()
+            .map(|(section, all)| {
+                let jobs: Vec<_> = all
+                    .into_iter()
+                    .filter(|x| !x.functions.iter().any(|g| failed.contains(g)))
+                    .collect();
+                (section, jobs)
+            })
+            .filter(|(_, jobs)| !jobs.is_empty())
+            .collect();
+        // Each section rebuilt on its own, in parallel; where one fails,
+        // which of its procedures fail alone.
+        let run =
+            |this: &Self, module: &Module<'_>, section: u32, jobs: &[DebugProcedure]| match this
+                .debug_section(section, jobs, &inlinee_files, module)
+            {
+                Ok(rebuilt) => Ok(rebuilt),
+                Err(reason) => {
+                    let alone: Vec<Option<KeepReason>> = jobs
                         .iter()
-                        .any(|&g| self.failures.iter().any(|y| y.0 == g))
-                })
-                .collect();
-            if jobs.is_empty() {
-                continue;
-            }
-            match self.debug_section(section, &jobs, &inlinee_files, module) {
-                Ok(rebuilt) => {
+                        .map(|x| {
+                            this.debug_section(
+                                section,
+                                core::slice::from_ref(x),
+                                &inlinee_files,
+                                module,
+                            )
+                            .err()
+                        })
+                        .collect();
+                    Err((reason, alone))
+                }
+            };
+        let this = &*self;
+        let shared = &*module;
+        let results = turbonop_par::map_balanced(&sections, 1, |(section, jobs)| {
+            run(this, shared, *section, jobs)
+        });
+        let mut failed = failed;
+        for ((section, jobs), result) in sections.iter().zip(results) {
+            // (A function that failed in an earlier section: its procedures
+            // here are left out, as they would have been one at a time.)
+            let fewer: Vec<DebugProcedure>;
+            let (jobs, result) = if jobs
+                .iter()
+                .any(|x| x.functions.iter().any(|g| failed.contains(g)))
+            {
+                fewer = jobs
+                    .iter()
+                    .filter(|x| !x.functions.iter().any(|g| failed.contains(g)))
+                    .cloned()
+                    .collect();
+                if fewer.is_empty() {
+                    continue;
+                }
+                let result = run(self, module, *section, &fewer);
+                (&fewer[..], result)
+            } else {
+                (&jobs[..], result)
+            };
+            let before = self.failures.len();
+            match result {
+                Ok((rebuilt, update)) => {
+                    update.apply(&mut module.sections[*section as usize]);
                     out.widenings.extend(rebuilt.widenings);
                     out.joined.extend(rebuilt.joined);
                     out.procedures.extend(rebuilt.procedures);
                 }
-                Err(reason) => {
-                    // Which fail alone.
-                    let mut alone = false;
-                    for x in &jobs {
-                        if let Err(r) = self.debug_section(
-                            section,
-                            core::slice::from_ref(x),
-                            &inlinee_files,
-                            &mut module.clone(),
-                        ) {
-                            self.fail_procedure(x, &r);
-                            alone = true;
+                Err((reason, alone)) => {
+                    let mut any = false;
+                    for (x, r) in jobs.iter().zip(&alone) {
+                        if let Some(r) = r {
+                            self.fail_procedure(x, r);
+                            any = true;
                         }
                     }
-                    if !alone {
-                        for x in &jobs {
+                    if !any {
+                        for x in jobs {
                             self.fail_procedure(x, &reason);
                         }
                     }
                 }
             }
+            failed.extend(self.failures[before..].iter().map(|y| y.0));
         }
     }
 
@@ -2108,8 +2180,8 @@ impl Rebuild<'_, '_> {
         section: u32,
         procedures: &[DebugProcedure],
         inlinee_files: &BTreeMap<u32, u32>,
-        module: &mut Module<'_>,
-    ) -> Result<DebugRebuilt, KeepReason> {
+        module: &Module<'_>,
+    ) -> Result<(DebugRebuilt, DebugUpdate), KeepReason> {
         let unsupported =
             |at| KeepReason::Debug(turbonop_codeview::rebuild::Error::NotFound { at });
         let old = data_of(self.old_module, SectionId(section)).ok_or(unsupported(0))?;
@@ -2232,36 +2304,47 @@ impl Rebuild<'_, '_> {
             }
         }
         references.sort_by_key(|r| r.offset);
-        let s = &mut module.sections[section as usize];
-        if let SectionFormat::Coff(format) = &mut s.format {
-            for k in &mut format.kinds {
-                if k.label.is_none() {
-                    let from = moves.partition_point(|m| m.old < k.offset);
-                    match moves.get(from) {
-                        Some(m) if m.old == k.offset => k.offset = m.new,
-                        _ => return Err(unsupported(k.offset)),
+        let s = &module.sections[section as usize];
+        let kinds = match &s.format {
+            SectionFormat::Coff(format) => {
+                let mut kinds = format.kinds.clone();
+                for k in &mut kinds {
+                    if k.label.is_none() {
+                        let from = moves.partition_point(|m| m.old < k.offset);
+                        match moves.get(from) {
+                            Some(m) if m.old == k.offset => k.offset = m.new,
+                            _ => return Err(unsupported(k.offset)),
+                        }
                     }
                 }
+                Some(kinds)
             }
-        }
-        let Contents::Data(d) = &mut s.contents else {
-            return Err(unsupported(0));
+            _ => None,
         };
-        d.bytes = new_bytes;
-        d.references = references;
+        if !matches!(s.contents, Contents::Data(_)) {
+            return Err(unsupported(0));
+        }
+        let update = DebugUpdate {
+            bytes: new_bytes,
+            references,
+            kinds,
+        };
         let by_procedure: BTreeMap<u32, usize> = procedures
             .iter()
             .map(|x| (x.procedure, x.functions[0]))
             .collect();
-        Ok(DebugRebuilt {
-            widenings: rebuilt
-                .widenings
-                .into_iter()
-                .filter_map(|(p, w)| by_procedure.get(&p).map(|&f| (f, w)))
-                .collect(),
-            joined,
-            procedures: rebuilt_procedures,
-        })
+        Ok((
+            DebugRebuilt {
+                widenings: rebuilt
+                    .widenings
+                    .into_iter()
+                    .filter_map(|(p, w)| by_procedure.get(&p).map(|&f| (f, w)))
+                    .collect(),
+                joined,
+                procedures: rebuilt_procedures,
+            },
+            update,
+        ))
     }
 }
 
@@ -2355,6 +2438,27 @@ fn new_xdata(section: SectionId, module: &mut Module<'_>) -> Option<(SectionId, 
     Some((id, symbol, 0))
 }
 
+/// A `.debug$S` section's new contents ([`Rebuild::debug_section`]).
+struct DebugUpdate {
+    bytes: Vec<u8>,
+    references: Vec<DataReference<AnyField>>,
+    /// Its COFF format's relocation kinds, moved with their fields.
+    kinds: Option<Vec<crate::pe::KindChoice>>,
+}
+
+impl DebugUpdate {
+    /// `section`, given its new contents.
+    fn apply(self, section: &mut Section<'_>) {
+        if let (SectionFormat::Coff(format), Some(kinds)) = (&mut section.format, self.kinds) {
+            format.kinds = kinds;
+        }
+        if let Contents::Data(d) = &mut section.contents {
+            d.bytes = self.bytes;
+            d.references = self.references;
+        }
+    }
+}
+
 /// What rebuilding `.debug$S` sections gives.
 #[derive(Default)]
 struct DebugRebuilt {
@@ -2380,6 +2484,7 @@ pub struct RebuiltProcedure {
 }
 
 /// A procedure in a `.debug$S` section with a moved function's code.
+#[derive(Clone)]
 struct DebugProcedure {
     /// Its record's offset.
     procedure: u32,

@@ -329,7 +329,8 @@ impl<'a> Iterator for SymbolIter<'a> {
         if rest.len() < 4 {
             return None;
         }
-        let offset = self.base + self.r.position() as u32;
+        // (Offsets past 2^32 wrap, as a 32-bit stream offset does.)
+        let offset = self.base.wrapping_add(self.r.position() as u32);
         let len = usize::from(u16::from_le_bytes([rest[0], rest[1]]));
         let Some(body) = rest.get(2..2 + len).filter(|_| len >= 2) else {
             // (Left past the length, as reading it would.)
@@ -821,6 +822,18 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
+    }
+
+    /// Records whose offsets, from a base near 2^32, pass it: read, not
+    /// overflowing.
+    #[test]
+    fn offsets_past_the_address_space() {
+        let mut data = record(kind::S_END, &[]);
+        data.extend(record(kind::S_END, &[]));
+        let offsets: Vec<u32> = SymbolIter::new(&data, u32::MAX - 1)
+            .map(|r| r.offset)
+            .collect();
+        assert_eq!(offsets, [u32::MAX - 1, 2]);
     }
 
     #[test]

@@ -14,8 +14,9 @@
 use super::entry_point::entry_symbol;
 use super::global::Referrer;
 use super::library::Searched;
+use super::names::{UndecoratedMatch, undecorated_match};
 use super::{Def, Linker, shown_symbol, undecorated};
-use crate::config::{Entry, Export};
+use crate::config::Entry;
 use crate::diagnostic::{Code, Diagnostic, member_name};
 use crate::index::{GlobalId, Place};
 use turbonop_hash::Map;
@@ -148,12 +149,18 @@ impl Linker {
     }
 
     /// Finds the symbol each export of the command line's or the `.def`
-    /// file's names, as its [`Export::symbol`], or else that nothing
+    /// file's names, as its [`crate::config::Export::symbol`], or else that nothing
     /// defines it. A name is looked up as it is (x86's `f` as `_f`), and
-    /// then as the undecorated name of one symbol (`/EXPORT:f` takes
+    /// then as the undecorated name of the symbols there (`/EXPORT:f` takes
     /// `_f@4`, `@f@8`, `f@@4`, `?f@@YAXXZ`; on x64 too), each among the
-    /// objects' definitions and the libraries' indexes. More than one is
-    /// LNK4022, with an LNK4002 for each, and the export unresolved.
+    /// objects' definitions and the libraries' indexes, as
+    /// [`undecorated_match`] chooses: on x64 the name as it is first, on
+    /// x86 `_f` only if no other symbol but C++ names is `f` (`_f` and
+    /// `@f@4` are two). More than one is LNK4022, with an LNK4002 for each,
+    /// about the `.def` file for its exports, and the export unresolved.
+    /// On x86 one named `_f` that is found as nothing is the one named `f`,
+    /// if that was found as given, as link.exe takes it: dropped
+    /// ([`crate::config::Config::drop_given_export`]).
     ///
     /// What isn't an object's definition yet doesn't count: an alternate
     /// name, a weak external's default, what the linker defines itself. A
@@ -162,8 +169,10 @@ impl Linker {
     fn look_up_exports(&mut self) {
         let x86 = self.config.target_machine().is_x86();
         let chosen = self.config.exports_given();
-        // (Those not found by their names: each one's index and the name.)
-        let mut unfound: Vec<(usize, String)> = Vec::new();
+        // (Those looked for by their undecorated names: each one's index,
+        // the name, and on x86, the symbol of the name as given, if
+        // found.)
+        let mut looked_for: Vec<(usize, String, Option<Vec<u8>>)> = Vec::new();
         for k in 0..chosen.min(self.config.exports.len()) {
             let e = &self.config.exports[k];
             let forwarded = crate::exports::forwarded_symbol(e);
@@ -173,35 +182,78 @@ impl Linker {
             }
             let symbol = self.config.symbol(name.as_bytes());
             if !self.defined_or_in_library(&symbol) {
-                unfound.push((k, name));
+                looked_for.push((k, name, None));
             } else if x86 {
                 self.config.exports[k].symbol = Some(String::from_utf8_lossy(&symbol).into_owned());
+                looked_for.push((k, name, Some(symbol)));
             }
         }
-        if unfound.is_empty() {
+        if looked_for.is_empty() {
             return;
         }
-        let mut by_name: Map<&[u8], Vec<Candidate>> = unfound
+        let mut by_name: Map<&[u8], Vec<Candidate>> = looked_for
             .iter()
-            .map(|(_, name)| (name.as_bytes(), Vec::new()))
+            .map(|(_, name, _)| (name.as_bytes(), Vec::new()))
             .collect();
         self.find_undecorated(&mut by_name, x86);
+        let def_name = self.config.def.as_ref().map(|d| d.display().to_string());
+        let def_exports = self.config.def_file.exports;
         let mut warnings = Vec::new();
-        for (k, name) in &unfound {
-            match &by_name[name.as_bytes()][..] {
-                [one] => {
-                    let e: &mut Export = &mut self.config.exports[*k];
-                    e.symbol = Some(String::from_utf8_lossy(one.symbol).into_owned());
-                }
-                found => {
-                    self.exports.missing.push(*k);
-                    if !found.is_empty() {
-                        warnings.extend(ambiguous(name, found));
+        // (The exports found as given, and those found as nothing.)
+        let mut found_as_given: Vec<usize> = Vec::new();
+        let mut unfound: Vec<usize> = Vec::new();
+        for (k, name, exact) in &looked_for {
+            let found = by_name.get(name.as_bytes()).map_or(&[][..], Vec::as_slice);
+            let symbols: Vec<&[u8]> = found.iter().map(|c| c.symbol).collect();
+            match undecorated_match(&symbols, exact.as_deref()) {
+                UndecoratedMatch::Exact => found_as_given.push(*k),
+                UndecoratedMatch::One(i) => {
+                    if let (Some(one), Some(e)) = (found.get(i), self.config.exports.get_mut(*k)) {
+                        e.symbol = Some(String::from_utf8_lossy(one.symbol).into_owned());
                     }
+                }
+                UndecoratedMatch::None => unfound.push(*k),
+                UndecoratedMatch::Several => {
+                    if let Some(e) = self.config.exports.get_mut(*k) {
+                        e.symbol = None;
+                    }
+                    self.exports.missing.push(*k);
+                    let about = def_name.as_deref().filter(|_| *k < def_exports);
+                    warnings.extend(ambiguous(name, found).into_iter().map(|w| match about {
+                        Some(def) => w.about(def),
+                        None => w,
+                    }));
                 }
             }
         }
         self.errors.extend(warnings);
+        // (x86: `_f`, found as nothing, is `f`'s, found as given.)
+        let found_as_given: turbonop_hash::Set<&str> = (found_as_given.iter())
+            .filter_map(|&k| self.config.exports.get(k))
+            .map(|e| e.name.as_str())
+            .collect();
+        let mut dropped: Vec<usize> = Vec::new();
+        for k in unfound {
+            let is_another = x86
+                && (self.config.exports.get(k))
+                    .and_then(|e| e.name.strip_prefix('_'))
+                    .is_some_and(|name| found_as_given.contains(name));
+            if is_another {
+                dropped.push(k);
+            } else {
+                self.exports.missing.push(k);
+            }
+        }
+        drop(found_as_given);
+        if dropped.is_empty() {
+            return;
+        }
+        for &k in dropped.iter().rev() {
+            self.config.drop_given_export(k);
+        }
+        for k in &mut self.exports.missing {
+            *k -= dropped.partition_point(|&d| d < *k);
+        }
     }
 
     /// Whether an object defines `symbol`, or a library that was opened has

@@ -1,0 +1,8 @@
+; The .def file of the link that exports what exported.obj's directives
+; export too: x86's /EXPORT:_exported_add is exported_add, kept as given
+; here, its ordinal and all.
+LIBRARY merged
+EXPORTS
+    exported_add @7
+    exported_level DATA
+    plain

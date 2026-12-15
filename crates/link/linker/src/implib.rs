@@ -29,6 +29,10 @@ use turbonop_moduledef::descriptors::{self, Descriptors, Stamp};
 use turbonop_moduledef::imports::Import;
 use turbonop_moduledef::library::Members;
 
+/// How many descriptor objects an import library starts with: the import
+/// descriptor, the null import descriptor, and the null thunk.
+const DESCRIPTOR_COUNT: usize = 3;
+
 /// One member (each is named for the DLL): its data, the symbols it
 /// defines, and what the imports are ordered by (the imported name).
 struct Member {
@@ -119,7 +123,9 @@ fn short_import(
 
 /// The import library for `dll`'s `exports` (from
 /// [`crate::exports::finish`]; `hints[i]` is export `i`'s place in the
-/// name table; `ordinals_given`, the exported names given an ordinal).
+/// name table; `ordinals_given`, the exported names given an ordinal;
+/// `holes`, ascending, for each empty place in the index, how many of
+/// `exports` come before it: see [`crate::config::Found::export_holes`]).
 /// An error (LNK1189) if it has more members than it can number.
 pub fn write(
     dll: &str,
@@ -127,6 +133,7 @@ pub fn write(
     exports: &[Export],
     hints: &[u16],
     ordinals_given: &turbonop_hash::Set<&str>,
+    holes: &[usize],
 ) -> Result<Vec<u8>, Diagnostic> {
     let mut members = descriptors(dll, machine);
     let imports: Vec<(&Export, u16)> = exports
@@ -146,19 +153,45 @@ pub fn write(
     for m in built {
         members.push(m?);
     }
-    archive(dll, machine, members)
+    archive(dll, machine, members, list_holes(exports, holes))
+}
+
+/// The places in the index's list (after the three descriptors) of the
+/// empty places `holes` (how many of `exports` come before each,
+/// ascending), as [`Members::holes`] inserts them, one after the other:
+/// after the imports of the exports before each (not the `PRIVATE` ones,
+/// which have none), and the empty places before it.
+fn list_holes(exports: &[Export], holes: &[usize]) -> Vec<usize> {
+    let mut imports_before = 0;
+    let mut counted = 0;
+    let mut list = Vec::with_capacity(holes.len());
+    for (k, &before) in holes.iter().enumerate() {
+        let before = before.min(exports.len()).max(counted);
+        imports_before += exports
+            .get(counted..before)
+            .map_or(0, |e| e.iter().filter(|e| !e.private).count());
+        counted = before;
+        list.push(DESCRIPTOR_COUNT + imports_before + k);
+    }
+    list
 }
 
 /// A Microsoft archive of `members` (the three descriptors, then the
 /// imports in the exports' order), as `lib.exe /Brepro` writes an import
 /// library: the descriptors, then the imports by their names; the index
-/// lists them in the exports' order. LNK1189 past 65,535 members.
-fn archive(dll: &str, machine: Machine, members: Vec<Member>) -> Result<Vec<u8>, Diagnostic> {
+/// lists them in the exports' order, with empty places at `holes` (see
+/// [`Members::holes`]). LNK1189 past 65,535 members.
+fn archive(
+    dll: &str,
+    machine: Machine,
+    members: Vec<Member>,
+    holes: Vec<usize>,
+) -> Result<Vec<u8>, Diagnostic> {
     // The members' order in the file: the descriptors, then the imports
     // by their names.
     let mut order: Vec<usize> = (0..members.len()).collect();
-    if order.len() > 3 {
-        order[3..].sort_by(|&a, &b| members[a].key.cmp(&members[b].key));
+    if let Some(imports) = order.get_mut(DESCRIPTOR_COUNT..) {
+        imports.sort_by(|&a, &b| members[a].key.cmp(&members[b].key));
     }
     let mut listed = vec![0u32; members.len()];
     for (at, &i) in order.iter().enumerate() {
@@ -177,7 +210,7 @@ fn archive(dll: &str, machine: Machine, members: Vec<Member>) -> Result<Vec<u8>,
         dll: dll.as_bytes().to_vec(),
         data: order.iter().filter_map(|&i| data[i].take()).collect(),
         listed,
-        holes: Vec::new(),
+        holes,
         machine,
     };
     library
@@ -209,10 +242,48 @@ mod tests {
                 &exports[..n],
                 &vec![0; n],
                 &turbonop_hash::Set::default(),
+                &[],
             )
         };
         assert!(library(65_532).is_ok());
         assert_eq!(library(65_533).unwrap_err().number(), 1189);
+    }
+
+    /// An object's export dropped as a given one's (x86's `/EXPORT:_f` as
+    /// `.def`'s `f`) has an empty place in the index, after the exports
+    /// before it, as link.exe 14.52's import library has (measured): `a`,
+    /// `f` (`PRIVATE`, no member), `g`, with places after none, after `a`
+    /// and `f` (twice), and after all three.
+    #[test]
+    fn dropped_exports_have_empty_places_in_the_index() {
+        let mut exports: Vec<Export> = ["a", "f,PRIVATE", "g"]
+            .iter()
+            .map(|e| Export::parse(e).unwrap())
+            .collect();
+        for (k, e) in exports.iter_mut().enumerate() {
+            e.ordinal = Some(u16::try_from(k + 1).unwrap());
+        }
+        let holes = [0, 2, 2, 3];
+        assert_eq!(list_holes(&exports, &holes), [3, 5, 6, 8]);
+        // (One past the exports, as when a late member's were dropped: at
+        // the end.)
+        assert_eq!(list_holes(&exports, &[9]), [5]);
+        let lib = write(
+            "a.dll",
+            Machine::I386,
+            &exports,
+            &[0, 1, 2],
+            &turbonop_hash::Set::default(),
+            &holes,
+        )
+        .unwrap();
+        let a = Archive::parse(&lib).unwrap();
+        let (list, _) = a.second_linker_member().unwrap();
+        let empty: Vec<usize> = (list.iter().enumerate())
+            .filter(|&(_, &at)| at == 0)
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!((list.len(), empty), (9, vec![3, 5, 6, 8]));
     }
 
     #[test]
@@ -229,6 +300,7 @@ mod tests {
             &[f, d, p],
             &[0, 1, 2],
             &turbonop_hash::Set::default(),
+            &[],
         )
         .unwrap();
         let a = Archive::parse(&lib).unwrap();

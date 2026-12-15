@@ -26,10 +26,15 @@ pub struct IlUnits {
 /// The header's size.
 pub const IL_HEADER: usize = 0x58;
 
+/// The size of a unit's opening.
+const OPENING_SIZE: usize = 12;
+/// A unit's opening's first byte.
+const OPENING_FIRST: u8 = 0x4F;
+
 /// Whether a unit opens at `at`: `4F 1F 80 xx xx xx xx 4F 20 80 FE 00`.
 fn opens(ex: &[u8], at: usize) -> bool {
     matches!(
-        ex.get(at..at + 12),
+        ex.get(at..at + OPENING_SIZE),
         Some([0x4F, 0x1F, 0x80, _, _, _, _, 0x4F, 0x20, 0x80, 0xFE, 0x00])
     )
 }
@@ -40,12 +45,12 @@ impl IlUnits {
         let len = u32::try_from(ex.len()).unwrap_or(u32::MAX);
         let mut starts = Vec::new();
         let mut at = IL_HEADER;
-        while at + 12 <= ex.len() {
-            if ex[at] == 0x4F && opens(ex, at) {
+        while at + OPENING_SIZE <= ex.len() {
+            if ex[at] == OPENING_FIRST && opens(ex, at) {
                 if let Ok(a) = u32::try_from(at) {
                     starts.push(a);
                 }
-                at += 12;
+                at += OPENING_SIZE;
             } else {
                 at += 1;
             }

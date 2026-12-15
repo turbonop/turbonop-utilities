@@ -6,7 +6,35 @@
 use alloc::vec::Vec;
 use turbonop_core::Result;
 
-use super::Reader;
+use super::{COMPRESSED_32, Reader};
+
+/// The tags of `.cil$in`'s records.
+mod tag {
+    /// An initializer's start (its variable's id follows).
+    pub const START: u8 = 0x00;
+    /// A value: an integer or a floating-point value.
+    pub const VALUE: u8 = 0x01;
+    /// A symbol's address.
+    pub const ADDRESS: u8 = 0x02;
+    /// Bytes as they are.
+    pub const BYTES: u8 = 0x03;
+    /// An initializer's end.
+    pub const END: u8 = 0x07;
+    /// Zero bytes.
+    pub const ZEROS: u8 = 0x08;
+    /// The section's end.
+    pub const SECTION_END: u8 = 0x0F;
+    /// A symbol's address relative to the image's base.
+    pub const IMAGE_RELATIVE: u8 = 0x12;
+}
+
+/// A value's kinds ([`InitItem::Integer`]'s `kind`).
+mod value_kind {
+    /// A signed integer.
+    pub const SIGNED: u8 = 1;
+    /// A floating-point value ([`super::InitItem::Float`]).
+    pub const FLOAT: u8 = 5;
+}
 
 /// One of an initializer's items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,7 +83,8 @@ impl InitItem<'_> {
         if size > 8 || raw.len() > 8 || raw.is_empty() {
             return None;
         }
-        let negative = raw.len() == 1 && kind == 1 && size > 1 && raw[0] & 0x80 != 0;
+        let negative =
+            raw.len() == 1 && kind == value_kind::SIGNED && size > 1 && raw[0] & 0x80 != 0;
         let mut b = if negative { [0xFF; 8] } else { [0; 8] };
         b[..raw.len()].copy_from_slice(raw);
         let v = u64::from_le_bytes(b);
@@ -115,8 +144,8 @@ impl<'data> Initializers<'data> {
         loop {
             let at = r.p;
             match r.u8() {
-                Some(0x0F) if r.p == d.len() => return Ok(out),
-                Some(0x00) => match initializer(&mut r, at) {
+                Some(tag::SECTION_END) if r.p == d.len() => return Ok(out),
+                Some(tag::START) => match initializer(&mut r, at) {
                     Some(i) => out.list.push(i),
                     None => {
                         out.walked = Err(at);
@@ -145,7 +174,7 @@ fn initializer<'d>(r: &mut Reader<'d>, offset: usize) -> Option<Initializer<'d>>
     let mut items = Vec::new();
     loop {
         let item = match r.u8()? {
-            0x07 => {
+            tag::END => {
                 return Some(Initializer {
                     offset,
                     end: r.p,
@@ -153,10 +182,10 @@ fn initializer<'d>(r: &mut Reader<'d>, offset: usize) -> Option<Initializer<'d>>
                     items,
                 });
             }
-            0x01 => {
+            tag::VALUE => {
                 let kind = r.u8()?;
                 let size = r.c32()?;
-                if kind == 5 {
+                if kind == value_kind::FLOAT {
                     InitItem::Float {
                         size,
                         bytes: r.take(size as usize)?,
@@ -164,7 +193,7 @@ fn initializer<'d>(r: &mut Reader<'d>, offset: usize) -> Option<Initializer<'d>>
                 } else {
                     // (A byte-sized value is its byte, whatever it is.)
                     let first = *r.d.get(r.p)?;
-                    let raw = if size == 1 || first != 0x80 {
+                    let raw = if size == 1 || first != COMPRESSED_32 {
                         r.take(1)?
                     } else {
                         r.p += 1;
@@ -173,11 +202,11 @@ fn initializer<'d>(r: &mut Reader<'d>, offset: usize) -> Option<Initializer<'d>>
                     InitItem::Integer { kind, size, raw }
                 }
             }
-            t @ (0x02 | 0x12) => {
+            t @ (tag::ADDRESS | tag::IMAGE_RELATIVE) => {
                 let target = r.id()?;
                 let addend = r.c32()?;
                 let size = r.c32()?;
-                if t == 0x02 {
+                if t == tag::ADDRESS {
                     InitItem::Address {
                         target,
                         addend,
@@ -191,11 +220,11 @@ fn initializer<'d>(r: &mut Reader<'d>, offset: usize) -> Option<Initializer<'d>>
                     }
                 }
             }
-            0x03 => {
+            tag::BYTES => {
                 let n = r.c16()?;
                 InitItem::Bytes(r.take(n.into())?)
             }
-            0x08 => InitItem::Zeros(r.c32()?),
+            tag::ZEROS => InitItem::Zeros(r.c32()?),
             _ => return None,
         };
         items.push(item);

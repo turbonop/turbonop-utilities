@@ -438,6 +438,16 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// The size of `.cil$db`'s header.
+const TYPES_HEADER: usize = 10;
+/// The tag of a `.cil$db` CodeView record (a compressed length follows).
+const TYPE_RECORD: u8 = 0x0B;
+/// The tags of the four lists of ids between the types and the ids, in
+/// order.
+const ID_LISTS: [u8; 4] = [0x18, 0x1C, 0x1D, 0x1E];
+/// The size of a CodeView record's leaf kind.
+const LEAF_KIND_SIZE: usize = size_of::<u16>();
+
 /// `.cil$db`'s CodeView records.
 #[derive(Clone, Debug)]
 pub struct Types<'data> {
@@ -455,8 +465,8 @@ impl<'data> Types<'data> {
 
     pub fn parse(d: &'data [u8]) -> Result<Self> {
         let bad = |at: usize, what: &'static str| Error::new(ErrorKind::Malformed, at as u64, what);
-        let mut r = Reader::new(d, 10);
-        if d.len() < 10 {
+        let mut r = Reader::new(d, TYPES_HEADER);
+        if d.len() < TYPES_HEADER {
             return Err(Error::new(ErrorKind::Truncated, 0, ".cil$db header"));
         }
         let mut records = Vec::new();
@@ -464,21 +474,21 @@ impl<'data> Types<'data> {
         while r.p < d.len() {
             let at = r.p;
             match r.u8() {
-                Some(0x0B) => {
+                Some(TYPE_RECORD) => {
                     let len = usize::from(r.c16().ok_or(bad(at, ".cil$db record"))?);
                     let rec = r
                         .take(len)
-                        .filter(|rec| rec.len() >= 2)
+                        .filter(|rec| rec.len() >= LEAF_KIND_SIZE)
                         .ok_or(bad(at, ".cil$db record"))?;
-                    records.push((u16::from_le_bytes([rec[0], rec[1]]), &rec[2..]));
+                    let (kind, rest) = rec.split_at(LEAF_KIND_SIZE);
+                    records.push((u16::from_le_bytes([kind[0], kind[1]]), rest));
                 }
-                // Four lists (tags 0x18, 0x1C, 0x1D, 0x1E) of ids, between
-                // the types and the ids.
-                Some(0x18) if type_count.is_none() => {
+                // Four lists of ids, between the types and the ids.
+                Some(first) if first == ID_LISTS[0] && type_count.is_none() => {
                     type_count = Some(records.len());
                     r.p = at;
-                    for tag in [0x18, 0x1C, 0x1D, 0x1E] {
-                        if r.u8() != Some(tag) {
+                    for list_tag in ID_LISTS {
+                        if r.u8() != Some(list_tag) {
                             return Err(bad(r.p - 1, ".cil$db id lists"));
                         }
                         let n = r.c16().ok_or(bad(r.p, ".cil$db id lists"))?;

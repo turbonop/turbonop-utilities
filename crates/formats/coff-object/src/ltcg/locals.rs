@@ -12,6 +12,9 @@ use turbonop_core::Result;
 use super::Reader;
 use super::globals::{Constant, NamedType, Traits, attribute_list, tag, traits, value_type};
 
+/// A scope's record's tag (`.cil$sy`'s own).
+const SCOPE: u8 = 0x03;
+
 /// A scope: the function's own (kind 0x1F), a block's (0x1E), a label
 /// (0, named), and others (`try`, `__try`, a coroutine's: 0x08 to 0x48
 /// seen).
@@ -175,7 +178,7 @@ fn function<'d>(r: &mut Reader<'d>) -> Option<Vec<LocalItem<'d>>> {
                 r.p += 1;
                 return Some(items);
             }
-            0x03 => {
+            SCOPE => {
                 r.p += 1;
                 let level = r.u8()?;
                 let id = r.id()?;

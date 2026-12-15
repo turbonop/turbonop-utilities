@@ -241,6 +241,11 @@ pub fn decode_text(bytes: &[u8]) -> String {
 /// Response files can name response files, this deep.
 const MAX_DEPTH: usize = 32;
 
+/// The most response files one command line reads, each time one is named
+/// counted: files that each name the next many times would otherwise be read
+/// that many times over, at each level.
+const MOST_RESPONSE_FILES: usize = 4096;
+
 /// A command line that couldn't be read.
 #[derive(Debug)]
 pub struct ArgsError {
@@ -266,6 +271,7 @@ pub fn expand_response_files(
         words: impl IntoIterator<Item = String>,
         read: &dyn Fn(&str) -> std::io::Result<Vec<u8>>,
         depth: usize,
+        files_read: &mut usize,
         out: &mut Vec<String>,
     ) -> Result<(), ArgsError> {
         for word in words {
@@ -278,15 +284,29 @@ pub fn expand_response_files(
                     message: format!("response files nested too deeply at '@{path}'"),
                 });
             }
+            *files_read += 1;
+            if *files_read > MOST_RESPONSE_FILES {
+                return Err(ArgsError {
+                    message: format!(
+                        "more than {MOST_RESPONSE_FILES} response files read, the last '@{path}'"
+                    ),
+                });
+            }
             let bytes = read(path).map_err(|e| ArgsError {
                 message: format!("cannot open response file '{path}': {e}"),
             })?;
-            go(split_words(&decode_text(&bytes)), read, depth + 1, out)?;
+            go(
+                split_words(&decode_text(&bytes)),
+                read,
+                depth + 1,
+                files_read,
+                out,
+            )?;
         }
         Ok(())
     }
     let mut out = Vec::new();
-    go(words, read, 0, &mut out)?;
+    go(words, read, 0, &mut 0, &mut out)?;
     Ok(out)
 }
 

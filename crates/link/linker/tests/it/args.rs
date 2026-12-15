@@ -164,3 +164,20 @@ fn reads_directives() {
     assert_eq!(directives(b"-export:a \0-export:b\0-export:c").len(), 3);
     assert!(directives(b"\xEF\xBB\xBF /merge:a=b").len() == 1);
 }
+
+/// Response files that each name the next 64 times (64^4, 16 million reads,
+/// none too deep) are an error once 4,096 have been read.
+#[test]
+fn response_files_that_multiply_end() {
+    let read = |path: &str| -> std::io::Result<Vec<u8>> {
+        let level: u32 = path.trim_end_matches(".rsp").parse().unwrap_or(9);
+        if level >= 4 {
+            return Ok(b"a.obj".to_vec());
+        }
+        Ok(format!("@{}.rsp ", level + 1).repeat(64).into_bytes())
+    };
+    let started = std::time::Instant::now();
+    let err = expand_response_files(["@0.rsp".to_owned()], &read).unwrap_err();
+    assert!(err.message.contains("response files read"), "{err}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}

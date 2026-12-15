@@ -787,7 +787,15 @@ impl ExportFile<'_> {
             }
         };
         let def = self.def;
-        put_subsection(&mut debug_s, subsection::DEBUG_S_SYMBOLS, &records, true);
+        // (Padded only if a subsection follows: measured, `lib /DEF
+        // /EXPORT:f` without a `.def` file ends `.debug$S` at its last
+        // record, as `link.exe` does.)
+        put_subsection(
+            &mut debug_s,
+            subsection::DEBUG_S_SYMBOLS,
+            &records,
+            def.is_some(),
+        );
         if let Some(def) = def {
             // The file's checksum: its name's offset in the string table
             // (1, after the empty name), the checksum's size and kind, the

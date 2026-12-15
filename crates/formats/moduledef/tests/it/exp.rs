@@ -93,3 +93,55 @@ fn directives_as_measured() {
         " /SECTION:.a,RW /SECTION:.b,S /SECTION:.c,ER /SECTION:.h,D"
     );
 }
+
+/// `.debug$S` ends at its last record: the symbols subsection is padded to
+/// 4 bytes only when the `.def` file's checksum and name follow it
+/// (measured: `lib /DEF /EXPORT:f /MACHINE:X64`, no `.def` file, gives a
+/// `.debug$S` of 265 bytes, a symbols subsection of 253).
+#[test]
+fn debug_s_is_not_padded_after_its_last_subsection() {
+    let r = resolved(b"EXPORTS\n f\n");
+    let def = DefFile {
+        path: b"C:\\a.def",
+        contents: b"EXPORTS\n f\n",
+    };
+    let file = |def: Option<DefFile<'static>>| ExportFile {
+        machine: Machine::AMD64,
+        dll: b"a.dll",
+        exports: &r,
+        directives: b"",
+        name: b"a.exp",
+        cwd: b"C:\\",
+        exe: b"lib.exe",
+        def,
+        time: None,
+        reserved: None,
+        slots: 0,
+    };
+    for def in [None, Some(def)] {
+        let with_def = def.is_some();
+        let bytes = file(def).write();
+        let object = turbonop_coff_object::Object::parse(&bytes).unwrap();
+        let debug = object
+            .sections
+            .iter()
+            .find(|s| s.name == b".debug$S")
+            .unwrap();
+        let data = debug.bytes();
+        // The signature, then the symbols subsection's kind and size.
+        let symbols = u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize;
+        let end = 12 + symbols;
+        if with_def {
+            assert_eq!(
+                data[end..end.next_multiple_of(4)],
+                vec![0; end.next_multiple_of(4) - end]
+            );
+            assert!(
+                data.len() > end.next_multiple_of(4),
+                "the checksum and name follow"
+            );
+        } else {
+            assert_eq!(data.len(), end, "nothing after the last record");
+        }
+    }
+}

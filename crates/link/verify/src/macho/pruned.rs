@@ -641,19 +641,22 @@ fn apple_entries(b: &[u8], str: &[u8]) -> Result<Vec<Entry>, &'static str> {
             .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))
             .ok_or(bad)
     };
-    if u32_at(0)? != 0x4841_5348 {
+    // The header: magic, version, hash function, bucket count, hash count,
+    // header data's length; the header data: DIE offset base, atom count,
+    // and the atoms (kind, form).
+    if u32_at(0)? != APPLE_HASH_MAGIC {
         return Err(bad);
     }
-    let nb = u32_at(8)? as usize;
-    let nh = u32_at(12)? as usize;
-    let hdl = u32_at(16)? as usize;
-    let base = u32_at(20)?;
-    let natoms = u32_at(24)? as usize;
+    let declared_buckets = u32_at(8)? as usize;
+    let hash_count = u32_at(12)? as usize;
+    let header_data_length = u32_at(16)? as usize;
+    let base = u32_at(APPLE_HEADER_SIZE)?;
+    let atom_count = u32_at(APPLE_HEADER_SIZE + 4)? as usize;
     let mut size = 0;
     let mut die_at = None;
-    for k in 0..natoms {
-        let x = u32_at(28 + 4 * k)?;
-        let (kind, form) = (x & 0xFFFF, x >> 16);
+    for k in 0..atom_count {
+        let atom = u32_at(APPLE_HEADER_SIZE + 8 + 4 * k)?;
+        let (kind, form) = (atom & 0xFFFF, atom >> 16);
         let w = match form as u16 {
             DW_FORM_DATA1 | DW_FORM_FLAG => 1,
             DW_FORM_DATA2 => 2,
@@ -661,7 +664,7 @@ fn apple_entries(b: &[u8], str: &[u8]) -> Result<Vec<Entry>, &'static str> {
             DW_FORM_DATA8 => 8,
             _ => return Err("an atom of a form not known"),
         };
-        if kind == 1 {
+        if kind == u32::from(DW_ATOM_DIE_OFFSET) {
             // (Read as 4 bytes: a narrower one would run into the next
             // atom, or past the entry.)
             if w < 4 {
@@ -672,14 +675,14 @@ fn apple_entries(b: &[u8], str: &[u8]) -> Result<Vec<Entry>, &'static str> {
         size += w;
     }
     let die_at = die_at.ok_or("no DIE offsets")?;
-    let buckets = 20 + hdl;
-    let hashes = buckets + 4 * nb;
-    let offsets = hashes + 4 * nh;
+    let buckets = APPLE_HEADER_SIZE + header_data_length;
+    let hashes = buckets + 4 * declared_buckets;
+    let offsets = hashes + 4 * hash_count;
     // (No buckets: hashes are read as in one, without dividing by 0.)
-    let bucket_count = nb.max(1);
+    let bucket_count = declared_buckets.max(1);
     let mut out = Vec::new();
     let mut prev_bucket = 0;
-    for h in 0..nh {
+    for h in 0..hash_count {
         let hash = u32_at(hashes + 4 * h)?;
         // Findable: its bucket starts at or before it, and every hash from
         // there to it is of that bucket.

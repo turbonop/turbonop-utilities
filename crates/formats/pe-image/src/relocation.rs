@@ -53,6 +53,13 @@ pub fn relocation_blocks(data: &[u8]) -> impl Iterator<Item = RelocationBlock<'_
     })
 }
 
+/// A base relocation entry's page offset: its low 12 bits.
+pub const PAGE_OFFSET_MASK: u16 = 0xFFF;
+/// Where a base relocation entry's type is: its top four bits.
+pub const TYPE_SHIFT: u32 = 12;
+/// The size of the page a relocation block covers.
+pub const PAGE_SIZE: u32 = 0x1000;
+
 /// `IMAGE_REL_BASED_*` base relocation types.
 pub mod base_relocation_type {
     pub const ABSOLUTE: u8 = 0;
@@ -80,8 +87,8 @@ pub fn base_relocation_table(sites: &[(u32, u8)]) -> alloc::vec::Vec<u8> {
     let mut out = alloc::vec::Vec::with_capacity(sites.len() * 2 + 16);
     let mut at = 0;
     while at < sites.len() {
-        let page = sites[at].0 & !0xFFF;
-        let end = at + sites[at..].partition_point(|s| s.0 & !0xFFF == page);
+        let page = sites[at].0 & !(PAGE_SIZE - 1);
+        let end = at + sites[at..].partition_point(|s| s.0 & !(PAGE_SIZE - 1) == page);
         let count = end - at;
         let padded = count + count % 2;
         let size = 8 + 2 * padded;
@@ -90,7 +97,7 @@ pub fn base_relocation_table(sites: &[(u32, u8)]) -> alloc::vec::Vec<u8> {
         #[allow(clippy::cast_possible_truncation)]
         out.extend_from_slice(&(size as u32).to_le_bytes());
         for &(rva, kind) in &sites[at..end] {
-            let entry = (u16::from(kind) << 12) | (rva & 0xFFF) as u16;
+            let entry = (u16::from(kind) << TYPE_SHIFT) | (rva & (PAGE_SIZE - 1)) as u16;
             out.extend_from_slice(&entry.to_le_bytes());
         }
         if padded != count {
@@ -129,8 +136,8 @@ impl<'data> ImageFile<'data> {
             b.entries_u16().iter().map(move |e| {
                 let e = e.get();
                 BaseRelocation {
-                    rva: Rva(b.page.get().wrapping_add(u32::from(e & 0xFFF))),
-                    kind: (e >> 12) as u8,
+                    rva: Rva(b.page.get().wrapping_add(u32::from(e & PAGE_OFFSET_MASK))),
+                    kind: (e >> TYPE_SHIFT) as u8,
                     raw: e,
                 }
             })

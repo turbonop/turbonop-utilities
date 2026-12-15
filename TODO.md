@@ -1510,8 +1510,18 @@ same but for the PDB's GUID, age, and name.
   publics): the `Import:` modules below (3 and 6 fewer), more
   `LF_UDT_MOD_SRC_LINE` records (14 and 5,352) and a few more `S_UDT`
   globals (3 and 38) than link.exe's.
-- **`/MAP`'s speed**: 0.94 s of turbonop-link's 1.9 s for hexcavator's
-  release link (link.exe's whole link: 2.8 s with the map).
+- **`/MAP`'s speed** (2026-12-15: the map now costs no measurable wall
+  time). hexcavator's release link (`/DEBUG /OPT:REF,ICF`, a 36 MB map of
+  134,000 lines), replayed on the laptop, medians of 15 interleaved runs:
+  0.524 s with the map, 0.521 s without, 0.555 s before (link.exe 1.65 s);
+  user CPU 1.27 s with or without it, 1.36 s before. The lines are
+  formatted by hand (not `fmt`), names and origins borrowed, publics and
+  statics ordered by small keys, and the map written to its temporary
+  while the image and PDB are made; the end writes its header and renames
+  it (4 ms, most of it replacing the last map). Left, if it ever shows:
+  formatting straight into the file at known offsets on every core (no
+  36 MB body in memory, its page faults, or the single-threaded write of
+  it, 15 ms beside the PDB's work).
 - **Speed and working set, what's left** (2026-12-05; see
   docs/turbonop-link-speed.md):
   - Without /DEBUG (1.75 s for clang; link.exe 9.5 s), the link is

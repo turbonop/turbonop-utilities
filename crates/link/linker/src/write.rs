@@ -29,6 +29,7 @@ use crate::resolve::{Def, FileKind, Resolved};
 pub use base_relocations::base_relocation_blocks;
 pub use coff_groups::vc_feature_counts;
 use function_table::sort_function_table;
+pub use map::MapBody;
 pub use patches::{Patch, PatchList};
 use relocator::Problem;
 pub use relocator::Relocator;

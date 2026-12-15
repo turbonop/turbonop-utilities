@@ -490,7 +490,10 @@ fn child(t: &Target, seed: u64, batch: u64, count: u64, current: &Path) -> ExitC
     // What the pool reaches already isn't new.
     // (Each written first too, as a mutation is: a seed can fail.)
     for data in pool.iter().take(4096) {
-        let _ = std::fs::write(current, data);
+        if !record(current, data, RECORD_TRIES) {
+            continue;
+        }
+        tell_input(data);
         run_one(t, data, &scratch);
         seen.take();
     }
@@ -506,7 +509,10 @@ fn child(t: &Target, seed: u64, batch: u64, count: u64, current: &Path) -> ExitC
         };
         let other = rng.below(pool.len());
         let data = mutate(&pool[base], &pool[other], &mut rng);
-        let _ = std::fs::write(current, &data);
+        if !record(current, &data, RECORD_TRIES) {
+            continue;
+        }
+        tell_input(&data);
         let _ = writeln!(err, "\x01@{i}");
         let _ = err.flush();
         run_one(t, &data, &scratch);
@@ -522,6 +528,34 @@ fn child(t: &Target, seed: u64, batch: u64, count: u64, current: &Path) -> ExitC
     let _ = std::fs::remove_dir_all(&scratch.dir);
     let _ = writeln!(err, "\x01done");
     ExitCode::SUCCESS
+}
+
+/// How many times an input's file is written before it is given up on (a
+/// file just written can be held a while, by a virus scanner say, on a busy
+/// machine).
+const RECORD_TRIES: u32 = 1000;
+
+/// Writes `data` to `current`, trying `tries` times: whether it was. An
+/// input that isn't recorded isn't run, so that a finding's file is always
+/// its own input, never the one before it.
+fn record(current: &Path, data: &[u8], tries: u32) -> bool {
+    for k in 0..tries.max(1) {
+        if k > 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if std::fs::write(current, data).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Tells the supervisor the fingerprint of the input about to run, which it
+/// checks a finding's file against.
+fn tell_input(data: &[u8]) {
+    let mut err = std::io::stderr();
+    let _ = writeln!(err, "\x01input {:016x}", fingerprint(data));
+    let _ = err.flush();
 }
 
 fn scratch_dir() -> PathBuf {
@@ -579,8 +613,9 @@ struct Options {
 enum Outcome {
     /// It ran its inputs; this many reached new code.
     Done(u64),
-    /// It died (or was killed) on an input, and why.
-    Finding(String),
+    /// It died (or was killed) on an input, and why; and the fingerprint of
+    /// that input, where the child told it.
+    Finding(String, Option<u64>),
 }
 
 /// Runs a child with `args`, watching it: done, or why it died. Its
@@ -631,6 +666,7 @@ fn watch(c: &mut Child, timeout: Duration) -> Outcome {
     let mut over_cap = false;
     let mut panicked_at = None;
     let mut new = 0;
+    let mut input = None;
     let mut since = Instant::now();
     loop {
         match rx.recv_timeout(Duration::from_millis(50)) {
@@ -638,6 +674,8 @@ fn watch(c: &mut Child, timeout: Duration) -> Outcome {
                 if m.starts_with('@') {
                     running = true;
                     since = Instant::now();
+                } else if let Some(fp) = m.strip_prefix("input ") {
+                    input = u64::from_str_radix(fp, 16).ok();
                 } else if m == "new" {
                     new += 1;
                 } else if m == "over-cap" {
@@ -665,13 +703,13 @@ fn watch(c: &mut Child, timeout: Duration) -> Outcome {
                         None => "was killed by a signal (a stack overflow, likely)".to_string(),
                     }
                 };
-                return Outcome::Finding(why);
+                return Outcome::Finding(why, input);
             }
         }
         if running && since.elapsed() > timeout {
             let _ = c.kill();
             let _ = c.wait();
-            return Outcome::Finding(format!("ran longer than {timeout:?}"));
+            return Outcome::Finding(format!("ran longer than {timeout:?}"), input);
         }
     }
 }
@@ -756,8 +794,19 @@ fn run(o: &Options) -> ExitCode {
                     ];
                     match supervise(&exe, &args, o.timeout) {
                         Outcome::Done(new) => totals[k].lock().expect("the totals").new += new,
-                        Outcome::Finding(why) => {
+                        Outcome::Finding(why, input) => {
                             let data = std::fs::read(&current).unwrap_or_default();
+                            if input.is_some_and(|fp| fp != fingerprint(&data)) {
+                                // (Not this input's file: saved, it would
+                                // be a finding no one could replay.)
+                                totals[k].lock().expect("the totals").findings += 1;
+                                println!(
+                                    "FINDING {}: {why}, on an input whose file is another's: not saved",
+                                    t.name
+                                );
+                                let _ = std::fs::remove_file(&current);
+                                continue;
+                            }
                             let path = save(t, &data, &why);
                             totals[k].lock().expect("the totals").findings += 1;
                             println!(
@@ -949,7 +998,7 @@ fn selftest() -> ExitCode {
         let timeout = Duration::from_secs(if input == "L" { 2 } else { 60 });
         let got = match supervise(&exe, &args, timeout) {
             Outcome::Done(_) => String::new(),
-            Outcome::Finding(why) => why,
+            Outcome::Finding(why, _) => why,
         };
         let pass = if expect.is_empty() {
             got.is_empty()
@@ -1027,7 +1076,7 @@ fn main() -> ExitCode {
                         eprintln!("ok: {p} in {:?}", started.elapsed());
                         ExitCode::SUCCESS
                     }
-                    Outcome::Finding(why) => {
+                    Outcome::Finding(why, _) => {
                         eprintln!("{p}: {why}");
                         ExitCode::FAILURE
                     }
@@ -1101,5 +1150,30 @@ fn main() -> ExitCode {
             eprintln!("{USAGE}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_input_is_recorded_as_given() {
+        let path =
+            std::env::temp_dir().join(format!("turbonop-fuzz-record-{}.bin", std::process::id()));
+        assert!(record(&path, b"one", 1));
+        assert!(record(&path, b"two", 1));
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn an_input_that_cannot_be_recorded_says_so() {
+        // (A directory where the file would be: every write fails.)
+        let path =
+            std::env::temp_dir().join(format!("turbonop-fuzz-record-dir-{}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(!record(&path, b"one", 3));
+        let _ = std::fs::remove_dir_all(&path);
     }
 }

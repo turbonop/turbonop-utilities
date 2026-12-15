@@ -289,8 +289,8 @@ impl Layout {
 
     /// Member `i`'s bytes in the archive: header, data, and padding.
     pub fn span(&self, i: usize) -> u64 {
-        let m = &self.members[i];
-        m.header.len() as u64 + m.data + u64::from(m.padding)
+        let member = &self.members[i];
+        member.header.len() as u64 + member.data + u64::from(member.padding)
     }
 
     /// The archive, each member's data from `data` (which must be the
@@ -420,8 +420,8 @@ pub fn write(
     options: &Options,
 ) -> Result<Vec<u8>, WriteError> {
     let entries: Vec<Entry<'_>> = members.iter().map(|m| m.entry).collect();
-    let l = layout(&entries, symbols, options)?;
-    Ok(l.to_vec(|i| members[i].data))
+    let laid_out = layout(&entries, symbols, options)?;
+    Ok(laid_out.to_vec(|i| members[i].data))
 }
 
 /// The members' symbols grouped by member: for each, its symbols' names.
@@ -432,13 +432,13 @@ pub(crate) fn by_member<'s, 'a>(
     let mut out = vec![&symbols[..0]; members];
     let mut at = 0;
     while at < symbols.len() {
-        let m = symbols[at].member as usize;
+        let member = symbols[at].member as usize;
         let end = at
             + symbols[at..]
                 .iter()
-                .take_while(|s| s.member as usize == m)
+                .take_while(|s| s.member as usize == member)
                 .count();
-        out[m] = &symbols[at..end];
+        out[member] = &symbols[at..end];
         at = end;
     }
     out

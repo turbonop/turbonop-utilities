@@ -124,8 +124,8 @@ pub(super) fn layout(
         && let Some(symbols) = symbols
     {
         let (names, _) = index_names(symbols, archiver);
-        let n = symbols.len() as u64;
-        let table32 = align_up(4 + 4 * n + names.len() as u64, 2);
+        let count = symbols.len() as u64;
+        let table32 = align_up(4 + 4 * count + names.len() as u64, 2);
         let headers32 = magic.len() as u64 + HEADER_LEN as u64 + table32 + long_size;
         let wide = match archiver {
             // An indexed member's header at or past 4 GiB (F24).
@@ -135,8 +135,8 @@ pub(super) fn layout(
             // The last member's (F24).
             Archiver::LlvmAr => headers32 + last >= options.sym64_threshold.unwrap_or(FOUR_GIB),
         };
-        let w: u64 = if wide { 8 } else { 4 };
-        let unpadded = w + w * n + names.len() as u64;
+        let word: u64 = if wide { 8 } else { 4 };
+        let unpadded = word + word * count + names.len() as u64;
         let table = if wide && archiver == Archiver::GnuAr {
             align_up(unpadded, 8)
         } else {
@@ -156,7 +156,7 @@ pub(super) fn layout(
                 head.extend_from_slice(&u32::try_from(v).unwrap_or(u32::MAX).to_be_bytes());
             }
         };
-        put(&mut head, n);
+        put(&mut head, count);
         for s in symbols {
             put(&mut head, base + relative[s.member as usize]);
         }

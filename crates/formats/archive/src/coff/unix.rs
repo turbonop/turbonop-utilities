@@ -72,13 +72,13 @@ pub(crate) fn layout(
         padding: b'\n',
     };
     let threshold = options.sym64_threshold.unwrap_or(FOUR_GIB);
-    let l = match microsoft::Layout::new(
+    let microsoft_layout = match microsoft::Layout::new(
         &headers,
         &index,
         conventions,
         microsoft::SizeLimit::Offsets,
     ) {
-        Ok(l) => l,
+        Ok(microsoft_layout) => microsoft_layout,
         // (Past 32 bits: GNU's `/SYM64/`.)
         Err(microsoft::WriteError::OffsetTooLarge { .. }) => return as_gnu(Some(0)),
         Err(microsoft::WriteError::MemberTooLarge { member }) => {
@@ -89,31 +89,31 @@ pub(crate) fn layout(
         }
         Err(e) => return Err(WriteError::Coff(e)),
     };
-    let head = l.head().len() as u64;
+    let head = microsoft_layout.head().len() as u64;
     let last = entries
         .len()
         .checked_sub(1)
-        .map_or(0, |i| l.offset(i) - head);
+        .map_or(0, |i| microsoft_layout.offset(i) - head);
     if head + last >= threshold {
         return as_gnu(Some(0));
     }
     let members = (0..entries.len())
         .map(|i| {
-            let header = l.header(i).to_vec();
+            let header = microsoft_layout.header(i).to_vec();
             let data = entries[i].size;
-            let padding = l.span(i) - header.len() as u64 - data;
+            let padding = microsoft_layout.span(i) - header.len() as u64 - data;
             Placed {
                 header,
                 data,
                 padding: u8::try_from(padding).unwrap_or(0),
-                offset: l.offset(i),
+                offset: microsoft_layout.offset(i),
             }
         })
         .collect();
     debug_assert_eq!(options.archiver, Archiver::LlvmAr);
     Ok(Layout {
-        head: l.head().to_vec(),
+        head: microsoft_layout.head().to_vec(),
         members,
-        size: l.size(),
+        size: microsoft_layout.size(),
     })
 }

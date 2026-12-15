@@ -64,16 +64,20 @@ impl fmt::Display for ReadError {
 
 impl core::error::Error for ReadError {}
 
-fn le(b: &[u8]) -> u64 {
-    b.iter().rev().fold(0, |a, &x| (a << 8) | u64::from(x))
+/// A little-endian number of up to 8 bytes.
+fn le(bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .rev()
+        .fold(0, |value, &byte| (value << 8) | u64::from(byte))
 }
 
 /// A BSD index's strings' size (its `strsize`).
 fn bsd_strings_size(data: &[u8], wide: bool) -> Option<u64> {
-    let w = if wide { 8 } else { 4 };
-    let ranlib = usize::try_from(le(data.get(..w)?)).ok()?;
-    let at = w.checked_add(ranlib)?;
-    Some(le(data.get(at..at.checked_add(w)?)?))
+    let width = if wide { 8 } else { 4 };
+    let ranlib = usize::try_from(le(data.get(..width)?)).ok()?;
+    let at = width.checked_add(ranlib)?;
+    Some(le(data.get(at..at.checked_add(width)?)?))
 }
 
 fn borrowed<'a>(name: &Cow<'a, [u8]>, offset: u64) -> Result<&'a [u8], ReadError> {

@@ -103,14 +103,14 @@ pub(super) fn layout(
     if options.index
         && let Some(symbols) = table
     {
-        let (names, strx) = if objects {
+        let (names, name_offsets) = if objects {
             index_names(symbols, Archiver::LlvmAr)
         } else {
             (Vec::new(), Vec::new())
         };
-        let n = symbols.len() as u64;
+        let count = symbols.len() as u64;
         let magic = crate::MAGIC.len() as u64;
-        let table32 = align_up(4 + 8 * n + 4 + names.len() as u64, ALIGNMENT);
+        let table32 = align_up(4 + 8 * count + 4 + names.len() as u64, ALIGNMENT);
         // `__.SYMDEF` at 8: `#1/12`.
         let symdef = table_name::BSD_SYMBOL_TABLE;
         let symdef_name = symdef.len() as u64 + name_padding(magic, symdef.len());
@@ -119,11 +119,11 @@ pub(super) fn layout(
         let date = table_fields(options.index_date());
         if wide && !is_darwin {
             // GNU's `/SYM64/` (F25), as `llvm-ar` pads it.
-            let unpadded = 8 + 8 * n + names.len() as u64;
+            let unpadded = 8 + 8 * count + names.len() as u64;
             let table = align_up(unpadded, 2);
             let base = magic + HEADER_LEN as u64 + table;
             header(&mut head, table_name::SYMBOL_TABLE_64, &date, table);
-            head.extend_from_slice(&n.to_be_bytes());
+            head.extend_from_slice(&count.to_be_bytes());
             for s in symbols {
                 head.extend_from_slice(&(base + relative[s.member as usize]).to_be_bytes());
             }
@@ -133,13 +133,13 @@ pub(super) fn layout(
                 0,
             );
         } else {
-            let w: u64 = if wide { 8 } else { 4 };
+            let word: u64 = if wide { 8 } else { 4 };
             let name = if wide {
                 table_name::BSD_SYMBOL_TABLE_64
             } else {
                 table_name::BSD_SYMBOL_TABLE
             };
-            let unpadded = w + 2 * w * n + w + names.len() as u64;
+            let unpadded = word + 2 * word * count + word + names.len() as u64;
             let table = align_up(unpadded, ALIGNMENT);
             let name_len = name.len() as u64 + name_padding(magic, name.len());
             let base = magic + HEADER_LEN as u64 + name_len + table;
@@ -151,10 +151,10 @@ pub(super) fn layout(
                     head.extend_from_slice(&u32::try_from(v).unwrap_or(u32::MAX).to_le_bytes());
                 }
             };
-            put(&mut head, 2 * w * n);
-            for (s, &x) in symbols.iter().zip(&strx) {
-                put(&mut head, x);
-                put(&mut head, base + relative[s.member as usize]);
+            put(&mut head, 2 * word * count);
+            for (symbol, &name_offset) in symbols.iter().zip(&name_offsets) {
+                put(&mut head, name_offset);
+                put(&mut head, base + relative[symbol.member as usize]);
             }
             put(&mut head, names.len() as u64);
             head.extend_from_slice(&names);

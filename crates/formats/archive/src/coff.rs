@@ -406,17 +406,17 @@ fn one_of_each<'a>(symbols: Vec<(MemberSymbol<'a>, u32)>, tool: Tool) -> Vec<Ind
     for (i, (s, _)) in symbols.iter().enumerate() {
         let mut at = name_hash(&s.name) as usize & mask;
         loop {
-            let w = slots[at];
-            if w == u32::MAX {
+            let winner = slots[at];
+            if winner == u32::MAX {
                 // (Positions fit: a symbol table's count is 32-bit.)
                 slots[at] = i as u32;
                 keep[i] = true;
                 break;
             }
-            let w = w as usize;
-            if symbols[w].0.name == s.name {
-                if symbols[w].0.definer.yields_to(s.definer, tool) {
-                    keep[w] = false;
+            let winner = winner as usize;
+            if symbols[winner].0.name == s.name {
+                if symbols[winner].0.definer.yields_to(s.definer, tool) {
+                    keep[winner] = false;
                     keep[i] = true;
                     slots[at] = i as u32;
                 }
@@ -766,9 +766,9 @@ impl<'a> Layout<'a> {
             fields.push(NameField::Long(at));
         }
 
-        let n = index.symbols.len();
-        let first_len = 4 + 4 * n + names;
-        let second_len = 4 + 4 * list.len() + 4 + 2 * n + names;
+        let symbol_count = index.symbols.len();
+        let first_len = 4 + 4 * symbol_count + names;
+        let second_len = 4 + 4 * list.len() + 4 + 2 * symbol_count + names;
         let table = |len: usize| HEADER_LEN + padded(len, inside) + (padded(len, inside) & 1);
         let mut head_len = MAGIC.len() + table(first_len) + table(second_len);
         if !long_names.is_empty() {
@@ -812,7 +812,7 @@ impl<'a> Layout<'a> {
         };
         // The first linker member.
         push_table_with(&mut head, SYMBOL_TABLE, &fields, first_len, pad, |body| {
-            body.extend_from_slice(&u32_len(n).to_be_bytes());
+            body.extend_from_slice(&u32_len(symbol_count).to_be_bytes());
             for s in &index.symbols {
                 body.extend_from_slice(&offset(s.member).to_be_bytes());
             }
@@ -828,7 +828,7 @@ impl<'a> Layout<'a> {
             for m in &list {
                 body.extend_from_slice(&m.map_or(0, offset).to_le_bytes());
             }
-            body.extend_from_slice(&u32_len(n).to_le_bytes());
+            body.extend_from_slice(&u32_len(symbol_count).to_le_bytes());
             for &i in &order {
                 let number = numbers[index.symbols[i as usize].member as usize];
                 body.extend_from_slice(&number.to_le_bytes());
@@ -1055,13 +1055,13 @@ impl core::error::Error for ReadError {}
 
 /// The size of the first linker member's contents, without padding.
 fn first_member_len(data: &[u8]) -> Option<usize> {
-    let n = usize::try_from(u32::from_be_bytes(data.get(..4)?.try_into().ok()?)).ok()?;
-    names_end(data, 4usize.checked_add(n.checked_mul(4)?)?, n)
+    let count = usize::try_from(u32::from_be_bytes(data.get(..4)?.try_into().ok()?)).ok()?;
+    names_end(data, 4usize.checked_add(count.checked_mul(4)?)?, count)
 }
 
-/// The position after `n` NUL-terminated names from `at`.
-fn names_end(data: &[u8], mut at: usize, n: usize) -> Option<usize> {
-    for _ in 0..n {
+/// The position after `count` NUL-terminated names from `at`.
+fn names_end(data: &[u8], mut at: usize, count: usize) -> Option<usize> {
+    for _ in 0..count {
         at += turbonop_core::find_nul(data.get(at..)?)? + 1;
     }
     Some(at)
@@ -1069,18 +1069,22 @@ fn names_end(data: &[u8], mut at: usize, n: usize) -> Option<usize> {
 
 /// The size of the second linker member's contents, without padding.
 fn second_member_len(data: &[u8]) -> Option<usize> {
-    let le =
+    let u32_at =
         |at: usize| -> Option<usize> { usize::try_from(turbonop_core::u32_le_at(data, at)?).ok() };
-    let m = le(0)?;
-    let at = 4usize.checked_add(m.checked_mul(4)?)?;
-    let n = le(at)?;
-    names_end(data, at.checked_add(4)?.checked_add(n.checked_mul(2)?)?, n)
+    let member_count = u32_at(0)?;
+    let at = 4usize.checked_add(member_count.checked_mul(4)?)?;
+    let count = u32_at(at)?;
+    names_end(
+        data,
+        at.checked_add(4)?.checked_add(count.checked_mul(2)?)?,
+        count,
+    )
 }
 
 /// The size of `/<ECSYMBOLS>/`'s contents, without padding.
 fn ec_member_len(data: &[u8]) -> Option<usize> {
-    let n = usize::try_from(u32::from_le_bytes(data.get(..4)?.try_into().ok()?)).ok()?;
-    names_end(data, 4usize.checked_add(n.checked_mul(2)?)?, n)
+    let count = usize::try_from(u32::from_le_bytes(data.get(..4)?.try_into().ok()?)).ok()?;
+    names_end(data, 4usize.checked_add(count.checked_mul(2)?)?, count)
 }
 
 impl<'a> Contents<'a> {

@@ -225,7 +225,8 @@ fn build(types: &dyn TypeSource, ti: TypeIndex, names: bool, cache: &mut Cache) 
     // in order, each at its own alignment.
     if !vbases.is_empty() {
         // (Offsets and sizes are the type records': a hostile one can be
-        // near 2^64. Then the virtual bases are left out.)
+        // near 2^64, past any alignment. Then the virtual bases are left
+        // out.)
         let end = parts
             .iter()
             .map(|p| p.offset.saturating_add(p.size))
@@ -234,8 +235,10 @@ fn build(types: &dyn TypeSource, ti: TypeIndex, names: bool, cache: &mut Cache) 
         let mut at = end.checked_next_multiple_of(pointer).unwrap_or(u64::MAX);
         for &b in &vbases {
             let size = cache.size(&f, b).unwrap_or(0);
-            let align = size.clamp(1, pointer).next_power_of_two().min(pointer);
-            let Some(next) = at.checked_next_multiple_of(align) else {
+            let Some(align) = size.clamp(1, pointer).checked_next_power_of_two() else {
+                break;
+            };
+            let Some(next) = at.checked_next_multiple_of(align.min(pointer)) else {
                 break;
             };
             at = next;
@@ -410,4 +413,70 @@ pub fn all(types: &(dyn TypeSource + Sync)) -> Vec<Layout> {
             .filter_map(|&ti| build(types, ti, false, &mut cache))
             .collect()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::TypeRecord;
+
+    /// Records from index 0x1000 on.
+    struct Records(Vec<(u16, Vec<u8>)>);
+
+    impl TypeSource for Records {
+        fn record(&self, ti: TypeIndex) -> Option<TypeRecord<'_>> {
+            let i = ti.0.checked_sub(TypeIndex::FIRST_NON_SIMPLE)? as usize;
+            let (kind, data) = self.0.get(i)?;
+            Some(TypeRecord { kind: *kind, data })
+        }
+
+        fn records(&self) -> Box<dyn Iterator<Item = (TypeIndex, TypeRecord<'_>)> + '_> {
+            Box::new(self.0.iter().enumerate().map(|(i, (kind, data))| {
+                (
+                    TypeIndex(TypeIndex::FIRST_NON_SIMPLE + i as u32),
+                    TypeRecord { kind: *kind, data },
+                )
+            }))
+        }
+    }
+
+    /// An `LF_STRUCTURE` of `size` bytes with the fields `field_list`.
+    fn structure(field_list: u32, size: u64, name: &[u8]) -> (u16, Vec<u8>) {
+        let mut data = Vec::new();
+        data.extend_from_slice(&0u16.to_le_bytes()); // count
+        data.extend_from_slice(&0u16.to_le_bytes()); // properties
+        for ti in [field_list, 0, 0] {
+            data.extend_from_slice(&ti.to_le_bytes());
+        }
+        data.extend_from_slice(&leaf::LF_UQUADWORD.to_le_bytes());
+        data.extend_from_slice(&size.to_le_bytes());
+        data.extend_from_slice(name);
+        data.push(0);
+        (leaf::LF_STRUCTURE, data)
+    }
+
+    /// A class whose vfptr's type and virtual base are a structure of
+    /// 2^64 - 1 bytes: no alignment holds it, and the virtual base is left
+    /// out rather than the alignment overflowing.
+    #[test]
+    fn virtual_base_too_large_to_align() {
+        let mut fields = Vec::new();
+        fields.extend_from_slice(&leaf::LF_VFUNCTAB.to_le_bytes());
+        fields.extend_from_slice(&0u16.to_le_bytes());
+        fields.extend_from_slice(&0x1002u32.to_le_bytes());
+        fields.extend_from_slice(&leaf::LF_VBCLASS.to_le_bytes());
+        fields.extend_from_slice(&0u16.to_le_bytes()); // attributes
+        fields.extend_from_slice(&0x1002u32.to_le_bytes()); // base
+        fields.extend_from_slice(&0x0603u32.to_le_bytes()); // vbptr type
+        fields.extend_from_slice(&8u16.to_le_bytes()); // vbptr offset
+        fields.extend_from_slice(&1u16.to_le_bytes()); // vbtable index
+        let types = Records(vec![
+            (leaf::LF_FIELDLIST, fields),
+            structure(0x1000, 16, b"Derived"),
+            structure(0, u64::MAX, b"Huge"),
+        ]);
+        let layout = layout(&types, TypeIndex(0x1001)).unwrap();
+        assert!(layout.parts.iter().all(|p| p.kind != PartKind::VirtualBase));
+        assert_eq!(all(&types).len(), 2);
+    }
 }

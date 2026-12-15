@@ -171,6 +171,11 @@ const MAX_PREALLOCATED_SYMBOLS: usize = 1 << 20;
 /// At most this many members are read.
 const MAX_MEMBERS: usize = 1 << 22;
 
+/// The most tables looked through for the long names (an archive's tables
+/// come before its files, and there are at most five of them: two linker
+/// members, the long names, `/<ECSYMBOLS>/` and `/<XFGHASHMAP>/`).
+const MAX_TABLES: usize = 8;
+
 /// What a member is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MemberKind {
@@ -240,27 +245,29 @@ pub struct Fields {
     mode: [u8; header::len(header::MODE)],
 }
 
+/// `text` padded with spaces to a field of `N` bytes; `None` if it is
+/// longer.
 fn field<const N: usize>(text: &[u8]) -> Option<[u8; N]> {
     if text.len() > N {
         return None;
     }
-    let mut f = [b' '; N];
-    f[..text.len()].copy_from_slice(text);
-    Some(f)
+    let mut padded = [b' '; N];
+    padded[..text.len()].copy_from_slice(text);
+    Some(padded)
 }
 
-/// The digits of `n` in decimal (or, with `radix` 8, octal), and how many
+/// The digits of `number` in decimal (or, with `radix` 8, octal), and how many
 /// there are.
-pub(crate) fn digits(n: u64, radix: u64) -> ([u8; 20], usize) {
+pub(crate) fn digits(number: u64, radix: u64) -> ([u8; 20], usize) {
     let mut text = [0u8; 20];
     let mut at = text.len();
-    let mut n = n;
+    let mut rest = number;
     loop {
         at -= 1;
         // (A digit is less than the radix, at most 10.)
-        text[at] = b'0' + u8::try_from(n % radix).unwrap_or(0);
-        n /= radix;
-        if n == 0 {
+        text[at] = b'0' + u8::try_from(rest % radix).unwrap_or(0);
+        rest /= radix;
+        if rest == 0 {
             break;
         }
     }
@@ -357,8 +364,12 @@ pub struct ArchiveSymbol<'data> {
     pub member: u64,
 }
 
+/// A header field's text, without its padding.
 fn trim(field: &[u8]) -> &[u8] {
-    let end = field.iter().rposition(|&b| b != b' ').map_or(0, |p| p + 1);
+    let end = field
+        .iter()
+        .rposition(|&b| b != b' ')
+        .map_or(0, |last| last + 1);
     &field[..end]
 }
 
@@ -373,56 +384,55 @@ mod path {
         c == '/' || (cfg!(windows) && c == '\\')
     }
 
-    /// The length of `p`'s drive (`C:`), on Windows.
-    fn drive(p: &str) -> usize {
-        let b = p.as_bytes();
-        if cfg!(windows) && b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
-            2
-        } else {
-            0
+    /// The length of `path`'s drive (`C:`), on Windows.
+    fn drive(path: &str) -> usize {
+        match path.as_bytes() {
+            [letter, b':', ..] if cfg!(windows) && letter.is_ascii_alphabetic() => 2,
+            _ => 0,
         }
     }
 
-    /// Whether `p` is absolute: on Windows a drive and a separator, or two
-    /// separators (a share); elsewhere a leading `/`.
-    pub(crate) fn is_absolute(p: &str) -> bool {
-        let starts_separated = |s: &str| s.starts_with(is_separator);
+    /// Whether `path` is absolute: on Windows a drive and a separator, or
+    /// two separators (a share); elsewhere a leading `/`.
+    pub(crate) fn is_absolute(path: &str) -> bool {
+        let starts_separated = |text: &str| text.starts_with(is_separator);
         if cfg!(windows) {
-            let d = drive(p);
-            (d == 2 && starts_separated(&p[2..]))
-                || (starts_separated(p) && starts_separated(&p[1..]))
+            let drive = drive(path);
+            (drive == 2 && starts_separated(&path[2..]))
+                || (starts_separated(path) && starts_separated(&path[1..]))
         } else {
-            p.starts_with('/')
+            path.starts_with('/')
         }
     }
 
-    /// `p`'s directory (LLVM's `parent_path`): `p` without its last part
-    /// and the separators before it, the root (`/`, `C:\`) or the drive
-    /// (`C:`) kept; none if `p` is only a name.
-    pub(crate) fn parent(p: &str) -> Option<&str> {
-        let d = drive(p);
-        let rest = &p[d..];
+    /// `path`'s directory (LLVM's `parent_path`): `path` without its last
+    /// part and the separators before it, the root (`/`, `C:\`) or the
+    /// drive (`C:`) kept; none if `path` is only a name.
+    pub(crate) fn parent(path: &str) -> Option<&str> {
+        let drive = drive(path);
+        let rest = &path[drive..];
         match rest.rfind(is_separator) {
             Some(at) => {
                 let end = rest[..at].trim_end_matches(is_separator).len();
                 if end == 0 {
-                    Some(&p[..d + 1])
+                    Some(&path[..drive + 1])
                 } else {
-                    Some(&p[..d + end])
+                    Some(&path[..drive + end])
                 }
             }
-            None if d > 0 => Some(&p[..d]),
+            None if drive > 0 => Some(&path[..drive]),
             None => None,
         }
     }
 }
 
+/// A header field's decimal number; `None` if it is blank or not one.
 fn decimal(field: &[u8]) -> Option<u64> {
-    let t = trim(field);
-    if t.is_empty() {
+    let digits = trim(field);
+    if digits.is_empty() {
         return None;
     }
-    t.iter().try_fold(0u64, |acc, &b| {
+    digits.iter().try_fold(0u64, |acc, &b| {
         if b.is_ascii_digit() {
             acc.checked_mul(10)?.checked_add(u64::from(b - b'0'))
         } else {
@@ -552,19 +562,19 @@ impl<'data> Archive<'data> {
     /// tables, which come before the files.
     fn long_names(&self) -> &'data [u8] {
         let mut offset = MAGIC.len() as u64;
-        for _ in 0..8 {
-            let Some(m) = self.member_at(offset, &[]) else {
+        for _ in 0..MAX_TABLES {
+            let Some(table) = self.member_at(offset, &[]) else {
                 break;
             };
-            match m.kind {
-                MemberKind::LongNames => return m.data,
+            match table.kind {
+                MemberKind::LongNames => return table.data,
                 MemberKind::File => break,
                 _ => {}
             }
-            if m.end() <= offset {
+            if table.end() <= offset {
                 break;
             }
-            offset = m.end();
+            offset = table.end();
         }
         &[]
     }
@@ -600,17 +610,17 @@ impl<'data> Archive<'data> {
             [b'#', b'1', b'/', digits @ ..] => {
                 // BSD: the name is the first `len` bytes of the data.
                 let len = decimal(digits)?;
-                let s = usize::try_from(body_offset).ok()?;
-                let n = self
+                let start = usize::try_from(body_offset).ok()?;
+                let stored = self
                     .data
-                    .get(s..s.checked_add(usize::try_from(len).ok()?)?)?;
-                let n = &n[..n.iter().position(|&b| b == 0).unwrap_or(n.len())];
-                let kind = if n.starts_with(table_name::BSD_SYMBOL_TABLE) {
+                    .get(start..start.checked_add(usize::try_from(len).ok()?)?)?;
+                let name = &stored[..stored.iter().position(|&b| b == 0).unwrap_or(stored.len())];
+                let kind = if name.starts_with(table_name::BSD_SYMBOL_TABLE) {
                     MemberKind::SymbolTable
                 } else {
                     MemberKind::File
                 };
-                (kind, Cow::Borrowed(n), len)
+                (kind, Cow::Borrowed(name), len)
             }
             [b'/', digits @ ..] if digits.iter().all(u8::is_ascii_digit) && !digits.is_empty() => {
                 // GNU/Microsoft long name: an offset into `//`, ending with
@@ -621,15 +631,15 @@ impl<'data> Archive<'data> {
                     .iter()
                     .position(|&b| b == b'\n' || b == 0)
                     .unwrap_or(rest.len());
-                let n = &rest[..end];
-                let n = n.strip_suffix(b"/").unwrap_or(n);
-                (MemberKind::File, Cow::Borrowed(n), 0)
+                let name = &rest[..end];
+                let name = name.strip_suffix(b"/").unwrap_or(name);
+                (MemberKind::File, Cow::Borrowed(name), 0)
             }
             [b'/', rest @ ..]
                 if self.thin
                     && let Some(colon) = rest.iter().position(|&b| b == b':')
                     && colon > 0
-                    && let (Some(at), Some(o)) =
+                    && let (Some(at), Some(header_offset)) =
                         (decimal(&rest[..colon]), decimal(&rest[colon + 1..])) =>
             {
                 // GNU thin: a member of the regular archive the long name
@@ -640,17 +650,17 @@ impl<'data> Archive<'data> {
                     .iter()
                     .position(|&b| b == b'\n' || b == 0)
                     .unwrap_or(rest.len());
-                let n = &rest[..end];
-                origin = Some(o);
+                let name = &rest[..end];
+                origin = Some(header_offset);
                 (
                     MemberKind::File,
-                    Cow::Borrowed(n.strip_suffix(b"/").unwrap_or(n)),
+                    Cow::Borrowed(name.strip_suffix(b"/").unwrap_or(name)),
                     0,
                 )
             }
             _ => {
-                let n = name_field.strip_suffix(b"/").unwrap_or(name_field);
-                (MemberKind::File, Cow::Borrowed(n), 0)
+                let name = name_field.strip_suffix(b"/").unwrap_or(name_field);
+                (MemberKind::File, Cow::Borrowed(name), 0)
             }
         };
         let data_offset = body_offset + name_len;
@@ -658,11 +668,11 @@ impl<'data> Archive<'data> {
         let data = if self.thin && kind == MemberKind::File {
             &[][..]
         } else {
-            let s = usize::try_from(data_offset).ok()?;
-            let l = usize::try_from(data_len).ok()?;
+            let start = usize::try_from(data_offset).ok()?;
+            let len = usize::try_from(data_len).ok()?;
             // A truncated member keeps what the archive has.
-            let avail = self.data.len().saturating_sub(s).min(l);
-            self.data.get(s..s + avail)?
+            let available = self.data.len().saturating_sub(start).min(len);
+            self.data.get(start..start + available)?
         };
         Some(Member {
             kind,

@@ -1928,7 +1928,7 @@ impl<'data> Targets<'_, 'data> {
 }
 
 /// The guard tables: each one's pointer and count in the load config.
-const GUARD_TABLES: [(Field, Field, SortedTable); 5] = [
+pub(super) const GUARD_TABLES: [(Field, Field, SortedTable); 5] = [
     (
         field::GUARD_CF_FUNCTION_TABLE,
         field::GUARD_CF_FUNCTION_COUNT,
@@ -1959,7 +1959,7 @@ const GUARD_TABLES: [(Field, Field, SortedTable); 5] = [
 
 /// A load config table's entries' size: the guard tables' stride (4, and
 /// their flags' bytes), but 4 for the SafeSEH table, which has no flags.
-fn stride_of(table: SortedTable, guard_stride: u32) -> u32 {
+pub(super) fn stride_of(table: SortedTable, guard_stride: u32) -> u32 {
     if table == SortedTable::SafeSehHandlers {
         4
     } else {

@@ -5,12 +5,12 @@
 
 use turbonop_raise::pe::{self, Confidence, Tier};
 
-use super::pe::{IMAGES, THUNK_IMAGES, read};
+use super::pe::{IMAGES, THUNK_IMAGES, X86_IMAGES, read};
 
 /// Tiers B and C lower every image to itself.
 #[test]
 fn inferred_images_lower_to_themselves() {
-    for &(image, pdb) in IMAGES.iter().chain(THUNK_IMAGES) {
+    for &(image, pdb) in IMAGES.iter().chain(THUNK_IMAGES).chain(X86_IMAGES) {
         let data = read(image);
         let pdb_data = read(pdb);
         let pdb = turbonop_pdb::Pdb::parse(&pdb_data).unwrap();
@@ -38,7 +38,7 @@ fn inferred_images_lower_to_themselves() {
 /// target as tier A does).
 #[test]
 fn inferred_references_score() {
-    for &(image, pdb) in IMAGES.iter().chain(THUNK_IMAGES) {
+    for &(image, pdb) in IMAGES.iter().chain(THUNK_IMAGES).chain(X86_IMAGES) {
         let data = read(image);
         let pdb_data = read(pdb);
         let pdb = turbonop_pdb::Pdb::parse(&pdb_data).unwrap();
@@ -188,4 +188,84 @@ fn a_pogo_group_ending_before_its_start_raises() {
     if let Ok(inference) = pe::infer(&data, None) {
         let _ = pe::raise_inferred(&data, &inference);
     }
+}
+
+/// x86 in tier C (the image alone), on an image with the static CRT's
+/// switch tables in its code and more code after them: every `call` or
+/// `jmp` with a 32-bit displacement that leaves its piece, in the code the
+/// flow of control reaches from the pieces' starts and from the places
+/// absolute addresses name in code, has a record (a switch table's data
+/// once ran on to the piece's end, over the code after it).
+#[test]
+fn x86_inferred_calls_leave_no_code_unread() {
+    use std::collections::BTreeSet;
+    use turbonop_isa::{FlowKind, Target};
+    use turbonop_x86::{Mode, decode};
+    let data = read("raise-image/seh-x86.exe");
+    let file = turbonop_pe_image::ImageFile::parse(&data).unwrap();
+    let image = turbonop_pe_image::model::Image::parse(&data).unwrap();
+    let inference = pe::infer(&data, None).unwrap();
+    let base = image.headers.image_base;
+    let sections = &image.sections;
+    // The pieces of code: start and end.
+    let mut pieces: Vec<(u32, u32)> = inference
+        .debug
+        .contributions
+        .iter()
+        .filter(|c| c.characteristics & turbonop_coff::section_characteristics::CNT_CODE != 0)
+        .map(|c| {
+            let rva = sections[usize::from(c.section) - 1].virtual_address + c.offset;
+            (rva, rva + c.size)
+        })
+        .collect();
+    pieces.sort_unstable();
+    let piece = |rva: u32| {
+        let k = pieces.partition_point(|p| p.0 <= rva).checked_sub(1)?;
+        (rva < pieces[k].1).then_some(k)
+    };
+    let sites: BTreeSet<u32> = file.base_relocations().map(|r| r.rva.get()).collect();
+    let mut todo: Vec<u32> = pieces.iter().map(|p| p.0).collect();
+    for &site in &sites {
+        let b = file.bytes_at_rva(turbonop_core::Rva(site), 4).unwrap();
+        let v = u64::from(u32::from_le_bytes(b.try_into().unwrap()));
+        if let Some(v) = v.checked_sub(base).and_then(|v| u32::try_from(v).ok())
+            && piece(v).is_some()
+            && !sites.contains(&v)
+        {
+            todo.push(v);
+        }
+    }
+    let records: BTreeSet<u32> = inference.inferred.iter().map(|i| i.record.site).collect();
+    let (mut seen, mut missing, mut calls) = (BTreeSet::new(), Vec::new(), 0);
+    while let Some(mut at) = todo.pop() {
+        while seen.insert(at) && !sites.contains(&at) {
+            let Some(k) = piece(at) else { break };
+            let Ok(bytes) = file.bytes_at_rva(turbonop_core::Rva(at), pieces[k].1 - at) else {
+                break;
+            };
+            let Ok(i) = decode(bytes, Mode::Bits32) else {
+                break;
+            };
+            let n = u32::try_from(i.len()).unwrap();
+            let flow = i.flow(u64::from(at));
+            if let Target::Direct(t) = flow.target {
+                let t = u32::try_from(t).unwrap();
+                if n == 5 && matches!(bytes[0], 0xE8 | 0xE9) && piece(t) != Some(k) {
+                    calls += 1;
+                    if !records.contains(&(at + 1)) {
+                        missing.push(at);
+                    }
+                }
+                if piece(t).is_some() {
+                    todo.push(t);
+                }
+            }
+            if !flow.falls_through() || flow.kind == FlowKind::Trap {
+                break;
+            }
+            at += n;
+        }
+    }
+    assert!(calls > 500, "{calls} calls");
+    assert!(missing.is_empty(), "calls without a record: {missing:x?}");
 }

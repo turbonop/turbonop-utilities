@@ -72,6 +72,11 @@ pub(super) fn layout(
         } else {
             0
         };
+        // (The size field counts the name and its NULs too.)
+        let stored_name = e.name.len() as u64 + name_padding(at, e.name.len());
+        if stored_name.saturating_add(e.size + member_padding) > crate::header::MAX_SIZE {
+            return Err(WriteError::MemberTooLarge { member: i });
+        }
         let mut h = Vec::with_capacity(HEADER_LEN + e.name.len() + 8);
         bsd_header(&mut h, at, e.name, &fields, e.size + member_padding);
         let tail = (e.size + member_padding) & 1;

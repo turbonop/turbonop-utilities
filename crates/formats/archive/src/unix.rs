@@ -186,7 +186,8 @@ pub enum WriteError {
         /// Its position in the index's list.
         symbol: usize,
     },
-    /// A member's size doesn't fit its header's ten digits.
+    /// A member's size doesn't fit its header's ten digits (in the BSD
+    /// and Darwin dialects, with its name and padding counted in).
     MemberTooLarge {
         /// The member's position.
         member: usize,

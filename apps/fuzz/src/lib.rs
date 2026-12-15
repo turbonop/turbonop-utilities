@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use turbonop_image::ImageView;
 
 pub mod link;
+
 mod models;
 
 /// One target: what it reads, where its seeds come from, and how to run
@@ -2518,4 +2519,68 @@ pub fn target(name: &str) -> Option<&'static Target> {
         return Some(&SELFTEST);
     }
     TARGETS.iter().find(|t| t.name == name)
+}
+
+/// How many times an input's file is written before it is given up on (a
+/// file just written can be held a while, by a virus scanner say, on a busy
+/// machine).
+pub const RECORD_TRIES: u32 = 1000;
+
+/// Writes `data` to `current`, trying `tries` times: whether it was. An
+/// input that isn't recorded isn't run, so that a finding's file is always
+/// its own input, never the one before it.
+pub fn record(current: &Path, data: &[u8], tries: u32) -> bool {
+    for k in 0..tries.max(1) {
+        if k > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if std::fs::write(current, data).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
+/// The inputs a child has run, in order: a finding that needs those before
+/// it (state they leave in the process: a file left mapped, a cache) is
+/// replayed from them. Each is its length (four bytes, little-endian) and
+/// its bytes, written before it runs.
+pub struct Sequence {
+    file: std::fs::File,
+}
+
+impl Sequence {
+    /// A new, empty sequence at `path`.
+    pub fn create(path: &Path) -> std::io::Result<Self> {
+        Ok(Self {
+            file: std::fs::File::create(path)?,
+        })
+    }
+
+    /// Adds `data`: whether it was (an input that isn't added isn't run).
+    pub fn add(&mut self, data: &[u8]) -> bool {
+        use std::io::Write;
+        let Ok(len) = u32::try_from(data.len()) else {
+            return false;
+        };
+        let mut record = Vec::with_capacity(4 + data.len());
+        record.extend_from_slice(&len.to_le_bytes());
+        record.extend_from_slice(data);
+        self.file.write_all(&record).is_ok()
+    }
+}
+
+/// The inputs of a sequence's file, as many as are whole.
+pub fn sequence_inputs(bytes: &[u8]) -> Vec<&[u8]> {
+    let mut inputs = Vec::new();
+    let mut rest = bytes;
+    while let Some((len, after)) = rest.split_first_chunk::<4>() {
+        let len = u32::from_le_bytes(*len) as usize;
+        let Some((input, after)) = after.split_at_checked(len) else {
+            break;
+        };
+        inputs.push(input);
+        rest = after;
+    }
+    inputs
 }

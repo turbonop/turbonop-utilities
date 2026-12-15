@@ -59,7 +59,7 @@ unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let live = LIVE.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
         if live > CAP.load(Ordering::Relaxed) {
-            over_cap(live);
+            over_cap(live, layout.size());
         }
         // SAFETY: the caller's contract is the inner allocator's.
         unsafe { INNER.alloc(layout) }
@@ -68,7 +68,7 @@ unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         let live = LIVE.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
         if live > CAP.load(Ordering::Relaxed) {
-            over_cap(live);
+            over_cap(live, layout.size());
         }
         // SAFETY: as above (memory the allocator zeroes, often already
         // zero from the system, rather than zeroed here again).
@@ -85,7 +85,7 @@ unsafe impl GlobalAlloc for Counting {
         if new > layout.size() {
             let live = LIVE.fetch_add(new - layout.size(), Ordering::Relaxed) + new - layout.size();
             if live > CAP.load(Ordering::Relaxed) {
-                over_cap(live);
+                over_cap(live, layout.size());
             }
         } else {
             LIVE.fetch_sub(layout.size() - new, Ordering::Relaxed);
@@ -95,10 +95,24 @@ unsafe impl GlobalAlloc for Counting {
     }
 }
 
-fn over_cap(live: usize) -> ! {
-    // (No allocating here: write what is known and leave.)
+fn over_cap(live: usize, asked: usize) -> ! {
+    // (No allocating here: write what is known and leave. The cap lifted
+    // first: leaving runs threads' destructors, which allocate, and one over
+    // the cap again would wait on standard error, which this one holds.)
+    CAP.store(usize::MAX, Ordering::Relaxed);
+    // (What was live, and asked for: whether this allocation is the big
+    // one or the last of many. Written before the supervisor's message.)
+    let _ = writeln!(
+        std::io::stderr(),
+        "over the cap: {live} bytes live, {asked} asked for"
+    );
+    // (Where, the cap lifted: a finding's first question.)
+    let _ = writeln!(
+        std::io::stderr(),
+        "{}",
+        std::backtrace::Backtrace::force_capture()
+    );
     let _ = std::io::stderr().write_all(b"\x01over-cap\n");
-    let _ = live;
     std::process::exit(OVER_CAP);
 }
 
@@ -487,10 +501,17 @@ fn child(t: &Target, seed: u64, batch: u64, count: u64, current: &Path) -> ExitC
     let mut rng = Rng::new(seed ^ batch.wrapping_mul(0x1000_0000_01B3));
     let scratch = Scratch { dir: scratch_dir() };
     let mut seen = Seen::new();
+    let Ok(mut sequence) = turbonop_fuzz::Sequence::create(&current.with_extension("seq")) else {
+        return ExitCode::from(3);
+    };
     // What the pool reaches already isn't new.
     // (Each written first too, as a mutation is: a seed can fail.)
     for data in pool.iter().take(4096) {
-        let _ = std::fs::write(current, data);
+        if !turbonop_fuzz::record(current, data, turbonop_fuzz::RECORD_TRIES) || !sequence.add(data)
+        {
+            continue;
+        }
+        tell_input(data);
         run_one(t, data, &scratch);
         seen.take();
     }
@@ -506,7 +527,12 @@ fn child(t: &Target, seed: u64, batch: u64, count: u64, current: &Path) -> ExitC
         };
         let other = rng.below(pool.len());
         let data = mutate(&pool[base], &pool[other], &mut rng);
-        let _ = std::fs::write(current, &data);
+        if !turbonop_fuzz::record(current, &data, turbonop_fuzz::RECORD_TRIES)
+            || !sequence.add(&data)
+        {
+            continue;
+        }
+        tell_input(&data);
         let _ = writeln!(err, "\x01@{i}");
         let _ = err.flush();
         run_one(t, &data, &scratch);
@@ -522,6 +548,14 @@ fn child(t: &Target, seed: u64, batch: u64, count: u64, current: &Path) -> ExitC
     let _ = std::fs::remove_dir_all(&scratch.dir);
     let _ = writeln!(err, "\x01done");
     ExitCode::SUCCESS
+}
+
+/// Tells the supervisor the fingerprint of the input about to run, which it
+/// checks a finding's file against.
+fn tell_input(data: &[u8]) {
+    let mut err = std::io::stderr();
+    let _ = writeln!(err, "\x01input {:016x}", fingerprint(data));
+    let _ = err.flush();
 }
 
 fn scratch_dir() -> PathBuf {
@@ -548,11 +582,19 @@ fn run_one(t: &Target, data: &[u8], scratch: &Scratch) {
 /// A child that runs the one file `path`.
 fn child_file(t: &Target, path: &Path) -> ExitCode {
     let data = std::fs::read(path).unwrap_or_default();
+    // (A sequence's inputs, in order, in this one process.)
+    let inputs = if path.extension().is_some_and(|e| e == "seq") {
+        turbonop_fuzz::sequence_inputs(&data)
+    } else {
+        vec![&data[..]]
+    };
     let scratch = Scratch { dir: scratch_dir() };
     let mut err = std::io::stderr();
-    let _ = writeln!(err, "\x01@0");
-    let _ = err.flush();
-    run_one(t, &data, &scratch);
+    for (i, input) in inputs.iter().enumerate() {
+        let _ = writeln!(err, "\x01@{i}");
+        let _ = err.flush();
+        run_one(t, input, &scratch);
+    }
     let _ = std::fs::remove_dir_all(&scratch.dir);
     let _ = writeln!(err, "\x01done");
     ExitCode::SUCCESS
@@ -579,8 +621,9 @@ struct Options {
 enum Outcome {
     /// It ran its inputs; this many reached new code.
     Done(u64),
-    /// It died (or was killed) on an input, and why.
-    Finding(String),
+    /// It died (or was killed) on an input, and why; and the fingerprint of
+    /// that input, where the child told it.
+    Finding(String, Option<u64>),
 }
 
 /// Runs a child with `args`, watching it: done, or why it died. Its
@@ -631,6 +674,7 @@ fn watch(c: &mut Child, timeout: Duration) -> Outcome {
     let mut over_cap = false;
     let mut panicked_at = None;
     let mut new = 0;
+    let mut input = None;
     let mut since = Instant::now();
     loop {
         match rx.recv_timeout(Duration::from_millis(50)) {
@@ -638,6 +682,8 @@ fn watch(c: &mut Child, timeout: Duration) -> Outcome {
                 if m.starts_with('@') {
                     running = true;
                     since = Instant::now();
+                } else if let Some(fp) = m.strip_prefix("input ") {
+                    input = u64::from_str_radix(fp, 16).ok();
                 } else if m == "new" {
                     new += 1;
                 } else if m == "over-cap" {
@@ -665,13 +711,13 @@ fn watch(c: &mut Child, timeout: Duration) -> Outcome {
                         None => "was killed by a signal (a stack overflow, likely)".to_string(),
                     }
                 };
-                return Outcome::Finding(why);
+                return Outcome::Finding(why, input);
             }
         }
         if running && since.elapsed() > timeout {
             let _ = c.kill();
             let _ = c.wait();
-            return Outcome::Finding(format!("ran longer than {timeout:?}"));
+            return Outcome::Finding(format!("ran longer than {timeout:?}"), input);
         }
     }
 }
@@ -684,10 +730,13 @@ fn save(t: &Target, data: &[u8], why: &str) -> PathBuf {
     let _ = std::fs::write(
         path.with_extension("txt"),
         format!(
-            "target: {}\nwhat: {why}\nreplay: turbonop-fuzz replay {} {}\n",
+            "target: {}\nwhat: {why}\nreplay: turbonop-fuzz replay {} {}\n\
+             with the inputs its child ran before it: turbonop-fuzz replay {} {}\n",
             t.name,
             t.name,
-            path.display()
+            path.display(),
+            t.name,
+            path.with_extension("seq").display()
         ),
     );
     path
@@ -754,11 +803,28 @@ fn run(o: &Options) -> ExitCode {
                         o.batch.to_string(),
                         current.to_string_lossy().into_owned(),
                     ];
+                    let sequence = current.with_extension("seq");
                     match supervise(&exe, &args, o.timeout) {
                         Outcome::Done(new) => totals[k].lock().expect("the totals").new += new,
-                        Outcome::Finding(why) => {
+                        Outcome::Finding(why, input) => {
                             let data = std::fs::read(&current).unwrap_or_default();
+                            if input.is_some_and(|fp| fp != fingerprint(&data)) {
+                                // (Not this input's file: saved, it would
+                                // be a finding no one could replay.)
+                                totals[k].lock().expect("the totals").findings += 1;
+                                println!(
+                                    "FINDING {}: {why}, on an input whose file is another's: not saved",
+                                    t.name
+                                );
+                                let _ = std::fs::remove_file(&current);
+                                let _ = std::fs::remove_file(&sequence);
+                                continue;
+                            }
                             let path = save(t, &data, &why);
+                            // (With the inputs its child ran before it, for
+                            // a finding that needs them: copied, as the
+                            // findings can be on another volume.)
+                            let _ = std::fs::copy(&sequence, path.with_extension("seq"));
                             totals[k].lock().expect("the totals").findings += 1;
                             println!(
                                 "FINDING {}: {why} ({} bytes): {}",
@@ -769,6 +835,7 @@ fn run(o: &Options) -> ExitCode {
                         }
                     }
                     let _ = std::fs::remove_file(&current);
+                    let _ = std::fs::remove_file(&sequence);
                 }
             });
         }
@@ -949,7 +1016,7 @@ fn selftest() -> ExitCode {
         let timeout = Duration::from_secs(if input == "L" { 2 } else { 60 });
         let got = match supervise(&exe, &args, timeout) {
             Outcome::Done(_) => String::new(),
-            Outcome::Finding(why) => why,
+            Outcome::Finding(why, _) => why,
         };
         let pass = if expect.is_empty() {
             got.is_empty()
@@ -974,7 +1041,7 @@ fn selftest() -> ExitCode {
 const USAGE: &str = "usage:
   turbonop-fuzz list
   turbonop-fuzz run <target>...|all [-seconds N] [-batches N] [-seed S] [-batch N] [-timeout S] [-jobs N]
-  turbonop-fuzz replay <target> <file>       (in a capped, timed child)
+  turbonop-fuzz replay <target> <file>       (in a capped, timed child; a .seq file's inputs in order)
   turbonop-fuzz replay-here <target> <file>  (in this process, capped: to debug)
   turbonop-fuzz minimize <target> <file>     (a panic's input shrunk: <file>.min)
   turbonop-fuzz selftest";
@@ -1022,12 +1089,14 @@ fn main() -> ExitCode {
                 let exe = std::env::current_exe().expect("this program's path");
                 let args = ["child-file".to_string(), t.name.to_string(), p.to_string()];
                 let started = Instant::now();
-                match supervise(&exe, &args, Duration::from_secs(60)) {
+                // (A sequence is thousands of inputs.)
+                let seconds = if p.ends_with(".seq") { 3600 } else { 60 };
+                match supervise(&exe, &args, Duration::from_secs(seconds)) {
                     Outcome::Done(_) => {
                         eprintln!("ok: {p} in {:?}", started.elapsed());
                         ExitCode::SUCCESS
                     }
-                    Outcome::Finding(why) => {
+                    Outcome::Finding(why, _) => {
                         eprintln!("{p}: {why}");
                         ExitCode::FAILURE
                     }

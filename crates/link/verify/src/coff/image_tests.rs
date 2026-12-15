@@ -209,6 +209,16 @@ fn not_images_are_errors() {
     assert!(bad.is_err());
 }
 
+#[test]
+fn a_tls_template_running_past_4_gb_names_nothing_there() {
+    let a = program("link-1");
+    let mut p = Linked::read(&a.0, &a.1, "the program").unwrap();
+    // A template whose RVA and size (from the TLS directory) run past 2^32.
+    p.tls = Some((u32::MAX - 1, 16));
+    assert!(p.tls_at(1).is_some());
+    assert_eq!(p.tls_at(4), None);
+}
+
 #[path = "image_equiv_tests.rs"]
 mod equiv;
 

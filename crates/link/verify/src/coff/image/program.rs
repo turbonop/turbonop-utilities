@@ -306,7 +306,7 @@ impl<'a> Linked<'a> {
     pub fn tls_at(&self, offset: i64) -> Option<(&[u8], u32)> {
         let (start, size) = self.tls?;
         let offset = u32::try_from(offset).ok().filter(|&o| o < size)?;
-        Linked::name(self, start + offset)
+        Linked::name(self, start.checked_add(offset)?)
     }
 
     pub fn rva(&self, va: u64) -> Option<Rva> {

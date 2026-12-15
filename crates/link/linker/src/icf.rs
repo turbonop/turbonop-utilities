@@ -113,7 +113,7 @@ pub fn fold(r: &Resolved, live: &List<FileId, List<SectionId, bool>>) -> Folds {
     let refined = started.elapsed();
     let leaders = Leaders::of(r, &candidates.list, &aligns, &classes);
     if r.config.time {
-        eprintln!(
+        crate::tell(&format!(
             "turbonop-link:     ICF: {} candidates gathered {:.3} ms, hashed {:.3} ms, classes {:.3} ms, {rounds} rounds {:.3} ms, leaders {:.3} ms",
             candidates.list.len(),
             gathered.as_secs_f64() * 1e3,
@@ -121,7 +121,7 @@ pub fn fold(r: &Resolved, live: &List<FileId, List<SectionId, bool>>) -> Folds {
             (classed - hashed).as_secs_f64() * 1e3,
             (refined - classed).as_secs_f64() * 1e3,
             (started.elapsed() - refined).as_secs_f64() * 1e3,
-        );
+        ));
     }
     // (Millions of small vectors freed on a thread of their own: the link
     // goes on.)

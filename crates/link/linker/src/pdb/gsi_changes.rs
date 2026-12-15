@@ -173,10 +173,10 @@ pub fn update_gsi(
     let mut lap_at = std::time::Instant::now();
     let mut lap = |what: &str| {
         if timing {
-            eprintln!(
+            crate::tell(&format!(
                 "pdb (patch):   GSI, {what}: {:.1} ms",
                 lap_at.elapsed().as_secs_f64() * 1000.0
-            );
+            ));
         }
         lap_at = std::time::Instant::now();
     };

@@ -1687,11 +1687,6 @@ same but for the PDB's GUID, age, and name.
   - Whether `/ENTRY`'s undecorated matching takes a C candidate over C++
     ones, as exports do.
 - **Found 2026-12-15, not fixed yet:**
-  - A relink's messages can come out in either order: the worker's stdout
-    and stderr are relayed on two threads (`in_worker`/`relay` in
-    apps/turbonop-link/src/main.rs), so "incremental patch: done" and the
-    `/Brepro` warning race. The outputs are the same; the gate's "what it
-    said" comparison isn't.
   - An `ADDR64` relocation to an absolute symbol (`@feat.00` in the test):
     link.exe's and turbonop-link's images match but for the `/Brepro` hash
     and time stamp, so link.exe's hash takes in something besides the

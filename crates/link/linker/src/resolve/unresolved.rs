@@ -23,24 +23,24 @@ pub(super) fn referring_function(l: &Linker, file: FileId, g: GlobalId) -> Optio
         return None;
     };
     for (s, section) in object.sections.enumerate() {
-        for rel in section.relocations(object) {
-            let i = SymbolId::of(rel);
+        for relocation in section.relocations(object) {
+            let i = SymbolId::of(relocation);
             if globals.get(i) != Some(&Some(g)) {
                 continue;
             }
-            let at = rel.virtual_address.get();
+            let at = relocation.virtual_address.get();
             // The function symbol at or before the reference, in its
             // section.
             let f = object
                 .symbols
                 .iter()
-                .filter(|sym| turbonop_coff::symbol_type::is_function(sym.ty))
-                .filter_map(|sym| match sym.kind {
+                .filter(|symbol| turbonop_coff::symbol_type::is_function(symbol.ty))
+                .filter_map(|symbol| match symbol.kind {
                     SymbolKind::Defined { section, value }
                     | SymbolKind::Local { section, value }
                         if section == s && value <= at =>
                     {
-                        Some((value, sym.name(object)))
+                        Some((value, symbol.name(object)))
                     }
                     _ => None,
                 })

@@ -176,32 +176,34 @@ pub(super) fn checked_number(c: &mut Config, given: &mut Given<'_>) {
         return given.bad_number();
     };
     #[allow(clippy::cast_possible_truncation)]
-    let n32 = n as u32;
+    let truncated = n as u32;
     match given.option {
-        LinkOption::TlbId if !TLB_IDS.contains(&n32) => given.push(OptionProblem::warning(
+        LinkOption::TlbId if !TLB_IDS.contains(&truncated) => given.push(OptionProblem::warning(
             Code::BAD_TLB_ID,
-            format!("/TLBID can't be {n32}; using the default"),
+            format!("/TLBID can't be {truncated}; using the default"),
         )),
-        LinkOption::CgThreads if !CODE_GENERATION_THREADS.contains(&n32) => {
+        LinkOption::CgThreads if !CODE_GENERATION_THREADS.contains(&truncated) => {
             given.push(OptionProblem::warning(
                 Code::BAD_THREAD_COUNT,
                 format!(
-                    "/CGTHREADS takes {} to {} threads, not {n32}; using {DEFAULT_CODE_GENERATION_THREADS}",
+                    "/CGTHREADS takes {} to {} threads, not {truncated}; using {DEFAULT_CODE_GENERATION_THREADS}",
                     CODE_GENERATION_THREADS.start(),
                     CODE_GENERATION_THREADS.end()
                 ),
             ));
         }
-        LinkOption::CgThreads => c.back_end_switches.push(format!("-cgthreads{n32}")),
-        LinkOption::PdbPageSize if !turbonop_pdb::msf::LINK_BLOCK_SIZES.contains(&n32) => {
+        LinkOption::CgThreads => c.back_end_switches.push(format!("-cgthreads{truncated}")),
+        LinkOption::PdbPageSize if !turbonop_pdb::msf::LINK_BLOCK_SIZES.contains(&truncated) => {
             return given.push(OptionProblem::error(
                 Code::BAD_PDB_PAGE_SIZE,
-                format!("/PDBPAGESIZE can't be 0x{n32:08X}: choose 4096, 8192, 16384 or 32768"),
+                format!(
+                    "/PDBPAGESIZE can't be 0x{truncated:08X}: choose 4096, 8192, 16384 or 32768"
+                ),
             ));
         }
         LinkOption::PdbPageSize if more => given.extra(),
         LinkOption::PdbPageSize => {
-            c.pdb_page_size = n32;
+            c.pdb_page_size = truncated;
             return;
         }
         _ => {}

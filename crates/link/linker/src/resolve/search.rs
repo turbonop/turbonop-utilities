@@ -173,7 +173,7 @@ impl Linker {
                 }
                 let waited = std::time::Instant::now();
                 self.libraries[lib].index.get();
-                self.t_index += waited.elapsed();
+                self.index_time += waited.elapsed();
                 self.walks += 1;
                 // (A small library's first walk: its names found among the
                 // link's, rather than every pending name looked for in it:
@@ -383,7 +383,7 @@ impl Linker {
             }
             let start = std::time::Instant::now();
             let parsed = prefetch.get(member);
-            self.t_members += start.elapsed();
+            self.member_time += start.elapsed();
             if self.config.verbose {
                 if !logged {
                     self.log.push(format!(

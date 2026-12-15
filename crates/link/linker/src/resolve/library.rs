@@ -266,7 +266,7 @@ impl Linker {
         self.config
             .lib_paths
             .iter()
-            .chain(&self.lib_env)
+            .chain(&self.lib_directories)
             .map(|dir| dir.join(&file))
             .find(|p| p.is_file())
     }
@@ -522,7 +522,7 @@ impl Linker {
         let parsed = turbonop_par::map(&members, 8, |(_, name, m)| {
             member_bytes(&archive, &path, m).and_then(|data| load(data, name))
         });
-        self.t_members += start.elapsed();
+        self.member_time += start.elapsed();
         for ((offset, name, _), r) in members.into_iter().zip(parsed) {
             // (An import is left to the search: link.exe loads only those
             // something refers to.)

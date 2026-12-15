@@ -62,10 +62,10 @@ impl Prefetch {
 
     /// Starts a walk.
     pub fn begin(&self, session: Session) {
-        let mut st = self.lock();
-        st.generation += 1;
-        st.session = Some(session);
-        drop(st);
+        let mut state = self.lock();
+        state.generation += 1;
+        state.session = Some(session);
+        drop(state);
         self.work.notify_all();
     }
 
@@ -112,26 +112,26 @@ impl Prefetch {
         let mut next = Vec::new();
         if let Ok((_, LoadedKind::Object(object))) = &parsed {
             let externals = object.symbols.iter().filter(|s| s.is_external());
-            for (sym, &hash) in externals.zip(&object.hashes) {
+            for (symbol, &hash) in externals.zip(&object.hashes) {
                 // (Not for a weak external that searches no library.)
                 if matches!(
-                    sym.kind,
+                    symbol.kind,
                     SymbolKind::Undefined
                         | SymbolKind::Weak {
                             search: weak_search::LIBRARY | weak_search::ANTI_DEPENDENCY,
                             ..
                         }
-                ) && let Some(&m) = index.get_hashed(hash, sym.name(object))
+                ) && let Some(&m) = index.get_hashed(hash, symbol.name(object))
                 {
                     next.push(m);
                 }
             }
         }
-        let mut st = self.lock();
-        if st.generation != generation {
+        let mut state = self.lock();
+        if state.generation != generation {
             return;
         }
-        let Some(session) = st.session.as_mut() else {
+        let Some(session) = state.session.as_mut() else {
             return;
         };
         let mut queued = false;
@@ -142,7 +142,7 @@ impl Prefetch {
             }
         }
         session.done.insert(offset, parsed);
-        drop(st);
+        drop(state);
         self.ready.notify_all();
         if queued {
             self.work.notify_all();
@@ -152,13 +152,13 @@ impl Prefetch {
     /// A helper thread: parses what's queued until the search is over.
     pub fn work(&self) {
         loop {
-            let mut st = self.lock();
+            let mut state = self.lock();
             let job = loop {
-                if st.over {
+                if state.over {
                     return;
                 }
-                let generation = st.generation;
-                if let Some(session) = st.session.as_mut() {
+                let generation = state.generation;
+                if let Some(session) = state.session.as_mut() {
                     let mut job = None;
                     while let Some(m) = session.queue.pop_front() {
                         if session.started.insert(m) {
@@ -176,12 +176,12 @@ impl Prefetch {
                         break job;
                     }
                 }
-                st = self
+                state = self
                     .work
-                    .wait(st)
+                    .wait(state)
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
             };
-            drop(st);
+            drop(state);
             let (offset, generation, archive, path, index) = job;
             self.parse(offset, generation, archive, &path, &index);
         }
@@ -190,10 +190,10 @@ impl Prefetch {
     /// The member at `offset`, parsed: taken from what's done, parsed here
     /// if no thread has started it, or waited for.
     pub fn get(&self, offset: u64) -> Parsed {
-        let mut st = self.lock();
+        let mut state = self.lock();
         loop {
-            let generation = st.generation;
-            let Some(session) = st.session.as_mut() else {
+            let generation = state.generation;
+            let Some(session) = state.session.as_mut() else {
                 return Err(Diagnostic::error(
                     Code::UNKNOWN_FILE_KIND,
                     format!("no walk going on for the member at {offset:#x}"),
@@ -206,14 +206,14 @@ impl Prefetch {
             if session.started.insert(offset) {
                 let (archive, path, index) =
                     (session.archive, session.path.clone(), session.index.clone());
-                drop(st);
+                drop(state);
                 self.parse(offset, generation, archive, &path, &index);
-                st = self.lock();
+                state = self.lock();
                 continue;
             }
-            st = self
+            state = self
                 .ready
-                .wait(st)
+                .wait(state)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }

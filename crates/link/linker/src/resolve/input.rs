@@ -25,12 +25,12 @@ pub(super) fn cannot_open_input(path: &str) -> Diagnostic {
 /// The file the command line's input `path` is: as named, or else where
 /// libraries are looked for (`kernel32.lib`), in each `/LIBPATH` and then in
 /// `LIB`'s directories. As named if there is none.
-pub fn find_input(path: &str, lib_paths: &[PathBuf], lib_env: &[PathBuf]) -> PathBuf {
+pub fn find_input(path: &str, lib_paths: &[PathBuf], lib_directories: &[PathBuf]) -> PathBuf {
     let named = PathBuf::from(path);
     if named.is_file() || named.is_absolute() {
         return named;
     }
-    (lib_paths.iter().chain(lib_env))
+    (lib_paths.iter().chain(lib_directories))
         .map(|directory| directory.join(path))
         .find(|p| p.is_file())
         .unwrap_or(named)
@@ -92,9 +92,9 @@ impl Linker {
     /// parsed, its libraries only told from them.
     pub fn read_inputs(&self) -> Vec<ReadInput> {
         let inputs = self.config.inputs.clone();
-        let (lib_paths, lib_env) = (&self.config.lib_paths, &self.lib_env);
+        let (lib_paths, lib_directories) = (&self.config.lib_paths, &self.lib_directories);
         let read = turbonop_par::map_balanced(&inputs, 1, |path| {
-            let p = find_input(path, lib_paths, lib_env);
+            let p = find_input(path, lib_paths, lib_directories);
             let data = map(&p).map_err(|_| cannot_open_input(path))?;
             let opened = p.clone();
             let input = match identify(data) {

@@ -144,7 +144,7 @@ impl Linker {
             f.member = self.loading_member.take();
             f.member_ordinal = ordinal;
         }
-        self.t_add += start.elapsed();
+        self.adding_time += start.elapsed();
     }
 
     /// Sections of one name (before any `$`) with other attributes: LNK4078

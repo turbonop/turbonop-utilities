@@ -125,7 +125,7 @@ struct Linker {
     default_lib_names: Map<String, String>,
     errors: Vec<Diagnostic>,
     /// `LIB`'s directories.
-    lib_env: Vec<PathBuf>,
+    lib_directories: Vec<PathBuf>,
     /// `/VERBOSE`'s lines.
     log: Vec<String>,
     /// Whether the load configuration has been asked for (after the
@@ -165,8 +165,8 @@ struct Linker {
     ltcg_address_taken: List<SectionId, bool>,
     /// Time spent: reading libraries' indexes, parsing members, adding
     /// files' symbols.
-    t_index: std::time::Duration,
-    t_members: std::time::Duration,
+    index_time: std::time::Duration,
+    member_time: std::time::Duration,
     /// (For `/TIME+`: the libraries' walks, and the names they looked up.)
     walks: usize,
     walks_skipped: usize,
@@ -181,7 +181,7 @@ struct Linker {
     forced: bool,
     /// `/DISALLOWLIB`'s libraries, each once.
     disallowed: Vec<Disallowed>,
-    t_add: std::time::Duration,
+    adding_time: std::time::Duration,
 }
 
 impl Linker {
@@ -257,7 +257,7 @@ pub fn resolve_with(
         config,
         ltcg,
         warm: has_pdb.then(|| crate::warm::Warm::start(WARMING_THREADS)),
-        lib_env: library_directories(),
+        lib_directories: library_directories(),
         errors: std::mem::take(errors),
         ..Linker::default()
     };
@@ -350,9 +350,9 @@ impl Linker {
         self.define_linker_symbols();
         laps.lap("  library search");
         laps.times.extend([
-            ("    of which: indexes", self.t_index),
-            ("    of which: members parsed", self.t_members),
-            ("  (all files' symbols added)", self.t_add),
+            ("    of which: indexes", self.index_time),
+            ("    of which: members parsed", self.member_time),
+            ("  (all files' symbols added)", self.adding_time),
         ]);
         if self.config.time {
             self.tell_of_members();

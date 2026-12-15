@@ -18,15 +18,84 @@
 //! [`SectionDefinition::unused`]).
 
 use alloc::borrow::Cow;
+use core::mem::offset_of;
 
 use crate::object::{
     Aux, BeginEnd, ClrToken, Format, FunctionDefinition, LineNumberRef, SectionDefinition,
     SectionId, SectionNumber, SymbolId, WeakExternal,
 };
+use turbonop_coff::raw::{SectionAuxiliary, WeakAuxiliary};
 use turbonop_coff::{ComdatSelection, StorageClass, symbol_type};
 
 use turbonop_core::{u16_le_at, u32_le_at};
 
+/// A function definition's fields' offsets.
+mod function_definition {
+    /// `TagIndex`.
+    pub const TAG_INDEX: usize = 0;
+    /// `TotalSize`.
+    pub const TOTAL_SIZE: usize = 4;
+    /// `PointerToLinenumber`.
+    pub const POINTER_TO_LINENUMBER: usize = 8;
+    /// `PointerToNextFunction`.
+    pub const POINTER_TO_NEXT_FUNCTION: usize = 12;
+}
+
+/// A `.bf` or `.ef` record's fields' offsets.
+mod begin_end {
+    /// `Linenumber`.
+    pub const LINENUMBER: usize = 4;
+    /// `PointerToNextFunction`.
+    pub const POINTER_TO_NEXT_FUNCTION: usize = 12;
+}
+
+/// A CLR token's record's fields' offsets.
+mod clr_token {
+    /// `bAuxType`.
+    pub const AUX_TYPE: usize = 0;
+    /// `bReserved`.
+    pub const RESERVED: usize = 1;
+    /// `SymbolTableIndex`.
+    pub const SYMBOL_TABLE_INDEX: usize = 2;
+}
+
+/// Where the fields of a function definition and of a `.bf` or `.ef`
+/// record end: the bytes after are unused.
+const FUNCTION_FIELDS_END: usize = 16;
+
+// A section definition's fields' offsets: the regular form's are the
+// big-obj form's, but that it has its unused bytes where the big-obj form
+// has `HighNumber`.
+/// A section definition's `Length`.
+const SECTION_LENGTH: usize = offset_of!(SectionAuxiliary, length);
+/// A section definition's `NumberOfRelocations`.
+const SECTION_RELOCATIONS: usize = offset_of!(SectionAuxiliary, number_of_relocations);
+/// A section definition's `NumberOfLinenumbers`.
+const SECTION_LINE_NUMBERS: usize = offset_of!(SectionAuxiliary, number_of_linenumbers);
+/// A section definition's `CheckSum`.
+const SECTION_CHECKSUM: usize = offset_of!(SectionAuxiliary, checksum);
+/// A section definition's `Number` (its low half, in big-obj).
+const SECTION_NUMBER: usize = offset_of!(SectionAuxiliary, number);
+/// A section definition's `Selection`.
+const SECTION_SELECTION: usize = offset_of!(SectionAuxiliary, selection);
+/// A section definition's `bReserved`.
+const SECTION_RESERVED: usize = offset_of!(SectionAuxiliary, reserved);
+/// A big-obj section definition's `HighNumber`; a regular one's unused
+/// bytes.
+const SECTION_HIGH_NUMBER: usize = offset_of!(SectionAuxiliary, high_number);
+/// A big-obj section definition's unused bytes after `HighNumber`.
+const SECTION_BIGOBJ_UNUSED: usize = offset_of!(SectionAuxiliary, unused);
+/// How far `HighNumber` shifts the section number.
+const SECTION_HIGH_NUMBER_SHIFT: u32 = 16;
+
+/// A weak external's `TagIndex`.
+const WEAK_TAG_INDEX: usize = offset_of!(WeakAuxiliary, tag_index);
+/// A weak external's `Characteristics`.
+const WEAK_CHARACTERISTICS: usize = offset_of!(WeakAuxiliary, characteristics);
+/// Where a weak external's fields end: the bytes after are unused.
+const WEAK_FIELDS_END: usize = offset_of!(WeakAuxiliary, unused);
+
+/// Whether `b` is all zero.
 fn zero(b: &[u8]) -> bool {
     b.iter().all(|&x| x == 0)
 }
@@ -86,63 +155,83 @@ fn decode_typed<'data>(
         return None;
     }
     let a = aux;
-    let tail_zero = zero(&a[16..]);
+    let tail_zero = zero(&a[FUNCTION_FIELDS_END..]);
     let optional = |index: u32| match index {
         0 => Some(None),
         i => resolve.symbol(i).map(Some),
     };
     match p.storage_class {
         StorageClass::FUNCTION => {
-            let ok = zero(&a[..4]) && zero(&a[6..12]) && tail_zero;
+            use begin_end::{LINENUMBER, POINTER_TO_NEXT_FUNCTION};
+            let ok = zero(&a[..LINENUMBER])
+                && zero(&a[LINENUMBER + size_of::<u16>()..POINTER_TO_NEXT_FUNCTION])
+                && tail_zero;
             ok.then_some(())?;
             Some(Aux::BeginEnd(BeginEnd {
-                line: u16_le_at(a, 4)?,
-                next: optional(u32_le_at(a, 12)?)?,
+                line: u16_le_at(a, LINENUMBER)?,
+                next: optional(u32_le_at(a, POINTER_TO_NEXT_FUNCTION)?)?,
             }))
         }
         StorageClass::CLR_TOKEN => {
-            (a[1] == 0 && zero(&a[6..])).then_some(())?;
+            use clr_token::{AUX_TYPE, RESERVED, SYMBOL_TABLE_INDEX};
+            let end = SYMBOL_TABLE_INDEX + size_of::<u32>();
+            (a[RESERVED] == 0 && zero(&a[end..])).then_some(())?;
             Some(Aux::ClrToken(ClrToken {
-                aux_type: a[0],
-                symbol: resolve.symbol(u32_le_at(a, 2)?)?,
+                aux_type: a[AUX_TYPE],
+                symbol: resolve.symbol(u32_le_at(a, SYMBOL_TABLE_INDEX)?)?,
             }))
         }
         _ if is_weak_external(p) => {
-            zero(&a[8..]).then_some(())?;
+            zero(&a[WEAK_FIELDS_END..]).then_some(())?;
             Some(Aux::WeakExternal(WeakExternal {
-                tag: resolve.symbol(u32_le_at(a, 0)?)?,
-                search: u32_le_at(a, 4)?,
+                tag: resolve.symbol(u32_le_at(a, WEAK_TAG_INDEX)?)?,
+                search: u32_le_at(a, WEAK_CHARACTERISTICS)?,
             }))
         }
         _ if is_function_definition(p) => {
+            use function_definition::{
+                POINTER_TO_LINENUMBER, POINTER_TO_NEXT_FUNCTION, TAG_INDEX, TOTAL_SIZE,
+            };
             tail_zero.then_some(())?;
-            let line_numbers = match u32_le_at(a, 8)? {
+            let line_numbers = match u32_le_at(a, POINTER_TO_LINENUMBER)? {
                 0 => None,
                 offset => Some(resolve.line_number(offset)?),
             };
             Some(Aux::Function(FunctionDefinition {
-                tag: optional(u32_le_at(a, 0)?)?,
-                total_size: u32_le_at(a, 4)?,
+                tag: optional(u32_le_at(a, TAG_INDEX)?)?,
+                total_size: u32_le_at(a, TOTAL_SIZE)?,
                 line_numbers,
-                next: optional(u32_le_at(a, 12)?)?,
+                next: optional(u32_le_at(a, POINTER_TO_NEXT_FUNCTION)?)?,
             }))
         }
         _ if is_section_definition(p.storage_class, p.section) => {
+            let reserved = a[SECTION_RESERVED];
             let (high, unused) = match format {
-                Format::Regular => (0, [a[15], a[16], a[17]]),
-                Format::BigObj => (u32::from(u16_le_at(a, 16)?), [a[15], a[18], a[19]]),
+                Format::Regular => (
+                    0,
+                    [reserved, a[SECTION_HIGH_NUMBER], a[SECTION_HIGH_NUMBER + 1]],
+                ),
+                Format::BigObj => (
+                    u32::from(u16_le_at(a, SECTION_HIGH_NUMBER)?),
+                    [
+                        reserved,
+                        a[SECTION_BIGOBJ_UNUSED],
+                        a[SECTION_BIGOBJ_UNUSED + 1],
+                    ],
+                ),
             };
-            let number = match u32::from(u16_le_at(a, 12)?) | (high << 16) {
+            let low = u32::from(u16_le_at(a, SECTION_NUMBER)?);
+            let number = match low | (high << SECTION_HIGH_NUMBER_SHIFT) {
                 0 => None,
                 n => Some(resolve.section(n)?),
             };
             Some(Aux::Section(SectionDefinition {
-                length: u32_le_at(a, 0)?,
-                relocations: u16_le_at(a, 4)?,
-                line_numbers: u16_le_at(a, 6)?,
-                checksum: u32_le_at(a, 8)?,
+                length: u32_le_at(a, SECTION_LENGTH)?,
+                relocations: u16_le_at(a, SECTION_RELOCATIONS)?,
+                line_numbers: u16_le_at(a, SECTION_LINE_NUMBERS)?,
+                checksum: u32_le_at(a, SECTION_CHECKSUM)?,
                 number,
-                selection: ComdatSelection(a[14]),
+                selection: ComdatSelection(a[SECTION_SELECTION]),
                 unused,
             }))
         }
@@ -194,41 +283,51 @@ pub(crate) fn encode(aux: &Aux<'_>, format: Format, place: &impl Place, out: &mu
     match aux {
         Aux::None => {}
         Aux::Function(f) => {
-            put32(out, 0, optional(f.tag));
-            put32(out, 4, f.total_size);
-            put32(out, 8, f.line_numbers.map_or(0, |at| place.line_number(at)));
-            put32(out, 12, optional(f.next));
+            use function_definition::{
+                POINTER_TO_LINENUMBER, POINTER_TO_NEXT_FUNCTION, TAG_INDEX, TOTAL_SIZE,
+            };
+            put32(out, TAG_INDEX, optional(f.tag));
+            put32(out, TOTAL_SIZE, f.total_size);
+            let line_numbers = f.line_numbers.map_or(0, |at| place.line_number(at));
+            put32(out, POINTER_TO_LINENUMBER, line_numbers);
+            put32(out, POINTER_TO_NEXT_FUNCTION, optional(f.next));
         }
         Aux::BeginEnd(b) => {
-            put16(out, 4, b.line);
-            put32(out, 12, optional(b.next));
+            put16(out, begin_end::LINENUMBER, b.line);
+            put32(out, begin_end::POINTER_TO_NEXT_FUNCTION, optional(b.next));
         }
         Aux::WeakExternal(w) => {
-            put32(out, 0, place.symbol(w.tag));
-            put32(out, 4, w.search);
+            put32(out, WEAK_TAG_INDEX, place.symbol(w.tag));
+            put32(out, WEAK_CHARACTERISTICS, w.search);
         }
         Aux::File { name, .. } => out[..name.len()].copy_from_slice(name),
         Aux::Section(s) => {
             let number = s.number.map_or(0, SectionId::number);
-            put32(out, 0, s.length);
-            put16(out, 4, s.relocations);
-            put16(out, 6, s.line_numbers);
-            put32(out, 8, s.checksum);
+            put32(out, SECTION_LENGTH, s.length);
+            put16(out, SECTION_RELOCATIONS, s.relocations);
+            put16(out, SECTION_LINE_NUMBERS, s.line_numbers);
+            put32(out, SECTION_CHECKSUM, s.checksum);
             // The writer has checked that the number fits the format.
-            put16(out, 12, (number & 0xFFFF) as u16);
-            out[14] = s.selection.0;
-            out[15] = s.unused[0];
+            put16(out, SECTION_NUMBER, number as u16);
+            out[SECTION_SELECTION] = s.selection.0;
+            out[SECTION_RESERVED] = s.unused[0];
             match format {
-                Format::Regular => out[16..18].copy_from_slice(&s.unused[1..]),
+                Format::Regular => out[SECTION_HIGH_NUMBER..SECTION_HIGH_NUMBER + 2]
+                    .copy_from_slice(&s.unused[1..]),
                 Format::BigObj => {
-                    put16(out, 16, (number >> 16) as u16);
-                    out[18..20].copy_from_slice(&s.unused[1..]);
+                    put16(
+                        out,
+                        SECTION_HIGH_NUMBER,
+                        (number >> SECTION_HIGH_NUMBER_SHIFT) as u16,
+                    );
+                    out[SECTION_BIGOBJ_UNUSED..SECTION_BIGOBJ_UNUSED + 2]
+                        .copy_from_slice(&s.unused[1..]);
                 }
             }
         }
         Aux::ClrToken(c) => {
-            out[0] = c.aux_type;
-            put32(out, 2, place.symbol(c.symbol));
+            out[clr_token::AUX_TYPE] = c.aux_type;
+            put32(out, clr_token::SYMBOL_TABLE_INDEX, place.symbol(c.symbol));
         }
         Aux::Raw(bytes) => out.copy_from_slice(bytes),
     }

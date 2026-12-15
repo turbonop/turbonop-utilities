@@ -41,6 +41,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use turbonop_archive::Archive;
 use turbonop_archive::unix::Archiver;
 use turbonop_archive::unix::symbols::member_symbols;
+use turbonop_dwarf::consts::DW_LENGTH_DWARF64;
 use turbonop_macho::{LoadCommandType, SectionType, SymbolType, nlist, section_flags};
 use turbonop_macho_object::{Command, Object, Section, relocation};
 
@@ -578,7 +579,7 @@ fn read_member<'a>(
                 while at + 4 <= bytes.len() {
                     let len =
                         u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap_or([0; 4])) as usize;
-                    if len == 0 || len == 0xFFFF_FFFF || at + 4 + len > bytes.len() {
+                    if len == 0 || len == DW_LENGTH_DWARF64 as usize || at + 4 + len > bytes.len() {
                         break;
                     }
                     spans.insert(at, at + 4 + len);

@@ -80,11 +80,13 @@ fn wide(s: &str) -> Vec<u16> {
 
 /// Whether `len` bytes at `addr` can be read.
 fn readable(addr: usize, len: usize) -> bool {
-    if addr < 0x10000 || addr.checked_add(len).is_none() {
+    if addr < 0x10000 {
         return false;
     }
+    let Some(end) = addr.checked_add(len.max(1)) else {
+        return false;
+    };
     let mut at = addr;
-    let end = addr + len.max(1);
     while at < end {
         let mut info = MemoryBasicInformation::default();
         // SAFETY: VirtualQuery writes at most `size_of` bytes of `info`.
@@ -105,6 +107,12 @@ fn readable(addr: usize, len: usize) -> bool {
         at = info.base + info.region_size;
     }
     true
+}
+
+/// The address of element `index` of an array at `addr` of `size`-byte
+/// elements; `None` past the address space.
+fn element(addr: usize, index: usize, size: usize) -> Option<usize> {
+    addr.checked_add(index.checked_mul(size)?)
 }
 
 /// The word at `addr`, if it can be read.
@@ -504,7 +512,7 @@ fn link_data(v: usize) -> String {
     let Some(vtbl) = word(real) else {
         return String::new();
     };
-    let Some(f) = word(vtbl + 3 * 8) else {
+    let Some(f) = element(vtbl, 3, 8).and_then(word) else {
         return String::new();
     };
     let mut pb: usize = 0;
@@ -555,7 +563,7 @@ fn note_symbol(object: usize, handle: Option<usize>, name: Option<String>) {
 /// A link data object's bytes (its `GetDataPointer`, slot 3).
 fn link_data_bytes(v: usize) -> Option<Vec<u8>> {
     let real = as_proxy(v).map_or(v, |p| p.real);
-    let f = word(word(real)? + 3 * 8)?;
+    let f = word(element(word(real)?, 3, 8)?)?;
     let mut pb: usize = 0;
     let mut cb: i32 = 0;
     // SAFETY: GetDataPointer(this, BYTE**, int*), the object's own slot 3.
@@ -579,7 +587,7 @@ fn pointed_strings(addr: usize, n: usize) -> String {
     let h = handles().lock().unwrap_or_else(PoisonError::into_inner);
     let mut out = Vec::new();
     for i in 0..(n / 8).min(4096) {
-        let Some(p) = word(addr + 8 * i) else {
+        let Some(p) = element(addr, i, 8).and_then(word) else {
             return String::new();
         };
         match h.named.get(&p) {
@@ -666,7 +674,7 @@ fn show_in(p: &Param, v: usize, prev: Option<usize>, method: &str) -> String {
             let n = prev.unwrap_or(0).min(256);
             let mut s = String::from("[");
             for i in 0..n {
-                let a = word(v + 8 * i).and_then(|p| wstr(p, 1024));
+                let a = element(v, i, 8).and_then(word).and_then(|p| wstr(p, 1024));
                 let _ = write!(
                     s,
                     "{}{:?}",
@@ -843,7 +851,7 @@ unsafe fn call(slot: usize, this: *mut Proxy, a: [u64; 12]) -> u64 {
         };
         let mut got = Vec::new();
         for i in 0..fetched.min(4096) {
-            if let Some(w) = fix_out(args[1] + 8 * i, callee) {
+            if let Some(w) = element(args[1], i, 8).and_then(|at| fix_out(at, callee)) {
                 got.push(object(w));
             }
         }
@@ -869,7 +877,7 @@ unsafe fn call(slot: usize, this: *mut Proxy, a: [u64; 12]) -> u64 {
         let n = LAST_CREFS.with(Cell::get).min(1 << 16);
         let array = word(args[0]).unwrap_or(0);
         let handles: Vec<String> = (0..n)
-            .filter_map(|i| bytes(array + 8 * i, 8))
+            .filter_map(|i| bytes(element(array, i, 8)?, 8))
             .map(|b| {
                 let mut x = [0u8; 8];
                 x.copy_from_slice(&b[..8]);
@@ -1081,5 +1089,17 @@ mod tests {
             shown,
             "0x0, 0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0x8, 0x9, 0xa, 0xb"
         );
+    }
+    /// An object whose vtable's address is at the end of the address space
+    /// has no data shown, and an array there no elements (that was a
+    /// panic).
+    #[test]
+    fn addresses_past_the_end_are_unreadable() {
+        let object: usize = usize::MAX - 8;
+        assert_eq!(link_data(std::ptr::from_ref(&object) as usize), "");
+        assert_eq!(link_data_bytes(std::ptr::from_ref(&object) as usize), None);
+        assert!(!readable(usize::MAX, 0));
+        assert_eq!(element(usize::MAX - 4, 1, 8), None);
+        assert_eq!(element(0x10000, 2, 8), Some(0x10010));
     }
 }

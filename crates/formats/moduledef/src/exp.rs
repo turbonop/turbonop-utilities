@@ -273,14 +273,15 @@ impl ExportFile<'_> {
     }
 
     /// The directory's `NumberOfFunctions`: from the base to the greatest
-    /// ordinal (an export's, or the reserved range's).
+    /// ordinal (an export's, or the reserved range's; one below the base
+    /// spans none).
     pub fn functions(&self) -> u32 {
         let order = symbol_order(self.exports);
         let (base, ords) = ordinals(self.exports, &order, self.reserved);
         ords.iter()
             .copied()
             .chain(self.reserved.and_then(|r| r.1))
-            .map(|o| u32::from(o) + 1 - u32::from(base))
+            .map(|o| (u32::from(o) + 1).saturating_sub(u32::from(base)))
             .max()
             .unwrap_or(0)
     }

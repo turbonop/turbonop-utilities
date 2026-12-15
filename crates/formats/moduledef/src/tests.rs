@@ -561,6 +561,23 @@ fn versions() {
     assert_eq!(v("VERSION  2.5\n"), ver(2, 5));
     assert_eq!(v("VERSION 2.65535\n"), ver(2, 65535));
     assert_eq!(v("VERSION 7\r\n"), ver(7, 0));
+    // Each part as `strtoull` reads it, the low 32 bits kept (measured).
+    for (t, want) in [
+        ("VERSION +5\n", ver(5, 0)),
+        ("VERSION 010\n", ver(10, 0)),
+        ("VERSION -0\n", ver(0, 0)),
+        ("VERSION \x0B5\n", ver(5, 0)),
+        ("VERSION 4294967296\n", ver(0, 0)),
+        ("VERSION 4294967297.4294967298\n", ver(1, 2)),
+        ("VERSION -4294967295\n", ver(1, 0)),
+        ("VERSION 1.+2\n", ver(1, 2)),
+        ("VERSION 1.-0\n", ver(1, 0)),
+        ("VERSION 1. 2\n", ver(1, 2)),
+        ("VERSION 1.\t2\n", ver(1, 2)),
+        ("VERSION 1.\x0B2\n", ver(1, 2)),
+    ] {
+        assert_eq!(v(t), want, "{t:?}");
+    }
     for bad in [
         "VERSION 2.5  \n",
         "VERSION 1.2 ; x\n",
@@ -570,6 +587,11 @@ fn versions() {
         "VERSION 1.\n",
         "VERSION 1.2.3\n",
         "VERSION 0x10\n",
+        "VERSION 18446744073709551617\n",
+        "VERSION 1 .2\n",
+        "VERSION 1.2\x0B\n",
+        "VERSION 5x\n",
+        "VERSION .5\n",
         "VERSION\n",
     ] {
         assert_eq!(

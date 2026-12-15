@@ -83,7 +83,9 @@
 //! exports), as is what follows the commit's digits (`5,3 ,4`). A commit
 //! above the reserve is an error (LNK1229).
 //!
-//! **`VERSION`** `major[.minor]`, each from 0 to 65535, decimal, and
+//! **`VERSION`** `major[.minor]`: each a decimal number read as the
+//! ordinals are (white space before it, a sign; measured: `+5`, `1. 2`,
+//! and `-4294967295` for 1) whose low 32 bits are at most 65535, and
 //! nothing else to the end of the line: neither spaces nor a comment
 //! after it.
 //!
@@ -951,22 +953,22 @@ fn sizes<'a>(word: &'a [u8], rest: &'a [u8], line: usize) -> Result<Sizes, Parse
     Ok(Sizes { reserve, commit })
 }
 
+/// `VERSION`'s argument: `major[.minor]`, each a decimal number
+/// ([`decimal_prefix`]) whose low 32 bits are at most 65535, and nothing
+/// else.
 fn version(s: &[u8]) -> Option<Version> {
-    let part = |p: &[u8]| -> Option<u16> {
-        if p.is_empty() || !p.iter().all(u8::is_ascii_digit) {
-            return None;
-        }
-        p.iter()
-            .try_fold(0u32, |a, &d| {
-                a.checked_mul(10)?.checked_add(u32::from(d - b'0'))
-            })
-            .and_then(|v| u16::try_from(v).ok())
+    let part = |p: &[u8]| -> Option<(u16, usize)> {
+        let (value, used) = decimal_prefix(p)?;
+        Some((u16::try_from(low_32_bits(value)).ok()?, used))
     };
-    let mut parts = s.splitn(2, |&b| b == b'.');
-    let major = part(parts.next()?)?;
-    let minor = match parts.next() {
-        Some(p) => part(p)?,
-        None => 0,
+    let (major, used) = part(s)?;
+    let minor = match &s[used..] {
+        [] => 0,
+        [b'.', p @ ..] => match part(p)? {
+            (minor, used) if used == p.len() => minor,
+            _ => return None,
+        },
+        _ => return None,
     };
     Some(Version { major, minor })
 }

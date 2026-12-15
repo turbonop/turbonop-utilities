@@ -142,6 +142,28 @@ pub mod header {
     }
 }
 
+/// The names of an archive's tables, as their headers hold them.
+pub mod table_name {
+    /// GNU's index, and each of Microsoft's two linker members.
+    pub const SYMBOL_TABLE: &[u8] = b"/";
+    /// GNU's 64-bit index.
+    pub const SYMBOL_TABLE_64: &[u8] = b"/SYM64/";
+    /// The long names.
+    pub const LONG_NAMES: &[u8] = b"//";
+    /// Microsoft's ARM64EC symbol table.
+    pub const EC_SYMBOLS: &[u8] = b"/<ECSYMBOLS>/";
+    /// An import library's table of type hashes, for Extended Flow Guard.
+    pub const XFG_HASH_MAP: &[u8] = b"/<XFGHASHMAP>/";
+    /// BSD's index (what each of its names starts with).
+    pub const BSD_SYMBOL_TABLE: &[u8] = b"__.SYMDEF";
+    /// BSD's index, its symbols sorted.
+    pub const BSD_SYMBOL_TABLE_SORTED: &[u8] = b"__.SYMDEF SORTED";
+    /// BSD's 64-bit index.
+    pub const BSD_SYMBOL_TABLE_64: &[u8] = b"__.SYMDEF_64";
+    /// BSD's 64-bit index, its symbols sorted.
+    pub const BSD_SYMBOL_TABLE_64_SORTED: &[u8] = b"__.SYMDEF_64 SORTED";
+}
+
 /// The most symbols a table's count makes room for before they're read: a
 /// damaged count can't ask for more.
 const MAX_PREALLOCATED_SYMBOLS: usize = 1 << 20;
@@ -563,11 +585,16 @@ impl<'data> Archive<'data> {
         let name_field = trim(raw_name);
         let mut origin = None;
         let (kind, name, name_len) = match name_field {
-            b"/" | b"/SYM64/" => (MemberKind::SymbolTable, Cow::Borrowed(name_field), 0),
-            b"//" => (MemberKind::LongNames, Cow::Borrowed(name_field), 0),
-            b"/<ECSYMBOLS>/" => (MemberKind::EcSymbolTable, Cow::Borrowed(name_field), 0),
-            b"/<XFGHASHMAP>/" => (MemberKind::XfgHashMap, Cow::Borrowed(name_field), 0),
-            b"__.SYMDEF" | b"__.SYMDEF SORTED" | b"__.SYMDEF_64" | b"__.SYMDEF_64 SORTED" => {
+            table_name::SYMBOL_TABLE | table_name::SYMBOL_TABLE_64 => {
+                (MemberKind::SymbolTable, Cow::Borrowed(name_field), 0)
+            }
+            table_name::LONG_NAMES => (MemberKind::LongNames, Cow::Borrowed(name_field), 0),
+            table_name::EC_SYMBOLS => (MemberKind::EcSymbolTable, Cow::Borrowed(name_field), 0),
+            table_name::XFG_HASH_MAP => (MemberKind::XfgHashMap, Cow::Borrowed(name_field), 0),
+            table_name::BSD_SYMBOL_TABLE
+            | table_name::BSD_SYMBOL_TABLE_SORTED
+            | table_name::BSD_SYMBOL_TABLE_64
+            | table_name::BSD_SYMBOL_TABLE_64_SORTED => {
                 (MemberKind::SymbolTable, Cow::Borrowed(name_field), 0)
             }
             [b'#', b'1', b'/', digits @ ..] => {
@@ -578,7 +605,7 @@ impl<'data> Archive<'data> {
                     .data
                     .get(s..s.checked_add(usize::try_from(len).ok()?)?)?;
                 let n = &n[..n.iter().position(|&b| b == 0).unwrap_or(n.len())];
-                let kind = if n.starts_with(b"__.SYMDEF") {
+                let kind = if n.starts_with(table_name::BSD_SYMBOL_TABLE) {
                     MemberKind::SymbolTable
                 } else {
                     MemberKind::File
@@ -663,15 +690,22 @@ impl<'data> Archive<'data> {
             .collect();
         match tables.as_slice() {
             [] => Vec::new(),
-            [first, second, ..] if &*first.name == b"/" && &*second.name == b"/" => {
+            [first, second, ..]
+                if &*first.name == table_name::SYMBOL_TABLE
+                    && &*second.name == table_name::SYMBOL_TABLE =>
+            {
                 microsoft_second(second.data)
                     .unwrap_or_else(|| gnu(first.data, false).unwrap_or_default())
             }
-            [t, ..] if &*t.name == b"/" => gnu(t.data, false).unwrap_or_default(),
-            [t, ..] if &*t.name == b"/SYM64/" => gnu(t.data, true).unwrap_or_default(),
-            [t, ..] => bsd(
-                t.data,
-                t.name.ends_with(b"_64") || t.name.ends_with(b"_64 SORTED"),
+            [table, ..] if &*table.name == table_name::SYMBOL_TABLE => {
+                gnu(table.data, false).unwrap_or_default()
+            }
+            [table, ..] if &*table.name == table_name::SYMBOL_TABLE_64 => {
+                gnu(table.data, true).unwrap_or_default()
+            }
+            [table, ..] => bsd(
+                table.data,
+                table.name.ends_with(b"_64") || table.name.ends_with(b"_64 SORTED"),
             )
             .unwrap_or_default(),
         }
@@ -690,7 +724,9 @@ impl<'data> Archive<'data> {
     /// each with its member's header offset; `None` without one.
     pub fn first_linker_member(&self) -> Option<Vec<ArchiveSymbol<'data>>> {
         let tables = self.tables();
-        let first = tables.iter().find(|m| &*m.name == b"/")?;
+        let first = tables
+            .iter()
+            .find(|m| &*m.name == table_name::SYMBOL_TABLE)?;
         gnu(first.data, false)
     }
 
@@ -699,7 +735,10 @@ impl<'data> Archive<'data> {
     /// offset; `None` without one.
     pub fn second_linker_member(&self) -> Option<(Vec<u64>, Vec<ArchiveSymbol<'data>>)> {
         let tables = self.tables();
-        let second = tables.iter().filter(|m| &*m.name == b"/").nth(1)?;
+        let second = tables
+            .iter()
+            .filter(|m| &*m.name == table_name::SYMBOL_TABLE)
+            .nth(1)?;
         Some((member_offsets(second.data)?, microsoft_second(second.data)?))
     }
 
@@ -711,7 +750,10 @@ impl<'data> Archive<'data> {
         let ec = tables
             .iter()
             .find(|m| m.kind == MemberKind::EcSymbolTable)?;
-        let second = tables.iter().filter(|m| &*m.name == b"/").nth(1)?;
+        let second = tables
+            .iter()
+            .filter(|m| &*m.name == table_name::SYMBOL_TABLE)
+            .nth(1)?;
         let offsets = member_offsets(second.data)?;
         let count = usize::try_from(turbonop_core::u32_le_at(ec.data, 0)?).ok()?;
         let indexes = ec.data.get(4..4usize.checked_add(count.checked_mul(2)?)?)?;

@@ -24,14 +24,11 @@ use crate::unix::{
     Archiver, Dialect, Entry, FOUR_GIB, HEADER_LEN, Layout, Options, Placed, WriteError, align_up,
     decimal, finish, header, index_names, relative_offsets, table_fields,
 };
-use crate::{Fields, IndexSymbol};
+use crate::{Fields, IndexSymbol, table_name};
 
 /// What a BSD name's NULs (and Darwin's padding of members' data) align
 /// to.
 pub const ALIGNMENT: u64 = 8;
-
-/// The name of the BSD index (with `_64`, the 64-bit one's).
-const SYMDEF: &[u8] = b"__.SYMDEF";
 
 /// The NULs after a BSD name, so that what follows a header at `at` (from
 /// the start of the members) and its name is 8-aligned.
@@ -64,7 +61,7 @@ pub(super) fn layout(
     for (i, e) in entries.iter().enumerate() {
         // (Readers end a name at its first NUL, the padding's, and take a
         // member whose name starts `__.SYMDEF` for the index.)
-        if e.name.contains(&0) || e.name.starts_with(SYMDEF) {
+        if e.name.contains(&0) || e.name.starts_with(table_name::BSD_SYMBOL_TABLE) {
             return Err(WriteError::BadName { member: i });
         }
         let fields = match &dates {
@@ -115,7 +112,8 @@ pub(super) fn layout(
         let magic = crate::MAGIC.len() as u64;
         let table32 = align_up(4 + 8 * n + 4 + names.len() as u64, ALIGNMENT);
         // `__.SYMDEF` at 8: `#1/12`.
-        let symdef_name = SYMDEF.len() as u64 + name_padding(magic, SYMDEF.len());
+        let symdef = table_name::BSD_SYMBOL_TABLE;
+        let symdef_name = symdef.len() as u64 + name_padding(magic, symdef.len());
         let headers32 = magic + HEADER_LEN as u64 + symdef_name + table32;
         let wide = headers32 + last >= options.sym64_threshold.unwrap_or(FOUR_GIB);
         let date = table_fields(options.index_date());
@@ -124,7 +122,7 @@ pub(super) fn layout(
             let unpadded = 8 + 8 * n + names.len() as u64;
             let table = align_up(unpadded, 2);
             let base = magic + HEADER_LEN as u64 + table;
-            header(&mut head, b"/SYM64/", &date, table);
+            header(&mut head, table_name::SYMBOL_TABLE_64, &date, table);
             head.extend_from_slice(&n.to_be_bytes());
             for s in symbols {
                 head.extend_from_slice(&(base + relative[s.member as usize]).to_be_bytes());
@@ -136,7 +134,11 @@ pub(super) fn layout(
             );
         } else {
             let w: u64 = if wide { 8 } else { 4 };
-            let name: &[u8] = if wide { b"__.SYMDEF_64" } else { SYMDEF };
+            let name = if wide {
+                table_name::BSD_SYMBOL_TABLE_64
+            } else {
+                table_name::BSD_SYMBOL_TABLE
+            };
             let unpadded = w + 2 * w * n + w + names.len() as u64;
             let table = align_up(unpadded, ALIGNMENT);
             let name_len = name.len() as u64 + name_padding(magic, name.len());

@@ -28,7 +28,7 @@ use crate::unix::{
     Archiver, Entry, FOUR_GIB, HEADER_LEN, Layout, Options, Placed, WriteError, align_up, decimal,
     finish, header, index_names, relative_offsets, table_fields,
 };
-use crate::{Fields, IndexSymbol};
+use crate::{Fields, IndexSymbol, table_name};
 
 /// Whether a name is stored in the header itself (`name/`) rather than in
 /// `//` (F15, F54, F60).
@@ -143,7 +143,11 @@ pub(super) fn layout(
             align_up(unpadded, 2)
         };
         let base = magic.len() as u64 + HEADER_LEN as u64 + table + long_size;
-        let name: &[u8] = if wide { b"/SYM64/" } else { b"/" };
+        let name = if wide {
+            table_name::SYMBOL_TABLE_64
+        } else {
+            table_name::SYMBOL_TABLE
+        };
         header(&mut head, name, &table_fields(options.index_date()), table);
         let put = |head: &mut Vec<u8>, v: u64| {
             if wide {
@@ -163,7 +167,12 @@ pub(super) fn layout(
         );
     }
     if !long.is_empty() {
-        header(&mut head, b"//", &Fields::BLANK, long.len() as u64);
+        header(
+            &mut head,
+            table_name::LONG_NAMES,
+            &Fields::BLANK,
+            long.len() as u64,
+        );
         head.extend_from_slice(&long);
     }
     Ok(finish(head, members))

@@ -63,6 +63,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 
+use crate::table_name::{EC_SYMBOLS, LONG_NAMES, SYMBOL_TABLE};
 use crate::{
     Archive, ArchiveSymbol, Fields, HEADER_LEN, IndexSymbol, MAGIC, Member, MemberKind, digits,
     header,
@@ -810,7 +811,7 @@ impl<'a> Layout<'a> {
             Padding::After(conventions.padding)
         };
         // The first linker member.
-        push_table_with(&mut head, b"/", &fields, first_len, pad, |body| {
+        push_table_with(&mut head, SYMBOL_TABLE, &fields, first_len, pad, |body| {
             body.extend_from_slice(&u32_len(n).to_be_bytes());
             for s in &index.symbols {
                 body.extend_from_slice(&offset(s.member).to_be_bytes());
@@ -822,7 +823,7 @@ impl<'a> Layout<'a> {
         });
         // The second, sorted.
         let order = sorted_order(index.symbols.iter().map(|s| &*s.name), sort);
-        push_table_with(&mut head, b"/", &fields, second_len, pad, |body| {
+        push_table_with(&mut head, SYMBOL_TABLE, &fields, second_len, pad, |body| {
             body.extend_from_slice(&u32_len(list.len()).to_le_bytes());
             for m in &list {
                 body.extend_from_slice(&m.map_or(0, offset).to_le_bytes());
@@ -842,7 +843,7 @@ impl<'a> Layout<'a> {
             let pad = if inside { Padding::Inside(b'\n') } else { pad };
             push_table(
                 &mut head,
-                b"//",
+                LONG_NAMES,
                 &conventions.long_names_fields,
                 &long_names,
                 pad,
@@ -850,7 +851,7 @@ impl<'a> Layout<'a> {
         }
         if let (Some(ec), Some(ec_len)) = (&index.ec_symbols, ec_len) {
             let order = sorted_order(ec.iter().map(|s| &*s.name), sort);
-            push_table_with(&mut head, b"/<ECSYMBOLS>/", &fields, ec_len, pad, |body| {
+            push_table_with(&mut head, EC_SYMBOLS, &fields, ec_len, pad, |body| {
                 body.extend_from_slice(&u32_len(ec.len()).to_le_bytes());
                 for &i in &order {
                     let number = numbers[ec[i as usize].member as usize];
@@ -1099,7 +1100,7 @@ impl<'a> Contents<'a> {
                 offset: m.header_offset,
             });
         }
-        let linker: Vec<&Member<'a>> = tables.iter().filter(|m| &*m.name == b"/").collect();
+        let linker: Vec<&Member<'a>> = tables.iter().filter(|m| &*m.name == SYMBOL_TABLE).collect();
         let [first, _second] = linker[..] else {
             return Err(ReadError::NotMicrosoft);
         };

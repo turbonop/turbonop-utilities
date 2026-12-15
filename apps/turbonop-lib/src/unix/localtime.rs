@@ -235,7 +235,8 @@ fn hms(s: &str) -> Option<(i64, &str)> {
         if n == 0 {
             return None;
         }
-        total += rest[..n].parse::<i64>().ok()? * scale;
+        // (Saturating: a TZ string's numbers can be any length.)
+        total = total.saturating_add(rest[..n].parse::<i64>().ok()?.saturating_mul(scale));
         rest = &rest[n..];
     }
     Some((sign * total, rest))
@@ -346,7 +347,7 @@ impl Rule {
         let r = zone_name(r)?;
         let (dst_offset, r) = match hms(r) {
             Some((west, rest)) => (-west, rest),
-            None => (std + 3600, r),
+            None => (std.saturating_add(3600), r),
         };
         let implicit = !r.starts_with(',');
         let (start, start_time, end, end_time) = match r.strip_prefix(',') {
@@ -377,11 +378,19 @@ impl Rule {
         let Some((dst, start, start_time, end, end_time)) = self.dst else {
             return self.std;
         };
-        let y = year_of(t + self.std);
+        let y = year_of(t.saturating_add(self.std));
         // The transitions in UTC: the start in standard time, the end in
         // daylight saving time.
-        let on = start.in_year(y) * 86_400 + start_time - self.std;
-        let off = end.in_year(y) * 86_400 + end_time - dst;
+        let on = start
+            .in_year(y)
+            .saturating_mul(86_400)
+            .saturating_add(start_time)
+            .saturating_sub(self.std);
+        let off = end
+            .in_year(y)
+            .saturating_mul(86_400)
+            .saturating_add(end_time)
+            .saturating_sub(dst);
         let in_dst = if on < off {
             t >= on && t < off
         } else {
@@ -415,6 +424,25 @@ mod tests {
         assert_eq!(syd.offset_at(1_767_225_600), 11 * 3600);
         assert_eq!(syd.offset_at(1_782_907_200), 10 * 3600);
         assert!(Rule::parse("X1").is_none());
+    }
+
+    /// A TZ string's numbers past what 64 bits hold in seconds are read
+    /// without overflow.
+    #[test]
+    fn extreme_rules() {
+        for tz in [
+            "AAA999999999999999999",
+            "AAA-999999999999999999",
+            "AAA2562047788015215BBB",
+            "AAA-2562047788015215BBB",
+            "AAA0BBB-2562047788015215",
+            "AAA0BBB,M3.2.0/999999999999999999,M11.1.0",
+        ] {
+            for t in [i64::MIN, -1, 0, 1_782_907_200, i64::MAX] {
+                let _ = offset_at(t, Some(tz), Call::Localtime);
+                let _ = crate::unix::listing::date(t, Some(tz), Call::LocaltimeR);
+            }
+        }
     }
 
     #[test]

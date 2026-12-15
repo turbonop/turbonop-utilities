@@ -366,12 +366,13 @@ pub fn gnu(r: &mut Run<'_>) -> i32 {
                 };
                 let temp = temp_name(r);
                 let path = r.env.path(&temp);
-                let copied = if k == Keyword::Open {
+                // (Not checked: `SAVE` writes the working file again, and
+                // reports what fails.)
+                let _ = if k == Keyword::Open {
                     std::fs::copy(r.env.path(name), &path).map(|_| ())
                 } else {
                     std::fs::write(&path, turbonop_archive::MAGIC)
                 };
-                let _ = copied;
                 current = Some(Current {
                     output: name.clone(),
                     temp,

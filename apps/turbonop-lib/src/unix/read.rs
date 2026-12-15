@@ -332,7 +332,6 @@ impl Reader<'_> {
             )));
         }
         let raw = self.raw_name(h, at)?;
-        let thin_member = self.thin && raw != b"/" && raw != b"//" && raw != b"/SYM64/";
         let size_field = trim_spaces(&h[header::SIZE]);
         let raw_size = decimal(size_field).ok_or_else(|| {
             malformed(&format!(
@@ -340,7 +339,6 @@ impl Reader<'_> {
                 text(size_field)
             ))
         })?;
-        let _ = thin_member;
         let mut start_of_file = HEADER_SIZE;
         if let Some(digits) = raw.strip_prefix(b"#1/") {
             let digits = trim_spaces(digits);

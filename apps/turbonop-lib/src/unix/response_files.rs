@@ -339,8 +339,8 @@ pub fn llvm_expand(args: &[String], cwd: &Path, quoting: Quoting) -> (Vec<String
             append(cwd, name)
         };
         let shown = path.to_string_lossy().into_owned();
-        let meta = match std::fs::metadata(&path) {
-            Ok(m) => m,
+        match std::fs::metadata(&path) {
+            Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 i += 1;
                 continue;
@@ -352,8 +352,7 @@ pub fn llvm_expand(args: &[String], cwd: &Path, quoting: Quoting) -> (Vec<String
                 ));
                 break;
             }
-        };
-        let _ = meta;
+        }
         let here = std::fs::canonicalize(&path).ok();
         if let Some(f) = stack
             .iter()

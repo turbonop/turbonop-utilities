@@ -405,6 +405,7 @@ fn extract(r: &mut Run<'_>, c: &Command, a: &Archive, m: &Member) -> Result<(), 
         })?;
         super::gnu::set_mtime(&path, i64::try_from(t).unwrap_or(i64::MAX));
     }
+    #[cfg(not(unix))]
     let _ = mode;
     Ok(())
 }

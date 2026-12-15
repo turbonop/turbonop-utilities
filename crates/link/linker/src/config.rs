@@ -566,9 +566,11 @@ pub struct DefFile {
     pub directives: Option<String>,
     /// How many of [`Config::exports`] it gave (first).
     pub exports: usize,
-    /// The ordinals of its exports dropped as repeats: link.exe still counts
-    /// them in the ordinals' range (the directory's base and size, where
-    /// numbering starts), though no export has them.
+    /// The ordinals of its exports dropped as repeats, and of objects'
+    /// exports dropped as its or the command line's by their undecorated
+    /// names ([`crate::exports::given_by_undecorated_name`]): link.exe still
+    /// counts them in the ordinals' range (the directory's base and size,
+    /// where numbering starts), though no export has them.
     pub dropped_ordinals: Vec<u16>,
 }
 
@@ -596,6 +598,13 @@ pub struct Found {
     /// takes them: see `exports::settle`); the rest are the objects'
     /// directives'.
     pub option_exports: usize,
+    /// For each object's export dropped as a `.def` file's or the command
+    /// line's by its undecorated name
+    /// ([`crate::exports::given_by_undecorated_name`]), but a `PRIVATE`
+    /// one, how many of [`Config::exports`] come before it: link.exe's
+    /// import library keeps it a place in its index (the second linker
+    /// member's list), empty (offset 0), after their members (measured).
+    pub export_holes: Vec<usize>,
     /// What the link reads, noted for a repro case (only when one is asked
     /// for: see [`crate::reads::Reads`]).
     pub reads: Option<crate::reads::Reads>,

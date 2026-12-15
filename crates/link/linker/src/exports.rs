@@ -362,6 +362,36 @@ pub fn directive_differs(first: &Export, later: &Export, first_given: bool) -> b
         || (first_given && later.export_as != first.export_as)
 }
 
+/// The export of the `.def` file's or the command line's (the first
+/// `given` of `exports`) that an object's export `read` is, by its
+/// undecorated name ([`crate::resolve::undecorated`]), when no export has
+/// its name as written: x86's `/EXPORT:_f` is `.def`'s `f`, `_g@4` and
+/// `@g@4` are `g`, and on every machine `?h@@YAHH@Z` is `h`. link.exe
+/// 14.52 keeps the given export as it is, says nothing (not LNK4197, even
+/// when the two differ), and counts the object's ordinal in the ordinals'
+/// range, as a `.def` file's repeat's (measured). Objects' exports aren't
+/// matched so with each other.
+pub fn given_by_undecorated_name(
+    names: &mut ExportNames,
+    exports: &[Export],
+    given: usize,
+    read: &Export,
+    x86: bool,
+) -> Option<usize> {
+    // (Most links give none, or names undecorated: nothing to look up.)
+    if given == 0 {
+        return None;
+    }
+    let undecorated = crate::resolve::undecorated(read.name.as_bytes(), x86);
+    if undecorated == read.name.as_bytes() {
+        return None;
+    }
+    let undecorated = std::str::from_utf8(undecorated).ok()?;
+    names
+        .first(exports, undecorated)
+        .filter(|&first| first < given)
+}
+
 /// The exports' names, for finding the first of a name as objects'
 /// directives add exports (the index grows with the list; exports are
 /// only ever added after it, never removed from what it covers).

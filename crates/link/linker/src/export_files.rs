@@ -33,6 +33,7 @@ pub(crate) fn write_export_files(
             &t.directory.exports,
             &hints,
             &ordinals_given(c),
+            &c.found.export_holes,
         )
     });
     if let Some(lib) = lib.transpose()? {

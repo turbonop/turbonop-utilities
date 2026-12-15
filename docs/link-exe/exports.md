@@ -15,6 +15,16 @@ Exports (`crates/link/linker/src/exports.rs`), as link.exe 14.52 takes them:
   adds `NONAME` or `PRIVATE`, differs in `DATA` or in the symbol as written
   (`f` and `f=f` differ), or, against a `.def`'s or the command line's, in
   `EXPORTAS`.
+- A directive's export that no export has the name of, but a `.def`'s or the
+  command line's has its undecorated name (x86's `/EXPORT:_f` and `.def`'s
+  `f`; `_g@4` and `@g@4` are `g`, and on every machine `?h@@YAHH@Z` is `h`),
+  is that one, kept as given, whatever the directive says, and nothing is
+  said. Its ordinal counts in the range as a `.def`'s repeat's does (`f` and
+  `/EXPORT:_f,@5` export `f` at 5), and the import library's index keeps an
+  empty place (offset 0) for it, but a `PRIVATE` one, after the exports before
+  it. A later directive of its name is a repeat of it, as above (LNK4197 if it
+  says otherwise, its ordinal not counted). Directives' exports aren't matched
+  so with each other (`/EXPORT:_f` and `/EXPORT:f` are two exports).
 - The unnumbered ones, in the order of their names, take the free ordinals from
   the smallest given (1 if none) up, filling the gaps between given ones (4 and
   7 given: 5, 6, 8, ...); with too few free up to 65535, from as far below as

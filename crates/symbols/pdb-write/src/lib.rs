@@ -10,8 +10,10 @@
 //! the same inputs give the same file; the image's debug directory is
 //! given the same GUID.
 
+use std::mem::offset_of;
 #[cfg(test)]
 use turbonop_global_alloc as _;
+use turbonop_pdb::info::InfoHeader;
 use turbonop_pdb::msf::SN_NIL;
 use turbonop_pdb::tpi::TpiHeader;
 
@@ -544,6 +546,7 @@ impl Parts {
     /// copied together).
     fn pieces(&self) -> Vec<msf::Pieces<'_>> {
         let mut list: Vec<msf::Pieces<'_>> =
+            // (In the order of their numbers: [`stream`].)
             vec![
                 vec![],
                 vec![&self.info],
@@ -616,8 +619,8 @@ impl Written {
         turbonop_par::for_each_chunk_mut(views, 1, |vs| {
             for (at, dst) in vs.iter_mut() {
                 // (In parts, so that a view's blocks are shared out.)
-                for (i, part) in dst.chunks_mut(1 << 20).enumerate() {
-                    plan.fill(&pieces, &starts, *at + (i << 20), part);
+                for (i, part) in dst.chunks_mut(PART).enumerate() {
+                    plan.fill(&pieces, &starts, *at + i * PART, part);
                 }
             }
         });
@@ -774,11 +777,13 @@ impl Written {
 
     /// The file, built in memory.
     pub fn to_vec(&mut self) -> Vec<u8> {
+        /// The file's views' size ([`Written::write_into`]'s).
+        const VIEW: usize = 8 << 20;
         let mut file = vec![0u8; self.len()];
         let mut parts: Vec<(usize, &mut [u8])> = file
-            .chunks_mut(8 << 20)
+            .chunks_mut(VIEW)
             .enumerate()
-            .map(|(i, c)| (i * (8 << 20), c))
+            .map(|(i, c)| (i * VIEW, c))
             .collect();
         self.write_into(&mut parts);
         drop(parts);
@@ -815,9 +820,13 @@ pub(crate) fn laps(what: &'static str) -> impl FnMut(&str) {
     }
 }
 
-/// Fixed streams' numbers.
+/// Fixed streams' numbers: the format's first five, then those this
+/// writer gives the others a PDB always has; the modules' after them.
 mod stream {
-    pub const INFO: usize = 1;
+    pub const OLD_DIRECTORY: usize = turbonop_pdb::stream::OLD_DIRECTORY as usize;
+    pub const INFO: usize = turbonop_pdb::stream::INFO as usize;
+    pub const TPI: usize = turbonop_pdb::stream::TPI as usize;
+    pub const IPI: usize = turbonop_pdb::stream::IPI as usize;
     pub const NAMES: usize = 5;
     pub const TPI_HASH: usize = 6;
     pub const IPI_HASH: usize = 7;
@@ -865,9 +874,11 @@ pub fn write(mut input: Input, block_size: u32) -> Result<Written, msf::TooLarge
             started.elapsed().as_secs_f64() * 1000.0
         );
     }
-    // The GUID, in the info stream at offset 12 (zero until written).
-    let guid_at: [usize; 16] =
-        std::array::from_fn(|i| plan.layout().file_offset(stream::INFO, 12 + i));
+    // The GUID, in the info stream's header (zero until written).
+    let guid_at: [usize; 16] = std::array::from_fn(|i| {
+        plan.layout()
+            .file_offset(stream::INFO, offset_of!(InfoHeader, guid) + i)
+    });
     Ok(Written {
         parts,
         plan,
@@ -935,8 +946,8 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
             .map(|d| d.to_vec())
             .map_err(|e| e.to_string())
     };
-    let tpi_old = head(2)?;
-    let ipi_old = head(4)?;
+    let tpi_old = head(n32(stream::TPI))?;
+    let ipi_old = head(n32(stream::IPI))?;
     // (Of the hash streams, only their index offsets: their values stay
     // where they are, the new ones written after them.)
     let index_of = |head: &[u8]| -> Result<(u32, Vec<u8>), String> {
@@ -976,14 +987,14 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
         .into_iter()
         .enumerate()
         .map(|(i, p)| match i {
-            0 => msf::NewStream::Fresh(Vec::new()),
-            2 => msf::NewStream::Append {
-                old: 2,
+            stream::OLD_DIRECTORY => msf::NewStream::Fresh(Vec::new()),
+            stream::TPI => msf::NewStream::Append {
+                old: n32(stream::TPI),
                 head: &parts.tpi.0,
                 tail: vec![&parts.merged.types.records],
             },
-            4 => msf::NewStream::Append {
-                old: 4,
+            stream::IPI => msf::NewStream::Append {
+                old: n32(stream::IPI),
                 head: &parts.ipi.0,
                 tail: vec![&parts.merged.ids.records],
             },
@@ -1128,8 +1139,8 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool, types: TypesPlaced) -> Par
     let mut module_streams = Vec::new();
     let mut placed = vec![None; stream::FIRST_MODULE];
     if let Some((t, i)) = types_placed {
-        placed[2] = Some(t);
-        placed[4] = Some(i);
+        placed[stream::TPI] = Some(t);
+        placed[stream::IPI] = Some(i);
     }
     for (mut info, s) in modules {
         if let Some(s) = s {
@@ -1292,34 +1303,61 @@ pub fn content_guid(bytes: &[u8]) -> [u8; 16] {
 /// part (filled before the GUID is known), for
 /// [`Written::set_content_guid`].
 pub fn part_hash(i: usize, c: &[u8]) -> u64 {
-    let mut h = 0x243F_6A88_85A3_08D3u64 ^ i as u64;
+    let mut h = PART_SEED ^ i as u64;
     let (words, rest) = c.as_chunks::<8>();
     for w in words {
-        let p = u128::from(h ^ u64::from_le_bytes(*w)) * 0x9E37_79B9_7F4A_7C15u128;
+        let p = u128::from(h ^ u64::from_le_bytes(*w)) * u128::from(PART_MULTIPLIER);
         h = lo(p) ^ hi(p);
     }
     for &b in rest {
-        h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3);
+        h = (h ^ u64::from(b)).wrapping_mul(FNV_PRIME);
     }
     h
 }
 
+/// [`part_hash`]'s first value (before the part's number is mixed in):
+/// the fraction of pi's first 64 bits, a constant with nothing up its
+/// sleeve.
+const PART_SEED: u64 = 0x243F_6A88_85A3_08D3;
+
+/// [`part_hash`]'s multiplier for each 8 bytes: 2^64 over the golden
+/// ratio.
+const PART_MULTIPLIER: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// [`part_hash`]'s multiplier for each byte past the last 8: FNV-1a's
+/// 64-bit prime.
+const FNV_PRIME: u64 = 0x100_0000_01B3;
+
+/// [`guid_of_parts`]' two lanes' first values: pi's fraction's next 128
+/// bits.
+const GUID_SEEDS: [u64; 2] = [0x1319_8A2E_0370_7344, 0xA409_3822_299F_31D0];
+
+/// [`guid_of_parts`]' two lanes' multipliers (xxHash64's second and
+/// third primes).
+const GUID_MULTIPLIERS: [u64; 2] = [0xC2B2_AE3D_27D4_EB4F, 0x1656_67B1_9E37_79F9];
+
+/// A version 4 GUID's version (the high nibble of its 8th byte, the high
+/// byte of `Data3` little-endian) and variant (the high two bits of its 9th
+/// byte): (the byte, the bits kept, the bits set).
+const GUID_VERSION: (usize, u8, u8) = (7, 0x0F, 0x40);
+const GUID_VARIANT: (usize, u8, u8) = (8, 0x3F, 0x80);
+
 /// The GUID of `n` parts, each hashed (`hash`) on every core.
 fn guid_of_parts(n: usize, hash: impl Fn(usize) -> u64 + Sync) -> [u8; 16] {
     let parts: Vec<u64> = turbonop_par::map_range(n, 1, hash);
-    let mut a = 0x1319_8A2E_0370_7344u64;
-    let mut b = 0xA409_3822_299F_31D0u64;
+    let [mut a, mut b] = GUID_SEEDS;
     for p in parts {
-        let x = u128::from(a ^ p) * 0xC2B2_AE3D_27D4_EB4Fu128;
+        let x = u128::from(a ^ p) * u128::from(GUID_MULTIPLIERS[0]);
         a = lo(x) ^ hi(x);
-        let y = u128::from(b ^ p.rotate_left(31)) * 0x1656_67B1_9E37_79F9u128;
+        let y = u128::from(b ^ p.rotate_left(31)) * u128::from(GUID_MULTIPLIERS[1]);
         b = lo(y) ^ hi(y);
     }
     let mut g = [0u8; 16];
     g[..8].copy_from_slice(&a.to_le_bytes());
     g[8..].copy_from_slice(&b.to_le_bytes());
-    g[7] = (g[7] & 0x0F) | 0x40;
-    g[8] = (g[8] & 0x3F) | 0x80;
+    for (at, kept, set) in [GUID_VERSION, GUID_VARIANT] {
+        g[at] = (g[at] & kept) | set;
+    }
     g
 }
 

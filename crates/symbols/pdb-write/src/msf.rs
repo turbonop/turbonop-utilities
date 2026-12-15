@@ -15,6 +15,8 @@ pub use compact::compact;
 pub use plan::{Plan, write};
 pub use update::{NewStream, Update, UpdateError, Write};
 
+use turbonop_pdb::msf::{BLOCKS_BEFORE_DATA, FREE_BLOCK_MAPS};
+
 /// Why the streams don't fit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TooLarge(pub String);
@@ -36,12 +38,17 @@ impl Layout {
     }
 }
 
+/// How many blocks of each interval of block-size blocks are free block
+/// maps' ([`FREE_BLOCK_MAPS`]).
+const FREE_MAPS_PER_INTERVAL: u32 = 2;
+const _: () = assert!(FREE_BLOCK_MAPS.len() == FREE_MAPS_PER_INTERVAL as usize);
+
 /// The `i`th of the blocks a stream may have (from 0): the file's blocks
 /// but the superblock and the free block maps', in order (3, 4, ...,
-/// `bs`, `bs + 3`, ...).
+/// block size, block size + 3, ...).
 pub fn data_block(block_size: u32, i: u32) -> u32 {
-    let per = block_size - 2;
-    (i / per) * block_size + 3 + i % per
+    let per_interval = block_size - FREE_MAPS_PER_INTERVAL;
+    (i / per_interval) * block_size + BLOCKS_BEFORE_DATA + i % per_interval
 }
 
 /// A stream written ahead of the rest of its file ([`crate::Ahead`]): its

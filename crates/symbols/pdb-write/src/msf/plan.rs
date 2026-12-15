@@ -1,10 +1,11 @@
 //! A whole file planned, then written.
 
 use super::parts::{
-    Allocator, Superblock, block_map, copy_block, directory, directory_blocks, fill_all_used,
-    fill_blocks, first_mapped, stream_len,
+    ALL_FREE, Allocator, FIRST_FREE_MAP, SUPERBLOCK, Superblock, block_map, copy_block, directory,
+    directory_blocks, fill_all_used, fill_blocks, first_mapped, stream_len,
 };
 use super::{Layout, Pieces, Placed, TooLarge, copy_from, data_block, piece_starts};
+use turbonop_pdb::msf::BLOCKS_BEFORE_DATA;
 
 /// What a block of the file holds.
 #[derive(Clone, Copy)]
@@ -58,7 +59,7 @@ impl Plan {
         block_size: u32,
     ) -> Result<Plan, TooLarge> {
         let bs = block_size;
-        if bs < 3 {
+        if bs < BLOCKS_BEFORE_DATA {
             return Err(TooLarge(format!("a block size of {bs}")));
         }
         let mut alloc = Allocator {
@@ -88,8 +89,8 @@ impl Plan {
         // repeat every `bs` blocks: their first map's bytes in blocks 1,
         // 1 + bs, ..., the second's in 2, 2 + bs, ...).
         let mut blocks = vec![Block::SecondMap; num_blocks];
-        blocks[0] = Block::Super;
-        for k in (1..alloc.next).step_by(bs as usize) {
+        blocks[SUPERBLOCK as usize] = Block::Super;
+        for k in (FIRST_FREE_MAP..alloc.next).step_by(bs as usize) {
             blocks[k as usize] = Block::FirstMap(first_mapped(k, bs));
         }
         for (s, bl) in stream_blocks.iter().enumerate() {
@@ -176,7 +177,7 @@ impl Plan {
                 Block::Super => {
                     let superblock = Superblock {
                         block_size: self.block_size,
-                        free_map: 1,
+                        free_map: FIRST_FREE_MAP,
                         num_blocks: crate::n32(self.blocks.len()),
                         directory_len: self.directory.len(),
                         map_block: self.map_block,
@@ -188,7 +189,7 @@ impl Plan {
                     dst.len()
                 }
                 Block::SecondMap => {
-                    dst.fill(0xFF);
+                    dst.fill(ALL_FREE);
                     dst.len()
                 }
                 Block::Stream(s, at) => {

@@ -7,21 +7,26 @@ use crate::gsi::Public;
 use crate::merge::MergedIndex;
 use crate::module::ModuleStream;
 use crate::{Input, StringTable, Written};
-use turbonop_codeview::symbols::{Symbol, kind::S_LPROC32};
+use turbonop_codeview::symbols::Symbol;
+use turbonop_codeview::symbols::kind::{S_END, S_LPROC32};
 use turbonop_coff::raw::SectionHeader;
 use turbonop_core::U32Le;
 use turbonop_pdb::Pdb;
+use turbonop_pdb::dbi::{FRAME_DATA_PROGRAM, FRAME_DATA_RECORD_SIZE};
 
-/// `S_END`, whole.
-const END: [u8; 4] = [2, 0, 6, 0];
+/// `S_END`, whole: its length (its kind's), and its kind.
+const END: [u8; 4] = {
+    let kind = S_END.to_le_bytes();
+    [2, 0, kind[0], kind[1]]
+};
 
 /// Where an `S_LPROC32`'s type is in its record.
 const PROC_TYPE: std::ops::Range<usize> = 28..32;
 
 /// A frame's size (`FRAMEDATA`), and where its program is in it (an offset
 /// in `/names`).
-const FRAME_BYTES: usize = 32;
-const FRAME_PROGRAM: std::ops::Range<usize> = 20..24;
+const FRAME_BYTES: usize = FRAME_DATA_RECORD_SIZE;
+const FRAME_PROGRAM: std::ops::Range<usize> = FRAME_DATA_PROGRAM..FRAME_DATA_PROGRAM + 4;
 
 /// The stripped PDB of `pdb`, as link.exe 14.52's `/PDBSTRIPPED` makes it,
 /// with `pdb`'s GUID, signature and age, so that either is found for the

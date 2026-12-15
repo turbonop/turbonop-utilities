@@ -82,7 +82,7 @@ pub struct Contrib {
 impl Contrib {
     /// A module's first contribution when it has none (of code).
     pub const NONE: Contrib = Contrib {
-        section: 0xFFFF,
+        section: u16::MAX,
         offset: 0,
         size: u32::MAX,
         characteristics: 0,
@@ -125,8 +125,15 @@ impl From<&SectionContrib> for Contrib {
 const CONTRIB_BYTES: usize = size_of::<SectionContrib>();
 
 /// The version of the linker whose format the stream has, 14.52, as the
-/// header says it.
-const BUILD_NUMBER: u16 = 0x8000 | (14 << 8) | 52;
+/// header says it: the new format's flag, the major and minor versions.
+const BUILD_NUMBER: u16 = NEW_BUILD_NUMBER_FORMAT | (14 << 8) | 52;
+
+/// The header's build number's flag that it is in the new format (a
+/// major version of 7 bits and a minor of 8).
+const NEW_BUILD_NUMBER_FORMAT: u16 = 0x8000;
+
+/// A substream's (and a module's names') alignment.
+const SUBSTREAM_ALIGNMENT: usize = 4;
 
 /// The modules' source files' names, each once (in order of first
 /// naming), and each module's files' offsets among them, in order. (Split
@@ -161,7 +168,11 @@ fn file_info(modules: &[ModuleInfo]) -> Vec<u8> {
     let mut start = 0usize;
     for m in modules {
         // (Truncated, as the reference implementation's field is.)
-        fi.extend_from_slice(&u16::try_from(start & 0xFFFF).unwrap_or(0).to_le_bytes());
+        fi.extend_from_slice(
+            &u16::try_from(start & usize::from(u16::MAX))
+                .unwrap_or(0)
+                .to_le_bytes(),
+        );
         start += m.files.len();
     }
     for m in modules {
@@ -175,9 +186,7 @@ fn file_info(modules: &[ModuleInfo]) -> Vec<u8> {
         fi.extend_from_slice(&o.to_le_bytes());
     }
     fi.extend_from_slice(&names);
-    while fi.len() % 4 != 0 {
-        fi.push(0);
-    }
+    fi.resize(fi.len().next_multiple_of(SUBSTREAM_ALIGNMENT), 0);
     fi
 }
 
@@ -268,14 +277,13 @@ pub fn dbi_stream(
         modi.push(0);
         modi.extend_from_slice(&m.obj);
         modi.push(0);
-        while modi.len() % 4 != 0 {
-            modi.push(0);
-        }
+        modi.resize(modi.len().next_multiple_of(SUBSTREAM_ALIGNMENT), 0);
     }
     // (The section contributions written last, in place: tens of
     // megabytes on a large link.)
-    let sc_len = 4 + CONTRIB_BYTES * contribs.len();
-    // The section map: each section, then the absolute "section".
+    let sc_len = size_of::<u32>() + CONTRIB_BYTES * contribs.len();
+    // The section map: its count of entries and of segments (the same),
+    // then each section's, then the absolute "section"'s, unnamed.
     let mut map = Vec::new();
     let n = u16::try_from(sections.len() + 1).unwrap_or(u16::MAX);
     map.extend_from_slice(&n.to_le_bytes());

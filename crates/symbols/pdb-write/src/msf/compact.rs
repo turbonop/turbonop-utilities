@@ -1,13 +1,13 @@
 //! A file made again without its dead blocks.
 
 use super::parts::{
-    NIL, Superblock, block_map, copy_block, directory, directory_blocks, fill_all_used,
-    fill_blocks, first_mapped, is_free_map, stream_len,
+    ALL_FREE, FIRST_FREE_MAP, SUPERBLOCK, Superblock, block_map, copy_block, directory,
+    directory_blocks, fill_all_used, fill_blocks, first_mapped, is_free_map, stream_len,
 };
 use super::update::{Edited, Named, NewStream, UpdateError};
 use super::{Layout, Pieces, TooLarge, copy_from, data_block, starts};
 use turbonop_core::U32Le;
-use turbonop_pdb::msf::Msf;
+use turbonop_pdb::msf::{BLOCKS_BEFORE_DATA, Msf, NIL_STREAM_SIZE};
 
 /// What a block of a compacted file ([`compact`]) holds.
 #[derive(Clone, Copy)]
@@ -50,7 +50,7 @@ enum Block {
 pub fn compact(old: &[u8], streams: &[NewStream<'_>]) -> Result<(Vec<u8>, Layout), UpdateError> {
     let msf = Msf::parse(old).map_err(UpdateError::Old)?;
     let bs = msf.block_size();
-    if bs < 3 {
+    if bs < BLOCKS_BEFORE_DATA {
         return Err(TooLarge(format!("a block size of {bs}")).into());
     }
     let old_count =
@@ -98,8 +98,8 @@ pub fn compact(old: &[u8], streams: &[NewStream<'_>]) -> Result<(Vec<u8>, Layout
     what.push((map_block, Block::Map));
     let num_blocks = map_block + 1;
     let mut blocks = vec![Block::OtherFreeMap; num_blocks as usize];
-    blocks[0] = Block::Super;
-    for k in (1..num_blocks).step_by(bs as usize) {
+    blocks[SUPERBLOCK as usize] = Block::Super;
+    for k in (FIRST_FREE_MAP..num_blocks).step_by(bs as usize) {
         blocks[k as usize] = Block::FreeMap(first_mapped(k, bs));
     }
     for (b, held) in what {
@@ -108,7 +108,7 @@ pub fn compact(old: &[u8], streams: &[NewStream<'_>]) -> Result<(Vec<u8>, Layout
     let map = block_map(&dir_blocks);
     let superblock = Superblock {
         block_size: bs,
-        free_map: 1,
+        free_map: FIRST_FREE_MAP,
         num_blocks,
         directory_len: directory.len(),
         map_block,
@@ -126,7 +126,7 @@ pub fn compact(old: &[u8], streams: &[NewStream<'_>]) -> Result<(Vec<u8>, Layout
                 dst.len()
             }
             Block::OtherFreeMap => {
-                dst.fill(0xFF);
+                dst.fill(ALL_FREE);
                 dst.len()
             }
             Block::Old(o) => copy_block(old, o as usize * bs as usize, dst),
@@ -169,7 +169,7 @@ fn made_whole(msf: &Msf<'_>, edited: &Edited<'_, '_>) -> Result<Vec<u8>, UpdateE
 
 /// A stream of the new file.
 struct Stream<'a> {
-    /// Its size ([`NIL`]: nil).
+    /// Its size ([`NIL_STREAM_SIZE`]: nil).
     size: u32,
     /// The old stream whose blocks' places it takes.
     place: Option<u32>,
@@ -198,7 +198,7 @@ impl<'a> Stream<'a> {
             named.name(s)?;
         }
         let size = match (&pieces, place) {
-            (None, Some(s)) => msf.stream_size(s).unwrap_or(NIL),
+            (None, Some(s)) => msf.stream_size(s).unwrap_or(NIL_STREAM_SIZE),
             (Some(p), _) => stream_len(p.iter().map(|p| p.len()).sum())?,
             (None, None) => 0,
         };
@@ -211,7 +211,7 @@ impl<'a> Stream<'a> {
 
     /// How many blocks it has.
     fn block_count(&self, block_size: u32) -> usize {
-        if self.size == NIL {
+        if self.size == NIL_STREAM_SIZE {
             0
         } else {
             (self.size as usize).div_ceil(block_size as usize)

@@ -5,7 +5,7 @@
 //! Hash table sizes follow the reference implementation's (as LLVM's
 //! writer does), so that a reader probing by hash finds every entry.
 
-use turbonop_codeview::types::{TypeIndex, leaf};
+use turbonop_codeview::types::{TypeIndex, leaf, prop};
 use turbonop_core::{U32Le, as_bytes, pod, read_at};
 use turbonop_pdb::hash::{hash_record, hash_v1};
 use turbonop_pdb::info::{InfoHeader, VERSION_VC70, feature};
@@ -135,7 +135,7 @@ pub fn info_stream(signature: u32, age: u32, guid: &[u8; 16], named: &[(&str, u3
         names.push(0);
     }
     let max_load = |c: u32| c * 2 / 3 + 1;
-    let mut capacity = 8u32;
+    let mut capacity = NAMED_STREAMS_CAPACITY;
     let mut size = 0u32;
     for _ in &entries {
         size += 1;
@@ -145,8 +145,7 @@ pub fn info_stream(signature: u32, age: u32, guid: &[u8; 16], named: &[(&str, u3
     }
     let mut buckets: Vec<Option<(u32, u32)>> = vec![None; capacity as usize];
     for &(off, stream, name) in &entries {
-        // (The reference implementation's hash is 16 bits.)
-        let h = hash_v1(name.as_bytes()) & 0xFFFF;
+        let h = hash_v1(name.as_bytes()) & HASH_16_BITS;
         let mut i = h % capacity;
         while buckets[i as usize].is_some() {
             i = (i + 1) % capacity;
@@ -178,10 +177,20 @@ pub fn info_stream(signature: u32, age: u32, guid: &[u8; 16], named: &[(&str, u3
         out.extend_from_slice(&off.to_le_bytes());
         out.extend_from_slice(&stream.to_le_bytes());
     }
-    out.extend_from_slice(&0u32.to_le_bytes()); // niMac
+    // (The names' table's next index, `niMac`: none.)
+    out.extend_from_slice(&0u32.to_le_bytes());
     out.extend_from_slice(&feature::VC140.to_le_bytes());
     out
 }
+
+/// The named stream map's first capacity, as the reference
+/// implementation's.
+const NAMED_STREAMS_CAPACITY: u32 = 8;
+
+/// The reference implementation's hash maps key a name by its hash's low
+/// 16 bits (the named stream map), and an injected source by its virtual
+/// name's offset's.
+const HASH_16_BITS: u32 = 0xFFFF;
 
 /// An injected source file of the PDB (`/NATVIS`'s): its names (offsets in
 /// `/names`) and its contents' size and CRC, as `/src/headerblock` lists
@@ -244,7 +253,7 @@ pub fn source_header_block(age: u32, filetime: u64, files: &[SourceFile]) -> Vec
     let mut count = 0usize;
     let place = |buckets: &mut Vec<Option<SourceFile>>, f: SourceFile| -> bool {
         let n = buckets.len();
-        let mut i = (f.virtual_name & 0xFFFF) as usize % n;
+        let mut i = (f.virtual_name & HASH_16_BITS) as usize % n;
         loop {
             match &mut buckets[i] {
                 Some(e) if e.virtual_name == f.virtual_name => {
@@ -313,6 +322,9 @@ pub fn source_header_block(age: u32, filetime: u64, files: &[SourceFile]) -> Vec
     out.extend(map);
     out
 }
+
+/// Where `/src/headerblock` has the PDB's age.
+pub(crate) const SOURCE_HEADER_AGE: usize = std::mem::offset_of!(SourceHeader, age);
 
 /// The injected sources' version (`srcverOne`).
 const SOURCE_VERSION: u32 = 19_980_827;
@@ -389,18 +401,33 @@ fn same_name(a: &[u8], b: &[u8]) -> bool {
     }
 }
 
+/// A type or symbol record's length and kind, before its body.
+const RECORD_HEADER: usize = 4;
+
+/// The bytes of a class's (structure's, interface's) body before its size:
+/// member count, properties, field list, derivation list, vtable shape.
+const CLASS_FIXED: usize = 2 + 2 + 4 + 4 + 4;
+
+/// The bytes of a union's body before its size: member count, properties,
+/// field list.
+const UNION_FIXED: usize = 2 + 2 + 4;
+
+/// The bytes of an enum's body before its name: member count, properties,
+/// underlying type, field list.
+const ENUM_FIXED: usize = 2 + 2 + 4 + 4;
+
 /// A tag record's properties and its bytes from its name on (its name,
 /// NUL-terminated, then its unique name, if it has one).
 pub fn tag_props_and_rest(record: &[u8]) -> Option<(u16, &[u8])> {
     let kind = u16::from_le_bytes([*record.get(2)?, *record.get(3)?]);
-    let body = &record[4..];
+    let body = &record[RECORD_HEADER..];
     let fixed = match kind {
-        leaf::LF_CLASS | leaf::LF_STRUCTURE | leaf::LF_INTERFACE => 16,
-        leaf::LF_UNION => 8,
-        leaf::LF_ENUM => 12,
+        leaf::LF_CLASS | leaf::LF_STRUCTURE | leaf::LF_INTERFACE => CLASS_FIXED,
+        leaf::LF_UNION => UNION_FIXED,
+        leaf::LF_ENUM => ENUM_FIXED,
         _ => return None,
     };
-    // Options are the second u16 for classes, unions, and enums.
+    // (After the member count.)
     let props = u16::from_le_bytes([*body.get(2)?, *body.get(3)?]);
     let mut r = turbonop_core::Reader::new(body.get(fixed..)?);
     if kind != leaf::LF_ENUM {
@@ -421,21 +448,19 @@ fn tag_parts(record: &[u8]) -> Option<(u16, &[u8], &[u8])> {
 /// other record by the CRC of its bytes. `record` is the whole record
 /// (length and kind first).
 pub fn type_hash(record: &[u8]) -> u32 {
-    if record.len() < 4 {
+    if record.len() < RECORD_HEADER {
         return hash_record(record);
     }
     let kind = u16::from_le_bytes([record[2], record[3]]);
-    let body = &record[4..];
+    let body = &record[RECORD_HEADER..];
     if matches!(kind, leaf::LF_UDT_SRC_LINE | leaf::LF_UDT_MOD_SRC_LINE) {
-        return hash_v1(body.get(..4).unwrap_or(body));
+        // (Its UDT's index, first in it.)
+        return hash_v1(body.get(..size_of::<u32>()).unwrap_or(body));
     }
     if let Some((props, name, unique)) = tag(record) {
-        const FORWARD: u16 = 0x80;
-        const SCOPED: u16 = 0x100;
-        const UNIQUE: u16 = 0x200;
-        let forward = props & FORWARD != 0;
-        let scoped = props & SCOPED != 0;
-        let has_unique = props & UNIQUE != 0;
+        let forward = props & prop::FWDREF != 0;
+        let scoped = props & prop::SCOPED != 0;
+        let has_unique = props & prop::HAS_UNIQUE_NAME != 0;
         let anon = has_unique && is_anonymous(name);
         if !forward && !scoped && !anon {
             return hash_v1(name);
@@ -560,7 +585,7 @@ pub fn tpi_head(records_len: usize, offsets: &[u32], hash_stream: u16) -> Vec<u8
     tpi_head_of(
         records_len,
         offsets.len(),
-        4 * offsets.len(),
+        HASH_VALUE as usize * offsets.len(),
         index_len,
         hash_stream,
     )

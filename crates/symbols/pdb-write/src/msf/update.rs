@@ -1,11 +1,13 @@
 //! An existing file turned into another in place.
 
 use super::parts::{
-    Allocator, NIL, SUPERBLOCK_LEN, Superblock, block_map, copy_block, directory, directory_blocks,
-    fill_blocks, first_mapped, is_free_map, stream_len,
+    ALL_FREE, Allocator, BLOCKS_PER_MAP_BYTE, FIRST_FREE_MAP, SECOND_FREE_MAP, SUPERBLOCK,
+    SUPERBLOCK_LEN, Superblock, block_map, copy_block, directory, directory_blocks, fill_blocks,
+    first_mapped, is_free_map, stream_len,
 };
 use super::{Layout, Pieces, TooLarge, starts};
 use std::borrow::Cow;
+use turbonop_pdb::msf::NIL_STREAM_SIZE;
 
 /// A stream of the file an update makes ([`Update::new`]): one of the old
 /// file's, as it is or appended to, or new bytes.
@@ -509,10 +511,10 @@ impl<'a> Update<'a> {
     /// Writes the new free block map's bytes from block `first`'s bit into
     /// `dst` (all free past the file).
     fn fill_free_map(&self, first: u32, dst: &mut [u8]) {
-        let free = self.free.get((first / 8) as usize..).unwrap_or_default();
+        let free = (self.free.get((first / BLOCKS_PER_MAP_BYTE) as usize..)).unwrap_or_default();
         let have = free.len().min(dst.len());
         dst[..have].copy_from_slice(&free[..have]);
-        dst[have..].fill(0xFF);
+        dst[have..].fill(ALL_FREE);
     }
 
     /// Writes a block that holds `what` into `dst`.
@@ -523,7 +525,7 @@ impl<'a> Update<'a> {
                 dst.len()
             }
             NewBlock::OtherFreeMap => {
-                dst.fill(0xFF);
+                dst.fill(ALL_FREE);
                 dst.len()
             }
             NewBlock::Stream(s, at) => {
@@ -585,7 +587,7 @@ impl<'a> Update<'a> {
 struct OldFile<'a> {
     bytes: &'a [u8],
     block_size: u32,
-    /// Its streams' sizes ([`NIL`]: nil) and blocks (none where nil).
+    /// Its streams' sizes ([`NIL_STREAM_SIZE`]: nil) and blocks (none where nil).
     sizes: Vec<u32>,
     blocks: Vec<Vec<u32>>,
     /// The first block past every one it has or uses.
@@ -604,10 +606,11 @@ impl<'a> OldFile<'a> {
         let sb: &turbonop_pdb::msf::SuperBlock = read_at(old, 0).map_err(UpdateError::Old)?;
         let bs = msf.block_size();
         let old_map = sb.free_block_map_block.get();
-        if old_map != 1 && old_map != 2 {
-            return Err(UpdateError::BadFreeBlockMap(old_map));
-        }
-        let free_map = 3 - old_map;
+        let free_map = match old_map {
+            FIRST_FREE_MAP => SECOND_FREE_MAP,
+            SECOND_FREE_MAP => FIRST_FREE_MAP,
+            _ => return Err(UpdateError::BadFreeBlockMap(old_map)),
+        };
         let stream_count =
             u32::try_from(msf.stream_count()).map_err(|_| TooLarge("too many streams".into()))?;
         let old_blocks: Vec<Vec<u32>> = (0..stream_count)
@@ -623,7 +626,7 @@ impl<'a> OldFile<'a> {
         let list = msf
             .file_bytes(
                 u64::from(old_map_block) * u64::from(bs),
-                u64::from(dir_count) * 4,
+                u64::from(dir_count) * size_of::<U32Le>() as u64,
             )
             .map_err(UpdateError::Old)?;
         let dir_blocks: Vec<u32> = read_slice_at::<U32Le>(&list, 0, u64::from(dir_count))
@@ -660,7 +663,7 @@ impl<'a> OldFile<'a> {
         // map's are used. A stream's blocks past its bytes are used too:
         // the old file names them.)
         let mut used = vec![false; old_end as usize];
-        used[0] = true;
+        used[SUPERBLOCK as usize] = true;
         used[old_map_block as usize] = true;
         for &b in old_blocks.iter().flatten().chain(&dir_blocks) {
             used[b as usize] = true;
@@ -672,7 +675,7 @@ impl<'a> OldFile<'a> {
             bytes: old,
             block_size: bs,
             sizes: (0..stream_count)
-                .map(|s| msf.stream_size(s).unwrap_or(NIL))
+                .map(|s| msf.stream_size(s).unwrap_or(NIL_STREAM_SIZE))
                 .collect(),
             blocks: old_blocks,
             end: old_end,
@@ -706,7 +709,7 @@ struct Streams<'o, 'a> {
     old: &'o OldFile<'a>,
     alloc: Allocator,
     named: Named,
-    /// Each one's size ([`NIL`]: nil), blocks, and bytes.
+    /// Each one's size ([`NIL_STREAM_SIZE`]: nil), blocks, and bytes.
     sizes: Vec<u32>,
     blocks: Vec<Vec<u32>>,
     segments: Vec<Vec<Segment<'a>>>,
@@ -773,7 +776,7 @@ impl<'a> Streams<'_, 'a> {
         self.named.name(s)?;
         let bs = old.block_size as usize;
         let whole = old.sizes[s as usize];
-        if whole == NIL {
+        if whole == NIL_STREAM_SIZE {
             return Err(UpdateError::NilStream(s));
         }
         let len = edited.keep.min(whole as usize);
@@ -862,10 +865,11 @@ fn is_at(pieces: &[&[u8]], starts: &[usize], mut at: usize, mut bytes: &[u8]) ->
 /// block, every one but the superblock, the free block maps', and those
 /// `used`.
 fn free_blocks(num_blocks: u32, block_size: u32, used: impl Iterator<Item = u32>) -> Vec<u8> {
-    let mut free = vec![0xFFu8; (num_blocks as usize).div_ceil(8)];
+    let per_byte = BLOCKS_PER_MAP_BYTE;
+    let mut free = vec![ALL_FREE; (num_blocks as usize).div_ceil(per_byte as usize)];
     let maps = (0..num_blocks).filter(|&b| is_free_map(b, block_size));
-    for b in std::iter::once(0).chain(maps).chain(used) {
-        free[b as usize / 8] &= !(1 << (b % 8));
+    for b in std::iter::once(SUPERBLOCK).chain(maps).chain(used) {
+        free[(b / per_byte) as usize] &= !(1 << (b % per_byte));
     }
     free
 }

@@ -36,6 +36,15 @@ pub const LONGEST_NAME: usize = 0xFFFE + 2 - PUBLIC_FIXED - 1;
 /// section.
 const PUBLIC_FIXED: usize = 2 + 2 + 4 + 4 + 2;
 
+/// Where an `S_PUB32` (from its length) has its fields: its flags
+/// (`CV_PUBSYMFLAGS`), offset, section and name.
+pub(crate) mod public_field {
+    pub const FLAGS: usize = 4;
+    pub const OFFSET: usize = 8;
+    pub const SECTION: usize = 12;
+    pub const NAME: usize = 14;
+}
+
 /// `S_PUB32`'s record for `p`, 4-byte aligned.
 fn public_record(p: &Public) -> Vec<u8> {
     let mut r = Vec::with_capacity(public_len(p));
@@ -63,10 +72,11 @@ fn put_public_into<'d>(p: &Public, dst: &'d mut [u8]) -> &'d mut [u8] {
     let length = u16::try_from(len - 2).expect("a name of at most LONGEST_NAME bytes");
     r[0..2].copy_from_slice(&length.to_le_bytes());
     r[2..4].copy_from_slice(&S_PUB32.to_le_bytes());
-    r[4..8].copy_from_slice(&p.flags.to_le_bytes());
-    r[8..12].copy_from_slice(&p.offset.to_le_bytes());
-    r[12..14].copy_from_slice(&p.segment.to_le_bytes());
-    r[14..14 + p.name.len()].copy_from_slice(&p.name);
+    use public_field::{FLAGS, NAME, OFFSET, SECTION};
+    r[FLAGS..OFFSET].copy_from_slice(&p.flags.to_le_bytes());
+    r[OFFSET..SECTION].copy_from_slice(&p.offset.to_le_bytes());
+    r[SECTION..NAME].copy_from_slice(&p.segment.to_le_bytes());
+    r[NAME..NAME + p.name.len()].copy_from_slice(&p.name);
     // (The name's NUL and the padding: zeroed already.)
     rest
 }
@@ -118,14 +128,15 @@ fn publics_stream(publics: &[Public], offsets: &[u32], table: Vec<u8>) -> Vec<u8
         let (a, b) = (&publics[a as usize], &publics[b as usize]);
         (a.segment, a.offset, &a.name).cmp(&(b.segment, b.offset, &b.name))
     });
-    let mut out = Vec::with_capacity(28 + table.len() + 4 * publics.len());
+    let mut out = Vec::with_capacity(PUBLICS_HEADER + table.len() + 4 * publics.len());
     out.extend_from_slice(&u32::try_from(table.len()).expect("small").to_le_bytes());
     out.extend_from_slice(
         &u32::try_from(publics.len() * 4)
             .expect("small")
             .to_le_bytes(),
     );
-    out.extend_from_slice(&[0u8; 20]); // thunks (incremental linking): none
+    // (The rest of the header: incremental linking's thunks, none.)
+    out.resize(PUBLICS_HEADER, 0);
     out.extend_from_slice(&table);
     for i in by_address {
         out.extend_from_slice(&offsets[i as usize].to_le_bytes());
@@ -300,10 +311,11 @@ pub fn publics_reused(publics: Vec<Public>, base: u32, old: &[(u32, &[u8])]) -> 
         }
         match reused {
             Some((at, was)) => {
-                let same = was.get(4..14).is_some_and(|f| {
-                    f[..4] == p.flags.to_le_bytes()
-                        && f[4..8] == p.offset.to_le_bytes()
-                        && f[8..] == p.segment.to_le_bytes()
+                use public_field::{FLAGS, NAME, OFFSET, SECTION};
+                let same = was.get(FLAGS..NAME).is_some_and(|_| {
+                    was[FLAGS..OFFSET] == p.flags.to_le_bytes()
+                        && was[OFFSET..SECTION] == p.offset.to_le_bytes()
+                        && was[SECTION..NAME] == p.segment.to_le_bytes()
                 });
                 if !same {
                     edits.push((at, public_record(p)));
@@ -390,14 +402,15 @@ pub fn publics_changed(
     // (An S_PUB32: flags, offset, section, name.)
     let public_at = |o: u32| -> Option<Public<'static>> {
         let r = record_at(o)?;
-        if r.len() < 14 || u16::from_le_bytes([r[2], r[3]]) != S_PUB32 {
+        if r.len() < PUBLIC_FIXED || u16::from_le_bytes([r[2], r[3]]) != S_PUB32 {
             return None;
         }
+        let section = public_field::SECTION;
         Some(Public {
             name: name_of(r).to_vec().into(),
-            flags: u32_at(r, 4)?,
-            offset: u32_at(r, 8)?,
-            segment: u16::from_le_bytes([r[12], r[13]]),
+            flags: u32_at(r, public_field::FLAGS)?,
+            offset: u32_at(r, public_field::OFFSET)?,
+            segment: u16::from_le_bytes([r[section], r[section + 1]]),
         })
     };
     // The old publics named `name`: their offsets (searched in their bucket).
@@ -614,8 +627,11 @@ pub type Buckets = Vec<Vec<u32>>;
 /// The hash stream of `buckets` (4096 of them).
 pub fn hash_stream(buckets: &Buckets) -> Vec<u8> {
     let n: usize = buckets.iter().map(Vec::len).sum();
+    // (Room for the bitmap and the buckets' starts: those of some hundred
+    // buckets.)
     let mut out = Vec::with_capacity(size_of::<GsiHeader>() + n * size_of::<HashRecord>() + 600);
-    let words = (BUCKETS + 32) / 32;
+    // (A bit for each bucket, and one more, in words.)
+    let words = (BUCKETS + 1).div_ceil(32);
     let present: Vec<usize> = (0..BUCKETS)
         .filter(|&b| buckets.get(b).is_some_and(|v| !v.is_empty()))
         .collect();

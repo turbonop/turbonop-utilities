@@ -194,7 +194,10 @@ pub(super) fn bin_run(run: &mut [Option<RunSource<'_>>]) -> Bins {
     for j in 0..m {
         for (t, list, fixed, skip, global) in lists(run, j) {
             for (i, hash) in binned(list, fixed, skip, global) {
-                assert!(i < 1 << 31, "fewer than 2 billion records in a source");
+                assert!(
+                    i <= ENTRY_INDEX as usize,
+                    "fewer than 2 billion records in a source"
+                );
                 let x = shard(hash) * m + j;
                 let o = at[x] as usize;
                 at[x] += 1;
@@ -202,7 +205,7 @@ pub(super) fn bin_run(run: &mut [Option<RunSource<'_>>]) -> Bins {
                 if !all_widened {
                     high[o] = crate::hi(hash);
                 }
-                entries[o] = t << 31 | crate::n32(i);
+                entries[o] = t << ENTRY_TABLE_SHIFT | crate::n32(i);
             }
         }
     }
@@ -222,5 +225,10 @@ pub(super) fn bin_run(run: &mut [Option<RunSource<'_>>]) -> Bins {
 
 /// A bin entry's table and index.
 pub(super) fn bin_entry(e: u32) -> (u8, u32) {
-    (u8::from(e >> 31 != 0), e & 0x7FFF_FFFF)
+    (u8::from(e >> ENTRY_TABLE_SHIFT != 0), e & ENTRY_INDEX)
 }
+
+/// A bin entry: its record's table (1: a PDB's ids) in its top bit, its
+/// index in the table in the others.
+const ENTRY_TABLE_SHIFT: u32 = 31;
+const ENTRY_INDEX: u32 = (1 << ENTRY_TABLE_SHIFT) - 1;

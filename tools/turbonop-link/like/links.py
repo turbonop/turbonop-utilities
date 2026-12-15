@@ -29,7 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.normpath(os.path.join(HERE, "..", "..", "..", "testdata", "turbonop-link", "like"))
 MACHINES = ("x64", "x86", "arm64")
 PROGRAM = "main.obj more.obj support.obj library.lib host.lib /ENTRY:entry /SUBSYSTEM:CONSOLE"
-FOLLOWED = (14, 52)  # link.exe's version, which turbonop-link's images say is theirs.
+FOLLOWED = (14, 52, 37029)  # link.exe's version and build, which turbonop-link's images say are theirs.
 
 
 def links():
@@ -164,6 +164,79 @@ def without_version(data):
     return bytes(out)
 
 
+def image_time(files):
+    """The time stamp of the image among a link's `files`: under `/Brepro`, a
+    hash, which the import library, the export object and the map repeat."""
+    for data in files.values():
+        if data[:2] == b"MZ":
+            pe = struct.unpack_from("<I", data, 0x3C)[0]
+            return data[pe + 8:pe + 12]
+    return None
+
+
+def without_time(name, data, time):
+    """A link's file but for the image's time stamp, wherever it repeats it
+    (as bytes, or in a map's "Timestamp is" line)."""
+    if time is None or time == bytes(4):
+        return data
+    if name.endswith(".map"):
+        stamp = f"{struct.unpack('<I', time)[0]:08x}".encode()
+        return re.sub(rb"Timestamp is " + stamp + rb" \([^)]*\)", b"Timestamp is", data)
+    return data.replace(time, bytes(4))
+
+
+def without_member_times(data):
+    """An archive (an import library) but for its members' time stamps (under
+    `/Brepro`, hashes, which depend on the linker's version): an import
+    object's, and an object's header's."""
+    if data[:8] != b"!<arch>\n":
+        return data
+    out = bytearray(data)
+    at = 8
+    while at + 60 <= len(data):
+        size = int(data[at + 48:at + 58].strip() or b"0")
+        member = at + 60
+        if data[member:member + 4] == b"\x00\x00\xff\xff":
+            out[member + 8:member + 12] = bytes(4)
+        elif size >= 20 and data[member:member + 2] != b"\x00\x00":
+            out[member + 4:member + 8] = bytes(4)
+        at = member + size + (size & 1)
+    return bytes(out)
+
+
+def without_object_time(data):
+    """An export object but for its time stamps: its header's, and its
+    export directory's (the hash of the rest, under `/Brepro`)."""
+    out = bytearray(data)
+    out[4:8] = bytes(4)
+    count = struct.unpack_from("<H", data, 2)[0]
+    for i in range(count):
+        at = 20 + 40 * i
+        if data[at:at + 8].rstrip(b"\x00") == b".edata":
+            raw = struct.unpack_from("<I", data, at + 20)[0]
+            out[raw + 4:raw + 8] = bytes(4)
+    return bytes(out)
+
+
+LINKER_NAME = b"Microsoft (R) LINK"
+
+
+def without_linker_version(data):
+    """A file but for the version its CodeView gives the linker: the major,
+    minor and build before each "Microsoft (R) LINK" (a name its length
+    leads), or the front and back ends' eight numbers before it (a name a
+    zero ends)."""
+    out = bytearray(data)
+    at = data.find(LINKER_NAME)
+    while at >= 0:
+        if at >= 7 and data[at - 1] == len(LINKER_NAME):
+            out[at - 7:at - 1] = bytes(6)
+        elif at >= 16:
+            out[at - 16:at] = bytes(16)
+        at = data.find(LINKER_NAME, at + 1)
+    return bytes(out)
+
+
 def exports_object(data):
     """What an export object (.exp) says, but for its linker's path: its
     sections, but the one that holds the path, and its symbols' names."""
@@ -191,7 +264,7 @@ def first_difference(a, b):
 def check(ours, reference, only):
     version = version_of(reference)
     print(f"link.exe is {reference}, {'.'.join(map(str, version)) if version else 'of no version it says'}")
-    same_version = version is not None and version[:2] == FOLLOWED
+    same_version = version is not None and version[:3] == FOLLOWED
     more = () if same_version else ("/EMITTOOLVERSIONINFO:NO",)
     failed = compared = 0
     with tempfile.TemporaryDirectory() as work:
@@ -218,6 +291,13 @@ def check(ours, reference, only):
                     x, y = a[3][name], b[3][name]
                     if not same_version:
                         x, y = without_version(x), without_version(y)
+                        x = without_time(name, x, image_time(a[3]))
+                        y = without_time(name, y, image_time(b[3]))
+                        x, y = without_linker_version(x), without_linker_version(y)
+                        if name.endswith(".lib"):
+                            x, y = without_member_times(x), without_member_times(y)
+                        if name.endswith(".exp"):
+                            x, y = without_object_time(x), without_object_time(y)
                     if name.endswith(".exp"):
                         if exports_object(x) != exports_object(y):
                             wrong.append(f"{name} says something else")

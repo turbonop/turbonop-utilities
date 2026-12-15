@@ -1466,8 +1466,6 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
     };
     let map = image.map;
 
-    // The modules' streams, in parallel; then the symbol records, the
-    // publics, and the DBI.
     // The modules' streams, in parallel, beside the symbol records and the
     // publics; then the DBI.
     let modules = dbi.modules();

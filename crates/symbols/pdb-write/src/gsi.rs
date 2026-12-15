@@ -263,12 +263,7 @@ pub fn publics_at(publics: Vec<Public>, base: u32) -> (Vec<u8>, Vec<u8>) {
     (records, stream)
 }
 
-/// An update's publics (see [`publics_at`]), the last PDB's records reused:
-/// `old` is each public record it had (its offset in the symbol record
-/// stream, and its bytes). A public whose name one of them has (so its
-/// record's length) keeps that record, rewritten in place if its bytes
-/// changed (a moved public's offset); the others' records go at `base`.
-/// The old records no public keeps are dead.
+/// An update's publics, the last PDB's records reused ([`publics_reused`]).
 pub struct PublicsReused {
     /// The records rewritten in place: offset, bytes.
     pub edits: Vec<(u32, Vec<u8>)>,
@@ -276,12 +271,18 @@ pub struct PublicsReused {
     pub records: Vec<u8>,
     /// The publics stream.
     pub stream: Vec<u8>,
-    /// The publics' records' bytes, and the old records' bytes no longer
-    /// any public's.
+    /// The publics' records' bytes.
     pub bytes: u64,
+    /// The old records' bytes no longer any public's.
     pub dead: u64,
 }
 
+/// An update's publics (see [`publics_at`]), the last PDB's records reused:
+/// `old` is each public record it had (its offset in the symbol record
+/// stream, and its bytes). A public whose name one of them has (so its
+/// record's length) keeps that record, rewritten in place if its bytes
+/// changed (a moved public's offset); the others' records go at `base`.
+/// The old records no public keeps are dead.
 pub fn publics_reused(publics: Vec<Public>, base: u32, old: &[(u32, &[u8])]) -> PublicsReused {
     let publics = by_name(publics);
     // (The old records by name, then place, on every core: walked beside

@@ -498,11 +498,14 @@ impl AheadWriter {
 /// table refers to any more dead), the globals' new hash stream, and the
 /// publics' new stream (`None`: the last one's kept, its records too).
 pub struct GsiUpdate {
+    /// The records appended to the symbol record stream.
     pub records: Vec<u8>,
     /// Records rewritten in place in the symbol record stream (offset,
     /// bytes; sorted, apart): moved publics', say.
     pub record_edits: Vec<(u32, Vec<u8>)>,
+    /// The globals' hash stream.
     pub globals: Vec<u8>,
+    /// The publics' stream, or `None` for the last one's.
     pub publics: Option<Vec<u8>>,
 }
 
@@ -592,9 +595,7 @@ impl Written {
     pub fn globals(&self) -> &[Vec<u8>] {
         &self.parts.globals
     }
-}
 
-impl Written {
     /// Gives the PDB another GUID (`/Brepro`'s, from the image), in place of
     /// its content's.
     pub fn set_guid(&mut self, guid: [u8; 16]) {
@@ -881,9 +882,13 @@ pub fn write(mut input: Input, block_size: u32) -> Result<Written, msf::TooLarge
 /// this one, in order (the superblock last), the file's length, and its
 /// GUID (the last one's) and age.
 pub struct Updated {
+    /// The writes, to be made in order ([`msf::Update::writes`]).
     pub writes: Vec<msf::Write>,
+    /// The file's length once written.
     pub len: u64,
+    /// The PDB's GUID: the last one's.
     pub guid: [u8; 16],
+    /// The PDB's age: the last one's and one.
     pub age: u32,
     /// Its globals and publics made afresh (no [`Input::gsi_update`]):
     /// where they landed (see [`GsiLayout`]).
@@ -894,8 +899,11 @@ pub struct Updated {
 /// [`Written::global_offsets`]), the publics' records' bytes, and the
 /// globals' buffers.
 pub struct GsiLayout {
+    /// Each global record's offset in the symbol record stream.
     pub offsets: Vec<u32>,
+    /// The publics' records' length (first in the stream).
     pub publics_bytes: u32,
+    /// The global records' buffers ([`Input::globals`]).
     pub globals: Vec<Vec<u8>>,
 }
 
@@ -1038,12 +1046,13 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
     })
 }
 
-/// The streams `input` makes, the info stream's GUID `guid`; the GSI's
-/// only if `gsi` (else empty).
 /// The type streams written ahead, if they were ([`Ahead::write_types`]):
 /// the TPI's place and its hash stream, then the IPI's.
 type TypesPlaced = Option<(msf::Placed, Vec<u8>, msf::Placed, Vec<u8>)>;
 
+/// The streams `input` makes, the info stream's GUID `guid`; the GSI's
+/// only if `gsi` (else empty); the type streams' places and hash streams
+/// if they were written ahead (`types`).
 fn parts_of(input: Input, guid: &[u8; 16], gsi: bool, types: TypesPlaced) -> Parts {
     let Input {
         machine,

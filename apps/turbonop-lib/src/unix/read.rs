@@ -17,6 +17,7 @@
 use std::sync::Arc;
 
 use turbonop_archive::unix::Dialect;
+use turbonop_archive::{HEADER_LEN, HEADER_SIZE, MAGIC, THIN_MAGIC, header};
 use turbonop_mmap::Mmap;
 
 /// A member as a tool reads it.
@@ -119,27 +120,27 @@ fn leading(b: &[u8]) -> u64 {
 /// Reads `map` as GNU `ar` does.
 pub fn gnu(map: Arc<Mmap>) -> Result<Archive, Refusal> {
     let d = map.as_slice();
-    let thin = if d.starts_with(b"!<arch>\n") {
+    let thin = if d.starts_with(MAGIC) {
         false
-    } else if d.starts_with(b"!<thin>\n") {
+    } else if d.starts_with(THIN_MAGIC) {
         true
     } else {
         return Err(Refusal::NotArchive);
     };
     let bad = || Refusal::Malformed(String::new());
-    let mut pos = 8usize;
+    let mut pos = MAGIC.len();
     let mut long: &[u8] = &[];
     let mut members = Vec::new();
     let mut has_index = false;
     let mut bsd = false;
     let mut first = true;
-    while let Some(h) = d.get(pos..pos.saturating_add(60)) {
-        if &h[58..60] != b"`\n" {
+    while let Some(h) = d.get(pos..pos.saturating_add(HEADER_LEN)) {
+        if &h[header::TERMINATOR] != header::TERMINATOR_TEXT {
             return Err(bad());
         }
-        let size = decimal(trim_spaces(&h[48..58])).ok_or_else(bad)?;
-        let field = trim_spaces(&h[..16]);
-        let body = pos + 60;
+        let size = decimal(trim_spaces(&h[header::SIZE])).ok_or_else(bad)?;
+        let field = trim_spaces(&h[header::NAME]);
+        let body = pos + HEADER_LEN;
         let data_end = body as u64 + size;
         let mut data_offset = body as u64;
         let mut data_size = size;
@@ -192,7 +193,7 @@ pub fn gnu(map: Arc<Mmap>) -> Result<Archive, Refusal> {
                 entry.strip_suffix(b"/").unwrap_or(entry).to_vec()
             }
             _ => {
-                let raw = &h[..16];
+                let raw = &h[header::NAME];
                 match raw.iter().position(|&c| c == b'/') {
                     Some(p) => raw[..p].to_vec(),
                     None => trim_spaces(raw).to_vec(),
@@ -206,10 +207,10 @@ pub fn gnu(map: Arc<Mmap>) -> Result<Archive, Refusal> {
                 header: pos as u64,
                 data_offset,
                 size: data_size,
-                date: text(trim_spaces(&h[16..28])),
-                uid: text(trim_spaces(&h[28..34])),
-                gid: text(trim_spaces(&h[34..40])),
-                mode: text(trim_spaces(&h[40..48])),
+                date: text(trim_spaces(&h[header::DATE])),
+                uid: text(trim_spaces(&h[header::UID])),
+                gid: text(trim_spaces(&h[header::GID])),
+                mode: text(trim_spaces(&h[header::MODE])),
                 origin,
             });
         }
@@ -268,7 +269,7 @@ impl Reader<'_> {
     /// The raw name (`getRawName`): up to a space after a name starting
     /// `/` or `#` (or in BSD kinds), else up to a `/`.
     fn raw_name(&self, h: &[u8], at: usize) -> Result<Vec<u8>, String> {
-        let name = &h[..16];
+        let name = &h[header::NAME];
         let end = if matches!(self.kind, Kind::Bsd | Kind::Darwin64) {
             if name[0] == b' ' {
                 return Err(malformed(&format!(
@@ -281,20 +282,23 @@ impl Reader<'_> {
         } else {
             b'/'
         };
-        let e = name.iter().position(|&c| c == end).unwrap_or(16);
+        let e = name
+            .iter()
+            .position(|&c| c == end)
+            .unwrap_or(header::len(header::NAME));
         Ok(name[..e.max(1)].to_vec())
     }
 
     /// The child whose header is at `at` (`Child::Child`).
     fn child(&self, at: usize) -> Result<Child, String> {
         let rest = self.data.len() - at.min(self.data.len());
-        let Some(h) = self.data.get(at..at + 60) else {
+        let Some(h) = self.data.get(at..at + HEADER_LEN) else {
             let name = self
                 .data
-                .get(at..at + 16)
+                .get(at..at + header::len(header::NAME))
                 .and_then(|h| self.raw_name(h, at).ok());
             return Err(malformed(&match name {
-                Some(n) if rest >= 16 => format!(
+                Some(n) if rest >= header::len(header::NAME) => format!(
                     "remaining size of archive too small for next archive member header for {}",
                     text(&n)
                 ),
@@ -303,9 +307,9 @@ impl Reader<'_> {
                 ),
             }));
         };
-        if &h[58..60] != b"`\n" {
+        if &h[header::TERMINATOR] != header::TERMINATOR_TEXT {
             let mut shown = String::new();
-            for &c in &h[58..60] {
+            for &c in &h[header::TERMINATOR] {
                 match c {
                     b'\n' => shown.push_str("\\n"),
                     b'\\' => shown.push_str("\\\\"),
@@ -320,7 +324,7 @@ impl Reader<'_> {
         }
         let raw = self.raw_name(h, at)?;
         let thin_member = self.thin && raw != b"/" && raw != b"//" && raw != b"/SYM64/";
-        let size_field = trim_spaces(&h[48..58]);
+        let size_field = trim_spaces(&h[header::SIZE]);
         let raw_size = decimal(size_field).ok_or_else(|| {
             malformed(&format!(
                 "characters in size field in archive member header are not all decimal numbers: '{}' for the archive member header at offset {at}",
@@ -328,7 +332,7 @@ impl Reader<'_> {
             ))
         })?;
         let _ = thin_member;
-        let mut start_of_file = 60;
+        let mut start_of_file = HEADER_SIZE;
         if let Some(digits) = raw.strip_prefix(b"#1/") {
             let digits = trim_spaces(digits);
             let n = decimal(digits).ok_or_else(|| {
@@ -347,7 +351,7 @@ impl Reader<'_> {
     }
 
     fn is_thin_member(&self, c: &Child) -> bool {
-        let h = &self.data[c.header..c.header + 60];
+        let h = &self.data[c.header..c.header + HEADER_LEN];
         let raw = self.raw_name(h, c.header).unwrap_or_default();
         self.thin && raw != b"/" && raw != b"//" && raw != b"/SYM64/"
     }
@@ -378,7 +382,7 @@ impl Reader<'_> {
     /// A child's name (`Child::getName`).
     fn name(&self, c: &Child) -> Result<String, String> {
         let at = c.header;
-        let h = &self.data[at..at + 60];
+        let h = &self.data[at..at + HEADER_LEN];
         let raw = self.raw_name(h, at)?;
         if raw[0] == b'/' {
             if raw.len() == 1 || raw == b"//" || raw == b"/<XFGHASHMAP>/" || raw == b"/<ECSYMBOLS>/"
@@ -417,12 +421,12 @@ impl Reader<'_> {
         }
         if let Some(digits) = raw.strip_prefix(b"#1/") {
             let n = decimal(trim_spaces(digits)).unwrap_or(0);
-            if 60 + n > 60 + c.raw_size {
+            if HEADER_SIZE + n > HEADER_SIZE + c.raw_size {
                 return Err(malformed(&format!(
                     "long name length: {n} extends past the end of the member or archive for archive member header at offset {at}"
                 )));
             }
-            let s = at + 60;
+            let s = at + HEADER_LEN;
             let e = (s + usize::try_from(n).unwrap_or(usize::MAX)).min(self.data.len());
             let name = &self.data[s..e];
             let name = &name[..name.iter().rposition(|&b| b != 0).map_or(0, |p| p + 1)];
@@ -436,7 +440,7 @@ impl Reader<'_> {
 
     fn data_of(&self, c: &Child) -> (usize, usize) {
         let s = c.header + usize::try_from(c.start_of_file).unwrap_or(0);
-        let len = c.raw_size.saturating_sub(c.start_of_file - 60);
+        let len = c.raw_size.saturating_sub(c.start_of_file - HEADER_SIZE);
         (s, usize::try_from(len).unwrap_or(usize::MAX))
     }
 }
@@ -445,9 +449,9 @@ impl Reader<'_> {
 /// it stops at.
 pub fn llvm(map: Arc<Mmap>) -> Result<Archive, Refusal> {
     let d = map.as_slice();
-    let thin = if d.starts_with(b"!<thin>\n") {
+    let thin = if d.starts_with(THIN_MAGIC) {
         true
-    } else if d.starts_with(b"!<arch>\n") {
+    } else if d.starts_with(MAGIC) {
         false
     } else {
         return Err(Refusal::NotArchive);
@@ -462,9 +466,11 @@ pub fn llvm(map: Arc<Mmap>) -> Result<Archive, Refusal> {
     let mut has_index = false;
     // The special members (`Archive::Archive`).
     let mut first: Option<Child> = None;
-    if d.len() > 8 {
-        let mut c = r.child(8).map_err(refuse)?;
-        let raw = r.raw_name(&d[8..68], 8).map_err(refuse)?;
+    if d.len() > MAGIC.len() {
+        let mut c = r.child(MAGIC.len()).map_err(refuse)?;
+        let raw = r
+            .raw_name(&d[MAGIC.len()..MAGIC.len() + HEADER_LEN], MAGIC.len())
+            .map_err(refuse)?;
         let step = |r: &Reader<'_>, c: &Child| r.next(c);
         if raw == b"__.SYMDEF" || raw == b"__.SYMDEF_64" {
             r.kind = if raw == b"__.SYMDEF" {
@@ -497,7 +503,7 @@ pub fn llvm(map: Arc<Mmap>) -> Result<Archive, Refusal> {
                 match step(&r, &c).map_err(refuse)? {
                     Some(n) => {
                         raw = r
-                            .raw_name(&d[n.header..n.header + 60], n.header)
+                            .raw_name(&d[n.header..n.header + HEADER_LEN], n.header)
                             .map_err(refuse)?;
                         c = n;
                     }
@@ -523,7 +529,7 @@ pub fn llvm(map: Arc<Mmap>) -> Result<Archive, Refusal> {
                         None => {}
                         Some(mut n) => {
                             let mut raw = r
-                                .raw_name(&d[n.header..n.header + 60], n.header)
+                                .raw_name(&d[n.header..n.header + HEADER_LEN], n.header)
                                 .map_err(refuse)?;
                             let mut end = false;
                             if raw == b"//" {
@@ -532,7 +538,7 @@ pub fn llvm(map: Arc<Mmap>) -> Result<Archive, Refusal> {
                                 match step(&r, &n).map_err(refuse)? {
                                     Some(m) => {
                                         raw = r
-                                            .raw_name(&d[m.header..m.header + 60], m.header)
+                                            .raw_name(&d[m.header..m.header + HEADER_LEN], m.header)
                                             .map_err(refuse)?;
                                         n = m;
                                     }
@@ -565,7 +571,7 @@ pub fn llvm(map: Arc<Mmap>) -> Result<Archive, Refusal> {
                 break;
             }
         };
-        let h = &d[c.header..c.header + 60];
+        let h = &d[c.header..c.header + HEADER_LEN];
         let (s, l) = r.data_of(&c);
         let thin_member = r.is_thin_member(&c);
         members.push(Member {
@@ -573,10 +579,10 @@ pub fn llvm(map: Arc<Mmap>) -> Result<Archive, Refusal> {
             header: c.header as u64,
             data_offset: s as u64,
             size: if thin_member { c.raw_size } else { l as u64 },
-            date: text(trim_spaces(&h[16..28])),
-            uid: text(trim_spaces(&h[28..34])),
-            gid: text(trim_spaces(&h[34..40])),
-            mode: text(trim_spaces(&h[40..48])),
+            date: text(trim_spaces(&h[header::DATE])),
+            uid: text(trim_spaces(&h[header::UID])),
+            gid: text(trim_spaces(&h[header::GID])),
+            mode: text(trim_spaces(&h[header::MODE])),
             origin: None,
         });
         match r.next(&c) {

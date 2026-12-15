@@ -71,7 +71,8 @@ struct Zone {
     footer: Option<Rule>,
 }
 
-/// Reads a TZif file.
+/// Reads a TZif file. (Its counts are checked as they're summed: a damaged
+/// file's can overflow where `usize` is 32 bits.)
 fn zone(b: &[u8]) -> Option<Zone> {
     let count = |at: usize| {
         i32_be_at(b, at)
@@ -79,24 +80,31 @@ fn zone(b: &[u8]) -> Option<Zone> {
             .and_then(|v| usize::try_from(v).ok())
     };
     let header = |at: usize| -> Option<[usize; 6]> {
+        let field = |offset: usize| count(at.checked_add(offset)?);
         Some([
-            count(at + 20)?,
-            count(at + 24)?,
-            count(at + 28)?,
-            count(at + 32)?,
-            count(at + 36)?,
-            count(at + 40)?,
+            field(20)?,
+            field(24)?,
+            field(28)?,
+            field(32)?,
+            field(36)?,
+            field(40)?,
         ])
     };
     let version = *b.get(4)?;
     let [isut, isstd, leap, times, types, chars] = header(0)?;
-    let v1_len = times * 4 + times + types * 6 + chars + leap * 8 + isstd + isut;
+    let v1_len = times
+        .checked_mul(5)?
+        .checked_add(types.checked_mul(6)?)?
+        .checked_add(chars)?
+        .checked_add(leap.checked_mul(8)?)?
+        .checked_add(isstd)?
+        .checked_add(isut)?;
     let (start, wide, counts) = if version >= b'2' {
-        let second = 44 + v1_len;
-        if b.get(second..second + 4) != Some(b"TZif") {
+        let second = v1_len.checked_add(44)?;
+        if b.get(second..second.checked_add(4)?) != Some(b"TZif") {
             return None;
         }
-        (second + 44, true, header(second)?)
+        (second.checked_add(44)?, true, header(second)?)
     } else {
         (44, false, [isut, isstd, leap, times, types, chars])
     };
@@ -109,9 +117,16 @@ fn zone(b: &[u8]) -> Option<Zone> {
             i32_be_at(b, start + i * 4).map(i64::from)
         }
     };
-    let index_at = start + times * w;
-    let types_at = index_at + times;
-    let end = types_at + types * 6 + chars + leap * (w + 4) + isstd + isut;
+    let index_at = start.checked_add(times.checked_mul(w)?)?;
+    let types_at = index_at.checked_add(times)?;
+    let end = || {
+        types_at
+            .checked_add(types.checked_mul(6)?)?
+            .checked_add(chars)?
+            .checked_add(leap.checked_mul(w + 4)?)?
+            .checked_add(isstd)?
+            .checked_add(isut)
+    };
     let mut z = Zone {
         times: Vec::with_capacity(times.min(1 << 16)),
         kinds: Vec::with_capacity(times.min(1 << 16)),
@@ -123,14 +138,15 @@ fn zone(b: &[u8]) -> Option<Zone> {
         z.kinds.push(usize::from(*b.get(index_at + i)?));
     }
     for k in 0..types {
+        let at = types_at.checked_add(k.checked_mul(6)?)?;
         z.types.push((
-            i32_be_at(b, types_at + k * 6).map(i64::from)?,
-            *b.get(types_at + k * 6 + 4)? != 0,
+            i32_be_at(b, at).map(i64::from)?,
+            *b.get(at.checked_add(4)?)? != 0,
         ));
     }
     if wide {
-        z.footer = b
-            .get(end..)
+        z.footer = end()
+            .and_then(|end| b.get(end..))
             .and_then(|f| std::str::from_utf8(f).ok())
             .map(str::trim)
             .filter(|t| !t.is_empty())
@@ -160,15 +176,15 @@ fn posixrules(b: &[u8], rule: &Rule, t: i64, call: Call) -> Option<i64> {
             continue;
         };
         let zone_std = z.types.get(z.kinds[i + 1])?.0;
-        let start = z.times[i] + (rule.std - zone_std);
+        let start = z.times[i].saturating_add(rule.std.saturating_sub(zone_std));
         let end = match call {
             Call::Localtime => end,
-            Call::LocaltimeR => end + dst,
+            Call::LocaltimeR => end.saturating_add(dst),
         };
         if start <= t && t < end {
             return Some(dst);
         }
-        if start > t + 366 * 86_400 {
+        if start > t.saturating_add(366 * 86_400) {
             break;
         }
     }
@@ -424,6 +440,48 @@ mod tests {
         assert_eq!(syd.offset_at(1_767_225_600), 11 * 3600);
         assert_eq!(syd.offset_at(1_782_907_200), 10 * 3600);
         assert!(Rule::parse("X1").is_none());
+    }
+
+    /// A TZif file of version 2, its 64-bit part's transitions at `times`
+    /// (all daylight saving time but the last), and its footer `footer`.
+    fn tzif_file(times: &[i64], footer: &str) -> Vec<u8> {
+        let header = |times: usize| {
+            let mut h = b"TZif2".to_vec();
+            h.resize(20, 0);
+            for count in [0, 0, 0, times, 2, 4] {
+                h.extend_from_slice(&u32::try_from(count).unwrap().to_be_bytes());
+            }
+            h
+        };
+        // An empty version 1 part (but its two types and their names).
+        let mut f = header(0);
+        f.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0]);
+        f.extend(header(times.len()));
+        for t in times {
+            f.extend_from_slice(&t.to_be_bytes());
+        }
+        for i in 0..times.len() {
+            f.push(u8::from(i + 1 < times.len()));
+        }
+        f.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0x0E, 0x10, 1, 0, 0, 0, 0, 0]);
+        f.extend_from_slice(format!("\n{footer}\n").as_bytes());
+        f
+    }
+
+    /// Zone files' transitions at the ends of time, and their footers'
+    /// extreme rules, are read without overflow.
+    #[test]
+    fn extreme_zone_files() {
+        let file = tzif_file(&[i64::MIN, 0, i64::MAX], "AAA-999999999999999999");
+        let rule = Rule::parse("EST5EDT").unwrap();
+        for t in [i64::MIN, -1, 0, 1, i64::MAX] {
+            let _ = tzif(&file, t);
+            for call in [Call::Localtime, Call::LocaltimeR] {
+                let _ = posixrules(&file, &rule, t, call);
+            }
+        }
+        assert_eq!(tzif(&file, -1), Some(3600));
+        assert!(zone(&file).unwrap().footer.is_some());
     }
 
     /// A TZ string's numbers past what 64 bits hold in seconds are read

@@ -647,7 +647,7 @@ impl<'a> Unrelocated<'a> {
 
     /// The piece of `size` bytes at `rva` (none past the file's data).
     fn piece(&self, rva: u32, size: u32) -> UnrelocatedPiece {
-        use turbonop_coff::relocation::{amd64, arm64};
+        use turbonop_coff::relocation::{amd64, arm64, i386};
         let section = self.file.sections().iter().find(|s| {
             let va = s.virtual_address.get();
             va <= rva && rva < va.saturating_add(s.virtual_size.get().max(s.size_of_raw_data.get()))
@@ -671,6 +671,7 @@ impl<'a> Unrelocated<'a> {
         };
         let x64 = self.machine == turbonop_coff::Machine::AMD64;
         let arm64 = self.machine == turbonop_coff::Machine::ARM64;
+        let x86 = self.machine == turbonop_coff::Machine::I386;
         let end = rva.saturating_add(size);
         let relocations = &self.lowered.relocations;
         let first = relocations.partition_point(|r| r.site < rva);
@@ -700,6 +701,9 @@ impl<'a> Unrelocated<'a> {
                 k if (x64 && k == amd64::ADDR32NB) || (arm64 && k == arm64::ADDR32NB) => {
                     Some(target)
                 }
+                k if x86 && k == i386::DIR32 => Some(base.wrapping_add(target)),
+                k if x86 && k == i386::DIR32NB => Some(target),
+                k if x86 && k == i386::REL32 => Some(target - i64::from(r.site) - 4),
                 k if x64 && (amd64::REL32..=amd64::REL32_5).contains(&k) => {
                     Some(target - i64::from(r.site) - 4 - i64::from(k - amd64::REL32))
                 }

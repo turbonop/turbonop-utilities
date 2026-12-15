@@ -31,6 +31,18 @@ leave this list when they ship.
     references into them name the piece before plus an offset.
   - Images refused today that tier C could take once modelled: dynamic
     value relocation tables (4,880 in the identity check), XFG (14).
+- **Raising x86** (docs/raising-images.md, *As built, 8.6.6*): tier A
+  raises, lowers byte-identical, shuffles, and gives two roads one
+  image; left:
+  - Tiers B and C on x86: inference of x86's operands (absolute
+    addresses with base relocations, `REL32` branches), its EH and SEH
+    tables and the SafeSEH table.
+  - An object's frame records when its functions move (road 1):
+    `DEBUG_S_FRAMEDATA` rebuilt as the PDB's rewrite does
+    (`rebuild_frames`), and `.debug$F` records split or resized; today
+    they describe the old code (the image is right).
+  - Two roads with delay loads on x86 (turbonop-link's x86 delay-load
+    thunks are laid out unlike link.exe's).
 - **turbonop-link's `/INCREMENTAL`** (docs/turbonop-link-incremental.md).
   The equivalence tester (`turbonop-binary-diff`'s equivalence mode) and
   the fuzzer (`apps/turbonop-equivalence`) work, proven on link.exe's own
@@ -990,9 +1002,8 @@ compaction is opt-in, with `compact` (the plan's "Settings").
   early.
 - **Link equivalence (phase 2.6)**, in `turbonop-lib verify` and
   `turbonop-lib compare-images` (the plan's "The tools"):
-  - compare-images on x86 (32-bit) images: decode x86 code, so relative
-    calls between moved functions don't show as differences; and on an
-    ARM64 image (only synthesized instructions are tested);
+  - compare-images on an ARM64 image (only synthesized instructions are
+    tested; x86's code is decoded since raising 8.6.6);
   - the members each link loads, from `/VERBOSE` (the PDB's module list is
     compared now, which shows the same for loaded members);
   - the test programs' own test suites, linked against folded libraries;

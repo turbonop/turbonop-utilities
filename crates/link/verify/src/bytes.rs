@@ -135,6 +135,9 @@ pub(crate) struct Side<'s, I: ?Sized> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Isa {
     X64,
+    /// x86 (32-bit): its relative branches and calls decoded as x86-64's
+    /// are; it has no RIP-relative operands.
+    X86,
     Arm64,
     /// No decoding: the region is data.
     Data,
@@ -263,9 +266,14 @@ pub(crate) fn compare<A: Names + ?Sized, B: Names + ?Sized>(
 
     // PC-relative operands.
     match isa {
-        Isa::X64 => x64(
+        Isa::X64 | Isa::X86 => x64(
             a,
             b,
+            if isa == Isa::X86 {
+                turbonop_x86::Mode::Bits32
+            } else {
+                turbonop_x86::Mode::Bits64
+            },
             &mut masked,
             &mut soft,
             &mut pending,
@@ -444,9 +452,11 @@ fn field(a: &[u8], b: &[u8], from: usize, size: usize, da: i64, db: i64) -> Opti
         .find(|&p| read(a, p) == da && read(b, p) == db)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn x64<A: Names + ?Sized, B: Names + ?Sized>(
     a: &Side<'_, A>,
     b: &Side<'_, B>,
+    mode: turbonop_x86::Mode,
     hard: &mut [bool],
     soft: &mut [bool],
     pending: &mut Vec<Pending>,
@@ -472,7 +482,8 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
     // Windows: where the code reads the TLS array (`gs:[58h]`), in both. A
     // `SECREL` (a displacement or an immediate) is taken as one only near
     // such a read: MSVC loads it a few instructions before or after.
-    let in_section = a.image.tls_in_section() && b.image.tls_in_section();
+    // (x86 reads its TLS array otherwise, `fs:[2Ch]`: not followed.)
+    let in_section = mode == Mode::Bits64 && a.image.tls_in_section() && b.image.tls_in_section();
     let tls_reads: Vec<usize> = if in_section {
         let theirs = tls_array_reads(&b.bytes[..len]);
         tls_array_reads(&a.bytes[..len])
@@ -510,8 +521,8 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
         }
         let (pa, pb) = (base_a + at as u64, base_b + at as u64);
         let (Ok(ia), Ok(ib)) = (
-            decode(&a.bytes[at..len], Mode::Bits64),
-            decode(&b.bytes[at..len], Mode::Bits64),
+            decode(&a.bytes[at..len], mode),
+            decode(&b.bytes[at..len], mode),
         ) else {
             at += 1;
             fs_loaded = None;
@@ -759,6 +770,52 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
                 });
                 if ma.scale == 4 {
                     jump_tables.push((from, to));
+                }
+            }
+        }
+        // x86's switch tables: `jmp [eax*4 + T]` (and `movzx eax, byte ptr
+        // [eax + T]`, an index into it), T the table's address in the
+        // procedure, the same distance into it in both. MSVC puts them
+        // after the procedure's code, so from the first one to the
+        // procedure's end the bytes are data: their addresses have base
+        // relocations, compared above.
+        if mode == Mode::Bits32 {
+            for (oa, ob) in ia.operands().iter().zip(ib.operands().iter()) {
+                if let (Operand::Memory(ma), Operand::Memory(mb)) = (oa, ob)
+                    && ma.displacement_size == 4
+                    && mb.displacement_size == 4
+                    && (ma.index.is_some() || ma.base.is_some())
+                    && (ma.base.is_none() || ma.index.is_none())
+                    && (mb.base, mb.index, mb.scale) == (ma.base, ma.index, ma.scale)
+                    && let (Some(ta), Some(tb)) = (
+                        u64::try_from(ma.displacement)
+                            .ok()
+                            .and_then(|d| d.checked_sub(a.image.image_base()))
+                            .and_then(|r| u32::try_from(r).ok()),
+                        u64::try_from(mb.displacement)
+                            .ok()
+                            .and_then(|d| d.checked_sub(b.image.image_base()))
+                            .and_then(|r| u32::try_from(r).ok()),
+                    )
+                    && let (Some(oa), Some(ob)) = (ta.checked_sub(a.rva), tb.checked_sub(b.rva))
+                    && oa == ob
+                    && (oa as usize) > at
+                    && (oa as usize) < len
+                    && a.image.in_code(ta)
+                    && b.image.in_code(tb)
+                {
+                    let from = oa as usize;
+                    let to = a
+                        .image
+                        .procedure_end(ta)
+                        .zip(b.image.procedure_end(tb))
+                        .filter(|&(ea, eb)| ea - a.rva == eb - b.rva)
+                        .map_or(len, |(ea, _)| ((ea - a.rva) as usize).min(len));
+                    tables = Some(match tables {
+                        Some((f, t)) if f <= from => (f, t.max(to)),
+                        Some((_, t)) => (from, t.max(to)),
+                        None => (from, to),
+                    });
                 }
             }
         }

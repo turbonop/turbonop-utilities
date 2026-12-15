@@ -594,6 +594,26 @@ impl<'data> FunctionModule<'data> {
                         .map_or(0, |&e| e - start);
                     spans.extend(unwind_spans(u, &bytes, &self.module, x64, length));
                 }
+                // x86: each frame data record's prolog (its unwinder takes
+                // the bytes after the record's start as the prolog's).
+                for (range, base) in &function.debug.frames {
+                    if let Some(d) = data_of(&self.module, range.section) {
+                        spans.extend(
+                            frame_spans(&d.bytes, range.start, range.end)
+                                .into_iter()
+                                .map(|(s, e)| (base + s, base + e)),
+                        );
+                    }
+                }
+                // (And each FPO record's: its prolog size at byte 14.)
+                for (range, start) in &function.debug.fpo {
+                    let prolog = data_of(&self.module, range.section)
+                        .and_then(|d| d.bytes.get(range.start as usize + 14))
+                        .map_or(0, |&b| u32::from(b));
+                    if prolog > 0 {
+                        spans.push((*start, start.saturating_add(prolog)));
+                    }
+                }
                 for (b, block) in function.blocks.iter().enumerate() {
                     let next = function.blocks.get(b + 1);
                     if block.fall_through == Some(function.end) && x64 {
@@ -908,6 +928,25 @@ fn unwind_spans(
         }
     }
     spans
+}
+
+/// x86: the prologs of the frame data records in `bytes[start..end]` (a
+/// frame data subsection's contents: its base, then 32 bytes a record),
+/// as offsets from the base (start, end).
+fn frame_spans(bytes: &[u8], start: u32, end: u32) -> Vec<(u32, u32)> {
+    let Some(records) = bytes.get(start as usize + 4..end as usize) else {
+        return Vec::new();
+    };
+    records
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .filter_map(|r| {
+            let at = u32::from_le_bytes([r[0], r[1], r[2], r[3]]);
+            let prolog = u32::from(u16::from_le_bytes([r[24], r[25]]));
+            (prolog > 0).then(|| (at, at.saturating_add(prolog)))
+        })
+        .collect()
 }
 
 /// Whether x64 `bytes` are an instruction the unwinder takes as part of an

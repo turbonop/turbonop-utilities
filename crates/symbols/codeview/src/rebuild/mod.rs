@@ -54,10 +54,12 @@
 #![allow(clippy::cast_possible_truncation)]
 
 mod debug_s;
+mod frames;
 mod lines;
 mod symbols;
 
 pub use debug_s::{FieldMove, MovedFunction, RebuiltSection, rebuild_debug_s, rebuild_symbols};
+pub use frames::{FramePart, FrameRange, rebuild_frames};
 pub use lines::{HIDDEN_LINE, rebuild_lines};
 pub use symbols::{
     FunctionContext, MAX_DEF_RANGE, RebuiltFunction, RebuiltRecord, Widening, function_end,

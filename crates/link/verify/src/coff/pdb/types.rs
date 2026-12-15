@@ -218,23 +218,10 @@ pub(crate) fn hash(
 }
 
 /// Whether a TPI record is a user-defined type (a class, structure, union,
-/// interface, or enum).
+/// interface, or enum), in either form (`LF_CLASS` or `LF_CLASS2`).
 fn is_udt(kind: u16) -> bool {
-    use turbonop_codeview::types::leaf::*;
-    // Their 19-series forms too, but LF_UNION2 (0x160A); 0x160C names no
-    // kind known here.
-    matches!(
-        kind,
-        LF_CLASS
-            | LF_STRUCTURE
-            | LF_UNION
-            | LF_ENUM
-            | LF_INTERFACE
-            | LF_CLASS2
-            | LF_STRUCTURE2
-            | LF_INTERFACE2
-            | 0x160C
-    )
+    use turbonop_codeview::types::leaf;
+    leaf::is_class(kind) || leaf::is_union(kind) || kind == leaf::LF_ENUM
 }
 
 /// Where a function type's attributes (`CV_funcattr_t`) are in its

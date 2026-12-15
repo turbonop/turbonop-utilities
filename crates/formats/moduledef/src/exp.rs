@@ -368,6 +368,11 @@ impl ExportFile<'_> {
     pub fn functions(&self) -> u32 {
         let order = symbol_order(self.exports);
         let (base, ords) = ordinals(self.exports, &order, self.reserved);
+        self.functions_of(base, &ords)
+    }
+
+    /// [`functions`](Self::functions), given the base and the ordinals.
+    fn functions_of(&self, base: u16, ords: &[u16]) -> u32 {
         ords.iter()
             .copied()
             .chain(self.reserved.and_then(|r| r.1))
@@ -382,7 +387,7 @@ impl ExportFile<'_> {
         let exports = self.exports;
         let order = symbol_order(exports);
         let (base, ords) = ordinals(exports, &order, self.reserved);
-        let functions = self.functions();
+        let functions = self.functions_of(base, &ords);
         let mut names: Vec<usize> = order
             .iter()
             .copied()

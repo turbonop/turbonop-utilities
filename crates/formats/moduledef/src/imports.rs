@@ -252,15 +252,9 @@ impl<'a> ImportLibrary<'a> {
         &self.dll[..dot.unwrap_or(self.dll.len())]
     }
 
-    /// The descriptor objects' symbols: `__IMPORT_DESCRIPTOR_<stem>`,
-    /// `__NULL_IMPORT_DESCRIPTOR`, and `\x7f<stem>_NULL_THUNK_DATA`.
+    /// The descriptor objects' symbols ([`crate::descriptors::symbols`]).
     pub fn descriptor_symbols(&self) -> [Vec<u8>; 3] {
-        let mut descriptor = b"__IMPORT_DESCRIPTOR_".to_vec();
-        descriptor.extend_from_slice(self.stem());
-        let mut thunk = b"\x7f".to_vec();
-        thunk.extend_from_slice(self.stem());
-        thunk.extend_from_slice(b"_NULL_THUNK_DATA");
-        [descriptor, b"__NULL_IMPORT_DESCRIPTOR".to_vec(), thunk]
+        crate::descriptors::symbols(self.stem())
     }
 
     /// The imports' places in the archive: sorted by symbol (after the

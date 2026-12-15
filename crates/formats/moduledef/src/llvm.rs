@@ -60,6 +60,7 @@ use turbonop_coff::{
 use turbonop_coff_object::import_object::{ImportNameType, ImportObject, ImportType};
 
 use crate::descriptors::{Descriptors, Stamp};
+use crate::exports::exported_by;
 use crate::library::Members;
 
 /// An export, as LLVM's `COFFShortExport`.
@@ -570,24 +571,6 @@ pub fn parse(text: &[u8], machine: Machine) -> Result<LlvmDefinition, LlvmParseE
     }
 }
 
-/// LLVM's `applyNameType`: what the loader looks up for a name type.
-fn apply_name_type(t: ImportNameType, name: &[u8]) -> &[u8] {
-    fn ltrim1(s: &[u8]) -> &[u8] {
-        match s.first() {
-            Some(b'?' | b'@' | b'_') => &s[1..],
-            _ => s,
-        }
-    }
-    match t {
-        ImportNameType::NoPrefix => ltrim1(name),
-        ImportNameType::Undecorate => {
-            let s = ltrim1(name);
-            &s[..s.iter().position(|&b| b == b'@').unwrap_or(s.len())]
-        }
-        _ => name,
-    }
-}
-
 /// Why `writeImportLibrary` fails: its message.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LlvmWriteError(pub String);
@@ -773,11 +756,11 @@ fn add_exports(
             export_name.clone_from(&e.export_as);
         } else if !e.import_name.is_empty() {
             if machine == Machine::I386
-                && apply_name_type(ImportNameType::Undecorate, &name) == &e.import_name[..]
+                && exported_by(&name, ImportNameType::Undecorate) == &e.import_name[..]
             {
                 t = ImportNameType::Undecorate;
             } else if machine == Machine::I386
-                && apply_name_type(ImportNameType::NoPrefix, &name) == &e.import_name[..]
+                && exported_by(&name, ImportNameType::NoPrefix) == &e.import_name[..]
             {
                 t = ImportNameType::NoPrefix;
             } else if ec_m {
@@ -817,7 +800,7 @@ fn add_exports(
                 export_name = plain;
             }
         }
-        regular.insert(apply_name_type(t, &name).to_vec(), name.clone());
+        regular.insert(exported_by(&name, t).to_vec(), name.clone());
         data.push(short_import(
             &name,
             e.ordinal,

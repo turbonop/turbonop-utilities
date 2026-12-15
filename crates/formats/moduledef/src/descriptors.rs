@@ -16,7 +16,7 @@ use turbonop_codeview::symbols::{LANGUAGE_LINK, cpu, kind};
 use turbonop_coff::raw::{FileHeader, SectionHeader};
 use turbonop_coff::relocation::{Types, amd64};
 use turbonop_coff::section_characteristics as characteristics;
-use turbonop_coff::{Machine, StorageClass};
+use turbonop_coff::{Machine, StorageClass, import_names};
 use turbonop_pe_image::imports::ImportDescriptor;
 
 use alloc::vec;
@@ -151,15 +151,9 @@ impl Descriptors<'_> {
         Types::of(self.object_machine()).map_or(amd64::ADDR32NB, Types::addr32nb)
     }
 
-    /// The symbols: `__IMPORT_DESCRIPTOR_<stem>`, `__NULL_IMPORT_DESCRIPTOR`,
-    /// and `\x7f<stem>_NULL_THUNK_DATA`.
+    /// The symbols ([`symbols`]).
     pub fn symbols(&self) -> [Vec<u8>; 3] {
-        let mut descriptor = b"__IMPORT_DESCRIPTOR_".to_vec();
-        descriptor.extend_from_slice(self.stem);
-        let mut thunk = b"\x7f".to_vec();
-        thunk.extend_from_slice(self.stem);
-        thunk.extend_from_slice(b"_NULL_THUNK_DATA");
-        [descriptor, b"__NULL_IMPORT_DESCRIPTOR".to_vec(), thunk]
+        symbols(self.stem)
     }
 
     /// `lib.exe`'s `.debug$S`: signature 2 (C11, which `lib.exe` still
@@ -386,6 +380,20 @@ impl Descriptors<'_> {
         set_stamp(&mut bytes, 4, stamp);
         bytes
     }
+}
+
+/// The descriptor objects' symbols for the DLL named `stem` (without its
+/// last extension): `__IMPORT_DESCRIPTOR_<stem>`, `__NULL_IMPORT_DESCRIPTOR`,
+/// and `\x7f<stem>_NULL_THUNK_DATA`.
+pub fn symbols(stem: &[u8]) -> [Vec<u8>; 3] {
+    let descriptor = [import_names::DESCRIPTOR_PREFIX, stem].concat();
+    let thunk = [
+        &[import_names::NULL_THUNK_FIRST][..],
+        stem,
+        import_names::NULL_THUNK_SUFFIX,
+    ]
+    .concat();
+    [descriptor, import_names::NULL_DESCRIPTOR.to_vec(), thunk]
 }
 
 /// A count of sections or symbols (a few) as a number.

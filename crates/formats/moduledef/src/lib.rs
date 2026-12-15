@@ -535,7 +535,7 @@ fn is_c_space(b: u8) -> bool {
 /// and digits. A value past `u64::MAX` is `u64::MAX`, whatever its sign; a
 /// negative one wraps. `None` without a digit.
 fn decimal_prefix(s: &[u8]) -> Option<(u64, usize)> {
-    let start = s.iter().position(|&b| !is_c_space(b)).unwrap_or(s.len());
+    let start = s.len() - trim_start_c_space(s).len();
     let (negative, sign) = match s.get(start) {
         Some(b'-') => (true, 1),
         Some(b'+') => (false, 1),
@@ -597,7 +597,7 @@ fn number(s: &[u8]) -> Option<u64> {
 /// bits (`-1` is `u64::MAX`).
 fn number_prefix(s: &[u8]) -> Option<(u64, usize)> {
     let whole = s.len();
-    let s = &s[s.iter().position(|&b| !is_c_space(b)).unwrap_or(s.len())..];
+    let s = trim_start_c_space(s);
     let (negative, s) = match s.split_first() {
         Some((b'-', rest)) => (true, rest),
         Some((b'+', rest)) => (false, rest),
@@ -973,11 +973,7 @@ fn sizes<'a>(word: &'a [u8], rest: &'a [u8], line: usize) -> Result<Sizes, Parse
     let (reserve, after) = match number_prefix(rest) {
         Some((value, used)) => (Some(value), &rest[used..]),
         None => {
-            let at = rest
-                .iter()
-                .position(|&b| !is_c_space(b))
-                .unwrap_or(rest.len());
-            let start = &rest[at..];
+            let start = trim_start_c_space(rest);
             if !start.starts_with(b",") {
                 return Err(error);
             }

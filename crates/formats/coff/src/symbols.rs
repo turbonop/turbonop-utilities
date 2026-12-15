@@ -59,6 +59,7 @@ impl<'data> StringTable<'data> {
         Some(&rest[..turbonop_core::find_nul(rest).unwrap_or(rest.len())])
     }
 
+    /// Whether the table holds no string (no more than its size field).
     pub fn is_empty(&self) -> bool {
         self.data.len() <= 4
     }
@@ -77,10 +78,14 @@ pub struct CoffSymbol<'data> {
     /// The name field: the name (padded with NULs), or four zero bytes and
     /// an offset into the string table.
     pub raw_name: &'data [u8],
+    /// `Value`: an offset in its section, a common symbol's size, or an
+    /// absolute value.
     pub value: u32,
     /// 1-based section number, or 0 (undefined), -1 (absolute), -2 (debug).
     pub section: i32,
+    /// `Type` ([`symbol_type`](crate::symbol_type)).
     pub kind: u16,
+    /// `StorageClass`: what kind of symbol it is.
     pub storage_class: StorageClass,
     /// The auxiliary records, each the size of a symbol record.
     auxiliary: &'data [u8],
@@ -91,9 +96,13 @@ pub struct CoffSymbol<'data> {
 /// A section definition's auxiliary record (`IMAGE_AUX_SYMBOL.Section`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SectionDefinition {
+    /// `Length`: the section's size.
     pub length: u32,
+    /// `NumberOfRelocations`.
     pub relocations: u16,
+    /// `NumberOfLinenumbers`.
     pub line_numbers: u16,
+    /// `CheckSum`: a COMDAT's checksum of its data.
     pub checksum: u32,
     /// For an associative COMDAT, the 1-based number of the section it is
     /// associated with (its high 16 bits from `HighNumber` in `/bigobj`).
@@ -191,6 +200,7 @@ impl<'data> SymbolTable<'data> {
         self.data.len() / self.record_size.max(1)
     }
 
+    /// Whether the table has no records.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -201,6 +211,7 @@ impl<'data> SymbolTable<'data> {
         self.record_size
     }
 
+    /// The string table after the records.
     #[inline]
     pub fn strings(&self) -> StringTable<'data> {
         self.strings

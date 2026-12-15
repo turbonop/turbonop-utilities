@@ -43,6 +43,7 @@ use alloc::vec::Vec;
 use crate::{Error, Memory, Result};
 
 pub use turbonop_pe_image::fpo::Fpo;
+use turbonop_pe_image::fpo::frame_type;
 
 // (`CONTEXT` offsets: Edi 0x9C, Esi 0xA0, Ebx 0xA4, Edx 0xA8, Ecx 0xAC,
 // Eax 0xB0, Ebp 0xB4, Eip 0xB8, Esp 0xC4.)
@@ -489,7 +490,7 @@ pub fn unwind(
                 params,
             })
         }
-        Some(Record::Fpo(f)) if f.frame == 0 => {
+        Some(Record::Fpo(f)) if f.frame == frame_type::FPO => {
             let at = sizes(
                 context,
                 env,
@@ -503,7 +504,9 @@ pub fn unwind(
                 params,
             })
         }
-        Some(Record::Fpo(f)) if f.frame != 3 => Err(Error::Unsupported { rva: f.start }),
+        Some(Record::Fpo(f)) if f.frame != frame_type::NONFPO => {
+            Err(Error::Unsupported { rva: f.start })
+        }
         _ => {
             let at = frame_pointer(context, env)?;
             Ok(Frame {

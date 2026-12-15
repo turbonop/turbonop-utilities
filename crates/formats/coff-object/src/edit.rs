@@ -339,7 +339,13 @@ impl<'data> Object<'data> {
             .collect();
         self.retain(
             |id, _| !removed[id.index()],
-            |_, s| !s.section.id().is_some_and(|id| removed[id.index()]),
+            // (A symbol in a section that doesn't exist stays, and the
+            // edit is refused.)
+            |_, s| {
+                !s.section
+                    .id()
+                    .is_some_and(|id| removed.get(id.index()).copied().unwrap_or(false))
+            },
         )
     }
 

@@ -75,7 +75,7 @@ impl core::fmt::Display for Error {
 }
 
 /// The kind used in errors about the framing of subsections.
-const FRAMING: u32 = u32::MAX;
+pub(crate) const FRAMING: u32 = u32::MAX;
 
 /// One subsection: its kind and its contents (without the padding after
 /// them).
@@ -88,7 +88,7 @@ pub struct Subsection<'a> {
 }
 
 /// How many zeros pad contents of `len` bytes to 4.
-fn padding(len: usize) -> usize {
+pub(crate) fn padding(len: usize) -> usize {
     len.wrapping_neg() & 3
 }
 

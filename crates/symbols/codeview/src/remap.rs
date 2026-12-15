@@ -262,11 +262,7 @@ pub fn type_records(stream: &[u8]) -> impl Iterator<Item = Result<(usize, TypeRe
             return None;
         }
         let start = at;
-        let Some(len) = stream
-            .get(at..at + 2)
-            .map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])))
-            .filter(|&l| l >= 2)
-        else {
+        let Some(len) = record_len(stream, at) else {
             at = stream.len();
             return Some(Err(start));
         };
@@ -290,11 +286,7 @@ pub fn type_stream(stream: &mut [u8], remap: &mut impl Remap) -> Result<(), Erro
     let mut scratch = Vec::new();
     let mut at = 0;
     while at < stream.len() {
-        let len = stream
-            .get(at..at + 2)
-            .map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])))
-            .filter(|&l| l >= 2)
-            .ok_or(Error::Truncated { at })?;
+        let len = record_len(stream, at).ok_or(Error::Truncated { at })?;
         let end = at + 2 + len;
         let record = stream.get_mut(at + 2..end).ok_or(Error::Truncated { at })?;
         let kind = u16::from_le_bytes([record[0], record[1]]);
@@ -331,10 +323,29 @@ pub fn debug_t(section: &mut [u8], remap: &mut impl Remap) -> Result<(), Error> 
     type_stream(&mut section[4..], remap).map_err(|e| shift(e, 4))
 }
 
+/// Whether a `.debug$S` holds symbol records directly: its signature is
+/// C7's or C11's.
+fn has_symbols_signature(section: &[u8]) -> bool {
+    section.get(..4).is_some_and(|s| {
+        [c13::CV_SIGNATURE_C7, c13::CV_SIGNATURE_C11]
+            .iter()
+            .any(|o| o.to_le_bytes()[..] == *s)
+    })
+}
+
+/// The length field of the record at `at` in `records` (its kind's and
+/// body's bytes), if it is there and holds at least the kind.
+fn record_len(records: &[u8], at: usize) -> Option<usize> {
+    records
+        .get(at..at + 2)
+        .map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])))
+        .filter(|&l| l >= 2)
+}
+
 fn check_signature(section: &[u8]) -> Result<(), Error> {
     if section.get(..4) != Some(&CV_SIGNATURE_C13.to_le_bytes()[..]) {
         return Err(Error::C13(c13::Error::Malformed {
-            kind: u32::MAX,
+            kind: c13::FRAMING,
             at: 0,
         }));
     }
@@ -373,7 +384,7 @@ pub fn subsections(c13: &mut [u8], remap: &mut impl Remap) -> Result<(), Error> 
             }
             _ => {}
         }
-        at = end + (len.wrapping_neg() & 3);
+        at = end + c13::padding(len);
     }
     Ok(())
 }
@@ -382,11 +393,7 @@ pub fn subsections(c13: &mut [u8], remap: &mut impl Remap) -> Result<(), Error> 
 fn symbols(data: &mut [u8], fields: &mut Vec<Field>, remap: &mut impl Remap) -> Result<(), Error> {
     let mut at = 0;
     while at < data.len() {
-        let len = data
-            .get(at..at + 2)
-            .map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])))
-            .filter(|&l| l >= 2)
-            .ok_or(Error::Truncated { at })?;
+        let len = record_len(data, at).ok_or(Error::Truncated { at })?;
         let end = at + 2 + len;
         let record = data.get_mut(at + 2..end).ok_or(Error::Truncated { at })?;
         let kind = u16::from_le_bytes([record[0], record[1]]);
@@ -404,10 +411,7 @@ fn symbols(data: &mut [u8], fields: &mut Vec<Field>, remap: &mut impl Remap) -> 
 /// Renumbers a `.debug$S` section (its signature first): C13 subsections,
 /// or the symbol records of a C7 or C11 one.
 pub fn debug_s(section: &mut [u8], remap: &mut impl Remap) -> Result<(), Error> {
-    let old = [c13::CV_SIGNATURE_C7, c13::CV_SIGNATURE_C11].map(u32::to_le_bytes);
-    if let Some(s) = section.get(..4)
-        && old.iter().any(|o| o[..] == *s)
-    {
+    if has_symbols_signature(section) {
         return symbols(&mut section[4..], &mut Vec::new(), remap).map_err(|e| shift(e, 4));
     }
     check_signature(section)?;
@@ -427,10 +431,7 @@ pub fn debug_s_indices(section: &[u8], mut visit: impl FnMut(u32, bool)) -> Resu
         }
         _ => {}
     };
-    let old = [c13::CV_SIGNATURE_C7, c13::CV_SIGNATURE_C11].map(u32::to_le_bytes);
-    if let Some(s) = section.get(..4)
-        && old.iter().any(|o| o[..] == *s)
-    {
+    if has_symbols_signature(section) {
         let data = &section[4..];
         return Ok(c13::fields(kind::DEBUG_S_SYMBOLS, data, |f| {
             index(data, f);
@@ -464,7 +465,7 @@ pub fn debug_s_indices(section: &[u8], mut visit: impl FnMut(u32, bool)) -> Resu
             }
             _ => {}
         }
-        at = end + (len.wrapping_neg() & 3);
+        at = end + c13::padding(len);
     }
     Ok(())
 }

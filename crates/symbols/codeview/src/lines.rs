@@ -2,6 +2,7 @@
 //! checksums. A PDB's module streams hold them after the symbols; a COFF
 //! object holds them in `.debug$S` after the `CV_SIGNATURE_C13` signature.
 
+use crate::c13::{CV_INLINEE_SOURCE_LINE_SIGNATURE, CV_INLINEE_SOURCE_LINE_SIGNATURE_EX};
 use turbonop_core::{Reader, Result, U16Le, U32Le, pod};
 
 /// Subsection kinds (`DEBUG_S_SUBSECTION_TYPE`).
@@ -158,11 +159,6 @@ pub struct InlineeLine {
     pub line: u32,
 }
 
-/// `DEBUG_S_INLINEELINES`'s signatures: entries without extra files, and
-/// with (`CV_INLINEE_SOURCE_LINE_SIGNATURE`, `..._EX`).
-const INLINEE_SOURCE_LINE_SIGNATURE: u32 = 0;
-const INLINEE_SOURCE_LINE_SIGNATURE_EX: u32 = 1;
-
 /// The entries of a `DEBUG_S_INLINEELINES` subsection's contents, to the
 /// first that doesn't read (an unknown signature: none).
 pub fn inlinee_lines(body: &[u8]) -> impl Iterator<Item = InlineeLine> + '_ {
@@ -170,8 +166,8 @@ pub fn inlinee_lines(body: &[u8]) -> impl Iterator<Item = InlineeLine> + '_ {
     let signature = r.u32_le().ok();
     std::iter::from_fn(move || {
         let ex = match signature? {
-            INLINEE_SOURCE_LINE_SIGNATURE => false,
-            INLINEE_SOURCE_LINE_SIGNATURE_EX => true,
+            CV_INLINEE_SOURCE_LINE_SIGNATURE => false,
+            CV_INLINEE_SOURCE_LINE_SIGNATURE_EX => true,
             _ => return None,
         };
         let inlinee = r.u32_le().ok()?;

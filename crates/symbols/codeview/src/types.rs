@@ -164,6 +164,17 @@ pub mod field_attr {
     pub const CV_MTINTRO: u16 = 0x04;
     pub const CV_MTPUREVIRT: u16 = 0x05;
     pub const CV_MTPUREINTRO: u16 = 0x06;
+
+    /// Whether a method's attributes' property (`mprop`) introduces a
+    /// virtual function (`CV_MTintro`, `CV_MTpureintro`): then its record
+    /// holds its offset in the vtable.
+    #[inline]
+    pub fn introduces_virtual(attributes: u16) -> bool {
+        matches!(
+            (attributes >> MPROP_SHIFT) & MPROP_MASK,
+            CV_MTINTRO | CV_MTPUREINTRO
+        )
+    }
 }
 
 /// Leaf kinds.
@@ -427,10 +438,6 @@ impl Udt<'_> {
     }
 }
 
-fn ti(r: &mut Reader<'_>) -> Result<TypeIndex> {
-    r.u32_le().map(TypeIndex)
-}
-
 /// The PDB an `LF_TYPESERVER2` record names (a `/Zi` object's
 /// `.debug$T`): its GUID, its age, and its path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -489,38 +496,38 @@ impl<'a> TypeRecord<'a> {
             leaf::LF_CLASS | leaf::LF_STRUCTURE | leaf::LF_INTERFACE => {
                 u.count = r.u16_le().ok()?;
                 u.properties = r.u16_le().ok()?;
-                u.field_list = ti(&mut r).ok()?;
-                u.derived = ti(&mut r).ok()?;
-                u.vshape = ti(&mut r).ok()?;
+                u.field_list = read_type_index(&mut r).ok()?;
+                u.derived = read_type_index(&mut r).ok()?;
+                u.vshape = read_type_index(&mut r).ok()?;
                 u.size = read_numeric(&mut r).ok()?.as_u64();
             }
             leaf::LF_UNION => {
                 u.count = r.u16_le().ok()?;
                 u.properties = r.u16_le().ok()?;
-                u.field_list = ti(&mut r).ok()?;
+                u.field_list = read_type_index(&mut r).ok()?;
                 u.size = read_numeric(&mut r).ok()?.as_u64();
             }
             // The 32-bit property field's flags that matter here are all
             // in its low 16 bits.
             leaf::LF_CLASS2 | leaf::LF_STRUCTURE2 | leaf::LF_INTERFACE2 => {
                 u.properties = r.u32_le().ok()? as u16;
-                u.field_list = ti(&mut r).ok()?;
-                u.derived = ti(&mut r).ok()?;
-                u.vshape = ti(&mut r).ok()?;
+                u.field_list = read_type_index(&mut r).ok()?;
+                u.derived = read_type_index(&mut r).ok()?;
+                u.vshape = read_type_index(&mut r).ok()?;
                 u.count = r.u16_le().ok()?;
                 u.size = read_numeric(&mut r).ok()?.as_u64();
             }
             leaf::LF_UNION2 => {
                 u.properties = r.u32_le().ok()? as u16;
-                u.field_list = ti(&mut r).ok()?;
+                u.field_list = read_type_index(&mut r).ok()?;
                 u.count = r.u16_le().ok()?;
                 u.size = read_numeric(&mut r).ok()?.as_u64();
             }
             leaf::LF_ENUM => {
                 u.count = r.u16_le().ok()?;
                 u.properties = r.u16_le().ok()?;
-                u.underlying = ti(&mut r).ok()?;
-                u.field_list = ti(&mut r).ok()?;
+                u.underlying = read_type_index(&mut r).ok()?;
+                u.field_list = read_type_index(&mut r).ok()?;
             }
             _ => return None,
         }
@@ -565,9 +572,11 @@ impl<'a> TypeRecord<'a> {
             return out;
         }
         let mut r = self.reader();
-        while let (Ok(attributes), Ok(_pad), Ok(ty)) = (r.u16_le(), r.u16_le(), ti(&mut r)) {
+        while let (Ok(attributes), Ok(_pad), Ok(ty)) =
+            (r.u16_le(), r.u16_le(), read_type_index(&mut r))
+        {
             out.push((attributes, ty));
-            if introduces_vtable_slot(attributes) && r.u32_le().is_err() {
+            if field_attr::introduces_virtual(attributes) && r.u32_le().is_err() {
                 break;
             }
         }
@@ -649,16 +658,6 @@ pub struct FieldIter<'a> {
     r: Reader<'a>,
 }
 
-/// Whether a method's property (`mprop`) gives it a vtable offset: it
-/// introduces a virtual function.
-fn introduces_vtable_slot(attributes: u16) -> bool {
-    use field_attr::*;
-    matches!(
-        (attributes >> MPROP_SHIFT) & MPROP_MASK,
-        CV_MTINTRO | CV_MTPUREINTRO
-    )
-}
-
 impl<'a> Iterator for FieldIter<'a> {
     type Item = Field<'a>;
 
@@ -677,7 +676,7 @@ impl<'a> Iterator for FieldIter<'a> {
         let field = match kind {
             leaf::LF_BCLASS | leaf::LF_BINTERFACE => {
                 let attributes = r.u16_le().ok()?;
-                let ty = ti(r).ok()?;
+                let ty = read_type_index(r).ok()?;
                 let offset = read_numeric(r).ok()?.as_u64();
                 Field::BaseClass {
                     attributes,
@@ -687,8 +686,8 @@ impl<'a> Iterator for FieldIter<'a> {
             }
             leaf::LF_VBCLASS | leaf::LF_IVBCLASS => {
                 let attributes = r.u16_le().ok()?;
-                let ty = ti(r).ok()?;
-                let vbptr = ti(r).ok()?;
+                let ty = read_type_index(r).ok()?;
+                let vbptr = read_type_index(r).ok()?;
                 let vbptr_offset = read_numeric(r).ok()?.as_u64();
                 let vbtable_index = read_numeric(r).ok()?.as_u64();
                 Field::VirtualBaseClass {
@@ -702,7 +701,7 @@ impl<'a> Iterator for FieldIter<'a> {
             }
             leaf::LF_MEMBER => {
                 let attributes = r.u16_le().ok()?;
-                let ty = ti(r).ok()?;
+                let ty = read_type_index(r).ok()?;
                 let offset = read_numeric(r).ok()?.as_u64();
                 Field::Member {
                     attributes,
@@ -713,7 +712,7 @@ impl<'a> Iterator for FieldIter<'a> {
             }
             leaf::LF_STMEMBER => {
                 let attributes = r.u16_le().ok()?;
-                let ty = ti(r).ok()?;
+                let ty = read_type_index(r).ok()?;
                 Field::StaticMember {
                     attributes,
                     ty,
@@ -722,7 +721,7 @@ impl<'a> Iterator for FieldIter<'a> {
             }
             leaf::LF_METHOD => {
                 let count = r.u16_le().ok()?;
-                let method_list = ti(r).ok()?;
+                let method_list = read_type_index(r).ok()?;
                 Field::Method {
                     count,
                     method_list,
@@ -731,8 +730,8 @@ impl<'a> Iterator for FieldIter<'a> {
             }
             leaf::LF_ONEMETHOD => {
                 let attributes = r.u16_le().ok()?;
-                let ty = ti(r).ok()?;
-                let vtable_offset = if introduces_vtable_slot(attributes) {
+                let ty = read_type_index(r).ok()?;
+                let vtable_offset = if field_attr::introduces_virtual(attributes) {
                     Some(r.u32_le().ok()?)
                 } else {
                     None
@@ -746,7 +745,7 @@ impl<'a> Iterator for FieldIter<'a> {
             }
             leaf::LF_NESTTYPE => {
                 let _pad0 = r.u16_le().ok()?;
-                let ty = ti(r).ok()?;
+                let ty = read_type_index(r).ok()?;
                 Field::NestedType {
                     ty,
                     name: r.cstr().ok()?,
@@ -763,11 +762,15 @@ impl<'a> Iterator for FieldIter<'a> {
             }
             leaf::LF_VFUNCTAB => {
                 let _pad0 = r.u16_le().ok()?;
-                Field::VFuncTab { ty: ti(r).ok()? }
+                Field::VFuncTab {
+                    ty: read_type_index(r).ok()?,
+                }
             }
             leaf::LF_INDEX => {
                 let _pad0 = r.u16_le().ok()?;
-                Field::Index { ty: ti(r).ok()? }
+                Field::Index {
+                    ty: read_type_index(r).ok()?,
+                }
             }
             _ => {
                 // Unknown field kinds have unknown sizes: stop.
@@ -883,7 +886,7 @@ impl TypeFormatter<'_> {
                 }
             }
             leaf::LF_MODIFIER => {
-                let (Ok(base), Ok(mods)) = (ti_read(&mut r), r.u16_le()) else {
+                let (Ok(base), Ok(mods)) = (read_type_index(&mut r), r.u16_le()) else {
                     return;
                 };
                 if mods & modifier::MOD_CONST != 0 {
@@ -898,7 +901,7 @@ impl TypeFormatter<'_> {
                 self.write(base, out, depth + 1);
             }
             leaf::LF_POINTER => {
-                let (Ok(base), Ok(attrs)) = (ti_read(&mut r), r.u32_le()) else {
+                let (Ok(base), Ok(attrs)) = (read_type_index(&mut r), r.u32_le()) else {
                     return;
                 };
                 self.write(base, out, depth + 1);
@@ -917,9 +920,11 @@ impl TypeFormatter<'_> {
                 }
             }
             leaf::LF_ARRAY => {
-                let (Ok(elem), Ok(_index), Ok(size)) =
-                    (ti_read(&mut r), ti_read(&mut r), read_numeric(&mut r))
-                else {
+                let (Ok(elem), Ok(_index), Ok(size)) = (
+                    read_type_index(&mut r),
+                    read_type_index(&mut r),
+                    read_numeric(&mut r),
+                ) else {
                     return;
                 };
                 self.write(elem, out, depth + 1);
@@ -930,9 +935,13 @@ impl TypeFormatter<'_> {
                 }
             }
             leaf::LF_PROCEDURE => {
-                let (Ok(ret), Ok(_cc), Ok(_attrs), Ok(_count), Ok(args)) =
-                    (ti_read(&mut r), r.u8(), r.u8(), r.u16_le(), ti_read(&mut r))
-                else {
+                let (Ok(ret), Ok(_cc), Ok(_attrs), Ok(_count), Ok(args)) = (
+                    read_type_index(&mut r),
+                    r.u8(),
+                    r.u8(),
+                    r.u16_le(),
+                    read_type_index(&mut r),
+                ) else {
                     return;
                 };
                 self.write(ret, out, depth + 1);
@@ -942,13 +951,13 @@ impl TypeFormatter<'_> {
             }
             leaf::LF_MFUNCTION => {
                 let (Ok(ret), Ok(class), Ok(_this), Ok(_cc), Ok(_attrs), Ok(_count), Ok(args)) = (
-                    ti_read(&mut r),
-                    ti_read(&mut r),
-                    ti_read(&mut r),
+                    read_type_index(&mut r),
+                    read_type_index(&mut r),
+                    read_type_index(&mut r),
                     r.u8(),
                     r.u8(),
                     r.u16_le(),
-                    ti_read(&mut r),
+                    read_type_index(&mut r),
                 ) else {
                     return;
                 };
@@ -960,7 +969,7 @@ impl TypeFormatter<'_> {
                 out.push(')');
             }
             leaf::LF_BITFIELD => {
-                let (Ok(base), Ok(len), Ok(pos)) = (ti_read(&mut r), r.u8(), r.u8()) else {
+                let (Ok(base), Ok(len), Ok(pos)) = (read_type_index(&mut r), r.u8(), r.u8()) else {
                     return;
                 };
                 self.write(base, out, depth + 1);
@@ -978,7 +987,9 @@ impl TypeFormatter<'_> {
         let mut r = Reader::new(rec.data);
         let Ok(count) = r.u32_le() else { return };
         for i in 0..count {
-            let Ok(a) = ti_read(&mut r) else { return };
+            let Ok(a) = read_type_index(&mut r) else {
+                return;
+            };
             if i > 0 {
                 out.push_str(", ");
             }
@@ -1034,9 +1045,9 @@ impl TypeFormatter<'_> {
         match rec.kind {
             k if leaf::is_class(k) || leaf::is_union(k) => rec.udt().map(|u| Step::Size(u.size)),
             leaf::LF_ENUM => Some(Step::Follow(rec.udt()?.underlying)),
-            leaf::LF_MODIFIER => Some(Step::Follow(ti_read(&mut r).ok()?)),
+            leaf::LF_MODIFIER => Some(Step::Follow(read_type_index(&mut r).ok()?)),
             leaf::LF_POINTER => {
-                let _ = ti_read(&mut r).ok()?;
+                let _ = read_type_index(&mut r).ok()?;
                 let attrs = r.u32_le().ok()?;
                 Some(Step::Size(u64::from(
                     (attrs >> pointer::SIZE_SHIFT) & pointer::SIZE_MASK,
@@ -1044,7 +1055,8 @@ impl TypeFormatter<'_> {
             }
             leaf::LF_ARRAY => {
                 // lfArray: elemtype, idxtype, then the size.
-                let (_elem, _index) = (ti_read(&mut r).ok()?, ti_read(&mut r).ok()?);
+                let (_elem, _index) =
+                    (read_type_index(&mut r).ok()?, read_type_index(&mut r).ok()?);
                 Some(Step::Size(read_numeric(&mut r).ok()?.as_u64()))
             }
             _ => None,
@@ -1065,7 +1077,8 @@ enum Step {
     Follow(TypeIndex),
 }
 
-fn ti_read(r: &mut Reader<'_>) -> Result<TypeIndex> {
+/// Reads a type index (4 bytes).
+fn read_type_index(r: &mut Reader<'_>) -> Result<TypeIndex> {
     r.u32_le().map(TypeIndex)
 }
 

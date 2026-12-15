@@ -11,6 +11,7 @@
 //! them into its TPI and IPI streams), so each field is also marked with
 //! which of the two it names ([`Ref::id`]).
 
+use crate::types::field_attr::introduces_virtual;
 use crate::types::{leaf, read_numeric};
 use turbonop_core::Reader;
 
@@ -47,14 +48,6 @@ impl core::fmt::Display for RefError {
             RefError::Legacy(k) => write!(f, "16-bit type record kind {k:#06x}"),
         }
     }
-}
-
-/// The method properties that carry a virtual-base offset
-/// (`CV_MTintro`, `CV_MTpureintro`).
-fn introduces_virtual(attributes: u16) -> bool {
-    use crate::types::field_attr::{CV_MTINTRO, CV_MTPUREINTRO, MPROP_MASK, MPROP_SHIFT};
-    let mprop = (attributes >> MPROP_SHIFT) & MPROP_MASK;
-    mprop == CV_MTINTRO || mprop == CV_MTPUREINTRO
 }
 
 struct Out<'v> {

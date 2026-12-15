@@ -4,6 +4,10 @@
 //! and `.eh_frame_hdr`.
 
 use std::collections::BTreeMap;
+use turbonop_dwarf::cfi::{
+    PE_ABSPTR, PE_APPLICATION_MASK, PE_FORMAT_MASK, PE_OMIT, PE_PCREL, PE_SDATA2, PE_SDATA4,
+    PE_SDATA8, PE_SLEB128, PE_UDATA2, PE_UDATA4, PE_UDATA8, PE_ULEB128,
+};
 
 use turbonop_dwarf::cfi::{Cfi, CfiKind, Entry};
 use turbonop_elf::{
@@ -469,26 +473,26 @@ pub(crate) fn unwind(a: &Program<'_>, b: &Program<'_>, rep: &mut Report) {
 /// lies at `base`): its value, `None` for `DW_EH_PE_omit` or what can't be
 /// read. Relative encodings other than `pcrel` are read as their offsets.
 fn encoded(data: &[u8], at: &mut usize, enc: u8, base: u64, word: u8) -> Option<u64> {
-    if enc == 0xFF {
+    if enc == PE_OMIT {
         return None;
     }
     let start = *at;
     let mut r = turbonop_dwarf::Reader::new(data, start, turbonop_core::Endian::Little);
-    let v = match enc & 0x0F {
-        0x00 => r.uint(usize::from(word))?,
-        0x01 => r.uleb()?,
-        0x02 => r.uint(2)?,
-        0x03 => r.uint(4)?,
-        0x04 => r.uint(8)?,
-        0x09 => r.sleb()? as u64,
-        0x0A => (((r.uint(2)? << 48) as i64) >> 48) as u64,
-        0x0B => (((r.uint(4)? << 32) as i64) >> 32) as u64,
-        0x0C => r.uint(8)?,
+    let v = match enc & PE_FORMAT_MASK {
+        PE_ABSPTR => r.uint(usize::from(word))?,
+        PE_ULEB128 => r.uleb()?,
+        PE_UDATA2 => r.uint(2)?,
+        PE_UDATA4 => r.uint(4)?,
+        PE_UDATA8 => r.uint(8)?,
+        PE_SLEB128 => r.sleb()? as u64,
+        PE_SDATA2 => (((r.uint(2)? << 48) as i64) >> 48) as u64,
+        PE_SDATA4 => (((r.uint(4)? << 32) as i64) >> 32) as u64,
+        PE_SDATA8 => r.uint(8)?,
         _ => return None,
     };
     *at = r.pos;
-    Some(if enc & 0x70 == 0x10 {
-        v.wrapping_add(base + start as u64)
+    Some(if enc & PE_APPLICATION_MASK == PE_PCREL {
+        v.wrapping_add(base.wrapping_add(start as u64))
     } else {
         v
     })
@@ -527,7 +531,7 @@ fn lsda_text_in(
     let lp_enc = get(&mut at)?;
     let lpstart = encoded(data, &mut at, lp_enc, base, word).unwrap_or(func);
     let tt_enc = get(&mut at)?;
-    let tt_end = if tt_enc == 0xFF {
+    let tt_end = if tt_enc == PE_OMIT {
         None
     } else {
         let off = uleb(&mut at)?;
@@ -584,11 +588,11 @@ fn lsda_text_in(
         let _ = write!(out, " [{}]", chain.trim());
     }
     if let Some(end) = tt_end {
-        let size = match tt_enc & 0x0F {
-            0x00 => usize::from(word),
-            0x02 | 0x0A => 2,
-            0x03 | 0x0B => 4,
-            0x04 | 0x0C => 8,
+        let size = match tt_enc & PE_FORMAT_MASK {
+            PE_ABSPTR => usize::from(word),
+            PE_UDATA2 | PE_SDATA2 => 2,
+            PE_UDATA4 | PE_SDATA4 => 4,
+            PE_UDATA8 | PE_SDATA8 => 8,
             _ => return Some(out),
         };
         out.push_str(" types");

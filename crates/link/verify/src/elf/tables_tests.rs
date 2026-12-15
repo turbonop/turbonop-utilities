@@ -30,24 +30,19 @@ fn sleb(mut v: i64) -> Vec<u8> {
     }
 }
 
-/// `DW_EH_PE_omit`, `DW_EH_PE_udata4`, and `DW_EH_PE_udata8`.
-const OMIT: u8 = 0xFF;
-const UDATA4: u8 = 0x03;
-const UDATA8: u8 = 0x04;
-
 /// An LSDA: no landing-pad base, a type table `types` bytes after its
 /// offset (if any), and one call site of `action`, then `actions` (the
 /// action table) and `rest`.
 fn lsda(types: Option<u64>, action: u64, actions: &[u8], rest: &[u8]) -> Vec<u8> {
-    let mut v = vec![OMIT];
+    let mut v = vec![PE_OMIT];
     match types {
         Some(t) => {
-            v.push(UDATA4);
+            v.push(PE_UDATA4);
             v.extend(uleb(t));
         }
-        None => v.push(OMIT),
+        None => v.push(PE_OMIT),
     }
-    v.push(UDATA4);
+    v.push(PE_UDATA4);
     let mut site = Vec::new();
     for x in [0u32, 4, 0] {
         site.extend(x.to_le_bytes());
@@ -89,8 +84,8 @@ fn crafted_lsdas_are_read_without_overflow() {
     let end = 1 + 1 + 13 + chain.len() as u64 + 4;
     assert_eq!(text(&lsda(Some(end), 1, &chain, &types), 0), None);
     // A landing-pad base far from the function.
-    let mut v = vec![UDATA8];
+    let mut v = vec![PE_UDATA8];
     v.extend((1u64 << 63).to_le_bytes());
-    v.extend([OMIT, UDATA4, 0]);
+    v.extend([PE_OMIT, PE_UDATA4, 0]);
     assert!(text(&v, 1).is_some());
 }

@@ -319,17 +319,12 @@ pub(crate) fn initializers(a: &Program<'_>, b: &Program<'_>, rep: &mut Report) {
             return Vec::new();
         };
         let w = p.word();
-        let mut out = Vec::new();
-        let mut at = s.addr;
-        while at + u64::from(w) <= s.addr + s.size {
-            let rel = p.dynrel_in(at, u64::from(w)).first();
-            out.push(match rel {
+        p.words(s)
+            .map(|at| match p.dynrel_in(at, u64::from(w)).first() {
                 Some(r) => p.target(r),
                 None => p.render(p.read_word(at, w).unwrap_or(0)),
-            });
-            at += u64::from(w);
-        }
-        out
+            })
+            .collect()
     };
     for name in [
         &b".preinit_array"[..],

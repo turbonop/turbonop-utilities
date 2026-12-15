@@ -250,3 +250,18 @@ fn a_got_not_allocated_near_2_to_the_64_is_read_without_overflow() {
     a[flags..flags + 8].fill(0);
     compare(&a, &a).unwrap();
 }
+
+#[test]
+fn an_init_array_not_allocated_near_2_to_the_64_is_read_without_overflow() {
+    let mut a = program(false, 0xC3);
+    // `.data` renamed `.init_array` (over `.data` and `.symtab`'s names
+    // in .shstrtab: the symbols are then not read), not allocated, at the
+    // top of the address space.
+    let at = a.windows(12).position(|w| w == b".data\0.symta").unwrap();
+    a[at..at + 12].copy_from_slice(b".init_array\0");
+    let mut a = with_section_address(a, 2, u64::MAX - 1);
+    let shoff = u64::from_le_bytes(a[0x28..0x30].try_into().unwrap()) as usize;
+    let flags = shoff + 64 * 2 + 8;
+    a[flags..flags + 8].fill(0);
+    compare(&a, &a).unwrap();
+}

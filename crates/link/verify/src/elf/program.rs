@@ -484,6 +484,17 @@ impl<'a> Program<'a> {
         }
     }
 
+    /// The address of each whole word (of the program's size) of section
+    /// `s`, in order.
+    pub fn words(&self, s: &Section<'_>) -> impl Iterator<Item = u64> {
+        let w = u64::from(self.word());
+        // (Saturated: a section that isn't allocated may claim any
+        // address.)
+        let end = s.addr.saturating_add(s.size);
+        std::iter::successors(Some(s.addr), move |&at| at.checked_add(w))
+            .take_while(move |&at| at.checked_add(w).is_some_and(|next| next <= end))
+    }
+
     /// The labels of PLT entries and GOT slots.
     fn label_linker_tables(&mut self) {
         let mut add = Vec::new();
@@ -505,19 +516,13 @@ impl<'a> Program<'a> {
             if !(s.name == b".got" || s.name == b".got.plt") || s.kind == SectionType::NOBITS {
                 continue;
             }
-            let w = u64::from(self.word());
-            let mut at = s.addr;
-            // (Saturated: a section that isn't allocated may claim any
-            // address.)
-            let end = s.addr.saturating_add(s.size);
-            while at.checked_add(w).is_some_and(|next| next <= end) {
+            for at in self.words(s) {
                 if let std::collections::btree_map::Entry::Vacant(e) = got.entry(at) {
                     let v = self.read_word(at, self.word()).unwrap_or(0);
                     let mut n = b"got:=".to_vec();
                     n.extend_from_slice(self.render(v).as_bytes());
                     e.insert(n.into());
                 }
-                at += w;
             }
         }
         for (&addr, name) in &got {

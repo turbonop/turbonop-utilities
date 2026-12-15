@@ -491,6 +491,23 @@ fn sizes() {
     ] {
         assert_eq!(heap(t), sz(Some(want), None), "{t:?}");
     }
+    // White space before each number; what follows the commit ignored
+    // (measured).
+    for (t, want) in [
+        ("HEAPSIZE 5,3x\n", sz(Some(5), Some(3))),
+        ("HEAPSIZE 5, 3\n", sz(Some(5), Some(3))),
+        ("HEAPSIZE 5,\x0B3\n", sz(Some(5), Some(3))),
+        ("HEAPSIZE 5,3 ,4\n", sz(Some(5), Some(3))),
+        ("HEAPSIZE 5,3x,4\n", sz(Some(5), Some(3))),
+        ("HEAPSIZE ,5x\n", sz(None, Some(5))),
+        ("HEAPSIZE , 5\n", sz(None, Some(5))),
+        ("HEAPSIZE ,\x0B5\n", sz(None, Some(5))),
+        ("HEAPSIZE \x0B,5\n", sz(None, Some(5))),
+        ("HEAPSIZE ,3 ,4\n", sz(None, Some(3))),
+        ("HEAPSIZE 5\x0B6\n", sz(Some(5), None)),
+    ] {
+        assert_eq!(heap(t), want, "{t:?}");
+    }
     assert_eq!(
         heap("HEAPSIZE 0x8000000000000001,0x8000000000000000\n"),
         sz(Some(max), Some(max))
@@ -506,6 +523,18 @@ fn sizes() {
         "HEAPSIZE x\n",
         "STACKSIZE 0x\n",
         "STACKSIZE 4096 , 512\n",
+        // A comma after the reserve but not at once (measured).
+        "HEAPSIZE 5x,3\n",
+        "HEAPSIZE 5k6,3\n",
+        "HEAPSIZE 12 34,5\n",
+        "HEAPSIZE 5 x ,\n",
+        "HEAPSIZE 0x,3\n",
+        "HEAPSIZE 5\x0B,3\n",
+        "HEAPSIZE 5\x0C,3\n",
+        "HEAPSIZE 5,0x\n",
+        "HEAPSIZE ,\n",
+        "HEAPSIZE ,,5\n",
+        "HEAPSIZE +-5\n",
     ] {
         assert!(
             matches!(err(bad), ParseError::Syntax { line: 1, .. }),

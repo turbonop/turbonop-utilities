@@ -76,9 +76,12 @@
 //! `SINGLE`, `IOPL`, `MOVEABLE`, a quoted name.
 //!
 //! **`HEAPSIZE` and `STACKSIZE`** `[reserve][,commit]`: the reserve, a
-//! comma and the commit, or both, in one word (`4096 , 512` is an error;
-//! other words after it are ignored: `12 34` is 12, and `100 EXPORTS`
-//! starts no exports). A commit above the reserve is an error (LNK1229).
+//! comma and the commit, or both, the comma at once after the reserve's
+//! digits (white space may come before each number: `5, 3`). Another
+//! comma after the reserve is an error (`4096 , 512`, `5x,3`, `12 34,5`);
+//! other text after it is ignored (`12 34` is 12, `100 EXPORTS` starts no
+//! exports), as is what follows the commit's digits (`5,3 ,4`). A commit
+//! above the reserve is an error (LNK1229).
 //!
 //! **`VERSION`** `major[.minor]`, each from 0 to 65535, decimal, and
 //! nothing else to the end of the line: neither spaces nor a comment
@@ -919,20 +922,25 @@ fn section(s: &[u8], line: usize) -> Result<Section<'_>, ParseError<'_>> {
 
 fn sizes<'a>(word: &'a [u8], rest: &'a [u8], line: usize) -> Result<Sizes, ParseError<'a>> {
     let error = ParseError::Syntax { line, word };
-    let mut ws = words(rest);
-    let w = ws.next().ok_or(error)?;
-    // (Words after it are ignored, but a comma apart from it is an error.)
-    if ws.next().is_some_and(|next| next.starts_with(b",")) {
-        return Err(error);
-    }
-    let (reserve, after) = if w.first() == Some(&b',') {
-        (None, w)
-    } else {
-        let (value, used) = number_prefix(w).ok_or(error)?;
-        (Some(value), &w[used..])
+    let (reserve, after) = match number_prefix(rest) {
+        Some((value, used)) => (Some(value), &rest[used..]),
+        None => {
+            let at = rest
+                .iter()
+                .position(|&b| !is_c_space(b))
+                .unwrap_or(rest.len());
+            let start = &rest[at..];
+            if !start.starts_with(b",") {
+                return Err(error);
+            }
+            (None, start)
+        }
     };
     let commit = match after.strip_prefix(b",") {
         Some(c) => Some(number(c).ok_or(error)?),
+        // A comma anywhere else after the reserve is an error; the rest is
+        // ignored.
+        None if after.contains(&b',') => return Err(error),
         None => None,
     };
     if let (Some(r), Some(c)) = (reserve, commit)

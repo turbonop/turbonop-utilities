@@ -381,12 +381,47 @@ pub fn debug_information(dir: &Directory, x: &Inputs<'_>) -> DebugInformation {
         b.push(0);
         record(kind::S_EXPORT, &b);
     }
+    // (An empty file's checksum is zeros, not its SHA-256, as link.exe's.)
     let def = x.def.map(|(path, contents)| {
         use sha2::Digest;
-        (
-            path.display().to_string(),
-            sha2::Sha256::digest(contents).into(),
-        )
+        let hash = if contents.is_empty() {
+            [0; 32]
+        } else {
+            sha2::Sha256::digest(contents).into()
+        };
+        (path.display().to_string(), hash)
     });
     DebugInformation { symbols, def }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The `.def` file's checksum, in the export object and the PDB, is
+    /// its contents' SHA-256, or zeros for an empty file (link.exe 14.52's,
+    /// measured; lib.exe's too).
+    #[test]
+    fn an_empty_def_files_checksum_is_zeros() {
+        let directory = crate::exports::plan(Vec::new(), "a.dll", &[], &[]);
+        let checksum = |contents: &[u8]| {
+            let inputs = Inputs {
+                path: std::path::Path::new("a.exp"),
+                dll_name: "a.dll",
+                directives: None,
+                machine: Machine::AMD64,
+                def: Some((std::path::Path::new("a.def"), contents)),
+                cwd: "",
+                exe: "",
+                ordinals_given: &turbonop_hash::Set::default(),
+            };
+            debug_information(&directory, &inputs).def.unwrap().1
+        };
+        assert_eq!(checksum(b""), [0; 32]);
+        assert_eq!(
+            checksum(b"EXPORTS\n")[..4],
+            [0x44, 0xEC, 0x68, 0x16],
+            "SHA-256 of 'EXPORTS\\n'"
+        );
+    }
 }

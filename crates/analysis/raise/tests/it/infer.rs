@@ -190,6 +190,48 @@ fn a_pogo_group_ending_before_its_start_raises() {
     }
 }
 
+/// A POGO group that starts past the image (a resource-only language
+/// image's `.rsrc$02`: a tool took the resources out and left the group)
+/// is named from the image's last piece: the image raises in tier C and
+/// lowers to itself (it was refused, its target in no piece).
+#[test]
+fn a_pogo_group_past_the_image_lowers_to_itself() {
+    for image in ["raise-image/image.dll", "raise-image/fixup-x86.exe"] {
+        let mut data = read(image);
+        let file = turbonop_pe_image::ImageFile::parse(&data).unwrap();
+        let size_of_image = turbonop_pe_image::model::Image::parse(&data)
+            .unwrap()
+            .headers
+            .size_of_image;
+        let debug = file
+            .data_directory(turbonop_pe_image::directory::DEBUG)
+            .unwrap();
+        let start = usize::try_from(
+            file.rva_to_offset(turbonop_core::Rva(debug.virtual_address.get()))
+                .unwrap(),
+        )
+        .unwrap();
+        let word =
+            |data: &[u8], at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+        let (pogo, size) = (0..debug.size.get() as usize / 28)
+            .map(|i| start + 28 * i)
+            .find(|&e| word(&data, e + 12) == turbonop_pe_image::debug_type::POGO)
+            .map(|e| (word(&data, e + 24) as usize, word(&data, e + 16) as usize))
+            .expect("a POGO entry");
+        // The last group (each: its start, its size, its name and a 0,
+        // padded to 4 bytes; after the signature), moved past the image.
+        let (mut at, mut last) = (pogo + 4, None);
+        while at + 8 < pogo + size {
+            last = Some(at);
+            let name = data[at + 8..].iter().position(|&b| b == 0).unwrap();
+            at += (8 + name + 1).next_multiple_of(4);
+        }
+        let last = last.expect("a POGO group");
+        data[last..last + 4].copy_from_slice(&(size_of_image + 0x480).to_le_bytes());
+        lowers_to_itself(&data, image);
+    }
+}
+
 /// x86 in tier C (the image alone), on an image with the static CRT's
 /// switch tables in its code and more code after them: every `call` or
 /// `jmp` with a 32-bit displacement that leaves its piece, in the code the

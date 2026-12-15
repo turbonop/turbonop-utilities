@@ -36,6 +36,10 @@ leave this list when they ship.
   roads one image; left:
   - Tier B cuts the CRT's `CallUnexpected` into blocks where tier A
     doesn't (one function per program): find the label it adds.
+  - One x86 printer driver in this PC's system directory is refused
+    (its FIXUP stream read): a record whose field isn't inside one
+    piece. Find what the record is (a field straddling two
+    contributions?).
   - An object's frame records when its functions move (road 1):
     `DEBUG_S_FRAMEDATA` rebuilt as the PDB's rewrite does
     (`rebuild_frames`), and `.debug$F` records split or resized; today

@@ -207,13 +207,14 @@ fn x86_calls_follow_moved_code() {
                 if !matches!(old[j], 0xE8 | 0xE9) || old[j..j + 5] != now[j..j + 5] {
                     continue;
                 }
+                let site = start + u32::try_from(j).unwrap();
                 let rel = i32::from_le_bytes(old[j + 1..j + 5].try_into().unwrap());
-                let target = i64::from(start) + j as i64 + 5 + i64::from(rel);
+                let target = i64::from(site) + 5 + i64::from(rel);
                 if let Ok(target) = u32::try_from(target)
                     && moved.contains_key(&target)
                     && now.get((target - start) as usize) == Some(&0xCC)
                 {
-                    stale.push((start + j as u32, target));
+                    stale.push((site, target));
                 }
             }
         }

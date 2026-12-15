@@ -1461,6 +1461,51 @@ Three bugs found on the way, each with a regression test:
   doesn't. Tier C moved 8,776 that tier A moved (868 the same way, its
   keys differing as on x64) and 2,306 that tier A didn't.
 
+**This PC's system directory**, again, with x86 raised (the same 9,387
+images as 8.6.5's survey, the same options; 8 processes of one thread,
+idle priority, every core busy): 2,162 MB of images in 1,292 s (1.7 MB/s
+read, 0.41 MB/s shuffled; 8.6.5's: 1,398 s). 724 images over 2 MB were
+skipped.
+
+| | Images | 8.6.5 |
+|---|---|---|
+| shuffled and checked | 4,278 (528 MB) | 1,297 (392 MB) |
+| ... with a function moved | 795 | 719 |
+| ... with a difference in `check` | 0 | 0 |
+| refused: a dynamic value relocation table | 4,720 | 4,720 |
+| refused: x86 | 0 | 3,220 |
+| refused: /clr or IL-only | 354 | 121 |
+| refused: `.pdata` entry naming no function | 15 | 15 |
+| refused: XFG | 14 | 14 |
+| refused: a reference's target in no piece | 5 | — |
+| refused: a FIXUP record's field in no one piece | 1 | — |
+
+Of the shuffled images' 1,021,217 functions, 348,786 moved, and `check`
+unwound all 18,818,040 of their instructions as the originals did; the
+images 8.6.5 refused as x86 add (likely, the x64 images' counts barely
+changing) 192,010 functions, 125,880 of them moved, and 7.3 M
+instructions checked. Most of the x86 images are resource-only language
+images, nothing to move. Pinned: 359,826 of 1,095,267 pieces of code
+(281,833 by a data word no reference accounts for).
+
+The five refused for a target in no piece were language images whose
+POGO entry names a group (`.rsrc$02`) starting past the image: the tool
+that took the resources out left it. A table's field past the image is
+now named from the image's last piece, as a group's end past it was
+(regression test: `a_pogo_group_past_the_image_lowers_to_itself`); all
+of the directory's language images then lower to their own bytes. The
+one image refused for a FIXUP record's field is a printer driver with a
+record in its FIXUP stream whose field straddles two pieces (not looked
+into: TODO).
+
+**The identity check over this PC's system directory** with x86 (tier
+C, read only, 8 threads, idle priority): 9,870 images, 8,878.5 MB, in
+440 s to 564 s (15.7 to 20.2 MB/s; the files' cache warm or not).
+Raised and lowered: 4,611 images, **all 4,611 byte-identical (6,374.4
+MB)** (8.6.5: 1,569), 121.1 M references inferred, 8.1 M code pieces.
+Refused: 4,880 with a dynamic value relocation table, 364 `/clr` or
+IL-only, 14 XFG, and the printer driver above; none for x86.
+
 ## Decisions
 
 Decided (2026-12-12), all of them:

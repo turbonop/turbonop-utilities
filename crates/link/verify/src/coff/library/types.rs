@@ -60,9 +60,10 @@ struct Precomp {
 }
 
 impl Precomp {
-    /// The PCH object's key: its signature, and its records' end.
+    /// The PCH object's key: its signature, and its records' end (which
+    /// [`precomp_of`] saw fit in 32 bits).
     fn key(self) -> (u32, u32) {
-        (self.signature, self.start + self.count)
+        (self.signature, self.start.wrapping_add(self.count))
     }
 }
 
@@ -98,16 +99,19 @@ fn types_of(data: &[u8]) -> Option<&[u8]> {
     section(&o, b".debug$T").or_else(|| section(&o, b".debug$P"))
 }
 
-/// A type section's `LF_PRECOMP`, if it begins with one.
+/// A type section's `LF_PRECOMP`, if it begins with one whose range ends
+/// at an index there can be.
 fn precomp_of(types: &[u8]) -> Option<Precomp> {
     if u32_le_at(types, 0)? != CV_SIGNATURE_C13 || u16_le_at(types, 6)? != leaf::LF_PRECOMP {
         return None;
     }
-    Some(Precomp {
+    let precomp = Precomp {
         start: u32_le_at(types, 8)?,
         count: u32_le_at(types, 12)?,
         signature: u32_le_at(types, 16)?,
-    })
+    };
+    precomp.start.checked_add(precomp.count)?;
+    Some(precomp)
 }
 
 /// A PCH object's key (its `LF_ENDPRECOMP`'s signature, and the index after
@@ -144,11 +148,15 @@ fn stream(types: &[u8], pch: Option<&Stream>) -> Result<Stream, String> {
     for r in remap::type_records(&types[4..]) {
         let (_, r) = r.map_err(|at| format!("a type record at {at:#x} overruns"))?;
         if s.hashes.is_empty() && s.precomp.is_none() && r.kind == leaf::LF_PRECOMP {
-            s.precomp = precomp_of(types);
-            s.base = s.precomp.map_or(FIRST, |p| p.start + p.count);
+            let precomp = precomp_of(types).ok_or("its LF_PRECOMP can't be read")?;
+            s.precomp = Some(precomp);
+            s.base = precomp.key().1;
             continue;
         }
-        let index = s.base + s.hashes.len() as u32;
+        let index = u32::try_from(s.hashes.len())
+            .ok()
+            .and_then(|n| s.base.checked_add(n))
+            .ok_or("its type records run past the last index")?;
         refs.clear();
         type_refs::refs(r.kind, r.data, &mut refs)
             .map_err(|e| format!("record {index:#x}: {e:?}"))?;

@@ -276,7 +276,7 @@ fn slot_method(slot: &serde_json::Value) -> Method {
         .flatten()
         .filter_map(serde_json::Value::as_str)
         .collect();
-    let shown = if own > 0 { &names[..own] } else { &names[..] };
+    let shown = names.get(..own).filter(|_| own > 0).unwrap_or(&names);
     let name = shown
         .iter()
         .filter_map(|n| sig::parse(n).map(|(m, _)| m))
@@ -1033,3 +1033,30 @@ forward!(
     UtcBldCompileSerializedFile UtcBldGetFormatVersion UtcBldRustDemangleFree
     UtcBldRustDemangleWithBuffer
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folded slot's method is named by its own candidates, or by all of
+    /// them if it says it has more than there are (that was a panic).
+    #[test]
+    fn a_folded_slot_is_named_by_its_candidates() {
+        let names = serde_json::json!([
+            "public: virtual long __cdecl A::Init(int)",
+            "public: virtual long __cdecl A::RequestPchSymbol(int)",
+        ]);
+        for (own, expected) in [
+            (0, "Init|RequestPchSymbol"),
+            (1, "Init"),
+            (3, "Init|RequestPchSymbol"),
+        ] {
+            let method = slot_method(&serde_json::json!({ "own": own, "names": names }));
+            assert_eq!(
+                (method.name.as_str(), method.known),
+                (expected, false),
+                "{own}"
+            );
+        }
+    }
+}

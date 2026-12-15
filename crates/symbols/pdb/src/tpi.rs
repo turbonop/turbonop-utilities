@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use turbonop_core::{Error, ErrorKind, Reader, Result, U16Le, U32Le, pod, read_at, read_slice_at};
 
 use crate::hash::hash_v1;
-use crate::msf::{Msf, SN_NIL, StreamData};
+use crate::msf::{Msf, Run, SN_NIL, StreamData};
 use turbonop_codeview::types::{TypeIndex, TypeRecord, TypeSource, leaf};
 
 pod! {
@@ -414,7 +414,7 @@ fn whole_bounds(msf: &Msf<'_>, stream: u32) -> Result<Option<(u64, u64, usize)>>
 fn walk_part<'data>(
     msf: &Msf<'data>,
     stream: u32,
-    runs: &[(u64, u64, u64)],
+    runs: &[Run],
     from: u64,
     until: u64,
     end: u64,
@@ -424,19 +424,19 @@ fn walk_part<'data>(
     // once (when the file is mapped); one that crosses into the next run is
     // read on its own.
     let mut at = from;
-    let mut run = runs.partition_point(|r| r.0 + r.2 <= at);
+    let mut run = runs.partition_point(|r| r.stream_end() <= at);
     // The current run: its offset in the stream, in the file, and its bytes.
     let mut current: Option<(u64, u64, &'data [u8])> = None;
     while at < until && at + 2 <= end {
-        while run < runs.len() && runs[run].0 + runs[run].2 <= at {
+        while run < runs.len() && runs[run].stream_end() <= at {
             run += 1;
             current = None;
         }
         if current.is_none()
-            && let Some(&(s, f, n)) = runs.get(run)
-            && let Ok(StreamData::Borrowed(b)) = msf.file_bytes(f, n)
+            && let Some(r) = runs.get(run)
+            && let Ok(StreamData::Borrowed(b)) = msf.file_bytes(r.file_offset, r.len)
         {
-            current = Some((s, f, b));
+            current = Some((r.stream_offset, r.file_offset, b));
         }
         // (Where `n` bytes from `at` are in the current run: their offset
         // in the file, and the bytes.)

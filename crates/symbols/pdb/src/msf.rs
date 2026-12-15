@@ -104,6 +104,25 @@ struct StreamEntry {
     block_count: usize,
 }
 
+/// A run of a stream's blocks that lie together in the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Run {
+    /// Where the run starts in the stream.
+    pub stream_offset: u64,
+    /// Where it starts in the file.
+    pub file_offset: u64,
+    /// How many of the stream's bytes it holds.
+    pub len: u64,
+}
+
+impl Run {
+    /// Where the run ends in the stream.
+    #[inline]
+    pub fn stream_end(&self) -> u64 {
+        self.stream_offset + self.len
+    }
+}
+
 /// A parsed MSF file.
 #[derive(Debug)]
 pub struct Msf<'data> {
@@ -256,13 +275,12 @@ impl<'data> Msf<'data> {
     }
 
     /// Stream `index`'s blocks as runs that lie together in the file, in
-    /// order: (offset in the stream, offset in the file, length), the last
-    /// one cut at the stream's end.
-    pub fn stream_runs(&self, index: u32) -> Option<Vec<(u64, u64, u64)>> {
+    /// order, the last one cut at the stream's end.
+    pub fn stream_runs(&self, index: u32) -> Option<Vec<Run>> {
         let size = u64::from(self.stream_size(index)?);
         let blocks = self.stream_blocks(index)?;
         let block_bytes = u64::from(self.block_size);
-        let mut runs: Vec<(u64, u64, u64)> = Vec::new();
+        let mut runs: Vec<Run> = Vec::new();
         for (i, b) in blocks.iter().enumerate() {
             let at = i as u64 * block_bytes;
             if at >= size {
@@ -271,8 +289,12 @@ impl<'data> Msf<'data> {
             let len = block_bytes.min(size - at);
             let file = u64::from(b.get()) * block_bytes;
             match runs.last_mut() {
-                Some(r) if r.1 + r.2 == file => r.2 += len,
-                _ => runs.push((at, file, len)),
+                Some(r) if r.file_offset + r.len == file => r.len += len,
+                _ => runs.push(Run {
+                    stream_offset: at,
+                    file_offset: file,
+                    len,
+                }),
             }
         }
         Some(runs)

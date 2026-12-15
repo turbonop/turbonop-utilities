@@ -12,7 +12,9 @@ use std::thread::{Builder, JoinHandle, Scope, ScopedJoinHandle};
 /// with from [`Aside::join`]. Dropped, it goes on by itself (but not past
 /// the end of its scope, if it has one).
 pub enum Aside<'scope, R> {
+    /// On a thread of its own ([`aside`]).
     Thread(JoinHandle<R>),
+    /// On a thread of a scope's ([`aside_in`]).
     Scoped(ScopedJoinHandle<'scope, R>),
     /// Done on the caller's thread: the system gave none. (Locked only so
     /// that threads can share it: a panic's payload can't be.)

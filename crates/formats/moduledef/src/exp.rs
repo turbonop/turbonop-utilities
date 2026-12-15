@@ -118,8 +118,8 @@ pub struct ExportFile<'a> {
 /// `@comp.id`: product 0x0100, build 37029.
 const COMP_ID: u32 = 0x0100_90A5;
 /// `@feat.00`: control flow guard's bit, and a bit every compiler's
-/// object has.
-const FEATURES: u32 = object_features::GUARD_CF | 0x10;
+/// object has (`lib.exe`'s and `link.exe`'s export files alike).
+pub const FEATURES: u32 = object_features::GUARD_CF | 0x10;
 
 /// How many ordinals there are, 0 included: they are 16-bit.
 const ORDINAL_COUNT: u32 = 1 << 16;
@@ -711,112 +711,210 @@ impl ExportFile<'_> {
 
     /// `.debug$S`.
     fn debug_s(&self, order: &[usize], assigned: &[u16]) -> Vec<u8> {
-        let mut records = Vec::new();
-        let mut record = |record_kind: u16, body: &[u8]| {
-            let len = u16::try_from(body.len() + usize::from(KIND_SIZE)).unwrap_or(u16::MAX);
-            records.extend_from_slice(&len.to_le_bytes());
-            records.extend_from_slice(&record_kind.to_le_bytes());
-            records.extend_from_slice(body);
-        };
-        // S_OBJNAME: signature 0, and the name.
-        let mut b = 0u32.to_le_bytes().to_vec();
-        b.extend_from_slice(self.name);
-        b.push(0);
-        record(kind::S_OBJNAME, &b);
         let processor: u16 = match self.machine {
-            Machine::I386 => cpu::I80386,
             // A native export file beside an ARM64EC one says ARM64EC.
             Machine::ARM64 if self.slots > 0 || self.reserved.is_some() => cpu::ARM64EC,
-            Machine::ARM64 => cpu::ARM64,
-            Machine::ARM64EC | Machine::ARM64X => cpu::ARM64EC,
-            _ => cpu::X64,
+            m => processor(m),
         };
-        let mut b = (LANGUAGE_LINK | COMPILE3_EXPORT_OBJECT)
-            .to_le_bytes()
-            .to_vec();
-        b.extend_from_slice(&processor.to_le_bytes());
-        for v in LINKER_VERSIONS {
-            b.extend_from_slice(&v.to_le_bytes());
-        }
-        b.extend_from_slice(LINKER_NAME);
-        record(kind::S_COMPILE3, &b);
-        // S_ENVBLOCK: flags 0, then names and values, then an empty name.
-        let mut b = vec![0u8];
-        for s in [&b"cwd"[..], self.cwd, b"exe", self.exe] {
-            b.extend_from_slice(s);
-            b.push(0);
-        }
-        b.push(0);
-        record(kind::S_ENVBLOCK, &b);
-        // S_EXPORT.
-        for &k in order {
+        let head = DebugHead {
+            name: self.name,
+            processor,
+            cwd: self.cwd,
+            exe: self.exe,
+        };
+        let exports = order.iter().map(|&k| {
             let e = &self.exports[k];
-            let mut flags = 0;
-            match e.kind {
-                ExportKind::Constant => flags |= export_flags::CONSTANT,
-                ExportKind::Data => flags |= export_flags::DATA,
-                ExportKind::Code => {}
+            ExportSymbol {
+                ordinal: assigned[k],
+                kind: e.kind,
+                private: e.private,
+                noname: e.noname,
+                ordinal_given: e.ordinal.is_some(),
+                forwarder: e.forwarder.is_some(),
+                name: &e.internal,
             }
-            if e.private {
-                flags |= export_flags::PRIVATE;
-            }
-            if e.noname {
-                flags |= export_flags::NO_NAME;
-            }
-            if e.ordinal.is_some() {
-                flags |= export_flags::ORDINAL;
-            }
-            if e.forwarder.is_some() {
-                flags |= export_flags::FORWARDER;
-            }
-            let mut b = assigned[k].to_le_bytes().to_vec();
-            b.extend_from_slice(&flags.to_le_bytes());
-            b.extend_from_slice(&e.internal);
-            b.push(0);
-            record(kind::S_EXPORT, &b);
+        });
+        let records = symbol_records(&head, exports);
+        let def = self.def.map(|d| (d.path, def_hash(d.contents)));
+        debug_section(
+            records.iter().map(|(kind, body)| (*kind, body.as_slice())),
+            def.as_ref().map(|(path, hash)| (*path, hash)),
+        )
+    }
+}
+
+/// The CodeView processor (`CV_CPU_TYPE_e`) an export file's (and the
+/// import descriptors') `S_COMPILE` records name for `machine`: ARM64EC's
+/// for ARM64EC and ARM64X, x64's for the machines not named.
+pub fn processor(machine: Machine) -> u16 {
+    match machine {
+        Machine::I386 => cpu::I80386,
+        Machine::ARM64 => cpu::ARM64,
+        Machine::ARM64EC | Machine::ARM64X => cpu::ARM64EC,
+        _ => cpu::X64,
+    }
+}
+
+/// What an export file's `.debug$S` says before its exports.
+#[derive(Clone, Copy, Debug)]
+pub struct DebugHead<'a> {
+    /// The export file's name, as the output was named (`S_OBJNAME`).
+    pub name: &'a [u8],
+    /// The CodeView processor (`S_COMPILE3`): [`processor`]'s, or the
+    /// linker's own choice.
+    pub processor: u16,
+    /// The current directory (`S_ENVBLOCK`'s `cwd`).
+    pub cwd: &'a [u8],
+    /// The linker's path (`S_ENVBLOCK`'s `exe`).
+    pub exe: &'a [u8],
+}
+
+/// One export as its `S_EXPORT` record has it.
+#[derive(Clone, Copy, Debug)]
+pub struct ExportSymbol<'a> {
+    /// Its ordinal (given or assigned).
+    pub ordinal: u16,
+    /// Code, `DATA`, or `CONSTANT`.
+    pub kind: ExportKind,
+    /// `PRIVATE`.
+    pub private: bool,
+    /// `NONAME`.
+    pub noname: bool,
+    /// Whether its ordinal was given (`@n`).
+    pub ordinal_given: bool,
+    /// Whether it is a forwarder.
+    pub forwarder: bool,
+    /// The symbol the record names: the export's internal symbol, or a
+    /// forwarder's own.
+    pub name: &'a [u8],
+}
+
+/// An export file's symbol records, each its kind and what follows it (the
+/// body): `S_OBJNAME` (signature 0, the file's name), the linker's
+/// `S_COMPILE3` (14.52.37029), `S_ENVBLOCK` (`cwd` and `exe`), then an
+/// `S_EXPORT` for each of `exports`, in their order (its ordinal, its
+/// flags, its name). Both `lib.exe`'s and `link.exe`'s; the linker's PDB
+/// has them too, in the export object's module.
+pub fn symbol_records<'e>(
+    head: &DebugHead<'_>,
+    exports: impl IntoIterator<Item = ExportSymbol<'e>>,
+) -> Vec<(u16, Vec<u8>)> {
+    let mut records = Vec::new();
+    // S_OBJNAME: signature 0, and the name.
+    let mut b = 0u32.to_le_bytes().to_vec();
+    b.extend_from_slice(head.name);
+    b.push(0);
+    records.push((kind::S_OBJNAME, b));
+    let mut b = (LANGUAGE_LINK | COMPILE3_EXPORT_OBJECT)
+        .to_le_bytes()
+        .to_vec();
+    b.extend_from_slice(&head.processor.to_le_bytes());
+    for v in LINKER_VERSIONS {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b.extend_from_slice(LINKER_NAME);
+    records.push((kind::S_COMPILE3, b));
+    // S_ENVBLOCK: flags 0, then names and values, then an empty name.
+    let mut b = vec![0u8];
+    for s in [&b"cwd"[..], head.cwd, b"exe", head.exe] {
+        b.extend_from_slice(s);
+        b.push(0);
+    }
+    b.push(0);
+    records.push((kind::S_ENVBLOCK, b));
+    for e in exports {
+        let mut flags = 0;
+        match e.kind {
+            ExportKind::Constant => flags |= export_flags::CONSTANT,
+            ExportKind::Data => flags |= export_flags::DATA,
+            ExportKind::Code => {}
         }
-        let mut debug_s = CV_SIGNATURE_C13.to_le_bytes().to_vec();
-        let put_subsection = |debug_s: &mut Vec<u8>, kind: u32, body: &[u8], pad: bool| {
-            debug_s.extend_from_slice(&kind.to_le_bytes());
-            debug_s.extend_from_slice(&count(body.len()).to_le_bytes());
-            debug_s.extend_from_slice(body);
-            if pad {
-                while !debug_s.len().is_multiple_of(4) {
-                    debug_s.push(0);
-                }
-            }
-        };
-        let def = self.def;
-        // (Padded only if a subsection follows: measured, `lib /DEF
-        // /EXPORT:f` without a `.def` file ends `.debug$S` at its last
-        // record, as `link.exe` does.)
+        if e.private {
+            flags |= export_flags::PRIVATE;
+        }
+        if e.noname {
+            flags |= export_flags::NO_NAME;
+        }
+        if e.ordinal_given {
+            flags |= export_flags::ORDINAL;
+        }
+        if e.forwarder {
+            flags |= export_flags::FORWARDER;
+        }
+        let mut b = e.ordinal.to_le_bytes().to_vec();
+        b.extend_from_slice(&flags.to_le_bytes());
+        b.extend_from_slice(e.name);
+        b.push(0);
+        records.push((kind::S_EXPORT, b));
+    }
+    records
+}
+
+/// The size of a SHA-256, as a file checksum has it.
+const SHA256_SIZE: u8 = 32;
+
+/// A `.def` file's checksum, as the export file (and the linker's PDB)
+/// records it: its contents' SHA-256, or zeros for an empty file
+/// (measured, `lib.exe`'s and `link.exe`'s).
+pub fn def_hash(contents: &[u8]) -> [u8; 32] {
+    if contents.is_empty() {
+        [0; 32]
+    } else {
+        Sha256::digest(contents).into()
+    }
+}
+
+/// The file checksums subsection's entry of a file whose name is at `name`
+/// in the string table and whose SHA-256 is `hash`: the name's offset, the
+/// checksum's size and kind, the checksum, and padding to 4 bytes.
+pub fn file_checksum(name: u32, hash: &[u8; 32]) -> Vec<u8> {
+    let mut b = name.to_le_bytes().to_vec();
+    b.extend_from_slice(&[SHA256_SIZE, checksum_kind::CHKSUM_TYPE_SHA_256]);
+    b.extend_from_slice(hash);
+    b.resize(b.len().next_multiple_of(4), 0);
+    b
+}
+
+/// An export file's `.debug$S`: C13's signature, the symbols subsection
+/// of `records` (each its kind and body), and with a `.def` file (its full
+/// path, and [`def_hash`]'s checksum) its checksum and its path as the
+/// string table. Each subsection starts on 4 bytes; nothing follows the
+/// last (measured: `lib.exe` and `link.exe` alike).
+pub fn debug_section<'r>(
+    records: impl IntoIterator<Item = (u16, &'r [u8])>,
+    def: Option<(&[u8], &[u8; 32])>,
+) -> Vec<u8> {
+    let mut symbols = Vec::new();
+    for (record_kind, body) in records {
+        let len = u16::try_from(body.len() + usize::from(KIND_SIZE)).unwrap_or(u16::MAX);
+        symbols.extend_from_slice(&len.to_le_bytes());
+        symbols.extend_from_slice(&record_kind.to_le_bytes());
+        symbols.extend_from_slice(body);
+    }
+    let mut debug_s = CV_SIGNATURE_C13.to_le_bytes().to_vec();
+    let put_subsection = |debug_s: &mut Vec<u8>, kind: u32, body: &[u8]| {
+        while !debug_s.len().is_multiple_of(4) {
+            debug_s.push(0);
+        }
+        debug_s.extend_from_slice(&kind.to_le_bytes());
+        debug_s.extend_from_slice(&count(body.len()).to_le_bytes());
+        debug_s.extend_from_slice(body);
+    };
+    put_subsection(&mut debug_s, subsection::DEBUG_S_SYMBOLS, &symbols);
+    if let Some((path, hash)) = def {
+        // (The name's offset in the string table: 1, after the empty
+        // name.)
         put_subsection(
             &mut debug_s,
-            subsection::DEBUG_S_SYMBOLS,
-            &records,
-            def.is_some(),
+            subsection::DEBUG_S_FILECHKSMS,
+            &file_checksum(1, hash),
         );
-        if let Some(def) = def {
-            // The file's checksum: its name's offset in the string table
-            // (1, after the empty name), the checksum's size and kind, the
-            // SHA-256, and padding.
-            const SHA256_SIZE: u8 = 32;
-            let mut b = 1u32.to_le_bytes().to_vec();
-            b.extend_from_slice(&[SHA256_SIZE, checksum_kind::CHKSUM_TYPE_SHA_256]);
-            if def.contents.is_empty() {
-                b.extend_from_slice(&[0; SHA256_SIZE as usize]);
-            } else {
-                b.extend_from_slice(&Sha256::digest(def.contents));
-            }
-            b.extend_from_slice(&[0, 0]);
-            put_subsection(&mut debug_s, subsection::DEBUG_S_FILECHKSMS, &b, true);
-            let mut b = vec![0u8];
-            b.extend_from_slice(def.path);
-            b.push(0);
-            put_subsection(&mut debug_s, subsection::DEBUG_S_STRINGTABLE, &b, false);
-        }
-        debug_s
+        let mut b = vec![0u8];
+        b.extend_from_slice(path);
+        b.push(0);
+        put_subsection(&mut debug_s, subsection::DEBUG_S_STRINGTABLE, &b);
     }
+    debug_s
 }
 
 /// Where the fields the fix-ups below read and write are in a COFF object.

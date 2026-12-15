@@ -71,7 +71,7 @@ pub fn export_object_module(
             info.files.push(def.as_bytes());
             stream.add_subsection(
                 subsection::DEBUG_S_FILECHKSMS,
-                &crate::exp::checksum(at, hash),
+                &turbonop_moduledef::exp::file_checksum(at, hash),
             );
         }
     }

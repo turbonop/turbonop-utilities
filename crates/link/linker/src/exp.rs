@@ -16,6 +16,17 @@
 //!
 //! The time stamps are 0xFFFFFFFF, as link.exe's. What can't be link.exe's
 //! bytes: the linker's path in `S_ENVBLOCK` (turbonop-link's own).
+//!
+//! `.debug$S` and `@feat.00` are `turbonop-moduledef`'s, as `lib.exe`'s
+//! export files have them. The rest stays here, apart from
+//! `turbonop_moduledef::exp::ExportFile`, on purpose: this `.edata` is the
+//! image's own export directory ([`Directory::write`], at 0), which must
+//! be the one the image has, numbered as the link numbered its exports
+//! (with the command line's and the objects' exports, the `.def` file's
+//! dropped repeats, and forwarders found as symbols), where `ExportFile`
+//! numbers a `.def` file's alone as `lib.exe` does and lays out ARM64EC's
+//! thunks. (The records of `.debug$S` are cut to fit here, as the PDB's
+//! are, before `turbonop-moduledef` writes them.)
 
 use crate::address::Rva;
 use crate::coff_records::{self, FILE_HEADER, RELOCATION, SECTION_HEADER, Strings};

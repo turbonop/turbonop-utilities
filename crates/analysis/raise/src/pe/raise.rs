@@ -284,8 +284,10 @@ pub(super) struct Piece {
 }
 
 impl Piece {
+    /// Where it ends (at the top of the address space, for one that would
+    /// run past it).
     pub(super) fn end(&self) -> u32 {
-        self.rva + self.size
+        self.rva.saturating_add(self.size)
     }
 }
 

@@ -1688,11 +1688,18 @@ same but for the PDB's GUID, age, and name.
     link.exe's and turbonop-link's images match but for the `/Brepro` hash
     and time stamp, so link.exe's hash takes in something besides the
     image's bytes. Not looked into further.
-  - turbonop-fuzz's link-relink found one 64-byte input over the 512 MB
-    allocation cap on the ThreadRipper (coverage build, 32 jobs beside
-    256 equivalence jobs). Alone it doesn't reproduce (three runs there,
-    one on the laptop): find what earlier inputs in the same child, or the
-    load, add.
+  - turbonop-fuzz on the ThreadRipper (coverage build, 32 jobs beside 256
+    equivalence jobs) found inputs that fail only in their fuzz child:
+    three link-relink inputs over the 512 MB allocation cap, and one
+    link-options input that exited with code 1. Replayed alone, none fails
+    (on the laptop, and 15 times each on the loaded ThreadRipper). So
+    they depend on what came before in the same child: likely a link's
+    threads still running after it returns (link.rs's `write_again` notes
+    that they can be), whose allocations or `exit` then land in the next
+    input; or files a link leaves in the scratch directory beyond the three
+    outputs put back each time. Make a child able to log its inputs in
+    order, to replay a sequence; and have an in-process link join its
+    threads before it returns (or the harness wait for them).
 - **Under the linker, found by the tidies (2026-12-15), left as they were:**
   - Quadratic on crafted input, no panic: coff-object's `Globals::scan`
     when the `.cil$gl` walk fails (a head tried at every byte, each to the

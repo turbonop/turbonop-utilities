@@ -83,6 +83,12 @@ struct Sect<'a> {
 }
 
 impl Sect<'_> {
+    /// Whether its extent ends at an address there can be (the comparison
+    /// reads up to it).
+    fn fits(&self) -> bool {
+        self.addr.checked_add(self.size).is_some()
+    }
+
     fn code(&self) -> bool {
         self.flags
             & (section_flags::S_ATTR_PURE_INSTRUCTIONS | section_flags::S_ATTR_SOME_INSTRUCTIONS)
@@ -218,6 +224,9 @@ impl<'a> Image<'a> {
                 }
             })
             .collect();
+        if !sections.iter().all(Sect::fits) {
+            return Err(format!("{what}: a section runs past 2^64"));
+        }
         let symbols = mach.symbols();
         // The indirect symbol table: stubs' and pointers' imports.
         let indirect: Vec<u32> = mach
@@ -1172,3 +1181,7 @@ fn tables(a: &Image<'_>, b: &Image<'_>, rep: &mut Report) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "image_tests.rs"]
+mod tests;

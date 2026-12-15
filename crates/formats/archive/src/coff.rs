@@ -1040,9 +1040,8 @@ fn names_end(data: &[u8], mut at: usize, n: usize) -> Option<usize> {
 
 /// The size of the second linker member's contents, without padding.
 fn second_member_len(data: &[u8]) -> Option<usize> {
-    let le = |at: usize| -> Option<usize> {
-        usize::try_from(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?)).ok()
-    };
+    let le =
+        |at: usize| -> Option<usize> { usize::try_from(turbonop_core::u32_le_at(data, at)?).ok() };
     let m = le(0)?;
     let at = 4usize.checked_add(m.checked_mul(4)?)?;
     let n = le(at)?;

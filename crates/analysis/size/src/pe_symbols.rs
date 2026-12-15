@@ -76,7 +76,12 @@ impl Builder<'_, '_> {
     }
 
     fn ordinal_flag(&self) -> u64 {
-        if self.word == 8 { 1 << 63 } else { 1 << 31 }
+        use turbonop_pe_image::imports::{ORDINAL_FLAG32, ORDINAL_FLAG64};
+        if self.word == 8 {
+            ORDINAL_FLAG64
+        } else {
+            ORDINAL_FLAG32
+        }
     }
 
     /// A DLL's name, and its string symbol.

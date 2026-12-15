@@ -248,8 +248,7 @@ impl<'a> ImportLibrary<'a> {
     /// The DLL's name without its last extension: what the descriptor
     /// objects' symbols are named for.
     pub fn stem(&self) -> &[u8] {
-        let dot = self.dll.iter().rposition(|&b| b == b'.');
-        &self.dll[..dot.unwrap_or(self.dll.len())]
+        crate::descriptors::stem(&self.dll)
     }
 
     /// The descriptor objects' symbols ([`crate::descriptors::symbols`]).

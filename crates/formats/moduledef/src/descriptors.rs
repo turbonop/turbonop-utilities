@@ -390,6 +390,13 @@ impl Descriptors<'_> {
     }
 }
 
+/// The DLL file name `dll` without its last extension (`foo.bar.baz` gives
+/// `foo.bar`): what the descriptor objects' symbols are named for.
+pub fn stem(dll: &[u8]) -> &[u8] {
+    let dot = dll.iter().rposition(|&b| b == b'.');
+    &dll[..dot.unwrap_or(dll.len())]
+}
+
 /// The descriptor objects' symbols for the DLL named `stem` (without its
 /// last extension): `__IMPORT_DESCRIPTOR_<stem>`, `__NULL_IMPORT_DESCRIPTOR`,
 /// and `\x7f<stem>_NULL_THUNK_DATA`.

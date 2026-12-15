@@ -50,12 +50,17 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use core::mem::size_of;
 use turbonop_archive::coff::Tool;
-use turbonop_coff::Machine;
-use turbonop_coff::arm64ec;
+
+use turbonop_coff::raw::{FileHeader, NAME_SIZE, SectionHeader, Symbol as RawSymbol};
+use turbonop_coff::{
+    Machine, StorageClass, arm64ec, import_names, section_characteristics, weak_search,
+};
 use turbonop_coff_object::import_object::{ImportNameType, ImportObject, ImportType};
 
 use crate::descriptors::{Descriptors, Stamp};
+use crate::exports::exported_by;
 use crate::library::Members;
 
 /// An export, as LLVM's `COFFShortExport`.
@@ -106,36 +111,58 @@ pub struct LlvmDefinition {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LlvmParseError(pub String);
 
+/// What a token is (LLVM's `Kind`): the end, a word, punctuation, or a
+/// keyword (the rest).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum K {
+enum TokenKind {
+    /// None read yet.
     Unknown,
+    /// The end of the file (or a NUL).
     Eof,
+    /// A word.
     Identifier,
+    /// `,`.
     Comma,
+    /// `=`.
     Equal,
+    /// `==`.
     EqualEqual,
+    /// `BASE`.
     Base,
+    /// `CONSTANT`.
     Constant,
+    /// `DATA`.
     Data,
+    /// `EXPORTS`.
     Exports,
+    /// `EXPORTAS`.
     ExportAs,
+    /// `HEAPSIZE`.
     Heapsize,
+    /// `LIBRARY`.
     Library,
+    /// `NAME`.
     Name,
+    /// `NONAME`.
     Noname,
+    /// `PRIVATE`.
     Private,
+    /// `STACKSIZE`.
     Stacksize,
+    /// `VERSION`.
     Version,
 }
 
+/// A token, and its text (a word's without quotes).
 #[derive(Clone, Copy, Debug)]
 struct Token<'a> {
-    k: K,
+    kind: TokenKind,
     value: &'a [u8],
 }
 
+/// LLVM's `Lexer`: the text not yet read.
 struct Lexer<'a> {
-    buf: &'a [u8],
+    rest: &'a [u8],
 }
 
 /// LLVM's `StringRef::trim()`: " \t\n\v\f\r" at both ends.
@@ -147,86 +174,87 @@ fn trim(s: &[u8]) -> &[u8] {
 }
 
 impl<'a> Lexer<'a> {
-    fn lex(&mut self) -> Token<'a> {
+    /// The next token (LLVM's `lex`).
+    fn next_token(&mut self) -> Token<'a> {
         loop {
-            self.buf = trim(self.buf);
-            let Some(&c) = self.buf.first() else {
+            self.rest = trim(self.rest);
+            let Some(&c) = self.rest.first() else {
                 return Token {
-                    k: K::Eof,
+                    kind: TokenKind::Eof,
                     value: b"",
                 };
             };
             match c {
                 0 => {
                     return Token {
-                        k: K::Eof,
+                        kind: TokenKind::Eof,
                         value: b"",
                     };
                 }
                 b';' => {
-                    let end = self.buf.iter().position(|&b| b == b'\n');
-                    self.buf = match end {
-                        Some(e) => &self.buf[e..],
+                    let end = self.rest.iter().position(|&b| b == b'\n');
+                    self.rest = match end {
+                        Some(e) => &self.rest[e..],
                         None => b"",
                     };
                 }
                 b'=' => {
-                    self.buf = &self.buf[1..];
-                    if let Some(rest) = self.buf.strip_prefix(b"=") {
-                        self.buf = rest;
+                    self.rest = &self.rest[1..];
+                    if let Some(rest) = self.rest.strip_prefix(b"=") {
+                        self.rest = rest;
                         return Token {
-                            k: K::EqualEqual,
+                            kind: TokenKind::EqualEqual,
                             value: b"==",
                         };
                     }
                     return Token {
-                        k: K::Equal,
+                        kind: TokenKind::Equal,
                         value: b"=",
                     };
                 }
                 b',' => {
-                    self.buf = &self.buf[1..];
+                    self.rest = &self.rest[1..];
                     return Token {
-                        k: K::Comma,
+                        kind: TokenKind::Comma,
                         value: b",",
                     };
                 }
                 b'"' => {
-                    let s = &self.buf[1..];
+                    let s = &self.rest[1..];
                     let (word, rest) = match s.iter().position(|&b| b == b'"') {
                         Some(q) => (&s[..q], &s[q + 1..]),
                         None => (s, &s[s.len()..]),
                     };
-                    self.buf = rest;
+                    self.rest = rest;
                     return Token {
-                        k: K::Identifier,
+                        kind: TokenKind::Identifier,
                         value: word,
                     };
                 }
                 _ => {
                     let end = self
-                        .buf
+                        .rest
                         .iter()
                         .position(|b| b"=,;\r\n \t\x0B".contains(b))
-                        .unwrap_or(self.buf.len());
-                    let word = &self.buf[..end];
-                    self.buf = &self.buf[end..];
-                    let k = match word {
-                        b"BASE" => K::Base,
-                        b"CONSTANT" => K::Constant,
-                        b"DATA" => K::Data,
-                        b"EXPORTS" => K::Exports,
-                        b"EXPORTAS" => K::ExportAs,
-                        b"HEAPSIZE" => K::Heapsize,
-                        b"LIBRARY" => K::Library,
-                        b"NAME" => K::Name,
-                        b"NONAME" => K::Noname,
-                        b"PRIVATE" => K::Private,
-                        b"STACKSIZE" => K::Stacksize,
-                        b"VERSION" => K::Version,
-                        _ => K::Identifier,
+                        .unwrap_or(self.rest.len());
+                    let word = &self.rest[..end];
+                    self.rest = &self.rest[end..];
+                    let kind = match word {
+                        b"BASE" => TokenKind::Base,
+                        b"CONSTANT" => TokenKind::Constant,
+                        b"DATA" => TokenKind::Data,
+                        b"EXPORTS" => TokenKind::Exports,
+                        b"EXPORTAS" => TokenKind::ExportAs,
+                        b"HEAPSIZE" => TokenKind::Heapsize,
+                        b"LIBRARY" => TokenKind::Library,
+                        b"NAME" => TokenKind::Name,
+                        b"NONAME" => TokenKind::Noname,
+                        b"PRIVATE" => TokenKind::Private,
+                        b"STACKSIZE" => TokenKind::Stacksize,
+                        b"VERSION" => TokenKind::Version,
+                        _ => TokenKind::Identifier,
                     };
-                    return Token { k, value: word };
+                    return Token { kind, value: word };
                 }
             }
         }
@@ -281,6 +309,7 @@ fn is_decorated(s: &[u8]) -> bool {
     s.first() == Some(&b'@') || s.first() == Some(&b'?') || s.contains(&b'@')
 }
 
+/// `_` and `s`.
 fn underscored(s: &[u8]) -> Vec<u8> {
     let mut v = Vec::with_capacity(s.len() + 1);
     v.push(b'_');
@@ -331,100 +360,109 @@ fn has_extension(p: &[u8]) -> bool {
     f != b"." && f != b".." && f.contains(&b'.')
 }
 
+/// LLVM's `Parser`: the tokens, one read ahead and those put back, and
+/// what has been read.
 struct Parser<'a> {
-    lex: Lexer<'a>,
-    tok: Token<'a>,
+    lexer: Lexer<'a>,
+    token: Token<'a>,
     stack: Vec<Token<'a>>,
     add_underscores: bool,
-    info: LlvmDefinition,
+    definition: LlvmDefinition,
 }
 
-fn err<T>(msg: impl Into<String>) -> Result<T, LlvmParseError> {
+/// An error with `msg`.
+fn error<T>(msg: impl Into<String>) -> Result<T, LlvmParseError> {
     Err(LlvmParseError(msg.into()))
 }
 
-fn text(b: &[u8]) -> String {
+/// `b` as text, for a message.
+fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
 impl<'a> Parser<'a> {
+    /// The next token, into `token`: one put back, or the lexer's.
     fn read(&mut self) {
-        self.tok = match self.stack.pop() {
+        self.token = match self.stack.pop() {
             Some(t) => t,
-            None => self.lex.lex(),
+            None => self.lexer.next_token(),
         };
     }
 
+    /// Puts `token` back, to be read again.
     fn unget(&mut self) {
-        self.stack.push(self.tok);
+        self.stack.push(self.token);
     }
 
+    /// A number (LLVM's `readAsInt`).
     fn read_int(&mut self) -> Result<u64, LlvmParseError> {
         self.read();
-        if self.tok.k != K::Identifier {
-            return err("integer expected");
+        if self.token.kind != TokenKind::Identifier {
+            return error("integer expected");
         }
-        llvm_integer(self.tok.value, 0, u64::MAX)
+        llvm_integer(self.token.value, 0, u64::MAX)
             .ok_or_else(|| LlvmParseError("integer expected".into()))
     }
 
+    /// One statement (LLVM's `parseOne`).
     fn parse_one(&mut self) -> Result<(), LlvmParseError> {
         self.read();
-        match self.tok.k {
-            K::Eof => Ok(()),
-            K::Exports => loop {
+        match self.token.kind {
+            TokenKind::Eof => Ok(()),
+            TokenKind::Exports => loop {
                 self.read();
-                if self.tok.k != K::Identifier {
+                if self.token.kind != TokenKind::Identifier {
                     self.unget();
                     return Ok(());
                 }
                 self.parse_export()?;
             },
-            K::Heapsize => {
-                self.info.heap = self.parse_numbers()?;
+            TokenKind::Heapsize => {
+                self.definition.heap = self.parse_numbers()?;
                 Ok(())
             }
-            K::Stacksize => {
-                self.info.stack = self.parse_numbers()?;
+            TokenKind::Stacksize => {
+                self.definition.stack = self.parse_numbers()?;
                 Ok(())
             }
-            K::Library | K::Name => {
-                let dll = self.tok.k == K::Library;
+            TokenKind::Library | TokenKind::Name => {
+                let dll = self.token.kind == TokenKind::Library;
                 let name = self.parse_name()?;
-                self.info.import_name.clone_from(&name);
-                if self.info.output_file.is_empty() {
+                self.definition.import_name.clone_from(&name);
+                if self.definition.output_file.is_empty() {
                     let mut out = name.clone();
                     if !has_extension(&name) {
                         out.extend_from_slice(if dll { b".dll" } else { b".exe" });
                     }
-                    self.info.output_file = out;
+                    self.definition.output_file = out;
                 }
                 Ok(())
             }
-            K::Version => self.parse_version(),
-            _ => err(alloc::format!(
+            TokenKind::Version => self.parse_version(),
+            _ => error(alloc::format!(
                 "unknown directive: {}",
-                text(self.tok.value)
+                lossy(self.token.value)
             )),
         }
     }
 
+    /// One export, its name the token read (LLVM's `parseExport`).
     fn parse_export(&mut self) -> Result<(), LlvmParseError> {
         let mut e = ShortExport {
-            name: self.tok.value.to_vec(),
+            name: self.token.value.to_vec(),
             ..Default::default()
         };
         self.read();
-        if self.tok.k == K::Equal {
+        if self.token.kind == TokenKind::Equal {
             self.read();
-            if self.tok.k != K::Identifier {
-                return err(alloc::format!(
+            if self.token.kind != TokenKind::Identifier {
+                return error(alloc::format!(
                     "identifier expected, but got {}",
-                    text(self.tok.value)
+                    lossy(self.token.value)
                 ));
             }
             e.ext_name = core::mem::take(&mut e.name);
-            e.name = self.tok.value.to_vec();
+            e.name = self.token.value.to_vec();
         } else {
             self.unget();
         }
@@ -438,106 +476,109 @@ impl<'a> Parser<'a> {
         }
         loop {
             self.read();
-            if self.tok.k == K::Identifier && self.tok.value.first() == Some(&b'@') {
-                if self.tok.value == b"@" {
+            if self.token.kind == TokenKind::Identifier && self.token.value.first() == Some(&b'@') {
+                if self.token.value == b"@" {
                     // "foo @ 10".
                     self.read();
-                    if let Some(v) = llvm_integer(self.tok.value, 10, 0xFFFF) {
+                    if let Some(v) = llvm_integer(self.token.value, 10, 0xFFFF) {
                         e.ordinal = u16::try_from(v).unwrap_or(0);
                     }
-                } else if let Some(v) = llvm_integer(&self.tok.value[1..], 10, 0xFFFF) {
+                } else if let Some(v) = llvm_integer(&self.token.value[1..], 10, 0xFFFF) {
                     e.ordinal = u16::try_from(v).unwrap_or(0);
                 } else {
                     // "foo \n @bar": the next export.
                     self.unget();
-                    self.info.exports.push(e);
+                    self.definition.exports.push(e);
                     return Ok(());
                 }
                 self.read();
-                if self.tok.k == K::Noname {
+                if self.token.kind == TokenKind::Noname {
                     e.noname = true;
                 } else {
                     self.unget();
                 }
                 continue;
             }
-            match self.tok.k {
-                K::Data => e.data = true,
-                K::Constant => e.constant = true,
-                K::Private => e.private = true,
-                K::EqualEqual => {
+            match self.token.kind {
+                TokenKind::Data => e.data = true,
+                TokenKind::Constant => e.constant = true,
+                TokenKind::Private => e.private = true,
+                TokenKind::EqualEqual => {
                     self.read();
-                    e.import_name = self.tok.value.to_vec();
+                    e.import_name = self.token.value.to_vec();
                 }
                 _ => {
-                    if self.tok.k == K::ExportAs {
+                    if self.token.kind == TokenKind::ExportAs {
                         self.read();
-                        if self.tok.k == K::Eof {
-                            return err("unexpected end of file, EXPORTAS identifier expected");
+                        if self.token.kind == TokenKind::Eof {
+                            return error("unexpected end of file, EXPORTAS identifier expected");
                         }
-                        e.export_as = self.tok.value.to_vec();
+                        e.export_as = self.token.value.to_vec();
                     } else {
                         self.unget();
                     }
-                    self.info.exports.push(e);
+                    self.definition.exports.push(e);
                     return Ok(());
                 }
             }
         }
     }
 
+    /// `HEAPSIZE`'s or `STACKSIZE`'s numbers (LLVM's `parseNumbers`).
     fn parse_numbers(&mut self) -> Result<(u64, u64), LlvmParseError> {
         let reserve = self.read_int()?;
         self.read();
-        if self.tok.k != K::Comma {
+        if self.token.kind != TokenKind::Comma {
             self.unget();
             return Ok((reserve, 0));
         }
         Ok((reserve, self.read_int()?))
     }
 
+    /// `NAME`'s or `LIBRARY`'s name and `BASE` (LLVM's `parseName`).
     fn parse_name(&mut self) -> Result<Vec<u8>, LlvmParseError> {
         self.read();
-        if self.tok.k != K::Identifier {
+        if self.token.kind != TokenKind::Identifier {
             self.unget();
             return Ok(Vec::new());
         }
-        let name = self.tok.value.to_vec();
+        let name = self.token.value.to_vec();
         self.read();
-        if self.tok.k == K::Base {
+        if self.token.kind == TokenKind::Base {
             self.read();
-            if self.tok.k != K::Equal {
-                return err("'=' expected");
+            if self.token.kind != TokenKind::Equal {
+                return error("'=' expected");
             }
-            self.info.image_base = self.read_int()?;
+            self.definition.image_base = self.read_int()?;
         } else {
             self.unget();
-            self.info.image_base = 0;
+            self.definition.image_base = 0;
         }
         Ok(name)
     }
 
+    /// `VERSION`'s numbers (LLVM's `parseVersion`).
     fn parse_version(&mut self) -> Result<(), LlvmParseError> {
         self.read();
-        if self.tok.k != K::Identifier {
-            return err(alloc::format!(
+        if self.token.kind != TokenKind::Identifier {
+            return error(alloc::format!(
                 "identifier expected, but got {}",
-                text(self.tok.value)
+                lossy(self.token.value)
             ));
         }
-        let v = self.tok.value;
+        let v = self.token.value;
         let (a, b) = match v.iter().position(|&c| c == b'.') {
             Some(d) => (&v[..d], &v[d + 1..]),
             None => (v, &v[v.len()..]),
         };
-        let bad = || LlvmParseError(alloc::format!("integer expected, but got {}", text(v)));
+        let bad = || LlvmParseError(alloc::format!("integer expected, but got {}", lossy(v)));
         let major = llvm_integer(a, 10, u64::from(u32::MAX)).ok_or_else(bad)?;
         let minor = if b.is_empty() {
             0
         } else {
             llvm_integer(b, 10, u64::from(u32::MAX)).ok_or_else(bad)?
         };
-        self.info.version = (
+        self.definition.version = (
             u32::try_from(major).unwrap_or(0),
             u32::try_from(minor).unwrap_or(0),
         );
@@ -549,38 +590,20 @@ impl<'a> Parser<'a> {
 /// MinGW's), with underscores added on x86.
 pub fn parse(text: &[u8], machine: Machine) -> Result<LlvmDefinition, LlvmParseError> {
     let mut p = Parser {
-        lex: Lexer { buf: text },
-        tok: Token {
-            k: K::Unknown,
+        lexer: Lexer { rest: text },
+        token: Token {
+            kind: TokenKind::Unknown,
             value: b"",
         },
         stack: Vec::new(),
         add_underscores: machine == Machine::I386,
-        info: LlvmDefinition::default(),
+        definition: LlvmDefinition::default(),
     };
     loop {
         p.parse_one()?;
-        if p.tok.k == K::Eof {
-            return Ok(p.info);
+        if p.token.kind == TokenKind::Eof {
+            return Ok(p.definition);
         }
-    }
-}
-
-/// LLVM's `applyNameType`: what the loader looks up for a name type.
-fn apply_name_type(t: ImportNameType, name: &[u8]) -> &[u8] {
-    fn ltrim1(s: &[u8]) -> &[u8] {
-        match s.first() {
-            Some(b'?' | b'@' | b'_') => &s[1..],
-            _ => s,
-        }
-    }
-    match t {
-        ImportNameType::NoPrefix => ltrim1(name),
-        ImportNameType::Undecorate => {
-            let s = ltrim1(name);
-            &s[..s.iter().position(|&b| b == b'@').unwrap_or(s.len())]
-        }
-        _ => name,
     }
 }
 
@@ -593,47 +616,75 @@ pub struct LlvmWriteError(pub String);
 /// `@comp.id`, `@feat.00`, the symbol, and the weak external (searching
 /// for an alias), every name of both in the string table.
 pub fn weak_external(symbol: &[u8], weak: &[u8], imp: bool, machine: Machine) -> Vec<u8> {
-    let prefix: &[u8] = if imp { b"__imp_" } else { b"" };
+    /// The symbols: `@comp.id`, `@feat.00`, the symbol, the weak
+    /// external, and its auxiliary record.
+    const SYMBOL_COUNT: u32 = 5;
+    /// The symbol's index (the weak external's default).
+    const SYMBOL_INDEX: u32 = 2;
+    /// A section number of -1 (absolute), as 16 bits.
+    const ABSOLUTE: u16 = u16::MAX;
+    /// The string table's size field, which comes first.
+    const STRING_TABLE_SIZE: usize = 4;
+    let prefix: &[u8] = if imp {
+        import_names::ADDRESS_PREFIX
+    } else {
+        b""
+    };
     let a = [prefix, symbol].concat();
     let b = [prefix, weak].concat();
     let mut o = Vec::new();
     let p16 = |o: &mut Vec<u8>, v: u16| o.extend_from_slice(&v.to_le_bytes());
     let p32 = |o: &mut Vec<u8>, v: u32| o.extend_from_slice(&v.to_le_bytes());
-    // The header: one section, the symbols after its header.
+    // The header: one section, no time stamp, the symbols after its
+    // header, no optional header, no characteristics.
+    let symbol_table = size_of::<FileHeader>() + size_of::<SectionHeader>();
     p16(&mut o, machine.0);
     p16(&mut o, 1);
     p32(&mut o, 0);
-    p32(&mut o, 20 + 40);
-    p32(&mut o, 5);
+    p32(&mut o, u32::try_from(symbol_table).unwrap_or(0));
+    p32(&mut o, SYMBOL_COUNT);
     p16(&mut o, 0);
     p16(&mut o, 0);
-    // .drectve: no data; IMAGE_SCN_LNK_INFO | IMAGE_SCN_LNK_REMOVE.
+    // .drectve: no data, information to remove.
     o.extend_from_slice(b".drectve");
-    o.extend_from_slice(&[0; 28]);
-    p32(&mut o, 0xA00);
-    let symbol_record = |o: &mut Vec<u8>, name: [u8; 8], section: u16, class: u8, aux: u8| {
-        o.extend_from_slice(&name);
-        o.extend_from_slice(&0u32.to_le_bytes());
-        o.extend_from_slice(&section.to_le_bytes());
-        o.extend_from_slice(&0u16.to_le_bytes());
-        o.push(class);
-        o.push(aux);
-    };
-    let offset = |off: u32| {
-        let mut n = [0u8; 8];
-        n[4..].copy_from_slice(&off.to_le_bytes());
+    o.resize(symbol_table - size_of::<u32>(), 0);
+    p32(
+        &mut o,
+        section_characteristics::LNK_INFO | section_characteristics::LNK_REMOVE,
+    );
+    let symbol_record =
+        |o: &mut Vec<u8>, name: [u8; NAME_SIZE], section: u16, class: StorageClass, aux: u8| {
+            o.extend_from_slice(&name);
+            o.extend_from_slice(&0u32.to_le_bytes());
+            o.extend_from_slice(&section.to_le_bytes());
+            o.extend_from_slice(&0u16.to_le_bytes());
+            o.push(class.0);
+            o.push(aux);
+        };
+    // A long name: four zeros, then its offset in the string table.
+    let offset = |off: usize| {
+        let mut n = [0u8; NAME_SIZE];
+        n[4..].copy_from_slice(&u32::try_from(off).unwrap_or(0).to_le_bytes());
         n
     };
-    symbol_record(&mut o, *b"@comp.id", 0xFFFF, 3, 0);
-    symbol_record(&mut o, *b"@feat.00", 0xFFFF, 3, 0);
-    symbol_record(&mut o, offset(4), 0, 2, 0);
-    let second = 4 + u32::try_from(a.len()).unwrap_or(0) + 1;
-    symbol_record(&mut o, offset(second), 0, 105, 1);
-    // The weak external's record: tag 2, IMAGE_WEAK_EXTERN_SEARCH_ALIAS.
-    o.extend_from_slice(&2u32.to_le_bytes());
-    o.extend_from_slice(&3u32.to_le_bytes());
-    o.extend_from_slice(&[0; 10]);
-    let len = 4 + a.len() + 1 + b.len() + 1;
+    symbol_record(&mut o, *b"@comp.id", ABSOLUTE, StorageClass::STATIC, 0);
+    symbol_record(&mut o, *b"@feat.00", ABSOLUTE, StorageClass::STATIC, 0);
+    symbol_record(
+        &mut o,
+        offset(STRING_TABLE_SIZE),
+        0,
+        StorageClass::EXTERNAL,
+        0,
+    );
+    let second = STRING_TABLE_SIZE + a.len() + 1;
+    symbol_record(&mut o, offset(second), 0, StorageClass::WEAK_EXTERNAL, 1);
+    // The weak external's record: its default, and how it is searched for;
+    // then padding to a symbol record's size.
+    let record = o.len();
+    o.extend_from_slice(&SYMBOL_INDEX.to_le_bytes());
+    o.extend_from_slice(&weak_search::ALIAS.to_le_bytes());
+    o.resize(record + size_of::<RawSymbol>(), 0);
+    let len = second + b.len() + 1;
     p32(&mut o, u32::try_from(len).unwrap_or(0));
     o.extend_from_slice(&a);
     o.push(0);
@@ -662,15 +713,15 @@ pub fn members(
     };
     let dll = path_filename(output_file).to_vec();
     let stem = path_stem(output_file);
-    let d = Descriptors {
+    let descriptors = Descriptors {
         machine: native_machine,
         dll: &dll,
         stem,
         tool: Tool::LlvmLib,
     };
-    let mut data: Vec<Vec<u8>> = d.all(Stamp::Time(0)).into();
-    for (list, m) in [(exports, machine_ec), (native, native_machine)] {
-        add_exports(&mut data, list, m, machine_ec, &dll, insertion)?;
+    let mut data: Vec<Vec<u8>> = descriptors.all(Stamp::Time(0)).into();
+    for (list, member_machine) in [(exports, machine_ec), (native, native_machine)] {
+        add_exports(&mut data, list, member_machine, machine_ec, &dll, insertion)?;
     }
     let listed = (0..crate::descriptors::count(data.len())).collect();
     Ok(Members {
@@ -682,36 +733,39 @@ pub fn members(
     })
 }
 
+/// An import object (LLVM's `createShortImport`).
 fn short_import(
-    sym: &[u8],
+    symbol: &[u8],
     ordinal: u16,
     kind: ImportType,
-    t: ImportNameType,
+    name_type: ImportNameType,
     export_name: &[u8],
-    m: Machine,
+    machine: Machine,
     dll: &[u8],
 ) -> Vec<u8> {
-    let o = ImportObject::new(
-        m,
+    let object = ImportObject::new(
+        machine,
         kind,
-        t,
+        name_type,
         ordinal,
-        sym,
+        symbol,
         dll,
         (!export_name.is_empty()).then_some(export_name),
     );
-    o.to_vec().unwrap_or_default()
+    object.to_vec().unwrap_or_default()
 }
 
+/// The import objects (and weak externals) of `exports` for
+/// `member_machine`, after `data` (LLVM's loop in `writeImportLibrary`).
 fn add_exports(
     data: &mut Vec<Vec<u8>>,
     exports: &[ShortExport],
-    m: Machine,
-    machine: Machine,
+    member_machine: Machine,
+    library_machine: Machine,
     dll: &[u8],
     insertion: &dyn Fn(&[u8]) -> Option<usize>,
 ) -> Result<(), LlvmWriteError> {
-    let ec_m = matches!(m, Machine::ARM64EC | Machine::ARM64X);
+    let ec = matches!(member_machine, Machine::ARM64EC | Machine::ARM64X);
     let mut regular: alloc::collections::BTreeMap<Vec<u8>, Vec<u8>> =
         alloc::collections::BTreeMap::new();
     let mut renames: Vec<(Vec<u8>, ImportType, &ShortExport)> = Vec::new();
@@ -733,44 +787,44 @@ fn add_exports(
             replace(symbol_name, &e.name, &e.ext_name)?
         };
         let mut export_name: Vec<u8> = Vec::new();
-        let mut t;
+        let mut name_type;
         if e.noname {
-            t = ImportNameType::Ordinal;
+            name_type = ImportNameType::Ordinal;
         } else if !e.export_as.is_empty() {
-            t = ImportNameType::ExportAs;
+            name_type = ImportNameType::ExportAs;
             export_name.clone_from(&e.export_as);
         } else if !e.import_name.is_empty() {
-            if machine == Machine::I386
-                && apply_name_type(ImportNameType::Undecorate, &name) == &e.import_name[..]
+            if library_machine == Machine::I386
+                && exported_by(&name, ImportNameType::Undecorate) == &e.import_name[..]
             {
-                t = ImportNameType::Undecorate;
-            } else if machine == Machine::I386
-                && apply_name_type(ImportNameType::NoPrefix, &name) == &e.import_name[..]
+                name_type = ImportNameType::Undecorate;
+            } else if library_machine == Machine::I386
+                && exported_by(&name, ImportNameType::NoPrefix) == &e.import_name[..]
             {
-                t = ImportNameType::NoPrefix;
-            } else if ec_m {
-                t = ImportNameType::ExportAs;
+                name_type = ImportNameType::NoPrefix;
+            } else if ec {
+                name_type = ImportNameType::ExportAs;
                 export_name.clone_from(&e.import_name);
             } else if name == e.import_name {
-                t = ImportNameType::Name;
+                name_type = ImportNameType::Name;
             } else {
                 renames.push((name, kind, e));
                 continue;
             }
         } else {
             // getNameType(SymbolName, E.Name): the same name.
-            t = if symbol_name.first() == Some(&b'_') && symbol_name.contains(&b'@') {
+            name_type = if symbol_name.first() == Some(&b'_') && symbol_name.contains(&b'@') {
                 ImportNameType::Name
-            } else if m == Machine::I386 && symbol_name.first() == Some(&b'_') {
+            } else if member_machine == Machine::I386 && symbol_name.first() == Some(&b'_') {
                 ImportNameType::NoPrefix
             } else {
                 ImportNameType::Name
             };
         }
-        if kind == ImportType::Code && ec_m {
+        if kind == ImportType::Code && ec {
             if let Some(mangled) = arm64ec::llvm_mangle(&name, insertion) {
                 if !e.noname && export_name.is_empty() {
-                    t = ImportNameType::ExportAs;
+                    name_type = ImportNameType::ExportAs;
                     export_name = core::mem::take(&mut name);
                 }
                 name = mangled;
@@ -778,21 +832,21 @@ fn add_exports(
                 let Some(plain) = arm64ec::llvm_demangle(&name) else {
                     return Err(LlvmWriteError(alloc::format!(
                         "Invalid ARM64EC function name '{}'",
-                        text(&name)
+                        lossy(&name)
                     )));
                 };
-                t = ImportNameType::ExportAs;
+                name_type = ImportNameType::ExportAs;
                 export_name = plain;
             }
         }
-        regular.insert(apply_name_type(t, &name).to_vec(), name.clone());
+        regular.insert(exported_by(&name, name_type).to_vec(), name.clone());
         data.push(short_import(
             &name,
             e.ordinal,
             kind,
-            t,
+            name_type,
             &export_name,
-            m,
+            member_machine,
             dll,
         ));
     }
@@ -800,9 +854,9 @@ fn add_exports(
         match regular.get(&e.import_name) {
             Some(symbol) => {
                 if kind == ImportType::Code {
-                    data.push(weak_external(symbol, &name, false, m));
+                    data.push(weak_external(symbol, &name, false, member_machine));
                 }
-                data.push(weak_external(symbol, &name, true, m));
+                data.push(weak_external(symbol, &name, true, member_machine));
             }
             None => data.push(short_import(
                 &name,
@@ -810,7 +864,7 @@ fn add_exports(
                 kind,
                 ImportNameType::ExportAs,
                 &e.import_name,
-                m,
+                member_machine,
                 dll,
             )),
         }
@@ -838,9 +892,9 @@ fn replace(s: &[u8], from: &[u8], to: &[u8]) -> Result<Vec<u8>, LlvmWriteError> 
     let Some(p) = pos else {
         return Err(LlvmWriteError(alloc::format!(
             "{}: replacing '{}' with '{}' failed",
-            text(s),
-            text(from),
-            text(to)
+            lossy(s),
+            lossy(from),
+            lossy(to)
         )));
     };
     Ok([&s[..p], to, &s[p + from.len()..]].concat())

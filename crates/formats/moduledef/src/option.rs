@@ -10,14 +10,14 @@
 //! - The fields are separated by commas, in that order, keywords in any
 //!   case (`CONSTANT` is not one): anything else, or out of order, is
 //!   fatal (LNK1161, "malformed export").
-//! - `@ordinal`: a decimal number as `strtoul` reads it (spaces before it,
-//!   what follows its digits ignored: `@5NONAME` is 5), from 1 to 65535
-//!   (else LNK1119, naming what follows the `@`).
+//! - `@ordinal`: read as a `.def` file's (white space before it, what
+//!   follows its digits ignored: `@5NONAME` is 5; its low 32 bits from 1
+//!   to 65535), else LNK1119, naming what follows the `@`.
 //! - An empty field ends the specification, and what follows is ignored
 //!   (`A,,DATA` is code); a specification that ends with a comma is
 //!   warned of (LNK4051, "/EXPORT has a comma too many").
 
-use crate::{Export, ExportKind};
+use crate::{Export, ExportKind, ExportPart};
 
 /// Why an `/EXPORT` specification can't be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -37,28 +37,6 @@ pub struct ExportOption<'a> {
     pub extra_delimiter: bool,
 }
 
-/// A decimal number as `strtoul` reads it: spaces, an optional sign, and
-/// digits, with what follows ignored.
-fn strtoul(s: &[u8]) -> Option<u64> {
-    let s = &s[s
-        .iter()
-        .position(|b| !b.is_ascii_whitespace())
-        .unwrap_or(s.len())..];
-    let (neg, s) = match s.first() {
-        Some(b'-') => (true, &s[1..]),
-        Some(b'+') => (false, &s[1..]),
-        _ => (false, s),
-    };
-    let digits = s.iter().take_while(|b| b.is_ascii_digit()).count();
-    if digits == 0 {
-        return None;
-    }
-    let v = s[..digits].iter().fold(0u64, |v, &d| {
-        v.saturating_mul(10).saturating_add(u64::from(d - b'0'))
-    });
-    Some(if neg { v.wrapping_neg() } else { v })
-}
-
 /// Reads an `/EXPORT:` specification (what follows the `:`).
 pub fn parse_export_option(spec: &[u8]) -> Result<ExportOption<'_>, OptionError<'_>> {
     let mut fields = spec.split(|&b| b == b',');
@@ -67,7 +45,7 @@ pub fn parse_export_option(spec: &[u8]) -> Result<ExportOption<'_>, OptionError<
         Some(at) => (&head[..at], Some(&head[at + 1..])),
         None => (head, None),
     };
-    let mut e = Export {
+    let mut export = Export {
         name,
         internal,
         ordinal: None,
@@ -78,47 +56,43 @@ pub fn parse_export_option(spec: &[u8]) -> Result<ExportOption<'_>, OptionError<
         line: 0,
     };
     let mut extra_delimiter = spec.last() == Some(&b',') || internal == Some(&[][..]);
-    // The fields' order: an ordinal (and NONAME), DATA, PRIVATE, EXPORTAS.
-    let mut stage = 0;
-    while let Some(f) = fields.next() {
-        if f.is_empty() {
+    let mut part = ExportPart::Name;
+    while let Some(field) = fields.next() {
+        if field.is_empty() {
             break;
         }
-        let is = |k: &[u8]| f.eq_ignore_ascii_case(k);
-        if let Some(text) = f.strip_prefix(b"@") {
-            if stage > 0 {
+        let is = |keyword: &[u8]| field.eq_ignore_ascii_case(keyword);
+        if let Some(text) = field.strip_prefix(b"@") {
+            if part > ExportPart::Name {
                 return Err(OptionError::Invalid);
             }
-            let o = strtoul(text)
-                .and_then(|v| u16::try_from(v).ok())
-                .filter(|&v| v != 0)
-                .ok_or(OptionError::InvalidOrdinal(text))?;
-            e.ordinal = Some(o);
-            stage = 1;
+            let ordinal = crate::export_ordinal(text).ok_or(OptionError::InvalidOrdinal(text))?;
+            export.ordinal = Some(ordinal);
+            part = ExportPart::Ordinal;
         } else if is(b"NONAME") {
-            if stage != 1 {
+            if part != ExportPart::Ordinal {
                 return Err(OptionError::Invalid);
             }
-            e.noname = true;
-            stage = 2;
+            export.noname = true;
+            part = ExportPart::NoName;
         } else if is(b"DATA") {
-            if stage > 2 {
+            if part > ExportPart::NoName {
                 return Err(OptionError::Invalid);
             }
-            e.kind = ExportKind::Data;
-            stage = 3;
+            export.kind = ExportKind::Data;
+            part = ExportPart::Kind;
         } else if is(b"PRIVATE") {
-            if stage > 3 {
+            if part > ExportPart::Kind {
                 return Err(OptionError::Invalid);
             }
-            e.private = true;
-            stage = 4;
+            export.private = true;
+            part = ExportPart::Last;
         } else if is(b"EXPORTAS") {
             let Some(to) = fields.next().filter(|t| !t.is_empty()) else {
                 return Err(OptionError::Invalid);
             };
-            e.export_as = Some(to);
-            if fields.next().is_some_and(|f| !f.is_empty()) {
+            export.export_as = Some(to);
+            if fields.next().is_some_and(|field| !field.is_empty()) {
                 return Err(OptionError::Invalid);
             }
             extra_delimiter = spec.last() == Some(&b',');
@@ -128,10 +102,13 @@ pub fn parse_export_option(spec: &[u8]) -> Result<ExportOption<'_>, OptionError<
         }
     }
     Ok(ExportOption {
-        export: e,
+        export,
         extra_delimiter,
     })
 }
+
+/// The export option's name, after its `/` or `-`.
+const EXPORT_OPTION: &[u8] = b"EXPORT:";
 
 /// The `/EXPORT:` (or `-EXPORT:`, in any case) specifications of a
 /// `.drectve` section, in order: its words are separated by spaces, and a
@@ -156,8 +133,12 @@ pub fn drectve_exports(drectve: &[u8]) -> alloc::vec::Vec<alloc::vec::Vec<u8>> {
         words.push(word);
     }
     for w in words {
-        if w.len() > 8 && matches!(w[0], b'/' | b'-') && w[1..8].eq_ignore_ascii_case(b"EXPORT:") {
-            out.push(w[8..].to_vec());
+        if let [b'/' | b'-', rest @ ..] = &w[..]
+            && let Some((option, value)) = rest.split_at_checked(EXPORT_OPTION.len())
+            && option.eq_ignore_ascii_case(EXPORT_OPTION)
+            && !value.is_empty()
+        {
+            out.push(value.to_vec());
         }
     }
     out

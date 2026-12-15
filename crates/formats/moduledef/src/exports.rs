@@ -152,6 +152,8 @@ fn x86_prefixed(name: &[u8]) -> Option<Vec<u8>> {
     Some(v)
 }
 
+/// Where `name` is among the objects' definitions: see the module's
+/// documentation for the order they are tried in.
 fn find<'a>(
     name: &'a [u8],
     x86: bool,
@@ -192,12 +194,14 @@ fn find<'a>(
     }
 }
 
+/// `parts`, one after another.
 fn concat<'a>(parts: &[&[u8]]) -> Cow<'a, [u8]> {
     Cow::Owned(parts.concat())
 }
 
-/// The name an import by `name_type` of `symbol` is exported by.
-fn exported_by(symbol: &[u8], name_type: ImportNameType) -> &[u8] {
+/// The name an import by `name_type` of `symbol` is exported by (LLVM's
+/// `applyNameType`: what the loader looks up).
+pub(crate) fn exported_by(symbol: &[u8], name_type: ImportNameType) -> &[u8] {
     let stripped = match symbol.first() {
         Some(b'?' | b'@' | b'_') => &symbol[1..],
         _ => symbol,
@@ -256,13 +260,10 @@ pub fn resolve_with_holes<'a>(
         let r = match (origin, objects) {
             (Origin::Directive, _) => Ok(directive(&e, x86)),
             (_, None) => Ok(plain(&e, x86, ec)),
-            (_, Some(defs)) => match forwarder {
+            (_, Some(defs)) => match e.forwarder() {
                 // Measured once: a forwarder, with objects, is reported
                 // unresolved, by the name after its last `.`.
-                Some(f) => {
-                    let dot = f.iter().rposition(|&b| b == b'.').unwrap_or(0);
-                    Err(Unresolved::Missing(Cow::Borrowed(&f[dot + 1..])))
-                }
+                Some((_, target)) => Err(Unresolved::Missing(Cow::Borrowed(target))),
                 None => found(&e, x86, defs),
             },
         };
@@ -292,6 +293,8 @@ pub fn resolve_with_holes<'a>(
     }
 }
 
+/// What every export starts as: its name its symbol, imported by name (or
+/// as its `EXPORTAS` name).
 fn base<'a>(e: &Export<'a>) -> Resolved<'a> {
     Resolved {
         symbol: Cow::Borrowed(e.name),

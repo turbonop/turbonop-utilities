@@ -36,6 +36,18 @@ pub mod subsection {
     pub const DEBUG_S_COFF_SYMBOL_RVA: u32 = 0xFD;
 }
 
+/// A file checksum's kind (`CV_SourceChksum_t`).
+pub mod checksum_kind {
+    /// None.
+    pub const NONE: u8 = 0;
+    /// MD5.
+    pub const MD5: u8 = 1;
+    /// SHA-1.
+    pub const SHA1: u8 = 2;
+    /// SHA-256.
+    pub const SHA256: u8 = 3;
+}
+
 /// A lines subsection's flag: each line has a column entry
 /// (`CV_LINES_HAVE_COLUMNS`).
 pub const CV_LINES_HAVE_COLUMNS: u16 = 0x0001;

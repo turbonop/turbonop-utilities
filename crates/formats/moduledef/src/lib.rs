@@ -8,8 +8,11 @@
 //! **Lines and comments.** A file is lines (ending with `\n`, and a `\r`
 //! before it is dropped); a NUL ends its line, the rest ignored (measured:
 //! `  Ab\0 x @y` exports `Ab`, `LIBRARY fo\0o` names `fo.dll`). `;` starts a comment to the end of the line,
-//! even inside quotes (`"a;b"` is `"a`), but in `VERSION` (below). Words
-//! are separated by spaces and tabs. A line's first word is a statement
+//! even inside quotes (`"a;b"` is `"a`), but in `VERSION` (below). White
+//! space as C's `isspace` has it (with `\v`, `\f`, and `\r`) before a
+//! line's first word is skipped, as is that after `EXPORTS` and `SECTIONS`
+//! (measured: `\vLIBRARY foo` names `foo.dll`); words
+//! are separated by spaces and tabs (`EXPORTS\vf` is one word). A line's first word is a statement
 //! if it is one of `NAME`, `LIBRARY`, `EXPORTS`, `SECTIONS`, `HEAPSIZE`,
 //! `STACKSIZE`, and `VERSION`, spelled in capitals; any other first word
 //! is an entry of the `EXPORTS` or `SECTIONS` statement before it, or
@@ -24,19 +27,25 @@
 //! (for programs) its subsystem's flags. The name may be in double
 //! quotes, which allows spaces; what follows the closing quote is part of
 //! it (`"foo.dll"x` is `foo.dllx`), and an unclosed quote runs to the end
-//! of the line. Single quotes are part of the name. A drive or directory
+//! of the line. Single quotes are part of the name. Here C's white space
+//! (`\v`, `\f`, and `\r` too) separates words (measured: `LIBRARY
+//! foo\vWINDOWAPI`). A drive or directory
 //! is dropped, with a warning (LNK4093). Without an extension, `NAME`'s
 //! module is `name.exe` and `LIBRARY`'s `name.dll`; without a name, the
 //! `.def` file's (`x.def` gives `x.dll`, for `NAME` too). `BASE` (in any
-//! case) takes a number at once after `=` (`BASE = 1` is an error); any
+//! case) takes a number at once after `=` (`BASE = 1` is an error, as is
+//! `BASE` alone, each naming `NAME`, after `LIBRARY` too: measured); any
 //! other word is an error. A second `NAME` or `LIBRARY` is ignored, with
 //! a warning (LNK4275).
 //!
 //! **Numbers** (`BASE`, `HEAPSIZE`, `STACKSIZE`) are read as C's
-//! `strtoul` with base 0 reads them: an optional sign, then `0x` and hex
-//! digits, `0` and octal digits, or decimal digits; at least one digit (`0x`
-//! alone is an error), and what follows the digits is ignored (`1k` is 1,
-//! `09` is 0). `BASE=010` was measured to be 8.
+//! `strtoll` with base 0 reads them: white space, an optional sign, then
+//! `0x` and hex digits, `0` and octal digits, or decimal digits; at least
+//! one digit (`0x` alone is an error), and what follows the digits is
+//! ignored (`1k` is 1, `09` is 0). `BASE=010` was measured to be 8. A value
+//! outside a signed 64-bit number is the nearest one (measured:
+//! `0xFFFFFFFFFFFFFFFF` is `0x7FFFFFFFFFFFFFFF`), and a negative one is
+//! kept as its 64 bits (`-1` is `0xFFFFFFFFFFFFFFFF`).
 //!
 //! **`EXPORTS`**: each entry is
 //! `name[=internal] [@ordinal [NONAME]] [DATA | CONSTANT] [PRIVATE | EXPORTAS name]`,
@@ -48,8 +57,11 @@
 //!   the next space or tab, and may itself hold `=` (`A==B`'s is `=B`) or
 //!   be empty (`A=`). One with a `.` is a forwarder (`other.Func`,
 //!   `other.#5`, `other.dll.Func`).
-//! - `@ordinal`: a decimal number from 1 to 65535 (else LNK1119, "not
-//!   an export ordinal:"), after `@` or after `@` and a space. What follows
+//! - `@ordinal`: a decimal number as C's `strtoull` reads it (white
+//!   space, a sign, digits; too large is `u64::MAX`, negative wraps), whose
+//!   low 32 bits are from 1 to 65535 (else LNK1119, "not an export
+//!   ordinal:"; measured: `@+5` is 5, `@4294967297` and `@-4294967295` are
+//!   1), after `@` or after `@` and a space. What follows
 //!   its digits in the word is ignored: `@5NONAME` is ordinal 5, and not
 //!   `NONAME` (it is imported by ordinal, and counts among the named
 //!   exports for the other imports' hints). `NONAME` only follows an
@@ -70,11 +82,16 @@
 //! `SINGLE`, `IOPL`, `MOVEABLE`, a quoted name.
 //!
 //! **`HEAPSIZE` and `STACKSIZE`** `[reserve][,commit]`: the reserve, a
-//! comma and the commit, or both, in one word (`4096 , 512` is an error;
-//! other words after it are ignored: `12 34` is 12, and `100 EXPORTS`
-//! starts no exports). A commit above the reserve is an error (LNK1229).
+//! comma and the commit, or both, the comma at once after the reserve's
+//! digits (white space may come before each number: `5, 3`). Another
+//! comma after the reserve is an error (`4096 , 512`, `5x,3`, `12 34,5`);
+//! other text after it is ignored (`12 34` is 12, `100 EXPORTS` starts no
+//! exports), as is what follows the commit's digits (`5,3 ,4`). A commit
+//! above the reserve is an error (LNK1229).
 //!
-//! **`VERSION`** `major[.minor]`, each from 0 to 65535, decimal, and
+//! **`VERSION`** `major[.minor]`: each a decimal number read as the
+//! ordinals are (white space before it, a sign; measured: `+5`, `1. 2`,
+//! and `-4294967295` for 1) whose low 32 bits are at most 65535, and
 //! nothing else to the end of the line: neither spaces nor a comment
 //! after it.
 //!
@@ -224,6 +241,8 @@ impl Module<'_> {
     }
 }
 
+/// The module's file name when no name is given: the `.def` file's name
+/// without its extension, and `.dll`.
 fn default_file_name(def_stem: &[u8]) -> Vec<u8> {
     let mut v = def_stem.to_vec();
     v.extend_from_slice(b".dll");
@@ -498,6 +517,7 @@ impl<'a> ModuleDefinition<'a> {
     }
 }
 
+/// Whether `b` separates words: a space or a tab.
 fn is_space(b: u8) -> bool {
     b == b' ' || b == b'\t'
 }
@@ -507,52 +527,127 @@ fn words(s: &[u8]) -> impl Iterator<Item = &[u8]> {
     s.split(|&b| is_space(b)).filter(|w| !w.is_empty())
 }
 
+/// Whether `b` is white space as C's `isspace` has it: a space, a tab, a
+/// line feed, a vertical tab, a form feed, or a carriage return.
+fn is_c_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\x0B' | b'\x0C' | b'\r')
+}
+
+/// A decimal number as the C runtime's `strtoull` reads it with base 10,
+/// and the bytes it takes: white space ([`is_c_space`]), an optional sign,
+/// and digits. A value past `u64::MAX` is `u64::MAX`, whatever its sign; a
+/// negative one wraps. `None` without a digit.
+fn decimal_prefix(s: &[u8]) -> Option<(u64, usize)> {
+    let start = s.len() - trim_start_c_space(s).len();
+    let (negative, sign) = match s.get(start) {
+        Some(b'-') => (true, 1),
+        Some(b'+') => (false, 1),
+        _ => (false, 0),
+    };
+    let at = start + sign;
+    let digits = s.get(at..).unwrap_or_default();
+    let count = digits.iter().take_while(|b| b.is_ascii_digit()).count();
+    if count == 0 {
+        return None;
+    }
+    let value = digits.iter().take(count).try_fold(0u64, |v, &d| {
+        v.checked_mul(10)?.checked_add(u64::from(d - b'0'))
+    });
+    let value = match value {
+        None => u64::MAX,
+        Some(v) if negative => v.wrapping_neg(),
+        Some(v) => v,
+    };
+    Some((value, at + count))
+}
+
+/// The low 32 bits of `value`, which `lib.exe` keeps of the numbers it
+/// reads as ordinals and versions.
+fn low_32_bits(value: u64) -> u32 {
+    let [a, b, c, d, ..] = value.to_le_bytes();
+    u32::from_le_bytes([a, b, c, d])
+}
+
+/// An export ordinal as `lib.exe` reads one, in a `.def` file and in
+/// `/EXPORT`: a decimal number ([`decimal_prefix`], what follows it
+/// ignored) whose low 32 bits are from 1 to 65535.
+fn export_ordinal(text: &[u8]) -> Option<u16> {
+    let (value, _) = decimal_prefix(text)?;
+    u16::try_from(low_32_bits(value)).ok().filter(|&o| o != 0)
+}
+
+/// `s` without the white space ([`is_c_space`]) it starts with.
+fn trim_start_c_space(s: &[u8]) -> &[u8] {
+    let at = s.iter().position(|&b| !is_c_space(b)).unwrap_or(s.len());
+    &s[at..]
+}
+
+/// `s` without the spaces and tabs it starts with.
 fn skip_space(s: &[u8]) -> &[u8] {
     let at = s.iter().position(|&b| !is_space(b)).unwrap_or(s.len());
     &s[at..]
 }
 
-/// A number as `strtoul` with base 0 reads it: `None` without a digit.
-/// What follows the digits is ignored.
+/// A number as the C runtime's `strtoll` reads it with base 0: `None`
+/// without a digit. What follows the digits is ignored.
 fn number(s: &[u8]) -> Option<u64> {
     number_prefix(s).map(|(v, _)| v)
 }
 
-/// A number at the start of `s`, and the bytes it takes.
+/// A number at the start of `s` as `strtoll` with base 0 reads it, and the
+/// bytes it takes: white space ([`is_c_space`]), an optional sign, then
+/// `0x` and hex digits, `0` and octal digits, or decimal digits. A value
+/// outside `i64` is `i64::MAX` or `i64::MIN`; the result is the `i64`'s
+/// bits (`-1` is `u64::MAX`).
 fn number_prefix(s: &[u8]) -> Option<(u64, usize)> {
     let whole = s.len();
-    let (negative, s) = match s.first() {
-        Some(b'-') => (true, &s[1..]),
-        Some(b'+') => (false, &s[1..]),
+    let s = trim_start_c_space(s);
+    let (negative, s) = match s.split_first() {
+        Some((b'-', rest)) => (true, rest),
+        Some((b'+', rest)) => (false, rest),
         _ => (false, s),
     };
-    let (radix, digits) = if s.len() >= 2 && s[0] == b'0' && (s[1] | 0x20) == b'x' {
-        (16, &s[2..])
-    } else if s.first() == Some(&b'0') {
-        (8, s)
-    } else {
-        (10, s)
+    let (radix, digits) = match s {
+        [b'0', b'x' | b'X', rest @ ..] => (16, rest),
+        [b'0', ..] => (8, s),
+        _ => (10, s),
     };
-    let mut value = 0u64;
+    let mut magnitude = Some(0u64);
     let mut count = 0;
     for &b in digits {
         let Some(d) = char::from(b).to_digit(radix) else {
             break;
         };
-        value = value
-            .saturating_mul(u64::from(radix))
-            .saturating_add(u64::from(d));
+        magnitude = magnitude
+            .and_then(|m| m.checked_mul(u64::from(radix)))
+            .and_then(|m| m.checked_add(u64::from(d)));
         count += 1;
     }
+    let value = match (negative, magnitude) {
+        (false, Some(m)) => m.min(i64::MAX.unsigned_abs()),
+        (false, None) => i64::MAX.unsigned_abs(),
+        (true, Some(m)) if m <= i64::MIN.unsigned_abs() => m.wrapping_neg(),
+        // `i64::MIN`'s bits.
+        (true, _) => i64::MIN.unsigned_abs(),
+    };
     let used = whole - digits.len() + count;
-    (count > 0).then_some((
-        if negative {
-            value.wrapping_neg()
-        } else {
-            value
-        },
-        used,
-    ))
+    (count > 0).then_some((value, used))
+}
+
+/// The last part of an export read, in a `.def` file or `/EXPORT`: each
+/// part may follow only those before it in this order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ExportPart {
+    /// The name (and internal name): anything may follow.
+    Name,
+    /// The ordinal: `NONAME` may follow it.
+    Ordinal,
+    /// `NONAME`.
+    NoName,
+    /// `DATA` or `CONSTANT`.
+    Kind,
+    /// `PRIVATE` or `EXPORTAS`: nothing may follow.
+    Last,
 }
 
 /// The statements' words.
@@ -566,10 +661,14 @@ const STATEMENTS: [&[u8]; 7] = [
     b"VERSION",
 ];
 
+/// What a line that isn't a statement is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
+    /// An ignored statement (LNK4017).
     Top,
+    /// An entry of `EXPORTS`.
     Exports,
+    /// An entry of `SECTIONS`.
     Sections,
 }
 
@@ -583,6 +682,9 @@ pub fn parse(text: &[u8]) -> Result<ModuleDefinition<'_>, ParseError<'_>> {
         let raw = &raw[..raw.iter().position(|&b| b == 0).unwrap_or(raw.len())];
         let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
         let content = &raw[..raw.iter().position(|&b| b == b';').unwrap_or(raw.len())];
+        // (White space as C has it starts a line, and words end at spaces
+        // and tabs.)
+        let content = trim_start_c_space(content);
         let Some(first) = words(content).next() else {
             continue;
         };
@@ -602,8 +704,7 @@ pub fn parse(text: &[u8]) -> Result<ModuleDefinition<'_>, ParseError<'_>> {
             continue;
         }
         // The statement's arguments: what follows its word.
-        let start = content.len() - skip_space(content).len() + first.len();
-        let rest = &content[start..];
+        let rest = &content[first.len()..];
         mode = Mode::Top;
         match first {
             b"NAME" | b"LIBRARY" => {
@@ -621,13 +722,15 @@ pub fn parse(text: &[u8]) -> Result<ModuleDefinition<'_>, ParseError<'_>> {
             }
             b"EXPORTS" => {
                 mode = Mode::Exports;
-                if words(rest).next().is_some() {
+                let rest = trim_start_c_space(rest);
+                if !rest.is_empty() {
                     def.entries.push(export(rest, line, &mut def.warnings)?);
                 }
             }
             b"SECTIONS" => {
                 mode = Mode::Sections;
-                if words(rest).next().is_some() {
+                let rest = trim_start_c_space(rest);
+                if !rest.is_empty() {
                     def.sections.push(section(rest, line)?);
                     def.statements
                         .push(Statement::Section(def.sections.len() - 1));
@@ -645,6 +748,7 @@ pub fn parse(text: &[u8]) -> Result<ModuleDefinition<'_>, ParseError<'_>> {
             }
             _ => {
                 // VERSION: the raw line, its comment and spaces included.
+                let start = raw.len() - content.len() + first.len();
                 let raw_rest = skip_space(&raw[start..]);
                 let v = version(raw_rest).ok_or(ParseError::Syntax {
                     line,
@@ -684,22 +788,28 @@ pub fn parse(text: &[u8]) -> Result<ModuleDefinition<'_>, ParseError<'_>> {
     Ok(def)
 }
 
+/// The `NAME` or `LIBRARY` statement (`statement_word`) whose arguments are
+/// `rest`.
 fn module<'a>(
     kind: ModuleKind,
-    word: &'a [u8],
+    statement_word: &'a [u8],
     rest: &'a [u8],
     line: usize,
     warnings: &mut Vec<Warning<'a>>,
 ) -> Result<Module<'a>, ParseError<'a>> {
-    let s = skip_space(rest);
-    // The name: a quoted part, then up to a space or tab.
+    // (Here C's white space separates words: `\v`, `\f`, and `\r` too.)
+    let s = trim_start_c_space(rest);
+    // The name: a quoted part, then up to white space.
     // (An unclosed quote quotes nothing, for the export file: measured.)
     let quoted = s.first() == Some(&b'"') && s[1..].contains(&b'"');
     let (name, after): (Option<Cow<'a, [u8]>>, &'a [u8]) = if let Some(q) = s.strip_prefix(b"\"") {
         let close = q.iter().position(|&b| b == b'"');
         let quoted = &q[..close.unwrap_or(q.len())];
         let tail = close.map_or(&q[q.len()..], |c| &q[c + 1..]);
-        let end = tail.iter().position(|&b| is_space(b)).unwrap_or(tail.len());
+        let end = tail
+            .iter()
+            .position(|&b| is_c_space(b))
+            .unwrap_or(tail.len());
         let name = if end == 0 {
             Cow::Borrowed(quoted)
         } else {
@@ -709,7 +819,7 @@ fn module<'a>(
         };
         (Some(name), &tail[end..])
     } else {
-        let end = s.iter().position(|&b| is_space(b)).unwrap_or(s.len());
+        let end = s.iter().position(|&b| is_c_space(b)).unwrap_or(s.len());
         ((end > 0).then_some(Cow::Borrowed(&s[..end])), &s[end..])
     };
     let name = name.map(
@@ -724,7 +834,7 @@ fn module<'a>(
             None => n,
         },
     );
-    let mut m = Module {
+    let mut statement = Module {
         kind,
         name,
         base: None,
@@ -734,25 +844,43 @@ fn module<'a>(
         options: Vec::new(),
         line,
     };
-    let error = ParseError::Syntax { line, word };
-    for w in words(after) {
-        if w.len() >= 5 && w[..5].eq_ignore_ascii_case(b"BASE=") {
-            let base = number(&w[5..]).ok_or(error)?;
-            m.base = Some(base);
-            m.options.push(ModuleOption::Base(base));
-        } else if w.eq_ignore_ascii_case(b"WINDOWAPI") {
-            m.windowapi = true;
-            m.options.push(ModuleOption::WindowApi);
-        } else if w.eq_ignore_ascii_case(b"WINDOWCOMPAT") {
-            m.windowcompat = true;
-            m.options.push(ModuleOption::WindowCompat);
+    let error = ParseError::Syntax {
+        line,
+        word: statement_word,
+    };
+    // (`lib.exe` names `NAME` in `BASE`'s errors, `LIBRARY`'s too.)
+    let base_error = ParseError::Syntax {
+        line,
+        word: b"NAME",
+    };
+    for word in after
+        .split(|&b| is_c_space(b))
+        .filter(|word| !word.is_empty())
+    {
+        let base = match word.split_at_checked(4) {
+            Some((keyword, tail)) if keyword.eq_ignore_ascii_case(b"BASE") => {
+                tail.strip_prefix(b"=").or(tail.is_empty().then_some(tail))
+            }
+            _ => None,
+        };
+        if let Some(number_text) = base {
+            let base = number(number_text).ok_or(base_error)?;
+            statement.base = Some(base);
+            statement.options.push(ModuleOption::Base(base));
+        } else if word.eq_ignore_ascii_case(b"WINDOWAPI") {
+            statement.windowapi = true;
+            statement.options.push(ModuleOption::WindowApi);
+        } else if word.eq_ignore_ascii_case(b"WINDOWCOMPAT") {
+            statement.windowcompat = true;
+            statement.options.push(ModuleOption::WindowCompat);
         } else {
             return Err(error);
         }
     }
-    Ok(m)
+    Ok(statement)
 }
 
+/// The `EXPORTS` entry `s`.
 fn export<'a>(
     s: &'a [u8],
     line: usize,
@@ -763,7 +891,7 @@ fn export<'a>(
         .iter()
         .position(|&b| is_space(b) || b == b'=')
         .unwrap_or(s.len());
-    let mut e = Export {
+    let mut entry = Export {
         name: &s[..end],
         internal: None,
         ordinal: None,
@@ -777,18 +905,16 @@ fn export<'a>(
     if let Some(r) = rest.strip_prefix(b"=") {
         let r = skip_space(r);
         let end = r.iter().position(|&b| is_space(b)).unwrap_or(r.len());
-        e.internal = Some(&r[..end]);
+        entry.internal = Some(&r[..end]);
         rest = &r[end..];
     }
-    // What may come next: 0 anything, 1 after an ordinal, 2 after NONAME,
-    // 3 after DATA or CONSTANT, 4 nothing.
-    let mut stage = 0;
+    let mut part = ExportPart::Name;
     let mut words = words(rest);
-    while let Some(w) = words.next() {
-        let error = ParseError::Syntax { line, word: w };
-        let is = |k: &[u8]| w.eq_ignore_ascii_case(k);
-        if let Some(text) = w.strip_prefix(b"@") {
-            if stage != 0 {
+    while let Some(word) = words.next() {
+        let error = ParseError::Syntax { line, word };
+        let is = |keyword: &[u8]| word.eq_ignore_ascii_case(keyword);
+        if let Some(text) = word.strip_prefix(b"@") {
+            if part != ExportPart::Name {
                 return Err(error);
             }
             let text = if text.is_empty() {
@@ -796,59 +922,46 @@ fn export<'a>(
             } else {
                 text
             };
-            // The leading digits; what follows them is ignored.
-            let digits = &text[..text
-                .iter()
-                .position(|b| !b.is_ascii_digit())
-                .unwrap_or(text.len())];
-            let ordinal = (!digits.is_empty())
-                .then(|| {
-                    digits.iter().try_fold(0u32, |a, &d| {
-                        a.checked_mul(10)?.checked_add(u32::from(d - b'0'))
-                    })
-                })
-                .flatten()
-                .and_then(|o| u16::try_from(o).ok())
-                .filter(|&o| o != 0)
-                .ok_or(ParseError::InvalidOrdinal { line, text })?;
-            e.ordinal = Some(ordinal);
-            stage = 1;
+            let ordinal = export_ordinal(text).ok_or(ParseError::InvalidOrdinal { line, text })?;
+            entry.ordinal = Some(ordinal);
+            part = ExportPart::Ordinal;
         } else if is(b"NONAME") {
-            if stage != 1 {
+            if part != ExportPart::Ordinal {
                 return Err(error);
             }
-            e.noname = true;
-            stage = 2;
+            entry.noname = true;
+            part = ExportPart::NoName;
         } else if is(b"DATA") || is(b"CONSTANT") {
-            if stage > 2 {
+            if part > ExportPart::NoName {
                 return Err(error);
             }
             if is(b"CONSTANT") {
-                e.kind = ExportKind::Constant;
+                entry.kind = ExportKind::Constant;
                 warnings.push(Warning::Constant { line });
             } else {
-                e.kind = ExportKind::Data;
+                entry.kind = ExportKind::Data;
             }
-            stage = 3;
+            part = ExportPart::Kind;
         } else if is(b"PRIVATE") {
-            if stage > 3 {
+            if part > ExportPart::Kind {
                 return Err(error);
             }
-            e.private = true;
-            stage = 4;
+            entry.private = true;
+            part = ExportPart::Last;
         } else if is(b"EXPORTAS") {
-            if stage > 3 {
+            if part > ExportPart::Kind {
                 return Err(error);
             }
-            e.export_as = Some(words.next().ok_or(error)?);
-            stage = 4;
+            entry.export_as = Some(words.next().ok_or(error)?);
+            part = ExportPart::Last;
         } else {
             return Err(error);
         }
     }
-    Ok(e)
+    Ok(entry)
 }
 
+/// The `SECTIONS` entry `s`.
 fn section(s: &[u8], line: usize) -> Result<Section<'_>, ParseError<'_>> {
     let mut words = words(s);
     let name = words.next().unwrap_or(&[]);
@@ -873,22 +986,25 @@ fn section(s: &[u8], line: usize) -> Result<Section<'_>, ParseError<'_>> {
     })
 }
 
+/// The `HEAPSIZE` or `STACKSIZE` statement (`word`) whose arguments are
+/// `rest`.
 fn sizes<'a>(word: &'a [u8], rest: &'a [u8], line: usize) -> Result<Sizes, ParseError<'a>> {
     let error = ParseError::Syntax { line, word };
-    let mut ws = words(rest);
-    let w = ws.next().ok_or(error)?;
-    // (Words after it are ignored, but a comma apart from it is an error.)
-    if ws.next().is_some_and(|next| next.starts_with(b",")) {
-        return Err(error);
-    }
-    let (reserve, after) = if w.first() == Some(&b',') {
-        (None, w)
-    } else {
-        let (value, used) = number_prefix(w).ok_or(error)?;
-        (Some(value), &w[used..])
+    let (reserve, after) = match number_prefix(rest) {
+        Some((value, used)) => (Some(value), &rest[used..]),
+        None => {
+            let start = trim_start_c_space(rest);
+            if !start.starts_with(b",") {
+                return Err(error);
+            }
+            (None, start)
+        }
     };
     let commit = match after.strip_prefix(b",") {
         Some(c) => Some(number(c).ok_or(error)?),
+        // A comma anywhere else after the reserve is an error; the rest is
+        // ignored.
+        None if after.contains(&b',') => return Err(error),
         None => None,
     };
     if let (Some(r), Some(c)) = (reserve, commit)
@@ -899,22 +1015,22 @@ fn sizes<'a>(word: &'a [u8], rest: &'a [u8], line: usize) -> Result<Sizes, Parse
     Ok(Sizes { reserve, commit })
 }
 
+/// `VERSION`'s argument: `major[.minor]`, each a decimal number
+/// ([`decimal_prefix`]) whose low 32 bits are at most 65535, and nothing
+/// else.
 fn version(s: &[u8]) -> Option<Version> {
-    let part = |p: &[u8]| -> Option<u16> {
-        if p.is_empty() || !p.iter().all(u8::is_ascii_digit) {
-            return None;
-        }
-        p.iter()
-            .try_fold(0u32, |a, &d| {
-                a.checked_mul(10)?.checked_add(u32::from(d - b'0'))
-            })
-            .and_then(|v| u16::try_from(v).ok())
+    let part = |p: &[u8]| -> Option<(u16, usize)> {
+        let (value, used) = decimal_prefix(p)?;
+        Some((u16::try_from(low_32_bits(value)).ok()?, used))
     };
-    let mut parts = s.splitn(2, |&b| b == b'.');
-    let major = part(parts.next()?)?;
-    let minor = match parts.next() {
-        Some(p) => part(p)?,
-        None => 0,
+    let (major, used) = part(s)?;
+    let minor = match &s[used..] {
+        [] => 0,
+        [b'.', p @ ..] => match part(p)? {
+            (minor, used) if used == p.len() => minor,
+            _ => return None,
+        },
+        _ => return None,
     };
     Some(Version { major, minor })
 }

@@ -1624,9 +1624,11 @@ version = "0.0.7"
 dependencies = [
  "sha2",
  "turbonop-archive",
+ "turbonop-codeview",
  "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-global-alloc",
+ "turbonop-pe-image",
 ]
 
 [[package]]

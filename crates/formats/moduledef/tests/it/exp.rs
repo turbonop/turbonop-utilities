@@ -42,6 +42,28 @@ fn ordinals_as_measured() {
     }
 }
 
+/// A reserved greatest ordinal below the base spans nothing (it was an
+/// overflow).
+#[test]
+fn reserved_ordinal_below_the_base() {
+    let r = resolved(b"EXPORTS\n A\n");
+    let file = ExportFile {
+        machine: Machine::AMD64,
+        dll: b"a.dll",
+        exports: &r,
+        directives: b"",
+        name: b"a.exp",
+        cwd: b"C:\\",
+        exe: b"link.exe",
+        def: None,
+        time: None,
+        reserved: Some((10, Some(3))),
+        slots: 0,
+    };
+    assert_eq!((file.base(), file.functions()), (10, 1));
+    assert!(!file.write().is_empty());
+}
+
 #[test]
 fn directives_as_measured() {
     let d = |t: &[u8]| {

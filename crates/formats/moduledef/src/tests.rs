@@ -85,6 +85,18 @@ fn module_options() {
     assert_eq!(base("LIBRARY foo BASE=0x100000000\n"), Some(0x1_0000_0000));
     assert_eq!(base("LIBRARY foo BASE=0x1000 BASE=0x2000\n"), Some(0x2000));
     assert_eq!(base("LIBRARY foo BASE=0x1000 ; c\n"), Some(0x1000));
+    assert_eq!(
+        base("LIBRARY foo BASE=-4294967295\n"),
+        Some(0xFFFF_FFFF_0000_0001)
+    );
+    assert_eq!(
+        base("LIBRARY foo BASE=0x10000000000000000\n"),
+        Some(0x7FFF_FFFF_FFFF_FFFF)
+    );
+    assert_eq!(
+        base("LIBRARY foo BASE=-9223372036854775809\n"),
+        Some(0x8000_0000_0000_0000)
+    );
     let m = ok("NAME foo WINDOWAPI BASE=0x1000\n").module.unwrap();
     assert!(m.windowapi && !m.windowcompat && m.kind == ModuleKind::Name);
     assert!(ok("NAME foo windowcompat\n").module.unwrap().windowcompat);
@@ -104,6 +116,45 @@ fn module_options() {
             "{bad}"
         );
     }
+    // BASE's errors name NAME, after LIBRARY too; others the statement
+    // (measured).
+    for (bad, word) in [
+        ("LIBRARY foo BASE\n", "NAME"),
+        ("LIBRARY foo base\n", "NAME"),
+        ("LIBRARY foo BASE=\n", "NAME"),
+        ("LIBRARY foo BASE=0x\n", "NAME"),
+        ("LIBRARY foo base=zz\n", "NAME"),
+        ("LIBRARY foo BASE= 5\n", "NAME"),
+        ("LIBRARY foo BASE=\x0B5\n", "NAME"),
+        ("NAME foo BASE=1 BASE=x\n", "NAME"),
+        ("LIBRARY foo BASEX\n", "LIBRARY"),
+        ("LIBRARY foo BASEX=5\n", "LIBRARY"),
+        ("LIBRARY foo BAS\n", "LIBRARY"),
+        ("LIBRARY foo B=5\n", "LIBRARY"),
+        ("LIBRARY foo junk\n", "LIBRARY"),
+        ("NAME foo BAS\n", "NAME"),
+    ] {
+        match err(bad) {
+            ParseError::Syntax { line: 1, word: w } => assert_eq!(s(w), word, "{bad:?}"),
+            e => panic!("{bad:?}: {e:?}"),
+        }
+    }
+    assert_eq!(base("LIBRARY foo BASE=+5\n"), Some(5));
+    // C's white space separates the words (measured).
+    let m = ok("LIBRARY \x0Bfoo\x0BBASE=5\x0CWINDOWAPI\rWINDOWCOMPAT\x0B\n")
+        .module
+        .unwrap();
+    assert_eq!(m.name.as_deref(), Some(&b"foo"[..]));
+    assert_eq!(
+        m.options,
+        [
+            ModuleOption::Base(5),
+            ModuleOption::WindowApi,
+            ModuleOption::WindowCompat
+        ]
+    );
+    let m = ok("LIBRARY \"a b\"\x0BWINDOWAPI\n").module.unwrap();
+    assert_eq!((m.name.as_deref(), m.windowapi), (Some(&b"a b"[..]), true));
 }
 
 #[test]
@@ -199,6 +250,17 @@ fn export_forms() {
     assert_eq!(ord("A @7x").0, Some(7));
     assert!(ord("A @5 noname").1);
     assert_eq!(ord("A=B@4 @3").0, Some(3));
+    // Read as `strtoull` reads it, the low 32 bits kept (measured).
+    for (t, want) in [
+        ("A @+5", 5),
+        ("A @010", 10),
+        ("A @\x0B5", 5),
+        ("A @4294967297", 1),
+        ("A @-4294967295", 1),
+        ("A @-18446744073709551615", 1),
+    ] {
+        assert_eq!(ord(t).0, Some(want), "{t:?}");
+    }
     // Keywords in any case, in order.
     assert_eq!(ord("A data").2, ExportKind::Data);
     assert!(ord("A private").3);
@@ -270,6 +332,12 @@ fn export_errors() {
         ("A @0x10", "0x10"),
         ("A @", ""),
         ("A @-1", "-1"),
+        ("A @-0", "-0"),
+        ("A @+", "+"),
+        ("A @+-5", "+-5"),
+        ("A @4294967296", "4294967296"),
+        ("A @18446744073709551615", "18446744073709551615"),
+        ("A @-18446744073709551617", "-18446744073709551617"),
     ] {
         let text = std::format!("EXPORTS\n  {t}\n");
         match parse(text.as_bytes()) {
@@ -356,6 +424,33 @@ fn statements() {
     assert_eq!(names, [&b"A"[..], b"B@4"]);
     assert!(def.warnings.is_empty());
     assert_eq!(ok("; only\n"), ModuleDefinition::default());
+    // C's white space starts a line, and follows EXPORTS and SECTIONS
+    // (measured); it doesn't end a word.
+    let def = ok(concat!(
+        "\x0B\x0C\rLIBRARY foo\nEXPORTS \x0Bf\n\x0Bg\n \x0Bh\n\x0B\n",
+        "SECTIONS \x0B.x READ\n\x0B.y READ\n\x0BFOO\n"
+    ));
+    assert_eq!(s(&def.file_name(b"out")), "foo.dll");
+    let names: Vec<&[u8]> = def.entries.iter().map(|e| e.name).collect();
+    assert_eq!(names, [&b"f"[..], b"g", b"h"]);
+    let sections: Vec<&[u8]> = def.sections.iter().map(|x| x.name).collect();
+    assert_eq!(sections, [&b".x"[..], b".y", b"FOO"]);
+    assert!(def.warnings.is_empty());
+    let def = ok("\x0BFOO\nEXPORTS\x0Bf\nVERSION\t\x0B1.2\n");
+    assert_eq!(
+        def.warnings,
+        [
+            Warning::Ignored {
+                line: 1,
+                statement: b"FOO"
+            },
+            Warning::Ignored {
+                line: 2,
+                statement: b"EXPORTS\x0Bf"
+            }
+        ]
+    );
+    assert_eq!(def.version, Some(Version { major: 1, minor: 2 }));
 }
 
 #[test]
@@ -446,6 +541,43 @@ fn sizes() {
     assert_eq!(stack("STACKSIZE 010\n"), sz(Some(8), None));
     assert_eq!(stack("STACKSIZE 12 34\n"), sz(Some(12), None));
     assert_eq!(stack("STACKSIZE -1\n"), sz(Some(u64::MAX), None));
+    // Read as `strtoll` reads it: past 64 signed bits, the nearest
+    // (measured).
+    let max = i64::MAX.unsigned_abs();
+    let min = i64::MIN.unsigned_abs();
+    for (t, want) in [
+        ("HEAPSIZE 0x8000000000000000\n", max),
+        ("HEAPSIZE 0xFFFFFFFFFFFFFFFF\n", max),
+        ("HEAPSIZE 18446744073709551615\n", max),
+        ("HEAPSIZE 9223372036854775808\n", max),
+        ("HEAPSIZE -9223372036854775808\n", min),
+        ("HEAPSIZE -99999999999999999999\n", min),
+        ("HEAPSIZE -0x10\n", 18_446_744_073_709_551_600),
+        ("HEAPSIZE \x0B5\n", 5),
+    ] {
+        assert_eq!(heap(t), sz(Some(want), None), "{t:?}");
+    }
+    // White space before each number; what follows the commit ignored
+    // (measured).
+    for (t, want) in [
+        ("HEAPSIZE 5,3x\n", sz(Some(5), Some(3))),
+        ("HEAPSIZE 5, 3\n", sz(Some(5), Some(3))),
+        ("HEAPSIZE 5,\x0B3\n", sz(Some(5), Some(3))),
+        ("HEAPSIZE 5,3 ,4\n", sz(Some(5), Some(3))),
+        ("HEAPSIZE 5,3x,4\n", sz(Some(5), Some(3))),
+        ("HEAPSIZE ,5x\n", sz(None, Some(5))),
+        ("HEAPSIZE , 5\n", sz(None, Some(5))),
+        ("HEAPSIZE ,\x0B5\n", sz(None, Some(5))),
+        ("HEAPSIZE \x0B,5\n", sz(None, Some(5))),
+        ("HEAPSIZE ,3 ,4\n", sz(None, Some(3))),
+        ("HEAPSIZE 5\x0B6\n", sz(Some(5), None)),
+    ] {
+        assert_eq!(heap(t), want, "{t:?}");
+    }
+    assert_eq!(
+        heap("HEAPSIZE 0x8000000000000001,0x8000000000000000\n"),
+        sz(Some(max), Some(max))
+    );
     // The rest of the line after the word is ignored: EXPORTS too.
     let def = ok("HEAPSIZE 100 EXPORTS\n  A\n");
     assert!(def.entries.is_empty());
@@ -457,6 +589,18 @@ fn sizes() {
         "HEAPSIZE x\n",
         "STACKSIZE 0x\n",
         "STACKSIZE 4096 , 512\n",
+        // A comma after the reserve but not at once (measured).
+        "HEAPSIZE 5x,3\n",
+        "HEAPSIZE 5k6,3\n",
+        "HEAPSIZE 12 34,5\n",
+        "HEAPSIZE 5 x ,\n",
+        "HEAPSIZE 0x,3\n",
+        "HEAPSIZE 5\x0B,3\n",
+        "HEAPSIZE 5\x0C,3\n",
+        "HEAPSIZE 5,0x\n",
+        "HEAPSIZE ,\n",
+        "HEAPSIZE ,,5\n",
+        "HEAPSIZE +-5\n",
     ] {
         assert!(
             matches!(err(bad), ParseError::Syntax { line: 1, .. }),
@@ -483,6 +627,23 @@ fn versions() {
     assert_eq!(v("VERSION  2.5\n"), ver(2, 5));
     assert_eq!(v("VERSION 2.65535\n"), ver(2, 65535));
     assert_eq!(v("VERSION 7\r\n"), ver(7, 0));
+    // Each part as `strtoull` reads it, the low 32 bits kept (measured).
+    for (t, want) in [
+        ("VERSION +5\n", ver(5, 0)),
+        ("VERSION 010\n", ver(10, 0)),
+        ("VERSION -0\n", ver(0, 0)),
+        ("VERSION \x0B5\n", ver(5, 0)),
+        ("VERSION 4294967296\n", ver(0, 0)),
+        ("VERSION 4294967297.4294967298\n", ver(1, 2)),
+        ("VERSION -4294967295\n", ver(1, 0)),
+        ("VERSION 1.+2\n", ver(1, 2)),
+        ("VERSION 1.-0\n", ver(1, 0)),
+        ("VERSION 1. 2\n", ver(1, 2)),
+        ("VERSION 1.\t2\n", ver(1, 2)),
+        ("VERSION 1.\x0B2\n", ver(1, 2)),
+    ] {
+        assert_eq!(v(t), want, "{t:?}");
+    }
     for bad in [
         "VERSION 2.5  \n",
         "VERSION 1.2 ; x\n",
@@ -492,6 +653,11 @@ fn versions() {
         "VERSION 1.\n",
         "VERSION 1.2.3\n",
         "VERSION 0x10\n",
+        "VERSION 18446744073709551617\n",
+        "VERSION 1 .2\n",
+        "VERSION 1.2\x0B\n",
+        "VERSION 5x\n",
+        "VERSION .5\n",
         "VERSION\n",
     ] {
         assert_eq!(

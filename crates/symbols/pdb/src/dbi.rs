@@ -83,9 +83,26 @@ pub const VERSION_V70: u32 = 19_990_903;
 /// The header's flag of a PDB without private symbols.
 pub const FLAG_STRIPPED: u16 = 2;
 
-/// Section contribution substream versions.
-pub const SC_VER60: u32 = 0xEFFE_0000 + 19_970_605;
-pub const SC_V2: u32 = 0xEFFE_0000 + 20_140_516;
+/// The section contribution substream's version (its first word): the
+/// original layout, of [`SectionContrib`]s.
+pub const SC_VER60: u32 = crate::VERSION_TAG + 19_970_605;
+/// The section contribution substream's version: V2, each
+/// [`SectionContrib`] followed by its COFF section index in its object.
+pub const SC_V2: u32 = crate::VERSION_TAG + 20_140_516;
+
+/// The size of the section contribution substream's version.
+const SC_VERSION_SIZE: usize = size_of::<U32Le>();
+
+/// The size of what V2 appends to each [`SectionContrib`]: the COFF
+/// section index.
+const SC_V2_COFF_SECTION_SIZE: usize = size_of::<U32Le>();
+
+/// The size of the section map substream's header: its entry count and its
+/// count of logical segments, 16 bits each.
+const SECTION_MAP_HEADER_SIZE: usize = 2 * size_of::<U16Le>();
+
+/// The alignment of each module's entry in the module info substream.
+const MODULE_INFO_ALIGNMENT: usize = 4;
 
 /// A section map entry's flags.
 pub mod section_map_flags {
@@ -133,7 +150,7 @@ impl<'s> SectionContribs<'s> {
         }
         let stride = match read_at::<U32Le>(data, 0)?.get() {
             SC_VER60 => size_of::<SectionContrib>(),
-            SC_V2 => size_of::<SectionContrib>() + 4,
+            SC_V2 => size_of::<SectionContrib>() + SC_V2_COFF_SECTION_SIZE,
             _ => {
                 return Err(Error::new(
                     ErrorKind::Unsupported,
@@ -143,7 +160,7 @@ impl<'s> SectionContribs<'s> {
             }
         };
         Ok(Self {
-            entries: &data[4..],
+            entries: data.get(SC_VERSION_SIZE..).unwrap_or_default(),
             stride,
         })
     }
@@ -240,7 +257,7 @@ impl<'s> DbiStream<'s> {
         r.skip(size(header.type_server_map_size.get())?)?;
         let ec = r.bytes(size(header.ec_substream_size.get())?)?;
         let dbg = r.bytes(size(header.optional_dbg_header_size.get())?)?;
-        let dbg_streams = read_slice_at(dbg, 0, (dbg.len() / 2) as u64)?;
+        let dbg_streams = read_slice_at(dbg, 0, (dbg.len() / size_of::<U16Le>()) as u64)?;
 
         let mut modules = Vec::new();
         let mut m = Reader::new(mod_info);
@@ -248,7 +265,7 @@ impl<'s> DbiStream<'s> {
             let header: &ModInfoHeader = m.read()?;
             let name = m.cstr()?;
             let object_name = m.cstr()?;
-            m.align_to(4)?;
+            m.align_to(MODULE_INFO_ALIGNMENT)?;
             modules.push(Module {
                 index: modules.len(),
                 header,
@@ -323,11 +340,15 @@ impl<'s> DbiStream<'s> {
     }
 
     pub fn section_map(&self) -> Result<&'s [SectionMapEntry]> {
-        if self.section_map.len() < 4 {
+        if self.section_map.len() < SECTION_MAP_HEADER_SIZE {
             return Ok(&[]);
         }
         let count = read_at::<U16Le>(self.section_map, 0)?.get();
-        read_slice_at(self.section_map, 4, u64::from(count))
+        read_slice_at(
+            self.section_map,
+            SECTION_MAP_HEADER_SIZE as u64,
+            u64::from(count),
+        )
     }
 
     /// The source files of each module (as offsets into the file name

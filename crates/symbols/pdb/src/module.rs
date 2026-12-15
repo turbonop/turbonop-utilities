@@ -127,7 +127,8 @@ impl<'s> ModuleStream<'s> {
         };
         let mut r = Reader::new(rest);
         let Ok(len) = r.u32_le() else { return &[] };
-        r.read_slice((len / 4) as usize).unwrap_or(&[])
+        r.read_slice(len as usize / size_of::<U32Le>())
+            .unwrap_or(&[])
     }
 }
 

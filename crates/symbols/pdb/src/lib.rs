@@ -33,6 +33,7 @@ pub mod tpi;
 use std::sync::OnceLock as OnceCell;
 
 use turbonop_codeview::symbols::SymbolRecord;
+use turbonop_coff::raw::SectionHeader;
 use turbonop_core::{Error, ErrorKind, Result};
 
 pub use dbi::{DbiStream, Module};
@@ -42,6 +43,11 @@ pub use module::ModuleStream;
 pub use msf::{Msf, StreamData};
 pub use names::StringTable;
 pub use tpi::{LazyTypeStream, TypeStream};
+
+/// The high half of the versions the DBI stream's substreams and the symbol
+/// hashes' headers give, set apart from older versions' (which are dates
+/// alone): the version is this plus a date.
+pub(crate) const VERSION_TAG: u32 = 0xEFFE_0000;
 
 /// Fixed stream indexes.
 pub mod stream {
@@ -73,7 +79,7 @@ impl<'data> Pdb<'data> {
     /// The PDB a source reads (by range: a file not mapped), its streams
     /// read as they are asked for.
     pub fn parse_source(source: &'data dyn turbonop_core::Source) -> Result<Self> {
-        let mut head = [0u8; 64];
+        let mut head = [0u8; SIGNATURE_BYTES];
         let n = (source.len() as usize).min(head.len());
         if !source.fill(0, &mut head[..n]) {
             return Err(Error::new(ErrorKind::Truncated, 0, "PDB"));
@@ -303,16 +309,11 @@ impl<'data> Pdb<'data> {
             return Ok(Vec::new());
         };
         let data = self.msf.stream(index)?;
-        Ok(data
-            .as_chunks::<40>()
-            .0
+        let count = data.len() / size_of::<SectionHeader>();
+        let headers: &[SectionHeader] = turbonop_core::read_slice_at(&data, 0, count as u64)?;
+        Ok(headers
             .iter()
-            .map(|h| {
-                let mut name = [0u8; 8];
-                name.copy_from_slice(&h[..8]);
-                let word = |o: usize| u32::from_le_bytes([h[o], h[o + 1], h[o + 2], h[o + 3]]);
-                (word(12), word(8), name)
-            })
+            .map(|h| (h.virtual_address.get(), h.virtual_size.get(), h.name))
             .collect())
     }
 
@@ -377,11 +378,18 @@ pub struct SourceLine {
     pub offset: u32,
 }
 
+/// Enough of a file's start to hold either signature [`check`] looks for.
+const SIGNATURE_BYTES: usize = if msf::MAGIC.len() > msf::OLD_MAGIC.len() {
+    msf::MAGIC.len()
+} else {
+    msf::OLD_MAGIC.len()
+};
+
 /// Returns an error if `data` does not look like a PDB.
 pub fn check(data: &[u8]) -> Result<()> {
     if data.starts_with(msf::MAGIC) {
         Ok(())
-    } else if data.starts_with(b"Microsoft C/C++ program database 2.00") {
+    } else if data.starts_with(msf::OLD_MAGIC) {
         Err(Error::new(
             ErrorKind::Unsupported,
             0,

@@ -78,6 +78,10 @@ impl<'data> Bytes<'data> {
 /// The signature of an MSF 7.00 ("big MSF") file.
 pub const MAGIC: &[u8; 32] = b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0";
 
+/// The start of the signature of an MSF 2.00 file (an old-format PDB,
+/// which isn't read).
+pub const OLD_MAGIC: &[u8] = b"Microsoft C/C++ program database 2.00";
+
 pod! {
     #[derive(Debug)]
     pub struct SuperBlock {
@@ -120,6 +124,13 @@ pub const SN_NIL: u16 = 0xFFFF;
 /// The block (page) sizes an MSF may use.
 pub const BLOCK_SIZES: [u32; 7] = [512, 1024, 2048, 4096, 8192, 16384, 32768];
 
+/// The size the stream directory gives a nil stream: one that isn't there.
+pub const NIL_STREAM_SIZE: u32 = u32::MAX;
+
+/// The size of each of the directory's words: its stream count, each
+/// stream's size, and each block number.
+const DIRECTORY_WORD: usize = size_of::<U32Le>();
+
 impl<'data> Msf<'data> {
     pub fn parse(data: &'data [u8]) -> Result<Self> {
         Self::of(Bytes::Mapped(data))
@@ -138,7 +149,11 @@ impl<'data> Msf<'data> {
         }
         let block_size = sb.block_size.get();
         if !BLOCK_SIZES.contains(&block_size) {
-            return Err(Error::new(ErrorKind::Malformed, 32, "MSF block size"));
+            return Err(Error::new(
+                ErrorKind::Malformed,
+                std::mem::offset_of!(SuperBlock, block_size) as u64,
+                "MSF block size",
+            ));
         }
         let dir_bytes = sb.num_directory_bytes.get();
         // Each block of the file holds one stream's bytes, once: nothing
@@ -149,24 +164,24 @@ impl<'data> Msf<'data> {
         if u64::from(dir_bytes) > data.len() {
             return Err(Error::new(
                 ErrorKind::Malformed,
-                44,
+                std::mem::offset_of!(SuperBlock, num_directory_bytes) as u64,
                 "MSF directory larger than the file",
             ));
         }
         let dir_blocks = dir_bytes.div_ceil(block_size);
         let map_offset = u64::from(sb.block_map_addr.get()) * u64::from(block_size);
-        let list_bytes = data.get(map_offset, u64::from(dir_blocks) * 4)?;
+        let list_bytes = data.get(map_offset, u64::from(dir_blocks) * DIRECTORY_WORD as u64)?;
         let dir_block_list: &[U32Le] = read_slice_at(&list_bytes, 0, u64::from(dir_blocks))?;
         let directory = gather(data, block_size, dir_block_list, dir_bytes)?;
 
         let count = read_at::<U32Le>(&directory, 0)?.get() as usize;
-        let sizes: &[U32Le] = read_slice_at(&directory, 4, count as u64)?;
+        let sizes: &[U32Le] = read_slice_at(&directory, DIRECTORY_WORD as u64, count as u64)?;
         let mut streams = Vec::with_capacity(count);
-        let blocks_start = 4 + count * 4;
+        let blocks_start = DIRECTORY_WORD + count * DIRECTORY_WORD;
         let mut next = 0usize;
         for size in sizes {
             let size = size.get();
-            if size == u32::MAX {
+            if size == NIL_STREAM_SIZE {
                 streams.push(None);
                 continue;
             }
@@ -230,7 +245,7 @@ impl<'data> Msf<'data> {
         let s = self.streams.get(index as usize).copied().flatten()?;
         read_slice_at(
             &self.directory,
-            (self.blocks_start + s.first_block * 4) as u64,
+            (self.blocks_start + s.first_block * DIRECTORY_WORD) as u64,
             s.block_count as u64,
         )
         .ok()

@@ -11,12 +11,17 @@ use turbonop_codeview::symbols::{Symbol, SymbolRecord};
 
 /// How many buckets a table has.
 pub const BUCKETS: usize = 4096;
-/// A table's signature and version, in its header.
+/// A table's signature, in its header.
 pub const GSI_SIGNATURE: u32 = 0xFFFF_FFFF;
-pub const GSI_V70: u32 = 0xEFFE_0000 + 19_990_810;
+/// A table's version, in its header.
+pub const GSI_V70: u32 = crate::VERSION_TAG + 19_990_810;
 /// The size of a record as the buckets' offsets count them: as in the
 /// memory of a 32-bit program.
 pub const COUNTED_RECORD: u32 = 12;
+
+/// The bitmap of non-empty buckets: one bit for each, and one more, in
+/// 32-bit words.
+const BITMAP_WORDS: usize = (BUCKETS + 1).div_ceil(u32::BITS as usize);
 
 pod! {
     #[derive(Debug)]
@@ -74,7 +79,8 @@ impl<'s> SymbolHash<'s> {
         }
         let mut r = Reader::new(data);
         r.skip(size_of::<GsiHeader>())?;
-        let records: &[HashRecord] = r.read_slice(header.records_size.get() as usize / 8)?;
+        let records: &[HashRecord] =
+            r.read_slice(header.records_size.get() as usize / size_of::<HashRecord>())?;
         let buckets = r.bytes(header.buckets_size.get() as usize)?;
         if records.is_empty() && buckets.is_empty() {
             return Ok(empty());
@@ -83,7 +89,7 @@ impl<'s> SymbolHash<'s> {
         // one offset per non-empty bucket. Offsets count 12-byte in-memory
         // records, so divide by 12 to get an index.
         let mut br = Reader::new(buckets);
-        let bitmap: &[U32Le] = br.read_slice((BUCKETS + 1).div_ceil(32))?;
+        let bitmap: &[U32Le] = br.read_slice(BITMAP_WORDS)?;
         let mut starts = vec![records.len() as u32; BUCKETS + 1];
         let mut present = Vec::new();
         for b in 0..BUCKETS {
@@ -146,7 +152,7 @@ impl<'s> PublicsStream<'s> {
         let addr_map = turbonop_core::read_slice_at(
             data,
             hash_end as u64,
-            u64::from(header.addr_map_size.get() / 4),
+            u64::from(header.addr_map_size.get()) / size_of::<U32Le>() as u64,
         )?;
         Ok(Self {
             header,
@@ -217,7 +223,7 @@ mod tests {
 
     /// A hash whose one record, in `name`'s bucket, has offset `offset`.
     fn hash_of_one(name: &[u8], offset: i32) -> Vec<u8> {
-        let bitmap_words = (BUCKETS + 1).div_ceil(32);
+        let bitmap_words = BITMAP_WORDS;
         let mut data = Vec::new();
         data.extend_from_slice(&GSI_SIGNATURE.to_le_bytes());
         data.extend_from_slice(&GSI_V70.to_le_bytes());

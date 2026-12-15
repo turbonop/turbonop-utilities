@@ -11,6 +11,9 @@ pub const MAGIC: u32 = 0xEFFE_EFFE;
 /// The version whose hash is [`hash_v1`].
 pub const VERSION_1: u32 = 1;
 
+/// The version whose hash is [`hash_v2`].
+pub const VERSION_2: u32 = 2;
+
 #[derive(Debug)]
 pub struct StringTable<'s> {
     version: u32,
@@ -59,7 +62,7 @@ impl<'s> StringTable<'s> {
         if count == 0 {
             return None;
         }
-        let hash = if self.version == 2 {
+        let hash = if self.version == VERSION_2 {
             hash_v2(name)
         } else {
             hash_v1(name)

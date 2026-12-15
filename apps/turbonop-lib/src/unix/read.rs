@@ -443,7 +443,9 @@ impl Reader<'_> {
     }
 
     fn data_of(&self, c: &Child) -> (usize, usize) {
-        let s = c.header + usize::try_from(c.start_of_file).unwrap_or(0);
+        // (Past the address space's end: no overflow, and nothing there.)
+        let s = usize::try_from(c.start_of_file)
+            .map_or(usize::MAX, |start| c.header.saturating_add(start));
         let len = c.raw_size.saturating_sub(c.start_of_file - HEADER_SIZE);
         (s, usize::try_from(len).unwrap_or(usize::MAX))
     }
@@ -709,5 +711,14 @@ mod tests {
         assert_eq!(names(&a), ["name\0\0\0\0data"]);
         let a = gnu(archive(&bsd_named("4294967290"))).unwrap();
         assert_eq!(names(&a), ["name"]);
+    }
+
+    /// A BSD name's length that puts the member's data past the end of a
+    /// 32-bit address space gives no data, not an overflow.
+    #[test]
+    fn bsd_data_past_the_address_space() {
+        let a = llvm(archive(&bsd_named("4294967230"))).unwrap();
+        assert_eq!(a.members.len(), 1);
+        assert!(a.data(&a.members[0]).is_empty());
     }
 }

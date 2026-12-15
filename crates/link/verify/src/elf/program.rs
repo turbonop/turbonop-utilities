@@ -507,7 +507,10 @@ impl<'a> Program<'a> {
             }
             let w = u64::from(self.word());
             let mut at = s.addr;
-            while at + w <= s.addr + s.size {
+            // (Saturated: a section that isn't allocated may claim any
+            // address.)
+            let end = s.addr.saturating_add(s.size);
+            while at.checked_add(w).is_some_and(|next| next <= end) {
                 if let std::collections::btree_map::Entry::Vacant(e) = got.entry(at) {
                     let v = self.read_word(at, self.word()).unwrap_or(0);
                     let mut n = b"got:=".to_vec();

@@ -236,3 +236,17 @@ fn a_symbol_running_past_2_to_the_64_is_left_out() {
     let r = compare(&a, &a).unwrap();
     assert_eq!(r.checked_count("functions and data"), 1);
 }
+
+#[test]
+fn a_got_not_allocated_near_2_to_the_64_is_read_without_overflow() {
+    let mut a = program(false, 0xC3);
+    // `.data` renamed `.got` (its name in .shstrtab), not allocated, at
+    // the top of the address space.
+    let at = a.windows(6).position(|w| w == b".data\0").unwrap();
+    a[at..at + 6].copy_from_slice(b".got\0\0");
+    let mut a = with_section_address(a, 2, u64::MAX - 1);
+    let shoff = u64::from_le_bytes(a[0x28..0x30].try_into().unwrap()) as usize;
+    let flags = shoff + 64 * 2 + 8;
+    a[flags..flags + 8].fill(0);
+    compare(&a, &a).unwrap();
+}

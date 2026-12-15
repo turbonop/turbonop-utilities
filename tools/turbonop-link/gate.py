@@ -102,11 +102,15 @@ def read_text(path):
 
 
 def stamps_of(image):
-    """What in an image says when it was linked: its time stamp, and its PDB's
-    GUID if it has one."""
+    """What in an image says when it was linked: its time stamp (also as a
+    FILETIME), and its PDB's GUID if it has one."""
     number = lambda at, size=4: int.from_bytes(image[at:at + size], "little")
     header = number(60)
-    stamps = [image[header + 8:header + 12]]
+    stamp = image[header + 8:header + 12]
+    # (And as a FILETIME, 100 ns since 1601, as the PDB's /src/headerblock
+    # has it.)
+    seconds = int.from_bytes(stamp, "little") + 11_644_473_600
+    stamps = [stamp, (seconds * 10_000_000).to_bytes(8, "little")]
     # (The CodeView record the debug directory points to: "RSDS" may be in
     # the image's data too.)
     optional = header + 24

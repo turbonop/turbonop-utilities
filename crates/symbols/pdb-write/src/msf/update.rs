@@ -1,8 +1,8 @@
 //! An existing file turned into another in place.
 
 use super::parts::{
-    Allocator, NIL, SUPERBLOCK_LEN, Superblock, block_map, copy_block, directory, directory_blocks,
-    fill_blocks, first_mapped, is_free_map, stream_len,
+    Allocator, NIL, SUPERBLOCK_LEN, Superblock, block_count, block_map, copy_block, directory,
+    directory_blocks, fill_blocks, first_mapped, is_free_map, stream_len,
 };
 use super::{Layout, Pieces, TooLarge, starts};
 use std::borrow::Cow;
@@ -355,7 +355,7 @@ impl<'a> Update<'a> {
         let directory = directory(&sizes, &blocks)?;
         let dir_blocks = alloc.many(directory_blocks(&directory, bs)?);
         let map_block = alloc.one();
-        let num_blocks = alloc.next;
+        let num_blocks = block_count(u64::from(alloc.next), bs)?;
 
         // What each new block holds: the free block maps' blocks among
         // them, then the streams', the directory's and its block map.
@@ -634,7 +634,7 @@ impl<'a> OldFile<'a> {
         // New blocks start past every block the old file has: every one it
         // uses is among them, or it is damaged (its directory's and block
         // map's are: they were read).
-        let old_end = crate::n32(old.len().div_ceil(bs as usize));
+        let old_end = block_count(old.len().div_ceil(bs as usize) as u64, bs)?;
         if sb.num_blocks.get() > old_end {
             return Err(UpdateError::Old(turbonop_core::Error::new(
                 turbonop_core::ErrorKind::Truncated,

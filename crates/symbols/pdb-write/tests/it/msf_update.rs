@@ -830,3 +830,32 @@ fn an_edited_stream_writes_only_the_blocks_its_edits_are_in() {
     ];
     update(&file, &streams);
 }
+
+/// An update whose file would have more blocks than a file may
+/// ([`turbonop_pdb::msf::MAX_BLOCKS`]) is too large, in 4096-byte blocks
+/// (the old file's); the same streams fit a file of 8192-byte blocks.
+/// (The streams' bytes, one buffer named over and over, aren't read.)
+#[test]
+fn an_update_past_the_most_blocks_is_too_large() {
+    let piece = vec![0x5Au8; 64 << 20];
+    // (Two streams of 63 pieces: about 4.2 GB.)
+    let stream: Pieces<'_> = vec![&piece[..]; 63];
+    for (bs, fits) in [(4096, false), (8192, true)] {
+        let old = file_of(&[Vec::new(), bytes(5000, 1)], bs);
+        let streams = [
+            NewStream::Fresh(vec![]),
+            NewStream::Keep(1),
+            NewStream::Fresh(stream.clone()),
+            NewStream::Fresh(stream.clone()),
+        ];
+        match Update::new(&old, &streams) {
+            Ok(u) => {
+                assert!(fits, "{bs}");
+                assert!(u.len() > 63 * 2 * (64 << 20));
+                assert!(u.len() <= turbonop_pdb::msf::max_file_len(bs));
+            }
+            Err(UpdateError::TooLarge(_)) => assert!(!fits, "{bs}"),
+            Err(e) => panic!("{bs}: {e}"),
+        }
+    }
+}

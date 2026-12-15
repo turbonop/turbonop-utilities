@@ -153,7 +153,9 @@ pub(super) fn make(
         ahead: None,
         named_streams,
     };
-    let updated = turbonop_pdb_write::update(&bytes, input, &modules.kept)?;
+    // (One too large is a whole link's to report.)
+    let updated =
+        turbonop_pdb_write::update(&bytes, input, &modules.kept).map_err(|e| e.to_string())?;
     let (gsi, gsi_changes) = match state {
         State::Updated(state, changes) => (Some(*state), Some(changes)),
         State::Afresh { modules, publics } => {

@@ -1,8 +1,8 @@
 //! A whole file planned, then written.
 
 use super::parts::{
-    Allocator, Superblock, block_map, copy_block, directory, directory_blocks, fill_all_used,
-    fill_blocks, first_mapped, stream_len,
+    Allocator, Superblock, block_count, block_map, copy_block, directory, directory_blocks,
+    fill_all_used, fill_blocks, first_mapped, stream_len,
 };
 use super::{Layout, Pieces, Placed, TooLarge, copy_from, data_block, piece_starts};
 
@@ -42,8 +42,9 @@ pub struct Plan {
 impl Plan {
     /// The file for streams of lengths `lens` (stream 0 is the old
     /// directory, usually empty), with blocks of `block_size` bytes (4096;
-    /// larger for files over 4 GB of blocks... the directory's block map
-    /// must fit one block).
+    /// larger for a larger file: a file has at most
+    /// [`MAX_BLOCKS`](turbonop_pdb::msf::MAX_BLOCKS) blocks, and its
+    /// directory's block map one block). An error if it would have more.
     pub fn new(lens: &[usize], block_size: u32) -> Result<Plan, TooLarge> {
         Plan::with_placed(lens, &[], 0, block_size)
     }
@@ -61,6 +62,19 @@ impl Plan {
         if bs < 3 {
             return Err(TooLarge(format!("a block size of {bs}")));
         }
+        let sizes: Vec<u32> = lens
+            .iter()
+            .map(|&len| stream_len(len))
+            .collect::<Result<_, _>>()?;
+        // (The streams' blocks, refused before any is numbered if a file
+        // can't have as many: they are fewer than its blocks.)
+        let data_blocks = lens
+            .iter()
+            .enumerate()
+            .filter(|&(s, _)| placed.get(s).copied().flatten().is_none())
+            .map(|(_, &len)| len.div_ceil(bs as usize) as u64)
+            .sum::<u64>();
+        block_count(u64::from(used) + data_blocks, bs)?;
         let mut alloc = Allocator {
             reuse: Vec::new().into_iter(),
             next: data_block(bs, used),
@@ -76,14 +90,10 @@ impl Plan {
                 None => alloc.many(len.div_ceil(bs as usize)),
             })
             .collect();
-        let sizes: Vec<u32> = lens
-            .iter()
-            .map(|&len| stream_len(len))
-            .collect::<Result<_, _>>()?;
         let directory = directory(&sizes, &stream_blocks)?;
         let dir_blocks = alloc.many(directory_blocks(&directory, bs)?);
         let map_block = alloc.one();
-        let num_blocks = alloc.next as usize;
+        let num_blocks = block_count(u64::from(alloc.next), bs)? as usize;
         // What each block holds: every block is used (the free block maps
         // repeat every `bs` blocks: their first map's bytes in blocks 1,
         // 1 + bs, ..., the second's in 2, 2 + bs, ...).

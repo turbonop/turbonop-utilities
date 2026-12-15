@@ -178,7 +178,7 @@ pub(super) fn checked_number(c: &mut Config, given: &mut Given<'_>) {
             format!("/CGTHREADS takes 1 to 64 threads, not {n32}; using 4"),
         )),
         LinkOption::CgThreads => c.back_end_switches.push(format!("-cgthreads{n32}")),
-        LinkOption::PdbPageSize if ![4096, 8192, 16384, 32768].contains(&n32) => {
+        LinkOption::PdbPageSize if !turbonop_pdb::msf::LINK_BLOCK_SIZES.contains(&n32) => {
             return given.push(OptionProblem::error(
                 Code::BAD_PDB_PAGE_SIZE,
                 format!("/PDBPAGESIZE can't be 0x{n32:08X}: choose 4096, 8192, 16384 or 32768"),

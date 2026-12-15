@@ -278,6 +278,8 @@ impl Code {
     pub const UNKNOWN_FILE_KIND: Code = Code(1136);
     /// `/SECTION` doesn't take an attribute.
     pub const BAD_SECTION_ATTRIBUTE: Code = Code(1137);
+    /// The PDB would be larger than a PDB may be (in blocks of its size).
+    pub const PDB_TOO_LARGE: Code = Code(1140);
     /// A COMDAT section has no symbol.
     pub const COMDAT_WITHOUT_SYMBOL: Code = Code(1143);
     /// The directory `LINK_REPRO` names can't be opened.

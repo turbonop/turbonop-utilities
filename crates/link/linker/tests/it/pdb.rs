@@ -630,11 +630,36 @@ fn an_import_librarys_descriptor_objects_are_one_module() {
 }
 
 /// `/PDBPAGESIZE`, as link.exe's: the PDB's block size (its MSF header's,
-/// after the 32-byte magic); 4096 without it.
+/// after the 32-byte magic); 4096 without it. The PDB's streams are the
+/// same at every size (but for its signature and GUID, and the command
+/// line), `/DEBUGTYPE:FIXUP`'s too. The stripped PDB (`/PDBSTRIPPED`) is in blocks of 4096 bytes
+/// whatever it says, as link.exe 14.52's.
 #[test]
 fn pdb_page_size_is_the_pdbs_block_size() {
+    const INFORMATION: usize = 1;
+    const SIGNATURE_AND_GUID: std::ops::Range<usize> = 4..28;
     let dir = scratch("pdbpagesize");
     std::fs::write(dir.join("main.obj"), defining("main")).unwrap();
+    // (Each stream, the option's text in it blanked: the linker's module
+    // has the command line.)
+    type Streams = Vec<Option<Vec<u8>>>;
+    let streams = |pdb: &[u8], option: Option<&str>| -> Streams {
+        let msf = turbonop_pdb::Msf::parse(pdb).unwrap();
+        let mut streams: Vec<_> = (0..n32(msf.stream_count()))
+            .map(|i| msf.stream(i).ok().map(|s| s.to_vec()))
+            .collect();
+        streams[INFORMATION].as_mut().unwrap()[SIGNATURE_AND_GUID].fill(0);
+        let text = option.unwrap_or_default().as_bytes();
+        for s in streams.iter_mut().flatten().filter(|_| !text.is_empty()) {
+            while let Some(at) = s.windows(text.len()).position(|w| w == text) {
+                s[at..at + text.len()].fill(b'#');
+            }
+        }
+        streams
+    };
+    // (By the option's length, which the linker's module's length is of.)
+    let mut first: std::collections::HashMap<usize, (Streams, Streams)> =
+        std::collections::HashMap::new();
     for (option, size) in [
         (None, 4096u32),
         (Some("/PDBPAGESIZE:8192"), 8192),
@@ -642,11 +667,16 @@ fn pdb_page_size_is_the_pdbs_block_size() {
         (Some("/PDBPAGESIZE:32768"), 32768),
         (Some("/PDBPAGESIZE:4096"), 4096),
     ] {
+        // (Written anew each time: an old PDB of another size isn't
+        // updated.)
+        let _ = std::fs::remove_file(dir.join("out.pdb"));
         let mut words = vec![
             "/NODEFAULTLIB",
             "/ENTRY:main",
             "/SUBSYSTEM:CONSOLE",
             "/DEBUG",
+            "/DEBUGTYPE:CV,FIXUP",
+            "/PDBSTRIPPED",
         ];
         words.extend(option);
         words.push("main.obj");
@@ -654,6 +684,21 @@ fn pdb_page_size_is_the_pdbs_block_size() {
         let pdb = std::fs::read(dir.join("out.pdb")).unwrap();
         assert_eq!(u32_at(&pdb, 32), size, "{option:?}");
         assert_eq!(pdb.len() % usize::try_from(size).unwrap(), 0, "{option:?}");
+        let stripped = std::fs::read(dir.join("out.stripped.pdb")).unwrap();
+        assert_eq!(u32_at(&stripped, 32), 4096, "{option:?}: stripped");
+        let both = (streams(&pdb, option), streams(&stripped, option));
+        match first.get(&option.map_or(0, str::len)) {
+            None => {
+                first.insert(option.map_or(0, str::len), both);
+            }
+            Some(f) => {
+                for (which, a, b) in [("full", &f.0, &both.0), ("stripped", &f.1, &both.1)] {
+                    assert_eq!(a.len(), b.len(), "{option:?}: the {which} PDB's streams");
+                    let differ = a.iter().zip(b).position(|(x, y)| x != y);
+                    assert_eq!(differ, None, "{option:?}: the {which} PDB's stream");
+                }
+            }
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

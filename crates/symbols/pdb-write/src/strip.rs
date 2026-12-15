@@ -39,10 +39,12 @@ const FRAME_PROGRAM: std::ops::Range<usize> = 20..24;
 ///
 /// No types, and nothing else: no source link, no injected sources, no map.
 ///
+/// It is in blocks of the first of `block_sizes` it fits in.
+///
 /// # Errors
 ///
 /// If `pdb` can't be read, or its symbols are too large for a PDB.
-pub fn strip(pdb: &Pdb<'_>, block_size: u32) -> Result<Written, String> {
+pub fn strip(pdb: &Pdb<'_>, block_sizes: &[u32]) -> Result<Written, String> {
     use dbi::debug_stream::{FPO, NEW_FPO, PDATA, SECTION_HEADERS, XDATA};
     let text = |e: turbonop_core::Error| e.to_string();
     let dbi = pdb.dbi().map_err(text)?;
@@ -148,8 +150,7 @@ pub fn strip(pdb: &Pdb<'_>, block_size: u32) -> Result<Written, String> {
         file_info: None,
         ahead: None,
     };
-    let mut written =
-        crate::write(input, block_size).map_err(|_| "too large for a PDB".to_owned())?;
+    let mut written = crate::write_in(input, block_sizes).map_err(|e| e.0)?;
     written.set_guid(info.guid());
     Ok(written)
 }

@@ -120,6 +120,29 @@ pub const SN_NIL: u16 = 0xFFFF;
 /// The block (page) sizes an MSF may use.
 pub const BLOCK_SIZES: [u32; 7] = [512, 1024, 2048, 4096, 8192, 16384, 32768];
 
+/// The block sizes link.exe (14.52) writes a PDB in: its `/PDBPAGESIZE`'s.
+pub const LINK_BLOCK_SIZES: [u32; 4] = [DEFAULT_BLOCK_SIZE, 8192, 16384, 32768];
+
+/// The block size of link.exe's PDBs without `/PDBPAGESIZE`, and of its
+/// stripped PDBs (`/PDBSTRIPPED`) whatever it says.
+pub const DEFAULT_BLOCK_SIZE: u32 = 4096;
+
+/// The most blocks an MSF file may have, of any block size: MSVC's MSF
+/// numbers blocks below 2^20 and grows a file to at most one block fewer.
+/// (link.exe 14.52 fails with LNK1140 a PDB that needs more, leaving it
+/// at exactly this many blocks; DIA didn't open one of 1,153,063 blocks
+/// of 8192 bytes, whose every stream was in order.) So a
+/// file of 4096-byte blocks is at most 4,294,963,200 bytes, one of 8192
+/// 8,589,926,400, of 16384 17,179,852,800 and of 32768 34,359,705,600
+/// ([`max_file_len`]).
+pub const MAX_BLOCKS: u32 = (1 << 20) - 1;
+
+/// The longest an MSF file of blocks of `block_size` bytes may be:
+/// [`MAX_BLOCKS`] of them.
+pub const fn max_file_len(block_size: u32) -> u64 {
+    MAX_BLOCKS as u64 * block_size as u64
+}
+
 impl<'data> Msf<'data> {
     pub fn parse(data: &'data [u8]) -> Result<Self> {
         Self::of(Bytes::Mapped(data))

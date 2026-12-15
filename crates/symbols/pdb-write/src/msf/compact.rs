@@ -1,8 +1,8 @@
 //! A file made again without its dead blocks.
 
 use super::parts::{
-    NIL, Superblock, block_map, copy_block, directory, directory_blocks, fill_all_used,
-    fill_blocks, first_mapped, is_free_map, stream_len,
+    NIL, Superblock, block_count, block_map, copy_block, directory, directory_blocks,
+    fill_all_used, fill_blocks, first_mapped, is_free_map, stream_len,
 };
 use super::update::{Edited, Named, NewStream, UpdateError};
 use super::{Layout, Pieces, TooLarge, copy_from, data_block, starts};
@@ -58,7 +58,7 @@ pub fn compact(old: &[u8], streams: &[NewStream<'_>]) -> Result<(Vec<u8>, Layout
     let old_blocks: Vec<&[U32Le]> = (0..old_count)
         .map(|s| msf.stream_blocks(s).unwrap_or_default())
         .collect();
-    let old_end = crate::n32(old.len() / bs as usize);
+    let old_end = block_count((old.len() / bs as usize) as u64, bs)?;
     // The streams made of an old one's bytes and new ones, made whole first.
     let whole: Vec<Option<Vec<u8>>> = streams
         .iter()
@@ -71,6 +71,8 @@ pub fn compact(old: &[u8], streams: &[NewStream<'_>]) -> Result<(Vec<u8>, Layout
         .map(|(stream, whole)| Stream::of(&msf, stream, whole.as_deref(), &mut named))
         .collect::<Result<_, _>>()?;
     let order = in_order(&streams, &old_blocks, old_end, bs)?;
+    // (Refused before any is numbered if a file can't have as many.)
+    block_count(order.len() as u64, bs)?;
     // The new blocks, in that order; then the directory's and its map's.
     let mut stream_blocks: Vec<Vec<u32>> =
         streams.iter().map(|s| vec![0; s.block_count(bs)]).collect();
@@ -96,7 +98,7 @@ pub fn compact(old: &[u8], streams: &[NewStream<'_>]) -> Result<(Vec<u8>, Layout
     }
     let map_block = data_block(bs, crate::n32(order.len() + dir_count));
     what.push((map_block, Block::Map));
-    let num_blocks = map_block + 1;
+    let num_blocks = block_count(u64::from(map_block) + 1, bs)?;
     let mut blocks = vec![Block::OtherFreeMap; num_blocks as usize];
     blocks[0] = Block::Super;
     for k in (1..num_blocks).step_by(bs as usize) {

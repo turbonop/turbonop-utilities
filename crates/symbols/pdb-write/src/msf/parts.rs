@@ -3,7 +3,7 @@
 
 use super::TooLarge;
 use turbonop_core::as_bytes;
-use turbonop_pdb::msf::{MAGIC, SuperBlock};
+use turbonop_pdb::msf::{LINK_BLOCK_SIZES, MAGIC, MAX_BLOCKS, SuperBlock};
 
 /// How long the superblock is.
 pub const SUPERBLOCK_LEN: usize = size_of::<SuperBlock>();
@@ -73,6 +73,24 @@ pub fn directory_blocks(directory: &[u8], block_size: u32) -> Result<usize, TooL
     Ok(n)
 }
 
+/// `blocks`, a file's blocks (or as many as some of them), if a file may
+/// have so many ([`MAX_BLOCKS`]); else why not.
+pub fn block_count(blocks: u64, block_size: u32) -> Result<u32, TooLarge> {
+    u32::try_from(blocks)
+        .ok()
+        .filter(|&n| n <= MAX_BLOCKS)
+        .ok_or_else(|| {
+            let larger = if LINK_BLOCK_SIZES.iter().any(|&b| b > block_size) {
+                ": a larger /PDBPAGESIZE holds more"
+            } else {
+                ""
+            };
+            TooLarge(format!(
+                "it needs {blocks} blocks of {block_size} bytes, more than the {MAX_BLOCKS} a PDB may have{larger}"
+            ))
+        })
+}
+
 /// The directory's block map: its `blocks`, in order.
 pub fn block_map(blocks: &[u32]) -> Vec<u8> {
     blocks.iter().flat_map(|b| b.to_le_bytes()).collect()
@@ -122,10 +140,12 @@ impl Allocator {
         if let Some(b) = self.reuse.next() {
             return b;
         }
+        // (Saturating: a file of so many blocks is refused, by
+        // [`block_count`], before any is used.)
         while is_free_map(self.next, self.block_size) {
-            self.next += 1;
+            self.next = self.next.saturating_add(1);
         }
-        self.next += 1;
+        self.next = self.next.saturating_add(1);
         self.next - 1
     }
 

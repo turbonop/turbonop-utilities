@@ -4,6 +4,7 @@
 use crate::config::{Config, StrippedPdb};
 use crate::diagnostic::{Code, Diagnostic};
 use std::path::{Path, PathBuf};
+use turbonop_pdb::msf::DEFAULT_BLOCK_SIZE;
 
 /// Where the stripped PDB goes, if there is to be one: where the option
 /// says, or beside `pdb` (`x.pdb`'s is `x.stripped.pdb`).
@@ -43,7 +44,10 @@ pub fn write(config: &Config, pdb: &Path) -> Result<Option<PathBuf>, Diagnostic>
         turbonop_mmap::Mmap::open(pdb).map_err(|_| crate::output::cannot_write_pdb(&stripped))?;
     let full =
         turbonop_pdb::Pdb::parse(&map).map_err(|_| crate::output::cannot_write_pdb(&stripped))?;
-    let mut written = turbonop_pdb_write::strip::strip(&full, config.pdb_page_size)
+    // (In link.exe's blocks, 4096 bytes whatever /PDBPAGESIZE says; in
+    // those /PDBPAGESIZE says if it is too large for them.)
+    let block_sizes = [DEFAULT_BLOCK_SIZE, config.pdb_page_size];
+    let mut written = turbonop_pdb_write::strip::strip(&full, &block_sizes)
         .map_err(|_| crate::output::cannot_write_pdb(&stripped))?;
     let len = written.len();
     crate::output::write_by(&stripped, len, &mut |views| written.write_into(views))

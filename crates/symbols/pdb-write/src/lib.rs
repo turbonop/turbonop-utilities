@@ -207,7 +207,9 @@ impl Ahead {
             first: self.used,
             len,
         };
-        self.used += p.block_count(self.block_size);
+        // (Saturating: a file of so many blocks is refused when planned,
+        // and nothing past a file's most is written, [`AheadWriter::runs`].)
+        self.used = self.used.saturating_add(p.block_count(self.block_size));
         p
     }
 
@@ -415,7 +417,7 @@ impl AheadWriter {
         let mut next = first.first;
         for &(p, bytes) in streams {
             debug_assert_eq!(p.first, next, "placed one after another");
-            next = p.first + p.block_count(self.block_size);
+            next = p.first.saturating_add(p.block_count(self.block_size));
             pieces.extend_from_slice(bytes);
             let pad = p.len.next_multiple_of(bs) - p.len;
             if pad > 0 {
@@ -434,9 +436,15 @@ impl AheadWriter {
 
     /// `p`'s blocks as runs to write: (file offset, offset in the stream,
     /// length), each run's blocks one after another in the file, at most
-    /// `most` bytes.
+    /// `most` bytes. None if they lie past the most blocks a file may have
+    /// ([`turbonop_pdb::msf::MAX_BLOCKS`]): that file is refused when it
+    /// is planned, and isn't written meanwhile.
     fn runs(&self, p: msf::Placed, most: usize) -> Vec<(u64, usize, usize)> {
         let bs = self.block_size;
+        let end = u64::from(p.first) + u64::from(p.block_count(bs));
+        if end > u64::from(turbonop_pdb::msf::MAX_BLOCKS) {
+            return Vec::new();
+        }
         let most = (most / bs as usize).max(1);
         let mut runs: Vec<(u64, usize, usize)> = Vec::new();
         let mut last = u32::MAX - 1;
@@ -834,7 +842,14 @@ fn n16(n: usize) -> u16 {
 }
 
 /// Writes the PDB (`block_size` 4096, unless the file needs larger).
-pub fn write(mut input: Input, block_size: u32) -> Result<Written, msf::TooLarge> {
+pub fn write(input: Input, block_size: u32) -> Result<Written, msf::TooLarge> {
+    write_in(input, &[block_size])
+}
+
+/// Writes the PDB in blocks of the first of `block_sizes` that it fits in
+/// (as [`write`]); the last's error if none. (Streams written ahead,
+/// [`Input::ahead`], are in its block size: that one alone.)
+pub fn write_in(mut input: Input, block_sizes: &[u32]) -> Result<Written, msf::TooLarge> {
     let age = input.age;
     let mut ahead = input.ahead.take();
     let types = ahead.as_mut().and_then(|a| a.types.as_mut()).map(|t| {
@@ -857,8 +872,15 @@ pub fn write(mut input: Input, block_size: u32) -> Result<Written, msf::TooLarge
         })
         .collect();
     let used = ahead.as_ref().map_or(0, |a| a.used);
-    let block_size = ahead.as_ref().map_or(block_size, |a| a.block_size);
-    let plan = msf::Plan::with_placed(&lens, &parts.placed, used, block_size)?;
+    let ahead_size = ahead.as_ref().map(|a| a.block_size);
+    let mut plan = Err(msf::TooLarge("no block size".to_owned()));
+    for &block_size in ahead_size.as_slice().iter().chain(block_sizes) {
+        plan = msf::Plan::with_placed(&lens, &parts.placed, used, block_size);
+        if plan.is_ok() || ahead_size.is_some() {
+            break;
+        }
+    }
+    let plan = plan?;
     if timing() {
         eprintln!(
             "  write: msf: {:.1} ms",
@@ -901,6 +923,42 @@ pub struct GsiLayout {
     pub globals: Vec<Vec<u8>>,
 }
 
+/// Why an update of a PDB ([`update`]) isn't made.
+#[derive(Debug)]
+pub enum UpdateFailed {
+    /// The PDB it would make is larger than a PDB may be.
+    TooLarge(msf::TooLarge),
+    /// The last PDB isn't one it can update: why.
+    Other(String),
+}
+
+impl std::fmt::Display for UpdateFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            UpdateFailed::TooLarge(msf::TooLarge(why)) | UpdateFailed::Other(why) => {
+                f.write_str(why)
+            }
+        }
+    }
+}
+
+impl std::error::Error for UpdateFailed {}
+
+impl From<String> for UpdateFailed {
+    fn from(why: String) -> UpdateFailed {
+        UpdateFailed::Other(why)
+    }
+}
+
+impl From<msf::UpdateError> for UpdateFailed {
+    fn from(e: msf::UpdateError) -> UpdateFailed {
+        match e {
+            msf::UpdateError::TooLarge(t) => UpdateFailed::TooLarge(t),
+            e => UpdateFailed::Other(e.to_string()),
+        }
+    }
+}
+
 /// The PDB `input` describes, as an in-place update of the last one (`old`,
 /// its file's bytes) that it extends (an incremental relink's): its type
 /// and id records appended to the last one's (`input.merged`'s are those
@@ -908,9 +966,9 @@ pub struct GsiLayout {
 /// (by their place among the modules with streams: the last PDB's stream)
 /// kept as they are, every other stream new. The GUID is the last one's,
 /// the age one more. An error if `old` isn't a PDB this can update.
-pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Updated, String> {
+pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Updated, UpdateFailed> {
     if input.ahead.is_some() {
-        return Err("streams written ahead of an update".to_owned());
+        return Err("streams written ahead of an update".to_owned().into());
     }
     let gsi_update = input.gsi_update.take();
     let timing = timing();
@@ -1029,7 +1087,7 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
             _ => msf::NewStream::Fresh(p),
         })
         .collect();
-    let u = msf::Update::new(old, &streams).map_err(|e| e.to_string())?;
+    let u = msf::Update::new(old, &streams)?;
     lap("the MSF's update planned");
     let writes = u.writes();
     let len = u.len();

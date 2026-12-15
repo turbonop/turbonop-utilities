@@ -670,7 +670,7 @@ impl Default for Config {
             pdb: None,
             pdb_alt_path: None,
             pdb_stripped: None,
-            pdb_page_size: 4096,
+            pdb_page_size: turbonop_pdb::msf::DEFAULT_BLOCK_SIZE,
             pdb_sources: Vec::new(),
             map: None,
             map_exports: false,

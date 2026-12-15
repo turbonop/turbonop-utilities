@@ -136,6 +136,15 @@ pub fn build(
         let message = format!("program database '{}': {e}", pdb_path.display());
         vec![Diagnostic::error(Code::CANNOT_WRITE_PDB, message)]
     };
+    // (Larger than a PDB of its block size may be: link.exe's LNK1140.)
+    let too_large = |e: turbonop_pdb_write::msf::TooLarge| {
+        let message = format!(
+            "program database '{}' too large: {}",
+            pdb_path.display(),
+            e.0
+        );
+        vec![Diagnostic::error(Code::PDB_TOO_LARGE, message)]
+    };
     let TypeWork {
         types,
         prepared,
@@ -548,12 +557,15 @@ pub fn build(
                 if let Some(i) = ilk {
                     let _ = i.begin();
                 }
-                not_made(e)
+                match e {
+                    turbonop_pdb_write::UpdateFailed::TooLarge(e) => too_large(e),
+                    turbonop_pdb_write::UpdateFailed::Other(e) => not_made(e),
+                }
             })?)
         }
         None => {
-            let mut whole = turbonop_pdb_write::write(input, r.config.pdb_page_size)
-                .map_err(|e| not_made(e.0))?;
+            let mut whole =
+                turbonop_pdb_write::write(input, r.config.pdb_page_size).map_err(too_large)?;
             if !r.config.repro
                 && let Some((guid, _)) = previous
             {

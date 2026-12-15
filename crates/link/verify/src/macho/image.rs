@@ -178,6 +178,18 @@ pub(crate) struct Image<'a> {
     orphan_lsdas: u64,
 }
 
+/// `addr` as an offset from the image's base (`__TEXT`'s address), as the
+/// byte comparison takes it: its low 32 bits, wrapping (a crafted image
+/// may have sections below its base).
+fn rva_of(base: u64, addr: u64) -> u32 {
+    addr.wrapping_sub(base) as u32
+}
+
+/// The address of `rva` from the image's base (see [`rva_of`]).
+fn address_of(base: u64, rva: u32) -> u64 {
+    base.wrapping_add(u64::from(rva))
+}
+
 fn le(b: &[u8], at: usize, n: usize) -> Option<u64> {
     let s = b.get(at..at.checked_add(n)?)?;
     let mut v = [0u8; 8];
@@ -653,7 +665,7 @@ impl Names for Image<'_> {
         self.name_of(self.base + u64::from(rva))
     }
     fn in_code(&self, rva: u32) -> bool {
-        self.section_at(self.base + u64::from(rva))
+        self.section_at(address_of(self.base, rva))
             .is_some_and(Sect::code)
     }
     fn image_base(&self) -> u64 {
@@ -805,12 +817,12 @@ fn region(
     };
     let sa = Side {
         image: a,
-        rva: (ra.1 - a.base) as u32,
+        rva: rva_of(a.base, ra.1),
         bytes: &ma,
     };
     let sb = Side {
         image: b,
-        rva: (rb.1 - b.base) as u32,
+        rva: rva_of(b.base, rb.1),
         bytes: &mb,
     };
     let f: Fields = bytes::compare(&sa, &sb, isa, key, rep);

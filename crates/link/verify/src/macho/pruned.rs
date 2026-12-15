@@ -81,6 +81,11 @@ fn debug_bytes<'a>(o: &'a Object<'a>, name: &[u8]) -> &'a [u8] {
         .unwrap_or(&[])
 }
 
+/// How deep DIEs may nest in a tree read: deeper than any compiler's,
+/// shallow enough for any thread's stack to walk (the comparison recurses
+/// into children).
+const MAX_DEPTH: usize = 1024;
+
 fn tree<'a>(o: &'a Object<'a>) -> Option<Tree<'a>> {
     let mut s = Sections::new(turbonop_core::Endian::Little);
     for x in o.sections() {
@@ -90,6 +95,12 @@ fn tree<'a>(o: &'a Object<'a>) -> Option<Tree<'a>> {
             s.set(n, x.bytes().unwrap_or(&[]));
         }
     }
+    tree_in(s)
+}
+
+/// The tree of the one unit of `s`, if it reads (and nests no deeper than
+/// [`MAX_DEPTH`]).
+fn tree_in(s: Sections<'_>) -> Option<Tree<'_>> {
     let mut units = Unit::iter(s, turbonop_dwarf::UnitSection::Info, 0);
     let u = units.next()?;
     if units.next().is_some() || u.offset != 0 || u.dwarf64 {
@@ -143,6 +154,9 @@ fn tree<'a>(o: &'a Object<'a>) -> Option<Tree<'a>> {
             children: Vec::new(),
         });
         if a.children {
+            if stack.len() >= MAX_DEPTH {
+                return None;
+            }
             stack.push(i);
         }
     }
@@ -966,3 +980,7 @@ pub(super) fn check(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "pruned_tests.rs"]
+mod tests;

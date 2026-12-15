@@ -140,3 +140,42 @@ fn a_changed_shared_record_is_caught() {
     let r = check(&original, &archive(&rewritten, None), &[&lib]);
     fails(&r, &[DIFFERENT]);
 }
+
+/// A type section: the C13 signature, an `LF_PRECOMP` of indices from
+/// `start`, `count` of them, then `pointers` records of `LF_POINTER` to
+/// `int`.
+fn precomp_user(start: u32, count: u32, pointers: usize) -> Vec<u8> {
+    let mut v = turbonop_codeview::c13::CV_SIGNATURE_C13
+        .to_le_bytes()
+        .to_vec();
+    // length, kind, start, count, signature, "p".
+    v.extend(16u16.to_le_bytes());
+    v.extend(leaf::LF_PRECOMP.to_le_bytes());
+    v.extend(start.to_le_bytes());
+    v.extend(count.to_le_bytes());
+    v.extend(0x1234u32.to_le_bytes());
+    v.extend(b"p\0");
+    for _ in 0..pointers {
+        v.extend(10u16.to_le_bytes());
+        v.extend(leaf::LF_POINTER.to_le_bytes());
+        v.extend(0x74u32.to_le_bytes());
+        v.extend(0x0001_000Cu32.to_le_bytes());
+    }
+    v
+}
+
+#[test]
+fn a_precomp_range_past_the_last_index_is_an_error() {
+    let types = precomp_user(u32::MAX, 2, 1);
+    assert_eq!(super::precomp_of(&types), None);
+    assert!(super::stream(&types, None).is_err());
+    // A range that fits, but records after it that don't.
+    let types = precomp_user(u32::MAX - 2, 2, 2);
+    assert!(super::precomp_of(&types).is_some());
+    assert!(super::stream(&types, None).is_err());
+    let types = precomp_user(0x1000, 2, 2);
+    assert_eq!(
+        super::stream(&types, None).map(|s| s.base).ok(),
+        Some(0x1002)
+    );
+}

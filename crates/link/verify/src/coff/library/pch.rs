@@ -17,6 +17,7 @@ use turbonop_codeview::c13::CV_SIGNATURE_C13;
 use turbonop_codeview::lines::subsection::DEBUG_S_SYMBOLS;
 use turbonop_codeview::symbols::kind::S_OBJNAME;
 use turbonop_codeview::types::leaf::{LF_ENDPRECOMP, LF_PRECOMP};
+use turbonop_coff::section_characteristics;
 use turbonop_coff_object::{File, Object};
 use turbonop_core::{u16_le_at, u32_le_at};
 
@@ -26,19 +27,24 @@ const PREFIX: &[u8] = b"turbonop-lib-types-";
 /// A user's `LF_PRECOMP`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Use {
+    /// The PCH object's path.
     pub path: Vec<u8>,
+    /// The PCH object's signature.
     pub signature: u32,
+    /// How many type records it takes from the PCH object.
     pub count: u32,
 }
 
 /// A PCH object's identity, as link.exe sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pch {
-    /// `S_OBJNAME`'s path and signature.
+    /// `S_OBJNAME`'s path.
     pub path: Vec<u8>,
+    /// `S_OBJNAME`'s signature.
     pub signature: u32,
-    /// `LF_ENDPRECOMP`'s signature, and how many records come before it.
+    /// `LF_ENDPRECOMP`'s signature.
     pub end_signature: u32,
+    /// How many type records come before `LF_ENDPRECOMP`.
     pub count: u32,
 }
 
@@ -59,7 +65,10 @@ fn object(data: &[u8]) -> Option<Object<'_>> {
 fn section<'o>(o: &'o Object<'_>, name: &[u8]) -> Option<&'o [u8]> {
     o.sections
         .iter()
-        .find(|s| s.name.as_bytes() == name && s.characteristics & 0x1000 == 0)
+        .find(|s| {
+            s.name.as_bytes() == name
+                && s.characteristics & section_characteristics::LNK_COMDAT == 0
+        })
         .map(turbonop_coff_object::Section::bytes)
 }
 

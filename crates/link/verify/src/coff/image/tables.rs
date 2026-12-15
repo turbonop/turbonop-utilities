@@ -441,7 +441,13 @@ fn unwinds(p: &Linked<'_>) -> Vec<Unwind> {
                 let size = info.size() + if info.handler().is_some() { 4 } else { 0 };
                 Some(Unwind {
                     begin: rva_name(p, begin.get()),
-                    end: named(p.name(end.get().wrapping_sub(1)).map(|(n, o)| (n, o + 1))),
+                    // (The distance from the label to the last byte, plus
+                    // one: saturated, for an end of 0 that wraps to the
+                    // last byte of the address space.)
+                    end: named(
+                        p.name(end.get().wrapping_sub(1))
+                            .map(|(n, o)| (n, o.saturating_add(1))),
+                    ),
                     info: Ok((unwind.get(), size)),
                 })
             }
@@ -535,3 +541,7 @@ pub(crate) fn unwind(a: &Linked<'_>, b: &Linked<'_>, rep: &mut Report) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tables_tests.rs"]
+mod tests;

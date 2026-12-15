@@ -455,8 +455,10 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
 ) {
     use turbonop_x86::{Mnemonic, Mode, Operand, Register, RegisterClass, decode};
     let len = hard.len();
-    let base_a = a.image.image_base() + u64::from(a.rva);
-    let base_b = b.image.image_base() + u64::from(b.rva);
+    // (Wrapping: an address past 2^64, from a header's image base, names
+    // nothing, as a target that wraps does.)
+    let base_a = a.image.image_base().wrapping_add(u64::from(a.rva));
+    let base_b = b.image.image_base().wrapping_add(u64::from(b.rva));
     // A TLS access as mold relaxes the dynamic models to local-exec:
     // `mov %fs:(...),R; sub $S,R`, S the TLS block's aligned size, leaves R
     // at the block's start (where `__tls_get_addr` returned the module's
@@ -508,7 +510,10 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
             block.clear();
             continue;
         }
-        let (pa, pb) = (base_a + at as u64, base_b + at as u64);
+        let (pa, pb) = (
+            base_a.wrapping_add(at as u64),
+            base_b.wrapping_add(at as u64),
+        );
         let (Ok(ia), Ok(ib)) = (
             decode(&a.bytes[at..len], Mode::Bits64),
             decode(&b.bytes[at..len], Mode::Bits64),
@@ -525,11 +530,11 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
             block.clear();
             continue;
         }
-        let checked = a.image.in_code(a.rva + at as u32);
+        let checked = in_code(a.image, a.rva, at);
         // Bytes outside a procedure that decode across the start of one
         // (data before it, read as an instruction) would put the decoding
         // of its code out of step: it starts at the procedure.
-        if !checked && let Some(k) = (1..n).find(|&k| a.image.in_code(a.rva + (at + k) as u32)) {
+        if !checked && let Some(k) = (1..n).find(|&k| in_code(a.image, a.rva, at + k)) {
             at += k;
             fs_loaded = None;
             block.clear();
@@ -912,8 +917,8 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
             let wa = word(a.bytes, k, 4) as u32;
             let wb = word(b.bytes, k, 4) as u32;
             let (ia, ib) = (
-                same_procedure(a.image, a.rva + from as u32, wa),
-                same_procedure(b.image, b.rva + from as u32, wb),
+                rva_at(a.rva, from).is_some_and(|r| same_procedure(a.image, r, wa)),
+                rva_at(b.rva, from).is_some_and(|r| same_procedure(b.image, r, wb)),
             );
             if !ia && !ib {
                 break;
@@ -932,6 +937,17 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
             k += 4;
         }
     }
+}
+
+/// The RVA `at` bytes past `rva`, if there is one (a region read from a
+/// file can claim to run past 4 GB).
+fn rva_at(rva: u32, at: usize) -> Option<u32> {
+    rva.checked_add(u32::try_from(at).ok()?)
+}
+
+/// Whether the byte `at` bytes past `rva` is in a procedure's code.
+fn in_code<N: Names + ?Sized>(image: &N, rva: u32, at: usize) -> bool {
+    rva_at(rva, at).is_some_and(|r| image.in_code(r))
 }
 
 /// Whether `w` is an RVA in the procedure that holds `rva`.
@@ -1053,8 +1069,16 @@ fn arm64<A: Names + ?Sized, B: Names + ?Sized>(
     let w = |x: &[u8], i: usize| {
         u32::from_le_bytes([x[4 * i], x[4 * i + 1], x[4 * i + 2], x[4 * i + 3]])
     };
-    let va_a = |i: usize| a.image.image_base() + u64::from(a.rva) + 4 * i as u64;
-    let va_b = |i: usize| b.image.image_base() + u64::from(b.rva) + 4 * i as u64;
+    let va_a = |i: usize| {
+        a.image
+            .image_base()
+            .wrapping_add(u64::from(a.rva) + 4 * i as u64)
+    };
+    let va_b = |i: usize| {
+        b.image
+            .image_base()
+            .wrapping_add(u64::from(b.rva) + 4 * i as u64)
+    };
     let name_a = |t: u64| {
         t.checked_sub(a.image.image_base())
             .and_then(|r| u32::try_from(r).ok())
@@ -1112,7 +1136,7 @@ fn arm64<A: Names + ?Sized, B: Names + ?Sized>(
             i += 1;
             continue;
         };
-        let checked = a.image.in_code(a.rva + 4 * i as u32);
+        let checked = in_code(a.image, a.rva, 4 * i);
         let masked: &mut [bool] = if checked { &mut *hard } else { &mut *soft };
         let encoding = ia.encoding_name();
         if encoding != ib.encoding_name() {

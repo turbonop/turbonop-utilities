@@ -100,6 +100,8 @@ const GET_DATA_POINTER_SLOT: usize = 3;
 /// The arguments a proxy's slot forwards after `this`: more than any method
 /// link.exe and the back end were seen to call takes (`CodeGen6`'s nine).
 const FORWARDED_ARGUMENTS: usize = 12;
+/// How many arguments an unknown method's call shows.
+const SHOWN_UNKNOWN_ARGUMENTS: usize = 6;
 
 /// The slots of the proxies' vtable: more than any of these interfaces'
 /// vtables was seen to have.
@@ -862,7 +864,8 @@ fn show_returned(
 }
 
 /// A method's arguments, shown before the call: those its parameters say
-/// (no more than the forwarded ones), or the first six as numbers.
+/// (no more than the forwarded ones), or the first
+/// [`SHOWN_UNKNOWN_ARGUMENTS`] as numbers.
 fn shown_arguments(method: &Method, arguments: &[usize; FORWARDED_ARGUMENTS]) -> String {
     if method.known {
         method
@@ -881,7 +884,7 @@ fn shown_arguments(method: &Method, arguments: &[usize; FORWARDED_ARGUMENTS]) ->
             .collect::<Vec<_>>()
             .join(", ")
     } else {
-        arguments[..6]
+        arguments[..SHOWN_UNKNOWN_ARGUMENTS]
             .iter()
             .map(|value| format!("{value:#x}"))
             .collect::<Vec<_>>()

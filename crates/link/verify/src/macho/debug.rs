@@ -115,6 +115,19 @@ impl Locator {
     }
 }
 
+/// The section each local relocation of `relocations` names (its index,
+/// from 0), by the relocation's place: those that name one (not `R_ABS`,
+/// nor a scattered entry's).
+fn local_relocations(
+    relocations: &[turbonop_macho_object::Relocation],
+) -> std::collections::BTreeMap<u32, usize> {
+    relocations
+        .iter()
+        .filter(|r| !r.external)
+        .filter_map(|r| Some((r.address, (r.symbolnum as usize).checked_sub(1)?)))
+        .collect()
+}
+
 fn read_le(b: &[u8], at: usize, n: usize) -> Option<u64> {
     let s = b.get(at..at.checked_add(n)?)?;
     let mut v = [0u8; 8];
@@ -237,12 +250,7 @@ fn lists(
         .sections()
         .find(|x| x.segment_name() == b"__DWARF" && x.name() == name)?;
     let b = x.bytes()?;
-    let rel: std::collections::BTreeMap<u32, usize> = x
-        .relocations
-        .iter()
-        .filter(|r| !r.external)
-        .map(|r| (r.address, r.symbolnum as usize - 1))
-        .collect();
+    let rel = local_relocations(&x.relocations);
     let n = usize::from(d.address_size);
     let max = if n == 8 {
         u64::MAX
@@ -321,12 +329,7 @@ pub(super) fn list_at(
         .sections()
         .find(|x| x.segment_name() == b"__DWARF" && x.name() == name)?;
     let b = x.bytes()?;
-    let rel: std::collections::BTreeMap<u32, usize> = x
-        .relocations
-        .iter()
-        .filter(|r| !r.external)
-        .map(|r| (r.address, r.symbolnum as usize - 1))
-        .collect();
+    let rel = local_relocations(&x.relocations);
     let n = usize::from(address_size);
     let max = if n == 8 {
         u64::MAX
@@ -525,3 +528,7 @@ pub(super) fn check(
     }
     skip
 }
+
+#[cfg(test)]
+#[path = "debug_tests.rs"]
+mod tests;

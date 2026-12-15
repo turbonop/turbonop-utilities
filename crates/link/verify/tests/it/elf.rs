@@ -203,3 +203,65 @@ fn a_missing_function_is_caught() {
     assert!(r.failed("functions or data only in the first program"));
     assert!(r.failed("symbols only in the second program"));
 }
+
+/// `image`'s section header `index`'s address made `addr`.
+fn with_section_address(mut image: Vec<u8>, index: usize, addr: u64) -> Vec<u8> {
+    let shoff = u64::from_le_bytes(image[0x28..0x30].try_into().unwrap()) as usize;
+    // (A 64-byte header; its address after its name, type, and flags.)
+    let at = shoff + 64 * index + 16;
+    image[at..at + 8].copy_from_slice(&addr.to_le_bytes());
+    image
+}
+
+#[test]
+fn a_section_running_past_2_to_the_64_is_an_error() {
+    let a = with_section_address(program(false, 0xC3), 2, u64::MAX - 1);
+    assert!(compare(&a, &a).is_err());
+}
+
+#[test]
+fn a_symbol_running_past_2_to_the_64_is_left_out() {
+    let symbol = |value: u64| Sym {
+        name: b"far",
+        value,
+        size: 16,
+        info: FUNC,
+        shndx: 1,
+    };
+    let a = image(&[0xC3], &[0; 8], &[symbol(u64::MAX - 1)], 0x1000);
+    let r = compare(&a, &a).unwrap();
+    assert_eq!(r.checked_count("functions and data"), 0);
+    // (One that fits is a function, though outside its section.)
+    let a = image(&[0xC3], &[0; 8], &[symbol(0x1000)], 0x1000);
+    let r = compare(&a, &a).unwrap();
+    assert_eq!(r.checked_count("functions and data"), 1);
+}
+
+#[test]
+fn a_got_not_allocated_near_2_to_the_64_is_read_without_overflow() {
+    let mut a = program(false, 0xC3);
+    // `.data` renamed `.got` (its name in .shstrtab), not allocated, at
+    // the top of the address space.
+    let at = a.windows(6).position(|w| w == b".data\0").unwrap();
+    a[at..at + 6].copy_from_slice(b".got\0\0");
+    let mut a = with_section_address(a, 2, u64::MAX - 1);
+    let shoff = u64::from_le_bytes(a[0x28..0x30].try_into().unwrap()) as usize;
+    let flags = shoff + 64 * 2 + 8;
+    a[flags..flags + 8].fill(0);
+    compare(&a, &a).unwrap();
+}
+
+#[test]
+fn an_init_array_not_allocated_near_2_to_the_64_is_read_without_overflow() {
+    let mut a = program(false, 0xC3);
+    // `.data` renamed `.init_array` (over `.data` and `.symtab`'s names
+    // in .shstrtab: the symbols are then not read), not allocated, at the
+    // top of the address space.
+    let at = a.windows(12).position(|w| w == b".data\0.symta").unwrap();
+    a[at..at + 12].copy_from_slice(b".init_array\0");
+    let mut a = with_section_address(a, 2, u64::MAX - 1);
+    let shoff = u64::from_le_bytes(a[0x28..0x30].try_into().unwrap()) as usize;
+    let flags = shoff + 64 * 2 + 8;
+    a[flags..flags + 8].fill(0);
+    compare(&a, &a).unwrap();
+}

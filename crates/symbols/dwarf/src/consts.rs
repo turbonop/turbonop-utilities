@@ -225,6 +225,7 @@ pub const DW_AT_MIPS_LINKAGE_NAME: u16 = 0x2007;
 pub const DW_AT_GNU_VECTOR: u16 = 0x2107;
 pub const DW_AT_GNU_TEMPLATE_NAME: u16 = 0x2110;
 pub const DW_AT_GNU_CALL_SITE_VALUE: u16 = 0x2111;
+pub const DW_AT_GNU_CALL_SITE_DATA_VALUE: u16 = 0x2112;
 pub const DW_AT_GNU_CALL_SITE_TARGET: u16 = 0x2113;
 pub const DW_AT_GNU_TAIL_CALL: u16 = 0x2115;
 pub const DW_AT_GNU_ALL_TAIL_CALL_SITES: u16 = 0x2116;
@@ -546,6 +547,15 @@ pub const DW_LANG_ASSEMBLY: u16 = 0x31;
 pub const DW_LANG_C_SHARP: u16 = 0x32;
 pub const DW_LANG_MOJO: u16 = 0x33;
 pub const DW_LANG_MIPS_ASSEMBLER: u16 = 0x8001;
+
+// Apple accelerator tables (`__apple_names`, `__apple_types`, and the
+// rest: `.debug_names`'s precursor).
+/// An Apple accelerator table's magic: `HASH`.
+pub const APPLE_HASH_MAGIC: u32 = 0x4841_5348;
+/// The header's size before its header data.
+pub const APPLE_HEADER_SIZE: usize = 20;
+/// The atom that is a DIE's offset.
+pub const DW_ATOM_DIE_OFFSET: u16 = 1;
 
 // Name index attributes (`.debug_names`).
 pub const DW_IDX_COMPILE_UNIT: u16 = 1;

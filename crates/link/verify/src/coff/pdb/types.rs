@@ -17,11 +17,12 @@ use turbonop_pdb::TypeStream;
 
 use crate::hash::H128;
 
-/// `LF_UDT_MOD_SRC_LINE`: a UDT's source file, line, and module.
-pub(crate) const LF_UDT_MOD_SRC_LINE: u16 = 0x1607;
+/// `LF_UDT_MOD_SRC_LINE`: a UDT's source file, line, and module;
+/// `LF_UDT_SRC_LINE`: an object's source line of a UDT.
+pub(crate) use turbonop_codeview::types::leaf::{LF_UDT_MOD_SRC_LINE, LF_UDT_SRC_LINE};
 
 /// The first index of a stream's records (lower ones are built-in types).
-pub(crate) const FIRST: u32 = 0x1000;
+pub(crate) const FIRST: u32 = turbonop_codeview::TypeIndex::FIRST_NON_SIMPLE;
 
 /// A stream's records' hashes, by index from [`FIRST`].
 #[derive(Clone, Debug, Default)]
@@ -219,11 +220,20 @@ pub(crate) fn hash(
 /// Whether a TPI record is a user-defined type (a class, structure, union,
 /// interface, or enum).
 fn is_udt(kind: u16) -> bool {
-    // LF_CLASS, LF_STRUCTURE, LF_UNION, LF_ENUM, LF_INTERFACE, and their
-    // 19-series forms.
+    use turbonop_codeview::types::leaf::*;
+    // Their 19-series forms too, but LF_UNION2 (0x160A); 0x160C names no
+    // kind known here.
     matches!(
         kind,
-        0x1504 | 0x1505 | 0x1506 | 0x1507 | 0x1519 | 0x1608 | 0x1609 | 0x160B | 0x160C
+        LF_CLASS
+            | LF_STRUCTURE
+            | LF_UNION
+            | LF_ENUM
+            | LF_INTERFACE
+            | LF_CLASS2
+            | LF_STRUCTURE2
+            | LF_INTERFACE2
+            | 0x160C
     )
 }
 
@@ -232,8 +242,7 @@ fn is_udt(kind: u16) -> bool {
 /// the calling convention) and `LF_PROCEDURE` (return type, calling
 /// convention).
 fn function_attributes(kind: u16, data: &[u8]) -> Option<usize> {
-    const LF_PROCEDURE: u16 = 0x1008;
-    const LF_MFUNCTION: u16 = 0x1009;
+    use turbonop_codeview::types::leaf::{LF_MFUNCTION, LF_PROCEDURE};
     let at = match kind {
         LF_MFUNCTION => 13,
         LF_PROCEDURE => 5,
@@ -241,9 +250,6 @@ fn function_attributes(kind: u16, data: &[u8]) -> Option<usize> {
     };
     (at < data.len()).then_some(at)
 }
-
-/// `LF_UDT_SRC_LINE`: an object's source line of a UDT.
-pub(crate) const LF_UDT_SRC_LINE: u16 = 0x1606;
 
 /// The TPI and IPI records something reaches from `roots` (type and id
 /// indices that symbol records and inlinee lines name), by index: each

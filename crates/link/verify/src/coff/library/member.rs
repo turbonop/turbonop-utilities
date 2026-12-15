@@ -413,7 +413,7 @@ pub fn read_as<'d>(data: &'d [u8], reading: Reading<'_>) -> Body<'d> {
 /// go to two synthesized members, each with its own compiler's `@comp.id`
 /// (and `S_COMPILE3`, when its units have CodeView).
 fn compiler_key(o: &Object<'_>) -> u128 {
-    const S_COMPILE3: u16 = 0x113C;
+    use turbonop_codeview::symbols::kind::S_COMPILE3;
     let mut h = H128::new();
     for s in &o.symbols {
         let name = s.name.as_bytes();

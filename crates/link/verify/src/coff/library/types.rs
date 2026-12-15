@@ -25,6 +25,8 @@
 //! PCH object isn't found (or two different ones are) can't be read
 //! through its types, and is reported unchecked.
 
+use turbonop_codeview::TypeIndex;
+use turbonop_codeview::c13::CV_SIGNATURE_C13;
 use turbonop_codeview::remap;
 use turbonop_codeview::type_refs::{self, Ref};
 use turbonop_codeview::types::leaf;
@@ -36,8 +38,8 @@ use super::{Library, Pairing};
 use crate::hash::H128;
 use crate::report::Report;
 
-const CV_SIGNATURE_C13: u32 = 4;
-const FIRST: u32 = 0x1000;
+/// The first index of a type record (lower ones are built-in types).
+const FIRST: u32 = TypeIndex::FIRST_NON_SIMPLE;
 const IMAGE_SCN_LNK_COMDAT: u32 = 0x1000;
 
 /// A type section's records, each hashed structurally.

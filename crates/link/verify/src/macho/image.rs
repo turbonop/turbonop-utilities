@@ -49,6 +49,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use turbonop_dwarf::Sections;
 use turbonop_macho::MachO;
 use turbonop_macho::{CpuType, SectionType, indirect_symbol, nlist, section_flags};
+use turbonop_macho_image::unwind_info::{
+    ARM64_MODE_DWARF, DWARF_SECTION_OFFSET, MODE_MASK, PERSONALITY_MASK, X86_64_MODE_DWARF,
+};
 use turbonop_macho_image::{FixupKind, ImageFile};
 
 use crate::bytes::{self, Fields, Isa, Names, Side};
@@ -57,7 +60,6 @@ use crate::elf::program::CONTENT;
 use crate::report::{Report, show};
 
 const ANCHOR: &[u8] = b"~turbonop-lib.anchor.";
-const UNWIND_MODE_MASK: u32 = 0x0F00_0000;
 /// How many bytes a name by contents holds at most.
 const CONTENT_BYTES: usize = 4096;
 
@@ -914,8 +916,8 @@ fn unwind(img: &Image<'_>) -> BTreeMap<String, String> {
         .iter()
         .find(|s| s.seg == b"__TEXT" && s.name == b"__eh_frame");
     let dwarf_mode = match img.cputype {
-        CpuType::X86_64 => 0x0400_0000,
-        _ => 0x0300_0000,
+        CpuType::X86_64 => X86_64_MODE_DWARF,
+        _ => ARM64_MODE_DWARF,
     };
     // Each function's: the entry at or below its start (entries are runs
     // of functions with one encoding, as the layout puts them together).
@@ -932,15 +934,15 @@ fn unwind(img: &Image<'_>) -> BTreeMap<String, String> {
         };
         let mut enc = e.encoding;
         let mut fde = String::new();
-        if enc & UNWIND_MODE_MASK == dwarf_mode {
-            let off = enc & 0x00FF_FFFF;
-            enc &= !0x00FF_FFFF;
+        if enc & MODE_MASK == dwarf_mode {
+            let off = enc & DWARF_SECTION_OFFSET;
+            enc &= !DWARF_SECTION_OFFSET;
             if let Some(eh) = eh {
                 fde = canonical_fde(img, eh, off as usize);
             }
         }
         // The personality: its index's GOT entry, by what it names.
-        let p = (enc >> 28) & 3;
+        let p = (enc & PERSONALITY_MASK) >> PERSONALITY_MASK.trailing_zeros();
         let personality = if p > 0 {
             personalities
                 .get(p as usize - 1)

@@ -20,6 +20,16 @@ use turbonop_core::Endian;
 pub const IS_NOT_FUNCTION_START: u32 = 0x8000_0000;
 pub const HAS_LSDA: u32 = 0x4000_0000;
 pub const PERSONALITY_MASK: u32 = 0x3000_0000;
+/// `UNWIND_*_MODE_MASK`: an encoding's mode, its meaning by architecture.
+pub const MODE_MASK: u32 = 0x0F00_0000;
+/// `UNWIND_X86_64_MODE_DWARF`: x86-64 unwinds the function by its DWARF
+/// FDE.
+pub const X86_64_MODE_DWARF: u32 = 0x0400_0000;
+/// `UNWIND_ARM64_MODE_DWARF`: arm64 unwinds the function by its DWARF FDE.
+pub const ARM64_MODE_DWARF: u32 = 0x0300_0000;
+/// `UNWIND_*_DWARF_SECTION_OFFSET`: in the DWARF mode, the FDE's offset in
+/// `__eh_frame`.
+pub const DWARF_SECTION_OFFSET: u32 = 0x00FF_FFFF;
 
 const REGULAR: u32 = 2;
 const COMPRESSED: u32 = 3;

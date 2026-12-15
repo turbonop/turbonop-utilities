@@ -41,7 +41,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use turbonop_archive::Archive;
 use turbonop_archive::unix::Archiver;
 use turbonop_archive::unix::symbols::member_symbols;
-use turbonop_macho::{LoadCommandType, SectionType, SymbolType, nlist};
+use turbonop_macho::{LoadCommandType, SectionType, SymbolType, nlist, section_flags};
 use turbonop_macho_object::{Command, Object, Section, relocation};
 
 use crate::hash::H128;
@@ -388,7 +388,10 @@ fn read_member<'a>(
                 by_place.partition_point(|&i| u64::from(s.relocations[i].address) < range.start);
             let hi = by_place.partition_point(|&i| u64::from(s.relocations[i].address) < range.end);
             let rels = &by_place[lo..hi];
-            let code = s.flags & 0x8000_0400 != 0;
+            let code = s.flags
+                & (section_flags::S_ATTR_PURE_INSTRUCTIONS
+                    | section_flags::S_ATTR_SOME_INSTRUCTIONS)
+                != 0;
             let end = match lengths.get(&(si, k)).map(Vec::as_slice) {
                 Some(&[(0, len)])
                     if code

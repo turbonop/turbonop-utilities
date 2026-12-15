@@ -75,6 +75,20 @@ pub const MAX_MEMBERS: usize = 0xFFFF;
 /// fills the name field).
 pub const MAX_SHORT_NAME: usize = header::MAX_SHORT_NAME;
 
+/// The mode `lib.exe` gives an object read from a writable file: a regular
+/// file, readable and writable by all (`100666` in octal).
+pub const MODE_WRITABLE: u32 = 0o100_666;
+
+/// The mode `lib.exe` gives an object read from a read-only file
+/// (`100444` in octal).
+pub const MODE_READ_ONLY: u32 = 0o100_444;
+
+/// The date `lib.exe /Brepro` writes: -1.
+const BREPRO_DATE: &[u8] = b"-1";
+
+/// The mode `llvm-lib` writes for every member, in octal.
+const LLVM_LIB_MODE: &[u8] = b"644";
+
 /// Which tool's header fields and table padding to write.
 ///
 /// What each writes (`lib.exe` of MSVC 14.52, `llvm-lib` of LLVM 24):
@@ -105,7 +119,9 @@ impl Style {
     pub fn table_fields(self) -> Fields {
         match self {
             Style::LibExe { time } => Fields::dated(time, 0),
-            Style::LibExeBrepro => Fields::new(b"-1", b"", b"", b"0").unwrap_or(Fields::BLANK),
+            Style::LibExeBrepro => {
+                Fields::new(BREPRO_DATE, b"", b"", b"0").unwrap_or(Fields::BLANK)
+            }
             Style::LlvmLib => Fields::new(b"0", b"0", b"0", b"0").unwrap_or(Fields::BLANK),
         }
     }
@@ -122,14 +138,18 @@ impl Style {
     /// (seconds since 1970), read-only or not. (`lib.exe /Brepro`'s mode
     /// for a read-only file is likely `100444`, as without it: untested.)
     pub fn object_fields(self, mtime: u64, read_only: bool) -> Fields {
-        let mode = if read_only { 0o100_444 } else { 0o100_666 };
+        let mode = if read_only {
+            MODE_READ_ONLY
+        } else {
+            MODE_WRITABLE
+        };
         match self {
             Style::LibExe { .. } => Fields::dated(mtime, mode),
             Style::LibExeBrepro => {
                 let (mode, mode_len) = digits(u64::from(mode), 8);
-                Fields::new(b"-1", b"", b"", &mode[..mode_len]).unwrap_or(Fields::BLANK)
+                Fields::new(BREPRO_DATE, b"", b"", &mode[..mode_len]).unwrap_or(Fields::BLANK)
             }
-            Style::LlvmLib => Fields::new(b"0", b"0", b"0", b"644").unwrap_or(Fields::BLANK),
+            Style::LlvmLib => Fields::new(b"0", b"0", b"0", LLVM_LIB_MODE).unwrap_or(Fields::BLANK),
         }
     }
 
@@ -137,7 +157,7 @@ impl Style {
     /// `/EXPORT`), and of the import descriptor objects beside it.
     pub fn import_fields(self) -> Fields {
         match self {
-            Style::LlvmLib => Fields::new(b"0", b"0", b"0", b"644").unwrap_or(Fields::BLANK),
+            Style::LlvmLib => Fields::new(b"0", b"0", b"0", LLVM_LIB_MODE).unwrap_or(Fields::BLANK),
             _ => self.table_fields(),
         }
     }
@@ -1079,7 +1099,7 @@ impl<'a> Contents<'a> {
         // The conventions, from the tables themselves.
         let table_fields = Fields::of(first).ok_or(ReadError::BadTable("a linker member"))?;
         let style = match (first.date, first.uid) {
-            (b"-1", b"") => Some(Style::LibExeBrepro),
+            (BREPRO_DATE, b"") => Some(Style::LibExeBrepro),
             (b"0", b"0") => Some(Style::LlvmLib),
             (date, b"") if !date.is_empty() && date.iter().all(u8::is_ascii_digit) => {
                 core::str::from_utf8(date)

@@ -401,19 +401,28 @@ impl Com<ICOFFObj> {
             let symbol = symbols.symbol(index)?;
             let (name, read) = symbol.read(&object.sections)?;
             object.add_symbol(&name, read);
-            // (The relocations name symbols by these numbers, and the
-            // records are written one after another.)
-            let following = index + 1 + u32::from(read.auxiliary_count);
-            match symbols.after(&symbol) {
-                Ok(after) if after > index && after != following => {
-                    return Err(Error::Unexpected(format!(
-                        "symbol {after} follows symbol {index}"
-                    )));
-                }
-                _ => index = following,
-            }
+            let records = 1 + u32::from(read.auxiliary_count);
+            let Some(next) = next_symbol(index, records, symbols.after(&symbol).ok())? else {
+                break;
+            };
+            index = next;
         }
         Ok(object)
+    }
+}
+
+/// The index of the symbol after the one at `index`, whose `records` (it
+/// and its auxiliary ones) come one after another, as they are written: the
+/// relocations name symbols by these numbers. `after`, the back end's
+/// answer, must agree if it is later. `None` past the last index there can
+/// be.
+fn next_symbol(index: u32, records: u32, after: Option<u32>) -> Result<Option<u32>, Error> {
+    let following = index.checked_add(records);
+    match after {
+        Some(after) if after > index && Some(after) != following => Err(Error::Unexpected(
+            format!("symbol {after} follows symbol {index}"),
+        )),
+        _ => Ok(following),
     }
 }
 
@@ -518,5 +527,24 @@ impl Com<ICOFFAuxSym> {
             number: self.section()?.cast_unsigned(),
             selection: ComdatSelection(self.selection()?),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The symbol after one is past its auxiliary records, if the back end
+    /// agrees or doesn't say; and none is after the last index there can be
+    /// (that was a panic).
+    #[test]
+    fn the_next_symbol_is_past_the_records() {
+        assert_eq!(next_symbol(4, 2, None), Ok(Some(6)));
+        assert_eq!(next_symbol(4, 2, Some(6)), Ok(Some(6)));
+        assert_eq!(next_symbol(4, 2, Some(0)), Ok(Some(6)));
+        assert!(next_symbol(4, 2, Some(5)).is_err());
+        assert_eq!(next_symbol(u32::MAX - 1, 256, None), Ok(None));
+        assert_eq!(next_symbol(u32::MAX - 1, 256, Some(3)), Ok(None));
+        assert!(next_symbol(u32::MAX - 1, 256, Some(u32::MAX)).is_err());
     }
 }

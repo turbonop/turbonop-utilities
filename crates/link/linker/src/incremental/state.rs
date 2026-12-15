@@ -166,7 +166,9 @@ impl Stubs {
     pub fn map(&self) -> &Map<Vec<u8>, u32> {
         assert!(!self.unread, "a patch's state: its stubs weren't read");
         self.map.get_or_init(|| {
-            let mut m = turbonop_hash::map_with_capacity(self.count as usize);
+            // (As many as its bytes can hold, eight each at least.)
+            let most = (self.count as usize).min(self.raw.len() / 8);
+            let mut m = turbonop_hash::map_with_capacity(most);
             let mut r = Reader { data: &self.raw };
             for _ in 0..self.count {
                 let (Some(name), Some(n)) = (r.bytes(), r.u32()) else {
@@ -404,6 +406,11 @@ fn load_state(side: &Side, stubs: bool) -> Option<(State, Offsets)> {
     let (n, room) = (r.u32()?, r.u32()?);
     s.stub_room = room;
     let raw = r.bytes()?;
+    // (Each stub is eight bytes at least: a count its bytes can't hold
+    // isn't the state's.)
+    if n as usize > raw.len() / 8 {
+        return None;
+    }
     o.stubs = (at(&r) - raw.len(), raw.len());
     s.stubs = Stubs {
         count: n,
@@ -765,6 +772,35 @@ mod tests {
         // Another linker's file, or a damaged one, isn't a state.
         std::fs::write(&p, b"Microsoft C/C++ MSF 7.00").unwrap();
         assert_eq!(load(&crate::ilk::read_side(&p)), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A damaged state's count of stubs, more than its bytes hold, isn't a
+    /// state's (it was a map reserved for billions); and stubs read with
+    /// such a count reserve for what their bytes hold.
+    #[test]
+    fn a_count_of_stubs_past_their_bytes_is_no_state() {
+        let s = State {
+            stubs: Stubs::from_entries(vec![(b"f", 0), (b"g", 1)]),
+            stub_room: 4,
+            ..State::default()
+        };
+        let dir = side_dir("stub-count");
+        let p = dir.join("p.ilk");
+        crate::ilk::write_side(&p).write(&encode(&s)).unwrap();
+        let (read, o) = load_with_offsets(&crate::ilk::read_side(&p)).unwrap();
+        assert_eq!(read.stubs.map().len(), 2);
+        // (The count, room and length before the stubs' bytes.)
+        let mut bytes = crate::ilk::read_side(&p).read().unwrap().to_vec();
+        let count = o.stubs.0 - 12;
+        bytes[count..count + 4].copy_from_slice(&0x4000_0000u32.to_le_bytes());
+        crate::ilk::write_side(&p).write(&bytes).unwrap();
+        assert_eq!(load(&crate::ilk::read_side(&p)), None);
+        let damaged = Stubs {
+            count: u32::MAX,
+            ..s.stubs.clone()
+        };
+        assert_eq!(damaged.map().len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

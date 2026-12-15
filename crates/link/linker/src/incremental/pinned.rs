@@ -151,10 +151,29 @@ pub fn plan(
             &mut p,
         );
     }
+    // (The last link's sections, by address, each to its end rounded up:
+    // a place past them, and its room, is a damaged state's.)
+    let mut spans: Vec<(u64, u64)> = last
+        .sections
+        .iter()
+        .map(|s| {
+            let start = u64::from(s.rva.raw());
+            let size = u64::from(crate::layout::align_up(s.virtual_size, l.section_align));
+            (start, start + size)
+        })
+        .collect();
+    spans.sort_unstable();
+    let within = |was: &Place| {
+        let start = u64::from(was.rva.raw());
+        let end = start + u64::from(was.size) + u64::from(was.room);
+        let i = spans.partition_point(|s| s.0 <= start);
+        i > 0 && end <= spans[i - 1].1
+    };
     // Each chunk's outcome, on every core; then added up.
     #[derive(Clone, Copy)]
     enum Outcome {
         None,
+        Outside,
         Matched,
         Same,
         InRoom,
@@ -170,6 +189,9 @@ pub fn plan(
             return Outcome::None;
         }
         let was = found[c].as_ref();
+        if was.is_some_and(|was| !within(was)) {
+            return Outcome::Outside;
+        }
         // (The stubs' room is the stubs' own, and .pdata's its section's:
         // see above and below.)
         if chunk.kind == ChunkKind::Stubs || pdata.contains(&c) {
@@ -204,6 +226,14 @@ pub fn plan(
     for (c, &o) in outcomes.enumerate() {
         match o {
             Outcome::None => {}
+            Outcome::Outside => {
+                matched += 1;
+                fall_back(
+                    "a contribution's place isn't within the last link's sections".to_owned(),
+                    "places".to_owned(),
+                    &mut p,
+                );
+            }
             Outcome::Matched => matched += 1,
             Outcome::Same => {
                 matched += 1;
@@ -264,7 +294,58 @@ pub fn plan(
             &mut p,
         );
     }
+    // (A damaged state's stubs: numbers past their room, or a room past
+    // the place the stubs had.)
+    let stubs_place = l
+        .chunks
+        .enumerate()
+        .find(|(_, chunk)| chunk.kind == ChunkKind::Stubs)
+        .and_then(|(c, _)| found.get(c).copied().flatten());
+    let room_fits = stubs_place.is_none_or(|was| {
+        u64::from(last.stub_room) * 5 <= u64::from(was.size) + u64::from(was.room)
+    });
+    if !room_fits || last.stubs.map().values().any(|&n| n >= last.stub_room) {
+        fall_back(
+            "the stubs aren't within their room".to_owned(),
+            "stubs".to_owned(),
+            &mut p,
+        );
+    }
     p
+}
+
+/// Whether the last link's image, at `image`, has the sections its state
+/// says (name, address, place in the file and size there, and a virtual
+/// size within the headers', which are rounded up where the state's aren't): a relink pinned to them writes over that
+/// image, and a damaged state's would make another, of any size. (Its
+/// headers only, read from its start.)
+fn sections_are_the_images(last: &State, image: Option<&std::path::Path>) -> bool {
+    use std::io::Read;
+    /// Enough for an image's headers: link.exe's and this linker's are a
+    /// page or two.
+    const HEADERS_READ: u64 = 1 << 16;
+    let Some(image) = image else {
+        return false;
+    };
+    let mut headers = Vec::new();
+    let read =
+        std::fs::File::open(image).and_then(|f| f.take(HEADERS_READ).read_to_end(&mut headers));
+    if read.is_err() {
+        return false;
+    }
+    let Ok(file) = turbonop_pe_image::ImageFile::parse(&headers) else {
+        return false;
+    };
+    let on_disk = file.sections();
+    on_disk.len() == last.sections.len()
+        && on_disk.iter().zip(&last.sections).all(|(h, s)| {
+            let name = &h.name[..h.name.iter().position(|&b| b == 0).unwrap_or(h.name.len())];
+            s.name.starts_with(name)
+                && h.virtual_address.get() == s.rva.raw()
+                && h.pointer_to_raw_data.get() == s.file_offset
+                && h.size_of_raw_data.get() == s.raw_size
+                && s.virtual_size <= h.virtual_size.get()
+        })
 }
 
 /// The stubs' numbers, each the one it `had`, else the lowest free: none is
@@ -393,6 +474,15 @@ pub fn prepare(
     let found: List<ChunkId, Option<Place>> = last.places.find(ids.as_slice()).into();
     note("found");
     let mut p = plan(r, l, &ids, &found, &last);
+    if p.fall_back.is_empty()
+        && !sections_are_the_images(
+            &last,
+            crate::output_paths::output_path(&r.config).as_deref(),
+        )
+    {
+        p.fall_back
+            .push("the image's sections aren't the state's".to_owned());
+    }
     note("plan");
     // (The stubs need numbers within their room: checked by the plan.)
     let pinned = if p.fall_back.is_empty() {

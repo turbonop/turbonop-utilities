@@ -144,11 +144,25 @@ impl Layout {
                 }
             })
             .collect();
-        // (Within a section, the chunks by address: the pinned ones'.)
+        // (Within a section, the chunks by address: the pinned ones'. Two
+        // that overlap are a damaged state's.)
         for s in &mut sections {
             if s.name != b".pdata" {
                 s.chunks
                     .sort_by_key(|c| pins.at.get(c).copied().unwrap_or(Rva::new(u32::MAX)));
+                let mut end = 0u64;
+                for c in &s.chunks {
+                    let Some(&rva) = pins.at.get(c) else {
+                        break;
+                    };
+                    if u64::from(rva.raw()) < end {
+                        return Err(format!(
+                            "chunks of {} pinned where others are",
+                            String::from_utf8_lossy(&s.name)
+                        ));
+                    }
+                    end = u64::from(rva.raw()) + u64::from(self.chunks[*c].size);
+                }
             }
         }
         let first_new = sections.len();

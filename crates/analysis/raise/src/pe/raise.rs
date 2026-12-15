@@ -15,7 +15,7 @@ use turbonop_isa_code::{Data, DataField, DataReference};
 use turbonop_pdb::fixup::Fixup;
 use turbonop_pe_image::load_config::{Field, field, guard_flags};
 use turbonop_pe_image::relocation::base_relocation_type;
-use turbonop_pe_image::{ImageFile, directory, model};
+use turbonop_pe_image::{ImageFile, directory, model, resources};
 
 use super::debug::{Debug, DebugSymbolKind};
 use super::thunks::{self, Rooms};
@@ -1145,8 +1145,10 @@ impl<'data> Layout<'data> {
                 )?;
                 for entry in table.as_chunks::<8>().0 {
                     let offset = u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]);
-                    let at = root.checked_add(offset & 0x7FFF_FFFF).ok_or_else(outside)?;
-                    if offset & 0x8000_0000 != 0 {
+                    let at = root
+                        .checked_add(offset & resources::OFFSET_MASK)
+                        .ok_or_else(outside)?;
+                    if offset & resources::DATA_IS_DIRECTORY != 0 {
                         directories.push((at, depth + 1));
                     } else if let Some(v) = read32(at) {
                         add(at, v, Relation::ImageRelative)?;

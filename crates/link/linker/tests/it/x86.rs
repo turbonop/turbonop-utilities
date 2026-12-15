@@ -423,6 +423,48 @@ fn x86_exports_find_their_decorated_definitions() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An x86 export given `f` is `_f` only if no other symbol but a C++ one
+/// is `f` undecorated: with `@f@4` too, it is ambiguous (LNK4022, an
+/// LNK4002 for each, then LNK2001 and LNK1120, and no files), as link.exe
+/// 14.52 finds it; one C++ name beside one C name doesn't count.
+#[test]
+fn an_x86_export_is_its_one_c_symbol() {
+    let dir = scratch("x86-export-ambiguous");
+    let o = coff_for(
+        0x14C,
+        &[code(&[0xC3, 0xC3, 0xC3], &[], false)],
+        &[
+            feat(1),
+            Symbol("_f", 0, 1, 0x20, 2),
+            Symbol("@f@4", 1, 1, 0x20, 2),
+            Symbol("?g@@YAHH@Z", 2, 1, 0x20, 2),
+            Symbol("@g@4", 2, 1, 0x20, 2),
+        ],
+    );
+    std::fs::write(dir.join("a.obj"), o).unwrap();
+    let base = ["/BREPRO", "/DLL", "/NOENTRY", "a.obj"];
+    let lines = output_lines(&dir, &[&base[..], &["/EXPORT:f"]].concat());
+    let codes: Vec<&str> = lines
+        .iter()
+        .filter_map(|l| l.split_whitespace().find(|w| w.starts_with("LNK")))
+        .collect();
+    assert_eq!(
+        codes,
+        ["LNK4022:", "LNK4002:", "LNK4002:", "LNK2001:", "LNK1120:"],
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].contains("@f@4") && lines[2].contains("_f"),
+        "{lines:?}"
+    );
+    assert!(!dir.join("out.dll").exists() && !dir.join("out.lib").exists());
+    // `@g@4` beside `?g@@YAHH@Z`: `@g@4`.
+    assert!(run(&dir, &[&base[..], &["/EXPORT:g"]].concat()).is_ok());
+    let lib = std::fs::read(dir.join("out.lib")).expect("the import library");
+    assert!(lib.windows(5).any(|w| w == b"@g@4\0"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An x86 forwarder's name takes the decoration its target was found with:
 /// `/EXPORT:z=other.f`, `_f@8` defined, is `_z@8` in the import library,
 /// the export object and the map, and among the exports' ordinals. One

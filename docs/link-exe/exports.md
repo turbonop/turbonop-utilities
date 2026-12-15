@@ -41,8 +41,13 @@ Exports (`crates/link/linker/src/exports.rs`), as link.exe 14.52 takes them:
   then, and what it refers to is searched for next): among the objects'
   definitions, then the opened libraries' names, as given (x86's `f` as `_f`);
   then as the undecorated name of one symbol there (`f` takes `_f@4`, `@f@8`,
-  `f@@4`, `?f@@YAHXZ`). Two are LNK4022 and an LNK4002 for each (the objects'
-  by name, then each library's), and the export is unresolved. Alternate names,
+  `f@@4`, `?f@@YAHXZ`): of those not C++ names, the one; with none, the one
+  C++ name (`@f@4` beside `?f@@YAHH@Z` is `@f@4`). On x64 the name as given
+  comes first; on x86 its `_f` is only one of them (`_f` and `@f@4`, or `_f`
+  and `_f@4`, are two; `_f` and `?f@@YAHH@Z`, `_f`). Two are LNK4022 and an
+  LNK4002 for each, C++ names too (the objects' by name, then each
+  library's), about the `.def` file for its exports, and the export is
+  unresolved (LNK2001 by its name, LNK1120; no files). Alternate names,
   weak externals' defaults and what the linker defines aren't definitions here.
   A directive's exports are only looked for as they are. What a member loaded
   later exports by a directive is not exported.

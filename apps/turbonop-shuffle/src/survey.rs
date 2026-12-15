@@ -311,7 +311,13 @@ pub fn run(args: &[String]) -> Result<i32, String> {
                     {
                         continue;
                     }
-                    images.fetch_add(1, Ordering::Relaxed);
+                    let done = images.fetch_add(1, Ordering::Relaxed) + 1;
+                    if done.is_multiple_of(100) {
+                        eprintln!(
+                            "survey: {done} images begun, {:.0} s",
+                            start.elapsed().as_secs_f64()
+                        );
+                    }
                     bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
                     // (A panic is a bug: counted, with its message, so that
                     // the survey goes on.)

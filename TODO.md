@@ -21,7 +21,11 @@ leave this list when they ship.
     (`TBZ`, `B.cond`) placed in reach rather than kept.
   - Speed: layer 3's lowering of a whole image runs on one core
     (hexcavator.exe: minutes per pass); `lower_pinned` lowers again for
-    each round of fitting.
+    each round of fitting. Memory: lowering takes some hundreds of times
+    an image's size and faults pages in fast (a process's faults are
+    served one at a time), so the survey of this PC's system directory
+    covered only images up to 2 MB (with those of 2 to 16 MB, it ran for
+    hours).
   - Tier C's cuts: functions reached only through tables the image
     doesn't describe (jump tables in data, vtables) start no piece, so
     references into them name the piece before plus an offset.

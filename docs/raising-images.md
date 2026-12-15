@@ -1258,6 +1258,33 @@ the procedures at the address differently in the two PDBs). Tier B
 lowered in 199 s on an otherwise idle machine (layer 3 runs on one
 core).
 
+**This PC's system directory** (`survey --seed 1 --max-mb 2`, tier C,
+read only, in 8 processes of one thread, `--part K/8`): 20,680 files,
+9,387 of them images (2,162 MB), in 1,398 s (1.5 MB/s of images read,
+0.28 MB/s shuffled). 724 images over 2 MB were skipped.
+
+| | Images |
+|---|---|
+| shuffled and checked | 1,297 (392 MB) |
+| ... with a function moved | 719 |
+| ... nothing to move (the same bytes) | 580 |
+| ... with a difference in `check` | 0 |
+| refused: a dynamic value relocation table | 4,720 |
+| refused: x86 (8.6.6) | 3,220 |
+| refused: /clr or IL-only | 121 |
+| refused: `.pdata` entry naming no function | 15 |
+| refused: XFG | 14 |
+
+Of the shuffled images' 829,207 functions, 222,906 moved (26.9%), and
+`check` unwound all 11,565,672 of their instructions as the originals
+did. Of 900,623 pieces of code, 319,287 were pinned: by a data word no
+reference accounts for 251,289, by not raising as code 43,565, by a
+reference that isn't certain 13,716, by an immediate or displacement
+5,055, by an unknown indirect jump 2,909, by falling through 2,173, by
+code kept as data 470, and in images without base relocations 110. So
+the `Value` rule pins most: narrowing it (TODO) is where tier C gains
+most.
+
 ## Decisions
 
 Decided (2026-12-12), all of them:

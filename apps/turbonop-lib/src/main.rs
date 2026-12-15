@@ -332,12 +332,12 @@ fn run(o: &Options) -> Result<(), String> {
     }
     if o.json {
         #[derive(serde::Serialize)]
-        struct Out<'a> {
+        struct JsonReport<'a> {
             modes: &'a [&'a str],
             total: &'a Summary,
             libraries: &'a [Library],
         }
-        let out = Out {
+        let out = JsonReport {
             modes: &MODES,
             total: &total,
             libraries: &libs,

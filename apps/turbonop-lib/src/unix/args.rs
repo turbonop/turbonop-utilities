@@ -170,7 +170,7 @@ impl Exit {
         }
     }
 
-    fn err(text: String, code: i32) -> Self {
+    fn error(text: String, code: i32) -> Self {
         Exit {
             stdout: String::new(),
             stderr: text,
@@ -442,7 +442,7 @@ fn atoi(s: &str) -> i64 {
 pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
     let usage = || texts::gnu_ar_usage(prog);
     let invalid = |c: char| {
-        Parsed::Exit(Exit::err(
+        Parsed::Exit(Exit::error(
             format!("{prog}: error: unknown option {c}\n{}", usage()),
             1,
         ))
@@ -452,14 +452,14 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
             Stop::Version => Parsed::Exit(Exit::out(texts::version("ar"))),
             Stop::Help => Parsed::Exit(Exit::out(usage() + texts::REPORT_BUGS)),
             Stop::Invalid(c) => invalid(c),
-            Stop::TwoOperations => Parsed::Exit(Exit::err(
+            Stop::TwoOperations => Parsed::Exit(Exit::error(
                 format!("{prog}: error: only one operation may be specified\n"),
                 1,
             )),
         }
     };
     if args.is_empty() {
-        return Parsed::Exit(Exit::err(usage(), 1));
+        return Parsed::Exit(Exit::error(usage(), 1));
     }
     let mut st = GnuState::default();
     let mut rest: &[String] = args;
@@ -529,7 +529,7 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
                     } else {
                         e
                     };
-                    return Parsed::Exit(Exit::err(
+                    return Parsed::Exit(Exit::error(
                         format!("{prog}: error: {text}\n{}", usage()),
                         1,
                     ));
@@ -543,14 +543,14 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
                         Some(rest[i - 1].clone())
                     }
                     None => {
-                        return Parsed::Exit(Exit::err(
+                        return Parsed::Exit(Exit::error(
                             format!("{prog}: error: --{name} requires an argument\n{}", usage()),
                             1,
                         ));
                     }
                 }
             } else if value.is_some() {
-                return Parsed::Exit(Exit::err(
+                return Parsed::Exit(Exit::error(
                     format!("{prog}: error: --{name} takes no value\n{}", usage()),
                     1,
                 ));
@@ -583,7 +583,7 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
                     st.libdeps = Some(rest[i].clone());
                     i += 1;
                 } else {
-                    return Parsed::Exit(Exit::err(
+                    return Parsed::Exit(Exit::error(
                         format!("{prog}: error: expected text for 'l' modifier\n{}", usage()),
                         1,
                     ));
@@ -611,7 +611,7 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
             }
             match st.letter(c, false) {
                 Err(Stop::Invalid(c)) => {
-                    return Parsed::Exit(Exit::err(
+                    return Parsed::Exit(Exit::error(
                         format!("{before}: error: unknown option {c}\n{}", usage()),
                         1,
                     ));
@@ -630,9 +630,9 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
         None if st.s => Operation::Index,
         None => {
             if positional.is_empty() {
-                return Parsed::Exit(Exit::err(usage(), 1));
+                return Parsed::Exit(Exit::error(usage(), 1));
             }
-            return Parsed::Exit(Exit::err(
+            return Parsed::Exit(Exit::error(
                 format!(
                     "{prog}: error: you must specify at least one of the operations\n{}",
                     usage()
@@ -645,13 +645,13 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
         ops.contains(&op) || (op == Operation::Quick && st.s && ops.contains(&Operation::Replace))
     };
     if st.update && !op_is(&[Operation::Replace]) {
-        return Parsed::Exit(Exit::err(
+        return Parsed::Exit(Exit::error(
             format!("{prog}: error: the 'u' modifier is only applicable to the 'r' operation\n"),
             1,
         ));
     }
     if st.count && !matches!(op, Operation::Extract | Operation::Delete) {
-        return Parsed::Exit(Exit::err(
+        return Parsed::Exit(Exit::error(
             format!(
                 "{prog}: error: the 'N' modifier can only be specified with the 'x' or 'd' operations\n"
             ),
@@ -662,18 +662,18 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
     let relpos = if st.place.is_some() {
         match take() {
             Some(r) => Some(r),
-            None => return Parsed::Exit(Exit::err(usage(), 1)),
+            None => return Parsed::Exit(Exit::error(usage(), 1)),
         }
     } else {
         None
     };
     let count = if st.count {
         let Some(c) = take() else {
-            return Parsed::Exit(Exit::err(usage(), 1));
+            return Parsed::Exit(Exit::error(usage(), 1));
         };
         let n = atoi(&c);
         if n <= 0 {
-            return Parsed::Exit(Exit::err(
+            return Parsed::Exit(Exit::error(
                 format!("{prog}: error: value for [count] must be positive\n"),
                 1,
             ));
@@ -683,7 +683,7 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
         None
     };
     let Some(archive) = take() else {
-        return Parsed::Exit(Exit::err(usage(), 1));
+        return Parsed::Exit(Exit::error(usage(), 1));
     };
     let mut warning = String::new();
     if st.update && op_is(&[Operation::Replace]) {
@@ -816,7 +816,7 @@ pub fn gnu_ranlib(prog: &str, args: &[String], posixly_correct: bool) -> Result<
         }
     }
     if c.archives.is_empty() {
-        let mut e = Exit::err(usage(), 1);
+        let mut e = Exit::error(usage(), 1);
         e.stderr = format!("{}{}", c.stderr, e.stderr);
         return Err(e);
     }
@@ -835,7 +835,7 @@ fn bad_usage(prog: &str, message: &str) -> Exit {
 
 /// `llvm-ar`'s other errors (`fail`).
 pub fn llvm_fail(prog: &str, message: &str) -> Exit {
-    Exit::err(format!("{prog}: error: {message}\n"), 1)
+    Exit::error(format!("{prog}: error: {message}\n"), 1)
 }
 
 /// `matchFlagWithArg`: `--name=value` or `--name value` (also without the
@@ -863,7 +863,7 @@ fn flag_value(
 
 /// `getRspQuoting`: the response files' quoting, from the whole command
 /// line before expansion (`argv` with the program's name).
-pub fn llvm_rsp_quoting(
+pub fn llvm_response_file_quoting(
     prog: &str,
     args: &[String],
 ) -> Result<super::response_files::Quoting, Exit> {

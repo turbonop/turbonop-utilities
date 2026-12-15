@@ -30,7 +30,7 @@ pub enum Flavor {
 
 /// A response file that couldn't be read.
 #[derive(Debug)]
-pub struct RspError {
+pub struct ResponseFileError {
     pub path: String,
     pub error: io::Error,
 }
@@ -43,13 +43,13 @@ pub fn expand(
     args: &[String],
     env: Option<&str>,
     read: &mut dyn FnMut(&str) -> io::Result<Vec<u8>>,
-) -> Result<Vec<String>, RspError> {
+) -> Result<Vec<String>, ResponseFileError> {
     let mut out = Vec::new();
     match flavor {
         Flavor::Lib => {
             for a in args {
                 match a.strip_prefix('@') {
-                    Some(path) => out.extend(split_lib(&read_rsp(path, read)?)),
+                    Some(path) => out.extend(split_lib(&read_response_file(path, read)?)),
                     None => out.push(a.clone()),
                 }
             }
@@ -75,7 +75,7 @@ fn expand_llvm(
     out: &mut Vec<String>,
     read: &mut dyn FnMut(&str) -> io::Result<Vec<u8>>,
     stack: &mut Vec<String>,
-) -> Result<(), RspError> {
+) -> Result<(), ResponseFileError> {
     for a in args {
         let Some(path) = a.strip_prefix('@') else {
             out.push(a.clone());
@@ -83,7 +83,7 @@ fn expand_llvm(
         };
         let key = path.replace('/', "\\").to_lowercase();
         if stack.contains(&key) {
-            return Err(RspError {
+            return Err(ResponseFileError {
                 path: path.to_string(),
                 error: io::Error::other(format!("recursive expansion of: '{path}'")),
             });
@@ -95,7 +95,7 @@ fn expand_llvm(
                 continue;
             }
             Err(error) => {
-                return Err(RspError {
+                return Err(ResponseFileError {
                     path: path.to_string(),
                     error,
                 });
@@ -109,11 +109,11 @@ fn expand_llvm(
     Ok(())
 }
 
-fn read_rsp(
+fn read_response_file(
     path: &str,
     read: &mut dyn FnMut(&str) -> io::Result<Vec<u8>>,
-) -> Result<String, RspError> {
-    let bytes = read(path).map_err(|error| RspError {
+) -> Result<String, ResponseFileError> {
+    let bytes = read(path).map_err(|error| ResponseFileError {
         path: path.to_string(),
         error,
     })?;

@@ -372,7 +372,7 @@ pub fn io_text(e: &std::io::Error) -> String {
 }
 
 /// A file's times, owner, and mode.
-pub struct Stat {
+pub struct FileMetadata {
     pub mtime: i64,
     pub uid: u64,
     pub gid: u64,
@@ -380,12 +380,12 @@ pub struct Stat {
     pub mode: u32,
 }
 
-impl Stat {
-    pub fn of(meta: &std::fs::Metadata) -> Stat {
+impl FileMetadata {
+    pub fn of(meta: &std::fs::Metadata) -> FileMetadata {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            Stat {
+            FileMetadata {
                 mtime: meta.mtime(),
                 uid: u64::from(meta.uid()),
                 gid: u64::from(meta.gid()),
@@ -399,7 +399,7 @@ impl Stat {
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
-            Stat {
+            FileMetadata {
                 mtime,
                 uid: 0,
                 gid: 0,
@@ -437,7 +437,7 @@ pub fn new_fields(r: &Run<'_>, meta: &std::fs::Metadata, deterministic: bool) ->
     if deterministic {
         return deterministic_fields();
     }
-    let s = Stat::of(meta);
+    let s = FileMetadata::of(meta);
     if r.flavor.is_llvm() {
         fields(
             &s.mtime.to_string(),

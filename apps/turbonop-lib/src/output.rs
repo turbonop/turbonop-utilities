@@ -401,7 +401,7 @@ pub fn write_beside(
     members: &[Bytes<'_>],
     padding: u8,
     sources: Sources<'_>,
-) -> io::Result<Temp> {
+) -> io::Result<TemporaryFile> {
     let headers: Vec<[u8; turbonop_archive::HEADER_LEN]> =
         (0..members.len()).map(|i| layout.header(i)).collect();
     let pad = [padding];
@@ -459,7 +459,7 @@ pub fn unix_pieces<'a>(
 
 /// Writes `pieces`, in order, to a new file beside `path`, and returns
 /// that file's path.
-pub fn write_pieces_beside(path: &Path, pieces: &[&[u8]]) -> io::Result<Temp> {
+pub fn write_pieces_beside(path: &Path, pieces: &[&[u8]]) -> io::Result<TemporaryFile> {
     write_pieces_from_beside(path, pieces, Sources::NONE)
 }
 
@@ -469,10 +469,10 @@ pub fn write_pieces_from_beside(
     path: &Path,
     pieces: &[&[u8]],
     sources: Sources<'_>,
-) -> io::Result<Temp> {
+) -> io::Result<TemporaryFile> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".turbonop-lib-{}.tmp", std::process::id()));
-    let temp = Temp {
+    let temp = TemporaryFile {
         path: Some(path.with_file_name(name)),
     };
     #[cfg(windows)]
@@ -508,25 +508,25 @@ pub fn write_pieces_from_beside(
 /// the output (an error, or a panic unwinding), it is removed, so nothing
 /// is left half-written.
 #[derive(Debug)]
-pub struct Temp {
+pub struct TemporaryFile {
     path: Option<PathBuf>,
 }
 
-impl Temp {
+impl TemporaryFile {
     /// Where it is.
     pub fn path(&self) -> &Path {
         self.path
             .as_deref()
-            .expect("a Temp's path until it replaces")
+            .expect("a TemporaryFile's path until it replaces")
     }
 
     /// Puts the written library in `path`'s place, tried once: given back
     /// if that fails (it is then still beside the output).
-    pub fn replace_once(mut self, path: &Path) -> Result<(), Temp> {
+    pub fn replace_once(mut self, path: &Path) -> Result<(), TemporaryFile> {
         let from = self.path.take().expect("replaced once");
         match std::fs::rename(&from, path) {
             Ok(()) => Ok(()),
-            Err(_) => Err(Temp { path: Some(from) }),
+            Err(_) => Err(TemporaryFile { path: Some(from) }),
         }
     }
 
@@ -548,7 +548,7 @@ impl Temp {
     }
 }
 
-impl Drop for Temp {
+impl Drop for TemporaryFile {
     fn drop(&mut self) {
         if let Some(p) = &self.path {
             let _ = std::fs::remove_file(p);

@@ -8,7 +8,7 @@
 
 use super::args::{self, Flavor};
 use super::def::{file_name, with_extension};
-use super::diag::{Diag, Kind, Reporter};
+use super::diag::{Diagnostic, Kind, Reporter};
 use super::inputs::{self, InputKind, MachineCheck};
 use super::library;
 use super::options::{self, Options};
@@ -56,10 +56,10 @@ impl Env {
 
 /// turbonop-lib's options: each `/TURBONOP:`. A bad one
 /// is fatal, worded as `lib.exe` words a bad option (LNK1117).
-fn settings(flavor: Flavor, opts: &Options) -> Result<Settings, Diag> {
+fn settings(flavor: Flavor, opts: &Options) -> Result<Settings, Diagnostic> {
     let fail = |text: String| match flavor {
-        Flavor::Lib => Diag::fatal(1117, text),
-        Flavor::LlvmLib => Diag::llvm(Kind::Fatal, text),
+        Flavor::Lib => Diagnostic::fatal(1117, text),
+        Flavor::LlvmLib => Diagnostic::llvm(Kind::Fatal, text),
     };
     let mut s = Settings::default();
     for o in &opts.turbonop_lib {
@@ -88,13 +88,13 @@ pub fn banner() -> String {
     )
 }
 
-struct Out {
+struct Printed {
     flavor: Flavor,
     stdout: String,
     stderr: String,
 }
 
-impl Out {
+impl Printed {
     /// A diagnostic, on the stream the tool uses for them.
     fn diag(&mut self, s: &str) {
         let to = match self.flavor {
@@ -108,7 +108,7 @@ impl Out {
 
 /// Runs the personality on `args` (the words after the program's name).
 pub fn run(flavor: Flavor, args: &[String], env: &Env) -> Outcome {
-    let mut out = Out {
+    let mut out = Printed {
         flavor,
         stdout: String::new(),
         stderr: String::new(),
@@ -121,7 +121,7 @@ pub fn run(flavor: Flavor, args: &[String], env: &Env) -> Outcome {
     }
 }
 
-fn run_inner(flavor: Flavor, args: &[String], env: &Env, out: &mut Out) -> i32 {
+fn run_inner(flavor: Flavor, args: &[String], env: &Env, out: &mut Printed) -> i32 {
     let mut read = |p: &str| std::fs::read(resolve(&env.cwd, p));
     let lib_env = match flavor {
         Flavor::Lib => env.lib_options.as_deref(),
@@ -135,9 +135,9 @@ fn run_inner(flavor: Flavor, args: &[String], env: &Env, out: &mut Out) -> i32 {
             let d = match flavor {
                 Flavor::Lib => {
                     out.stdout.push_str(&banner());
-                    Diag::fatal(1104, format!("cannot open file '{}'", e.path))
+                    Diagnostic::fatal(1104, format!("cannot open file '{}'", e.path))
                 }
-                Flavor::LlvmLib => Diag::llvm(Kind::Fatal, e.error.to_string()),
+                Flavor::LlvmLib => Diagnostic::llvm(Kind::Fatal, e.error.to_string()),
             };
             out.diag(&d.render(flavor));
             return exit_of(flavor, &d);
@@ -182,14 +182,14 @@ fn run_inner(flavor: Flavor, args: &[String], env: &Env, out: &mut Out) -> i32 {
     finish(out, r)
 }
 
-fn exit_of(flavor: Flavor, d: &Diag) -> i32 {
+fn exit_of(flavor: Flavor, d: &Diagnostic) -> i32 {
     match flavor {
         Flavor::Lib => d.code as i32,
         Flavor::LlvmLib => 1,
     }
 }
 
-fn finish(out: &mut Out, r: Reporter) -> i32 {
+fn finish(out: &mut Printed, r: Reporter) -> i32 {
     for l in &r.lines {
         out.diag(l);
     }
@@ -232,7 +232,7 @@ fn find_input(opts: &Options, env: &Env, name: &str) -> Option<PathBuf> {
 }
 
 /// An input read into memory.
-pub(super) struct Read {
+pub(super) struct InputFile {
     pub(super) name: String,
     pub(super) path: PathBuf,
     pub(super) data: turbonop_mmap::Mmap,
@@ -243,14 +243,14 @@ pub(super) fn read_input(
     env: &Env,
     name: &str,
     flavor: Flavor,
-) -> Result<Read, Diag> {
+) -> Result<InputFile, Diagnostic> {
     let missing = || match flavor {
-        Flavor::Lib => Diag::fatal(1181, format!("cannot open input file '{name}'")),
-        Flavor::LlvmLib => Diag::llvm(Kind::Fatal, "no such file or directory").on(name),
+        Flavor::Lib => Diagnostic::fatal(1181, format!("cannot open input file '{name}'")),
+        Flavor::LlvmLib => Diagnostic::llvm(Kind::Fatal, "no such file or directory").on(name),
     };
     let path = find_input(opts, env, name).ok_or_else(missing)?;
     let data = turbonop_mmap::Mmap::open(&path).map_err(|_| missing())?;
-    Ok(Read {
+    Ok(InputFile {
         name: name.to_string(),
         path,
         data,
@@ -275,16 +275,18 @@ enum ThinFailure {
 impl ThinFailure {
     /// What's said of it, the member's file being at `path`: as of an
     /// input missing or corrupt.
-    fn diag(self, flavor: Flavor, path: &str) -> Diag {
+    fn diag(self, flavor: Flavor, path: &str) -> Diagnostic {
         match (self, flavor) {
             (Self::Missing, Flavor::Lib) => {
-                Diag::fatal(1181, format!("cannot open input file '{path}'"))
+                Diagnostic::fatal(1181, format!("cannot open input file '{path}'"))
             }
             (Self::Missing, Flavor::LlvmLib) => {
-                Diag::llvm(Kind::Fatal, "no such file or directory").on(path.to_string())
+                Diagnostic::llvm(Kind::Fatal, "no such file or directory").on(path.to_string())
             }
-            (Self::Corrupt, _) => Diag::fatal(1107, "not a file of a known kind, or a damaged one")
-                .on(path.to_string()),
+            (Self::Corrupt, _) => {
+                Diagnostic::fatal(1107, "not a file of a known kind, or a damaged one")
+                    .on(path.to_string())
+            }
         }
     }
 }
@@ -331,7 +333,7 @@ pub(crate) fn open_thin(archive: &str, m: &turbonop_archive::Member<'_>) -> Resu
 /// almost none of the members' symbols (LLVM at c74b358f44c3). Members keep
 /// their names; a member that can't be read is reported as a missing input
 /// is, the first in order.
-pub(super) fn map_thin(flavor: Flavor, read: &[Read]) -> Result<Vec<Vec<Thin>>, Diag> {
+pub(super) fn map_thin(flavor: Flavor, read: &[InputFile]) -> Result<Vec<Vec<Thin>>, Diagnostic> {
     let mut wanted: Vec<(usize, String, Option<u64>)> = Vec::new();
     for (i, input) in read.iter().enumerate() {
         let Ok(archive) = turbonop_archive::Archive::parse(&input.data) else {
@@ -378,7 +380,7 @@ fn run_mode(
     opts: &Options,
     settings: &Settings,
     env: &Env,
-    out: &mut Out,
+    out: &mut Printed,
     r: &mut Reporter,
 ) -> Result<(), ()> {
     if opts.def.is_some() {
@@ -400,7 +402,7 @@ fn list(
     flavor: Flavor,
     opts: &Options,
     env: &Env,
-    out: &mut Out,
+    out: &mut Printed,
     r: &mut Reporter,
     to: Option<&str>,
 ) -> Result<(), ()> {
@@ -426,7 +428,10 @@ fn list(
             None => out.stdout.push_str(&listing),
             Some(file) => {
                 if std::fs::write(resolve(&env.cwd, file), listing).is_err() {
-                    return r.report(Diag::fatal(1104, format!("cannot open file '{file}'")));
+                    return r.report(Diagnostic::fatal(
+                        1104,
+                        format!("cannot open file '{file}'"),
+                    ));
                 }
             }
         }
@@ -449,7 +454,7 @@ fn extract(flavor: Flavor, opts: &Options, env: &Env, r: &mut Reporter) -> Resul
     };
     let Ok(archive) = turbonop_archive::Archive::parse(&input.data) else {
         return r.report(
-            Diag::fatal(1107, "not a file of a known kind, or a damaged one")
+            Diagnostic::fatal(1107, "not a file of a known kind, or a damaged one")
                 .on(input.name.clone()),
         );
     };
@@ -457,7 +462,7 @@ fn extract(flavor: Flavor, opts: &Options, env: &Env, r: &mut Reporter) -> Resul
         let key = order::key(want);
         let found = archive.files().find(|m| order::key(&text(&m.name)) == key);
         let Some(member) = found else {
-            r.report(Diag::warning(
+            r.report(Diagnostic::warning(
                 4014,
                 format!("the library has no member {want}"),
             ))?;
@@ -484,7 +489,7 @@ fn extract(flavor: Flavor, opts: &Options, env: &Env, r: &mut Reporter) -> Resul
             member.data
         };
         if write_file(&resolve(&env.cwd, &to), data).is_err() {
-            return r.report(Diag::fatal(1104, format!("cannot open file '{to}'")));
+            return r.report(Diagnostic::fatal(1104, format!("cannot open file '{to}'")));
         }
     }
     Ok(())
@@ -506,7 +511,7 @@ fn build(
     if opts.inputs.is_empty() && !opts.empty {
         // Measured: lib.exe writes nothing and says nothing. llvm-lib warns.
         if flavor == Flavor::LlvmLib && !opts.warnings.ignored.contains(&options::EMPTY_OUTPUT) {
-            r.report(Diag::llvm(
+            r.report(Diagnostic::llvm(
                 Kind::Warning,
                 "warning: no input files, not writing output file\n         pass \
                  /llvmlibempty to write empty .lib file,\n         pass \
@@ -637,7 +642,7 @@ fn build(
             check.machine = ordered.members.iter().find_map(|&s| machine_of(s));
         }
         if check.machine.is_none() && !lone {
-            r.report(Diag::warning(
+            r.report(Diagnostic::warning(
                 4068,
                 "no /MACHINE given, and nothing to tell it from: X64 assumed",
             ))?;
@@ -672,7 +677,7 @@ fn build(
         r.report(w)?;
     }
     if opts.thin {
-        return r.report(Diag::llvm(
+        return r.report(Diagnostic::llvm(
             Kind::Fatal,
             "turbonop-lib can't write thin libraries (/llvmlibthin) yet",
         ));
@@ -777,8 +782,8 @@ fn build(
                 Err(e) if settings.strict => {
                     let text = format!("turbonop-lib: pch={p}: can't be read: {e}");
                     return r.report(match flavor {
-                        Flavor::Lib => Diag::fatal(1000, text),
-                        Flavor::LlvmLib => Diag::llvm(Kind::Fatal, text),
+                        Flavor::Lib => Diagnostic::fatal(1000, text),
+                        Flavor::LlvmLib => Diagnostic::llvm(Kind::Fatal, text),
                     });
                 }
                 Err(e) => r.lines.push(format!(
@@ -900,8 +905,8 @@ fn build(
     // lib.exe's words, then the system's reason on a line of its own.
     let cannot = |r: &mut Reporter, out: &str, e: &io::Error| {
         let d = match flavor {
-            Flavor::Lib => Diag::fatal(1104, format!("cannot open file '{out}'")),
-            Flavor::LlvmLib => Diag::llvm(Kind::Fatal, "cannot write the output").on(out),
+            Flavor::Lib => Diagnostic::fatal(1104, format!("cannot open file '{out}'")),
+            Flavor::LlvmLib => Diagnostic::llvm(Kind::Fatal, "cannot write the output").on(out),
         };
         let result = r.report(d);
         r.lines.push(format!("turbonop-lib: {out}: {e}"));
@@ -915,7 +920,7 @@ fn build(
 
     // The folded library, written beside the output and checked; or why
     // it can't be used.
-    let mut temp: Option<output::Temp> = None;
+    let mut temp: Option<output::TemporaryFile> = None;
     // The unfolded library's layout, when the size guard found the folded
     // one no smaller.
     let mut not_smaller: Option<Layout<'_>> = None;
@@ -925,140 +930,143 @@ fn build(
         let checked = std::cell::Cell::new(None);
         let sizes = std::cell::Cell::new(None);
         let guard = settings.size_guard(crate::settings::Format::Coff);
-        let attempt = crate::guard::catch(|| -> Result<Option<output::Temp>, Attempt<'_>> {
-            if settings.inject == Some(Inject::Layout) {
-                return Err(Attempt::Unusable("injected layout failure".into()));
-            }
-            // The folded library's layout; and the unfolded one's, for the
-            // size guard and the self-check (its members' symbols read
-            // again only where folding changed them).
-            let symbols = member_symbol_lists(flavor, ec, &finals).map_err(|d| {
-                Attempt::Unusable(format!("the folded library can't be laid out: {}", d.text))
-            })?;
-            let original_symbols = (guard || settings.verify != Verify::Off)
-                .then(|| unfolded_symbols(flavor, ec, folded, &finals, &symbols, &unfolded));
-            // The two layouts at once (each sorts its index on the threads
-            // the other leaves).
-            let (originals, layout) = turbonop_par::join(
-                || {
-                    original_symbols
-                        .map(|s| s.map(|s| original_of(flavor, style, ec, &unfolded, s)))
-                },
-                || layout_of(flavor, style, ec, &finals, symbols),
-            );
-            let layout = layout.map_err(|d| {
-                Attempt::Unusable(format!("the folded library can't be laid out: {}", d.text))
-            })?;
-            // (An unfolded library too large for its format can't be written:
-            // the folded one is, whatever the guard says.)
-            // (A lone library's unfolded library is its copy, lib.exe's.)
-            let fallback = |o: &Layout<'_>| {
-                if lone {
-                    read[0].data.len() as u64
-                } else {
-                    o.size()
+        let attempt = crate::guard::catch(
+            || -> Result<Option<output::TemporaryFile>, Attempt<'_>> {
+                if settings.inject == Some(Inject::Layout) {
+                    return Err(Attempt::Unusable("injected layout failure".into()));
                 }
-            };
-            match &originals {
-                Some(Ok(Original::LaidOut(o))) => {
-                    sizes.set(Some((layout.size(), fallback(o), true)));
-                }
-                Some(Ok(Original::TooLarge { size, .. })) => {
-                    sizes.set(Some((layout.size(), *size, false)));
-                }
-                _ => {}
-            }
-            if guard
-                && matches!(&originals, Some(Ok(Original::LaidOut(o))) if layout.size() >= fallback(o))
-            {
-                let Some(Ok(Original::LaidOut(o))) = originals else {
-                    unreachable!("matched above")
+                // The folded library's layout; and the unfolded one's, for the
+                // size guard and the self-check (its members' symbols read
+                // again only where folding changed them).
+                let symbols = member_symbol_lists(flavor, ec, &finals).map_err(|d| {
+                    Attempt::Unusable(format!("the folded library can't be laid out: {}", d.text))
+                })?;
+                let original_symbols = (guard || settings.verify != Verify::Off)
+                    .then(|| unfolded_symbols(flavor, ec, folded, &finals, &symbols, &unfolded));
+                // The two layouts at once (each sorts its index on the threads
+                // the other leaves).
+                let (originals, layout) = turbonop_par::join(
+                    || {
+                        original_symbols
+                            .map(|s| s.map(|s| original_of(flavor, style, ec, &unfolded, s)))
+                    },
+                    || layout_of(flavor, style, ec, &finals, symbols),
+                );
+                let layout = layout.map_err(|d| {
+                    Attempt::Unusable(format!("the folded library can't be laid out: {}", d.text))
+                })?;
+                // (An unfolded library too large for its format can't be written:
+                // the folded one is, whatever the guard says.)
+                // (A lone library's unfolded library is its copy, lib.exe's.)
+                let fallback = |o: &Layout<'_>| {
+                    if lone {
+                        read[0].data.len() as u64
+                    } else {
+                        o.size()
+                    }
                 };
-                return Err(Attempt::NotSmaller(o));
-            }
-            if !write_output {
-                return Ok(None);
-            }
-            let datas: Vec<output::Bytes<'_>> = finals.iter().map(Final::bytes).collect();
-            // The self-check's original (the unfolded library, laid out and
-            // read, or read member by member when it is too large to lay
-            // out) on the other cores while the folded library is written.
-            let start = std::time::Instant::now();
-            let original = (settings.verify != Verify::Off)
-                .then(|| originals.expect("made for the self-check"))
-                .transpose()
-                .map_err(|d| {
-                    Attempt::Unusable(format!(
-                        "the unfolded library can't be laid out: {}",
-                        d.text
-                    ))
-                })?
-                .map(|o| match o {
-                    Original::TooLarge { error: Some(d), .. } => Err(Attempt::Unusable(format!(
-                        "the unfolded library can't be laid out: {}",
-                        d.text
-                    ))),
-                    o => Ok(o),
-                })
-                .transpose()?;
-            let options = verify_options(settings);
-            let (written, read) = turbonop_par::join(
-                || {
-                    output::write_beside(
-                        &path,
-                        &layout,
-                        &datas,
-                        style.conventions().padding,
-                        sources,
-                    )
-                },
-                || {
-                    original.as_ref().map(|o| {
-                        let read = match o {
-                            Original::LaidOut(l) => {
-                                let members: Vec<turbonop_verify::coff::library::LaidOut<'_>> =
-                                    unfolded
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(i, m)| (Cow::Borrowed(m.name), l.offset(i), m.data))
-                                        .collect();
-                                turbonop_verify::coff::library::read_laid_out(
-                                    l.head(),
-                                    members,
-                                    &options,
-                                )
-                            }
-                            Original::TooLarge { index, .. } => {
-                                let members = unfolded
-                                    .iter()
-                                    .map(|m| (Cow::Borrowed(m.name), m.data))
-                                    .collect();
-                                let entries = index
-                                    .symbols
-                                    .iter()
-                                    .map(|s| (&*s.name, s.member as usize))
-                                    .collect();
-                                Ok(turbonop_verify::coff::library::read_unlaid(
-                                    members,
-                                    entries,
-                                    index.ec_symbols.is_some(),
-                                    &options,
-                                ))
-                            }
-                        };
-                        (read, start.elapsed())
+                match &originals {
+                    Some(Ok(Original::LaidOut(o))) => {
+                        sizes.set(Some((layout.size(), fallback(o), true)));
+                    }
+                    Some(Ok(Original::TooLarge { size, .. })) => {
+                        sizes.set(Some((layout.size(), *size, false)));
+                    }
+                    _ => {}
+                }
+                if guard
+                    && matches!(&originals, Some(Ok(Original::LaidOut(o))) if layout.size() >= fallback(o))
+                {
+                    let Some(Ok(Original::LaidOut(o))) = originals else {
+                        unreachable!("matched above")
+                    };
+                    return Err(Attempt::NotSmaller(o));
+                }
+                if !write_output {
+                    return Ok(None);
+                }
+                let datas: Vec<output::Bytes<'_>> = finals.iter().map(Final::bytes).collect();
+                // The self-check's original (the unfolded library, laid out and
+                // read, or read member by member when it is too large to lay
+                // out) on the other cores while the folded library is written.
+                let start = std::time::Instant::now();
+                let original = (settings.verify != Verify::Off)
+                    .then(|| originals.expect("made for the self-check"))
+                    .transpose()
+                    .map_err(|d| {
+                        Attempt::Unusable(format!(
+                            "the unfolded library can't be laid out: {}",
+                            d.text
+                        ))
+                    })?
+                    .map(|o| match o {
+                        Original::TooLarge { error: Some(d), .. } => Err(Attempt::Unusable(
+                            format!("the unfolded library can't be laid out: {}", d.text),
+                        )),
+                        o => Ok(o),
                     })
-                },
-            );
-            let written = written.map_err(Attempt::Io)?;
-            if let Some((read, originals)) = read {
-                let read = read.map_err(Attempt::Unusable)?;
-                let times = self_check(&read, &written, &options, settings, &pch_datas)
-                    .map_err(Attempt::Unusable)?;
-                checked.set(Some((start.elapsed(), originals, times)));
-            }
-            Ok(Some(written))
-        });
+                    .transpose()?;
+                let options = verify_options(settings);
+                let (written, read) = turbonop_par::join(
+                    || {
+                        output::write_beside(
+                            &path,
+                            &layout,
+                            &datas,
+                            style.conventions().padding,
+                            sources,
+                        )
+                    },
+                    || {
+                        original.as_ref().map(|o| {
+                            let read = match o {
+                                Original::LaidOut(l) => {
+                                    let members: Vec<turbonop_verify::coff::library::LaidOut<'_>> =
+                                        unfolded
+                                            .iter()
+                                            .enumerate()
+                                            .map(|(i, m)| {
+                                                (Cow::Borrowed(m.name), l.offset(i), m.data)
+                                            })
+                                            .collect();
+                                    turbonop_verify::coff::library::read_laid_out(
+                                        l.head(),
+                                        members,
+                                        &options,
+                                    )
+                                }
+                                Original::TooLarge { index, .. } => {
+                                    let members = unfolded
+                                        .iter()
+                                        .map(|m| (Cow::Borrowed(m.name), m.data))
+                                        .collect();
+                                    let entries = index
+                                        .symbols
+                                        .iter()
+                                        .map(|s| (&*s.name, s.member as usize))
+                                        .collect();
+                                    Ok(turbonop_verify::coff::library::read_unlaid(
+                                        members,
+                                        entries,
+                                        index.ec_symbols.is_some(),
+                                        &options,
+                                    ))
+                                }
+                            };
+                            (read, start.elapsed())
+                        })
+                    },
+                );
+                let written = written.map_err(Attempt::Io)?;
+                if let Some((read, originals)) = read {
+                    let read = read.map_err(Attempt::Unusable)?;
+                    let times = self_check(&read, &written, &options, settings, &pch_datas)
+                        .map_err(Attempt::Unusable)?;
+                    checked.set(Some((start.elapsed(), originals, times)));
+                }
+                Ok(Some(written))
+            },
+        );
         match attempt {
             Ok(Ok(t)) => temp = t,
             // The disk, not folding: the unfolded library would fail the
@@ -1106,8 +1114,8 @@ fn build(
     {
         let text = format!("turbonop-lib: folding failed: {why}");
         return r.report(match flavor {
-            Flavor::Lib => Diag::fatal(1000, text),
-            Flavor::LlvmLib => Diag::llvm(Kind::Fatal, text),
+            Flavor::Lib => Diagnostic::fatal(1000, text),
+            Flavor::LlvmLib => Diagnostic::llvm(Kind::Fatal, text),
         });
     }
     if lone && (folded.is_none() || fell_back.is_some() || unchanged || not_smaller.is_some()) {
@@ -1219,7 +1227,7 @@ fn members_for_machine(
     target: Machine,
     explicit: bool,
     machine: Option<Machine>,
-) -> Result<bool, Diag> {
+) -> Result<bool, Diagnostic> {
     let Some(m) = machine else {
         return Ok(true);
     };
@@ -1227,7 +1235,7 @@ fn members_for_machine(
         Machine::ARM64 => !matches!(m, Machine::ARM64EC | Machine::AMD64),
         Machine::ARM64EC if !explicit => m != Machine::AMD64,
         Machine::AMD64 if matches!(m, Machine::ARM64 | Machine::ARM64EC) => {
-            return Err(Diag::fatal(
+            return Err(Diagnostic::fatal(
                 1392,
                 "this object needs /MACHINE:ARM64EC or /MACHINE:ARM64X",
             ));
@@ -1238,7 +1246,7 @@ fn members_for_machine(
 
 /// lib.exe's library for one library given alone (no objects, no
 /// `/REMOVE`): the input, byte for byte.
-fn copy_lone(opts: &Options, env: &Env, read: Vec<Read>, r: &mut Reporter) -> Result<(), ()> {
+fn copy_lone(opts: &Options, env: &Env, read: Vec<InputFile>, r: &mut Reporter) -> Result<(), ()> {
     if !r.write_output {
         return Ok(());
     }
@@ -1248,7 +1256,7 @@ fn copy_lone(opts: &Options, env: &Env, read: Vec<Read>, r: &mut Reporter) -> Re
     // (The output may be the input: let it go first.)
     drop(read);
     if let Err(e) = written.and_then(|t| t.replace(&path)) {
-        let failed = r.report(Diag::fatal(1104, format!("cannot open file '{out}'")));
+        let failed = r.report(Diagnostic::fatal(1104, format!("cannot open file '{out}'")));
         r.lines.push(format!("turbonop-lib: {out}: {e}"));
         return failed;
     }
@@ -1367,7 +1375,7 @@ fn lay_out<'d>(
     style: Style,
     ec: bool,
     finals: &[Final<'d>],
-) -> Result<Layout<'d>, Diag> {
+) -> Result<Layout<'d>, Diagnostic> {
     let symbols = library::unique_symbol_lists(
         flavor,
         finals.len(),
@@ -1382,7 +1390,7 @@ fn member_symbol_lists<'d>(
     flavor: Flavor,
     ec: bool,
     finals: &[Final<'d>],
-) -> Result<Vec<MemberSymbols<'d>>, Diag> {
+) -> Result<Vec<MemberSymbols<'d>>, Diagnostic> {
     // (Largest first, a member a thread: a library's members differ a
     // thousandfold in size.)
     turbonop_par::map_costed(
@@ -1399,7 +1407,7 @@ fn member_symbol_list<'d>(
     flavor: Flavor,
     ec: bool,
     m: &Final<'d>,
-) -> Result<MemberSymbols<'d>, Diag> {
+) -> Result<MemberSymbols<'d>, Diagnostic> {
     let mut s = library::member_symbols(flavor, &m.place, m.data, m.symbol_table, ec)?;
     if let Some(names) = m.index_only {
         s.symbols = names
@@ -1427,7 +1435,7 @@ fn unfolded_symbols<'d>(
     finals: &[Final<'d>],
     symbols: &[MemberSymbols<'d>],
     unfolded: &[Final<'d>],
-) -> Result<Vec<MemberSymbols<'d>>, Diag> {
+) -> Result<Vec<MemberSymbols<'d>>, Diagnostic> {
     let mut known: Vec<Option<&MemberSymbols<'d>>> = vec![None; unfolded.len()];
     let mut k = 0;
     for ((o, f), s) in folded.members.iter().zip(finals).zip(symbols) {
@@ -1465,7 +1473,7 @@ enum Original<'d> {
         size: u64,
         index: turbonop_archive::coff::Index<'d>,
         /// A failure other than the size, if that was it.
-        error: Option<Diag>,
+        error: Option<Diagnostic>,
     },
 }
 
@@ -1525,7 +1533,7 @@ fn layout_of<'d>(
     ec: bool,
     finals: &[Final<'d>],
     symbols: Vec<MemberSymbols<'d>>,
-) -> Result<Layout<'d>, Diag> {
+) -> Result<Layout<'d>, Diagnostic> {
     let index = library::index(flavor, symbols, ec);
     Layout::new_sorting(
         &headers(finals),
@@ -1564,7 +1572,7 @@ fn verify_options(settings: &Settings) -> turbonop_verify::Options<'_> {
 /// it does; or how long reading the written library and comparing took.
 fn self_check(
     original: &turbonop_verify::coff::library::Read<'_>,
-    written: &output::Temp,
+    written: &output::TemporaryFile,
     options: &turbonop_verify::Options,
     settings: &Settings,
     pch_files: &[&[u8]],
@@ -1993,23 +2001,23 @@ fn file_time(path: &Path) -> (u64, bool) {
 
 /// `/OUT`, or the first input's name with `.lib` for its extension (as
 /// both tools name it).
-fn output_path(opts: &Options, read: &[Read]) -> String {
+fn output_path(opts: &Options, read: &[InputFile]) -> String {
     if let Some(o) = &opts.out {
         return o.clone();
     }
     with_extension(&read[0].name, "lib")
 }
 
-fn write_error(flavor: Flavor, e: &WriteError) -> Diag {
+fn write_error(flavor: Flavor, e: &WriteError) -> Diagnostic {
     match (flavor, e) {
         (Flavor::Lib, WriteError::TooLarge { size }) => {
-            Diag::fatal(1248, format!("too large ({size:X}): the limit is FFFFFFFF"))
+            Diagnostic::fatal(1248, format!("too large ({size:X}): the limit is FFFFFFFF"))
         }
         (Flavor::Lib, WriteError::TooManyMembers { .. }) => {
-            Diag::fatal(1189, "an import library can't hold more than 65535 objects")
+            Diagnostic::fatal(1189, "an import library can't hold more than 65535 objects")
         }
-        (Flavor::Lib, e) => Diag::fatal(1104, format!("cannot write the library: {e}")),
-        (Flavor::LlvmLib, e) => Diag::llvm(Kind::Fatal, e.to_string()),
+        (Flavor::Lib, e) => Diagnostic::fatal(1104, format!("cannot write the library: {e}")),
+        (Flavor::LlvmLib, e) => Diagnostic::llvm(Kind::Fatal, e.to_string()),
     }
 }
 

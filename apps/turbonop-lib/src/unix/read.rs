@@ -110,7 +110,7 @@ fn decimal(b: &[u8]) -> Option<u64> {
 }
 
 /// The leading digits of `b`, as C's `atoi` reads them (none: 0).
-fn leading(b: &[u8]) -> u64 {
+fn leading_decimal(b: &[u8]) -> u64 {
     b.iter()
         .take_while(|c| c.is_ascii_digit())
         .fold(0u64, |a, &c| {
@@ -179,9 +179,9 @@ pub fn gnu(map: Arc<Mmap>) -> Result<Archive, Refusal> {
                 raw[..raw.iter().position(|&c| c == 0).unwrap_or(raw.len())].to_vec()
             }
             [b'/', rest @ ..] if rest.first().is_some_and(u8::is_ascii_digit) => {
-                let at = usize::try_from(leading(rest)).unwrap_or(usize::MAX);
+                let at = usize::try_from(leading_decimal(rest)).unwrap_or(usize::MAX);
                 if thin && let Some(colon) = rest.iter().position(|&c| c == b':') {
-                    origin = Some(leading(&rest[colon + 1..]));
+                    origin = Some(leading_decimal(&rest[colon + 1..]));
                 }
                 if at >= long.len() {
                     return Err(bad());
@@ -440,7 +440,7 @@ impl<'d> Reader<'d> {
         Ok(text(&raw[..raw.len() - 1]))
     }
 
-    fn data_of(&self, c: &Child) -> (usize, usize) {
+    fn child_data(&self, c: &Child) -> (usize, usize) {
         // (Past the address space's end: no overflow, and nothing there.)
         let s = usize::try_from(c.start_of_file)
             .map_or(usize::MAX, |start| c.header.saturating_add(start));
@@ -460,7 +460,7 @@ impl<'d> Reader<'d> {
 
     /// The bytes of a child's data that are in the archive.
     fn bytes_of(&self, c: &Child) -> &'d [u8] {
-        let (s, l) = self.data_of(c);
+        let (s, l) = self.child_data(c);
         let end = self.data.len();
         &self.data[s.min(end)..s.saturating_add(l).min(end)]
     }
@@ -583,7 +583,7 @@ pub fn llvm(map: Arc<Mmap>) -> Result<Archive, Refusal> {
             }
         };
         let h = r.header_of(&c);
-        let (s, l) = r.data_of(&c);
+        let (s, l) = r.child_data(&c);
         let thin_member = r.is_thin_member(&c);
         members.push(Member {
             name,

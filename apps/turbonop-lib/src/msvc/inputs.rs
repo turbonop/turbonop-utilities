@@ -21,7 +21,7 @@
 //! ARM64EC.
 
 use super::args::Flavor;
-use super::diag::{Diag, Kind};
+use super::diag::{Diagnostic, Kind};
 use turbonop_coff::Machine;
 
 /// What an input is.
@@ -62,7 +62,7 @@ const RES_HEADER: [u8; 32] = [
 
 /// Classifies `data`, an input named `name`; an input the tool won't take
 /// is the error.
-pub fn classify(flavor: Flavor, name: &str, data: &[u8]) -> Result<InputKind, Diag> {
+pub fn classify(flavor: Flavor, name: &str, data: &[u8]) -> Result<InputKind, Diagnostic> {
     if turbonop_archive::Archive::is_archive(data) {
         return Ok(InputKind::Library);
     }
@@ -87,14 +87,14 @@ pub fn classify(flavor: Flavor, name: &str, data: &[u8]) -> Result<InputKind, Di
     }
     Err(match flavor {
         Flavor::Lib if data.is_empty() => {
-            Diag::fatal(1136, "not a file of a known kind, or a damaged one").on(name)
+            Diagnostic::fatal(1136, "not a file of a known kind, or a damaged one").on(name)
         }
-        Flavor::Lib => Diag::fatal(
+        Flavor::Lib => Diagnostic::fatal(
             1107,
             format!("the file is damaged: it ends before 0x{:X}", data.len()),
         )
         .on(name),
-        Flavor::LlvmLib => Diag::llvm(
+        Flavor::LlvmLib => Diagnostic::llvm(
             Kind::Fatal,
             "not a COFF object, bitcode, archive, import library or resource file",
         )
@@ -169,7 +169,7 @@ impl MachineCheck {
     }
 
     /// Checks an object named on the command line (`lib.exe`).
-    pub fn lib_object(&mut self, name: &str, kind: InputKind) -> Result<(), Diag> {
+    pub fn lib_object(&mut self, name: &str, kind: InputKind) -> Result<(), Diagnostic> {
         let Some(m) = kind.machine() else {
             return Ok(());
         };
@@ -178,7 +178,7 @@ impl MachineCheck {
         if m == Machine::ARM64EC
             && !matches!(self.machine, Some(Machine::ARM64EC | Machine::ARM64X))
         {
-            return Err(Diag::fatal(
+            return Err(Diagnostic::fatal(
                 1392,
                 "this object needs /MACHINE:ARM64EC or /MACHINE:ARM64X",
             )
@@ -186,7 +186,7 @@ impl MachineCheck {
         }
         let target = *self.machine.get_or_insert(m);
         if !fits(target, m) {
-            return Err(Diag::fatal(
+            return Err(Diagnostic::fatal(
                 1112,
                 format!(
                     "an object for {}, in a link for {}",
@@ -200,7 +200,7 @@ impl MachineCheck {
     }
 
     /// Checks any input or member (`llvm-lib`), named `name`.
-    pub fn llvm(&mut self, name: &str, kind: InputKind) -> Result<(), Diag> {
+    pub fn llvm(&mut self, name: &str, kind: InputKind) -> Result<(), Diagnostic> {
         // llvm-lib reads bitcode's triple; turbonop-lib passes bitcode through
         // without reading one, so it isn't checked.
         let InputKind::Object(m) = kind else {
@@ -212,7 +212,7 @@ impl MachineCheck {
         match self.machine {
             None => {
                 if m == Machine::ARM64EC {
-                    return Err(Diag::llvm(
+                    return Err(Diagnostic::llvm(
                         Kind::Fatal,
                         "file machine type arm64ec conflicts with inferred library machine \
                          type, use /machine:arm64ec or /machine:arm64x",
@@ -224,7 +224,7 @@ impl MachineCheck {
                 Ok(())
             }
             Some(target) if fits(target, m) => Ok(()),
-            Some(target) => Err(Diag::llvm(
+            Some(target) => Err(Diagnostic::llvm(
                 Kind::Fatal,
                 format!(
                     "file machine type {} conflicts with library machine type {}{}",

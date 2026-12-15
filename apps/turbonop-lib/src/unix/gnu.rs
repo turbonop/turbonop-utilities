@@ -500,7 +500,7 @@ fn new_items(r: &mut Run<'_>, c: &Command, file: &str, thin: bool) -> Result<Vec
 
 /// A file's modification time.
 fn mtime(r: &Run<'_>, file: &str) -> i64 {
-    std::fs::metadata(r.env.path(file)).map_or(0, |m| run::Stat::of(&m).mtime)
+    std::fs::metadata(r.env.path(file)).map_or(0, |m| run::FileMetadata::of(&m).mtime)
 }
 
 /// `d`, `m`, `q`, `r`.

@@ -30,7 +30,7 @@ fn exit(r: &mut Run<'_>, e: &args::Exit) -> i32 {
 
 /// Runs `llvm-ar` on `args`.
 pub fn ar(r: &mut Run<'_>, args: &[String]) -> i32 {
-    let quoting = match args::llvm_rsp_quoting(&r.prog, args) {
+    let quoting = match args::llvm_response_file_quoting(&r.prog, args) {
         Ok(q) => q,
         Err(e) => return exit(r, &e),
     };
@@ -622,7 +622,7 @@ fn new_members(r: &mut Run<'_>, c: &Command, old: Option<&Archive>) -> Result<Ve
                                 let meta = std::fs::metadata(r.env.path(file)).map_err(|e| {
                                     r.fail(&format!("{file}: {}", run::io_text(&e)), 1)
                                 })?;
-                                let file_time = run::Stat::of(&meta).mtime;
+                                let file_time = run::FileMetadata::of(&meta).mtime;
                                 let member_time = number(&m.date, 10).ok_or_else(|| {
                                     r.fail(
                                         &field_error("LastModified", "decimal", &m.date, m.header),

@@ -267,7 +267,7 @@ struct Rule {
 }
 
 /// `hh[:mm[:ss]]`, with an optional sign: seconds.
-fn hms(s: &str) -> Option<(i64, &str)> {
+fn hours_minutes_seconds(s: &str) -> Option<(i64, &str)> {
     let (sign, s) = match s.as_bytes().first() {
         Some(b'-') => (-1, &s[1..]),
         Some(b'+') => (1, &s[1..]),
@@ -395,7 +395,7 @@ impl Day {
 impl Rule {
     fn parse(s: &str) -> Option<Rule> {
         let r = zone_name(s)?;
-        let (west, r) = hms(r)?;
+        let (west, r) = hours_minutes_seconds(r)?;
         let std = -west;
         if r.is_empty() {
             return Some(Rule {
@@ -405,7 +405,7 @@ impl Rule {
             });
         }
         let r = zone_name(r)?;
-        let (dst_offset, r) = match hms(r) {
+        let (dst_offset, r) = match hours_minutes_seconds(r) {
             Some((west, rest)) => (-west, rest),
             None => (std.saturating_add(SECONDS_PER_HOUR), r),
         };
@@ -414,12 +414,12 @@ impl Rule {
             Some(r) => {
                 let (start, r) = day(r)?;
                 let (start_time, r) = match r.strip_prefix('/') {
-                    Some(r) => hms(r)?,
+                    Some(r) => hours_minutes_seconds(r)?,
                     None => (DEFAULT_TRANSITION_TIME, r),
                 };
                 let (end, r) = day(r.strip_prefix(',')?)?;
                 let (end_time, _) = match r.strip_prefix('/') {
-                    Some(r) => hms(r)?,
+                    Some(r) => hours_minutes_seconds(r)?,
                     None => (DEFAULT_TRANSITION_TIME, r),
                 };
                 (start, start_time, end, end_time)

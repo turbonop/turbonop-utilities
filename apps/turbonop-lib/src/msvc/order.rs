@@ -27,7 +27,7 @@
 //! path count once; then the whole list reversed. No member replaces
 //! another.
 
-use super::diag::Diag;
+use super::diag::Diagnostic;
 
 /// One input, as the ordering sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,7 +54,7 @@ pub enum Source {
 pub struct Ordered {
     pub members: Vec<Source>,
     /// Warnings, in order.
-    pub warnings: Vec<Diag>,
+    pub warnings: Vec<Diagnostic>,
     /// What `lib.exe` prints on standard output while doing this:
     /// "Replacing x" always, and with `/VERBOSE`, "Appending x" for each
     /// member in archive order.
@@ -74,7 +74,11 @@ pub fn lib_member_name(path: &str) -> String {
 }
 
 /// `lib.exe`'s order, with `/REMOVE`'s names and whether `/VERBOSE` is on.
-pub fn lib_order(inputs: &[Input], remove: &[String], verbose: bool) -> Result<Ordered, Diag> {
+pub fn lib_order(
+    inputs: &[Input],
+    remove: &[String],
+    verbose: bool,
+) -> Result<Ordered, Diagnostic> {
     let mut out = Ordered::default();
 
     // Objects, first occurrence of each name.
@@ -88,7 +92,8 @@ pub fn lib_order(inputs: &[Input], remove: &[String], verbose: bool) -> Result<O
                 let k = key(path);
                 if object_keys.contains(&k) {
                     out.warnings.push(
-                        Diag::warning(4042, "given more than once; taken once").on(path.clone()),
+                        Diagnostic::warning(4042, "given more than once; taken once")
+                            .on(path.clone()),
                     );
                 } else {
                     object_keys.push(k);
@@ -141,7 +146,7 @@ pub fn lib_order(inputs: &[Input], remove: &[String], verbose: bool) -> Result<O
         let before = kept.len();
         kept.retain(|(_, _, mk)| *mk != k);
         if kept.len() == before {
-            out.warnings.push(Diag::warning(
+            out.warnings.push(Diagnostic::warning(
                 4014,
                 format!("the library has no member {r}"),
             ));
@@ -153,7 +158,7 @@ pub fn lib_order(inputs: &[Input], remove: &[String], verbose: bool) -> Result<O
     out.members
         .extend(objects.iter().rev().map(|&i| Source::Object(i)));
     if out.members.is_empty() {
-        return Err(Diag::fatal(1160, "the library would be empty"));
+        return Err(Diagnostic::fatal(1160, "the library would be empty"));
     }
     if verbose {
         for s in &out.members {

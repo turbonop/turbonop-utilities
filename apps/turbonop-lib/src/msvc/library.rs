@@ -16,7 +16,7 @@
 //!   parentheses.
 
 use super::args::Flavor;
-use super::diag::{Diag, Kind};
+use super::diag::{Diagnostic, Kind};
 use std::borrow::Cow;
 use turbonop_archive::coff::{Definer, Index, MemberSymbol, MemberSymbols, Tool};
 
@@ -141,7 +141,7 @@ pub fn member_symbols<'d>(
     data: &'d [u8],
     symbol_table: Option<u32>,
     ec: bool,
-) -> Result<MemberSymbols<'d>, Diag> {
+) -> Result<MemberSymbols<'d>, Diagnostic> {
     use turbonop_archive::coff::symbols::{self, SymbolsError};
     use turbonop_coff_object::import_object::ImportObject;
     // lib.exe archiving import objects again lists more of their names
@@ -187,9 +187,9 @@ pub fn member_symbols<'d>(
         Ok(s) => Ok(s),
         Err(SymbolsError::Ltcg) => ltcg_symbols(data).ok_or_else(|| match flavor {
             Flavor::Lib => {
-                Diag::fatal(1107, "not a file of a known kind, or a damaged one").on(name)
+                Diagnostic::fatal(1107, "not a file of a known kind, or a damaged one").on(name)
             }
-            Flavor::LlvmLib => Diag::llvm(Kind::Fatal, "unreadable /GL object").on(name),
+            Flavor::LlvmLib => Diagnostic::llvm(Kind::Fatal, "unreadable /GL object").on(name),
         }),
         // Resource files and anything else stored whole define nothing.
         Err(_) => Ok(MemberSymbols::default()),
@@ -342,7 +342,7 @@ pub fn shown(name: &[u8]) -> String {
 
 /// LNK4006 for each strong name defined again by a later member. `places`
 /// says how each member is named in messages (`a.obj`, `x.lib(a.obj)`).
-pub fn duplicate_warnings(strong: &[Vec<&[u8]>], places: &[String]) -> Vec<Diag> {
+pub fn duplicate_warnings(strong: &[Vec<&[u8]>], places: &[String]) -> Vec<Diagnostic> {
     let mut first: std::collections::HashMap<&[u8], usize> = std::collections::HashMap::new();
     let mut out = Vec::new();
     for (m, names) in strong.iter().enumerate() {
@@ -352,7 +352,7 @@ pub fn duplicate_warnings(strong: &[Vec<&[u8]>], places: &[String]) -> Vec<Diag>
         for n in sorted {
             match first.get(n) {
                 Some(&f) => out.push(
-                    Diag::warning(
+                    Diagnostic::warning(
                         4006,
                         format!(
                             "{} is also defined in {}, whose definition is used",

@@ -1460,11 +1460,6 @@ same but for the PDB's GUID, age, and name.
     lists a target in its kept `.text`: link.exe's image has no EH
     continuation table (its `.reloc`'s empty block all the same),
     turbonop-link's has one.
-  - A map without `/Brepro` prints its time stamp's time in UTC; link.exe's
-    in local time, as the CRT's `localtime` gives it (measured 2026-12-15:
-    `TZ=UTC0` gives UTC, `TZ=JST-9` UTC+9, no `TZ` the Windows time zone).
-    No crate in the workspace reads the Windows time zone without new
-    `unsafe`; left for a decision.
   - Rust: `aarch64-pc-windows-msvc` links of this repository's crates,
     replayed through both linkers.
 - **x86, the rest** (docs/link-exe/x86.md; x86 links byte for

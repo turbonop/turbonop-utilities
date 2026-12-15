@@ -3,8 +3,9 @@
 Tests: `map.rs` (in `crates/link/linker/tests/it` unless said otherwise).
 
 The map (`/MAP`, `crates/link/linker/src/write/map.rs`) is link.exe's, line for line,
-but the time stamp's (link.exe prints its date in local time; turbonop-link in
-UTC). CRLF lines: the output's stem, `Timestamp is`, `Preferred load address
+but the time stamp's (link.exe prints its date in local time, as the CRT's
+`localtime` gives it: `TZ`, else the Windows time zone; turbonop-link always in
+UTC, on every platform, by decision of 2026-12-15). CRLF lines: the output's stem, `Timestamp is`, `Preferred load address
 is`, then every section's groups but `.reloc`'s (`SSSS:OOOOOOOO LLLLLLLLH name
 CODE|DATA`), empty ones too: a group with contents runs to the next group with
 any, an empty one starts where what's before it ends and has no length

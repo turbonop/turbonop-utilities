@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use turbonop_coff::raw::{
     self, BigObjHeader as RawBigObjHeader, EXTENDED_RELOCATION_COUNT, FileHeader, NAME_SIZE,
-    SectionHeader,
+    SectionHeader, name_field_text,
 };
 use turbonop_coff::section_characteristics as scn;
 use turbonop_coff::{FileKind, Machine, StorageClass, file_kind, section_number};
@@ -198,11 +198,6 @@ pub(crate) fn section_name<'data>(
     strings::section_name_offset(field).and_then(|o| strings::get(strings?, o))
 }
 
-fn inline_name(field: &[u8]) -> &[u8] {
-    let len = field.iter().position(|&b| b == 0).unwrap_or(field.len());
-    &field[..len]
-}
-
 /// Detects which tool's conventions a file follows, from what the two
 /// styles do differently.
 struct StyleDetector {
@@ -345,7 +340,7 @@ impl<'data> Object<'data> {
                 }
                 None => {
                     let at = h.section_table + i * SECTION_HEADER_SIZE;
-                    Name::stored(inline_name(&data[at..at + NAME_SIZE]), r.name)
+                    Name::stored(name_field_text(&data[at..at + NAME_SIZE]), r.name)
                 }
             };
             let uninitialized = size > 0 && at_data == 0;
@@ -457,7 +452,7 @@ impl<'data> Object<'data> {
                 }
                 name
             } else {
-                inline_name(&data[at..at + NAME_SIZE])
+                name_field_text(&data[at..at + NAME_SIZE])
             };
             let section = match record.section_number {
                 section_number::UNDEFINED => SectionNumber::Undefined,

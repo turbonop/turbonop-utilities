@@ -196,8 +196,17 @@ impl SectionHeader {
     /// `/offset` reference; use [`Coff::section_name`](crate::Coff::section_name)
     /// to resolve it.
     pub fn raw_name(&self) -> &[u8] {
-        let len = self.name.iter().position(|&b| b == 0).unwrap_or(NAME_SIZE);
-        &self.name[..len]
+        name_field_text(&self.name)
+    }
+}
+
+/// A name field's text (a section's or a symbol's that holds the name
+/// itself): up to its first NUL, or all of it without one.
+#[inline]
+pub fn name_field_text(field: &[u8]) -> &[u8] {
+    match field.iter().position(|&b| b == 0) {
+        Some(len) => &field[..len],
+        None => field,
     }
 }
 

@@ -231,7 +231,8 @@ impl<'data> Object<'data> {
         // big-obj form's `HighNumber` (bytes 16 and 17, which must be zero
         // to leave) before the bytes a regular record has there.
         let definition = |s: &Symbol<'_>, bytes: &[u8]| {
-            bytes.len() == from && crate::auxiliary::is_section_definition_symbol(s)
+            bytes.len() == from
+                && crate::auxiliary::is_section_definition(s.storage_class, s.section)
         };
         let lossy = self.symbols.iter().any(|s| match &s.aux {
             Aux::Raw(bytes) if to < from && definition(s, bytes) => bytes[16..18] != [0, 0],

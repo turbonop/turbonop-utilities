@@ -30,7 +30,7 @@
 use alloc::vec::Vec;
 use core::mem::offset_of;
 use turbonop_coff::raw::{
-    AnonymousHeader, FileHeader, NAME_SIZE, SYMBOL_SIZE, SectionHeader, Symbol,
+    AnonymousHeader, FileHeader, NAME_SIZE, SYMBOL_SIZE, SectionHeader, Symbol, name_field_text,
 };
 use turbonop_coff::{ANONYMOUS_SIGNATURE, LTCG_CLASS_ID, Machine};
 use turbonop_core::{Error, ErrorKind, Result, u16_le_at, u32_le_at};
@@ -136,7 +136,7 @@ impl<'data> LtcgObject<'data> {
             if raw[..4] == [0, 0, 0, 0] {
                 string(u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]) as usize)
             } else {
-                &raw[..raw.iter().position(|&b| b == 0).unwrap_or(8)]
+                name_field_text(raw)
             }
         };
         let mut streams = Vec::with_capacity(count);
@@ -153,7 +153,7 @@ impl<'data> LtcgObject<'data> {
                     .and_then(|s| s.trim_end_matches('\0').parse::<usize>().ok())
                     .map_or(raw_name, &string)
             } else {
-                &raw_name[..raw_name.iter().position(|&b| b == 0).unwrap_or(NAME_SIZE)]
+                name_field_text(raw_name)
             };
             let size =
                 u32_le_at(h, offset_of!(SectionHeader, size_of_raw_data)).unwrap_or(0) as usize;

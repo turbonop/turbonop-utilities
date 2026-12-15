@@ -269,7 +269,7 @@ impl<'data> SymbolTable<'data> {
     }
 
     /// The primary symbols, skipping auxiliary records.
-    pub fn iter(&self) -> impl Iterator<Item = CoffSymbol<'data>> + 'data {
+    pub fn iter(&self) -> impl Iterator<Item = CoffSymbol<'data>> + use<'data> {
         let table = *self;
         let mut index = 0;
         core::iter::from_fn(move || {
@@ -286,8 +286,7 @@ impl<'data> SymbolTable<'data> {
             self.strings
                 .get(u32::from_le_bytes([field[4], field[5], field[6], field[7]]))
         } else {
-            let len = field.iter().position(|&b| b == 0).unwrap_or(NAME_SIZE);
-            Some(&field[..len])
+            Some(crate::raw::name_field_text(field))
         }
     }
 

@@ -119,12 +119,7 @@ impl<'data> Coff<'data> {
     /// string table. Falls back to the raw name if it cannot be resolved.
     pub fn section_name(&self, section: &'data SectionHeader) -> &'data [u8] {
         let raw = section.raw_name();
-        let offset = match raw {
-            [b'/', b'/', rest @ ..] => decode_base64_offset(rest),
-            [b'/', rest @ ..] => decode_decimal_offset(rest),
-            _ => None,
-        };
-        offset
+        section_name_offset(raw)
             .and_then(|offset| self.strings.get(offset))
             .unwrap_or(raw)
     }
@@ -184,6 +179,18 @@ impl<'data> Coff<'data> {
             start += size_of::<Relocation>() as u64;
         }
         read_slice_at(self.data, start, count).unwrap_or(&[])
+    }
+}
+
+/// The string-table offset a section's name (its name field's text)
+/// refers to, if it is of the form `/<decimal>` or, for offsets too large
+/// for seven decimal digits, LLVM's `//<base 64>`.
+#[inline]
+pub fn section_name_offset(name: &[u8]) -> Option<u32> {
+    match name {
+        [b'/', b'/', rest @ ..] => decode_base64_offset(rest),
+        [b'/', rest @ ..] => decode_decimal_offset(rest),
+        _ => None,
     }
 }
 

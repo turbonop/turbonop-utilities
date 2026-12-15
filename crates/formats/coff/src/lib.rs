@@ -78,7 +78,7 @@ pub mod raw;
 pub mod relocation;
 mod symbols;
 
-pub use coff::Coff;
+pub use coff::{Coff, section_name_offset};
 pub use definitions::{
     ComdatSelection, StorageClass, file_characteristics, object_features, section_characteristics,
     section_number, symbol_type, weak_search,

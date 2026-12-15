@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 
 use turbonop_coff::raw::{
     self, BigObjHeader as RawBigObjHeader, EXTENDED_RELOCATION_COUNT, FileHeader, SectionHeader,
+    name_field_text,
 };
 use turbonop_coff::section_characteristics as scn;
 use turbonop_coff::{ANONYMOUS_SIG1, ANONYMOUS_SIG2, BIGOBJ_CLASS_ID, section_number};
@@ -728,11 +729,10 @@ fn section_name<'a>(
             Some(_) => {}
             // An inline name that looks like a long one is kept only with
             // the table it was read with (where it gave no name).
-            None if strings::section_name_offset(&field).is_none() || recorded.is_some() => {
-                let len = field.iter().position(|&b| b == 0).unwrap_or(8);
-                if &field[..len] == bytes {
-                    return NameField::Field(field);
-                }
+            None if (strings::section_name_offset(&field).is_none() || recorded.is_some())
+                && name_field_text(&field) == bytes =>
+            {
+                return NameField::Field(field);
             }
             None => {}
         }
@@ -770,8 +770,7 @@ fn symbol_name<'a>(
                 return NameField::Table(requests.len() - 1, Some(field));
             }
         } else {
-            let len = field.iter().position(|&b| b == 0).unwrap_or(8);
-            if &field[..len] == bytes {
+            if name_field_text(&field) == bytes {
                 return NameField::Field(field);
             }
         }

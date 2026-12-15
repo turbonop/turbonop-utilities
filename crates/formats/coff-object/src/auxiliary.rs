@@ -128,7 +128,7 @@ fn decode_typed<'data>(
                 next: optional(u32_le_at(a, 12)?)?,
             }))
         }
-        _ if is_section_definition(p) => {
+        _ if is_section_definition(p.storage_class, p.section) => {
             let (high, unused) = match format {
                 Format::Regular => (0, [a[15], a[16], a[17]]),
                 Format::BigObj => (u32::from(u16_le_at(a, 16)?), [a[15], a[18], a[19]]),
@@ -171,18 +171,12 @@ fn is_function_definition(p: &Primary) -> bool {
         && matches!(p.section, SectionNumber::Section(_))
 }
 
-/// A section definition: a static symbol with an auxiliary record, or (as
-/// C++/CLI writes for an appdomain global) an absolute external.
-fn is_section_definition(p: &Primary) -> bool {
-    p.storage_class == StorageClass::STATIC
-        || (p.storage_class == StorageClass::EXTERNAL && p.section == SectionNumber::Absolute)
-}
-
-/// Whether `s` is a section definition's symbol, its auxiliary record one
-/// ([`is_section_definition`]'s rule, of the model's symbol).
-pub(crate) fn is_section_definition_symbol(s: &crate::Symbol<'_>) -> bool {
-    s.storage_class == StorageClass::STATIC
-        || (s.storage_class == StorageClass::EXTERNAL && s.section == SectionNumber::Absolute)
+/// Whether a symbol of `storage_class` in `section` with an auxiliary
+/// record is a section definition: a static symbol, or (as C++/CLI writes
+/// for an appdomain global) an absolute external.
+pub(crate) fn is_section_definition(storage_class: StorageClass, section: SectionNumber) -> bool {
+    storage_class == StorageClass::STATIC
+        || (storage_class == StorageClass::EXTERNAL && section == SectionNumber::Absolute)
 }
 
 /// How the writer turns the model's references into the file's.

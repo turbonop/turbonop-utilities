@@ -184,9 +184,10 @@ impl<'data> ImageFile<'data> {
         let codes = if count == 0 {
             &[][..]
         } else {
-            self.bytes_at_rva(Rva(rva.get() + 4), count * 2).ok()?
+            self.bytes_at_rva(Rva(rva.get().checked_add(4)?), count * 2)
+                .ok()?
         };
-        let tail = Rva(rva.get() + 4 + codes_len);
+        let tail = Rva(rva.get().checked_add(4 + codes_len)?);
         Some(X64UnwindInfo {
             version: header[0] & 7,
             flags: header[0] >> 3,
@@ -397,7 +398,8 @@ impl X64UnwindInfo<'_> {
 
     /// The RVA of the handler's language-specific data.
     pub fn handler_data(&self) -> Option<Rva> {
-        self.handler().map(|_| Rva(self.tail.get() + 4))
+        self.handler()?;
+        self.tail.get().checked_add(4).map(Rva)
     }
 
     /// The chained (parent) entry, for `CHAININFO`.
@@ -539,7 +541,7 @@ impl<'data> Arm64Xdata<'data> {
         let mut header_len = 4u32;
         if epilog_count == 0 && code_words == 0 {
             let second = u32::from_le_bytes(
-                file.bytes_at_rva(Rva(rva.get() + 4), 4)
+                file.bytes_at_rva(Rva(rva.get().checked_add(4)?), 4)
                     .ok()?
                     .try_into()
                     .ok()?,
@@ -552,14 +554,16 @@ impl<'data> Arm64Xdata<'data> {
         let header = file.bytes_at_rva(rva, header_len).ok()?;
         let scopes_len = if e { 0 } else { u32::from(epilog_count) * 4 };
         let epilog_scopes = file
-            .bytes_at_rva(Rva(rva.get() + header_len), scopes_len)
+            .bytes_at_rva(Rva(rva.get().checked_add(header_len)?), scopes_len)
             .ok()?;
-        let codes_rva = rva.get() + header_len + scopes_len;
+        let codes_rva = rva.get().checked_add(header_len + scopes_len)?;
         let codes_len = u32::from(code_words) * 4;
         let codes = file.bytes_at_rva(Rva(codes_rva), codes_len).ok()?;
         let mut size = header_len + scopes_len + codes_len;
         let handler = if x {
-            let b = file.bytes_at_rva(Rva(codes_rva + codes_len), 4).ok()?;
+            let b = file
+                .bytes_at_rva(Rva(codes_rva.checked_add(codes_len)?), 4)
+                .ok()?;
             size += 4;
             Some(Rva(u32::from_le_bytes(b.try_into().ok()?)))
         } else {
@@ -1093,5 +1097,56 @@ impl Arm64PackedUnwind {
             | u32::from(self.h) << 20
             | field(u32::from(self.cr), 1, 2, "packed CR")? << 21
             | field(self.frame_size, 16, 9, "packed frame size")? << 23)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use std::vec;
+
+    use super::*;
+    use crate::testutil::image64_with;
+
+    /// An image whose one section is the address space's last page, ending
+    /// with `tail`.
+    fn image_ending_with(tail: &[u8]) -> std::vec::Vec<u8> {
+        let mut contents = vec![0u8; 0x1000];
+        contents[0x1000 - tail.len()..].copy_from_slice(tail);
+        image64_with(b".xdata", 0xFFFF_F000, &contents, &[])
+    }
+
+    /// x64 unwind information at the address space's top: what lies past
+    /// it has no RVA (it once overflowed).
+    #[test]
+    fn x64_unwind_information_at_the_top_of_the_address_space() {
+        // One code slot, which would follow the header past the top.
+        let data = image_ending_with(&[1, 0, 1, 0]);
+        let file = ImageFile::parse(&data).unwrap();
+        assert!(file.x64_unwind_info(Rva(0xFFFF_FFFC)).is_none());
+        // A handler that is the last word: its data has no RVA.
+        let data = image_ending_with(&[1 | unwind_flags::EHANDLER << 3, 0, 0, 0, 0x10, 0, 0, 0]);
+        let file = ImageFile::parse(&data).unwrap();
+        let info = file.x64_unwind_info(Rva(0xFFFF_FFF8)).unwrap();
+        assert_eq!(info.handler(), Some(Rva(0x10)));
+        assert_eq!(info.handler_data(), None);
+    }
+
+    /// An ARM64 `.xdata` record at the address space's top: its second
+    /// header word has no RVA (it once overflowed).
+    #[test]
+    fn arm64_xdata_at_the_top_of_the_address_space() {
+        let data = image_ending_with(&[0; 4]);
+        let file = ImageFile::parse(&data).unwrap();
+        assert!(Arm64Xdata::parse(&file, Rva(0xFFFF_FFFC)).is_none());
+        // A handler as the last word.
+        let first: u32 = 1 << 20 | 1 << 27;
+        let mut tail = first.to_le_bytes().to_vec();
+        tail.extend_from_slice(&[0xE4, 0xE3, 0xE3, 0xE3]);
+        tail.extend_from_slice(&0x20u32.to_le_bytes());
+        let data = image_ending_with(&tail);
+        let file = ImageFile::parse(&data).unwrap();
+        let xdata = Arm64Xdata::parse(&file, Rva(0xFFFF_FFF4)).unwrap();
+        assert_eq!((xdata.handler, xdata.size), (Some(Rva(0x20)), 12));
     }
 }

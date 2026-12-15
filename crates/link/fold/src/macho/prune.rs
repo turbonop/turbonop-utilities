@@ -106,6 +106,7 @@ const RANGES: usize = 4;
 const LOC: usize = 5;
 const APPLE: Range<usize> = 7..11;
 
+/// One DIE of a unit being pruned.
 struct Die {
     offset: u32,
     /// Where its subtree ends.
@@ -135,6 +136,8 @@ enum Fix {
     Loc(u32),
 }
 
+/// A value to set once what it names has moved: where it is in
+/// `.debug_info`, its size, the DIE holding it, and what it names.
 struct At {
     pos: u32,
     size: u8,

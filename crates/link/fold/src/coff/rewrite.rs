@@ -459,6 +459,7 @@ pub struct TypesReport {
     pub clusters: Vec<precomp::Clusters>,
 }
 
+/// One member, read: its object and what folding found in it.
 struct Parsed<'a> {
     /// The object (`None` for a member that isn't one, and, when the
     /// members are made one at a time, once read: see [`Objects`]).

@@ -70,6 +70,7 @@ type HashSet<K> = turbonop_hash::Set<K>;
 
 const NONE: u32 = u32::MAX;
 
+/// One DIE, as reaching what dsymutil keeps reads it.
 struct Die {
     offset: u32,
     end: u32,

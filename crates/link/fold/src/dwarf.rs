@@ -54,7 +54,7 @@
 //! The givers' DIEs stay, their addresses tombstoned (see the parent
 //! module). What isn't handled (64-bit DWARF, REL machines, compressed
 //! sections, split units, a unit referring outside itself) gives the
-//! synthesized member no debug information, as before, with the reason.
+//! synthesized member no debug information, with the reason.
 
 use crate::Result;
 use std::borrow::Cow;
@@ -292,8 +292,6 @@ impl CompileUnit {
     }
 }
 
-/// One member's DWARF, read once for every synthesized member it gives
-/// units to.
 /// A symbol, as the DWARF's relocations name it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SourceSymbol {
@@ -319,6 +317,8 @@ pub(crate) struct SourceSection {
 /// addresses (offset, size, symbol, addend).
 pub(crate) type MachoSection<'a> = (&'a [u8], Vec<u8>, Vec<(u64, u8, u32, i64)>);
 
+/// One member's DWARF, read once for every synthesized member it gives
+/// units to.
 pub(crate) struct Source<'p> {
     symbols: Vec<SourceSymbol>,
     sections: Vec<SourceSection>,
@@ -572,6 +572,7 @@ impl<'p> Source<'p> {
         Ok(src)
     }
 
+    /// The bytes of the debug section of kind `k` (none if it has none).
     fn section_bytes(&self, k: Kind) -> &[u8] {
         self.debug_sections[k as usize]
             .as_ref()
@@ -587,6 +588,7 @@ impl<'p> Source<'p> {
         }
     }
 
+    /// The relocations of the debug section of kind `k`, by offset.
     fn relocations(&self, k: Kind) -> &[SourceRelocation] {
         self.debug_sections[k as usize]
             .as_ref()
@@ -1967,6 +1969,8 @@ pub(crate) enum Target {
     Global(u32),
 }
 
+/// A relocation of an output debug section: at `offset`, of type `rtype`
+/// (as [`Source`] reads them), to `target` plus `addend`.
 #[derive(Clone, Debug)]
 pub(crate) struct OutputRelocation {
     pub offset: u64,
@@ -2089,6 +2093,9 @@ struct Shape {
     attrs: Vec<(u16, u16, i64)>,
 }
 
+/// Builds one synthesized member's debug sections from a source member's
+/// DWARF: the units' DIEs, line table, range and location lists, and
+/// strings, each into its output [`Piece`].
 struct Builder<'s, 'p> {
     src: &'s Source<'p>,
     moved: &'s BTreeSet<usize>,

@@ -23,17 +23,24 @@
 /// Which linker wrote a map.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Linker {
+    /// lld, for ELF (and wasm-ld).
     Lld,
+    /// GNU ld.
     Gnu,
+    /// gold.
     Gold,
+    /// ld64, and lld's Mach-O port.
     Ld64,
 }
 
 /// An output section.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputSection {
+    /// Its name (`.text`; for ld64, `segment,section`).
     pub name: String,
+    /// Its address.
     pub address: u64,
+    /// Its size in bytes.
     pub size: u64,
 }
 
@@ -43,6 +50,7 @@ pub struct OutputSection {
 pub struct Piece {
     /// Its address (0 for wasm-ld's code, which has none: see `offset`).
     pub address: u64,
+    /// Its size in bytes.
     pub size: u64,
     /// Where it is in the output file, where the map says (wasm-ld's
     /// `Off`; 0 for what isn't in the file, as `.bss`).
@@ -58,29 +66,39 @@ pub struct Piece {
 /// A symbol.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MapSymbol {
+    /// Its address.
     pub address: u64,
     /// Its size, if the map says (ld64's do).
     pub size: Option<u64>,
+    /// Its name.
     pub name: String,
-    /// Its input, if the map says.
+    /// Its input, an index into [`UnixMap::files`], if the map says.
     pub file: Option<usize>,
 }
 
 /// What the linker removed (ld64's dead-stripped symbols).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dead {
+    /// The symbol's name.
     pub name: String,
+    /// Its size in bytes.
     pub size: u64,
+    /// Its input, an index into [`UnixMap::files`], if the map says.
     pub file: Option<usize>,
 }
 
 /// A Unix linker's map.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnixMap {
+    /// The linker that wrote it.
     pub linker: Linker,
+    /// The output sections, in the map's order.
     pub sections: Vec<OutputSection>,
+    /// What each input contributed, in the map's order.
     pub pieces: Vec<Piece>,
+    /// The symbols, in the map's order.
     pub symbols: Vec<MapSymbol>,
+    /// What the linker removed.
     pub dead: Vec<Dead>,
     /// The inputs, as the map names them.
     pub files: Vec<String>,
@@ -122,6 +140,17 @@ pub fn split_member(input: &str) -> (Option<&str>, &str) {
 /// The most lines read.
 const MAX_LINES: usize = 1 << 24;
 
+/// The most lines searched for GNU ld's or gold's heading of their memory
+/// map, which tells their maps from other text.
+const MAX_HEADING_LINES: usize = 100_000;
+
+/// The most hex digits of a number (64 bits).
+const MAX_HEX_DIGITS: usize = 16;
+
+/// Where lld's size column is when its header doesn't name it (`VMA LMA
+/// Size Align`).
+const DEFAULT_SIZE_COLUMN: usize = 2;
+
 /// Parses a Unix linker's map, if `text` is one.
 pub fn parse(text: &str) -> Option<UnixMap> {
     let first = text.lines().find(|l| !l.trim().is_empty())?;
@@ -131,26 +160,27 @@ pub fn parse(text: &str) -> Option<UnixMap> {
     if first.starts_with("# Path: ") {
         return Some(parse_ld64(text));
     }
-    for l in text.lines().take(100_000) {
-        if l.starts_with("Linker script and memory map") {
+    for line in text.lines().take(MAX_HEADING_LINES) {
+        if line.starts_with("Linker script and memory map") {
             return Some(parse_gnu(text, Linker::Gnu));
         }
-        if l.trim_end() == "Memory map" {
+        if line.trim_end() == "Memory map" {
             return Some(parse_gnu(text, Linker::Gold));
         }
     }
     None
 }
 
-fn hex(s: &str) -> Option<u64> {
-    let s = s
+/// A number in hex, with or without `0x`.
+fn hex(text: &str) -> Option<u64> {
+    let digits = text
         .strip_prefix("0x")
-        .or_else(|| s.strip_prefix("0X"))
-        .unwrap_or(s);
-    if s.is_empty() || s.len() > 16 {
+        .or_else(|| text.strip_prefix("0X"))
+        .unwrap_or(text);
+    if digits.is_empty() || digits.len() > MAX_HEX_DIGITS {
         return None;
     }
-    u64::from_str_radix(s, 16).ok()
+    u64::from_str_radix(digits, 16).ok()
 }
 
 fn parse_lld(text: &str) -> UnixMap {
@@ -176,9 +206,12 @@ fn parse_lld(text: &str) -> UnixMap {
         .unwrap_or("")
         .split_whitespace()
         .collect();
-    let size_at = columns.iter().position(|&t| t == "Size").unwrap_or(2);
+    let size_at = columns
+        .iter()
+        .position(|&column| column == "Size")
+        .unwrap_or(DEFAULT_SIZE_COLUMN);
     // (wasm-ld's file offsets; its code has no address, `-`.)
-    let offset_at = columns.iter().position(|&t| t == "Off");
+    let offset_at = columns.iter().position(|&column| column == "Off");
     let mut section = String::new();
     let mut piece_file: Option<usize> = None;
     for line in lines {
@@ -191,12 +224,15 @@ fn parse_lld(text: &str) -> UnixMap {
         let Some(at) = text_at else { continue };
         let numbers: Vec<&str> = line.get(..at).unwrap_or("").split_whitespace().collect();
         // (The address first; the size where the header says.)
-        let offset = offset_at.and_then(|i| numbers.get(i)).and_then(|n| hex(n));
-        let addr = match numbers.first() {
+        let offset = offset_at
+            .and_then(|i| numbers.get(i))
+            .and_then(|number| hex(number));
+        let address = match numbers.first() {
             Some(&"-") if offset.is_some() => Some(0),
-            n => n.and_then(|n| hex(n)),
+            first => first.and_then(|number| hex(number)),
         };
-        let (Some(addr), Some(size)) = (addr, numbers.get(size_at).and_then(|n| hex(n))) else {
+        let size = numbers.get(size_at).and_then(|number| hex(number));
+        let (Some(address), Some(size)) = (address, size) else {
             continue;
         };
         // (wasm-ld's code isn't at an address: only its pieces, by their
@@ -208,7 +244,7 @@ fn parse_lld(text: &str) -> UnixMap {
             if placed {
                 map.sections.push(OutputSection {
                     name: section.clone(),
-                    address: addr,
+                    address,
                     size,
                 });
             }
@@ -216,22 +252,22 @@ fn parse_lld(text: &str) -> UnixMap {
         } else if at < sym_col {
             // `file:(section)`; `<internal>:(.comment)`.
             let (file, name) = match what.rsplit_once(":(") {
-                Some((f, s)) => (f, s.trim_end_matches(')')),
+                Some((file, input_section)) => (file, input_section.trim_end_matches(')')),
                 None => (what, ""),
             };
-            let f = map.file(file, &mut index);
-            piece_file = Some(f);
+            let file = map.file(file, &mut index);
+            piece_file = Some(file);
             map.pieces.push(Piece {
-                address: addr,
+                address,
                 size,
                 offset,
                 section: section.clone(),
                 name: name.to_string(),
-                file: f,
+                file,
             });
         } else if placed {
             map.symbols.push(MapSymbol {
-                address: addr,
+                address,
                 size: None,
                 name: what.to_string(),
                 file: piece_file,
@@ -259,12 +295,12 @@ fn parse_ld64(text: &str) -> UnixMap {
         .take(MAX_LINES)
         .map(|l| l.trim_end_matches('\r'))
     {
-        if let Some(h) = line.strip_prefix("# ") {
-            part = match h {
-                _ if h.starts_with("Object files:") => Part::Files,
-                _ if h.starts_with("Sections:") => Part::Sections,
-                _ if h.starts_with("Symbols:") => Part::Symbols,
-                _ if h.starts_with("Dead Stripped Symbols:") => Part::Dead,
+        if let Some(heading) = line.strip_prefix("# ") {
+            part = match heading {
+                _ if heading.starts_with("Object files:") => Part::Files,
+                _ if heading.starts_with("Sections:") => Part::Sections,
+                _ if heading.starts_with("Symbols:") => Part::Symbols,
+                _ if heading.starts_with("Dead Stripped Symbols:") => Part::Dead,
                 _ => continue,
             };
             continue;
@@ -274,36 +310,40 @@ fn parse_ld64(text: &str) -> UnixMap {
         }
         match part {
             Part::Files => {
-                if let Some((n, path)) = file_ref(line) {
-                    numbers.insert(n, map.files.len());
+                if let Some((number, path)) = file_ref(line) {
+                    numbers.insert(number, map.files.len());
                     map.files.push(path.to_string());
                 }
             }
             Part::Sections => {
-                let f: Vec<&str> = line.split('\t').map(str::trim).collect();
-                if let (Some(addr), Some(size), Some(seg), Some(sect)) = (
-                    f.first().and_then(|x| hex(x)),
-                    f.get(1).and_then(|x| hex(x)),
-                    f.get(2),
-                    f.get(3),
+                let fields: Vec<&str> = line.split('\t').map(str::trim).collect();
+                if let (Some(address), Some(size), Some(segment), Some(section)) = (
+                    fields.first().and_then(|field| hex(field)),
+                    fields.get(1).and_then(|field| hex(field)),
+                    fields.get(2),
+                    fields.get(3),
                 ) {
                     map.sections.push(OutputSection {
-                        name: format!("{seg},{sect}"),
-                        address: addr,
+                        name: format!("{segment},{section}"),
+                        address,
                         size,
                     });
                 }
             }
             Part::Symbols | Part::Dead => {
-                let mut f = line.splitn(3, '\t');
-                let (Some(a), Some(s), Some(rest)) = (f.next(), f.next(), f.next()) else {
+                let mut fields = line.splitn(3, '\t');
+                let (Some(address_field), Some(size_field), Some(rest)) =
+                    (fields.next(), fields.next(), fields.next())
+                else {
                     continue;
                 };
-                let Some(size) = hex(s.trim()) else { continue };
-                let Some((n, name)) = file_ref(rest) else {
+                let Some(size) = hex(size_field.trim()) else {
                     continue;
                 };
-                let file = numbers.get(&n).copied();
+                let Some((number, name)) = file_ref(rest) else {
+                    continue;
+                };
+                let file = numbers.get(&number).copied();
                 if part == Part::Dead {
                     map.dead.push(Dead {
                         name: name.to_string(),
@@ -312,9 +352,11 @@ fn parse_ld64(text: &str) -> UnixMap {
                     });
                     continue;
                 }
-                let Some(addr) = hex(a.trim()) else { continue };
+                let Some(address) = hex(address_field.trim()) else {
+                    continue;
+                };
                 map.symbols.push(MapSymbol {
-                    address: addr,
+                    address,
                     size: Some(size),
                     name: name.to_string(),
                     file,
@@ -323,11 +365,11 @@ fn parse_ld64(text: &str) -> UnixMap {
                     let section = map
                         .sections
                         .iter()
-                        .find(|s| addr >= s.address && addr - s.address < s.size)
+                        .find(|s| address >= s.address && address - s.address < s.size)
                         .map(|s| s.name.clone())
                         .unwrap_or_default();
                     map.pieces.push(Piece {
-                        address: addr,
+                        address,
                         size,
                         offset: None,
                         section,
@@ -343,10 +385,10 @@ fn parse_ld64(text: &str) -> UnixMap {
 }
 
 /// ld64's `[  N] rest`: the file's number, and the rest.
-fn file_ref(s: &str) -> Option<(u64, &str)> {
-    let s = s.trim_start().strip_prefix('[')?;
-    let (n, rest) = s.split_once(']')?;
-    Some((n.trim().parse().ok()?, rest.trim()))
+fn file_ref(text: &str) -> Option<(u64, &str)> {
+    let text = text.trim_start().strip_prefix('[')?;
+    let (number, rest) = text.split_once(']')?;
+    Some((number.trim().parse().ok()?, rest.trim()))
 }
 
 /// GNU ld's map, or gold's (`linker`), laid out alike.
@@ -379,13 +421,13 @@ fn parse_gnu(text: &str, linker: Linker) -> UnixMap {
             piece_file = None;
             if fields.first().is_some_and(|f| f.starts_with('.')) {
                 section = fields[0].to_string();
-                if let (Some(addr), Some(size)) = (
-                    fields.get(1).and_then(|x| hex(x)),
-                    fields.get(2).and_then(|x| hex(x)),
+                if let (Some(address), Some(size)) = (
+                    fields.get(1).and_then(|field| hex(field)),
+                    fields.get(2).and_then(|field| hex(field)),
                 ) {
                     map.sections.push(OutputSection {
                         name: section.clone(),
-                        address: addr,
+                        address,
                         size,
                     });
                 }
@@ -414,21 +456,22 @@ fn parse_gnu(text: &str, linker: Linker) -> UnixMap {
             pending = Some(first.to_string());
             continue;
         }
-        let (name, rest) = if let Some(p) = pending.take() {
-            if p.is_empty() {
+        let (name, rest) = if let Some(pending_name) = pending.take() {
+            if pending_name.is_empty() {
                 // (The address and size of gold's own part: no input's.)
                 continue;
             }
-            (p, &fields[..])
+            (pending_name, &fields[..])
         } else if line.starts_with(' ') && !line.starts_with("  ") {
             (first.to_string(), &fields[1..])
         } else {
             // A symbol: `                0x401000                main`.
-            if let (Some(addr), Some(name)) = (fields.first().and_then(|x| hex(x)), fields.get(1))
+            if let (Some(address), Some(name)) =
+                (fields.first().and_then(|field| hex(field)), fields.get(1))
                 && fields.len() == 2
             {
                 map.symbols.push(MapSymbol {
-                    address: addr,
+                    address,
                     size: None,
                     name: (*name).to_string(),
                     file: piece_file,
@@ -436,24 +479,28 @@ fn parse_gnu(text: &str, linker: Linker) -> UnixMap {
             }
             continue;
         };
-        let (Some(addr), Some(size)) = (
-            rest.first().and_then(|x| hex(x)),
-            rest.get(1).and_then(|x| hex(x)),
+        let (Some(address), Some(size)) = (
+            rest.first().and_then(|field| hex(field)),
+            rest.get(1).and_then(|field| hex(field)),
         ) else {
             continue;
         };
-        let Some(file) = rest.get(2..).map(|f| f.join(" ")).filter(|f| !f.is_empty()) else {
+        let Some(file) = rest
+            .get(2..)
+            .map(|fields| fields.join(" "))
+            .filter(|file| !file.is_empty())
+        else {
             continue;
         };
-        let f = map.file(&file, &mut index);
-        piece_file = Some(f);
+        let file = map.file(&file, &mut index);
+        piece_file = Some(file);
         map.pieces.push(Piece {
-            address: addr,
+            address,
             size,
             offset: None,
             section: section.clone(),
             name,
-            file: f,
+            file,
         });
     }
     map

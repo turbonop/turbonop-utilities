@@ -338,3 +338,29 @@ fn the_xfg_hash_map_is_a_table() {
         assert_eq!(at, files[0]);
     }
 }
+
+/// A BSD or Darwin member whose size fits its header's ten digits, but
+/// not with its name (and Darwin's padding) counted in, is refused: its
+/// header would be longer than a header is.
+#[test]
+fn bsd_names_count_in_the_size_limit() {
+    use crate::unix::{Dialect, Entry, Options, WriteError, layout};
+    let fields = Fields::new(b"0", b"0", b"0", b"644").unwrap();
+    for dialect in [Dialect::Bsd, Dialect::Darwin] {
+        let options = Options::new(crate::unix::Archiver::LlvmAr, dialect);
+        let entry = |size| Entry {
+            name: b"member.o",
+            origin: None,
+            fields,
+            size,
+        };
+        assert_eq!(
+            layout(&[entry(header::MAX_SIZE)], None, &options),
+            Err(WriteError::MemberTooLarge { member: 0 }),
+            "{dialect:?}"
+        );
+        // (Room for the name, 8 bytes, its 4 NULs, and Darwin's padding.)
+        let fits = layout(&[entry(header::MAX_SIZE - 16)], None, &options).unwrap();
+        assert_eq!(fits.header(0).len(), HEADER_LEN + 8 + 4, "{dialect:?}");
+    }
+}

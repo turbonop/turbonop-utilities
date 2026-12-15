@@ -25,19 +25,18 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use crate::unix::{
-    Archiver, Entry, HEADER_LEN, Layout, Options, Placed, WriteError, align_up, decimal, finish,
-    header, index_names, relative_offsets, table_fields,
+    Archiver, Entry, FOUR_GIB, HEADER_LEN, Layout, Options, Placed, WriteError, align_up, decimal,
+    finish, header, index_names, relative_offsets, table_fields,
 };
-use crate::{Fields, IndexSymbol};
+use crate::{Fields, IndexSymbol, table_name};
 
 /// Whether a name is stored in the header itself (`name/`) rather than in
 /// `//` (F15, F54, F60).
 pub fn is_short(name: &[u8], thin: bool, archiver: Archiver) -> bool {
-    !thin && name.len() <= 15 && (archiver == Archiver::GnuAr || !name.contains(&b'/'))
+    !thin
+        && name.len() <= crate::header::MAX_SHORT_NAME
+        && (archiver == Archiver::GnuAr || !name.contains(&b'/'))
 }
-
-/// The 2^32 threshold of the 64-bit index.
-const FOUR_GIB: u64 = 1 << 32;
 
 pub(super) fn layout(
     entries: &[Entry<'_>],
@@ -125,8 +124,8 @@ pub(super) fn layout(
         && let Some(symbols) = symbols
     {
         let (names, _) = index_names(symbols, archiver);
-        let n = symbols.len() as u64;
-        let table32 = align_up(4 + 4 * n + names.len() as u64, 2);
+        let count = symbols.len() as u64;
+        let table32 = align_up(4 + 4 * count + names.len() as u64, 2);
         let headers32 = magic.len() as u64 + HEADER_LEN as u64 + table32 + long_size;
         let wide = match archiver {
             // An indexed member's header at or past 4 GiB (F24).
@@ -136,15 +135,19 @@ pub(super) fn layout(
             // The last member's (F24).
             Archiver::LlvmAr => headers32 + last >= options.sym64_threshold.unwrap_or(FOUR_GIB),
         };
-        let w: u64 = if wide { 8 } else { 4 };
-        let unpadded = w + w * n + names.len() as u64;
+        let word: u64 = if wide { 8 } else { 4 };
+        let unpadded = word + word * count + names.len() as u64;
         let table = if wide && archiver == Archiver::GnuAr {
             align_up(unpadded, 8)
         } else {
             align_up(unpadded, 2)
         };
         let base = magic.len() as u64 + HEADER_LEN as u64 + table + long_size;
-        let name: &[u8] = if wide { b"/SYM64/" } else { b"/" };
+        let name = if wide {
+            table_name::SYMBOL_TABLE_64
+        } else {
+            table_name::SYMBOL_TABLE
+        };
         header(&mut head, name, &table_fields(options.index_date()), table);
         let put = |head: &mut Vec<u8>, v: u64| {
             if wide {
@@ -153,7 +156,7 @@ pub(super) fn layout(
                 head.extend_from_slice(&u32::try_from(v).unwrap_or(u32::MAX).to_be_bytes());
             }
         };
-        put(&mut head, n);
+        put(&mut head, count);
         for s in symbols {
             put(&mut head, base + relative[s.member as usize]);
         }
@@ -164,7 +167,12 @@ pub(super) fn layout(
         );
     }
     if !long.is_empty() {
-        header(&mut head, b"//", &Fields::BLANK, long.len() as u64);
+        header(
+            &mut head,
+            table_name::LONG_NAMES,
+            &Fields::BLANK,
+            long.len() as u64,
+        );
         head.extend_from_slice(&long);
     }
     Ok(finish(head, members))

@@ -138,16 +138,20 @@ pub struct Reason<'a> {
     pub referenced_in: &'a [String],
 }
 
-/// Parses `"undecorated" (decorated)` or a bare name at the start of `s`;
-/// returns the symbol and the rest.
-fn symbol_at(s: &str) -> Option<(LogSymbol, &str)> {
-    if let Some(rest) = s.strip_prefix('"') {
+/// What ends an undecorated name and starts its decorated one, in
+/// `"undecorated" (decorated)`.
+const DECORATED_START: &str = "\" (";
+
+/// Parses `"undecorated" (decorated)` or a bare name at the start of
+/// `text`; returns the symbol and the rest.
+fn symbol_at(text: &str) -> Option<(LogSymbol, &str)> {
+    if let Some(rest) = text.strip_prefix('"') {
         // The undecorated name can hold quotes (string literals' names
         // don't, but templates over string literals might); the end is
         // the last `" (` before the decorated name.
-        let close = rest.find("\" (")?;
+        let close = rest.find(DECORATED_START)?;
         let display = &rest[..close];
-        let after = &rest[close + 3..];
+        let after = &rest[close + DECORATED_START.len()..];
         // The decorated name ends at the `)` that balances it.
         let mut depth = 1i32;
         let mut end = None;
@@ -173,23 +177,23 @@ fn symbol_at(s: &str) -> Option<(LogSymbol, &str)> {
             &after[end + 1..],
         ))
     } else {
-        let end = s.find(" from ").unwrap_or(s.len());
-        let name = s[..end].trim_end();
+        let end = text.find(" from ").unwrap_or(text.len());
+        let name = text[..end].trim_end();
         (!name.is_empty()).then(|| {
             (
                 LogSymbol {
                     name: name.to_string(),
                     display: None,
                 },
-                &s[end..],
+                &text[end..],
             )
         })
     }
 }
 
 /// A `<symbol> from <input>` line's parts.
-fn symbol_from(s: &str) -> Option<InputSymbol> {
-    let (symbol, rest) = symbol_at(s)?;
+fn symbol_from(text: &str) -> Option<InputSymbol> {
+    let (symbol, rest) = symbol_at(text)?;
     let input = rest.trim_start().strip_prefix("from ")?.trim();
     Some(InputSymbol {
         symbol,
@@ -202,6 +206,7 @@ fn file_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
+/// Which part of the log the parser is in.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
     None,
@@ -238,8 +243,8 @@ fn parse_msvc(text: &str) -> LinkerLog {
         }
         if indent == 0 {
             // (Directives processed during a library search don't end it.)
-            if let Some(lib) = trimmed.strip_prefix("Processed /DEFAULTLIB:") {
-                log.default_libraries.push(lib.to_string());
+            if let Some(default_library) = trimmed.strip_prefix("Processed /DEFAULTLIB:") {
+                log.default_libraries.push(default_library.to_string());
                 continue;
             }
             if trimmed.starts_with("Processed ") {
@@ -254,8 +259,8 @@ fn parse_msvc(text: &str) -> LinkerLog {
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("Discarded ") {
-            if let Some(s) = symbol_from(rest) {
-                log.discarded.push(s);
+            if let Some(discarded) = symbol_from(rest) {
+                log.discarded.push(discarded);
             }
             continue;
         }
@@ -269,11 +274,11 @@ fn parse_msvc(text: &str) -> LinkerLog {
         }
         match state {
             State::Searching => {
-                if let Some(lib) = trimmed
+                if let Some(searched) = trimmed
                     .strip_prefix("Searching ")
-                    .and_then(|l| l.strip_suffix(':'))
+                    .and_then(|rest| rest.strip_suffix(':'))
                 {
-                    library = lib.to_string();
+                    library = searched.to_string();
                 } else if let Some(rest) = trimmed.strip_prefix("Found ") {
                     if let Some((symbol, _)) = symbol_at(rest) {
                         log.loads.push(Load {
@@ -284,28 +289,28 @@ fn parse_msvc(text: &str) -> LinkerLog {
                         });
                     }
                 } else if let Some(input) = trimmed.strip_prefix("Referenced in ") {
-                    if let Some(l) = log.loads.last_mut() {
-                        l.referenced_in.push(input.to_string());
+                    if let Some(load) = log.loads.last_mut() {
+                        load.referenced_in.push(input.to_string());
                     }
                 } else if let Some(member) = trimmed.strip_prefix("Loaded ")
-                    && let Some(l) = log.loads.last_mut()
+                    && let Some(load) = log.loads.last_mut()
                 {
-                    l.loaded = Some(member.to_string());
+                    load.loaded = Some(member.to_string());
                 }
             }
             State::Unused => log.unused_libraries.push(trimmed.to_string()),
             State::Pass2 => log.linked.push(trimmed.to_string()),
             State::Selected => {
-                if let Some(s) = symbol_from(trimmed) {
+                if let Some(selected) = symbol_from(trimmed) {
                     log.folds.push(Fold {
-                        selected: s,
+                        selected,
                         replaced: Vec::new(),
                     });
                 }
             }
             State::Replaced => {
-                if let (Some(s), Some(f)) = (symbol_from(trimmed), log.folds.last_mut()) {
-                    f.replaced.push(s);
+                if let (Some(replaced), Some(fold)) = (symbol_from(trimmed), log.folds.last_mut()) {
+                    fold.replaced.push(replaced);
                 }
             }
             State::None => {}
@@ -324,29 +329,34 @@ impl LinkerLog {
         let by_member: HashMap<&str, &Load> = self
             .loads
             .iter()
-            .filter_map(|l| l.loaded.as_deref().map(|m| (m, l)))
+            .filter_map(|load| load.loaded.as_deref().map(|member| (member, load)))
             .collect();
         // Accept `member` for `lib(member)`.
-        let start = by_member.keys().copied().find(|k| {
-            *k == input || member_of(k).eq_ignore_ascii_case(input) || k.eq_ignore_ascii_case(input)
+        let start = by_member.keys().copied().find(|loaded| {
+            *loaded == input
+                || member_of(loaded).eq_ignore_ascii_case(input)
+                || loaded.eq_ignore_ascii_case(input)
         });
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         let mut current = start;
-        while let Some(m) = current {
-            if !seen.insert(m) {
+        while let Some(member) = current {
+            if !seen.insert(member) {
                 break;
             }
-            let Some(load) = by_member.get(m) else { break };
+            let Some(load) = by_member.get(member) else {
+                break;
+            };
             out.push(Reason {
-                input: m,
+                input: member,
                 symbol: &load.symbol,
                 referenced_in: &load.referenced_in,
             });
-            current = load
-                .referenced_in
-                .first()
-                .and_then(|r| by_member.get_key_value(r.as_str()).map(|(k, _)| *k));
+            current = load.referenced_in.first().and_then(|referrer| {
+                by_member
+                    .get_key_value(referrer.as_str())
+                    .map(|(loaded, _)| *loaded)
+            });
         }
         out
     }
@@ -354,18 +364,21 @@ impl LinkerLog {
     /// The members loaded from each library (by its file name), in order.
     pub fn members_by_library(&self) -> Vec<(&str, Vec<&str>)> {
         let mut out: Vec<(&str, Vec<&str>)> = Vec::new();
-        for l in &self.loads {
-            let Some(m) = l.loaded.as_deref() else {
+        for load in &self.loads {
+            let Some(member) = load.loaded.as_deref() else {
                 continue;
             };
-            let lib = file_name(&l.library);
-            match out.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(lib)) {
-                Some((_, v)) => {
-                    if !v.contains(&m) {
-                        v.push(m);
+            let library = file_name(&load.library);
+            match out
+                .iter_mut()
+                .find(|(name, _)| name.eq_ignore_ascii_case(library))
+            {
+                Some((_, members)) => {
+                    if !members.contains(&member) {
+                        members.push(member);
                     }
                 }
-                None => out.push((lib, vec![m])),
+                None => out.push((library, vec![member])),
             }
         }
         out

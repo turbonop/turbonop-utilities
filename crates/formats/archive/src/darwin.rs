@@ -17,7 +17,7 @@ use crate::unix::{Entry, decimal};
 
 /// The `\n`s after a member's data of `size` bytes.
 pub fn member_padding(size: u64) -> u64 {
-    (8 - size % 8) % 8
+    (crate::bsd::ALIGNMENT - size % crate::bsd::ALIGNMENT) % crate::bsd::ALIGNMENT
 }
 
 /// Each member's date in deterministic mode: for a name that occurs more

@@ -25,15 +25,20 @@ pub fn set_with_capacity<K>(n: usize) -> Set<K> {
     Set::with_capacity_and_hasher(n, State::default())
 }
 
+/// 2^64 divided by the golden ratio, odd: a multiplier that carries every
+/// bit of a number up into the high ones.
+const GOLDEN_RATIO: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// An odd 64-bit constant of well-mixed bits, hashed with
+/// [`GOLDEN_RATIO`] for the seed's second half.
+const MIXER: u64 = 0xD6E8_FEB8_6659_FD93;
+
 /// The process's seed, from std's random keys.
 fn seed() -> [u64; 2] {
     static SEED: std::sync::OnceLock<[u64; 2]> = std::sync::OnceLock::new();
     *SEED.get_or_init(|| {
-        let s = std::collections::hash_map::RandomState::new();
-        [
-            s.hash_one(0x9E37_79B9_7F4A_7C15u64),
-            s.hash_one(0xD6E8_FEB8_6659_FD93u64) | 1,
-        ]
+        let random = std::collections::hash_map::RandomState::new();
+        [random.hash_one(GOLDEN_RATIO), random.hash_one(MIXER) | 1]
     })
 }
 
@@ -76,13 +81,18 @@ pub struct Hash {
     key: u64,
 }
 
+/// What the key is xored with for a word's step: the first 64 bits of
+/// pi's fraction, in hex (a constant with nothing up its sleeve).
 const K1: u64 = 0x243F_6A88_85A3_08D3;
+/// What the key is xored with for a pair of words' step: pi's next 64
+/// bits.
 const K2: u64 = 0x1319_8A2E_0370_7344;
 
 impl Hash {
+    /// Folds one word into the state.
     #[inline]
-    fn word(&mut self, w: u64) {
-        self.state = fold(self.state ^ w, self.key ^ K1);
+    fn word(&mut self, word: u64) {
+        self.state = fold(self.state ^ word, self.key ^ K1);
     }
 }
 
@@ -92,12 +102,12 @@ impl Hasher for Hash {
         let (words, rest) = bytes.as_chunks::<8>();
         // Two words a step (16 bytes), each folded with the state.
         let (pairs, odd) = words.as_chunks::<2>();
-        for [a, b] in pairs {
-            let (a, b) = (u64::from_le_bytes(*a), u64::from_le_bytes(*b));
-            self.state = fold(self.state ^ a, b ^ self.key ^ K2);
+        for [first, second] in pairs {
+            let (first, second) = (u64::from_le_bytes(*first), u64::from_le_bytes(*second));
+            self.state = fold(self.state ^ first, second ^ self.key ^ K2);
         }
-        for w in odd {
-            self.word(u64::from_le_bytes(*w));
+        for word in odd {
+            self.word(u64::from_le_bytes(*word));
         }
         if !rest.is_empty() {
             let mut last = [0u8; 8];
@@ -143,17 +153,17 @@ impl Hasher for Hash {
 /// are; 32 bits, as [`Names`] keeps it beside each name.
 #[inline]
 pub fn name_hash(name: &[u8]) -> u32 {
-    let mut h = State::default().build_hasher();
-    h.write(name);
+    let mut hasher = State::default().build_hasher();
+    hasher.write(name);
     // (The high half: the fold's best mixed.)
-    u32::try_from(h.finish() >> 32).unwrap_or(0)
+    u32::try_from(hasher.finish() >> 32).unwrap_or(0)
 }
 
 /// A table's 64-bit hash of a 32-bit one: the bucket from its low bits,
 /// the tag from its high (an odd multiplier carries every bit up).
 #[inline]
 fn spread(hash: u32) -> u64 {
-    u64::from(hash).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+    u64::from(hash).wrapping_mul(GOLDEN_RATIO)
 }
 
 /// Names (byte strings) to values, each name's [`name_hash`] kept beside

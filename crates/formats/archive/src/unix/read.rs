@@ -7,7 +7,7 @@ use core::fmt;
 
 use super::{Archiver, Dialect, Entry, NewMember, Options};
 use crate::{Archive, HEADER_SIZE, Member, MemberKind};
-use crate::{Fields, IndexSymbol};
+use crate::{Fields, IndexSymbol, table_name};
 
 /// An archive's contents, as [`super::write`] takes them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,16 +64,20 @@ impl fmt::Display for ReadError {
 
 impl core::error::Error for ReadError {}
 
-fn le(b: &[u8]) -> u64 {
-    b.iter().rev().fold(0, |a, &x| (a << 8) | u64::from(x))
+/// A little-endian number of up to 8 bytes.
+fn le(bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .rev()
+        .fold(0, |value, &byte| (value << 8) | u64::from(byte))
 }
 
 /// A BSD index's strings' size (its `strsize`).
 fn bsd_strings_size(data: &[u8], wide: bool) -> Option<u64> {
-    let w = if wide { 8 } else { 4 };
-    let ranlib = usize::try_from(le(data.get(..w)?)).ok()?;
-    let at = w.checked_add(ranlib)?;
-    Some(le(data.get(at..at.checked_add(w)?)?))
+    let width = if wide { 8 } else { 4 };
+    let ranlib = usize::try_from(le(data.get(..width)?)).ok()?;
+    let at = width.checked_add(ranlib)?;
+    Some(le(data.get(at..at.checked_add(width)?)?))
 }
 
 fn borrowed<'a>(name: &Cow<'a, [u8]>, offset: u64) -> Result<&'a [u8], ReadError> {
@@ -119,13 +123,19 @@ impl<'a> Contents<'a> {
         let bsd_names = all
             .iter()
             .any(|m| m.data_offset > m.header_offset + HEADER_SIZE);
-        let linker_members = tables.iter().filter(|m| &*m.name == b"/").count();
+        let linker_members = tables
+            .iter()
+            .filter(|m| &*m.name == table_name::SYMBOL_TABLE)
+            .count();
         let dialect = if archive.is_thin() {
             Dialect::Gnu
         } else if linker_members >= 2 {
             Dialect::Coff
         } else if bsd_names {
-            if files.iter().all(|m| m.data.len() % 8 == 0) {
+            if files
+                .iter()
+                .all(|m| (m.data.len() as u64).is_multiple_of(crate::bsd::ALIGNMENT))
+            {
                 Dialect::Darwin
             } else {
                 Dialect::Bsd
@@ -153,7 +163,7 @@ impl<'a> Contents<'a> {
                 } else {
                     archive.symbols()
                 };
-                let bsd = t.name.starts_with(b"__.SYMDEF");
+                let bsd = t.name.starts_with(table_name::BSD_SYMBOL_TABLE);
                 let no_objects = bsd
                     && list.is_empty()
                     && bsd_strings_size(t.data, t.name.ends_with(b"_64")) == Some(0);

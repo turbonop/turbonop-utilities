@@ -293,8 +293,10 @@ fn content(p: &Linked<'_>, c: &Contribution) -> Vec<u8> {
             let va = u64::from_le_bytes(v);
             // An address in the contribution itself, by its offset: its own
             // label names the module that holds it.
-            let own = va
-                .checked_sub(p.image_base + u64::from(c.rva))
+            let own = p
+                .image_base
+                .checked_add(u64::from(c.rva))
+                .and_then(|start| va.checked_sub(start))
                 .filter(|&o| o < u64::from(c.size));
             match own {
                 Some(o) => out.extend_from_slice(format!("<self+{o:#x}>").as_bytes()),

@@ -233,6 +233,24 @@ fn a_procedure_running_past_4_gb_has_no_end() {
     assert_eq!(Names::procedure_end(&p, u32::MAX), None);
 }
 
+#[test]
+fn content_at_an_image_base_near_2_to_the_64_is_read_without_overflow() {
+    let a = program("link-1");
+    let mut p = Linked::read(&a.0, &a.1, "the program").unwrap();
+    // An image base from the header: its contributions' addresses pass
+    // 2^64.
+    p.image_base = u64::MAX;
+    let relocated: Vec<&Contribution> = p
+        .contributions
+        .iter()
+        .filter(|c| !p.relocations_in(c.rva, c.size).is_empty())
+        .collect();
+    assert!(!relocated.is_empty());
+    for c in relocated {
+        content(&p, c);
+    }
+}
+
 #[path = "image_equiv_tests.rs"]
 mod equiv;
 

@@ -15,6 +15,8 @@ pub use compact::compact;
 pub use plan::{Plan, write};
 pub use update::{NewStream, Update, UpdateError, Write};
 
+use turbonop_pdb::msf::{BLOCKS_BEFORE_DATA, FREE_BLOCK_MAPS};
+
 /// Why the streams don't fit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TooLarge(pub String);
@@ -31,17 +33,22 @@ pub struct Layout {
 impl Layout {
     /// The file offset of byte `offset` of stream `stream`.
     pub fn file_offset(&self, stream: usize, offset: usize) -> usize {
-        let bs = self.block_size as usize;
-        self.blocks[stream][offset / bs] as usize * bs + offset % bs
+        let block_size = self.block_size as usize;
+        self.blocks[stream][offset / block_size] as usize * block_size + offset % block_size
     }
 }
 
+/// How many blocks of each interval of block-size blocks are free block
+/// maps' ([`FREE_BLOCK_MAPS`]).
+const FREE_MAPS_PER_INTERVAL: u32 = 2;
+const _: () = assert!(FREE_BLOCK_MAPS.len() == FREE_MAPS_PER_INTERVAL as usize);
+
 /// The `i`th of the blocks a stream may have (from 0): the file's blocks
 /// but the superblock and the free block maps', in order (3, 4, ...,
-/// `bs`, `bs + 3`, ...).
+/// block size, block size + 3, ...).
 pub fn data_block(block_size: u32, i: u32) -> u32 {
-    let per = block_size - 2;
-    (i / per) * block_size + 3 + i % per
+    let per_interval = block_size - FREE_MAPS_PER_INTERVAL;
+    (i / per_interval) * block_size + BLOCKS_BEFORE_DATA + i % per_interval
 }
 
 /// A stream written ahead of the rest of its file ([`crate::Ahead`]): its
@@ -112,13 +119,13 @@ mod tests {
     /// Streams of `blocks` blocks of `block_size` in all (stream 0 empty):
     /// as many of the longest as they take.
     fn streams_of(blocks: usize, block_size: u32) -> Vec<usize> {
-        let bs = block_size as usize;
-        let per = longest(block_size) / bs;
+        let block_bytes = block_size as usize;
+        let per = longest(block_size) / block_bytes;
         let mut lens = vec![0];
         let mut left = blocks;
         while left > 0 {
             let n = left.min(per);
-            lens.push(n * bs);
+            lens.push(n * block_bytes);
             left -= n;
         }
         lens
@@ -133,8 +140,8 @@ mod tests {
     fn a_file_has_at_most_max_blocks() {
         assert_eq!(max_file_len(4096), 4_294_963_200);
         assert_eq!(max_file_len(32768), 34_359_705_600);
-        for bs in LINK_BLOCK_SIZES {
-            let fits = |blocks: usize| Plan::new(&streams_of(blocks, bs), bs);
+        for block_size in LINK_BLOCK_SIZES {
+            let fits = |blocks: usize| Plan::new(&streams_of(blocks, block_size), block_size);
             // (The most stream blocks that fit, found by halves.)
             let (mut low, mut high) = (0usize, MAX_BLOCKS as usize + 1);
             while high - low > 1 {
@@ -147,15 +154,19 @@ mod tests {
             }
             let plan = fits(low).unwrap();
             let size = plan.size() as u64;
-            assert!(size <= max_file_len(bs), "{bs}");
-            // (The next block of a stream may take a free block map's two
+            assert!(size <= max_file_len(block_size), "{block_size}");
+            // (The next block of a stream may take the free block maps'
             // with it.)
-            assert!(size + 3 * u64::from(bs) > max_file_len(bs), "{bs}: {size}");
+            let next = 1 + u64::from(FREE_MAPS_PER_INTERVAL);
+            assert!(
+                size + next * u64::from(block_size) > max_file_len(block_size),
+                "{block_size}: {size}"
+            );
             let Err(TooLarge(why)) = fits(low + 1) else {
-                panic!("{bs}: a block more fits");
+                panic!("{block_size}: a block more fits");
             };
             assert!(why.contains(&MAX_BLOCKS.to_string()), "{why}");
-            assert_eq!(why.contains("/PDBPAGESIZE"), bs < 32768, "{why}");
+            assert_eq!(why.contains("/PDBPAGESIZE"), block_size < 32768, "{why}");
         }
     }
 
@@ -164,10 +175,13 @@ mod tests {
     /// than 4096 bytes (in 4096-byte blocks it is a whole file's).
     #[test]
     fn a_stream_is_under_4_gb() {
-        for bs in LINK_BLOCK_SIZES {
-            assert_eq!(Plan::new(&[0, longest(bs)], bs).is_ok(), bs > 4096);
-            assert!(Plan::new(&[0, u32::MAX as usize], bs).is_err());
-            assert!(Plan::new(&[0, usize::MAX], bs).is_err());
+        for block_size in LINK_BLOCK_SIZES {
+            assert_eq!(
+                Plan::new(&[0, longest(block_size)], block_size).is_ok(),
+                block_size > 4096
+            );
+            assert!(Plan::new(&[0, u32::MAX as usize], block_size).is_err());
+            assert!(Plan::new(&[0, usize::MAX], block_size).is_err());
         }
     }
 
@@ -175,7 +189,7 @@ mod tests {
     /// plan is refused (with no block numbered past them).
     #[test]
     fn placed_past_the_most_blocks_is_too_large() {
-        for bs in LINK_BLOCK_SIZES {
+        for block_size in LINK_BLOCK_SIZES {
             let placed = [
                 None,
                 Some(Placed {
@@ -183,9 +197,9 @@ mod tests {
                     len: 4096,
                 }),
             ];
-            assert!(Plan::with_placed(&[0, 4096], &placed, 1, bs).is_ok());
-            assert!(Plan::with_placed(&[0, 4096], &placed, MAX_BLOCKS + 1, bs).is_err());
-            assert!(Plan::with_placed(&[0, 4096], &placed, u32::MAX, bs).is_err());
+            assert!(Plan::with_placed(&[0, 4096], &placed, 1, block_size).is_ok());
+            assert!(Plan::with_placed(&[0, 4096], &placed, MAX_BLOCKS + 1, block_size).is_err());
+            assert!(Plan::with_placed(&[0, 4096], &placed, u32::MAX, block_size).is_err());
         }
     }
 

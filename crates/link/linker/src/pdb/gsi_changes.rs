@@ -180,17 +180,18 @@ pub fn update_gsi(
         }
         lap_at = std::time::Instant::now();
     };
-    const GLOBALS: u32 = 8;
-    const RECORDS: u32 = 10;
+    // (The writer's streams' numbers.)
+    use turbonop_pdb_write::stream;
+    let [globals_stream, records_stream, publics_stream] =
+        [stream::GLOBALS, stream::RECORDS, stream::PUBLICS].map(crate::n32);
     let msf = turbonop_pdb::Msf::parse(old).map_err(|e| e.to_string())?;
-    if msf.stream_size(RECORDS) != Some(st.records_len) {
+    if msf.stream_size(records_stream) != Some(st.records_len) {
         return Err("the GSI state isn't the last PDB's".to_owned());
     }
     let base = st.records_len;
     let mut tail: Vec<u8> = Vec::new();
     // (Where each record added starts in `tail`.)
     let mut added: Vec<u32> = Vec::new();
-    const PUBLICS: u32 = 9;
     let mut record_edits: Vec<(u32, Vec<u8>)> = Vec::new();
     // What changed alone, if that is all that is needed: those moved
     // rewritten in place, those added after the last records, each put in
@@ -198,8 +199,8 @@ pub fn update_gsi(
     let mut publics = publics;
     let mut changed_stream = None;
     if let Some(PublicsChange::Delta { moved, added }) = &publics {
-        let old_records = msf.stream(RECORDS).map_err(|e| e.to_string())?;
-        let old_stream = msf.stream(PUBLICS).map_err(|e| e.to_string())?;
+        let old_records = msf.stream(records_stream).map_err(|e| e.to_string())?;
+        let old_stream = msf.stream(publics_stream).map_err(|e| e.to_string())?;
         let moved: Vec<(&[u8], u16, u32)> = moved
             .iter()
             .map(|(n, s, o)| (n.as_slice(), *s, *o))
@@ -262,13 +263,13 @@ pub fn update_gsi(
     let publics_stream = if changed_stream.is_some() {
         changed_stream
     } else if let Some((publics, hash)) = publics {
-        let old_records = msf.stream(RECORDS).map_err(|e| e.to_string())?;
+        let old_records = msf.stream(records_stream).map_err(|e| e.to_string())?;
         lap(&format!(
             "the records read ({} MB)",
             old_records.len() >> 20
         ));
         let old_publics = msf
-            .stream(PUBLICS)
+            .stream(publics_stream)
             .ok()
             .and_then(|s| gsi::publics_of(&s, &old_records));
         match old_publics {
@@ -370,7 +371,7 @@ pub fn update_gsi(
     }
     lap("the old modules' records dropped");
     // The globals' table: the last one's, the records dropped and added.
-    let stream = msf.stream(GLOBALS).map_err(|e| e.to_string())?;
+    let stream = msf.stream(globals_stream).map_err(|e| e.to_string())?;
     let mut buckets =
         gsi::read_buckets(&stream).ok_or("the last PDB's globals table isn't one this reads")?;
     drop(stream);
@@ -390,9 +391,9 @@ pub fn update_gsi(
             let rec = tail.get((o - base) as usize..)?;
             return Some(gsi::name_of(&rec[..whole(rec).min(rec.len())]).to_vec());
         }
-        let head = msf.read(RECORDS, u64::from(o), 2).ok()?;
+        let head = msf.read(records_stream, u64::from(o), 2).ok()?;
         let n = whole(&head);
-        let rec = msf.read(RECORDS, u64::from(o), n as u64).ok()?;
+        let rec = msf.read(records_stream, u64::from(o), n as u64).ok()?;
         Some(gsi::name_of(&rec).to_vec())
     };
     gsi::update_buckets(&mut buckets, &removed, &names, &name_at);

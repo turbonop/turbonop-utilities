@@ -254,3 +254,19 @@ fn placed_past_the_most_blocks_isnt_written() {
     ];
     assert!(turbonop_pdb_write::write(input(modules, Some(a)), 4096).is_err());
 }
+
+/// A PDB of more modules' streams than 16 bits number is an error, not a
+/// panic; one fewer is written.
+#[test]
+fn more_module_streams_than_a_pdb_numbers_is_an_error() {
+    // (Those before the modules' are the fixed streams.)
+    let fixed = turbonop_pdb_write::stream::FIRST_MODULE;
+    let modules = |n: usize| {
+        (0..n)
+            .map(|i| (info(i, 4), Some(StreamBytes::Bytes(vec![4, 0, 0, 0]))))
+            .collect()
+    };
+    let most = usize::from(u16::MAX) - fixed;
+    assert!(turbonop_pdb_write::write(input(modules(most + 1), None), 4096).is_err());
+    assert!(turbonop_pdb_write::write(input(modules(most), None), 4096).is_ok());
+}

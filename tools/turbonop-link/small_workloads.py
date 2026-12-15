@@ -167,7 +167,7 @@ def relink_workload(directory, studio):
     with open(os.path.join(home, "response.rsp"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     return {"name": name, "directory": home, "response": os.path.join(home, "response.rsp"),
-            # (Not /Brepro, with which no relink patches the image.)
+            # (Not /Brepro, whose patch warns.)
             "options": ["/DEBUG", "/INCREMENTAL", "/TURBONOP:incremental"],
             "image": name + ".exe", "debug": True, "stamped": True,
             "edit": {"marker": "%EDIT%",

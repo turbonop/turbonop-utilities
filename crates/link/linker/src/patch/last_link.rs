@@ -52,9 +52,6 @@ impl<'a> LastLink<'a> {
             return Err("the command line's options changed".into());
         }
         let inputs = InputsNow::of(&state, &config.inputs)?;
-        if config.repro {
-            return Err("/Brepro, whose time stamp is the whole image's hash".into());
-        }
         if state.image.is_none() || stamp_of(image) != state.image {
             return Err("the image isn't the last link's".into());
         }

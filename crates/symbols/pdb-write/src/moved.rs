@@ -41,6 +41,7 @@
 
 use std::collections::HashMap;
 
+use std::mem::offset_of;
 use turbonop_codeview::c13::{self, Lines};
 use turbonop_codeview::lines::subsection;
 use turbonop_codeview::rebuild::{
@@ -48,10 +49,17 @@ use turbonop_codeview::rebuild::{
 };
 use turbonop_codeview::symbol_refs::{self, Field};
 use turbonop_codeview::symbols::{SymbolIter, kind};
-use turbonop_pdb::dbi::{SC_V2, SC_VER60, SectionContrib, dbg_stream};
+use turbonop_coff::raw::SectionHeader;
+use turbonop_pdb::dbi::{
+    FPO_RECORD_SIZE, FRAME_DATA_RECORD_SIZE, ModInfoHeader, SC_V2, SC_VER60, SectionContrib,
+    SectionMapEntry, dbg_stream,
+};
 use turbonop_pdb::fixup::Fixup;
+use turbonop_pdb::gsi::PsiHeader;
+use turbonop_pdb::info::InfoHeader;
 use turbonop_pdb::msf::SN_NIL;
 
+use crate::gsi::public_field;
 use crate::msf::{self, NewStream, UpdateError};
 
 /// A stretch of the old image moved whole: `old_len` bytes at `old`, now
@@ -350,6 +358,33 @@ pub struct Thunks<'a> {
 /// `S_TRAMPOLINE`'s type of a branch island.
 const TRAMPOLINE_BRANCH_ISLAND: u16 = 1;
 
+/// An `S_TRAMPOLINE`'s length field: its kind and body (type, thunk's
+/// size, thunk's and target's offsets, thunk's and target's sections).
+const TRAMPOLINE_LENGTH: u16 = 2 + 2 + 2 + 4 + 4 + 2 + 2;
+
+/// A section header's length.
+const SECTION_HEADER_SIZE: usize = size_of::<SectionHeader>();
+
+/// Where a section header has its size in the image (`VirtualSize`) and
+/// its RVA.
+const SECTION_VIRTUAL_SIZE: usize = offset_of!(SectionHeader, virtual_size);
+const SECTION_RVA: usize = offset_of!(SectionHeader, virtual_address);
+
+/// A symbol record's length and kind, before its body.
+const RECORD_HEADER: usize = 4;
+
+/// Where a section contribution has its section, offset, size and CRCs.
+mod contribution {
+    use std::mem::offset_of;
+    use turbonop_pdb::dbi::SectionContrib;
+
+    pub const SECTION: usize = offset_of!(SectionContrib, section);
+    pub const OFFSET: usize = offset_of!(SectionContrib, offset);
+    pub const SIZE: usize = offset_of!(SectionContrib, size);
+    pub const CRCS: std::ops::Range<usize> =
+        offset_of!(SectionContrib, data_crc)..size_of::<SectionContrib>();
+}
+
 /// A PDB, rewritten.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rewritten {
@@ -437,8 +472,8 @@ struct Sections {
     /// The old sections' sizes.
     old_sizes: Vec<u32>,
     new: Vec<u32>,
-    /// The new headers, each 40 bytes.
-    headers: Vec<[u8; 40]>,
+    /// The new headers.
+    headers: Vec<[u8; SECTION_HEADER_SIZE]>,
 }
 
 impl Sections {
@@ -522,9 +557,9 @@ fn move_address(
     let (Some(o), Some(s)) = (u32_at(b, offset), u16_at(b, section)) else {
         return false;
     };
-    let (s2, o2) = sections.moved(map, s, o);
-    put32(b, offset, o2);
-    put16(b, section, s2);
+    let (new_section, new_offset) = sections.moved(map, s, o);
+    put32(b, offset, new_offset);
+    put16(b, section, new_section);
     true
 }
 
@@ -541,14 +576,14 @@ fn move_records(
 ) -> usize {
     let mut moved = 0;
     let mut at = 0usize;
-    while at + 4 <= records.len() {
+    while at + RECORD_HEADER <= records.len() {
         let len = usize::from(u16_at(records, at).unwrap_or(0));
         let kind = u16_at(records, at + 2).unwrap_or(0);
         let end = at + 2 + len;
         if len < 2 || end > records.len() {
             break;
         }
-        let body = at + 4;
+        let body = at + RECORD_HEADER;
         let mut fields: Vec<(u32, u32)> = Vec::new();
         let _ = symbol_refs::fields(kind, &records[body..end], |f| {
             if let Field::Address { offset, section } = f {
@@ -565,8 +600,8 @@ fn move_records(
                     && let (Some(h), Some(&old_size)) =
                         (sections.headers.get(k), sections.old_sizes.get(k))
                 {
-                    let size = u32_at(h, 8).unwrap_or(0);
-                    let rva = u32_at(h, 12).unwrap_or(0);
+                    let size = u32_at(h, SECTION_VIRTUAL_SIZE).unwrap_or(0);
+                    let rva = u32_at(h, SECTION_RVA).unwrap_or(0);
                     let cb = u32_at(records, body + 8).unwrap_or(0);
                     put32(records, body + 4, rva);
                     put32(
@@ -579,10 +614,13 @@ fn move_records(
             }
             kind::S_COFFGROUP => {
                 // cb(4) characteristics(4) off(4) seg(2)
+                const SIZE: usize = 0;
+                const OFFSET: usize = 8;
+                const SECTION: usize = 12;
                 let (Some(size), Some(offset), Some(section)) = (
-                    u32_at(records, body),
-                    u32_at(records, body + 8),
-                    u16_at(records, body + 12),
+                    u32_at(records, body + SIZE),
+                    u32_at(records, body + OFFSET),
+                    u16_at(records, body + SECTION),
                 ) else {
                     at = end;
                     continue;
@@ -592,10 +630,10 @@ fn move_records(
                     sections.new_start(section),
                 ) {
                     let (new, new_size) = map.range(rva, size);
-                    let (s2, o2) = sections.at(section, start, new);
-                    put32(records, body, new_size);
-                    put32(records, body + 8, o2);
-                    put16(records, body + 12, s2);
+                    let (new_section, new_offset) = sections.at(section, start, new);
+                    put32(records, body + SIZE, new_size);
+                    put32(records, body + OFFSET, new_offset);
+                    put16(records, body + SECTION, new_section);
                     moved += 1;
                 }
             }
@@ -610,10 +648,10 @@ fn move_records(
                         if let (Some(rva), Some(start)) =
                             (sections.old_rva(sec, value), sections.new_start(sec))
                         {
-                            let (s2, o2) =
+                            let (new_section, new_offset) =
                                 sections.at(sec, start, rva.wrapping_sub(old).wrapping_add(new));
-                            put32(records, o, o2);
-                            put16(records, s, s2);
+                            put32(records, o, new_offset);
+                            put16(records, s, new_section);
                             moved += 1;
                         }
                     } else if move_address(records, o, s, sections, map) {
@@ -636,6 +674,15 @@ struct Procedure {
     end: u32,
     rva: u32,
     len: u32,
+}
+
+/// Where a procedure's record's body has its code's length, offset and
+/// section (after `pParent`, `pEnd`, `pNext`; before them, the debug
+/// start and end and the type).
+mod procedure_field {
+    pub const LEN: usize = 12;
+    pub const OFFSET: usize = 28;
+    pub const SECTION: usize = 32;
 }
 
 fn is_procedure(kind: u16) -> bool {
@@ -703,9 +750,11 @@ fn module_stream(
     for r in SymbolIter::new(symbols, 0) {
         let end = r.offset + 4 + u32::try_from(r.data.len()).unwrap_or(0);
         if is_procedure(r.kind) && depth == 0 {
-            let (Some(len), Some(offset), Some(section)) =
-                (u32_at(r.data, 12), u32_at(r.data, 28), u16_at(r.data, 32))
-            else {
+            let (Some(len), Some(offset), Some(section)) = (
+                u32_at(r.data, procedure_field::LEN),
+                u32_at(r.data, procedure_field::OFFSET),
+                u16_at(r.data, procedure_field::SECTION),
+            ) else {
                 continue;
             };
             if let Some(rva) = sections.old_rva(section, offset) {
@@ -786,7 +835,9 @@ fn module_stream(
             let section = u16_at(symbols, section_at as usize)?;
             let rva = sections.old_rva(section, value)?;
             // (Its end too: a label after its last instruction.)
-            (p.rva <= rva && rva <= p.rva + p.len).then_some(k)
+            rva.checked_sub(p.rva)
+                .is_some_and(|d| d <= p.len)
+                .then_some(k)
         };
         // The inlinees' files, from the module's inlinee lines.
         let mut inlinee_files: HashMap<u32, u32> = HashMap::new();
@@ -890,9 +941,9 @@ fn module_stream(
                 None => map.end(rva.saturating_add(lines.code_size)),
             };
             let start = sections.new_start(lines.segment).unwrap_or(0);
-            let (s2, o2) = sections.at(lines.segment, start, moved.new);
-            new_lines.segment = s2;
-            new_lines.offset = o2;
+            let (new_section, new_offset) = sections.at(lines.segment, start, moved.new);
+            new_lines.segment = new_section;
+            new_lines.offset = new_offset;
             new_lines.code_size = new_end.saturating_sub(moved.new);
             data.clear();
             new_lines.write(&mut data);
@@ -968,7 +1019,7 @@ fn trampolines(records: &[u8], thunks: &Thunks<'_>, sections: &Sections) -> Vec<
             // sectTarget(2)
             let (thunk_section, thunk_offset) = sections.place(rva);
             let (target_section, target_offset) = sections.place(target);
-            out.extend_from_slice(&18u16.to_le_bytes());
+            out.extend_from_slice(&TRAMPOLINE_LENGTH.to_le_bytes());
             out.extend_from_slice(&kind::S_TRAMPOLINE.to_le_bytes());
             out.extend_from_slice(&TRAMPOLINE_BRANCH_ISLAND.to_le_bytes());
             out.extend_from_slice(&size.to_le_bytes());
@@ -1016,8 +1067,11 @@ fn move_contribution(
     known: &[Stretch],
     changed: &[u32],
 ) {
-    let (Some(section), Some(offset), Some(size)) = (u16_at(c, 0), u32_at(c, 4), u32_at(c, 8))
-    else {
+    let (Some(section), Some(offset), Some(size)) = (
+        u16_at(c, contribution::SECTION),
+        u32_at(c, contribution::OFFSET),
+        u32_at(c, contribution::SIZE),
+    ) else {
         return;
     };
     let (Some(rva), Some(start)) = (
@@ -1031,14 +1085,14 @@ fn move_contribution(
         _ => map.span(rva, size),
     };
     if changed.binary_search(&rva).is_ok()
-        && let Some(crcs) = c.get_mut(20..28)
+        && let Some(crcs) = c.get_mut(contribution::CRCS)
     {
         crcs.fill(0);
     }
-    let (s2, o2) = sections.at(section, start, new);
-    put16(c, 0, s2);
-    put32(c, 4, o2);
-    put32(c, 8, new_size);
+    let (new_section, new_offset) = sections.at(section, start, new);
+    put16(c, contribution::SECTION, new_section);
+    put32(c, contribution::OFFSET, new_offset);
+    put32(c, contribution::SIZE, new_size);
 }
 
 /// The DBI stream, rewritten: the age, each module's contribution and
@@ -1073,16 +1127,21 @@ fn dbi_stream(
     }
 
     // Each module: its contribution, and its stream's sizes.
+    const MODULE_HEADER: usize = size_of::<ModInfoHeader>();
+    const CONTRIBUTION: usize = offset_of!(ModInfoHeader, section_contrib);
+    const SYMBOLS_SIZE: usize = offset_of!(ModInfoHeader, sym_byte_size);
+    const C13_SIZE: usize = offset_of!(ModInfoHeader, c13_byte_size);
     let mut at = module_start;
     let mut index = 0;
-    while at + 64 <= contributions_start {
-        move_contribution(&mut out[at + 4..at + 32], sections, map, known, changed);
+    while at + MODULE_HEADER <= contributions_start {
+        let contribution = at + CONTRIBUTION..at + CONTRIBUTION + size_of::<SectionContrib>();
+        move_contribution(&mut out[contribution], sections, map, known, changed);
         if let Some(m) = modules.get(index) {
-            put32(&mut out, at + 36, m.symbols_len);
-            put32(&mut out, at + 44, m.c13_len);
+            put32(&mut out, at + SYMBOLS_SIZE, m.symbols_len);
+            put32(&mut out, at + C13_SIZE, m.c13_len);
         }
         // (Its two names, then padding to 4.)
-        let mut end = at + 64;
+        let mut end = at + MODULE_HEADER;
         for _ in 0..2 {
             let n = old[end..contributions_start]
                 .iter()
@@ -1133,7 +1192,11 @@ fn dbi_stream(
             .enumerate()
             .map(|(i, c)| {
                 let i = u32::try_from(i).unwrap_or(u32::MAX);
-                (u16_at(c, 0).unwrap_or(0), u32_at(c, 4).unwrap_or(0), i)
+                (
+                    u16_at(c, contribution::SECTION).unwrap_or(0),
+                    u32_at(c, contribution::OFFSET).unwrap_or(0),
+                    i,
+                )
             })
             .collect();
         if !order.is_sorted() {
@@ -1146,22 +1209,31 @@ fn dbi_stream(
         }
     }
 
-    // The section map: each section's length.
-    if section_map >= 4 {
+    // The section map (its two counts, then its entries): each section's
+    // length.
+    const MAP_HEADER: usize = 4;
+    const ENTRY: usize = size_of::<SectionMapEntry>();
+    const FRAME: usize = offset_of!(SectionMapEntry, frame);
+    const LENGTH: usize = offset_of!(SectionMapEntry, section_length);
+    if section_map >= MAP_HEADER {
         let count = usize::from(u16_at(old, section_map_start).unwrap_or(0));
         for i in 0..count {
-            let e = section_map_start + 4 + 20 * i;
-            if e + 20 > after_map {
+            let e = section_map_start + MAP_HEADER + ENTRY * i;
+            if e + ENTRY > after_map {
                 break;
             }
-            let frame = u16_at(old, e + 6).unwrap_or(0);
-            let length = u32_at(old, e + 16).unwrap_or(0);
+            let frame = u16_at(old, e + FRAME).unwrap_or(0);
+            let length = u32_at(old, e + LENGTH).unwrap_or(0);
             if let Some(h) = usize::from(frame)
                 .checked_sub(1)
                 .and_then(|k| sections.headers.get(k))
                 && length != u32::MAX
             {
-                put32(&mut out, e + 16, u32_at(h, 8).unwrap_or(length));
+                put32(
+                    &mut out,
+                    e + LENGTH,
+                    u32_at(h, SECTION_VIRTUAL_SIZE).unwrap_or(length),
+                );
             }
         }
     }
@@ -1195,8 +1267,11 @@ fn dbi_stream(
 
 /// Whether the (old) section contribution `c` is an old room's for thunks.
 fn is_room(c: &[u8], sections: &Sections, thunks: &Thunks<'_>) -> bool {
-    let (Some(section), Some(offset), Some(size)) = (u16_at(c, 0), u32_at(c, 4), u32_at(c, 8))
-    else {
+    let (Some(section), Some(offset), Some(size)) = (
+        u16_at(c, contribution::SECTION),
+        u32_at(c, contribution::OFFSET),
+        u32_at(c, contribution::SIZE),
+    ) else {
         return false;
     };
     sections
@@ -1231,19 +1306,24 @@ fn rooms_replaced(
     for &(rva, size) in thunks.rooms {
         let mut c = template.clone();
         let (section, offset) = sections.place(rva);
-        put16(&mut c, 0, section);
-        put32(&mut c, 4, offset);
-        put32(&mut c, 8, size);
-        if let Some(crcs) = c.get_mut(20..28) {
+        put16(&mut c, contribution::SECTION, section);
+        put32(&mut c, contribution::OFFSET, offset);
+        put32(&mut c, contribution::SIZE, size);
+        if let Some(crcs) = c.get_mut(contribution::CRCS) {
             crcs.fill(0);
         }
         out.push(c);
     }
-    out.sort_by_key(|c| (u16_at(c, 0).unwrap_or(0), u32_at(c, 4).unwrap_or(0)));
+    out.sort_by_key(|c| {
+        (
+            u16_at(c, contribution::SECTION).unwrap_or(0),
+            u32_at(c, contribution::OFFSET).unwrap_or(0),
+        )
+    });
     out.concat()
 }
 
-/// The FPO (16 bytes each) or frame data (32) records `data`, each start
+/// The FPO or frame data records `data` (each `stride` bytes), each start
 /// (its first word, an RVA) moved, sorted again by it.
 fn frames(data: &[u8], stride: usize, map: &AddressMap) -> Vec<u8> {
     let whole = data.len() / stride * stride;
@@ -1267,23 +1347,22 @@ fn frames(data: &[u8], stride: usize, map: &AddressMap) -> Vec<u8> {
 /// new addresses (`records`: the new symbol records), stably.
 fn publics_stream(old: &[u8], records: &[u8]) -> Result<Vec<u8>, RewriteError> {
     let bad = || RewriteError::Read("publics stream", truncated());
-    let hash = u32_at(old, 0).ok_or_else(bad)? as usize;
-    let map_size = u32_at(old, 4).ok_or_else(bad)? as usize;
-    if u32_at(old, 8).ok_or_else(bad)? != 0 {
+    let hash = u32_at(old, offset_of!(PsiHeader, sym_hash_size)).ok_or_else(bad)? as usize;
+    let map_size = u32_at(old, offset_of!(PsiHeader, addr_map_size)).ok_or_else(bad)? as usize;
+    if u32_at(old, offset_of!(PsiHeader, num_thunks)).ok_or_else(bad)? != 0 {
         return Err(RewriteError::Unsupported(
             "incremental linking's thunks in the publics",
         ));
     }
-    let start = 28usize.checked_add(hash).ok_or_else(bad)?;
+    let start = size_of::<PsiHeader>().checked_add(hash).ok_or_else(bad)?;
     let end = start.checked_add(map_size).ok_or_else(bad)?;
     let mut out = old.to_vec();
     let entries = out.get_mut(start..end).ok_or_else(bad)?;
     let key = |offset: u32| -> (u16, u32) {
         let o = offset as usize;
-        // S_PUB32: flags(4) off(4) seg(2), after the length and kind.
         (
-            u16_at(records, o + 12).unwrap_or(u16::MAX),
-            u32_at(records, o + 8).unwrap_or(u32::MAX),
+            u16_at(records, o + public_field::SECTION).unwrap_or(u16::MAX),
+            u32_at(records, o + public_field::OFFSET).unwrap_or(u32::MAX),
         )
     };
     let mut offsets: Vec<u32> = entries
@@ -1323,13 +1402,15 @@ fn follow_record_moves(records: &mut [u8], record_moves: &[Vec<(u32, u32)>]) {
             kind::S_PROCREF | kind::S_LPROCREF | kind::S_DATAREF | kind::S_ANNOTATIONREF
         ) {
             // sumName(4) ibSym(4) imod(2)
-            let module = u16_at(records, at + 12).and_then(|m| usize::from(m).checked_sub(1));
+            const RECORD_OFFSET: usize = RECORD_HEADER + 4;
+            const MODULE: usize = RECORD_OFFSET + 4;
+            let module = u16_at(records, at + MODULE).and_then(|m| usize::from(m).checked_sub(1));
             if let (Some(moves), Some(offset)) = (
                 module.and_then(|m| record_moves.get(m)),
-                u32_at(records, at + 8),
+                u32_at(records, at + RECORD_OFFSET),
             ) && let Ok(k) = moves.binary_search_by_key(&offset, |m| m.0)
             {
-                put32(records, at + 8, moves[k].1);
+                put32(records, at + RECORD_OFFSET, moves[k].1);
             }
         }
         at += 2 + len;
@@ -1370,20 +1451,21 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
 
     // The sections, old and new.
     let old_sections = pdb.sections().map_err(read("section headers"))?;
-    let (headers, rest) = image.section_headers.as_chunks::<40>();
+    let (headers, rest) = image.section_headers.as_chunks::<SECTION_HEADER_SIZE>();
     if !rest.is_empty() || headers.len() != old_sections.len() || headers.is_empty() {
         return Err(RewriteError::Sections);
     }
     let sections = Sections {
         old: old_sections.iter().map(|s| s.0).collect(),
         old_sizes: old_sections.iter().map(|s| s.1).collect(),
-        new: headers.iter().map(|h| u32_at(h, 12).unwrap_or(0)).collect(),
+        new: headers
+            .iter()
+            .map(|h| u32_at(h, SECTION_RVA).unwrap_or(0))
+            .collect(),
         headers: headers.to_vec(),
     };
     let map = image.map;
 
-    // The modules' streams, in parallel; then the symbol records, the
-    // publics, and the DBI.
     // The modules' streams, in parallel, beside the symbol records and the
     // publics; then the DBI.
     let modules = dbi.modules();
@@ -1470,11 +1552,12 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
         .stream(turbonop_pdb::stream::INFO)
         .map_err(read("info stream"))?
         .into_owned();
-    if info.len() < 28 {
+    if info.len() < size_of::<InfoHeader>() {
         return Err(RewriteError::Read("info stream", truncated()));
     }
-    put32(&mut info, 8, image.age);
-    info[12..28].copy_from_slice(&image.guid);
+    put32(&mut info, offset_of!(InfoHeader, age), image.age);
+    let guid = offset_of!(InfoHeader, guid);
+    info[guid..guid + image.guid.len()].copy_from_slice(&image.guid);
     let header_block = pdb
         .info()
         .named_stream("/src/headerblock")
@@ -1483,14 +1566,17 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
                 .stream(s)
                 .map_err(read("/src/headerblock"))?
                 .into_owned();
-            put32(&mut b, 16, image.age);
+            put32(&mut b, crate::streams::SOURCE_HEADER_AGE, image.age);
             Ok((s, b))
         })
         .transpose()?;
     let fixup_bytes = image.fixups.map(fixup_stream);
     let section_header_stream = dbi.debug_stream(dbg_stream::SECTION_HEADERS);
     let mut frame_streams: Vec<(u32, Vec<u8>)> = Vec::new();
-    for (slot, stride) in [(dbg_stream::FPO, 16), (dbg_stream::NEW_FPO, 32)] {
+    for (slot, stride) in [
+        (dbg_stream::FPO, FPO_RECORD_SIZE),
+        (dbg_stream::NEW_FPO, FRAME_DATA_RECORD_SIZE),
+    ] {
         if let Some(s) = dbi.debug_stream(slot) {
             let data = msf.stream(s).map_err(read("FPO or frame data"))?;
             frame_streams.push((s, frames(&data, stride, map)));
@@ -1573,4 +1659,75 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
         blocks_widened: modules_out.iter().map(|m| m.blocks_widened).sum(),
         addresses: modules_out.iter().map(|m| m.addresses).sum::<usize>() + record_addresses,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An `S_GPROC32` of code `len` bytes long at `offset` in section 1,
+    /// and its `S_END`.
+    fn procedure(offset: u32, len: u32) -> Vec<u8> {
+        // pParent pEnd pNext len dbgStart dbgEnd type off seg flags, name
+        let mut body = vec![0u8; 35];
+        put32(&mut body, procedure_field::LEN, len);
+        put32(&mut body, procedure_field::OFFSET, offset);
+        put16(&mut body, procedure_field::SECTION, 1);
+        body.extend_from_slice(b"f\0\0");
+        let mut out = u16::try_from(2 + body.len())
+            .unwrap()
+            .to_le_bytes()
+            .to_vec();
+        out.extend_from_slice(&kind::S_GPROC32.to_le_bytes());
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&[2, 0, 0x06, 0]);
+        out
+    }
+
+    /// A procedure whose code is said to run past 4 GB, beside one moved
+    /// in pieces: its addresses are told apart from the other's without
+    /// a panic.
+    #[test]
+    fn a_procedure_past_4_gb_is_no_panic() {
+        let mut data = 4u32.to_le_bytes().to_vec();
+        data.extend_from_slice(&procedure(0, 0x20));
+        data.extend_from_slice(&procedure(0x1000, u32::MAX - 0x1800));
+        let sections = Sections {
+            old: vec![0x1000],
+            old_sizes: vec![0x1000],
+            new: vec![0x1000],
+            headers: vec![[0; SECTION_HEADER_SIZE]],
+        };
+        let map = AddressMap::new(vec![Stretch {
+            old: 0x1000,
+            new: 0x1000,
+            old_len: u32::MAX - 0x1000,
+            new_len: u32::MAX - 0x1000,
+        }])
+        .unwrap();
+        let pieces = vec![
+            Piece {
+                old_start: 0,
+                new_start: 0,
+                len: 0x10,
+            },
+            Piece {
+                old_start: 0x10,
+                new_start: 0x20,
+                len: 0x10,
+            },
+        ];
+        let functions = [(0x1000, CodeMap::new(0x20, 0x30, pieces).unwrap())];
+        let out = module_stream(
+            0,
+            &data,
+            (data.len(), 0, 0),
+            &sections,
+            &map,
+            &functions,
+            None,
+        )
+        .expect("rewritten");
+        assert_eq!(out.functions_rebuilt, 1);
+    }
 }

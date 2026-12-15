@@ -6,6 +6,7 @@
 
 use crate::dbi::ModuleId;
 use crate::merge::{MergedIndex, SourceIndex};
+use turbonop_codeview::c13::CV_SIGNATURE_C13;
 use turbonop_codeview::symbol_refs;
 use turbonop_codeview::symbols::kind::*;
 use turbonop_codeview::type_refs::Ref;
@@ -55,9 +56,34 @@ pub fn fitting(body: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     cut.into()
 }
 
+/// The stream's signature's length, before its first record.
+const SIGNATURE_LEN: usize = size_of::<u32>();
+
+/// A symbol record's length and kind, before its body.
+const RECORD_HEADER: usize = 4;
+
+/// Where a scope's record (from its length) has the scope's parent's
+/// offset (`pParent`), its end's (`pEnd`), and, for some, the next
+/// scope's (`pNext`): each 4 bytes.
+const SCOPE_PARENT: usize = 4;
+const SCOPE_END: usize = 8;
+const SCOPE_NEXT: usize = 12;
+
+/// Where an `S_FILESTATIC` (from its length) has its module file name
+/// (an offset in the object's string table): after its type.
+const FILE_STATIC_NAME: usize = 8;
+
+/// Where a procedure's record (from its length) has its type, or an
+/// `S_*PROC32_ID`'s its id.
+const PROCEDURE_TYPE: usize = 28;
+
 /// An open scope's place ([`ModuleStream::scopes`]) when its record has no
 /// field for the scope's end.
 const NO_PLACE: u32 = u32::MAX;
+
+/// The module stream's global references list after the C13 subsections:
+/// its size, 0 (none).
+const NO_GLOBAL_REFS: [u8; 4] = [0; 4];
 
 /// Kinds `symbol_refs` gives no layout for, but known to hold no type or id
 /// index: where a parameter is known on entry to its function (the
@@ -94,7 +120,7 @@ fn put32(b: &mut [u8], o: usize, v: u32) {
 impl ModuleStream {
     /// The offset (in the stream) the next record will have.
     fn next(&self) -> u32 {
-        u32::try_from(self.symbols.len().max(4)).expect("a module under 4 GB")
+        u32::try_from(self.symbols.len().max(SIGNATURE_LEN)).expect("a module under 4 GB")
     }
 
     /// Room for `symbols` more bytes of symbol records and `c13` of C13
@@ -107,7 +133,8 @@ impl ModuleStream {
     /// The symbols, the signature first.
     fn started(&mut self) -> &mut Vec<u8> {
         if self.symbols.is_empty() {
-            self.symbols.extend_from_slice(&4u32.to_le_bytes());
+            self.symbols
+                .extend_from_slice(&CV_SIGNATURE_C13.to_le_bytes());
         }
         &mut self.symbols
     }
@@ -116,9 +143,10 @@ impl ModuleStream {
     /// object's string table) by `f` (to the PDB's `/names`).
     pub fn remap_file_statics(&mut self, f: &mut dyn FnMut(u32) -> u32) {
         // S_FILESTATIC: type, the file name's offset, flags, name. (Each
-        // one's offset kept as it was added: at least 12 bytes there.)
+        // one's offset kept as it was added: the name's offset there.)
         for &at in &self.file_statics {
-            let field = &mut self.symbols[at as usize + 8..at as usize + 12];
+            let at = at as usize + FILE_STATIC_NAME;
+            let field = &mut self.symbols[at..at + 4];
             let old = u32::from_le_bytes([field[0], field[1], field[2], field[3]]);
             field.copy_from_slice(&f(old).to_le_bytes());
         }
@@ -158,7 +186,7 @@ impl ModuleStream {
         self.started().reserve(data.len());
         // (Each record copied to the stream's end and changed there: those
         // that go to the globals alone taken back off.)
-        while at + 4 <= data.len() {
+        while at + RECORD_HEADER <= data.len() {
             let len = usize::from(u16_at(data, at));
             let end = at + 2 + len;
             if len < 2 || end > data.len() {
@@ -178,14 +206,14 @@ impl ModuleStream {
             // Renumbered.
             refs.clear();
             // (A kind whose layout isn't known is kept as it was.)
-            if symbol_refs::refs(kind, &self.symbols[start + 4..], &mut refs).is_err()
+            if symbol_refs::refs(kind, &self.symbols[start + RECORD_HEADER..], &mut refs).is_err()
                 && !WITHOUT_INDICES.contains(&kind)
                 && !self.unknown_kinds.contains(&kind)
             {
                 self.unknown_kinds.push(kind);
             }
             for r in &refs {
-                let o = start + 4 + r.offset as usize;
+                let o = start + RECORD_HEADER + r.offset as usize;
                 let s = &self.symbols;
                 let ti = u32::from_le_bytes([s[o], s[o + 1], s[o + 2], s[o + 3]]);
                 put32(&mut self.symbols, o, map(SourceIndex::new(ti), r.id).raw());
@@ -207,13 +235,12 @@ impl ModuleStream {
             // them (DIA reads only those).
             let kind = match kind {
                 S_GPROC32_ID | S_LPROC32_ID | S_LPROC32_DPC_ID
-                    if self.symbols.len() - start >= 32 =>
+                    if self.symbols.len() - start >= PROCEDURE_TYPE + 4 =>
                 {
-                    let id = u32::from_le_bytes(
-                        self.symbols[start + 28..start + 32].try_into().expect("4"),
-                    );
+                    let at = start + PROCEDURE_TYPE;
+                    let id = u32::from_le_bytes(self.symbols[at..at + 4].try_into().expect("4"));
                     let ty = func_type(MergedIndex::new(id));
-                    put32(&mut self.symbols, start + 28, ty.raw());
+                    put32(&mut self.symbols, at, ty.raw());
                     let k = match kind {
                         S_GPROC32_ID => S_GPROC32,
                         S_LPROC32_ID => S_LPROC32,
@@ -255,20 +282,20 @@ impl ModuleStream {
                 }
                 _ => {}
             }
-            if opens_scope(kind) && n < 12 {
+            if opens_scope(kind) && n < SCOPE_END + 4 {
                 // (Too short to say where its scope ends.)
                 self.scopes.push(NO_PLACE);
             } else if opens_scope(kind) {
                 put32(
                     &mut self.symbols,
-                    start + 4,
+                    start + SCOPE_PARENT,
                     (self.scopes.last().copied())
                         .filter(|&open| open != NO_PLACE)
                         .unwrap_or(0),
                 );
-                put32(&mut self.symbols, start + 8, 0);
-                if has_next(kind) && n >= 16 {
-                    put32(&mut self.symbols, start + 12, 0);
+                put32(&mut self.symbols, start + SCOPE_END, 0);
+                if has_next(kind) && n >= SCOPE_NEXT + 4 {
+                    put32(&mut self.symbols, start + SCOPE_NEXT, 0);
                 }
                 if depth == 0
                     && matches!(
@@ -287,11 +314,11 @@ impl ModuleStream {
             } else if closes_scope(kind) {
                 match self.scopes.pop() {
                     Some(NO_PLACE) => {}
-                    Some(open) => put32(&mut self.symbols, open as usize + 8, offset),
+                    Some(open) => put32(&mut self.symbols, open as usize + SCOPE_END, offset),
                     None => self.malformed = true,
                 }
             }
-            if kind == S_FILESTATIC && n >= 12 {
+            if kind == S_FILESTATIC && n >= FILE_STATIC_NAME + 4 {
                 self.file_statics.push(offset);
             }
         }
@@ -334,9 +361,9 @@ impl ModuleStream {
     /// for a record (its name, last in it) is cut short.
     pub fn add_record(&mut self, kind: u16, body: &[u8]) {
         let body = &*fitting(body);
-        let n = (4 + body.len()).next_multiple_of(4);
+        let n = (RECORD_HEADER + body.len()).next_multiple_of(4);
         let l = u16::try_from(n - 2).expect("small");
-        if kind == S_FILESTATIC && n >= 12 {
+        if kind == S_FILESTATIC && n >= FILE_STATIC_NAME + 4 {
             self.file_statics.push(self.next());
         }
         self.started().extend_from_slice(&l.to_le_bytes());
@@ -349,7 +376,7 @@ impl ModuleStream {
 
     /// Whether the module has nothing for a stream.
     pub fn is_empty(&self) -> bool {
-        self.symbols.len() <= 4 && self.c13.is_empty()
+        self.symbols.len() <= SIGNATURE_LEN && self.c13.is_empty()
     }
 
     /// Gives back the room the symbols and globals were made with but
@@ -362,7 +389,7 @@ impl ModuleStream {
     /// would stay (on chrome.dll, 1.3 GB of the symbols' 3.6 and 0.45 GB
     /// of the globals' 1.1).
     pub fn compact(&mut self, more: usize) {
-        let want = self.symbols.len() + self.c13.len() + more + 4;
+        let want = self.symbols.len() + self.c13.len() + more + NO_GLOBAL_REFS.len();
         // (Copied only if it gives back more than an eighth.)
         if self.symbols.capacity() > want + want / 8 {
             let mut s = Vec::with_capacity(want);
@@ -386,7 +413,8 @@ impl ModuleStream {
     /// room [`ModuleStream::reserve`]d was short. Its record fields' room
     /// given back.
     pub fn sized(mut self, more: usize) -> ModuleStream {
-        self.symbols.reserve(self.c13.len() + more + 4);
+        self.symbols
+            .reserve(self.c13.len() + more + NO_GLOBAL_REFS.len());
         self.refs = Vec::new();
         self
     }
@@ -405,8 +433,7 @@ impl ModuleStream {
     /// together: the signature and the symbols, the C13 subsections, the
     /// empty global references list.
     pub fn pieces(&self) -> [&[u8]; 3] {
-        const SIGNATURE: [u8; 4] = 4u32.to_le_bytes();
-        const NO_GLOBAL_REFS: [u8; 4] = [0; 4];
+        const SIGNATURE: [u8; 4] = CV_SIGNATURE_C13.to_le_bytes();
         let symbols: &[u8] = if self.symbols.is_empty() {
             &SIGNATURE
         } else {
@@ -425,9 +452,9 @@ impl ModuleStream {
     pub fn finish(mut self) -> Vec<u8> {
         let c13 = std::mem::take(&mut self.c13);
         let mut out = std::mem::take(self.started());
-        out.reserve_exact(c13.len() + 4);
+        out.reserve_exact(c13.len() + NO_GLOBAL_REFS.len());
         out.extend_from_slice(&c13);
-        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&NO_GLOBAL_REFS);
         out
     }
 }
@@ -443,10 +470,10 @@ fn st_to_sz(kind: u16, rec: &[u8]) -> Option<Vec<u8>> {
         S_COMPILE2_ST => (18, S_COMPILE2),
         _ => return None,
     };
-    let body = rec.get(4..)?;
+    let body = rec.get(RECORD_HEADER..)?;
     let n = usize::from(*body.get(fixed)?);
     let name = body.get(fixed + 1..fixed + 1 + n)?;
-    let mut out = Vec::with_capacity(4 + fixed + n + 1);
+    let mut out = Vec::with_capacity(RECORD_HEADER + fixed + n + 1);
     out.extend_from_slice(&[0, 0]);
     out.extend_from_slice(&now.to_le_bytes());
     out.extend_from_slice(&body[..fixed]);
@@ -460,7 +487,7 @@ fn st_to_sz(kind: u16, rec: &[u8]) -> Option<Vec<u8>> {
 /// `S_PROCREF` (or `S_LPROCREF`) for a procedure record `rec` at `offset`
 /// in module `module`'s stream, added to `out`.
 fn procref(rec: &[u8], kind: u16, offset: u32, module: ModuleId, out: &mut Vec<u8>) {
-    let body = &rec[4..];
+    let body = &rec[RECORD_HEADER..];
     let r = turbonop_codeview::SymbolRecord {
         offset: 0,
         kind,
@@ -473,10 +500,11 @@ fn procref(rec: &[u8], kind: u16, offset: u32, module: ModuleId, out: &mut Vec<u
         S_LPROCREF
     };
     let start = out.len();
-    let n = (4 + 4 + 4 + 2 + name.len() + 1).next_multiple_of(4);
+    // (Its name's checksum, the procedure's offset, its module, its name.)
+    let n = (RECORD_HEADER + 4 + 4 + 2 + name.len() + 1).next_multiple_of(4);
     out.extend_from_slice(&u16::try_from(n - 2).expect("small").to_le_bytes());
     out.extend_from_slice(&refkind.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes()); // SUC of the name
+    out.extend_from_slice(&0u32.to_le_bytes());
     out.extend_from_slice(&offset.to_le_bytes());
     out.extend_from_slice(&module.number().to_le_bytes());
     out.extend_from_slice(name);
@@ -493,8 +521,8 @@ mod tests {
         let mut module = ModuleStream::default();
         let mut body = vec![b'n'; 70_000];
         body.push(0);
-        module.add_record(0x1101, &body);
-        module.add_record(0x1101, b"after\0");
+        module.add_record(S_OBJNAME, &body);
+        module.add_record(S_OBJNAME, b"after\0");
         let length = usize::from(u16_at(&module.symbols, 4));
         assert_eq!(length + 2, 0x1_0000);
         assert_eq!(module.symbols[4 + length + 1], 0);
@@ -510,8 +538,11 @@ mod tests {
     /// index are; a kind nothing is known of is noted.
     #[test]
     fn a_parameters_value_on_entry_is_no_unknown_kind() {
-        let value = record(0x117F, &77u32.to_le_bytes());
-        let global = record(0x1180, &[0x98, 0x85, 0, 0, 2, 0, 0, 0]);
+        let value = record(S_DEFRANGE_CONSTVAL_ON_ENTRY, &77u32.to_le_bytes());
+        let global = record(
+            S_DEFRANGE_GLOBALSYM_ON_ENTRY,
+            &[0x98, 0x85, 0, 0, 2, 0, 0, 0],
+        );
         let unknown = record(0x1200, &[0; 4]);
         let mut module = ModuleStream::default();
         let symbols = [&value[..], &global, &unknown].concat();

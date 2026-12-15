@@ -30,9 +30,10 @@ pub mod msf;
 pub mod names;
 pub mod tpi;
 
-use std::sync::OnceLock as OnceCell;
+use std::sync::OnceLock;
 
 use turbonop_codeview::symbols::SymbolRecord;
+use turbonop_coff::raw::SectionHeader;
 use turbonop_core::{Error, ErrorKind, Result};
 
 pub use dbi::{DbiStream, Module};
@@ -43,12 +44,23 @@ pub use msf::{Msf, StreamData};
 pub use names::StringTable;
 pub use tpi::{LazyTypeStream, TypeStream};
 
+/// The high half of the versions the DBI stream's substreams and the symbol
+/// hashes' headers give, set apart from older versions' (which are dates
+/// alone): the version is this plus a date.
+pub(crate) const VERSION_TAG: u32 = 0xEFFE_0000;
+
 /// Fixed stream indexes.
 pub mod stream {
+    /// The stream directory as it was before the last write (unused when
+    /// read).
     pub const OLD_DIRECTORY: u32 = 0;
+    /// The PDB info stream ([`crate::info`]).
     pub const INFO: u32 = 1;
+    /// The type stream ([`crate::tpi`]).
     pub const TPI: u32 = 2;
+    /// The debug info stream ([`crate::dbi`]).
     pub const DBI: u32 = 3;
+    /// The id stream ([`crate::tpi`]).
     pub const IPI: u32 = 4;
 }
 
@@ -57,15 +69,17 @@ pub struct Pdb<'data> {
     msf: Msf<'data>,
     info: StreamData<'data>,
     dbi_data: StreamData<'data>,
-    names_data: OnceCell<StreamData<'data>>,
-    records_data: OnceCell<StreamData<'data>>,
-    publics_data: OnceCell<StreamData<'data>>,
-    globals_data: OnceCell<StreamData<'data>>,
-    tpi: OnceCell<TypeStream<'data>>,
-    ipi: OnceCell<TypeStream<'data>>,
+    names_data: OnceLock<StreamData<'data>>,
+    records_data: OnceLock<StreamData<'data>>,
+    publics_data: OnceLock<StreamData<'data>>,
+    globals_data: OnceLock<StreamData<'data>>,
+    tpi: OnceLock<TypeStream<'data>>,
+    ipi: OnceLock<TypeStream<'data>>,
 }
 
 impl<'data> Pdb<'data> {
+    /// The PDB whose (mapped) bytes are `data`: its MSF and info stream
+    /// read, the rest as it is asked for.
     pub fn parse(data: &'data [u8]) -> Result<Self> {
         Self::of(Msf::parse(data)?)
     }
@@ -73,7 +87,7 @@ impl<'data> Pdb<'data> {
     /// The PDB a source reads (by range: a file not mapped), its streams
     /// read as they are asked for.
     pub fn parse_source(source: &'data dyn turbonop_core::Source) -> Result<Self> {
-        let mut head = [0u8; 64];
+        let mut head = [0u8; SIGNATURE_BYTES];
         let n = (source.len() as usize).min(head.len());
         if !source.fill(0, &mut head[..n]) {
             return Err(Error::new(ErrorKind::Truncated, 0, "PDB"));
@@ -82,6 +96,7 @@ impl<'data> Pdb<'data> {
         Self::of(Msf::parse_source(source)?)
     }
 
+    /// The PDB of `msf`.
     fn of(msf: Msf<'data>) -> Result<Self> {
         let info = msf.stream(stream::INFO)?;
         InfoStream::parse(&info)?;
@@ -90,28 +105,32 @@ impl<'data> Pdb<'data> {
             msf,
             info,
             dbi_data,
-            names_data: OnceCell::new(),
-            records_data: OnceCell::new(),
-            publics_data: OnceCell::new(),
-            globals_data: OnceCell::new(),
-            tpi: OnceCell::new(),
-            ipi: OnceCell::new(),
+            names_data: OnceLock::new(),
+            records_data: OnceLock::new(),
+            publics_data: OnceLock::new(),
+            globals_data: OnceLock::new(),
+            tpi: OnceLock::new(),
+            ipi: OnceLock::new(),
         })
     }
 
+    /// The MSF container.
     pub fn msf(&self) -> &Msf<'data> {
         &self.msf
     }
 
+    /// The info stream (read once when parsed: this never fails).
     pub fn info(&self) -> InfoStream<'_> {
         InfoStream::parse(&self.info).expect("validated in parse")
     }
 
+    /// The DBI stream: modules, section contributions, other streams.
     pub fn dbi(&self) -> Result<DbiStream<'_>> {
         DbiStream::parse(&self.dbi_data)
     }
 
-    fn cached<'a>(&'a self, cell: &'a OnceCell<StreamData<'data>>, index: Option<u32>) -> &'a [u8] {
+    /// Stream `index` (empty if none, or unreadable), read into `cell` once.
+    fn cached<'a>(&'a self, cell: &'a OnceLock<StreamData<'data>>, index: Option<u32>) -> &'a [u8] {
         cell.get_or_init(|| {
             index
                 .and_then(|i| self.msf.stream_or_empty(i).ok())
@@ -167,16 +186,19 @@ impl<'data> Pdb<'data> {
             .collect()
     }
 
+    /// The public symbols' hash and address map (the PSI).
     pub fn publics(&self) -> Result<PublicsStream<'_>> {
         let index = self.dbi().ok().map(|d| d.publics_stream());
         PublicsStream::parse(self.cached(&self.publics_data, index))
     }
 
+    /// The global symbols' hash (the GSI).
     pub fn globals(&self) -> Result<SymbolHash<'_>> {
         let index = self.dbi().ok().map(|d| d.globals_stream());
         SymbolHash::parse(self.cached(&self.globals_data, index))
     }
 
+    /// Type stream `index` (the TPI or IPI): its header, records and hash stream.
     fn type_stream(&self, index: u32) -> Result<TypeStream<'data>> {
         // The header read first, then the records alone gathered (not the
         // whole stream, then moved down over its header).
@@ -303,16 +325,11 @@ impl<'data> Pdb<'data> {
             return Ok(Vec::new());
         };
         let data = self.msf.stream(index)?;
-        Ok(data
-            .as_chunks::<40>()
-            .0
+        let count = data.len() / size_of::<SectionHeader>();
+        let headers: &[SectionHeader] = turbonop_core::read_slice_at(&data, 0, count as u64)?;
+        Ok(headers
             .iter()
-            .map(|h| {
-                let mut name = [0u8; 8];
-                name.copy_from_slice(&h[..8]);
-                let word = |o: usize| u32::from_le_bytes([h[o], h[o + 1], h[o + 2], h[o + 3]]);
-                (word(12), word(8), name)
-            })
+            .map(|h| (h.virtual_address.get(), h.virtual_size.get(), h.name))
             .collect())
     }
 
@@ -377,11 +394,18 @@ pub struct SourceLine {
     pub offset: u32,
 }
 
+/// Enough of a file's start to hold either signature [`check`] looks for.
+const SIGNATURE_BYTES: usize = if msf::MAGIC.len() > msf::OLD_MAGIC.len() {
+    msf::MAGIC.len()
+} else {
+    msf::OLD_MAGIC.len()
+};
+
 /// Returns an error if `data` does not look like a PDB.
 pub fn check(data: &[u8]) -> Result<()> {
     if data.starts_with(msf::MAGIC) {
         Ok(())
-    } else if data.starts_with(b"Microsoft C/C++ program database 2.00") {
+    } else if data.starts_with(msf::OLD_MAGIC) {
         Err(Error::new(
             ErrorKind::Unsupported,
             0,

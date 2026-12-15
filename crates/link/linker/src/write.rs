@@ -430,6 +430,11 @@ pub fn timestamp(c: &Config) -> u32 {
     if c.repro {
         return 0;
     }
+    time_now()
+}
+
+/// The time now, as an image's time stamp has it.
+pub fn time_now() -> u32 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u32::try_from(d.as_secs()).unwrap_or(u32::MAX))

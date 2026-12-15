@@ -136,9 +136,16 @@ impl ImageWriter {
         Ok(())
     }
 
-    /// Sets its time stamps to `stamp` (the file header's and each debug
-    /// directory entry's), and its CodeView record's PDB's GUID and age.
-    pub fn identify(&mut self, stamp: u32, guid: &[u8; 16], age: u32) -> Result<(), Failed> {
+    /// Sets its time stamps to `stamp` (the file header's, and each debug
+    /// directory entry's if `entries_too`), and its CodeView record's PDB's
+    /// GUID and age.
+    pub fn identify(
+        &mut self,
+        stamp: u32,
+        entries_too: bool,
+        guid: &[u8; 16],
+        age: u32,
+    ) -> Result<(), Failed> {
         let (head, headers) = self.0.headers()?;
         self.write(headers.time_stamp() as u64, &stamp.to_le_bytes())?;
         let number = |at: usize| u32_at(&head, at).unwrap_or(0);
@@ -148,15 +155,17 @@ impl ImageWriter {
             return Ok(());
         };
         let mut entries = debug_entries_of(&self.0.read(at, size as usize)?).to_vec();
-        for entry in &mut entries {
-            entry.time_date_stamp = stamp.into();
+        if entries_too {
+            for entry in &mut entries {
+                entry.time_date_stamp = stamp.into();
+            }
+            let bytes: Vec<u8> = entries
+                .iter()
+                .flat_map(turbonop_core::as_bytes)
+                .copied()
+                .collect();
+            self.write(at, &bytes)?;
         }
-        let bytes: Vec<u8> = entries
-            .iter()
-            .flat_map(turbonop_core::as_bytes)
-            .copied()
-            .collect();
-        self.write(at, &bytes)?;
         let mut entries = entries.iter();
         if let Some(codeview) = entries.rfind(|e| e.kind.get() == debug_type::CODEVIEW) {
             // ("RSDS", the GUID, the age.)

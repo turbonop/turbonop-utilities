@@ -1,11 +1,13 @@
 //! An existing file turned into another in place.
 
 use super::parts::{
-    Allocator, NIL, SUPERBLOCK_LEN, Superblock, block_count, block_map, copy_block, directory,
-    directory_blocks, fill_blocks, first_mapped, is_free_map, stream_len,
+    ALL_FREE, Allocator, BLOCKS_PER_MAP_BYTE, FIRST_FREE_MAP, SECOND_FREE_MAP, SUPERBLOCK,
+    SUPERBLOCK_LEN, Superblock, block_count, block_map, copy_block, directory, directory_blocks,
+    fill_blocks, first_mapped, is_free_map, stream_len,
 };
 use super::{Layout, Pieces, TooLarge, starts};
 use std::borrow::Cow;
+use turbonop_pdb::msf::NIL_STREAM_SIZE;
 
 /// A stream of the file an update makes ([`Update::new`]): one of the old
 /// file's, as it is or appended to, or new bytes.
@@ -327,13 +329,13 @@ impl<'a> Update<'a> {
     /// before last), so it is best empty (`Fresh(vec![])`) or `Keep(0)`.
     pub fn new(old: &'a [u8], streams: &[NewStream<'a>]) -> Result<Update<'a>, UpdateError> {
         let file = OldFile::read(old)?;
-        let (bs, old_end, free_map) = (file.block_size, file.end, file.other_free_map);
+        let (block_size, old_end, free_map) = (file.block_size, file.end, file.other_free_map);
         let mut new = Streams {
             old: &file,
             alloc: Allocator {
                 reuse: file.free.clone().into_iter(),
                 next: old_end,
-                block_size: bs,
+                block_size,
             },
             named: Named::none_of(file.blocks.len()),
             sizes: Vec::with_capacity(streams.len()),
@@ -353,16 +355,16 @@ impl<'a> Update<'a> {
             ..
         } = new;
         let directory = directory(&sizes, &blocks)?;
-        let dir_blocks = alloc.many(directory_blocks(&directory, bs)?);
+        let dir_blocks = alloc.many(directory_blocks(&directory, block_size)?);
         let map_block = alloc.one();
-        let num_blocks = block_count(u64::from(alloc.next), bs)?;
+        let num_blocks = block_count(u64::from(alloc.next), block_size)?;
 
         // What each new block holds: the free block maps' blocks among
         // them, then the streams', the directory's and its block map.
         let mut new_blocks: Vec<NewBlock> = (old_end..num_blocks)
             .map(|k| {
-                if k % bs == free_map {
-                    NewBlock::FreeMap(first_mapped(k, bs))
+                if k % block_size == free_map {
+                    NewBlock::FreeMap(first_mapped(k, block_size))
                 } else {
                     NewBlock::OtherFreeMap
                 }
@@ -380,7 +382,7 @@ impl<'a> Update<'a> {
             put(b, NewBlock::Stream(s, at));
         }
         for (i, &b) in dir_blocks.iter().enumerate() {
-            put(b, NewBlock::Directory(i * bs as usize));
+            put(b, NewBlock::Directory(i * block_size as usize));
         }
         put(map_block, NewBlock::DirectoryMap);
         reused.sort_unstable_by_key(|&(b, _)| b);
@@ -390,7 +392,7 @@ impl<'a> Update<'a> {
         // them (it holds the directory before last: space to reuse), and
         // DIA opens only a file whose map is exactly that.
         let live = blocks.iter().skip(1).flatten().chain(&dir_blocks);
-        let free = free_blocks(num_blocks, bs, live.copied().chain([map_block]));
+        let free = free_blocks(num_blocks, block_size, live.copied().chain([map_block]));
         let map = block_map(&dir_blocks);
         let starts = segments.iter().map(|s| starts(s, Segment::len)).collect();
         let lens = segments
@@ -400,7 +402,7 @@ impl<'a> Update<'a> {
         blocks.push(dir_blocks);
         Ok(Update {
             old,
-            block_size: bs,
+            block_size,
             old_end,
             num_blocks,
             free_map,
@@ -414,10 +416,7 @@ impl<'a> Update<'a> {
             map,
             map_block,
             free,
-            layout: Layout {
-                block_size: bs,
-                blocks,
-            },
+            layout: Layout { block_size, blocks },
         })
     }
 
@@ -456,14 +455,14 @@ impl<'a> Update<'a> {
     /// For the update to be crash safe, everything before the superblock
     /// must be on disk before it is written (a flush between them).
     pub fn writes(&self) -> Vec<Write> {
-        let bs = self.block_size as usize;
+        let block_size = self.block_size as usize;
         let mut writes = Vec::new();
         let mut k = self.free_map;
         while k < self.old_end {
-            let mut bytes = vec![0u8; bs];
+            let mut bytes = vec![0u8; block_size];
             self.fill_free_map(first_mapped(k, self.block_size), &mut bytes);
             writes.push(Write {
-                offset: u64::from(k) * bs as u64,
+                offset: u64::from(k) * block_size as u64,
                 bytes,
             });
             k += self.block_size;
@@ -479,23 +478,23 @@ impl<'a> Update<'a> {
             }
         }
         let filled: Vec<Write> = turbonop_par::map_balanced(&runs, 1, |run| {
-            let mut bytes = vec![0u8; run.len() * bs];
-            for ((_, what), block) in run.iter().zip(bytes.chunks_mut(bs)) {
+            let mut bytes = vec![0u8; run.len() * block_size];
+            for ((_, what), block) in run.iter().zip(bytes.chunks_mut(block_size)) {
                 self.fill_block(what, block);
             }
             Write {
-                offset: u64::from(run[0].0) * bs as u64,
+                offset: u64::from(run[0].0) * block_size as u64,
                 bytes,
             }
         });
         writes.extend(filled);
         if self.num_blocks > self.old_end {
-            let mut bytes = vec![0u8; (self.num_blocks - self.old_end) as usize * bs];
-            fill_blocks(&mut bytes, bs, |i, block| {
+            let mut bytes = vec![0u8; (self.num_blocks - self.old_end) as usize * block_size];
+            fill_blocks(&mut bytes, block_size, |i, block| {
                 self.fill_block(&self.new_blocks[i], block);
             });
             writes.push(Write {
-                offset: u64::from(self.old_end) * bs as u64,
+                offset: u64::from(self.old_end) * block_size as u64,
                 bytes,
             });
         }
@@ -509,10 +508,10 @@ impl<'a> Update<'a> {
     /// Writes the new free block map's bytes from block `first`'s bit into
     /// `dst` (all free past the file).
     fn fill_free_map(&self, first: u32, dst: &mut [u8]) {
-        let free = self.free.get((first / 8) as usize..).unwrap_or_default();
+        let free = (self.free.get((first / BLOCKS_PER_MAP_BYTE) as usize..)).unwrap_or_default();
         let have = free.len().min(dst.len());
         dst[..have].copy_from_slice(&free[..have]);
-        dst[have..].fill(0xFF);
+        dst[have..].fill(ALL_FREE);
     }
 
     /// Writes a block that holds `what` into `dst`.
@@ -523,7 +522,7 @@ impl<'a> Update<'a> {
                 dst.len()
             }
             NewBlock::OtherFreeMap => {
-                dst.fill(0xFF);
+                dst.fill(ALL_FREE);
                 dst.len()
             }
             NewBlock::Stream(s, at) => {
@@ -568,12 +567,12 @@ impl<'a> Update<'a> {
 
     /// Copies old stream `stream`'s bytes from `at` into `dst`.
     fn copy_old(&self, stream: u32, mut at: usize, dst: &mut [u8]) {
-        let bs = self.block_size as usize;
+        let block_size = self.block_size as usize;
         let blocks = &self.old_blocks[stream as usize];
         let mut done = 0;
         while done < dst.len() {
-            let take = (bs - at % bs).min(dst.len() - done);
-            let from = blocks[at / bs] as usize * bs + at % bs;
+            let take = (block_size - at % block_size).min(dst.len() - done);
+            let from = blocks[at / block_size] as usize * block_size + at % block_size;
             dst[done..done + take].copy_from_slice(&self.old[from..from + take]);
             done += take;
             at += take;
@@ -585,7 +584,7 @@ impl<'a> Update<'a> {
 struct OldFile<'a> {
     bytes: &'a [u8],
     block_size: u32,
-    /// Its streams' sizes ([`NIL`]: nil) and blocks (none where nil).
+    /// Its streams' sizes ([`NIL_STREAM_SIZE`]: nil) and blocks (none where nil).
     sizes: Vec<u32>,
     blocks: Vec<Vec<u32>>,
     /// The first block past every one it has or uses.
@@ -602,12 +601,13 @@ impl<'a> OldFile<'a> {
         use turbonop_core::{U32Le, read_at, read_slice_at};
         let msf = turbonop_pdb::msf::Msf::parse(old).map_err(UpdateError::Old)?;
         let sb: &turbonop_pdb::msf::SuperBlock = read_at(old, 0).map_err(UpdateError::Old)?;
-        let bs = msf.block_size();
+        let block_size = msf.block_size();
         let old_map = sb.free_block_map_block.get();
-        if old_map != 1 && old_map != 2 {
-            return Err(UpdateError::BadFreeBlockMap(old_map));
-        }
-        let free_map = 3 - old_map;
+        let free_map = match old_map {
+            FIRST_FREE_MAP => SECOND_FREE_MAP,
+            SECOND_FREE_MAP => FIRST_FREE_MAP,
+            _ => return Err(UpdateError::BadFreeBlockMap(old_map)),
+        };
         let stream_count =
             u32::try_from(msf.stream_count()).map_err(|_| TooLarge("too many streams".into()))?;
         let old_blocks: Vec<Vec<u32>> = (0..stream_count)
@@ -618,12 +618,12 @@ impl<'a> OldFile<'a> {
             })
             .collect();
         // The old directory's blocks, listed in its block map.
-        let dir_count = sb.num_directory_bytes.get().div_ceil(bs);
+        let dir_count = sb.num_directory_bytes.get().div_ceil(block_size);
         let old_map_block = sb.block_map_addr.get();
         let list = msf
             .file_bytes(
-                u64::from(old_map_block) * u64::from(bs),
-                u64::from(dir_count) * 4,
+                u64::from(old_map_block) * u64::from(block_size),
+                u64::from(dir_count) * size_of::<U32Le>() as u64,
             )
             .map_err(UpdateError::Old)?;
         let dir_blocks: Vec<u32> = read_slice_at::<U32Le>(&list, 0, u64::from(dir_count))
@@ -634,7 +634,7 @@ impl<'a> OldFile<'a> {
         // New blocks start past every block the old file has: every one it
         // uses is among them, or it is damaged (its directory's and block
         // map's are: they were read).
-        let old_end = block_count(old.len().div_ceil(bs as usize) as u64, bs)?;
+        let old_end = block_count(old.len().div_ceil(block_size as usize) as u64, block_size)?;
         if sb.num_blocks.get() > old_end {
             return Err(UpdateError::Old(turbonop_core::Error::new(
                 turbonop_core::ErrorKind::Truncated,
@@ -650,7 +650,7 @@ impl<'a> OldFile<'a> {
         let in_use = old_blocks.iter().flatten().chain(&dir_blocks);
         if let Some(&b) = in_use
             .chain([&old_map_block])
-            .find(|&&b| b % bs == free_map)
+            .find(|&&b| b % block_size == free_map)
         {
             return Err(UpdateError::FreeBlockMapInUse(b));
         }
@@ -660,19 +660,19 @@ impl<'a> OldFile<'a> {
         // map's are used. A stream's blocks past its bytes are used too:
         // the old file names them.)
         let mut used = vec![false; old_end as usize];
-        used[0] = true;
+        used[SUPERBLOCK as usize] = true;
         used[old_map_block as usize] = true;
         for &b in old_blocks.iter().flatten().chain(&dir_blocks) {
             used[b as usize] = true;
         }
         let reuse: Vec<u32> = (0..old_end)
-            .filter(|&b| !used[b as usize] && !is_free_map(b, bs))
+            .filter(|&b| !used[b as usize] && !is_free_map(b, block_size))
             .collect();
         Ok(OldFile {
             bytes: old,
-            block_size: bs,
+            block_size,
             sizes: (0..stream_count)
-                .map(|s| msf.stream_size(s).unwrap_or(NIL))
+                .map(|s| msf.stream_size(s).unwrap_or(NIL_STREAM_SIZE))
                 .collect(),
             blocks: old_blocks,
             end: old_end,
@@ -689,11 +689,11 @@ impl<'a> OldFile<'a> {
     /// The blocks of stream `s`'s first `len` bytes; an error if any of
     /// those bytes lies outside the file.
     fn blocks_of(&self, s: u32, len: usize) -> Result<&[u32], UpdateError> {
-        let bs = self.block_size as usize;
+        let block_size = self.block_size as usize;
         let mine = &self.blocks[s as usize][..self.blocks_for(len)];
         for (i, &b) in mine.iter().enumerate() {
-            let used = (len - i * bs).min(bs);
-            if b as usize * bs + used > self.bytes.len() {
+            let used = (len - i * block_size).min(block_size);
+            if b as usize * block_size + used > self.bytes.len() {
                 return Err(UpdateError::OutsideFile(s));
             }
         }
@@ -706,7 +706,7 @@ struct Streams<'o, 'a> {
     old: &'o OldFile<'a>,
     alloc: Allocator,
     named: Named,
-    /// Each one's size ([`NIL`]: nil), blocks, and bytes.
+    /// Each one's size ([`NIL_STREAM_SIZE`]: nil), blocks, and bytes.
     sizes: Vec<u32>,
     blocks: Vec<Vec<u32>>,
     segments: Vec<Vec<Segment<'a>>>,
@@ -751,13 +751,13 @@ impl<'a> Streams<'_, 'a> {
     /// `kept` gives for its place, or a new one, to write.
     fn place(&mut self, size: u32, kept: impl Fn(usize) -> Option<u32>) {
         let stream = crate::n32(self.blocks.len());
-        let bs = self.old.block_size as usize;
+        let block_size = self.old.block_size as usize;
         let count = self.old.blocks_for(size as usize);
         let mut list = Vec::with_capacity(count);
         for i in 0..count {
             list.push(kept(i).unwrap_or_else(|| {
                 let b = self.alloc.one();
-                self.written.push((b, stream, i * bs));
+                self.written.push((b, stream, i * block_size));
                 b
             }));
         }
@@ -771,9 +771,9 @@ impl<'a> Streams<'_, 'a> {
     fn edit(&mut self, edited: &Edited<'_, 'a>) -> Result<(), UpdateError> {
         let (s, old) = (edited.old, self.old);
         self.named.name(s)?;
-        let bs = old.block_size as usize;
+        let block_size = old.block_size as usize;
         let whole = old.sizes[s as usize];
-        if whole == NIL {
+        if whole == NIL_STREAM_SIZE {
             return Err(UpdateError::NilStream(s));
         }
         let len = edited.keep.min(whole as usize);
@@ -782,13 +782,13 @@ impl<'a> Streams<'_, 'a> {
         let tail_len: usize = edited.tail.iter().map(|p| p.len()).sum();
         let mut rewritten = vec![false; mine.len()];
         if tail_len > 0
-            && !len.is_multiple_of(bs)
+            && !len.is_multiple_of(block_size)
             && let Some(last) = rewritten.last_mut()
         {
             *last = true;
         }
         for &(at, bytes) in edited.edits.iter().filter(|(_, b)| !b.is_empty()) {
-            rewritten[at / bs..=(at + bytes.len() - 1) / bs].fill(true);
+            rewritten[at / block_size..=(at + bytes.len() - 1) / block_size].fill(true);
         }
         let size = stream_len(len + tail_len)?;
         self.place(size, |i| mine.get(i).copied().filter(|_| !rewritten[i]));
@@ -827,13 +827,13 @@ fn all_new<'a>(pieces: &Pieces<'a>) -> Vec<Segment<'a>> {
 /// Which blocks of a stream of `len` bytes, `pieces`, have the bytes that
 /// the old stream's blocks `mine` have at their places.
 fn same_blocks(old: &OldFile<'_>, mine: &[u32], pieces: &Pieces<'_>, len: usize) -> Vec<bool> {
-    let bs = old.block_size as usize;
+    let block_size = old.block_size as usize;
     let starts = starts(pieces, |p| p.len());
     turbonop_par::map_range(old.blocks_for(len), 64, |i| {
-        let at = i * bs;
+        let at = i * block_size;
         mine.get(i)
-            .map(|&b| b as usize * bs)
-            .and_then(|from| old.bytes.get(from..from + bs.min(len - at)))
+            .map(|&b| b as usize * block_size)
+            .and_then(|from| old.bytes.get(from..from + block_size.min(len - at)))
             .is_some_and(|was| is_at(pieces, &starts, at, was))
     })
 }
@@ -862,10 +862,11 @@ fn is_at(pieces: &[&[u8]], starts: &[usize], mut at: usize, mut bytes: &[u8]) ->
 /// block, every one but the superblock, the free block maps', and those
 /// `used`.
 fn free_blocks(num_blocks: u32, block_size: u32, used: impl Iterator<Item = u32>) -> Vec<u8> {
-    let mut free = vec![0xFFu8; (num_blocks as usize).div_ceil(8)];
+    let per_byte = BLOCKS_PER_MAP_BYTE;
+    let mut free = vec![ALL_FREE; (num_blocks as usize).div_ceil(per_byte as usize)];
     let maps = (0..num_blocks).filter(|&b| is_free_map(b, block_size));
-    for b in std::iter::once(0).chain(maps).chain(used) {
-        free[b as usize / 8] &= !(1 << (b % 8));
+    for b in std::iter::once(SUPERBLOCK).chain(maps).chain(used) {
+        free[(b / per_byte) as usize] &= !(1 << (b % per_byte));
     }
     free
 }

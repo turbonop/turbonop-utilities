@@ -256,3 +256,14 @@ fn units() {
     assert_eq!(u.size_at(0x59), None);
     assert!(IlUnits::find(&ex[..0x60]).is_empty());
 }
+
+/// A unit whose end comes before its start has no size (not a panic).
+#[test]
+fn il_unit_ending_before_its_start() {
+    let units = IlUnits {
+        starts: alloc::vec![0x58, 0x100],
+        len: 0x80,
+    };
+    assert_eq!(units.size_at(0x58), Some(0x100 - 0x58));
+    assert_eq!(units.size_at(0x100), None);
+}

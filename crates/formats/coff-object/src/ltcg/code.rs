@@ -73,10 +73,11 @@ impl IlUnits {
         self.starts.binary_search(&offset).ok()
     }
 
-    /// The size of the unit that starts at `offset`.
+    /// The size of the unit that starts at `offset` (`None` if its end
+    /// comes before its start, as in units not found by [`IlUnits::find`]).
     pub fn size_at(&self, offset: u32) -> Option<u32> {
-        let (s, e) = self.range(self.index_of(offset)?)?;
-        Some(e - s)
+        let (start, end) = self.range(self.index_of(offset)?)?;
+        end.checked_sub(start)
     }
 
     /// Whether there is a `.cil$sy` stream for every unit (and so the

@@ -199,6 +199,17 @@ fn export_forms() {
     assert_eq!(ord("A @7x").0, Some(7));
     assert!(ord("A @5 noname").1);
     assert_eq!(ord("A=B@4 @3").0, Some(3));
+    // Read as `strtoull` reads it, the low 32 bits kept (measured).
+    for (t, want) in [
+        ("A @+5", 5),
+        ("A @010", 10),
+        ("A @\x0B5", 5),
+        ("A @4294967297", 1),
+        ("A @-4294967295", 1),
+        ("A @-18446744073709551615", 1),
+    ] {
+        assert_eq!(ord(t).0, Some(want), "{t:?}");
+    }
     // Keywords in any case, in order.
     assert_eq!(ord("A data").2, ExportKind::Data);
     assert!(ord("A private").3);
@@ -270,6 +281,12 @@ fn export_errors() {
         ("A @0x10", "0x10"),
         ("A @", ""),
         ("A @-1", "-1"),
+        ("A @-0", "-0"),
+        ("A @+", "+"),
+        ("A @+-5", "+-5"),
+        ("A @4294967296", "4294967296"),
+        ("A @18446744073709551615", "18446744073709551615"),
+        ("A @-18446744073709551617", "-18446744073709551617"),
     ] {
         let text = std::format!("EXPORTS\n  {t}\n");
         match parse(text.as_bytes()) {

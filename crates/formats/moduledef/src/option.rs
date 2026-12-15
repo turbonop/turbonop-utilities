@@ -10,9 +10,9 @@
 //! - The fields are separated by commas, in that order, keywords in any
 //!   case (`CONSTANT` is not one): anything else, or out of order, is
 //!   fatal (LNK1161, "malformed export").
-//! - `@ordinal`: a decimal number as `strtoul` reads it (spaces before it,
-//!   what follows its digits ignored: `@5NONAME` is 5), from 1 to 65535
-//!   (else LNK1119, naming what follows the `@`).
+//! - `@ordinal`: read as a `.def` file's (white space before it, what
+//!   follows its digits ignored: `@5NONAME` is 5; its low 32 bits from 1
+//!   to 65535), else LNK1119, naming what follows the `@`.
 //! - An empty field ends the specification, and what follows is ignored
 //!   (`A,,DATA` is code); a specification that ends with a comma is
 //!   warned of (LNK4051, "/EXPORT has a comma too many").
@@ -35,28 +35,6 @@ pub struct ExportOption<'a> {
     pub export: Export<'a>,
     /// Whether `lib.exe` warns of an extra delimiter (LNK4051).
     pub extra_delimiter: bool,
-}
-
-/// A decimal number as `strtoul` reads it: spaces, an optional sign, and
-/// digits, with what follows ignored.
-fn strtoul(s: &[u8]) -> Option<u64> {
-    let s = &s[s
-        .iter()
-        .position(|b| !b.is_ascii_whitespace())
-        .unwrap_or(s.len())..];
-    let (neg, s) = match s.first() {
-        Some(b'-') => (true, &s[1..]),
-        Some(b'+') => (false, &s[1..]),
-        _ => (false, s),
-    };
-    let digits = s.iter().take_while(|b| b.is_ascii_digit()).count();
-    if digits == 0 {
-        return None;
-    }
-    let v = s[..digits].iter().fold(0u64, |v, &d| {
-        v.saturating_mul(10).saturating_add(u64::from(d - b'0'))
-    });
-    Some(if neg { v.wrapping_neg() } else { v })
 }
 
 /// Reads an `/EXPORT:` specification (what follows the `:`).
@@ -89,10 +67,7 @@ pub fn parse_export_option(spec: &[u8]) -> Result<ExportOption<'_>, OptionError<
             if stage > 0 {
                 return Err(OptionError::Invalid);
             }
-            let o = strtoul(text)
-                .and_then(|v| u16::try_from(v).ok())
-                .filter(|&v| v != 0)
-                .ok_or(OptionError::InvalidOrdinal(text))?;
+            let o = crate::export_ordinal(text).ok_or(OptionError::InvalidOrdinal(text))?;
             e.ordinal = Some(o);
             stage = 1;
         } else if is(b"NONAME") {

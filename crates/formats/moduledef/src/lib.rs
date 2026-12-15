@@ -48,8 +48,11 @@
 //!   the next space or tab, and may itself hold `=` (`A==B`'s is `=B`) or
 //!   be empty (`A=`). One with a `.` is a forwarder (`other.Func`,
 //!   `other.#5`, `other.dll.Func`).
-//! - `@ordinal`: a decimal number from 1 to 65535 (else LNK1119, "not
-//!   an export ordinal:"), after `@` or after `@` and a space. What follows
+//! - `@ordinal`: a decimal number as C's `strtoull` reads it (white
+//!   space, a sign, digits; too large is `u64::MAX`, negative wraps), whose
+//!   low 32 bits are from 1 to 65535 (else LNK1119, "not an export
+//!   ordinal:"; measured: `@+5` is 5, `@4294967297` and `@-4294967295` are
+//!   1), after `@` or after `@` and a space. What follows
 //!   its digits in the word is ignored: `@5NONAME` is ordinal 5, and not
 //!   `NONAME` (it is imported by ordinal, and counts among the named
 //!   exports for the other imports' hints). `NONAME` only follows an
@@ -507,6 +510,55 @@ fn words(s: &[u8]) -> impl Iterator<Item = &[u8]> {
     s.split(|&b| is_space(b)).filter(|w| !w.is_empty())
 }
 
+/// Whether `b` is white space as C's `isspace` has it: a space, a tab, a
+/// line feed, a vertical tab, a form feed, or a carriage return.
+fn is_c_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\x0B' | b'\x0C' | b'\r')
+}
+
+/// A decimal number as the C runtime's `strtoull` reads it with base 10,
+/// and the bytes it takes: white space ([`is_c_space`]), an optional sign,
+/// and digits. A value past `u64::MAX` is `u64::MAX`, whatever its sign; a
+/// negative one wraps. `None` without a digit.
+fn decimal_prefix(s: &[u8]) -> Option<(u64, usize)> {
+    let start = s.iter().position(|&b| !is_c_space(b)).unwrap_or(s.len());
+    let (negative, sign) = match s.get(start) {
+        Some(b'-') => (true, 1),
+        Some(b'+') => (false, 1),
+        _ => (false, 0),
+    };
+    let at = start + sign;
+    let digits = s.get(at..).unwrap_or_default();
+    let count = digits.iter().take_while(|b| b.is_ascii_digit()).count();
+    if count == 0 {
+        return None;
+    }
+    let value = digits.iter().take(count).try_fold(0u64, |v, &d| {
+        v.checked_mul(10)?.checked_add(u64::from(d - b'0'))
+    });
+    let value = match value {
+        None => u64::MAX,
+        Some(v) if negative => v.wrapping_neg(),
+        Some(v) => v,
+    };
+    Some((value, at + count))
+}
+
+/// The low 32 bits of `value`, which `lib.exe` keeps of the numbers it
+/// reads as ordinals and versions.
+fn low_32_bits(value: u64) -> u32 {
+    let [a, b, c, d, ..] = value.to_le_bytes();
+    u32::from_le_bytes([a, b, c, d])
+}
+
+/// An export ordinal as `lib.exe` reads one, in a `.def` file and in
+/// `/EXPORT`: a decimal number ([`decimal_prefix`], what follows it
+/// ignored) whose low 32 bits are from 1 to 65535.
+fn export_ordinal(text: &[u8]) -> Option<u16> {
+    let (value, _) = decimal_prefix(text)?;
+    u16::try_from(low_32_bits(value)).ok().filter(|&o| o != 0)
+}
+
 fn skip_space(s: &[u8]) -> &[u8] {
     let at = s.iter().position(|&b| !is_space(b)).unwrap_or(s.len());
     &s[at..]
@@ -796,21 +848,7 @@ fn export<'a>(
             } else {
                 text
             };
-            // The leading digits; what follows them is ignored.
-            let digits = &text[..text
-                .iter()
-                .position(|b| !b.is_ascii_digit())
-                .unwrap_or(text.len())];
-            let ordinal = (!digits.is_empty())
-                .then(|| {
-                    digits.iter().try_fold(0u32, |a, &d| {
-                        a.checked_mul(10)?.checked_add(u32::from(d - b'0'))
-                    })
-                })
-                .flatten()
-                .and_then(|o| u16::try_from(o).ok())
-                .filter(|&o| o != 0)
-                .ok_or(ParseError::InvalidOrdinal { line, text })?;
+            let ordinal = export_ordinal(text).ok_or(ParseError::InvalidOrdinal { line, text })?;
             e.ordinal = Some(ordinal);
             stage = 1;
         } else if is(b"NONAME") {

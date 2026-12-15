@@ -23,6 +23,12 @@ fn measured_forms() {
     assert_eq!(ok("A2,@5NONAME").0.ordinal, Some(5));
     assert!(!ok("A2,@5NONAME").0.noname);
     assert_eq!(ok("A10,@ 5").0.ordinal, Some(5));
+    // The low 32 bits of what `strtoull` reads.
+    assert_eq!(ok("A,@+5").0.ordinal, Some(5));
+    assert_eq!(ok("A,@\x0B5").0.ordinal, Some(5));
+    assert_eq!(ok("A,@4294967297").0.ordinal, Some(1));
+    assert_eq!(ok("A,@-4294967295").0.ordinal, Some(1));
+    assert_eq!(ok("A,@9223372036854775809").0.ordinal, Some(1));
     assert!(ok("A4,").1);
     assert!(ok("A,,").1);
     assert!(ok("A,DATA,").1);
@@ -64,6 +70,9 @@ fn measured_forms() {
         ("A19,@65536", "65536"),
         ("A20,@-1", "-1"),
         ("A21,@0x10", "0x10"),
+        ("A,@4294967296", "4294967296"),
+        ("A,@-65535", "-65535"),
+        ("A,@-18446744073709551617", "-18446744073709551617"),
     ] {
         assert_eq!(
             parse_export_option(bad.as_bytes()),

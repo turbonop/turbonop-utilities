@@ -136,10 +136,12 @@ impl<'a> Program<'a> {
         let sections = file.sections().to_vec();
         let symtab = sections.iter().find(|s| s.kind == SectionType::SYMTAB);
         let symbols = symtab.map(|t| file.symbols_in(t)).unwrap_or_default();
-        if sections
-            .iter()
-            .any(|s| s.is_alloc() && s.addr + s.size > u64::from(u32::MAX))
-        {
+        if sections.iter().any(|s| {
+            s.is_alloc()
+                && s.addr
+                    .checked_add(s.size)
+                    .is_none_or(|end| end > u64::from(u32::MAX))
+        }) {
             return Err(format!("{what}: addresses past 4 GiB aren't compared"));
         }
         let mut p = Program {

@@ -203,3 +203,18 @@ fn a_missing_function_is_caught() {
     assert!(r.failed("functions or data only in the first program"));
     assert!(r.failed("symbols only in the second program"));
 }
+
+/// `image`'s section header `index`'s address made `addr`.
+fn with_section_address(mut image: Vec<u8>, index: usize, addr: u64) -> Vec<u8> {
+    let shoff = u64::from_le_bytes(image[0x28..0x30].try_into().unwrap()) as usize;
+    // (A 64-byte header; its address after its name, type, and flags.)
+    let at = shoff + 64 * index + 16;
+    image[at..at + 8].copy_from_slice(&addr.to_le_bytes());
+    image
+}
+
+#[test]
+fn a_section_running_past_2_to_the_64_is_an_error() {
+    let a = with_section_address(program(false, 0xC3), 2, u64::MAX - 1);
+    assert!(compare(&a, &a).is_err());
+}

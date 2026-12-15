@@ -468,7 +468,8 @@ struct Parsed<'a> {
     /// The object's machine (unknown if it isn't one).
     machine: Machine,
     facts: Facts<'a>,
-    passed: Option<Unfoldable>,
+    /// Why it is passed through whole, if it is.
+    passed_through: Option<Unfoldable>,
     debug: debug::Facts,
     /// Its types' section data (`.debug$T` or `.debug$P`), if it has
     /// records ([`debug::Types::Records`]).
@@ -580,7 +581,7 @@ fn parse<'a>(input: &Input<'a>, needs: Needs<'_>) -> Parsed<'a> {
         is_object: false,
         machine: Machine::UNKNOWN,
         facts: Facts::default(),
-        passed: Some(why),
+        passed_through: Some(why),
         debug: debug::Facts::default(),
         types: &[],
         definitions: Vec::new(),
@@ -623,7 +624,7 @@ fn parse<'a>(input: &Input<'a>, needs: Needs<'_>) -> Parsed<'a> {
                     object: Some(object),
                     is_object: true,
                     facts,
-                    passed: None,
+                    passed_through: None,
                     debug,
                     types,
                     definitions: Vec::new(),
@@ -641,7 +642,7 @@ fn parse<'a>(input: &Input<'a>, needs: Needs<'_>) -> Parsed<'a> {
                 object: Some(object),
                 is_object: true,
                 facts: Facts::default(),
-                passed: Some(why),
+                passed_through: Some(why),
                 debug: debug::Facts::default(),
                 types: &[],
                 definitions: Vec::new(),
@@ -761,7 +762,7 @@ fn definitions<'a>(input: &Input<'a>, parsed: &Parsed<'a>) -> Vec<Cow<'a, [u8]>>
             .map(|s| s.name.data())
             .collect();
     }
-    if parsed.passed == Some(Unfoldable::Import)
+    if parsed.passed_through == Some(Unfoldable::Import)
         && let Ok(i) = turbonop_coff_object::import_object::ImportObject::parse(input.data)
     {
         let mut imp = b"__imp_".to_vec();
@@ -862,7 +863,7 @@ fn definers<'p>(
             }
         }
         for ((p, d), ids) in parsed.iter().zip(defs).zip(&ids) {
-            if p.passed.is_some() {
+            if p.passed_through.is_some() {
                 for (name, _) in d.iter().zip(&ids.definitions).filter(|x| *x.1 == shard) {
                     one_code.insert(name.as_ref(), None);
                     if keys {
@@ -1048,7 +1049,7 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
         ..Default::default()
     };
     for p in &parsed[..library] {
-        if let Some(why) = p.passed {
+        if let Some(why) = p.passed_through {
             *report.passed_through.entry(why).or_default() += 1;
         }
         report.units += p.facts.units.len() as u64;
@@ -1436,7 +1437,7 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
         !removals[m].is_empty()
             || plan.as_ref().is_some_and(|p| p.may_edit(m))
             || (parsed[m].is_object
-                && parsed[m].passed.is_none()
+                && parsed[m].passed_through.is_none()
                 && may_have_legacy_alias_default(inputs[m].data))
     });
     let members_made: Vec<&Synth> = synths.iter().collect();
@@ -1751,8 +1752,8 @@ impl<'a> Decider<'_, '_, 'a> {
                 .filter_map(|n| {
                     let &m = self.first_definer.get(n.as_ref())?;
                     let p = &self.parsed[m];
-                    let hazard =
-                        p.facts.side_effects || p.passed.is_some_and(|w| w != Unfoldable::Import);
+                    let hazard = p.facts.side_effects
+                        || p.passed_through.is_some_and(|w| w != Unfoldable::Import);
                     Some((m, hazard.then(|| n.to_vec())))
                 })
                 .collect()
@@ -1822,7 +1823,7 @@ fn apply(
         .into_iter()
         .map(|(member, names)| EntriesTaken {
             member,
-            passed_through: parsed[member].passed,
+            passed_through: parsed[member].passed_through,
             names,
         })
         .collect();

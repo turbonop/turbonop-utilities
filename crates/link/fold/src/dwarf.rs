@@ -145,7 +145,7 @@ impl Kind {
 /// a constant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Addr {
-    Sym { sym: u32, addend: i64, rtype: u32 },
+    SourceSymbol { sym: u32, addend: i64, rtype: u32 },
     Const(u64),
 }
 
@@ -153,12 +153,14 @@ impl Addr {
     fn add(self, other: Addr) -> Option<Addr> {
         match (self, other) {
             (Addr::Const(a), Addr::Const(b)) => Some(Addr::Const(a.wrapping_add(b))),
-            (Addr::Sym { sym, addend, rtype }, Addr::Const(c))
-            | (Addr::Const(c), Addr::Sym { sym, addend, rtype }) => Some(Addr::Sym {
-                sym,
-                addend: addend.wrapping_add(c as i64),
-                rtype,
-            }),
+            (Addr::SourceSymbol { sym, addend, rtype }, Addr::Const(c))
+            | (Addr::Const(c), Addr::SourceSymbol { sym, addend, rtype }) => {
+                Some(Addr::SourceSymbol {
+                    sym,
+                    addend: addend.wrapping_add(c as i64),
+                    rtype,
+                })
+            }
             _ => None,
         }
     }
@@ -166,7 +168,7 @@ impl Addr {
     fn plus(self, c: u64) -> Addr {
         match self {
             Addr::Const(a) => Addr::Const(a.wrapping_add(c)),
-            Addr::Sym { sym, addend, rtype } => Addr::Sym {
+            Addr::SourceSymbol { sym, addend, rtype } => Addr::SourceSymbol {
                 sym,
                 addend: addend.wrapping_add(c as i64),
                 rtype,
@@ -179,10 +181,10 @@ impl Addr {
         match (self, end) {
             (Addr::Const(a), Addr::Const(b)) => Some(b.wrapping_sub(a)),
             (
-                Addr::Sym {
+                Addr::SourceSymbol {
                     sym: s, addend: a, ..
                 },
-                Addr::Sym {
+                Addr::SourceSymbol {
                     sym: t, addend: b, ..
                 },
             ) if s == t => Some(b.wrapping_sub(a) as u64),
@@ -193,7 +195,7 @@ impl Addr {
 
 /// A relocation of a debug section.
 #[derive(Clone, Copy, Debug)]
-struct Rel {
+struct SourceRelocation {
     offset: u64,
     rtype: u32,
     sym: u32,
@@ -203,9 +205,9 @@ struct Rel {
 /// A debug section of the source member: its bytes (with relocations to
 /// debug sections applied: the member's own, unless one applies) and its
 /// relocations, by offset.
-struct Sec<'p> {
+struct SourceDebugSection<'p> {
     bytes: Cow<'p, [u8]>,
-    rels: Vec<Rel>,
+    rels: Vec<SourceRelocation>,
 }
 
 /// One DIE of a source unit.
@@ -226,7 +228,7 @@ struct Die {
 
 /// A line-table sequence of a source unit.
 #[derive(Clone, Copy, Debug)]
-struct Seq {
+struct LineSequence {
     start: u64,
     end: u64,
     /// The section its first `DW_LNE_set_address` names, if one of the
@@ -235,7 +237,7 @@ struct Seq {
 }
 
 /// A source compile unit.
-struct Cu {
+struct CompileUnit {
     offset: u64,
     version: u16,
     address_size: u8,
@@ -256,7 +258,7 @@ struct Cu {
     /// Its line table: where it starts, its program starts, and it ends.
     line: Option<(u64, u64, u64)>,
     header: LineHeader,
-    seqs: Vec<Seq>,
+    seqs: Vec<LineSequence>,
     /// Each section's sequences (indexes into `seqs`, in order): a
     /// synthesized member's are found without reading every sequence.
     by_section: BTreeMap<usize, Vec<usize>>,
@@ -270,9 +272,9 @@ struct Cu {
     file_keys: Vec<u128>,
 }
 
-impl Cu {
+impl CompileUnit {
     /// The sequences of the sections `moved`, in order.
-    fn moved_seqs(&self, moved: &BTreeSet<usize>) -> Vec<&Seq> {
+    fn moved_seqs(&self, moved: &BTreeSet<usize>) -> Vec<&LineSequence> {
         let mut ks: Vec<usize> = moved
             .iter()
             .filter_map(|x| self.by_section.get(x))
@@ -294,7 +296,7 @@ impl Cu {
 /// units to.
 /// A symbol, as the DWARF's relocations name it.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Sym {
+pub(crate) struct SourceSymbol {
     /// A global (a name of the member's, or an undefined one).
     pub global: bool,
     /// The section it is in, if any (for Mach-O, a real section, which
@@ -308,7 +310,7 @@ pub(crate) struct Sym {
 /// A section of the source member, as the DWARF's addresses see it (for
 /// Mach-O, an atom).
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Sect {
+pub(crate) struct SourceSection {
     pub code: bool,
     pub size: u64,
 }
@@ -318,8 +320,8 @@ pub(crate) struct Sect {
 pub(crate) type MachoSection<'a> = (&'a [u8], Vec<u8>, Vec<(u64, u8, u32, i64)>);
 
 pub(crate) struct Source<'p> {
-    symbols: Vec<Sym>,
-    sections: Vec<Sect>,
+    symbols: Vec<SourceSymbol>,
+    sections: Vec<SourceSection>,
     /// Mach-O: each real section's atoms (start, end, and the atom's index
     /// among [`Source::sections`]), in order: what an address of a real
     /// section is in. `None` for ELF, whose sections are the units'.
@@ -339,14 +341,14 @@ pub(crate) struct Source<'p> {
     endian: Endian,
     abs32: u32,
     abs64: u32,
-    secs: Vec<Option<Sec<'p>>>,
+    debug_sections: Vec<Option<SourceDebugSection<'p>>>,
     /// Each symbol's debug section, if it is one's (a section symbol).
     sym_kind: Vec<Option<Kind>>,
     /// A split unit's: the member's own `.debug_str` (which its relocations
     /// name), and its skeleton.
     obj_str: Option<Vec<u8>>,
     skeleton: Option<Skeleton>,
-    cus: Vec<Cu>,
+    compile_units: Vec<CompileUnit>,
     /// The root DIEs of each section: (unit, DIE).
     roots: BTreeMap<usize, Vec<(usize, usize)>>,
 }
@@ -369,7 +371,7 @@ struct Skeleton {
 
 /// A DIE's attribute as read: where its value lies in `.debug_info`.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct A<'d> {
+pub(crate) struct AttributeAt<'d> {
     pub(crate) name: u16,
     pub(crate) form: u16,
     pub(crate) implicit: i64,
@@ -457,7 +459,7 @@ impl<'p> Source<'p> {
                 }
             })
             .collect();
-        let mut rels_of: BTreeMap<usize, Vec<Rel>> = BTreeMap::new();
+        let mut rels_of: BTreeMap<usize, Vec<SourceRelocation>> = BTreeMap::new();
         for s in &obj.sections {
             if !s.is_relocations() {
                 continue;
@@ -479,7 +481,7 @@ impl<'p> Source<'p> {
             let e = rels_of.entry(t).or_default();
             e.reserve(rs.len());
             for r in rs {
-                e.push(Rel {
+                e.push(SourceRelocation {
                     offset: r.offset,
                     rtype: obj.relocation_type(r),
                     sym: obj.relocation_symbol(r).0,
@@ -487,7 +489,8 @@ impl<'p> Source<'p> {
                 });
             }
         }
-        let mut secs: Vec<Option<Sec<'p>>> = (0..KINDS).map(|_| None).collect();
+        let mut debug_sections: Vec<Option<SourceDebugSection<'p>>> =
+            (0..KINDS).map(|_| None).collect();
         for (k, at) in index.iter().enumerate() {
             let Some(at) = *at else { continue };
             let s = &obj.sections[at];
@@ -520,12 +523,12 @@ impl<'p> Source<'p> {
                 }
                 Cow::Owned(bytes)
             };
-            secs[k] = Some(Sec { bytes, rels });
+            debug_sections[k] = Some(SourceDebugSection { bytes, rels });
         }
         let mut src = Source {
             symbols: symbols
                 .iter()
-                .map(|s| Sym {
+                .map(|s| SourceSymbol {
                     global: s.bind() != SymbolBinding::LOCAL,
                     section: s.in_section().then_some(s.shndx as usize),
                     value: s.value,
@@ -540,7 +543,7 @@ impl<'p> Source<'p> {
                         Data::Bytes(b) => b.len() as u64,
                         _ => s.nobits_size,
                     };
-                    Sect {
+                    SourceSection {
                         code: s.flags & section_flags::EXECINSTR != 0
                             && s.flags & section_flags::ALLOC != 0,
                         size,
@@ -554,14 +557,14 @@ impl<'p> Source<'p> {
             endian,
             abs32,
             abs64,
-            secs,
+            debug_sections,
             sym_kind,
             obj_str: None,
             skeleton: None,
-            cus: Vec::new(),
+            compile_units: Vec::new(),
             roots: BTreeMap::new(),
         };
-        if src.secs[Kind::Info as usize].is_none() {
+        if src.debug_sections[Kind::Info as usize].is_none() {
             return Ok(src);
         }
         src.split(dwo)?;
@@ -569,8 +572,10 @@ impl<'p> Source<'p> {
         Ok(src)
     }
 
-    fn sec(&self, k: Kind) -> &[u8] {
-        self.secs[k as usize].as_ref().map_or(&[], |s| &s.bytes)
+    fn section_bytes(&self, k: Kind) -> &[u8] {
+        self.debug_sections[k as usize]
+            .as_ref()
+            .map_or(&[], |s| &s.bytes)
     }
 
     /// The section a relocation to a string section of kind `k` reads:
@@ -578,40 +583,42 @@ impl<'p> Source<'p> {
     fn reloc_str(&self, k: Kind) -> &[u8] {
         match (&self.obj_str, k) {
             (Some(s), Kind::Str) => s,
-            _ => self.sec(k),
+            _ => self.section_bytes(k),
         }
     }
 
-    fn rels(&self, k: Kind) -> &[Rel] {
-        self.secs[k as usize].as_ref().map_or(&[], |s| &s.rels)
+    fn relocations(&self, k: Kind) -> &[SourceRelocation] {
+        self.debug_sections[k as usize]
+            .as_ref()
+            .map_or(&[], |s| &s.rels)
     }
 
     fn dwarf(&self) -> Sections<'_> {
         let mut s = Sections::new(core_endian(self.endian));
-        s.info = self.sec(Kind::Info);
-        s.abbrev = self.sec(Kind::Abbrev);
-        s.str = self.sec(Kind::Str);
-        s.line_str = self.sec(Kind::LineStr);
-        s.str_offsets = self.sec(Kind::StrOffsets);
-        s.addr = self.sec(Kind::Addr);
-        s.ranges = self.sec(Kind::Ranges);
-        s.rnglists = self.sec(Kind::Rnglists);
-        s.loc = self.sec(Kind::Loc);
-        s.loclists = self.sec(Kind::Loclists);
-        s.line = self.sec(Kind::Line);
+        s.info = self.section_bytes(Kind::Info);
+        s.abbrev = self.section_bytes(Kind::Abbrev);
+        s.str = self.section_bytes(Kind::Str);
+        s.line_str = self.section_bytes(Kind::LineStr);
+        s.str_offsets = self.section_bytes(Kind::StrOffsets);
+        s.addr = self.section_bytes(Kind::Addr);
+        s.ranges = self.section_bytes(Kind::Ranges);
+        s.rnglists = self.section_bytes(Kind::Rnglists);
+        s.loc = self.section_bytes(Kind::Loc);
+        s.loclists = self.section_bytes(Kind::Loclists);
+        s.line = self.section_bytes(Kind::Line);
         s
     }
 
     /// The relocation at `offset` of `k`, if any.
-    fn rel_at(&self, k: Kind, offset: u64) -> Option<&Rel> {
-        let rels = self.rels(k);
+    fn rel_at(&self, k: Kind, offset: u64) -> Option<&SourceRelocation> {
+        let rels = self.relocations(k);
         let i = rels.partition_point(|r| r.offset < offset);
         rels.get(i).filter(|r| r.offset == offset)
     }
 
     /// The relocations in `[start, end)` of `k`.
-    fn rels_in(&self, k: Kind, start: u64, end: u64) -> &[Rel] {
-        let rels = self.rels(k);
+    fn rels_in(&self, k: Kind, start: u64, end: u64) -> &[SourceRelocation] {
+        let rels = self.relocations(k);
         let lo = rels.partition_point(|r| r.offset < start);
         let hi = rels.partition_point(|r| r.offset < end);
         &rels[lo..hi]
@@ -627,19 +634,19 @@ impl<'p> Source<'p> {
                 .flatten()
                 .is_none()
         {
-            return Ok(Addr::Sym {
+            return Ok(Addr::SourceSymbol {
                 sym: r.sym,
                 addend: r.addend,
                 rtype: r.rtype,
             });
         }
-        read_uint(self.sec(k), offset as usize, n, self.endian)
+        read_uint(self.section_bytes(k), offset as usize, n, self.endian)
             .map(Addr::Const)
             .ok_or("an address past its section")
     }
 
     /// The address at `index` of the unit's `.debug_addr` entries.
-    fn indexed(&self, cu: &Cu, index: u64) -> Result<Addr> {
+    fn indexed(&self, cu: &CompileUnit, index: u64) -> Result<Addr> {
         let n = u64::from(cu.address_size);
         let at = cu
             .addr_base
@@ -658,7 +665,7 @@ impl<'p> Source<'p> {
     /// in it, if it names one of the member's by a local symbol or a
     /// definition.
     fn locate(&self, a: Addr) -> Option<(usize, i64)> {
-        let Addr::Sym { sym, addend, .. } = a else {
+        let Addr::SourceSymbol { sym, addend, .. } = a else {
             return None;
         };
         let s = self.symbols.get(sym as usize)?;
@@ -679,7 +686,7 @@ impl<'p> Source<'p> {
         }
     }
 
-    fn unit<'s>(&'s self, cu: &Cu) -> Result<Unit<'s>> {
+    fn unit<'s>(&'s self, cu: &CompileUnit) -> Result<Unit<'s>> {
         let mut u = Unit::at(self.dwarf(), cu.offset).ok_or("a unit that doesn't read")?;
         u.addr_base = cu.addr_base;
         u.str_offsets_base = cu.str_offsets_base;
@@ -740,7 +747,7 @@ impl<'p> Source<'p> {
                 strings.push((n, s));
             }
         }
-        let probe = Cu {
+        let probe = CompileUnit {
             offset: u.offset,
             version: u.version,
             address_size: u.address_size,
@@ -817,7 +824,7 @@ impl<'p> Source<'p> {
         if !found[Kind::Info as usize] {
             return Err("a .dwo file without .debug_info.dwo");
         }
-        self.obj_str = Some(self.sec(Kind::Str).to_vec());
+        self.obj_str = Some(self.section_bytes(Kind::Str).to_vec());
         let replaced: &[Kind] = if gnu.is_some() {
             &[
                 Kind::Info,
@@ -837,10 +844,10 @@ impl<'p> Source<'p> {
             ]
         };
         for &k in replaced {
-            self.secs[k as usize] = None;
+            self.debug_sections[k as usize] = None;
         }
         for (k, b) in taken {
-            self.secs[k as usize] = Some(Sec {
+            self.debug_sections[k as usize] = Some(SourceDebugSection {
                 bytes: Cow::Owned(b),
                 rels: Vec::new(),
             });
@@ -852,7 +859,7 @@ impl<'p> Source<'p> {
         let dwarf = self.dwarf();
         let units: Vec<Unit<'_>> =
             Unit::iter(dwarf, turbonop_dwarf::UnitSection::Info, 0).collect();
-        let mut cus = Vec::new();
+        let mut compile_units = Vec::new();
         for u in &units {
             if u.dwarf64 {
                 return Err("64-bit DWARF");
@@ -888,7 +895,7 @@ impl<'p> Source<'p> {
             }
             let abbrevs = Abbrevs::parse(dwarf.abbrev, u.abbrev_offset, dwarf.endian)
                 .ok_or("an abbreviation table that doesn't read")?;
-            let mut cu = Cu {
+            let mut cu = CompileUnit {
                 offset: u.offset,
                 version: u.version,
                 address_size: u.address_size,
@@ -949,7 +956,7 @@ impl<'p> Source<'p> {
             }
             cu.dies = walk(&unit, &cu.abbrevs)?;
             cu.declarable = declarable(&cu.dies);
-            cus.push((
+            compile_units.push((
                 cu,
                 unit,
                 top.iter().find(|a| a.name == DW_AT_LOW_PC).copied(),
@@ -958,7 +965,7 @@ impl<'p> Source<'p> {
             ));
         }
         let mut out = Vec::new();
-        for (mut cu, unit, low, stmt, comp_dir) in cus {
+        for (mut cu, unit, low, stmt, comp_dir) in compile_units {
             let mut line = stmt.and_then(|a| unit.uint(&a.value));
             if self.atoms.is_some()
                 && let Some(off) = line
@@ -966,7 +973,8 @@ impl<'p> Source<'p> {
                 let dir = comp_dir
                     .and_then(|a| unit.string(&a.value))
                     .map_or(&b""[..], |s| s.bytes);
-                cu.file_keys = key::files(self.sec(Kind::Line), off, dir).unwrap_or_default();
+                cu.file_keys =
+                    key::files(self.section_bytes(Kind::Line), off, dir).unwrap_or_default();
             }
             if let Some(a) = low {
                 cu.low_pc = self.attr_addr(&cu, &a)?;
@@ -1043,12 +1051,12 @@ impl<'p> Source<'p> {
             .into_iter()
             .map(|(s, v)| (s, v.into_iter().collect()))
             .collect();
-        self.cus = out;
+        self.compile_units = out;
         Ok(())
     }
 
     /// The address an address-class attribute holds.
-    fn attr_addr(&self, cu: &Cu, a: &A<'_>) -> Result<Addr> {
+    fn attr_addr(&self, cu: &CompileUnit, a: &AttributeAt<'_>) -> Result<Addr> {
         match a.value {
             Value::Addr(_) => self.addr_at(Kind::Info, a.pos, usize::from(cu.address_size)),
             Value::AddrIndex(i) => self.indexed(cu, i),
@@ -1060,7 +1068,12 @@ impl<'p> Source<'p> {
 
     /// The addresses an attribute holds or names (through a range list or
     /// an expression's `DW_OP_addr`), for finding roots.
-    fn addresses_of(&self, cu: &Cu, unit: &Unit<'_>, a: &A<'_>) -> Result<Vec<Addr>> {
+    fn addresses_of(
+        &self,
+        cu: &CompileUnit,
+        unit: &Unit<'_>,
+        a: &AttributeAt<'_>,
+    ) -> Result<Vec<Addr>> {
         let mut out = Vec::new();
         match a.form {
             DW_FORM_ADDR
@@ -1112,12 +1125,18 @@ impl<'p> Source<'p> {
 
     /// Where `b` (a slice of section `k`'s bytes) starts in it.
     fn offset_in(&self, k: Kind, b: &[u8]) -> u64 {
-        let base = self.sec(k).as_ptr() as usize;
+        let base = self.section_bytes(k).as_ptr() as usize;
         (b.as_ptr() as usize).wrapping_sub(base) as u64
     }
 
     /// The offset of the list a range- or location-list attribute names.
-    fn list_offset(&self, cu: &Cu, unit: &Unit<'_>, a: &A<'_>, ranges: bool) -> Result<u64> {
+    fn list_offset(
+        &self,
+        cu: &CompileUnit,
+        unit: &Unit<'_>,
+        a: &AttributeAt<'_>,
+        ranges: bool,
+    ) -> Result<u64> {
         match (a.form, a.value) {
             (DW_FORM_RNGLISTX, Value::ListIndex(i)) => {
                 unit.rnglist_offset(i).ok_or("a bad range list index")
@@ -1136,13 +1155,13 @@ impl<'p> Source<'p> {
     }
 
     /// The entries of the range list at `off`: (start, length).
-    fn range_list(&self, cu: &Cu, off: u64) -> Result<Vec<(Addr, u64)>> {
+    fn range_list(&self, cu: &CompileUnit, off: u64) -> Result<Vec<(Addr, u64)>> {
         let n = usize::from(cu.address_size);
         let mut out = Vec::new();
         let bad = "a range list that doesn't read";
         if cu.version >= 5 {
             let k = Kind::Rnglists;
-            let data = self.sec(k);
+            let data = self.section_bytes(k);
             let mut r = Reader::new(data, off as usize, core_endian(self.endian));
             let mut base = cu.low_pc;
             loop {
@@ -1185,7 +1204,7 @@ impl<'p> Source<'p> {
             }
         } else {
             let k = Kind::Ranges;
-            let data = self.sec(k);
+            let data = self.section_bytes(k);
             let mut r = Reader::new(data, off as usize, core_endian(self.endian));
             let max = if n == 8 {
                 u64::MAX
@@ -1220,9 +1239,9 @@ impl<'p> Source<'p> {
         &self,
         off: u64,
         address_size: u8,
-    ) -> Result<((u64, u64, u64), LineHeader, Vec<Seq>)> {
+    ) -> Result<((u64, u64, u64), LineHeader, Vec<LineSequence>)> {
         let bad = "a line table that doesn't read";
-        let data = self.sec(Kind::Line);
+        let data = self.section_bytes(Kind::Line);
         let mut r = Reader::new(data, off as usize, core_endian(self.endian));
         let (_, end, dwarf64) = r.initial_length().ok_or(bad)?;
         if dwarf64 {
@@ -1379,7 +1398,7 @@ impl<'p> Source<'p> {
                         return Err(bad);
                     }
                     if sub == DW_LNE_END_SEQUENCE {
-                        seqs.push(Seq {
+                        seqs.push(LineSequence {
                             start: start as u64,
                             end: r.pos as u64,
                             section,
@@ -1406,8 +1425,8 @@ impl<'p> Source<'p> {
     /// Mach-O: the rows of `cu`'s line table (at `off`), by real section,
     /// each row's address an offset in its section (what the sequence's
     /// `DW_LNE_set_address` relocation names).
-    fn rows(&self, cu: &mut Cu, off: u64) -> Result<()> {
-        let data = self.sec(Kind::Line);
+    fn rows(&self, cu: &mut CompileUnit, off: u64) -> Result<()> {
+        let data = self.section_bytes(Kind::Line);
         let e = core_endian(self.endian);
         let t = line::table(data, off as usize, cu.address_size, e)?;
         let read = |at: usize, n: u8| read_uint(data, at, usize::from(n), self.endian);
@@ -1440,26 +1459,27 @@ impl<'p> Source<'p> {
     /// and the rest: each name, bytes, and relocations, every one an
     /// address: its offset, size, symbol, and addend), its symbols, its
     /// atoms (each real section's, as [`Source::atoms`]), and what each
-    /// atom is ([`Sect`]); `owner` gives each atom's unit.
+    /// atom is ([`SourceSection`]); `owner` gives each atom's unit.
     pub(crate) fn macho(
         debug: Vec<MachoSection<'_>>,
-        symbols: Vec<Sym>,
+        symbols: Vec<SourceSymbol>,
         atoms: Vec<Vec<(u64, u64, usize)>>,
-        sections: Vec<Sect>,
+        sections: Vec<SourceSection>,
         owner: &[Option<usize>],
     ) -> Result<Self> {
         let (abs32, abs64) = (MACHO_ABS32, MACHO_ABS64);
-        let mut secs: Vec<Option<Sec>> = (0..KINDS).map(|_| None).collect();
+        let mut debug_sections: Vec<Option<SourceDebugSection>> =
+            (0..KINDS).map(|_| None).collect();
         for (name, bytes, rels) in debug {
             let Some(k) = Kind::of_macho(name) else {
                 continue;
             };
-            if secs[k as usize].is_some() {
+            if debug_sections[k as usize].is_some() {
                 return Err("two debug sections of one kind");
             }
-            let mut rels: Vec<Rel> = rels
+            let mut rels: Vec<SourceRelocation> = rels
                 .into_iter()
-                .map(|(offset, size, sym, addend)| Rel {
+                .map(|(offset, size, sym, addend)| SourceRelocation {
                     offset,
                     rtype: if size == 4 { abs32 } else { abs64 },
                     sym,
@@ -1470,7 +1490,7 @@ impl<'p> Source<'p> {
             if !k.relocated() && !rels.is_empty() {
                 return Err("relocations in a string or abbreviation section");
             }
-            secs[k as usize] = Some(Sec {
+            debug_sections[k as usize] = Some(SourceDebugSection {
                 bytes: Cow::Owned(bytes),
                 rels,
             });
@@ -1494,14 +1514,14 @@ impl<'p> Source<'p> {
             endian: Endian::Little,
             abs32,
             abs64,
-            secs,
+            debug_sections,
             sym_kind: vec![None; n],
             obj_str: None,
             skeleton: None,
-            cus: Vec::new(),
+            compile_units: Vec::new(),
             roots: BTreeMap::new(),
         };
-        if src.secs[Kind::Info as usize].is_none() {
+        if src.debug_sections[Kind::Info as usize].is_none() {
             return Ok(src);
         }
         src.read_units(owner)?;
@@ -1515,7 +1535,7 @@ impl<'p> Source<'p> {
 
     /// Mach-O: the rows of `cu` in atom `id`, each address an offset in it,
     /// and the atom's size.
-    fn atom_rows<'c>(&self, cu: &'c Cu, id: usize) -> Option<(&'c [line::Row], u64)> {
+    fn atom_rows<'c>(&self, cu: &'c CompileUnit, id: usize) -> Option<(&'c [line::Row], u64)> {
         let (s, a, b) = self.atom_extent(id)?;
         let rows = &cu.rows.iter().find(|(x, _)| *x == s)?.1;
         let lo = rows.partition_point(|r| r.address < a);
@@ -1530,9 +1550,9 @@ impl<'p> Source<'p> {
     }
 
     /// The file indexes sequence `s` sets (`DW_LNS_set_file`).
-    fn files_set(&self, h: &LineHeader, s: &Seq, out: &mut BTreeSet<u64>) -> Result<()> {
+    fn files_set(&self, h: &LineHeader, s: &LineSequence, out: &mut BTreeSet<u64>) -> Result<()> {
         let bad = "a line table that doesn't read";
-        let data = self.sec(Kind::Line);
+        let data = self.section_bytes(Kind::Line);
         let mut r = Reader::new(data, s.start as usize, core_endian(self.endian));
         let opcode_base = h.lengths.len() as u8 + 1;
         while (r.pos as u64) < s.end {
@@ -1610,7 +1630,7 @@ pub(crate) fn read_die<'d, 'a>(
     unit: &Unit<'d>,
     abbrevs: &'a Abbrevs,
     offset: u64,
-) -> Result<(&'a Abbrev, Vec<A<'d>>)> {
+) -> Result<(&'a Abbrev, Vec<AttributeAt<'d>>)> {
     let mut out = Vec::new();
     let a = read_die_into(unit, abbrevs, offset, &mut out)?;
     Ok((a, out))
@@ -1622,7 +1642,7 @@ fn read_die_into<'d, 'a>(
     unit: &Unit<'d>,
     abbrevs: &'a Abbrevs,
     offset: u64,
-    out: &mut Vec<A<'d>>,
+    out: &mut Vec<AttributeAt<'d>>,
 ) -> Result<&'a Abbrev> {
     let bad = "a DIE that doesn't read";
     out.clear();
@@ -1636,7 +1656,7 @@ fn read_die_into<'d, 'a>(
         let value = unit
             .read_value(&mut r, spec.form, spec.implicit)
             .ok_or(bad)?;
-        out.push(A {
+        out.push(AttributeAt {
             name: spec.name,
             form: spec.form,
             implicit: spec.implicit,
@@ -1941,14 +1961,14 @@ fn die_at(dies: &[Die], offset: u64) -> Option<usize> {
 pub(crate) enum Target {
     /// The source member's section (moved into this member).
     Section(usize),
-    /// A debug section of the output (its place in [`Out::sections`]).
+    /// A debug section of the output (its place in [`DebugOutput::sections`]).
     Debug(usize),
     /// The source member's symbol (a global, by name).
     Global(u32),
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct OutRel {
+pub(crate) struct OutputRelocation {
     pub offset: u64,
     pub rtype: u32,
     pub target: Target,
@@ -1957,17 +1977,17 @@ pub(crate) struct OutRel {
 
 /// A debug section of the output.
 #[derive(Clone, Debug)]
-pub(crate) struct OutSection {
+pub(crate) struct OutputSection {
     pub name: &'static [u8],
     pub strings: bool,
     pub bytes: Vec<u8>,
-    pub rels: Vec<OutRel>,
+    pub rels: Vec<OutputRelocation>,
 }
 
 /// The output's debug sections, and what building them counted.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Out {
-    pub sections: Vec<OutSection>,
+pub(crate) struct DebugOutput {
+    pub sections: Vec<OutputSection>,
     /// Root DIEs copied, and addresses tombstoned in the copies.
     pub roots: usize,
     pub tombstoned: usize,
@@ -1999,7 +2019,7 @@ enum Fix {
 #[derive(Clone, Debug, Default)]
 struct Piece {
     bytes: Vec<u8>,
-    rels: Vec<OutRel>,
+    rels: Vec<OutputRelocation>,
     /// (position, the source DIE, how).
     fixes: Vec<(usize, usize, Fix)>,
 }
@@ -2032,7 +2052,7 @@ impl Piece {
     }
 
     fn rel(&mut self, rtype: u32, target: Target, addend: i64) {
-        self.rels.push(OutRel {
+        self.rels.push(OutputRelocation {
             offset: self.bytes.len() as u64,
             rtype,
             target,
@@ -2072,7 +2092,7 @@ struct Shape {
 struct Builder<'s, 'p> {
     src: &'s Source<'p>,
     moved: &'s BTreeSet<usize>,
-    out: Out,
+    out: DebugOutput,
     info: Piece,
     line: Piece,
     rng: Piece,
@@ -2270,7 +2290,7 @@ impl<'c> Keep<'c> {
 /// finds by name (or a scope of one), as `macho::reach` keys the givers'
 /// (`None` if a DIE of its chain doesn't read).
 fn type_key(
-    cu: &Cu,
+    cu: &CompileUnit,
     unit: &Unit<'_>,
     i: usize,
     memo: &mut HashMap<usize, Option<u128>>,
@@ -2328,7 +2348,7 @@ fn is_file(name: u16) -> bool {
 }
 
 /// A file-index attribute's value.
-fn file_value(unit: &Unit<'_>, a: &A<'_>) -> Result<u64> {
+fn file_value(unit: &Unit<'_>, a: &AttributeAt<'_>) -> Result<u64> {
     match a.value {
         Value::Sint(v) => u64::try_from(v).map_err(|_| "a negative file index"),
         v => unit.uint(&v).ok_or("a file index of a form not known"),
@@ -2382,7 +2402,7 @@ impl<'s, 'p> Builder<'s, 'p> {
     /// Where an address of the source goes in the output: `None` to
     /// tombstone it.
     fn map_addr(&self, a: Addr) -> Option<(u32, Target, i64)> {
-        let Addr::Sym { sym, addend, rtype } = a else {
+        let Addr::SourceSymbol { sym, addend, rtype } = a else {
             return None;
         };
         let s = self.src.symbols.get(sym as usize)?;
@@ -2409,7 +2429,7 @@ impl<'s, 'p> Builder<'s, 'p> {
                 let e = self.endian();
                 p.put(c, n, e);
             }
-            (Addr::Sym { .. }, None) => {
+            (Addr::SourceSymbol { .. }, None) => {
                 self.out.tombstoned += 1;
                 let e = self.endian();
                 p.put(0, n, e);
@@ -2421,7 +2441,7 @@ impl<'s, 'p> Builder<'s, 'p> {
     /// relocations mapped.
     fn copy(&mut self, k: Kind, start: u64, end: u64, p: &mut Piece) -> Result<()> {
         let src = self.src;
-        let data = src.sec(k);
+        let data = src.section_bytes(k);
         let bytes = data
             .get(start as usize..end as usize)
             .ok_or("a copy past its section")?;
@@ -2456,7 +2476,7 @@ impl<'s, 'p> Builder<'s, 'p> {
                         (&mut self.line_str, O_LINE_STR)
                     };
                     let new = table.intern(s);
-                    p.rels.push(OutRel {
+                    p.rels.push(OutputRelocation {
                         offset: at as u64,
                         rtype: r.rtype,
                         target: Target::Debug(o),
@@ -2465,13 +2485,13 @@ impl<'s, 'p> Builder<'s, 'p> {
                 }
                 Some(_) => return Err("a copied relocation to another debug section"),
                 None => {
-                    let a = Addr::Sym {
+                    let a = Addr::SourceSymbol {
                         sym: r.sym,
                         addend: r.addend,
                         rtype: r.rtype,
                     };
                     match self.map_addr(a) {
-                        Some((rtype, t, addend)) => p.rels.push(OutRel {
+                        Some((rtype, t, addend)) => p.rels.push(OutputRelocation {
                             offset: at as u64,
                             rtype,
                             target: t,
@@ -2487,7 +2507,7 @@ impl<'s, 'p> Builder<'s, 'p> {
 
     /// Rewrites an expression of unit `cu` that lies at `at` of section
     /// `k` (see the module's documentation).
-    fn expression(&mut self, cu: &Cu, k: Kind, expr: &[u8], at: u64) -> Result<Piece> {
+    fn expression(&mut self, cu: &CompileUnit, k: Kind, expr: &[u8], at: u64) -> Result<Piece> {
         let list = ops::decode(
             expr,
             core_endian(self.endian()),
@@ -2625,7 +2645,7 @@ impl<'s, 'p> Builder<'s, 'p> {
     }
 
     /// The DIEs an expression refers to.
-    fn expression_refs(&self, cu: &Cu, expr: &[u8], out: &mut Vec<usize>) -> Result<()> {
+    fn expression_refs(&self, cu: &CompileUnit, expr: &[u8], out: &mut Vec<usize>) -> Result<()> {
         let list = ops::decode(
             expr,
             core_endian(self.endian()),
@@ -2657,7 +2677,7 @@ impl<'s, 'p> Builder<'s, 'p> {
     }
 
     /// The entries of the location list at `off`.
-    fn location_list(&self, cu: &Cu, off: u64) -> Result<Vec<LocEntry<'s>>> {
+    fn location_list(&self, cu: &CompileUnit, off: u64) -> Result<Vec<LocEntry<'s>>> {
         let src = self.src;
         let n = usize::from(cu.address_size);
         let bad = "a location list that doesn't read";
@@ -2665,7 +2685,7 @@ impl<'s, 'p> Builder<'s, 'p> {
         let mut base = cu.low_pc;
         if cu.version >= 5 {
             let k = Kind::Loclists;
-            let data = src.sec(k);
+            let data = src.section_bytes(k);
             let mut r = Reader::new(data, off as usize, core_endian(src.endian));
             let expr = |r: &mut Reader<'s>| -> Result<(&'s [u8], u64)> {
                 let len = r.uleb().ok_or(bad)?;
@@ -2753,7 +2773,7 @@ impl<'s, 'p> Builder<'s, 'p> {
         } else if cu.gnu_split.is_some() {
             // `.debug_loc.dwo`: GNU's entry kinds (DWARF 5's first four,
             // but with a 4-byte length and 2-byte expression lengths).
-            let data = src.sec(Kind::Loc);
+            let data = src.section_bytes(Kind::Loc);
             let mut r = Reader::new(data, off as usize, core_endian(src.endian));
             let expr = |r: &mut Reader<'s>| -> Result<(&'s [u8], u64)> {
                 let len = r.uint(2).ok_or(bad)?;
@@ -2799,7 +2819,7 @@ impl<'s, 'p> Builder<'s, 'p> {
             }
         } else {
             let k = Kind::Loc;
-            let data = src.sec(k);
+            let data = src.section_bytes(k);
             let mut r = Reader::new(data, off as usize, core_endian(src.endian));
             let max = if n == 8 {
                 u64::MAX
@@ -2836,14 +2856,14 @@ impl<'s, 'p> Builder<'s, 'p> {
     }
 
     /// Writes a range list into the output's; its offset there.
-    fn write_ranges(&mut self, cu: &Cu, entries: &[(Addr, u64)]) -> u64 {
+    fn write_ranges(&mut self, cu: &CompileUnit, entries: &[(Addr, u64)]) -> u64 {
         let n = usize::from(cu.address_size);
         let e = self.endian();
         let mut p = Piece::default();
         let at = self.rng.bytes.len() as u64;
         for &(s, len) in entries {
             let Some((rtype, t, addend)) = self.map_addr(s) else {
-                if let Addr::Sym { .. } = s {
+                if let Addr::SourceSymbol { .. } = s {
                     self.out.tombstoned += 1;
                     continue;
                 }
@@ -2886,7 +2906,7 @@ impl<'s, 'p> Builder<'s, 'p> {
     /// the offsets of the list and of the views.
     fn write_locations(
         &mut self,
-        cu: &Cu,
+        cu: &CompileUnit,
         entries: &[LocEntry<'s>],
         views: Option<u64>,
     ) -> Result<(u64, Option<u64>)> {
@@ -2907,7 +2927,7 @@ impl<'s, 'p> Builder<'s, 'p> {
         let views_at = match views {
             Some(v) => {
                 let at = self.loc.bytes.len() as u64;
-                let data = self.src.sec(lk);
+                let data = self.src.section_bytes(lk);
                 let mut r = Reader::new(data, v as usize, core_endian(self.src.endian));
                 for _ in 0..bounded {
                     let a = r.uleb().ok_or("view pairs that don't read")?;
@@ -2941,7 +2961,7 @@ impl<'s, 'p> Builder<'s, 'p> {
                 } => {
                     let q = self.expression(cu, lk, expr, at)?;
                     let mapped = self.map_addr(start);
-                    if mapped.is_none() && matches!(start, Addr::Sym { .. }) {
+                    if mapped.is_none() && matches!(start, Addr::SourceSymbol { .. }) {
                         self.out.tombstoned += 1;
                     }
                     if cu.version >= 5 {
@@ -3011,7 +3031,7 @@ impl<'s, 'p> Builder<'s, 'p> {
     /// declaration only its name), and the unit's DIE's, into `self.uses`.
     fn count_strings(
         &mut self,
-        cu: &Cu,
+        cu: &CompileUnit,
         unit: &Unit<'s>,
         kept: &[usize],
         keep: &Keep<'_>,
@@ -3044,7 +3064,7 @@ impl<'s, 'p> Builder<'s, 'p> {
 
     /// Writes unit `cu` of the source, with the roots `roots`, into the
     /// output.
-    fn unit(&mut self, cu: &Cu, roots: &[usize]) -> Result<()> {
+    fn unit(&mut self, cu: &CompileUnit, roots: &[usize]) -> Result<()> {
         let src = self.src;
         let unit = src.unit(cu)?;
         let dies = &cu.dies;
@@ -3236,7 +3256,7 @@ impl<'s, 'p> Builder<'s, 'p> {
         }
         self.info.append(p);
         // The aranges.
-        if src.secs[Kind::Aranges as usize].is_some() {
+        if src.debug_sections[Kind::Aranges as usize].is_some() {
             let mut a = Piece::default();
             let n = usize::from(cu.address_size);
             a.put(0, 4, e);
@@ -3280,7 +3300,7 @@ impl<'s, 'p> Builder<'s, 'p> {
     }
 
     /// The unit's DIE (see the module's documentation).
-    fn top_die(&mut self, cu: &Cu, unit: &Unit<'s>, children: bool) -> Result<Piece> {
+    fn top_die(&mut self, cu: &CompileUnit, unit: &Unit<'s>, children: bool) -> Result<Piece> {
         let (abbrev, attrs) = read_die(unit, &cu.abbrevs, cu.dies[0].offset)?;
         let e = self.endian();
         let n = usize::from(cu.address_size);
@@ -3348,7 +3368,7 @@ impl<'s, 'p> Builder<'s, 'p> {
     }
 
     /// Writes the unit's ranges (the moved sections, whole): its offset.
-    fn write_section_ranges(&mut self, cu: &Cu, sections: &[usize]) -> u64 {
+    fn write_section_ranges(&mut self, cu: &CompileUnit, sections: &[usize]) -> u64 {
         let n = usize::from(cu.address_size);
         let e = self.endian();
         let at = self.rng.bytes.len() as u64;
@@ -3383,7 +3403,11 @@ impl<'s, 'p> Builder<'s, 'p> {
     /// files (and their directories) in `self.files`, renumbered, then the
     /// moved sections' sequences, their `DW_LNS_set_file`s renumbered. Its
     /// offset.
-    fn line_table(&mut self, cu: &Cu, (start, _program, _end): (u64, u64, u64)) -> Result<u64> {
+    fn line_table(
+        &mut self,
+        cu: &CompileUnit,
+        (start, _program, _end): (u64, u64, u64),
+    ) -> Result<u64> {
         let h = &cu.header;
         let e = self.endian();
         let v5 = h.version >= 5;
@@ -3511,7 +3535,7 @@ impl<'s, 'p> Builder<'s, 'p> {
                 let n = usize::from(params.address_size);
                 for k in at {
                     p.bytes[base + k..base + k + n].fill(0);
-                    p.rels.push(OutRel {
+                    p.rels.push(OutputRelocation {
                         offset: (base + k) as u64,
                         rtype: if n == 4 {
                             self.src.abs32
@@ -3535,10 +3559,10 @@ impl<'s, 'p> Builder<'s, 'p> {
     }
 
     /// Copies a sequence, its `DW_LNS_set_file`s renumbered.
-    fn sequence(&mut self, h: &LineHeader, s: &Seq, p: &mut Piece) -> Result<()> {
+    fn sequence(&mut self, h: &LineHeader, s: &LineSequence, p: &mut Piece) -> Result<()> {
         let bad = "a line table that doesn't read";
         let src = self.src;
-        let data = src.sec(Kind::Line);
+        let data = src.section_bytes(Kind::Line);
         let mut r = Reader::new(data, s.start as usize, core_endian(src.endian));
         let opcode_base = h.lengths.len() as u8 + 1;
         let mut from = s.start;
@@ -3583,7 +3607,7 @@ impl<'s, 'p> Builder<'s, 'p> {
     /// `decl`.
     fn die(
         &mut self,
-        cu: &Cu,
+        cu: &CompileUnit,
         unit: &Unit<'s>,
         i: usize,
         children: bool,
@@ -3618,11 +3642,11 @@ impl<'s, 'p> Builder<'s, 'p> {
     #[allow(clippy::too_many_arguments)]
     fn attribute(
         &mut self,
-        cu: &Cu,
+        cu: &CompileUnit,
         unit: &Unit<'s>,
         i: usize,
-        a: &A<'s>,
-        all: &[A<'s>],
+        a: &AttributeAt<'s>,
+        all: &[AttributeAt<'s>],
         shape: &mut Shape,
         p: &mut Piece,
     ) -> Result<()> {
@@ -3828,7 +3852,7 @@ fn write_fix(
             }
         }
         Fix::Info => {
-            p.rels.push(OutRel {
+            p.rels.push(OutputRelocation {
                 offset: pos as u64,
                 rtype: abs32,
                 target: Target::Debug(O_INFO),
@@ -3850,7 +3874,7 @@ pub(crate) fn build(
     src: &Source<'_>,
     moved: &BTreeSet<usize>,
     supplied: Option<&HashSet<u128>>,
-) -> Result<Option<Out>> {
+) -> Result<Option<DebugOutput>> {
     // The roots, by unit.
     let mut by_unit: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     for s in moved {
@@ -3858,7 +3882,7 @@ pub(crate) fn build(
             by_unit.entry(cu).or_default().insert(d);
         }
     }
-    let has_lines = src.cus.iter().any(|cu| {
+    let has_lines = src.compile_units.iter().any(|cu| {
         cu.has_moved_seqs(moved) || moved.iter().any(|&m| src.atom_rows(cu, m).is_some())
     });
     if by_unit.is_empty() && !has_lines {
@@ -3870,12 +3894,12 @@ pub(crate) fn build(
     let cu_index = match by_unit.keys().next() {
         Some(&c) => c,
         None => src
-            .cus
+            .compile_units
             .iter()
             .position(|cu| cu.has_moved_seqs(moved))
             .unwrap_or(0),
     };
-    let cu = src.cus.get(cu_index).ok_or("no unit")?;
+    let cu = src.compile_units.get(cu_index).ok_or("no unit")?;
     let roots: Vec<usize> = by_unit
         .get(&cu_index)
         .map(|s| s.iter().copied().collect())
@@ -3883,7 +3907,7 @@ pub(crate) fn build(
     let mut b = Builder {
         src,
         moved,
-        out: Out::default(),
+        out: DebugOutput::default(),
         info: Piece::default(),
         line: Piece::default(),
         rng: Piece::default(),
@@ -3987,7 +4011,7 @@ pub(crate) fn build(
         if !piece.fixes.is_empty() {
             return Err("references left unfilled");
         }
-        out.sections.push(OutSection {
+        out.sections.push(OutputSection {
             name,
             strings,
             bytes: piece.bytes,

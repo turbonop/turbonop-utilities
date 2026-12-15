@@ -389,7 +389,7 @@ fn parse(data: &[u8], machine: Machine) -> Option<Parsed<'_>> {
         is_object: true,
         machine,
         facts: super::Facts::default(),
-        passed: None,
+        passed_through: None,
         debug: facts,
         types,
         definitions: Vec::new(),

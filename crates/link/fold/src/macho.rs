@@ -1552,7 +1552,7 @@ pub fn fold(inputs: &[Input<'_>], options: &Options<'_>) -> (Vec<Output>, Report
         Giver(usize),
     }
     enum Done<'p> {
-        Source(Box<Result<debug::Debug<'p>, &'static str>>),
+        Source(Box<Result<debug::MemberDwarf<'p>, &'static str>>),
         Giver(Option<Rewritten>),
     }
     let jobs: Vec<Job> = debug_members
@@ -1588,7 +1588,7 @@ pub fn fold(inputs: &[Input<'_>], options: &Options<'_>) -> (Vec<Output>, Report
         }
     }
     lap(&mut report, "rewriting and reading DWARF");
-    let source_of: BTreeMap<usize, &Result<debug::Debug<'_>, &'static str>> =
+    let source_of: BTreeMap<usize, &Result<debug::MemberDwarf<'_>, &'static str>> =
         debug_members.iter().copied().zip(sources.iter()).collect();
     // The synthesized members, on every core.
     let built: Vec<Result<(Vec<u8>, SynthDebug), String>> =
@@ -1789,7 +1789,7 @@ fn build_synth(
     synth: &[Synth],
     i: usize,
     name_to: &BTreeMap<Vec<u8>, usize>,
-    debug: Option<&Result<debug::Debug<'_>, &'static str>>,
+    debug: Option<&Result<debug::MemberDwarf<'_>, &'static str>>,
     supplied: Option<&Supplies>,
 ) -> Result<(Vec<u8>, SynthDebug), String> {
     let s = &synth[i];

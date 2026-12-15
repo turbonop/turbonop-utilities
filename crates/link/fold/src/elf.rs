@@ -272,7 +272,8 @@ struct Unit<'a> {
     /// Its contents' hash: equal for copies (for a unit no other member's
     /// can be a copy of, one of its own).
     hash: u128,
-    stays: Option<&'static str>,
+    /// Why it can't fold, if it can't.
+    blocked: Option<&'static str>,
     /// Its FDEs (indexes into the member's records).
     fdes: Vec<usize>,
     /// Whether debug sections refer to it.
@@ -692,7 +693,7 @@ fn parse<'a>(input: &Input<'a>, sections: Sections<'_>) -> Parsed<'a> {
                 symbols: Vec::new(),
                 key: 0,
                 hash: 0,
-                stays: (!ok).then_some("its group's members are malformed"),
+                blocked: (!ok).then_some("its group's members are malformed"),
                 fdes: Vec::new(),
                 debug: false,
                 comdat_refs: Vec::new(),
@@ -742,7 +743,7 @@ fn parse<'a>(input: &Input<'a>, sections: Sections<'_>) -> Parsed<'a> {
         if s.flags & section_flags::LINK_ORDER != 0
             && let Some(Some(u)) = owner.get(s.link as usize)
         {
-            units[*u].stays = Some("a section outside it is linked to one of its");
+            units[*u].blocked = Some("a section outside it is linked to one of its");
         }
     }
     // Definitions.
@@ -774,7 +775,7 @@ fn parse<'a>(input: &Input<'a>, sections: Sections<'_>) -> Parsed<'a> {
             let si = obj.relocation_symbol(rel).index();
             let Some(sym) = symbols.get(si) else {
                 if let Some(u) = from {
-                    units[u].stays = Some("a relocation names no symbol");
+                    units[u].blocked = Some("a relocation names no symbol");
                 }
                 continue;
             };
@@ -794,17 +795,17 @@ fn parse<'a>(input: &Input<'a>, sections: Sections<'_>) -> Parsed<'a> {
             let to = sym_owner(sym);
             match (from, to) {
                 (Some(a), Some(b)) if a == b => {}
-                (Some(a), _) => units[a].stays = Some("it reaches a local symbol outside it"),
+                (Some(a), _) => units[a].blocked = Some("it reaches a local symbol outside it"),
                 (None, Some(b)) if debug => {
                     if debug_reloc_size(obj.header.machine, obj.relocation_type(rel)).is_none() {
-                        units[b].stays =
+                        units[b].blocked =
                             Some("debug information refers to it in a way not tombstoned");
                     }
                     units[b].debug = true;
                 }
                 (None, Some(_)) if eh => {}
                 (None, Some(b)) => {
-                    units[b].stays = Some("a local symbol of it is named from outside it");
+                    units[b].blocked = Some("a local symbol of it is named from outside it");
                 }
                 (None, None) => {}
             }
@@ -851,11 +852,11 @@ fn parse<'a>(input: &Input<'a>, sections: Sections<'_>) -> Parsed<'a> {
                     if let Some(u) = unit {
                         units[u].fdes.push(k);
                         if others.iter().any(|&o| o.is_some_and(|o| o != u)) {
-                            units[u].stays = Some("its FDE's LSDA is in another group");
+                            units[u].blocked = Some("its FDE's LSDA is in another group");
                         }
                     } else {
                         for b in others.into_iter().flatten() {
-                            units[b].stays = Some("an FDE of another function names it");
+                            units[b].blocked = Some("an FDE of another function names it");
                         }
                     }
                 }
@@ -868,7 +869,7 @@ fn parse<'a>(input: &Input<'a>, sections: Sections<'_>) -> Parsed<'a> {
             }
             None => {
                 for u in &mut units {
-                    u.stays = Some("the member's .eh_frame doesn't parse");
+                    u.blocked = Some("the member's .eh_frame doesn't parse");
                 }
             }
         }
@@ -891,7 +892,7 @@ fn parse<'a>(input: &Input<'a>, sections: Sections<'_>) -> Parsed<'a> {
             k.u64(u64::from(g.flags));
         }
         let mut bytes = 0u64;
-        let mut stays = u.stays;
+        let mut stays = u.blocked;
         for &sec in &u.sections {
             let s = &obj.sections[sec];
             k.bytes(&s.name);
@@ -914,7 +915,7 @@ fn parse<'a>(input: &Input<'a>, sections: Sections<'_>) -> Parsed<'a> {
         k.u64(u.fdes.len() as u64);
         u.key = k.finish() as u64;
         u.bytes = bytes + 4 * (u.sections.len() as u64 + 1);
-        u.stays = if registers[ui] {
+        u.blocked = if registers[ui] {
             Some("it holds initializer, terminator, or warning sections")
         } else {
             stays
@@ -2214,7 +2215,7 @@ pub fn fold_parts(
             let unit = &parsed[m0].units[u0];
             let why = list
                 .iter()
-                .find_map(|&(m, u)| parsed[m].units[u].stays)
+                .find_map(|&(m, u)| parsed[m].units[u].blocked)
                 .or_else(|| {
                     unit.names.iter().find_map(|n| {
                         let d = defined(n)?;

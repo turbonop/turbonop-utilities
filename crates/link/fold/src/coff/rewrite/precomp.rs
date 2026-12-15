@@ -315,7 +315,7 @@ fn precomp_range(p: &Parsed<'_>) -> Option<debug::Precomp> {
 }
 
 fn role(p: &Parsed<'_>) -> Role {
-    if p.passed.is_some() || !p.is_object {
+    if p.passed_through.is_some() || !p.is_object {
         return Role::None;
     }
     match &p.debug.types {

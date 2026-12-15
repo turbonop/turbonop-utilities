@@ -1,7 +1,7 @@
 //! Comparing two PE images (see `diff`'s module documentation).
 
 use turbonop_coff::Machine;
-use turbonop_pe_image::ImageFile;
+use turbonop_pe_image::{ImageFile, debug_type};
 
 use super::symbols::{self, Names};
 use super::{Options, Part, Report};
@@ -1337,16 +1337,16 @@ fn resources(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
 fn debug(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
     let mut p = Part::new("debug", "Debug directory", o.rows);
     let kind_name = |k: u32| match k {
-        1 => "COFF".to_owned(),
-        2 => "CODEVIEW".into(),
-        3 => "FPO".into(),
-        4 => "MISC".into(),
-        9 => "BORLAND".into(),
-        12 => "VC_FEATURE".into(),
-        13 => "POGO".into(),
-        14 => "ILTCG".into(),
-        16 => "REPRO".into(),
-        20 => "EX_DLLCHARACTERISTICS".into(),
+        debug_type::COFF => "COFF".to_owned(),
+        debug_type::CODEVIEW => "CODEVIEW".into(),
+        debug_type::FPO => "FPO".into(),
+        debug_type::MISC => "MISC".into(),
+        debug_type::BORLAND => "BORLAND".into(),
+        debug_type::VC_FEATURE => "VC_FEATURE".into(),
+        debug_type::POGO => "POGO".into(),
+        debug_type::ILTCG => "ILTCG".into(),
+        debug_type::REPRO => "REPRO".into(),
+        debug_type::EX_DLLCHARACTERISTICS => "EX_DLLCHARACTERISTICS".into(),
         k => format!("type {k}"),
     };
     fn read<'d>(s: &Side<'d>) -> Vec<turbonop_pe_image::DebugEntry<'d>> {

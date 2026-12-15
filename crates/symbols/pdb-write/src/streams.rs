@@ -508,15 +508,17 @@ pub fn tpi_streams_appended(
         let len = next - o as usize;
         if (size + len) / INDEX_EVERY > size / INDEX_EVERY {
             index_offsets.extend_from_slice(as_bytes(&TypeIndexOffset {
-                type_index: (end + u32::try_from(i).ok()?).into(),
-                offset: (bytes + o).into(),
+                type_index: end.checked_add(u32::try_from(i).ok()?)?.into(),
+                offset: bytes.checked_add(o)?.into(),
             }));
         }
         size += len;
     }
     tail.extend_from_slice(&index_offsets);
-    head.type_index_end = (end + u32::try_from(offsets.len()).ok()?).into();
-    head.type_record_bytes = (bytes + u32::try_from(records.len()).ok()?).into();
+    head.type_index_end = end.checked_add(u32::try_from(offsets.len()).ok()?)?.into();
+    head.type_record_bytes = bytes
+        .checked_add(u32::try_from(records.len()).ok()?)?
+        .into();
     let index_len = u32::try_from(index_offsets.len()).ok()?;
     [
         head.hash_value_buffer,
@@ -614,7 +616,30 @@ fn tpi_head_of(
 
 #[cfg(test)]
 mod tests {
-    use super::same_name;
+    use super::{same_name, tpi_streams, tpi_streams_appended};
+    use std::mem::offset_of;
+    use turbonop_pdb::tpi::TpiHeader;
+
+    /// A last TPI whose header counts so many records or bytes that more
+    /// can't be counted isn't one to append to: not a panic.
+    #[test]
+    fn a_full_type_stream_is_not_appended_to() {
+        let records = [6u8, 0, 0x01, 0x10, 0, 0, 0, 0];
+        let (head, hash) = tpi_streams(records.len(), &[0], &[7], 6);
+        let index = &hash[4..];
+        assert!(tpi_streams_appended(&head, index, &records, &[0], &[7]).is_some());
+        for field in [
+            offset_of!(TpiHeader, type_index_end),
+            offset_of!(TpiHeader, type_record_bytes),
+        ] {
+            let mut full = head.clone();
+            full[field..field + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+            assert!(
+                tpi_streams_appended(&full, index, &records, &[0], &[7]).is_none(),
+                "{field}"
+            );
+        }
+    }
 
     /// The plain definition `same_name` is compared with.
     fn slow(a: &[u8], b: &[u8]) -> bool {

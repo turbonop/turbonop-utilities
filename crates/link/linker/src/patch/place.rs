@@ -8,11 +8,13 @@ use super::objects::{ChangedObject, key_of};
 use super::patcher::{AddedImport, GrownTable, Patcher, section_at};
 use super::walk::NewImport;
 use super::{Declined, Write};
+use crate::config::Machine;
 use crate::identity::{Id, stable_id};
 use crate::ilk::kind;
 use crate::incremental::{Place, is_initializer_piece, section_identities};
 use crate::layout::Target;
 use crate::object::{DefinedSymbols, Object, Section, SymbolKind, scn};
+use crate::own_code::{Code, OwnCode};
 use turbonop_hash::{Map, Set};
 
 /// Thread-local variables' section's name.
@@ -25,8 +27,8 @@ const THREAD_LOCAL_ALIGNMENT: u32 = 8;
 /// A pointer's size, in the import tables and the initializer tables.
 const POINTER: u32 = 8;
 
-/// An import thunk's size: `jmp [its address entry]`.
-const THUNK: u32 = 6;
+/// An import's thunk: x64's, the one machine's whose images are patched.
+const THUNK: &Code = &OwnCode::of(Machine::X64).thunk;
 
 /// Where things go, as it's decided: what moved is the patcher's to say.
 pub(super) struct Placing<'a, 'f> {
@@ -599,10 +601,14 @@ impl<'a, 'f> Placing<'a, 'f> {
         let end = sections[i].rva + sections[i].raw_size;
         let end = sections.get(i + 1).map_or(end, |next| next.rva.min(end));
         for thunk in thunks {
-            let at = room_for(self.tails[i], THUNK, 1, end).ok_or(NO_ROOM)?;
-            self.tails[i] = at + THUNK;
-            let mut code = vec![0xFF, 0x25];
-            code.extend_from_slice(&thunk.address.wrapping_sub(at + THUNK).to_le_bytes());
+            let at = room_for(self.tails[i], THUNK.size(), THUNK.align, end).ok_or(NO_ROOM)?;
+            self.tails[i] = at + THUNK.size();
+            let mut code = THUNK.bytes.to_vec();
+            for r in THUNK.references {
+                let field = at + r.at;
+                let distance = thunk.address.wrapping_sub(field + 4).to_le_bytes();
+                code[r.at as usize..][..4].copy_from_slice(&distance);
+            }
             let offset = self.patcher.file_offset(at).ok_or(NO_ROOM)?;
             self.writes.push((offset, code));
             let name = thunk.name;

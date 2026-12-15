@@ -20,7 +20,7 @@ pub(crate) fn write_export_files(
         .implib
         .clone()
         .unwrap_or_else(|| path.with_extension("lib"));
-    let machine = c.machine.unwrap_or(crate::config::Machine::X64);
+    let machine = c.machine.unwrap_or(crate::config::Machine::DEFAULT);
     let mut hints = vec![0u16; t.directory.exports.len()];
     for (k, (_, i)) in t.directory.names.iter().enumerate() {
         hints[*i] = u16::try_from(k).unwrap_or(0);
@@ -108,7 +108,7 @@ pub(crate) fn with_export_object<R>(
         path: &export_object_path(c, path),
         dll_name: &t.dll_name,
         directives: c.def_file.directives.as_deref(),
-        machine: c.machine.unwrap_or(crate::config::Machine::X64).coff(),
+        machine: c.machine.unwrap_or(crate::config::Machine::DEFAULT).coff(),
         def: def_path.as_deref().zip(c.def_file.contents.as_deref()),
         cwd: &directory,
         exe: &exe,

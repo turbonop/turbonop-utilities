@@ -307,8 +307,7 @@ Coldest first. 32 functions are over 200 lines, 12 over 500.
 
 **Done (2026-12-14).** Thirteen functions are still over 200 lines. Each has
 one subject, read from top to bottom: the options' (a line an option),
-`pdb::build`'s steps, the search, the marking, a module's stream. `c2.rs`'s two
-go with A14.
+`pdb::build`'s steps, the search, the marking, a module's stream.
 
 ### A12. Split the large files
 
@@ -339,6 +338,15 @@ linker's. `object`, `inputs`, `merge`, `global_names`, `ilk`, `repro`,
 
 ### A13. One table of facts for each machine
 
+**Done (2026-12-14).** `own_code.rs` has each machine's own code (an import's
+thunk, a delay-loaded import's, and the tail merge) as bytes and references,
+with how it unwinds. The layout takes its sizes and alignment from there, the
+writer its bytes, `/DEBUGTYPE:FIXUP` its references, and the base relocations
+and page crossers its addresses, where each had its own numbers. The
+relocation types of addresses are methods of `turbonop_coff`'s `Types`, and
+the other facts methods of `Machine`. The tests of a machine that are left are
+rules of link.exe's for that machine, each in one place.
+
 Tests for x64, x86, and ARM64 run all through `layout`, `write`, and `pdb`.
 A constant table for each machine would hold the pointer's size, the thunk
 and its size, relocation kinds, branch reach, and the CodeView CPU. New
@@ -346,13 +354,20 @@ machines then have one place to fill in.
 
 ### A14. The back end's interface
 
+**Done (2026-12-14).** `turbonop-c2` has the interfaces as tables, a line a method; the
+generated object is plain data, written as COFF by code that needs no back
+end; errors are a type of their own; and the linker forbids `unsafe` code.
+
 `c2` calls about 60 methods by bare slot number, each with its own function
 type and `unsafe` block. A wrong number is undefined behaviour, and nothing
 would say so. Each interface becomes a structure of function pointers with
 one safe wrapper per method, used by the linker and by `ltcg-probe`, in a
 crate of its own. Then the rest of the linker can forbid `unsafe` code.
-Nothing of the back end is ever released; whether doing so lowers peak
-commit is to be measured.
+Nothing of the back end is ever released. Measured, with one run each: giving
+back the generated code's objects once they are read makes llvm-min-tblgen's
+peak commit 815 MiB, not 841, and llvm-nm's 2,001, not 2,121, with about 2%
+more CPU time and the same images. So they stay as they are: 3 to 6% of the
+commit isn't worth more calls into code that isn't ours.
 
 ## B. Tests, tools, and documents
 

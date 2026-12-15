@@ -7,18 +7,19 @@
 
 use std::path::{Path, PathBuf};
 
-use turbonop_linker::c2::{IlObject, Public};
+use turbonop_c2::{Handle, IlObject, Public, PublicKind, Token};
+use turbonop_coff::ComdatSelection;
 use turbonop_linker::object::{Object, Selection, SymbolKind};
 use turbonop_linker::resolve::{self, Def, GeneratedCode, Ltcg, LtcgView};
 use turbonop_linker::{args, config};
 
 use crate::common::{Typed, archive, n32, object_typed};
 
-fn public(name: &str, kind: u32, comdat: Option<u8>) -> Public {
+fn public(name: &str, kind: PublicKind, comdat: Option<ComdatSelection>) -> Public {
     Public {
         name: name.as_bytes().to_vec(),
         kind,
-        handle: 0,
+        handle: Handle::NONE,
         comdat,
         refs: Vec::new(),
         size: 0,
@@ -30,15 +31,19 @@ fn public(name: &str, kind: u32, comdat: Option<u8>) -> Public {
 fn a_stand_in_defines_and_refers_as_the_il_does() {
     let il = IlObject {
         publics: vec![
-            public("main", 2, None),
-            public("printf", 2, Some(2)),
-            public("_OptionsStorage_long_name", 4, Some(2)),
-            public("square", 8, None),
-            public("__imp___stdio_common_vfprintf", 1, None),
+            public("main", PublicKind::Definition, None),
+            public("printf", PublicKind::Definition, Some(ComdatSelection::ANY)),
+            public(
+                "_OptionsStorage_long_name",
+                PublicKind::Data,
+                Some(ComdatSelection::ANY),
+            ),
+            public("square", PublicKind::Static, None),
+            public("__imp___stdio_common_vfprintf", PublicKind::Reference, None),
         ],
         directives: b"/DEFAULTLIB:\"MSVCRT\" /DEFAULTLIB:\"OLDNAMES\"".to_vec(),
 
-        token: 0,
+        token: Token::NONE,
     };
     let bytes: &'static [u8] = Box::leak(
         turbonop_linker::ltcg::stand_in(&il)
@@ -134,16 +139,19 @@ impl Ltcg for FakeBackEnd {
             .push((path.to_path_buf(), offset, data.len()));
         let publics = match data[32] {
             1 => vec![
-                public("main", 2, None),
-                public("lib_f", 1, None),
-                public("il_only", 2, None),
+                public("main", PublicKind::Definition, None),
+                public("lib_f", PublicKind::Reference, None),
+                public("il_only", PublicKind::Definition, None),
             ],
-            _ => vec![public("lib_f", 2, None), public("native_g", 1, None)],
+            _ => vec![
+                public("lib_f", PublicKind::Definition, None),
+                public("native_g", PublicKind::Reference, None),
+            ],
         };
         let il = IlObject {
             publics,
             directives: Vec::new(),
-            token: 0,
+            token: Token::NONE,
         };
         Ok(Box::leak(
             turbonop_linker::ltcg::stand_in(&il)
@@ -287,9 +295,12 @@ impl Ltcg for OneFunction {
         _: &'static [u8],
     ) -> Result<&'static [u8], String> {
         let il = IlObject {
-            publics: vec![public("?f@@YAHXZ", 2, None), public("main", 2, None)],
+            publics: vec![
+                public("?f@@YAHXZ", PublicKind::Definition, None),
+                public("main", PublicKind::Definition, None),
+            ],
             directives: Vec::new(),
-            token: 0,
+            token: Token::NONE,
         };
         Ok(Box::leak(
             turbonop_linker::ltcg::stand_in(&il)
@@ -506,9 +517,12 @@ impl Ltcg for Generated {
         self.places.push(place);
         let publics = (self.defines)(data[32]);
         let il = IlObject {
-            publics: publics.iter().map(|n| public(n, 2, None)).collect(),
+            publics: publics
+                .iter()
+                .map(|n| public(n, PublicKind::Definition, None))
+                .collect(),
             directives: Vec::new(),
-            token: 0,
+            token: Token::NONE,
         };
         Ok(Box::leak(
             turbonop_linker::ltcg::stand_in(&il)

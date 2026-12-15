@@ -748,7 +748,7 @@ impl Config {
         if let Some(base) = self.base {
             return base;
         }
-        let machine = self.machine.unwrap_or(Machine::X64);
+        let machine = self.machine.unwrap_or(Machine::DEFAULT);
         match (machine.is_64(), self.dll) {
             (true, false) if machine == Machine::X64 && self.small_addresses() => 0x40_0000,
             (true, false) => 0x1_4000_0000,
@@ -966,9 +966,9 @@ impl Config {
     }
 
     /// The image's machine: `/MACHINE`'s, or the first file's (which
-    /// resolution sets), else x64.
+    /// resolution sets), else [`Machine::DEFAULT`].
     pub fn target_machine(&self) -> Machine {
-        self.machine.unwrap_or(Machine::X64)
+        self.machine.unwrap_or(Machine::DEFAULT)
     }
 
     /// `/SUBSYSTEM`'s version as link.exe 14.52 takes it: for a console,

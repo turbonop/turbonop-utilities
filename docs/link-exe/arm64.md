@@ -10,8 +10,9 @@ machines). What differs from x64, and how turbonop-link does it:
 
 ## The machine
 
-The machine is `/MACHINE`'s, else the first file's (x64 stays the default). The
-image's operating system and subsystem versions default to 6.2 (Windows 8's,
+The machine is `/MACHINE`'s, else the first file's. With neither it's the one
+link.exe itself runs on, with LNK4068: X64 for the x64 programs (`Hostx64`,
+whatever their target), ARM64 for the ARM64 ones. The image's operating system and subsystem versions default to 6.2 (Windows 8's,
 ARM64's first), not 6.0.
 
 ## Hybrid libraries

@@ -110,11 +110,9 @@ impl<'a> Image<'a> {
         None
     }
 
-    /// The size of a function table (`.pdata`) entry: 12 bytes on x64
-    /// (start, end, unwind data), 8 on ARM64 (start, and the unwind data
-    /// or its packed form).
+    /// The size of a function table (`.pdata`) entry.
     pub(crate) fn function_entry(&self) -> u32 {
-        if self.arm64() { 8 } else { 12 }
+        self.r.config.target_machine().function_entry_size()
     }
 
     /// Where an address in the function table (`.pdata`) ends up once the

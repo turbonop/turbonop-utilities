@@ -1759,8 +1759,6 @@ same but for the PDB's GUID, age, and name.
     `/GUARD:RETPOLINE` and `XFG` (with `/GL` or without).
   - **Speed:** run native work while `CodeGen6` runs, and read the
     `ICOFFObj` directly with no COFF round trip.
-  - **One COM wrapper:** move `ltcg-drive` onto `turbonop-linker`'s
-    `c2` module.
 
 ## rtti-strip
 

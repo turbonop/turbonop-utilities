@@ -28,11 +28,7 @@ pub use addresses::{LARGEST_IMAGE, Pins, Target, align_up};
 pub use chunk::{Chunk, ChunkKind};
 pub use debug_directory::{debug_data, debug_entries};
 use delay_load::add_delay_tables;
-pub use delay_load::{
-    ARM64_TAIL_MERGE, ARM64_TAIL_MERGE_DESCRIPTOR, ARM64_TAIL_MERGE_UNWIND, TAIL_MERGE,
-    TAIL_MERGE_DESCRIPTOR, TAIL_MERGE_FUNCTION, TAIL_MERGE_HELPER, TAIL_MERGE_UNWIND,
-    X86_TAIL_MERGE, X86_TAIL_MERGE_DESCRIPTOR, X86_TAIL_MERGE_HELPER, tail_merge_name,
-};
+pub use delay_load::tail_merge_name;
 use groups::{Discarded, Groups};
 pub use guard_targets::group_is_there;
 use guard_targets::{align_guard_targets, page_crossers};

@@ -6,21 +6,23 @@ use super::Image;
 use crate::image_headers::{DEBUG_ENTRY, IMPORT_DESCRIPTOR};
 use crate::layout::{ChunkKind, Target};
 use crate::object::{Object, Section};
+use crate::own_code::OwnCode;
 use crate::resolve::{Def, FileKind, IdataPiece, NONE, Walked, dll_stem};
 use std::mem::offset_of;
 use turbonop_coff::StorageClass;
-use turbonop_coff::relocation::{amd64, arm64, i386};
+use turbonop_coff::relocation::Types;
 use turbonop_coff::symbol_type::is_function;
 use turbonop_hash::Map;
 use turbonop_pdb::fixup::{Fixup, flags};
 use turbonop_pe_image::debug_type;
 use turbonop_pe_image::imports::ImportDescriptor;
 use turbonop_pe_image::raw::DebugDirectory;
+use turbonop_pe_image::relocation::base_relocation_type::{DIR64, HIGHLOW};
 
 impl<'a> Image<'a> {
     /// A pointer's base relocation type: `DIR64` (10), x86's `HIGHLOW` (3).
     pub fn pointer_fixup(&self) -> u16 {
-        if self.l.pointer == 4 { 3 } else { 10 }
+        u16::from(if self.l.pointer == 4 { HIGHLOW } else { DIR64 })
     }
 
     /// `/DEBUGTYPE:FIXUP`'s stream ([`Fixup`]s): each relocation of the
@@ -61,38 +63,6 @@ impl<'a> Image<'a> {
     }
 }
 
-/// The relocation types given what the linker makes, as link.exe gives them
-/// for the image's machine.
-#[derive(Clone, Copy)]
-struct Types {
-    /// A pointer's: x64's and ARM64's `ADDR64`, x86's `DIR32`.
-    pointer: u16,
-    /// An address relative to the image base's: `ADDR32NB`, x86's
-    /// `DIR32NB`.
-    rva: u16,
-}
-
-impl Types {
-    fn of(image: &Image<'_>) -> Types {
-        if image.x86() {
-            Types {
-                pointer: i386::DIR32,
-                rva: i386::DIR32NB,
-            }
-        } else if image.arm64() {
-            Types {
-                pointer: arm64::ADDR64,
-                rva: arm64::ADDR32NB,
-            }
-        } else {
-            Types {
-                pointer: amd64::ADDR64,
-                rva: amd64::ADDR32NB,
-            }
-        }
-    }
-}
-
 /// A fixup of type `kind` at `site`, to `target`.
 fn fixup(kind: u16, site: u32, target: u32) -> Fixup {
     Fixup {
@@ -114,7 +84,11 @@ fn to_function(kind: u16, site: u32, target: u32) -> Fixup {
 /// What the fixups of each thing in the image are worked out from.
 struct Lister<'i, 'a> {
     image: &'i Image<'a>,
+    /// The machine's relocation types, which the fixups of what the linker
+    /// makes have too.
     types: Types,
+    /// The linker's own code for the machine.
+    own: &'static OwnCode,
     /// Whether each global symbol is a function.
     functions: Vec<bool>,
     /// The address of each import's thunk, by its file.
@@ -138,7 +112,8 @@ impl<'i, 'a> Lister<'i, 'a> {
         let first = |imports: &[u32]| imports.iter().copied().min().unwrap_or(u32::MAX);
         Lister {
             image,
-            types: Types::of(image),
+            types: image.relocator.types,
+            own: OwnCode::of(image.r.config.target_machine()),
             functions: functions(image),
             thunks: thunks.collect(),
             names: image.names_rva(),
@@ -176,29 +151,21 @@ impl<'i, 'a> Lister<'i, 'a> {
         let slot = self.image.import_slot(f);
         let name = l.name_offsets.get(&f).map(|&o| self.names + o);
         if let (Some(slot), Some(name)) = (slot, name) {
-            list.push(fixup(self.types.rva, slot, name));
+            list.push(fixup(self.types.addr32nb(), slot, name));
         }
         self.thunk(f, slot, list);
         if let (Some(lookup), Some(name)) = (self.lookups[d as usize], name) {
-            list.push(fixup(self.types.rva, lookup + l.pointer * k, name));
+            list.push(fixup(self.types.addr32nb(), lookup + l.pointer * k, name));
         }
     }
 
-    /// The thunk of import `f`, if it has one, which jumps through `slot`:
-    /// x64's `jmp [rip + slot]` and x86's `jmp [slot]`, at their
-    /// displacement or address; ARM64's `adrp x16, slot` and `ldr x16,
-    /// [x16, slot's offset]`.
+    /// The thunk of import `f`, if it has one, which jumps through `slot`.
     fn thunk(&self, f: u32, slot: Option<u32>, list: &mut Vec<Fixup>) {
         let (Some(&thunk), Some(slot)) = (self.thunks.get(&f), slot) else {
             return;
         };
-        if self.image.x86() {
-            list.push(fixup(i386::DIR32, thunk + 2, slot));
-        } else if self.image.arm64() {
-            list.push(fixup(arm64::PAGEBASE_REL21, thunk, slot));
-            list.push(fixup(arm64::PAGEOFFSET_12L, thunk + 4, slot));
-        } else {
-            list.push(fixup(amd64::REL32, thunk + 2, slot));
+        for r in self.own.thunk.references {
+            list.push(fixup(r.kind, thunk + r.at, slot));
         }
     }
 
@@ -216,16 +183,16 @@ impl<'i, 'a> Lister<'i, 'a> {
         let at = directory.rva + IMPORT_DESCRIPTOR * crate::n32(place);
         let field = |offset: usize| at + crate::n32(offset);
         list.push(fixup(
-            types.rva,
+            types.addr32nb(),
             field(offset_of!(ImportDescriptor, name)),
             self.names + l.dll_name_offsets[d],
         ));
         if let Some(lookup) = self.lookups[d] {
             let at = field(offset_of!(ImportDescriptor, import_name_table));
-            list.push(fixup(types.rva, at, lookup));
+            list.push(fixup(types.addr32nb(), at, lookup));
         }
         list.push(fixup(
-            types.rva,
+            types.addr32nb(),
             field(offset_of!(ImportDescriptor, import_address_table)),
             l.chunks[self.image.iat[d] as usize].rva,
         ));
@@ -307,9 +274,9 @@ impl<'i, 'a> Lister<'i, 'a> {
             };
             let site = image.l.chunks[c as usize].rva;
             Some(if self.is_function(symbol) {
-                to_function(self.types.pointer, site, target)
+                to_function(self.types.pointer(), site, target)
             } else {
-                fixup(self.types.pointer, site, target)
+                fixup(self.types.pointer(), site, target)
             })
         });
         let mut pointers: Vec<Fixup> = pointers.collect();
@@ -321,7 +288,7 @@ impl<'i, 'a> Lister<'i, 'a> {
     /// addresses: their entries, each an RVA, as a function's.
     fn tables(&self, list: &mut Vec<Fixup>) {
         let entries = self.image.table_fixups().into_iter();
-        list.extend(entries.map(|(site, target)| to_function(self.types.rva, site, target)));
+        list.extend(entries.map(|(site, target)| to_function(self.types.addr32nb(), site, target)));
     }
 
     /// The debug directory's CodeView entry's address.
@@ -335,7 +302,7 @@ impl<'i, 'a> Lister<'i, 'a> {
         {
             let at = directory.rva + DEBUG_ENTRY * crate::n32(entry);
             let field = crate::n32(offset_of!(DebugDirectory, address_of_raw_data));
-            list.push(fixup(self.types.rva, at + field, codeview.rva));
+            list.push(fixup(self.types.addr32nb(), at + field, codeview.rva));
         }
     }
 }

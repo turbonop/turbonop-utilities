@@ -25,12 +25,12 @@ use crate::diagnostic::{Code, Diagnostic};
 use crate::object::scn;
 use std::path::{Path, PathBuf};
 
-use turbonop_coff::StorageClass;
-use turbonop_coff::raw::{BigObjHeader, SymbolEx};
+use turbonop_c2::{Backend, Events, IlObject, Public, PublicKind, Token};
+use turbonop_coff::raw::{BigObjHeader, SectionAuxiliary, SymbolEx};
+use turbonop_coff::{ComdatSelection, StorageClass};
 use turbonop_core::as_bytes;
 use turbonop_hash::Map;
 
-use crate::c2::{Backend, IlObject, kind};
 use crate::config::Config;
 use crate::resolve::{GeneratedCode, Ltcg, LtcgView, NONE};
 use lists::lists;
@@ -111,7 +111,13 @@ impl Ltcg for Host {
             let c2 = find_backend(config).ok_or(
                 "link-time code generation needs the compiler's back end, c2.dll: not found (give /TURBONOP:c2=<path>, or run from a Visual C++ developer prompt)",
             )?;
-            self.backend = Some(Backend::load(&c2, &init_switches(config))?);
+            let events = Events {
+                // (As it comes, as link.exe shows it.)
+                message: crate::say,
+                fatal: end_of_the_link,
+            };
+            let backend = Backend::load(&c2, &init_switches(config), events);
+            self.backend = Some(backend.map_err(|e| e.to_string())?);
         }
         let backend = self.backend.as_mut().ok_or("no back end")?;
         let too_big = || format!("{}: too big for the back end", path.display());
@@ -120,7 +126,9 @@ impl Ltcg for Host {
         // (link.exe gives the machine once it knows it: after the link's
         // first file, or with /MACHINE.)
         let machine_known = place > 0 || config.machine.is_some();
-        let object = backend.open(path, offset, size, machine_known)?;
+        let object = backend
+            .open(path, offset, size, machine_known)
+            .map_err(|e| e.to_string())?;
         let defs = (0..object.publics.len())
             .filter(|&i| is_definition(object.publics[i].kind))
             .collect();
@@ -150,205 +158,56 @@ impl Ltcg for Host {
         // (Said where link.exe says it, on the link's output; with
         // /LTCG:STATUS too: its progress meter isn't drawn.)
         crate::say("Compiling the /GL objects");
-        let mut generated = backend.generate(&switches, &lists).map_err(err)?;
+        let error = |e: turbonop_c2::Error| err(e.to_string());
+        let mut generated = backend.generate(&switches, &lists).map_err(error)?;
         crate::say("Compiled the /GL objects");
         if let Some(p) = &link.config.turbonop.ltcg_keep_raw {
             // (The generated object as the back end gives it, before its
             // sections are put in link.exe's order: for study.)
-            let _ = std::fs::write(p, &generated.coff);
+            let _ = std::fs::write(p, generated.to_coff().map_err(error)?);
         }
-        let new_number = order_code(&mut generated.coff, &generated.code_order);
+        generated.put_in_link_order();
+        let coff = generated.to_coff().map_err(error)?;
         if let Some(p) = &link.config.turbonop.ltcg_keep {
             // (The generated object, kept for study.)
-            let _ = std::fs::write(p, &generated.coff);
+            let _ = std::fs::write(p, &coff);
         }
-        // The sections whose address is taken, by their new numbers.
-        let mut address_taken = vec![false; new_number.len().saturating_sub(1)];
-        for &s in &generated.address_taken {
-            if let Some(&n) = new_number.get(s as usize)
-                && let Some(t) = n.checked_sub(1).and_then(|i| address_taken.get_mut(i))
-            {
-                *t = true;
+        let mut address_taken = vec![false; generated.sections.len()];
+        for &number in &generated.address_taken {
+            let index = (number as usize).checked_sub(1);
+            if let Some(taken) = index.and_then(|i| address_taken.get_mut(i)) {
+                *taken = true;
             }
         }
-        let place: Map<u64, u32> = self
+        let place: Map<Token, u32> = self
             .opened
             .iter()
             .map(|o| (o.object.token, o.place))
             .collect();
         let places = generated
-            .files
-            .iter()
-            .map(|t| place.get(t).copied().unwrap_or(NONE))
+            .files()
+            .map(|token| place.get(&token).copied().unwrap_or(NONE))
             .collect();
         Ok(GeneratedCode {
-            coff: leak(generated.coff),
+            coff: leak(coff),
             places,
             address_taken,
         })
     }
 }
 
-/// Puts the generated object's code in link.exe's order: the order the
-/// back end gives (`CodeGen6`'s first output, `code_order`: each `/GL`
-/// object's code in its source's order), an associative section with the
-/// one it is associated with. Data keeps the back end's order, as does
-/// code it doesn't list. Only the section table is reordered (and the
-/// symbols' section numbers with it): the contents stay. Returns each
-/// section's new number, by its old one (both 1-based).
-fn order_code(coff: &mut [u8], code_order: &[u32]) -> Vec<usize> {
-    let u16_at = |b: &[u8], at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
-    let u32_at = |b: &[u8], at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
-    if coff.len() < 20 {
-        return Vec::new();
-    }
-    // A /bigobj object (as the generated code is written: 20-byte symbol
-    // records, 32-bit section numbers) or a regular one.
-    let bigobj = coff.len() >= 56
-        && coff[..4] == [0, 0, 0xFF, 0xFF]
-        && coff[12..28] == turbonop_coff::BIGOBJ_CLASS_ID;
-    let (nsec, symbols_at, nsyms, headers_at, stride) = if bigobj {
-        (
-            u32_at(coff, 44) as usize,
-            u32_at(coff, 48) as usize,
-            u32_at(coff, 52) as usize,
-            56,
-            20,
-        )
-    } else {
-        (
-            usize::from(u16_at(coff, 2)),
-            u32_at(coff, 8) as usize,
-            u32_at(coff, 12) as usize,
-            20 + usize::from(u16_at(coff, 16)),
-            18,
-        )
-    };
-    // A record's section number (unsigned: a regular object may have up to
-    // 65,279 sections; the reserved numbers are past any section), storage
-    // class and auxiliary count; an associative section definition's
-    // section (a /bigobj's high half at 16).
-    let section_of = |coff: &[u8], at: usize| -> usize {
-        if bigobj {
-            u32_at(coff, at + 12) as usize
-        } else {
-            usize::from(u16_at(coff, at + 12))
-        }
-    };
-    let class_at = stride - 2;
-    let associated = |coff: &[u8], aux: usize| -> usize {
-        let low = usize::from(u16_at(coff, aux + 12));
-        if bigobj {
-            low | usize::from(u16_at(coff, aux + 16)) << 16
-        } else {
-            low
-        }
-    };
-    let strings_at = symbols_at + stride * nsyms;
-    if nsec < 2 || headers_at + 40 * nsec > coff.len() || strings_at > coff.len() {
-        return (0..=nsec).collect();
-    }
-    // For an associative section, the section it goes with (1-based).
-    let mut parent = vec![0usize; nsec + 1];
-    let mut i = 0;
-    while i < nsyms {
-        let at = symbols_at + stride * i;
-        let s = section_of(coff, at);
-        let class = coff[at + class_at];
-        let naux = usize::from(coff[at + class_at + 1]);
-        // A section's definition: its selection, and with 5 the section it
-        // is associated with.
-        if (1..=nsec).contains(&s) && naux > 0 && class == 3 && i + 1 < nsyms {
-            let aux = at + stride;
-            if coff[aux + 14] == 5 {
-                parent[s] = associated(coff, aux);
-            }
-        }
-        i += 1 + naux;
-    }
-    // Each code section's place in the back end's order.
-    let mut ordered: Vec<Option<usize>> = vec![None; nsec + 1];
-    for (j, &s) in code_order.iter().enumerate() {
-        if let Some(o) = ordered.get_mut(s as usize)
-            && o.is_none()
-        {
-            *o = Some(j);
-        }
-    }
-    let key_of = |s: usize| ordered.get(s).copied().flatten();
-    // (Only code moves: link.exe keeps the back end's order for data, across
-    // the whole generated object.)
-    let is_code = |s: usize| u32_at(coff, headers_at + 40 * (s - 1) + 36) & scn::CNT_CODE != 0;
-    let keys: Vec<Option<usize>> = (0..=nsec)
-        .map(|s| {
-            let owner = if parent[s] != 0 && parent[s] != s {
-                parent[s]
-            } else {
-                s
-            };
-            if s == 0 || !(1..=nsec).contains(&owner) || !is_code(owner) {
-                None
-            } else {
-                key_of(owner)
-            }
-        })
-        .collect();
-    let placed: Vec<usize> = (1..=nsec).filter(|&s| keys[s].is_some()).collect();
-    let mut sorted = placed.clone();
-    sorted.sort_by_key(|&s| (keys[s], s));
-    if sorted == placed {
-        return (0..=nsec).collect();
-    }
-    // new_number[old] = new; the table rewritten.
-    let mut new_number: Vec<usize> = (0..=nsec).collect();
-    for (&slot, &s) in placed.iter().zip(&sorted) {
-        new_number[s] = slot;
-    }
-    let old: Vec<u8> = coff[headers_at..headers_at + 40 * nsec].to_vec();
-    for s in 1..=nsec {
-        let to = headers_at + 40 * (new_number[s] - 1);
-        coff[to..to + 40].copy_from_slice(&old[40 * (s - 1)..40 * s]);
-    }
-    // (Each number written back in its record's own width: a /bigobj's
-    // section numbers in 32 bits, an associative definition's in two
-    // 16-bit halves.)
-    let mut i = 0;
-    while i < nsyms {
-        let at = symbols_at + stride * i;
-        let s = section_of(coff, at);
-        let class = coff[at + class_at];
-        let naux = usize::from(coff[at + class_at + 1]);
-        if (1..=nsec).contains(&s) {
-            let n = new_number[s];
-            if bigobj {
-                let n = u32::try_from(n).unwrap_or(0);
-                coff[at + 12..at + 16].copy_from_slice(&n.to_le_bytes());
-            } else {
-                let n = u16::try_from(n).unwrap_or(0);
-                coff[at + 12..at + 14].copy_from_slice(&n.to_le_bytes());
-            }
-            if naux > 0 && class == 3 && i + 1 < nsyms && coff[at + stride + 14] == 5 {
-                let aux = at + stride;
-                let p = associated(coff, aux);
-                if (1..=nsec).contains(&p) {
-                    let n = u32::try_from(new_number[p]).unwrap_or(0);
-                    let [a, b, c, d] = n.to_le_bytes();
-                    coff[aux + 12..aux + 14].copy_from_slice(&[a, b]);
-                    if bigobj {
-                        coff[aux + 16..aux + 18].copy_from_slice(&[c, d]);
-                    }
-                }
-            }
-        }
-        i += 1 + naux;
-    }
-    new_number
+/// The back end said an error that ends the link: it ends here, as
+/// link.exe's does.
+fn end_of_the_link() -> ! {
+    let error = Diagnostic::error(Code::CODE_GENERATION_FAILED, "no code was generated");
+    crate::say(&error.line());
+    std::process::exit(error.exit_code())
 }
 
-/// Whether a public of kind (`SymType`) `kind` is a definition its stand-in
-/// has: an external definition or data.
-fn is_definition(kind: u32) -> bool {
-    matches!(kind, kind::DEFINITION | kind::DATA)
+/// Whether a public of kind `kind` is a definition its stand-in has: an
+/// external definition or data.
+fn is_definition(kind: PublicKind) -> bool {
+    matches!(kind, PublicKind::Definition | PublicKind::Data)
 }
 
 /// A COFF object standing in for a `/GL` object during the first
@@ -356,16 +215,16 @@ fn is_definition(kind: u32) -> bool {
 /// COMDAT as the IL's is), each reference undefined. (A `/bigobj` object's
 /// form, whose section numbers are 32 bits: one object's definitions can be
 /// more than 16 bits number.) `None` if it would be larger than 4 GB.
-pub fn stand_in(object: &crate::c2::IlObject) -> Option<Vec<u8>> {
-    let defs: Vec<&crate::c2::Public> = object
+pub fn stand_in(object: &IlObject) -> Option<Vec<u8>> {
+    let defs: Vec<&Public> = object
         .publics
         .iter()
         .filter(|p| is_definition(p.kind))
         .collect();
-    let refs: Vec<&crate::c2::Public> = object
+    let refs: Vec<&Public> = object
         .publics
         .iter()
-        .filter(|p| p.kind == kind::REFERENCE)
+        .filter(|p| p.kind == PublicKind::Reference)
         .collect();
     let nsec = 1 + defs.len();
     let mut strings = Strings::new();
@@ -418,15 +277,23 @@ pub fn stand_in(object: &crate::c2::IlObject) -> Option<Vec<u8>> {
                 1,
                 &mut symbols,
             );
-            let mut aux = [0u8; size_of::<SymbolEx>()];
             // (No selection, or an associative section's, which names
             // another section that the stand-in hasn't: any copy.)
-            aux[14] = if matches!(selection, 0 | 5) {
-                2
-            } else {
-                selection
+            let selection = match selection {
+                ComdatSelection(0) | ComdatSelection::ASSOCIATIVE => ComdatSelection::ANY,
+                other => other,
             };
-            symbols.extend_from_slice(&aux);
+            symbols.extend_from_slice(as_bytes(&SectionAuxiliary {
+                length: 0.into(),
+                number_of_relocations: 0.into(),
+                number_of_linenumbers: 0.into(),
+                checksum: 0.into(),
+                number: 0.into(),
+                selection: selection.0,
+                reserved: 0,
+                high_number: 0.into(),
+                unused: [0; 2],
+            }));
         }
         put(
             strings.name(&d.name),
@@ -475,8 +342,8 @@ pub fn stand_in(object: &crate::c2::IlObject) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::c2::Public;
     use crate::object::{Object, SymbolKind};
+    use turbonop_c2::Handle;
 
     /// The back end's switches for the options that give it any, as
     /// link.exe 14.52 gives them.
@@ -511,7 +378,7 @@ mod tests {
         let public = |name: String, kind, comdat| Public {
             name: name.into_bytes(),
             kind,
-            handle: 0,
+            handle: Handle::NONE,
             comdat,
             refs: Vec::new(),
             size: 0,
@@ -519,17 +386,21 @@ mod tests {
         };
         // (More than 16 bits number: 65,535.)
         for n in [3usize, 40_000, 70_000] {
-            let mut publics = vec![public("reference".to_owned(), 1, None)];
+            let mut publics = vec![public("reference".to_owned(), PublicKind::Reference, None)];
             publics.extend((0..n).map(|i| {
                 // (Any; and associative, whose other section isn't here.)
-                let comdat = (i % 2 == 1).then_some(if i % 4 == 1 { 2 } else { 5 });
-                public(format!("definition{i}"), 2, comdat)
+                let comdat = (i % 2 == 1).then_some(if i % 4 == 1 {
+                    ComdatSelection::ANY
+                } else {
+                    ComdatSelection::ASSOCIATIVE
+                });
+                public(format!("definition{i}"), PublicKind::Definition, comdat)
             }));
             let bytes = leak(
                 stand_in(&IlObject {
                     publics,
                     directives: b"/INCLUDE:x".to_vec(),
-                    token: 0,
+                    token: Token::NONE,
                 })
                 .unwrap(),
             );

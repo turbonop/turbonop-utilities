@@ -1,5 +1,8 @@
 //! The pieces an image's sections are made of.
 
+use crate::config::Machine;
+use crate::own_code::{Code, OwnCode};
+
 /// One piece of an output section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChunkKind {
@@ -91,6 +94,19 @@ pub enum ChunkKind {
     GuardTable(u8),
 }
 
+impl ChunkKind {
+    /// The linker's own code that it is, if it's any but the stubs.
+    pub fn own_code(&self, machine: Machine) -> Option<&'static Code> {
+        let own = OwnCode::of(machine);
+        match self {
+            ChunkKind::Thunk(_) => Some(&own.thunk),
+            ChunkKind::DelayThunk(_) => Some(&own.delay_thunk),
+            ChunkKind::TailMerge(_) => Some(&own.tail_merge),
+            _ => None,
+        }
+    }
+}
+
 /// A chunk placed.
 #[derive(Clone, Copy, Debug)]
 pub struct Chunk {
@@ -116,5 +132,10 @@ impl Chunk {
             uninitialized: false,
             rva: 0,
         }
+    }
+
+    /// One of the linker's own code.
+    pub fn of_code(kind: ChunkKind, code: &Code) -> Chunk {
+        Chunk::new(kind, code.align, code.size())
     }
 }

@@ -1,0 +1,20 @@
+[package]
+name = "turbonop-c2"
+description = "The Visual C++ compiler's back end (c2.dll), driven for link-time code generation through the interface link.exe uses"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+turbonop-coff.workspace = true
+turbonop-core.workspace = true
+
+[dev-dependencies]
+turbonop-coff-object.workspace = true
+turbonop-global-alloc.workspace = true
+
+[lints]
+workspace = true

@@ -2,9 +2,9 @@
 //! dead ([`lists`]).
 
 use super::Opened;
-use crate::c2::{Lists, kind};
 use crate::object::{Object, Selection, SymbolKind};
 use crate::resolve::{Def, FileKind, LtcgView, NONE};
+use turbonop_c2::{Handle, Lists, PublicKind};
 use turbonop_hash::{Map, Set};
 
 /// `CodeGen6`'s three lists, as link.exe makes them (docs/turbonop-link-c2.md),
@@ -77,9 +77,9 @@ struct Il<'a> {
     /// Each object's publics by their handles. (A definition refers to its
     /// own object's publics. Handles are unique within an object only: a
     /// reference's may be another object's too.)
-    by_handle: Vec<Map<u64, usize>>,
+    by_handle: Vec<Map<Handle, usize>>,
     /// Every object's publics by their handles, in the objects' order.
-    anywhere: Map<u64, Vec<Public>>,
+    anywhere: Map<Handle, Vec<Public>>,
 }
 
 impl<'a> Il<'a> {
@@ -110,7 +110,7 @@ impl<'a> Il<'a> {
         il
     }
 
-    fn public(&self, p: Public) -> &'a crate::c2::Public {
+    fn public(&self, p: Public) -> &'a turbonop_c2::Public {
         &self.opened[p.object].object.publics[p.index]
     }
 
@@ -131,7 +131,7 @@ impl<'a> Il<'a> {
     /// publics, the back end's symbols being one per name), else the latest
     /// object opened by then that lists it: the back end's handles are
     /// pointers, which an object opened later may reuse.
-    fn referred(&self, object: usize, handle: u64) -> Option<Public> {
+    fn referred(&self, object: usize, handle: Handle) -> Option<Public> {
         if let Some(&index) = self.by_handle[object].get(&handle) {
             return Some(Public { object, index });
         }
@@ -149,7 +149,7 @@ impl<'a> Il<'a> {
     }
 
     /// The imports called directly.
-    fn direct_imports(&self) -> Vec<u64> {
+    fn direct_imports(&self) -> Vec<Handle> {
         let link = self.link;
         let is_thunk = |name: &[u8]| {
             link.names.get(name).is_some_and(|g| {
@@ -160,7 +160,7 @@ impl<'a> Il<'a> {
         self.opened
             .iter()
             .flat_map(|o| &o.object.publics)
-            .filter(|p| p.kind == kind::REFERENCE && is_thunk(&p.name))
+            .filter(|p| p.kind == PublicKind::Reference && is_thunk(&p.name))
             .map(|p| p.handle)
             .collect()
     }
@@ -169,7 +169,7 @@ impl<'a> Il<'a> {
     /// each name's first copy (the copy that won, if the IL's won; else the
     /// IL's first, as link.exe lists the IL's copy of a COMDAT a native
     /// object won when nothing reaches it).
-    fn dead(&self, live: &Set<Public>) -> Vec<u64> {
+    fn dead(&self, live: &Set<Public>) -> Vec<Handle> {
         let mut dead = Vec::new();
         for (object, o) in self.opened.iter().enumerate() {
             for &index in &o.defs {
@@ -180,8 +180,8 @@ impl<'a> Il<'a> {
                     Some(w) => w == public,
                     None => self.first_definition.get(&p.name[..]) == Some(&public),
                 };
-                if p.kind != kind::STATIC
-                    && (p.comdat.is_some() || p.kind == kind::DATA)
+                if p.kind != PublicKind::Static
+                    && (p.comdat.is_some() || p.kind == PublicKind::Data)
                     && !live.contains(&public)
                     && ours
                 {
@@ -300,7 +300,7 @@ struct Walk<'a> {
     il: &'a Il<'a>,
     native: &'a Native,
     /// The roots' handles, as they were found.
-    roots: Vec<u64>,
+    roots: Vec<Handle>,
     /// The roots.
     rooted: Set<Public>,
     /// The IL reached.
@@ -369,10 +369,12 @@ impl<'a> Walk<'a> {
         let il = self.il;
         for (object, o) in il.opened.iter().enumerate() {
             for (index, p) in o.object.publics.iter().enumerate() {
-                if p.kind == kind::STATIC || (p.kind == kind::DEFINITION && p.comdat.is_none()) {
+                if p.kind == PublicKind::Static
+                    || (p.kind == PublicKind::Definition && p.comdat.is_none())
+                {
                     self.work.push(Item::Il(Public { object, index }));
                 }
-                if p.kind == kind::WEAK_ALIAS
+                if p.kind == PublicKind::WeakAlias
                     && let Some(default) = p.default.as_deref()
                 {
                     let first = il.first_definition.get(default).copied();
@@ -498,23 +500,23 @@ impl<'a> Walk<'a> {
         let il = self.il;
         // (Handle 0 refers to nothing: an empty field, as a throw's
         // information has.)
-        for &handle in il.public(p).refs.iter().filter(|&&h| h != 0) {
+        for &handle in il.public(p).refs.iter().filter(|&&h| h != Handle::NONE) {
             let Some(r) = il.referred(p.object, handle) else {
                 continue;
             };
             let referred = il.public(r);
             match referred.kind {
                 // A reference: what it resolved to.
-                kind::REFERENCE => self.reach_name(&referred.name),
+                PublicKind::Reference => self.reach_name(&referred.name),
                 // A definition, and (a copy that lost) the copy that won.
-                kind::DEFINITION | kind::DATA => {
+                PublicKind::Definition | PublicKind::Data => {
                     self.work.push(Item::Il(r));
                     self.reach_name(&referred.name);
                 }
-                kind::STATIC => self.work.push(Item::Il(r)),
+                PublicKind::Static => self.work.push(Item::Il(r)),
                 // A weak alias: its default, this object's or the copy that
                 // won.
-                kind::WEAK_ALIAS => {
+                PublicKind::WeakAlias => {
                     let default = referred.default.as_deref();
                     if let Some(default) = default {
                         let own = il.definitions(r.object, default);

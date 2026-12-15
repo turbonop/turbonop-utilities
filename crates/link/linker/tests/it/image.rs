@@ -412,6 +412,15 @@ odd 0x180001000
     let (image, warnings) = run_with_warnings(&dir, &["/NODEFAULTLIB", "/DLL", "/NOENTRY"]);
     assert!(image.is_ok());
     assert_eq!(warnings, [4001, 4068]);
+    // Its machine is the linker's own, as link.exe's is.
+    let image = image.unwrap();
+    let at = u32::from_le_bytes(image[0x3C..0x40].try_into().unwrap()) as usize + 4;
+    let own = if cfg!(all(windows, target_arch = "aarch64")) {
+        0xAA64
+    } else {
+        0x8664
+    };
+    assert_eq!(u16::from_le_bytes([image[at], image[at + 1]]), own);
     // (Not where /WHOLEARCHIVE takes a library's objects.)
     let library = archive(&[("f.obj", defining("f"), &["f"])]);
     std::fs::write(dir.join("whole.lib"), library).unwrap();

@@ -2,7 +2,7 @@
 //! `/STUB`'s), and the image and the files beside it are named.
 
 use super::{Outcome, Stage, Stopped};
-use crate::config::Config;
+use crate::config::{Config, Machine};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::exports;
 use crate::output_paths::output_path;
@@ -72,8 +72,8 @@ fn read_def_file(config: &mut Config) {
 /// Whether none of the inputs is an object, said as link.exe does.
 fn check_inputs(config: &Config, out: &mut Outcome) -> Stage<bool> {
     // No object to link (none given, or only libraries): link.exe's LNK4001,
-    // and without /MACHINE, LNK4068 (x64, as no object says otherwise; with
-    // resources alone too); the link goes on. (Not where /WHOLEARCHIVE takes
+    // and without /MACHINE, LNK4068 (the linker's own, as no object says
+    // otherwise; with resources alone too); the link goes on. (Not where /WHOLEARCHIVE takes
     // a library's objects.)
     let takes_whole =
         (config.whole_archive.iter()).any(|library| library.is_some() || !config.inputs.is_empty());
@@ -109,7 +109,10 @@ fn check_inputs(config: &Config, out: &mut Outcome) -> Stage<bool> {
     {
         out.diagnostics.push(Diagnostic::warning(
             Code::MACHINE_ASSUMED,
-            "no /MACHINE given, and nothing to tell it from: X64 assumed",
+            format!(
+                "no /MACHINE given, and nothing to tell it from: {} assumed",
+                Machine::DEFAULT.name()
+            ),
         ));
     }
     Ok(no_objects)

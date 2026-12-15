@@ -24,7 +24,8 @@ use crate::link_exe;
 use crate::object::scn;
 use turbonop_codeview::lines::subsection;
 use turbonop_codeview::symbols::{COMPILE3_EXPORT_OBJECT, LANGUAGE_LINK, kind};
-use turbonop_coff::{StorageClass, object_features};
+use turbonop_coff::relocation::Types;
+use turbonop_coff::{Machine, StorageClass, object_features};
 
 /// Its `@feat.00`: control flow guard's, and a bit every compiler's object
 /// has.
@@ -228,15 +229,11 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
     out.extend_from_slice(&edata);
     out.resize(relocations_at, 0);
     // (x64's for ARM64EC: its exports' tables are x64's.)
-    let addr32nb: u16 = {
-        use turbonop_coff::Machine;
-        use turbonop_coff::relocation::{amd64, arm64, i386};
-        match x.machine {
-            Machine::I386 => i386::DIR32NB,
-            Machine::ARM64 => arm64::ADDR32NB,
-            _ => amd64::ADDR32NB,
-        }
-    };
+    let addr32nb = match x.machine {
+        Machine::ARM64EC => Types::Amd64,
+        machine => Types::of(machine).unwrap_or(Types::Amd64),
+    }
+    .addr32nb();
     if overflow {
         coff_records::relocation(&mut out, crate::n32(relocation_count), 0, 0);
     }

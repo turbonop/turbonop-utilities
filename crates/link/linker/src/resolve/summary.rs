@@ -54,7 +54,7 @@ impl Linker {
     /// one that gave the link nothing is said, told by its first symbol's
     /// member. A machine link.exe doesn't know ends the link there.)
     pub fn say_libraries_for_other_machines(&mut self) -> Step {
-        let target = self.config.machine.unwrap_or(Machine::X64);
+        let target = self.config.machine.unwrap_or(Machine::DEFAULT);
         let gave: Set<u32> = self.files.iter().filter_map(|f| f.library).collect();
         for (k, library) in self.libraries.iter().enumerate() {
             if library.unread.is_some() || gave.contains(&crate::n32(k)) {

@@ -10,6 +10,7 @@ repository.workspace = true
 
 [dependencies]
 turbonop-archive.workspace = true
+turbonop-c2.workspace = true
 turbonop-codeview.workspace = true
 turbonop-core.workspace = true
 turbonop-hash.workspace = true

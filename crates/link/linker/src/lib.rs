@@ -6,13 +6,14 @@
 //! them ([`resolve`], [`object`]); what stays and where ([`layout`]); the
 //! image written ([`write`]); all of it in order ([`link`]).
 
+#![forbid(unsafe_code)]
+
 #[cfg(test)]
 use turbonop_global_alloc as _;
 
 pub mod args;
 mod bad_fixup;
 mod base_address;
-pub mod c2;
 mod checksum;
 mod coff_records;
 pub mod command;
@@ -47,6 +48,7 @@ pub mod object;
 pub mod options;
 mod output;
 pub mod output_paths;
+mod own_code;
 mod patch;
 pub mod paths;
 mod pdb;

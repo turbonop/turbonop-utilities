@@ -78,7 +78,7 @@ impl Image<'_> {
             | ChunkKind::DelayBoundRoom
             | ChunkKind::DelayHandle(_) => {}
             ChunkKind::Stubs => self.write_stubs(rva, out),
-            ChunkKind::Thunk(f) => self.write_thunk(f, rva, out),
+            ChunkKind::Thunk(f) => self.write_thunk(f, rva, out, &mut problems),
             ChunkKind::ImportDirectory => self.write_import_directory(out),
             ChunkKind::ImportLookup(d) | ChunkKind::ImportAddresses(d) => {
                 self.write_import_lookup(d, out);

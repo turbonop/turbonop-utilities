@@ -3,7 +3,7 @@
 use super::Image;
 use crate::layout::{ChunkKind, Target};
 use crate::resolve::{Def, FileKind};
-use turbonop_coff::relocation::{Types, amd64, arm64, i386};
+use turbonop_pe_image::relocation::base_relocation_type::{DIR64, HIGHLOW};
 
 /// The `.reloc` section's contents for `sites` (sorted): a block per page.
 pub fn base_relocation_blocks(sites: &[(u32, u16)]) -> Vec<u8> {
@@ -45,19 +45,9 @@ impl<'a> Image<'a> {
         base_relocation_blocks(&sites)
     }
 
-    /// The machine's relocations that are addresses: 64 bits, 32 bits.
-    fn address_relocations(&self) -> (u16, u16) {
-        match self.relocator.types {
-            Types::Arm64 => (arm64::ADDR64, arm64::ADDR32),
-            // (x86 has no 64-bit address.)
-            Types::I386 => (u16::MAX, i386::DIR32),
-            _ => (amd64::ADDR64, amd64::ADDR32),
-        }
-    }
-
     /// Whether a section in the image has an absolute symbol's address.
     fn has_absolute_address(&self) -> bool {
-        let (addr64, addr32) = self.address_relocations();
+        let types = self.relocator.types;
         self.l
             .sections
             .iter()
@@ -73,7 +63,8 @@ impl<'a> Image<'a> {
                     .relocations(object)
                     .iter()
                     .any(|rel| {
-                        [addr64, addr32].contains(&rel.kind.get())
+                        let kind = rel.kind.get();
+                        (Some(kind) == types.addr64() || kind == types.addr32())
                             && matches!(
                                 self.symbol(f, rel.symbol_table_index.get()),
                                 Target::Absolute(_)
@@ -93,7 +84,8 @@ impl<'a> Image<'a> {
             .iter()
             .flat_map(|sec| sec.chunks.iter().copied())
             .collect();
-        let (addr64, addr32) = self.address_relocations();
+        let types = self.relocator.types;
+        let (addr64, addr32) = (types.addr64(), types.addr32());
         let sites = turbonop_par::map_chunks(&chunks, 4096, |run| {
             let mut sites = Vec::new();
             for &c in run {
@@ -107,8 +99,8 @@ impl<'a> Image<'a> {
                 for rel in object.sections[s as usize].relocations(object) {
                     let kind = rel.kind.get();
                     let ty = match kind {
-                        k if k == addr64 => 10, // DIR64
-                        k if k == addr32 => 3,  // HIGHLOW
+                        k if Some(k) == addr64 => u16::from(DIR64),
+                        k if k == addr32 => u16::from(HIGHLOW),
                         _ => continue,
                     };
                     if let Target::Rva(_) = self.symbol(f, rel.symbol_table_index.get()) {
@@ -146,18 +138,13 @@ impl<'a> Image<'a> {
                 }
             }
         }
-        // x86's thunks hold addresses: an import's thunk its slot's (`jmp
-        // [slot]`), a delay-load thunk its slot's (`mov eax, slot`), a tail
-        // merge its descriptor's (`push descriptor`).
-        if self.x86() {
+        // x86's own code holds addresses.
+        let machine = self.r.config.target_machine();
+        if machine.is_x86() {
             for c in &self.l.chunks {
-                let at = match c.kind {
-                    ChunkKind::Thunk(_) => 2,
-                    ChunkKind::DelayThunk(_) => 1,
-                    ChunkKind::TailMerge(_) => crate::n32(crate::layout::X86_TAIL_MERGE_DESCRIPTOR),
-                    _ => continue,
-                };
-                extra.push((c.rva + at, 3));
+                let code = c.kind.own_code(machine).into_iter();
+                let at = code.flat_map(|code| code.addresses(machine));
+                extra.extend(at.map(|at| (c.rva + at, u16::from(HIGHLOW))));
             }
         }
         // The incremental layout's initializer tables' room: a base

@@ -12,6 +12,26 @@ pub enum Machine {
 }
 
 impl Machine {
+    /// The one an image is for if nothing says (no `/MACHINE`, and no file
+    /// with a machine): link.exe's own, so turbonop-link's on Windows; x64
+    /// elsewhere, where there's no link.exe to be like.
+    pub const DEFAULT: Machine = if cfg!(all(windows, target_arch = "aarch64")) {
+        Machine::Arm64
+    } else if cfg!(all(windows, target_arch = "x86")) {
+        Machine::X86
+    } else {
+        Machine::X64
+    };
+
+    /// As `/MACHINE` names it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Machine::X64 => "X64",
+            Machine::X86 => "X86",
+            Machine::Arm64 => "ARM64",
+        }
+    }
+
     pub fn parse(v: &str) -> Option<Machine> {
         Some(match v.to_ascii_lowercase().as_str() {
             "x64" | "amd64" => Machine::X64,
@@ -68,6 +88,12 @@ impl Machine {
         if self.is_64() { 8 } else { 4 }
     }
 
+    /// The size of a function table (`.pdata`) entry: x64's start, end, and
+    /// unwind data; ARM64's start, and the unwind data or its packed form.
+    pub fn function_entry_size(self) -> u32 {
+        if self.is_arm64() { 8 } else { 12 }
+    }
+
     /// Whether its code is ARM64's (A64 instructions; their relocations,
     /// thunks and unwind data).
     pub fn is_arm64(self) -> bool {
@@ -103,7 +129,7 @@ impl Machine {
     }
 
     /// The relocation types of its objects' relocations.
-    pub fn relocation_types(self) -> turbonop_coff::relocation::Types {
+    pub const fn relocation_types(self) -> turbonop_coff::relocation::Types {
         use turbonop_coff::relocation::Types;
         match self {
             Machine::X64 => Types::Amd64,

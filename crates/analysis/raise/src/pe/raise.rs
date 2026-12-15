@@ -1588,7 +1588,7 @@ impl<'data> Layout<'data> {
     fn group_at(&self, rva: u32) -> Option<&'data [u8]> {
         self.groups
             .iter()
-            .find(|g| g.0 <= rva && rva < g.0 + g.1)
+            .find(|g| g.0 <= rva && rva - g.0 < g.1)
             .map(|g| g.2)
     }
 

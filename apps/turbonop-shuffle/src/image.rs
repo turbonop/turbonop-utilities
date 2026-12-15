@@ -142,7 +142,7 @@ pub fn image(
     let orders = orders(fm, seed)?;
     lap("shuffle");
     let lowered = functions
-        .lower_pinned(&orders, &original)
+        .lower_pinned(&orders, &original, tier != Tier::A)
         .map_err(|e| format!("doesn't lower: {e}"))?;
     lap("lower functions and the image");
     let image = &lowered.image;

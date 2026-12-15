@@ -460,10 +460,17 @@ impl Sections {
     /// `rva` as a section and offset: in `section` (starting at `start`)
     /// if it is at or after its start, else in the section holding it.
     fn at(&self, section: u16, start: u32, rva: u32) -> (u16, u32) {
-        if rva >= start {
-            return (section, rva - start);
-        }
         let k = self.new.partition_point(|&s| s <= rva);
+        if rva >= start {
+            // (Unless it went to a section the image gained, after the
+            // old ones: lowering's overflow.)
+            return match k.checked_sub(1) {
+                Some(i) if i >= self.old.len() && self.new[i] > start => {
+                    (u16::try_from(i + 1).unwrap_or(section), rva - self.new[i])
+                }
+                _ => (section, rva - start),
+            };
+        }
         match k.checked_sub(1) {
             Some(i) => (u16::try_from(i + 1).unwrap_or(section), rva - self.new[i]),
             None => (section, rva.wrapping_sub(start)),
@@ -1157,6 +1164,7 @@ fn dbi_stream(
             let length = u32_at(old, e + 16).unwrap_or(0);
             if let Some(h) = usize::from(frame)
                 .checked_sub(1)
+                .filter(|&k| k < sections.old.len())
                 .and_then(|k| sections.headers.get(k))
                 && length != u32::MAX
             {
@@ -1179,6 +1187,69 @@ fn dbi_stream(
             ));
         }
         put16(&mut out, slot, stream);
+    }
+
+    // The sections the image gained after its old ones (lowering's
+    // overflow): an entry each in the section map, as the old section
+    // with the same characteristics has, before the absolute entry.
+    let added = sections.headers.len().saturating_sub(sections.old.len());
+    if added > 0 {
+        let short = || RewriteError::Unsupported("a section map without the image's sections");
+        if section_map < 4 {
+            return Err(short());
+        }
+        let count = usize::from(u16_at(old, section_map_start).ok_or_else(bad)?);
+        let logical = u16_at(old, section_map_start + 2).ok_or_else(bad)?;
+        if 4 + 20 * count > section_map {
+            return Err(bad());
+        }
+        // (From `out`: the lengths are the new ones.)
+        let entry = |i: usize| -> [u8; 20] {
+            let e = section_map_start + 4 + 20 * i;
+            out[e..e + 20].try_into().unwrap_or([0; 20])
+        };
+        let n = sections.old.len();
+        let frame_of = |e: &[u8; 20]| usize::from(u16::from_le_bytes([e[6], e[7]]));
+        let mut entries: Vec<[u8; 20]> = (0..count).map(entry).collect();
+        let at = entries
+            .iter()
+            .position(|e| frame_of(e) > n)
+            .unwrap_or(entries.len());
+        let mut new_entries = Vec::with_capacity(added);
+        for (j, h) in sections.headers[n..].iter().enumerate() {
+            let characteristics = u32_at(h, 36).unwrap_or(0);
+            let like = sections.headers[..n]
+                .iter()
+                .position(|o| u32_at(o, 36) == Some(characteristics))
+                .and_then(|k| entries.iter().find(|e| frame_of(e) == k + 1))
+                .ok_or_else(short)?;
+            let mut e = *like;
+            let frame = u16::try_from(n + j + 1).map_err(|_| RewriteError::TooLarge)?;
+            e[6..8].copy_from_slice(&frame.to_le_bytes());
+            e[12..16].copy_from_slice(&0u32.to_le_bytes());
+            e[16..20].copy_from_slice(&u32_at(h, 8).unwrap_or(0).to_le_bytes());
+            new_entries.push(e);
+        }
+        // (The absolute entry, and any past the sections, after them.)
+        for e in &mut entries[at..] {
+            let frame = frame_of(e) + added;
+            let frame = u16::try_from(frame).map_err(|_| RewriteError::TooLarge)?;
+            e[6..8].copy_from_slice(&frame.to_le_bytes());
+        }
+        entries.splice(at..at, new_entries);
+        let more = u16::try_from(added).map_err(|_| RewriteError::TooLarge)?;
+        let total = u16::try_from(entries.len()).map_err(|_| RewriteError::TooLarge)?;
+        let mut map_bytes = Vec::with_capacity(section_map + 20 * added);
+        map_bytes.extend_from_slice(&total.to_le_bytes());
+        map_bytes.extend_from_slice(&logical.wrapping_add(more).to_le_bytes());
+        for e in &entries {
+            map_bytes.extend_from_slice(e);
+        }
+        // (Anything after the entries, as it was.)
+        map_bytes.extend_from_slice(&out[section_map_start + 4 + 20 * count..after_map]);
+        let size = u32::try_from(map_bytes.len()).map_err(|_| RewriteError::TooLarge)?;
+        out.splice(section_map_start..after_map, map_bytes);
+        put32(&mut out, dbi_header::SECTION_MAP_SIZE, size);
     }
 
     // ARM64's rooms for thunks, placed anew.
@@ -1370,7 +1441,8 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
     // The sections, old and new.
     let old_sections = pdb.sections().map_err(read("section headers"))?;
     let (headers, rest) = image.section_headers.as_chunks::<40>();
-    if !rest.is_empty() || headers.len() != old_sections.len() || headers.is_empty() {
+    // (Sections the image gained come after its old ones.)
+    if !rest.is_empty() || headers.len() < old_sections.len() || headers.is_empty() {
         return Err(RewriteError::Sections);
     }
     let sections = Sections {

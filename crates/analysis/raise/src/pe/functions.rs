@@ -115,6 +115,9 @@ pub struct PinnedLowering<'data> {
     pub kept: Vec<(usize, ImageKeep)>,
     /// How many times the functions were lowered.
     pub passes: usize,
+    /// The pieces moved to the overflow section
+    /// ([`OVERFLOW`](super::OVERFLOW)), by the module's section order.
+    pub moved_out: Vec<usize>,
 }
 
 /// Why a function of an image kept its order to keep pinned pieces in
@@ -229,12 +232,14 @@ impl<'data> ImageFunctions<'data> {
     /// [`lower`](Self::lower), and the image lowered from it
     /// ([`lower`](super::lower)), keeping every pinned piece at its place:
     /// the functions in pinned pieces keep their order
-    /// ([`ImageKeep::Pinned`]), and where the code that moved would push a
+    /// ([`ImageKeep::Pinned`]). Where the code that moved would push a
     /// pinned piece (the next section's, when a section of code can't
-    /// grow past its end), the pieces that grew most take their old sizes
-    /// back, their functions in order ([`ImageKeep::Room`]), until it fits
-    /// ([`fit`](super::fit)). `original` is the image as raised
-    /// ([`lower_original`](Self::lower_original)).
+    /// grow past its end), the pieces that grew most ([`fit`](super::fit))
+    /// go to a code section of their own after the last, if `overflow`
+    /// allows and the image has room for it ([`overflow`](super::overflow));
+    /// else they take their old sizes back, their functions in order
+    /// ([`ImageKeep::Room`]), until it fits. `original` is the image as
+    /// raised ([`lower_original`](Self::lower_original)).
     ///
     /// # Errors
     ///
@@ -245,6 +250,7 @@ impl<'data> ImageFunctions<'data> {
         &self,
         orders: &[Vec<usize>],
         original: &super::Lowered,
+        overflow: bool,
     ) -> Result<PinnedLowering<'data>, LowerError> {
         let fm = &self.functions;
         let mut orders: Vec<Vec<usize>> = fm
@@ -273,12 +279,37 @@ impl<'data> ImageFunctions<'data> {
             .zip(&original.rooms)
             .map(|(&s, &r)| s.saturating_add(r))
             .collect();
+        // The pieces moved to the overflow section, sorted.
+        let mut moved_out: Vec<usize> = Vec::new();
+        let mut overflowing = overflow;
         let mut passes = 0;
         loop {
             passes += 1;
-            let lowered = self.lower(&orders)?;
+            let mut lowered = self.lower(&orders)?;
+            let module = &mut lowered.lowered.module;
+            if !moved_out.is_empty() && super::overflow(module, &moved_out) != moved_out {
+                return Err(LowerError::Layout);
+            }
             if any_pinned {
-                let fit = super::fit(&lowered.lowered.module, self.pieces, &spans)?;
+                let mut fit = super::fit(module, self.pieces, &spans)?;
+                // (Where the code that grew may go to the overflow section,
+                // it does; the layout is fitted again.)
+                while overflowing && !fit.restore.is_empty() {
+                    let more: Vec<usize> = fit
+                        .restore
+                        .iter()
+                        .copied()
+                        .filter(|k| moved_out.binary_search(k).is_err())
+                        .collect();
+                    let moved = super::overflow(module, &more);
+                    if moved.is_empty() {
+                        overflowing = false;
+                        break;
+                    }
+                    moved_out.extend(moved);
+                    moved_out.sort_unstable();
+                    fit = super::fit(module, self.pieces, &spans)?;
+                }
                 if !fit.restore.is_empty() {
                     let mut progress = false;
                     for (f, function) in fm.functions.iter().enumerate() {
@@ -313,6 +344,7 @@ impl<'data> ImageFunctions<'data> {
                 image,
                 kept,
                 passes,
+                moved_out,
             });
         }
     }

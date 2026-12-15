@@ -6,7 +6,8 @@
 //!   function in its order, the image is its own bytes.
 //! - **Shuffled:** each function's blocks in a seeded order, every pinned
 //!   piece keeps its RVA, the x64 images move functions, and the new image
-//!   raises again (tier C) and lowers to the same bytes. In tier B the PDB
+//!   raises again (tier C) and lowers to the same bytes; what grew past
+//!   room goes to the overflow section, in both tiers. In tier B the PDB
 //!   is rewritten without a FIXUP stream (the old one is dropped: it names
 //!   the old places), and the new image raises again with it.
 
@@ -25,13 +26,17 @@ fn again(data: &[u8], debug: Option<&pe::Debug<'_>>) -> Vec<u8> {
 
 #[test]
 fn pinned_images_move() {
+    // Pieces moved to the overflow section, in each tier.
+    let mut overflowed = [0usize; 2];
     for &(image, pdb) in IMAGES.iter().chain(THUNK_IMAGES) {
         let data = read(image);
         let pdb_data = read(pdb);
         let parsed = turbonop_pdb::Pdb::parse(&pdb_data).unwrap();
         let debug = pe::Debug::read(&parsed).unwrap();
         let x64 = !image.contains("arm64");
-        for (tier, debug) in [("B", Some(&debug)), ("C", None)] {
+        for (t, (tier, debug)) in [("B", Some(&debug)), ("C", None)].into_iter().enumerate() {
+            // (What doesn't fit goes to a section of its own.)
+            let overflow = true;
             let inference = pe::infer(&data, debug).unwrap();
             let mut module = pe::raise_inferred(&data, &inference)
                 .unwrap_or_else(|e| panic!("{image} {tier}: {e}"));
@@ -51,7 +56,7 @@ fn pinned_images_move() {
             let original = functions.lower_original().unwrap();
             assert!(original.image == data, "{image} {tier}: lowered as raised");
             let same = functions
-                .lower_pinned(&functions.identity(), &original)
+                .lower_pinned(&functions.identity(), &original, overflow)
                 .unwrap_or_else(|e| panic!("{image} {tier}: {e}"));
             assert!(same.image.image == data, "{image} {tier}: in order");
             let fm = &functions.functions;
@@ -68,8 +73,9 @@ fn pinned_images_move() {
                     })
                     .collect();
                 let lowered = functions
-                    .lower_pinned(&orders, &original)
+                    .lower_pinned(&orders, &original, overflow)
                     .unwrap_or_else(|e| panic!("{image} {tier}, seed {seed}: {e}"));
+                overflowed[t] += lowered.moved_out.len();
                 moved += lowered
                     .functions
                     .lowered
@@ -118,4 +124,8 @@ fn pinned_images_move() {
             }
         }
     }
+    assert!(
+        overflowed.iter().all(|&n| n > 0),
+        "pieces moved to the overflow section, tiers B and C: {overflowed:?}"
+    );
 }

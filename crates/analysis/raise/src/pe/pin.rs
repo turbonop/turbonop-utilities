@@ -28,7 +28,8 @@
 //!   distances (LLVM's, MSVC's on ARM64), which name no address and no
 //!   inference found;
 //! - code runs on from it into the next piece, or into it from the one
-//!   before ([`PinReason::FallThrough`]): both stay where they are.
+//!   before ([`PinReason::FallThrough`]): both stay where they are. (Its
+//!   last instruction but padding `nop`s decides: LLVM pads with them.)
 
 use alloc::collections::BTreeMap;
 use alloc::vec;
@@ -572,7 +573,11 @@ fn scan(bytes: &[u8], machine: Machine) -> Scan {
                 }
                 _ => None,
             };
-            last = flow.falls_through();
+            // (Padding after the last instruction, LLVM's multi-byte
+            // `nop`s, doesn't run on: what it follows decides.)
+            if i.mnemonic() != Mnemonic::Nop {
+                last = flow.falls_through();
+            }
             at += i.len().max(1);
         }
         out.runs_on = at != bytes.len() || last;
@@ -586,6 +591,11 @@ fn scan(bytes: &[u8], machine: Machine) -> Scan {
             let w = u32::from_le_bytes(*w);
             if w == 0 {
                 last = false;
+                loaded = None;
+                continue;
+            }
+            // (`NOP` padding: what it follows decides.)
+            if w == ARM64_NOP {
                 loaded = None;
                 continue;
             }
@@ -610,6 +620,9 @@ fn scan(bytes: &[u8], machine: Machine) -> Scan {
     }
     out
 }
+
+/// ARM64's `NOP`.
+const ARM64_NOP: u32 = 0xD503_201F;
 
 /// The register an ARM64 instruction `w` loads 64 bits into from memory:
 /// `LDR` (immediate, unsigned or pre- or post-indexed; register; literal)

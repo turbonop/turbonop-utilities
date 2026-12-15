@@ -145,3 +145,47 @@ fn odd_absolute_values_lower_to_themselves() {
     });
     lowers_to_itself(&odd, "values outside the image");
 }
+
+/// A POGO group that ends before it starts (its size wraps past 4 GB to
+/// a place in the image) doesn't overflow the raise's arithmetic (it
+/// panicked in a debug build): the image raises in tier C, or is refused,
+/// either way without a panic.
+#[test]
+fn a_pogo_group_ending_before_its_start_raises() {
+    let mut data = read("raise-image/image.dll");
+    let file = turbonop_pe_image::ImageFile::parse(&data).unwrap();
+    let debug = file
+        .data_directory(turbonop_pe_image::directory::DEBUG)
+        .unwrap();
+    let start = usize::try_from(
+        file.rva_to_offset(turbonop_core::Rva(debug.virtual_address.get()))
+            .unwrap(),
+    )
+    .unwrap();
+    let word = |data: &[u8], at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+    let (pogo, size) = (0..debug.size.get() as usize / 28)
+        .map(|i| start + 28 * i)
+        .find(|&e| word(&data, e + 12) == turbonop_pe_image::debug_type::POGO)
+        .map(|e| (word(&data, e + 24) as usize, word(&data, e + 16) as usize))
+        .expect("a POGO entry");
+    // A group after the first one's end: its size made to end there (a
+    // piece's end, as a group's end is). (Each group: its start, its size,
+    // its name and a 0, padded to 4 bytes; after the signature.)
+    let mut at = pogo + 4;
+    let first_end = word(&data, at).wrapping_add(word(&data, at + 4));
+    let mut patched = false;
+    while at + 8 < pogo + size {
+        let rva = word(&data, at);
+        if rva > first_end {
+            data[at + 4..at + 8].copy_from_slice(&first_end.wrapping_sub(rva).to_le_bytes());
+            patched = true;
+            break;
+        }
+        let name = data[at + 8..].iter().position(|&b| b == 0).unwrap();
+        at += (8 + name + 1).next_multiple_of(4);
+    }
+    assert!(patched);
+    if let Ok(inference) = pe::infer(&data, None) {
+        let _ = pe::raise_inferred(&data, &inference);
+    }
+}

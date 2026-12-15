@@ -52,7 +52,9 @@ pub use infer::{
     Confidence, Inference, Inferred, Score, ScoreLine, Source, Tier, infer, inferred_references,
     raise_inferred, score,
 };
-pub use lower::{Fit, LabelPlace, Lowered, Relocation, SortedPiece, fit, lower, lower_pieces};
+pub use lower::{
+    Fit, LabelPlace, Lowered, OVERFLOW, Relocation, SortedPiece, fit, lower, lower_pieces, overflow,
+};
 pub use pdb::{
     FixupCounts, FixupError, PdbError, WithPdb, address_map, fixups, identify, with_pdb,
     with_pdb_functions,

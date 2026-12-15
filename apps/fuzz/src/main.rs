@@ -487,10 +487,14 @@ fn child(t: &Target, seed: u64, batch: u64, count: u64, current: &Path) -> ExitC
     let mut rng = Rng::new(seed ^ batch.wrapping_mul(0x1000_0000_01B3));
     let scratch = Scratch { dir: scratch_dir() };
     let mut seen = Seen::new();
+    let Ok(mut sequence) = turbonop_fuzz::Sequence::create(&current.with_extension("seq")) else {
+        return ExitCode::from(3);
+    };
     // What the pool reaches already isn't new.
     // (Each written first too, as a mutation is: a seed can fail.)
     for data in pool.iter().take(4096) {
-        if !turbonop_fuzz::record(current, data, turbonop_fuzz::RECORD_TRIES) {
+        if !turbonop_fuzz::record(current, data, turbonop_fuzz::RECORD_TRIES) || !sequence.add(data)
+        {
             continue;
         }
         tell_input(data);
@@ -509,7 +513,9 @@ fn child(t: &Target, seed: u64, batch: u64, count: u64, current: &Path) -> ExitC
         };
         let other = rng.below(pool.len());
         let data = mutate(&pool[base], &pool[other], &mut rng);
-        if !turbonop_fuzz::record(current, &data, turbonop_fuzz::RECORD_TRIES) {
+        if !turbonop_fuzz::record(current, &data, turbonop_fuzz::RECORD_TRIES)
+            || !sequence.add(&data)
+        {
             continue;
         }
         tell_input(&data);
@@ -562,11 +568,19 @@ fn run_one(t: &Target, data: &[u8], scratch: &Scratch) {
 /// A child that runs the one file `path`.
 fn child_file(t: &Target, path: &Path) -> ExitCode {
     let data = std::fs::read(path).unwrap_or_default();
+    // (A sequence's inputs, in order, in this one process.)
+    let inputs = if path.extension().is_some_and(|e| e == "seq") {
+        turbonop_fuzz::sequence_inputs(&data)
+    } else {
+        vec![&data[..]]
+    };
     let scratch = Scratch { dir: scratch_dir() };
     let mut err = std::io::stderr();
-    let _ = writeln!(err, "\x01@0");
-    let _ = err.flush();
-    run_one(t, &data, &scratch);
+    for (i, input) in inputs.iter().enumerate() {
+        let _ = writeln!(err, "\x01@{i}");
+        let _ = err.flush();
+        run_one(t, input, &scratch);
+    }
     let _ = std::fs::remove_dir_all(&scratch.dir);
     let _ = writeln!(err, "\x01done");
     ExitCode::SUCCESS
@@ -702,10 +716,13 @@ fn save(t: &Target, data: &[u8], why: &str) -> PathBuf {
     let _ = std::fs::write(
         path.with_extension("txt"),
         format!(
-            "target: {}\nwhat: {why}\nreplay: turbonop-fuzz replay {} {}\n",
+            "target: {}\nwhat: {why}\nreplay: turbonop-fuzz replay {} {}\n\
+             with the inputs its child ran before it: turbonop-fuzz replay {} {}\n",
             t.name,
             t.name,
-            path.display()
+            path.display(),
+            t.name,
+            path.with_extension("seq").display()
         ),
     );
     path
@@ -772,6 +789,7 @@ fn run(o: &Options) -> ExitCode {
                         o.batch.to_string(),
                         current.to_string_lossy().into_owned(),
                     ];
+                    let sequence = current.with_extension("seq");
                     match supervise(&exe, &args, o.timeout) {
                         Outcome::Done(new) => totals[k].lock().expect("the totals").new += new,
                         Outcome::Finding(why, input) => {
@@ -785,9 +803,13 @@ fn run(o: &Options) -> ExitCode {
                                     t.name
                                 );
                                 let _ = std::fs::remove_file(&current);
+                                let _ = std::fs::remove_file(&sequence);
                                 continue;
                             }
                             let path = save(t, &data, &why);
+                            // (With the inputs its child ran before it, for
+                            // a finding that needs them.)
+                            let _ = std::fs::rename(&sequence, path.with_extension("seq"));
                             totals[k].lock().expect("the totals").findings += 1;
                             println!(
                                 "FINDING {}: {why} ({} bytes): {}",
@@ -798,6 +820,7 @@ fn run(o: &Options) -> ExitCode {
                         }
                     }
                     let _ = std::fs::remove_file(&current);
+                    let _ = std::fs::remove_file(&sequence);
                 }
             });
         }
@@ -1003,7 +1026,7 @@ fn selftest() -> ExitCode {
 const USAGE: &str = "usage:
   turbonop-fuzz list
   turbonop-fuzz run <target>...|all [-seconds N] [-batches N] [-seed S] [-batch N] [-timeout S] [-jobs N]
-  turbonop-fuzz replay <target> <file>       (in a capped, timed child)
+  turbonop-fuzz replay <target> <file>       (in a capped, timed child; a .seq file's inputs in order)
   turbonop-fuzz replay-here <target> <file>  (in this process, capped: to debug)
   turbonop-fuzz minimize <target> <file>     (a panic's input shrunk: <file>.min)
   turbonop-fuzz selftest";
@@ -1051,7 +1074,9 @@ fn main() -> ExitCode {
                 let exe = std::env::current_exe().expect("this program's path");
                 let args = ["child-file".to_string(), t.name.to_string(), p.to_string()];
                 let started = Instant::now();
-                match supervise(&exe, &args, Duration::from_secs(60)) {
+                // (A sequence is thousands of inputs.)
+                let seconds = if p.ends_with(".seq") { 3600 } else { 60 };
+                match supervise(&exe, &args, Duration::from_secs(seconds)) {
                     Outcome::Done(_) => {
                         eprintln!("ok: {p} in {:?}", started.elapsed());
                         ExitCode::SUCCESS

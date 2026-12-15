@@ -75,6 +75,25 @@ fn an_input_is_recorded_as_given() {
 }
 
 #[test]
+fn a_sequence_gives_back_its_inputs_in_order() {
+    let path =
+        std::env::temp_dir().join(format!("turbonop-fuzz-sequence-{}.seq", std::process::id()));
+    let mut sequence = turbonop_fuzz::Sequence::create(&path).expect("a sequence");
+    assert!(sequence.add(b"one"));
+    assert!(sequence.add(b""));
+    assert!(sequence.add(b"three"));
+    drop(sequence);
+    let mut bytes = std::fs::read(&path).expect("the sequence");
+    let _ = std::fs::remove_file(&path);
+    let inputs: &[&[u8]] = &[b"one", b"", b"three"];
+    assert_eq!(turbonop_fuzz::sequence_inputs(&bytes), inputs);
+    // (One cut short, as by a child killed while adding it: the whole ones.)
+    bytes.truncate(bytes.len() - 2);
+    assert_eq!(turbonop_fuzz::sequence_inputs(&bytes), &inputs[..2]);
+    assert!(turbonop_fuzz::sequence_inputs(&[1, 0]).is_empty());
+}
+
+#[test]
 fn an_input_that_cannot_be_recorded_says_so() {
     // (A directory where the file would be: every write fails.)
     let path =

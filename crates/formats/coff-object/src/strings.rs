@@ -13,6 +13,18 @@ use turbonop_coff::raw::name_field_text;
 
 use crate::object::Style;
 
+/// The size of the table's size field, which leads it: offsets count
+/// from it, so the first string is at this offset.
+pub(crate) const SIZE_FIELD: usize = size_of::<u32>();
+
+/// The largest offset a section's name field gives in decimal
+/// (`/<seven digits>`).
+const MAX_DECIMAL_OFFSET: u32 = 9_999_999;
+
+/// The base-64 digits of LLVM's `//<base 64>` section names, by value.
+const BASE64_DIGITS: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
 /// The NUL-terminated string at `offset` in `table` (up to the end of the
 /// table, if it has no NUL). Offset 0, which a symbol's all-zero name
 /// field holds, is the empty name.
@@ -21,7 +33,7 @@ pub(crate) fn get(table: &[u8], offset: u32) -> Option<&[u8]> {
     if o == 0 {
         return Some(&[]);
     }
-    if o < 4 {
+    if o < SIZE_FIELD {
         return None;
     }
     let rest = table.get(o..)?;
@@ -43,7 +55,7 @@ pub(crate) fn section_name_offset(field: &[u8; 8]) -> Option<u32> {
 /// `//<base 64>` above.
 pub(crate) fn section_name_field(offset: u32) -> [u8; 8] {
     let mut field = [0u8; 8];
-    if offset <= 9_999_999 {
+    if offset <= MAX_DECIMAL_OFFSET {
         let mut digits = [0u8; 7];
         let mut n = offset;
         let mut len = 0;
@@ -60,13 +72,11 @@ pub(crate) fn section_name_field(offset: u32) -> [u8; 8] {
             field[1 + i] = digits[len - 1 - i];
         }
     } else {
-        const DIGITS: &[u8; 64] =
-            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         field[0] = b'/';
         field[1] = b'/';
         let mut n = offset;
         for i in (2..8).rev() {
-            field[i] = DIGITS[(n % 64) as usize];
+            field[i] = BASE64_DIGITS[(n % 64) as usize];
             n /= 64;
         }
     }
@@ -117,7 +127,7 @@ fn extend(requests: &[Request<'_>], table: &[u8]) -> (Vec<u8>, Vec<u32>) {
     }
     // The table's strings, by content, to reuse an entry that has the name.
     let mut existing: Vec<(&[u8], u32)> = Vec::new();
-    let mut o = 4;
+    let mut o = SIZE_FIELD;
     while o < table.len() {
         let len = table[o..]
             .iter()
@@ -132,10 +142,10 @@ fn extend(requests: &[Request<'_>], table: &[u8]) -> (Vec<u8>, Vec<u32>) {
     // Names appended are themselves deduplicated, in first-use order.
     let names: Vec<&[u8]> = missing.iter().map(|&i| requests[i].name).collect();
     let leads = leads(&names);
-    if out.len() < 4 {
-        out.resize(4, 0);
+    if out.len() < SIZE_FIELD {
+        out.resize(SIZE_FIELD, 0);
     }
-    if out.len() > 4 && out.last().is_some_and(|&b| b != 0) {
+    if out.len() > SIZE_FIELD && out.last().is_some_and(|&b| b != 0) {
         out.push(0);
     }
     for (k, &i) in missing.iter().enumerate() {
@@ -159,7 +169,7 @@ fn extend(requests: &[Request<'_>], table: &[u8]) -> (Vec<u8>, Vec<u32>) {
         };
     }
     let size = u32::try_from(out.len()).unwrap_or(u32::MAX);
-    out[..4].copy_from_slice(&size.to_le_bytes());
+    out[..SIZE_FIELD].copy_from_slice(&size.to_le_bytes());
     (out, offsets)
 }
 
@@ -184,7 +194,7 @@ fn leads(names: &[&[u8]]) -> Vec<u32> {
 /// MSVC's table: an entry for each use, in order, the same name as often
 /// as it is used.
 fn per_use(requests: &[Request<'_>]) -> (Vec<u8>, Vec<u32>) {
-    let mut out = alloc::vec![0u8; 4];
+    let mut out = alloc::vec![0u8; SIZE_FIELD];
     let mut offsets = Vec::with_capacity(requests.len());
     for r in requests {
         offsets.push(u32::try_from(out.len()).unwrap_or(u32::MAX));
@@ -192,7 +202,7 @@ fn per_use(requests: &[Request<'_>]) -> (Vec<u8>, Vec<u32>) {
         out.push(0);
     }
     let size = u32::try_from(out.len()).unwrap_or(u32::MAX);
-    out[..4].copy_from_slice(&size.to_le_bytes());
+    out[..SIZE_FIELD].copy_from_slice(&size.to_le_bytes());
     (out, offsets)
 }
 

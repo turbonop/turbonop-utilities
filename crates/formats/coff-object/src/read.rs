@@ -212,7 +212,8 @@ impl StyleDetector {
     /// has a data pointer, or strings that aren't in MSVC's order (one
     /// after another as they are used, symbols' then sections').
     fn llvm(&self) -> bool {
-        let mut next = 4u32;
+        // (The first string follows the table's size field.)
+        let mut next = strings::SIZE_FIELD as u32;
         for &(offset, len) in self.symbols.iter().chain(&self.sections) {
             match offset.cmp(&next) {
                 // (A string of 4 GiB or more, in a file past 4 GiB, ends
@@ -310,7 +311,7 @@ impl<'data> Object<'data> {
             && let Some(declared) = turbonop_core::u32_le_at(data, strings_at)
         {
             let end = strings_at
-                .saturating_add((declared as usize).max(4))
+                .saturating_add((declared as usize).max(strings::SIZE_FIELD))
                 .min(data.len());
             Some(&data[strings_at..end])
         } else {

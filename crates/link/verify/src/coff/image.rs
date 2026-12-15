@@ -338,7 +338,7 @@ fn content(p: &Linked<'_>, c: &Contribution) -> Vec<u8> {
         // `bytes::compare` reads them. (Only there: in other data, some
         // unaligned window names a label's start by chance, in one image
         // and not the other.)
-        if c.characteristics & (scn::CNT_CODE | ALIGN_MASK) == ALIGN_1BYTES
+        if c.characteristics & (scn::CNT_CODE | scn::ALIGN_MASK) == scn::aligned(1)
             && (c.rva as usize + at) & 3 != 0
             && at + 4 <= data.len()
             && !text(&data[at..at + 4])
@@ -355,11 +355,6 @@ fn content(p: &Linked<'_>, c: &Contribution) -> Vec<u8> {
     }
     out
 }
-
-/// A section's alignment, in its characteristics.
-const ALIGN_MASK: u32 = 0x00F0_0000;
-/// `IMAGE_SCN_ALIGN_1BYTES`.
-const ALIGN_1BYTES: u32 = 0x0010_0000;
 
 /// Whether a word's bytes read as text: a printable character, then
 /// printable characters or NULs (`Pos\0`, a variable's name in MSVC's

@@ -30,6 +30,7 @@ use turbonop_codeview::c13::CV_SIGNATURE_C13;
 use turbonop_codeview::remap;
 use turbonop_codeview::type_refs::{self, Ref};
 use turbonop_codeview::types::leaf;
+use turbonop_coff::section_characteristics;
 use turbonop_coff_object::ObjectFile;
 use turbonop_core::{u16_le_at, u32_le_at};
 use turbonop_hash::Map;
@@ -40,7 +41,6 @@ use crate::report::Report;
 
 /// The first index of a type record (lower ones are built-in types).
 const FIRST: u32 = TypeIndex::FIRST_NON_SIMPLE;
-const IMAGE_SCN_LNK_COMDAT: u32 = 0x1000;
 
 /// A type section's records, each hashed structurally.
 struct Stream {
@@ -87,7 +87,8 @@ fn section<'d>(object: &ObjectFile<'d>, name: &[u8]) -> Option<&'d [u8]> {
     coff.sections()
         .iter()
         .find(|s| {
-            coff.section_name(s) == name && s.characteristics.get() & IMAGE_SCN_LNK_COMDAT == 0
+            coff.section_name(s) == name
+                && s.characteristics.get() & section_characteristics::LNK_COMDAT == 0
         })
         .map(|s| coff.section_data(s))
 }

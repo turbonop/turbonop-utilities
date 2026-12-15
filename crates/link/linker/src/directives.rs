@@ -100,21 +100,23 @@ impl Directives {
     /// Drops the last of `c`'s exports, if it was just read (there were
     /// `before`) and an earlier one exports its name.
     fn drop_repeated_export(&mut self, c: &mut Config, before: usize) {
-        if c.exports.len() == before {
-            return;
-        }
-        let first = self
-            .exports
-            .first(&c.exports[..before], &c.exports[before].name);
-        let Some(first) = first else {
-            c.unsaid
-                .exports
-                .extend(crate::exports::deleting_destructor(&c.exports[before]));
+        let Some((earlier, [read])) = c.exports.split_at_checked(before) else {
             return;
         };
-        let later = c.exports.pop().unwrap_or_else(|| unreachable!());
+        let Some(first) = self.exports.first(earlier, &read.name) else {
+            c.unsaid
+                .exports
+                .extend(crate::exports::deleting_destructor(read));
+            return;
+        };
+        let Some(later) = c.exports.pop() else {
+            return;
+        };
         let given = first < c.exports_given();
-        if crate::exports::directive_differs(&c.exports[first], &later, given) {
+        let Some(earlier) = c.exports.get(first) else {
+            return;
+        };
+        if crate::exports::directive_differs(earlier, &later, given) {
             c.unsaid
                 .exports
                 .push(crate::diagnostic::Diagnostic::warning(

@@ -8,6 +8,12 @@ use std::ops::Range;
 
 use turbonop_core::leb128;
 use turbonop_dwarf::Reader;
+use turbonop_dwarf::consts::{
+    DW_LNE_END_SEQUENCE, DW_LNE_SET_ADDRESS, DW_LNE_SET_DISCRIMINATOR, DW_LNS_ADVANCE_LINE,
+    DW_LNS_ADVANCE_PC, DW_LNS_CONST_ADD_PC, DW_LNS_COPY, DW_LNS_EXTENDED_OP,
+    DW_LNS_FIXED_ADVANCE_PC, DW_LNS_NEGATE_STMT, DW_LNS_SET_BASIC_BLOCK, DW_LNS_SET_COLUMN,
+    DW_LNS_SET_EPILOGUE_BEGIN, DW_LNS_SET_FILE, DW_LNS_SET_ISA, DW_LNS_SET_PROLOGUE_END,
+};
 
 /// A line table's header fields that the program depends on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -186,7 +192,7 @@ pub(crate) fn decode(
             continue;
         }
         match op {
-            0 => {
+            DW_LNS_EXTENDED_OP => {
                 let len = r.uleb().ok_or(BAD)? as usize;
                 let at = r.pos;
                 let end = at.checked_add(len).ok_or(BAD)?;
@@ -195,7 +201,7 @@ pub(crate) fn decode(
                 }
                 let sub = r.u8().ok_or(BAD)?;
                 match sub {
-                    1 => {
+                    DW_LNE_END_SEQUENCE => {
                         s.end_sequence = true;
                         rows.push(s);
                         out.push(Sequence {
@@ -204,7 +210,7 @@ pub(crate) fn decode(
                         });
                         s = Row::start(p);
                     }
-                    2 => {
+                    DW_LNE_SET_ADDRESS => {
                         let n = (len - 1) as u8;
                         if n != p.address_size {
                             return Err("a DW_LNE_set_address of another size");
@@ -216,35 +222,35 @@ pub(crate) fn decode(
                         }
                         s.address = address(r.pos, n).ok_or(BAD)?;
                     }
-                    4 => s.discriminator = r.uleb().ok_or(BAD)?,
+                    DW_LNE_SET_DISCRIMINATOR => s.discriminator = r.uleb().ok_or(BAD)?,
                     _ => return Err("a line program's extended opcode not known"),
                 }
                 r.pos = end;
             }
-            1 => emit(&mut s, &mut rows),
-            2 => {
+            DW_LNS_COPY => emit(&mut s, &mut rows),
+            DW_LNS_ADVANCE_PC => {
                 let v = r.uleb().ok_or(BAD)?;
                 s.address = s.address.wrapping_add(v.wrapping_mul(min));
             }
-            3 => {
+            DW_LNS_ADVANCE_LINE => {
                 let v = r.sleb().ok_or(BAD)?;
                 s.line = s.line.wrapping_add(v as u64);
             }
-            4 => s.file = r.uleb().ok_or(BAD)?,
-            5 => s.column = r.uleb().ok_or(BAD)?,
-            6 => s.is_stmt = !s.is_stmt,
-            7 => s.basic_block = true,
-            8 => {
+            DW_LNS_SET_FILE => s.file = r.uleb().ok_or(BAD)?,
+            DW_LNS_SET_COLUMN => s.column = r.uleb().ok_or(BAD)?,
+            DW_LNS_NEGATE_STMT => s.is_stmt = !s.is_stmt,
+            DW_LNS_SET_BASIC_BLOCK => s.basic_block = true,
+            DW_LNS_CONST_ADD_PC => {
                 let adjusted = u64::from(255 - p.opcode_base);
                 s.address = s.address.wrapping_add((adjusted / line_range) * min);
             }
-            9 => {
+            DW_LNS_FIXED_ADVANCE_PC => {
                 let v = r.uint(2).ok_or(BAD)?;
                 s.address = s.address.wrapping_add(v);
             }
-            10 => s.prologue_end = true,
-            11 => s.epilogue_begin = true,
-            12 => s.isa = r.uleb().ok_or(BAD)?,
+            DW_LNS_SET_PROLOGUE_END => s.prologue_end = true,
+            DW_LNS_SET_EPILOGUE_BEGIN => s.epilogue_begin = true,
+            DW_LNS_SET_ISA => s.isa = r.uleb().ok_or(BAD)?,
             _ => return Err("a line program's standard opcode not known"),
         }
     }
@@ -261,12 +267,12 @@ fn advance(p: &Params, line: Option<i64>, addr: u64, out: &mut Vec<u8>) {
     let max_special = u64::from((255 - p.opcode_base) / p.line_range);
     let Some(mut line) = line else {
         if addr == max_special {
-            out.push(8);
+            out.push(DW_LNS_CONST_ADD_PC);
         } else if addr != 0 {
-            out.push(2);
+            out.push(DW_LNS_ADVANCE_PC);
             leb128::write_unsigned(out, addr);
         }
-        out.extend_from_slice(&[0, 1, 1]);
+        out.extend_from_slice(&[DW_LNS_EXTENDED_OP, 1, DW_LNE_END_SEQUENCE]);
         return;
     };
     let base = i64::from(p.line_base);
@@ -275,14 +281,14 @@ fn advance(p: &Params, line: Option<i64>, addr: u64, out: &mut Vec<u8>) {
     let mut temp = line - base;
     let mut need_copy = false;
     if temp >= range || temp + opcode_base > 255 || temp < 0 {
-        out.push(3);
+        out.push(DW_LNS_ADVANCE_LINE);
         leb128::write_signed(out, line);
         line = 0;
         temp = -base;
         need_copy = true;
     }
     if line == 0 && addr == 0 {
-        out.push(1);
+        out.push(DW_LNS_COPY);
         return;
     }
     temp += opcode_base;
@@ -294,15 +300,15 @@ fn advance(p: &Params, line: Option<i64>, addr: u64, out: &mut Vec<u8>) {
         }
         let opcode = temp + (addr as i64 - max_special as i64) * range;
         if opcode <= 255 {
-            out.push(8);
+            out.push(DW_LNS_CONST_ADD_PC);
             out.push(opcode as u8);
             return;
         }
     }
-    out.push(2);
+    out.push(DW_LNS_ADVANCE_PC);
     leb128::write_unsigned(out, addr);
     if need_copy {
-        out.push(1);
+        out.push(DW_LNS_COPY);
     } else {
         out.push(temp as u8);
     }
@@ -327,7 +333,7 @@ pub(crate) fn encode(
         let n = usize::from(p.address_size);
         // (LLVM sets the address after the first row's other changes.)
         let set_address = |out: &mut Vec<u8>, at: &mut Vec<usize>| {
-            out.extend_from_slice(&[0, p.address_size + 1, 2]);
+            out.extend_from_slice(&[DW_LNS_EXTENDED_OP, p.address_size + 1, DW_LNE_SET_ADDRESS]);
             at.push(out.len());
             let b = match endian {
                 turbonop_core::Endian::Little => first.address.to_le_bytes(),
@@ -357,36 +363,36 @@ pub(crate) fn encode(
                 break;
             }
             if row.file != last.file {
-                out.push(4);
+                out.push(DW_LNS_SET_FILE);
                 leb128::write_unsigned(&mut out, row.file);
             }
             if row.column != last.column {
-                out.push(5);
+                out.push(DW_LNS_SET_COLUMN);
                 leb128::write_unsigned(&mut out, row.column);
             }
             if row.discriminator != 0 && p.version >= 4 {
                 let mut d = Vec::new();
                 leb128::write_unsigned(&mut d, row.discriminator);
-                out.push(0);
+                out.push(DW_LNS_EXTENDED_OP);
                 leb128::write_unsigned(&mut out, d.len() as u64 + 1);
-                out.push(4);
+                out.push(DW_LNE_SET_DISCRIMINATOR);
                 out.extend_from_slice(&d);
             }
             if row.isa != last.isa {
-                out.push(12);
+                out.push(DW_LNS_SET_ISA);
                 leb128::write_unsigned(&mut out, row.isa);
             }
             if row.is_stmt != last.is_stmt {
-                out.push(6);
+                out.push(DW_LNS_NEGATE_STMT);
             }
             if row.basic_block {
-                out.push(7);
+                out.push(DW_LNS_SET_BASIC_BLOCK);
             }
             if row.prologue_end {
-                out.push(10);
+                out.push(DW_LNS_SET_PROLOGUE_END);
             }
             if row.epilogue_begin {
-                out.push(11);
+                out.push(DW_LNS_SET_EPILOGUE_BEGIN);
             }
             if !started {
                 set_address(&mut out, &mut at);

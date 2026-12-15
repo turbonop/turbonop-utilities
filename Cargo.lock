@@ -1245,6 +1245,7 @@ dependencies = [
  "memchr",
  "serde",
  "turbonop-archive",
+ "turbonop-bitcode",
  "turbonop-codeview",
  "turbonop-coff",
  "turbonop-coff-object",
@@ -1258,6 +1259,7 @@ dependencies = [
  "turbonop-macho-object",
  "turbonop-object",
  "turbonop-par",
+ "turbonop-wasm",
 ]
 
 [[package]]

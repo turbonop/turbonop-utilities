@@ -379,6 +379,12 @@ pub(crate) struct A<'d> {
 
 type R<T> = Result<T, &'static str>;
 
+/// The relocation types Mach-O's debug addresses are given here (x86-64
+/// ELF's, whatever the machine): a 4-byte address.
+pub(crate) const MACHO_ABS32: u32 = relocation::x86_64::R_X86_64_32;
+/// And an 8-byte one.
+pub(crate) const MACHO_ABS64: u32 = relocation::x86_64::R_X86_64_64;
+
 fn reloc_size(machine: Machine, rtype: u32) -> Option<usize> {
     crate::elf::debug_reloc_size(machine, rtype)
 }
@@ -1294,7 +1300,7 @@ impl<'p> Source<'p> {
                             }
                             _ => return Err("a line table entry of a form not known"),
                         };
-                        if kind == 2 {
+                        if kind == DW_LNCT_DIRECTORY_INDEX {
                             dir = v;
                             field = Some((at, r.pos as u64, form));
                         }
@@ -1356,11 +1362,11 @@ impl<'p> Source<'p> {
                 continue;
             }
             match op {
-                0 => {
+                DW_LNS_EXTENDED_OP => {
                     let len = r.uleb().ok_or(bad)?;
                     let at = r.pos;
                     let sub = r.u8().ok_or(bad)?;
-                    if sub == 2 && first {
+                    if sub == DW_LNE_SET_ADDRESS && first {
                         let a = self.addr_at(Kind::Line, r.pos as u64, usize::from(asz))?;
                         section = self.section_of(a);
                         first = false;
@@ -1369,7 +1375,7 @@ impl<'p> Source<'p> {
                     if r.pos > end {
                         return Err(bad);
                     }
-                    if sub == 1 {
+                    if sub == DW_LNE_END_SEQUENCE {
                         seqs.push(Seq {
                             start: start as u64,
                             end: r.pos as u64,
@@ -1380,7 +1386,7 @@ impl<'p> Source<'p> {
                         first = true;
                     }
                 }
-                9 => {
+                DW_LNS_FIXED_ADVANCE_PC => {
                     r.uint(2).ok_or(bad)?;
                 }
                 _ => {
@@ -1439,7 +1445,7 @@ impl<'p> Source<'p> {
         sections: Vec<Sect>,
         owner: &[Option<usize>],
     ) -> R<Self> {
-        let (abs32, abs64) = (10, 1);
+        let (abs32, abs64) = (MACHO_ABS32, MACHO_ABS64);
         let mut secs: Vec<Option<Sec>> = (0..KINDS).map(|_| None).collect();
         for (name, bytes, rels) in debug {
             let Some(k) = Kind::of_macho(name) else {
@@ -1532,14 +1538,14 @@ impl<'p> Source<'p> {
                 continue;
             }
             match op {
-                0 => {
+                DW_LNS_EXTENDED_OP => {
                     let len = r.uleb().ok_or(bad)?;
                     r.pos = r.pos.checked_add(len as usize).ok_or(bad)?;
                 }
-                9 => {
+                DW_LNS_FIXED_ADVANCE_PC => {
                     r.uint(2).ok_or(bad)?;
                 }
-                4 => {
+                DW_LNS_SET_FILE => {
                     out.insert(r.uleb().ok_or(bad)?);
                 }
                 _ => {
@@ -3540,14 +3546,14 @@ impl<'s, 'p> Builder<'s, 'p> {
                 continue;
             }
             match op {
-                0 => {
+                DW_LNS_EXTENDED_OP => {
                     let len = r.uleb().ok_or(bad)?;
                     r.pos = r.pos.checked_add(len as usize).ok_or(bad)?;
                 }
-                9 => {
+                DW_LNS_FIXED_ADVANCE_PC => {
                     r.uint(2).ok_or(bad)?;
                 }
-                4 => {
+                DW_LNS_SET_FILE => {
                     let old = r.uleb().ok_or(bad)?;
                     let new = self
                         .files
@@ -3556,7 +3562,7 @@ impl<'s, 'p> Builder<'s, 'p> {
                         .filter(|&n| n != u64::MAX)
                         .ok_or("a file index not kept")?;
                     self.copy(Kind::Line, from, at, p)?;
-                    p.bytes.push(4);
+                    p.bytes.push(DW_LNS_SET_FILE);
                     p.uleb(new);
                     from = r.pos as u64;
                 }

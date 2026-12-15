@@ -103,9 +103,6 @@ fn needs_children(tag: u16) -> bool {
     )
 }
 
-/// `DW_AT_LLVM_alloc_type`.
-const DW_AT_LLVM_ALLOC_TYPE: u16 = 0x3E0E;
-
 /// Whether a reference by attribute `name` is one dsymutil may point at
 /// another object's DIE of the same declaration context (`isODRAttribute`).
 fn is_odr(name: u16) -> bool {

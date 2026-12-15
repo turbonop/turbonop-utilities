@@ -204,8 +204,25 @@ fn write_le(b: &mut [u8], at: usize, n: usize, v: u64) {
 /// `reinterpret`, `implicit_pointer`, `entry_value`, and GNU's), or hold
 /// an expression that may.
 const DIE_OPS: [u8; 19] = [
-    0x98, 0x99, 0x9A, 0xA0, 0xA3, 0xA4, 0xA5, 0xA6, 0xA8, 0xA9, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7,
-    0xF9, 0xFA, 0xFD,
+    DW_OP_CALL2,
+    DW_OP_CALL4,
+    DW_OP_CALL_REF,
+    DW_OP_IMPLICIT_POINTER,
+    DW_OP_ENTRY_VALUE,
+    DW_OP_CONST_TYPE,
+    DW_OP_REGVAL_TYPE,
+    DW_OP_DEREF_TYPE,
+    DW_OP_CONVERT,
+    DW_OP_REINTERPRET,
+    DW_OP_GNU_IMPLICIT_POINTER,
+    DW_OP_GNU_ENTRY_VALUE,
+    DW_OP_GNU_CONST_TYPE,
+    DW_OP_GNU_REGVAL_TYPE,
+    DW_OP_GNU_DEREF_TYPE,
+    DW_OP_GNU_CONVERT,
+    DW_OP_GNU_REINTERPRET,
+    DW_OP_GNU_PARAMETER_REF,
+    DW_OP_GNU_VARIABLE_VALUE,
 ];
 
 /// Refuses an expression that names a DIE (its operand can't be moved).

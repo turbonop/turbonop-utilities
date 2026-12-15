@@ -187,7 +187,7 @@ pub(super) fn sections(
             .map(|r| {
                 (
                     r.offset,
-                    if r.rtype == 10 { 4 } else { 8 },
+                    if r.rtype == dwarf::MACHO_ABS32 { 4 } else { 8 },
                     r.target.clone(),
                     r.addend,
                 )

@@ -77,8 +77,8 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use turbonop_elf::{
-    Machine, SectionType, SymbolBinding, SymbolType, group_flags, section_flags, section_index,
-    symbol_info,
+    Machine, OsAbi, SectionType, SymbolBinding, SymbolType, SymbolVisibility, group_flags,
+    identification, section_flags, section_index, symbol_info,
 };
 
 use turbonop_elf_object::{
@@ -455,8 +455,8 @@ fn environment(obj: &Object<'_>) -> u128 {
     // Class, byte order, version, and ABI version; not the OS ABI, which
     // GNU as sets to GNU in objects with STB_GNU_UNIQUE or STT_GNU_IFUNC
     // symbols (a synthesized member gets it by its own symbols).
-    h.bytes(&obj.header.ident[4..7]);
-    h.u64(u64::from(obj.header.ident[8]));
+    h.bytes(&obj.header.ident[identification::EI_CLASS..identification::EI_OSABI]);
+    h.u64(u64::from(obj.header.ident[identification::EI_ABIVERSION]));
     h.u64(u64::from(obj.header.machine.0));
     h.u64(u64::from(obj.header.flags));
     for name in [
@@ -585,30 +585,25 @@ fn parse<'a>(input: &Input<'a>, sections: Sections<'_>) -> Parsed<'a> {
         eh_rel: None,
     };
     let data = input.data;
-    if !data.starts_with(b"\x7fELF") {
+    if !data.starts_with(&identification::ELFMAG) {
         // Text and archives define nothing; bitcode, wasm, Mach-O, and
         // COFF objects, things this engine doesn't read.
-        let le = |b: &[u8]| {
-            b.get(..4)
-                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        };
-        let coff = data.len() >= 20
-            && data[16..18] == [0, 0]
-            && matches!(
-                turbonop_coff::Machine(u16::from_le_bytes([data[0], data[1]])),
-                turbonop_coff::Machine::I386
-                    | turbonop_coff::Machine::AMD64
-                    | turbonop_coff::Machine::ARM64
-            );
-        p.opaque = data.starts_with(b"BC\xC0\xDE")
-            || data.starts_with(b"\0asm")
+        let coff = turbonop_core::from_bytes::<turbonop_coff::raw::FileHeader>(data).is_some_and(
+            |header| {
+                header.size_of_optional_header.get() == 0
+                    && matches!(
+                        turbonop_coff::Machine(header.machine.get()),
+                        turbonop_coff::Machine::I386
+                            | turbonop_coff::Machine::AMD64
+                            | turbonop_coff::Machine::ARM64
+                    )
+            },
+        );
+        p.opaque = turbonop_bitcode::is_bitcode(data)
+            || data.starts_with(turbonop_wasm::MAGIC)
             || matches!(
-                le(data),
-                Some(
-                    0x0B17_C0DE
-                        | turbonop_macho::magic::MH_MAGIC
-                        | turbonop_macho::magic::MH_MAGIC_64
-                )
+                turbonop_core::u32_le_at(data, 0),
+                Some(turbonop_macho::magic::MH_MAGIC | turbonop_macho::magic::MH_MAGIC_64)
             )
             || coff;
         p.why_not = Some("not ELF".into());
@@ -1140,8 +1135,8 @@ fn rewrite(
                 value: 0,
                 size: 0,
                 // Strong: a weak reference loads nothing.
-                info: 1 << 4,
-                other: 2,
+                info: symbol_info(SymbolBinding::GLOBAL, SymbolType::NOTYPE),
+                other: SymbolVisibility::HIDDEN.0,
                 shndx: section_index::UNDEF,
                 xindex: false,
             });
@@ -1197,11 +1192,12 @@ fn rewrite(
         }
     }
     let standard = match obj.class() {
-        Class::Elf32 => 16,
-        Class::Elf64 => 24,
-    };
-    let readable = obj.sections.len() < 1 << 24
-        && obj.symbols().len() < 1 << 24
+        Class::Elf32 => size_of::<turbonop_elf::raw::Symbol32>(),
+        Class::Elf64 => size_of::<turbonop_elf::raw::Symbol64>(),
+    } as u64;
+    // (What the index's reader, turbonop-elf, reads.)
+    let readable = (obj.sections.len() as u64) < turbonop_elf::MAX_ENTRIES
+        && (obj.symbols().len() as u64) < turbonop_elf::MAX_ENTRIES
         && obj.symtab().is_some_and(|t| {
             let entsize = obj.sections[t.index()].entsize;
             entsize == 0 || entsize == standard
@@ -1689,7 +1685,7 @@ fn synthesize<'a>(
                 name_offset: 0,
                 value: 0,
                 size: 0,
-                info: 3,
+                info: symbol_info(SymbolBinding::LOCAL, SymbolType::SECTION),
                 other: 0,
                 shndx: sec as u32,
                 xindex: sec as u32 >= turbonop_elf::section_index::LORESERVE,
@@ -1894,8 +1890,8 @@ fn synthesize<'a>(
         name_offset: 0,
         value: 0,
         size: 0,
-        info: (2 << 4),
-        other: 2,
+        info: symbol_info(SymbolBinding::WEAK, SymbolType::NOTYPE),
+        other: SymbolVisibility::HIDDEN.0,
         shndx: section_index::ABS,
         xindex: false,
     });
@@ -1908,8 +1904,8 @@ fn synthesize<'a>(
             name_offset: 0,
             value: 0,
             size: 0,
-            info: 1 << 4,
-            other: 2,
+            info: symbol_info(SymbolBinding::GLOBAL, SymbolType::NOTYPE),
+            other: SymbolVisibility::HIDDEN.0,
             shndx: section_index::UNDEF,
             xindex: false,
         })
@@ -1931,10 +1927,11 @@ fn synthesize<'a>(
         .iter()
         .chain(&globals)
         .any(|s| s.bind() == SymbolBinding::GNU_UNIQUE || s.kind() == SymbolType::GNU_IFUNC);
+    let os_abi = &mut header.ident[identification::EI_OSABI];
     if gnu {
-        header.ident[7] = 3;
-    } else if header.ident[7] == 3 {
-        header.ident[7] = 0;
+        *os_abi = OsAbi::GNU.0;
+    } else if *os_abi == OsAbi::GNU.0 {
+        *os_abi = OsAbi::NONE.0;
     }
     let mut obj = Object::new(header, sections);
     obj.shstrndx = shstrndx as u32;

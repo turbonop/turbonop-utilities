@@ -124,7 +124,7 @@ use turbonop_macho::{
 };
 use turbonop_macho_object::{
     Command, Contents, Header, Object, Relocation, Section, SectionId, Segment, Symbol, SymbolId,
-    name_field, relocation,
+    eh_frame, name_field, relocation,
 };
 
 use crate::hash::H128;
@@ -495,7 +495,7 @@ fn le(bytes: &[u8], at: u64, n: u8) -> Option<u64> {
 fn eh_value(bytes: &[u8], at: u64, size: u8, encoding: u8) -> Option<i64> {
     let v = le(bytes, at, size)?;
     let bits = 8 * u32::from(size);
-    Some(if encoding & 0x08 != 0 && bits < 64 {
+    Some(if encoding & eh_frame::DW_EH_PE_SIGNED != 0 && bits < 64 {
         ((v << (64 - bits)) as i64) >> (64 - bits)
     } else {
         v as i64
@@ -907,7 +907,7 @@ fn parse<'a>(input: &Input<'a>, sections_declared: Sections<'_>) -> Parsed<'a> {
         let s = sections[ei];
         let bytes = s.bytes().unwrap_or(&[]);
         let records = crate::elf::eh_frame::records(bytes, false);
-        let ptrs = turbonop_macho_object::eh_frame::pointers(bytes, true, endian);
+        let ptrs = eh_frame::pointers(bytes, true, endian);
         match (records, ptrs) {
             (Some(records), Some(ptrs)) => {
                 // Relocations by record.
@@ -917,8 +917,7 @@ fn parse<'a>(input: &Input<'a>, sections_declared: Sections<'_>) -> Parsed<'a> {
                     let k = records.partition_point(|x| x.start <= a).saturating_sub(1);
                     rels_of.entry(k).or_default().push(ri);
                 }
-                let mut by_record: BTreeMap<usize, Vec<&turbonop_macho_object::eh_frame::Pointer>> =
-                    BTreeMap::new();
+                let mut by_record: BTreeMap<usize, Vec<&eh_frame::Pointer>> = BTreeMap::new();
                 for ptr in &ptrs {
                     by_record.entry(ptr.record.0).or_default().push(ptr);
                 }
@@ -927,7 +926,7 @@ fn parse<'a>(input: &Input<'a>, sections_declared: Sections<'_>) -> Parsed<'a> {
                     let fields = by_record.get(&rec.start).cloned().unwrap_or_default();
                     let Some(pc) = fields
                         .iter()
-                        .find(|f| f.kind == turbonop_macho_object::eh_frame::PointerKind::PcBegin)
+                        .find(|f| f.kind == eh_frame::PointerKind::PcBegin)
                     else {
                         continue;
                     };
@@ -954,11 +953,9 @@ fn parse<'a>(input: &Input<'a>, sections_declared: Sections<'_>) -> Parsed<'a> {
                     let Some(v) = eh_value(bytes, at, pc.size, pc.encoding) else {
                         continue;
                     };
-                    let target = match pc.encoding & 0x70 {
-                        turbonop_macho_object::eh_frame::DW_EH_PE_PCREL => {
-                            s.addr.wrapping_add(at).wrapping_add(v as u64)
-                        }
-                        0 => v as u64,
+                    let target = match pc.encoding & eh_frame::DW_EH_PE_APPLICATION_MASK {
+                        eh_frame::DW_EH_PE_PCREL => s.addr.wrapping_add(at).wrapping_add(v as u64),
+                        eh_frame::DW_EH_PE_ABSPTR => v as u64,
                         _ => {
                             for t in 0..units.len() {
                                 block(&mut units, t, "an FDE pointer of an encoding not known");
@@ -972,8 +969,8 @@ fn parse<'a>(input: &Input<'a>, sections_declared: Sections<'_>) -> Parsed<'a> {
                     let Some(t) = unit_at(ts, toff) else { continue };
                     let len = le(bytes, at + u64::from(pc.size), pc.size).unwrap_or(u64::MAX);
                     let u = units[t].main();
-                    if pc.encoding & 0x70 != turbonop_macho_object::eh_frame::DW_EH_PE_PCREL
-                        || pc.encoding & 0x80 != 0
+                    if pc.encoding & eh_frame::DW_EH_PE_APPLICATION_MASK != eh_frame::DW_EH_PE_PCREL
+                        || pc.encoding & eh_frame::DW_EH_PE_INDIRECT != 0
                         || toff.checked_add(len).is_none_or(|e| e > u.range.end)
                     {
                         block(&mut units, t, "an FDE reaching outside it");
@@ -990,7 +987,7 @@ fn parse<'a>(input: &Input<'a>, sections_declared: Sections<'_>) -> Parsed<'a> {
                     let mut lsda = None;
                     if let Some(lp) = fields
                         .iter()
-                        .find(|f| f.kind == turbonop_macho_object::eh_frame::PointerKind::Lsda)
+                        .find(|f| f.kind == eh_frame::PointerKind::Lsda)
                     {
                         let at = lp.offset as u64;
                         let v = eh_value(bytes, at, lp.size, lp.encoding).unwrap_or(0);
@@ -1002,9 +999,9 @@ fn parse<'a>(input: &Input<'a>, sections_declared: Sections<'_>) -> Parsed<'a> {
                         });
                         match found {
                             Some((a, off))
-                                if lp.encoding & 0x70
-                                    == turbonop_macho_object::eh_frame::DW_EH_PE_PCREL
-                                    && lp.encoding & 0x80 == 0 =>
+                                if lp.encoding & eh_frame::DW_EH_PE_APPLICATION_MASK
+                                    == eh_frame::DW_EH_PE_PCREL
+                                    && lp.encoding & eh_frame::DW_EH_PE_INDIRECT == 0 =>
                             {
                                 lsda_users[a].insert(t);
                                 lsda = Some(EhPointer {
@@ -1737,6 +1734,11 @@ fn put_u64(b: &mut [u8], at: usize, v: u64) {
 
 /// Pads `b` to `len` bytes: with NOPs in code (as LLVM pads it: x86-64's
 /// one-byte `nop`, arm64's `nop`), with zeros elsewhere.
+/// x86's one-byte `nop`.
+const X86_NOP: u8 = 0x90;
+/// AArch64's `nop`.
+const ARM64_NOP: u32 = 0xD503_201F;
+
 fn pad_to(b: &mut Vec<u8>, len: usize, flags: u32, cputype: CpuType) {
     use turbonop_macho::{CpuType, section_flags};
     let code = flags
@@ -1744,9 +1746,9 @@ fn pad_to(b: &mut Vec<u8>, len: usize, flags: u32, cputype: CpuType) {
         != 0;
     while b.len() < len {
         match cputype {
-            CpuType::X86_64 if code => b.push(0x90),
+            CpuType::X86_64 if code => b.push(X86_NOP),
             CpuType::ARM64 if code && b.len().is_multiple_of(4) && len - b.len() >= 4 => {
-                b.extend_from_slice(&[0x1f, 0x20, 0x03, 0xd5]);
+                b.extend_from_slice(&ARM64_NOP.to_le_bytes());
             }
             _ => b.push(0),
         }

@@ -805,29 +805,36 @@ fn parse_into<'a>(text: &'a [u8], def: &mut ModuleDefinition<'a>) -> Result<(), 
         }
     }
     // Each name's first entry counts; two of them with one ordinal are an
-    // error.
-    let mut first: alloc::collections::BTreeMap<&[u8], Export<'_>> =
-        alloc::collections::BTreeMap::new();
-    let mut ordinals: alloc::collections::BTreeMap<u16, &[u8]> =
-        alloc::collections::BTreeMap::new();
-    for e in &def.entries {
-        match first.get(e.name) {
-            Some(f) => {
-                if !f.same_as(e) {
-                    def.warnings.push(Warning::DuplicateExport {
-                        line: e.line,
-                        name: e.name,
-                    });
-                }
+    // error. (The entries' indices sorted by name, stably, put each name's
+    // first entry at the head of its run: no tree of tens of thousands of
+    // names to search.)
+    let entries = &def.entries;
+    let mut by_name: Vec<usize> = (0..entries.len()).collect();
+    by_name.sort_by(|&a, &b| entries[a].name.cmp(entries[b].name));
+    let mut first_of: Vec<usize> = (0..entries.len()).collect();
+    for run in by_name.chunk_by(|&a, &b| entries[a].name == entries[b].name) {
+        if let Some((&head, rest)) = run.split_first() {
+            for &i in rest {
+                first_of[i] = head;
             }
-            None => {
-                first.insert(e.name, *e);
-                if let Some(o) = e.ordinal
-                    && ordinals.insert(o, e.name).is_some()
-                {
-                    return Err(ParseError::DuplicateOrdinal { ordinal: o });
-                }
+        }
+    }
+    let mut ordinal_taken = alloc::vec![false; usize::from(u16::MAX) + 1];
+    for (i, e) in entries.iter().enumerate() {
+        let head = first_of[i];
+        if head != i {
+            if !entries[head].same_as(e) {
+                def.warnings.push(Warning::DuplicateExport {
+                    line: e.line,
+                    name: e.name,
+                });
             }
+        } else if let Some(o) = e.ordinal {
+            let taken = &mut ordinal_taken[usize::from(o)];
+            if *taken {
+                return Err(ParseError::DuplicateOrdinal { ordinal: o });
+            }
+            *taken = true;
         }
     }
     Ok(())

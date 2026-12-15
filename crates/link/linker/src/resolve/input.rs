@@ -14,6 +14,14 @@ pub(super) fn map(path: &Path) -> std::io::Result<&'static [u8]> {
     crate::inputs::read(path)
 }
 
+/// LNK1181: the input `path` (as named) can't be read.
+pub(super) fn cannot_open_input(path: &str) -> Diagnostic {
+    Diagnostic::error(
+        Code::CANNOT_OPEN_INPUT,
+        format!("cannot open input file '{path}'"),
+    )
+}
+
 /// The file the command line's input `path` is: as named, or else where
 /// libraries are looked for (`kernel32.lib`), in each `/LIBPATH` and then in
 /// `LIB`'s directories. As named if there is none.
@@ -87,12 +95,7 @@ impl Linker {
         let (lib_paths, lib_env) = (&self.config.lib_paths, &self.lib_env);
         let read = turbonop_par::map_balanced(&inputs, 1, |path| {
             let p = find_input(path, lib_paths, lib_env);
-            let data = map(&p).map_err(|_| {
-                Diagnostic::error(
-                    Code::CANNOT_OPEN_INPUT,
-                    format!("cannot open input file '{path}'"),
-                )
-            })?;
+            let data = map(&p).map_err(|_| cannot_open_input(path))?;
             let opened = p.clone();
             let input = match identify(data) {
                 InputKind::Library => Input::Library(p),

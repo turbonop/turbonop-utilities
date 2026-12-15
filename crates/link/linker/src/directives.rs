@@ -113,7 +113,7 @@ impl Directives {
             return;
         };
         let later = c.exports.pop().unwrap_or_else(|| unreachable!());
-        let given = first < c.def_file.exports + c.found.option_exports;
+        let given = first < c.exports_given();
         if crate::exports::directive_differs(&c.exports[first], &later, given) {
             c.unsaid
                 .exports

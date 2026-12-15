@@ -2,7 +2,7 @@
 //! searched in.
 
 use super::Linker;
-use super::input::{LoadedKind, load, map};
+use super::input::{LoadedKind, cannot_open_input, load, map};
 use super::prefetch::Parsed;
 use crate::config::NoDefaultLib;
 use crate::diagnostic::{Code, Diagnostic};
@@ -76,12 +76,13 @@ pub(super) fn library_machine(library: &Library) -> Option<turbonop_coff::Machin
     let first = library.archive.symbols().first()?.member;
     let member = library.archive.member_at_offset(first)?;
     let at = library.path.display().to_string();
-    member_machine(member_bytes(&library.archive, &at, &member).ok()?)
+    file_machine(member_bytes(&library.archive, &at, &member).ok()?)
 }
 
-/// The machine of an archive member: an object's, or an import object's
-/// (or a big object's); `None` if it is neither or says none.
-fn member_machine(data: &[u8]) -> Option<turbonop_coff::Machine> {
+/// The machine of an archive member or an input: an object's, an import
+/// object's, a big object's or a `/GL` object's; `None` if it is none of those
+/// or says none.
+pub(super) fn file_machine(data: &[u8]) -> Option<turbonop_coff::Machine> {
     let u16_at = |o: usize| data.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
     // (An anonymous header's machine is after its signature and version.)
     let m = if data.starts_with(&turbonop_coff::ANONYMOUS_SIGNATURE) {
@@ -170,12 +171,7 @@ pub fn member_bytes(
         return Ok(m.data);
     }
     let path = Archive::thin_member_path(library, &m.name);
-    let data = map(Path::new(&path)).map_err(|_| {
-        Diagnostic::error(
-            Code::CANNOT_OPEN_INPUT,
-            format!("cannot open input file '{path}'"),
-        )
-    })?;
+    let data = map(Path::new(&path)).map_err(|_| cannot_open_input(&path))?;
     let Some(at) = m.origin else {
         return Ok(data);
     };

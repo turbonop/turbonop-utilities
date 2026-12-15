@@ -4,7 +4,7 @@ use super::Linker;
 use super::file::{File, FileKind, Files, GlObject};
 use super::global::{Def, Global, Globals, Referrer};
 use super::input::LoadedKind;
-use super::library::member_file;
+use super::library::{file_machine, member_file};
 use super::linker_symbols::SYNTHETIC;
 use crate::config::Config;
 use crate::diagnostic::{Code, Diagnostic};
@@ -106,15 +106,18 @@ impl Linker {
             );
             return;
         };
-        let machine = data
-            .get(6..8)
-            .map_or(0, |m| u16::from_le_bytes([m[0], m[1]]));
-        if ![0, turbonop_coff::Machine::AMD64.0].contains(&machine) {
+        let machine = file_machine(data).unwrap_or(turbonop_coff::Machine::UNKNOWN);
+        if ![
+            turbonop_coff::Machine::UNKNOWN,
+            turbonop_coff::Machine::AMD64,
+        ]
+        .contains(&machine)
+        {
             self.errors.push(
                 Diagnostic::error(Code::CODE_GENERATION_FAILED,
                     format!(
                         "an LTCG (/GL) object for {}: link-time code generation is only for x64 yet",
-                        crate::config::machine_name(turbonop_coff::Machine(machine))
+                        crate::config::machine_name(machine)
                     ),
                 )
                 .about(&name),

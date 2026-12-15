@@ -9,17 +9,22 @@ pub(super) fn words(value: Option<&str>) -> Vec<String> {
     value.split(',').map(str::to_ascii_lowercase).collect()
 }
 
+/// A number's sign and its digits, as link.exe reads them: spaces and tabs
+/// first, then `-` or `+`, if either is there.
+fn signed(s: &str) -> (bool, &str) {
+    let s = s.trim_start_matches([' ', '\t']);
+    match s.strip_prefix('-') {
+        Some(digits) => (true, digits),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    }
+}
+
 /// A number as link.exe 14.52 reads an option's: spaces and tabs first, a
 /// sign, then `0x` hexadecimal, `0` octal or decimal digits to the end, in
 /// 64 bits that wrap (`-1` is all ones; `/STACK:-4096` reserves
 /// 0xFFFFFFFFFFFFF000).
 pub fn parse_number(s: &str) -> Option<u64> {
-    let s = s.trim_start_matches([' ', '\t']);
-    let (negative, s) = match s.as_bytes().first() {
-        Some(b'-') => (true, &s[1..]),
-        Some(b'+') => (false, &s[1..]),
-        _ => (false, s),
-    };
+    let (negative, s) = signed(s);
     let (radix, digits) = if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
         (16, h)
     } else if s.len() > 1 && s.starts_with('0') {
@@ -49,12 +54,7 @@ pub(super) fn parse_image_version(s: &str) -> Result<((u16, u16), bool), Code> {
         None => (s, false),
     };
     let part = |p: &str| -> Result<u16, Code> {
-        let p = p.trim_start_matches([' ', '\t']);
-        let (negative, p) = match p.as_bytes().first() {
-            Some(b'-') => (true, &p[1..]),
-            Some(b'+') => (false, &p[1..]),
-            _ => (false, p),
-        };
+        let (negative, p) = signed(p);
         if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
             return Err(Code::OPTION_SYNTAX);
         }

@@ -161,7 +161,7 @@ impl Linker {
     /// refers to it, as it does to what a directive exports.
     fn look_up_exports(&mut self) {
         let x86 = self.config.target_machine().is_x86();
-        let chosen = self.config.def_file.exports + self.config.found.option_exports;
+        let chosen = self.config.exports_given();
         // (Those not found by their names: each one's index and the name.)
         let mut unfound: Vec<(usize, String)> = Vec::new();
         for k in 0..chosen.min(self.config.exports.len()) {

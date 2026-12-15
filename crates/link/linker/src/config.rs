@@ -1077,6 +1077,12 @@ impl Config {
             && (named.is_empty() || d.code.is_some_and(|c| named.contains(&c)))
     }
 
+    /// How many of [`Config::exports`] the `.def` file and the options gave:
+    /// those before the objects' directives'.
+    pub fn exports_given(&self) -> usize {
+        self.def_file.exports + self.found.option_exports
+    }
+
     /// Whether `/DELAYLOAD` names DLL `dll` (as an import object names it;
     /// case aside).
     pub fn is_delay_loaded(&self, dll: &[u8]) -> bool {

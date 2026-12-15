@@ -131,7 +131,7 @@ impl Mains {
     /// searched, those the directives export too.
     pub fn named(l: &Linker, searched: bool) -> Self {
         let x86 = l.config.target_machine().is_x86();
-        let directives = l.config.def_file.exports + l.config.found.option_exports;
+        let directives = l.config.exports_given();
         let is_named = |symbol: &str| {
             l.names.get(symbol.as_bytes()).is_some()
                 || (searched

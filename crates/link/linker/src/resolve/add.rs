@@ -6,7 +6,7 @@ use super::file::{File, FileKind, IdataPiece, dll_stem};
 use super::global::Def;
 use super::global::Referrer;
 use super::input::LoadedKind;
-use super::library::{Disallowed, lib_stem};
+use super::library::{Disallowed, file_machine, lib_stem};
 use crate::config::OptionProblem;
 use crate::diagnostic::{Code, Diagnostic, member_name, shown_name};
 use crate::object::{Object, SymbolKind};
@@ -45,9 +45,7 @@ impl Linker {
             LoadedKind::Object(o) => Some(o.machine),
             LoadedKind::Import(i) => Some(i.machine),
             // (Its header's: the machine it was compiled for.)
-            LoadedKind::Il { data, .. } => data
-                .get(6..8)
-                .map(|m| turbonop_coff::Machine(u16::from_le_bytes([m[0], m[1]]))),
+            LoadedKind::Il { data, .. } => file_machine(data),
         }
         .filter(|&m| m != turbonop_coff::Machine::UNKNOWN);
         if let Some(m) = machine {

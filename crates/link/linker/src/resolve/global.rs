@@ -2,6 +2,7 @@
 
 use super::guard::GuardSymbol;
 use crate::index::{FileId, GlobalId, List, Place, SectionId, SymbolId};
+use turbonop_coff::weak_search;
 
 /// The link's globals.
 pub type Globals = List<GlobalId, Global>;
@@ -130,6 +131,16 @@ pub struct Global {
     /// A section defines it that is a COMDAT by another symbol (its leader),
     /// or by its parent: no other copy may define it.
     pub follows_leader: bool,
+}
+
+impl Global {
+    /// Whether it is an anti-dependency (ARM64EC's weak external) that
+    /// nothing defines but by an alias: link.exe follows no alias to it, and
+    /// the name that would be one stays undefined.
+    pub(super) fn is_anti_dependency(&self) -> bool {
+        matches!(self.def, Def::Undefined | Def::Alias(_))
+            && matches!(self.weak, Some((_, _, weak_search::ANTI_DEPENDENCY)))
+    }
 }
 
 // (chrome.dll's link has millions.)

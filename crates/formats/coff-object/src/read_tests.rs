@@ -11,6 +11,11 @@ use crate::file::File;
 use crate::object::Aux;
 use crate::testutil::{same_content, testdata};
 
+/// The little-endian `u32` at `b[o..]`.
+fn u32_at(b: &[u8], o: usize) -> u32 {
+    turbonop_core::u32_le_at(b, o).unwrap()
+}
+
 /// Checks that `data` is read and written back as it was, and that the
 /// model agrees with `ObjectFile`.
 fn check_round_trip(data: &[u8]) -> Object<'_> {

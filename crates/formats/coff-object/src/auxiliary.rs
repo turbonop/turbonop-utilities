@@ -26,17 +26,7 @@ use crate::object::{
 };
 use turbonop_coff::{ComdatSelection, StorageClass, symbol_type};
 
-/// The little-endian `u16` at `b[o..]`, which the caller has checked is
-/// there.
-fn u16_at(b: &[u8], o: usize) -> u16 {
-    turbonop_core::u16_le_at(b, o).expect("a u16 in bounds")
-}
-
-/// The little-endian `u32` at `b[o..]`, which the caller has checked is
-/// there.
-fn u32_at(b: &[u8], o: usize) -> u32 {
-    turbonop_core::u32_le_at(b, o).expect("a u32 in bounds")
-}
+use turbonop_core::{u16_le_at, u32_le_at};
 
 fn zero(b: &[u8]) -> bool {
     b.iter().all(|&x| x == 0)
@@ -107,51 +97,51 @@ fn decode_typed<'data>(
             let ok = zero(&a[..4]) && zero(&a[6..12]) && tail_zero;
             ok.then_some(())?;
             Some(Aux::BeginEnd(BeginEnd {
-                line: u16_at(a, 4),
-                next: optional(u32_at(a, 12))?,
+                line: u16_le_at(a, 4)?,
+                next: optional(u32_le_at(a, 12)?)?,
             }))
         }
         StorageClass::CLR_TOKEN => {
             (a[1] == 0 && zero(&a[6..])).then_some(())?;
             Some(Aux::ClrToken(ClrToken {
                 aux_type: a[0],
-                symbol: resolve.symbol(u32_at(a, 2))?,
+                symbol: resolve.symbol(u32_le_at(a, 2)?)?,
             }))
         }
         _ if is_weak_external(p) => {
             zero(&a[8..]).then_some(())?;
             Some(Aux::WeakExternal(WeakExternal {
-                tag: resolve.symbol(u32_at(a, 0))?,
-                search: u32_at(a, 4),
+                tag: resolve.symbol(u32_le_at(a, 0)?)?,
+                search: u32_le_at(a, 4)?,
             }))
         }
         _ if is_function_definition(p) => {
             tail_zero.then_some(())?;
-            let line_numbers = match u32_at(a, 8) {
+            let line_numbers = match u32_le_at(a, 8)? {
                 0 => None,
                 offset => Some(resolve.line_number(offset)?),
             };
             Some(Aux::Function(FunctionDefinition {
-                tag: optional(u32_at(a, 0))?,
-                total_size: u32_at(a, 4),
+                tag: optional(u32_le_at(a, 0)?)?,
+                total_size: u32_le_at(a, 4)?,
                 line_numbers,
-                next: optional(u32_at(a, 12))?,
+                next: optional(u32_le_at(a, 12)?)?,
             }))
         }
         _ if is_section_definition(p) => {
             let (high, unused) = match format {
                 Format::Regular => (0, [a[15], a[16], a[17]]),
-                Format::BigObj => (u32::from(u16_at(a, 16)), [a[15], a[18], a[19]]),
+                Format::BigObj => (u32::from(u16_le_at(a, 16)?), [a[15], a[18], a[19]]),
             };
-            let number = match u32::from(u16_at(a, 12)) | (high << 16) {
+            let number = match u32::from(u16_le_at(a, 12)?) | (high << 16) {
                 0 => None,
                 n => Some(resolve.section(n)?),
             };
             Some(Aux::Section(SectionDefinition {
-                length: u32_at(a, 0),
-                relocations: u16_at(a, 4),
-                line_numbers: u16_at(a, 6),
-                checksum: u32_at(a, 8),
+                length: u32_le_at(a, 0)?,
+                relocations: u16_le_at(a, 4)?,
+                line_numbers: u16_le_at(a, 6)?,
+                checksum: u32_le_at(a, 8)?,
                 number,
                 selection: ComdatSelection(a[14]),
                 unused,

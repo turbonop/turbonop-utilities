@@ -196,9 +196,9 @@ pub fn ordinals(
     let mut taken = vec![false; ORDINAL_COUNT as usize];
     let mut least: Option<u16> = reserved.map(|r| r.0);
     for e in exports {
-        if let Some(o) = e.ordinal {
-            taken[usize::from(o)] = true;
-            least = Some(least.map_or(o, |l| l.min(o)));
+        if let Some(ordinal) = e.ordinal {
+            taken[usize::from(ordinal)] = true;
+            least = Some(least.map_or(ordinal, |l| l.min(ordinal)));
         }
     }
     let n = exports.len();
@@ -215,8 +215,8 @@ pub fn ordinals(
         while next < ORDINAL_COUNT && taken[next as usize] {
             next += 1;
         }
-        let o = u16::try_from(next).unwrap_or(u16::MAX);
-        out[k] = o;
+        let ordinal = u16::try_from(next).unwrap_or(u16::MAX);
+        out[k] = ordinal;
         if next < ORDINAL_COUNT {
             taken[next as usize] = true;
         }
@@ -268,15 +268,15 @@ pub fn directives(def: &ModuleDefinition<'_>, def_stem: &[u8]) -> Vec<u8> {
                     put(b"/DLL");
                 }
                 let file = m.file_name(def_stem);
-                let mut o = b"/OUT:".to_vec();
+                let mut directive = b"/OUT:".to_vec();
                 if m.quoted {
-                    o.push(b'"');
+                    directive.push(b'"');
                 }
-                o.extend_from_slice(&file);
+                directive.extend_from_slice(&file);
                 if m.quoted {
-                    o.push(b'"');
+                    directive.push(b'"');
                 }
-                put(&o);
+                put(&directive);
                 for opt in &m.options {
                     match opt {
                         ModuleOption::Base(b) => put(format!("/BASE:0x{b:x}").as_bytes()),
@@ -309,11 +309,11 @@ pub fn directives(def: &ModuleDefinition<'_>, def_stem: &[u8]) -> Vec<u8> {
                     .map(|&(_, l)| l)
                     .collect();
                 if !letters.is_empty() {
-                    let mut o = b"/SECTION:".to_vec();
-                    o.extend_from_slice(s.name);
-                    o.push(b',');
-                    o.extend_from_slice(&letters);
-                    put(&o);
+                    let mut directive = b"/SECTION:".to_vec();
+                    directive.extend_from_slice(s.name);
+                    directive.push(b',');
+                    directive.extend_from_slice(&letters);
+                    put(&directive);
                 }
             }
         }
@@ -367,16 +367,17 @@ impl ExportFile<'_> {
     /// spans none).
     pub fn functions(&self) -> u32 {
         let order = symbol_order(self.exports);
-        let (base, ords) = ordinals(self.exports, &order, self.reserved);
-        self.functions_of(base, &ords)
+        let (base, assigned) = ordinals(self.exports, &order, self.reserved);
+        self.functions_of(base, &assigned)
     }
 
     /// [`functions`](Self::functions), given the base and the ordinals.
-    fn functions_of(&self, base: u16, ords: &[u16]) -> u32 {
-        ords.iter()
+    fn functions_of(&self, base: u16, assigned: &[u16]) -> u32 {
+        assigned
+            .iter()
             .copied()
             .chain(self.reserved.and_then(|r| r.1))
-            .map(|o| (u32::from(o) + 1).saturating_sub(u32::from(base)))
+            .map(|ordinal| (u32::from(ordinal) + 1).saturating_sub(u32::from(base)))
             .max()
             .unwrap_or(0)
     }
@@ -386,30 +387,30 @@ impl ExportFile<'_> {
         let stamp = self.time.unwrap_or(u32::MAX);
         let exports = self.exports;
         let order = symbol_order(exports);
-        let (base, ords) = ordinals(exports, &order, self.reserved);
-        let functions = self.functions_of(base, &ords);
+        let (base, assigned) = ordinals(exports, &order, self.reserved);
+        let functions = self.functions_of(base, &assigned);
         let mut names: Vec<usize> = order
             .iter()
             .copied()
             .filter(|&k| !exports[k].noname)
             .collect();
         names.sort_by(|&a, &b| exports[a].name.cmp(&exports[b].name));
-        let nn = count(names.len());
+        let name_count = count(names.len());
 
         // .edata's layout.
-        let eat = directory::SIZE;
+        let address_table = directory::SIZE;
         let slots = functions.max(self.slots);
-        let name_table = eat + ADDRESS_SIZE * slots;
-        let ordinal_table = name_table + ADDRESS_SIZE * nn;
-        let sz_name = ordinal_table + ORDINAL_SIZE * nn;
-        let mut data = vec![0u8; sz_name as usize];
+        let name_table = address_table + ADDRESS_SIZE * slots;
+        let ordinal_table = name_table + ADDRESS_SIZE * name_count;
+        let dll_name_at = ordinal_table + ORDINAL_SIZE * name_count;
+        let mut data = vec![0u8; dll_name_at as usize];
         let put32 = |d: &mut [u8], at: u32, v: u32| {
             d[at as usize..at as usize + 4].copy_from_slice(&v.to_le_bytes());
         };
         put32(&mut data, directory::TIME_DATE_STAMP, stamp);
         put32(&mut data, directory::BASE, u32::from(base));
         put32(&mut data, directory::NUMBER_OF_FUNCTIONS, functions);
-        put32(&mut data, directory::NUMBER_OF_NAMES, nn);
+        put32(&mut data, directory::NUMBER_OF_NAMES, name_count);
         data.extend_from_slice(self.dll);
         data.push(0);
         // Each export's strings, in order.
@@ -430,19 +431,19 @@ impl ExportFile<'_> {
         }
         for (slot, &k) in names.iter().enumerate() {
             let at = ordinal_table + ORDINAL_SIZE * count(slot);
-            let v = ords[k] - base;
+            let v = assigned[k] - base;
             data[at as usize..at as usize + 2].copy_from_slice(&v.to_le_bytes());
         }
 
         // Symbols.
-        let mut o = Object::new(Format::Regular, self.machine);
+        let mut object = Object::new(Format::Regular, self.machine);
         if self.machine == Machine::I386 {
-            o.characteristics = turbonop_coff::file_characteristics::MACHINE_32BIT;
+            object.characteristics = turbonop_coff::file_characteristics::MACHINE_32BIT;
         }
-        o.time_date_stamp = stamp;
+        object.time_date_stamp = stamp;
         let edata = SectionNumber::Section(SectionId::from_number(1).unwrap_or(SectionId(0)));
         let debug = SectionNumber::Section(SectionId::from_number(2).unwrap_or(SectionId(0)));
-        let stat = |name: Cow<'static, [u8]>, value: u32, section| {
+        let static_symbol = |name: Cow<'static, [u8]>, value: u32, section| {
             Symbol::new(
                 turbonop_coff_object::Name::new(name),
                 value,
@@ -451,40 +452,52 @@ impl ExportFile<'_> {
                 StorageClass::STATIC,
             )
         };
-        o.symbols.push(stat(
+        object.symbols.push(static_symbol(
             Cow::Borrowed(b"@comp.id"),
             COMP_ID,
             SectionNumber::Absolute,
         ));
-        o.symbols.push(stat(
+        object.symbols.push(static_symbol(
             Cow::Borrowed(b"@feat.00"),
             FEATURES,
             SectionNumber::Absolute,
         ));
-        o.symbols.push(stat(Cow::Borrowed(b".edata"), 0, edata));
-        o.symbols.push(stat(Cow::Borrowed(b".debug$S"), 0, debug));
-        let sym_sz_name = SymbolId(count(o.symbols.len()));
-        o.symbols
-            .push(stat(Cow::Borrowed(b"szName"), sz_name, edata));
-        let sym_rgpv = (slots > 0).then(|| {
-            o.symbols.push(stat(Cow::Borrowed(b"rgpv"), eat, edata));
-            SymbolId(count(o.symbols.len() - 1))
+        object
+            .symbols
+            .push(static_symbol(Cow::Borrowed(b".edata"), 0, edata));
+        object
+            .symbols
+            .push(static_symbol(Cow::Borrowed(b".debug$S"), 0, debug));
+        let dll_name_symbol = SymbolId(count(object.symbols.len()));
+        object
+            .symbols
+            .push(static_symbol(Cow::Borrowed(b"szName"), dll_name_at, edata));
+        let address_table_symbol = (slots > 0).then(|| {
+            object
+                .symbols
+                .push(static_symbol(Cow::Borrowed(b"rgpv"), address_table, edata));
+            SymbolId(count(object.symbols.len() - 1))
         });
-        let tables = (nn > 0).then(|| {
-            o.symbols
-                .push(stat(Cow::Borrowed(b"rgszName"), name_table, edata));
-            o.symbols
-                .push(stat(Cow::Borrowed(b"rgwOrd"), ordinal_table, edata));
+        let tables = (name_count > 0).then(|| {
+            object
+                .symbols
+                .push(static_symbol(Cow::Borrowed(b"rgszName"), name_table, edata));
+            object.symbols.push(static_symbol(
+                Cow::Borrowed(b"rgwOrd"),
+                ordinal_table,
+                edata,
+            ));
             (
-                SymbolId(count(o.symbols.len() - 2)),
-                SymbolId(count(o.symbols.len() - 1)),
+                SymbolId(count(object.symbols.len() - 2)),
+                SymbolId(count(object.symbols.len() - 1)),
             )
         });
-        let first_name = count(o.symbols.len());
+        let first_name = count(object.symbols.len());
         for &k in &names {
-            let n = format!("$N{:05}", ords[k]);
-            o.symbols
-                .push(stat(Cow::Owned(n.into_bytes()), name_at[k], edata));
+            let n = format!("$N{:05}", assigned[k]);
+            object
+                .symbols
+                .push(static_symbol(Cow::Owned(n.into_bytes()), name_at[k], edata));
         }
         // ARM64EC: each code export's address is its x64 entry thunk's.
         let ec = self.machine == Machine::ARM64EC;
@@ -499,10 +512,10 @@ impl ExportFile<'_> {
         let mut address = vec![SymbolId(0); exports.len()];
         for &k in &order {
             let e = &exports[k];
-            address[k] = SymbolId(count(o.symbols.len()));
+            address[k] = SymbolId(count(object.symbols.len()));
             internal_symbol[k] = address[k];
-            o.symbols.push(match e.forwarder {
-                Some(_) => stat(Cow::Owned(e.symbol.to_vec()), forwarder_at[k], edata),
+            object.symbols.push(match e.forwarder {
+                Some(_) => static_symbol(Cow::Owned(e.symbol.to_vec()), forwarder_at[k], edata),
                 None => Symbol::new(
                     e.internal.to_vec(),
                     0,
@@ -522,9 +535,9 @@ impl ExportFile<'_> {
         for (i, &k) in thunked.iter().enumerate() {
             let mut name = THUNK_PREFIX.to_vec();
             name.extend_from_slice(&exports[k].symbol);
-            address[k] = SymbolId(count(o.symbols.len()));
+            address[k] = SymbolId(count(object.symbols.len()));
             thunk_symbols.push(address[k]);
-            o.symbols.push(Symbol::new(
+            object.symbols.push(Symbol::new(
                 name,
                 THUNK_SIZE * count(i),
                 thunk_section,
@@ -535,25 +548,25 @@ impl ExportFile<'_> {
 
         // Relocations.
         let kind = self.addr32nb();
-        let mut relocs = vec![Relocation {
+        let mut relocations = vec![Relocation {
             offset: directory::NAME,
-            symbol: sym_sz_name,
+            symbol: dll_name_symbol,
             kind,
         }];
-        if let Some(s) = sym_rgpv {
-            relocs.push(Relocation {
+        if let Some(s) = address_table_symbol {
+            relocations.push(Relocation {
                 offset: directory::ADDRESS_OF_FUNCTIONS,
                 symbol: s,
                 kind,
             });
         }
         if let Some((n, w)) = tables {
-            relocs.push(Relocation {
+            relocations.push(Relocation {
                 offset: directory::ADDRESS_OF_NAMES,
                 symbol: n,
                 kind,
             });
-            relocs.push(Relocation {
+            relocations.push(Relocation {
                 offset: directory::ADDRESS_OF_NAME_ORDINALS,
                 symbol: w,
                 kind,
@@ -561,13 +574,13 @@ impl ExportFile<'_> {
         }
         let mut slot = 0u32;
         for &k in &order {
-            relocs.push(Relocation {
-                offset: eat + ADDRESS_SIZE * (u32::from(ords[k]) - u32::from(base)),
+            relocations.push(Relocation {
+                offset: address_table + ADDRESS_SIZE * (u32::from(assigned[k]) - u32::from(base)),
                 symbol: address[k],
                 kind,
             });
             if !exports[k].noname {
-                relocs.push(Relocation {
+                relocations.push(Relocation {
                     offset: name_table + ADDRESS_SIZE * slot,
                     symbol: SymbolId(first_name + slot),
                     kind,
@@ -581,27 +594,27 @@ impl ExportFile<'_> {
             characteristics::EDATA,
             SectionData::Bytes(data.into()),
         );
-        edata_section.relocations = relocs;
-        o.sections.push(edata_section);
-        let cv = self.debug_s(&order, &ords);
-        o.sections.push(Section::new(
+        edata_section.relocations = relocations;
+        object.sections.push(edata_section);
+        let debug_s = self.debug_s(&order, &assigned);
+        object.sections.push(Section::new(
             &b".debug$S"[..],
             characteristics::DEBUG,
-            SectionData::Bytes(cv.into()),
+            SectionData::Bytes(debug_s.into()),
         ));
         if !self.directives.is_empty() {
             let mut d = UTF8_BYTE_ORDER_MARK.to_vec();
             d.extend_from_slice(self.directives);
-            o.sections.push(Section::new(
+            object.sections.push(Section::new(
                 &b".drectve"[..],
                 characteristics::DRECTVE,
                 SectionData::Bytes(d.into()),
             ));
         }
         if !thunked.is_empty() {
-            self.add_thunks(&mut o, &thunked, &internal_symbol, &thunk_symbols);
+            self.add_thunks(&mut object, &thunked, &internal_symbol, &thunk_symbols);
         }
-        pad_edata_relocations(thunk_names_in_table(o.write().unwrap_or_default()))
+        pad_edata_relocations(thunk_names_in_table(object.write().unwrap_or_default()))
     }
 
     /// An ARM64EC export file's x64 entry thunks (`.hexpthk`: each
@@ -610,16 +623,16 @@ impl ExportFile<'_> {
     /// and an `S_THUNK32` and an `S_END` for each (a second `.debug$S`).
     fn add_thunks(
         &self,
-        o: &mut Object<'_>,
+        object: &mut Object<'_>,
         thunked: &[usize],
         internal: &[SymbolId],
         thunks: &[SymbolId],
     ) {
         let mut code = Vec::with_capacity(THUNK.len() * thunked.len());
-        let mut relocs = Vec::with_capacity(thunked.len());
+        let mut relocations = Vec::with_capacity(thunked.len());
         for (i, &k) in thunked.iter().enumerate() {
             code.extend_from_slice(&THUNK);
-            relocs.push(Relocation {
+            relocations.push(Relocation {
                 offset: THUNK_SIZE * count(i) + THUNK_TARGET,
                 symbol: internal[k],
                 // The thunks are x64 code.
@@ -631,20 +644,20 @@ impl ExportFile<'_> {
             characteristics::THUNKS,
             SectionData::Bytes(code.into()),
         );
-        text.relocations = relocs;
-        o.sections.push(text);
+        text.relocations = relocations;
+        object.sections.push(text);
         let mut gfids = Vec::with_capacity(size_of::<u32>() * thunks.len());
         for s in thunks {
-            let index = o.symbol_table_index(*s).unwrap_or(0);
+            let index = object.symbol_table_index(*s).unwrap_or(0);
             gfids.extend_from_slice(&index.to_le_bytes());
         }
-        o.sections.push(Section::new(
+        object.sections.push(Section::new(
             &b".gfids$y"[..],
             characteristics::GUARD_FUNCTIONS,
             SectionData::Bytes(gfids.into()),
         ));
         let mut records = Vec::new();
-        let mut relocs = Vec::new();
+        let mut relocations = Vec::new();
         for (i, &k) in thunked.iter().enumerate() {
             let mut name = THUNK_PREFIX.to_vec();
             name.extend_from_slice(&self.exports[k].symbol);
@@ -664,36 +677,36 @@ impl ExportFile<'_> {
             // S_END: its length (its kind's), and kind.
             records.extend_from_slice(&KIND_SIZE.to_le_bytes());
             records.extend_from_slice(&kind::S_END.to_le_bytes());
-            relocs.push(Relocation {
+            relocations.push(Relocation {
                 offset: at + THUNK32_OFFSET,
                 symbol: thunks[i],
                 kind: arm64::SECREL,
             });
-            relocs.push(Relocation {
+            relocations.push(Relocation {
                 offset: at + THUNK32_SEGMENT,
                 symbol: thunks[i],
                 kind: arm64::SECTION,
             });
         }
-        let mut cv = CV_SIGNATURE_C13.to_le_bytes().to_vec();
-        cv.extend_from_slice(&subsection::DEBUG_S_SYMBOLS.to_le_bytes());
-        cv.extend_from_slice(&count(records.len()).to_le_bytes());
-        cv.extend_from_slice(&records);
+        let mut debug_s = CV_SIGNATURE_C13.to_le_bytes().to_vec();
+        debug_s.extend_from_slice(&subsection::DEBUG_S_SYMBOLS.to_le_bytes());
+        debug_s.extend_from_slice(&count(records.len()).to_le_bytes());
+        debug_s.extend_from_slice(&records);
         // Measured: one byte after an odd size (0x121 and 0x5F).
-        if cv.len() % 2 == 1 {
-            cv.push(0);
+        if debug_s.len() % 2 == 1 {
+            debug_s.push(0);
         }
         let mut debug = Section::new(
             &b".debug$S"[..],
             characteristics::DEBUG,
-            SectionData::Bytes(cv.into()),
+            SectionData::Bytes(debug_s.into()),
         );
-        debug.relocations = relocs;
-        o.sections.push(debug);
+        debug.relocations = relocations;
+        object.sections.push(debug);
     }
 
     /// `.debug$S`.
-    fn debug_s(&self, order: &[usize], ords: &[u16]) -> Vec<u8> {
+    fn debug_s(&self, order: &[usize], assigned: &[u16]) -> Vec<u8> {
         let mut records = Vec::new();
         let mut record = |record_kind: u16, body: &[u8]| {
             let len = u16::try_from(body.len() + usize::from(KIND_SIZE)).unwrap_or(u16::MAX);
@@ -706,7 +719,7 @@ impl ExportFile<'_> {
         b.extend_from_slice(self.name);
         b.push(0);
         record(kind::S_OBJNAME, &b);
-        let cv_machine: u16 = match self.machine {
+        let processor: u16 = match self.machine {
             Machine::I386 => cpu::I80386,
             // A native export file beside an ARM64EC one says ARM64EC.
             Machine::ARM64 if self.slots > 0 || self.reserved.is_some() => cpu::ARM64EC,
@@ -717,7 +730,7 @@ impl ExportFile<'_> {
         let mut b = (LANGUAGE_LINK | COMPILE3_EXPORT_OBJECT)
             .to_le_bytes()
             .to_vec();
-        b.extend_from_slice(&cv_machine.to_le_bytes());
+        b.extend_from_slice(&processor.to_le_bytes());
         for v in LINKER_VERSIONS {
             b.extend_from_slice(&v.to_le_bytes());
         }
@@ -752,25 +765,25 @@ impl ExportFile<'_> {
             if e.forwarder.is_some() {
                 flags |= export_flags::FORWARDER;
             }
-            let mut b = ords[k].to_le_bytes().to_vec();
+            let mut b = assigned[k].to_le_bytes().to_vec();
             b.extend_from_slice(&flags.to_le_bytes());
             b.extend_from_slice(&e.internal);
             b.push(0);
             record(kind::S_EXPORT, &b);
         }
-        let mut cv = CV_SIGNATURE_C13.to_le_bytes().to_vec();
-        let put_subsection = |cv: &mut Vec<u8>, kind: u32, body: &[u8], pad: bool| {
-            cv.extend_from_slice(&kind.to_le_bytes());
-            cv.extend_from_slice(&count(body.len()).to_le_bytes());
-            cv.extend_from_slice(body);
+        let mut debug_s = CV_SIGNATURE_C13.to_le_bytes().to_vec();
+        let put_subsection = |debug_s: &mut Vec<u8>, kind: u32, body: &[u8], pad: bool| {
+            debug_s.extend_from_slice(&kind.to_le_bytes());
+            debug_s.extend_from_slice(&count(body.len()).to_le_bytes());
+            debug_s.extend_from_slice(body);
             if pad {
-                while !cv.len().is_multiple_of(4) {
-                    cv.push(0);
+                while !debug_s.len().is_multiple_of(4) {
+                    debug_s.push(0);
                 }
             }
         };
         let def = self.def;
-        put_subsection(&mut cv, subsection::DEBUG_S_SYMBOLS, &records, true);
+        put_subsection(&mut debug_s, subsection::DEBUG_S_SYMBOLS, &records, true);
         if let Some(def) = def {
             // The file's checksum: its name's offset in the string table
             // (1, after the empty name), the checksum's size and kind, the
@@ -784,13 +797,13 @@ impl ExportFile<'_> {
                 b.extend_from_slice(&Sha256::digest(def.contents));
             }
             b.extend_from_slice(&[0, 0]);
-            put_subsection(&mut cv, subsection::DEBUG_S_FILECHKSMS, &b, true);
+            put_subsection(&mut debug_s, subsection::DEBUG_S_FILECHKSMS, &b, true);
             let mut b = vec![0u8];
             b.extend_from_slice(def.path);
             b.push(0);
-            put_subsection(&mut cv, subsection::DEBUG_S_STRINGTABLE, &b, false);
+            put_subsection(&mut debug_s, subsection::DEBUG_S_STRINGTABLE, &b, false);
         }
-        cv
+        debug_s
     }
 }
 
@@ -881,10 +894,10 @@ fn thunk_names_in_table(mut b: Vec<u8>) -> Vec<u8> {
             b[at..at + layout::NAME].copy_from_slice(&[0; layout::NAME]);
         } else if let Some(name) = name {
             let offset = *offsets.entry(name.clone()).or_insert_with(|| {
-                let o = count(layout::STRING_TABLE_SIZE + new.len());
+                let new_offset = count(layout::STRING_TABLE_SIZE + new.len());
                 new.extend_from_slice(&name);
                 new.push(0);
-                o
+                new_offset
             });
             b[at..at + layout::NAME_OFFSET].copy_from_slice(&[0; layout::NAME_OFFSET]);
             b[at + layout::NAME_OFFSET..at + layout::NAME].copy_from_slice(&offset.to_le_bytes());
@@ -907,13 +920,13 @@ fn pad_edata_relocations(mut b: Vec<u8>) -> Vec<u8> {
     if b.len() < edata + layout::SECTION_HEADER_SIZE {
         return b;
     }
-    let (size, data, relocs) = (
+    let (size, data, relocations) = (
         get(&b, edata + layout::SIZE_OF_RAW_DATA),
         get(&b, edata + layout::POINTER_TO_RAW_DATA),
         get(&b, edata + layout::POINTER_TO_RELOCATIONS),
     );
     let end = data + size;
-    if relocs == 0 || relocs != end || end % 2 == 0 {
+    if relocations == 0 || relocations != end || end % 2 == 0 {
         return b;
     }
     let at = layout::NUMBER_OF_SECTIONS;

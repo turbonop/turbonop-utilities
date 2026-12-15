@@ -782,7 +782,7 @@ pub fn parse(text: &[u8]) -> Result<ModuleDefinition<'_>, ParseError<'_>> {
 
 fn module<'a>(
     kind: ModuleKind,
-    word: &'a [u8],
+    statement_word: &'a [u8],
     rest: &'a [u8],
     line: usize,
     warnings: &mut Vec<Warning<'a>>,
@@ -824,7 +824,7 @@ fn module<'a>(
             None => n,
         },
     );
-    let mut m = Module {
+    let mut statement = Module {
         kind,
         name,
         base: None,
@@ -834,14 +834,20 @@ fn module<'a>(
         options: Vec::new(),
         line,
     };
-    let error = ParseError::Syntax { line, word };
+    let error = ParseError::Syntax {
+        line,
+        word: statement_word,
+    };
     // (`lib.exe` names `NAME` in `BASE`'s errors, `LIBRARY`'s too.)
     let base_error = ParseError::Syntax {
         line,
         word: b"NAME",
     };
-    for w in after.split(|&b| is_c_space(b)).filter(|w| !w.is_empty()) {
-        let base = match w.split_at_checked(4) {
+    for word in after
+        .split(|&b| is_c_space(b))
+        .filter(|word| !word.is_empty())
+    {
+        let base = match word.split_at_checked(4) {
             Some((keyword, tail)) if keyword.eq_ignore_ascii_case(b"BASE") => {
                 tail.strip_prefix(b"=").or(tail.is_empty().then_some(tail))
             }
@@ -849,19 +855,19 @@ fn module<'a>(
         };
         if let Some(number_text) = base {
             let base = number(number_text).ok_or(base_error)?;
-            m.base = Some(base);
-            m.options.push(ModuleOption::Base(base));
-        } else if w.eq_ignore_ascii_case(b"WINDOWAPI") {
-            m.windowapi = true;
-            m.options.push(ModuleOption::WindowApi);
-        } else if w.eq_ignore_ascii_case(b"WINDOWCOMPAT") {
-            m.windowcompat = true;
-            m.options.push(ModuleOption::WindowCompat);
+            statement.base = Some(base);
+            statement.options.push(ModuleOption::Base(base));
+        } else if word.eq_ignore_ascii_case(b"WINDOWAPI") {
+            statement.windowapi = true;
+            statement.options.push(ModuleOption::WindowApi);
+        } else if word.eq_ignore_ascii_case(b"WINDOWCOMPAT") {
+            statement.windowcompat = true;
+            statement.options.push(ModuleOption::WindowCompat);
         } else {
             return Err(error);
         }
     }
-    Ok(m)
+    Ok(statement)
 }
 
 fn export<'a>(
@@ -874,7 +880,7 @@ fn export<'a>(
         .iter()
         .position(|&b| is_space(b) || b == b'=')
         .unwrap_or(s.len());
-    let mut e = Export {
+    let mut entry = Export {
         name: &s[..end],
         internal: None,
         ordinal: None,
@@ -888,15 +894,15 @@ fn export<'a>(
     if let Some(r) = rest.strip_prefix(b"=") {
         let r = skip_space(r);
         let end = r.iter().position(|&b| is_space(b)).unwrap_or(r.len());
-        e.internal = Some(&r[..end]);
+        entry.internal = Some(&r[..end]);
         rest = &r[end..];
     }
     let mut part = ExportPart::Name;
     let mut words = words(rest);
-    while let Some(w) = words.next() {
-        let error = ParseError::Syntax { line, word: w };
-        let is = |k: &[u8]| w.eq_ignore_ascii_case(k);
-        if let Some(text) = w.strip_prefix(b"@") {
+    while let Some(word) = words.next() {
+        let error = ParseError::Syntax { line, word };
+        let is = |keyword: &[u8]| word.eq_ignore_ascii_case(keyword);
+        if let Some(text) = word.strip_prefix(b"@") {
             if part != ExportPart::Name {
                 return Err(error);
             }
@@ -906,42 +912,42 @@ fn export<'a>(
                 text
             };
             let ordinal = export_ordinal(text).ok_or(ParseError::InvalidOrdinal { line, text })?;
-            e.ordinal = Some(ordinal);
+            entry.ordinal = Some(ordinal);
             part = ExportPart::Ordinal;
         } else if is(b"NONAME") {
             if part != ExportPart::Ordinal {
                 return Err(error);
             }
-            e.noname = true;
+            entry.noname = true;
             part = ExportPart::NoName;
         } else if is(b"DATA") || is(b"CONSTANT") {
             if part > ExportPart::NoName {
                 return Err(error);
             }
             if is(b"CONSTANT") {
-                e.kind = ExportKind::Constant;
+                entry.kind = ExportKind::Constant;
                 warnings.push(Warning::Constant { line });
             } else {
-                e.kind = ExportKind::Data;
+                entry.kind = ExportKind::Data;
             }
             part = ExportPart::Kind;
         } else if is(b"PRIVATE") {
             if part > ExportPart::Kind {
                 return Err(error);
             }
-            e.private = true;
+            entry.private = true;
             part = ExportPart::Last;
         } else if is(b"EXPORTAS") {
             if part > ExportPart::Kind {
                 return Err(error);
             }
-            e.export_as = Some(words.next().ok_or(error)?);
+            entry.export_as = Some(words.next().ok_or(error)?);
             part = ExportPart::Last;
         } else {
             return Err(error);
         }
     }
-    Ok(e)
+    Ok(entry)
 }
 
 fn section(s: &[u8], line: usize) -> Result<Section<'_>, ParseError<'_>> {

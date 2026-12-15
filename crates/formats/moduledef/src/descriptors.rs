@@ -45,13 +45,16 @@ pub enum Stamp {
 /// member too short to hold a stamp there.
 pub fn brepro_stamp(member: &[u8], at: usize) -> Option<u32> {
     let (before, after) = (member.get(..at)?, member.get(at.checked_add(4)?..)?);
-    let mut h = Sha256::new();
-    h.update(before);
-    h.update([0xFF; 4]);
-    h.update(after);
-    let d = h.finalize();
-    Some(u32::from_le_bytes([d[0], d[1], d[2], d[3]]) | 0xC000_0000)
+    let mut hasher = Sha256::new();
+    hasher.update(before);
+    hasher.update(u32::MAX.to_le_bytes());
+    hasher.update(after);
+    let digest = hasher.finalize();
+    Some(u32::from_le_bytes([digest[0], digest[1], digest[2], digest[3]]) | BREPRO_STAMP_BITS)
 }
+
+/// The bits `lib.exe /Brepro` sets in every stamp it makes: the top two.
+const BREPRO_STAMP_BITS: u32 = 0xC000_0000;
 
 /// Sets the time stamp at `at` in `member` to `stamp` (none in a member
 /// too short to hold one: one a writer refused, which is empty).
@@ -162,20 +165,20 @@ impl Descriptors<'_> {
     fn debug_s(&self) -> Vec<u8> {
         /// The signature: C11's.
         const CV_SIGNATURE_C11: u32 = 2;
-        let mut d = CV_SIGNATURE_C11.to_le_bytes().to_vec();
+        let mut debug_s = CV_SIGNATURE_C11.to_le_bytes().to_vec();
         // S_OBJNAME_ST: its kind, signature 0, then the name, with a
         // length byte before it (cut at 255 bytes).
         let name_len = u8::try_from(self.dll.len()).unwrap_or(u8::MAX);
         let name = &self.dll[..usize::from(name_len)];
         let len = u16::from(name_len) + 2 + 4 + 1;
-        d.extend_from_slice(&len.to_le_bytes());
-        d.extend_from_slice(&kind::S_OBJNAME_ST.to_le_bytes());
-        d.extend_from_slice(&0u32.to_le_bytes());
-        d.push(name_len);
-        d.extend_from_slice(name);
+        debug_s.extend_from_slice(&len.to_le_bytes());
+        debug_s.extend_from_slice(&kind::S_OBJNAME_ST.to_le_bytes());
+        debug_s.extend_from_slice(&0u32.to_le_bytes());
+        debug_s.push(name_len);
+        debug_s.extend_from_slice(name);
         // S_COMPILE2_ST: its kind, the flags (the language), the machine,
         // the versions, then the linker's name with a length byte.
-        let cv_machine: u16 = match self.machine {
+        let processor: u16 = match self.machine {
             Machine::I386 => cpu::I80386,
             Machine::ARM64 => cpu::ARM64,
             Machine::ARM64EC | Machine::ARM64X => cpu::ARM64EC,
@@ -183,24 +186,24 @@ impl Descriptors<'_> {
         };
         let linker_name_len = LINKER_NAME_LENGTH;
         let len = 2 + 4 + 2 + 2 * LINKER_VERSION_COUNT + 1 + u16::from(linker_name_len);
-        d.extend_from_slice(&len.to_le_bytes());
-        d.extend_from_slice(&kind::S_COMPILE2_ST.to_le_bytes());
-        d.extend_from_slice(&LANGUAGE_LINK.to_le_bytes());
-        d.extend_from_slice(&cv_machine.to_le_bytes());
+        debug_s.extend_from_slice(&len.to_le_bytes());
+        debug_s.extend_from_slice(&kind::S_COMPILE2_ST.to_le_bytes());
+        debug_s.extend_from_slice(&LANGUAGE_LINK.to_le_bytes());
+        debug_s.extend_from_slice(&processor.to_le_bytes());
         for v in LINKER_VERSIONS {
-            d.extend_from_slice(&v.to_le_bytes());
+            debug_s.extend_from_slice(&v.to_le_bytes());
         }
-        d.push(linker_name_len);
-        d.extend_from_slice(LINKER_NAME);
-        d
+        debug_s.push(linker_name_len);
+        debug_s.extend_from_slice(LINKER_NAME);
+        debug_s
     }
 
     fn object(&self) -> Object<'static> {
-        let mut o = Object::new(Format::Regular, self.object_machine());
+        let mut object = Object::new(Format::Regular, self.object_machine());
         if self.is_x86() {
-            o.characteristics = turbonop_coff::file_characteristics::MACHINE_32BIT;
+            object.characteristics = turbonop_coff::file_characteristics::MACHINE_32BIT;
         }
-        o
+        object
     }
 
     fn lib_exe(&self) -> bool {
@@ -209,14 +212,14 @@ impl Descriptors<'_> {
 
     /// The prologue `lib.exe` gives every descriptor object: `.debug$S` (as
     /// section 1) and `@comp.id`.
-    fn add_lib_exe_head(&self, o: &mut Object<'_>) {
+    fn add_lib_exe_head(&self, object: &mut Object<'_>) {
         if self.lib_exe() {
-            o.sections.push(Section::new(
+            object.sections.push(Section::new(
                 &b".debug$S"[..],
                 scn::DEBUG,
                 SectionData::Bytes(self.debug_s().into()),
             ));
-            o.symbols.push(Symbol::new(
+            object.symbols.push(Symbol::new(
                 &b"@comp.id"[..],
                 COMP_ID,
                 SectionNumber::Absolute,
@@ -232,12 +235,12 @@ impl Descriptors<'_> {
     /// referring to the other two objects' symbols.
     pub fn import_descriptor(&self, stamp: Stamp) -> Vec<u8> {
         let [descriptor, null, thunk] = self.symbols();
-        let mut o = self.object();
-        self.add_lib_exe_head(&mut o);
+        let mut object = self.object();
+        self.add_lib_exe_head(&mut object);
         let lib = self.lib_exe();
         // Section numbers and symbol indices after the prologue.
-        let first_section = count(o.sections.len());
-        let first_symbol = count(o.symbols.len());
+        let first_section = count(object.sections.len());
+        let first_symbol = count(object.symbols.len());
         let section = |i: u32| SectionId::from_number(first_section + i).unwrap_or(SectionId(0));
         let symbol = |i: u32| SymbolId(first_symbol + i);
         let mut idata2 = Section::new(
@@ -253,21 +256,21 @@ impl Descriptors<'_> {
                 kind,
             });
         }
-        o.sections.push(idata2);
+        object.sections.push(idata2);
         // The name: lib.exe pads it to an even size, llvm-lib doesn't.
         let mut name = self.dll.to_vec();
         name.push(0);
         if lib && name.len() % 2 == 1 {
             name.push(0);
         }
-        o.sections.push(Section::new(
+        object.sections.push(Section::new(
             &b".idata$6"[..],
             scn::DATA_2,
             SectionData::Bytes(name.into()),
         ));
         let section_value = if lib { SECTION_SYMBOL_VALUE } else { 0 };
         let defined = |id| SectionNumber::Section(section(id));
-        o.symbols.extend([
+        object.symbols.extend([
             Symbol::new(descriptor, 0, defined(1), 0, StorageClass::EXTERNAL),
             Symbol::new(
                 &b".idata$2"[..],
@@ -300,7 +303,7 @@ impl Descriptors<'_> {
                 StorageClass::EXTERNAL,
             ),
         ]);
-        let mut bytes = write(&o);
+        let mut bytes = write(&object);
         // lib.exe gives .idata$6 (no relocations) .idata$2's pointer to its
         // relocations; the writer's fresh layout gives it 0.
         let header = |n: usize| size_of::<FileHeader>() + size_of::<SectionHeader>() * n;
@@ -320,51 +323,51 @@ impl Descriptors<'_> {
     /// `__NULL_IMPORT_DESCRIPTOR`.
     pub fn null_import_descriptor(&self, stamp: Stamp) -> Vec<u8> {
         let [_, null, _] = self.symbols();
-        let mut o = self.object();
-        self.add_lib_exe_head(&mut o);
-        o.sections.push(Section::new(
+        let mut object = self.object();
+        self.add_lib_exe_head(&mut object);
+        object.sections.push(Section::new(
             &b".idata$3"[..],
             scn::DATA_4,
             SectionData::Bytes(vec![0u8; IMPORT_DESCRIPTOR_SIZE].into()),
         ));
-        let id = SectionId::from_number(count(o.sections.len())).unwrap_or(SectionId(0));
-        o.symbols.push(Symbol::new(
+        let id = SectionId::from_number(count(object.sections.len())).unwrap_or(SectionId(0));
+        object.symbols.push(Symbol::new(
             null,
             0,
             SectionNumber::Section(id),
             0,
             StorageClass::EXTERNAL,
         ));
-        self.stamped(write(&o), stamp)
+        self.stamped(write(&object), stamp)
     }
 
     /// The null thunk: `.idata$5` and `.idata$4`, each a zero pointer,
     /// defining `\x7f<stem>_NULL_THUNK_DATA` (in `.idata$5`).
     pub fn null_thunk(&self, stamp: Stamp) -> Vec<u8> {
         let [_, _, thunk] = self.symbols();
-        let mut o = self.object();
-        self.add_lib_exe_head(&mut o);
+        let mut object = self.object();
+        self.add_lib_exe_head(&mut object);
         let (size, align) = if self.is_x86() {
             (4, scn::DATA_4)
         } else {
             (8, scn::DATA_8)
         };
         for name in [&b".idata$5"[..], &b".idata$4"[..]] {
-            o.sections.push(Section::new(
+            object.sections.push(Section::new(
                 name,
                 align,
                 SectionData::Bytes(vec![0u8; size].into()),
             ));
         }
-        let id = SectionId::from_number(count(o.sections.len()) - 1).unwrap_or(SectionId(0));
-        o.symbols.push(Symbol::new(
+        let id = SectionId::from_number(count(object.sections.len()) - 1).unwrap_or(SectionId(0));
+        object.symbols.push(Symbol::new(
             thunk,
             0,
             SectionNumber::Section(id),
             0,
             StorageClass::EXTERNAL,
         ));
-        self.stamped(write(&o), stamp)
+        self.stamped(write(&object), stamp)
     }
 
     /// The three, in the library's order.
@@ -403,6 +406,6 @@ pub(crate) fn count(n: usize) -> u32 {
 
 /// The object, written. These objects are small and well formed, so
 /// writing them can't fail.
-fn write(o: &Object<'_>) -> Vec<u8> {
-    o.write().unwrap_or_default()
+fn write(object: &Object<'_>) -> Vec<u8> {
+    object.write().unwrap_or_default()
 }

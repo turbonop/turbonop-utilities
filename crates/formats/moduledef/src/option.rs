@@ -45,7 +45,7 @@ pub fn parse_export_option(spec: &[u8]) -> Result<ExportOption<'_>, OptionError<
         Some(at) => (&head[..at], Some(&head[at + 1..])),
         None => (head, None),
     };
-    let mut e = Export {
+    let mut export = Export {
         name,
         internal,
         ordinal: None,
@@ -57,42 +57,42 @@ pub fn parse_export_option(spec: &[u8]) -> Result<ExportOption<'_>, OptionError<
     };
     let mut extra_delimiter = spec.last() == Some(&b',') || internal == Some(&[][..]);
     let mut part = ExportPart::Name;
-    while let Some(f) = fields.next() {
-        if f.is_empty() {
+    while let Some(field) = fields.next() {
+        if field.is_empty() {
             break;
         }
-        let is = |k: &[u8]| f.eq_ignore_ascii_case(k);
-        if let Some(text) = f.strip_prefix(b"@") {
+        let is = |keyword: &[u8]| field.eq_ignore_ascii_case(keyword);
+        if let Some(text) = field.strip_prefix(b"@") {
             if part > ExportPart::Name {
                 return Err(OptionError::Invalid);
             }
-            let o = crate::export_ordinal(text).ok_or(OptionError::InvalidOrdinal(text))?;
-            e.ordinal = Some(o);
+            let ordinal = crate::export_ordinal(text).ok_or(OptionError::InvalidOrdinal(text))?;
+            export.ordinal = Some(ordinal);
             part = ExportPart::Ordinal;
         } else if is(b"NONAME") {
             if part != ExportPart::Ordinal {
                 return Err(OptionError::Invalid);
             }
-            e.noname = true;
+            export.noname = true;
             part = ExportPart::NoName;
         } else if is(b"DATA") {
             if part > ExportPart::NoName {
                 return Err(OptionError::Invalid);
             }
-            e.kind = ExportKind::Data;
+            export.kind = ExportKind::Data;
             part = ExportPart::Kind;
         } else if is(b"PRIVATE") {
             if part > ExportPart::Kind {
                 return Err(OptionError::Invalid);
             }
-            e.private = true;
+            export.private = true;
             part = ExportPart::Last;
         } else if is(b"EXPORTAS") {
             let Some(to) = fields.next().filter(|t| !t.is_empty()) else {
                 return Err(OptionError::Invalid);
             };
-            e.export_as = Some(to);
-            if fields.next().is_some_and(|f| !f.is_empty()) {
+            export.export_as = Some(to);
+            if fields.next().is_some_and(|field| !field.is_empty()) {
                 return Err(OptionError::Invalid);
             }
             extra_delimiter = spec.last() == Some(&b',');
@@ -102,10 +102,13 @@ pub fn parse_export_option(spec: &[u8]) -> Result<ExportOption<'_>, OptionError<
         }
     }
     Ok(ExportOption {
-        export: e,
+        export,
         extra_delimiter,
     })
 }
+
+/// The export option's name, after its `/` or `-`.
+const EXPORT_OPTION: &[u8] = b"EXPORT:";
 
 /// The `/EXPORT:` (or `-EXPORT:`, in any case) specifications of a
 /// `.drectve` section, in order: its words are separated by spaces, and a
@@ -130,8 +133,12 @@ pub fn drectve_exports(drectve: &[u8]) -> alloc::vec::Vec<alloc::vec::Vec<u8>> {
         words.push(word);
     }
     for w in words {
-        if w.len() > 8 && matches!(w[0], b'/' | b'-') && w[1..8].eq_ignore_ascii_case(b"EXPORT:") {
-            out.push(w[8..].to_vec());
+        if let [b'/' | b'-', rest @ ..] = &w[..]
+            && let Some((option, value)) = rest.split_at_checked(EXPORT_OPTION.len())
+            && option.eq_ignore_ascii_case(EXPORT_OPTION)
+            && !value.is_empty()
+        {
+            out.push(value.to_vec());
         }
     }
     out

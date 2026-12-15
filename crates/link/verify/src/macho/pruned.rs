@@ -670,13 +670,15 @@ fn apple_entries(b: &[u8], str: &[u8]) -> Result<Vec<Entry>, &'static str> {
     let buckets = 20 + hdl;
     let hashes = buckets + 4 * nb;
     let offsets = hashes + 4 * nh;
+    // (No buckets: hashes are read as in one, without dividing by 0.)
+    let bucket_count = nb.max(1);
     let mut out = Vec::new();
     let mut prev_bucket = 0;
     for h in 0..nh {
         let hash = u32_at(hashes + 4 * h)?;
         // Findable: its bucket starts at or before it, and every hash from
         // there to it is of that bucket.
-        let bucket = hash as usize % nb.max(1);
+        let bucket = hash as usize % bucket_count;
         if bucket < prev_bucket {
             return Err("hashes out of bucket order");
         }
@@ -686,7 +688,7 @@ fn apple_entries(b: &[u8], str: &[u8]) -> Result<Vec<Entry>, &'static str> {
             return Err("a hash its bucket doesn't reach");
         }
         for g in first..h {
-            if u32_at(hashes + 4 * g)? as usize % nb != bucket {
+            if u32_at(hashes + 4 * g)? as usize % bucket_count != bucket {
                 return Err("a hash its bucket doesn't reach");
             }
         }

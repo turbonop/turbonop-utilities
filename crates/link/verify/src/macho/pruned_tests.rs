@@ -39,3 +39,44 @@ fn a_tree_nested_past_the_limit_doesnt_read() {
     let (info, abbrev) = nested(100_000);
     assert_eq!(read(&info, &abbrev), None);
 }
+
+/// An Apple accelerator table (`HASH`, version 1, no header data): `atoms`
+/// as (kind, form), `buckets`, then `hashes` and an offset to `data` for
+/// each, then `data`.
+fn accelerator(atoms: &[(u16, u16)], buckets: &[u32], hashes: &[u32], data: &[u8]) -> Vec<u8> {
+    let mut t = Vec::new();
+    t.extend(0x4841_5348u32.to_le_bytes());
+    t.extend(1u16.to_le_bytes());
+    t.extend(0u16.to_le_bytes());
+    t.extend((buckets.len() as u32).to_le_bytes());
+    t.extend((hashes.len() as u32).to_le_bytes());
+    // Header data: the DIE offset base and the atoms.
+    t.extend((8 + 4 * atoms.len() as u32).to_le_bytes());
+    t.extend(0u32.to_le_bytes());
+    t.extend((atoms.len() as u32).to_le_bytes());
+    for &(kind, form) in atoms {
+        t.extend(kind.to_le_bytes());
+        t.extend(form.to_le_bytes());
+    }
+    for &b in buckets {
+        t.extend(b.to_le_bytes());
+    }
+    for &h in hashes {
+        t.extend(h.to_le_bytes());
+    }
+    let data_at = t.len() + 4 * hashes.len();
+    for _ in hashes {
+        t.extend((data_at as u32).to_le_bytes());
+    }
+    t.extend(data);
+    t
+}
+
+#[test]
+fn an_accelerator_table_without_buckets_is_read_without_dividing_by_zero() {
+    // Two hashes and no buckets, so the first bucket reads as the first
+    // hash, 0: checking that the second hash is in the first's bucket
+    // divides by the bucket count. (Neither hash has names.)
+    let table = accelerator(&[(1, DW_FORM_DATA4)], &[], &[0, 1], &0u32.to_le_bytes());
+    assert_eq!(apple_entries(&table, b"\0"), Ok(Vec::new()));
+}

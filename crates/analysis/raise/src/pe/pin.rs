@@ -21,7 +21,7 @@
 //!   address;
 //! - code kept as data names it with a PC-relative operand no reference
 //!   accounts for ([`PinReason::Operand`]);
-//! - x64: an instruction's 32-bit immediate or displacement (not
+//! - x64 and x86: an instruction's 32-bit immediate or displacement (not
 //!   RIP-relative) lands in it, read as an RVA ([`PinReason::Immediate`]):
 //!   code may add the image's base to it;
 //! - it holds an indirect jump through a register
@@ -450,7 +450,7 @@ pub fn pin(
         }
     }
 
-    // Each piece of code (kept as data or not) in a linear sweep: x64's
+    // Each piece of code (kept as data or not) in a linear sweep: x64's and x86's
     // immediates and displacements, read as RVAs; register-indirect
     // jumps; and whether it runs on into the piece after it.
     let scans = turbonop_par::map_balanced(&code_pieces, 1, |&(_, rva, size, _)| {
@@ -494,7 +494,7 @@ pub fn pin(
 
 /// What a linear sweep of a piece of code finds.
 struct Scan {
-    /// x64: each 32-bit immediate (an immediate of 4 bytes or more whose
+    /// x64 and x86: each 32-bit immediate (an immediate of 4 bytes or more whose
     /// high bits are 0) and each 32-bit displacement that isn't
     /// RIP-relative: values that could be RVAs.
     constants: Vec<u32>,
@@ -519,14 +519,19 @@ fn scan(bytes: &[u8], machine: Machine) -> Scan {
         indirect: false,
         runs_on: !bytes.is_empty(),
     };
-    if machine == Machine::AMD64 {
+    if machine == Machine::AMD64 || machine == Machine::I386 {
         use turbonop_x86::{MemorySize, Mnemonic, Mode, Operand, decode};
+        let (mode, pointer) = if machine == Machine::I386 {
+            (Mode::Bits32, MemorySize::Dword)
+        } else {
+            (Mode::Bits64, MemorySize::Qword)
+        };
         let mut at = 0usize;
         let mut last = true;
         // (The register the instruction before loaded whole from memory.)
         let mut loaded = None;
         while at < bytes.len() {
-            let Ok(i) = decode(&bytes[at..], Mode::Bits64) else {
+            let Ok(i) = decode(&bytes[at..], mode) else {
                 at += 1;
                 last = true;
                 loaded = None;
@@ -561,7 +566,7 @@ fn scan(bytes: &[u8], machine: Machine) -> Scan {
             }
             loaded = match ops {
                 [Operand::Register(r), Operand::Memory(m), ..]
-                    if i.mnemonic() == Mnemonic::Mov && m.size == MemorySize::Qword =>
+                    if i.mnemonic() == Mnemonic::Mov && m.size == pointer =>
                 {
                     Some(*r)
                 }
@@ -632,7 +637,7 @@ fn arm64_load64(w: u32) -> Option<u32> {
 
 /// The places (as ranges: an `ADRP`'s page) that the PC-relative operands
 /// in `code` (at `rva`) name where no reference covers their instruction
-/// (`covered`): x64's branches and RIP-relative operands, decoded in a
+/// (`covered`): x86's branches and x64's RIP-relative operands, decoded in a
 /// linear sweep from each byte that starts an instruction; ARM64's
 /// branches, `ADR`s, and `ADRP`s, word by word.
 fn operand_targets(
@@ -643,11 +648,16 @@ fn operand_targets(
 ) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
     let to_u32 = |v: i64| u32::try_from(v).ok();
-    if machine == Machine::AMD64 {
+    if machine == Machine::AMD64 || machine == Machine::I386 {
         use turbonop_x86::{Mode, Operand, decode};
+        let mode = if machine == Machine::I386 {
+            Mode::Bits32
+        } else {
+            Mode::Bits64
+        };
         let mut at = 0usize;
         while at < code.len() {
-            let Ok(i) = decode(&code[at..], Mode::Bits64) else {
+            let Ok(i) = decode(&code[at..], mode) else {
                 at += 1;
                 continue;
             };

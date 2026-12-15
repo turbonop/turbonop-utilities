@@ -714,12 +714,14 @@ pub struct Fit {
 /// sections after: where a section of pieces would end past the next
 /// section's start (and a later section holds a pinned piece), the fewest
 /// of its pieces that grew take their old sizes, those that grew most
-/// first.
+/// first; and if that isn't enough, those that shrank too (what follows
+/// a piece that shrank moves earlier, and may then not fit before a
+/// pinned piece, or need room to keep a field from crossing a page, and
+/// go past it).
 ///
 /// # Errors
 ///
-/// [`LowerError`]: as [`lower_pieces`]; or [`LowerError::Pinned`] where no
-/// choice keeps a pinned piece's place (one grew itself).
+/// [`LowerError`]: as [`lower_pieces`].
 pub fn fit(module: &Module<'_>, count: usize, original: &[u32]) -> Result<Fit, LowerError> {
     let p = prepare(module, count)?;
     let image = &p.format.image;
@@ -758,19 +760,21 @@ pub fn fit(module: &Module<'_>, count: usize, original: &[u32]) -> Result<Fit, L
                     u32::MAX
                 };
                 let pieces = &p.by_output[i];
-                // The pieces that grew, the most first; each one's place in
-                // that order (`usize::MAX` if it didn't grow).
-                let mut grew: Vec<(u32, usize)> = pieces
+                // The pieces that grew, the most first, then those that
+                // shrank, the most first; each one's place in that order
+                // (`usize::MAX` if its size is the same).
+                let mut grew: Vec<(bool, u32, usize)> = pieces
                     .iter()
                     .filter(|&&k| !pinned(k))
                     .filter_map(|&k| {
                         let (now, was) = (span(k)?, *original.get(k)?);
-                        (now > was).then_some((now - was, k))
+                        (now != was).then_some((now < was, now.abs_diff(was), k))
                     })
                     .collect();
-                grew.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+                grew.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
+                let grown = grew.iter().filter(|g| !g.0).count();
                 let mut rank = vec![usize::MAX; p.pieces.len()];
-                for (r, &(_, k)) in grew.iter().enumerate() {
+                for (r, &(_, _, k)) in grew.iter().enumerate() {
                     rank[k] = r;
                 }
                 // Where the section ends with the first `m` that grew at
@@ -786,15 +790,25 @@ pub fn fit(module: &Module<'_>, count: usize, original: &[u32]) -> Result<Fit, L
                     .map(|(_, end)| end)
                 };
                 let fits = |m: usize| end(m).is_ok_and(|e| e <= limit);
+                // (Where even all of them don't fit, all take their old
+                // sizes all the same: the fields a base relocation patches
+                // are where they were in a piece that takes its old order
+                // back, which this layout can't know, and the pieces may
+                // fit so. Where they don't, nothing more can be restored,
+                // and lowering says so.)
                 let m = if fits(0) {
                     0
                 } else if !fits(grew.len()) {
-                    return Err(LowerError::Pinned { rva: limit });
+                    grew.len()
                 } else {
                     // (The fewest: the end mostly falls as more take their
                     // old sizes; where it doesn't, the search lands on a
-                    // count that fits all the same.)
-                    let (mut lo, mut hi) = (0, grew.len());
+                    // count that fits all the same. Those that grew first.)
+                    let (mut lo, mut hi) = if fits(grown) {
+                        (0, grown)
+                    } else {
+                        (grown, grew.len())
+                    };
                     while lo < hi {
                         let mid = lo + (hi - lo) / 2;
                         if fits(mid) {
@@ -805,10 +819,20 @@ pub fn fit(module: &Module<'_>, count: usize, original: &[u32]) -> Result<Fit, L
                     }
                     lo
                 };
-                for &(_, k) in &grew[..m] {
+                for &(_, _, k) in &grew[..m] {
                     restored[k] = true;
                 }
-                end(m)?
+                // (Where it doesn't fit, the section after starts where it
+                // did, for the sections after it to be fitted as they are.)
+                match end(m) {
+                    Ok(e) if e <= limit => e,
+                    _ => limit.min(
+                        image
+                            .sections
+                            .get(i + 1)
+                            .map_or(u32::MAX, |s| s.virtual_address),
+                    ),
+                }
             }
         };
         address = align_up(end, p.section_alignment);
@@ -1444,6 +1468,11 @@ type LaidOut = (Vec<Placed>, Vec<u32>, Vec<u8>);
 /// `lay_out` places them; each piece at its alignment, its room for thunks
 /// (`rooms`) after it. Each output section's place, each piece's RVA, and
 /// the base relocations' table.
+///
+/// The table is made from where every piece is, those of sections after
+/// it among them ([`overflow`]'s, after the original's last section): its
+/// size, where it differs from the one laid out, is laid out again, until
+/// they agree.
 #[allow(clippy::too_many_arguments)]
 fn lay_out(
     module: &Module<'_>,
@@ -1457,12 +1486,70 @@ fn lay_out(
     file_alignment: u32,
     section_alignment: u32,
 ) -> Result<LaidOut, LowerError> {
+    let table = format
+        .outputs
+        .iter()
+        .position(|o| o.contents == OutputContents::BaseRelocations);
+    // (First the original's size, which a lowering as raised keeps: one
+    // pass. A section after the table moves only by the change in its
+    // size, rounded to the section alignment: a pass or two more.)
+    let mut size = table
+        .and_then(|i| original_base_relocations(format, i))
+        .and_then(|o| u32::try_from(o.len()).ok());
+    for _ in 0..8 {
+        let (placed, piece_rvas) = lay_out_with(
+            module,
+            format,
+            by_output,
+            outs,
+            rooms,
+            places,
+            size,
+            size_of_headers,
+            file_alignment,
+            section_alignment,
+        )?;
+        let Some(i) = table else {
+            return Ok((placed, piece_rvas, Vec::new()));
+        };
+        let sites = absolute_sites(module, outs, &piece_rvas, map);
+        let mut bytes = base_relocation_table(&sites);
+        // (Where the original's table says the same in other blocks, some
+        // linkers' own: the original's, as it was.)
+        if let Some(original) = original_base_relocations(format, i)
+            && original != bytes
+            && table_entries(original) == table_entries(&bytes)
+        {
+            bytes = original.to_vec();
+        }
+        let made = u32::try_from(bytes.len()).map_err(|_| LowerError::Layout)?;
+        if size == Some(made) {
+            return Ok((placed, piece_rvas, bytes));
+        }
+        size = Some(made);
+    }
+    Err(LowerError::Layout)
+}
+
+/// [`lay_out`], the base relocations' table `relocations` bytes long (0
+/// before its size is known).
+#[allow(clippy::too_many_arguments)]
+fn lay_out_with(
+    module: &Module<'_>,
+    format: &super::ImageFormat<'_>,
+    by_output: &[Vec<usize>],
+    outs: &[Out],
+    rooms: &[u32],
+    places: &[Vec<(u32, u32)>],
+    relocations: Option<u32>,
+    size_of_headers: u32,
+    file_alignment: u32,
+    section_alignment: u32,
+) -> Result<(Vec<Placed>, Vec<u32>), LowerError> {
     let mut placed = vec![Placed::default(); format.outputs.len()];
     let mut piece_rvas = vec![0u32; outs.len()];
     let mut address = align_up(size_of_headers, section_alignment);
     let mut offset = size_of_headers;
-    let mut relocation_sites: Option<Vec<(u32, u8)>> = None;
-    let mut relocations_bytes = Vec::new();
     for (i, output) in format.outputs.iter().enumerate() {
         let (extent, held) = match output.contents {
             OutputContents::Pieces => {
@@ -1496,19 +1583,7 @@ fn lay_out(
                 (end - address, held)
             }
             OutputContents::BaseRelocations => {
-                let sites = absolute_sites(module, outs, &piece_rvas, map);
-                relocations_bytes = base_relocation_table(&sites);
-                // (Where the original's table says the same in other blocks,
-                // some linkers' own: the original's, as it was.)
-                if let Some(original) = original_base_relocations(format, i)
-                    && original != relocations_bytes
-                    && table_entries(original) == table_entries(&relocations_bytes)
-                {
-                    relocations_bytes = original.to_vec();
-                }
-                relocation_sites = Some(sites);
-                let size =
-                    u32::try_from(relocations_bytes.len()).map_err(|_| LowerError::Layout)?;
+                let size = relocations.unwrap_or(0);
                 (size, size)
             }
         };
@@ -1538,13 +1613,7 @@ fn lay_out(
             section_alignment,
         );
     }
-    // (The base relocations must come after every absolute reference.)
-    if let Some(sites) = &relocation_sites
-        && absolute_sites(module, outs, &piece_rvas, map).len() != sites.len()
-    {
-        return Err(LowerError::Layout);
-    }
-    Ok((placed, piece_rvas, relocations_bytes))
+    Ok((placed, piece_rvas))
 }
 
 /// Piece `k`'s branches (ARM64's `BRANCH26`, `BRANCH19`, `BRANCH14`): each

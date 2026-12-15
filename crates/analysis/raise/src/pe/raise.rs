@@ -704,15 +704,28 @@ impl<'data> Layout<'data> {
     /// Where a table's field that names `rva` names it from, when no
     /// symbol can be there: inside a table lowering sorts (`table`: only a
     /// table's field, such as a POGO group's bounds), or in no piece (in
-    /// padding, or past every piece of its section: [`beyond`](Self::beyond)).
+    /// padding, or past every piece of its section: [`beyond`](Self::beyond);
+    /// or, a table's field, past the image: [`past`](Self::past)).
     /// The piece, and how far past its start.
     fn rebased(&self, rva: u32, sorts: &[Option<Sort>], table: bool) -> Option<(usize, u32)> {
         match self.place(rva) {
             Some((k, offset)) if offset != 0 && sorts[k].is_some() && table => Some((k, offset)),
             Some(_) => None,
-            None if rva != 0 => self.beyond(rva),
+            None if rva != 0 => self
+                .beyond(rva)
+                .or_else(|| self.past(rva).filter(|_| table)),
             None => None,
         }
+    }
+
+    /// Where `rva`, past the image, is from the image's last piece: that
+    /// piece, and how far past its start. (A POGO group a tool that took
+    /// sections out of the image left naming them: a resource-only
+    /// language image's `.rsrc$02`.)
+    fn past(&self, rva: u32) -> Option<(usize, u32)> {
+        let k = self.pieces.len().checked_sub(1)?;
+        let start = self.pieces[k].rva;
+        (rva >= self.size_of_image && rva >= start).then(|| (k, rva - start))
     }
 
     /// Where `rva`, in no piece, is from the last piece before it in its
@@ -1329,14 +1342,9 @@ impl<'data> Layout<'data> {
                 // the range's); else its last piece's start, plus.
                 // (A POGO group's end past the image, which a tool that
                 // took sections out of it left: from the last piece.)
-                let past = || {
-                    let k = self.pieces.len().checked_sub(1)?;
-                    let start = self.pieces[k].rva;
-                    (r.mapping.is_none() && r.target >= start).then(|| (k, r.target - start))
-                };
                 let (k, offset) = self
                     .end_place(r.target)
-                    .or_else(past)
+                    .or_else(|| self.past(r.target).filter(|_| r.mapping.is_none()))
                     .ok_or_else(|| image_error(r.target, ImageProblem::TargetOutside))?;
                 match self.pieces.get(k + 1) {
                     Some(next) if next.rva == r.target && next.output == self.pieces[k].output => {
@@ -1932,7 +1940,7 @@ impl<'data> Targets<'_, 'data> {
 }
 
 /// The guard tables: each one's pointer and count in the load config.
-const GUARD_TABLES: [(Field, Field, SortedTable); 5] = [
+pub(super) const GUARD_TABLES: [(Field, Field, SortedTable); 5] = [
     (
         field::GUARD_CF_FUNCTION_TABLE,
         field::GUARD_CF_FUNCTION_COUNT,
@@ -1963,7 +1971,7 @@ const GUARD_TABLES: [(Field, Field, SortedTable); 5] = [
 
 /// A load config table's entries' size: the guard tables' stride (4, and
 /// their flags' bytes), but 4 for the SafeSEH table, which has no flags.
-fn stride_of(table: SortedTable, guard_stride: u32) -> u32 {
+pub(super) fn stride_of(table: SortedTable, guard_stride: u32) -> u32 {
     if table == SortedTable::SafeSehHandlers {
         4
     } else {

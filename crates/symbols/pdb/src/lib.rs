@@ -30,7 +30,7 @@ pub mod msf;
 pub mod names;
 pub mod tpi;
 
-use std::sync::OnceLock as OnceCell;
+use std::sync::OnceLock;
 
 use turbonop_codeview::symbols::SymbolRecord;
 use turbonop_coff::raw::SectionHeader;
@@ -63,12 +63,12 @@ pub struct Pdb<'data> {
     msf: Msf<'data>,
     info: StreamData<'data>,
     dbi_data: StreamData<'data>,
-    names_data: OnceCell<StreamData<'data>>,
-    records_data: OnceCell<StreamData<'data>>,
-    publics_data: OnceCell<StreamData<'data>>,
-    globals_data: OnceCell<StreamData<'data>>,
-    tpi: OnceCell<TypeStream<'data>>,
-    ipi: OnceCell<TypeStream<'data>>,
+    names_data: OnceLock<StreamData<'data>>,
+    records_data: OnceLock<StreamData<'data>>,
+    publics_data: OnceLock<StreamData<'data>>,
+    globals_data: OnceLock<StreamData<'data>>,
+    tpi: OnceLock<TypeStream<'data>>,
+    ipi: OnceLock<TypeStream<'data>>,
 }
 
 impl<'data> Pdb<'data> {
@@ -96,12 +96,12 @@ impl<'data> Pdb<'data> {
             msf,
             info,
             dbi_data,
-            names_data: OnceCell::new(),
-            records_data: OnceCell::new(),
-            publics_data: OnceCell::new(),
-            globals_data: OnceCell::new(),
-            tpi: OnceCell::new(),
-            ipi: OnceCell::new(),
+            names_data: OnceLock::new(),
+            records_data: OnceLock::new(),
+            publics_data: OnceLock::new(),
+            globals_data: OnceLock::new(),
+            tpi: OnceLock::new(),
+            ipi: OnceLock::new(),
         })
     }
 
@@ -117,7 +117,7 @@ impl<'data> Pdb<'data> {
         DbiStream::parse(&self.dbi_data)
     }
 
-    fn cached<'a>(&'a self, cell: &'a OnceCell<StreamData<'data>>, index: Option<u32>) -> &'a [u8] {
+    fn cached<'a>(&'a self, cell: &'a OnceLock<StreamData<'data>>, index: Option<u32>) -> &'a [u8] {
         cell.get_or_init(|| {
             index
                 .and_then(|i| self.msf.stream_or_empty(i).ok())

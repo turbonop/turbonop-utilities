@@ -143,11 +143,11 @@ impl<'data> Msf<'data> {
 
     fn of(data: Bytes<'data>) -> Result<Self> {
         let head = data.get(0, size_of::<SuperBlock>() as u64)?;
-        let sb: &SuperBlock = read_at(&head, 0)?;
-        if &sb.magic != MAGIC {
+        let super_block: &SuperBlock = read_at(&head, 0)?;
+        if &super_block.magic != MAGIC {
             return Err(Error::new(ErrorKind::BadMagic, 0, "MSF superblock"));
         }
-        let block_size = sb.block_size.get();
+        let block_size = super_block.block_size.get();
         if !BLOCK_SIZES.contains(&block_size) {
             return Err(Error::new(
                 ErrorKind::Malformed,
@@ -155,24 +155,28 @@ impl<'data> Msf<'data> {
                 "MSF block size",
             ));
         }
-        let dir_bytes = sb.num_directory_bytes.get();
+        let directory_bytes = super_block.num_directory_bytes.get();
         // Each block of the file holds one stream's bytes, once: nothing
         // is larger than the file, and the streams together hold no more
         // blocks than it has. (A hostile block list that names one block
         // over and over could otherwise ask for gigabytes.)
         let file_blocks = data.len().div_ceil(u64::from(block_size));
-        if u64::from(dir_bytes) > data.len() {
+        if u64::from(directory_bytes) > data.len() {
             return Err(Error::new(
                 ErrorKind::Malformed,
                 std::mem::offset_of!(SuperBlock, num_directory_bytes) as u64,
                 "MSF directory larger than the file",
             ));
         }
-        let dir_blocks = dir_bytes.div_ceil(block_size);
-        let map_offset = u64::from(sb.block_map_addr.get()) * u64::from(block_size);
-        let list_bytes = data.get(map_offset, u64::from(dir_blocks) * DIRECTORY_WORD as u64)?;
-        let dir_block_list: &[U32Le] = read_slice_at(&list_bytes, 0, u64::from(dir_blocks))?;
-        let directory = gather(data, block_size, dir_block_list, dir_bytes)?;
+        let directory_blocks = directory_bytes.div_ceil(block_size);
+        let map_offset = u64::from(super_block.block_map_addr.get()) * u64::from(block_size);
+        let list_bytes = data.get(
+            map_offset,
+            u64::from(directory_blocks) * DIRECTORY_WORD as u64,
+        )?;
+        let directory_block_list: &[U32Le] =
+            read_slice_at(&list_bytes, 0, u64::from(directory_blocks))?;
+        let directory = gather(data, block_size, directory_block_list, directory_bytes)?;
 
         let count = read_at::<U32Le>(&directory, 0)?.get() as usize;
         let sizes: &[U32Le] = read_slice_at(&directory, DIRECTORY_WORD as u64, count as u64)?;
@@ -257,15 +261,15 @@ impl<'data> Msf<'data> {
     pub fn stream_runs(&self, index: u32) -> Option<Vec<(u64, u64, u64)>> {
         let size = u64::from(self.stream_size(index)?);
         let blocks = self.stream_blocks(index)?;
-        let bs = u64::from(self.block_size);
+        let block_bytes = u64::from(self.block_size);
         let mut runs: Vec<(u64, u64, u64)> = Vec::new();
         for (i, b) in blocks.iter().enumerate() {
-            let at = i as u64 * bs;
+            let at = i as u64 * block_bytes;
             if at >= size {
                 break;
             }
-            let len = bs.min(size - at);
-            let file = u64::from(b.get()) * bs;
+            let len = block_bytes.min(size - at);
+            let file = u64::from(b.get()) * block_bytes;
             match runs.last_mut() {
                 Some(r) if r.1 + r.2 == file => r.2 += len,
                 _ => runs.push((at, file, len)),
@@ -327,16 +331,16 @@ impl<'data> Msf<'data> {
         if offset >= end {
             return Ok(Cow::Borrowed(&[]));
         }
-        let bs = u64::from(self.block_size);
+        let block_bytes = u64::from(self.block_size);
         let block = |at: u64| -> Result<u64> {
             let b = blocks
-                .get(usize::try_from(at / bs).map_err(|_| bad())?)
+                .get(usize::try_from(at / block_bytes).map_err(|_| bad())?)
                 .ok_or_else(bad)?;
-            Ok(u64::from(b.get()) * bs + at % bs)
+            Ok(u64::from(b.get()) * block_bytes + at % block_bytes)
         };
         // Within one run of contiguous blocks: borrowed.
-        let first = offset / bs;
-        let last = (end - 1) / bs;
+        let first = offset / block_bytes;
+        let last = (end - 1) / block_bytes;
         let run = (first..last).all(|i| {
             let (a, b) = (blocks.get(i as usize), blocks.get(i as usize + 1));
             matches!((a, b), (Some(a), Some(b)) if b.get() == a.get().wrapping_add(1))
@@ -347,7 +351,7 @@ impl<'data> Msf<'data> {
         let mut out = vec![0u8; usize::try_from(end - offset).map_err(|_| bad())?];
         let mut at = offset;
         while at < end {
-            let take = (bs - at % bs).min(end - at);
+            let take = (block_bytes - at % block_bytes).min(end - at);
             let d = usize::try_from(at - offset).map_err(|_| bad())?;
             self.data.copy(block(at)?, &mut out[d..d + take as usize])?;
             at += take;
@@ -377,7 +381,7 @@ fn gather_range<'data>(
     from: usize,
     to: usize,
 ) -> Result<StreamData<'data>> {
-    let bs = u64::from(block_size);
+    let block_bytes = u64::from(block_size);
     let Some(first) = blocks.first() else {
         return Ok(Cow::Borrowed(&[]));
     };
@@ -387,10 +391,10 @@ fn gather_range<'data>(
     if contiguous {
         let to = to.min(size as usize);
         let from = from.min(to);
-        let start = u64::from(first.get()) * bs + from as u64;
+        let start = u64::from(first.get()) * block_bytes + from as u64;
         return data.get(start, (to - from) as u64);
     }
-    let block = bs as usize;
+    let block = block_bytes as usize;
     if block == 0 {
         return Ok(Cow::Borrowed(&[]));
     }
@@ -408,7 +412,7 @@ fn gather_range<'data>(
         while d < dest.len() {
             let (b, within) = (at / block, at % block);
             let mut take = (block - within).min(dest.len() - d);
-            let src = u64::from(blocks[b].get()) * bs + within as u64;
+            let src = u64::from(blocks[b].get()) * block_bytes + within as u64;
             if read {
                 let mut next = b + 1;
                 while d + take < dest.len()
@@ -428,13 +432,13 @@ fn gather_range<'data>(
     // A large stream (a big program's types: hundreds of megabytes) is
     // copied by every core: the copy is bound by the page faults of
     // reading the mapped file, which run in parallel.
-    const PARALLEL: usize = 8 << 20;
+    const PARALLEL_COPY_MIN: usize = 8 << 20;
     // (A source reads one range at a time: no use in threads.)
     let threads = match data {
         Bytes::Mapped(_) => std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
         Bytes::Read(_) => 1,
     };
-    if out.len() < PARALLEL || threads < 2 {
+    if out.len() < PARALLEL_COPY_MIN || threads < 2 {
         copy(&mut out, from)?;
     } else {
         // (Parts of whole blocks, but for the first's start.)

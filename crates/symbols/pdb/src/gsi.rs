@@ -88,8 +88,8 @@ impl<'s> SymbolHash<'s> {
         // A bitmap of non-empty buckets (4097 bits, padded to u32s), then
         // one offset per non-empty bucket. Offsets count 12-byte in-memory
         // records, so divide by 12 to get an index.
-        let mut br = Reader::new(buckets);
-        let bitmap: &[U32Le] = br.read_slice(BITMAP_WORDS)?;
+        let mut bucket_reader = Reader::new(buckets);
+        let bitmap: &[U32Le] = bucket_reader.read_slice(BITMAP_WORDS)?;
         let mut starts = vec![records.len() as u32; BUCKETS + 1];
         let mut present = Vec::new();
         for b in 0..BUCKETS {
@@ -98,7 +98,7 @@ impl<'s> SymbolHash<'s> {
             }
         }
         for &b in &present {
-            starts[b] = br.u32_le()? / COUNTED_RECORD;
+            starts[b] = bucket_reader.u32_le()? / COUNTED_RECORD;
         }
         // Empty buckets start where the next non-empty one does.
         for b in (0..BUCKETS).rev() {
@@ -137,7 +137,7 @@ impl<'s> SymbolHash<'s> {
 pub struct PublicsStream<'s> {
     pub header: &'s PsiHeader,
     pub hash: SymbolHash<'s>,
-    addr_map: &'s [U32Le],
+    address_map: &'s [U32Le],
 }
 
 impl<'s> PublicsStream<'s> {
@@ -149,7 +149,7 @@ impl<'s> PublicsStream<'s> {
             .checked_add(header.sym_hash_size.get() as usize)
             .ok_or_else(truncated)?;
         let hash = SymbolHash::parse(data.get(hash_start..hash_end).ok_or_else(truncated)?)?;
-        let addr_map = turbonop_core::read_slice_at(
+        let address_map = turbonop_core::read_slice_at(
             data,
             hash_end as u64,
             u64::from(header.addr_map_size.get()) / size_of::<U32Le>() as u64,
@@ -157,13 +157,13 @@ impl<'s> PublicsStream<'s> {
         Ok(Self {
             header,
             hash,
-            addr_map,
+            address_map,
         })
     }
 
     /// Offsets of the public symbols, sorted by address.
     pub fn address_map(&self) -> &'s [U32Le] {
-        self.addr_map
+        self.address_map
     }
 }
 

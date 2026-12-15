@@ -7,7 +7,7 @@
 //! hash stream also gives each record's hash bucket, so a lookup by name
 //! only has to look at records in the name's bucket.
 
-use std::sync::OnceLock as OnceCell;
+use std::sync::OnceLock;
 
 use turbonop_core::{Error, ErrorKind, Reader, Result, U16Le, U32Le, pod, read_at, read_slice_at};
 
@@ -61,17 +61,17 @@ const MIN_PARALLEL_PART: usize = 4 << 20;
 
 /// The most records `TypeStream::record` walks from an index entry before
 /// finding every record's offset instead (MSVC indexes every 8 KB).
-const MAX_WALK: u32 = 4096;
+const MAX_RECORDS_WALKED: u32 = 4096;
 
 /// How many lookups walk from the hash stream's index before every
 /// record's offset is found (4 bytes a record) for the rest.
-const MAX_WALKS: u32 = 256;
+const MAX_WALKING_LOOKUPS: u32 = 256;
 /// The most hash buckets indexed (MSVC uses 0x3FFFF).
 const MAX_BUCKETS: usize = 1 << 20;
 
 /// The most bytes [`LazyTypeStream::with_record`] reads for a record (from
 /// the index entry before it to the next): MSVC and LLVM index every 8 KB.
-const MAX_LAZY: u32 = 1 << 20;
+const MAX_LAZY_READ: u32 = 1 << 20;
 
 /// A TPI or IPI stream read a record at a time: its header and its hash
 /// stream's index, then, for each lookup, only the records from the index
@@ -132,7 +132,7 @@ impl<'m, 'data> LazyTypeStream<'m, 'data> {
             .index
             .get(i)
             .map_or(self.header.type_record_bytes.get(), |e| e.1);
-        let len = to.checked_sub(from).filter(|&n| n <= MAX_LAZY)?;
+        let len = to.checked_sub(from).filter(|&n| n <= MAX_LAZY_READ)?;
         let start = u64::from(self.header.header_size.get()) + u64::from(from);
         let data = self.msf.read(self.stream, start, u64::from(len)).ok()?;
         let mut r = Reader::new(&data);
@@ -495,12 +495,12 @@ pub struct TypeStream<'s> {
     records: StreamData<'s>,
     hash: StreamData<'s>,
     /// Lazily built: offset of every record.
-    offsets: OnceCell<Vec<u32>>,
+    offsets: OnceLock<Vec<u32>>,
     /// How many lookups have walked from the hash stream's index (after
-    /// [`MAX_WALKS`] of them, every record's offset is found once).
+    /// [`MAX_WALKING_LOOKUPS`] of them, every record's offset is found once).
     walks: std::sync::atomic::AtomicU32,
     /// Lazily built: records by hash bucket (CSR layout).
-    buckets: OnceCell<(Vec<u32>, Vec<u32>)>,
+    buckets: OnceLock<(Vec<u32>, Vec<u32>)>,
 }
 
 impl std::fmt::Debug for TypeStream<'_> {
@@ -521,9 +521,9 @@ impl<'s> TypeStream<'s> {
                 header,
                 records: StreamData::Borrowed(&[]),
                 hash,
-                offsets: OnceCell::new(),
+                offsets: OnceLock::new(),
                 walks: std::sync::atomic::AtomicU32::new(0),
-                buckets: OnceCell::new(),
+                buckets: OnceLock::new(),
             });
         }
         let header: TpiHeader = *read_at::<TpiHeader>(&stream, 0)?;
@@ -546,9 +546,9 @@ impl<'s> TypeStream<'s> {
             header,
             records,
             hash,
-            offsets: OnceCell::new(),
+            offsets: OnceLock::new(),
             walks: std::sync::atomic::AtomicU32::new(0),
-            buckets: OnceCell::new(),
+            buckets: OnceLock::new(),
         })
     }
 
@@ -566,9 +566,9 @@ impl<'s> TypeStream<'s> {
             header,
             records,
             hash,
-            offsets: OnceCell::new(),
+            offsets: OnceLock::new(),
             walks: std::sync::atomic::AtomicU32::new(0),
-            buckets: OnceCell::new(),
+            buckets: OnceLock::new(),
         })
     }
 
@@ -652,7 +652,7 @@ impl<'s> TypeStream<'s> {
             .walks
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             .saturating_add(1);
-        if ti.0 - cur.min(ti.0) > MAX_WALK || walks > MAX_WALKS {
+        if ti.0 - cur.min(ti.0) > MAX_RECORDS_WALKED || walks > MAX_WALKING_LOOKUPS {
             let off = *self.build_offsets().get((ti.0 - self.begin().0) as usize)?;
             return TypeRecord::read(&mut Reader::new(self.records.get(off as usize..)?)).ok();
         }

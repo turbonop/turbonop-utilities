@@ -235,7 +235,7 @@ pub struct DbiStream<'s> {
     section_map: &'s [u8],
     file_info: &'s [u8],
     ec: &'s [u8],
-    dbg_streams: &'s [U16Le],
+    debug_streams: &'s [U16Le],
 }
 
 impl<'s> DbiStream<'s> {
@@ -256,16 +256,20 @@ impl<'s> DbiStream<'s> {
         let file_info = r.bytes(size(header.source_info_size.get())?)?;
         r.skip(size(header.type_server_map_size.get())?)?;
         let ec = r.bytes(size(header.ec_substream_size.get())?)?;
-        let dbg = r.bytes(size(header.optional_dbg_header_size.get())?)?;
-        let dbg_streams = read_slice_at(dbg, 0, (dbg.len() / size_of::<U16Le>()) as u64)?;
+        let debug_header = r.bytes(size(header.optional_dbg_header_size.get())?)?;
+        let debug_streams = read_slice_at(
+            debug_header,
+            0,
+            (debug_header.len() / size_of::<U16Le>()) as u64,
+        )?;
 
         let mut modules = Vec::new();
-        let mut m = Reader::new(mod_info);
-        while !m.is_empty() {
-            let header: &ModInfoHeader = m.read()?;
-            let name = m.cstr()?;
-            let object_name = m.cstr()?;
-            m.align_to(MODULE_INFO_ALIGNMENT)?;
+        let mut module_info = Reader::new(mod_info);
+        while !module_info.is_empty() {
+            let header: &ModInfoHeader = module_info.read()?;
+            let name = module_info.cstr()?;
+            let object_name = module_info.cstr()?;
+            module_info.align_to(MODULE_INFO_ALIGNMENT)?;
             modules.push(Module {
                 index: modules.len(),
                 header,
@@ -280,7 +284,7 @@ impl<'s> DbiStream<'s> {
             section_map,
             file_info,
             ec,
-            dbg_streams,
+            debug_streams,
         })
     }
 
@@ -308,7 +312,7 @@ impl<'s> DbiStream<'s> {
 
     /// A stream from the optional debug header (see [`dbg_stream`]).
     pub fn debug_stream(&self, which: usize) -> Option<u32> {
-        let s = self.dbg_streams.get(which)?.get();
+        let s = self.debug_streams.get(which)?.get();
         (s != SN_NIL).then_some(u32::from(s))
     }
 

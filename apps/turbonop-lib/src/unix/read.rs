@@ -17,6 +17,10 @@
 use crate::bytes::{text, trim_trailing_spaces};
 use std::sync::Arc;
 
+use turbonop_archive::table_name::{
+    BSD_SYMBOL_TABLE, BSD_SYMBOL_TABLE_64, EC_SYMBOLS, LONG_NAMES, SYMBOL_TABLE, SYMBOL_TABLE_64,
+    XFG_HASH_MAP,
+};
 use turbonop_archive::unix::Dialect;
 use turbonop_archive::{HEADER_LEN, HEADER_SIZE, MAGIC, THIN_MAGIC, header};
 use turbonop_mmap::Mmap;
@@ -148,10 +152,10 @@ pub fn gnu(map: Arc<Mmap>) -> Result<Archive, Refusal> {
         let mut origin = None;
         let mut table = false;
         let name: Vec<u8> = match field {
-            b"/" | b"/SYM64/" if first || has_index => {
+            SYMBOL_TABLE | SYMBOL_TABLE_64 if first || has_index => {
                 table = true;
                 // The count must fit the table.
-                let w = if field == b"/" { 4 } else { 8 };
+                let w = if field == SYMBOL_TABLE { 4 } else { 8 };
                 let t = d.get(body..).unwrap_or(&[]);
                 let t = &t[..t.len().min(usize::try_from(size).unwrap_or(usize::MAX))];
                 let count = t
@@ -163,7 +167,7 @@ pub fn gnu(map: Arc<Mmap>) -> Result<Archive, Refusal> {
                 has_index = true;
                 Vec::new()
             }
-            b"//" => {
+            LONG_NAMES => {
                 table = true;
                 let e = usize::try_from(data_end).unwrap_or(usize::MAX).min(d.len());
                 long = &d[body.min(d.len())..e];
@@ -352,7 +356,7 @@ impl<'d> Reader<'d> {
 
     fn is_thin_member(&self, c: &Child) -> bool {
         let raw = self.raw_name_of(c).unwrap_or_default();
-        self.thin && raw != b"/" && raw != b"//" && raw != b"/SYM64/"
+        self.thin && raw != SYMBOL_TABLE && raw != LONG_NAMES && raw != SYMBOL_TABLE_64
     }
 
     /// The child after `c` (`Child::getNext`): `None` at the end.
@@ -383,8 +387,7 @@ impl<'d> Reader<'d> {
         let at = c.header;
         let raw = self.raw_name_of(c)?;
         if raw[0] == b'/' {
-            if raw.len() == 1 || raw == b"//" || raw == b"/<XFGHASHMAP>/" || raw == b"/<ECSYMBOLS>/"
-            {
+            if raw.len() == 1 || raw == LONG_NAMES || raw == XFG_HASH_MAP || raw == EC_SYMBOLS {
                 return Ok(text(&raw));
             }
             let digits = trim_trailing_spaces(&raw[1..]);
@@ -491,8 +494,8 @@ pub fn llvm(map: Arc<Mmap>) -> Result<Archive, Refusal> {
         let mut c = r.child(MAGIC.len()).map_err(refuse)?;
         let raw = r.raw_name_of(&c).map_err(refuse)?;
         let step = |r: &Reader<'_>, c: &Child| r.next(c);
-        if raw == b"__.SYMDEF" || raw == b"__.SYMDEF_64" {
-            r.kind = if raw == b"__.SYMDEF" {
+        if raw == BSD_SYMBOL_TABLE || raw == BSD_SYMBOL_TABLE_64 {
+            r.kind = if raw == BSD_SYMBOL_TABLE {
                 Kind::Bsd
             } else {
                 Kind::Darwin64
@@ -516,9 +519,9 @@ pub fn llvm(map: Arc<Mmap>) -> Result<Archive, Refusal> {
             let mut raw = raw;
             let mut wide = false;
             let mut have = Some(());
-            if raw == b"/" || raw == b"/SYM64/" {
+            if raw == SYMBOL_TABLE || raw == SYMBOL_TABLE_64 {
                 has_index = true;
-                wide = raw == b"/SYM64/";
+                wide = raw == SYMBOL_TABLE_64;
                 match step(&r, &c).map_err(refuse)? {
                     Some(n) => {
                         raw = r.raw_name_of(&n).map_err(refuse)?;
@@ -528,14 +531,14 @@ pub fn llvm(map: Arc<Mmap>) -> Result<Archive, Refusal> {
                 }
             }
             if have.is_some() {
-                if raw == b"//" {
+                if raw == LONG_NAMES {
                     r.kind = if wide { Kind::Gnu64 } else { Kind::Gnu };
                     r.strings = r.bytes_of(&c);
                     first = step(&r, &c).map_err(refuse)?;
                 } else if raw[0] != b'/' {
                     r.kind = if wide { Kind::Gnu64 } else { Kind::Gnu };
                     first = Some(c);
-                } else if raw != b"/" {
+                } else if raw != SYMBOL_TABLE {
                     return Err(Refusal::Malformed(
                         "Invalid data was encountered while parsing the file".into(),
                     ));
@@ -546,7 +549,7 @@ pub fn llvm(map: Arc<Mmap>) -> Result<Archive, Refusal> {
                         Some(mut n) => {
                             let mut raw = r.raw_name_of(&n).map_err(refuse)?;
                             let mut end = false;
-                            if raw == b"//" {
+                            if raw == LONG_NAMES {
                                 r.strings = r.bytes_of(&n);
                                 match step(&r, &n).map_err(refuse)? {
                                     Some(m) => {
@@ -556,7 +559,7 @@ pub fn llvm(map: Arc<Mmap>) -> Result<Archive, Refusal> {
                                     None => end = true,
                                 }
                             }
-                            if !end && raw == b"/<ECSYMBOLS>/" {
+                            if !end && raw == EC_SYMBOLS {
                                 match step(&r, &n).map_err(refuse)? {
                                     Some(m) => n = m,
                                     None => end = true,

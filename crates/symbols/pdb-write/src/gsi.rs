@@ -5,10 +5,22 @@
 //! publics' address map. After LLVM's `GSIStreamBuilder` (Apache-2.0 WITH
 //! LLVM-exception), which follows the reference implementation's `gsi.cpp`.
 
+use std::mem::offset_of;
 use turbonop_codeview::SymbolRecord;
+use turbonop_codeview::symbols::kind::{S_CONSTANT, S_GDATA32, S_GTHREAD32, S_PUB32, S_UDT};
+use turbonop_core::as_bytes;
+use turbonop_pdb::gsi::{
+    BUCKETS, COUNTED_RECORD, GSI_SIGNATURE, GSI_V70, GsiHeader, HashRecord, PsiHeader,
+};
 use turbonop_pdb::hash::hash_v1;
 
-const BUCKETS: usize = 4096;
+/// The little-endian `u32` at `at` in `b`, if it is there.
+fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+
+/// The publics stream's header's length.
+const PUBLICS_HEADER: usize = size_of::<PsiHeader>();
 
 /// A public symbol (`S_PUB32`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,6 +41,15 @@ pub const LONGEST_NAME: usize = 0xFFFE + 2 - PUBLIC_FIXED - 1;
 /// `S_PUB32`'s bytes before its name: its length, kind, flags, offset and
 /// section.
 const PUBLIC_FIXED: usize = 2 + 2 + 4 + 4 + 2;
+
+/// Where an `S_PUB32` (from its length) has its fields: its flags
+/// (`CV_PUBSYMFLAGS`), offset, section and name.
+pub(crate) mod public_field {
+    pub const FLAGS: usize = 4;
+    pub const OFFSET: usize = 8;
+    pub const SECTION: usize = 12;
+    pub const NAME: usize = 14;
+}
 
 /// `S_PUB32`'s record for `p`, 4-byte aligned.
 fn public_record(p: &Public) -> Vec<u8> {
@@ -56,11 +77,12 @@ fn put_public_into<'d>(p: &Public, dst: &'d mut [u8]) -> &'d mut [u8] {
     let (r, rest) = dst.split_at_mut(len);
     let length = u16::try_from(len - 2).expect("a name of at most LONGEST_NAME bytes");
     r[0..2].copy_from_slice(&length.to_le_bytes());
-    r[2..4].copy_from_slice(&0x110Eu16.to_le_bytes());
-    r[4..8].copy_from_slice(&p.flags.to_le_bytes());
-    r[8..12].copy_from_slice(&p.offset.to_le_bytes());
-    r[12..14].copy_from_slice(&p.segment.to_le_bytes());
-    r[14..14 + p.name.len()].copy_from_slice(&p.name);
+    r[2..4].copy_from_slice(&S_PUB32.to_le_bytes());
+    use public_field::{FLAGS, NAME, OFFSET, SECTION};
+    r[FLAGS..OFFSET].copy_from_slice(&p.flags.to_le_bytes());
+    r[OFFSET..SECTION].copy_from_slice(&p.offset.to_le_bytes());
+    r[SECTION..NAME].copy_from_slice(&p.segment.to_le_bytes());
+    r[NAME..NAME + p.name.len()].copy_from_slice(&p.name);
     // (The name's NUL and the padding: zeroed already.)
     rest
 }
@@ -112,14 +134,15 @@ fn publics_stream(publics: &[Public], offsets: &[u32], table: Vec<u8>) -> Vec<u8
         let (a, b) = (&publics[a as usize], &publics[b as usize]);
         (a.segment, a.offset, &a.name).cmp(&(b.segment, b.offset, &b.name))
     });
-    let mut out = Vec::with_capacity(28 + table.len() + 4 * publics.len());
+    let mut out = Vec::with_capacity(PUBLICS_HEADER + table.len() + 4 * publics.len());
     out.extend_from_slice(&u32::try_from(table.len()).expect("small").to_le_bytes());
     out.extend_from_slice(
         &u32::try_from(publics.len() * 4)
             .expect("small")
             .to_le_bytes(),
     );
-    out.extend_from_slice(&[0u8; 20]); // thunks (incremental linking): none
+    // (The rest of the header: incremental linking's thunks, none.)
+    out.resize(PUBLICS_HEADER, 0);
     out.extend_from_slice(&table);
     for i in by_address {
         out.extend_from_slice(&offsets[i as usize].to_le_bytes());
@@ -231,7 +254,7 @@ pub fn publics_at(publics: Vec<Public>, base: u32) -> (Vec<u8>, Vec<u8>) {
     let mut records = Vec::with_capacity(made.iter().map(Vec::len).sum());
     let mut offsets = Vec::with_capacity(publics.len());
     for r in &made {
-        offsets.push(base + u32::try_from(records.len()).expect("under 4 GB"));
+        offsets.push(base.saturating_add(crate::stream_offset(records.len())));
         records.extend_from_slice(r);
     }
     let names: Vec<&[u8]> = publics.iter().map(|p| &p.name[..]).collect();
@@ -240,12 +263,7 @@ pub fn publics_at(publics: Vec<Public>, base: u32) -> (Vec<u8>, Vec<u8>) {
     (records, stream)
 }
 
-/// An update's publics (see [`publics_at`]), the last PDB's records reused:
-/// `old` is each public record it had (its offset in the symbol record
-/// stream, and its bytes). A public whose name one of them has (so its
-/// record's length) keeps that record, rewritten in place if its bytes
-/// changed (a moved public's offset); the others' records go at `base`.
-/// The old records no public keeps are dead.
+/// An update's publics, the last PDB's records reused ([`publics_reused`]).
 pub struct PublicsReused {
     /// The records rewritten in place: offset, bytes.
     pub edits: Vec<(u32, Vec<u8>)>,
@@ -253,12 +271,18 @@ pub struct PublicsReused {
     pub records: Vec<u8>,
     /// The publics stream.
     pub stream: Vec<u8>,
-    /// The publics' records' bytes, and the old records' bytes no longer
-    /// any public's.
+    /// The publics' records' bytes.
     pub bytes: u64,
+    /// The old records' bytes no longer any public's.
     pub dead: u64,
 }
 
+/// An update's publics (see [`publics_at`]), the last PDB's records reused:
+/// `old` is each public record it had (its offset in the symbol record
+/// stream, and its bytes). A public whose name one of them has (so its
+/// record's length) keeps that record, rewritten in place if its bytes
+/// changed (a moved public's offset); the others' records go at `base`.
+/// The old records no public keeps are dead.
 pub fn publics_reused(publics: Vec<Public>, base: u32, old: &[(u32, &[u8])]) -> PublicsReused {
     let publics = by_name(publics);
     // (The old records by name, then place, on every core: walked beside
@@ -294,10 +318,11 @@ pub fn publics_reused(publics: Vec<Public>, base: u32, old: &[(u32, &[u8])]) -> 
         }
         match reused {
             Some((at, was)) => {
-                let same = was.get(4..14).is_some_and(|f| {
-                    f[..4] == p.flags.to_le_bytes()
-                        && f[4..8] == p.offset.to_le_bytes()
-                        && f[8..] == p.segment.to_le_bytes()
+                use public_field::{FLAGS, NAME, OFFSET, SECTION};
+                let same = was.get(FLAGS..NAME).is_some_and(|_| {
+                    was[FLAGS..OFFSET] == p.flags.to_le_bytes()
+                        && was[OFFSET..SECTION] == p.offset.to_le_bytes()
+                        && was[SECTION..NAME] == p.segment.to_le_bytes()
                 });
                 if !same {
                     edits.push((at, public_record(p)));
@@ -305,7 +330,7 @@ pub fn publics_reused(publics: Vec<Public>, base: u32, old: &[(u32, &[u8])]) -> 
                 offsets.push(at);
             }
             None => {
-                offsets.push(base + u32::try_from(records.len()).expect("under 4 GB"));
+                offsets.push(base.saturating_add(crate::stream_offset(records.len())));
                 put_public(p, &mut records);
             }
         }
@@ -360,15 +385,12 @@ pub fn publics_changed(
     if moved.len() + added.len() > MOST {
         return None;
     }
-    let u32_at = |b: &[u8], at: usize| -> Option<u32> {
-        Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
-    };
-    let table_len = u32_at(stream, 0)? as usize;
-    let map_len = u32_at(stream, 4)? as usize;
-    let header = stream.get(8..28)?;
-    let mut buckets = read_buckets(stream.get(28..28 + table_len)?)?;
+    let table_len = u32_at(stream, offset_of!(PsiHeader, sym_hash_size))? as usize;
+    let map_len = u32_at(stream, offset_of!(PsiHeader, addr_map_size))? as usize;
+    let header = stream.get(8..PUBLICS_HEADER)?;
+    let mut buckets = read_buckets(stream.get(PUBLICS_HEADER..PUBLICS_HEADER + table_len)?)?;
     let mut map: Vec<u32> = stream
-        .get(28 + table_len..28 + table_len + map_len)?
+        .get(PUBLICS_HEADER + table_len..PUBLICS_HEADER + table_len + map_len)?
         .as_chunks::<4>()
         .0
         .iter()
@@ -384,14 +406,15 @@ pub fn publics_changed(
     // (An S_PUB32: flags, offset, section, name.)
     let public_at = |o: u32| -> Option<Public<'static>> {
         let r = record_at(o)?;
-        if r.len() < 14 || u16::from_le_bytes([r[2], r[3]]) != 0x110E {
+        if r.len() < PUBLIC_FIXED || u16::from_le_bytes([r[2], r[3]]) != S_PUB32 {
             return None;
         }
+        let section = public_field::SECTION;
         Some(Public {
             name: name_of(r).to_vec().into(),
-            flags: u32_at(r, 4)?,
-            offset: u32_at(r, 8)?,
-            segment: u16::from_le_bytes([r[12], r[13]]),
+            flags: u32_at(r, public_field::FLAGS)?,
+            offset: u32_at(r, public_field::OFFSET)?,
+            segment: u16::from_le_bytes([r[section], r[section + 1]]),
         })
     };
     // The old publics named `name`: their offsets (searched in their bucket).
@@ -490,7 +513,7 @@ pub fn publics_changed(
         map.insert(at, o);
     }
     let table = hash_stream(&buckets);
-    let mut out = Vec::with_capacity(28 + table.len() + 4 * map.len());
+    let mut out = Vec::with_capacity(PUBLICS_HEADER + table.len() + 4 * map.len());
     out.extend_from_slice(&u32::try_from(table.len()).ok()?.to_le_bytes());
     out.extend_from_slice(&u32::try_from(map.len() * 4).ok()?.to_le_bytes());
     out.extend_from_slice(header);
@@ -517,12 +540,9 @@ pub fn publics_changed(
 /// record stream is `records`) lists: each one's offset and bytes, by its
 /// address map.
 pub fn publics_of<'a>(stream: &[u8], records: &'a [u8]) -> Option<Vec<(u32, &'a [u8])>> {
-    let u32_at = |b: &[u8], at: usize| -> Option<u32> {
-        Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
-    };
-    let table = u32_at(stream, 0)? as usize;
-    let map = u32_at(stream, 4)? as usize;
-    let at = 28 + table;
+    let table = u32_at(stream, offset_of!(PsiHeader, sym_hash_size))? as usize;
+    let map = u32_at(stream, offset_of!(PsiHeader, addr_map_size))? as usize;
+    let at = PUBLICS_HEADER + table;
     let offsets = stream.get(at..at + map)?;
     let offsets: Vec<u32> = offsets
         .as_chunks::<4>()
@@ -608,27 +628,30 @@ pub type Buckets = Vec<Vec<u32>>;
 /// The hash stream of `buckets` (4096 of them).
 pub fn hash_stream(buckets: &Buckets) -> Vec<u8> {
     let n: usize = buckets.iter().map(Vec::len).sum();
-    let mut out = Vec::with_capacity(16 + n * 8 + 600);
-    let words = (BUCKETS + 32) / 32;
+    // (Room for the bitmap and the buckets' starts: those of some hundred
+    // buckets.)
+    let mut out = Vec::with_capacity(size_of::<GsiHeader>() + n * size_of::<HashRecord>() + 600);
+    // (A bit for each bucket, and one more, in words.)
+    let words = (BUCKETS + 1).div_ceil(32);
     let present: Vec<usize> = (0..BUCKETS)
         .filter(|&b| buckets.get(b).is_some_and(|v| !v.is_empty()))
         .collect();
-    out.extend_from_slice(&u32::MAX.to_le_bytes());
-    out.extend_from_slice(&(0xEFFE_0000u32 + 19_990_810).to_le_bytes());
-    out.extend_from_slice(&u32::try_from(n * 8).expect("small").to_le_bytes());
-    out.extend_from_slice(
-        &u32::try_from(words * 4 + present.len() * 4)
-            .expect("small")
-            .to_le_bytes(),
-    );
+    out.extend_from_slice(as_bytes(&GsiHeader {
+        signature: GSI_SIGNATURE.into(),
+        version: GSI_V70.into(),
+        records_size: crate::n32(n * size_of::<HashRecord>()).into(),
+        buckets_size: crate::n32(words * 4 + present.len() * 4).into(),
+    }));
     let mut starts = Vec::with_capacity(BUCKETS);
     let mut at = 0u32;
     for b in buckets.iter().take(BUCKETS) {
         starts.push(at);
         for &offset in b {
             // The record's offset plus one, and a reference count of one.
-            out.extend_from_slice(&(offset + 1).to_le_bytes());
-            out.extend_from_slice(&1u32.to_le_bytes());
+            out.extend_from_slice(as_bytes(&HashRecord {
+                offset: (offset + 1).cast_signed().into(),
+                cref: 1.into(),
+            }));
         }
         at += crate::n32(b.len());
     }
@@ -640,34 +663,35 @@ pub fn hash_stream(buckets: &Buckets) -> Vec<u8> {
         out.extend_from_slice(&w.to_le_bytes());
     }
     for &b in &present {
-        // As if each record were 12 bytes (`HROffsetCalc`).
-        out.extend_from_slice(&(starts[b] * 12).to_le_bytes());
+        out.extend_from_slice(&(starts[b] * COUNTED_RECORD).to_le_bytes());
     }
     out
 }
 
 /// The buckets of the hash stream `stream` (an old PDB's globals' or
-/// publics' table); `None` if it isn't one.
+/// publics' table); `None` if it isn't one, or a record of it names no
+/// offset (its offset plus one isn't positive).
 pub fn read_buckets(stream: &[u8]) -> Option<Buckets> {
     let hash = turbonop_pdb::gsi::SymbolHash::parse(stream).ok()?;
     let records = hash.records();
     let starts = hash.starts();
-    Some(
-        (0..BUCKETS)
-            .map(|b| {
-                let (s, e) = (
-                    starts[b] as usize,
-                    (starts[b + 1] as usize).min(records.len()),
-                );
-                records
-                    .get(s..e)
-                    .unwrap_or(&[])
-                    .iter()
-                    .map(|r| u32::try_from(r.offset.get() - 1).unwrap_or(u32::MAX))
-                    .collect()
-            })
-            .collect(),
-    )
+    (0..BUCKETS)
+        .map(|b| {
+            let (s, e) = (
+                starts[b] as usize,
+                (starts[b + 1] as usize).min(records.len()),
+            );
+            records
+                .get(s..e)
+                .unwrap_or(&[])
+                .iter()
+                .map(|r| {
+                    let offset = r.offset.get().checked_sub(1)?;
+                    u32::try_from(offset).ok()
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// `buckets` with the records at the offsets `removed` dropped and the
@@ -721,17 +745,13 @@ pub fn deduplicated(record: &[u8]) -> bool {
     record.len() >= 4
         && matches!(
             u16::from_le_bytes([record[2], record[3]]),
-            0x1108 | 0x1107 | 0x110D | 0x1113
+            S_UDT | S_CONSTANT | S_GDATA32 | S_GTHREAD32
         )
 }
 
-/// A global record's name (its hash table's key).
+/// A global record's name (its hash table's key): `record` whole (length
+/// and kind first).
 pub fn name_of(record: &[u8]) -> &[u8] {
-    record_name(record)
-}
-
-/// The name of a whole symbol record (length and kind first).
-fn record_name(record: &[u8]) -> &[u8] {
     if record.len() < 4 {
         return b"";
     }
@@ -791,10 +811,10 @@ pub fn publics_made(publics: Vec<Public>) -> PublicsMade {
     lap("publics sorted");
     // (Their places first, then their records made into stretches of one
     // buffer at once: not a buffer each, gathered one after another.)
-    let mut pub_offsets = Vec::with_capacity(publics.len());
+    let mut public_offsets = Vec::with_capacity(publics.len());
     let mut total = 0usize;
     for p in &publics {
-        pub_offsets.push(u32::try_from(total).expect("under 4 GB"));
+        public_offsets.push(crate::stream_offset(total));
         total += public_len(p);
     }
     // (Each part of them written in its own place in the one buffer, at
@@ -819,10 +839,10 @@ pub fn publics_made(publics: Vec<Public>) -> PublicsMade {
         });
     }
     lap("publics' records made");
-    let pub_names: Vec<&[u8]> = publics.iter().map(|p| &p.name[..]).collect();
-    let pub_table = hash_table(&pub_names, &pub_offsets);
+    let public_names: Vec<&[u8]> = publics.iter().map(|p| &p.name[..]).collect();
+    let public_table = hash_table(&public_names, &public_offsets);
     lap("publics' hash table");
-    let stream = publics_stream(&publics, &pub_offsets, pub_table);
+    let stream = publics_stream(&publics, &public_offsets, public_table);
     lap("address map");
     PublicsMade { records, stream }
 }
@@ -921,14 +941,14 @@ pub fn build_with(publics: PublicsMade, globals: &[Vec<u8>]) -> Built {
         .map(|(g, _)| *g)
         .collect();
     lap("globals' copies");
-    let mut glob_offsets = Vec::with_capacity(kept.len());
+    let mut global_offsets = Vec::with_capacity(kept.len());
     // (Every record's offset: a copy's, its first's.)
     let mut offsets = vec![0u32; globals.len()];
     let mut at = public_records.len();
     for (i, g) in globals.iter().enumerate() {
         if keep[i] {
-            let o = u32::try_from(at).expect("under 4 GB");
-            glob_offsets.push(o);
+            let o = crate::stream_offset(at);
+            global_offsets.push(o);
             offsets[i] = o;
             at += g.len();
         }
@@ -936,8 +956,8 @@ pub fn build_with(publics: PublicsMade, globals: &[Vec<u8>]) -> Built {
     for &(i, first) in &copies {
         offsets[i] = offsets[first];
     }
-    let glob_names: Vec<&[u8]> = turbonop_par::map(&kept, 4096, |r| record_name(r));
-    let globals_table = hash_table(&glob_names, &glob_offsets);
+    let global_names: Vec<&[u8]> = turbonop_par::map(&kept, 4096, |r| name_of(r));
+    let globals_table = hash_table(&global_names, &global_offsets);
     lap("globals' hash table");
     Built {
         records: public_records,

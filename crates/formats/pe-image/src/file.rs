@@ -1,11 +1,15 @@
 //! Images read in place: [`ImageFile`].
 
 use turbonop_coff::raw::{FileHeader, SectionHeader};
-use turbonop_coff::{Coff, Machine, SymbolTable, file_characteristics};
-use turbonop_core::{Error, ErrorKind, Result, Rva, Va, bytes_at, read_at, read_slice_at};
+use turbonop_coff::{
+    Coff, Machine, NEW_HEADER_OFFSET_FIELD, PE_SIGNATURE, SymbolTable, file_characteristics,
+};
+use turbonop_core::{Error, ErrorKind, Result, Rva, Va, bytes_at, cstr_at, read_at, read_slice_at};
 use turbonop_mz::{MzFile, NewHeaderKind};
 
-use crate::raw::{DataDirectory, DebugDirectory, OptionalHeader32, OptionalHeader64};
+use crate::raw::{
+    CHECKSUM_OFFSET, DataDirectory, DebugDirectory, OptionalHeader32, OptionalHeader64,
+};
 use crate::{debug_type, directory, magic};
 
 /// The optional header of an image, in either of its two widths.
@@ -28,6 +32,7 @@ macro_rules! common_fields {
 }
 
 impl OptionalHeader<'_> {
+    /// Whether it is PE32+ (`IMAGE_OPTIONAL_HEADER64`).
     #[inline]
     pub fn is_64(&self) -> bool {
         matches!(self, OptionalHeader::Pe64(_))
@@ -69,6 +74,7 @@ impl OptionalHeader<'_> {
         }
     }
 
+    /// `ImageBase`: where the image prefers to load.
     #[inline]
     pub fn image_base(&self) -> Va {
         Va(match self {
@@ -77,6 +83,7 @@ impl OptionalHeader<'_> {
         })
     }
 
+    /// `SizeOfStackReserve`, in either width.
     #[inline]
     pub fn size_of_stack_reserve(&self) -> u64 {
         match self {
@@ -85,6 +92,7 @@ impl OptionalHeader<'_> {
         }
     }
 
+    /// `SizeOfStackCommit`, in either width.
     #[inline]
     pub fn size_of_stack_commit(&self) -> u64 {
         match self {
@@ -93,6 +101,7 @@ impl OptionalHeader<'_> {
         }
     }
 
+    /// `SizeOfHeapReserve`, in either width.
     #[inline]
     pub fn size_of_heap_reserve(&self) -> u64 {
         match self {
@@ -101,6 +110,7 @@ impl OptionalHeader<'_> {
         }
     }
 
+    /// `SizeOfHeapCommit`, in either width.
     #[inline]
     pub fn size_of_heap_commit(&self) -> u64 {
         match self {
@@ -139,8 +149,12 @@ impl<'data> ImageFile<'data> {
         let new_header = mz
             .new_header()
             .filter(|h| h.kind == NewHeaderKind::Pe)
-            .ok_or(Error::new(ErrorKind::BadMagic, 0x3C, "PE signature"))?;
-        let file_header_offset = new_header.offset + 4;
+            .ok_or(Error::new(
+                ErrorKind::BadMagic,
+                NEW_HEADER_OFFSET_FIELD as u64,
+                "PE signature",
+            ))?;
+        let file_header_offset = new_header.offset + PE_SIGNATURE.len() as u64;
         let file_header: &FileHeader = read_at(data, file_header_offset)?;
         let optional_offset = file_header_offset + size_of::<FileHeader>() as u64;
         let optional_size = u64::from(file_header.size_of_optional_header.get());
@@ -231,7 +245,7 @@ impl<'data> ImageFile<'data> {
         let at = self.file_header_offset + size_of::<FileHeader>() as u64;
         let entry = (index < self.directories.len())
             .then(|| at + self.optional.fixed_size() + (index * size_of::<DataDirectory>()) as u64);
-        (at + 64, entry)
+        (at + CHECKSUM_OFFSET as u64, entry)
     }
 
     /// The optional header.
@@ -326,6 +340,18 @@ impl<'data> ImageFile<'data> {
             return Err(Error::new(ErrorKind::Truncated, offset, "RVA range"));
         }
         bytes_at(self.data(), offset, u64::from(size))
+    }
+
+    /// The little-endian 32-bit value at `rva`, if the file holds its four
+    /// bytes (as [`bytes_at_rva`](Self::bytes_at_rva) finds them).
+    pub fn u32_at_rva(&self, rva: Rva) -> Option<u32> {
+        turbonop_core::u32_le_at(self.bytes_at_rva(rva, 4).ok()?, 0)
+    }
+
+    /// The NUL-terminated string at `rva` (without its NUL), if the file
+    /// holds its first byte and its end.
+    pub(crate) fn cstr_at_rva(&self, rva: Rva) -> Option<&'data [u8]> {
+        cstr_at(self.data(), self.rva_to_offset(rva)?).ok()
     }
 
     /// The RVA of `va`, if it is at or above the image base.

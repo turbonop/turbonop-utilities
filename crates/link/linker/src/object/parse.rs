@@ -4,6 +4,7 @@
 //! Every object of a link is read here, once, so each of its tables is
 //! passed over once, with everything that's wanted of it taken on the way.
 
+use crate::index::{List, Place, SectionId, SymbolId};
 use turbonop_coff::raw::{Relocation, SectionHeader};
 use turbonop_coff::{CoffSymbol, ComdatSelection, Machine, SectionDefinition, StorageClass};
 use turbonop_coff_object::ObjectFile;
@@ -88,7 +89,7 @@ fn is_known(machine: Machine) -> bool {
 
 /// An object's sections, and what's worked out as they are read.
 struct Sections {
-    all: Vec<Section>,
+    all: List<SectionId, Section>,
     kinds: SectionKinds,
     directives: Vec<Arg>,
 }
@@ -97,7 +98,7 @@ impl Sections {
     fn read(data: &'static [u8], file: &ObjectFile<'static>) -> Result<Sections, BadObject> {
         let headers = file.sections();
         let mut sections = Sections {
-            all: Vec::with_capacity(headers.len()),
+            all: List::with_capacity(headers.len()),
             kinds: SectionKinds::default(),
             directives: Vec::new(),
         };
@@ -171,7 +172,9 @@ fn relocations(data: &[u8], header: &SectionHeader) -> Result<Span, BadObject> {
     let characteristics = header.characteristics.get();
     let mut count = u64::from(header.number_of_relocations.get());
     let mut at = u64::from(header.pointer_to_relocations.get());
-    if characteristics & scn::LNK_NRELOC_OVFL != 0 && count == 0xFFFF {
+    if characteristics & scn::LNK_NRELOC_OVFL != 0
+        && count == u64::from(turbonop_coff::raw::EXTENDED_RELOCATION_COUNT)
+    {
         // The first record's address is the count, itself included.
         let first: &[Relocation] =
             read_slice_at(data, at, 1).map_err(|_| BadObject::cannot_read(at + SIZE))?;
@@ -201,8 +204,8 @@ fn relocations(data: &[u8], header: &SectionHeader) -> Result<Span, BadObject> {
 fn read_symbols(
     data: &'static [u8],
     file: &ObjectFile<'static>,
-    sections: &mut [Section],
-) -> Result<(Vec<Symbol>, Leaders), BadObject> {
+    sections: &mut List<SectionId, Section>,
+) -> Result<(List<SymbolId, Symbol>, Leaders), BadObject> {
     let table = file
         .symbols()
         .map_err(|_| BadObject::symbol_table())?
@@ -210,7 +213,7 @@ fn read_symbols(
     // (Each written once, in order: an auxiliary record's in its place, as
     // it's passed.)
     let mut symbols = Vec::with_capacity(table.len());
-    let mut leaders = Leaders::new(sections.len());
+    let mut leaders = Leaders::new(sections);
     for symbol in table.iter() {
         let name = table.name(&symbol).ok_or_else(BadObject::symbol_table)?;
         if usize::try_from(symbol.section).is_ok_and(|n| n > sections.len()) {
@@ -220,9 +223,14 @@ fn read_symbols(
         if let Some(definition) = symbol.section_definition()
             && let Some(section) = section_index(symbol.section, sections.len())
         {
-            leaders.define(sections, section as usize, &definition)?;
+            leaders.define(sections, section, &definition)?;
         } else {
-            leaders.meet(symbol.index, name, symbol.storage_class, &kind);
+            leaders.meet(
+                SymbolId::new(symbol.index),
+                name,
+                symbol.storage_class,
+                &kind,
+            );
         }
         symbols.resize(symbol.index, AUX);
         symbols.push(Symbol {
@@ -235,15 +243,15 @@ fn read_symbols(
     }
     symbols.resize(table.len(), AUX);
     leaders.check(sections)?;
-    Ok((symbols, leaders))
+    Ok((symbols.into(), leaders))
 }
 
 /// The section (by index) that a symbol's section number `n` is of, among
 /// `sections`: `None` if it's no section's.
 #[inline]
-fn section_index(n: i32, sections: usize) -> Option<u32> {
-    let i = u32::try_from(n).ok()?.checked_sub(1)?;
-    (usize::try_from(i).ok()? < sections).then_some(i)
+fn section_index(n: i32, sections: usize) -> Option<SectionId> {
+    let i = usize::try_from(n).ok()?.checked_sub(1)?;
+    (i < sections).then(|| SectionId::new(i))
 }
 
 /// What `symbol`, of an object of `sections` sections, is.
@@ -267,7 +275,7 @@ fn symbol_kind(symbol: &CoffSymbol<'_>, sections: usize) -> Result<SymbolKind, B
             let u32_at =
                 |o: usize| u32::from_le_bytes([aux[o], aux[o + 1], aux[o + 2], aux[o + 3]]);
             SymbolKind::Weak {
-                default: u32_at(0),
+                default: SymbolId::from_raw(u32_at(0)),
                 search: u32_at(4),
             }
         }
@@ -299,10 +307,10 @@ fn symbol_kind(symbol: &CoffSymbol<'_>, sections: usize) -> Result<SymbolKind, B
 /// in the section is the COMDAT's leader.
 struct Leaders {
     /// [`Object::comdat_leaders`].
-    symbols: Vec<u32>,
+    symbols: List<SectionId, Option<SymbolId>>,
     /// The sections whose definition has been seen, and whose leader not
     /// yet.
-    awaited: Vec<bool>,
+    awaited: List<SectionId, bool>,
     /// [`Object::feat_00`].
     feat_00: Option<u32>,
     /// [`Object::comp_id`].
@@ -310,10 +318,10 @@ struct Leaders {
 }
 
 impl Leaders {
-    fn new(sections: usize) -> Leaders {
+    fn new(sections: &List<SectionId, Section>) -> Leaders {
         Leaders {
-            symbols: vec![u32::MAX; sections],
-            awaited: vec![false; sections],
+            symbols: sections.filled(None),
+            awaited: sections.filled(false),
             feat_00: None,
             comp_id: None,
         }
@@ -323,8 +331,8 @@ impl Leaders {
     #[inline]
     fn define(
         &mut self,
-        sections: &mut [Section],
-        i: usize,
+        sections: &mut List<SectionId, Section>,
+        i: SectionId,
         definition: &SectionDefinition,
     ) -> Result<(), BadObject> {
         sections[i].checksum = definition.checksum;
@@ -338,13 +346,12 @@ impl Leaders {
 
     /// Symbol `index`, which is no section's definition.
     #[inline]
-    fn meet(&mut self, index: usize, name: &[u8], class: StorageClass, kind: &SymbolKind) {
+    fn meet(&mut self, index: SymbolId, name: &[u8], class: StorageClass, kind: &SymbolKind) {
         match *kind {
             SymbolKind::Defined { section, .. } | SymbolKind::Local { section, .. } => {
-                let section = section as usize;
                 if self.awaited[section] {
                     self.awaited[section] = false;
-                    self.symbols[section] = u32::try_from(index).unwrap_or(u32::MAX);
+                    self.symbols[section] = Some(index);
                 }
             }
             SymbolKind::Absolute(value) if class != StorageClass::EXTERNAL => match name {
@@ -358,7 +365,7 @@ impl Leaders {
 
     /// Once all are passed: an error if a COMDAT section has no definition
     /// (so no selection), or no symbol after it (so no name).
-    fn check(&self, sections: &[Section]) -> Result<(), BadObject> {
+    fn check(&self, sections: &List<SectionId, Section>) -> Result<(), BadObject> {
         let nameless = sections
             .iter()
             .zip(&self.awaited)
@@ -381,13 +388,13 @@ impl Leaders {
 /// How the copies of COMDAT section `i` are chosen among, by its
 /// definition.
 #[inline]
-fn selection(i: usize, definition: &SectionDefinition) -> Result<Selection, BadObject> {
+fn selection(i: SectionId, definition: &SectionDefinition) -> Result<Selection, BadObject> {
     // (Associated with what it can't be.)
     let with_later = |what: &str| BadObject {
         code: Code::ASSOCIATED_WITH_LATER_SECTION,
         message: format!(
             "the object is damaged: COMDAT section 0x{:X} goes with a later one, {what} 0x{:X}",
-            i + 1,
+            i.raw() + 1,
             definition.number
         ),
     };
@@ -398,7 +405,7 @@ fn selection(i: usize, definition: &SectionDefinition) -> Result<Selection, BadO
         ComdatSelection::ASSOCIATIVE => {
             // (With an earlier section only, as link.exe takes them.)
             let parent = definition.number.checked_sub(1);
-            let parent = parent.filter(|&p| (p as usize) < i);
+            let parent = parent.map(SectionId::from_raw).filter(|&p| p < i);
             Selection::Associative(parent.ok_or_else(|| with_later("section"))?)
         }
         ComdatSelection(8) => return Err(with_later("symbol")),

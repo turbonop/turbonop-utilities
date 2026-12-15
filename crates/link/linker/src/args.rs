@@ -68,14 +68,18 @@ impl PartialEq<LinkOption> for OptionName {
 }
 
 /// Which of an option's name's letters were written as capitals: a bit for
-/// each, the first's the lowest (none for those past the 64th).
+/// each, the first's the lowest (none for those past the
+/// [`Capitals::LETTERS`]th).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capitals(u64);
 
 impl Capitals {
+    /// How many of a name's letters it has a bit for.
+    pub const LETTERS: usize = u64::BITS as usize;
+
     /// `name`'s, as written.
     pub fn of(name: &str) -> Capitals {
-        let bits = name.bytes().take(64).enumerate();
+        let bits = name.bytes().take(Capitals::LETTERS).enumerate();
         Capitals(bits.fold(0, |all, (i, b)| {
             all | (u64::from(b.is_ascii_uppercase()) << i)
         }))
@@ -86,7 +90,7 @@ impl Capitals {
         let letters = name.char_indices();
         letters
             .map(|(i, c)| {
-                if i < 64 && self.0 >> i & 1 == 1 {
+                if i < Capitals::LETTERS && self.0 >> i & 1 == 1 {
                     c.to_ascii_uppercase()
                 } else {
                     c
@@ -152,7 +156,8 @@ pub fn split_words(text: &str) -> Vec<String> {
 /// section's, as link.exe reads them).
 fn each_word(text: &str, nul_is_space: bool, mut f: impl FnMut(&str)) {
     // (Room for the longest word at once, as most texts are short.)
-    let mut word = String::with_capacity(text.len().min(1024));
+    const MOST_ROOM: usize = 1024;
+    let mut word = String::with_capacity(text.len().min(MOST_ROOM));
     // Whether a word has begun (so that `""` is an empty word).
     let mut started = false;
     let mut quoted = false;
@@ -206,6 +211,15 @@ fn each_word(text: &str, nul_is_space: bool, mut f: impl FnMut(&str)) {
     }
 }
 
+/// The byte-order mark of UTF-16, little-endian.
+const UTF16_LE_MARK: [u8; 2] = [0xFF, 0xFE];
+
+/// The byte-order mark of UTF-16, big-endian.
+const UTF16_BE_MARK: [u8; 2] = [0xFE, 0xFF];
+
+/// UTF-8's byte-order mark.
+const UTF8_MARK: [u8; 3] = [0xEF, 0xBB, 0xBF];
+
 /// The text of a response file: UTF-16 (little- or big-endian) or UTF-8
 /// by its byte-order mark; without one, UTF-8 (bytes that aren't are
 /// replaced, as an ANSI file's non-ASCII bytes would otherwise be lost).
@@ -214,18 +228,23 @@ pub fn decode_text(bytes: &[u8]) -> String {
         let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|&p| word(p)).collect();
         String::from_utf16_lossy(&units)
     }
-    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+    if let Some(rest) = bytes.strip_prefix(&UTF16_LE_MARK) {
         utf16(rest, u16::from_le_bytes)
-    } else if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+    } else if let Some(rest) = bytes.strip_prefix(&UTF16_BE_MARK) {
         utf16(rest, u16::from_be_bytes)
     } else {
-        let rest = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+        let rest = bytes.strip_prefix(&UTF8_MARK).unwrap_or(bytes);
         String::from_utf8_lossy(rest).into_owned()
     }
 }
 
 /// Response files can name response files, this deep.
 const MAX_DEPTH: usize = 32;
+
+/// The most response files one command line reads, each time one is named
+/// counted: files that each name the next many times would otherwise be read
+/// that many times over, at each level.
+const MOST_RESPONSE_FILES: usize = 4096;
 
 /// A command line that couldn't be read.
 #[derive(Debug)]
@@ -252,6 +271,7 @@ pub fn expand_response_files(
         words: impl IntoIterator<Item = String>,
         read: &dyn Fn(&str) -> std::io::Result<Vec<u8>>,
         depth: usize,
+        files_read: &mut usize,
         out: &mut Vec<String>,
     ) -> Result<(), ArgsError> {
         for word in words {
@@ -264,15 +284,29 @@ pub fn expand_response_files(
                     message: format!("response files nested too deeply at '@{path}'"),
                 });
             }
+            *files_read += 1;
+            if *files_read > MOST_RESPONSE_FILES {
+                return Err(ArgsError {
+                    message: format!(
+                        "more than {MOST_RESPONSE_FILES} response files read, the last '@{path}'"
+                    ),
+                });
+            }
             let bytes = read(path).map_err(|e| ArgsError {
                 message: format!("cannot open response file '{path}': {e}"),
             })?;
-            go(split_words(&decode_text(&bytes)), read, depth + 1, out)?;
+            go(
+                split_words(&decode_text(&bytes)),
+                read,
+                depth + 1,
+                files_read,
+                out,
+            )?;
         }
         Ok(())
     }
     let mut out = Vec::new();
-    go(words, read, 0, &mut out)?;
+    go(words, read, 0, &mut 0, &mut out)?;
     Ok(out)
 }
 

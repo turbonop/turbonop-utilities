@@ -101,7 +101,7 @@ turbonop-llvm-ir = { path = "crates/isa/llvm-ir" }
 turbonop-pe-image = { path = "crates/formats/pe-image" }
 turbonop-coff = { path = "crates/formats/coff" }
 turbonop-coff-object = { path = "crates/formats/coff-object" }
-turbonop-moduledef = { path = "crates/formats/moduledef" }
+turbonop-moduledef = { path = "crates/link/moduledef" }
 turbonop-c2 = { path = "crates/link/c2" }
 turbonop-fold = { path = "crates/link/fold" }
 turbonop-linker = { path = "crates/link/linker" }

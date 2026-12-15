@@ -1,6 +1,7 @@
 //! What the debug directory says of the sections' groups and the compilers.
 
 use super::Image;
+use crate::address::Rva;
 use crate::resolve::FileKind;
 use turbonop_coff::object_features;
 
@@ -38,7 +39,7 @@ pub fn vc_feature_counts(comp_id: Option<u32>, feat_00: Option<u32>) -> [u32; 5]
 impl<'a> Image<'a> {
     /// Every COFF group: its start, size (to the next group's start, or
     /// to its section's end), and name.
-    pub fn coff_groups(&self) -> Vec<(u32, u32, &[u8])> {
+    pub fn coff_groups(&self) -> Vec<(Rva, u32, &[u8])> {
         let mut groups = self.coff_groups_and_empty();
         // Only groups with contents (link.exe's list has no empty ones).
         groups.retain(|g| g.1 != 0);
@@ -47,13 +48,13 @@ impl<'a> Image<'a> {
 
     /// [`Image::coff_groups`], and those whose sections are all empty, where
     /// the contents before them end (link.exe's PDB has them).
-    pub(crate) fn coff_groups_and_empty(&self) -> Vec<(u32, u32, &[u8])> {
+    pub(crate) fn coff_groups_and_empty(&self) -> Vec<(Rva, u32, &[u8])> {
         let mut out = Vec::new();
         for s in &self.l.sections {
             if s.name == b".reloc" {
                 continue;
             }
-            let starts: Vec<Option<u32>> = s
+            let starts: Vec<Option<Rva>> = s
                 .groups
                 .iter()
                 .map(|(_, chunks)| {
@@ -77,16 +78,15 @@ impl<'a> Image<'a> {
                 let Some(start) = starts[i] else {
                     // (Where its first section's copy would have been, if
                     // it was there to be dropped.)
-                    let place = chunks.first().map_or_else(
-                        || contents_end.next_multiple_of(4),
-                        |&c| self.l.chunks[c as usize].rva,
-                    );
+                    let place = chunks
+                        .first()
+                        .map_or_else(|| contents_end.align_up(4), |&c| self.l.chunks[c].rva);
                     out.push((place.min(next), 0, name.as_slice()));
                     continue;
                 };
                 let start = start.min(next);
                 out.push((start, next - start, name.as_slice()));
-                let ends = chunks.iter().map(|&c| &self.l.chunks[c as usize]);
+                let ends = chunks.iter().map(|&c| &self.l.chunks[c]);
                 contents_end = ends.map(|c| c.rva + c.size).max().unwrap_or(next);
             }
         }

@@ -1,6 +1,7 @@
 //! The tags' definitions, by name: what keeps the definition of a tag that
 //! the image only refers to by a forward reference.
 
+use super::index::WinnerId;
 use super::records::kind_of;
 use super::{Source, Winner, winner_record};
 use turbonop_codeview::types::{leaf, prop};
@@ -17,16 +18,16 @@ pub(super) struct Definition {
     /// The key's hash.
     hash: u64,
     /// Its first definition (whose record has the key).
-    first: u32,
+    first: WinnerId,
     pub(super) walked: std::sync::atomic::AtomicBool,
     /// Its definitions after the first, in order (most keys have one: no
     /// list made for them).
-    more: Vec<u32>,
+    more: Vec<WinnerId>,
 }
 
 impl Definition {
     /// Its definitions, in order.
-    pub(super) fn list(&self) -> impl Iterator<Item = u32> + '_ {
+    pub(super) fn list(&self) -> impl Iterator<Item = WinnerId> + '_ {
         std::iter::once(self.first).chain(self.more.iter().copied())
     }
 }
@@ -64,13 +65,13 @@ pub(super) fn find_definitions(sources: &[&Source<'_>], ty: &[Winner]) -> Vec<De
     // (Each stretch's records by part, in order: each part then reads its
     // own alone, not every key.)
     const STRETCH: usize = 1 << 16;
-    let by_part: Vec<Vec<Vec<u32>>> =
+    let by_part: Vec<Vec<Vec<WinnerId>>> =
         turbonop_par::map_range(keys.len().div_ceil(STRETCH), 1, |c| {
             let mut parts = vec![Vec::new(); DEFINITION_SHARDS];
             let end = ((c + 1) * STRETCH).min(keys.len());
             for (g, k) in keys.iter().enumerate().take(end).skip(c * STRETCH) {
                 if let Some((_, _, h)) = *k {
-                    parts[definition_shard(h)].push(crate::n32(g));
+                    parts[definition_shard(h)].push(WinnerId::new(g));
                 }
             }
             parts
@@ -79,10 +80,10 @@ pub(super) fn find_definitions(sources: &[&Source<'_>], ty: &[Winner]) -> Vec<De
         let mut table = hashbrown::HashTable::<Definition>::new();
         table.reserve(by_part.iter().map(|p| p[part].len()).sum(), |d| d.hash);
         for &g in by_part.iter().flat_map(|p| &p[part]) {
-            if let Some((class, key, hash)) = keys[g as usize] {
+            if let Some((class, key, hash)) = keys[g.place()] {
                 let same = |d: &Definition| {
                     d.hash == hash
-                        && keys[d.first as usize].is_some_and(|(c, k, _)| (c, k) == (class, key))
+                        && keys[d.first.place()].is_some_and(|(c, k, _)| (c, k) == (class, key))
                 };
                 match table.entry(hash, same, |d| d.hash) {
                     hashbrown::hash_table::Entry::Occupied(mut e) => e.get_mut().more.push(g),
@@ -114,7 +115,7 @@ pub(super) fn definitions_of<'d>(
     let hash = key_hash(class, key);
     defs[definition_shard(hash)].table.find(hash, |d| {
         d.hash == hash
-            && tag_key(winner_record(sources, &ty[d.first as usize].place), false)
+            && tag_key(winner_record(sources, &ty[d.first.place()].place), false)
                 .is_some_and(|(c, k)| (c, k) == (class, key))
     })
 }

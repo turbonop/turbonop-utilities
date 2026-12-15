@@ -126,7 +126,7 @@ use crate::report::{Report, show};
 use crate::shard::Sharded;
 use crate::{Fold, Options, Pull};
 use index::Index;
-use member::{Body, Class, Coff, Kind, RENAMED, canonical, starts_with_ignore_case};
+use member::{Body, Class, Coff, Kind, RENAMED, canonical, included, starts_with_ignore_case};
 
 /// How [`member`] reads members for a check of `options`.
 fn reading<'s>(options: &Options<'s>) -> member::Reading<'s> {
@@ -645,11 +645,8 @@ fn check(o: &Library<'_>, r: &Library<'_>, options: &Options, pch_files: &[&[u8]
                         out.extend(
                             c.directives
                                 .iter()
-                                .filter(|d| {
-                                    starts_with_ignore_case(d, b"/include:")
-                                        || starts_with_ignore_case(d, b"-include:")
-                                })
-                                .map(|d| (&d[9..], ())),
+                                .filter_map(|d| included(d))
+                                .map(|name| (name, ())),
                         );
                     }
                     out.extend(oi[i].iter().map(|(n, _)| (&**n, ())));
@@ -1086,8 +1083,8 @@ fn check_member(
         names.at(w.name).r_weak.get_or_insert(w);
     }
     for d in &oc.directives {
-        if starts_with_ignore_case(d, b"/include:") || starts_with_ignore_case(d, b"-include:") {
-            names.at(&d[9..]).o_include = true;
+        if let Some(name) = included(d) {
+            names.at(name).o_include = true;
         }
     }
     // Definitions and weak externals.

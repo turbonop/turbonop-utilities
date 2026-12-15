@@ -51,13 +51,16 @@ pub enum Depth {
 /// The options of a check.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options<'a> {
+    /// What `--pull` promised.
     pub pull: Pull,
+    /// What `--fold` allowed.
     pub fold: Fold,
     /// `--locals=copy` or `merge`: units are compared with the static
     /// symbols they reach by content (see `coff::library::member`), and
     /// local units (static COMDATs) may be copied into any number of
     /// synthesized members.
     pub locals: bool,
+    /// How much the check proves.
     pub depth: Depth,
     /// The sections the user declared (`--sections`), as folding took
     /// them: what turbonop-lib has no rule for. A COFF member's sections

@@ -644,3 +644,24 @@ fn writing_in_parts() {
         assert_eq!(&whole[at..at + 60], layout.header(i));
     }
 }
+
+/// A second linker member whose member count puts its symbol count at the
+/// very end of the address space (where a 32-bit `usize` overflows) is
+/// unreadable, not a panic.
+#[test]
+fn second_member_count_at_the_end_of_the_address_space() {
+    // (4 + count × 4 is usize::MAX - 3 with a 32-bit usize.)
+    let count = u32::try_from((u32::MAX as usize - 3 - 4) / 4).unwrap();
+    let mut data = count.to_le_bytes().to_vec();
+    data.extend_from_slice(&[0; 8]);
+    assert_eq!(second_member_len(&data), None);
+    // A count that names more than the address space holds.
+    assert_eq!(second_member_len(&u32::MAX.to_le_bytes()), None);
+    // And a whole one, of one member and one symbol.
+    let mut whole = 1u32.to_le_bytes().to_vec();
+    whole.extend_from_slice(&8u32.to_le_bytes());
+    whole.extend_from_slice(&1u32.to_le_bytes());
+    whole.extend_from_slice(&1u16.to_le_bytes());
+    whole.extend_from_slice(b"f\0");
+    assert_eq!(second_member_len(&whole), Some(whole.len()));
+}

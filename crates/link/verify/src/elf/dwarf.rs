@@ -153,9 +153,57 @@ struct Cu<'p, 'd> {
     /// references name (dsymutil's, uniquing types across units), by their
     /// offsets.
     foreign: Option<&'p Foreign<'d>>,
+    /// How many identities are being computed, each for a reference of
+    /// the one before (see [`Cu::id`]).
+    nesting: usize,
 }
 
+/// The identity of a DIE whose identity is being computed: one that a
+/// reference of its own reaches again.
 const IN_PROGRESS: u128 = u128::MAX;
+
+/// The identity of a DIE reached through more references than
+/// [`MAX_NESTING`] (a crafted chain), and of one [`IN_PROGRESS`] reaches.
+const UNKNOWN: u128 = 1;
+
+/// How many references deep identities are computed: deeper than any
+/// compiler's chains of unnamed types, shallow enough for any thread's
+/// stack.
+const MAX_NESTING: usize = 256;
+
+/// The rows of `rows` (each with its sequence's number, by address) over
+/// the range of `length` bytes from `start`, as [`Cu::lines`] lists them:
+/// those in it, and the end of a sequence at either end only where the
+/// sequence has rows in it.
+fn range_rows(
+    rows: &[(turbonop_dwarf::Row, u64)],
+    start: u64,
+    length: u64,
+) -> impl Iterator<Item = &turbonop_dwarf::Row> {
+    // (Saturated: a crafted length can run past 2^64.)
+    let end = start.saturating_add(length);
+    let lo = rows.partition_point(|r| r.0.address < start);
+    // The sequences with rows in the range: an end of sequence at either
+    // end is another sequence's unless it is one of them.
+    let mut sequences: Vec<u64> = rows[lo..]
+        .iter()
+        .take_while(|r| r.0.address < end)
+        .filter(|r| !r.0.end_sequence)
+        .map(|r| r.1)
+        .collect();
+    sequences.sort_unstable();
+    sequences.dedup();
+    rows[lo..]
+        .iter()
+        .take_while(move |(r, _)| r.address <= end)
+        // (Nothing at the range's end: a sequence's end there says what
+        // the range's end says, and a section's code may be one sequence,
+        // or each function's its own.)
+        .filter(move |(r, sequence)| {
+            r.address != end && (!r.end_sequence || sequences.binary_search(sequence).is_ok())
+        })
+        .map(|(r, _)| r)
+}
 
 impl<'p, 'd> Cu<'p, 'd> {
     fn read(p: &'p dyn Addresses, s: Sections<'d>, offset: u64) -> Option<Self> {
@@ -257,6 +305,7 @@ impl<'p, 'd> Cu<'p, 'd> {
             comp_dir,
             ranges_base,
             foreign: None,
+            nesting: 0,
         })
     }
 
@@ -401,13 +450,19 @@ impl<'p, 'd> Cu<'p, 'd> {
     fn id(&mut self, i: usize) -> u128 {
         match self.ids[i] {
             0 => {}
-            IN_PROGRESS => return 1,
+            IN_PROGRESS => return UNKNOWN,
             v => return v,
+        }
+        // (Not kept: reached through fewer references, it is known.)
+        if self.nesting >= MAX_NESTING {
+            return UNKNOWN;
         }
         self.ids[i] = IN_PROGRESS;
         let mut h = H128::new();
+        self.nesting += 1;
         self.identity(i, &mut h);
-        let v = h.finish().max(2);
+        self.nesting -= 1;
+        let v = h.finish().max(UNKNOWN + 1);
         self.ids[i] = if v == IN_PROGRESS { 3 } else { v };
         self.ids[i]
     }
@@ -689,29 +744,32 @@ impl<'p, 'd> Cu<'p, 'd> {
         Some((entry, r))
     }
 
+    /// Whether attribute `name` may hold a DWARF expression, or a
+    /// location list (by its offset).
     fn location_like(name: u16) -> bool {
         matches!(
             name,
-            0x02 | 0x19
-                | 0x2a
-                | 0x2f
-                | 0x37
-                | 0x38
-                | 0x40
-                | 0x46
-                | 0x48
-                | 0x4a
-                | 0x4d
-                | 0x4e
-                | 0x4f
-                | 0x50
-                | 0x7e
-                | 0x83
-                | 0x85
-                | 0x86
-                | 0x2111
-                | 0x2112
-                | 0x2113
+            DW_AT_LOCATION
+                | DW_AT_STRING_LENGTH
+                | DW_AT_RETURN_ADDR
+                | DW_AT_UPPER_BOUND
+                | DW_AT_COUNT
+                | DW_AT_DATA_MEMBER_LOCATION
+                | DW_AT_FRAME_BASE
+                | DW_AT_SEGMENT
+                | DW_AT_STATIC_LINK
+                | DW_AT_USE_LOCATION
+                | DW_AT_VTABLE_ELEM_LOCATION
+                | DW_AT_ALLOCATED
+                | DW_AT_ASSOCIATED
+                | DW_AT_DATA_LOCATION
+                | DW_AT_CALL_VALUE
+                | DW_AT_CALL_TARGET
+                | DW_AT_CALL_DATA_LOCATION
+                | DW_AT_CALL_DATA_VALUE
+                | DW_AT_GNU_CALL_SITE_VALUE
+                | DW_AT_GNU_CALL_SITE_DATA_VALUE
+                | DW_AT_GNU_CALL_SITE_TARGET
         )
     }
 
@@ -781,10 +839,10 @@ impl<'p, 'd> Cu<'p, 'd> {
                 | DW_AT_RNGLISTS_BASE
                 | DW_AT_LOCLISTS_BASE
                 | DW_AT_GNU_ADDR_BASE
-                | 0x2134
+                | DW_AT_GNU_PUBNAMES
                 | DW_AT_MACROS
                 | DW_AT_MACRO_INFO
-                | 0x2119 => continue,
+                | DW_AT_GNU_MACROS => continue,
                 _ => {}
             }
             out.sep(" a");
@@ -912,30 +970,7 @@ impl<'p, 'd> Cu<'p, 'd> {
         for &(s, n) in ranges {
             out.sep(" range ");
             self.address(out, s);
-            let lo = rows.partition_point(|r| r.0.address < s);
-            // The sequences with rows in the range: an end of sequence at
-            // either end is another sequence's unless it is one of them.
-            let mut seqs: Vec<u64> = rows[lo..]
-                .iter()
-                .take_while(|r| r.0.address < s + n)
-                .filter(|r| !r.0.end_sequence)
-                .map(|r| r.1)
-                .collect();
-            seqs.sort_unstable();
-            seqs.dedup();
-            for (r, seq) in &rows[lo..] {
-                if r.address > s + n {
-                    break;
-                }
-                // (Nothing at the range's end: a sequence's end there says
-                // what the range's end says, and a section's code may be
-                // one sequence, or each function's its own.)
-                if r.address == s + n {
-                    continue;
-                }
-                if r.end_sequence && seqs.binary_search(seq).is_err() {
-                    continue;
-                }
+            for r in range_rows(rows, s, n) {
                 out.sep(" row +");
                 out.num(r.address - s);
                 out.text(self.file(r.file).as_bytes());
@@ -1721,3 +1756,7 @@ pub(crate) fn compare_with<'d>(
     }
     rep
 }
+
+#[cfg(test)]
+#[path = "dwarf_tests.rs"]
+mod tests;

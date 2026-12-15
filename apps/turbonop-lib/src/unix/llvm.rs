@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use turbonop_archive::unix::{Dialect, symbols};
+use turbonop_archive::{MAGIC, THIN_MAGIC};
 
 use super::args::{self, Command, Format, Operation, Parsed, Place};
 use super::listing;
@@ -29,7 +30,7 @@ fn exit(r: &mut Run<'_>, e: &args::Exit) -> i32 {
 
 /// Runs `llvm-ar` on `args`.
 pub fn ar(r: &mut Run<'_>, args: &[String]) -> i32 {
-    let quoting = match args::llvm_rsp_quoting(&r.prog, args) {
+    let quoting = match args::llvm_response_file_quoting(&r.prog, args) {
         Ok(q) => q,
         Err(e) => return exit(r, &e),
     };
@@ -69,7 +70,7 @@ pub fn ranlib(r: &mut Run<'_>, args: &[String]) -> i32 {
         Err(e) => return exit(r, &e),
     };
     for a in &archives {
-        let mut c = index_command(a, deterministic);
+        let mut c = Command::index(a, deterministic);
         if let Err(Stop(code)) = perform(r, &mut c) {
             return code;
         }
@@ -81,34 +82,6 @@ pub fn ranlib(r: &mut Run<'_>, args: &[String]) -> i32 {
         return 1;
     }
     0
-}
-
-/// `s` on `archive`.
-pub fn index_command(archive: &str, deterministic: bool) -> Command {
-    Command {
-        op: Operation::Index,
-        s: true,
-        index: Some(true),
-        deterministic: Some(deterministic),
-        place: None,
-        relpos: None,
-        count: None,
-        create: false,
-        truncate: false,
-        original_dates: false,
-        offsets: false,
-        full_path: false,
-        thin: false,
-        update: false,
-        verbose: false,
-        add_library: false,
-        libdeps: None,
-        archive: archive.to_string(),
-        members: Vec::new(),
-        output: None,
-        target: None,
-        format: Format::Default,
-    }
 }
 
 /// `normalizePath`.
@@ -404,6 +377,7 @@ fn extract(r: &mut Run<'_>, c: &Command, a: &Archive, m: &Member) -> Result<(), 
         })?;
         super::gnu::set_mtime(&path, i64::try_from(t).unwrap_or(i64::MAX));
     }
+    #[cfg(not(unix))]
     let _ = mode;
     Ok(())
 }
@@ -501,6 +475,11 @@ fn child_item(
     })
 }
 
+/// How deep archives are flattened into archives: a thin archive that is
+/// its own member (or another's that is its member, ...) would otherwise be
+/// flattened forever.
+const MAX_NESTING: usize = 64;
+
 /// `addChildMember`: an archive's member kept, or (flattening) a member
 /// that is itself an archive's members.
 fn add_child(
@@ -512,15 +491,35 @@ fn add_child(
     m: &Member,
     flatten: bool,
 ) -> Result<(), Stop> {
+    add_nested_child(r, c, out, lib, a, m, flatten, 0)
+}
+
+/// [`add_child`] for a member of an archive flattened `depth` archives
+/// deep.
+#[allow(clippy::too_many_arguments)]
+fn add_nested_child(
+    r: &mut Run<'_>,
+    c: &Command,
+    out: &mut Vec<Item>,
+    lib: &str,
+    a: &Archive,
+    m: &Member,
+    flatten: bool,
+    depth: usize,
+) -> Result<(), Stop> {
     let item = child_item(r, c, lib, a, m, flatten)?;
-    if flatten && item.data().starts_with(b"!<arch>\n")
-        || flatten && item.data().starts_with(b"!<thin>\n")
-    {
+    if flatten && item.data().starts_with(MAGIC) || flatten && item.data().starts_with(THIN_MAGIC) {
         let full = full_name(lib, &m.name);
+        if depth >= MAX_NESTING {
+            return Err(r.fail(
+                &format!("{full}: archives nested more than {MAX_NESTING} deep"),
+                1,
+            ));
+        }
         let inner = library(r, &full)?;
         if !c.thin || inner.thin {
             for x in &inner.members {
-                add_child(r, c, out, &full, &inner, x, c.thin)?;
+                add_nested_child(r, c, out, &full, &inner, x, c.thin, depth + 1)?;
             }
             return Ok(());
         }
@@ -539,7 +538,7 @@ fn add_file(
 ) -> Result<(), Stop> {
     let item = file_member(r, c, file)?;
     let d = item.data();
-    if flatten && (d.starts_with(b"!<arch>\n") || d.starts_with(b"!<thin>\n")) {
+    if flatten && (d.starts_with(MAGIC) || d.starts_with(THIN_MAGIC)) {
         let lib = library(r, file)?;
         if !c.thin || lib.thin {
             for m in &lib.members {
@@ -623,7 +622,7 @@ fn new_members(r: &mut Run<'_>, c: &Command, old: Option<&Archive>) -> Result<Ve
                                 let meta = std::fs::metadata(r.env.path(file)).map_err(|e| {
                                     r.fail(&format!("{file}: {}", run::io_text(&e)), 1)
                                 })?;
-                                let file_time = run::Stat::of(&meta).mtime;
+                                let file_time = run::FileMetadata::of(&meta).mtime;
                                 let member_time = number(&m.date, 10).ok_or_else(|| {
                                     r.fail(
                                         &field_error("LastModified", "decimal", &m.date, m.header),

@@ -27,6 +27,10 @@ pub mod macho;
 mod options;
 pub mod sections;
 
+/// What reading or rewriting a member's sections or debug information
+/// gives: the value, or why it can't be done.
+pub(crate) type Result<T, E = &'static str> = core::result::Result<T, E>;
+
 pub use engine::{Coff, Elf, Engine, MachO, fold};
 pub use options::{Fold, Input, Locals, MIN_SAVING, Options, PchFile, Pick, Pull};
 pub use sections::{SectionDeclaration, SectionKind, Sections};

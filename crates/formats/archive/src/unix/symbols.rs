@@ -284,7 +284,7 @@ pub fn format_of(data: &[u8]) -> Format {
     let machine = data
         .get(..2)
         .map(|b| Machine(u16::from_le_bytes([b[0], b[1]])));
-    let bigobj = data.get(..4) == Some(&[0, 0, 0xFF, 0xFF]);
+    let bigobj = data.starts_with(&turbonop_coff::ANONYMOUS_SIGNATURE);
     if (bigobj || machine.is_some_and(|m| COFF_MACHINES.contains(&m)))
         && turbonop_coff_object::ObjectFile::parse(data).is_ok()
     {

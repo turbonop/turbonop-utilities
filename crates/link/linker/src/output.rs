@@ -89,6 +89,83 @@ fn write_beginning_last(mut file: &std::fs::File, bytes: &[u8]) -> io::Result<()
     file.write_all(beginning)
 }
 
+/// A file written before the end of its link, all but its beginning (made
+/// only at the end: a map's header, which has the image's time stamp), to
+/// its temporary. Put in its place, its beginning written, by
+/// [`HeldFile::finish`]; given up (its temporary removed) if dropped
+/// unfinished, so that a link that fails leaves the last one as it was.
+pub struct HeldFile {
+    temp: std::path::PathBuf,
+    file: Option<std::fs::File>,
+    /// How long its beginning is.
+    beginning: usize,
+    /// Whether it is in its place (its temporary gone).
+    placed: bool,
+}
+
+impl HeldFile {
+    /// `parts`, one after the other, written to `path`'s temporary after
+    /// room for a beginning of `beginning` bytes.
+    pub fn write(path: &Path, beginning: usize, parts: &[Vec<u8>]) -> io::Result<HeldFile> {
+        use std::io::{Seek, SeekFrom, Write};
+        let temp = temporary(path);
+        let file = std::fs::File::options()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        let held = HeldFile {
+            temp,
+            file: Some(file),
+            beginning,
+            placed: false,
+        };
+        if let Some(mut file) = held.file.as_ref() {
+            let len: usize = parts.iter().map(Vec::len).sum();
+            file.set_len((beginning + len) as u64)?;
+            file.seek(SeekFrom::Start(beginning as u64))?;
+            for part in parts {
+                file.write_all(part)?;
+            }
+        }
+        Ok(held)
+    }
+
+    /// The file put in `path`, `beginning` written first. Whether it could
+    /// be: not if `beginning` isn't as long as the room left for it, or
+    /// what is at `path` is read-only or no file (or the file system says
+    /// no). What it couldn't be is to be written as [`write_whole`] does.
+    pub fn finish(mut self, path: &Path, beginning: &[u8]) -> bool {
+        use std::io::{Seek, SeekFrom, Write};
+        // (Not over what isn't a file, or is read-only: as [`write_whole`]
+        // refuses that, where a rename might replace it.)
+        let replaceable = match std::fs::symlink_metadata(path) {
+            Ok(m) => m.is_file() && !m.permissions().readonly(),
+            Err(e) => e.kind() == io::ErrorKind::NotFound,
+        };
+        let Some(mut file) = self.file.take() else {
+            return false;
+        };
+        if beginning.len() != self.beginning || !replaceable {
+            return false;
+        }
+        let written = file
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| file.write_all(beginning));
+        drop(file);
+        self.placed = written.is_ok() && std::fs::rename(&self.temp, path).is_ok();
+        self.placed
+    }
+}
+
+impl Drop for HeldFile {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        if !self.placed {
+            let _ = std::fs::remove_file(&self.temp);
+        }
+    }
+}
+
 /// Why the image at `path` couldn't be replaced, if it couldn't: on Windows,
 /// a program that is running, say. (Elsewhere a file that is in use can be.)
 pub fn cannot_replace(path: &Path) -> Option<io::Error> {
@@ -326,10 +403,7 @@ impl PartWriter {
     ) -> io::Result<()> {
         let count = which.map_or(self.len.div_ceil(self.part), <[usize]>::len);
         let next = std::sync::atomic::AtomicUsize::new(0);
-        let workers = std::thread::available_parallelism()
-            .map_or(8, std::num::NonZero::get)
-            .min(MOST_WRITERS)
-            .min(count);
+        let workers = turbonop_par::threads().min(MOST_WRITERS).min(count);
         let failed: std::sync::Mutex<Option<io::Error>> = std::sync::Mutex::new(None);
         turbonop_par::on_threads(workers, &|| {
             if let Err(e) = self.work(which, &next, count, fill) {
@@ -391,10 +465,7 @@ impl PartWriter {
         use std::os::windows::fs::FileExt;
         let count = self.len.div_ceil(self.part);
         let next = std::sync::atomic::AtomicUsize::new(0);
-        let workers = std::thread::available_parallelism()
-            .map_or(8, std::num::NonZero::get)
-            .min(MOST_WRITERS)
-            .min(count);
+        let workers = turbonop_par::threads().min(MOST_WRITERS).min(count);
         let failed: std::sync::Mutex<Option<io::Error>> = std::sync::Mutex::new(None);
         let work = || -> io::Result<()> {
             let handle = Self::open(&self.temp, false)?;
@@ -904,6 +975,56 @@ mod whole_tests {
         assert!(write_whole(&p, b"new").is_err());
         assert_eq!(std::fs::read(&p).unwrap(), b"old");
         assert_eq!(names(&dir), ["a.lib"]);
+        std::fs::set_permissions(&p, was).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A held file is its beginning and its parts once finished, over what
+    /// was there; nothing is left beside it.
+    #[test]
+    fn a_held_file_is_put_in_its_place() {
+        let dir = directory("held-file");
+        let p = dir.join("a.map");
+        std::fs::write(&p, b"the last link's map, longer than the new one").unwrap();
+        let parts = vec![b"one\r\n".to_vec(), Vec::new(), b"two\r\n".to_vec()];
+        let held = HeldFile::write(&p, 4, &parts).unwrap();
+        assert!(held.finish(&p, b"head"));
+        assert_eq!(std::fs::read(&p).unwrap(), b"headone\r\ntwo\r\n");
+        assert_eq!(names(&dir), ["a.map"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A held file given up, or whose beginning isn't as long as its room,
+    /// leaves what was there as it was, and nothing beside it.
+    #[test]
+    fn a_held_file_given_up_leaves_the_last() {
+        let dir = directory("held-file-given-up");
+        let p = dir.join("a.map");
+        std::fs::write(&p, b"old").unwrap();
+        drop(HeldFile::write(&p, 4, &[b"new".to_vec()]).unwrap());
+        assert_eq!(std::fs::read(&p).unwrap(), b"old");
+        assert_eq!(names(&dir), ["a.map"]);
+        let held = HeldFile::write(&p, 4, &[b"new".to_vec()]).unwrap();
+        assert!(!held.finish(&p, b"longer"));
+        assert_eq!(std::fs::read(&p).unwrap(), b"old");
+        assert_eq!(names(&dir), ["a.map"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A held file isn't put over a read-only file (which stays).
+    #[test]
+    fn a_held_file_leaves_a_read_only_file() {
+        let dir = directory("held-file-read-only");
+        let p = dir.join("a.map");
+        std::fs::write(&p, b"old").unwrap();
+        let was = std::fs::metadata(&p).unwrap().permissions();
+        let mut read_only = was.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&p, read_only).unwrap();
+        let held = HeldFile::write(&p, 4, &[b"new".to_vec()]).unwrap();
+        assert!(!held.finish(&p, b"head"));
+        assert_eq!(std::fs::read(&p).unwrap(), b"old");
+        assert_eq!(names(&dir), ["a.map"]);
         std::fs::set_permissions(&p, was).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }

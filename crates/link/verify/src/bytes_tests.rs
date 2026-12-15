@@ -871,6 +871,58 @@ fn unaligned_rvas_in_data_are_inferred() {
     assert!(rep.failed("functions or data whose bytes differ"));
 }
 
+/// An image at an address of the caller's choosing, all of it code, with
+/// no labels.
+struct Edge {
+    base: u64,
+}
+
+impl Names for Edge {
+    fn name(&self, _rva: u32) -> Option<(&[u8], u32)> {
+        None
+    }
+
+    fn in_code(&self, _rva: u32) -> bool {
+        true
+    }
+
+    fn image_base(&self) -> u64 {
+        self.base
+    }
+
+    fn relocations_in(&self, _rva: u32, _len: u32) -> &[(u32, u8)] {
+        &[]
+    }
+}
+
+#[test]
+fn code_at_the_top_of_the_address_space_is_compared_without_overflow() {
+    // An image base from a header: the code's addresses pass 2^64.
+    let edge = Edge { base: u64::MAX };
+    // call +0; ret (x64), and bl +0 (ARM64).
+    let x64 = [0xE8, 0, 0, 0, 0, 0xC3];
+    let arm64 = 0x9400_0000u32.to_le_bytes();
+    for (isa, code) in [(Isa::X64, &x64[..]), (Isa::Arm64, &arm64[..])] {
+        let (rep, _) = run(&edge, 0x1000, code, &edge, 0x1000, code, isa);
+        assert!(rep.passed(), "{isa:?}: {}", rep.text());
+    }
+}
+
+#[test]
+fn a_region_running_past_4_gb_is_compared_without_overflow() {
+    // A contribution whose RVA and size (from a PDB) run past 2^32.
+    let edge = Edge { base: BASE };
+    // call +0; ret (x64); bl +0, twice (ARM64).
+    let rva = u32::MAX - 3;
+    let x64 = [0xE8, 0, 0, 0, 0, 0xC3];
+    let mut arm64 = 0x9400_0000u32.to_le_bytes().to_vec();
+    arm64.extend(0x9400_0000u32.to_le_bytes());
+    for (isa, code) in [(Isa::X64, &x64[..]), (Isa::Arm64, &arm64[..])] {
+        let (rep, _) = run(&edge, rva, code, &edge, rva, code, isa);
+        assert!(rep.passed(), "{isa:?}: {}", rep.text());
+    }
+}
+
 /// A 32-bit image: `inner`'s, its base `X86_BASE`.
 struct Fake32(Fake);
 

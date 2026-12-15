@@ -5,6 +5,7 @@
 use super::{Outcome, Stage, Stopped};
 use crate::config::{PAGE, SectionAlign};
 use crate::diagnostic::{Code, Diagnostic};
+use crate::index::FileId;
 use crate::layout::{self, ChunkKind, Layout};
 use crate::merge;
 use crate::object::scn;
@@ -160,12 +161,9 @@ pub(super) fn after_layout(
         && layout.sections.iter().any(|s| {
             s.name == b".rdata"
                 && s.characteristics & (scn::MEM_WRITE | scn::MEM_EXECUTE) != 0
-                && s.chunks.iter().any(|&c| {
-                    matches!(
-                        layout.chunks[c as usize].kind,
-                        ChunkKind::ImportAddresses(_)
-                    )
-                })
+                && s.chunks
+                    .iter()
+                    .any(|&c| matches!(layout.chunks[c].kind, ChunkKind::ImportAddresses(_)))
         })
     {
         out.diagnostics.push(Diagnostic::warning(
@@ -215,13 +213,13 @@ pub(super) fn after_layout(
 /// order of its contributions (its groups by name), as link.exe's.
 fn crt_section(resolved: &Resolved, layout: &Layout, out: &mut Outcome) {
     if let Some(crt) = layout.sections.iter().find(|s| s.name == b".CRT") {
-        let mut said: Vec<u32> = Vec::new();
+        let mut said: Vec<FileId> = Vec::new();
         for &c in &crt.chunks {
-            if let ChunkKind::Input(f, _) = layout.chunks[c as usize].kind
+            if let ChunkKind::Input(f, _) = layout.chunks[c].kind
                 && !said.contains(&f)
             {
                 said.push(f);
-                out.diagnostics.push(Diagnostic::warning(Code::CRT_SECTION_STAYS, "has a .CRT section that stays in the image: its static constructors or destructors may never run").about(&resolved.files[f as usize].name));
+                out.diagnostics.push(Diagnostic::warning(Code::CRT_SECTION_STAYS, "has a .CRT section that stays in the image: its static constructors or destructors may never run").about(&resolved.files[f].name));
             }
         }
     }
@@ -234,7 +232,7 @@ fn lacks_load_config(resolved: &Resolved) -> bool {
     let has_load_config = resolved
         .names
         .get(&resolved.config.symbol(b"_load_config_used")[..])
-        .is_some_and(|g| resolved.globals[g as usize].def != resolve::Def::Undefined);
+        .is_some_and(|g| resolved.globals[g].def != resolve::Def::Undefined);
     !has_load_config && resolved.config.is_for_windows()
 }
 
@@ -324,7 +322,7 @@ fn section_attributes(
 /// What is said of `file`'s load configuration when the image has
 /// exception handlers and it doesn't refer to their table: LNK4239, or with
 /// `/SAFESEH` LNK1280, as then no image is made.
-fn no_handlers_diagnostic(resolved: &Resolved, file: u32) -> Diagnostic {
+fn no_handlers_diagnostic(resolved: &Resolved, file: FileId) -> Diagnostic {
     let what = "its _load_config_used doesn't refer to __safe_se_handler_table and __safe_se_handler_count";
     let e = if resolved.config.safe_seh == Some(true) {
         Diagnostic::error(
@@ -337,7 +335,7 @@ fn no_handlers_diagnostic(resolved: &Resolved, file: u32) -> Diagnostic {
             format!("{what}, so the image has no list of safe exception handlers"),
         )
     };
-    e.about(&resolved.files[file as usize].name)
+    e.about(&resolved.files[file].name)
 }
 
 /// What `/GUARD:EHCONT` says of the objects not compiled for it: LNK4291 of
@@ -345,8 +343,8 @@ fn no_handlers_diagnostic(resolved: &Resolved, file: u32) -> Diagnostic {
 /// of each it can't, for which no image is made (LNK1386), or with
 /// `/FORCE:GUARDEHCONT` one whose table lacks them (LNK4088).
 fn continuation_diagnostics(resolved: &Resolved, tables: &crate::guard::Tables) -> Vec<Diagnostic> {
-    let of = |f: &u32, mut e: Diagnostic| {
-        e.source = Some(resolved.files[*f as usize].name.clone());
+    let of = |f: &FileId, mut e: Diagnostic| {
+        e.source = Some(resolved.files[*f].name.clone());
         e
     };
     let mut out: Vec<Diagnostic> = tables

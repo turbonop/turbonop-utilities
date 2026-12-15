@@ -1,6 +1,6 @@
 //! The symbols of Control Flow Guard's tables, which the linker defines.
 
-use super::file::FileKind;
+use super::file::{FileKind, Files};
 
 /// What the `__guard_*` symbols link.exe defines are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +35,7 @@ impl GuardSymbol {
 /// Whether the image is "instrumented": an object was compiled with
 /// `/guard:cf`, or the image has exports (link.exe's own object of them,
 /// the `.exp`, says it was).
-pub fn instrumented(config: &crate::config::Config, files: &[crate::resolve::File]) -> bool {
+pub fn instrumented(config: &crate::config::Config, files: &Files) -> bool {
     !config.exports.is_empty()
         || config.def.is_some()
         || files

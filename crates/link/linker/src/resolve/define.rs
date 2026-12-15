@@ -3,16 +3,19 @@
 use super::Linker;
 use super::code_generation::LTCG_FILE;
 use super::file::{File, FileKind, parents_kept};
-use super::global::{COMMAND_LINE, Def};
+use super::global::Def;
+use super::global::Referrer;
 use super::names::shown_symbol;
 use crate::diagnostic::{Code, Diagnostic, shown_name};
+use crate::index::{FileId, GlobalId, List, Place, SectionId, SymbolId};
 use crate::object::{Choice, ComdatCopy, Object, Selection, SymbolKind};
+use turbonop_coff::weak_search;
 
 impl Linker {
     /// Defines global `g` as an import: over a common and an alias, as
     /// link.exe does; a duplicate where something else defines it.
-    pub fn define_import(&mut self, g: u32, def: Def, file: &str) {
-        let global = &mut self.globals[g as usize];
+    pub fn define_import(&mut self, g: GlobalId, def: Def, file: &str) {
+        let global = &mut self.globals[g];
         match global.def {
             Def::Undefined
             | Def::Dropped
@@ -28,29 +31,31 @@ impl Linker {
     // added, not yet one of `self`'s files.)
     pub fn define(
         &mut self,
-        g: u32,
-        place: u32,
+        g: GlobalId,
+        place: FileId,
         object: &Object,
-        i: usize,
-        kept: &mut [bool],
+        i: SymbolId,
+        kept: &mut List<SectionId, bool>,
         file_name: &str,
     ) {
         let s = &object.symbols[i];
-        let global = &mut self.globals[g as usize];
+        let global = &mut self.globals[g];
         // (No file, or only the command line.)
-        if global.referenced_by >= COMMAND_LINE {
-            global.referenced_by = place;
+        if global.referenced_by.of_file().is_none() {
+            global.referenced_by = Referrer::file(place);
         }
         global.alias_only = false;
         match s.kind {
             SymbolKind::Undefined => {}
             SymbolKind::Weak { default, search } => {
                 // The first weak external of the name, but a regular one
-                // over an anti-dependency (`IMAGE_WEAK_EXTERN_ANTI_DEPENDENCY`,
-                // 4), as link.exe takes them.
+                // over an anti-dependency, as link.exe takes them.
                 let replaces = match global.weak {
                     None => true,
-                    Some((_, _, old)) => old == 4 && search != 4,
+                    Some((_, _, old)) => {
+                        old == weak_search::ANTI_DEPENDENCY
+                            && search != weak_search::ANTI_DEPENDENCY
+                    }
                 };
                 if replaces {
                     global.weak = Some((place, default, search));
@@ -79,14 +84,14 @@ impl Linker {
                 _ => self.duplicate(g, file_name),
             },
             SymbolKind::Defined { section, value } => {
-                let comdat = object.sections[section as usize].comdat;
-                let leader = object.comdat_leaders[section as usize] == crate::n32(i);
+                let comdat = object.sections[section].comdat;
+                let leader = object.comdat_leaders[section] == Some(i);
                 let follows_leader = comdat.is_some() && !leader;
                 // (A section associated with one dropped is dropped too. Its
                 // symbols, and the others of a COMDAT dropped, are still
                 // definitions, as link.exe takes them: the image's base.)
                 if follows_leader && !parents_kept(object, kept, section) {
-                    kept[section as usize] = false;
+                    kept[section] = false;
                 }
                 let new = Def::Section {
                     file: place,
@@ -117,7 +122,7 @@ impl Linker {
                                 Some((defined_selection, defined_checksum, other_size)),
                             ) => {
                                 let crate::object::Section { checksum, size, .. } =
-                                    object.sections[section as usize];
+                                    object.sections[section];
                                 // The code generated for /GL objects replaces
                                 // a native object's copy of its COMDATs,
                                 // unless that copy is a "largest" one at
@@ -129,15 +134,12 @@ impl Linker {
                                 // exception vtable, larger in llvm-min-tblgen
                                 // and the same size in a C++ program's).
                                 let generated = file_name == LTCG_FILE
-                                    && self
-                                        .files
-                                        .get(file as usize)
-                                        .is_some_and(|f| f.name != LTCG_FILE);
+                                    && self.files.get(file).is_some_and(|f| f.name != LTCG_FILE);
                                 if generated && follows_leader {
                                     // (With its section, as that was chosen.)
-                                    if kept[section as usize] {
-                                        self.globals[g as usize].def = new;
-                                        self.globals[g as usize].follows_leader = true;
+                                    if kept[section] {
+                                        self.globals[g].def = new;
+                                        self.globals[g].follows_leader = true;
                                     }
                                     return;
                                 }
@@ -145,8 +147,8 @@ impl Linker {
                                     && !(selection == Selection::Largest && other_size >= size)
                                 {
                                     self.discard(file, other);
-                                    self.globals[g as usize].def = new;
-                                    self.globals[g as usize].follows_leader = false;
+                                    self.globals[g].def = new;
+                                    self.globals[g].follows_leader = false;
                                     return;
                                 }
                                 if defined_follows {
@@ -169,21 +171,21 @@ impl Linker {
                                     checksum,
                                     size,
                                 }) {
-                                    Choice::First => kept[section as usize] = false,
+                                    Choice::First => kept[section] = false,
                                     Choice::Later => {
                                         self.discard(file, other);
-                                        self.globals[g as usize].def = new;
+                                        self.globals[g].def = new;
                                     }
                                     Choice::Duplicate => {
                                         self.duplicate(g, file_name);
-                                        kept[section as usize] = false;
+                                        kept[section] = false;
                                     }
                                     Choice::Invalid => self.errors.push(
                                         Diagnostic::error(
                                             Code::UNKNOWN_SELECTION,
                                             format!(
                                                 "unknown kind of COMDAT: section {:#x}",
-                                                section + 1
+                                                section.raw() + 1
                                             ),
                                         )
                                         .about(file_name),
@@ -200,46 +202,49 @@ impl Linker {
         }
     }
 
-    fn section_of(&self, file: u32, section: u32) -> Option<&crate::object::Section> {
-        match &self.files.get(file as usize)?.kind {
-            FileKind::Object { object, .. } => object.sections.get(section as usize),
+    /// Section `section` of file `file`, if it is an object's.
+    fn section_of(&self, file: FileId, section: SectionId) -> Option<&crate::object::Section> {
+        match &self.files.get(file)?.kind {
+            FileKind::Object { object, .. } => object.sections.get(section),
             FileKind::Import { .. } => None,
         }
     }
 
     /// Drops section `section` of file `file`, and the sections associated
     /// with it: another copy of it is kept.
-    fn discard(&mut self, file: u32, section: u32) {
+    fn discard(&mut self, file: FileId, section: SectionId) {
         let Some(File {
             kind: FileKind::Object { object, kept, .. },
             ..
-        }) = self.files.get_mut(file as usize)
+        }) = self.files.get_mut(file)
         else {
             return;
         };
         // (Each associated section comes after its parent: LNK1243.)
-        kept[section as usize] = false;
-        for (s, other) in object.sections.iter().enumerate().skip(section as usize) {
+        kept[section] = false;
+        for (s, other) in object.sections.enumerate().skip(section.index()) {
             if let Some(Selection::Associative(parent)) = other.comdat
                 && parent >= section
-                && !kept[parent as usize]
+                && !kept[parent]
             {
                 kept[s] = false;
             }
         }
     }
 
-    fn duplicate(&mut self, g: u32, file: &str) {
+    /// LNK2005 for global `g`, defined again by `file` (LNK4006 with
+    /// `/FORCE:MULTIPLE`).
+    fn duplicate(&mut self, g: GlobalId, file: &str) {
         // (link.exe has stopped at a fatal error.)
         if self.errors.last().is_some_and(Diagnostic::is_fatal) {
             return;
         }
-        let name = shown_symbol(&String::from_utf8_lossy(self.globals[g as usize].name));
-        let first = match self.globals[g as usize].def {
+        let name = shown_symbol(&String::from_utf8_lossy(self.globals[g].name));
+        let first = match self.globals[g].def {
             Def::Section { file, .. }
             | Def::Common { file, .. }
             | Def::ImportAddress(file)
-            | Def::ImportThunk(file) => self.files.get(file as usize).map(|f| shown_name(&f.name)),
+            | Def::ImportThunk(file) => self.files.get(file).map(|f| shown_name(&f.name)),
             _ => None,
         };
         let message = match first {

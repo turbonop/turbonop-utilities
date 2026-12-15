@@ -13,7 +13,8 @@ use std::path::Path;
 use turbonop_codeview::lines::subsection;
 use turbonop_codeview::symbols::{LANGUAGE_LINK, kind as symbol_kind};
 use turbonop_pdb_write::StringTable;
-use turbonop_pdb_write::dbi::{Contrib, ModuleInfo};
+use turbonop_pdb_write::dbi::{Contrib, ModuleId, ModuleInfo};
+use turbonop_pdb_write::merge::MergedIndex;
 use turbonop_pdb_write::module::ModuleStream;
 
 /// The linker's `S_COMPILE3`, for the CodeView CPU `cpu` (CV_CFL_*).
@@ -70,7 +71,7 @@ pub fn export_object_module(
             info.files.push(def.as_bytes());
             stream.add_subsection(
                 subsection::DEBUG_S_FILECHKSMS,
-                &crate::exp::checksum(at, hash),
+                &turbonop_moduledef::exp::file_checksum(at, hash),
             );
         }
     }
@@ -151,7 +152,7 @@ pub fn thunk_symbols(
     (segment, offset): (u16, u32),
     size: u16,
     name: &[u8],
-    module: u16,
+    module: ModuleId,
 ) {
     let mut b = Vec::new();
     for _ in 0..3 {
@@ -165,11 +166,16 @@ pub fn thunk_symbols(
     b.push(0);
     s.add_symbols(
         &record(symbol_kind::S_THUNK32, &b),
-        &|t, _| t,
+        &|t, _| MergedIndex::same(t),
         &|t| t,
         module,
     );
-    s.add_symbols(&record(symbol_kind::S_END, &[]), &|t, _| t, &|t| t, module);
+    s.add_symbols(
+        &record(symbol_kind::S_END, &[]),
+        &|t, _| MergedIndex::same(t),
+        &|t| t,
+        module,
+    );
 }
 
 /// A whole symbol record of `kind` and `body` (as a subsection holds it),
@@ -269,7 +275,7 @@ pub fn section_headers(l: &Layout) -> (Vec<u8>, Vec<(u32, u32)>) {
         name[..k].copy_from_slice(&s.name[..k]);
         headers.extend_from_slice(&name);
         let header_size = l.header_virtual_size(i);
-        for v in [header_size, s.rva, s.raw_size, s.file_offset, 0, 0] {
+        for v in [header_size, s.rva.raw(), s.raw_size, s.file_offset, 0, 0] {
             headers.extend_from_slice(&v.to_le_bytes());
         }
         headers.extend_from_slice(&[0; 4]);
@@ -292,7 +298,7 @@ pub const DELAY_NAME_CHARACTERISTICS: u32 = scn::READ_ONLY_DATA | scn::LNK_COMDA
 /// `characteristics` with the alignment a piece was placed at: a guarded
 /// function's is raised to 16.
 pub fn aligned(characteristics: u32, align: u32) -> u32 {
-    characteristics & !scn::ALIGN_MASK | (align.max(1).trailing_zeros() + 1) << 20
+    characteristics & !scn::ALIGN_MASK | scn::aligned(align.max(1))
 }
 
 /// `/PDBINJECT:MAPFILE`'s stream, as link.exe 14.52 writes it: a 32-byte

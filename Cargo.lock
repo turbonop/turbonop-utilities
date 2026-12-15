@@ -1054,6 +1054,7 @@ version = "0.0.7"
 dependencies = [
  "memchr",
  "turbonop-archive",
+ "turbonop-codeview",
  "turbonop-coff",
  "turbonop-core",
  "turbonop-global-alloc",
@@ -1245,6 +1246,7 @@ dependencies = [
  "memchr",
  "serde",
  "turbonop-archive",
+ "turbonop-bitcode",
  "turbonop-codeview",
  "turbonop-coff",
  "turbonop-coff-object",
@@ -1258,6 +1260,7 @@ dependencies = [
  "turbonop-macho-object",
  "turbonop-object",
  "turbonop-par",
+ "turbonop-wasm",
 ]
 
 [[package]]
@@ -1442,6 +1445,7 @@ dependencies = [
  "serde",
  "serde_json",
  "turbonop-archive",
+ "turbonop-bitcode",
  "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-core",
@@ -1485,6 +1489,7 @@ dependencies = [
  "ruzstd",
  "sha2",
  "turbonop-archive",
+ "turbonop-arm64",
  "turbonop-c2",
  "turbonop-codeview",
  "turbonop-coff",
@@ -1493,13 +1498,16 @@ dependencies = [
  "turbonop-demangle",
  "turbonop-global-alloc",
  "turbonop-hash",
+ "turbonop-isa",
  "turbonop-linkmap",
  "turbonop-mmap",
+ "turbonop-moduledef",
  "turbonop-par",
  "turbonop-pdb",
  "turbonop-pdb-write",
  "turbonop-pe-image",
  "turbonop-process",
+ "turbonop-x86",
 ]
 
 [[package]]
@@ -1618,9 +1626,11 @@ version = "0.0.7"
 dependencies = [
  "sha2",
  "turbonop-archive",
+ "turbonop-codeview",
  "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-global-alloc",
+ "turbonop-pe-image",
 ]
 
 [[package]]
@@ -1694,6 +1704,7 @@ name = "turbonop-pdb"
 version = "0.0.7"
 dependencies = [
  "turbonop-codeview",
+ "turbonop-coff",
  "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-par",
@@ -1708,6 +1719,7 @@ dependencies = [
  "hashbrown",
  "memchr",
  "turbonop-codeview",
+ "turbonop-coff",
  "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-hash",

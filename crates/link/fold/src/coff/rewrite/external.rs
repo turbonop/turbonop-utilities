@@ -59,6 +59,7 @@ use std::borrow::Cow;
 use turbonop_codeview::c13::CV_SIGNATURE_C13;
 use turbonop_codeview::types::leaf;
 use turbonop_coff::Machine;
+use turbonop_coff::section_characteristics as scn;
 use turbonop_coff_object::{File, ObjectFile, SectionId};
 use turbonop_hash::{Map as HashMap, Set as HashSet};
 
@@ -174,10 +175,9 @@ struct Glance<'a> {
 fn glance(data: &[u8]) -> Option<Glance<'_>> {
     let file = ObjectFile::parse(data).ok()?;
     let coff = file.coff();
-    let header = coff
-        .sections()
-        .iter()
-        .find(|s| coff.section_name(s) == b".debug$P" && s.characteristics.get() & 0x1000 == 0)?;
+    let header = coff.sections().iter().find(|s| {
+        coff.section_name(s) == b".debug$P" && s.characteristics.get() & scn::LNK_COMDAT == 0
+    })?;
     let types = coff.section_data(header);
     if turbonop_core::u32_le_at(types, 0)? != CV_SIGNATURE_C13 {
         return None;
@@ -366,10 +366,9 @@ fn parse(data: &[u8], machine: Machine) -> Option<Parsed<'_>> {
     let Ok(File::Object(object)) = File::parse(data) else {
         return None;
     };
-    let i = object
-        .sections
-        .iter()
-        .position(|s| s.name.as_bytes() == b".debug$P" && s.characteristics & 0x1000 == 0)?;
+    let i = object.sections.iter().position(|s| {
+        s.name.as_bytes() == b".debug$P" && s.characteristics & scn::LNK_COMDAT == 0
+    })?;
     let types = object.sections[i].data.borrowed()?;
     let read = debug::read_types(SectionId(i as u32), types);
     if !matches!(
@@ -390,7 +389,7 @@ fn parse(data: &[u8], machine: Machine) -> Option<Parsed<'_>> {
         is_object: true,
         machine,
         facts: super::Facts::default(),
-        passed: None,
+        passed_through: None,
         debug: facts,
         types,
         definitions: Vec::new(),

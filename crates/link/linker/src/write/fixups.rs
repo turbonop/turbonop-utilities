@@ -3,11 +3,13 @@
 mod delay_load;
 
 use super::Image;
+use crate::address::Rva;
 use crate::image_headers::{DEBUG_ENTRY, IMPORT_DESCRIPTOR};
+use crate::index::{DelayDllId, DllId, FileId, GlobalId, List, SymbolId};
 use crate::layout::{ChunkKind, Target};
 use crate::object::{Object, Section};
 use crate::own_code::OwnCode;
-use crate::resolve::{Def, FileKind, IdataPiece, NONE, Walked, dll_stem};
+use crate::resolve::{Def, FileKind, IdataPiece, Walked, dll_stem};
 use std::mem::offset_of;
 use turbonop_coff::StorageClass;
 use turbonop_coff::relocation::Types;
@@ -30,7 +32,7 @@ impl<'a> Image<'a> {
     /// those of what the linker makes; in the image's order, as link.exe
     /// lists them.
     pub fn fixups(&self) -> Vec<u8> {
-        let files: Vec<u32> = (self.r.walk().into_iter())
+        let files: Vec<FileId> = (self.r.walk().into_iter())
             .filter_map(|walked| match walked {
                 Walked::File(f) => Some(f),
                 Walked::Generated => None,
@@ -44,7 +46,7 @@ impl<'a> Image<'a> {
                 lister.file(f, &mut list);
             }
             for fixup in &mut list {
-                fixup.site = moved(fixup.site);
+                fixup.site = moved(Rva::new(fixup.site)).raw();
             }
             list
         });
@@ -52,7 +54,8 @@ impl<'a> Image<'a> {
         let table = self.l.function_table();
         let (mut list, mut of_table): (Vec<Fixup>, Vec<Fixup>) =
             of_files.into_iter().partition(|fixup| {
-                table.is_none_or(|(_, rva, size)| !(rva..rva + size).contains(&fixup.site))
+                table
+                    .is_none_or(|(_, rva, size)| !(rva..rva + size).contains(&Rva::new(fixup.site)))
             });
         of_table.sort_by_key(|fixup| fixup.site);
         list.extend(of_table);
@@ -64,17 +67,17 @@ impl<'a> Image<'a> {
 }
 
 /// A fixup of type `kind` at `site`, to `target`.
-fn fixup(kind: u16, site: u32, target: u32) -> Fixup {
+fn fixup(kind: u16, site: Rva, target: Rva) -> Fixup {
     Fixup {
         kind,
         flags: 0,
-        site,
-        target,
+        site: site.raw(),
+        target: target.raw(),
     }
 }
 
 /// The same, to a function.
-fn to_function(kind: u16, site: u32, target: u32) -> Fixup {
+fn to_function(kind: u16, site: Rva, target: Rva) -> Fixup {
     Fixup {
         flags: flags::FUNCTION,
         ..fixup(kind, site, target)
@@ -90,16 +93,16 @@ struct Lister<'i, 'a> {
     /// The linker's own code for the machine.
     own: &'static OwnCode,
     /// Whether each global symbol is a function.
-    functions: Vec<bool>,
+    functions: List<GlobalId, bool>,
     /// The address of each import's thunk, by its file.
-    thunks: Map<u32, u32>,
+    thunks: Map<FileId, Rva>,
     /// The address of the imports' names.
-    names: u32,
+    names: Rva,
     /// The address of each DLL's import lookup table.
-    lookups: Vec<Option<u32>>,
+    lookups: List<DllId, Option<Rva>>,
     /// Each delay-loaded DLL's first import, as loaded: with it go the
     /// DLL's descriptor's and tail merge's fixups.
-    first_delayed: Vec<u32>,
+    first_delayed: List<DelayDllId, Option<FileId>>,
 }
 
 impl<'i, 'a> Lister<'i, 'a> {
@@ -109,7 +112,6 @@ impl<'i, 'a> Lister<'i, 'a> {
             _ => None,
         });
         let lookup = |d| image.own_chunk(ChunkKind::ImportLookup(d)).map(|c| c.rva);
-        let first = |imports: &[u32]| imports.iter().copied().min().unwrap_or(u32::MAX);
         Lister {
             image,
             types: image.relocator.types,
@@ -117,16 +119,14 @@ impl<'i, 'a> Lister<'i, 'a> {
             functions: functions(image),
             thunks: thunks.collect(),
             names: image.names_rva(),
-            lookups: (0..crate::n32(image.l.dlls.len())).map(lookup).collect(),
-            first_delayed: (image.l.delay_dlls.iter())
-                .map(|dll| first(&dll.imports))
-                .collect(),
+            lookups: image.l.dlls.places().map(lookup).collect(),
+            first_delayed: (image.l.delay_dlls).map(|dll| dll.imports.iter().copied().min()),
         }
     }
 
     /// Those of file `f`.
-    fn file(&self, f: u32, list: &mut Vec<Fixup>) {
-        let file = &self.image.r.files[f as usize];
+    fn file(&self, f: FileId, list: &mut Vec<Fixup>) {
+        let file = &self.image.r.files[f];
         match &file.kind {
             FileKind::Import { .. } if self.image.l.delay_slots.contains_key(&f) => {
                 self.delayed_import(f, list);
@@ -143,7 +143,7 @@ impl<'i, 'a> Lister<'i, 'a> {
 
     /// An import's: its address table entry's, its thunk's, and its lookup
     /// table entry's.
-    fn import(&self, f: u32, list: &mut Vec<Fixup>) {
+    fn import(&self, f: FileId, list: &mut Vec<Fixup>) {
         let l = self.image.l;
         let Some(&(d, k)) = l.import_slots.get(&f) else {
             return;
@@ -154,13 +154,13 @@ impl<'i, 'a> Lister<'i, 'a> {
             list.push(fixup(self.types.addr32nb(), slot, name));
         }
         self.thunk(f, slot, list);
-        if let (Some(lookup), Some(name)) = (self.lookups[d as usize], name) {
+        if let (Some(lookup), Some(name)) = (self.lookups[d], name) {
             list.push(fixup(self.types.addr32nb(), lookup + l.pointer * k, name));
         }
     }
 
     /// The thunk of import `f`, if it has one, which jumps through `slot`.
-    fn thunk(&self, f: u32, slot: Option<u32>, list: &mut Vec<Fixup>) {
+    fn thunk(&self, f: FileId, slot: Option<Rva>, list: &mut Vec<Fixup>) {
         let (Some(&thunk), Some(slot)) = (self.thunks.get(&f), slot) else {
             return;
         };
@@ -173,9 +173,9 @@ impl<'i, 'a> Lister<'i, 'a> {
     /// `stem`: its name's, its lookup table's, and its address table's.
     fn descriptor(&self, stem: &[u8], list: &mut Vec<Fixup>) {
         let (l, types) = (self.image.l, self.types);
-        let dll = l.dlls.iter().position(|dll| dll_stem(dll.name) == stem);
+        let dll = l.dlls.position(|dll| dll_stem(dll.name) == stem);
         let Some(d) = dll else { return };
-        let place = l.directory_order.iter().position(|&x| x as usize == d);
+        let place = l.directory_order.iter().position(|&x| x == d);
         let directory = self.image.own_chunk(ChunkKind::ImportDirectory);
         let (Some(place), Some(directory)) = (place, directory) else {
             return;
@@ -191,25 +191,30 @@ impl<'i, 'a> Lister<'i, 'a> {
             let at = field(offset_of!(ImportDescriptor, import_name_table));
             list.push(fixup(types.addr32nb(), at, lookup));
         }
-        list.push(fixup(
-            types.addr32nb(),
-            field(offset_of!(ImportDescriptor, import_address_table)),
-            l.chunks[self.image.iat[d] as usize].rva,
-        ));
+        if let Some(addresses) = self.image.iat[d] {
+            let at = field(offset_of!(ImportDescriptor, import_address_table));
+            list.push(fixup(types.addr32nb(), at, l.chunks[addresses].rva));
+        }
     }
 
     /// An object's: its sections' in the image, in order.
-    fn object(&self, f: u32, object: &Object, globals: &[u32], list: &mut Vec<Fixup>) {
+    fn object(
+        &self,
+        f: FileId,
+        object: &Object,
+        globals: &List<SymbolId, Option<GlobalId>>,
+        list: &mut Vec<Fixup>,
+    ) {
         let l = self.image.l;
-        let Some(chunks) = l.section_chunks.get(f as usize) else {
+        let Some(chunks) = l.section_chunks.get(f) else {
             return;
         };
-        for (s, (section, &c)) in object.sections.iter().zip(chunks).enumerate() {
+        for ((s, section), &c) in object.sections.enumerate().zip(chunks) {
             // (Not one left out, nor one folded into another.)
-            let Some(chunk) = l.chunks.get(c as usize) else {
+            let Some(chunk) = c.map(|c| &l.chunks[c]) else {
                 continue;
             };
-            if chunk.kind == ChunkKind::Input(f, crate::n32(s)) {
+            if chunk.kind == ChunkKind::Input(f, s) {
                 self.section(f, object, globals, section, chunk.rva, list);
             }
         }
@@ -218,16 +223,16 @@ impl<'i, 'a> Lister<'i, 'a> {
     /// Those of `section` of object `f`, at `rva`.
     fn section(
         &self,
-        f: u32,
+        f: FileId,
         object: &Object,
-        globals: &[u32],
+        globals: &List<SymbolId, Option<GlobalId>>,
         section: &Section,
-        rva: u32,
+        rva: Rva,
         list: &mut Vec<Fixup>,
     ) {
         for relocation in section.relocations(object) {
             let kind = relocation.kind.get();
-            let i = relocation.symbol_table_index.get();
+            let i = SymbolId::of(relocation);
             let Target::Rva(target) = self.image.symbol(f, i) else {
                 continue;
             };
@@ -235,9 +240,9 @@ impl<'i, 'a> Lister<'i, 'a> {
             if kind == 0 {
                 continue;
             }
-            let symbol = object.symbols.get(i as usize);
-            let function = match globals.get(i as usize) {
-                Some(&g) if g != NONE => self.is_function(g),
+            let symbol = object.symbols.get(i);
+            let function = match globals.get(i) {
+                Some(&Some(g)) => self.is_function(g),
                 _ => symbol.is_some_and(|symbol| is_function(symbol.ty)),
             };
             let label = symbol.is_some_and(|symbol| symbol.class == StorageClass::LABEL);
@@ -250,15 +255,15 @@ impl<'i, 'a> Lister<'i, 'a> {
                 } else {
                     0
                 },
-                site: rva + relocation.virtual_address.get(),
-                target,
+                site: (rva + relocation.virtual_address.get()).raw(),
+                target: target.raw(),
             });
         }
     }
 
     /// Whether global symbol `g`'s definition is a function.
-    fn is_function(&self, g: u32) -> bool {
-        self.functions[self.image.r.definition(g) as usize]
+    fn is_function(&self, g: GlobalId) -> bool {
+        self.functions[self.image.r.definition(g)]
     }
 
     /// The pointers of the locally imported symbols (`__imp_x`, to `x`), by
@@ -266,13 +271,13 @@ impl<'i, 'a> Lister<'i, 'a> {
     fn local_imports(&self, list: &mut Vec<Fixup>) {
         let image = self.image;
         let pointers = image.l.local_imports.iter().filter_map(|(&g, &c)| {
-            let Def::LocalImport(symbol) = image.r.globals[g as usize].def else {
+            let Def::LocalImport(symbol) = image.r.globals[g].def else {
                 return None;
             };
             let Target::Rva(target) = image.global(symbol) else {
                 return None;
             };
-            let site = image.l.chunks[c as usize].rva;
+            let site = image.l.chunks[c].rva;
             Some(if self.is_function(symbol) {
                 to_function(self.types.pointer(), site, target)
             } else {
@@ -309,30 +314,29 @@ impl<'i, 'a> Lister<'i, 'a> {
 
 /// Whether each global symbol is a function: one that its definition's
 /// symbol says is one, or an import's thunk.
-fn functions(image: &Image<'_>) -> Vec<bool> {
+fn functions(image: &Image<'_>) -> List<GlobalId, bool> {
     let globals = &image.r.globals;
-    let files: Vec<u32> = (0..crate::n32(image.r.files.len())).collect();
+    let files: Vec<FileId> = image.r.files.places().collect();
     let defined = turbonop_par::map(&files, 16, |&f| {
         let FileKind::Object {
             object,
             globals: its,
             ..
-        } = &image.r.files[f as usize].kind
+        } = &image.r.files[f].kind
         else {
             return Vec::new();
         };
-        let functions = its.iter().zip(&object.symbols).filter(|&(&g, symbol)| {
-            g != NONE
-                && is_function(symbol.ty)
-                && matches!(globals[g as usize].def, Def::Section { file, .. } if file == f)
-        });
-        functions.map(|(&g, _)| g).collect()
+        let of_its = its.iter().zip(&object.symbols);
+        let of_its = of_its.filter_map(|(&g, symbol)| g.filter(|_| is_function(symbol.ty)));
+        of_its
+            .filter(|&g| matches!(globals[g].def, Def::Section { file, .. } if file == f))
+            .collect::<Vec<GlobalId>>()
     });
-    let mut functions: Vec<bool> = (globals.iter())
+    let mut functions: List<GlobalId, bool> = (globals.iter())
         .map(|global| matches!(global.def, Def::ImportThunk(_)))
         .collect();
     for g in defined.into_iter().flatten() {
-        functions[g as usize] = true;
+        functions[g] = true;
     }
     functions
 }
@@ -343,37 +347,37 @@ impl Image<'_> {
     /// table's, then the guard tables' (the functions', the address-taken
     /// imports', the long jumps', the EH continuations'), each table's by
     /// address. A long-jump table's room after its targets has none.
-    fn table_fixups(&self) -> Vec<(u32, u32)> {
+    fn table_fixups(&self) -> Vec<(Rva, Rva)> {
         let chunk = |k: ChunkKind| self.own_chunk(k);
         let mut out = Vec::new();
         if let Some(table) = chunk(ChunkKind::SafeSehTable) {
-            let mut handlers: Vec<u32> = self
+            let mut handlers: Vec<Rva> = self
                 .l
                 .safe_seh
                 .iter()
                 .flatten()
-                .map(|&(c, off)| self.l.chunks[c as usize].rva + off)
+                .map(|&(c, off)| self.l.chunks[c].rva + off)
                 .collect();
             handlers.sort_unstable();
             handlers.dedup();
-            out.extend((table.rva..).step_by(4).zip(handlers));
+            out.extend((0..).map(|k| table.rva + 4 * k).zip(handlers));
         }
         let g = &self.l.guard;
-        let size = crate::guard::entry_size(g) as usize;
+        let size = crate::guard::entry_size(g);
         for i in 0..4 {
             let Some(table) = chunk(ChunkKind::GuardTable(i)) else {
                 continue;
             };
-            let mut targets: Vec<u32> = g
+            let mut targets: Vec<Rva> = g
                 .table(i)
                 .iter()
                 .filter_map(|p| match *p {
-                    crate::guard::Place::Chunk(c, off) => Some(self.l.chunks[c as usize].rva + off),
+                    crate::guard::Place::Chunk(c, off) => Some(self.l.chunks[c].rva + off),
                     crate::guard::Place::Slot(f) => self.import_slot(f),
                 })
                 .collect();
             targets.sort_unstable();
-            out.extend((table.rva..).step_by(size).zip(targets));
+            out.extend((0..).map(|k| table.rva + size * k).zip(targets));
         }
         out
     }

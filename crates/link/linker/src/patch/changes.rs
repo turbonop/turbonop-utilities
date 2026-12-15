@@ -8,10 +8,11 @@ use super::removal::{Removal, removal};
 use super::reshaped::{added_directives_known, compare, with_associates};
 use super::walk::{NewImport, walk_the_same};
 use super::{Declined, Laps};
-use crate::identity::{Id, stable_id};
+use crate::identity::{ContentHash, NameHash, ObjectKey};
 use crate::incremental::{
     LibraryLayout, ObjectReferences, Stamp, library_stamp, sections_hash, shape, stamp,
 };
+use crate::index::{List, SectionId};
 use crate::object::{Object, Selection, SymbolKind};
 use std::path::Path;
 
@@ -25,7 +26,7 @@ pub(super) struct Found {
     /// The libraries that changed (by index), and their members that didn't
     /// (by key): their stamps now.
     pub libraries: Vec<(usize, Option<Stamp>)>,
-    pub members_same: Vec<(Id, Option<Stamp>)>,
+    pub members_same: Vec<(ObjectKey, Option<Stamp>)>,
     /// The object no longer in the link, if there's one.
     pub removed: Option<RemovedObject>,
     /// What the library walk found, if it had to be run again.
@@ -37,9 +38,9 @@ pub(super) struct Found {
 pub(super) struct RemovedObject {
     pub references: ObjectReferences,
     /// The names that went with it.
-    pub names: Vec<Id>,
+    pub names: Vec<NameHash>,
     /// The member's key, if it's one.
-    pub member: Option<Id>,
+    pub member: Option<ObjectKey>,
 }
 
 /// What a library walk found: the files the last link took, but for an
@@ -69,13 +70,13 @@ struct Finding<'a> {
     found: Found,
     references: LastReferences,
     /// The names the object added defines.
-    added_names: Vec<Id>,
+    added_names: Vec<NameHash>,
     /// Whether what changed may change the library walk: the resolver itself
     /// then says, once every object is read.
     walk: bool,
     /// The names whose copy in the object removed was the image's, another
     /// object having one too: that object's key, the name.
-    takeovers: Vec<(Id, Id)>,
+    takeovers: Vec<(ObjectKey, NameHash)>,
 }
 
 /// Finds what changed, and the references as it has them now; why a patch can't follow, if it can't.
@@ -126,7 +127,7 @@ struct Renamed {
 /// A library's member that the last link took.
 struct Taken {
     name: String,
-    key: Id,
+    key: ObjectKey,
     ordinal: u32,
     data: &'static [u8],
     /// Its place among the members.
@@ -187,7 +188,12 @@ impl Finding<'_> {
     }
 
     /// How `object`, whose contents changed, did.
-    fn changes(&mut self, path: &str, key: Id, object: &Object) -> Result<Changes, Declined> {
+    fn changes(
+        &mut self,
+        path: &str,
+        key: ObjectKey,
+        object: &Object,
+    ) -> Result<Changes, Declined> {
         if self.last.shape(key) == Some(shape(object)) {
             Ok(Changes::default())
         } else {
@@ -196,7 +202,12 @@ impl Finding<'_> {
     }
 
     /// How `object`, whose shape changed, did.
-    fn reshaped(&mut self, path: &str, key: Id, object: &Object) -> Result<Changes, Declined> {
+    fn reshaped(
+        &mut self,
+        path: &str,
+        key: ObjectKey,
+        object: &Object,
+    ) -> Result<Changes, Declined> {
         let references = self.references.change(self.last);
         let references = references.ok_or_else(|| format!("{path}: its shape changed"))?;
         let now = compare(self.last, references, path, key, object, &self.added_names)?;
@@ -235,7 +246,11 @@ impl Finding<'_> {
     fn library(&mut self, i: usize, path: &str, now: Option<Stamp>) -> Result<(), Declined> {
         let last = self.last;
         // (A resource file has no layout.)
-        let layout = last.state.layouts.get(i).filter(|l| l.order != 0);
+        let layout = last
+            .state
+            .layouts
+            .get(i)
+            .filter(|l| l.order != ContentHash::NONE);
         let layout = layout.ok_or_else(|| format!("{path} changed"))?;
         let data = crate::inputs::read(Path::new(path)).map_err(|e| format!("{path}: {e}"))?;
         let archive =
@@ -301,7 +316,7 @@ impl Finding<'_> {
             if layout.names_of(identity) != now.names_of(identity) {
                 let first = &renamed.first[at];
                 let found_elsewhere = first.iter().any(|n| {
-                    let name = stable_id(&[n]);
+                    let name = NameHash::of(&[n]);
                     let found = layout.found_by.binary_search_by_key(&name, |f| f.0);
                     found.is_ok_and(|f| layout.found_by[f].1 != identity)
                 });
@@ -365,7 +380,7 @@ impl Finding<'_> {
         if renamed.taken.contains(&at)
             && let Some(before) = changes.defined_before.as_deref()
             && renamed.first[at].iter().any(|n| {
-                before.binary_search(&stable_id(&[n])).is_err()
+                before.binary_search(&NameHash::of(&[n])).is_err()
                     && self.last.symbols.place(n).is_some()
             })
         {
@@ -397,7 +412,7 @@ impl Finding<'_> {
         Ok(())
     }
 
-    fn removed(&mut self, removal: Removal, member: Option<Id>) {
+    fn removed(&mut self, removal: Removal, member: Option<ObjectKey>) {
         self.takeovers = removal.takeovers;
         self.found.removed = Some(RemovedObject {
             references: removal.gone,
@@ -412,13 +427,13 @@ impl Finding<'_> {
     fn walk_again(&mut self) -> Result<(), Declined> {
         let last = self.last;
         let references = self.references.get(last).ok_or(NO_REFERENCES)?;
-        let mut objects: Vec<(u32, Id)> = references
+        let mut objects: Vec<(u32, ObjectKey)> = references
             .objects
             .iter()
             .map(|o| (o.order, o.key))
             .collect();
         objects.sort_unstable();
-        let objects: Vec<Id> = objects.into_iter().map(|o| o.1).collect();
+        let objects: Vec<ObjectKey> = objects.into_iter().map(|o| o.1).collect();
         let dlls = super::image::import_dlls(last.image, &last.state)?;
         let (walked, new_imports, gone) = walk_the_same(last.config, &objects, &dlls)?;
         if let [key] = gone[..]
@@ -459,7 +474,7 @@ impl Finding<'_> {
     /// theirs now.
     fn successors(&mut self) -> Result<(), Declined> {
         let takeovers = std::mem::take(&mut self.takeovers);
-        let mut successors: Vec<Id> = takeovers.iter().map(|t| t.0).collect();
+        let mut successors: Vec<ObjectKey> = takeovers.iter().map(|t| t.0).collect();
         successors.sort_unstable();
         successors.dedup();
         for key in successors {
@@ -494,10 +509,10 @@ impl Finding<'_> {
     fn keep(
         &mut self,
         path: &str,
-        key: Id,
+        key: ObjectKey,
         object: &Object,
-        now_kept: &[bool],
-    ) -> Result<(Vec<usize>, Vec<u8>), Declined> {
+        now_kept: &List<SectionId, bool>,
+    ) -> Result<(Vec<SectionId>, Vec<u8>), Declined> {
         let references = self.references.change(self.last);
         let references = references.ok_or(NO_REFERENCES)?;
         let i = references.index_of(key);
@@ -505,7 +520,7 @@ impl Finding<'_> {
         let was = &mut references.objects[i];
         let (mut added, mut kept) = (Vec::new(), Vec::new());
         let sections = crate::incremental::section_identities(path, object);
-        for (s, (id, &now)) in sections.iter().zip(now_kept).enumerate() {
+        for ((s, id), &now) in sections.enumerate().zip(now_kept) {
             let j = was
                 .sections
                 .binary_search_by_key(id, |x| x.0)
@@ -527,28 +542,32 @@ impl Finding<'_> {
 fn contents_same(
     last: &LastLink<'_>,
     name: &str,
-    key: Id,
+    key: ObjectKey,
     object: &Object,
 ) -> Result<bool, Declined> {
     let kept = last.kept(key);
     let kept = kept.ok_or_else(|| format!("{name}: not in the state"))?;
-    let now = stable_id(&[&sections_hash(object).to_le_bytes(), kept]);
+    let now = ContentHash::of(&[&sections_hash(object).to_le_bytes(), kept]);
     Ok(last.contents(key) == Some(now))
 }
 
 /// Which sections of `object` (`path`) are its copies of `names`, and those
 /// associated with them; declines if one isn't a copy that may stand for
 /// another's.
-fn sections_of_copies(path: &str, object: &Object, names: &[Id]) -> Result<Vec<bool>, Declined> {
-    let mut copies = vec![false; object.sections.len()];
+fn sections_of_copies(
+    path: &str,
+    object: &Object,
+    names: &[NameHash],
+) -> Result<List<SectionId, bool>, Declined> {
+    let mut copies = object.sections.filled(false);
     for sym in &object.symbols {
         let SymbolKind::Defined { section, .. } = sym.kind else {
             continue;
         };
-        let Some(sec) = object.sections.get(section as usize) else {
+        let Some(sec) = object.sections.get(section) else {
             continue;
         };
-        if !names.contains(&stable_id(&[sym.name(object)])) {
+        if !names.contains(&NameHash::of(&[sym.name(object)])) {
             continue;
         }
         if !matches!(
@@ -560,7 +579,7 @@ fn sections_of_copies(path: &str, object: &Object, names: &[Id]) -> Result<Vec<b
             )
             .into());
         }
-        copies[section as usize] = true;
+        copies[section] = true;
     }
     with_associates(object, &mut copies);
     Ok(copies)

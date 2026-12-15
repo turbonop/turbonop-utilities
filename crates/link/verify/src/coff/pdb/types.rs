@@ -17,11 +17,12 @@ use turbonop_pdb::TypeStream;
 
 use crate::hash::H128;
 
-/// `LF_UDT_MOD_SRC_LINE`: a UDT's source file, line, and module.
-pub(crate) const LF_UDT_MOD_SRC_LINE: u16 = 0x1607;
+/// `LF_UDT_MOD_SRC_LINE`: a UDT's source file, line, and module;
+/// `LF_UDT_SRC_LINE`: an object's source line of a UDT.
+pub(crate) use turbonop_codeview::types::leaf::{LF_UDT_MOD_SRC_LINE, LF_UDT_SRC_LINE};
 
 /// The first index of a stream's records (lower ones are built-in types).
-pub(crate) const FIRST: u32 = 0x1000;
+pub(crate) const FIRST: u32 = turbonop_codeview::TypeIndex::FIRST_NON_SIMPLE;
 
 /// A stream's records' hashes, by index from [`FIRST`].
 #[derive(Clone, Debug, Default)]
@@ -141,9 +142,9 @@ pub(crate) fn hash(
             let r = &records[i];
             let owned;
             let data: &[u8] = match function_attributes(r.kind, r.data) {
-                Some(at) if tagless && r.data[at] & 0x08 != 0 => {
+                Some(at) if tagless && r.data[at] & UNUSED_FUNCTION_ATTRIBUTE != 0 => {
                     let mut d = r.data.to_vec();
-                    d[at] &= !0x08;
+                    d[at] &= !UNUSED_FUNCTION_ATTRIBUTE;
                     owned = d;
                     &owned
                 }
@@ -154,7 +155,7 @@ pub(crate) fn hash(
                 && is_udt(r.kind)
                 && let Some(name) = r.name()
             {
-                h.u64(0xDE);
+                h.u64(BY_NAME);
                 h.bytes(&without_tags(name));
                 return h.finish();
             }
@@ -217,33 +218,34 @@ pub(crate) fn hash(
 }
 
 /// Whether a TPI record is a user-defined type (a class, structure, union,
-/// interface, or enum).
+/// interface, or enum), in either form (`LF_CLASS` or `LF_CLASS2`).
 fn is_udt(kind: u16) -> bool {
-    // LF_CLASS, LF_STRUCTURE, LF_UNION, LF_ENUM, LF_INTERFACE, and their
-    // 19-series forms.
-    matches!(
-        kind,
-        0x1504 | 0x1505 | 0x1506 | 0x1507 | 0x1519 | 0x1608 | 0x1609 | 0x160B | 0x160C
-    )
+    use turbonop_codeview::types::leaf;
+    leaf::is_class(kind) || leaf::is_union(kind) || kind == leaf::LF_ENUM
 }
+
+/// The bit of `CV_funcattr_t` that `cvinfo.h` leaves unused and MSVC sets
+/// in some constructors' types (see [`hash`]).
+const UNUSED_FUNCTION_ATTRIBUTE: u8 = 0x08;
+
+/// What a type hashed by its name alone (with `by_name`) begins with, in
+/// place of its kind.
+const BY_NAME: u64 = 0xDE;
 
 /// Where a function type's attributes (`CV_funcattr_t`) are in its
 /// record's data: `LF_MFUNCTION` (return, class, and `this` types, then
 /// the calling convention) and `LF_PROCEDURE` (return type, calling
 /// convention).
 fn function_attributes(kind: u16, data: &[u8]) -> Option<usize> {
-    const LF_PROCEDURE: u16 = 0x1008;
-    const LF_MFUNCTION: u16 = 0x1009;
+    use turbonop_codeview::types::leaf::{LF_MFUNCTION, LF_PROCEDURE};
+    // Each type is an index of 4 bytes, the calling convention a byte.
     let at = match kind {
-        LF_MFUNCTION => 13,
-        LF_PROCEDURE => 5,
+        LF_MFUNCTION => 3 * 4 + 1,
+        LF_PROCEDURE => 4 + 1,
         _ => return None,
     };
     (at < data.len()).then_some(at)
 }
-
-/// `LF_UDT_SRC_LINE`: an object's source line of a UDT.
-pub(crate) const LF_UDT_SRC_LINE: u16 = 0x1606;
 
 /// The TPI and IPI records something reaches from `roots` (type and id
 /// indices that symbol records and inlinee lines name), by index: each

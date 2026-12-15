@@ -152,7 +152,10 @@ All [obs], from `/VERBOSE` and the probe, for the test programs above:
 puts in them, as observed [obs] and as turbonop-link now makes them: the
 same lists in all eleven test links, and for `llvm-min-tblgen` (an LLVM
 tool built with `/GL`, about 30 `/GL` objects) the same roots, imports
-and switches, with dead lists of 3,612 against link.exe's 3,655.
+and switches, with dead lists of 3,612 against link.exe's 3,655. Once the
+walk also started from the weak aliases' defaults (`??_E`'s `??_G`), as
+a weak external's record does, the dead list matched link.exe's, all
+3,655 names [obs].
 turbonop-link makes all three from one walk of what is reachable before code
 generation, across the native objects' sections and the IL's definitions
 (`RgISymRefs`). It starts from the entry point, the exports and the

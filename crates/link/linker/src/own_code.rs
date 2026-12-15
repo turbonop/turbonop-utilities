@@ -296,6 +296,141 @@ mod tests {
         }
     }
 
+    // The pieces' instructions, each reference at zeros: to the next
+    // instruction (x64's, and x86's calls and jumps), or to 0.
+    const X64_TEXT: [&str; 3] = [
+        "\
+jmp qword ptr [0000000000000006h]",
+        "\
+lea rax,[0000000000000007h]
+jmp 000000000000000C",
+        "\
+mov qword ptr [rsp+8],rcx
+mov qword ptr [rsp+10h],rdx
+mov qword ptr [rsp+18h],r8
+mov qword ptr [rsp+20h],r9
+sub rsp,68h
+movdqa xmmword ptr [rsp+20h],xmm0
+movdqa xmmword ptr [rsp+30h],xmm1
+movdqa xmmword ptr [rsp+40h],xmm2
+movdqa xmmword ptr [rsp+50h],xmm3
+mov rdx,rax
+lea rcx,[000000000000003Ah]
+call 000000000000003F
+movdqa xmm0,xmmword ptr [rsp+20h]
+movdqa xmm1,xmmword ptr [rsp+30h]
+movdqa xmm2,xmmword ptr [rsp+40h]
+movdqa xmm3,xmmword ptr [rsp+50h]
+mov rcx,qword ptr [rsp+70h]
+mov rdx,qword ptr [rsp+78h]
+mov r8,qword ptr [rsp+0000000000000080h]
+mov r9,qword ptr [rsp+0000000000000088h]
+add rsp,68h
+jmp 0000000000000077
+jmp rax",
+    ];
+
+    const X86_TEXT: [&str; 3] = [
+        "\
+jmp dword ptr ds:[00000000h]",
+        "\
+mov eax,0
+jmp 0000000A",
+        "\
+push ecx
+push edx
+push eax
+push 0
+call 0000000D
+pop edx
+pop ecx
+jmp eax",
+    ];
+
+    const ARM64_TEXT: [&str; 3] = [
+        "\
+adrp xip0,0000000000000000
+ldr xip0,[xip0]
+br xip0",
+        "\
+adrp xip1,0000000000000000
+add xip1,xip1,#0
+b 0000000000000008",
+        "\
+stp fp,lr,[sp,#-0xE0]!
+mov fp,sp
+stp x0,x1,[sp,#0x10]
+stp x2,x3,[sp,#0x20]
+stp x4,x5,[sp,#0x30]
+stp x6,x7,[sp,#0x40]
+str x8,[sp,#0x50]
+stp q0,q1,[sp,#0x60]
+stp q2,q3,[sp,#0x80]
+stp q4,q5,[sp,#0xA0]
+stp q6,q7,[sp,#0xC0]
+mov x1,xip1
+adrp x0,0000000000000000
+add x0,x0,#0
+bl 0000000000000038
+mov xip0,x0
+ldp q6,q7,[sp,#0xC0]
+ldp q4,q5,[sp,#0xA0]
+ldp q2,q3,[sp,#0x80]
+ldp q0,q1,[sp,#0x60]
+ldr x8,[sp,#0x50]
+ldp x6,x7,[sp,#0x40]
+ldp x4,x5,[sp,#0x30]
+ldp x2,x3,[sp,#0x20]
+ldp x0,x1,[sp,#0x10]
+ldp fp,lr,[sp],#0xE0
+br xip0",
+    ];
+
+    /// `bytes`' instructions as text, one a line, each reference's address
+    /// as if the code were at 0.
+    fn disassembled<I: turbonop_isa::Format>(isa: &I, bytes: &[u8]) -> String {
+        let context = isa.context(bytes, 0);
+        let mut lines = Vec::new();
+        let mut at = 0;
+        while at < bytes.len() {
+            let i = isa.decode(&context, &bytes[at..], at as u64);
+            let i = i.unwrap_or_else(|_| panic!("{at:#x}: no instruction"));
+            let mut line = String::new();
+            isa.format(
+                &context,
+                &i,
+                at as u64,
+                I::Syntax::default(),
+                &turbonop_isa::Unnamed,
+                &mut line,
+            );
+            let words: Vec<&str> = line.split_whitespace().collect();
+            lines.push(words.join(" "));
+            at += I::len(&i);
+        }
+        lines.join("\n")
+    }
+
+    /// Each piece is the instructions it should be.
+    #[test]
+    fn each_piece_is_its_instructions() {
+        use turbonop_x86::{Mode, X86};
+        for machine in MACHINES {
+            let own = OwnCode::of(machine);
+            let text = [&own.thunk, &own.delay_thunk, &own.tail_merge].map(|code| match machine {
+                Machine::X64 => disassembled(&X86::with_default_features(Mode::Bits64), code.bytes),
+                Machine::X86 => disassembled(&X86::with_default_features(Mode::Bits32), code.bytes),
+                Machine::Arm64 => disassembled(&turbonop_arm64::Arm64, code.bytes),
+            });
+            let expected = match machine {
+                Machine::X64 => X64_TEXT,
+                Machine::X86 => X86_TEXT,
+                Machine::Arm64 => ARM64_TEXT,
+            };
+            assert_eq!(text, expected, "{machine:?}");
+        }
+    }
+
     /// Only x86's code holds addresses.
     #[test]
     fn addresses_are_x86s() {

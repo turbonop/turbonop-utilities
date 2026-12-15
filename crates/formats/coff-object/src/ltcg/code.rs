@@ -26,26 +26,31 @@ pub struct IlUnits {
 /// The header's size.
 pub const IL_HEADER: usize = 0x58;
 
+/// The size of a unit's opening.
+const OPENING_SIZE: usize = 12;
+/// A unit's opening's first byte.
+const OPENING_FIRST: u8 = 0x4F;
+
 /// Whether a unit opens at `at`: `4F 1F 80 xx xx xx xx 4F 20 80 FE 00`.
-fn opens(ex: &[u8], at: usize) -> bool {
+fn opens(section: &[u8], at: usize) -> bool {
     matches!(
-        ex.get(at..at + 12),
+        section.get(at..at + OPENING_SIZE),
         Some([0x4F, 0x1F, 0x80, _, _, _, _, 0x4F, 0x20, 0x80, 0xFE, 0x00])
     )
 }
 
 impl IlUnits {
-    /// The units of `ex` (`.cil$ex`), found by their opening.
-    pub fn find(ex: &[u8]) -> Self {
-        let len = u32::try_from(ex.len()).unwrap_or(u32::MAX);
+    /// The units of `section` (`.cil$ex`), found by their opening.
+    pub fn find(section: &[u8]) -> Self {
+        let len = u32::try_from(section.len()).unwrap_or(u32::MAX);
         let mut starts = Vec::new();
         let mut at = IL_HEADER;
-        while at + 12 <= ex.len() {
-            if ex[at] == 0x4F && opens(ex, at) {
-                if let Ok(a) = u32::try_from(at) {
-                    starts.push(a);
+        while at + OPENING_SIZE <= section.len() {
+            if section[at] == OPENING_FIRST && opens(section, at) {
+                if let Ok(start) = u32::try_from(at) {
+                    starts.push(start);
                 }
-                at += 12;
+                at += OPENING_SIZE;
             } else {
                 at += 1;
             }
@@ -53,18 +58,20 @@ impl IlUnits {
         Self { starts, len }
     }
 
+    /// How many units there are.
     pub fn len(&self) -> usize {
         self.starts.len()
     }
 
+    /// Whether there are none.
     pub fn is_empty(&self) -> bool {
         self.starts.is_empty()
     }
 
-    /// Unit `i`'s start and end.
-    pub fn range(&self, i: usize) -> Option<(u32, u32)> {
-        let start = *self.starts.get(i)?;
-        let end = self.starts.get(i + 1).copied().unwrap_or(self.len);
+    /// Unit `index`'s start and end.
+    pub fn range(&self, index: usize) -> Option<(u32, u32)> {
+        let start = *self.starts.get(index)?;
+        let end = self.starts.get(index + 1).copied().unwrap_or(self.len);
         Some((start, end))
     }
 
@@ -73,10 +80,11 @@ impl IlUnits {
         self.starts.binary_search(&offset).ok()
     }
 
-    /// The size of the unit that starts at `offset`.
+    /// The size of the unit that starts at `offset` (`None` if its end
+    /// comes before its start, as in units not found by [`IlUnits::find`]).
     pub fn size_at(&self, offset: u32) -> Option<u32> {
-        let (s, e) = self.range(self.index_of(offset)?)?;
-        Some(e - s)
+        let (start, end) = self.range(self.index_of(offset)?)?;
+        end.checked_sub(start)
     }
 
     /// Whether there is a `.cil$sy` stream for every unit (and so the

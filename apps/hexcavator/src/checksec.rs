@@ -342,7 +342,9 @@ fn pe_checks(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<Check> {
     let is64 = h.is_64();
     let machine = pe.machine();
     let x86 = machine == turbonop_coff::Machine::I386;
-    let relocs = pe.data_directory(5).is_some_and(|d| d.size.get() != 0);
+    let relocs = pe
+        .data_directory(turbonop_pe_image::directory::BASERELOC)
+        .is_some_and(|d| d.size.get() != 0);
     let dynamic = dll & dc::DYNAMIC_BASE != 0;
     out.push(
         match (dynamic, file & fc::RELOCS_STRIPPED != 0 || !relocs) {
@@ -514,7 +516,8 @@ fn pe_checks(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<Check> {
         .iter()
         .filter(|s| {
             let ch = s.characteristics.get();
-            ch & 0x2000_0000 != 0 && ch & 0x8000_0000 != 0
+            use turbonop_coff::section_characteristics::{MEM_EXECUTE, MEM_WRITE};
+            ch & MEM_EXECUTE != 0 && ch & MEM_WRITE != 0
         })
         .map(|s| {
             String::from_utf8_lossy(s.name.split(|&b| b == 0).next().unwrap_or(&[])).into_owned()

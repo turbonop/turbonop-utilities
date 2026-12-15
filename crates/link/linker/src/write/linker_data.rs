@@ -2,7 +2,9 @@
 
 use super::Image;
 use super::chunks::put_entry;
+use crate::address::Rva;
 use crate::guard::Place;
+use crate::index::GlobalId;
 use crate::layout::{ChunkKind, Target, debug_data, debug_entries};
 use crate::resolve::Def;
 use turbonop_pe_image::debug_type;
@@ -16,13 +18,14 @@ fn coff_group_size(name: &[u8]) -> usize {
 
 impl Image<'_> {
     /// Writes the export directory (at `rva`).
-    pub(super) fn write_exports(&self, rva: u32, out: &mut [u8]) {
+    pub(super) fn write_exports(&self, rva: Rva, out: &mut [u8]) {
         /// link.exe's export directory's time stamp.
         const STAMP: u32 = u32::MAX;
         if let Some(t) = &self.l.exports {
-            let target = |i: usize| match t.targets[i] {
-                u32::MAX => 0,
-                g => self.rva_of(g).unwrap_or(0),
+            let target = |i: usize| {
+                t.targets[i]
+                    .and_then(|g| self.rva_of(g))
+                    .unwrap_or_default()
             };
             t.directory.write(out, rva, &t.dll_name, STAMP, target);
         }
@@ -33,12 +36,12 @@ impl Image<'_> {
     /// table's room after them zeros).
     pub(super) fn write_guard_table(&self, i: u8, out: &mut [u8]) {
         let guard = &self.l.guard;
-        let mut targets: Vec<(u32, u8)> = guard
+        let mut targets: Vec<(Rva, u8)> = guard
             .table(i)
             .iter()
             .filter_map(|p| {
                 let rva = match *p {
-                    Place::Chunk(c, offset) => self.l.chunks[c as usize].rva + offset,
+                    Place::Chunk(c, offset) => self.l.chunks[c].rva + offset,
                     Place::Slot(f) => self.import_slot(f)?,
                 };
                 Some((rva, guard.function_flags.get(p).copied().unwrap_or(0)))
@@ -55,8 +58,8 @@ impl Image<'_> {
     /// Writes x86's SafeSEH table: the handlers' RVAs, ascending.
     pub(super) fn write_safe_seh(&self, out: &mut [u8]) {
         let handlers = self.l.safe_seh.iter().flatten();
-        let mut rvas: Vec<u32> = handlers
-            .map(|&(c, offset)| self.l.chunks[c as usize].rva + offset)
+        let mut rvas: Vec<Rva> = handlers
+            .map(|&(c, offset)| self.l.chunks[c].rva + offset)
             .collect();
         rvas.sort_unstable();
         rvas.dedup();
@@ -66,8 +69,8 @@ impl Image<'_> {
     }
 
     /// Writes the pointer of the locally imported symbol `g` (a global).
-    pub(super) fn write_local_import(&self, g: u32, out: &mut [u8]) {
-        if let Def::LocalImport(t) = self.r.globals[g as usize].def {
+    pub(super) fn write_local_import(&self, g: GlobalId, out: &mut [u8]) {
+        if let Def::LocalImport(t) = self.r.globals[g].def {
             let address = match self.global(t) {
                 Target::Rva(r) => self.base + u64::from(r),
                 Target::Absolute(v) => v,
@@ -144,15 +147,13 @@ impl Image<'_> {
     /// Writes the resources' directory or, if `kind` is it, their data, at
     /// `rva`: of the section's bytes, the directory first and the data right
     /// after.
-    pub(super) fn write_resources(&self, kind: ChunkKind, rva: u32, out: &mut [u8]) {
+    pub(super) fn write_resources(&self, kind: ChunkKind, rva: Rva, out: &mut [u8]) {
         if let Some(r) = &self.l.resources {
-            let is_data = kind == ChunkKind::ResourceData;
-            let start = if is_data { rva - r.directory_size } else { rva };
-            let mut all = vec![0u8; r.size as usize];
-            r.write(&mut all, start);
-            let (directory, data) = all.split_at(r.directory_size as usize);
-            let part = if is_data { data } else { directory };
-            out[..part.len()].copy_from_slice(part);
+            if kind == ChunkKind::ResourceData {
+                r.write_data(out);
+            } else {
+                r.write_directory(out, rva);
+            }
         }
     }
 }

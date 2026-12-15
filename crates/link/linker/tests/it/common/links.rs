@@ -214,6 +214,7 @@ pub fn response_lines(bytes: &[u8]) -> Vec<String> {
 pub fn patched_apart(dir: &Path, words: &[&str]) -> bool {
     let said = linked_apart(dir, words);
     assert!(said.contains("errors=[]"), "{said}");
+    assert!(said.contains("warnings=[]"), "{said}");
     said.contains("patch=true")
 }
 

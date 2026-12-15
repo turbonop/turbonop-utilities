@@ -26,10 +26,9 @@ pub(super) enum ExportFrom {
 impl Linker {
     /// Where export `k` came from.
     fn export_from(&self, k: usize) -> ExportFrom {
-        let from_def = self.config.def_file.exports;
-        if k < from_def {
+        if k < self.config.def_file.exports {
             ExportFrom::Def
-        } else if k < from_def + self.config.found.option_exports {
+        } else if k < self.config.exports_given() {
             ExportFrom::Options
         } else {
             ExportFrom::Directive
@@ -92,7 +91,7 @@ impl Linker {
             let undefined = self.exports.is_missing(k)
                 || forwarded.is_none()
                     && (self.names.get(symbol.as_bytes()))
-                        .is_none_or(|g| ends_undefined(&self.globals, &self.globals[g as usize]));
+                        .is_none_or(|g| ends_undefined(&self.globals, &self.globals[g]));
             if !undefined {
                 continue;
             }

@@ -38,7 +38,7 @@ pub enum SectionAlign {
 
 impl SectionAlign {
     /// The most a section can be aligned to: what Windows bases images on.
-    const LARGEST: u32 = 0x1_0000;
+    pub const LARGEST: u32 = 0x1_0000;
 
     /// Whether link.exe takes it in an image whose sections are aligned to
     /// `section_align`.

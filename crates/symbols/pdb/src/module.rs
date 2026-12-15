@@ -22,6 +22,7 @@ pub struct ModuleStream<'s> {
 }
 
 impl<'s> ModuleStream<'s> {
+    /// The stream `data` of `module` (whose entry gives its parts' sizes).
     pub fn new(data: StreamData<'s>, module: &Module<'_>) -> Self {
         let h = module.header;
         Self {
@@ -35,38 +36,41 @@ impl<'s> ModuleStream<'s> {
     /// The module's symbol records' bytes, as they are (the signature
     /// aside).
     pub fn symbol_bytes(&self) -> &[u8] {
-        let end = self.symbols_len.min(self.data.len());
+        let end = self.symbols_end();
         self.data.get(SIGNATURE_SIZE..end).unwrap_or(&[])
     }
 
     /// The module's symbols. Offsets are relative to the stream start (as
     /// S_PROCREF and parent/end fields use them).
     pub fn symbols(&self) -> SymbolIter<'_> {
-        let end = self.symbols_len.min(self.data.len());
-        SymbolIter::new(
-            self.data.get(SIGNATURE_SIZE..end).unwrap_or(&[]),
-            SIGNATURE_SIZE as u32,
-        )
+        SymbolIter::new(self.symbol_bytes(), SIGNATURE_SIZE as u32)
     }
 
     /// The symbol at `offset`.
     pub fn symbol_at(&self, offset: u32) -> Option<SymbolRecord<'_>> {
-        let end = self.symbols_len.min(self.data.len());
+        let end = self.symbols_end();
         SymbolIter::new(self.data.get(offset as usize..end)?, offset).next()
     }
 
     /// The module's symbols from the one at `offset` on (an offset as
     /// [`ModuleStream::symbols`] gives them); none if it is out of range.
     pub fn symbols_from(&self, offset: u32) -> SymbolIter<'_> {
-        let end = self.symbols_len.min(self.data.len());
+        let end = self.symbols_end();
         let at = (offset as usize).max(SIGNATURE_SIZE);
         let data = self.data.get(at..end).unwrap_or(&[]);
         SymbolIter::new(data, u32::try_from(at).unwrap_or(u32::MAX))
     }
 
+    /// Where the symbols end: at their size, or the stream's end.
+    fn symbols_end(&self) -> usize {
+        self.symbols_len.min(self.data.len())
+    }
+
     fn c13(&self) -> &[u8] {
-        let start = self.symbols_len + self.c11_len;
-        self.data.get(start..start + self.c13_len).unwrap_or(&[])
+        let start = self.symbols_len.saturating_add(self.c11_len);
+        self.data
+            .get(start..start.saturating_add(self.c13_len))
+            .unwrap_or(&[])
     }
 
     /// The C13 subsections: (kind, contents).
@@ -116,12 +120,36 @@ impl<'s> ModuleStream<'s> {
     /// Global references: offsets (into the global symbol stream) of the
     /// globals this module refers to.
     pub fn global_refs(&self) -> &[U32Le] {
-        let start = self.symbols_len + self.c11_len + self.c13_len;
+        let start = self
+            .symbols_len
+            .saturating_add(self.c11_len)
+            .saturating_add(self.c13_len);
         let Some(rest) = self.data.get(start..) else {
             return &[];
         };
         let mut r = Reader::new(rest);
         let Ok(len) = r.u32_le() else { return &[] };
-        r.read_slice((len / 4) as usize).unwrap_or(&[])
+        r.read_slice(len as usize / size_of::<U32Le>())
+            .unwrap_or(&[])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sizes whose sum is past what a 32-bit target's `usize` holds name
+    /// nothing in the stream (and don't overflow).
+    #[test]
+    fn sizes_summed_past_32_bits_are_nothing() {
+        let data = [0u8; 64];
+        let stream = ModuleStream {
+            data: StreamData::Borrowed(&data),
+            symbols_len: u32::MAX as usize,
+            c11_len: u32::MAX as usize,
+            c13_len: u32::MAX as usize,
+        };
+        assert_eq!(stream.subsections().count(), 0);
+        assert!(stream.global_refs().is_empty());
     }
 }

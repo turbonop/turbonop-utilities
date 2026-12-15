@@ -38,6 +38,23 @@ const EFI_ROM_FILE_ALIGNMENT: u32 = 0x10;
 /// What an x86 EFI ROM image's sections are aligned to in memory.
 const EFI_ROM_X86_SECTION_ALIGNMENT: u32 = 0x40;
 
+/// Where a 64-bit EXE is based by default.
+const EXE_BASE_64: u64 = 0x1_4000_0000;
+
+/// Where a 64-bit DLL is based by default.
+const DLL_BASE_64: u64 = 0x1_8000_0000;
+
+/// Where a 32-bit EXE is based by default, and an x64 EXE that isn't large
+/// address aware.
+const EXE_BASE_32: u64 = 0x40_0000;
+
+/// Where a 32-bit DLL is based by default.
+const DLL_BASE_32: u64 = 0x1000_0000;
+
+/// What the stack and the heap reserve by default (`/STACK`, `/HEAP`, a
+/// `.def` file's `STACKSIZE` and `HEAPSIZE`): 1 MB.
+pub const DEFAULT_RESERVE: u64 = 0x10_0000;
+
 /// `/DEBUG`'s kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Debug {
@@ -100,13 +117,19 @@ pub enum Manifest {
 /// | `worker` | (internal: the worker process's mark) |
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Turbonop {
+    /// `c2=<path>`.
     pub c2: Option<PathBuf>,
+    /// `in-process`.
     pub in_process: bool,
+    /// `threads=<n>`.
     pub threads: Option<usize>,
+    /// `ltcg-keep=<path>`.
     pub ltcg_keep: Option<PathBuf>,
+    /// `ltcg-keep-raw=<path>`.
     pub ltcg_keep_raw: Option<PathBuf>,
+    /// `worker`.
     pub worker: bool,
-    /// `incremental`: a full link in the incremental layout (being built:
+    /// `incremental`: a full link in the incremental layout (see
     /// docs/turbonop-link-incremental.md): the sections link.exe keeps apart
     /// in an incremental image (.idata, .didat, .00cfg, .tls) not merged,
     /// and room after each contribution of code and data. No folding.
@@ -192,7 +215,9 @@ pub enum StrippedPdb {
 /// A file the command line puts in the PDB.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PdbSource {
+    /// What it is.
     pub kind: PdbSourceKind,
+    /// Where it is.
     pub path: PathBuf,
 }
 
@@ -219,7 +244,9 @@ pub enum Entry {
 /// A `/MERGE`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Merge {
+    /// The section merged.
     pub from: String,
+    /// The section it is merged into.
     pub into: String,
     /// The object whose directive gave it (none: the command line).
     pub by: Option<String>,
@@ -238,9 +265,9 @@ pub struct Config {
     pub dll: bool,
     /// `/ENTRY` or `/NOENTRY`.
     pub entry: Entry,
-    /// `/SUBSYSTEM` and its version.
+    /// `/SUBSYSTEM`.
     pub subsystem: Option<Subsystem>,
-    /// `/SUBSYSTEM:x,major.minor`.
+    /// `/SUBSYSTEM:x,major.minor`'s version.
     pub subsystem_version: Option<(u16, u16)>,
     /// That version as given (`4.0`), for LNK4010.
     pub subsystem_version_text: Option<String>,
@@ -296,18 +323,18 @@ pub struct Config {
     /// `/GUARDSYM:name,S` (a directive: the CRT's `__C_specific_handler`):
     /// functions whose guard metadata says "suppressed" (flag 1).
     pub guard_symbols: Vec<String>,
-    /// `/HIGHENTROPYVA` aside, `/ALLOWBIND`; `false`: `NO_BIND`.
+    /// `/ALLOWBIND`; `false`: `NO_BIND`.
     pub allow_bind: bool,
     /// `/ALLOWISOLATION`; `false`: `NO_ISOLATION`.
     pub allow_isolation: bool,
     /// `/INTEGRITYCHECK`.
     pub integrity_check: bool,
-    /// `/STACK`: reserve, commit.
+    /// `/STACK`: reserve, and commit if given.
     pub stack: (u64, Option<u64>),
     /// Whether `/STACK` was given: a `.def`'s `STACKSIZE` then counts for
     /// nothing.
     pub stack_given: bool,
-    /// `/HEAP`: reserve, commit.
+    /// `/HEAP`: reserve, and commit if given.
     pub heap: (u64, Option<u64>),
     /// Whether `/HEAP` was given (a `.def`'s `HEAPSIZE` then for nothing).
     pub heap_given: bool,
@@ -332,11 +359,12 @@ pub struct Config {
     /// hash): a pair given again (as C++/WinRT's objects each give the same
     /// thousands) not added again.
     alternate_index: turbonop_hash::Map<u64, u32>,
-    /// `/MERGE:from=to`.
+    /// `/MERGE:from=to`s, in order.
     pub merges: Vec<Merge>,
-    /// `/SECTION`s.
+    /// `/SECTION`s, in order.
     pub sections: Vec<SectionAttributes>,
-    /// `/EXPORT`s.
+    /// The exports: the `.def` file's, then the options' (`/EXPORT`), then
+    /// the objects' directives' ([`Config::exports_given`]).
     pub exports: Vec<Export>,
     /// `/DEF`.
     pub def: Option<PathBuf>,
@@ -421,7 +449,7 @@ pub struct Config {
     pub stub: Option<PathBuf>,
     /// `/DRIVER`: a kernel-mode driver.
     pub driver: Option<Driver>,
-    /// `/SWAPRUN:CD`, `/SWAPRUN:NET`.
+    /// `/SWAPRUN:CD`.
     pub swap_run_cd: bool,
     /// `/SWAPRUN:NET`.
     pub swap_run_net: bool,
@@ -454,7 +482,7 @@ pub struct Config {
     pub manifest_file: Option<PathBuf>,
     /// `/MANIFESTINPUT`s.
     pub manifest_inputs: Vec<PathBuf>,
-    /// `/FAILIFMISMATCH:key=value`s.
+    /// `/FAILIFMISMATCH:key=value`s: keys and values.
     pub fail_if_mismatch: Vec<(String, String)>,
     /// `/WX` (warnings are errors; `/WX:nnnn,...`: these).
     pub warnings_as_errors: Option<Vec<Code>>,
@@ -472,7 +500,9 @@ pub struct Config {
     pub turbonop: Turbonop,
     /// `/LTCG` (any form): link-time code generation is asked for.
     pub ltcg: bool,
-    /// `/INCREMENTAL`; turbonop-link links fully, always.
+    /// `/INCREMENTAL`, as given: what link.exe's messages go by
+    /// ([`Config::link_exe_incremental`]). turbonop-link's own incremental
+    /// layout is `/TURBONOP:incremental`'s.
     pub incremental: Option<bool>,
     /// The switches `/CGTHREADS`, `/D2` and `/LTCGASMLIST` give the
     /// compiler's back end for `/GL` objects, in order.
@@ -490,7 +520,7 @@ pub struct Config {
     /// and `LINK`; its inputs are `inputs`): an incremental relink patches
     /// only an image the same options made. ([`Config::count_files`] adds
     /// the contents of the files they name.)
-    pub command: u128,
+    pub command: crate::identity::ContentHash,
     /// The command line's words, as written (`LINK`'s, the command line's
     /// with response files expanded, `_LINK_`'s): a repro case's
     /// `link.rsp` is made of them ([`crate::repro`]).
@@ -536,9 +566,11 @@ pub struct DefFile {
     pub directives: Option<String>,
     /// How many of [`Config::exports`] it gave (first).
     pub exports: usize,
-    /// The ordinals of its exports dropped as repeats: link.exe still counts
-    /// them in the ordinals' range (the directory's base and size, where
-    /// numbering starts), though no export has them.
+    /// The ordinals of its exports dropped as repeats, and of objects'
+    /// exports dropped as its or the command line's by their undecorated
+    /// names ([`crate::exports::given_by_undecorated_name`]): link.exe still
+    /// counts them in the ordinals' range (the directory's base and size,
+    /// where numbering starts), though no export has them.
     pub dropped_ordinals: Vec<u16>,
 }
 
@@ -560,12 +592,21 @@ pub struct Found {
     /// The hash of the `/ORDER` file's contents (0 without one): an
     /// incremental relink keeps the last layout only if it's the same. Set
     /// as the link starts ([`Config::count_files`]).
-    pub order_contents: u128,
+    pub order_contents: crate::identity::ContentHash,
     /// How many of [`Config::exports`] the options gave (the command line's,
     /// `LINK`'s, a response file's), after the `.def` file's (as link.exe
     /// takes them: see `exports::settle`); the rest are the objects'
     /// directives'.
     pub option_exports: usize,
+    /// For each object's export dropped as a `.def` file's or the command
+    /// line's by its undecorated name
+    /// ([`crate::exports::given_by_undecorated_name`]), and each given one
+    /// dropped as another's ([`Config::drop_given_export`]), but a
+    /// `PRIVATE` one, how many of [`Config::exports`] come before it
+    /// (ascending): link.exe's
+    /// import library keeps it a place in its index (the second linker
+    /// member's list), empty (offset 0), after their members (measured).
+    pub export_holes: Vec<usize>,
     /// What the link reads, noted for a repro case (only when one is asked
     /// for: see [`crate::reads::Reads`]).
     pub reads: Option<crate::reads::Reads>,
@@ -642,9 +683,9 @@ impl Default for Config {
             allow_bind: true,
             allow_isolation: true,
             integrity_check: false,
-            stack: (0x10_0000, None),
+            stack: (DEFAULT_RESERVE, None),
             stack_given: false,
-            heap: (0x10_0000, None),
+            heap: (DEFAULT_RESERVE, None),
             heap_given: false,
             align: None,
             file_align: None,
@@ -670,7 +711,7 @@ impl Default for Config {
             pdb: None,
             pdb_alt_path: None,
             pdb_stripped: None,
-            pdb_page_size: 4096,
+            pdb_page_size: turbonop_pdb::msf::DEFAULT_BLOCK_SIZE,
             pdb_sources: Vec::new(),
             map: None,
             map_exports: false,
@@ -724,7 +765,7 @@ impl Default for Config {
             kernel: false,
             throwing_new: false,
             clr_net_core: false,
-            command: 0,
+            command: crate::identity::ContentHash::NONE,
             words: Vec::new(),
             link_repro: None,
             link_repro_target: None,
@@ -741,20 +782,20 @@ impl Default for Config {
 }
 
 impl Config {
-    /// The image's base: `/BASE`, or the default (0x140000000 for a 64-bit
-    /// EXE, 0x180000000 for a 64-bit DLL; 0x400000 and 0x10000000 for 32-bit;
-    /// an x64 EXE not large address aware 0x400000, as link.exe's).
+    /// The image's base: `/BASE`, or the default for the machine and the
+    /// kind of image (an x64 EXE not large address aware a 32-bit EXE's, as
+    /// link.exe's).
     pub fn image_base(&self) -> u64 {
         if let Some(base) = self.base {
             return base;
         }
         let machine = self.machine.unwrap_or(Machine::DEFAULT);
         match (machine.is_64(), self.dll) {
-            (true, false) if machine == Machine::X64 && self.small_addresses() => 0x40_0000,
-            (true, false) => 0x1_4000_0000,
-            (true, true) => 0x1_8000_0000,
-            (false, false) => 0x40_0000,
-            (false, true) => 0x1000_0000,
+            (true, false) if machine == Machine::X64 && self.small_addresses() => EXE_BASE_32,
+            (true, false) => EXE_BASE_64,
+            (true, true) => DLL_BASE_64,
+            (false, false) => EXE_BASE_32,
+            (false, true) => DLL_BASE_32,
         }
     }
 
@@ -884,19 +925,19 @@ impl Config {
     /// `/STUB`'s, `/BASE:@`'s, `/MANIFESTINPUT`'s) in the options' hash, so
     /// that an incremental relink sees one that changed. (Not `/DEF`'s,
     /// with which no relink is a patch, nor `/NATVIS`'s and
-    /// `/SOURCELINK`'s, which a patch compares with the PDB's.) One that can't be read counts as none: the
-    /// link says so when it needs it.
+    /// `/SOURCELINK`'s, which a patch compares with the PDB's.) One that
+    /// can't be read counts as none: the link says so when it needs it.
     pub fn count_files(&mut self) {
-        use crate::identity::stable_id;
-        let id = |p: &Path| std::fs::read(p).map_or(0, |b| stable_id(&[&b]));
-        self.found.order_contents = self.order.as_deref().map_or(0, id);
+        use crate::identity::ContentHash;
+        let id = |p: &Path| std::fs::read(p).map_or(ContentHash::NONE, |b| ContentHash::of(&[&b]));
+        self.found.order_contents = self.order.as_deref().map_or(ContentHash::NONE, id);
         // (`LIB`'s directories, which libraries are looked for in; and this
         // linker's own version, whose images alone it patches.)
         let searched = std::env::var_os("LIB").unwrap_or_default();
         let mut ids = vec![
             self.command,
             self.found.order_contents,
-            stable_id(&[
+            ContentHash::of(&[
                 searched.as_encoded_bytes(),
                 env!("CARGO_PKG_VERSION").as_bytes(),
             ]),
@@ -905,7 +946,7 @@ impl Config {
         ids.extend(self.base_file.as_ref().map(|(p, _)| id(p)));
         ids.extend(self.manifest_inputs.iter().map(|p| id(p)));
         let ids: Vec<[u8; 16]> = ids.iter().map(|i| i.to_le_bytes()).collect();
-        self.command = stable_id(&[ids.as_flattened()]);
+        self.command = ContentHash::of(&[ids.as_flattened()]);
     }
 
     /// Whether the image has a checksum: `/RELEASE`'s, which
@@ -1021,14 +1062,25 @@ impl Config {
 
     /// The extended DLL characteristics the options give (the debug
     /// directory's `IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS` entry, if not
-    /// 0): CET compatible (1), strict (2), context IP validation relaxed
-    /// (4), dynamic APIs allowed in process (8); hot patch compatible (0x80).
+    /// 0).
     pub fn ex_dll_characteristics(&self) -> u32 {
-        u32::from(self.cet_compat)
-            | u32::from(self.cet_compat_strict) << 1
-            | u32::from(self.cet_ip_validation_relaxed) << 2
-            | u32::from(self.cet_dynamic_apis_in_proc) << 3
-            | u32::from(self.hot_patch_compatible) << 7
+        use turbonop_pe_image::ex_dll_characteristics as flag;
+        [
+            (self.cet_compat, flag::CET_COMPAT),
+            (self.cet_compat_strict, flag::CET_COMPAT_STRICT_MODE),
+            (
+                self.cet_ip_validation_relaxed,
+                flag::CET_SET_CONTEXT_IP_VALIDATION_RELAXED_MODE,
+            ),
+            (
+                self.cet_dynamic_apis_in_proc,
+                flag::CET_DYNAMIC_APIS_ALLOW_IN_PROC,
+            ),
+            (self.hot_patch_compatible, flag::HOTPATCH_COMPATIBLE),
+        ]
+        .into_iter()
+        .filter(|&(given, _)| given)
+        .fold(0, |all, (_, bit)| all | bit)
     }
 
     /// Whether `/IGNORE` leaves `d` unsaid: one it names, of those it can.
@@ -1047,6 +1099,40 @@ impl Config {
         d.is_let_through()
             && !self.ignores(d)
             && (named.is_empty() || d.code.is_some_and(|c| named.contains(&c)))
+    }
+
+    /// Takes away given export `k` (the `.def` file's or the options'), as
+    /// one of another's names: its ordinal still counts in the ordinals'
+    /// range (see [`DefFile::dropped_ordinals`]), and the import library's
+    /// index keeps its place, empty, but a `PRIVATE` one's
+    /// ([`Found::export_holes`], whose places after it move with the
+    /// exports).
+    pub fn drop_given_export(&mut self, k: usize) {
+        if k >= self.exports_given() || k >= self.exports.len() {
+            return;
+        }
+        let e = self.exports.remove(k);
+        if k < self.def_file.exports {
+            self.def_file.exports -= 1;
+        } else {
+            self.found.option_exports = self.found.option_exports.saturating_sub(1);
+        }
+        self.def_file.dropped_ordinals.extend(e.ordinal);
+        for hole in &mut self.found.export_holes {
+            if *hole > k {
+                *hole -= 1;
+            }
+        }
+        if !e.private {
+            let at = self.found.export_holes.partition_point(|&h| h <= k);
+            self.found.export_holes.insert(at, k);
+        }
+    }
+
+    /// How many of [`Config::exports`] the `.def` file and the options gave:
+    /// those before the objects' directives'.
+    pub fn exports_given(&self) -> usize {
+        self.def_file.exports + self.found.option_exports
     }
 
     /// Whether `/DELAYLOAD` names DLL `dll` (as an import object names it;

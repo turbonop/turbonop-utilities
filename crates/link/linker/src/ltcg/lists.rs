@@ -2,8 +2,9 @@
 //! dead ([`lists`]).
 
 use super::Opened;
+use crate::index::{FileId, GlobalId, List, Place, SectionId, SymbolId};
 use crate::object::{Object, Selection, SymbolKind};
-use crate::resolve::{Def, FileKind, LtcgView, NONE};
+use crate::resolve::{Def, FileKind, LtcgView};
 use turbonop_c2::{Handle, Lists, PublicKind};
 use turbonop_hash::{Map, Set};
 
@@ -64,14 +65,14 @@ struct Public {
 }
 
 /// A section of a native object: its file, and its index there.
-type Section = (u32, u32);
+type Section = (FileId, SectionId);
 
 /// The IL of the link: the `/GL` objects' publics, and how to find them.
 struct Il<'a> {
     opened: &'a [Opened],
     link: &'a LtcgView<'a>,
     /// Each stand-in's object, by its file.
-    by_place: Map<u32, usize>,
+    by_place: Map<FileId, usize>,
     /// Each name's first definition.
     first_definition: Map<&'a [u8], Public>,
     /// Each object's publics by their handles. (A definition refers to its
@@ -94,7 +95,7 @@ impl<'a> Il<'a> {
         };
         for (object, o) in opened.iter().enumerate() {
             il.by_place.insert(o.place, object);
-            for &index in &o.defs {
+            for &index in &o.definitions {
                 il.first_definition
                     .entry(&o.object.publics[index].name)
                     .or_insert(Public { object, index });
@@ -115,14 +116,14 @@ impl<'a> Il<'a> {
     }
 
     /// Global `g`'s definition, aliases followed, if it is the IL's.
-    fn winner(&self, g: u32) -> Option<Public> {
+    fn winner(&self, g: GlobalId) -> Option<Public> {
         let g = crate::resolve::definition(self.link.globals, g);
-        let Def::Section { file, section, .. } = self.link.globals[g as usize].def else {
+        let Def::Section { file, section, .. } = self.link.globals[g].def else {
             return None;
         };
         let &object = self.by_place.get(&file)?;
-        let definition = usize::try_from(section).ok()?.checked_sub(1)?;
-        let &index = self.opened[object].defs.get(definition)?;
+        let definition = section.index().checked_sub(1)?;
+        let &index = self.opened[object].definitions.get(definition)?;
         Some(Public { object, index })
     }
 
@@ -142,7 +143,7 @@ impl<'a> Il<'a> {
     /// `object`'s definitions named `name`.
     fn definitions(&self, object: usize, name: &[u8]) -> impl Iterator<Item = Public> {
         let o = &self.opened[object];
-        o.defs
+        o.definitions
             .iter()
             .filter(move |&&index| o.object.publics[index].name == name)
             .map(move |&index| Public { object, index })
@@ -154,7 +155,7 @@ impl<'a> Il<'a> {
         let is_thunk = |name: &[u8]| {
             link.names.get(name).is_some_and(|g| {
                 let g = crate::resolve::definition(link.globals, g);
-                matches!(link.globals[g as usize].def, Def::ImportThunk(_))
+                matches!(link.globals[g].def, Def::ImportThunk(_))
             })
         };
         self.opened
@@ -172,7 +173,7 @@ impl<'a> Il<'a> {
     fn dead(&self, live: &Set<Public>) -> Vec<Handle> {
         let mut dead = Vec::new();
         for (object, o) in self.opened.iter().enumerate() {
-            for &index in &o.defs {
+            for &index in &o.definitions {
                 let public = Public { object, index };
                 let p = self.public(public);
                 let global = self.link.names.get(&p.name);
@@ -196,26 +197,26 @@ impl<'a> Il<'a> {
 /// A native object of the link.
 #[derive(Clone, Copy)]
 struct NativeObject<'a> {
-    file: u32,
+    file: FileId,
     object: &'a Object,
-    /// Each symbol's global ([`NONE`]: it has none).
-    globals: &'a [u32],
+    /// Each symbol's global, if it has one.
+    globals: &'a List<SymbolId, Option<GlobalId>>,
     /// Whether the link keeps each section (not another object's copy).
-    kept: &'a [bool],
+    kept: &'a List<SectionId, bool>,
 }
 
 impl NativeObject<'_> {
-    fn is_kept(&self, section: usize) -> bool {
+    fn is_kept(&self, section: SectionId) -> bool {
         self.kept.get(section).copied().unwrap_or(true)
     }
 
     /// Symbol `k`'s global.
-    fn global(&self, k: usize) -> Option<u32> {
-        self.globals.get(k).copied().filter(|&g| g != NONE)
+    fn global(&self, k: SymbolId) -> Option<GlobalId> {
+        self.globals.get(k).copied().flatten()
     }
 
     /// Symbol `k`'s section, if the symbol is the object's own.
-    fn local_section(&self, k: usize) -> Option<u32> {
+    fn local_section(&self, k: SymbolId) -> Option<SectionId> {
         match self.object.symbols.get(k)?.kind {
             SymbolKind::Local { section, .. } => Some(section),
             _ => None,
@@ -227,17 +228,17 @@ impl NativeObject<'_> {
 #[derive(Default)]
 struct Native {
     /// Each one's associative sections.
-    children: Map<Section, Vec<u32>>,
+    children: Map<Section, Vec<SectionId>>,
     /// The globals each defines (those that won).
-    defines: Map<Section, Vec<u32>>,
+    defines: Map<Section, Vec<GlobalId>>,
     /// The globals each file has a copy of that lost.
-    lost: Map<u32, Vec<u32>>,
+    lost: Map<FileId, Vec<GlobalId>>,
 }
 
 /// File `f`, if it is a native object (not a `/GL` object's stand-in, nor
 /// an import library's own piece).
-fn native_object<'a>(il: &Il<'a>, f: u32) -> Option<NativeObject<'a>> {
-    let file = il.link.files.get(f as usize)?;
+fn native_object<'a>(il: &Il<'a>, f: FileId) -> Option<NativeObject<'a>> {
+    let file = il.link.files.get(f)?;
     if il.by_place.contains_key(&f) || file.idata.is_some() {
         return None;
     }
@@ -258,23 +259,26 @@ fn native_object<'a>(il: &Il<'a>, f: u32) -> Option<NativeObject<'a>> {
 
 /// The native objects, in the files' order.
 fn native_objects<'a>(il: &Il<'a>) -> impl Iterator<Item = NativeObject<'a>> {
-    (0..crate::n32(il.link.files.len())).filter_map(move |f| native_object(il, f))
+    il.link
+        .files
+        .places()
+        .filter_map(move |f| native_object(il, f))
 }
 
 impl Native {
     fn new(il: &Il<'_>) -> Native {
         let mut native = Native::default();
         for o in native_objects(il) {
-            for (s, section) in (0..).zip(&o.object.sections) {
+            for (s, section) in o.object.sections.enumerate() {
                 if let Some(Selection::Associative(parent)) = section.comdat {
                     native.children.entry((o.file, parent)).or_default().push(s);
                 }
             }
-            for (k, symbol) in o.object.symbols.iter().enumerate() {
+            for (k, symbol) in o.object.symbols.enumerate() {
                 if let SymbolKind::Defined { section, .. } = symbol.kind
                     && let Some(g) = o.global(k)
                 {
-                    let copies = if o.is_kept(section as usize) {
+                    let copies = if o.is_kept(section) {
                         native.defines.entry((o.file, section)).or_default()
                     } else {
                         native.lost.entry(o.file).or_default()
@@ -308,7 +312,7 @@ struct Walk<'a> {
     /// The native sections reached.
     live_sections: Set<Section>,
     /// The files any of whose sections is reached.
-    live_files: Set<u32>,
+    live_files: Set<FileId>,
     /// What is yet to be walked.
     work: Vec<Item>,
 }
@@ -351,9 +355,9 @@ impl<'a> Walk<'a> {
     fn start_native(&mut self) {
         let gc = self.il.link.config.gc_sections();
         for o in native_objects(self.il) {
-            for (s, section) in o.object.sections.iter().enumerate() {
+            for (s, section) in o.object.sections.enumerate() {
                 if o.is_kept(s) && section.is_image(o.object) && (!gc || section.comdat.is_none()) {
-                    self.work.push(Item::Native((o.file, crate::n32(s))));
+                    self.work.push(Item::Native((o.file, s)));
                 }
             }
         }
@@ -363,8 +367,7 @@ impl<'a> Walk<'a> {
     /// (kind 4, data, the back end leaves out as it does a COMDAT: link.exe
     /// lists it with them), and its weak aliases' defaults (`??_E`'s
     /// `??_G`): the object refers to it, as a weak external's record does
-    /// [obs: link.exe's dead list for llvm-min-tblgen, 3,655 names,
-    /// matched].
+    /// (docs/turbonop-link-c2.md, "The three lists").
     fn start_il(&mut self) {
         let il = self.il;
         for (object, o) in il.opened.iter().enumerate() {
@@ -400,29 +403,27 @@ impl<'a> Walk<'a> {
 
     /// What global `g` leads to (aliases followed): an IL definition (a
     /// root, if `from_native`), or a native section.
-    fn reach(&mut self, g: u32, from_native: bool) {
-        /// The longest chain of aliases followed.
-        const CHAIN: usize = 64;
+    fn reach(&mut self, g: GlobalId, from_native: bool) {
+        /// The longest chain of aliases followed, so that a cycle ends.
+        const LONGEST_ALIAS_CHAIN: usize = 64;
         let il = self.il;
         let mut t = g;
-        for _ in 0..CHAIN {
-            let Some(global) = il.link.globals.get(t as usize) else {
-                return;
-            };
+        for _ in 0..LONGEST_ALIAS_CHAIN {
+            let global = &il.link.globals[t];
             // (A weak external not yet defined: its default.)
             if global.def == Def::Undefined
                 && let Some((f, k, _)) = global.weak
                 && let Some(FileKind::Object { globals, .. }) =
-                    il.link.files.get(f as usize).map(|f| &f.kind)
+                    il.link.files.get(f).map(|f| &f.kind)
             {
-                match globals.get(k as usize) {
-                    Some(&n) if n != NONE && n != t => {
+                match globals.get(k) {
+                    Some(&Some(n)) if n != t => {
                         t = n;
                         continue;
                     }
                     _ => {
                         if let Some(o) = native_object(il, f)
-                            && let Some(section) = o.local_section(k as usize)
+                            && let Some(section) = o.local_section(k)
                         {
                             self.work.push(Item::Native((f, section)));
                         }
@@ -449,8 +450,8 @@ impl<'a> Walk<'a> {
     }
 
     /// Roots the IL's copy of global `g`, if it has one.
-    fn root_copy(&mut self, g: u32) {
-        let name = self.il.link.globals[g as usize].name;
+    fn root_copy(&mut self, g: GlobalId) {
+        let name = self.il.link.globals[g].name;
         if let Some(&p) = self.il.first_definition.get(name) {
             self.root(p);
             self.work.push(Item::Il(p));
@@ -459,7 +460,7 @@ impl<'a> Walk<'a> {
 
     /// What a live native section leads to.
     fn walk_native(&mut self, (f, s): Section) {
-        fn all<K: std::hash::Hash + Eq>(m: &Map<K, Vec<u32>>, k: K) -> &[u32] {
+        fn all<K: std::hash::Hash + Eq, T>(m: &Map<K, Vec<T>>, k: K) -> &[T] {
             m.get(&k).map_or(&[], Vec::as_slice)
         }
         let native = self.native;
@@ -474,14 +475,14 @@ impl<'a> Walk<'a> {
         let Some(o) = native_object(self.il, f) else {
             return;
         };
-        let Some(section) = o.object.sections.get(s as usize) else {
+        let Some(section) = o.object.sections.get(s) else {
             return;
         };
         for &child in all(&native.children, (f, s)) {
             self.work.push(Item::Native((f, child)));
         }
         for relocation in section.relocations(o.object) {
-            let k = relocation.symbol_table_index.get() as usize;
+            let k = SymbolId::of(relocation);
             if let Some(g) = o.global(k) {
                 self.reach(g, true);
             } else if let Some(section) = o.local_section(k) {
@@ -500,7 +501,12 @@ impl<'a> Walk<'a> {
         let il = self.il;
         // (Handle 0 refers to nothing: an empty field, as a throw's
         // information has.)
-        for &handle in il.public(p).refs.iter().filter(|&&h| h != Handle::NONE) {
+        for &handle in il
+            .public(p)
+            .references
+            .iter()
+            .filter(|&&h| h != Handle::NONE)
+        {
             let Some(r) = il.referred(p.object, handle) else {
                 continue;
             };
@@ -547,12 +553,12 @@ impl<'a> Walk<'a> {
     fn root_live_references(&mut self) {
         let il = self.il;
         for o in native_objects(il) {
-            for (s, section) in o.object.sections.iter().enumerate() {
+            for (s, section) in o.object.sections.enumerate() {
                 if !o.is_kept(s) || !section.is_image(o.object) {
                     continue;
                 }
                 for relocation in section.relocations(o.object) {
-                    if let Some(g) = o.global(relocation.symbol_table_index.get() as usize)
+                    if let Some(g) = o.global(SymbolId::of(relocation))
                         && let Some(p) = il.winner(g)
                         && self.live.contains(&p)
                     {

@@ -24,21 +24,13 @@ use core::ops::Range;
 use turbonop_coff::raw::{FileHeader, SectionHeader};
 use turbonop_core::{Error, ErrorKind, Result, U16Le, U32Le, U64Le, as_bytes};
 
-use crate::raw::{DataDirectory, OptionalHeader32, OptionalHeader64};
+use crate::raw::{CHECKSUM_OFFSET, DataDirectory, OptionalHeader32, OptionalHeader64};
 use crate::{ImageFile, magic};
 
-/// The `PE\0\0` signature, before the file header.
-const SIGNATURE: [u8; 4] = *b"PE\0\0";
-
-/// Where the DOS header says the signature is (`e_lfanew`).
-const NEW_HEADER_FIELD: usize = 0x3C;
+use turbonop_coff::{NEW_HEADER_OFFSET_FIELD, PE_SIGNATURE};
 
 /// The most `FileAlignment` may be.
 const MAX_FILE_ALIGNMENT: u32 = 0x1_0000;
-
-/// Where the optional header's `CheckSum` is, from its start (in both
-/// widths).
-const CHECKSUM_FIELD: usize = 64;
 
 /// An image's file and optional headers, as numbers. The section count
 /// and the data directories are the [`Image`]'s.
@@ -296,7 +288,7 @@ impl<'data> Image<'data> {
     /// Where the file header is: after the signature.
     #[inline]
     fn file_header_offset(&self) -> usize {
-        self.dos.len() + SIGNATURE.len()
+        self.dos.len() + PE_SIGNATURE.len()
     }
 
     /// Where the optional header is.
@@ -308,7 +300,7 @@ impl<'data> Image<'data> {
     /// Where the optional header's `CheckSum` is: what [`checksum`] skips.
     #[inline]
     pub fn checksum_offset(&self) -> usize {
-        self.optional_header_offset() + CHECKSUM_FIELD
+        self.optional_header_offset() + CHECKSUM_OFFSET
     }
 
     /// Where the section table is: after the optional header, as long as
@@ -377,11 +369,11 @@ impl<'data> Image<'data> {
         put(0, &self.dos);
         // `e_lfanew`, where there is a DOS header to hold it apart from
         // the new one.
-        if self.dos.len() >= NEW_HEADER_FIELD + 4 {
+        if self.dos.len() >= NEW_HEADER_OFFSET_FIELD + 4 {
             let at = u32::try_from(self.dos.len()).map_err(|_| too_big("DOS stub"))?;
-            put(NEW_HEADER_FIELD, &at.to_le_bytes());
+            put(NEW_HEADER_OFFSET_FIELD, &at.to_le_bytes());
         }
-        put(self.dos.len(), &SIGNATURE);
+        put(self.dos.len(), &PE_SIGNATURE);
 
         let file_header = FileHeader {
             machine: U16Le::new(h.machine),

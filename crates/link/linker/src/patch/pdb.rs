@@ -10,10 +10,12 @@ mod modules;
 use super::last_link::LastLink;
 use super::patcher::{Patcher, span_to_next};
 use super::{Declined, Laps};
+use crate::address::Rva;
 use crate::diagnostic::{Code, Diagnostic};
-use crate::identity::Id;
+use crate::identity::{ContentHash, ObjectKey};
 use crate::ilk::kind;
 use crate::incremental::{GsiState, PdbKey, ServerHashes};
+use crate::index::{FileId, List, Place, UnitId};
 use crate::paths::{full_path, module_key};
 use crate::pdb::modules::{ModuleKeys, sort_frames};
 use crate::pdb::publics::gsi_state_of;
@@ -25,13 +27,12 @@ use globals::{Globals, State};
 use modules::{FreshModules, ModuleList};
 use std::mem::offset_of;
 use std::path::Path;
-use turbonop_codeview::types::TypeIndex;
 use turbonop_coff::raw::SectionHeader;
 use turbonop_hash::Map;
 use turbonop_pdb::Pdb;
 use turbonop_pdb::dbi::DbiStream;
-use turbonop_pdb_write::dbi::{KeptFiles, debug_stream};
-use turbonop_pdb_write::merge::Merged;
+use turbonop_pdb_write::dbi::{KeptFiles, ModuleId, debug_stream};
+use turbonop_pdb_write::merge::{Merged, MergedIndex, SourceIndex};
 use turbonop_pdb_write::{Input, StreamBytes, StringTable};
 
 /// What a patch's PDB is made from.
@@ -46,7 +47,7 @@ pub(super) struct Making<'a> {
     pub path: &'a Path,
     pub time_stamp: u32,
     /// The library's member that the link no longer takes, if there's one.
-    pub removed_member: Option<Id>,
+    pub removed_member: Option<ObjectKey>,
 }
 
 /// Makes it (`gsi`: the GSI's state, read ahead, of the PDB it names).
@@ -74,7 +75,8 @@ pub(super) fn make(
     // files are as they were.)
     let named_streams = crate::pdb_sources::kept(&pdb, &config.pdb_sources)?;
     if let Some(indices) = header_indices {
-        let indices: Vec<(Id, &[u32])> = indices.iter().map(|(k, v)| (*k, &v[..])).collect();
+        let indices: Vec<(ContentHash, &[MergedIndex])> =
+            indices.iter().map(|(k, v)| (*k, &v[..])).collect();
         let side = ilk.side(kind::PCH_INDICES);
         let saved = crate::incremental::save_pch_indices(&side, last.key.guid, &indices);
         warnings.extend(saved.err().map(|e| {
@@ -86,7 +88,7 @@ pub(super) fn make(
 
     let lookups = TypeLookups::new(&mut merged, Some(pdb.msf()));
     let mut fresh = FreshModules::new(&last);
-    fresh.build(making, &last, &of_files, &merged.maps, &lookups)?;
+    fresh.build(making, &last, of_files.as_slice(), &merged.maps, &lookups)?;
     drop(lookups);
     fresh.add_imports(patcher, &last)?;
     warnings.extend(fresh.unknown_kinds.iter().map(|k| {
@@ -151,7 +153,9 @@ pub(super) fn make(
         ahead: None,
         named_streams,
     };
-    let updated = turbonop_pdb_write::update(&bytes, input, &modules.kept)?;
+    // (One too large is a whole link's to report.)
+    let updated =
+        turbonop_pdb_write::update(&bytes, input, &modules.kept).map_err(|e| e.to_string())?;
     let (gsi, gsi_changes) = match state {
         State::Updated(state, changes) => (Some(*state), Some(changes)),
         State::Afresh { modules, publics } => {
@@ -182,21 +186,23 @@ struct ObjectTypes {
     last: turbonop_mmap::Mmap,
     merged: Merged,
     /// Each file's.
-    of_files: Vec<Types>,
+    of_files: List<UnitId, Types>,
     /// Their type servers, with their records' indices now: the next patch's,
     /// fixed.
     servers: Vec<(String, ServerHashes)>,
     /// The precompiled headers' records' indices now, if they're more than the
     /// last ones: the next patch's.
-    header_indices: Option<Map<Id, Vec<u32>>>,
+    header_indices: Option<Map<ContentHash, Vec<MergedIndex>>>,
     warnings: Vec<Diagnostic>,
 }
 
 impl ObjectTypes {
     fn merged(making: &Making<'_>) -> Result<ObjectTypes, Declined> {
         let (files, config) = (making.files, making.last.config);
+        // (Each file a unit, at its place among the patch's.)
         let units = files.iter().enumerate();
-        let units: Vec<Unit<'_>> = units.map(|(f, file)| Unit::whole(f, file)).collect();
+        let units = units.map(|(f, file)| Unit::whole(FileId::new(f), file));
+        let units: List<UnitId, Unit<'_>> = units.collect();
         let TypeWork {
             types: of_files,
             prepared,
@@ -222,7 +228,8 @@ impl ObjectTypes {
             },
         });
         let last = last.ok_or("the last PDB's types aren't known")?;
-        let merged = prepared.finish_all();
+        // (Too large, a whole link's to report.)
+        let merged = prepared.finish_all().map_err(|e| e.0)?;
         // (A full link says whose, and links it without its types.)
         if let Some(e) = merged.maps.iter().find_map(|m| m.error.as_ref()) {
             return Err(format!("a changed object's types: {e}").into());
@@ -235,8 +242,8 @@ impl ObjectTypes {
             };
             // (Through `map`: a user of a header merged once has the header's
             // indices in its prefix.)
-            let now: Vec<u32> = (0..crate::n32(count))
-                .map(|i| map.map(TypeIndex::FIRST_NON_SIMPLE + i, false))
+            let now: Vec<MergedIndex> = (0..crate::n32(count))
+                .map(|i| map.map(SourceIndex::of_record(i), false))
                 .collect();
             let was = indices.entry(key).or_default();
             if now.len() > was.len() || now.iter().zip(was.iter()).any(|(a, b)| a != b) {
@@ -267,7 +274,7 @@ struct LastPdb<'p> {
     dbi: DbiStream<'p>,
     key: PdbKey,
     /// Its modules, by name and object.
-    by_name: Map<(Vec<u8>, Vec<u8>), usize>,
+    by_name: Map<(Vec<u8>, Vec<u8>), ModuleId>,
     /// Their keys in the state.
     keys: ModuleKeys,
 }
@@ -287,7 +294,7 @@ impl<'p> LastPdb<'p> {
         };
         let modules = dbi.modules().iter().enumerate();
         let by_name = modules
-            .map(|(i, m)| ((m.name.to_vec(), m.object_name.to_vec()), i))
+            .map(|(i, m)| ((m.name.to_vec(), m.object_name.to_vec()), ModuleId::new(i)))
             .collect();
         let keys = ModuleKeys::of(dbi.modules().iter().map(|m| (m.name, m.object_name)));
         Ok(LastPdb {
@@ -301,10 +308,10 @@ impl<'p> LastPdb<'p> {
 
     /// Its file info kept whole, if the fresh modules name the files that they
     /// did: the others' lists needn't be read.
-    fn file_info(&self, fresh: &FreshModules, removed: Option<usize>) -> Option<KeptFiles> {
+    fn file_info(&self, fresh: &FreshModules, removed: Option<ModuleId>) -> Option<KeptFiles> {
         let counts = self.dbi.module_file_counts().ok()?;
-        let same = |i: usize, now: &turbonop_pdb_write::dbi::ModuleFiles| {
-            let was = self.dbi.module_files(i);
+        let same = |i: ModuleId, now: &turbonop_pdb_write::dbi::ModuleFiles| {
+            let was = self.dbi.module_files(i.place());
             was.is_ok_and(|was| was.len() == now.len() && was.iter().zip(now).all(|(a, b)| *a == b))
         };
         let whole = counts.len() == self.dbi.modules().len() && removed.is_none();
@@ -329,7 +336,7 @@ fn carried_over(table: turbonop_pdb::names::StringTable<'_>) -> StringTable {
 
 /// The last PDB's module of the object that this link no longer has, if there's
 /// one: of the command line, or a library's member.
-fn removed_module(making: &Making<'_>, last: &LastPdb<'_>) -> Result<Option<usize>, Declined> {
+fn removed_module(making: &Making<'_>, last: &LastPdb<'_>) -> Result<Option<ModuleId>, Declined> {
     let found = if let Some(path) = making.last.inputs.removed() {
         last.by_name.get(&module_key(path)).copied()
     } else if let Some(member) = making.removed_member {
@@ -338,7 +345,7 @@ fn removed_module(making: &Making<'_>, last: &LastPdb<'_>) -> Result<Option<usiz
     } else {
         None
     };
-    let module = found.and_then(|i| last.dbi.modules().get(i));
+    let module = found.and_then(|i| last.dbi.modules().get(i.place()));
     if module.is_some_and(|m| last.keys.is_repeated(m.name, m.object_name)) {
         return Err("the removed object's name is another's too".into());
     }
@@ -347,9 +354,9 @@ fn removed_module(making: &Making<'_>, last: &LastPdb<'_>) -> Result<Option<usiz
 
 /// The module of the library's member `member`: the one whose name, library,
 /// and place among that library's members of its name give its key.
-fn member_module(link: &LastLink<'_>, last: &LastPdb<'_>, member: Id) -> Option<usize> {
+fn member_module(link: &LastLink<'_>, last: &LastPdb<'_>, member: ObjectKey) -> Option<ModuleId> {
     let mut seen: Map<(&[u8], &[u8]), u32> = Map::default();
-    last.dbi.modules().iter().position(|m| {
+    let place = last.dbi.modules().iter().position(|m| {
         let count = seen.entry((m.name, m.object_name)).or_insert(0);
         let ordinal = *count;
         *count += 1;
@@ -361,7 +368,8 @@ fn member_module(link: &LastLink<'_>, last: &LastPdb<'_>, member: Id) -> Option<
             let name = format!("{library}({})", String::from_utf8_lossy(m.name));
             crate::incremental::key_of(&name, Some(crate::n32(l)), Some(ordinal)) == member
         })
-    })
+    });
+    place.map(ModuleId::new)
 }
 
 /// The last PDB's section headers, the sections that grew as large as they are
@@ -371,7 +379,7 @@ fn section_headers(patcher: &Patcher<'_>, last: &LastPdb<'_>) -> Vec<u8> {
     let headers = stream.and_then(|s| last.pdb.msf().stream(s).ok());
     let mut headers = headers.map(|h| h.to_vec()).unwrap_or_default();
     for h in headers.as_chunks_mut::<{ size_of::<SectionHeader>() }>().0 {
-        let rva = word(h, offset_of!(SectionHeader, virtual_address));
+        let rva = Rva::new(word(h, offset_of!(SectionHeader, virtual_address)));
         if let Some(&(_, size)) = patcher.grown.iter().find(|g| g.0 == rva) {
             let size = size.max(span_to_next(&patcher.last.sections, rva));
             let at = offset_of!(SectionHeader, virtual_size);

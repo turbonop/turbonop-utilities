@@ -2,8 +2,10 @@
 
 use super::Image;
 use super::relocator::{Problem, refusal};
+use crate::address::Rva;
 use crate::bad_fixup::{BadFixup, Fixup};
 use crate::diagnostic::{Code, Diagnostic};
+use crate::index::{ChunkId, FileId, SectionId, SymbolId};
 use crate::layout::Target;
 use crate::object::{Object, scn};
 use crate::resolve::FileKind;
@@ -14,11 +16,11 @@ use turbonop_coff::relocation::amd64;
 #[derive(Clone, Copy)]
 struct Place<'a> {
     /// Its file, and its section there.
-    file: u32,
-    section: u32,
+    file: FileId,
+    section: SectionId,
     object: &'a Object,
     /// Its section's address in the image.
-    rva: u32,
+    rva: Rva,
 }
 
 impl Image<'_> {
@@ -26,22 +28,22 @@ impl Image<'_> {
     /// wrong into `problems`.
     pub(super) fn write_input(
         &self,
-        c: u32,
-        (f, s): (u32, u32),
+        c: ChunkId,
+        (f, s): (FileId, SectionId),
         out: &mut [u8],
         problems: &mut Vec<Problem>,
     ) {
-        let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
+        let FileKind::Object { object, .. } = &self.r.files[f].kind else {
             return;
         };
-        let rva = self.l.chunks[c as usize].rva;
+        let rva = self.l.chunks[c].rva;
         let place = Place {
             file: f,
             section: s,
             object,
             rva,
         };
-        let sec = &object.sections[s as usize];
+        let sec = &object.sections[s];
         let data = sec.data(object);
         out[..data.len()].copy_from_slice(data);
         // (A discardable section's reference to what isn't in the
@@ -54,9 +56,9 @@ impl Image<'_> {
             let at = rel.virtual_address.get() as usize;
             let kind = rel.kind.get();
             let target = if through_stubs && !matches!(kind, amd64::SECREL | amd64::SECTION) {
-                self.symbol_through_stub(f, rel.symbol_table_index.get())
+                self.symbol_through_stub(f, SymbolId::of(rel))
             } else {
-                self.symbol(f, rel.symbol_table_index.get())
+                self.symbol(f, SymbolId::of(rel))
             };
             if discardable && target == Target::None {
                 continue;
@@ -71,7 +73,8 @@ impl Image<'_> {
             let refused = self.relocator.refused(kind, target);
             if let Some(why) = refused {
                 let symbol = symbol_name(object, rel);
-                let (code, message) = refusal(why, self.relocator.types, kind, &symbol, s + 1);
+                let (code, message) =
+                    refusal(why, self.relocator.types, kind, &symbol, s.raw() + 1);
                 problems.push(self.input_problem(place, Some(code), message));
             }
             // (A branch refused is out of reach too: said once.)
@@ -93,7 +96,7 @@ impl Image<'_> {
         bad: BadFixup,
     ) -> Problem {
         // (Its symbol isn't one of the object's.)
-        if rel.symbol_table_index.get() as usize >= place.object.symbols.len() {
+        if place.object.symbols.get(SymbolId::of(rel)).is_none() {
             let message = "the object's symbol table is damaged".to_owned();
             return self.input_problem(place, Some(Code::BAD_SYMBOL_TABLE), message);
         }
@@ -103,7 +106,7 @@ impl Image<'_> {
             kind: rel.kind.get(),
             symbol: &symbol_name(place.object, rel),
             target,
-            section: place.section + 1,
+            section: place.section.raw() + 1,
             offset,
             rva: place.rva + offset,
         });
@@ -119,14 +122,14 @@ impl Image<'_> {
             place: Some((std::cmp::Reverse(place.file), place.section)),
             error: Diagnostic::error(code, message)
                 .forced_if(forced)
-                .about_as_given(&self.r.files[place.file as usize].name),
+                .about_as_given(&self.r.files[place.file].name),
         }
     }
 }
 
 /// The symbol that `rel` refers to, for a message.
 fn symbol_name(object: &Object, rel: &Relocation) -> String {
-    let symbol = object.symbols.get(rel.symbol_table_index.get() as usize);
+    let symbol = object.symbols.get(SymbolId::of(rel));
     symbol.map_or_else(String::new, |s| {
         String::from_utf8_lossy(s.name(object)).into_owned()
     })

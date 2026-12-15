@@ -1,7 +1,7 @@
 //! What removing an object from a link means for the rest of it.
 
 use super::Declined;
-use crate::identity::Id;
+use crate::identity::{NameHash, ObjectKey};
 use crate::incremental::{ObjectReferences, References};
 
 /// What removing an object means (see [`removal`]): its
@@ -10,8 +10,8 @@ use crate::incremental::{ObjectReferences, References};
 /// the name).
 pub(super) struct Removal {
     pub gone: ObjectReferences,
-    pub names_gone: Vec<Id>,
-    pub takeovers: Vec<(Id, Id)>,
+    pub names_gone: Vec<NameHash>,
+    pub takeovers: Vec<(ObjectKey, NameHash)>,
 }
 
 /// Whether a patch may remove the object `key` (`label` in messages), the
@@ -22,7 +22,7 @@ pub(super) struct Removal {
 /// out of `refs` (the later objects' orders one less).
 pub(super) fn removal(
     refs: &mut References,
-    key: Id,
+    key: ObjectKey,
     label: &str,
     objects: u32,
 ) -> Result<Removal, Declined> {
@@ -34,8 +34,8 @@ pub(super) fn removal(
     // (Each name it defined: its copy the image's if no object before it
     // defines it too (the first copy stands). Then nothing may refer to
     // it; another object's copy, if any, takes over; else the name goes.)
-    let mut names_gone: Vec<Id> = Vec::new();
-    let mut takeovers: Vec<(Id, Id)> = Vec::new();
+    let mut names_gone: Vec<NameHash> = Vec::new();
+    let mut takeovers: Vec<(ObjectKey, NameHash)> = Vec::new();
     for n in &gone.defines {
         let earlier = refs
             .objects

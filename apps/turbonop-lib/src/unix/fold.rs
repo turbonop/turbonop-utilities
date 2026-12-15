@@ -164,7 +164,7 @@ fn synthesized(r: &Run<'_>, plan: &Plan, name: Vec<u8>, data: Vec<u8>) -> Item {
     };
     let size = data.len() as u64;
     Item {
-        name: String::from_utf8_lossy(&name).into_owned(),
+        name: crate::bytes::text(&name),
         origin: None,
         fields,
         size,

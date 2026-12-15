@@ -82,7 +82,7 @@ def inputs_in(work, machine):
     inputs = os.path.join(DATA, machine, "in")
     for name in os.listdir(inputs):
         shutil.copy(os.path.join(inputs, name), directory)
-    for name in ("exports.def", "order.txt"):
+    for name in ("exports.def", "merged.def", "order.txt"):
         shutil.copy(os.path.join(DATA, name), work)
     return directory
 

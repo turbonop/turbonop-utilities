@@ -18,19 +18,23 @@ mod places;
 mod relocator;
 mod thunks;
 
+use crate::address::Rva;
 use crate::config::{Config, Machine};
 use crate::diagnostic::Diagnostic;
 use crate::image_headers::ImageHeaders;
+use crate::index::{ChunkId, DllId, GlobalId, List, Place};
 use crate::layout::{Chunk, ChunkKind, Layout};
 use crate::object::scn;
 use crate::resolve::{Def, FileKind, Resolved};
 pub use base_relocations::base_relocation_blocks;
 pub use coff_groups::vc_feature_counts;
 use function_table::sort_function_table;
+pub use map::MapBody;
 pub use patches::{Patch, PatchList};
 use relocator::Problem;
 pub use relocator::Relocator;
 use std::mem::{offset_of, size_of};
+use std::ops::Range;
 use turbonop_coff::relocation::Types;
 use turbonop_pe_image::exports::ExportDirectory;
 use turbonop_pe_image::load_config::field;
@@ -40,10 +44,10 @@ use turbonop_pe_image::tls;
 /// The global named `name` (as the image's machine decorates it), if it is
 /// defined: /FORCE:UNRESOLVED gives an undefined one an address, 0, and
 /// link.exe no directory.
-fn defined(r: &Resolved, name: &[u8]) -> Option<u32> {
+fn defined(r: &Resolved, name: &[u8]) -> Option<GlobalId> {
     r.names
         .get(&r.config.symbol(name)[..])
-        .filter(|&g| r.globals[g as usize].def != Def::Undefined)
+        .filter(|&g| r.globals[g].def != Def::Undefined)
 }
 
 /// What the writer needs to find targets.
@@ -52,16 +56,16 @@ pub struct Image<'a> {
     l: &'a Layout,
     base: u64,
     /// Each DLL's import address table chunk.
-    iat: Vec<u32>,
+    iat: List<DllId, Option<ChunkId>>,
     /// The TLS template's range (the .tls groups' chunks), if any.
-    tls: Option<(u32, u32)>,
+    tls: Option<(Rva, Rva)>,
     /// The delay-load chunks' addresses, by kind.
-    delay: turbonop_hash::Map<ChunkKind, u32>,
+    delay: turbonop_hash::Map<ChunkKind, Rva>,
     /// The linker's own chunks (not inputs', commons', thunks'), the
     /// first of each kind, by kind: not each found among millions.
-    own: turbonop_hash::Map<ChunkKind, u32>,
+    own: turbonop_hash::Map<ChunkKind, ChunkId>,
     /// The incremental layout's stubs' address, if it has them.
-    stubs: Option<u32>,
+    stubs: Option<Rva>,
     relocator: Relocator,
     /// The link's time stamp: taken once, for every place that holds it.
     stamp: u32,
@@ -70,31 +74,28 @@ pub struct Image<'a> {
 impl<'a> Image<'a> {
     /// The image to write.
     pub fn new(r: &'a Resolved, l: &'a Layout) -> Image<'a> {
-        // (One pass over the chunks for the import address tables and the
-        // linker's own chunks; the thread-local template's from its groups,
-        // not by every input section's name.)
-        let mut iat = vec![u32::MAX; l.dlls.len()];
+        // (The linker's own chunks are a few among millions: one pass on
+        // one core, which measured cheaper in CPU and no slower than on every
+        // core. The thread-local template's from its groups, not by every
+        // input section's name.)
+        let few = (l.chunks.iter().enumerate())
+            .filter(|(_, c)| !c.kind.is_one_of_many())
+            .map(|(i, _)| ChunkId::new(i));
+        let mut iat = l.dlls.filled(None);
         let mut delay = turbonop_hash::Map::default();
-        let mut own: turbonop_hash::Map<ChunkKind, u32> = turbonop_hash::Map::default();
+        let mut own: turbonop_hash::Map<ChunkKind, ChunkId> = turbonop_hash::Map::default();
         let delays = !l.delay_dlls.is_empty();
-        for (i, c) in l.chunks.iter().enumerate() {
-            match c.kind {
-                ChunkKind::Input(..)
-                | ChunkKind::Common(_)
-                | ChunkKind::Thunk(_)
-                | ChunkKind::Empty => {}
-                kind => {
-                    own.entry(kind).or_insert(crate::n32(i));
-                    if let ChunkKind::ImportAddresses(d) = kind {
-                        iat[d as usize] = crate::n32(i);
-                    }
-                    if delays {
-                        delay.insert(kind, c.rva);
-                    }
-                }
+        for i in few {
+            let Chunk { kind, rva, .. } = l.chunks[i];
+            own.entry(kind).or_insert(i);
+            if let ChunkKind::ImportAddresses(d) = kind {
+                iat[d] = Some(i);
+            }
+            if delays {
+                delay.insert(kind, rva);
             }
         }
-        let mut tls: Option<(u32, u32)> = None;
+        let mut tls: Option<(Rva, Rva)> = None;
         // (Only an image with a TLS directory has a template: without one,
         // link.exe's SECREL to a .tls variable is from its section's start
         // as any.)
@@ -102,12 +103,10 @@ impl<'a> Image<'a> {
         let mut add_tls = |c: &crate::layout::Chunk| {
             if templated
                 && let ChunkKind::Input(f, s) = c.kind
-                && let FileKind::Object { object, .. } = &r.files[f as usize].kind
-                && object.sections[s as usize]
-                    .name(object)
-                    .starts_with(b".tls")
+                && let FileKind::Object { object, .. } = &r.files[f].kind
+                && object.sections[s].name(object).starts_with(b".tls")
             {
-                let (lo, hi) = tls.unwrap_or((u32::MAX, 0));
+                let (lo, hi) = tls.unwrap_or((Rva::new(u32::MAX), Rva::ZERO));
                 tls = Some((lo.min(c.rva), hi.max(c.rva + c.size.max(1))));
             }
         };
@@ -121,13 +120,11 @@ impl<'a> Image<'a> {
                 .filter(|(name, _)| name.starts_with(b".tls"))
             {
                 for &c in chunks {
-                    add_tls(&l.chunks[c as usize]);
+                    add_tls(&l.chunks[c]);
                 }
             }
         }
-        let stubs = own
-            .get(&ChunkKind::Stubs)
-            .map(|&c| l.chunks[c as usize].rva);
+        let stubs = own.get(&ChunkKind::Stubs).map(|&c| l.chunks[c].rva);
         let relocator = Relocator {
             base: r.config.image_base(),
             sections: l.sections.iter().map(|s| (s.rva, s.virtual_size)).collect(),
@@ -158,7 +155,7 @@ impl<'a> Image<'a> {
 
     /// The relocations' arithmetic (see [`Relocator`]), and the stubs'
     /// address.
-    pub fn relocator(&self) -> (&Relocator, Option<u32>) {
+    pub fn relocator(&self) -> (&Relocator, Option<Rva>) {
         (&self.relocator, self.stubs)
     }
 
@@ -180,7 +177,7 @@ impl<'a> Image<'a> {
             .filter_map(|g| match g.def {
                 Def::Alias(t) => {
                     let target = self.r.definition(t);
-                    Some((self.r.globals[target as usize].name, g.name))
+                    Some((self.r.globals[target].name, g.name))
                 }
                 _ => None,
             })
@@ -191,9 +188,9 @@ impl<'a> Image<'a> {
     /// section, or the linker's (thunks and stubs), not data merged there.
     fn is_code(&self, chunk: &Chunk) -> bool {
         match chunk.kind {
-            ChunkKind::Input(f, s) => match &self.r.files[f as usize].kind {
+            ChunkKind::Input(f, s) => match &self.r.files[f].kind {
                 FileKind::Object { object, .. } => {
-                    object.sections[s as usize].characteristics & scn::CNT_CODE != 0
+                    object.sections[s].characteristics & scn::CNT_CODE != 0
                 }
                 FileKind::Import { .. } => false,
             },
@@ -206,12 +203,12 @@ impl<'a> Image<'a> {
     }
 
     /// Writes the whole image.
-    pub fn write(&self, entry: Option<u32>) -> (Vec<u8>, Vec<Diagnostic>) {
+    pub fn write(&self, entry: Option<GlobalId>) -> (Vec<u8>, Vec<Diagnostic>) {
         let mut out = vec![0u8; self.l.file_size as usize];
         self.headers(&mut out, entry);
 
         // Each chunk's bytes, split off in file order.
-        let mut parts: Vec<(u32, &mut [u8])> = Vec::new();
+        let mut parts: Vec<(ChunkId, &mut [u8])> = Vec::new();
         let mut rest: &mut [u8] = &mut out[self.l.headers_size as usize..];
         let mut at = self.l.headers_size;
         for sec in &self.l.sections {
@@ -237,9 +234,9 @@ impl<'a> Image<'a> {
             let padded = sec.characteristics & scn::CNT_CODE != 0 && !self.arm64();
             // (The last chunk with contents, its piece split off once what
             // follows it is known: `offset` is where it starts until then.)
-            let mut last: Option<(u32, usize)> = None;
+            let mut last: Option<(ChunkId, usize)> = None;
             for &c in &sec.chunks {
-                let chunk = &self.l.chunks[c as usize];
+                let chunk = &self.l.chunks[c];
                 if chunk.size == 0 && !matches!(chunk.kind, ChunkKind::Input(..)) {
                     continue;
                 }
@@ -284,7 +281,7 @@ impl<'a> Image<'a> {
         turbonop_par::for_each_chunk_mut(&mut parts, 64, |part| {
             let mut mine = Vec::new();
             for (c, bytes) in part.iter_mut() {
-                let chunk = &self.l.chunks[*c as usize];
+                let chunk = &self.l.chunks[*c];
                 let (bytes, padding) = bytes.split_at_mut(chunk.size as usize);
                 if !padding.is_empty() && self.is_code(chunk) {
                     padding.fill(0xCC);
@@ -320,7 +317,7 @@ impl<'a> Image<'a> {
         // `.pdata`, sorted by function (the loader searches it).
         if let Some((i, rva, size)) = self.l.function_table() {
             let p = &self.l.sections[i];
-            let start = (p.file_offset + rva - p.rva) as usize;
+            let start = (p.file_offset + (rva - p.rva)) as usize;
             let entry = self.function_entry() as usize;
             sort_function_table(&mut out[start..start + size as usize], entry);
         }
@@ -390,21 +387,29 @@ impl<'a> Image<'a> {
             let guid = self
                 .own_chunk(ChunkKind::CodeView)
                 .map(|cv| self.file_offset(cv.rva) as usize + 4);
-            let mut normal = out.clone();
+            // (In the image itself, hundreds of megabytes: what the hash
+            // isn't written over is kept, and put back.)
+            let mut blank = |range: Range<usize>, with: u8| -> Vec<u8> {
+                let was = out[range.clone()].to_vec();
+                out[range].fill(with);
+                was
+            };
             for &at in &stamps {
-                normal[at..at + 4].fill(0xFF);
+                blank(at..at + 4, 0xFF);
             }
-            if let Some(at) = guid {
-                // The GUID and the age after it.
-                normal[at..at + 20].fill(0xFF);
+            let age = guid.map(|at| {
+                blank(at..at + 16, 0xFF);
+                (at + 16, blank(at + 16..at + 20, 0xFF))
+            });
+            let length = (repro, blank(repro..repro + 4, 0));
+            blank(repro + 4..repro + 36, 0);
+            let hash: [u8; 32] = sha2::Sha256::digest(&out).into();
+            for (at, was) in age.into_iter().chain([length]) {
+                out[at..at + 4].copy_from_slice(&was);
             }
-            normal[repro..repro + 36].fill(0);
-            let hash: [u8; 32] = sha2::Sha256::digest(&normal).into();
-            drop(normal);
             out[repro + 4..repro + 36].copy_from_slice(&hash);
-            let ts = [hash[28], hash[29], hash[30], hash[31]];
             for &at in &stamps {
-                out[at..at + 4].copy_from_slice(&ts);
+                out[at..at + 4].copy_from_slice(&hash[28..]);
             }
             if let Some(at) = guid {
                 out[at..at + 16].copy_from_slice(&hash[..16]);
@@ -419,6 +424,11 @@ pub fn timestamp(c: &Config) -> u32 {
     if c.repro {
         return 0;
     }
+    time_now()
+}
+
+/// The time now, as an image's time stamp has it.
+pub fn time_now() -> u32 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u32::try_from(d.as_secs()).unwrap_or(u32::MAX))

@@ -158,7 +158,7 @@ fn difference(ours: &[u8], golden: &[u8]) -> String {
             a.members()
                 .take_while(|m| m.header_offset <= at as u64)
                 .last()
-                .map(|m| String::from_utf8_lossy(&m.name).into_owned())
+                .map(|m| crate::bytes::text(&m.name))
         })
         .unwrap_or_else(|| "?".into());
     format!(

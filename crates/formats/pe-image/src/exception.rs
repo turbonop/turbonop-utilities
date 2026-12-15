@@ -45,6 +45,7 @@ pub enum RuntimeFunction {
 }
 
 impl RuntimeFunction {
+    /// The function's first byte.
     pub fn begin(&self) -> Rva {
         match *self {
             RuntimeFunction::X64 { begin, .. } | RuntimeFunction::Arm { begin, .. } => begin,
@@ -184,9 +185,10 @@ impl<'data> ImageFile<'data> {
         let codes = if count == 0 {
             &[][..]
         } else {
-            self.bytes_at_rva(Rva(rva.get() + 4), count * 2).ok()?
+            self.bytes_at_rva(Rva(rva.get().checked_add(4)?), count * 2)
+                .ok()?
         };
-        let tail = Rva(rva.get() + 4 + codes_len);
+        let tail = Rva(rva.get().checked_add(4 + codes_len)?);
         Some(X64UnwindInfo {
             version: header[0] & 7,
             flags: header[0] >> 3,
@@ -198,6 +200,21 @@ impl<'data> ImageFile<'data> {
             file: *self,
         })
     }
+}
+
+/// `UWOP_*`: an x64 unwind code's operation (its slot's low four bits).
+pub mod unwind_operation {
+    pub const PUSH_NONVOL: u8 = 0;
+    pub const ALLOC_LARGE: u8 = 1;
+    pub const ALLOC_SMALL: u8 = 2;
+    pub const SET_FPREG: u8 = 3;
+    pub const SAVE_NONVOL: u8 = 4;
+    pub const SAVE_NONVOL_FAR: u8 = 5;
+    /// Version 2: an epilog (version 1's unused `UWOP_SAVE_XMM`).
+    pub const EPILOG: u8 = 6;
+    pub const SAVE_XMM128: u8 = 8;
+    pub const SAVE_XMM128_FAR: u8 = 9;
+    pub const PUSH_MACHFRAME: u8 = 10;
 }
 
 /// `UNW_FLAG_*`.
@@ -274,6 +291,7 @@ pub enum X64UnwindCode {
 }
 
 impl<'data> X64UnwindInfo<'data> {
+    /// The number of code slots (two bytes each).
     pub fn count_of_codes(&self) -> usize {
         self.codes.len() / 2
     }
@@ -301,37 +319,38 @@ pub fn x64_unwind_codes(
             ])))
         };
         core::iter::from_fn(move || {
+            use unwind_operation::*;
             let offset = *codes.get(i * 2)?;
             let byte = *codes.get(i * 2 + 1)?;
             let (op, info) = (byte & 0xF, byte >> 4);
             i += 1;
             let code = match op {
-                0 => X64UnwindCode::PushNonvol { reg: info },
-                1 if info == 0 => {
+                PUSH_NONVOL => X64UnwindCode::PushNonvol { reg: info },
+                ALLOC_LARGE if info == 0 => {
                     let size = slot(i)? * 8;
                     i += 1;
                     X64UnwindCode::AllocLarge { size }
                 }
-                1 => {
+                ALLOC_LARGE => {
                     let size = slot(i)? | slot(i + 1)? << 16;
                     i += 2;
                     X64UnwindCode::AllocLarge { size }
                 }
-                2 => X64UnwindCode::AllocSmall {
+                ALLOC_SMALL => X64UnwindCode::AllocSmall {
                     size: u32::from(info) * 8 + 8,
                 },
-                3 => X64UnwindCode::SetFpreg,
-                4 => {
+                SET_FPREG => X64UnwindCode::SetFpreg,
+                SAVE_NONVOL => {
                     let offset = slot(i)? * 8;
                     i += 1;
                     X64UnwindCode::SaveNonvol { reg: info, offset }
                 }
-                5 => {
+                SAVE_NONVOL_FAR => {
                     let offset = slot(i)? | slot(i + 1)? << 16;
                     i += 2;
                     X64UnwindCode::SaveNonvolFar { reg: info, offset }
                 }
-                6 if version >= 2 => {
+                EPILOG if version >= 2 => {
                     if first_epilog {
                         first_epilog = false;
                         X64UnwindCode::EpilogFirst {
@@ -344,17 +363,17 @@ pub fn x64_unwind_codes(
                         }
                     }
                 }
-                8 => {
+                SAVE_XMM128 => {
                     let offset = slot(i)? * 16;
                     i += 1;
                     X64UnwindCode::SaveXmm128 { reg: info, offset }
                 }
-                9 => {
+                SAVE_XMM128_FAR => {
                     let offset = slot(i)? | slot(i + 1)? << 16;
                     i += 2;
                     X64UnwindCode::SaveXmm128Far { reg: info, offset }
                 }
-                10 => X64UnwindCode::PushMachframe {
+                PUSH_MACHFRAME => X64UnwindCode::PushMachframe {
                     error_code: info != 0,
                 },
                 _ => X64UnwindCode::Unknown { op, info },
@@ -391,13 +410,13 @@ impl X64UnwindInfo<'_> {
         {
             return None;
         }
-        let b = self.file.bytes_at_rva(self.tail, 4).ok()?;
-        Some(Rva(u32::from_le_bytes(b.try_into().ok()?)))
+        self.file.u32_at_rva(self.tail).map(Rva)
     }
 
     /// The RVA of the handler's language-specific data.
     pub fn handler_data(&self) -> Option<Rva> {
-        self.handler().map(|_| Rva(self.tail.get() + 4))
+        self.handler()?;
+        self.tail.get().checked_add(4).map(Rva)
     }
 
     /// The chained (parent) entry, for `CHAININFO`.
@@ -406,11 +425,11 @@ impl X64UnwindInfo<'_> {
             return None;
         }
         let b = self.file.bytes_at_rva(self.tail, 12).ok()?;
-        let word = |i: usize| Rva(u32::from_le_bytes(b[i..i + 4].try_into().expect("4 bytes")));
+        let word = |at: usize| turbonop_core::u32_le_at(b, at).map(Rva);
         Some(RuntimeFunction::X64 {
-            begin: word(0),
-            end: word(4),
-            unwind: word(8),
+            begin: word(0)?,
+            end: word(4)?,
+            unwind: word(8)?,
         })
     }
 }
@@ -420,11 +439,7 @@ impl X64UnwindInfo<'_> {
 /// handler's RVA. The two differ only in how the first word packs the
 /// epilog count and code words.
 pub fn arm_xdata_extent(file: &ImageFile<'_>, rva: Rva, arm32: bool) -> Option<(u32, Option<Rva>)> {
-    let word = |at: u32| -> Option<u32> {
-        Some(u32::from_le_bytes(
-            file.bytes_at_rva(Rva(at), 4).ok()?.try_into().ok()?,
-        ))
-    };
+    let word = |at: u32| file.u32_at_rva(Rva(at));
     let first = word(rva.get())?;
     let x = (first >> 20) & 1 != 0;
     let e = (first >> 21) & 1 != 0;
@@ -474,6 +489,8 @@ pub struct Arm64PackedUnwind {
 }
 
 impl Arm64PackedUnwind {
+    /// Decodes a `.pdata` entry's second word; `None` unless its flag is
+    /// 1 or 2 (packed).
     pub fn decode(word: u32) -> Option<Self> {
         let flag = (word & 3) as u8;
         if flag == 0 || flag == 3 {
@@ -528,9 +545,11 @@ pub struct Arm64EpilogScope {
 }
 
 impl<'data> Arm64Xdata<'data> {
+    /// Reads the record at `rva`; `None` if any of it lies outside the
+    /// file's data.
     pub fn parse(file: &ImageFile<'data>, rva: Rva) -> Option<Self> {
-        let first = u32::from_le_bytes(file.bytes_at_rva(rva, 4).ok()?.try_into().ok()?);
-        let mut function_length = (first & 0x3_FFFF) * 4;
+        let first = file.u32_at_rva(rva)?;
+        let function_length = (first & 0x3_FFFF) * 4;
         let version = ((first >> 18) & 3) as u8;
         let x = (first >> 20) & 1 != 0;
         let e = (first >> 21) & 1 != 0;
@@ -538,30 +557,24 @@ impl<'data> Arm64Xdata<'data> {
         let mut code_words = (first >> 27) as u8;
         let mut header_len = 4u32;
         if epilog_count == 0 && code_words == 0 {
-            let second = u32::from_le_bytes(
-                file.bytes_at_rva(Rva(rva.get() + 4), 4)
-                    .ok()?
-                    .try_into()
-                    .ok()?,
-            );
+            let second = file.u32_at_rva(Rva(rva.get().checked_add(4)?))?;
             epilog_count = (second & 0xFFFF) as u16;
             code_words = ((second >> 16) & 0xFF) as u8;
             header_len = 8;
         }
-        let _ = &mut function_length;
         let header = file.bytes_at_rva(rva, header_len).ok()?;
         let scopes_len = if e { 0 } else { u32::from(epilog_count) * 4 };
         let epilog_scopes = file
-            .bytes_at_rva(Rva(rva.get() + header_len), scopes_len)
+            .bytes_at_rva(Rva(rva.get().checked_add(header_len)?), scopes_len)
             .ok()?;
-        let codes_rva = rva.get() + header_len + scopes_len;
+        let codes_rva = rva.get().checked_add(header_len + scopes_len)?;
         let codes_len = u32::from(code_words) * 4;
         let codes = file.bytes_at_rva(Rva(codes_rva), codes_len).ok()?;
         let mut size = header_len + scopes_len + codes_len;
         let handler = if x {
-            let b = file.bytes_at_rva(Rva(codes_rva + codes_len), 4).ok()?;
+            let handler = file.u32_at_rva(Rva(codes_rva.checked_add(codes_len)?))?;
             size += 4;
-            Some(Rva(u32::from_le_bytes(b.try_into().ok()?)))
+            Some(Rva(handler))
         } else {
             None
         };
@@ -580,6 +593,7 @@ impl<'data> Arm64Xdata<'data> {
         })
     }
 
+    /// The epilog scopes, decoded.
     pub fn epilog_scopes(&self) -> impl Iterator<Item = Arm64EpilogScope> + 'data {
         self.epilog_scopes.as_chunks::<4>().0.iter().map(|c| {
             let w = u32::from_le_bytes(*c);
@@ -1093,5 +1107,56 @@ impl Arm64PackedUnwind {
             | u32::from(self.h) << 20
             | field(u32::from(self.cr), 1, 2, "packed CR")? << 21
             | field(self.frame_size, 16, 9, "packed frame size")? << 23)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use std::vec;
+
+    use super::*;
+    use crate::testutil::image64_with;
+
+    /// An image whose one section is the address space's last page, ending
+    /// with `tail`.
+    fn image_ending_with(tail: &[u8]) -> std::vec::Vec<u8> {
+        let mut contents = vec![0u8; 0x1000];
+        contents[0x1000 - tail.len()..].copy_from_slice(tail);
+        image64_with(b".xdata", 0xFFFF_F000, &contents, &[])
+    }
+
+    /// x64 unwind information at the address space's top: what lies past
+    /// it has no RVA, rather than one that wraps around.
+    #[test]
+    fn x64_unwind_information_at_the_top_of_the_address_space() {
+        // One code slot, which would follow the header past the top.
+        let data = image_ending_with(&[1, 0, 1, 0]);
+        let file = ImageFile::parse(&data).unwrap();
+        assert!(file.x64_unwind_info(Rva(0xFFFF_FFFC)).is_none());
+        // A handler that is the last word: its data has no RVA.
+        let data = image_ending_with(&[1 | unwind_flags::EHANDLER << 3, 0, 0, 0, 0x10, 0, 0, 0]);
+        let file = ImageFile::parse(&data).unwrap();
+        let info = file.x64_unwind_info(Rva(0xFFFF_FFF8)).unwrap();
+        assert_eq!(info.handler(), Some(Rva(0x10)));
+        assert_eq!(info.handler_data(), None);
+    }
+
+    /// An ARM64 `.xdata` record at the address space's top: its second
+    /// header word has no RVA, rather than one that wraps around.
+    #[test]
+    fn arm64_xdata_at_the_top_of_the_address_space() {
+        let data = image_ending_with(&[0; 4]);
+        let file = ImageFile::parse(&data).unwrap();
+        assert!(Arm64Xdata::parse(&file, Rva(0xFFFF_FFFC)).is_none());
+        // A handler as the last word.
+        let first: u32 = 1 << 20 | 1 << 27;
+        let mut tail = first.to_le_bytes().to_vec();
+        tail.extend_from_slice(&[0xE4, 0xE3, 0xE3, 0xE3]);
+        tail.extend_from_slice(&0x20u32.to_le_bytes());
+        let data = image_ending_with(&tail);
+        let file = ImageFile::parse(&data).unwrap();
+        let xdata = Arm64Xdata::parse(&file, Rva(0xFFFF_FFF4)).unwrap();
+        assert_eq!((xdata.handler, xdata.size), (Some(Rva(0x20)), 12));
     }
 }

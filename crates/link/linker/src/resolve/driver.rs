@@ -1,6 +1,6 @@
 //! What a driver shouldn't import.
 
-use super::file::{File, FileKind};
+use super::file::{File, FileKind, Files};
 use crate::diagnostic::{Code, Diagnostic};
 
 /// The DLLs of the Windows subsystems and their C runtimes, which a native
@@ -27,7 +27,7 @@ const WIN32_DLLS: [&str; 15] = [
 /// LNK4237 for each of [`WIN32_DLLS`] that `files` import from, in that
 /// order, about the first import of it: what link.exe says of a native
 /// image without `/DRIVER`.
-pub(super) fn win32_imports(files: &[File]) -> Vec<Diagnostic> {
+pub(super) fn win32_imports(files: &Files) -> Vec<Diagnostic> {
     let mut first: [Option<&File>; WIN32_DLLS.len()] = [None; WIN32_DLLS.len()];
     for file in files {
         if let FileKind::Import { import, .. } = &file.kind

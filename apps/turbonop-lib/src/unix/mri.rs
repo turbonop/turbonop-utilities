@@ -217,17 +217,16 @@ fn verbose_line(m: &read::Member, tz: Option<&str>) -> String {
 
 /// A GNU `tv` line of an item.
 fn item_verbose_line(m: &Item, tz: Option<&str>) -> String {
-    let f = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
     verbose_line(
         &read::Member {
             name: m.name.clone(),
             header: 0,
             data_offset: 0,
             size: m.size,
-            date: f(m.fields.date()),
-            uid: f(m.fields.uid()),
-            gid: f(m.fields.gid()),
-            mode: f(m.fields.mode()),
+            date: crate::bytes::text(m.fields.date()),
+            uid: crate::bytes::text(m.fields.uid()),
+            gid: crate::bytes::text(m.fields.gid()),
+            mode: crate::bytes::text(m.fields.mode()),
             origin: None,
         },
         tz,
@@ -366,12 +365,13 @@ pub fn gnu(r: &mut Run<'_>) -> i32 {
                 };
                 let temp = temp_name(r);
                 let path = r.env.path(&temp);
-                let copied = if k == Keyword::Open {
+                // (Not checked: `SAVE` writes the working file again, and
+                // reports what fails.)
+                let _ = if k == Keyword::Open {
                     std::fs::copy(r.env.path(name), &path).map(|_| ())
                 } else {
-                    std::fs::write(&path, b"!<arch>\n")
+                    std::fs::write(&path, turbonop_archive::MAGIC)
                 };
-                let _ = copied;
                 current = Some(Current {
                     output: name.clone(),
                     temp,
@@ -579,7 +579,7 @@ pub fn llvm(r: &mut Run<'_>, thin: bool) -> i32 {
         }
     };
     let text = String::from_utf8_lossy(&text).into_owned();
-    let mut c = super::llvm::index_command("", true);
+    let mut c = super::args::Command::index("", true);
     c.thin = thin;
     c.full_path = thin;
     let mut create = false;

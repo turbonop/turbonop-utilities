@@ -1,7 +1,6 @@
 //! What is said of symbols that nothing defines.
 
 use super::Linker;
-use super::NONE;
 use super::file::{File, FileKind};
 use super::global::{ends_undefined, globals_where};
 use super::hints::Hints;
@@ -9,39 +8,39 @@ use super::names::shown_symbol;
 use super::undefined_exports::ExportFrom;
 use crate::config::Entry;
 use crate::diagnostic::{Code, Diagnostic};
+use crate::index::{FileId, GlobalId, SymbolId};
 use crate::object::SymbolKind;
 use std::path::Path;
 use turbonop_hash::{Map, Set};
 
 /// The function of file `file` whose code first refers to global `g`
 /// (its name), if a function does.
-pub(super) fn referring_function(l: &Linker, file: u32, g: u32) -> Option<String> {
+pub(super) fn referring_function(l: &Linker, file: FileId, g: GlobalId) -> Option<String> {
     let FileKind::Object {
         object, globals, ..
-    } = &l.files.get(file as usize)?.kind
+    } = &l.files.get(file)?.kind
     else {
         return None;
     };
-    for (s, section) in object.sections.iter().enumerate() {
-        for rel in section.relocations(object) {
-            let i = rel.symbol_table_index.get() as usize;
-            if globals.get(i) != Some(&g) {
+    for (s, section) in object.sections.enumerate() {
+        for relocation in section.relocations(object) {
+            let i = SymbolId::of(relocation);
+            if globals.get(i) != Some(&Some(g)) {
                 continue;
             }
-            let at = rel.virtual_address.get();
-            let s = crate::n32(s);
+            let at = relocation.virtual_address.get();
             // The function symbol at or before the reference, in its
             // section.
             let f = object
                 .symbols
                 .iter()
-                .filter(|sym| turbonop_coff::symbol_type::is_function(sym.ty))
-                .filter_map(|sym| match sym.kind {
+                .filter(|symbol| turbonop_coff::symbol_type::is_function(symbol.ty))
+                .filter_map(|symbol| match symbol.kind {
                     SymbolKind::Defined { section, value }
                     | SymbolKind::Local { section, value }
                         if section == s && value <= at =>
                     {
-                        Some((value, sym.name(object)))
+                        Some((value, symbol.name(object)))
                     }
                     _ => None,
                 })
@@ -106,10 +105,10 @@ impl Linker {
     /// refers to that too). Then the export object's references
     /// (`decorated`), after the objects', as link.exe loads it after them.
     /// Returns how many symbols that was.
-    pub fn say_unresolved(&mut self, entry: Option<u32>, decorated: &[String]) -> usize {
+    pub fn say_unresolved(&mut self, entry: Option<GlobalId>, decorated: &[String]) -> usize {
         let globals = &self.globals;
-        let reported = globals_where(globals, |_, g| {
-            g.referenced_by != NONE && !g.optional && !g.alias_only && ends_undefined(globals, g)
+        let reported = globals_where(globals, |g| {
+            g.referenced_by.is_some() && !g.optional && !g.alias_only && ends_undefined(globals, g)
         });
         if reported.is_empty() && decorated.is_empty() {
             return 0;
@@ -134,11 +133,11 @@ impl Linker {
 
     /// The symbols `reported`, in the order they're said: what the command
     /// line wants first, in its order, then the rest.
-    fn in_order(&self, reported: &[u32], entry: Option<u32>) -> Vec<u32> {
+    fn in_order(&self, reported: &[GlobalId], entry: Option<GlobalId>) -> Vec<GlobalId> {
         let wants = &self.command_line_wants;
-        let is_reported: Set<u32> = reported.iter().copied().collect();
-        let wanted: Set<u32> = wants.iter().copied().collect();
-        let mut order: Vec<u32> = (wants.iter().copied())
+        let is_reported: Set<GlobalId> = reported.iter().copied().collect();
+        let wanted: Set<GlobalId> = wants.iter().copied().collect();
+        let mut order: Vec<GlobalId> = (wants.iter().copied())
             .filter(|g| is_reported.contains(g))
             .chain(reported.iter().copied().filter(|g| !wanted.contains(g)))
             .collect();
@@ -156,10 +155,10 @@ impl Linker {
 struct Lines<'a> {
     l: &'a Linker,
     /// What the command line wants.
-    wanted: Set<u32>,
+    wanted: Set<GlobalId>,
     /// The objects that refer to each symbol, in order: every one to what the
     /// command line wants, every one but the first to the others.
-    referrers: Map<u32, Vec<u32>>,
+    referrers: Map<GlobalId, Vec<FileId>>,
     /// Where each symbol's export came from.
     exports: Map<&'a [u8], ExportFrom>,
     /// The export object's references: the decorated names of exports.
@@ -173,17 +172,17 @@ struct Lines<'a> {
 impl<'a> Lines<'a> {
     /// No lines yet, about the symbols `reported` and the export object's
     /// `decorated`.
-    fn of(l: &'a Linker, reported: &[u32], decorated: &'a [String]) -> Lines<'a> {
-        let wanted: Set<u32> = l.command_line_wants.iter().copied().collect();
-        let is_reported: Set<u32> = reported.iter().copied().collect();
-        let mut referrers: Map<u32, Vec<u32>> = Map::default();
-        for (f, file) in (0..).zip(&l.files) {
+    fn of(l: &'a Linker, reported: &[GlobalId], decorated: &'a [String]) -> Lines<'a> {
+        let wanted: Set<GlobalId> = l.command_line_wants.iter().copied().collect();
+        let is_reported: Set<GlobalId> = reported.iter().copied().collect();
+        let mut referrers: Map<GlobalId, Vec<FileId>> = Map::default();
+        for (f, file) in l.files.enumerate() {
             let FileKind::Object { globals, .. } = &file.kind else {
                 continue;
             };
-            for &g in globals {
+            for &g in globals.iter().flatten() {
                 if is_reported.contains(&g)
-                    && (wanted.contains(&g) || l.globals[g as usize].referenced_by != f)
+                    && (wanted.contains(&g) || l.globals[g].referenced_by.of_file() != Some(f))
                 {
                     let files = referrers.entry(g).or_default();
                     if files.last() != Some(&f) {
@@ -192,7 +191,7 @@ impl<'a> Lines<'a> {
                 }
             }
         }
-        let names = reported.iter().map(|&g| l.globals[g as usize].name);
+        let names = reported.iter().map(|&g| l.globals[g].name);
         let hints = Hints::of(l, names.chain(decorated.iter().map(String::as_bytes)));
         Lines {
             l,
@@ -207,9 +206,9 @@ impl<'a> Lines<'a> {
     }
 
     /// The lines about symbol `g`, then its hint.
-    fn add(&mut self, g: u32) {
+    fn add(&mut self, g: GlobalId) {
         let l = self.l;
-        let global = &l.globals[g as usize];
+        let global = &l.globals[g];
         match self.exports.get(global.name).copied() {
             // (The export object's, below.)
             Some(ExportFrom::Options | ExportFrom::Def)
@@ -229,7 +228,7 @@ impl<'a> Lines<'a> {
             _ if self.wanted.contains(&g) => self.add_wanted(g),
             _ => {
                 let line = self.first_line(g);
-                let by = l.files.get(global.referenced_by as usize);
+                let by = global.referenced_by.of_file().map(|f| &l.files[f]);
                 self.lines.push(match by {
                     Some(f) if f.refers_to(g) => line.about(&f.name),
                     _ => line,
@@ -244,11 +243,11 @@ impl<'a> Lines<'a> {
     /// A symbol's first line: LNK2019 if a function refers to it (named as
     /// link.exe names it), LNK2001 if not. (Never with `/GL` objects whose
     /// code wasn't generated.)
-    fn first_line(&self, g: u32) -> Diagnostic {
+    fn first_line(&self, g: GlobalId) -> Diagnostic {
         let l = self.l;
-        let global = &l.globals[g as usize];
+        let global = &l.globals[g];
         let symbol = shown_symbol(&String::from_utf8_lossy(global.name));
-        let by = l.stand_ins.is_empty().then_some(global.referenced_by);
+        let by = (global.referenced_by.of_file()).filter(|_| l.stand_ins.is_empty());
         let (code, message) = match by.and_then(|by| referring_function(l, by, g)) {
             Some(f) => (
                 Code::UNDEFINED_SYMBOL_IN_FUNCTION,
@@ -262,9 +261,9 @@ impl<'a> Lines<'a> {
     /// The lines about symbol `g`, which the command line wants: each
     /// object's that refers to it, or, if none does, the object's whose
     /// directive wants it, or the link's.
-    fn add_wanted(&mut self, g: u32) {
+    fn add_wanted(&mut self, g: GlobalId) {
         let l = self.l;
-        let global = &l.globals[g as usize];
+        let global = &l.globals[g];
         if global.name.starts_with(PRECOMPILED_HEADER) {
             self.lines.push(precompiled_not_linked(l, global.name));
         } else if self.referrers.contains_key(&g) {
@@ -272,7 +271,7 @@ impl<'a> Lines<'a> {
         } else {
             let name = String::from_utf8_lossy(global.name);
             let line = undefined_symbol(&name, l.config.force_unresolved);
-            let by = l.files.get(global.referenced_by as usize);
+            let by = global.referenced_by.of_file().map(|f| &l.files[f]);
             self.lines.push(match by {
                 Some(object) => line.about(&object.name),
                 None => line,
@@ -281,12 +280,12 @@ impl<'a> Lines<'a> {
     }
 
     /// LNK2001 about each of symbol `g`'s [`Lines::referrers`], as link.exe's.
-    fn add_referrers(&mut self, g: u32) {
+    fn add_referrers(&mut self, g: GlobalId) {
         let l = self.l;
-        let name = String::from_utf8_lossy(l.globals[g as usize].name);
+        let name = String::from_utf8_lossy(l.globals[g].name);
         for &f in self.referrers.get(&g).into_iter().flatten() {
             let line = undefined_symbol(&name, l.config.force_unresolved);
-            self.lines.push(line.about(&l.files[f as usize].name));
+            self.lines.push(line.about(&l.files[f].name));
         }
     }
 

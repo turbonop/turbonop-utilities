@@ -1,11 +1,14 @@
 //! The publics, and where the globals and publics are, for the next link.
 
+use crate::address::Rva;
 use crate::diagnostic::{Code, Diagnostic};
+use crate::index::{FileId, GlobalId, List};
 use crate::layout::{ChunkKind, Layout};
 use crate::object::SymbolKind;
 use crate::resolve::{Def, FileKind, Resolved};
 use crate::write::Image;
 use std::sync::atomic::{AtomicBool, Ordering};
+use turbonop_pdb_write::dbi::ModuleId;
 
 /// A public, its name borrowed from the (lasting) inputs where it can be.
 pub type Public = turbonop_pdb_write::gsi::Public<'static>;
@@ -51,11 +54,12 @@ pub fn image_publics(
     // (Which globals an object's symbol says are functions, by its type: a
     // label in an assembler's code isn't one, and link.exe gives it no
     // flag, not that for code.)
-    let functions: Vec<AtomicBool> = r.globals.iter().map(|_| AtomicBool::new(false)).collect();
+    let functions: List<GlobalId, AtomicBool> =
+        r.globals.iter().map(|_| AtomicBool::new(false)).collect();
     // (Each file's, on every core, in the files' order.)
     // (And those with a very long name, seldom any: said after.)
-    let long_names: std::sync::Mutex<Vec<(usize, Vec<u8>)>> = std::sync::Mutex::default();
-    let note_length = |f: usize, name: &[u8]| {
+    let long_names: std::sync::Mutex<Vec<(Option<FileId>, Vec<u8>)>> = std::sync::Mutex::default();
+    let note_length = |f: Option<FileId>, name: &[u8]| {
         if name.len() > LONG_NAME {
             long_names
                 .lock()
@@ -63,7 +67,7 @@ pub fn image_publics(
                 .push((f, name.to_vec()));
         }
     };
-    let files: Vec<usize> = (0..r.files.len()).collect();
+    let files: Vec<FileId> = r.files.places().collect();
     let per_file: Vec<Vec<Public>> = turbonop_par::map_balanced(&files, 16, |&f| {
         let file = &r.files[f];
         let mut publics = Vec::new();
@@ -73,33 +77,30 @@ pub fn image_publics(
                 globals: gl,
                 ..
             } => {
-                for (i, s) in object.symbols.iter().enumerate() {
-                    let g = gl[i];
-                    if g == crate::resolve::NONE {
-                        continue;
-                    }
+                for (i, s) in object.symbols.enumerate() {
+                    let Some(g) = gl[i] else { continue };
                     let function = is_function_type(s.ty);
                     let SymbolKind::Defined { section, value } = s.kind else {
                         if function
                             && matches!(s.kind, SymbolKind::Common(_) | SymbolKind::Absolute(_))
                         {
-                            functions[g as usize].store(true, Ordering::Relaxed);
+                            functions[g].store(true, Ordering::Relaxed);
                         }
                         continue;
                     };
-                    let mine = matches!(r.globals[g as usize].def, Def::Section { file, section: sec, value: v } if file as usize == f && sec == section && v == value);
+                    let mine = matches!(r.globals[g].def, Def::Section { file, section: sec, value: v } if file == f && sec == section && v == value);
                     if !mine {
                         continue;
                     }
                     if function {
-                        functions[g as usize].store(true, Ordering::Relaxed);
+                        functions[g].store(true, Ordering::Relaxed);
                     }
                     if is_override(s.name(object)) {
                         continue;
                     }
                     let Some(rva) = image.rva_of(g) else { continue };
                     let (segment, offset) = image.section_offset(rva);
-                    note_length(f, s.name(object));
+                    note_length(Some(f), s.name(object));
                     publics.push(Public {
                         name: s.name(object).into(),
                         flags: function_flag(function),
@@ -113,9 +114,9 @@ pub fn image_publics(
                     let Some(g) = g else { continue };
                     if let Some(rva) = image.rva_of(g) {
                         let (segment, offset) = image.section_offset(rva);
-                        note_length(f, r.globals[g as usize].name);
+                        note_length(Some(f), r.globals[g].name);
                         publics.push(Public {
-                            name: r.globals[g as usize].name.into(),
+                            name: r.globals[g].name.into(),
                             flags,
                             segment,
                             offset,
@@ -151,10 +152,9 @@ pub fn image_publics(
         });
     }
     // (An alias is a function if what it names is.)
-    let is_function = |g: u32| {
+    let is_function = |g: GlobalId| {
         let g = r.definition(g);
-        functions[g as usize].load(Ordering::Relaxed)
-            || matches!(r.globals[g as usize].def, Def::ImportThunk(_))
+        functions[g].load(Ordering::Relaxed) || matches!(r.globals[g].def, Def::ImportThunk(_))
     };
     // (Each stretch of the globals' on every core, in order.)
     const STRETCH: usize = 1 << 16;
@@ -162,21 +162,19 @@ pub fn image_publics(
         turbonop_par::map_range(r.globals.len().div_ceil(STRETCH), 1, |k| {
             let mut publics = Vec::new();
             let end = ((k + 1) * STRETCH).min(r.globals.len());
-            for (g, global) in r.globals.iter().enumerate().take(end).skip(k * STRETCH) {
+            for (g, global) in r.globals.enumerate().take(end).skip(k * STRETCH) {
                 let listed = match global.def {
                     Def::Common { .. } | Def::Alias(_) | Def::LocalImport(_) | Def::Absolute(_) => {
                         !is_override(global.name)
                     }
                     Def::Synthetic(s) => {
-                        s != crate::resolve::Synthetic::ImageBase
-                            && global.referenced_by != crate::resolve::NONE
+                        s != crate::resolve::Synthetic::ImageBase && global.referenced_by.is_some()
                     }
                     _ => false,
                 };
                 if !listed {
                     continue;
                 }
-                let g = crate::n32(g);
                 let (segment, offset) = match (image.global_place(g).0, &global.def) {
                     (crate::layout::Target::Rva(rva), _) => image.section_offset(rva),
                     // (Not an alias of one.)
@@ -186,7 +184,7 @@ pub fn image_publics(
                     _ => continue,
                 };
                 // (By an object that names it, if one does.)
-                note_length(global.referenced_by as usize, global.name);
+                note_length(global.referenced_by.of_file(), global.name);
                 publics.push(Public {
                     name: global.name.into(),
                     flags: function_flag(is_function(g)),
@@ -207,9 +205,9 @@ pub fn image_publics(
         .iter()
         .find(|c| c.kind == ChunkKind::ImportDirectory)
     {
-        let mut push = |name: Vec<u8>, rva: u32| {
+        let mut push = |name: Vec<u8>, rva: Rva| {
             let (segment, offset) = image.section_offset(rva);
-            note_length(usize::MAX, &name);
+            note_length(None, &name);
             publics.push(Public {
                 name: name.into(),
                 flags: 0,
@@ -218,7 +216,7 @@ pub fn image_publics(
             });
         };
         for (slot, &d) in l.directory_order.iter().enumerate() {
-            let dll = &l.dlls[d as usize];
+            let dll = &l.dlls[d];
             let stem = match dll.name.iter().rposition(|&b| b == b'.') {
                 Some(p) => &dll.name[..p],
                 None => dll.name,
@@ -249,11 +247,12 @@ pub fn image_publics(
     let mut long_names = long_names
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    long_names.sort();
+    // (Those no file has, last.)
+    long_names.sort_by(|a, b| (a.0.is_none(), a).cmp(&(b.0.is_none(), b)));
     for (f, name) in long_names {
         let shown = format!("{}...", String::from_utf8_lossy(&name[..LONG_NAME_SHOWN]));
         let length = name.len();
-        let about = |e: Diagnostic| match r.files.get(f) {
+        let about = |e: Diagnostic| match f.and_then(|f| r.files.get(f)) {
             Some(file) => e.about(&file.name),
             None => e,
         };
@@ -275,7 +274,7 @@ pub fn image_publics(
 /// A module's globals for the GSI: its key, its number, and where its
 /// globals are: `None`, where they are in the last PDB; else the buffer of
 /// the link's globals that holds them, if any.
-pub type GsiModule = (Vec<u8>, u16, Option<Option<usize>>);
+pub type GsiModule = (Vec<u8>, ModuleId, Option<Option<usize>>);
 
 /// The GSI state of globals and publics made afresh: where each module's
 /// globals landed (`offsets`, each record's, in `buffers`' order), after
@@ -285,7 +284,7 @@ pub fn gsi_state_of(
     publics_bytes: u32,
     buffers: &[Vec<u8>],
     modules: &[GsiModule],
-    publics: crate::identity::Id,
+    publics: crate::identity::ContentHash,
 ) -> crate::incremental::GsiState {
     use crate::incremental::{GsiState, ModuleGsi, SharedRecord};
     use turbonop_pdb_write::gsi;
@@ -315,7 +314,7 @@ pub fn gsi_state_of(
                 let len = crate::n32(rec.len());
                 end = end.max(at + len);
                 if gsi::deduplicated(rec) {
-                    let h = crate::identity::stable_id(&[rec]);
+                    let h = crate::identity::ContentHash::of(&[rec]);
                     st.shared.add_one(
                         h,
                         SharedRecord {

@@ -14,8 +14,9 @@ use super::image::import_dlls;
 use super::last_link::LastLink;
 use super::objects::{Changes, RemovedInitializer, key_of};
 use super::walk::listed_by;
-use crate::identity::{Id, stable_id};
+use crate::identity::{ContentHash, ContributionId, NameHash, ObjectKey};
 use crate::incremental::{ObjectReferences, References, State, intersect};
+use crate::index::{List, SectionId};
 use crate::layout::Target;
 use crate::object::{DefinedSymbols, Object, Selection, SymbolKind, scn};
 use crate::options::LinkOption;
@@ -30,7 +31,7 @@ pub(super) struct Reshaped {
     /// If it's the object added: the names it defines, its discarded
     /// COMDATs' aside. The other changed objects may refer to them, as they
     /// do in a full link.
-    pub added_names: Vec<Id>,
+    pub added_names: Vec<NameHash>,
 }
 
 /// A changed object, beside what the last link had of it.
@@ -44,9 +45,9 @@ struct Comparison<'a> {
     /// Whether it's the object added.
     added: bool,
     /// Its sections' identities.
-    sections: Vec<Id>,
+    sections: List<SectionId, ContributionId>,
     /// Those of them that a full link would discard, of the object added.
-    losing: Vec<bool>,
+    losing: List<SectionId, bool>,
 }
 
 /// How `object` (`path`, its key `key`), whose shape changed, differs from
@@ -57,9 +58,9 @@ pub(super) fn compare(
     last: &LastLink<'_>,
     references: &mut References,
     path: &str,
-    key: Id,
+    key: ObjectKey,
     object: &Object,
-    added_names: &[Id],
+    added_names: &[NameHash],
 ) -> Result<Reshaped, Declined> {
     let added = last.inputs.added().is_some_and(|p| key_of(p) == key);
     if added && references.index_of(key).is_none() {
@@ -80,7 +81,7 @@ pub(super) fn compare(
             true => losing_comdats(object, references, references.objects[at].order, &|name| {
                 size_of(last, name)
             }),
-            false => vec![false; object.sections.len()],
+            false => object.sections.filled(false),
         },
     };
     let was = comparison.was();
@@ -130,7 +131,7 @@ pub(super) fn compare(
             .map(|s| {
                 s.map(|s| object.sections[s].name(object))
                     .filter(|name| crate::incremental::is_initializer_piece(name))
-                    .map_or(0, |name| stable_id(&[name]))
+                    .map_or(NameHash::NONE, |name| NameHash::of(&[name]))
             })
             .collect(),
         sections: layouts,
@@ -147,7 +148,7 @@ pub(super) fn compare(
         changes: Changes {
             defined_before: Some(before.defines),
             added: added_sections,
-            kept: reshaped.then_some(kept),
+            kept: reshaped.then(|| kept.into_iter().collect()),
             removed,
             removed_names,
             removed_initializers,
@@ -164,7 +165,7 @@ fn add_entry(
     last: &LastLink<'_>,
     references: &mut References,
     path: &str,
-    key: Id,
+    key: ObjectKey,
     object: &Object,
 ) {
     let order = crate::n32(last.state.inputs.len());
@@ -205,24 +206,24 @@ impl Comparison<'_> {
 
     /// Whether it's the section `s` that its symbol is defined in, and a full
     /// link would discard that.
-    fn loses(&self, s: u32) -> bool {
-        self.losing.get(s as usize).copied().unwrap_or(false)
+    fn loses(&self, s: SectionId) -> bool {
+        self.losing.get(s).copied().unwrap_or(false)
     }
 
     /// The names it defines, its discarded COMDATs' aside, sorted.
-    fn names_defined(&self) -> Vec<Id> {
-        let mut names: Vec<Id> = self
+    fn names_defined(&self) -> Vec<NameHash> {
+        let mut names: Vec<NameHash> = self
             .object
             .symbols
             .iter()
             .filter(|sym| match sym.kind {
                 SymbolKind::Defined { section, .. } => {
-                    !self.losing.get(section as usize).copied().unwrap_or(true)
+                    !self.losing.get(section).copied().unwrap_or(true)
                 }
                 SymbolKind::Common(_) => true,
                 _ => false,
             })
-            .map(|sym| stable_id(&[sym.name(self.object)]))
+            .map(|sym| NameHash::of(&[sym.name(self.object)]))
             .collect();
         names.sort_unstable();
         names.dedup();
@@ -236,9 +237,16 @@ impl Comparison<'_> {
     #[allow(clippy::type_complexity)]
     fn sections_gone(
         &self,
-        layouts: &[(Id, Id)],
-        forms: &[(Id, Id)],
-    ) -> Result<(Vec<Id>, Vec<RemovedInitializer>, Vec<Id>), Declined> {
+        layouts: &[(ContributionId, ContentHash)],
+        forms: &[(ContributionId, ContentHash)],
+    ) -> Result<
+        (
+            Vec<ContributionId>,
+            Vec<RemovedInitializer>,
+            Vec<ContributionId>,
+        ),
+        Declined,
+    > {
         let (path, was) = (self.path, self.was());
         let (mut removed, mut initializers, mut shifted) = (Vec::new(), Vec::new(), Vec::new());
         for (j, &(id, layout)) in was.sections.iter().enumerate() {
@@ -246,15 +254,16 @@ impl Comparison<'_> {
                 Ok(k) if layouts[k].1 == layout => {}
                 Ok(k) if was.forms.get(j) == Some(&forms[k].1) => shifted.push(id),
                 Ok(_) => {
-                    let section = self.sections.iter().position(|&x| x == id);
-                    let name =
-                        section.map_or(&b"?"[..], |s| self.object.sections[s].name(self.object));
+                    let section = self.sections.enumerate().find(|&(_, &x)| x == id);
+                    let name = section.map_or(&b"?"[..], |(s, _)| {
+                        self.object.sections[s].name(self.object)
+                    });
                     let name = String::from_utf8_lossy(name);
                     return Err(format!("{path}: a section's layout changed ({name})").into());
                 }
                 Err(_) if was.plain.get(j).copied().unwrap_or(false) => {
                     removed.push(id);
-                    if let Some(&name) = was.initializers.get(j).filter(|&&n| n != 0) {
+                    if let Some(&name) = was.initializers.get(j).filter(|&&n| n != NameHash::NONE) {
                         initializers.push(RemovedInitializer { section: id, name });
                     }
                 }
@@ -274,7 +283,7 @@ impl Comparison<'_> {
             let place = match sym.kind {
                 SymbolKind::Defined { section, .. } if self.loses(section) => continue,
                 SymbolKind::Defined { section, .. } => {
-                    let section = object.sections.get(section as usize);
+                    let section = object.sections.get(section);
                     section.map_or("?".to_owned(), |s| {
                         format!("{} {:?}", String::from_utf8_lossy(s.name(object)), s.comdat)
                     })
@@ -284,7 +293,7 @@ impl Comparison<'_> {
             };
             let name = sym.name(object);
             let defined = &self.was().defines;
-            if defined.binary_search(&stable_id(&[name])).is_err()
+            if defined.binary_search(&NameHash::of(&[name])).is_err()
                 && self.last.symbols.place(name).is_some()
             {
                 return Err(format!(
@@ -300,9 +309,9 @@ impl Comparison<'_> {
 
     /// The names it no longer defines (`defines`: those it does now), which
     /// no other object refers to or defines.
-    fn names_gone(&self, defines: &[Id]) -> Result<Vec<Id>, Declined> {
+    fn names_gone(&self, defines: &[NameHash]) -> Result<Vec<NameHash>, Declined> {
         let was = self.was().defines.iter().copied();
-        let gone: Vec<Id> = was.filter(|n| defines.binary_search(n).is_err()).collect();
+        let gone: Vec<NameHash> = was.filter(|n| defines.binary_search(n).is_err()).collect();
         let others = || {
             let objects = self.references.objects.iter().enumerate();
             objects.filter(|&(i, _)| i != self.at).map(|(_, o)| o)
@@ -324,10 +333,10 @@ impl Comparison<'_> {
     /// template's room), or pieces of initializer tables, whose names nothing
     /// in the last image defines. Of the object added, not the sections a
     /// link doesn't place: its directives (checked apart) and the like.
-    fn sections_added(&self) -> Result<Vec<usize>, Declined> {
+    fn sections_added(&self) -> Result<Vec<SectionId>, Declined> {
         let (object, path) = (self.object, self.path);
         let was = &self.was().sections;
-        let added: Vec<usize> = (0..self.sections.len())
+        let added: Vec<SectionId> = (self.sections.places())
             .filter(|&s| {
                 was.binary_search_by_key(&self.sections[s], |x| x.0)
                     .is_err()
@@ -365,7 +374,7 @@ impl Comparison<'_> {
     }
 
     /// Its sections' kept bits now: as they were, and the added ones kept.
-    fn kept(&self) -> Vec<u8> {
+    fn kept(&self) -> List<SectionId, u8> {
         let was = self.was();
         self.sections
             .iter()
@@ -383,14 +392,14 @@ impl Comparison<'_> {
     /// again, finds its member, and it's added to its DLL's tables if the
     /// image imports from that. Declines if it's anything else the image
     /// hasn't, but `added_names`.
-    fn refers_to_imports_anew(&self, added_names: &[Id]) -> Result<bool, Declined> {
+    fn refers_to_imports_anew(&self, added_names: &[NameHash]) -> Result<bool, Declined> {
         let mut imports = false;
         for sym in &self.object.symbols {
             if !matches!(sym.kind, SymbolKind::Undefined) {
                 continue;
             }
             let name = sym.name(self.object);
-            let id = stable_id(&[name]);
+            let id = NameHash::of(&[name]);
             let place = || self.last.symbols.place(name);
             if self.was().names.binary_search(&id).is_ok()
                 || place().is_some_and(|x| x.target != Target::None)
@@ -413,7 +422,7 @@ impl Comparison<'_> {
 
     /// Whether its references (`names`, now) may change the library walk,
     /// which the resolver itself is then to say.
-    fn walk_may_differ(&self, names: &[Id]) -> Result<bool, Declined> {
+    fn walk_may_differ(&self, names: &[NameHash]) -> Result<bool, Declined> {
         let Some((alone, imports)) = self.references.may_refer_to_if(self.at, names) else {
             return Ok(true);
         };
@@ -424,7 +433,7 @@ impl Comparison<'_> {
             let name = sym.name(self.object);
             if !alone.is_empty()
                 && matches!(sym.kind, SymbolKind::Undefined)
-                && alone.binary_search(&stable_id(&[name])).is_ok()
+                && alone.binary_search(&NameHash::of(&[name])).is_ok()
                 && listed_by(&self.last.state.libraries, name)? != 1
             {
                 differs = true;
@@ -441,10 +450,10 @@ impl Comparison<'_> {
     /// none anew, and refer to them first in the order the image has them:
     /// whether the link orders them by its references or by its libraries',
     /// the same order. Their slots in a DLL's table may change order.
-    fn imports_may_move(&self, names: &[Id], imports: &[Id]) -> Result<bool, Declined> {
+    fn imports_may_move(&self, names: &[NameHash], imports: &[NameHash]) -> Result<bool, Declined> {
         let dlls = import_dlls(self.last.image, &self.last.state)?;
         let order = self.was().order;
-        let earlier = |dll: &[Id]| {
+        let earlier = |dll: &[NameHash]| {
             let mut objects = self.references.objects.iter();
             objects.any(|o| o.order < order && intersect(&o.names, dll))
         };
@@ -463,7 +472,7 @@ impl Comparison<'_> {
         }
         // (The DLLs it's the first to import from: by its names then, and
         // now.)
-        let first = |names: &[Id]| -> Vec<usize> {
+        let first = |names: &[NameHash]| -> Vec<usize> {
             (0..dlls.len())
                 .filter(|&d| !earlier(&dlls[d]) && intersect(names, &dlls[d]))
                 .collect()
@@ -478,7 +487,7 @@ impl Comparison<'_> {
                 if !matches!(sym.kind, SymbolKind::Undefined) {
                     continue;
                 }
-                let id = stable_id(&[sym.name(self.object)]);
+                let id = NameHash::of(&[sym.name(self.object)]);
                 let dll = now.iter().find(|&&d| dlls[d].binary_search(&id).is_ok());
                 if let Some(&d) = dll.filter(|d| !seen.contains(d)) {
                     seen.push(d);
@@ -490,14 +499,9 @@ impl Comparison<'_> {
     }
 
     /// Each of `layouts`' sections, by index.
-    fn sections_of(&self, layouts: &[(Id, Id)]) -> Vec<Option<usize>> {
-        let of: turbonop_hash::Map<Id, usize> = (self
-            .sections
-            .iter()
-            .enumerate()
-            .rev()
-            .map(|(s, &id)| (id, s)))
-        .collect();
+    fn sections_of(&self, layouts: &[(ContributionId, ContentHash)]) -> Vec<Option<SectionId>> {
+        let of: turbonop_hash::Map<ContributionId, SectionId> =
+            (self.sections.enumerate().rev().map(|(s, &id)| (id, s))).collect();
         layouts.iter().map(|(id, _)| of.get(id).copied()).collect()
     }
 }
@@ -512,15 +516,15 @@ fn losing_comdats(
     references: &References,
     order: u32,
     image_size: &dyn Fn(&[u8]) -> Option<u32>,
-) -> Vec<bool> {
-    let mut losing = vec![false; object.sections.len()];
-    for (k, sec) in object.sections.iter().enumerate() {
+) -> List<SectionId, bool> {
+    let mut losing = object.sections.filled(false);
+    for (k, sec) in object.sections.enumerate() {
         // (Others' checksums count too: a full link compares them.)
         let Some(selection @ (Selection::Any | Selection::Largest)) = sec.comdat else {
             continue;
         };
         let leader = object.comdat_leaders.get(k);
-        let leader = leader.and_then(|&l| object.symbols.get(l as usize));
+        let leader = leader.and_then(|&l| object.symbols.get(l?));
         let Some(leader) = leader.filter(|l| l.is_external()) else {
             continue;
         };
@@ -530,7 +534,7 @@ fn losing_comdats(
         if selection == Selection::Largest && image_size(name).is_none_or(|size| sec.size > size) {
             continue;
         }
-        let id = stable_id(&[name]);
+        let id = NameHash::of(&[name]);
         losing[k] = references
             .objects
             .iter()
@@ -541,13 +545,13 @@ fn losing_comdats(
 }
 
 /// Marks the sections associated with those `marked`, theirs too.
-pub(super) fn with_associates(object: &Object, marked: &mut [bool]) {
+pub(super) fn with_associates(object: &Object, marked: &mut List<SectionId, bool>) {
     loop {
         let mut more = false;
-        for (k, sec) in object.sections.iter().enumerate() {
+        for (k, sec) in object.sections.enumerate() {
             if let Some(Selection::Associative(parent)) = sec.comdat
                 && !marked[k]
-                && marked.get(parent as usize).copied().unwrap_or(false)
+                && marked.get(parent).copied().unwrap_or(false)
             {
                 marked[k] = true;
                 more = true;

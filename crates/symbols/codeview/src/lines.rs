@@ -2,6 +2,7 @@
 //! checksums. A PDB's module streams hold them after the symbols; a COFF
 //! object holds them in `.debug$S` after the `CV_SIGNATURE_C13` signature.
 
+use crate::c13::{CV_INLINEE_SOURCE_LINE_SIGNATURE, CV_INLINEE_SOURCE_LINE_SIGNATURE_EX};
 use turbonop_core::{Reader, Result, U16Le, U32Le, pod};
 
 /// Subsection kinds (`DEBUG_S_SUBSECTION_TYPE`).
@@ -36,6 +37,22 @@ pub mod subsection {
     pub const DEBUG_S_COFF_SYMBOL_RVA: u32 = 0xFD;
 }
 
+/// A file checksum's kind (`CV_SourceChksum_t`).
+pub mod checksum_kind {
+    /// None.
+    pub const NONE: u8 = 0;
+    /// MD5.
+    pub const MD5: u8 = 1;
+    /// SHA-1.
+    pub const SHA1: u8 = 2;
+    /// SHA-256.
+    pub const SHA256: u8 = 3;
+    /// SHA-384.
+    pub const SHA384: u8 = 4;
+    /// SHA-512.
+    pub const SHA512: u8 = 5;
+}
+
 /// A lines subsection's flag: each line has a column entry
 /// (`CV_LINES_HAVE_COLUMNS`).
 pub const CV_LINES_HAVE_COLUMNS: u16 = 0x0001;
@@ -49,15 +66,20 @@ pod! {
     /// A lines subsection's header (`CV_LineSection`).
     #[derive(Debug)]
     pub struct LinesHeader {
+        /// The code's offset in its section.
         pub offset: U32Le,
+        /// The code's section.
         pub segment: U16Le,
+        /// `CV_LINES_HAVE_COLUMNS`.
         pub flags: U16Le,
+        /// The code's size.
         pub code_size: U32Le,
     }
 
     /// A line (`CV_Line_t`).
     #[derive(Debug)]
     pub struct LineEntry {
+        /// The line's code: its offset from the code's start.
         pub offset: U32Le,
         /// Bits 0-23: start line; 24-30: delta to end line; 31: is statement.
         pub flags: U32Le,
@@ -66,7 +88,9 @@ pod! {
     /// A line's columns (`CV_Column_t`).
     #[derive(Debug)]
     pub struct ColumnEntry {
+        /// The first column.
         pub start: U16Le,
+        /// The column after the last.
         pub end: U16Le,
     }
 }
@@ -86,13 +110,17 @@ impl LineEntry {
 /// A block of lines for one source file within a lines subsection.
 #[derive(Clone, Copy, Debug)]
 pub struct LineBlock<'a> {
+    /// The section of the code the lines describe.
     pub segment: u16,
     /// The offset of the code the lines describe.
     pub offset: u32,
+    /// The size of the code the lines describe.
     pub code_size: u32,
     /// Offset of the file's entry in the file checksums subsection.
     pub file: u32,
+    /// The lines.
     pub lines: &'a [LineEntry],
+    /// Their columns, if the subsection has them (else none).
     pub columns: &'a [ColumnEntry],
 }
 
@@ -101,7 +129,9 @@ pub struct LineBlock<'a> {
 pub struct FileChecksum<'a> {
     /// Offset of the file name in the string table (`/names` in a PDB).
     pub name: u32,
+    /// The checksum's kind ([`checksum_kind`]).
     pub kind: u8,
+    /// The checksum's bytes.
     pub checksum: &'a [u8],
 }
 
@@ -158,11 +188,6 @@ pub struct InlineeLine {
     pub line: u32,
 }
 
-/// `DEBUG_S_INLINEELINES`'s signatures: entries without extra files, and
-/// with (`CV_INLINEE_SOURCE_LINE_SIGNATURE`, `..._EX`).
-const INLINEE_SOURCE_LINE_SIGNATURE: u32 = 0;
-const INLINEE_SOURCE_LINE_SIGNATURE_EX: u32 = 1;
-
 /// The entries of a `DEBUG_S_INLINEELINES` subsection's contents, to the
 /// first that doesn't read (an unknown signature: none).
 pub fn inlinee_lines(body: &[u8]) -> impl Iterator<Item = InlineeLine> + '_ {
@@ -170,8 +195,8 @@ pub fn inlinee_lines(body: &[u8]) -> impl Iterator<Item = InlineeLine> + '_ {
     let signature = r.u32_le().ok();
     std::iter::from_fn(move || {
         let ex = match signature? {
-            INLINEE_SOURCE_LINE_SIGNATURE => false,
-            INLINEE_SOURCE_LINE_SIGNATURE_EX => true,
+            CV_INLINEE_SOURCE_LINE_SIGNATURE => false,
+            CV_INLINEE_SOURCE_LINE_SIGNATURE_EX => true,
             _ => return None,
         };
         let inlinee = r.u32_le().ok()?;

@@ -48,6 +48,7 @@ use turbonop_codeview::lines::{self, subsection};
 use turbonop_codeview::symbol_refs::{self, Field};
 use turbonop_codeview::symbols::Symbol;
 use turbonop_codeview::symbols::kind::{self, closes_scope, opens_scope};
+use turbonop_coff::section_characteristics;
 use turbonop_hash::Map;
 use turbonop_pdb::StringTable;
 
@@ -1707,7 +1708,7 @@ fn reduce(p: &Linked<'_>) -> Result<Reduced, String> {
             .section_of(c.rva)
             .map_or_else(Vec::new, |s| s.name.clone());
         let key = (section, c.characteristics, c.size, c.data_crc, c.reloc_crc);
-        if c.characteristics & 0x2000_0000 == 0 {
+        if c.characteristics & section_characteristics::MEM_EXECUTE == 0 {
             let data = p.bytes(c.rva, c.size);
             if data.windows(2).any(|w| w == b"$S") {
                 let mut h = H128::new();

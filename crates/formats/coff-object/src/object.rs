@@ -5,7 +5,11 @@ use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use core::fmt;
 
-use turbonop_coff::{ComdatSelection, Machine, StorageClass};
+use turbonop_coff::raw::{
+    BIGOBJ_SYMBOL_SIZE, BigObjHeader as RawBigObjHeader, EXTENDED_RELOCATION_COUNT, FileHeader,
+    SYMBOL_SIZE,
+};
+use turbonop_coff::{ComdatSelection, Machine, StorageClass, section_number};
 
 use crate::layout::Layout;
 
@@ -25,8 +29,8 @@ impl Format {
     /// The size of a symbol (or auxiliary) record.
     pub const fn record_size(self) -> usize {
         match self {
-            Format::Regular => 18,
-            Format::BigObj => 20,
+            Format::Regular => SYMBOL_SIZE,
+            Format::BigObj => BIGOBJ_SYMBOL_SIZE,
         }
     }
 
@@ -34,8 +38,8 @@ impl Format {
     /// object, before any optional header).
     pub const fn header_size(self) -> usize {
         match self {
-            Format::Regular => 20,
-            Format::BigObj => 56,
+            Format::Regular => size_of::<FileHeader>(),
+            Format::BigObj => size_of::<RawBigObjHeader>(),
         }
     }
 }
@@ -227,7 +231,8 @@ impl<'data> Object<'data> {
         // big-obj form's `HighNumber` (bytes 16 and 17, which must be zero
         // to leave) before the bytes a regular record has there.
         let definition = |s: &Symbol<'_>, bytes: &[u8]| {
-            bytes.len() == from && crate::auxiliary::is_section_definition_symbol(s)
+            bytes.len() == from
+                && crate::auxiliary::is_section_definition(s.storage_class, s.section)
         };
         let lossy = self.symbols.iter().any(|s| match &s.aux {
             Aux::Raw(bytes) if to < from && definition(s, bytes) => bytes[16..18] != [0, 0],
@@ -503,7 +508,7 @@ impl<'data> Section<'data> {
     /// Whether the relocations need the extended count
     /// (`IMAGE_SCN_LNK_NRELOC_OVFL`): there are 0xFFFF or more.
     pub fn needs_extended_relocations(&self) -> bool {
-        self.relocations.len() >= 0xFFFF
+        self.relocations.len() >= usize::from(EXTENDED_RELOCATION_COUNT)
     }
 
     /// The section with what it borrows copied.
@@ -615,9 +620,9 @@ impl SectionNumber {
     /// The number as the file stores it.
     pub fn raw(self) -> i32 {
         match self {
-            SectionNumber::Undefined => 0,
-            SectionNumber::Absolute => -1,
-            SectionNumber::Debug => -2,
+            SectionNumber::Undefined => section_number::UNDEFINED,
+            SectionNumber::Absolute => section_number::ABSOLUTE,
+            SectionNumber::Debug => section_number::DEBUG,
             // Section counts are checked to fit in an i32 when written.
             SectionNumber::Section(id) => i32::try_from(id.number()).unwrap_or(i32::MAX),
             SectionNumber::Other(n) => n,

@@ -1,5 +1,6 @@
 //! The files of a link: objects, import objects, and `/GL` objects.
 
+use crate::index::{FileId, GlobalId, List, SectionId, SymbolId};
 use crate::object::{Object, Selection};
 use turbonop_coff_object::import_object::ImportObject;
 
@@ -29,6 +30,9 @@ pub struct File {
     pub member_ordinal: Option<u32>,
 }
 
+/// The link's files.
+pub type Files = List<FileId, File>;
+
 /// One of an import library's own objects.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IdataPiece {
@@ -56,21 +60,21 @@ pub enum FileKind {
     Object {
         /// The object.
         object: Object,
-        /// For each symbol record, the global it is (`NONE` for local
+        /// For each symbol record, the global it is (none for local
         /// symbols and auxiliary records).
-        globals: Vec<u32>,
+        globals: List<SymbolId, Option<GlobalId>>,
         /// For each section, whether it stays (a COMDAT that lost to
         /// another copy doesn't).
-        kept: Vec<bool>,
+        kept: List<SectionId, bool>,
     },
     /// An import object: one function or variable of a DLL.
     Import {
         /// The import.
         import: ImportObject<'static>,
         /// The `__imp_` global (the import address table's entry).
-        address: u32,
+        address: GlobalId,
         /// The thunk's global (functions only): the name itself.
-        thunk: Option<u32>,
+        thunk: Option<GlobalId>,
         /// Whether it is delay-loaded (`/DELAYLOAD`).
         delay: bool,
     },
@@ -82,8 +86,9 @@ pub enum FileKind {
 pub struct GlObject {
     /// Its name in the link, as a file's.
     pub name: String,
-    /// The library it was a member of, and the member's offset.
+    /// The library it was a member of.
     pub library: Option<u32>,
+    /// Its offset in that library.
     pub member: Option<u64>,
     /// How many of `files` came before it (the generated object aside).
     pub after: u32,
@@ -91,15 +96,19 @@ pub struct GlObject {
 
 /// Whether section `section` of `object` is kept, and the sections it is
 /// associated with, as `kept` has them so far.
-pub(super) fn parents_kept(object: &Object, kept: &[bool], section: u32) -> bool {
-    let mut s = section as usize;
+pub(super) fn parents_kept(
+    object: &Object,
+    kept: &List<SectionId, bool>,
+    section: SectionId,
+) -> bool {
+    let mut s = section;
     // (As many steps as there are sections: associations may go in circles.)
     for _ in 0..object.sections.len() {
         if !kept[s] {
             return false;
         }
         match object.sections[s].comdat {
-            Some(Selection::Associative(parent)) => s = parent as usize,
+            Some(Selection::Associative(parent)) => s = parent,
             _ => return true,
         }
     }
@@ -109,8 +118,8 @@ pub(super) fn parents_kept(object: &Object, kept: &[bool], section: u32) -> bool
 /// Which of `object`'s sections are in the link, given `kept`, which of them
 /// resolution kept: that says nothing of those associated with a COMDAT
 /// another object's copy won over, which went with it.
-pub fn sections_kept(object: &Object, kept: &[bool]) -> Vec<bool> {
-    (0..crate::n32(kept.len()))
+pub fn sections_kept(object: &Object, kept: &List<SectionId, bool>) -> List<SectionId, bool> {
+    (kept.places())
         .map(|s| parents_kept(object, kept, s))
         .collect()
 }
@@ -118,9 +127,9 @@ pub fn sections_kept(object: &Object, kept: &[bool]) -> Vec<bool> {
 impl File {
     /// Whether the file refers to global `g`, or defines it (an import is
     /// taken to).
-    pub(super) fn refers_to(&self, g: u32) -> bool {
+    pub(super) fn refers_to(&self, g: GlobalId) -> bool {
         match &self.kind {
-            FileKind::Object { globals, .. } => globals.contains(&g),
+            FileKind::Object { globals, .. } => globals.as_slice().contains(&Some(g)),
             FileKind::Import { .. } => true,
         }
     }

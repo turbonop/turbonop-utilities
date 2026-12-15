@@ -31,8 +31,11 @@ use crate::object::Format;
 /// The layout of a file that was read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Layout<'data> {
+    /// The header the file had.
     pub format: Format,
+    /// The optional header's size.
     pub optional_header: usize,
+    /// Where each section's parts were, by section.
     pub sections: Vec<Placement>,
     /// `PointerToSymbolTable`.
     pub symbol_table: u32,
@@ -58,10 +61,14 @@ pub(crate) struct Placement {
     pub relocations: u32,
     /// `PointerToLinenumbers`.
     pub line_numbers: u32,
-    /// `SizeOfRawData`, and whether the section had no data in the file.
+    /// `SizeOfRawData`.
     pub size: u32,
+    /// Whether the section had no data in the file (a size, but no data
+    /// pointer).
     pub uninitialized: bool,
+    /// The number of relocations (the extended count, if there is one).
     pub relocation_count: u32,
+    /// `NumberOfLinenumbers`.
     pub line_count: u32,
     /// Whether the relocation count was in the first relocation
     /// (`IMAGE_SCN_LNK_NRELOC_OVFL`), and that record's other fields.
@@ -69,6 +76,7 @@ pub(crate) struct Placement {
 }
 
 impl Layout<'_> {
+    /// The layout with what it borrows copied.
     pub fn into_owned(self) -> Layout<'static> {
         Layout {
             format: self.format,

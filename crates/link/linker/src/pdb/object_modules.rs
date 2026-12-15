@@ -14,13 +14,14 @@ use super::publics::GsiModule;
 use super::types::{TypeLookups, Types};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::incremental::{GsiState, KeptGlobals, ModuleGlobals};
+use crate::index::{FileId, List, SectionId, UnitId};
 use crate::layout::Layout;
 use crate::pdb_units::Unit;
 use crate::resolve::Resolved;
 use crate::write::Patch;
 use turbonop_codeview::lines::subsection;
-use turbonop_pdb_write::dbi::{Contrib, ModuleInfo};
-use turbonop_pdb_write::merge::IndexMap;
+use turbonop_pdb_write::dbi::{Contrib, ModuleId, ModuleInfo};
+use turbonop_pdb_write::merge::{IndexMap, MergedIndex};
 use turbonop_pdb_write::module::ModuleStream;
 use turbonop_pdb_write::{Ahead, StreamBytes, StringTable};
 
@@ -32,17 +33,17 @@ pub type LastModule<'a> = (
 
 /// What the objects' modules are built of, by unit.
 pub struct Builder<'a> {
-    pub units: &'a [Unit<'a>],
+    pub units: &'a List<UnitId, Unit<'a>>,
     pub modules: &'a ObjectModules,
-    pub types: &'a [Types],
+    pub types: &'a List<UnitId, Types>,
     /// The type sources' maps.
     pub maps: &'a [IndexMap],
-    pub debug: &'a [Option<ObjectDebug>],
+    pub debug: &'a List<UnitId, Option<ObjectDebug>>,
     pub lookups: &'a TypeLookups<'a>,
     /// Adds the patches that relocate an object's section to a list.
-    pub patches_into: &'a (dyn Fn(u32, u32, &mut Vec<Patch>) + Sync),
+    pub patches_into: &'a (dyn Fn(FileId, SectionId, &mut Vec<Patch>) + Sync),
     /// Each module the same as the last link's: the last PDB's.
-    pub copy_from: &'a [Option<LastModule<'a>>],
+    pub copy_from: &'a List<UnitId, Option<LastModule<'a>>>,
     /// The last link's modules' globals, and where they are in its PDB.
     pub last_globals: Option<&'a KeptGlobals>,
     pub last_gsi: Option<&'a GsiState>,
@@ -51,32 +52,32 @@ pub struct Builder<'a> {
 }
 
 impl Builder<'_> {
-    /// Unit `f`'s module. (None for an import, or an object merged into
+    /// Unit `u`'s module. (None for an import, or an object merged into
     /// another's.)
-    fn build(&self, f: usize) -> Option<Built> {
-        let m = self.modules.of_unit[f]?;
-        if let Some(last) = &self.copy_from[f] {
-            return self.copied(f, m, last);
+    fn build(&self, u: UnitId) -> Option<Built> {
+        let m = self.modules.of_unit[u]?;
+        if let Some(last) = &self.copy_from[u] {
+            return self.copied(u, m, last);
         }
-        let d = self.debug[f].as_ref()?;
+        let d = self.debug[u].as_ref()?;
         let none = IndexMap::default();
-        let map = self.types[f].map(self.maps, &none);
+        let map = self.types[u].map(self.maps, &none);
         Some(PATCHES.with_borrow_mut(|(list, runs)| {
             let d = d.patched(self.patches_into, list, runs);
-            let func_type = |id: u32| self.lookups.func_type(id);
+            let func_type = |id: MergedIndex| self.lookups.func_type(id);
             module_built(&d, map, &func_type, m, &|g| self.lookups.wanted(g))
         }))
     }
 
-    /// Unit `f`'s module, `m`, the same as the last link's: its stream kept,
+    /// Unit `u`'s module, `m`, the same as the last link's: its stream kept,
     /// its globals the last link's, its module's number now; if they aren't
     /// kept, its symbols run through again for them.
-    fn copied(&self, f: usize, m: u16, (om, ms): &LastModule<'_>) -> Option<Built> {
+    fn copied(&self, u: UnitId, m: ModuleId, (om, ms): &LastModule<'_>) -> Option<Built> {
         let h = om.header;
         let old = om
             .stream()
             .map(|s| (s, h.sym_byte_size.get(), h.c13_byte_size.get()));
-        let (name, obj) = self.units[f].module_key()?;
+        let (name, obj) = self.units[u].module_key()?;
         let key = globals_key(&name, &obj);
         // (Its globals where they are in the last PDB, with its number
         // as it was: not needed here.)
@@ -109,7 +110,7 @@ impl Builder<'_> {
             }
         }
         if kept_globals.is_none() {
-            stream.add_symbols(ms.symbol_bytes(), &|ti, _| ti, &|t| t, m);
+            stream.add_symbols(ms.symbol_bytes(), &|ti, _| MergedIndex::same(ti), &|t| t, m);
             stream.globals = self.lookups.filtered(&stream.globals);
         }
         Some(Built {
@@ -160,7 +161,7 @@ pub struct Gatherer<'a> {
     pub r: &'a Resolved,
     pub l: &'a Layout,
     /// Each unit's module's name: taken, as they're wanted no more.
-    pub keys: Vec<Option<ModuleKey>>,
+    pub keys: List<UnitId, Option<ModuleKey>>,
     pub names: &'a mut StringTable,
     /// The PDB's file, if its streams are written as they are made.
     pub ahead: Option<&'a mut Ahead>,
@@ -174,18 +175,18 @@ impl Gatherer<'_> {
         let names = self.keys.iter().flatten();
         let mut module_keys = ModuleKeys::of(names.map(|(name, obj)| (&name[..], &obj[..])));
         let mut done = Gathered::default();
-        let units: Vec<usize> = (0..builder.units.len()).collect();
+        let units: Vec<UnitId> = builder.units.places().collect();
         let writer = self.ahead.as_ref().map(|a| ModuleWriter::start(a.handle()));
         for batch in units.chunks(MODULE_BATCH) {
-            let built = turbonop_par::map_balanced(batch, 1, |&f| builder.build(f));
+            let built = turbonop_par::map_balanced(batch, 1, |&u| builder.build(u));
             let first_new = done.modules.len();
-            for (b, &f) in built.into_iter().zip(batch) {
+            for (b, &u) in built.into_iter().zip(batch) {
                 // (A merged module's other objects: in its lead's.)
-                if let Some(m) = builder.modules.of_unit[f]
-                    && builder.modules.lead[f] == f
+                if let Some(m) = builder.modules.of_unit[u]
+                    && builder.modules.lead[u] == u
                 {
                     self.export_object(builder, &mut done);
-                    self.add(builder, f, m, b, &mut module_keys, &mut done)?;
+                    self.add(builder, u, m, b, &mut module_keys, &mut done)?;
                 }
             }
             if let Some(w) = &writer {
@@ -202,25 +203,25 @@ impl Gatherer<'_> {
     /// Adds the export object's module, if it's the next.
     fn export_object(&mut self, builder: &Builder<'_>, done: &mut Gathered) {
         let export = builder.modules.export;
-        if export.is_some_and(|e| usize::from(e) == done.modules.len()) {
+        if export.is_some_and(|e| e.place() == done.modules.len()) {
             let module = export_object_module(self.r, self.l, self.names);
             done.modules.push(module);
             done.kept.push(None);
         }
     }
 
-    /// Finishes unit `f`'s module, `m`, `built` (none, if it has no debug
+    /// Finishes unit `u`'s module, `m`, `built` (none, if it has no debug
     /// information), and adds it.
     fn add(
         &mut self,
         builder: &Builder<'_>,
-        f: usize,
-        m: u16,
+        u: UnitId,
+        m: ModuleId,
         built: Option<Built>,
         module_keys: &mut ModuleKeys,
         done: &mut Gathered,
     ) -> Option<()> {
-        let (name, obj) = self.keys[f].take().unwrap_or_default();
+        let (name, obj) = self.keys[u].take().unwrap_or_default();
         let mut info = ModuleInfo {
             name,
             obj,
@@ -238,7 +239,7 @@ impl Gatherer<'_> {
             b.stream
                 .add_subsection(subsection::DEBUG_S_FILECHKSMS, &b.checksums);
         }
-        let unit = builder.units[f].name();
+        let unit = builder.units[u].name();
         for _ in 0..b.cut_off {
             self.warnings.push(damaged_debug_info(unit));
         }

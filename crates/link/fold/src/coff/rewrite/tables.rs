@@ -52,6 +52,7 @@
 //! ([`Unfoldable::SideTables`]).
 
 use turbonop_coff::StorageClass;
+use turbonop_coff::section_characteristics as scn;
 
 use super::locals::{self, Edge};
 use super::units::{Reasons, Unit, weak_default};
@@ -79,8 +80,6 @@ pub const NAMES: &[&[u8]] = &[
 
 /// The start of a `.retplne` section.
 pub const RETPOLINE_MAGIC: &[u8] = b"RetpolineV1\0";
-
-const IMAGE_SCN_LNK_COMDAT: u32 = 0x1000;
 
 /// How a table's entries are laid out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,7 +209,7 @@ pub fn find(object: &Object<'_>) -> Result<Tables, String> {
         if kind != Kind::Fpo && !sec.relocations.is_empty() {
             return Err(what("relocations"));
         }
-        let comdat = sec.characteristics & IMAGE_SCN_LNK_COMDAT != 0;
+        let comdat = sec.characteristics & scn::LNK_COMDAT != 0;
         if kind == Kind::Addrsig && comdat {
             return Err(what("a COMDAT"));
         }

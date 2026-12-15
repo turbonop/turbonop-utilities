@@ -11,6 +11,7 @@
 #[cfg(test)]
 use turbonop_global_alloc as _;
 
+pub mod address;
 pub mod args;
 mod bad_fixup;
 mod base_address;
@@ -35,6 +36,7 @@ mod ilk;
 mod image_headers;
 mod implib;
 mod incremental;
+pub mod index;
 pub mod inputs;
 mod layout;
 pub mod link;

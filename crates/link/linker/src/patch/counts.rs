@@ -7,7 +7,8 @@ use super::last_link::LastLink;
 use super::objects::key_of;
 use super::patcher::file_offset;
 use super::{Declined, Write};
-use crate::image_headers::{PE_OFFSET_AT, headers_size, u32_at};
+use crate::address::Rva;
+use crate::image_headers::{NEW_HEADER_OFFSET_FIELD, headers_size, u32_at};
 use crate::incremental::SectionState;
 use crate::link_exe::{
     CVTRES_COMP_ID, EXPORT_COMP_ID, IMPORT_COMP_ID, LINKER_COMP_ID, MERGED_RES_COMP_ID,
@@ -117,8 +118,10 @@ fn recount(
     }
     // (A `/STUB`'s: a full link counts it.)
     let dos = crate::dos_stub::dos_header();
-    let after = PE_OFFSET_AT + 4;
-    if head[..PE_OFFSET_AT] != dos[..PE_OFFSET_AT] || head[after..stub] != dos[after..] {
+    let after = NEW_HEADER_OFFSET_FIELD + 4;
+    if head[..NEW_HEADER_OFFSET_FIELD] != dos[..NEW_HEADER_OFFSET_FIELD]
+        || head[after..stub] != dos[after..]
+    {
         return Err("its stub isn't link.exe's".into());
     }
     let rich_at = rich_header(&head, pe).ok_or("no Rich header")?;
@@ -165,7 +168,8 @@ fn recount(
         let rva = u32_at(&head, headers.directory(directory::DEBUG)).ok_or(UNREAD)?;
         let size = u32_at(&head, headers.directory_size(directory::DEBUG)).ok_or(UNREAD)?;
         if size > 0 {
-            let at = file_offset(sections, rva).ok_or("the debug directory outside the file")?;
+            let at = file_offset(sections, Rva::new(rva))
+                .ok_or("the debug directory outside the file")?;
             writes.extend(feature_counts(image, (at, size), object)?);
         }
     }

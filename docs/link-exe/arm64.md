@@ -93,8 +93,9 @@ x16`); its `.pdata` entry's unwind data is packed (0x0760006D) and it has none
 in `.xdata`, though link.exe still makes the (empty) `.xdata` group there,
 which moves `.rdata$zzzdbg` before it (and the map has no `xdata` static). Each
 import's `__imp_load_` is `adrp x17; add x17` to its slot, then `b` to the tail
-merge (12 bytes, on 4). The bound table's room is x64's rounded up to 4 bytes
-(0x104 where x64's is 0x101 or 0x102).
+merge (12 bytes, on 4). The bound table's room is x64's, rounded up to 4 bytes
+with `/OPT:REF` (0x104 where x64's is 0x101 or 0x102; without `/OPT:REF`, as
+with `/DEBUG` alone, x64's; the map's empty `.edata` group after it shows it).
 
 ## Range-extension thunks
 

@@ -523,7 +523,7 @@ fn tables_turbonop_lib_can_t_read_make_the_member_pass_through() {
     let t = o
         .sections
         .iter_mut()
-        .find(|s| s.name.as_bytes() == b".voltbl" && s.characteristics & IMAGE_SCN_LNK_COMDAT == 0)
+        .find(|s| s.name.as_bytes() == b".voltbl" && s.characteristics & scn::LNK_COMDAT == 0)
         .unwrap();
     t.data = SectionData::Bytes(Cow::Owned(vec![1, 2, 3, 4]));
     o.sync_section_definitions();
@@ -589,7 +589,7 @@ fn a_table_of_code_that_stays_keeps_a_unit_s_label_from_folding() {
 
     // Outside COMDATs, the entry goes with jumps, which folds.
     let mut o = object(&data);
-    o.sections[table].characteristics &= !IMAGE_SCN_LNK_COMDAT;
+    o.sections[table].characteristics &= !scn::LNK_COMDAT;
     let def = o
         .symbols
         .iter_mut()

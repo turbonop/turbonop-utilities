@@ -1,7 +1,7 @@
 //! A link's end: what was made in memory written to its files, once
 //! nothing is known to rule the image out.
 
-use super::make::{Made, MadeImage, MadeState, Making};
+use super::make::{Made, MadeImage, MadeState, Making, map_path};
 use super::{Laps, Outcome, Stage, Stopped, codeview_guid_at, pdb_file};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::export_files::{export_object_out_differs, write_export_files};
@@ -25,11 +25,9 @@ pub(super) fn write(making: &Making<'_>, made: Made, laps: &mut Laps, out: &mut 
         pdb,
         state,
         map_body,
+        map_file,
+        unordered,
     } = made;
-    let image = Image::new(resolved, &layout);
-    // An object's `.pdata` entries out of order: LNK1223. (Found now: it
-    // reads the inputs.)
-    let unordered = image.unordered_function_table();
     laps.lap("write (and PDB)", out);
     // What ends the link without an image: known before the PDB is put in
     // its place, so that the last link's two stay together. (A warning `/WX`
@@ -52,19 +50,28 @@ pub(super) fn write(making: &Making<'_>, made: Made, laps: &mut Laps, out: &mut 
         Some(Err(wrong)) => out.diagnostics.extend(wrong),
         None => {}
     }
-    if let Some(map) = &config.map
+    if let Some(map_path) = map_path(config, path)
         && !no_image
     {
-        let map_path = map.clone().unwrap_or_else(|| path.with_extension("map"));
-        let mut text = image.map_header(&made_image.bytes, path);
-        match &map_body {
-            Some(body) => text.extend_from_slice(body),
-            None => text.extend_from_slice(&image.map_body(path)),
-        }
-        if let Err(e) = output::write_whole(&map_path, &text) {
-            out.diagnostics.push(cannot_open(&map_path, &e));
+        let image = Image::new(resolved, &layout);
+        let header = image.map_header(&made_image.bytes, path);
+        // (Written already but for its header, if it could be; else whole,
+        // here.)
+        let placed = map_file.is_some_and(|file| file.finish(&map_path, &header));
+        let written = if placed {
+            Ok(())
         } else {
-            out.files.push(map_path);
+            let body = map_body.unwrap_or_else(|| image.map_body(path));
+            let mut text = header;
+            text.reserve(body.len());
+            for part in body.parts() {
+                text.extend_from_slice(part);
+            }
+            output::write_whole(&map_path, &text)
+        };
+        match written {
+            Ok(()) => out.files.push(map_path),
+            Err(e) => out.diagnostics.push(cannot_open(&map_path, &e)),
         }
         laps.lap("map", out);
     }
@@ -75,7 +82,7 @@ pub(super) fn write(making: &Making<'_>, made: Made, laps: &mut Laps, out: &mut 
                 Code::BAD_FUNCTION_TABLE,
                 "the object's function table (.pdata) is damaged or out of order",
             )
-            .about_as_given(&resolved.files[f as usize].name),
+            .about_as_given(&resolved.files[f].name),
         );
     }
     if exported_too_many {

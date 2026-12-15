@@ -6,19 +6,20 @@ use super::objects::object_key;
 use super::places::Place;
 use super::state::{Contents, State, load};
 use super::this_link::{identities, object_contents, object_types};
-use crate::identity::Id;
+use crate::identity::{ContentHash, ContributionId, ObjectKey};
 use crate::ilk::Side;
+use crate::index::{ChunkId, FileId, GlobalId, List};
 use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 use turbonop_hash::Map;
 
 /// What kind of contribution chunk `c` is, for messages: its section's
 /// name (an input's), or the linker's chunk's kind.
-fn kind_of(r: &Resolved, l: &Layout, c: usize) -> String {
+fn kind_of(r: &Resolved, l: &Layout, c: ChunkId) -> String {
     match l.chunks[c].kind {
-        ChunkKind::Input(f, s) => match &r.files[f as usize].kind {
+        ChunkKind::Input(f, s) => match &r.files[f].kind {
             FileKind::Object { object, .. } => {
-                String::from_utf8_lossy(object.sections[s as usize].name(object)).into_owned()
+                String::from_utf8_lossy(object.sections[s].name(object)).into_owned()
             }
             FileKind::Import { .. } => "import".to_owned(),
         },
@@ -37,10 +38,9 @@ pub(super) fn kind_name(k: ChunkKind) -> String {
 
 /// How this link's objects' types compare with the last link's: the same,
 /// changed, new (see [`State::types`]).
-pub fn types_compared(r: &Resolved, last: &State) -> (u32, u32, u32) {
-    let now = object_types(r);
+fn types_compared(now: &[(ObjectKey, ContentHash)], last: &State) -> (u32, u32, u32) {
     let (mut same, mut changed, mut new) = (0, 0, 0);
-    for (name, types) in &now {
+    for (name, types) in now {
         match last.types.binary_search_by_key(name, |t| t.0) {
             Ok(i) if last.types[i].1 == *types => same += 1,
             Ok(_) => changed += 1,
@@ -68,14 +68,14 @@ pub struct Plan {
     pub fall_back: Vec<String>,
     /// By file: whether every one of its contributions is where it was,
     /// the same size.
-    pub in_place: Vec<bool>,
+    pub in_place: List<FileId, bool>,
 }
 
 /// Whether `chunk` stays at `was` in a relink: as large as it was, or with
 /// room there to grow into (`roomy`), and as aligned as it needs.
 fn stays(chunk: &crate::layout::Chunk, was: &Place, roomy: bool) -> bool {
     (chunk.size == was.size || roomy && chunk.size <= was.size.saturating_add(was.room))
-        && was.rva.is_multiple_of(chunk.align.max(1))
+        && was.rva.is_aligned(chunk.align.max(1))
 }
 
 /// The overflow sections an image may have: past them a relink that would
@@ -85,7 +85,13 @@ const MOST_OVERFLOWS: usize = 16;
 
 /// What a relink of `l` (`ids`: see [`identities`]) pinned to `last` would
 /// do.
-pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last: &State) -> Plan {
+pub fn plan(
+    r: &Resolved,
+    l: &Layout,
+    ids: &List<ChunkId, ContributionId>,
+    found: &List<ChunkId, Option<Place>>,
+    last: &State,
+) -> Plan {
     let mut p = Plan::default();
     // (Each kind of reason once: what precedes a contribution's identity,
     // or the whole.)
@@ -129,16 +135,13 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
     }
     // `.pdata` is one table, sorted whole each link: it must fit its
     // section's room (to the next page).
-    let pdata: turbonop_hash::Set<u32> = l
+    let pdata: turbonop_hash::Set<ChunkId> = l
         .sections
         .iter()
         .filter(|s| s.name == b".pdata")
         .flat_map(|s| s.chunks.iter().copied())
         .collect();
-    let pdata_size: u64 = pdata
-        .iter()
-        .map(|&c| u64::from(l.chunks[c as usize].size))
-        .sum();
+    let pdata_size: u64 = pdata.iter().map(|&c| u64::from(l.chunks[c].size)).sum();
     if let Some(was) = last.sections.iter().find(|s| s.name == b".pdata")
         && pdata_size > u64::from(crate::layout::align_up(was.virtual_size, l.section_align))
     {
@@ -161,22 +164,22 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
         Misaligned,
         New,
     }
-    let outcomes = turbonop_par::map_range(l.chunks.len(), 1 << 14, |c| {
+    let outcomes = l.chunks.map_places(1 << 14, |c| {
         let chunk = &l.chunks[c];
-        if ids.get(c).copied().unwrap_or(0) == 0 {
+        if ids.get(c).copied().unwrap_or_default() == ContributionId::NONE {
             return Outcome::None;
         }
         let was = found[c].as_ref();
         // (The stubs' room is the stubs' own, and .pdata's its section's:
         // see above and below.)
-        if chunk.kind == ChunkKind::Stubs || pdata.contains(&crate::n32(c)) {
+        if chunk.kind == ChunkKind::Stubs || pdata.contains(&c) {
             return if was.is_some() {
                 Outcome::Matched
             } else {
                 Outcome::None
             };
         }
-        let roomy = l.slack.has(crate::n32(c));
+        let roomy = l.slack.has(c);
         match was {
             Some(was) if !stays(chunk, was, roomy) && was.size == chunk.size && !roomy => {
                 Outcome::Misaligned
@@ -190,15 +193,15 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
         }
     });
     let mut matched = 0u32;
-    p.in_place = vec![true; r.files.len()];
-    for (c, o) in outcomes.iter().enumerate() {
+    p.in_place = r.files.filled(true);
+    for (c, o) in outcomes.enumerate() {
         if let ChunkKind::Input(f, _) = l.chunks[c].kind
             && !matches!(o, Outcome::Same | Outcome::None | Outcome::Matched)
         {
-            p.in_place[f as usize] = false;
+            p.in_place[f] = false;
         }
     }
-    for (c, o) in outcomes.into_iter().enumerate() {
+    for (c, &o) in outcomes.enumerate() {
         match o {
             Outcome::None => {}
             Outcome::Matched => matched += 1,
@@ -252,7 +255,7 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
     let new_stubs = l
         .stubs
         .keys()
-        .filter(|&&g| !last.stubs.map().contains_key(r.globals[g as usize].name))
+        .filter(|&&g| !last.stubs.map().contains_key(r.globals[g].name))
         .count();
     if crate::n32(last.stubs.len() + new_stubs) > last.stub_room {
         fall_back(
@@ -285,32 +288,32 @@ fn stub_numbers(had: &[Option<u32>]) -> Vec<u32> {
 fn pins(
     r: &Resolved,
     l: &mut Layout,
-    found: &[Option<Place>],
+    found: &List<ChunkId, Option<Place>>,
     last: &State,
 ) -> crate::layout::Pins {
     let mut at = Map::default();
-    for (c, chunk) in l.chunks.iter_mut().enumerate() {
+    for (c, chunk) in l.chunks.enumerate_mut() {
         let Some(was) = found.get(c).copied().flatten() else {
             continue;
         };
-        let roomy = l.slack.has(crate::n32(c));
+        let roomy = l.slack.has(c);
         if chunk.kind == ChunkKind::Stubs {
             // (The stubs where they were, as many as there was room for.)
             chunk.size = 5 * last.stub_room;
-            at.insert(crate::n32(c), was.rva);
+            at.insert(c, was.rva);
         } else if stays(chunk, &was, roomy) {
-            at.insert(crate::n32(c), was.rva);
+            at.insert(c, was.rva);
             // (Its room: what's left of the last link's.)
             if roomy {
-                l.slack.set(crate::n32(c), was.size + was.room - chunk.size);
+                l.slack.set(c, was.size + was.room - chunk.size);
             }
         }
     }
-    let mut globals: Vec<u32> = l.stubs.keys().copied().collect();
+    let mut globals: Vec<GlobalId> = l.stubs.keys().copied().collect();
     globals.sort_unstable();
     let had: Vec<Option<u32>> = globals
         .iter()
-        .map(|&g| last.stubs.map().get(r.globals[g as usize].name).copied())
+        .map(|&g| last.stubs.map().get(r.globals[g].name).copied())
         .collect();
     for (g, n) in globals.into_iter().zip(stub_numbers(&had)) {
         l.stubs.insert(g, n);
@@ -334,17 +337,25 @@ fn pins(
     }
 }
 
+/// The objects' hashes that [`prepare`] worked out, for the state this link
+/// leaves (see [`state`](super::this_link::state)).
+#[derive(Default)]
+pub struct Hashes {
+    /// Their contents'.
+    pub contents: Option<Contents>,
+    /// Their types'.
+    pub types: Option<Vec<(ObjectKey, ContentHash)>>,
+}
+
 /// What [`prepare`] found: the chunks' identities; what it says; and, by
 /// file, whether its module is the same as the last link's (the object's
 /// contents the same, its contributions where they were, the relink
 /// pinned): its stream can be copied.
 pub struct Prepared {
-    pub ids: Vec<Id>,
+    pub ids: List<ChunkId, ContributionId>,
     pub message: Option<String>,
-    pub unchanged: Vec<bool>,
-    /// The objects' contents' hashes, if it worked them out (for the
-    /// state: see [`state`](super::this_link::state)).
-    pub contents: Option<Contents>,
+    pub unchanged: List<FileId, bool>,
+    pub hashes: Hashes,
 }
 
 /// An incremental link's first step, once laid out: the chunks'
@@ -372,14 +383,14 @@ pub fn prepare(
     note("identities");
     let Some(last) = load(ilk) else {
         return Prepared {
-            unchanged: vec![false; r.files.len()],
+            unchanged: r.files.filled(false),
             ids,
             message: None,
-            contents: None,
+            hashes: Hashes::default(),
         };
     };
     note("state read");
-    let found = last.places.find(&ids);
+    let found: List<ChunkId, Option<Place>> = last.places.find(ids.as_slice()).into();
     note("found");
     let mut p = plan(r, l, &ids, &found, &last);
     note("plan");
@@ -401,10 +412,11 @@ pub fn prepare(
     } else {
         false
     };
-    let (types_same, types_changed, types_new) = types_compared(r, &last);
+    let types = object_types(r);
+    let (types_same, types_changed, types_new) = types_compared(&types, &last);
     note("types compared");
     // The modules the same as the last link's.
-    let mut unchanged = vec![false; r.files.len()];
+    let mut unchanged = r.files.filled(false);
     let mut contents: Option<Contents> = None;
     // (Only with as many sections as the last link had: an absolute
     // symbol's section, in debug information, is the one after the last.)
@@ -416,7 +428,7 @@ pub fn prepare(
         let (now, _, _, _) =
             contents.get_or_insert_with(|| object_contents(r, Some(&last), started));
         note("contents");
-        for (f, file) in r.files.iter().enumerate() {
+        for (f, file) in r.files.enumerate() {
             // (Not an import library's own pieces: the linker writes their
             // modules' symbols itself.)
             if !p.in_place.get(f).copied().unwrap_or(false) || file.idata.is_some() {
@@ -434,7 +446,7 @@ pub fn prepare(
         // (/TIME+: why modules aren't the same, by cause, and a few names.)
         if r.config.time_detail {
             let (mut moved, mut unknown, mut changed) = (Vec::new(), Vec::new(), Vec::new());
-            for (f, file) in r.files.iter().enumerate() {
+            for (f, file) in r.files.enumerate() {
                 if file.idata.is_some() || !matches!(file.kind, FileKind::Object { .. }) {
                     continue;
                 }
@@ -482,7 +494,7 @@ pub fn prepare(
                 match last.objects.binary_search_by_key(key, |o| o.0) {
                     Ok(i) if last.objects[i].1 == *c => {}
                     Ok(_) => {
-                        let form = |list: &[(Id, Id)]| {
+                        let form = |list: &[(ObjectKey, ContentHash)]| {
                             list.binary_search_by_key(key, |x| x.0)
                                 .ok()
                                 .map(|i| list[i].1)
@@ -528,7 +540,10 @@ turbonop-link: incremental patch: {}",
         ids,
         message: Some(message),
         unchanged,
-        contents,
+        hashes: Hashes {
+            contents,
+            types: Some(types),
+        },
     }
 }
 

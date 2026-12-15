@@ -3,12 +3,14 @@
 use super::Linker;
 use super::code_generation::LTCG_FILE;
 use super::file::{File, FileKind, IdataPiece, dll_stem};
-use super::global::{Def, NONE};
+use super::global::Def;
+use super::global::Referrer;
 use super::input::LoadedKind;
-use super::library::{Disallowed, lib_stem};
+use super::library::{Disallowed, file_machine, lib_stem};
 use crate::config::OptionProblem;
 use crate::diagnostic::{Code, Diagnostic, member_name, shown_name};
 use crate::object::{Object, SymbolKind};
+use turbonop_coff::import_names;
 use turbonop_coff_object::import_object::ImportType;
 
 /// Whether a file may join a `/KERNEL` image without a word: `@feat.00`
@@ -43,9 +45,7 @@ impl Linker {
             LoadedKind::Object(o) => Some(o.machine),
             LoadedKind::Import(i) => Some(i.machine),
             // (Its header's: the machine it was compiled for.)
-            LoadedKind::Il { data, .. } => data
-                .get(6..8)
-                .map(|m| turbonop_coff::Machine(u16::from_le_bytes([m[0], m[1]]))),
+            LoadedKind::Il { data, .. } => file_machine(data),
         }
         .filter(|&m| m != turbonop_coff::Machine::UNKNOWN);
         if let Some(m) = machine {
@@ -144,7 +144,7 @@ impl Linker {
             f.member = self.loading_member.take();
             f.member_ordinal = ordinal;
         }
-        self.t_add += start.elapsed();
+        self.adding_time += start.elapsed();
     }
 
     /// Sections of one name (before any `$`) with other attributes: LNK4078
@@ -181,15 +181,16 @@ impl Linker {
         }
     }
 
+    /// Adds file `name`: an object's directives, then its symbols; an
+    /// import's; a `/GL` object's stand-in.
     pub fn add_file(&mut self, name: String, kind: LoadedKind) {
-        let place = u32::try_from(self.files.len()).expect("fewer than 4 billion files");
+        let place = self.files.next_place();
         match kind {
             LoadedKind::Object(mut object) => {
                 let hashes = std::mem::take(&mut object.hashes);
                 let mut external = 0;
-                let n = object.symbols.len();
-                let mut globals = vec![NONE; n];
-                let mut kept = vec![true; object.sections.len()];
+                let mut globals = object.symbols.filled(None);
+                let mut kept = object.sections.filled(true);
                 // Directives first: they name libraries and alternate
                 // names (the order of the objects is kept).
                 let mut diags = Vec::new();
@@ -291,7 +292,7 @@ impl Linker {
                 }
                 self.config.default_libs = libs;
                 let mut idata = None;
-                for (i, s) in object.symbols.iter().enumerate() {
+                for (i, s) in object.symbols.enumerate() {
                     if !s.is_external() {
                         continue;
                     }
@@ -299,15 +300,18 @@ impl Linker {
                     // (An import library's descriptor objects' names start
                     // `__` or 0x7F: other names aren't compared.)
                     if let SymbolKind::Defined { .. } = s.kind
-                        && matches!(symbol_name.first(), Some(b'_' | 0x7f))
+                        && matches!(
+                            symbol_name.first().copied(),
+                            Some(b'_' | import_names::NULL_THUNK_FIRST)
+                        )
                     {
-                        if let Some(x) = symbol_name.strip_prefix(b"__IMPORT_DESCRIPTOR_") {
+                        if let Some(x) = symbol_name.strip_prefix(import_names::DESCRIPTOR_PREFIX) {
                             idata = Some(IdataPiece::Descriptor(x.to_vec()));
-                        } else if symbol_name == b"__NULL_IMPORT_DESCRIPTOR" {
+                        } else if symbol_name == import_names::NULL_DESCRIPTOR {
                             idata = Some(IdataPiece::NullDescriptor);
                         } else if let Some(x) = symbol_name
-                            .strip_prefix(b"\x7f")
-                            .and_then(|n| n.strip_suffix(b"_NULL_THUNK_DATA"))
+                            .strip_prefix(&[import_names::NULL_THUNK_FIRST][..])
+                            .and_then(|n| n.strip_suffix(import_names::NULL_THUNK_SUFFIX))
                         {
                             idata = Some(IdataPiece::NullThunk(x.to_vec()));
                         }
@@ -319,7 +323,7 @@ impl Linker {
                     {
                         let globals = &self.globals;
                         self.names.warm(&run[..run.len().min(WARM_RUN)], |g| {
-                            u64::from(globals[g as usize].referenced_by)
+                            u64::from(globals[g].referenced_by.is_some())
                         });
                     }
                     let hash = hashes
@@ -328,7 +332,7 @@ impl Linker {
                         .unwrap_or_else(|| turbonop_hash::name_hash(symbol_name));
                     external += 1;
                     let g = self.intern_hashed(symbol_name, hash);
-                    globals[i] = g;
+                    globals[i] = Some(g);
                     self.define(g, place, &object, i, &mut kept, &name);
                 }
                 // An object's /INCLUDEs are wanted as the command line's are
@@ -338,10 +342,10 @@ impl Linker {
                 // its __pioinfo).
                 for include in &new_includes {
                     let g = self.intern(Box::leak(include.clone().into_bytes().into_boxed_slice()));
-                    if self.globals[g as usize].referenced_by == NONE {
-                        self.globals[g as usize].referenced_by = place;
+                    if self.globals[g].referenced_by.is_none() {
+                        self.globals[g].referenced_by = Referrer::file(place);
                     }
-                    self.globals[g as usize].alias_only = false;
+                    self.globals[g].alias_only = false;
                 }
                 self.config.includes.extend(new_includes);
                 self.files.push(File {
@@ -359,7 +363,7 @@ impl Linker {
             }
             LoadedKind::Il { data, path } => self.add_il(name, data, path),
             LoadedKind::Import(import) => {
-                let mut imp = b"__imp_".to_vec();
+                let mut imp = import_names::ADDRESS_PREFIX.to_vec();
                 imp.extend_from_slice(import.symbol);
                 let address = self.intern(Box::leak(imp.into_boxed_slice()));
                 self.define_import(address, Def::ImportAddress(place), &name);
@@ -383,21 +387,22 @@ impl Linker {
                     if !self.delay_helper_wanted {
                         self.delay_helper_wanted = true;
                         let h = self.intern(self.config.target_machine().delay_load_helper());
-                        let global = &mut self.globals[h as usize];
-                        if global.referenced_by == NONE {
-                            global.referenced_by = place;
+                        let global = &mut self.globals[h];
+                        if global.referenced_by.is_none() {
+                            global.referenced_by = Referrer::file(place);
                         }
                     }
                 } else {
                     // An import wants its DLL's import descriptor (from its
                     // library), as link.exe's do: where that loads orders
                     // the import directory and the DLLs' names.
-                    let descriptor = [&b"__IMPORT_DESCRIPTOR_"[..], dll_stem(import.dll)].concat();
+                    let descriptor =
+                        [import_names::DESCRIPTOR_PREFIX, dll_stem(import.dll)].concat();
                     let d = self.intern(Box::leak(descriptor.into_boxed_slice()));
-                    let global = &mut self.globals[d as usize];
+                    let global = &mut self.globals[d];
                     global.optional = true;
-                    if global.referenced_by == NONE {
-                        global.referenced_by = place;
+                    if global.referenced_by.is_none() {
+                        global.referenced_by = Referrer::file(place);
                     }
                 }
                 self.files.push(File {

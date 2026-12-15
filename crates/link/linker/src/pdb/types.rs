@@ -10,6 +10,7 @@ use super::pdb_path;
 use crate::diagnostic::Diagnostic;
 use crate::ilk::{Ilk, kind};
 use crate::incremental::{KnownTable, PdbKey};
+use crate::index::{FileId, List, UnitId};
 use crate::pdb_units::{Unit, Units};
 use crate::resolve::{FileKind, Resolved};
 use crate::type_records::kind_of;
@@ -79,14 +80,14 @@ pub fn in_place(records: Vec<std::borrow::Cow<'static, [u8]>>) -> Vec<&'static [
 /// the type sources found and read, and their records numbered (see
 /// [`merge::prepare`]). A link does this while it lays out the image.
 pub struct TypeWork {
-    pub types: Vec<Types>,
+    pub types: List<UnitId, Types>,
     pub prepared: merge::Prepared<'static, 'static>,
     pub warnings: Vec<Diagnostic>,
     /// The last link's PDB (the incremental layout's), if this link updates
     /// it in place (its types a known source).
     pub last: Option<turbonop_mmap::Mmap>,
     /// By file: whether its module stream is copied from the last PDB.
-    pub copied: Vec<bool>,
+    pub copied: List<FileId, bool>,
     /// The type servers to keep (a patch's: see
     /// [`crate::incremental::ServerHashes`]): each one's place among the
     /// sources (for its map), path, and hashes.
@@ -95,7 +96,7 @@ pub struct TypeWork {
     /// indices they were given, fixed (see
     /// [`crate::incremental::save_pch_indices`]).
     pub pch_users: Vec<HeaderUse>,
-    pub pch_fixed: turbonop_hash::Map<crate::identity::Id, Vec<u32>>,
+    pub pch_fixed: turbonop_hash::Map<crate::identity::ContentHash, Vec<merge::MergedIndex>>,
     /// The `/NATVIS` and `/SOURCELINK` files, set by the caller (read
     /// first, so that one that can't be read stops the link).
     pub sources: Vec<crate::pdb_sources::SourceFile>,
@@ -114,7 +115,7 @@ pub struct TypeWork {
 pub fn types(
     r: &Resolved,
     last_pdb: Option<&Path>,
-    unchanged: &[bool],
+    unchanged: &List<FileId, bool>,
     ilk: Option<&Arc<Ilk>>,
 ) -> TypeWork {
     let all = Units::of(r).list;
@@ -156,13 +157,13 @@ pub fn types(
 pub struct TypeRequest<'a> {
     /// The objects: a link's, or a patch's changed objects and their
     /// precompiled headers' objects.
-    pub objects: &'a [Unit<'a>],
+    pub objects: &'a List<UnitId, Unit<'a>>,
     /// `/TIME+`.
     pub timing: bool,
     /// The PDB this link updates, if it can.
     pub last_pdb: Option<&'a Path>,
     /// The files whose records are the last PDB's (given its bytes) already.
-    pub copied: &'a (dyn Fn(&[u8]) -> Vec<bool> + Sync),
+    pub copied: &'a (dyn Fn(&[u8]) -> List<FileId, bool> + Sync),
     /// Whether the type servers' hashes are wanted (a patch's, for the
     /// next).
     pub keeps_servers: bool,
@@ -211,8 +212,8 @@ pub fn types_of(request: &TypeRequest<'_>) -> TypeWork {
     // (Without it, nothing to copy from: each object takes part, the PDB
     // written afresh.)
     let copied = last.as_deref().map(request.copied).unwrap_or_default();
-    let is_copied = |unit: &Unit<'_>| copied.get(unit.index).copied().unwrap_or(false);
-    let found = turbonop_par::map_balanced(request.objects, 1, |unit| {
+    let is_copied = |unit: &Unit<'_>| copied.get(unit.place).copied().unwrap_or(false);
+    let found = turbonop_par::map_balanced(request.objects.as_slice(), 1, |unit| {
         object_types(unit, is_copied(unit))
     });
     lap("type sources: records found");
@@ -221,7 +222,8 @@ pub fn types_of(request: &TypeRequest<'_>) -> TypeWork {
     lap("type sources: precompiled headers");
     let mut servers = Servers::read(request, &found, hashing, last_key);
     lap("type sources: servers read");
-    let mut types: Vec<Types> = Vec::with_capacity(request.objects.len());
+    let mut types: List<UnitId, Types> = List::default();
+    types.reserve(request.objects.len());
     for (unit, of) in request.objects.iter().zip(found) {
         if !matches!(unit.file.kind, FileKind::Object { .. }) || is_copied(unit) {
             types.push(Types::None);

@@ -2,17 +2,14 @@
 //! changes them in place, finds each field here. (They are written by
 //! `write::headers`.)
 
+use crate::address::Rva;
 use std::mem::{offset_of, size_of};
 use turbonop_coff::raw::{FileHeader, SectionHeader};
 use turbonop_pe_image::imports::{DelayLoadDescriptor, ImportDescriptor};
 use turbonop_pe_image::magic;
 use turbonop_pe_image::raw::{DataDirectory, DebugDirectory, OptionalHeader32, OptionalHeader64};
 
-/// `e_lfanew`'s offset in the image: the PE header's offset is there.
-pub const PE_OFFSET_AT: usize = 0x3C;
-
-/// What starts the PE header, before the file header.
-pub const PE_SIGNATURE: [u8; 4] = *b"PE\0\0";
+pub use turbonop_coff::{NEW_HEADER_OFFSET_FIELD, PE_SIGNATURE};
 
 /// How many data directories an image has.
 pub const DIRECTORIES: usize = 16;
@@ -89,7 +86,7 @@ impl ImageHeaders {
     /// Those of the image `bytes` start with, if its file header and the
     /// start of its optional header are there.
     pub fn of(bytes: &[u8]) -> Option<ImageHeaders> {
-        let pe = u32_at(bytes, PE_OFFSET_AT)? as usize;
+        let pe = u32_at(bytes, NEW_HEADER_OFFSET_FIELD)? as usize;
         let file = pe.checked_add(PE_SIGNATURE.len())?;
         let at = |field: usize| u16_at(bytes, file.checked_add(field)?);
         let optional = file.checked_add(size_of::<FileHeader>())?;
@@ -165,13 +162,13 @@ impl ImageHeaders {
     }
 
     /// Section `index`'s RVA, of the image `bytes` start with.
-    pub fn section_rva(&self, bytes: &[u8], index: usize) -> Option<u32> {
+    pub fn section_rva(&self, bytes: &[u8], index: usize) -> Option<Rva> {
         let at = self.section(index) + offset_of!(SectionHeader, virtual_address);
-        u32_at(bytes, at)
+        u32_at(bytes, at).map(Rva::new)
     }
 
     /// Where in the file the image `bytes` start with has `rva`.
-    pub fn file_offset(&self, bytes: &[u8], rva: u32) -> Option<u64> {
+    pub fn file_offset(&self, bytes: &[u8], rva: Rva) -> Option<u64> {
         (0..self.sections).find_map(|i| {
             let field = |offset: usize| u32_at(bytes, self.section(i) + offset);
             let into = rva.checked_sub(self.section_rva(bytes, i)?)?;
@@ -210,7 +207,7 @@ mod tests {
     #[test]
     fn broken_headers_are_not_read() {
         let mut image = vec![0u8; 0x400];
-        image[PE_OFFSET_AT..][..4].copy_from_slice(&0x80u32.to_le_bytes());
+        image[NEW_HEADER_OFFSET_FIELD..][..4].copy_from_slice(&0x80u32.to_le_bytes());
         image[0x86..0x88].copy_from_slice(&2u16.to_le_bytes());
         image[0x94..0x96].copy_from_slice(&240u16.to_le_bytes());
         image[0x98..0x9A].copy_from_slice(&magic::PE32_PLUS.to_le_bytes());
@@ -225,13 +222,16 @@ mod tests {
         for (k, v) in [(12, 0x2000u32), (16, 0x10), (20, 0x300)] {
             image[second + k..][..4].copy_from_slice(&v.to_le_bytes());
         }
-        assert_eq!(headers.file_offset(&image, 0x200F), Some(0x30F));
-        assert_eq!(headers.file_offset(&image, 0x2010), None);
-        assert_eq!(headers.file_offset(&image[..second], 0x2000), None);
+        assert_eq!(headers.file_offset(&image, Rva::new(0x200F)), Some(0x30F));
+        assert_eq!(headers.file_offset(&image, Rva::new(0x2010)), None);
+        assert_eq!(
+            headers.file_offset(&image[..second], Rva::new(0x2000)),
+            None
+        );
         for len in [0, 0x3C, 0x40, 0x80, 0x99] {
             assert_eq!(ImageHeaders::of(&image[..len]), None, "{len}");
         }
-        image[PE_OFFSET_AT..][..4].fill(0xFF);
+        image[NEW_HEADER_OFFSET_FIELD..][..4].fill(0xFF);
         assert_eq!(ImageHeaders::of(&image), None);
     }
 }

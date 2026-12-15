@@ -8,6 +8,8 @@
 
 use turbonop_global_alloc as _;
 
+mod bytes;
+mod clock;
 #[cfg(test)]
 mod defaults;
 mod guard;
@@ -20,6 +22,21 @@ mod verify;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+/// A kibibyte, in bytes.
+const KIB: u64 = 1 << 10;
+/// A mebibyte, in bytes.
+const MIB: u64 = 1 << 20;
+
+/// Byte order marks: what starts a text file to say its encoding.
+mod byte_order_mark {
+    /// UTF-8's.
+    pub const UTF8: &[u8] = &[0xEF, 0xBB, 0xBF];
+    /// UTF-16's, little-endian.
+    pub const UTF16_LE: &[u8] = &[0xFF, 0xFE];
+    /// UTF-16's, big-endian.
+    pub const UTF16_BE: &[u8] = &[0xFE, 0xFF];
+}
 use std::time::{Duration, Instant};
 use turbonop_fold::coff::analyze::{self, Library, MODES, Summary};
 use turbonop_fold::coff::member::Category;
@@ -181,8 +198,8 @@ fn size(n: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut v = n as f64;
     let mut u = 0;
-    while v >= 1024.0 && u + 1 < UNITS.len() {
-        v /= 1024.0;
+    while v >= KIB as f64 && u + 1 < UNITS.len() {
+        v /= KIB as f64;
         u += 1;
     }
     if u == 0 {
@@ -315,12 +332,12 @@ fn run(o: &Options) -> Result<(), String> {
     }
     if o.json {
         #[derive(serde::Serialize)]
-        struct Out<'a> {
+        struct JsonReport<'a> {
             modes: &'a [&'a str],
             total: &'a Summary,
             libraries: &'a [Library],
         }
-        let out = Out {
+        let out = JsonReport {
             modes: &MODES,
             total: &total,
             libraries: &libs,
@@ -366,7 +383,7 @@ fn run(o: &Options) -> Result<(), String> {
             libs.len(),
             size(total.size),
             all,
-            total.size as f64 / 1_048_576.0 / all.as_secs_f64().max(1e-9),
+            total.size as f64 / MIB as f64 / all.as_secs_f64().max(1e-9),
             turbonop_par::threads(),
             times.open,
             times.analyze
@@ -393,23 +410,24 @@ fn personality(argv0: &str) -> Option<msvc::Flavor> {
 /// is the number of the error that stopped it (up to 4 digits), so it
 /// can't be an `ExitCode`.
 fn run_msvc(flavor: msvc::Flavor, args: &[String]) -> ! {
-    use std::io::Write;
     let outcome = msvc::run(flavor, args, &msvc::Env::from_process());
-    let _ = std::io::stdout().write_all(outcome.stdout.as_bytes());
+    print_and_exit(outcome.stdout.as_bytes(), &outcome.stderr, outcome.exit)
+}
+
+/// Prints a run's output and error text, then exits with `code`.
+fn print_and_exit(stdout: &[u8], stderr: &str, code: i32) -> ! {
+    use std::io::Write;
+    let _ = std::io::stdout().write_all(stdout);
     let _ = std::io::stdout().flush();
-    let _ = std::io::stderr().write_all(outcome.stderr.as_bytes());
-    std::process::exit(outcome.exit)
+    let _ = std::io::stderr().write_all(stderr.as_bytes());
+    std::process::exit(code)
 }
 
 /// Runs an `ar` personality and exits with its code.
 fn run_unix(flavor: unix::Flavor, argv0: &str, args: &[String]) -> ! {
-    use std::io::Write;
     let env = unix::Env::from_process(true);
     let outcome = unix::run(flavor, argv0, args, &env);
-    let _ = std::io::stdout().write_all(&outcome.stdout);
-    let _ = std::io::stdout().flush();
-    let _ = std::io::stderr().write_all(outcome.stderr.as_bytes());
-    std::process::exit(outcome.exit)
+    print_and_exit(&outcome.stdout, &outcome.stderr, outcome.exit)
 }
 
 /// Whether the program's name selects the `libtool -static` personality:
@@ -426,13 +444,9 @@ fn is_libtool(argv0: &str) -> bool {
 
 /// Runs the `libtool -static` personality and exits with its code.
 fn run_libtool(argv0: &str, args: &[String]) -> ! {
-    use std::io::Write;
     let env = unix::Env::from_process(false);
     let outcome = unix::libtool::run(argv0, args, &env);
-    let _ = std::io::stdout().write_all(&outcome.stdout);
-    let _ = std::io::stdout().flush();
-    let _ = std::io::stderr().write_all(outcome.stderr.as_bytes());
-    std::process::exit(outcome.exit)
+    print_and_exit(&outcome.stdout, &outcome.stderr, outcome.exit)
 }
 
 fn main() -> ExitCode {

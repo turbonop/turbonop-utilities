@@ -39,10 +39,14 @@ mod compressed {
     /// `0xxxxxxx`: one byte, 7 bits.
     pub const ONE_BYTE_PREFIX_MASK: u32 = 0x80;
     pub const ONE_BYTE_PREFIX: u32 = 0x00;
+    /// The largest value one byte holds.
+    pub const ONE_BYTE_MAX: u32 = 0x7F;
     /// `10xxxxxx` and a byte: 14 bits.
     pub const TWO_BYTE_PREFIX_MASK: u32 = 0xC0;
     pub const TWO_BYTE_PREFIX: u32 = 0x80;
     pub const TWO_BYTE_VALUE_MASK: u32 = 0x3F;
+    /// The largest value two bytes hold.
+    pub const TWO_BYTE_MAX: u32 = 0x3FFF;
     /// `110xxxxx` and three bytes: 29 bits.
     pub const FOUR_BYTE_PREFIX_MASK: u32 = 0xE0;
     pub const FOUR_BYTE_PREFIX: u32 = 0xC0;
@@ -53,6 +57,9 @@ mod compressed {
 /// its low four bits, the source line delta above them.
 const CODE_DELTA_MASK: u32 = 0xF;
 const LINE_DELTA_SHIFT: u32 = 4;
+/// The largest compressed line delta that operand holds and still takes
+/// one byte (MSVC's limit: 3 bits).
+const PACKED_LINE_DELTA_MAX: u32 = compressed::ONE_BYTE_MAX >> LINE_DELTA_SHIFT;
 
 /// A compressed unsigned integer, or `None` at the end or for a bad prefix.
 fn uncompress(r: &mut Reader<'_>) -> Option<u32> {
@@ -105,7 +112,7 @@ pub fn decode(annotations: &[u8]) -> Site {
     let mut offset: u32 = 0;
     let mut line: i32 = 0;
     let mut file: Option<u32> = None;
-    // (Offsets never wrap: a hostile one is clamped.)
+    /// Starts a line entry at `at`.
     fn entry(
         site: &mut Site,
         entries: &mut Vec<(u32, Option<u32>)>,
@@ -116,6 +123,7 @@ pub fn decode(annotations: &[u8]) -> Site {
         entries.push((at, len));
         site.lines.push((at, line, file));
     }
+    // (Offsets never wrap: a hostile one is clamped.)
     while let Some(code) = uncompress(&mut r) {
         match code {
             op::BA_OP_INVALID => break,
@@ -205,9 +213,9 @@ pub const MAX_COMPRESSED: u32 = 0x1FFF_FFFF;
 pub fn compress(v: u32, out: &mut Vec<u8>) -> Option<()> {
     use compressed::*;
     let [b0, b1, b2, b3] = v.to_be_bytes();
-    if v <= 0x7F {
+    if v <= ONE_BYTE_MAX {
         out.push(b3);
-    } else if v <= 0x3FFF {
+    } else if v <= TWO_BYTE_MAX {
         out.extend_from_slice(&[(TWO_BYTE_PREFIX as u8) | b2, b3]);
     } else if v <= MAX_COMPRESSED {
         out.extend_from_slice(&[(FOUR_BYTE_PREFIX as u8) | b0, b1, b2, b3]);
@@ -544,7 +552,7 @@ pub fn encode(
                 op::BA_OP_CHANGE_CODE_LENGTH_AND_CODE_OFFSET,
                 &[length, code_delta],
             )?;
-        } else if encoded_line < 8 && code_delta <= CODE_DELTA_MASK {
+        } else if encoded_line <= PACKED_LINE_DELTA_MAX && code_delta <= CODE_DELTA_MASK {
             push_annotation(
                 out,
                 op::BA_OP_CHANGE_CODE_OFFSET_AND_LINE_OFFSET,

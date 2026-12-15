@@ -255,12 +255,12 @@ impl<'data> Object<'data> {
     /// in the new numbering. Returns the first new symbol's id.
     pub fn insert_symbols(&mut self, at: SymbolId, symbols: Vec<Symbol<'data>>) -> SymbolId {
         let at = at.0.min(self.symbols.len() as u32);
-        let n = symbols.len() as u32;
-        if n == 0 {
+        let count = symbols.len() as u32;
+        if count == 0 {
             return SymbolId(at);
         }
         self.remap(Some, |s| {
-            Some(if s.0 >= at { SymbolId(s.0 + n) } else { s })
+            Some(if s.0 >= at { SymbolId(s.0 + count) } else { s })
         });
         self.symbols.splice(at as usize..at as usize, symbols);
         self.forget_layout();
@@ -285,16 +285,16 @@ impl<'data> Object<'data> {
         let stride = self.format.record_size();
         let mut sections = Vec::with_capacity(self.sections.len());
         let mut next = 0u32;
-        for (i, s) in self.sections.iter().enumerate() {
-            sections.push(keep_section(SectionId(i as u32), s).then(|| {
+        for (index, item) in self.sections.iter().enumerate() {
+            sections.push(keep_section(SectionId(index as u32), item).then(|| {
                 next += 1;
                 SectionId(next - 1)
             }));
         }
         let mut symbols = Vec::with_capacity(self.symbols.len());
         let mut next = 0u32;
-        for (i, s) in self.symbols.iter().enumerate() {
-            symbols.push(keep_symbol(SymbolId(i as u32), s).then(|| {
+        for (index, item) in self.symbols.iter().enumerate() {
+            symbols.push(keep_symbol(SymbolId(index as u32), item).then(|| {
                 next += 1;
                 SymbolId(next - 1)
             }));
@@ -303,18 +303,18 @@ impl<'data> Object<'data> {
 
         let old_indices = table_indices(&self.symbols, stride);
         self.remap(
-            |s| sections.get(s.index()).copied().flatten(),
-            |s| symbols.get(s.index()).copied().flatten(),
+            |id| sections.get(id.index()).copied().flatten(),
+            |id| symbols.get(id.index()).copied().flatten(),
         );
-        let mut i = 0;
+        let mut index = 0;
         self.sections.retain(|_| {
-            i += 1;
-            sections[i - 1].is_some()
+            index += 1;
+            sections[index - 1].is_some()
         });
-        let mut i = 0;
+        let mut index = 0;
         self.symbols.retain(|_| {
-            i += 1;
-            symbols[i - 1].is_some()
+            index += 1;
+            symbols[index - 1].is_some()
         });
         self.forget_layout();
         Ok(Renumbering {
@@ -339,7 +339,13 @@ impl<'data> Object<'data> {
             .collect();
         self.retain(
             |id, _| !removed[id.index()],
-            |_, s| !s.section.id().is_some_and(|id| removed[id.index()]),
+            // (A symbol in a section that doesn't exist stays, and the
+            // edit is refused.)
+            |_, s| {
+                !s.section
+                    .id()
+                    .is_some_and(|id| removed.get(id.index()).copied().unwrap_or(false))
+            },
         )
     }
 
@@ -399,32 +405,32 @@ impl<'data> Object<'data> {
     ) -> Result<(), EditError> {
         let kept_section = |id: SectionId| sections.get(id.index()).copied().flatten().is_some();
         let kept_symbol = |id: SymbolId| symbols.get(id.index()).copied().flatten().is_some();
-        for (i, s) in self.sections.iter().enumerate() {
-            if sections[i].is_none() {
+        for (index, item) in self.sections.iter().enumerate() {
+            if sections[index].is_none() {
                 continue;
             }
-            let section = SectionId(i as u32);
-            let lines = s.line_numbers.iter().filter_map(|l| match *l {
+            let section = SectionId(index as u32);
+            let lines = item.line_numbers.iter().filter_map(|l| match *l {
                 LineNumber::Function(id) => Some(id),
                 LineNumber::Line { .. } => None,
             });
-            for symbol in s.relocations.iter().map(|r| r.symbol).chain(lines) {
+            for symbol in item.relocations.iter().map(|r| r.symbol).chain(lines) {
                 if !kept_symbol(symbol) {
                     return Err(EditError::SectionRefersToRemovedSymbol { section, symbol });
                 }
             }
         }
-        for (i, s) in self.symbols.iter().enumerate() {
-            if symbols[i].is_none() {
+        for (index, item) in self.symbols.iter().enumerate() {
+            if symbols[index].is_none() {
                 continue;
             }
-            let symbol = SymbolId(i as u32);
-            if let SectionNumber::Section(section) = s.section
+            let symbol = SymbolId(index as u32);
+            if let SectionNumber::Section(section) = item.section
                 && !kept_section(section)
             {
                 return Err(EditError::SymbolInRemovedSection { symbol, section });
             }
-            let (targets, section): ([Option<SymbolId>; 2], Option<SectionId>) = match &s.aux {
+            let (targets, section): ([Option<SymbolId>; 2], Option<SectionId>) = match &item.aux {
                 Aux::Function(f) => ([f.tag, f.next], f.line_numbers.map(|l| l.section)),
                 Aux::BeginEnd(b) => ([b.next, None], None),
                 Aux::WeakExternal(w) => ([Some(w.tag), None], None),
@@ -453,54 +459,54 @@ impl<'data> Object<'data> {
         section: impl Fn(SectionId) -> Option<SectionId>,
         symbol: impl Fn(SymbolId) -> Option<SymbolId>,
     ) {
-        let sym = |id: &mut SymbolId| {
+        let renumber_symbol = |id: &mut SymbolId| {
             if let Some(new) = symbol(*id) {
                 *id = new;
             }
         };
-        let sec = |id: &mut SectionId| {
+        let renumber_section = |id: &mut SectionId| {
             if let Some(new) = section(*id) {
                 *id = new;
             }
         };
         for s in &mut self.sections {
             for r in &mut s.relocations {
-                sym(&mut r.symbol);
+                renumber_symbol(&mut r.symbol);
             }
             for l in &mut s.line_numbers {
                 if let LineNumber::Function(id) = l {
-                    sym(id);
+                    renumber_symbol(id);
                 }
             }
         }
         for s in &mut self.symbols {
             if let SectionNumber::Section(id) = &mut s.section {
-                sec(id);
+                renumber_section(id);
             }
             match &mut s.aux {
                 Aux::Function(f) => {
                     if let Some(id) = &mut f.tag {
-                        sym(id);
+                        renumber_symbol(id);
                     }
                     if let Some(id) = &mut f.next {
-                        sym(id);
+                        renumber_symbol(id);
                     }
                     if let Some(l) = &mut f.line_numbers {
-                        sec(&mut l.section);
+                        renumber_section(&mut l.section);
                     }
                 }
                 Aux::BeginEnd(b) => {
                     if let Some(id) = &mut b.next {
-                        sym(id);
+                        renumber_symbol(id);
                     }
                 }
-                Aux::WeakExternal(w) => sym(&mut w.tag),
+                Aux::WeakExternal(w) => renumber_symbol(&mut w.tag),
                 Aux::Section(d) => {
                     if let Some(id) = &mut d.number {
-                        sec(id);
+                        renumber_section(id);
                     }
                 }
-                Aux::ClrToken(c) => sym(&mut c.symbol),
+                Aux::ClrToken(c) => renumber_symbol(&mut c.symbol),
                 Aux::None | Aux::File { .. } | Aux::Raw(_) => {}
             }
         }

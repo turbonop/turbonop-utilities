@@ -167,13 +167,26 @@ Decided already; the audit says where they matter. `(u32, u32)` appears 94
 times with at least eight meanings. In this order, each its own pull
 request, each measured:
 
-1. file, section, global, and symbol;
-2. chunk, output section, DLL;
-3. address (RVA) and file offset;
+1. file, section, global, and symbol (**done 2026-12-14**: `index.rs`, with
+   the PDB's units, which were numbered as files are);
+2. chunk, output section, DLL (**done 2026-12-14**: chunks, DLLs, and
+   delay-loaded DLLs; an output section's number is nowhere but in a loop over
+   them, or a PE file's own, from 1, in 16 bits);
+3. address (RVA) and file offset (**done 2026-12-14**: `Rva`, in
+   `address.rs`. An address less another is a size, and two can't be added. A
+   file offset stays a number: with addresses a type of their own, nothing
+   mistakes one for the other);
 4. the type merge's: an object's own index, the merged index, and the
-   winner's number. This is the easiest place to mix two up today;
-5. PDB streams, modules, and blocks;
-6. the relink's `Id`, one `u128` with six meanings.
+   winner's number (**done 2026-12-14**: `SourceIndex`, `MergedIndex`, and
+   `WinnerId`, in the PDB writer's `merge/index.rs`). This was the easiest
+   place to mix two up;
+5. PDB streams, modules, and blocks (**done 2026-12-14**: modules only, as
+   `ModuleId`, in the PDB writer's `dbi.rs`. Streams and blocks stay numbers:
+   only the container's four files in `msf/` have them, each of whose
+   functions takes one or the other);
+6. the relink's `Id`, one `u128` with six meanings (**done 2026-12-14**:
+   `ContributionId`, `ObjectKey`, `MemberId`, `LinkId`, `NameHash`, and
+   `ContentHash`, in `identity.rs`).
 
 "None" (`u32::MAX`, sometimes 0, once `u32::MAX - 1`) becomes part of the
 type, still in four bytes. The sizes of `Global`, `Symbol`, and `Chunk` are
@@ -181,15 +194,17 @@ asserted.
 
 ### A6. Platform constants and structures
 
-**Done (2026-12-14), but for what is said below:** the headers, the import and
+**Done (2026-12-14):** the headers, the import and
 delay-load descriptors and the debug directory are written from the format
 crates' structures (`write/headers.rs`), and what reads or patches a finished
 image's headers finds every field through `image_headers.rs`. `link_exe.rs` has
 link.exe's version, its tools' `@comp.id`s, and the CPU a compiler record names.
 Symbol and leaf kinds, section and file characteristics, directory numbers,
 debug entry types, guard flags, the load configuration's fields, `@feat.00`'s
-bits, and the first type index are the format crates' constants. Left: machine
-code (below), and the PDB's own headers in `pdb-write`.
+bits, and the first type index are the format crates' constants. `pdb-write`
+writes the PDB's headers from the structures `turbonop-pdb` reads them with. The
+linker's own code (A13) has each instruction beside its bytes, and a test that
+our disassembler reads them so.
 
 As the plan says, one home for each family. What the audit adds:
 
@@ -379,7 +394,7 @@ In this order, before the structure moves:
 | B2 | **Fuzz targets:** an object into a link, a library, directives, `.def`, `.res`, and `.ilk` | Every panic on damaged input found this week would have been found by one. `.ilk` matters most: it is trusted to patch an image |
 | B3 | **Done (2026-12-14).** **Split `rules.rs`** (13,077 lines, 174 tests) by subject, with one shared module of object, library, PE, and PDB helpers | Three sets of builders today. Two helpers are started by exact test name, and must be renamed with care: a wrong name runs 0 tests and passes |
 | B4 | **Done (2026-12-14).** **Test runners fail on any message the test didn't name** | They drop what the command line's parser says. A misspelt option passes, and the test checks the default |
-| B5 | **The gates cover more:** a `/GL` DLL with exports and `/DEBUG`, a driver's `PAGE` sections, a Rust program, a relink that can't patch; outputs that must exist are named | None of these is covered, and bugs were found in the first two |
+| B5 | **Done (2026-12-14).** **The gates cover more:** a `/GL` DLL with exports and `/DEBUG`, a driver's `PAGE` sections, a Rust program, a relink that can't patch; outputs that must exist are named | None of these is covered, and bugs were found in the first two |
 | B6 | **Done but for the design and history apart in `incremental.md` and `speed.md` (2026-12-14).** **Documents by reader:** what it is and how to use it; link.exe's rules by subject, each naming its test; the relink design; the back end; speed; and plans apart | `turbonop-link.md` is 1,538 lines and contradicts itself. `incremental.md` and `speed.md` are half logbook |
 | B7 | **Done (2026-12-14).** **CI:** superseded runs cancelled; the Rust version pinned; a release workflow for the linker | A new compiler release can turn main red by itself |
 | B8 | **Comments moved (2026-12-14); history still to move.** **Comments:** about 25 documentation comments sit on the wrong item; measurements and history move to the documents | Cheap, and they mislead |
@@ -394,15 +409,15 @@ if it doesn't show.
 
 | | What | Where |
 |---|---|---|
-| C1 | The addresses are assigned three to five times in a link, each time for the whole image | `layout` |
-| C2 | A pinned relink hashes every object's types twice, and the second is used only for a message | `incremental` |
-| C3 | `/Brepro` copies the whole image (473 MB for chrome.dll) to blank a few fields before hashing | `write` |
-| C4 | The index of where things are is built three times, on one thread | `write` |
-| C5 | Resources are built twice, and once more for each piece written | `write` |
-| C6 | One search runs alone after the PDB is done (the unordered function table) | `write` |
-| C7 | Reading the whole image to find its imports in a relink; several searches that grow with the square of the objects | `patch` |
-| C8 | `/ORDER`'s sort repeats a lookup for every comparison | `layout` |
-| C9 | `/TURBONOP:threads` doesn't limit the output's writers | `output` |
+| C1 | **Done: once, then `.reloc`'s section alone; the PDB's name is known when the image is laid out.** The addresses are assigned three to five times in a link, each time for the whole image | `layout` |
+| C2 | **Done: hashed once, kept for the state.** A pinned relink hashes every object's types twice, and the second is used only for a message | `incremental` |
+| C3 | **Done: hashed in place.** `/Brepro` copies the whole image (473 MB for chrome.dll) to blank a few fields before hashing | `write` |
+| C4 | **Done: the linker's own chunks looked for on every core.** The index of where things are is built three times, on one thread | `write` |
+| C5 | **Done: the directory and the data each written alone.** Resources are built twice, and once more for each piece written | `write` |
+| C6 | **Done: beside the map and the image, on every core.** One search runs alone after the PDB is done (the unordered function table) | `write` |
+| C7 | **Done: the searches are lookups. (The image was mapped already, and only the import tables' pages read).** Reading the whole image to find its imports in a relink; several searches that grow with the square of the objects | `patch` |
+| C8 | **Done: each chunk's key found once.** `/ORDER`'s sort repeats a lookup for every comparison | `layout` |
+| C9 | **Done.** `/TURBONOP:threads` doesn't limit the output's writers | `output` |
 
 **Open:** the bug fixes since #366 made the symbol stage slower on
 chrome.dll, by about 0.1 s of 13.8 s. Later work won that back in total, but

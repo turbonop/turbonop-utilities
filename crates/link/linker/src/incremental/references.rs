@@ -7,8 +7,9 @@ use super::objects::{
     section_forms, section_identities, section_layouts, weak_names,
 };
 use super::region::Reader;
-use crate::identity::{Id, stable_id};
+use crate::identity::{ContentHash, ContributionId, LinkId, NameHash, ObjectKey};
 use crate::ilk::Side;
+use crate::index::{FileId, GlobalId, Place, SectionId};
 use crate::resolve::{FileKind, Resolved};
 use turbonop_hash::Map;
 
@@ -24,10 +25,10 @@ const REFS_MAGIC: &[u8; 8] = b"TNREF016";
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct References {
     /// The link's id ([`State::link`](super::state::State::link)).
-    pub link: Id,
+    pub link: LinkId,
     /// The names a library's member (an import's too) defines, each one's
-    /// [`stable_id`], sorted.
-    pub members: Vec<Id>,
+    /// hash, sorted.
+    pub members: Vec<NameHash>,
     /// Each object's (by key, sorted): its [`section_layouts`] and its
     /// [`references`].
     pub objects: Vec<ObjectReferences>,
@@ -36,18 +37,18 @@ pub struct References {
 /// One object's entry in [`References`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ObjectReferences {
-    pub key: Id,
+    pub key: ObjectKey,
     /// Its place among the link's files (the command line's objects
     /// first, in order): undefined names are searched for in the order
     /// they were first referred to.
     pub order: u32,
     /// Its [`section_layouts`]: what isn't any one section's, and each
     /// section's, by identity.
-    pub layout: Id,
-    pub sections: Vec<(Id, Id)>,
+    pub layout: ContentHash,
+    pub sections: Vec<(ContributionId, ContentHash)>,
     /// Each section's form (see [`section_forms`]), in the order of
     /// `sections`.
-    pub forms: Vec<Id>,
+    pub forms: Vec<ContentHash>,
     /// Whether the link kept each section (a COMDAT another copy of which
     /// won isn't), in the order of `sections`.
     pub kept: Vec<bool>,
@@ -56,17 +57,17 @@ pub struct ObjectReferences {
     /// reads whole.
     pub plain: Vec<bool>,
     /// For each section that's a piece of an initializer table (see
-    /// [`is_initializer_piece`]), its name's [`stable_id`] (else 0), in the
+    /// [`is_initializer_piece`]), its name's hash (else 0), in the
     /// order of `sections`: a patch puts the piece of that name the object
     /// has now in its place.
-    pub initializers: Vec<Id>,
-    pub names: Vec<Id>,
-    /// The external names it defines, each one's [`stable_id`], sorted.
-    pub defines: Vec<Id>,
+    pub initializers: Vec<NameHash>,
+    pub names: Vec<NameHash>,
+    /// The external names it defines, each one's hash, sorted.
+    pub defines: Vec<NameHash>,
     /// The names it gives as weak externals (`??_E` destructors as
     /// aliases, `/ALTERNATENAME`-like defaults), sorted: a patch that
     /// removes it may take them out of the image (its file may be gone).
-    pub weaks: Vec<Id>,
+    pub weaks: Vec<NameHash>,
     /// Its `@comp.id` (0: none) and `@feat.00` (`u32::MAX`: none): what
     /// the Rich header and the VC_FEATURE record count it as, if a patch
     /// removes it (its file may be gone).
@@ -76,9 +77,9 @@ pub struct ObjectReferences {
 
 impl References {
     /// The link `r`'s (its id `link`).
-    pub fn of(r: &Resolved, link: Id) -> References {
+    pub fn of(r: &Resolved, link: LinkId) -> References {
         use crate::resolve::Def;
-        let files: Vec<(usize, &crate::resolve::File)> = r.files.iter().enumerate().collect();
+        let files: Vec<(FileId, &crate::resolve::File)> = r.files.enumerate().collect();
         let mut objects: Vec<ObjectReferences> = turbonop_par::map(&files, 4, |&(f, file)| {
             let FileKind::Object { object, kept, .. } = &file.kind else {
                 return None;
@@ -93,12 +94,12 @@ impl References {
             // (Each identity's section, the first that has it: found by a
             // map, not a search of all of them for each, as an object can
             // have tens of thousands.)
-            let mut by_id: Map<Id, usize> = Map::default();
+            let mut by_id: Map<ContributionId, SectionId> = Map::default();
             by_id.reserve(ids.len());
-            for (i, &id) in ids.iter().enumerate() {
+            for (i, &id) in ids.enumerate() {
                 by_id.entry(id).or_insert(i);
             }
-            let index = |id: &Id| by_id.get(id).copied();
+            let index = |id: &ContributionId| by_id.get(id).copied();
             let kept = crate::resolve::sections_kept(object, kept);
             let kept = sections
                 .iter()
@@ -119,13 +120,13 @@ impl References {
                     index(id)
                         .map(|i| object.sections[i].name(object))
                         .filter(|n| is_initializer_piece(n))
-                        .map_or(0, |n| stable_id(&[n]))
+                        .map_or(NameHash::NONE, |n| NameHash::of(&[n]))
                 })
                 .collect();
             Some(ObjectReferences {
                 initializers,
                 key: object_key(file),
-                order: crate::n32(f),
+                order: f.raw(),
                 layout,
                 sections,
                 forms,
@@ -143,19 +144,20 @@ impl References {
         .collect();
         objects.sort_unstable_by_key(|o| o.key);
         // (A global's file, through its aliases.)
-        let file_of = |g: u32| match r.globals[r.definition(g) as usize].def {
+        let file_of = |g: GlobalId| match r.globals[r.definition(g)].def {
             Def::Section { file, .. }
             | Def::Common { file, .. }
             | Def::ImportAddress(file)
             | Def::ImportThunk(file) => Some(file),
             _ => None,
         };
-        let mut members: Vec<Id> = turbonop_par::map_range(r.globals.len(), 4096, |g| {
-            let f = file_of(crate::n32(g))?;
+        let mut members: Vec<NameHash> = turbonop_par::map_range(r.globals.len(), 4096, |g| {
+            let g = GlobalId::new(g);
+            let f = file_of(g)?;
             r.files
-                .get(f as usize)?
+                .get(f)?
                 .library
-                .map(|_| stable_id(&[r.globals[g].name]))
+                .map(|_| NameHash::of(&[r.globals[g].name]))
         })
         .into_iter()
         .flatten()
@@ -170,7 +172,7 @@ impl References {
     }
 
     /// The entry of the object whose key is `key`, if it has one.
-    pub fn index_of(&self, key: Id) -> Option<usize> {
+    pub fn index_of(&self, key: ObjectKey) -> Option<usize> {
         self.objects.binary_search_by_key(&key, |o| o.key).ok()
     }
 
@@ -188,7 +190,11 @@ impl References {
     /// hasn't); and the imports' names it refers to anew or no longer,
     /// each of whose DLLs an earlier object must import from (else the
     /// DLLs' order would change). `None`: no.
-    pub fn may_refer_to_if(&self, i: usize, names: &[Id]) -> Option<(Vec<Id>, Vec<Id>)> {
+    pub fn may_refer_to_if(
+        &self,
+        i: usize,
+        names: &[NameHash],
+    ) -> Option<(Vec<NameHash>, Vec<NameHash>)> {
         let me = &self.objects[i];
         let was = &me.names;
         let gone = was.iter().filter(|n| names.binary_search(n).is_err());
@@ -200,7 +206,7 @@ impl References {
                 .iter()
                 .any(|o| o.order < me.order && intersect(&o.names, &of.defines))
         };
-        let moves_none = |n: &Id| {
+        let moves_none = |n: &NameHash| {
             self.members.binary_search(n).is_err()
                 || self
                     .objects
@@ -209,7 +215,7 @@ impl References {
         };
         // (Each object in the image that defines it, its member, pulled in
         // by an earlier object's reference to another of its names.)
-        let pulled_earlier = |n: &Id| {
+        let pulled_earlier = |n: &NameHash| {
             let mut definers = self
                 .objects
                 .iter()
@@ -221,13 +227,13 @@ impl References {
         // reference orders only the import tables, which are compared as
         // sets of names; it stays in the image while another object refers
         // to it.)
-        let import = |n: &Id| {
+        let import = |n: &NameHash| {
             !self
                 .objects
                 .iter()
                 .any(|o| o.defines.binary_search(n).is_ok())
         };
-        let referred_elsewhere = |n: &Id| {
+        let referred_elsewhere = |n: &NameHash| {
             self.objects
                 .iter()
                 .enumerate()
@@ -260,7 +266,7 @@ impl References {
 }
 
 /// Whether the sorted lists `a` and `b` have a name in common.
-pub fn intersect(a: &[Id], b: &[Id]) -> bool {
+pub fn intersect(a: &[NameHash], b: &[NameHash]) -> bool {
     let (mut i, mut j) = (0, 0);
     while i < a.len() && j < b.len() {
         match a[i].cmp(&b[j]) {
@@ -301,9 +307,9 @@ fn encode_object_references(o: &ObjectReferences) -> Vec<u8> {
         out.extend_from_slice(&id.to_le_bytes());
         out.extend_from_slice(&l.to_le_bytes());
         out.extend_from_slice(&f.to_le_bytes());
-        out.push(u8::from(k) | u8::from(p) << 1 | u8::from(init != 0) << 2);
+        out.push(u8::from(k) | u8::from(p) << 1 | u8::from(init != NameHash::NONE) << 2);
         // (An initializer table's piece: its name.)
-        if init != 0 {
+        if init != NameHash::NONE {
             out.extend_from_slice(&init.to_le_bytes());
         }
     }
@@ -318,21 +324,21 @@ fn encode_object_references(o: &ObjectReferences) -> Vec<u8> {
 
 /// An object's entry (see [`encode_object_references`]), its key and order
 /// given.
-fn decode_object_references(data: &[u8], key: Id, order: u32) -> Option<ObjectReferences> {
+fn decode_object_references(data: &[u8], key: ObjectKey, order: u32) -> Option<ObjectReferences> {
     let mut r = Reader { data };
-    let ids = |r: &mut Reader<'_>| -> Option<Vec<Id>> {
+    let ids = |r: &mut Reader<'_>| -> Option<Vec<NameHash>> {
         let n = r.u32()? as usize;
         let (b, rest) = r.data.split_at_checked(16 * n)?;
         r.data = rest;
-        let v: Vec<Id> = b
+        let v: Vec<NameHash> = b
             .as_chunks::<16>()
             .0
             .iter()
-            .map(|c| u128::from_le_bytes(*c))
+            .map(|c| NameHash::from_le_bytes(*c))
             .collect();
         v.is_sorted().then_some(v)
     };
-    let layout = r.u128()?;
+    let layout = r.identity()?;
     let (comp_id, feat_00) = (r.u32()?, r.u32()?);
     let n = r.count(49)?;
     let mut sections = Vec::with_capacity(n);
@@ -341,13 +347,17 @@ fn decode_object_references(data: &[u8], key: Id, order: u32) -> Option<ObjectRe
     let mut forms = Vec::with_capacity(n);
     let mut initializers = Vec::with_capacity(n);
     for _ in 0..n {
-        sections.push((r.u128()?, r.u128()?));
-        forms.push(r.u128()?);
+        sections.push((r.identity()?, r.identity()?));
+        forms.push(r.identity()?);
         let (&k, rest) = r.data.split_first()?;
         r.data = rest;
         kept.push(k & 1 != 0);
         plain.push(k & 2 != 0);
-        initializers.push(if k & 4 != 0 { r.u128()? } else { 0 });
+        initializers.push(if k & 4 != 0 {
+            r.identity()?
+        } else {
+            NameHash::NONE
+        });
     }
     let names = ids(&mut r)?;
     let defines = ids(&mut r)?;
@@ -370,9 +380,9 @@ fn decode_object_references(data: &[u8], key: Id, order: u32) -> Option<ObjectRe
 }
 
 impl ObjectReferences {
-    /// Whether it refers to the name (its [`stable_id`]) `n`: plainly, or
+    /// Whether it refers to the name (its hash) `n`: plainly, or
     /// as a weak external, whose definition elsewhere is what it gets.
-    pub fn refers_to(&self, n: &Id) -> bool {
+    pub fn refers_to(&self, n: &NameHash) -> bool {
         self.names.binary_search(n).is_ok() || self.weaks.binary_search(n).is_ok()
     }
 }
@@ -380,9 +390,9 @@ impl ObjectReferences {
 /// The references region's header and index, as read (see
 /// [`save_references`]).
 struct RefsHeader {
-    link: Id,
+    link: LinkId,
     members: (u64, u32),
-    members_hash: Id,
+    members_hash: ContentHash,
     index: (u64, u32),
     dead: u64,
 }
@@ -391,9 +401,9 @@ fn refs_header(data: &[u8]) -> Option<RefsHeader> {
     let mut r = Reader {
         data: data.strip_prefix(REFS_MAGIC)?,
     };
-    let link = r.u128()?;
+    let link = r.identity()?;
     let members = (r.u64()?, r.u32()?);
-    let members_hash = r.u128()?;
+    let members_hash = r.identity()?;
     let index = (r.u64()?, r.u32()?);
     let dead = r.u64()?;
     // (Each part inside the region.)
@@ -413,7 +423,7 @@ fn refs_header(data: &[u8]) -> Option<RefsHeader> {
 }
 
 /// Each index entry: key, order, place, length, hash.
-fn refs_index(data: &[u8], h: &RefsHeader) -> Vec<(Id, u32, u64, u32, Id)> {
+fn refs_index(data: &[u8], h: &RefsHeader) -> Vec<(ObjectKey, u32, u64, u32, ContentHash)> {
     // (In the region: `refs_header` checked.)
     let at = usize::try_from(h.index.0).unwrap_or(0);
     data.get(at..at + h.index.1 as usize * REFS_ENTRY)
@@ -424,11 +434,11 @@ fn refs_index(data: &[u8], h: &RefsHeader) -> Vec<(Id, u32, u64, u32, Id)> {
         .map(|e| {
             let mut r = Reader { data: e };
             (
-                r.u128().unwrap_or(0),
+                r.identity().unwrap_or_default(),
                 r.u32().unwrap_or(0),
                 r.u64().unwrap_or(0),
                 r.u32().unwrap_or(0),
-                r.u128().unwrap_or(0),
+                r.identity().unwrap_or_default(),
             )
         })
         .collect()
@@ -446,12 +456,12 @@ fn refs_index(data: &[u8], h: &RefsHeader) -> Vec<(Id, u32, u64, u32, Id)> {
 /// live, when it's written whole again.
 pub fn save_references(side: &Side, refs: &References) -> std::io::Result<()> {
     // (Each object's entry, and its hash, on every core.)
-    let entries: Vec<(Vec<u8>, Id)> = turbonop_par::map(&refs.objects, 64, |o| {
+    let entries: Vec<(Vec<u8>, ContentHash)> = turbonop_par::map(&refs.objects, 64, |o| {
         let e = encode_object_references(o);
-        let h = stable_id(&[&e]);
+        let h = ContentHash::of(&[&e]);
         (e, h)
     });
-    let members_hash = stable_id(&[&refs
+    let members_hash = ContentHash::of(&[&refs
         .members
         .iter()
         .flat_map(|m| m.to_le_bytes())
@@ -487,7 +497,7 @@ pub fn save_references(side: &Side, refs: &References) -> std::io::Result<()> {
         && h.link == refs.link
     {
         let size = data.len() as u64;
-        let old: Map<Id, (u64, u32, Id)> = refs_index(&data, &h)
+        let old: Map<ObjectKey, (u64, u32, ContentHash)> = refs_index(&data, &h)
             .into_iter()
             .map(|(k, _, at, len, hash)| (k, (at, len, hash)))
             .collect();
@@ -507,7 +517,7 @@ pub fn save_references(side: &Side, refs: &References) -> std::io::Result<()> {
             }
         }
         // (Those removed: dead.)
-        let keys: turbonop_hash::Set<Id> = refs.objects.iter().map(|o| o.key).collect();
+        let keys: turbonop_hash::Set<ObjectKey> = refs.objects.iter().map(|o| o.key).collect();
         dead += old
             .iter()
             .filter(|(k, _)| !keys.contains(k))
@@ -549,19 +559,19 @@ pub fn save_references(side: &Side, refs: &References) -> std::io::Result<()> {
 
 /// The references at `path` of the link `link`; `None` if they're
 /// another's (or none, or damaged).
-pub fn load_references(side: &Side, link: Id) -> Option<References> {
+pub fn load_references(side: &Side, link: LinkId) -> Option<References> {
     let data = side.read_whole()?;
     let h = refs_header(&data)?;
     if h.link != link {
         return None;
     }
     let at = usize::try_from(h.members.0).ok()?;
-    let members: Vec<Id> = data
+    let members: Vec<NameHash> = data
         .get(at..at + 16 * h.members.1 as usize)?
         .as_chunks::<16>()
         .0
         .iter()
-        .map(|c| u128::from_le_bytes(*c))
+        .map(|c| NameHash::from_le_bytes(*c))
         .collect();
     let index = refs_index(&data, &h);
     // (Each entry decoded, on every core.)
@@ -584,6 +594,7 @@ pub fn load_references(side: &Side, link: Id) -> Option<References> {
 mod tests {
     use super::super::tests::side_dir;
     use super::*;
+    use crate::identity::numbered::{contribution, hash, key, link, name};
 
     /// The references side file reads back as written (another link's is
     /// none); an object may stop referring to a name another object refers
@@ -593,47 +604,53 @@ mod tests {
     fn references_say_which_members_a_full_link_keeps() {
         let dir = side_dir("refs");
         let path = dir.join("p.refs");
-        let object = |key, names: Vec<Id>| ObjectReferences {
-            key,
-            order: u32::try_from(key).unwrap(),
-            layout: key * 10,
-            sections: vec![(key * 100, 1), (key * 100 + 1, 2)],
-            forms: vec![3, 4],
+        let object = |n: u32, names: Vec<NameHash>| ObjectReferences {
+            key: key(n.into()),
+            order: n,
+            layout: hash(u128::from(n) * 10),
+            sections: vec![
+                (contribution(u128::from(n) * 100), hash(1)),
+                (contribution(u128::from(n) * 100 + 1), hash(2)),
+            ],
+            forms: vec![hash(3), hash(4)],
             kept: vec![true, false],
             plain: vec![true, false],
             // (The second an initializer table's piece: its name kept.)
-            initializers: vec![0, key * 7],
+            initializers: vec![NameHash::NONE, name(u128::from(n) * 7)],
             names,
-            defines: vec![key * 1000],
+            defines: vec![name(u128::from(n) * 1000)],
             weaks: Vec::new(),
             comp_id: 0x0104_90A5,
             feat_00: 0x8001_0190,
         };
         // Names 1 and 2 are a member's (the object with order 20); 3 an
         // object's.
-        let member = |order: u32, defines: Vec<Id>| ObjectReferences {
+        let member = |order: u32, defines: Vec<NameHash>| ObjectReferences {
             order,
             defines,
-            ..object(Id::from(order), vec![])
+            ..object(order, vec![])
         };
         let refs = References {
-            link: 77,
-            members: vec![1, 2],
+            link: link(77),
+            members: vec![name(1), name(2)],
             objects: vec![
-                object(5, vec![1, 2, 3]),
-                object(6, vec![2]),
-                member(20, vec![1, 2]),
+                object(5, vec![name(1), name(2), name(3)]),
+                object(6, vec![name(2)]),
+                member(20, vec![name(1), name(2)]),
             ],
         };
-        let the_same = |refs: &References, i: usize, names: &[Id]| {
+        let the_same = |refs: &References, i: usize, names: &[NameHash]| {
             refs.may_refer_to_if(i, names) == Some((vec![], vec![]))
         };
         save_references(&crate::ilk::write_side(&path), &refs).unwrap();
         assert_eq!(
-            load_references(&crate::ilk::read_side(&path), 77),
+            load_references(&crate::ilk::read_side(&path), link(77)),
             Some(refs.clone())
         );
-        assert_eq!(load_references(&crate::ilk::read_side(&path), 78), None);
+        assert_eq!(
+            load_references(&crate::ilk::read_side(&path), link(78)),
+            None
+        );
         // (A patch's: object 6's entry changed, appended with a new index;
         // the rest where they were. Again and again: written whole once as
         // many bytes are dead as live, the same references read back.)
@@ -641,15 +658,15 @@ mod tests {
         let mut changed = refs.clone();
         let whole = size(&path);
         for round in 0..12u128 {
-            changed.objects[1].names = vec![2, 100 + round];
+            changed.objects[1].names = vec![name(2), name(100 + round)];
             changed.members = if round % 3 == 0 {
-                vec![1, 2, 9]
+                vec![name(1), name(2), name(9)]
             } else {
-                vec![1, 2]
+                vec![name(1), name(2)]
             };
             save_references(&crate::ilk::write_side(&path), &changed).unwrap();
             assert_eq!(
-                load_references(&crate::ilk::read_side(&path), 77),
+                load_references(&crate::ilk::read_side(&path), link(77)),
                 Some(changed.clone()),
                 "round {round}"
             );
@@ -657,7 +674,7 @@ mod tests {
         }
         let appended = {
             let before = size(&path);
-            changed.objects[1].names = vec![2, 999];
+            changed.objects[1].names = vec![name(2), name(999)];
             save_references(&crate::ilk::write_side(&path), &changed).unwrap();
             size(&path) - before
         };
@@ -665,32 +682,35 @@ mod tests {
         // (Dropping or adding 3 or 4, no member's: the same members. Dropping
         // 2, though object 6 refers to it too, or 1, or adding a member's
         // name: members perhaps in another order.)
-        assert!(the_same(&refs, 0, &[1, 2]));
-        assert!(the_same(&refs, 0, &[1, 2, 3, 4]));
-        assert!(!the_same(&refs, 0, &[1]));
-        assert!(!the_same(&refs, 0, &[2, 3]));
+        assert!(the_same(&refs, 0, &[name(1), name(2)]));
+        assert!(the_same(&refs, 0, &[name(1), name(2), name(3), name(4)]));
+        assert!(!the_same(&refs, 0, &[name(1)]));
+        assert!(!the_same(&refs, 0, &[name(2), name(3)]));
         // (Object 6 comes after 5, which refers to 1 and 2: its references
         // to them move no member.)
         assert!(the_same(&refs, 1, &[]));
-        assert!(the_same(&refs, 1, &[1, 2]));
+        assert!(the_same(&refs, 1, &[name(1), name(2)]));
         // Another member (order 21) defines 1 and 7: object 6 refers anew to 7,
         // the member already pulled in by object 5's reference to 1; but
         // object 5 can't (nothing before it pulls the member in), nor can
         // 6 refer to 8, which no object in the image defines.
         let mut with_member = refs.clone();
-        with_member.members = vec![1, 2, 7, 8];
-        with_member.objects.push(member(21, vec![1, 7]));
+        with_member.members = vec![name(1), name(2), name(7), name(8)];
+        with_member.objects.push(member(21, vec![name(1), name(7)]));
         assert_eq!(
-            with_member.may_refer_to_if(1, &[2, 7]),
-            Some((vec![7], vec![]))
+            with_member.may_refer_to_if(1, &[name(2), name(7)]),
+            Some((vec![name(7)], vec![]))
         );
-        assert!(!the_same(&with_member, 1, &[2, 7]));
-        assert_eq!(with_member.may_refer_to_if(0, &[1, 2, 3, 7]), None);
+        assert!(!the_same(&with_member, 1, &[name(2), name(7)]));
+        assert_eq!(
+            with_member.may_refer_to_if(0, &[name(1), name(2), name(3), name(7)]),
+            None
+        );
         // (8, which no object defines, is an import's, if the image has it:
         // the caller's to check.)
         assert_eq!(
-            with_member.may_refer_to_if(1, &[2, 8]),
-            Some((vec![8], vec![8]))
+            with_member.may_refer_to_if(1, &[name(2), name(8)]),
+            Some((vec![name(8)], vec![name(8)]))
         );
         // (And no longer: object 6 dropping 2, which 5 refers to too.)
         assert_eq!(with_member.may_refer_to_if(1, &[]), Some((vec![], vec![])));
@@ -699,19 +719,28 @@ mod tests {
         // image has it); 6 may stop referring to it while 5 still does, but
         // 5 may not stop while nothing else refers to it.
         let mut with_import = with_member.clone();
-        with_import.members = vec![1, 2, 7, 8, 9];
+        with_import.members = vec![name(1), name(2), name(7), name(8), name(9)];
         assert_eq!(
-            with_import.may_refer_to_if(0, &[1, 2, 3, 9]),
-            Some((vec![9], vec![9]))
+            with_import.may_refer_to_if(0, &[name(1), name(2), name(3), name(9)]),
+            Some((vec![name(9)], vec![name(9)]))
         );
-        with_import.objects[0].names = vec![1, 2, 3, 9];
-        with_import.objects[1].names = vec![2, 9];
+        with_import.objects[0].names = vec![name(1), name(2), name(3), name(9)];
+        with_import.objects[1].names = vec![name(2), name(9)];
         // (5, before it, refers to 9 still: nothing moves, no DLL to check.)
-        assert_eq!(with_import.may_refer_to_if(1, &[2]), Some((vec![], vec![])));
-        with_import.objects[1].names = vec![2];
-        assert_eq!(with_import.may_refer_to_if(0, &[1, 2, 3]), None);
+        assert_eq!(
+            with_import.may_refer_to_if(1, &[name(2)]),
+            Some((vec![], vec![]))
+        );
+        with_import.objects[1].names = vec![name(2)];
+        assert_eq!(
+            with_import.may_refer_to_if(0, &[name(1), name(2), name(3)]),
+            None
+        );
         crate::ilk::truncate_side(&path);
-        assert_eq!(load_references(&crate::ilk::read_side(&path), 77), None);
+        assert_eq!(
+            load_references(&crate::ilk::read_side(&path), link(77)),
+            None
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

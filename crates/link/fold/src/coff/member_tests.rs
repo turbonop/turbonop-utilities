@@ -199,3 +199,20 @@ fn precomp_users_index_after_the_pch_range() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn precomp_users_whose_records_pass_the_last_index_are_hashed() {
+    // An LF_PRECOMP of every index but the first; then records past
+    // u32::MAX, each naming the one before it.
+    let mut precomp = 0x1000u32.to_le_bytes().to_vec();
+    precomp.extend_from_slice(&(u32::MAX - 0x1000).to_le_bytes());
+    precomp.extend_from_slice(&0xABCDu32.to_le_bytes());
+    precomp.extend_from_slice(b"pch.obj\0");
+    let s = stream(&[
+        record(leaf::LF_PRECOMP, &precomp),
+        modifier(0x1002),
+        modifier(u32::MAX),
+        modifier(u32::MAX),
+    ]);
+    assert!(matches!(types(&s, false), Types::Records { .. }));
+}

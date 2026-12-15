@@ -7,7 +7,8 @@ use super::last_link::{InputsNow, LastLink, LastReferences};
 use super::objects::{ChangedObject, Member, key_of};
 use super::patcher::{Grown, Patcher};
 use super::{Failed, Laps};
-use crate::identity::{Id, stable_id};
+use crate::address::Rva;
+use crate::identity::{ContentHash, ContributionId, ObjectKey};
 use crate::ilk::{Side, kind};
 use crate::incremental::{
     ChangedRecords, GsiState, PchObject, PdbKey, Place, Stamp, pch_signature, section_identities,
@@ -69,28 +70,28 @@ impl Drop for Saving {
 /// it's done.
 pub(super) struct Moved {
     /// Each moved or added contribution's place.
-    places: Map<Id, Place>,
+    places: Map<ContributionId, Place>,
     /// The removed ones.
-    removed: Vec<Id>,
+    removed: Vec<ContributionId>,
     /// See [`Patcher::grown`].
     grown: Vec<Grown>,
     /// The symbol table's entries of the globals moved: where each is in it,
     /// and its RVA now; those added, by name; and where those gone are.
-    entries: Vec<(usize, u32)>,
-    added: Vec<(Vec<u8>, u32)>,
+    entries: Vec<(usize, Rva)>,
+    added: Vec<(Vec<u8>, Rva)>,
     gone: Vec<usize>,
     /// See [`super::place::Placing`].
-    pub rooms_taken: Vec<(Id, Place)>,
+    pub rooms_taken: Vec<(ContributionId, Place)>,
     pub aliases: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 impl Moved {
     pub fn of(
         patcher: Patcher<'_>,
-        rooms_taken: Vec<(Id, Place)>,
+        rooms_taken: Vec<(ContributionId, Place)>,
         aliases: Vec<(Vec<u8>, Vec<u8>)>,
     ) -> Moved {
-        let mut names: Vec<(&[u8], u32)> = patcher
+        let mut names: Vec<(&[u8], Rva)> = patcher
             .moved_symbols
             .iter()
             .map(|(name, &rva)| (&name[..], rva))
@@ -120,16 +121,16 @@ impl Moved {
 /// takes the object.
 pub(super) struct ObjectRecords {
     path: String,
-    key: Id,
+    key: ObjectKey,
     member: Option<Member>,
     /// Its sections' kept bits.
     kept: Vec<u8>,
     /// Its sections' identities and sizes.
-    sections: Vec<(Id, u32)>,
+    sections: Vec<(ContributionId, u32)>,
     /// Their contents' hash, its types', and its shape.
-    contents: Id,
-    types: Id,
-    shape: Id,
+    contents: ContentHash,
+    types: ContentHash,
+    shape: ContentHash,
     /// Its signature, if it's a precompiled header's object.
     signature: Option<u32>,
 }
@@ -187,7 +188,7 @@ pub(super) fn save(
     let symbols = last.ilk.side(kind::SYMBOLS);
     crate::incremental::write_gone(&symbols, &moved.gone)?;
     crate::incremental::write_moved(&symbols, &moved.entries)?;
-    let added: Vec<(&[u8], u32)> = moved.added.iter().map(|(n, r)| (&n[..], *r)).collect();
+    let added: Vec<(&[u8], Rva)> = moved.added.iter().map(|(n, r)| (&n[..], *r)).collect();
     crate::incremental::add_syms(&symbols, &added)?;
     let aliases: Vec<(&[u8], &[u8])> = moved
         .aliases
@@ -327,7 +328,7 @@ impl Update<'_> {
         let state = &mut self.last.state;
         if let Ok(i) = state.objects.binary_search_by_key(&key, |o| o.0) {
             let contents = changed.contents.to_le_bytes();
-            state.objects[i].1 = stable_id(&[&contents, &changed.kept]);
+            state.objects[i].1 = ContentHash::of(&[&contents, &changed.kept]);
             self.records.objects.push(i);
         }
         if let Ok(i) = state.types.binary_search_by_key(&key, |o| o.0) {
@@ -365,29 +366,34 @@ impl Update<'_> {
 
     /// Gives the object added, `path` (its key `key`), its records, to be
     /// filled in as a changed one's are.
-    fn add(&mut self, path: &str, key: Id) {
-        fn insert<T>(records: &mut Vec<T>, key: Id, of: impl Fn(&T) -> Id, record: T) {
+    fn add(&mut self, path: &str, key: ObjectKey) {
+        fn insert<T>(
+            records: &mut Vec<T>,
+            key: ObjectKey,
+            of: impl Fn(&T) -> ObjectKey,
+            record: T,
+        ) {
             let at = records.partition_point(|x| of(x) < key);
             records.insert(at, record);
         }
         let state = &mut self.last.state;
         insert(&mut state.kept, key, |k| k.0, (key, Vec::new()));
-        insert(&mut state.objects, key, |o| o.0, (key, 0));
-        insert(&mut state.types, key, |o| o.0, (key, 0));
+        insert(&mut state.objects, key, |o| o.0, (key, ContentHash::NONE));
+        insert(&mut state.types, key, |o| o.0, (key, ContentHash::NONE));
         insert(
             &mut state.stamps,
             key,
             |o| o.0,
-            (key, Stamp::default(), 0, 0),
+            (key, Stamp::default(), ContentHash::NONE, ContentHash::NONE),
         );
-        insert(&mut state.shapes, key, |o| o.0, (key, 0));
+        insert(&mut state.shapes, key, |o| o.0, (key, ContentHash::NONE));
         state.inputs.push((path.to_owned(), None));
         state.command_inputs.clone_from(&self.last.config.inputs);
         self.whole = true;
     }
 
     /// The records of the object `key`, no longer in the link, gone.
-    fn forget(&mut self, key: Id) {
+    fn forget(&mut self, key: ObjectKey) {
         let state = &mut self.last.state;
         state.objects.retain(|o| o.0 != key);
         state.types.retain(|o| o.0 != key);
@@ -398,7 +404,7 @@ impl Update<'_> {
     }
 
     /// The kept bits of the object `key`: the overlay's, if they changed.
-    fn kept(&mut self, key: Id, kept: &[u8]) {
+    fn kept(&mut self, key: ObjectKey, kept: &[u8]) {
         let state = &mut self.last.state;
         if let Ok(i) = state.kept.binary_search_by_key(&key, |k| k.0)
             && state.kept[i].1 != kept
@@ -431,7 +437,7 @@ impl Update<'_> {
 
     /// Where the sections of `changed` are now: those in `moved` moved or
     /// added, the others' sizes in their places.
-    fn places(&mut self, changed: &ObjectRecords, moved: &Map<Id, Place>) {
+    fn places(&mut self, changed: &ObjectRecords, moved: &Map<ContributionId, Place>) {
         for &(id, size) in &changed.sections {
             let was = self.last.state.places.get(&id);
             match (moved.get(&id), was) {
@@ -456,7 +462,7 @@ impl Update<'_> {
     }
 
     /// The contribution `id`'s place, if it has one, is `place` now.
-    fn place(&mut self, id: Id, place: Place) {
+    fn place(&mut self, id: ContributionId, place: Place) {
         let places = &mut self.last.state.places;
         if let Some(i) = places.index_of(id) {
             places.set(id, place);

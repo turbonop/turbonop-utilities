@@ -72,6 +72,89 @@ fn forward_and_unknown_records_are_counted() {
     assert_eq!(h.unknown, vec![0x7777]);
 }
 
+/// A user-defined type of `kind` named `name` whose field list is
+/// `field_list`, in the layout its kind has.
+fn user_defined_type(kind: u16, field_list: u32, name: &str) -> (u16, Vec<u8>) {
+    use turbonop_codeview::types::leaf;
+    let mut data = Vec::new();
+    match kind {
+        leaf::LF_CLASS | leaf::LF_STRUCTURE | leaf::LF_INTERFACE => {
+            data.extend(1u16.to_le_bytes()); // count
+            data.extend(0u16.to_le_bytes()); // properties
+            data.extend(field_list.to_le_bytes());
+            data.extend(0u32.to_le_bytes()); // derived
+            data.extend(0u32.to_le_bytes()); // vshape
+            data.extend(8u16.to_le_bytes()); // size
+        }
+        leaf::LF_UNION => {
+            data.extend(1u16.to_le_bytes());
+            data.extend(0u16.to_le_bytes());
+            data.extend(field_list.to_le_bytes());
+            data.extend(8u16.to_le_bytes());
+        }
+        leaf::LF_CLASS2 | leaf::LF_STRUCTURE2 | leaf::LF_INTERFACE2 => {
+            data.extend(0u32.to_le_bytes()); // properties
+            data.extend(field_list.to_le_bytes());
+            data.extend(0u32.to_le_bytes());
+            data.extend(0u32.to_le_bytes());
+            data.extend(1u16.to_le_bytes());
+            data.extend(8u16.to_le_bytes());
+        }
+        leaf::LF_UNION2 => {
+            data.extend(0u32.to_le_bytes());
+            data.extend(field_list.to_le_bytes());
+            data.extend(1u16.to_le_bytes());
+            data.extend(8u16.to_le_bytes());
+        }
+        leaf::LF_ENUM => {
+            data.extend(1u16.to_le_bytes());
+            data.extend(0u16.to_le_bytes());
+            data.extend(0x74u32.to_le_bytes()); // underlying: int
+            data.extend(field_list.to_le_bytes());
+        }
+        _ => unreachable!("not a user-defined type's kind"),
+    }
+    data.extend(name.as_bytes());
+    data.push(0);
+    (kind, data)
+}
+
+#[test]
+fn user_defined_types_of_every_kind_hash_by_name() {
+    use turbonop_codeview::types::leaf;
+    for kind in [
+        leaf::LF_CLASS,
+        leaf::LF_STRUCTURE,
+        leaf::LF_UNION,
+        leaf::LF_ENUM,
+        leaf::LF_INTERFACE,
+        leaf::LF_CLASS2,
+        leaf::LF_STRUCTURE2,
+        leaf::LF_UNION2,
+        leaf::LF_INTERFACE2,
+    ] {
+        // The same type from two translation units, which list different
+        // members.
+        let records = [
+            user_defined_type(kind, 0x1100, "U"),
+            user_defined_type(kind, 0x1200, "U"),
+        ];
+        let records: Vec<TypeRecord<'_>> = records
+            .iter()
+            .map(|(k, d)| TypeRecord { kind: *k, data: d })
+            .collect();
+        let by_name = types::hash(&records, None, None, true, true);
+        assert_eq!(
+            by_name.of(0x1000),
+            by_name.of(0x1001),
+            "{}",
+            leaf::name(kind)
+        );
+        let by_fields = types::hash(&records, None, None, true, false);
+        assert_ne!(by_fields.of(0x1000), by_fields.of(0x1001));
+    }
+}
+
 fn read(name: &str) -> (Vec<u8>, Vec<u8>) {
     let dir =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testdata/turbonop-lib");

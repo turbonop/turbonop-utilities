@@ -1,17 +1,22 @@
 //! Sources hashed before their merge: a precompiled header's records, a
 //! type server's, those of the PDB an incremental link updates.
 
+use super::Source;
 use super::bins::{Bins, NO_FIXED, bin};
 use super::hashing::{
     DROPPED, HashedSource, HashedTable, ID, TypeHash, flags_of_record, hash_object, hash_pdb,
     hash_source, record_hash,
 };
+use super::index::MergedIndex;
 use super::records::ObjectRecords;
-use super::{FIRST_RECORD, Source};
 
 /// A source's records' hashes binned by shard ([`bin`]); none if it
 /// couldn't be hashed.
-fn binned(hashed: &mut Result<HashedSource, String>, fixed: &[Vec<u32>; 2], skip: usize) -> Bins {
+fn binned(
+    hashed: &mut Result<HashedSource, String>,
+    fixed: &[Vec<MergedIndex>; 2],
+    skip: usize,
+) -> Bins {
     match hashed {
         Ok(h) => bin(h, fixed, skip),
         Err(_) => Bins::default(),
@@ -30,7 +35,7 @@ pub struct Prehashed<'a> {
     /// The first records' indices, fixed (the types', the ids'; 0 for
     /// none): the known source's they were, not looked up again
     /// ([`Prehashed::pdb_with_prefix`]).
-    pub(super) fixed: [Vec<u32>; 2],
+    pub(super) fixed: [Vec<MergedIndex>; 2],
     /// Its first records another source's (by place among the sources),
     /// how many: their indices that source's, not binned again (see
     /// [`Prehashed::with_shared_prefix`]).
@@ -40,9 +45,9 @@ pub struct Prehashed<'a> {
 /// A known source's records' indices, by their hashes: an incremental
 /// link's last PDB's, kept from one link to the next.
 pub trait KnownIndices: Sync + Send {
-    /// The index (from 0x1000, in the TPI's or the IPI's space) of the
+    /// The index (in the TPI's or the IPI's space) of the
     /// record whose hash is `hash`, if it is known.
-    fn index_of(&self, hash: u128) -> Option<u32>;
+    fn index_of(&self, hash: u128) -> Option<MergedIndex>;
 }
 
 impl<'a> Prehashed<'a> {
@@ -71,7 +76,7 @@ impl<'a> Prehashed<'a> {
     pub fn with_prefix(
         records: impl Into<ObjectRecords<'a>>,
         prefix: &[(u128, u8)],
-        fixed: Vec<u32>,
+        fixed: Vec<MergedIndex>,
         kind: TypeHash,
     ) -> Prehashed<'a> {
         let records = records.into();
@@ -128,7 +133,7 @@ impl<'a> Prehashed<'a> {
                     r,
                     &mut refs,
                     |ti, _| {
-                        let i = ti.checked_sub(FIRST_RECORD)? as usize;
+                        let i = ti.record()?;
                         match prefix[..n].get(i) {
                             Some(&(h, f)) => (f & DROPPED == 0).then_some(h),
                             None => out.hash_of(ti),
@@ -164,7 +169,7 @@ impl<'a> Prehashed<'a> {
         source: Source<'a>,
         types: &[u128],
         ids: &[u128],
-        fixed: [Vec<u32>; 2],
+        fixed: [Vec<MergedIndex>; 2],
         kind: TypeHash,
     ) -> Option<(Prehashed<'a>, Result<[Vec<u128>; 2], String>)> {
         let Source::Pdb {

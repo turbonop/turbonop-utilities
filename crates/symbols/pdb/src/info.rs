@@ -4,6 +4,8 @@
 use turbonop_core::{Error, ErrorKind, Reader, Result, U32Le, pod};
 
 pod! {
+    /// The info stream's header: its version, the PDB's time stamp, age
+    /// and GUID (which an image's debug directory names).
     #[derive(Debug)]
     pub struct InfoHeader {
         pub version: U32Le,
@@ -13,14 +15,22 @@ pod! {
     }
 }
 
+/// The stream's version, since Visual C++ 7.0.
+pub const VERSION_VC70: u32 = 20_000_404;
+
 /// Feature codes that may follow the named stream map.
 pub mod feature {
+    /// Written by Visual C++ 11.0 and later.
     pub const VC110: u32 = 20_091_201;
+    /// Written by Visual C++ 14.0 and later: the IPI stream is there.
     pub const VC140: u32 = 20_140_508;
+    /// The types weren't merged ("MTNM").
     pub const NO_TYPE_MERGE: u32 = 0x4D54_4E4D;
+    /// Written by `/DEBUG:FASTLINK` ("MINI").
     pub const MINIMAL_DEBUG_INFO: u32 = 0x494E_494D;
 }
 
+/// The parsed info stream.
 #[derive(Debug)]
 pub struct InfoStream<'s> {
     pub header: &'s InfoHeader,
@@ -30,6 +40,7 @@ pub struct InfoStream<'s> {
 }
 
 impl<'s> InfoStream<'s> {
+    /// The info stream `data`: its header, named stream map and features.
     pub fn parse(data: &'s [u8]) -> Result<Self> {
         let mut r = Reader::new(data);
         let header: &InfoHeader = r.read()?;
@@ -71,14 +82,17 @@ impl<'s> InfoStream<'s> {
         })
     }
 
+    /// The stream's version ([`VERSION_VC70`] for any current PDB).
     pub fn version(&self) -> u32 {
         self.header.version.get()
     }
 
+    /// The PDB's age: how many times it has been written.
     pub fn age(&self) -> u32 {
         self.header.age.get()
     }
 
+    /// The PDB's GUID.
     pub fn guid(&self) -> [u8; 16] {
         self.header.guid
     }
@@ -91,10 +105,12 @@ impl<'s> InfoStream<'s> {
             .map(|(_, i)| *i)
     }
 
+    /// Every named stream: (name, stream index).
     pub fn named_streams(&self) -> &[(&'s [u8], u32)] {
         &self.named
     }
 
+    /// Whether feature `code` ([`feature`]) follows the named stream map.
     pub fn has_feature(&self, code: u32) -> bool {
         self.features.contains(&code)
     }

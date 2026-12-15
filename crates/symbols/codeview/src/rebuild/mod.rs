@@ -164,8 +164,11 @@ struct Segment {
 /// entry), and where it went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct NewRun {
+    /// Where it starts in the new code.
     pub new_start: u32,
+    /// Where it ends in the new code.
     pub new_end: u32,
+    /// The run's value.
     pub id: u32,
     /// The old code the run's first byte came from.
     pub old_start: u32,

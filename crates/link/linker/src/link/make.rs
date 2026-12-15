@@ -5,16 +5,17 @@
 use super::{Laps, Outcome, checks, codeview_guid_at};
 use crate::diagnostic::Diagnostic;
 use crate::exports::ExportTable;
-use crate::identity::Id;
+use crate::identity::{ContributionId, LinkId};
 use crate::ilk::{Ilk, kind};
-use crate::incremental::{self, Contents, GsiState, PdbKey, References, SymbolPlace};
+use crate::incremental::{self, GsiState, Hashes, PdbKey, References, SymbolPlace};
+use crate::index::{ChunkId, FileId, GlobalId, List, Place};
 use crate::layout::Layout;
-use crate::output::Held;
+use crate::output::{Held, HeldFile};
 use crate::pdb::BuiltPdb;
 use crate::pdb::types::TypeWork;
 use crate::resolve::Resolved;
-use crate::write::Image;
-use std::path::Path;
+use crate::write::{Image, MapBody};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -34,12 +35,12 @@ pub(super) struct Making<'a> {
     /// stamp alone.
     pub started: std::time::SystemTime,
     /// The link's identity, for its side files.
-    pub link: Id,
+    pub link: LinkId,
 }
 
 /// What the layout is made of, beside the resolved inputs.
 pub(super) struct LayoutInputs {
-    pub roots: Vec<u32>,
+    pub roots: Vec<GlobalId>,
     pub exports: Option<ExportTable>,
     pub resources: Option<crate::resources::Rsrc>,
     pub order: super::layout_inputs::Order,
@@ -55,7 +56,12 @@ pub(super) struct Made {
     /// In the incremental layout, the state for the next link.
     pub state: Option<MadeState>,
     /// The map's, if there is to be one, but for its header.
-    pub map_body: Option<Vec<u8>>,
+    pub map_body: Option<MapBody>,
+    /// The map written (but for its header) to its temporary, if it could
+    /// be.
+    pub map_file: Option<HeldFile>,
+    /// An object whose `.pdata` entries are out of order: LNK1223.
+    pub unordered: Option<FileId>,
 }
 
 /// The image's bytes: all of them, or with `held`, which is the image
@@ -95,7 +101,7 @@ pub(super) struct MadeState {
 }
 
 /// The chunks' identities, and the objects' hashes, if there are any.
-type Identities = (Vec<Id>, Option<Contents>);
+type Identities = (List<ChunkId, ContributionId>, Hashes);
 
 /// The last link's GSI state, being read.
 type GsiAhead = turbonop_par::Aside<'static, Option<(PdbKey, GsiState)>>;
@@ -144,17 +150,22 @@ impl Making<'_> {
             .filter(|p| pdb_page_size(p) == Some(resolved.config.pdb_page_size));
         let relink = last_pdb.is_some() && ilk.is_some_and(|f| f.has(kind::STATE));
         std::thread::scope(|scope| {
-            let begin_types = |copied: Vec<bool>| {
+            let begin_types = |copied: List<FileId, bool>| {
                 turbonop_par::aside_in(scope, move || {
                     crate::pdb::types::types(resolved, last_pdb, &copied, ilk)
                 })
             };
-            let mut types = (debug && !relink).then(|| begin_types(Vec::new()));
-            let mut layout =
-                crate::layout::layout(resolved, &roots, exports, resources, &order, &merges);
-            if debug {
-                layout.set_codeview_name(crate::pdb::image_pdb_name(resolved, pdb_path));
-            }
+            let mut types = (debug && !relink).then(|| begin_types(List::default()));
+            let pdb_name = debug.then(|| crate::pdb::image_pdb_name(resolved, pdb_path));
+            let mut layout = crate::layout::layout(
+                resolved,
+                &roots,
+                exports,
+                resources,
+                &order,
+                &merges,
+                pdb_name.unwrap_or_default(),
+            );
             super::stop_at(crate::base_address::impossible(&layout), out)?;
             // (The incremental layout: pinned to the last link's, if it can be.)
             let identities: Option<Identities> = ilk.map(|f| {
@@ -171,27 +182,26 @@ impl Making<'_> {
                     types = Some(begin_types(if copies {
                         prepared.unchanged
                     } else {
-                        Vec::new()
+                        List::default()
                     }));
                 }
-                (prepared.ids, prepared.contents)
+                (prepared.ids, prepared.hashes)
             });
             laps.lap("layout", out);
-            let blocks = Image::new(resolved, &layout).base_relocations();
-            layout.add_base_relocations(blocks);
+            let relocations = Image::new(resolved, &layout).base_relocations();
+            layout.base_relocations_room = relocations.room;
+            layout.add_base_relocations(relocations.blocks);
             super::stop_at(crate::base_address::impossible(&layout), out)?;
             checks::after_layout(resolved, &layout, &merges, path, out)?;
             laps.lap("base relocations", out);
             let image = Image::new(resolved, &layout);
             // At once: the map's body (which needs only the layout: its header
-            // waits for the image, whose /Brepro stamp is its hash); the image;
-            // the state for the next link (written last, once they are); and
-            // the PDB, once its types are done.
-            let (map_body, ((made_image, state), pdb)) = turbonop_par::join(
-                || {
-                    let wanted = resolved.config.map.is_some();
-                    wanted.then(|| image.map_body(path))
-                },
+            // waits for the image, whose /Brepro stamp is its hash); whether
+            // the objects' function tables are in order; the image; the state
+            // for the next link (written last, once they are); and the PDB,
+            // once its types are done.
+            let ((map, unordered), ((made_image, state), pdb)) = turbonop_par::join(
+                || turbonop_par::join(|| self.map(&image), || image.unordered_function_table()),
                 || {
                     turbonop_par::join(
                         || {
@@ -213,14 +223,33 @@ impl Making<'_> {
                     )
                 },
             );
+            let (map_body, map_file) = match map {
+                Some((body, file)) => (Some(body), file),
+                None => (None, None),
+            };
             Ok(Made {
                 layout,
                 image: made_image,
                 pdb,
                 state,
                 map_body,
+                map_file,
+                unordered,
             })
         })
+    }
+
+    /// The map's body, if there is to be a map, and the map written but for
+    /// its header (which waits for the image's time stamp) to its
+    /// temporary, if it could be.
+    fn map(&self, image: &Image<'_>) -> Option<(MapBody, Option<HeldFile>)> {
+        let config = &self.resolved.config;
+        let map_path = map_path(config, self.path)?;
+        let body = image.map_body(self.path);
+        let started = Instant::now();
+        let held = HeldFile::write(&map_path, image.map_header_len(self.path), body.parts());
+        self.timed("turbonop-link:   map written (but its header)", started);
+        Some((body, held.ok()))
     }
 
     /// The image's bytes, and if nothing is wrong with them, written to its
@@ -247,12 +276,12 @@ impl Making<'_> {
     /// The state for the next link. (Two at once: the state, made and
     /// encoded; and the symbol table and the references, made and written.)
     fn state(&self, layout: &Layout, image: &Image<'_>, ids: Identities) -> MadeState {
-        let (ids, contents) = ids;
+        let (ids, hashes) = ids;
         let (encoded, saved) = turbonop_par::join(
             || {
                 let at = Instant::now();
                 let mut state =
-                    incremental::state(self.resolved, layout, &ids, contents, self.started);
+                    incremental::state(self.resolved, layout, &ids, hashes, self.started);
                 state.link = self.link;
                 self.timed("turbonop-link:   incremental, the state made", at);
                 let at = Instant::now();
@@ -274,7 +303,8 @@ impl Making<'_> {
         let globals = &self.resolved.globals;
         let places: Vec<(&'static [u8], SymbolPlace)> =
             turbonop_par::map_range(globals.len(), 4096, |g| {
-                let (target, stub) = image.global_place(crate::n32(g));
+                let g = GlobalId::new(g);
+                let (target, stub) = image.global_place(g);
                 (globals[g].name, SymbolPlace { target, stub })
             });
         let (relocator, stubs) = image.relocator();
@@ -379,4 +409,11 @@ fn pdb_page_size(path: &Path) -> Option<u32> {
         .read_exact(&mut header)
         .ok()?;
     turbonop_core::u32_le_at(&header, 32)
+}
+
+/// Where the map goes (`/MAP`'s file, else the image's name, `path`, as a
+/// `.map`), if there is to be one.
+pub(super) fn map_path(config: &crate::config::Config, path: &Path) -> Option<PathBuf> {
+    let map = config.map.as_ref()?;
+    Some(map.clone().unwrap_or_else(|| path.with_extension("map")))
 }

@@ -1,6 +1,7 @@
 //! What the regions about the last link's PDB have alike: the PDB they go
 //! with, first, and their bytes' reader.
 
+use crate::identity::Identity;
 use crate::ilk::Side;
 
 /// Which PDB a side file (the records' hashes, the modules' globals) is
@@ -79,10 +80,11 @@ impl<'a> Reader<'a> {
         Some(u64::from_le_bytes(*v))
     }
 
-    pub fn u128(&mut self) -> Option<u128> {
+    /// An identity (see [`crate::identity`]).
+    pub fn identity<T: Identity>(&mut self) -> Option<T> {
         let (v, rest) = self.data.split_first_chunk::<16>()?;
         self.data = rest;
-        Some(u128::from_le_bytes(*v))
+        Some(T::from_le_bytes(*v))
     }
 
     /// A count of records of at least `each` bytes, which what is left

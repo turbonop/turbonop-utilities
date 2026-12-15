@@ -686,12 +686,14 @@ fn made<'data>(
         let code = s.characteristics & (scn::CNT_CODE | scn::MEM_EXECUTE) != 0;
         if code {
             let fill = if machine == Machine::ARM64 { 0 } else { 0xCC };
-            let mut here: Vec<u32> = starts.range(va..va + held).copied().collect();
+            // (A section at the top of the address space ends there.)
+            let top = va.saturating_add(held);
+            let mut here: Vec<u32> = starts.range(va..top).copied().collect();
             if here.first() != Some(&va) {
                 here.insert(0, va);
             }
             for (i, &start) in here.iter().enumerate() {
-                let next = here.get(i + 1).copied().unwrap_or(va + held);
+                let next = here.get(i + 1).copied().unwrap_or(top);
                 // (Up to its `.pdata` end, where only fill follows, or
                 // ARM64's room for range-extension thunks: thunks, then
                 // zeros.)
@@ -731,14 +733,16 @@ fn made<'data>(
                 });
             }
         } else {
+            // (A section at the top of the address space ends there.)
+            let (top, last) = (va.saturating_add(held), va.saturating_add(extent));
             let mut bounds: Vec<u32> = cuts
-                .range(va + 1..(va + held).max(va + 1))
+                .range(va.saturating_add(1)..top.max(va.saturating_add(1)))
                 .copied()
                 .collect();
             bounds.insert(0, va);
-            bounds.push(va + held);
+            bounds.push(top);
             if held < extent {
-                bounds.push(va + extent);
+                bounds.push(last);
             }
             bounds.dedup();
             for pair in bounds.windows(2) {
@@ -747,7 +751,7 @@ fn made<'data>(
                 if start == exception.address && exception.address != 0 {
                     continue;
                 }
-                let uninitialized = start >= va + held;
+                let uninitialized = start >= top;
                 let characteristics = if uninitialized {
                     scn::CNT_UNINITIALIZED_DATA | scn::MEM_READ | scn::MEM_WRITE
                 } else {
@@ -1002,7 +1006,10 @@ fn names<'data>(
             for (at, w) in bytes.windows(6).enumerate() {
                 if w[0] == 0xFF && w[1] == 0x25 {
                     let disp = i32::from_le_bytes([w[2], w[3], w[4], w[5]]);
-                    let rva = va + u32::try_from(at).unwrap_or(0);
+                    // (Past the top of the address space: no stub.)
+                    let Some(rva) = u32::try_from(at).ok().and_then(|at| va.checked_add(at)) else {
+                        continue;
+                    };
                     let slot = if machine == Machine::I386 {
                         i64::from(u32::from_le_bytes([w[2], w[3], w[4], w[5]]))
                             - i64::try_from(image.headers.image_base & 0xFFFF_FFFF).unwrap_or(0)
@@ -1028,7 +1035,13 @@ fn names<'data>(
                     && w[1] & 0xFFC0_03FF == 0xF940_0210
                     && w[2] == 0xD61F_0200
                 {
-                    let pc = va + 4 * u32::try_from(k).unwrap_or(0);
+                    let Some(pc) = u32::try_from(k)
+                        .ok()
+                        .and_then(|k| k.checked_mul(4))
+                        .and_then(|k| va.checked_add(k))
+                    else {
+                        continue;
+                    };
                     let page = adrp_page(w[0], pc);
                     let slot = page.wrapping_add(((w[1] >> 10) & 0xFFF) * 8);
                     if let Some(name) = slots.get(&slot) {
@@ -1980,6 +1993,10 @@ impl Context<'_, '_> {
         let code = layout.is_code(&p);
         let bytes = layout.held(&p);
         let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+        // (A piece running past the top of the address space is no code.)
+        if p.rva.checked_add(len).is_none() {
+            return (Vec::new(), Vec::new(), 0);
+        }
         let anchors = self.anchors(k);
         let size_of_image = i64::from(layout.size_of_image);
         let operand_confidence = if code {
@@ -2024,7 +2041,7 @@ impl Context<'_, '_> {
             };
             let n = u32::try_from(i.len()).unwrap_or(1).max(1);
             let next = at + n;
-            let pc_next = i64::from(p.rva + next);
+            let pc_next = i64::from(p.rva) + i64::from(next);
             let ib = &bytes[at as usize..next as usize];
             let ops = i.operands();
             let ops = ops.as_slice();
@@ -2217,6 +2234,10 @@ impl Context<'_, '_> {
         let code = layout.is_code(&p);
         let bytes = layout.held(&p);
         let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+        // (A piece running past the top of the address space is no code.)
+        if p.rva.checked_add(len).is_none() {
+            return (Vec::new(), Vec::new(), 0);
+        }
         let anchors = self.anchors(k);
         let operand_confidence = if code {
             Confidence::Certain
@@ -2631,6 +2652,14 @@ impl Context<'_, '_> {
         let p = layout.pieces[k];
         let code = layout.is_code(&p);
         let bytes = layout.held(&p);
+        // (A piece running past the top of the address space is no code.)
+        if u32::try_from(bytes.len())
+            .ok()
+            .and_then(|len| p.rva.checked_add(len))
+            .is_none()
+        {
+            return (Vec::new(), Vec::new(), 0);
+        }
         let words: Vec<u32> = bytes
             .as_chunks::<4>()
             .0

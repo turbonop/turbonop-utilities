@@ -28,7 +28,7 @@ beyond Python's standard library.
 The workload file names the inputs, by paths on the machine that has them,
 so it isn't here. Its form is at the top of `gate.py`.
 `small_workloads.py` makes the small programs (x64, x86, ARM64, a DLL, a
-driver, LTCG, and Rust if it is installed) and their entries in it.
+driver, LTCG, relinks, and Rust if it is installed) and their entries in it.
 
 ## Like link.exe
 

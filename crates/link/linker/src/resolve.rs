@@ -56,11 +56,12 @@ mod wanted;
 
 use crate::config::{Config, Subsystem};
 use crate::diagnostic::{Code, Diagnostic};
+use crate::index::{FileId, GlobalId, List, SectionId, SymbolId};
 pub use code_generation::{GeneratedCode, LTCG_FILE, Ltcg, LtcgView};
 use driver::win32_imports;
-pub use file::{File, FileKind, GlObject, IdataPiece, dll_stem, sections_kept};
+pub use file::{File, FileKind, Files, GlObject, IdataPiece, dll_stem, sections_kept};
 pub(crate) use global::definition;
-pub use global::{Def, Global, NONE, Synthetic};
+pub use global::{Def, Global, Globals, Referrer, Synthetic};
 pub use guard::{GuardSymbol, instrumented};
 pub use input::LoadedKind;
 pub(crate) use input::find_input;
@@ -75,28 +76,38 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use turbonop_hash::{Map, Set};
 
+/// The end of a function override's name (`f_$fo$`): one nothing defines is
+/// the image's base (see [`Linker::intern_hashed`]).
+const FUNCTION_OVERRIDE_SUFFIX: &[u8] = b"_$fo$";
+
+/// How many threads touch a PDB's inputs' debug records as they load
+/// ([`crate::warm`]). More contend in the kernel for page faults, with
+/// resolution's own: chrome.dll took 246 s of CPU with 8, 240 with 4, 234
+/// with 2, 242 with 1.
+const WARMING_THREADS: usize = 2;
+
 /// A link, as its symbols are resolved.
 #[derive(Default)]
 struct Linker {
     config: Config,
     /// [`Resolved::commons`].
-    commons: Vec<u32>,
+    commons: Vec<GlobalId>,
     /// The exports' names, as objects' directives add exports.
     directives: crate::directives::Directives,
     /// What the command line wants: the `/INCLUDE`s, in order, then the
     /// entry point (link.exe reports these first when unresolved).
-    command_line_wants: Vec<u32>,
+    command_line_wants: Vec<GlobalId>,
     /// How far the search for the exports' symbols is.
     exports: wanted::ExportSearch,
     /// Each section name's (before any `$`) attribute sets so far, for
     /// LNK4078.
     section_attributes: Map<Vec<u8>, Vec<u32>>,
-    files: Vec<File>,
-    globals: Vec<Global>,
+    files: List<FileId, File>,
+    globals: Globals,
     names: crate::global_names::GlobalNames,
     /// Each global's name's hash ([`turbonop_hash::name_hash`]), by
     /// global: for the libraries' indexes.
-    hashes: Vec<u32>,
+    hashes: List<GlobalId, u32>,
     libraries: Vec<Library>,
     /// The libraries' paths, lower case, so that each is searched once.
     library_paths: Set<String>,
@@ -114,7 +125,7 @@ struct Linker {
     default_lib_names: Map<String, String>,
     errors: Vec<Diagnostic>,
     /// `LIB`'s directories.
-    lib_env: Vec<PathBuf>,
+    lib_directories: Vec<PathBuf>,
     /// `/VERBOSE`'s lines.
     log: Vec<String>,
     /// Whether the load configuration has been asked for (after the
@@ -132,14 +143,14 @@ struct Linker {
     /// Globals that may want a library's definition: every new global,
     /// until it is seen not to (a definition is never taken back, so a
     /// global dropped from here never needs one again).
-    pending: Vec<u32>,
+    pending: Vec<GlobalId>,
     /// The `.res` files, in order: their names and contents.
     resources: Vec<(String, &'static [u8])>,
     /// Link-time code generation, until the code is generated.
     ltcg: Option<Box<dyn Ltcg>>,
     /// The `/GL` objects' stand-ins (their files), in the order they were
     /// opened.
-    stand_ins: Vec<u32>,
+    stand_ins: Vec<FileId>,
     /// Whether code was generated for `/GL` objects.
     generated: bool,
     /// The `/GL` objects there were, where each was.
@@ -149,16 +160,18 @@ struct Linker {
     /// Where the export object would be among the files (see [`Resolved`]).
     export_object_at: u32,
     /// The generated object's symbols' objects (see [`Resolved`]).
-    ltcg_origins: Vec<Option<u32>>,
+    ltcg_origins: List<SymbolId, Option<u32>>,
     /// The generated object's address-taken sections (see [`Resolved`]).
-    ltcg_address_taken: Vec<bool>,
-    /// Time spent: reading libraries' indexes, parsing members, adding
-    /// files' symbols.
-    t_index: std::time::Duration,
-    t_members: std::time::Duration,
-    /// (For `/TIME+`: the libraries' walks, and the names they looked up.)
+    ltcg_address_taken: List<SectionId, bool>,
+    /// The time spent waiting for libraries' indexes (for `/TIME+`).
+    index_time: std::time::Duration,
+    /// The time spent parsing libraries' members, or waiting for them.
+    member_time: std::time::Duration,
+    /// How many walks of a library there were (for `/TIME+`).
     walks: usize,
+    /// How many walks were skipped, as they would have found nothing new.
     walks_skipped: usize,
+    /// How many names the walks looked up.
     walk_lookups: usize,
     /// /FAILIFMISMATCH's keys: the first value each was given, and by
     /// which file.
@@ -170,17 +183,19 @@ struct Linker {
     forced: bool,
     /// `/DISALLOWLIB`'s libraries, each once.
     disallowed: Vec<Disallowed>,
-    t_add: std::time::Duration,
+    /// The time spent adding files' symbols (for `/TIME+`).
+    adding_time: std::time::Duration,
 }
 
 impl Linker {
-    fn intern(&mut self, name: &'static [u8]) -> u32 {
+    /// The global named `name`, made if there is none.
+    fn intern(&mut self, name: &'static [u8]) -> GlobalId {
         self.intern_hashed(name, turbonop_hash::name_hash(name))
     }
 
     /// [`Linker::intern`] for the symbol C name `name` is on the target
     /// machine (x86's decorated: `___ImageBase`).
-    fn intern_symbol(&mut self, name: &[u8]) -> u32 {
+    fn intern_symbol(&mut self, name: &[u8]) -> GlobalId {
         let symbol = self.config.symbol(name);
         match self.names.get(&symbol[..]) {
             Some(g) => g,
@@ -189,13 +204,13 @@ impl Linker {
     }
 
     /// [`Linker::intern`] for a name made here.
-    fn intern_owned(&mut self, name: String) -> u32 {
+    fn intern_owned(&mut self, name: String) -> GlobalId {
         self.intern(Box::leak(name.into_bytes().into_boxed_slice()))
     }
 
     /// [`Linker::intern`], of a name whose hash is `hash` (worked out
     /// ahead, as its object was read).
-    fn intern_hashed(&mut self, name: &'static [u8], hash: u32) -> u32 {
+    fn intern_hashed(&mut self, name: &'static [u8], hash: u32) -> GlobalId {
         // (One lookup, whether it's new or not.)
         let (g, found) = self.names.get_or_insert(hash, name);
         if found {
@@ -207,7 +222,7 @@ impl Linker {
         // no library is searched for it, and an /ALTERNATENAME for it is not
         // used (memcpy.obj's memcpy_$fo$; checkcfg.obj's
         // _guard_check_icall_$fo$). Only that suffix: `f$fo$` is searched for.
-        let def = if name.ends_with(b"_$fo$") {
+        let def = if name.ends_with(FUNCTION_OVERRIDE_SUFFIX) {
             Def::Synthetic(Synthetic::ImageBase)
         } else {
             Def::Undefined
@@ -216,7 +231,7 @@ impl Linker {
             name,
             def,
             weak: None,
-            referenced_by: NONE,
+            referenced_by: Referrer::NONE,
             optional: false,
             alternate: false,
             alias_only: false,
@@ -240,15 +255,13 @@ pub fn resolve_with(
     errors: &mut Vec<Diagnostic>,
 ) -> Option<Resolved> {
     // (A PDB's: its objects' type and symbol records touched as they load,
-    // while resolution leaves most processors idle. On 2 threads: faults
-    // on more contend in the kernel, with resolution's own too; chrome.dll
-    // took 246 s of CPU with 8, 240 with 4, 234 with 2, 242 with 1.)
+    // while resolution leaves most processors idle.)
     let has_pdb = config.debug != crate::config::Debug::None;
     let mut l = Linker {
         config,
         ltcg,
-        warm: has_pdb.then(|| crate::warm::Warm::start(2)),
-        lib_env: library_directories(),
+        warm: has_pdb.then(|| crate::warm::Warm::start(WARMING_THREADS)),
+        lib_directories: library_directories(),
         errors: std::mem::take(errors),
         ..Linker::default()
     };
@@ -265,7 +278,7 @@ type Step<T = ()> = Result<T, Ended>;
 
 /// What the steps found that [`Resolved`] has.
 struct End {
-    entry: Option<u32>,
+    entry: Option<GlobalId>,
     creating_library_at: usize,
     times: Vec<(&'static str, Duration)>,
 }
@@ -341,9 +354,9 @@ impl Linker {
         self.define_linker_symbols();
         laps.lap("  library search");
         laps.times.extend([
-            ("    of which: indexes", self.t_index),
-            ("    of which: members parsed", self.t_members),
-            ("  (all files' symbols added)", self.t_add),
+            ("    of which: indexes", self.index_time),
+            ("    of which: members parsed", self.member_time),
+            ("  (all files' symbols added)", self.adding_time),
         ]);
         if self.config.time {
             self.tell_of_members();

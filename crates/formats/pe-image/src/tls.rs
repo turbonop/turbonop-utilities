@@ -1,6 +1,6 @@
 //! The TLS directory (`IMAGE_TLS_DIRECTORY32/64`).
 
-use turbonop_core::{Rva, Va};
+use turbonop_core::{Rva, Va, u32_le_at, u64_le_at};
 
 use crate::ImageFile;
 use crate::directory;
@@ -25,26 +25,29 @@ pub const fn directory_size(is_64: bool) -> u32 {
 impl<'data> ImageFile<'data> {
     /// The TLS directory.
     pub fn tls(&self) -> Option<TlsDirectory> {
-        let dir = self.data_directory(directory::TLS)?;
+        let entry = self.data_directory(directory::TLS)?;
         let is_64 = self.optional_header().is_64();
-        let w = if is_64 { 8 } else { 4 };
-        let b = self
-            .bytes_at_rva(Rva(dir.virtual_address.get()), directory_size(is_64))
+        let bytes = self
+            .bytes_at_rva(Rva(entry.virtual_address.get()), directory_size(is_64))
             .ok()?;
-        let ptr = |i: usize| -> u64 {
-            let s = &b[i * w as usize..(i + 1) * w as usize];
-            let mut v = [0u8; 8];
-            v[..s.len()].copy_from_slice(s);
-            u64::from_le_bytes(v)
+        // The four addresses, pointer-sized, then the two 32-bit fields.
+        let pointer_size = if is_64 { 8 } else { 4 };
+        let address = |index: usize| {
+            let at = index * pointer_size;
+            if is_64 {
+                u64_le_at(bytes, at).map(Va)
+            } else {
+                u32_le_at(bytes, at).map(|v| Va(v.into()))
+            }
         };
-        let tail = 4 * w as usize;
+        let tail = 4 * pointer_size;
         Some(TlsDirectory {
-            start_of_raw_data: Va(ptr(0)),
-            end_of_raw_data: Va(ptr(1)),
-            address_of_index: Va(ptr(2)),
-            address_of_callbacks: Va(ptr(3)),
-            size_of_zero_fill: u32::from_le_bytes(b[tail..tail + 4].try_into().ok()?),
-            characteristics: u32::from_le_bytes(b[tail + 4..tail + 8].try_into().ok()?),
+            start_of_raw_data: address(0)?,
+            end_of_raw_data: address(1)?,
+            address_of_index: address(2)?,
+            address_of_callbacks: address(3)?,
+            size_of_zero_fill: u32_le_at(bytes, tail)?,
+            characteristics: u32_le_at(bytes, tail + 4)?,
         })
     }
 
@@ -55,11 +58,11 @@ impl<'data> ImageFile<'data> {
             .tls()
             .map(|t| t.address_of_callbacks)
             .filter(|v| v.get() != 0);
-        let w: u64 = if self.optional_header().is_64() { 8 } else { 4 };
-        (0u64..).map_while(move |i| {
-            let va = Va(start?.get().checked_add(i * w)?);
-            let v = file.thunk(file.va_to_rva(va)?)?;
-            (v != 0).then_some(Va(v))
+        let pointer_size: u64 = if self.optional_header().is_64() { 8 } else { 4 };
+        (0u64..).map_while(move |index| {
+            let va = Va(start?.get().checked_add(index * pointer_size)?);
+            let callback = file.thunk(file.va_to_rva(va)?)?;
+            (callback != 0).then_some(Va(callback))
         })
     }
 }

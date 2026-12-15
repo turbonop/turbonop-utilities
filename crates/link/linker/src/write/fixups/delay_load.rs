@@ -2,7 +2,9 @@
 //! their DLLs.
 
 use super::{Lister, fixup, to_function};
+use crate::address::Rva;
 use crate::image_headers::DELAY_LOAD_DESCRIPTOR;
+use crate::index::{DelayDllId, FileId};
 use crate::layout::{ChunkKind, Target};
 use crate::own_code::{Code, Referent, Unwind};
 use std::mem::offset_of;
@@ -12,12 +14,12 @@ use turbonop_pe_image::imports::DelayLoadDescriptor;
 impl<'i, 'a> Lister<'i, 'a> {
     /// Those of delay-loaded import `f`, in link.exe's order for the
     /// image's machine; with its DLL's first import, the DLL's own too.
-    pub(super) fn delayed_import(&self, f: u32, list: &mut Vec<Fixup>) {
+    pub(super) fn delayed_import(&self, f: FileId, list: &mut Vec<Fixup>) {
         let image = self.image;
         let Some(&(d, k)) = image.l.delay_slots.get(&f) else {
             return;
         };
-        let leads = self.first_delayed.get(d as usize) == Some(&f);
+        let leads = self.first_delayed.get(d) == Some(&Some(f));
         let import = Delayed {
             lister: self,
             f,
@@ -27,7 +29,7 @@ impl<'i, 'a> Lister<'i, 'a> {
             load: image.delay_rva(ChunkKind::DelayThunk(f)),
             tail_merge: image.delay_rva(ChunkKind::TailMerge(d)),
             descriptor: (image.delay_rva(ChunkKind::DelayDirectory))
-                .map(|directory| directory + DELAY_LOAD_DESCRIPTOR * d),
+                .map(|directory| directory + DELAY_LOAD_DESCRIPTOR * d.raw()),
         };
         if image.x86() {
             if leads {
@@ -60,23 +62,23 @@ impl<'i, 'a> Lister<'i, 'a> {
 struct Delayed<'l, 'i, 'a> {
     lister: &'l Lister<'i, 'a>,
     /// Its file.
-    f: u32,
+    f: FileId,
     /// Its DLL, among the delay-loaded ones.
-    d: u32,
+    d: DelayDllId,
     /// Its place among its DLL's imports.
     k: u32,
     /// Its address table entry.
-    slot: Option<u32>,
+    slot: Option<Rva>,
     /// Its `__imp_load_` thunk.
-    load: Option<u32>,
+    load: Option<Rva>,
     /// Its DLL's tail merge.
-    tail_merge: Option<u32>,
+    tail_merge: Option<Rva>,
     /// Its DLL's descriptor.
-    descriptor: Option<u32>,
+    descriptor: Option<Rva>,
 }
 
 impl Delayed<'_, '_, '_> {
-    fn rva(&self, kind: ChunkKind) -> Option<u32> {
+    fn rva(&self, kind: ChunkKind) -> Option<Rva> {
         self.lister.image.delay_rva(kind)
     }
 
@@ -115,7 +117,7 @@ impl Delayed<'_, '_, '_> {
     }
 
     /// Those of `code`, at `rva`.
-    fn code(&self, code: &Code, rva: u32, list: &mut Vec<Fixup>) {
+    fn code(&self, code: &Code, rva: Rva, list: &mut Vec<Fixup>) {
         for r in code.references {
             let site = rva + r.at;
             list.extend(match r.to {

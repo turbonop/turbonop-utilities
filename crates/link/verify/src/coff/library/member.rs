@@ -145,7 +145,9 @@ pub enum Class {
 /// COMDAT; an associative section's is its leader's).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Kind {
+    /// What the definition is.
     pub class: Class,
+    /// Its COMDAT selection (0 outside a COMDAT).
     pub selection: ComdatSelection,
 }
 
@@ -183,7 +185,9 @@ impl Kind {
 /// An external symbol a member defines.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Definition<'d> {
+    /// The symbol's name.
     pub name: &'d [u8],
+    /// What it defines.
     pub kind: Kind,
     /// The unit it is defined in, if any.
     pub unit: Option<u32>,
@@ -192,6 +196,7 @@ pub struct Definition<'d> {
 /// A weak external.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Weak<'d> {
+    /// The weak external's name.
     pub name: &'d [u8],
     /// The default (alternate) symbol's name.
     pub alternate: &'d [u8],
@@ -204,13 +209,15 @@ pub struct Weak<'d> {
 pub struct Unit<'d> {
     /// The leader's name, as it is (a renamed copy keeps its prefix).
     pub leader: &'d [u8],
+    /// Its COMDAT selection.
     pub selection: ComdatSelection,
     /// See the module's documentation.
     pub fingerprint: u128,
     /// Its leader is a static symbol (internal linkage).
     pub local: bool,
-    /// Its leader section's size and COMDAT checksum.
+    /// Its leader section's size.
     pub size: u32,
+    /// Its leader section's COMDAT checksum.
     pub checksum: u32,
     /// Its key: its canonical leader name (but a local unit's under
     /// `structural`: its copies keep the name of the translation unit they
@@ -242,7 +249,9 @@ pub fn unit_key(
 /// `.chks64`, and `.drectve`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Piece<'d> {
+    /// The section's name.
     pub name: &'d [u8],
+    /// The section's fingerprint (see the module's documentation).
     pub fingerprint: u128,
 }
 
@@ -252,6 +261,7 @@ pub type Entry<'d> = (&'d [u8], Cow<'d, [u8]>);
 /// A COFF member.
 #[derive(Clone, Debug, Default)]
 pub struct Coff<'d> {
+    /// The object's machine.
     pub machine: Machine,
     /// The environment key: machine, `@feat.00`, and the sorted
     /// `/FAILIFMISMATCH` directives.
@@ -259,12 +269,16 @@ pub struct Coff<'d> {
     /// Its compiler (see `compiler_key`): the `@` markers other than
     /// `@feat.00`, and the compiler's `S_COMPILE3`.
     pub compiler: u128,
+    /// The external symbols it defines, in the symbol table's order.
     pub definitions: Vec<Definition<'d>>,
     /// Undefined externals that aren't weak or common, in the symbol
     /// table's order (a name with two records is listed twice).
     pub undefined: Vec<&'d [u8]>,
+    /// Its weak externals.
     pub weak: Vec<Weak<'d>>,
+    /// Its COMDAT units.
     pub units: Vec<Unit<'d>>,
+    /// Its sections outside every unit (see [`Piece`]).
     pub pieces: Vec<Piece<'d>>,
     /// Side-table entries: (table, entry), where an index table's entry is
     /// the name of the symbol it names and a relocation table's is the
@@ -300,6 +314,7 @@ impl<'d> Coff<'d> {
 /// What a member is.
 #[derive(Clone, Debug)]
 pub enum Body<'d> {
+    /// A COFF object turbonop-coff-object reads.
     Coff(Box<Coff<'d>>),
     /// A short import object: the symbols it puts in the archive index.
     Import(Vec<Box<[u8]>>),
@@ -316,6 +331,7 @@ impl<'d> Body<'d> {
         !matches!(self, Body::Coff(_))
     }
 
+    /// The member's COFF object, if it is one.
     pub fn coff(&self) -> Option<&Coff<'d>> {
         match self {
             Body::Coff(c) => Some(c),
@@ -413,7 +429,7 @@ pub fn read_as<'d>(data: &'d [u8], reading: Reading<'_>) -> Body<'d> {
 /// go to two synthesized members, each with its own compiler's `@comp.id`
 /// (and `S_COMPILE3`, when its units have CodeView).
 fn compiler_key(o: &Object<'_>) -> u128 {
-    const S_COMPILE3: u16 = 0x113C;
+    use turbonop_codeview::symbols::kind::S_COMPILE3;
     let mut h = H128::new();
     for s in &o.symbols {
         let name = s.name.as_bytes();
@@ -521,8 +537,18 @@ pub fn directives(data: &[u8]) -> Vec<&[u8]> {
     out
 }
 
+/// Whether `s` starts with `prefix`, ASCII case ignored.
 pub(super) fn starts_with_ignore_case(s: &[u8], prefix: &[u8]) -> bool {
     s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
+/// The name a directive `/INCLUDE`s (`/include:` or `-include:`, case
+/// ignored), if it is one.
+pub(super) fn included(directive: &[u8]) -> Option<&[u8]> {
+    const PREFIX: usize = b"/include:".len();
+    (starts_with_ignore_case(directive, b"/include:")
+        || starts_with_ignore_case(directive, b"-include:"))
+    .then(|| &directive[PREFIX..])
 }
 
 /// Whether a section's name makes it a table of side effects (outside a
@@ -771,9 +797,8 @@ fn coff<'d>(o: &Object<'d>, reading: Reading<'_>) -> Coff<'d> {
                     || starts_with_ignore_case(d, b"-failifmismatch:")
                 {
                     mismatches.push(d);
-                } else if (starts_with_ignore_case(d, b"/include:")
-                    || starts_with_ignore_case(d, b"-include:"))
-                    && !starts_with_ignore_case(&d[9..], b"__@@_pchsym_")
+                } else if included(d)
+                    .is_some_and(|name| !starts_with_ignore_case(name, b"__@@_pchsym_"))
                 {
                     c.side_effects = true;
                 }

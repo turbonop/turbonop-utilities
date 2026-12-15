@@ -2,6 +2,8 @@
 //! symbol records.
 
 use super::Image;
+use crate::address::Rva;
+use crate::index::{FileId, SectionId, SymbolId};
 use crate::layout::Target;
 use crate::resolve::FileKind;
 use turbonop_codeview::lines::subsection;
@@ -83,11 +85,11 @@ impl<'a> Image<'a> {
     /// debug information: `SECREL` and `SECTION` give a symbol's place in
     /// the image's sections); a relocation to a symbol not in the image
     /// leaves its field as it was.
-    pub fn relocated(&self, f: u32, s: u32) -> Vec<u8> {
-        let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
+    pub fn relocated(&self, f: FileId, s: SectionId) -> Vec<u8> {
+        let FileKind::Object { object, .. } = &self.r.files[f].kind else {
             return Vec::new();
         };
-        let sec = &object.sections[s as usize];
+        let sec = &object.sections[s];
         let data = sec.data(object);
         let mut out = data.to_vec();
         // (A SECREL in a thread-local's record, S_LTHREAD32 or S_GTHREAD32,
@@ -102,7 +104,7 @@ impl<'a> Image<'a> {
         let secrel = self.relocator.types.secrel();
         for rel in sec.relocations(object) {
             let at = rel.virtual_address.get() as usize;
-            let target = self.symbol(f, rel.symbol_table_index.get());
+            let target = self.symbol(f, SymbolId::of(rel));
             if rel.kind.get() == secrel
                 && !holds(&thread, at)
                 && let Target::Rva(rva) = target
@@ -113,7 +115,7 @@ impl<'a> Image<'a> {
                 field.copy_from_slice(&v.to_le_bytes());
                 continue;
             }
-            let _ = self.relocate(&mut out, at, rel.kind.get(), target, 0);
+            let _ = self.relocate(&mut out, at, rel.kind.get(), target, Rva::ZERO);
         }
         out
     }
@@ -124,11 +126,11 @@ impl<'a> Image<'a> {
     /// sections' patches, each section's a run of it). Applied to a copy of
     /// any part of the section ([`PatchList::apply`]), that part as
     /// `relocated` gives it.
-    pub fn relocation_patches_into(&self, f: u32, s: u32, patches: &mut Vec<Patch>) {
-        let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
+    pub fn relocation_patches_into(&self, f: FileId, s: SectionId, patches: &mut Vec<Patch>) {
+        let FileKind::Object { object, .. } = &self.r.files[f].kind else {
             return;
         };
-        let sec = &object.sections[s as usize];
+        let sec = &object.sections[s];
         let data = sec.data(object);
         let relocations = sec.relocations(object);
         // (The thread-local records matter only to a SECREL to the TLS
@@ -187,7 +189,7 @@ impl<'a> Image<'a> {
                 return;
             }
             let before = field;
-            let target = self.symbol(f, rel.symbol_table_index.get());
+            let target = self.symbol(f, SymbolId::of(rel));
             if rel.kind.get() == secrel
                 && let Target::Rva(rva) = target
                 && w >= 4
@@ -202,7 +204,13 @@ impl<'a> Image<'a> {
                 // (At 0 of the field's copy, its place the same: `rva` is
                 // the field's offset in the section, where `relocated`
                 // gives 0 and `at`.)
-                let _ = self.relocate(&mut field[..w], 0, rel.kind.get(), target, crate::n32(at));
+                let _ = self.relocate(
+                    &mut field[..w],
+                    0,
+                    rel.kind.get(),
+                    target,
+                    Rva::new(crate::n32(at)),
+                );
             }
             for k in 0..w {
                 if field[k] != before[k] {

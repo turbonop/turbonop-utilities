@@ -3,7 +3,8 @@
 
 use super::Declined;
 use super::last_link::LastLink;
-use crate::identity::Id;
+use crate::identity::{ContributionId, NameHash, ObjectKey};
+use crate::index::{List, SectionId};
 use crate::object::Object;
 use std::path::Path;
 
@@ -12,7 +13,7 @@ pub(super) struct ChangedObject {
     /// Its name: its path, or `x.lib(member.obj)`.
     pub path: String,
     /// Its key in the state (see `incremental::object_key`).
-    pub key: Id,
+    pub key: ObjectKey,
     pub member: Option<Member>,
     pub object: Object,
     pub changes: Changes,
@@ -32,30 +33,30 @@ pub(super) struct Member {
 #[derive(Default)]
 pub(super) struct Changes {
     /// The names it defined before (when its shape changed).
-    pub defined_before: Option<Vec<Id>>,
+    pub defined_before: Option<Vec<NameHash>>,
     /// Its sections added since the last link (by index), and its kept
     /// bits by its sections now (if they're others than the state's).
-    pub added: Vec<usize>,
+    pub added: Vec<SectionId>,
     pub kept: Option<Vec<u8>>,
     /// Its sections removed (by identity), and the names they defined.
-    pub removed: Vec<Id>,
-    pub removed_names: Vec<Id>,
+    pub removed: Vec<ContributionId>,
+    pub removed_names: Vec<NameHash>,
     /// Of those, the pieces of initializer tables.
     pub removed_initializers: Vec<RemovedInitializer>,
     /// Its sections whose symbols moved within them (by identity).
-    pub shifted: Vec<Id>,
+    pub shifted: Vec<ContributionId>,
 }
 
 /// A piece of an initializer table that a changed object had.
 pub(super) struct RemovedInitializer {
-    pub section: Id,
+    pub section: ContributionId,
     /// Its section's name's id (see `ObjectReferences::initializers`).
-    pub name: Id,
+    pub name: NameHash,
 }
 
 impl ChangedObject {
     /// Each of its sections' kept bits now.
-    pub fn kept(&self, last: &LastLink<'_>) -> Vec<bool> {
+    pub fn kept(&self, last: &LastLink<'_>) -> List<SectionId, bool> {
         let kept = self.changes.kept.as_deref();
         let kept = kept.or_else(|| last.kept(self.key)).unwrap_or_default();
         kept.iter().map(|&k| k != 0).collect()
@@ -94,7 +95,7 @@ fn read_member(library: &str, name: &str, ordinal: u32) -> Result<Object, Declin
 
 /// An object on the command line's key in the state (see
 /// `incremental::object_key`): its path, no library, no member.
-pub(super) fn key_of(path: &str) -> Id {
+pub(super) fn key_of(path: &str) -> ObjectKey {
     crate::incremental::key_of(path, None, None)
 }
 

@@ -6,6 +6,7 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use turbonop_codeview::TypeIndex;
+use turbonop_codeview::lines::checksum_kind;
 use turbonop_codeview::types::{TypeFormatter, TypeRecord, TypeSource, leaf};
 use turbonop_coff_object::{
     ltcg, ltcg::DirectiveKind, ltcg::LtcgObject, ltcg::Storage, ltcg::SymbolKind,
@@ -210,14 +211,15 @@ fn guid(b: &[u8; 16]) -> String {
 
 /// What each IL section holds.
 fn stream_role(name: &[u8]) -> &'static str {
+    use ltcg::stream_name;
     match name {
-        b".drectve" => "the back end to load",
-        b".cil$fg" => "the back end's command line",
-        b".cil$gl" => "global symbols, source files, linker directives",
-        b".cil$ex" => "function bodies",
-        b".cil$sy" => "functions' local symbols",
-        b".cil$in" => "initializers",
-        b".cil$db" => "CodeView types and ids",
+        stream_name::DIRECTIVES => "the back end to load",
+        stream_name::BACKEND_ARGS => "the back end's command line",
+        stream_name::GLOBALS => "global symbols, source files, linker directives",
+        stream_name::IL => "function bodies",
+        stream_name::LOCALS => "functions' local symbols",
+        stream_name::INITIALIZERS => "initializers",
+        stream_name::TYPES => "CodeView types and ids",
         _ => "",
     }
 }
@@ -322,9 +324,9 @@ fn dump_object(
             writeln!(out, "  Source files ({})", g.source_files.len())?;
             for f in &g.source_files {
                 let kind = match f.checksum_kind {
-                    1 => "MD5",
-                    2 => "SHA-1",
-                    3 => "SHA-256",
+                    checksum_kind::MD5 => "MD5",
+                    checksum_kind::SHA1 => "SHA-1",
+                    checksum_kind::SHA256 => "SHA-256",
                     _ => "checksum",
                 };
                 let hex: String = f.checksum.iter().map(|b| format!("{b:02x}")).collect();

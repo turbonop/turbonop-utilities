@@ -17,25 +17,24 @@
 //! an address of anything else (a name the member doesn't define) is the
 //! tombstone, all ones, without a relocation.
 
+use crate::Result;
 use std::collections::BTreeMap;
 
 use turbonop_macho::section_flags;
 use turbonop_macho_object::{Contents, Relocation, Section, name_field};
 
 use super::{Parsed, atoms, unit_section};
-use crate::dwarf::{self, Out, Sect, Source, Sym, Target};
+use crate::dwarf::{self, DebugOutput, Source, SourceSection, SourceSymbol, Target};
 
 /// A member's DWARF as [`dwarf`] reads it, and each of its units' atom.
-pub(super) struct Debug<'p> {
-    pub src: Source<'p>,
+pub(super) struct MemberDwarf<'p> {
+    pub source: Source<'p>,
     /// Each unit's atom (its index among the source's sections).
     pub unit_atom: Vec<usize>,
 }
 
-type R<T> = Result<T, &'static str>;
-
 /// Reads member `p`'s DWARF.
-pub(super) fn read<'p>(p: &Parsed<'p>) -> R<Debug<'p>> {
+pub(super) fn read<'p>(p: &Parsed<'p>) -> Result<MemberDwarf<'p>> {
     let o = p.obj.as_ref().ok_or("no object")?;
     if o.endian() != turbonop_core::Endian::Little {
         return Err("a big-endian object");
@@ -44,7 +43,7 @@ pub(super) fn read<'p>(p: &Parsed<'p>) -> R<Debug<'p>> {
     let sections: Vec<&Section<'_>> = o.sections().collect();
     // The atoms of the sections that hold units.
     let mut by_section: Vec<Vec<(u64, u64, usize)>> = vec![Vec::new(); sections.len()];
-    let mut sects: Vec<Sect> = Vec::new();
+    let mut sects: Vec<SourceSection> = Vec::new();
     let mut at_start: BTreeMap<(usize, u64), usize> = BTreeMap::new();
     for (si, s) in sections.iter().enumerate() {
         if !unit_section(s) {
@@ -55,7 +54,7 @@ pub(super) fn read<'p>(p: &Parsed<'p>) -> R<Debug<'p>> {
             != 0;
         for (range, _) in atoms(o, si, s) {
             let id = sects.len();
-            sects.push(Sect {
+            sects.push(SourceSection {
                 code,
                 size: range.end - range.start,
             });
@@ -75,10 +74,10 @@ pub(super) fn read<'p>(p: &Parsed<'p>) -> R<Debug<'p>> {
     }
     // Symbols: the object's, then one for each real section.
     let n = o.symbols.len();
-    let mut symbols: Vec<Sym> = o
+    let mut symbols: Vec<SourceSymbol> = o
         .symbols
         .iter()
-        .map(|y| Sym {
+        .map(|y| SourceSymbol {
             global: y.is_external(),
             section: None,
             value: y.n_value,
@@ -86,7 +85,7 @@ pub(super) fn read<'p>(p: &Parsed<'p>) -> R<Debug<'p>> {
         })
         .collect();
     for si in 0..sections.len() {
-        symbols.push(Sym {
+        symbols.push(SourceSymbol {
             global: false,
             section: Some(si),
             value: 0,
@@ -155,8 +154,8 @@ pub(super) fn read<'p>(p: &Parsed<'p>) -> R<Debug<'p>> {
         }
         debug.push((s.name(), bytes.to_vec(), rels));
     }
-    let src = Source::macho(debug, symbols, by_section, sects, &owner)?;
-    Ok(Debug { src, unit_atom })
+    let source = Source::macho(debug, symbols, by_section, sects, &owner)?;
+    Ok(MemberDwarf { source, unit_atom })
 }
 
 /// A debug section's references to fill in: (offset, size, target,
@@ -170,7 +169,7 @@ pub(super) type Refs = Vec<(u64, usize, Target, i64)>;
 /// section copies.
 #[allow(clippy::type_complexity)]
 pub(super) fn sections(
-    out: &Out,
+    out: &DebugOutput,
     like: &dyn Fn(&[u8]) -> Option<(u32, u32)>,
 ) -> Vec<(Section<'static>, Refs)> {
     let mut v = Vec::new();
@@ -187,7 +186,7 @@ pub(super) fn sections(
             .map(|r| {
                 (
                     r.offset,
-                    if r.rtype == 10 { 4 } else { 8 },
+                    if r.rtype == dwarf::MACHO_ABS32 { 4 } else { 8 },
                     r.target.clone(),
                     r.addend,
                 )
@@ -221,7 +220,7 @@ pub(super) fn fill(
     bytes: &mut [u8],
     refs: &[(u64, usize, Target, i64)],
     atom: &dyn Fn(usize) -> Option<(usize, u64)>,
-) -> R<(Vec<Relocation>, usize)> {
+) -> Result<(Vec<Relocation>, usize)> {
     let mut rels = Vec::new();
     let mut tombstoned = 0;
     for &(at, n, ref t, addend) in refs {
@@ -262,10 +261,10 @@ pub(super) fn fill(
 /// member (unit indexes); `supplied`, the classes its givers define (see
 /// [`dwarf::build`]).
 pub(super) fn build(
-    d: &Debug<'_>,
+    d: &MemberDwarf<'_>,
     units: &[usize],
     supplied: Option<&turbonop_hash::Set<u128>>,
-) -> R<Option<Out>> {
+) -> Result<Option<DebugOutput>> {
     let moved = units.iter().map(|&k| d.unit_atom[k]).collect();
-    dwarf::build(&d.src, &moved, supplied)
+    dwarf::build(&d.source, &moved, supplied)
 }

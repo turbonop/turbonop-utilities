@@ -32,6 +32,7 @@ A workload file (kept on the machine whose paths it names; README.md):
                     "response": "its response file", "options": ["/DEBUG"],
                     "image": "chrome.dll", "debug": true, "library": true,
                     "environment": {"PATH": "..."},
+                    "stamped": true,
                     "edit": {"marker": "%EDIT%", "versions": ["a.obj", "b.obj"]},
                     "gates": ["identity", "performance"],
                     "pairs": 12, "repeat": 1}]}
@@ -39,6 +40,9 @@ A workload file (kept on the machine whose paths it names; README.md):
 With `edit`, the workload is a relink: the response file's marker is an
 object's path, a first link is made with the first version, and each link
 after it has the next one, in turn.
+
+With `stamped`, the image has the time it was linked (no /Brepro, with which no
+relink is a patch): it and the PDB's GUID are blanked where outputs are compared.
 """
 
 import argparse
@@ -97,6 +101,35 @@ def read_text(path):
     return data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
 
 
+def stamps_of(image):
+    """What in an image says when it was linked: its time stamp (also as a
+    FILETIME), and its PDB's GUID if it has one."""
+    number = lambda at, size=4: int.from_bytes(image[at:at + size], "little")
+    header = number(60)
+    stamp = image[header + 8:header + 12]
+    # (And as a FILETIME, 100 ns since 1601, as the PDB's /src/headerblock
+    # has it.)
+    seconds = int.from_bytes(stamp, "little") + 11_644_473_600
+    stamps = [stamp, (seconds * 10_000_000).to_bytes(8, "little")]
+    # (The CodeView record the debug directory points to: "RSDS" may be in
+    # the image's data too.)
+    optional = header + 24
+    directories = optional + (112 if number(optional, 2) == 0x20B else 96)
+    rva, size = number(directories + 6 * 8), number(directories + 6 * 8 + 4)
+    sections = optional + number(header + 20, 2)
+    for s in range(number(header + 6, 2)):
+        at = sections + 40 * s
+        start, raw, offset = number(at + 12), number(at + 16), number(at + 20)
+        if start <= rva < start + raw:
+            directory = offset + rva - start
+            for e in range(directory, directory + size, 28):
+                record = number(e + 24)
+                if number(e + 12) == 2 and image[record:record + 4] == b"RSDS":
+                    stamps.append(image[record + 4:record + 20])
+            break
+    return stamps
+
+
 class Workload:
     """One linker's links of one workload, all in the directory `home`."""
 
@@ -108,6 +141,9 @@ class Workload:
         self.output = empty(os.path.join(home, "out"))
         self.log = os.path.join(home, "log.txt")
         self.edit = given.get("edit")
+        self.image = given["image"]
+        self.stamped = given.get("stamped", False)
+        self.stamps = []
         self.turn = 0
         text = read_text(given["response"])
         if self.edit:
@@ -121,10 +157,14 @@ class Workload:
         image = os.path.join(self.output, given["image"])
         self.words = [linker, "/NOLOGO", f"@{response}", *given.get("options", []), *options,
                       f"/OUT:{image}"]
+        # (What each link must write, or two linkers that both forget it agree.)
+        self.expected = {given["image"]}
         if given.get("debug"):
             self.words.append(f"/PDB:{image}.pdb")
+            self.expected.add(given["image"] + ".pdb")
         if given.get("library"):
             self.words.append(f"/IMPLIB:{image}.lib")
+            self.expected.add(given["image"] + ".lib")
 
     def link(self, helpers=False):
         """One link: its measures (`helpers`: as `measure.run` has it)."""
@@ -151,7 +191,20 @@ class Workload:
             path = os.path.join(self.output, name)
             if os.path.isfile(path):
                 with open(path, "rb") as f:
-                    found[name] = hashlib.file_digest(f, "sha256").hexdigest()
+                    if self.stamped:
+                        found[name] = f.read()
+                    else:
+                        found[name] = hashlib.file_digest(f, "sha256").hexdigest()
+        if missing := self.expected - found.keys():
+            raise CannotRun(f"{self.name}: not written: {', '.join(sorted(missing))}")
+        if self.stamped:
+            # (The links' before too: a PDB updated in place has theirs in the
+            # blocks it no longer uses.)
+            self.stamps += stamps_of(found[self.image])
+            for name, data in found.items():
+                for stamp in self.stamps:
+                    data = data.replace(stamp, bytes(len(stamp)))
+                found[name] = hashlib.sha256(data).hexdigest()
         with open(self.log, "rb") as f:
             found["what it said"] = hashlib.sha256(f.read()).hexdigest()
         return found

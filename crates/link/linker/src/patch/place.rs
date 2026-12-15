@@ -8,10 +8,12 @@ use super::objects::{ChangedObject, key_of};
 use super::patcher::{AddedImport, GrownTable, Patcher, section_at};
 use super::walk::NewImport;
 use super::{Declined, Write};
+use crate::address::Rva;
 use crate::config::Machine;
-use crate::identity::{Id, stable_id};
+use crate::identity::{ContributionId, NameHash};
 use crate::ilk::kind;
 use crate::incremental::{Place, is_initializer_piece, section_identities};
+use crate::index::{List, SectionId};
 use crate::layout::Target;
 use crate::object::{DefinedSymbols, Object, Section, SymbolKind, scn};
 use crate::own_code::{Code, OwnCode};
@@ -37,23 +39,23 @@ pub(super) struct Placing<'a, 'f> {
     pub head: &'f ImageHead,
     pub patcher: Patcher<'a>,
     /// How far each of the image's sections goes now.
-    tails: Vec<u32>,
+    tails: Vec<Rva>,
     /// Each move: the old place, the new.
     pub moves: Vec<(Place, Place)>,
     /// Where each added section is.
-    pub added: Set<u32>,
+    pub added: Set<Rva>,
     /// The places of initializer tables' pieces that shrank: their pieces
     /// now in them, not filled as gaps.
-    pub reused: Set<u32>,
+    pub reused: Set<Rva>,
     /// The pieces put in an initializer table's room: their base relocations
     /// are the room's.
-    pub in_table_room: Set<u32>,
+    pub in_table_room: Set<Rva>,
     /// The last thread-local variable, which gives its room up.
-    thread_local_last: Option<(Id, Place)>,
+    thread_local_last: Option<(ContributionId, Place)>,
     /// Each initializer table's last piece now, by its end marker's address.
-    table_last: Map<u32, (Id, Place)>,
+    table_last: Map<Rva, (ContributionId, Place)>,
     /// The contributions that gave their room up, and what's left of it.
-    pub rooms_taken: Vec<(Id, Place)>,
+    pub rooms_taken: Vec<(ContributionId, Place)>,
     /// The names the added object gives to what it defines: each one's
     /// target, the name.
     pub aliases: Vec<(Vec<u8>, Vec<u8>)>,
@@ -67,15 +69,15 @@ struct Thunk {
     import: usize,
     name: Vec<u8>,
     /// Its address entry's RVA.
-    address: u32,
+    address: Rva,
 }
 
 /// Where `size` bytes aligned to `align` would be, from `from`, if they end
 /// by `end`.
-fn room_for(from: u32, size: u32, align: u32, end: u32) -> Option<u32> {
+fn room_for(from: Rva, size: u32, align: u32, end: Rva) -> Option<Rva> {
     let at = u64::from(from).next_multiple_of(u64::from(align));
     let fits = at + u64::from(size) <= u64::from(end);
-    u32::try_from(at).ok().filter(|_| fits)
+    u32::try_from(at).ok().filter(|_| fits).map(Rva::new)
 }
 
 impl<'a, 'f> Placing<'a, 'f> {
@@ -204,7 +206,7 @@ impl<'a, 'f> Placing<'a, 'f> {
     }
 
     /// The last link's address of `name`, if it's in the image.
-    fn address_of(&self, name: &[u8]) -> Option<u32> {
+    fn address_of(&self, name: &[u8]) -> Option<Rva> {
         match self.last.symbols.place(name)?.target {
             Target::Rva(rva) => Some(rva),
             _ => None,
@@ -213,7 +215,7 @@ impl<'a, 'f> Placing<'a, 'f> {
 
     /// The last of the last link's contributions that start in a range of
     /// addresses.
-    fn last_between(&self, from: u32, to: u32) -> Option<(Id, Place)> {
+    fn last_between(&self, from: Rva, to: Rva) -> Option<(ContributionId, Place)> {
         let places = self.last.state.places.iter();
         places
             .filter(|(_, p)| p.rva >= from && p.rva < to)
@@ -221,15 +223,15 @@ impl<'a, 'f> Placing<'a, 'f> {
     }
 
     /// Notes that a contribution has only the room up to `at` left.
-    fn take_room(&mut self, (id, place): (Id, Place), at: u32) {
+    fn take_room(&mut self, (id, place): (ContributionId, Place), at: Rva) {
         self.rooms_taken.retain(|x| x.0 != id);
-        let room = at - place.rva - place.size;
+        let room = at - (place.rva + place.size);
         self.rooms_taken.push((id, Place { room, ..place }));
     }
 
     /// The place for the thread-local variable `id` in the TLS template's
     /// room, if it fits: after the last variable, before `_tls_end`.
-    fn in_template(&mut self, id: Id, sec: &Section) -> Option<Place> {
+    fn in_template(&mut self, id: ContributionId, sec: &Section) -> Option<Place> {
         let end = self.address_of(b"_tls_end")?;
         let (start, _) = self.last.symbols.tls?;
         if sec.alignment() > THREAD_LOCAL_ALIGNMENT {
@@ -244,7 +246,7 @@ impl<'a, 'f> Placing<'a, 'f> {
         let place = Place {
             rva: at,
             size: sec.size,
-            room: end - at - sec.size,
+            room: end - (at + sec.size),
         };
         self.thread_local_last = Some((id, place));
         Some(place)
@@ -254,7 +256,7 @@ impl<'a, 'f> Placing<'a, 'f> {
     /// initializer table's room, if it fits: after the table's last piece,
     /// before its end marker, as a thread-local variable's. Its pointers'
     /// base relocations are there, skipped, to be made the pointers'.
-    fn in_table(&mut self, name: &[u8], id: Id, size: u32) -> Option<Place> {
+    fn in_table(&mut self, name: &[u8], id: ContributionId, size: u32) -> Option<Place> {
         let (start, end) = initializer_markers(name)?;
         let (start, end) = (self.address_of(&start)?, self.address_of(&end)?);
         let prior = match self.table_last.get(&end) {
@@ -268,7 +270,7 @@ impl<'a, 'f> Placing<'a, 'f> {
         let place = Place {
             rva: at,
             size,
-            room: room_end - at - size,
+            room: room_end - (at + size),
         };
         self.table_last.insert(end, (id, place));
         self.in_table_room.insert(at);
@@ -301,7 +303,7 @@ impl<'a, 'f> Placing<'a, 'f> {
     /// The names `object` defines in its section `s`, which is at `at` now.
     /// One new to the image is added to its publics; one it has is moved (a
     /// copy that takes over a removed object's, say).
-    fn define(&mut self, object: &Object, symbols: &DefinedSymbols, s: usize, at: u32) {
+    fn define(&mut self, object: &Object, symbols: &DefinedSymbols, s: SectionId, at: Rva) {
         let thread_local = object.sections[s].name(object) == THREAD_LOCAL;
         for (sym, value) in symbols.in_section(object, s) {
             let name = sym.name(object);
@@ -323,11 +325,11 @@ impl<'a, 'f> Placing<'a, 'f> {
         let ids = section_identities(path, object);
         let places = self.patcher.places(path, object);
         let mut symbols = None;
-        for (s, sec) in object.sections.iter().enumerate() {
+        for (s, sec) in object.sections.enumerate() {
             let Some(was) = places[s] else { continue };
             // (In its place still, if it fits and the place has its
             // alignment.)
-            let aligned = was.rva.is_multiple_of(sec.alignment());
+            let aligned = was.rva.is_aligned(sec.alignment());
             if sec.size <= was.size + was.room && aligned {
                 continue;
             }
@@ -376,7 +378,7 @@ impl<'a, 'f> Placing<'a, 'f> {
         let entry = self.head.entry;
         if !crate::incremental::is_plain(sec.name(object), sec.characteristics) {
             Some("of a table")
-        } else if self.head.guarded || self.head.exports.0 != 0 {
+        } else if self.head.guarded || self.head.exports.0 != Rva::ZERO {
             Some("the image has guard tables or exports")
         } else if entry >= was.rva && entry < was.rva + was.size.max(1) {
             Some("the entry point")
@@ -442,7 +444,7 @@ impl<'a, 'f> Placing<'a, 'f> {
     /// had, if `size` fits it: its pointers first, as a full link's, the
     /// rest null.
     fn in_freed_slots(&mut self, changed: &ChangedObject, name: &[u8], size: u32) -> Option<Place> {
-        let name = stable_id(&[name]);
+        let name = NameHash::of(&[name]);
         let removed = changed.changes.removed_initializers.iter();
         let mut places = removed
             .filter(|x| x.name == name)
@@ -453,7 +455,12 @@ impl<'a, 'f> Placing<'a, 'f> {
 
     /// Which of the image's sections an added section named `name` of
     /// `object` (its sections at `places`) goes in.
-    fn section_for(&self, object: &Object, places: &[Option<Place>], name: &[u8]) -> Option<usize> {
+    fn section_for(
+        &self,
+        object: &Object,
+        places: &List<SectionId, Option<Place>>,
+        name: &[u8],
+    ) -> Option<usize> {
         let sections = &self.last.state.sections;
         let named = |name: &[u8]| sections.iter().position(|x| x.name == name);
         if name.starts_with(b".pdata") {
@@ -464,7 +471,7 @@ impl<'a, 'f> Placing<'a, 'f> {
         // (None of its name in the object: the section a link puts it in,
         // `.text` for `.text$x`, `.rdata` for `.xdata`.)
         alike
-            .and_then(|(_, p)| section_at(sections, p.map_or(0, |p| p.rva)))
+            .and_then(|(_, p)| section_at(sections, p.map_or(Rva::ZERO, |p| p.rva)))
             .or_else(|| named(&crate::layout::output_section(name, self.last.config)))
     }
 
@@ -473,7 +480,7 @@ impl<'a, 'f> Placing<'a, 'f> {
     /// refers to it; one new to the image, added (reached directly).
     fn shifted(&mut self, image: &mut LastImage) -> Result<(), Declined> {
         // (What the image exports, read if a symbol shifted.)
-        let mut exported: Option<Set<u32>> = None;
+        let mut exported: Option<Set<Rva>> = None;
         for changed in &self.found.objects {
             if changed.changes.shifted.is_empty() {
                 continue;
@@ -483,7 +490,7 @@ impl<'a, 'f> Placing<'a, 'f> {
             let places = self.patcher.places(path, object);
             let symbols = DefinedSymbols::of(object);
             for id in &changed.changes.shifted {
-                let section = ids.iter().position(|x| x == id);
+                let section = ids.enumerate().find(|&(_, x)| x == id).map(|(s, _)| s);
                 let Some((s, place)) = section.and_then(|s| Some((s, places[s]?))) else {
                     continue;
                 };
@@ -499,7 +506,7 @@ impl<'a, 'f> Placing<'a, 'f> {
                     }
                     // (What the image has its address in, not its stub's.)
                     if let Some(Target::Rva(was)) = was {
-                        if self.head.exports.0 != 0 && exported.is_none() {
+                        if self.head.exports.0 != Rva::ZERO && exported.is_none() {
                             exported =
                                 Some(exported_addresses(image, &self.last.state, self.head)?);
                         }
@@ -539,11 +546,11 @@ impl<'a, 'f> Placing<'a, 'f> {
         };
         let object = &changed.object;
         let places = self.patcher.places(&changed.path, object);
-        for (i, sym) in (0u32..).zip(&object.symbols) {
+        for (i, sym) in object.symbols.enumerate() {
             let SymbolKind::Weak { default, .. } = sym.kind else {
                 continue;
             };
-            let default = object.symbols.get(default as usize);
+            let default = object.symbols.get(default);
             let name = sym.name(object);
             if self.last.symbols.place(name).is_none()
                 && !self.patcher.moved_symbols.contains_key(name)
@@ -570,9 +577,9 @@ impl<'a, 'f> Placing<'a, 'f> {
         if moved_symbols.is_empty() {
             return Ok(());
         }
-        let moved: Map<Id, (Option<Target>, u32)> = moved_symbols
+        let moved: Map<NameHash, (Option<Target>, Rva)> = moved_symbols
             .iter()
-            .map(|(name, &now)| (stable_id(&[name]), (target_of(name), now)))
+            .map(|(name, &now)| (NameHash::of(&[name]), (target_of(name), now)))
             .collect();
         let of = moved.keys().copied().collect();
         let aliases = crate::incremental::aliases_of(&self.last.ilk.side(kind::ALIASES), &of);
@@ -679,12 +686,15 @@ mod tests {
 
     #[test]
     fn a_place_is_found_only_in_the_room() {
-        assert_eq!(room_for(0x1001, 8, 16, 0x1018), Some(0x1010));
-        assert_eq!(room_for(0x1001, 9, 16, 0x1018), None);
-        assert_eq!(room_for(0x1000, 0, 1, 0x1000), Some(0x1000));
+        let room = |from, size, align, end| {
+            room_for(Rva::new(from), size, align, Rva::new(end)).map(Rva::raw)
+        };
+        assert_eq!(room(0x1001, 8, 16, 0x1018), Some(0x1010));
+        assert_eq!(room(0x1001, 9, 16, 0x1018), None);
+        assert_eq!(room(0x1000, 0, 1, 0x1000), Some(0x1000));
         // (As large as a section's header may say.)
-        assert_eq!(room_for(0x1000, u32::MAX, 16, u32::MAX), None);
-        assert_eq!(room_for(u32::MAX, 0, 8192, u32::MAX), None);
+        assert_eq!(room(0x1000, u32::MAX, 16, u32::MAX), None);
+        assert_eq!(room(u32::MAX, 0, 8192, u32::MAX), None);
     }
 
     #[test]

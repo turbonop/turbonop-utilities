@@ -3,12 +3,13 @@
 use super::Declined;
 use super::objects::key_of;
 use crate::config::Config;
-use crate::identity::Id;
+use crate::identity::{ContentHash, ObjectKey};
 use crate::ilk::{Ilk, kind};
 use crate::incremental::{Offsets, References, State, SymbolTable, stamp_of};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
+use turbonop_hash::Set;
 
 /// The last link, as its files and state have it, and the link that would
 /// patch it.
@@ -51,9 +52,6 @@ impl<'a> LastLink<'a> {
             return Err("the command line's options changed".into());
         }
         let inputs = InputsNow::of(&state, &config.inputs)?;
-        if config.repro {
-            return Err("/Brepro, whose time stamp is the whole image's hash".into());
-        }
         if state.image.is_none() || stamp_of(image) != state.image {
             return Err("the image isn't the last link's".into());
         }
@@ -65,15 +63,14 @@ impl<'a> LastLink<'a> {
         }
         // (Every input one the state has: an object on the command line, or
         // a library, whose stamps it keeps. A `.res` file isn't.)
+        let known: Set<&str> = (state.inputs.iter().map(|x| &x.0[..]))
+            .chain(state.libraries.iter().map(|x| &x.0[..]))
+            .collect();
         for input in &config.inputs {
             let library = Path::new(input)
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("lib"));
-            if !library
-                && inputs.added() != Some(input)
-                && !state.inputs.iter().any(|x| x.0 == *input)
-                && !state.libraries.iter().any(|x| x.0 == *input)
-            {
+            if !library && inputs.added() != Some(input) && !known.contains(&input[..]) {
                 return Err(format!("{input}: an input the state doesn't have").into());
             }
         }
@@ -92,21 +89,21 @@ impl<'a> LastLink<'a> {
     }
 
     /// Which of the sections of the object `key` the link kept.
-    pub fn kept(&self, key: Id) -> Option<&[u8]> {
+    pub fn kept(&self, key: ObjectKey) -> Option<&[u8]> {
         let kept = &self.state.kept;
         let i = kept.binary_search_by_key(&key, |k| k.0).ok()?;
         Some(&kept[i].1)
     }
 
     /// The object `key`'s contents' hash.
-    pub fn contents(&self, key: Id) -> Option<Id> {
+    pub fn contents(&self, key: ObjectKey) -> Option<ContentHash> {
         let objects = &self.state.objects;
         let i = objects.binary_search_by_key(&key, |o| o.0).ok()?;
         Some(objects[i].1)
     }
 
     /// The object `key`'s shape (see [`crate::incremental::shape`]).
-    pub fn shape(&self, key: Id) -> Option<Id> {
+    pub fn shape(&self, key: ObjectKey) -> Option<ContentHash> {
         let shapes = &self.state.shapes;
         let i = shapes.binary_search_by_key(&key, |s| s.0).ok()?;
         Some(shapes[i].1)
@@ -114,7 +111,7 @@ impl<'a> LastLink<'a> {
 
     /// The path of the command line's object `key`, if it's one of the last
     /// link's.
-    pub fn path_of(&self, key: Id) -> Option<&str> {
+    pub fn path_of(&self, key: ObjectKey) -> Option<&str> {
         let mut paths = self.state.inputs.iter().map(|x| &x.0[..]);
         paths.find(|path| key_of(path) == key)
     }
@@ -215,10 +212,8 @@ fn object_added(last: &State, now: &[String]) -> Option<String> {
     }
     let added = &now[at];
     // (After the objects: none of the last link's objects after it.)
-    if now[at + 1..]
-        .iter()
-        .any(|i| last.inputs.iter().any(|x| &x.0 == i))
-    {
+    let after: Set<&String> = now[at + 1..].iter().collect();
+    if last.inputs.iter().any(|x| after.contains(&x.0)) {
         return None;
     }
     let mut head = [0u8; 8];
@@ -240,10 +235,12 @@ fn object_added(last: &State, now: &[String]) -> Option<String> {
 /// order.
 fn inputs_changed(last: &State, now: &[String]) -> String {
     let was = &last.command_inputs;
-    let removed: Vec<&String> = was.iter().filter(|i| !now.contains(i)).collect();
-    let added: Vec<&String> = now.iter().filter(|i| !was.contains(i)).collect();
-    let kept_was: Vec<&String> = was.iter().filter(|i| now.contains(i)).collect();
-    let kept_now: Vec<&String> = now.iter().filter(|i| was.contains(i)).collect();
+    let (in_was, in_now): (Set<&String>, Set<&String>) =
+        (was.iter().collect(), now.iter().collect());
+    let (kept_was, removed): (Vec<&String>, Vec<&String>) =
+        was.iter().partition(|i| in_now.contains(i));
+    let (kept_now, added): (Vec<&String>, Vec<&String>) =
+        now.iter().partition(|i| in_was.contains(i));
     if kept_was != kept_now {
         return "the command line's inputs in another order".to_owned();
     }

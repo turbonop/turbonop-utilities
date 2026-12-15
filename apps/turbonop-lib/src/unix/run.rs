@@ -15,6 +15,7 @@ use turbonop_archive::{Fields, IndexSymbol};
 use turbonop_mmap::Mmap;
 
 use super::args::Flavor;
+use crate::clock::Clock;
 use crate::settings::Settings;
 
 /// Standard input, for `-M`.
@@ -118,14 +119,11 @@ pub struct Run<'e> {
     pub settings: Settings,
     /// In an MRI script, the line being run (`llvm-ar`'s errors say it).
     pub script_line: Option<usize>,
-    start: std::time::Instant,
-    last: std::time::Instant,
-    laps: Vec<(&'static str, std::time::Duration)>,
+    clock: Clock,
 }
 
 impl<'e> Run<'e> {
     pub fn new(flavor: Flavor, argv0: &str, env: &'e Env) -> Self {
-        let now = std::time::Instant::now();
         Run {
             flavor,
             prog: argv0.to_string(),
@@ -134,29 +132,18 @@ impl<'e> Run<'e> {
             stderr: String::new(),
             settings: Settings::default(),
             script_line: None,
-            start: now,
-            last: now,
-            laps: Vec::new(),
+            clock: Clock::new(),
         }
     }
 
     /// Notes that `what` is done (for `--stats`).
     pub fn stage(&mut self, what: &'static str) {
-        let now = std::time::Instant::now();
-        self.laps.push((what, now - self.last));
-        self.last = now;
+        self.clock.lap(what);
     }
 
     /// The stages' times, as `--stats` prints them.
     pub fn stages(&self) -> String {
-        let mut s = format!(
-            "turbonop-lib: {:.3} s:",
-            (self.last - self.start).as_secs_f64()
-        );
-        for (what, d) in &self.laps {
-            s.push_str(&format!(" {what} {:.3}", d.as_secs_f64()));
-        }
-        s
+        self.clock.report()
     }
 
     /// Whose conventions the run writes.
@@ -385,7 +372,7 @@ pub fn io_text(e: &std::io::Error) -> String {
 }
 
 /// A file's times, owner, and mode.
-pub struct Stat {
+pub struct FileMetadata {
     pub mtime: i64,
     pub uid: u64,
     pub gid: u64,
@@ -393,12 +380,12 @@ pub struct Stat {
     pub mode: u32,
 }
 
-impl Stat {
-    pub fn of(meta: &std::fs::Metadata) -> Stat {
+impl FileMetadata {
+    pub fn of(meta: &std::fs::Metadata) -> FileMetadata {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            Stat {
+            FileMetadata {
                 mtime: meta.mtime(),
                 uid: u64::from(meta.uid()),
                 gid: u64::from(meta.gid()),
@@ -412,7 +399,7 @@ impl Stat {
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
-            Stat {
+            FileMetadata {
                 mtime,
                 uid: 0,
                 gid: 0,
@@ -450,7 +437,7 @@ pub fn new_fields(r: &Run<'_>, meta: &std::fs::Metadata, deterministic: bool) ->
     if deterministic {
         return deterministic_fields();
     }
-    let s = Stat::of(meta);
+    let s = FileMetadata::of(meta);
     if r.flavor.is_llvm() {
         fields(
             &s.mtime.to_string(),

@@ -51,7 +51,6 @@
 #[cfg(test)]
 use turbonop_global_alloc as _;
 
-#[allow(missing_docs, reason = "the fields say what the maps say")]
 pub mod unix;
 
 /// A COFF group: `section:offset`, length, name, and class.
@@ -122,27 +121,38 @@ pub struct LinkMap {
     pub entry_point: Option<(u16, u32)>,
 }
 
+/// The hex digits of an address's section number (`ssss` of
+/// `ssss:oooooooo`).
+const SECTION_DIGITS: usize = 4;
+
+/// The hex digits of an address's offset (`oooooooo` of `ssss:oooooooo`).
+const OFFSET_DIGITS: usize = 8;
+
+/// The hex digits of a symbol's `Rva+Base` (a 64-bit address).
+const VA_DIGITS: usize = 16;
+
 /// `ssss:oooooooo`.
-fn address(s: &str) -> Option<(u16, u32)> {
-    let (sec, off) = s.split_once(':')?;
-    if sec.len() != 4 || off.len() != 8 {
+fn address(text: &str) -> Option<(u16, u32)> {
+    let (section, offset) = text.split_once(':')?;
+    if section.len() != SECTION_DIGITS || offset.len() != OFFSET_DIGITS {
         return None;
     }
     Some((
-        u16::from_str_radix(sec, 16).ok()?,
-        u32::from_str_radix(off, 16).ok()?,
+        u16::from_str_radix(section, 16).ok()?,
+        u32::from_str_radix(offset, 16).ok()?,
     ))
 }
 
+/// A symbol line's `Lib:Object` field.
 fn source(field: &str) -> MapSource {
     if field.starts_with('<') {
         return MapSource::Special(field.to_string());
     }
     match field.split_once(':') {
         // (`lib:object`; a path's drive letter is a one-letter "library".)
-        Some((lib, obj)) if lib.len() > 1 => MapSource::Object {
-            library: Some(lib.to_string()),
-            object: obj.to_string(),
+        Some((library, object)) if library.len() > 1 => MapSource::Object {
+            library: Some(library.to_string()),
+            object: object.to_string(),
         },
         _ => MapSource::Object {
             library: None,
@@ -158,9 +168,9 @@ fn symbol(line: &str, is_static: bool) -> Option<MapSymbol> {
     let mut fields = line.split_whitespace();
     let (section, offset) = address(fields.next()?)?;
     let rest: Vec<&str> = fields.collect();
-    let va_at = rest
-        .iter()
-        .position(|t| t.len() == 16 && t.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let va_at = rest.iter().position(|token| {
+        token.len() == VA_DIGITS && token.bytes().all(|b| b.is_ascii_hexdigit())
+    })?;
     if va_at == 0 {
         return None;
     }
@@ -168,16 +178,16 @@ fn symbol(line: &str, is_static: bool) -> Option<MapSymbol> {
     let va = u64::from_str_radix(rest[va_at], 16).ok()?;
     let mut function = false;
     let mut inline = false;
-    let mut k = va_at + 1;
-    while let Some(&f) = rest.get(k) {
-        match f {
+    let mut at = va_at + 1;
+    while let Some(&flag) = rest.get(at) {
+        match flag {
             "f" => function = true,
             "i" => inline = true,
             _ => break,
         }
-        k += 1;
+        at += 1;
     }
-    let source_field = rest.get(k..).map(|r| r.join(" ")).unwrap_or_default();
+    let source_field = rest.get(at..).map(|r| r.join(" ")).unwrap_or_default();
     if source_field.is_empty() {
         return None;
     }
@@ -193,6 +203,7 @@ fn symbol(line: &str, is_static: bool) -> Option<MapSymbol> {
     })
 }
 
+/// Which part of the map the parser is in.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
     Header,
@@ -251,11 +262,11 @@ pub fn parse(text: &str) -> LinkMap {
         }
         match state {
             State::Groups => {
-                let f: Vec<&str> = line.split_whitespace().collect();
-                if let [addr, len, name, class, ..] = f.as_slice()
-                    && let Some((section, offset)) = address(addr)
-                    && let Some(len) = len.strip_suffix('H')
-                    && let Ok(length) = u32::from_str_radix(len, 16)
+                let fields: Vec<&str> = line.split_whitespace().collect();
+                if let [address_field, length_field, name, class, ..] = fields.as_slice()
+                    && let Some((section, offset)) = address(address_field)
+                    && let Some(length_digits) = length_field.strip_suffix('H')
+                    && let Ok(length) = u32::from_str_radix(length_digits, 16)
                 {
                     map.groups.push(MapGroup {
                         section,

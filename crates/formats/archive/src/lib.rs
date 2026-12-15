@@ -105,11 +105,76 @@ pub const MAGIC: &[u8; 8] = b"!<arch>\n";
 /// The signature of a thin archive.
 pub const THIN_MAGIC: &[u8; 8] = b"!<thin>\n";
 /// The size of a member header.
-pub const HEADER_SIZE: u64 = 60;
-const HEADER_LEN: usize = 60;
+pub const HEADER_SIZE: u64 = HEADER_LEN as u64;
+/// The size of a member header, as a length.
+pub const HEADER_LEN: usize = header::TERMINATOR.end;
+
+/// Where each field of a member header is. Each holds text, left-aligned
+/// and padded with spaces.
+pub mod header {
+    use core::ops::Range;
+
+    /// The member's name (or a reference to it).
+    pub const NAME: Range<usize> = 0..16;
+    /// The date, in seconds since 1970.
+    pub const DATE: Range<usize> = 16..28;
+    /// The owner's user ID.
+    pub const UID: Range<usize> = 28..34;
+    /// The group ID.
+    pub const GID: Range<usize> = 34..40;
+    /// The mode, in octal.
+    pub const MODE: Range<usize> = 40..48;
+    /// The data's size, in decimal.
+    pub const SIZE: Range<usize> = 48..58;
+    /// `` `\n ``, which ends every header.
+    pub const TERMINATOR: Range<usize> = 58..60;
+    /// What [`TERMINATOR`] holds.
+    pub const TERMINATOR_TEXT: &[u8; 2] = b"`\n";
+    /// The largest size the size field holds: ten decimal digits.
+    pub const MAX_SIZE: u64 = 9_999_999_999;
+    /// The longest name stored in the name field itself (`name/`: with
+    /// its `/`, which fills the field).
+    pub const MAX_SHORT_NAME: usize = len(NAME) - 1;
+
+    /// The length of a field.
+    pub const fn len(field: Range<usize>) -> usize {
+        field.end - field.start
+    }
+}
+
+/// The names of an archive's tables, as their headers hold them.
+pub mod table_name {
+    /// GNU's index, and each of Microsoft's two linker members.
+    pub const SYMBOL_TABLE: &[u8] = b"/";
+    /// GNU's 64-bit index.
+    pub const SYMBOL_TABLE_64: &[u8] = b"/SYM64/";
+    /// The long names.
+    pub const LONG_NAMES: &[u8] = b"//";
+    /// Microsoft's ARM64EC symbol table.
+    pub const EC_SYMBOLS: &[u8] = b"/<ECSYMBOLS>/";
+    /// An import library's table of type hashes, for Extended Flow Guard.
+    pub const XFG_HASH_MAP: &[u8] = b"/<XFGHASHMAP>/";
+    /// BSD's index (what each of its names starts with).
+    pub const BSD_SYMBOL_TABLE: &[u8] = b"__.SYMDEF";
+    /// BSD's index, its symbols sorted.
+    pub const BSD_SYMBOL_TABLE_SORTED: &[u8] = b"__.SYMDEF SORTED";
+    /// BSD's 64-bit index.
+    pub const BSD_SYMBOL_TABLE_64: &[u8] = b"__.SYMDEF_64";
+    /// BSD's 64-bit index, its symbols sorted.
+    pub const BSD_SYMBOL_TABLE_64_SORTED: &[u8] = b"__.SYMDEF_64 SORTED";
+}
+
+/// The most symbols a table's count makes room for before they're read: a
+/// damaged count can't ask for more.
+const MAX_PREALLOCATED_SYMBOLS: usize = 1 << 20;
 
 /// At most this many members are read.
 const MAX_MEMBERS: usize = 1 << 22;
+
+/// The most tables looked through for the long names (an archive's tables
+/// come before its files, and there are at most five of them: two linker
+/// members, the long names, `/<ECSYMBOLS>/` and `/<XFGHASHMAP>/`).
+const MAX_TABLES: usize = 8;
 
 /// What a member is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -174,47 +239,50 @@ impl Member<'_> {
 /// holds, left-aligned and padded with spaces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Fields {
-    date: [u8; 12],
-    uid: [u8; 6],
-    gid: [u8; 6],
-    mode: [u8; 8],
+    date: [u8; header::len(header::DATE)],
+    uid: [u8; header::len(header::UID)],
+    gid: [u8; header::len(header::GID)],
+    mode: [u8; header::len(header::MODE)],
 }
 
+/// `text` padded with spaces to a field of `N` bytes; `None` if it is
+/// longer.
 fn field<const N: usize>(text: &[u8]) -> Option<[u8; N]> {
     if text.len() > N {
         return None;
     }
-    let mut f = [b' '; N];
-    f[..text.len()].copy_from_slice(text);
-    Some(f)
+    let mut padded = [b' '; N];
+    padded[..text.len()].copy_from_slice(text);
+    Some(padded)
 }
 
-/// `n` in decimal (or, with `radix` 8, octal).
-pub(crate) fn number(n: u64, radix: u64) -> ([u8; 20], usize) {
-    let mut buf = [0u8; 20];
-    let mut at = buf.len();
-    let mut n = n;
+/// The digits of `number` in decimal (or, with `radix` 8, octal), and how many
+/// there are.
+pub(crate) fn digits(number: u64, radix: u64) -> ([u8; 20], usize) {
+    let mut text = [0u8; 20];
+    let mut at = text.len();
+    let mut rest = number;
     loop {
         at -= 1;
         // (A digit is less than the radix, at most 10.)
-        buf[at] = b'0' + u8::try_from(n % radix).unwrap_or(0);
-        n /= radix;
-        if n == 0 {
+        text[at] = b'0' + u8::try_from(rest % radix).unwrap_or(0);
+        rest /= radix;
+        if rest == 0 {
             break;
         }
     }
-    let len = buf.len() - at;
-    buf.copy_within(at.., 0);
-    (buf, len)
+    let len = text.len() - at;
+    text.copy_within(at.., 0);
+    (text, len)
 }
 
 impl Fields {
     /// Every field blank, as `llvm-lib` writes the long names' header.
     pub const BLANK: Fields = Fields {
-        date: [b' '; 12],
-        uid: [b' '; 6],
-        gid: [b' '; 6],
-        mode: [b' '; 8],
+        date: [b' '; header::len(header::DATE)],
+        uid: [b' '; header::len(header::UID)],
+        gid: [b' '; header::len(header::GID)],
+        mode: [b' '; header::len(header::MODE)],
     };
 
     /// The fields holding this text; `None` if one is too long for its
@@ -231,10 +299,16 @@ impl Fields {
     /// A date in seconds since 1970, blank owner and group, and a mode (in
     /// octal), as `lib.exe` writes them.
     pub fn dated(date: u64, mode: u32) -> Self {
-        let (d, dl) = number(date, 10);
-        let (m, ml) = number(u64::from(mode), 8);
+        let (date, date_len) = digits(date, 10);
+        let (mode, mode_len) = digits(u64::from(mode), 8);
         // (20 digits don't fit a date's 12; such a date is cut.)
-        Self::new(&d[..dl.min(12)], b"", b"", &m[..ml.min(8)]).unwrap_or(Self::BLANK)
+        Self::new(
+            &date[..date_len.min(header::len(header::DATE))],
+            b"",
+            b"",
+            &mode[..mode_len.min(header::len(header::MODE))],
+        )
+        .unwrap_or(Self::BLANK)
     }
 
     /// The fields a member read from an archive has (which the reader gives
@@ -290,8 +364,12 @@ pub struct ArchiveSymbol<'data> {
     pub member: u64,
 }
 
+/// A header field's text, without its padding.
 fn trim(field: &[u8]) -> &[u8] {
-    let end = field.iter().rposition(|&b| b != b' ').map_or(0, |p| p + 1);
+    let end = field
+        .iter()
+        .rposition(|&b| b != b' ')
+        .map_or(0, |last| last + 1);
     &field[..end]
 }
 
@@ -306,56 +384,55 @@ mod path {
         c == '/' || (cfg!(windows) && c == '\\')
     }
 
-    /// The length of `p`'s drive (`C:`), on Windows.
-    fn drive(p: &str) -> usize {
-        let b = p.as_bytes();
-        if cfg!(windows) && b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
-            2
-        } else {
-            0
+    /// The length of `path`'s drive (`C:`), on Windows.
+    fn drive(path: &str) -> usize {
+        match path.as_bytes() {
+            [letter, b':', ..] if cfg!(windows) && letter.is_ascii_alphabetic() => 2,
+            _ => 0,
         }
     }
 
-    /// Whether `p` is absolute: on Windows a drive and a separator, or two
-    /// separators (a share); elsewhere a leading `/`.
-    pub(crate) fn is_absolute(p: &str) -> bool {
-        let starts_separated = |s: &str| s.starts_with(is_separator);
+    /// Whether `path` is absolute: on Windows a drive and a separator, or
+    /// two separators (a share); elsewhere a leading `/`.
+    pub(crate) fn is_absolute(path: &str) -> bool {
+        let starts_separated = |text: &str| text.starts_with(is_separator);
         if cfg!(windows) {
-            let d = drive(p);
-            (d == 2 && starts_separated(&p[2..]))
-                || (starts_separated(p) && starts_separated(&p[1..]))
+            let drive = drive(path);
+            (drive == 2 && starts_separated(&path[2..]))
+                || (starts_separated(path) && starts_separated(&path[1..]))
         } else {
-            p.starts_with('/')
+            path.starts_with('/')
         }
     }
 
-    /// `p`'s directory (LLVM's `parent_path`): `p` without its last part
-    /// and the separators before it, the root (`/`, `C:\`) or the drive
-    /// (`C:`) kept; none if `p` is only a name.
-    pub(crate) fn parent(p: &str) -> Option<&str> {
-        let d = drive(p);
-        let rest = &p[d..];
+    /// `path`'s directory (LLVM's `parent_path`): `path` without its last
+    /// part and the separators before it, the root (`/`, `C:\`) or the
+    /// drive (`C:`) kept; none if `path` is only a name.
+    pub(crate) fn parent(path: &str) -> Option<&str> {
+        let drive = drive(path);
+        let rest = &path[drive..];
         match rest.rfind(is_separator) {
             Some(at) => {
                 let end = rest[..at].trim_end_matches(is_separator).len();
                 if end == 0 {
-                    Some(&p[..d + 1])
+                    Some(&path[..drive + 1])
                 } else {
-                    Some(&p[..d + end])
+                    Some(&path[..drive + end])
                 }
             }
-            None if d > 0 => Some(&p[..d]),
+            None if drive > 0 => Some(&path[..drive]),
             None => None,
         }
     }
 }
 
+/// A header field's decimal number; `None` if it is blank or not one.
 fn decimal(field: &[u8]) -> Option<u64> {
-    let t = trim(field);
-    if t.is_empty() {
+    let digits = trim(field);
+    if digits.is_empty() {
         return None;
     }
-    t.iter().try_fold(0u64, |acc, &b| {
+    digits.iter().try_fold(0u64, |acc, &b| {
         if b.is_ascii_digit() {
             acc.checked_mul(10)?.checked_add(u64::from(b - b'0'))
         } else {
@@ -485,19 +562,19 @@ impl<'data> Archive<'data> {
     /// tables, which come before the files.
     fn long_names(&self) -> &'data [u8] {
         let mut offset = MAGIC.len() as u64;
-        for _ in 0..8 {
-            let Some(m) = self.member_at(offset, &[]) else {
+        for _ in 0..MAX_TABLES {
+            let Some(table) = self.member_at(offset, &[]) else {
                 break;
             };
-            match m.kind {
-                MemberKind::LongNames => return m.data,
+            match table.kind {
+                MemberKind::LongNames => return table.data,
                 MemberKind::File => break,
                 _ => {}
             }
-            if m.end() <= offset {
+            if table.end() <= offset {
                 break;
             }
-            offset = m.end();
+            offset = table.end();
         }
         &[]
     }
@@ -505,41 +582,45 @@ impl<'data> Archive<'data> {
     fn member_at(&self, offset: u64, long_names: &'data [u8]) -> Option<Member<'data>> {
         let start = usize::try_from(offset).ok()?;
         let header = self.data.get(start..start.checked_add(HEADER_LEN)?)?;
-        // The header ends with "`\n".
-        if &header[58..60] != b"`\n" {
+        if &header[header::TERMINATOR] != header::TERMINATOR_TEXT {
             return None;
         }
-        let raw_name = &header[0..16];
-        let date = trim(&header[16..28]);
-        let uid = trim(&header[28..34]);
-        let gid = trim(&header[34..40]);
-        let mode = trim(&header[40..48]);
-        let size = decimal(&header[48..58])?;
+        let raw_name = &header[header::NAME];
+        let date = trim(&header[header::DATE]);
+        let uid = trim(&header[header::UID]);
+        let gid = trim(&header[header::GID]);
+        let mode = trim(&header[header::MODE]);
+        let size = decimal(&header[header::SIZE])?;
         let body_offset = offset + HEADER_SIZE;
         let name_field = trim(raw_name);
         let mut origin = None;
         let (kind, name, name_len) = match name_field {
-            b"/" | b"/SYM64/" => (MemberKind::SymbolTable, Cow::Borrowed(name_field), 0),
-            b"//" => (MemberKind::LongNames, Cow::Borrowed(name_field), 0),
-            b"/<ECSYMBOLS>/" => (MemberKind::EcSymbolTable, Cow::Borrowed(name_field), 0),
-            b"/<XFGHASHMAP>/" => (MemberKind::XfgHashMap, Cow::Borrowed(name_field), 0),
-            b"__.SYMDEF" | b"__.SYMDEF SORTED" | b"__.SYMDEF_64" | b"__.SYMDEF_64 SORTED" => {
+            table_name::SYMBOL_TABLE | table_name::SYMBOL_TABLE_64 => {
+                (MemberKind::SymbolTable, Cow::Borrowed(name_field), 0)
+            }
+            table_name::LONG_NAMES => (MemberKind::LongNames, Cow::Borrowed(name_field), 0),
+            table_name::EC_SYMBOLS => (MemberKind::EcSymbolTable, Cow::Borrowed(name_field), 0),
+            table_name::XFG_HASH_MAP => (MemberKind::XfgHashMap, Cow::Borrowed(name_field), 0),
+            table_name::BSD_SYMBOL_TABLE
+            | table_name::BSD_SYMBOL_TABLE_SORTED
+            | table_name::BSD_SYMBOL_TABLE_64
+            | table_name::BSD_SYMBOL_TABLE_64_SORTED => {
                 (MemberKind::SymbolTable, Cow::Borrowed(name_field), 0)
             }
             [b'#', b'1', b'/', digits @ ..] => {
                 // BSD: the name is the first `len` bytes of the data.
                 let len = decimal(digits)?;
-                let s = usize::try_from(body_offset).ok()?;
-                let n = self
+                let start = usize::try_from(body_offset).ok()?;
+                let stored = self
                     .data
-                    .get(s..s.checked_add(usize::try_from(len).ok()?)?)?;
-                let n = &n[..n.iter().position(|&b| b == 0).unwrap_or(n.len())];
-                let kind = if n.starts_with(b"__.SYMDEF") {
+                    .get(start..start.checked_add(usize::try_from(len).ok()?)?)?;
+                let name = &stored[..stored.iter().position(|&b| b == 0).unwrap_or(stored.len())];
+                let kind = if name.starts_with(table_name::BSD_SYMBOL_TABLE) {
                     MemberKind::SymbolTable
                 } else {
                     MemberKind::File
                 };
-                (kind, Cow::Borrowed(n), len)
+                (kind, Cow::Borrowed(name), len)
             }
             [b'/', digits @ ..] if digits.iter().all(u8::is_ascii_digit) && !digits.is_empty() => {
                 // GNU/Microsoft long name: an offset into `//`, ending with
@@ -550,15 +631,15 @@ impl<'data> Archive<'data> {
                     .iter()
                     .position(|&b| b == b'\n' || b == 0)
                     .unwrap_or(rest.len());
-                let n = &rest[..end];
-                let n = n.strip_suffix(b"/").unwrap_or(n);
-                (MemberKind::File, Cow::Borrowed(n), 0)
+                let name = &rest[..end];
+                let name = name.strip_suffix(b"/").unwrap_or(name);
+                (MemberKind::File, Cow::Borrowed(name), 0)
             }
             [b'/', rest @ ..]
                 if self.thin
                     && let Some(colon) = rest.iter().position(|&b| b == b':')
                     && colon > 0
-                    && let (Some(at), Some(o)) =
+                    && let (Some(at), Some(header_offset)) =
                         (decimal(&rest[..colon]), decimal(&rest[colon + 1..])) =>
             {
                 // GNU thin: a member of the regular archive the long name
@@ -569,17 +650,17 @@ impl<'data> Archive<'data> {
                     .iter()
                     .position(|&b| b == b'\n' || b == 0)
                     .unwrap_or(rest.len());
-                let n = &rest[..end];
-                origin = Some(o);
+                let name = &rest[..end];
+                origin = Some(header_offset);
                 (
                     MemberKind::File,
-                    Cow::Borrowed(n.strip_suffix(b"/").unwrap_or(n)),
+                    Cow::Borrowed(name.strip_suffix(b"/").unwrap_or(name)),
                     0,
                 )
             }
             _ => {
-                let n = name_field.strip_suffix(b"/").unwrap_or(name_field);
-                (MemberKind::File, Cow::Borrowed(n), 0)
+                let name = name_field.strip_suffix(b"/").unwrap_or(name_field);
+                (MemberKind::File, Cow::Borrowed(name), 0)
             }
         };
         let data_offset = body_offset + name_len;
@@ -587,11 +668,11 @@ impl<'data> Archive<'data> {
         let data = if self.thin && kind == MemberKind::File {
             &[][..]
         } else {
-            let s = usize::try_from(data_offset).ok()?;
-            let l = usize::try_from(data_len).ok()?;
+            let start = usize::try_from(data_offset).ok()?;
+            let len = usize::try_from(data_len).ok()?;
             // A truncated member keeps what the archive has.
-            let avail = self.data.len().saturating_sub(s).min(l);
-            self.data.get(s..s + avail)?
+            let available = self.data.len().saturating_sub(start).min(len);
+            self.data.get(start..start + available)?
         };
         Some(Member {
             kind,
@@ -619,15 +700,22 @@ impl<'data> Archive<'data> {
             .collect();
         match tables.as_slice() {
             [] => Vec::new(),
-            [first, second, ..] if &*first.name == b"/" && &*second.name == b"/" => {
+            [first, second, ..]
+                if &*first.name == table_name::SYMBOL_TABLE
+                    && &*second.name == table_name::SYMBOL_TABLE =>
+            {
                 microsoft_second(second.data)
                     .unwrap_or_else(|| gnu(first.data, false).unwrap_or_default())
             }
-            [t, ..] if &*t.name == b"/" => gnu(t.data, false).unwrap_or_default(),
-            [t, ..] if &*t.name == b"/SYM64/" => gnu(t.data, true).unwrap_or_default(),
-            [t, ..] => bsd(
-                t.data,
-                t.name.ends_with(b"_64") || t.name.ends_with(b"_64 SORTED"),
+            [table, ..] if &*table.name == table_name::SYMBOL_TABLE => {
+                gnu(table.data, false).unwrap_or_default()
+            }
+            [table, ..] if &*table.name == table_name::SYMBOL_TABLE_64 => {
+                gnu(table.data, true).unwrap_or_default()
+            }
+            [table, ..] => bsd(
+                table.data,
+                table.name.ends_with(b"_64") || table.name.ends_with(b"_64 SORTED"),
             )
             .unwrap_or_default(),
         }
@@ -646,7 +734,9 @@ impl<'data> Archive<'data> {
     /// each with its member's header offset; `None` without one.
     pub fn first_linker_member(&self) -> Option<Vec<ArchiveSymbol<'data>>> {
         let tables = self.tables();
-        let first = tables.iter().find(|m| &*m.name == b"/")?;
+        let first = tables
+            .iter()
+            .find(|m| &*m.name == table_name::SYMBOL_TABLE)?;
         gnu(first.data, false)
     }
 
@@ -655,7 +745,10 @@ impl<'data> Archive<'data> {
     /// offset; `None` without one.
     pub fn second_linker_member(&self) -> Option<(Vec<u64>, Vec<ArchiveSymbol<'data>>)> {
         let tables = self.tables();
-        let second = tables.iter().filter(|m| &*m.name == b"/").nth(1)?;
+        let second = tables
+            .iter()
+            .filter(|m| &*m.name == table_name::SYMBOL_TABLE)
+            .nth(1)?;
         Some((member_offsets(second.data)?, microsoft_second(second.data)?))
     }
 
@@ -667,17 +760,19 @@ impl<'data> Archive<'data> {
         let ec = tables
             .iter()
             .find(|m| m.kind == MemberKind::EcSymbolTable)?;
-        let second = tables.iter().filter(|m| &*m.name == b"/").nth(1)?;
+        let second = tables
+            .iter()
+            .filter(|m| &*m.name == table_name::SYMBOL_TABLE)
+            .nth(1)?;
         let offsets = member_offsets(second.data)?;
-        let le32 = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-        let count = usize::try_from(le32(ec.data.get(..4)?)).ok()?;
+        let count = usize::try_from(turbonop_core::u32_le_at(ec.data, 0)?).ok()?;
         let indexes = ec.data.get(4..4usize.checked_add(count.checked_mul(2)?)?)?;
         let mut names = &ec.data[4 + count * 2..];
-        let mut out = Vec::with_capacity(count.min(1 << 20));
-        for i in indexes.as_chunks::<2>().0 {
-            let index = usize::from(u16::from_le_bytes(*i));
+        let mut out = Vec::with_capacity(count.min(MAX_PREALLOCATED_SYMBOLS));
+        for index in indexes.as_chunks::<2>().0 {
+            let number = usize::from(u16::from_le_bytes(*index));
             let end = turbonop_core::find_nul(names)?;
-            let member = *offsets.get(index.checked_sub(1)?)?;
+            let member = *offsets.get(number.checked_sub(1)?)?;
             out.push(ArchiveSymbol {
                 name: &names[..end],
                 member,
@@ -705,17 +800,21 @@ fn member_offsets(data: &[u8]) -> Option<Vec<u64>> {
 /// GNU (and Microsoft's first linker member): a big-endian count, that many
 /// big-endian member offsets (4 or 8 bytes), then NUL-terminated names.
 fn gnu(data: &[u8], wide: bool) -> Option<Vec<ArchiveSymbol<'_>>> {
-    let w = if wide { 8 } else { 4 };
-    let be = |b: &[u8]| -> u64 { b.iter().fold(0u64, |a, &x| (a << 8) | u64::from(x)) };
-    let count = usize::try_from(be(data.get(..w)?)).ok()?;
-    let offsets = data.get(w..w.checked_add(count.checked_mul(w)?)?)?;
-    let mut names = &data[w + count * w..];
-    let mut out = Vec::with_capacity(count.min(1 << 20));
-    for o in offsets.chunks_exact(w) {
+    let width = if wide { 8 } else { 4 };
+    let big_endian = |bytes: &[u8]| -> u64 {
+        bytes
+            .iter()
+            .fold(0u64, |value, &byte| (value << 8) | u64::from(byte))
+    };
+    let count = usize::try_from(big_endian(data.get(..width)?)).ok()?;
+    let offsets = data.get(width..width.checked_add(count.checked_mul(width)?)?)?;
+    let mut names = &data[width + count * width..];
+    let mut out = Vec::with_capacity(count.min(MAX_PREALLOCATED_SYMBOLS));
+    for offset in offsets.chunks_exact(width) {
         let end = turbonop_core::find_nul(names)?;
         out.push(ArchiveSymbol {
             name: &names[..end],
-            member: be(o),
+            member: big_endian(offset),
         });
         names = &names[end + 1..];
     }
@@ -725,23 +824,23 @@ fn gnu(data: &[u8], wide: bool) -> Option<Vec<ArchiveSymbol<'_>>> {
 /// Microsoft's second linker member: a little-endian member count, member
 /// offsets, a symbol count, 1-based 16-bit member indexes, then names.
 fn microsoft_second(data: &[u8]) -> Option<Vec<ArchiveSymbol<'_>>> {
-    let le32 = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-    let member_count = usize::try_from(le32(data.get(..4)?)).ok()?;
+    let u32_at = |at: usize| turbonop_core::u32_le_at(data, at);
+    let member_count = usize::try_from(u32_at(0)?).ok()?;
     let offsets_end = 4usize.checked_add(member_count.checked_mul(4)?)?;
     let offsets = data.get(4..offsets_end)?;
-    let symbol_count = usize::try_from(le32(data.get(offsets_end..offsets_end + 4)?)).ok()?;
+    let symbol_count = usize::try_from(u32_at(offsets_end)?).ok()?;
     let indexes_start = offsets_end + 4;
     let indexes =
         data.get(indexes_start..indexes_start.checked_add(symbol_count.checked_mul(2)?)?)?;
     let mut names = &data[indexes_start + symbol_count * 2..];
-    let mut out = Vec::with_capacity(symbol_count.min(1 << 20));
-    for i in indexes.as_chunks::<2>().0 {
-        let index = usize::from(u16::from_le_bytes([i[0], i[1]]));
+    let mut out = Vec::with_capacity(symbol_count.min(MAX_PREALLOCATED_SYMBOLS));
+    for index in indexes.as_chunks::<2>().0 {
+        let number = usize::from(u16::from_le_bytes(*index));
         let end = turbonop_core::find_nul(names)?;
-        let member = index
+        let member = number
             .checked_sub(1)
-            .and_then(|k| offsets.get(k * 4..k * 4 + 4))
-            .map(|b| u64::from(le32(b)))?;
+            .and_then(|k| turbonop_core::u32_le_at(offsets, k * 4))
+            .map(u64::from)?;
         out.push(ArchiveSymbol {
             name: &names[..end],
             member,
@@ -755,18 +854,26 @@ fn microsoft_second(data: &[u8]) -> Option<Vec<ArchiveSymbol<'_>>> {
 /// offset; 4 or 8 bytes each), the entries, a string-table byte count, and
 /// the strings. Little-endian (as Darwin writes them).
 fn bsd(data: &[u8], wide: bool) -> Option<Vec<ArchiveSymbol<'_>>> {
-    let w = if wide { 8 } else { 4 };
-    let le = |b: &[u8]| -> u64 { b.iter().rev().fold(0u64, |a, &x| (a << 8) | u64::from(x)) };
-    let ranlib_bytes = usize::try_from(le(data.get(..w)?)).ok()?;
-    let entries = data.get(w..w.checked_add(ranlib_bytes)?)?;
-    let strings_start = w + ranlib_bytes;
-    let strings_len = usize::try_from(le(data.get(strings_start..strings_start + w)?)).ok()?;
-    let strings = data.get(strings_start + w..)?;
+    let width = if wide { 8 } else { 4 };
+    let little_endian = |bytes: &[u8]| -> u64 {
+        bytes
+            .iter()
+            .rev()
+            .fold(0u64, |value, &byte| (value << 8) | u64::from(byte))
+    };
+    let ranlib_bytes = usize::try_from(little_endian(data.get(..width)?)).ok()?;
+    let entries = data.get(width..width.checked_add(ranlib_bytes)?)?;
+    let strings_start = width + ranlib_bytes;
+    let strings_len = usize::try_from(little_endian(
+        data.get(strings_start..strings_start + width)?,
+    ))
+    .ok()?;
+    let strings = data.get(strings_start + width..)?;
     let strings = &strings[..strings_len.min(strings.len())];
     let mut out = Vec::new();
-    for e in entries.chunks_exact(2 * w) {
-        let name_at = usize::try_from(le(&e[..w])).ok()?;
-        let member = le(&e[w..]);
+    for entry in entries.chunks_exact(2 * width) {
+        let name_at = usize::try_from(little_endian(&entry[..width])).ok()?;
+        let member = little_endian(&entry[width..]);
         let rest = strings.get(name_at..)?;
         let end = turbonop_core::find_nul(rest).unwrap_or(rest.len());
         out.push(ArchiveSymbol {

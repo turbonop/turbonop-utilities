@@ -5,6 +5,8 @@ use super::guard_targets::{GUARD_TARGET_ALIGN, uncrossed};
 use super::room::tail_of;
 use super::section_names::overflow_name;
 use super::{Layout, OutputSection};
+use crate::address::Rva;
+use crate::index::ChunkId;
 use crate::object::scn;
 use turbonop_hash::Map;
 
@@ -13,10 +15,10 @@ use turbonop_hash::Map;
 #[derive(Clone, Debug, Default)]
 pub struct Pins {
     /// Each pinned chunk's RVA.
-    pub at: Map<u32, u32>,
+    pub at: Map<ChunkId, Rva>,
     /// The last link's sections (but `.reloc`), in order: name,
     /// characteristics, RVA, virtual size, file offset.
-    pub sections: Vec<(Vec<u8>, u32, u32, u32, u32)>,
+    pub sections: Vec<(Vec<u8>, u32, Rva, u32, u32)>,
 }
 
 /// The largest image: 2 GB.
@@ -30,7 +32,7 @@ pub fn align_up(v: u32, a: u32) -> u32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     /// At this address (relative to the image base).
-    Rva(u32),
+    Rva(Rva),
     /// An absolute value.
     Absolute(u64),
     /// Nowhere (an undefined symbol under `/FORCE:UNRESOLVED`, a section
@@ -90,13 +92,13 @@ impl Layout {
     pub fn pin(&mut self, pins: Pins) -> Result<(), String> {
         // The last link's sections, in order, matched by name (base, then
         // overflow): each section's chunks that stay, and what moves.
-        let in_section = |rva: u32| {
+        let in_section = |rva: Rva| {
             pins.sections
                 .iter()
                 .position(|s| rva >= s.2 && rva < s.2.saturating_add(s.3.max(1)))
         };
-        let mut kept: Vec<Vec<u32>> = vec![Vec::new(); pins.sections.len()];
-        let mut moved: Vec<(u32, u32)> = Vec::new();
+        let mut kept: Vec<Vec<ChunkId>> = vec![Vec::new(); pins.sections.len()];
+        let mut moved: Vec<(ChunkId, u32)> = Vec::new();
         for s in &self.sections {
             let pdata = s.name == b".pdata";
             let Some(home) = pins.sections.iter().position(|p| p.0 == s.name) else {
@@ -107,7 +109,9 @@ impl Layout {
                     _ if pdata => kept[home].push(c),
                     Some(&rva) => match in_section(rva) {
                         Some(i) => kept[i].push(c),
-                        None => return Err(format!("chunk {c} pinned outside every section")),
+                        None => {
+                            return Err(format!("chunk {} pinned outside every section", c.raw()));
+                        }
                     },
                     None if self.slack.has(c) => moved.push((c, s.characteristics)),
                     None => {
@@ -132,7 +136,7 @@ impl Layout {
                     name: name.clone(),
                     characteristics: base.map_or(*chars, |b| b.characteristics),
                     chunks,
-                    rva: 0,
+                    rva: Rva::ZERO,
                     virtual_size: 0,
                     raw_size: 0,
                     file_offset: 0,
@@ -144,7 +148,7 @@ impl Layout {
         for s in &mut sections {
             if s.name != b".pdata" {
                 s.chunks
-                    .sort_by_key(|c| pins.at.get(c).copied().unwrap_or(u32::MAX));
+                    .sort_by_key(|c| pins.at.get(c).copied().unwrap_or(Rva::new(u32::MAX)));
             }
         }
         let first_new = sections.len();
@@ -156,7 +160,7 @@ impl Layout {
                     name: name.to_vec(),
                     characteristics: chars,
                     chunks: vec![c],
-                    rva: 0,
+                    rva: Rva::ZERO,
                     virtual_size: 0,
                     raw_size: 0,
                     file_offset: 0,
@@ -178,7 +182,7 @@ impl Layout {
         let Some(pins) = self.pins.take() else {
             return;
         };
-        let mut rva = align_up(self.headers_size, self.section_align);
+        let mut rva = Rva::new(self.headers_size).align_up(self.section_align);
         let mut file = self.headers_size;
         for (i, s) in self.sections.iter_mut().enumerate() {
             let last = pins.sections.get(i).filter(|p| p.0 == s.name);
@@ -194,7 +198,7 @@ impl Layout {
             let mut end = last.filter(|_| s.name != b".pdata").map_or(0, |p| p.3);
             let mut init_end = 0u32;
             for &c in &s.chunks {
-                let chunk = &mut self.chunks[c as usize];
+                let chunk = &mut self.chunks[c];
                 let room = self.slack.of(c);
                 match pins.at.get(&c) {
                     Some(&pinned) if s.name != b".pdata" => chunk.rva = pinned,
@@ -239,13 +243,11 @@ impl Layout {
                 s.file_offset = 0;
             }
             file = file.saturating_add(s.raw_size);
-            rva = align_up(
-                s.rva
-                    .saturating_add(s.virtual_size.saturating_add(room).max(1)),
-                self.section_align,
-            );
+            rva = (s.rva)
+                .saturating_add(s.virtual_size.saturating_add(room).max(1))
+                .align_up(self.section_align);
         }
-        self.image_size = rva;
+        self.image_size = rva.raw();
         self.file_size = file;
         self.pins = Some(pins);
     }
@@ -271,15 +273,20 @@ impl Layout {
             self.assign_pinned();
             return;
         }
+        let rva = Rva::new(self.headers_size).align_up(self.address_align());
+        self.assign_from(0, rva, self.headers_size);
+    }
+
+    /// [`Layout::assign_addresses`] of the sections from the `first`th, the
+    /// first of them at `rva`, and at `file` in the file.
+    fn assign_from(&mut self, first: usize, mut rva: Rva, mut file: u32) {
         let address_align = self.address_align();
-        let mut rva = align_up(self.headers_size, address_align);
-        let mut file = self.headers_size;
         let (incremental, percent) = (self.header_room > 0, self.tail_room);
-        for s in &mut self.sections {
+        for s in &mut self.sections[first..] {
             // (The last given counts.)
             let mut own = self.aligned_sections.iter().rev();
             if let Some((_, align)) = own.find(|(name, _)| *name == s.name) {
-                rva = align_up(rva, *align);
+                rva = rva.align_up(*align);
             }
             s.rva = rva;
             s.file_offset = file;
@@ -288,16 +295,16 @@ impl Layout {
             // Each group starts at the largest alignment of its chunks (as
             // link.exe places them: utility.obj's 8-byte .bss starts .bss on
             // 16 bytes when another .bss in the group wants 16).
-            let mut group_start: Map<u32, u32> = Map::default();
+            let mut group_start: Map<ChunkId, u32> = Map::default();
             // (The thread-local template, .tls and .tls$*, starts at its
             // largest alignment, as link.exe places it: /Z7 clang's 8-byte
             // .tls (_tls_start) on 16 bytes when merged into .rdata after an
             // 8-byte .rtc$TZZ; its other groups as any, .tls$ZZZ on 8.)
             let template = |name: &[u8]| name == b".tls" || name.starts_with(b".tls$");
-            let largest = |chunks: &[u32]| {
+            let largest = |chunks: &[ChunkId]| {
                 chunks
                     .iter()
-                    .map(|&c| self.chunks[c as usize].align)
+                    .map(|&c| self.chunks[c].align)
                     .max()
                     .unwrap_or(1)
             };
@@ -329,7 +336,7 @@ impl Layout {
                     0
                 }
                 .max(self.export_pads.get(&c).copied().unwrap_or(0));
-                let chunk = &mut self.chunks[c as usize];
+                let chunk = &mut self.chunks[c];
                 let mut align = chunk.align.max(group_align);
                 if pad > 0 {
                     // (A group starts as aligned as its chunks, the padding
@@ -392,12 +399,11 @@ impl Layout {
                 s.file_offset = 0;
             }
             file = file.saturating_add(s.raw_size);
-            rva = align_up(
-                rva.saturating_add(at.saturating_add(room).max(1)),
-                address_align,
-            );
+            rva = rva
+                .saturating_add(at.saturating_add(room).max(1))
+                .align_up(address_align);
         }
-        self.image_size = rva;
+        self.image_size = rva.raw();
         self.file_size = file;
     }
 
@@ -407,7 +413,7 @@ impl Layout {
         let pages = section.rva..section.rva + section.virtual_size;
         let mut rest = &self.base_relocations[..];
         while let Some((&[a, b, c, d, e, f, g, h], _)) = rest.split_first_chunk() {
-            if pages.contains(&u32::from_le_bytes([a, b, c, d])) {
+            if pages.contains(&Rva::new(u32::from_le_bytes([a, b, c, d]))) {
                 return true;
             }
             let size = u32::from_le_bytes([e, f, g, h]).max(8) as usize;
@@ -421,42 +427,50 @@ impl Layout {
         if data.is_empty() {
             // No .reloc: the headers have no room kept for it (as link.exe
             // sizes them: a hello world without relocations has 0x200).
+            let headers_size = self.headers_size;
             self.size_headers(self.sections.len());
-            self.assign_addresses();
+            if self.headers_size != headers_size {
+                self.assign_addresses();
+            }
             return;
         }
-        let c = u32::try_from(self.chunks.len()).unwrap_or(u32::MAX);
-        self.chunks.push(Chunk {
+        let c = self.chunks.push(Chunk {
             kind: ChunkKind::BaseRelocations,
             align: 4,
             size: u32::try_from(data.len()).unwrap_or(u32::MAX),
             uninitialized: false,
-            rva: 0,
+            rva: Rva::ZERO,
         });
         self.sections.push(OutputSection {
             name: b".reloc".to_vec(),
             characteristics: scn::CNT_INITIALIZED_DATA | scn::MEM_DISCARDABLE | scn::MEM_READ,
             chunks: vec![c],
-            rva: 0,
+            rva: Rva::ZERO,
             virtual_size: 0,
             raw_size: 0,
             file_offset: 0,
             groups: Vec::new(),
         });
         self.base_relocations = data;
-        self.assign_addresses();
+        if self.pins.is_some() {
+            self.assign_pinned();
+        } else {
+            // (What precedes it is where it was.)
+            let last = self.sections.len() - 1;
+            self.assign_from(last, Rva::new(self.image_size), self.file_size);
+        }
     }
 
     /// Where a COFF group of `chunks` starts: at its first chunk, the padding
     /// before that included. `None` if it has none.
-    pub(crate) fn group_start(&self, chunks: &[u32]) -> Option<u32> {
+    pub(crate) fn group_start(&self, chunks: &[ChunkId]) -> Option<Rva> {
         let first = chunks.first().and_then(|c| self.group_starts.get(c));
-        let lowest = || chunks.iter().map(|&c| self.chunks[c as usize].rva).min();
+        let lowest = || chunks.iter().map(|&c| self.chunks[c].rva).min();
         first.copied().or_else(lowest)
     }
 
     /// The file offset of `rva` (in a section's initialized data).
-    pub fn file_offset_of(&self, rva: u32) -> Option<u32> {
+    pub fn file_offset_of(&self, rva: Rva) -> Option<u32> {
         let s = self
             .sections
             .iter()

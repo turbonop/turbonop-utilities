@@ -19,9 +19,6 @@ const fn comp_id(product: u16, build: u16) -> u32 {
 /// The linker's own.
 pub const LINKER_COMP_ID: u32 = comp_id(0x102, BUILD);
 
-/// What an import library's descriptors say made them.
-pub const IMPORT_LIBRARY_COMP_ID: u32 = comp_id(0x101, BUILD);
-
 /// Its export object's: what it makes of an image's exports (its .edata,
 /// and the .exp file), seen before every input.
 pub const EXPORT_COMP_ID: u32 = comp_id(0x100, BUILD);

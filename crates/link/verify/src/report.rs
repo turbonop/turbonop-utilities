@@ -49,8 +49,11 @@ impl Severity {
 /// One category's findings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Finding {
+    /// What the finding means.
     pub severity: Severity,
+    /// How many times it was found.
     pub count: u64,
+    /// Its examples, as many as the severity keeps (see [`set_examples`]).
     pub examples: Vec<String>,
 }
 
@@ -63,6 +66,7 @@ pub struct Report {
 }
 
 impl Report {
+    /// An empty report.
     pub fn new() -> Self {
         Self::default()
     }

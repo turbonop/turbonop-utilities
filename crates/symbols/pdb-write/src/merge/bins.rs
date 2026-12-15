@@ -2,6 +2,7 @@
 //! own.
 
 use super::hashing::{DROPPED, HashedSource, HashedTable, widened};
+use super::index::MergedIndex;
 
 /// How many shards the hashes are numbered in.
 pub(super) const SHARDS: usize = 256;
@@ -87,13 +88,13 @@ impl BinHashes<'_> {
 }
 
 /// No records' indices fixed ([`Prehashed::fixed`](super::Prehashed::fixed)).
-pub(super) const NO_FIXED: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
+pub(super) const NO_FIXED: [Vec<MergedIndex>; 2] = [Vec::new(), Vec::new()];
 
 /// `h`'s records binned by shard (but those dropped, those whose index is
 /// `fixed`: the types' and the ids', a nonzero index each; and the first
 /// `skip` of the first table, another source's: see
 /// [`Prehashed::with_shared_prefix`](super::Prehashed::with_shared_prefix)).
-pub(super) fn bin(h: &mut HashedSource, fixed: &[Vec<u32>; 2], skip: usize) -> Bins {
+pub(super) fn bin(h: &mut HashedSource, fixed: &[Vec<MergedIndex>; 2], skip: usize) -> Bins {
     bin_run(&mut [Some((h, fixed, skip, None))])
 }
 
@@ -103,7 +104,7 @@ pub(super) fn bin(h: &mut HashedSource, fixed: &[Vec<u32>; 2], skip: usize) -> B
 /// binned, not copied to the table first).
 pub(super) type RunSource<'r> = (
     &'r mut HashedSource,
-    &'r [Vec<u32>; 2],
+    &'r [Vec<MergedIndex>; 2],
     usize,
     Option<&'r [u8]>,
 );
@@ -115,7 +116,7 @@ pub(super) fn bin_run(run: &mut [Option<RunSource<'_>>]) -> Bins {
     // place, with two allocations for all the shards and sources.)
     fn binned<'l>(
         list: &'l HashedTable,
-        fixed: &'l [u32],
+        fixed: &'l [MergedIndex],
         skip: usize,
         global: Option<&'l [u8]>,
     ) -> impl Iterator<Item = (usize, u128)> + 'l {
@@ -134,7 +135,9 @@ pub(super) fn bin_run(run: &mut [Option<RunSource<'_>>]) -> Bins {
                 (from + j, hash, f)
             })
             .filter(move |&(i, _, f)| {
-                i >= skip && f & DROPPED == 0 && fixed.get(i).is_none_or(|&v| v == 0)
+                i >= skip
+                    && f & DROPPED == 0
+                    && fixed.get(i).is_none_or(|&v| v == MergedIndex::NONE)
             })
             .map(|(i, hash, _)| (i, hash))
     }
@@ -145,7 +148,15 @@ pub(super) fn bin_run(run: &mut [Option<RunSource<'_>>]) -> Bins {
     fn lists<'r>(
         run: &'r [Option<RunSource<'_>>],
         j: usize,
-    ) -> impl Iterator<Item = (u32, &'r HashedTable, &'r [u32], usize, Option<&'r [u8]>)> {
+    ) -> impl Iterator<
+        Item = (
+            u32,
+            &'r HashedTable,
+            &'r [MergedIndex],
+            usize,
+            Option<&'r [u8]>,
+        ),
+    > {
         // (Its two, or none: not listed apart.)
         run[j].iter().flat_map(|(h, fixed, skip, global)| {
             [
@@ -164,7 +175,7 @@ pub(super) fn bin_run(run: &mut [Option<RunSource<'_>>]) -> Bins {
             let known_widened = global.is_some();
             for (_, hash) in binned(list, fixed, skip, global) {
                 starts[shard(hash) * m + j + 1] += 1;
-                all_widened &= known_widened || widened(crate::lo(hash)) == hash;
+                all_widened &= known_widened || widened(crate::low_half(hash)) == hash;
             }
         }
     }
@@ -183,15 +194,18 @@ pub(super) fn bin_run(run: &mut [Option<RunSource<'_>>]) -> Bins {
     for j in 0..m {
         for (t, list, fixed, skip, global) in lists(run, j) {
             for (i, hash) in binned(list, fixed, skip, global) {
-                assert!(i < 1 << 31, "fewer than 2 billion records in a source");
+                assert!(
+                    i <= ENTRY_INDEX as usize,
+                    "fewer than 2 billion records in a source"
+                );
                 let x = shard(hash) * m + j;
                 let o = at[x] as usize;
                 at[x] += 1;
-                low[o] = crate::lo(hash);
+                low[o] = crate::low_half(hash);
                 if !all_widened {
-                    high[o] = crate::hi(hash);
+                    high[o] = crate::high_half(hash);
                 }
-                entries[o] = t << 31 | crate::n32(i);
+                entries[o] = t << ENTRY_TABLE_SHIFT | crate::n32(i);
             }
         }
     }
@@ -211,5 +225,10 @@ pub(super) fn bin_run(run: &mut [Option<RunSource<'_>>]) -> Bins {
 
 /// A bin entry's table and index.
 pub(super) fn bin_entry(e: u32) -> (u8, u32) {
-    (u8::from(e >> 31 != 0), e & 0x7FFF_FFFF)
+    (u8::from(e >> ENTRY_TABLE_SHIFT != 0), e & ENTRY_INDEX)
 }
+
+/// A bin entry: its record's table (1: a PDB's ids) in its top bit, its
+/// index in the table in the others.
+const ENTRY_TABLE_SHIFT: u32 = 31;
+const ENTRY_INDEX: u32 = (1 << ENTRY_TABLE_SHIFT) - 1;

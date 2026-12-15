@@ -53,6 +53,13 @@ pub fn relocation_blocks(data: &[u8]) -> impl Iterator<Item = RelocationBlock<'_
     })
 }
 
+/// A base relocation entry's page offset: its low 12 bits.
+pub const PAGE_OFFSET_MASK: u16 = 0xFFF;
+/// Where a base relocation entry's type is: its top four bits.
+pub const TYPE_SHIFT: u32 = 12;
+/// The size of the page a relocation block covers.
+pub const PAGE_SIZE: u32 = 0x1000;
+
 /// `IMAGE_REL_BASED_*` base relocation types.
 pub mod base_relocation_type {
     pub const ABSOLUTE: u8 = 0;
@@ -80,8 +87,8 @@ pub fn base_relocation_table(sites: &[(u32, u8)]) -> alloc::vec::Vec<u8> {
     let mut out = alloc::vec::Vec::with_capacity(sites.len() * 2 + 16);
     let mut at = 0;
     while at < sites.len() {
-        let page = sites[at].0 & !0xFFF;
-        let end = at + sites[at..].partition_point(|s| s.0 & !0xFFF == page);
+        let page = sites[at].0 & !(PAGE_SIZE - 1);
+        let end = at + sites[at..].partition_point(|s| s.0 & !(PAGE_SIZE - 1) == page);
         let count = end - at;
         let padded = count + count % 2;
         let size = 8 + 2 * padded;
@@ -90,7 +97,7 @@ pub fn base_relocation_table(sites: &[(u32, u8)]) -> alloc::vec::Vec<u8> {
         #[allow(clippy::cast_possible_truncation)]
         out.extend_from_slice(&(size as u32).to_le_bytes());
         for &(rva, kind) in &sites[at..end] {
-            let entry = (u16::from(kind) << 12) | (rva & 0xFFF) as u16;
+            let entry = (u16::from(kind) << TYPE_SHIFT) | (rva & (PAGE_SIZE - 1)) as u16;
             out.extend_from_slice(&entry.to_le_bytes());
         }
         if padded != count {
@@ -129,8 +136,8 @@ impl<'data> ImageFile<'data> {
             b.entries_u16().iter().map(move |e| {
                 let e = e.get();
                 BaseRelocation {
-                    rva: Rva(b.page.get().wrapping_add(u32::from(e & 0xFFF))),
-                    kind: (e >> 12) as u8,
+                    rva: Rva(b.page.get().wrapping_add(u32::from(e & PAGE_OFFSET_MASK))),
+                    kind: (e >> TYPE_SHIFT) as u8,
                     raw: e,
                 }
             })
@@ -149,6 +156,7 @@ pub mod dynamic_symbol {
     pub const FUNCTION_OVERRIDE: u64 = 7;
     pub const ARM64_KERNEL_IMPORT_CALL_TRANSFER: u64 = 8;
 
+    /// The symbol's `winnt.h` name, if it is one of these.
     pub const fn name(symbol: u64) -> Option<&'static str> {
         Some(match symbol {
             GUARD_RF_PROLOGUE => "IMAGE_DYNAMIC_RELOCATION_GUARD_RF_PROLOGUE",
@@ -193,6 +201,7 @@ pub struct DynamicRelocation<'data> {
 }
 
 impl<'data> DynamicRelocation<'data> {
+    /// The fixups, as relocation blocks.
     pub fn blocks(&self) -> impl Iterator<Item = RelocationBlock<'data>> + 'data {
         relocation_blocks(self.fixups)
     }
@@ -213,6 +222,7 @@ impl<'data> DynamicRelocation<'data> {
 }
 
 impl<'data> DynamicRelocationTable<'data> {
+    /// The entries, as many as can be read.
     pub fn iter(&self) -> impl Iterator<Item = DynamicRelocation<'data>> + 'data {
         let mut r = Reader::new(self.data);
         let (version, is_64) = (self.version, self.is_64);
@@ -285,6 +295,7 @@ pub struct BranchDescriptor {
 }
 
 impl<'data> FunctionOverride<'data> {
+    /// The replacement functions' RVAs.
     pub fn rvas(&self) -> impl Iterator<Item = Rva> + 'data {
         self.rvas
             .as_chunks::<4>()
@@ -293,6 +304,7 @@ impl<'data> FunctionOverride<'data> {
             .map(|c| Rva(u32::from_le_bytes(*c)))
     }
 
+    /// The call sites, as relocation blocks.
     pub fn blocks(&self) -> impl Iterator<Item = RelocationBlock<'data>> + 'data {
         relocation_blocks(self.fixups)
     }
@@ -309,6 +321,7 @@ impl<'data> FunctionOverrides<'data> {
         self.bdd.len()
     }
 
+    /// The overrides, as many as can be read.
     pub fn iter(&self) -> impl Iterator<Item = FunctionOverride<'data>> + 'data {
         let mut r = Reader::new(self.overrides);
         core::iter::from_fn(move || {
@@ -366,11 +379,47 @@ impl<'data> LoadConfig<'data> {
         let header = file.bytes_at_rva(rva, 8).ok()?;
         let version = u32::from_le_bytes(header[..4].try_into().ok()?);
         let size = u32::from_le_bytes(header[4..].try_into().ok()?);
-        let data = file.bytes_at_rva(Rva(rva.get() + 8), size).ok()?;
+        let data = file
+            .bytes_at_rva(Rva(rva.get().checked_add(8)?), size)
+            .ok()?;
         Some(DynamicRelocationTable {
             version,
             data,
             is_64: self.is_64(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use std::vec;
+
+    use super::*;
+    use crate::testutil::image64_with;
+
+    /// A dynamic value relocation table whose header is the address space's
+    /// last eight bytes: its entries have no RVA (rather than one that
+    /// wraps around), and there is no table.
+    #[test]
+    fn a_dynamic_relocation_table_at_the_top_of_the_address_space() {
+        let section = 0xFFFF_F000u32;
+        let mut contents = vec![0u8; 0x1000];
+        contents[..4].copy_from_slice(&0x100u32.to_le_bytes());
+        let (_, offset, _) = field::DYNAMIC_VALUE_RELOC_TABLE;
+        let offset = usize::from(offset);
+        let table = 0x1_8000_0000u64 + 0xFFFF_FFF8;
+        contents[offset..offset + 8].copy_from_slice(&table.to_le_bytes());
+        contents[0xFF8..0xFFC].copy_from_slice(&1u32.to_le_bytes());
+        let data = image64_with(
+            b".rdata",
+            section,
+            &contents,
+            &[(directory::LOAD_CONFIG, section, 0x100)],
+        );
+        let file = ImageFile::parse(&data).unwrap();
+        let config = file.load_config().unwrap();
+        assert!(config.has(field::DYNAMIC_VALUE_RELOC_TABLE));
+        assert!(config.dynamic_relocations().is_none());
     }
 }

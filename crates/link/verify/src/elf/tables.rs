@@ -4,6 +4,10 @@
 //! and `.eh_frame_hdr`.
 
 use std::collections::BTreeMap;
+use turbonop_dwarf::cfi::{
+    PE_ABSPTR, PE_APPLICATION_MASK, PE_FORMAT_MASK, PE_OMIT, PE_PCREL, PE_SDATA2, PE_SDATA4,
+    PE_SDATA8, PE_SLEB128, PE_UDATA2, PE_UDATA4, PE_UDATA8, PE_ULEB128,
+};
 
 use turbonop_dwarf::cfi::{Cfi, CfiKind, Entry};
 use turbonop_elf::{
@@ -319,17 +323,12 @@ pub(crate) fn initializers(a: &Program<'_>, b: &Program<'_>, rep: &mut Report) {
             return Vec::new();
         };
         let w = p.word();
-        let mut out = Vec::new();
-        let mut at = s.addr;
-        while at + u64::from(w) <= s.addr + s.size {
-            let rel = p.dynrel_in(at, u64::from(w)).first();
-            out.push(match rel {
+        p.words(s)
+            .map(|at| match p.dynrel_in(at, u64::from(w)).first() {
                 Some(r) => p.target(r),
                 None => p.render(p.read_word(at, w).unwrap_or(0)),
-            });
-            at += u64::from(w);
-        }
-        out
+            })
+            .collect()
     };
     for name in [
         &b".preinit_array"[..],
@@ -474,26 +473,26 @@ pub(crate) fn unwind(a: &Program<'_>, b: &Program<'_>, rep: &mut Report) {
 /// lies at `base`): its value, `None` for `DW_EH_PE_omit` or what can't be
 /// read. Relative encodings other than `pcrel` are read as their offsets.
 fn encoded(data: &[u8], at: &mut usize, enc: u8, base: u64, word: u8) -> Option<u64> {
-    if enc == 0xFF {
+    if enc == PE_OMIT {
         return None;
     }
     let start = *at;
     let mut r = turbonop_dwarf::Reader::new(data, start, turbonop_core::Endian::Little);
-    let v = match enc & 0x0F {
-        0x00 => r.uint(usize::from(word))?,
-        0x01 => r.uleb()?,
-        0x02 => r.uint(2)?,
-        0x03 => r.uint(4)?,
-        0x04 => r.uint(8)?,
-        0x09 => r.sleb()? as u64,
-        0x0A => (((r.uint(2)? << 48) as i64) >> 48) as u64,
-        0x0B => (((r.uint(4)? << 32) as i64) >> 32) as u64,
-        0x0C => r.uint(8)?,
+    let v = match enc & PE_FORMAT_MASK {
+        PE_ABSPTR => r.uint(usize::from(word))?,
+        PE_ULEB128 => r.uleb()?,
+        PE_UDATA2 => r.uint(2)?,
+        PE_UDATA4 => r.uint(4)?,
+        PE_UDATA8 => r.uint(8)?,
+        PE_SLEB128 => r.sleb()? as u64,
+        PE_SDATA2 => (((r.uint(2)? << 48) as i64) >> 48) as u64,
+        PE_SDATA4 => (((r.uint(4)? << 32) as i64) >> 32) as u64,
+        PE_SDATA8 => r.uint(8)?,
         _ => return None,
     };
     *at = r.pos;
-    Some(if enc & 0x70 == 0x10 {
-        v.wrapping_add(base + start as u64)
+    Some(if enc & PE_APPLICATION_MASK == PE_PCREL {
+        v.wrapping_add(base.wrapping_add(start as u64))
     } else {
         v
     })
@@ -504,12 +503,23 @@ fn encoded(data: &[u8], at: &mut usize, enc: u8, base: u64, word: u8) -> Option<
 /// the type and exception-specification entries they reach by what they
 /// name. `None` if it doesn't parse.
 fn lsda_text(p: &Program<'_>, addr: u64, func: u64) -> Option<String> {
-    use std::fmt::Write as _;
     let s = p.section_at(addr)?;
     let data = p.file.section_data(s);
-    let base = s.addr;
-    let mut at = usize::try_from(addr - base).ok()?;
-    let word = p.word();
+    let at = usize::try_from(addr - s.addr).ok()?;
+    lsda_text_in(data, s.addr, at, p.word(), func, &|v| p.render(v))
+}
+
+/// [`lsda_text`] of the LSDA at `at` of `data`, a section at `base`,
+/// naming addresses with `render`.
+fn lsda_text_in(
+    data: &[u8],
+    base: u64,
+    mut at: usize,
+    word: u8,
+    func: u64,
+    render: &dyn Fn(u64) -> String,
+) -> Option<String> {
+    use std::fmt::Write as _;
     let get = |at: &mut usize| -> Option<u8> {
         let b = *data.get(*at)?;
         *at += 1;
@@ -521,16 +531,20 @@ fn lsda_text(p: &Program<'_>, addr: u64, func: u64) -> Option<String> {
     let lp_enc = get(&mut at)?;
     let lpstart = encoded(data, &mut at, lp_enc, base, word).unwrap_or(func);
     let tt_enc = get(&mut at)?;
-    let tt_end = if tt_enc == 0xFF {
+    let tt_end = if tt_enc == PE_OMIT {
         None
     } else {
         let off = uleb(&mut at)?;
-        Some(at + usize::try_from(off).ok()?)
+        Some(at.checked_add(usize::try_from(off).ok()?)?)
     };
     let cs_enc = get(&mut at)?;
     let cs_len = usize::try_from(uleb(&mut at)?).ok()?;
     let cs_end = at.checked_add(cs_len)?;
-    let _ = write!(out, "lpstart {:+} call sites", lpstart as i64 - func as i64);
+    let _ = write!(
+        out,
+        "lpstart {:+} call sites",
+        (lpstart as i64).wrapping_sub(func as i64)
+    );
     let mut actions: Vec<u64> = Vec::new();
     while at < cs_end {
         let start = encoded(data, &mut at, cs_enc, base, word)?;
@@ -548,7 +562,7 @@ fn lsda_text(p: &Program<'_>, addr: u64, func: u64) -> Option<String> {
     out.push_str(" actions");
     let mut seen = std::collections::BTreeSet::new();
     while let Some(a) = actions.pop() {
-        let mut rec = cs_end + usize::try_from(a - 1).ok()?;
+        let mut rec = cs_end.checked_add(usize::try_from(a - 1).ok()?)?;
         let mut chain = String::new();
         let mut steps = 0;
         loop {
@@ -569,42 +583,46 @@ fn lsda_text(p: &Program<'_>, addr: u64, func: u64) -> Option<String> {
             if next == 0 || steps > 1000 {
                 break;
             }
-            rec = usize::try_from(next_at as i64 + next).ok()?;
+            rec = usize::try_from((next_at as i64).checked_add(next)?).ok()?;
         }
         let _ = write!(out, " [{}]", chain.trim());
     }
     if let Some(end) = tt_end {
-        let size = match tt_enc & 0x0F {
-            0x00 => usize::from(word),
-            0x02 | 0x0A => 2,
-            0x03 | 0x0B => 4,
-            0x04 | 0x0C => 8,
+        let size = match tt_enc & PE_FORMAT_MASK {
+            PE_ABSPTR => usize::from(word),
+            PE_UDATA2 | PE_SDATA2 => 2,
+            PE_UDATA4 | PE_SDATA4 => 4,
+            PE_UDATA8 | PE_SDATA8 => 8,
             _ => return Some(out),
         };
         out.push_str(" types");
         for k in 1..=max_filter {
-            let mut e = end.checked_sub(size * usize::try_from(k).ok()?)?;
+            let mut e = end.checked_sub(size.checked_mul(usize::try_from(k).ok()?)?)?;
             let v = encoded(data, &mut e, tt_enc, base, word)?;
             let name = if v == 0 {
                 "catch-all".into()
             } else {
-                p.render(v)
+                render(v)
             };
             let _ = write!(out, " {name}");
         }
         for f in specs {
-            let mut e = end + usize::try_from(-f - 1).ok()?;
+            let mut e = end.checked_add(usize::try_from(f.checked_neg()? - 1).ok()?)?;
             out.push_str(" spec");
             loop {
                 let i = uleb(&mut e)?;
                 if i == 0 {
                     break;
                 }
-                let mut t = end.checked_sub(size * usize::try_from(i).ok()?)?;
+                let mut t = end.checked_sub(size.checked_mul(usize::try_from(i).ok()?)?)?;
                 let v = encoded(data, &mut t, tt_enc, base, word)?;
-                let _ = write!(out, " {}", p.render(v));
+                let _ = write!(out, " {}", render(v));
             }
         }
     }
     Some(out)
 }
+
+#[cfg(test)]
+#[path = "tables_tests.rs"]
+mod tests;

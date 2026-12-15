@@ -19,6 +19,7 @@
 use turbonop_core::{leb128, u16_le_at, u32_le_at};
 
 use crate::hash::H128;
+use turbonop_dwarf::consts::DW_LENGTH_LO_RESERVED;
 
 /// The key of the unit (the root of every chain).
 pub(crate) const ROOT: u128 = 0;
@@ -48,10 +49,11 @@ pub(crate) fn of(
 /// `comp_dir`. `None` if the header doesn't read, or is DWARF 5's.
 pub(crate) fn files(line: &[u8], off: u64, comp_dir: &[u8]) -> Option<Vec<u128>> {
     let mut at = usize::try_from(off).ok()?;
-    let len = u32_le_at(line, at)? as usize;
-    if len >= 0xFFFF_FFF0 {
+    let len = u32_le_at(line, at)?;
+    if len >= DW_LENGTH_LO_RESERVED {
         return None;
     }
+    let len = len as usize;
     let end = at.checked_add(4)?.checked_add(len)?;
     let b = line.get(..end)?;
     at += 4;

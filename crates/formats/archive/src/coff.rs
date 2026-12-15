@@ -63,15 +63,32 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 
+use crate::table_name::{EC_SYMBOLS, LONG_NAMES, SYMBOL_TABLE};
 use crate::{
-    Archive, ArchiveSymbol, Fields, HEADER_LEN, IndexSymbol, MAGIC, Member, MemberKind, number,
+    Archive, ArchiveSymbol, Fields, HEADER_LEN, IndexSymbol, MAGIC, Member, MemberKind, digits,
+    header,
 };
 
 /// The most members an index can number (its member numbers are 16-bit).
 pub const MAX_MEMBERS: usize = 0xFFFF;
 
-/// The longest name stored in the header itself (with its `/`).
-pub const MAX_SHORT_NAME: usize = 15;
+/// The longest name stored in the header itself (with its `/`, which
+/// fills the name field).
+pub const MAX_SHORT_NAME: usize = header::MAX_SHORT_NAME;
+
+/// The mode `lib.exe` gives an object read from a writable file: a regular
+/// file, readable and writable by all (`100666` in octal).
+pub const MODE_WRITABLE: u32 = 0o100_666;
+
+/// The mode `lib.exe` gives an object read from a read-only file
+/// (`100444` in octal).
+pub const MODE_READ_ONLY: u32 = 0o100_444;
+
+/// The date `lib.exe /Brepro` writes: -1.
+const BREPRO_DATE: &[u8] = b"-1";
+
+/// The mode `llvm-lib` writes for every member, in octal.
+const LLVM_LIB_MODE: &[u8] = b"644";
 
 /// Which tool's header fields and table padding to write.
 ///
@@ -103,7 +120,9 @@ impl Style {
     pub fn table_fields(self) -> Fields {
         match self {
             Style::LibExe { time } => Fields::dated(time, 0),
-            Style::LibExeBrepro => Fields::new(b"-1", b"", b"", b"0").unwrap_or(Fields::BLANK),
+            Style::LibExeBrepro => {
+                Fields::new(BREPRO_DATE, b"", b"", b"0").unwrap_or(Fields::BLANK)
+            }
             Style::LlvmLib => Fields::new(b"0", b"0", b"0", b"0").unwrap_or(Fields::BLANK),
         }
     }
@@ -120,14 +139,18 @@ impl Style {
     /// (seconds since 1970), read-only or not. (`lib.exe /Brepro`'s mode
     /// for a read-only file is likely `100444`, as without it: untested.)
     pub fn object_fields(self, mtime: u64, read_only: bool) -> Fields {
-        let mode = if read_only { 0o100_444 } else { 0o100_666 };
+        let mode = if read_only {
+            MODE_READ_ONLY
+        } else {
+            MODE_WRITABLE
+        };
         match self {
             Style::LibExe { .. } => Fields::dated(mtime, mode),
             Style::LibExeBrepro => {
-                let (m, ml) = number(u64::from(mode), 8);
-                Fields::new(b"-1", b"", b"", &m[..ml]).unwrap_or(Fields::BLANK)
+                let (mode, mode_len) = digits(u64::from(mode), 8);
+                Fields::new(BREPRO_DATE, b"", b"", &mode[..mode_len]).unwrap_or(Fields::BLANK)
             }
-            Style::LlvmLib => Fields::new(b"0", b"0", b"0", b"644").unwrap_or(Fields::BLANK),
+            Style::LlvmLib => Fields::new(b"0", b"0", b"0", LLVM_LIB_MODE).unwrap_or(Fields::BLANK),
         }
     }
 
@@ -135,7 +158,7 @@ impl Style {
     /// `/EXPORT`), and of the import descriptor objects beside it.
     pub fn import_fields(self) -> Fields {
         match self {
-            Style::LlvmLib => Fields::new(b"0", b"0", b"0", b"644").unwrap_or(Fields::BLANK),
+            Style::LlvmLib => Fields::new(b"0", b"0", b"0", LLVM_LIB_MODE).unwrap_or(Fields::BLANK),
             _ => self.table_fields(),
         }
     }
@@ -345,20 +368,28 @@ fn sort_here(v: &mut Vec<u32>, cmp: &(dyn Fn(&u32, &u32) -> core::cmp::Ordering 
     v.sort_unstable_by(cmp);
 }
 
+/// [`name_hash`]'s starting state (before the name's length is mixed in):
+/// 2^64 divided by the golden ratio.
+const NAME_HASH_START: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// What [`name_hash`] multiplies each word of a name by: an odd constant
+/// of well-mixed bits.
+const NAME_HASH_MULTIPLIER: u128 = 0xD6E8_FEB8_6659_FD93;
+
 /// A hash of a symbol's name, for [`one_of_each`]'s table: eight bytes at a
 /// time, multiplied and folded.
 #[allow(clippy::cast_possible_truncation)] // the fold keeps each half
 fn name_hash(name: &[u8]) -> u64 {
-    let mut h: u64 = 0x9E37_79B9_7F4A_7C15 ^ name.len() as u64;
+    let mut hash: u64 = NAME_HASH_START ^ name.len() as u64;
     let (words, rest) = name.as_chunks::<8>();
-    for w in words {
-        let p = u128::from(h ^ u64::from_le_bytes(*w)) * 0xD6E8_FEB8_6659_FD93;
-        h = (p as u64) ^ ((p >> 64) as u64);
+    for word in words {
+        let product = u128::from(hash ^ u64::from_le_bytes(*word)) * NAME_HASH_MULTIPLIER;
+        hash = (product as u64) ^ ((product >> 64) as u64);
     }
     let mut last = [0u8; 8];
     last[..rest.len()].copy_from_slice(rest);
-    let p = u128::from(h ^ u64::from_le_bytes(last)) * 0xD6E8_FEB8_6659_FD93;
-    (p as u64) ^ ((p >> 64) as u64)
+    let product = u128::from(hash ^ u64::from_le_bytes(last)) * NAME_HASH_MULTIPLIER;
+    (product as u64) ^ ((product >> 64) as u64)
 }
 
 /// `symbols` (each with its member) with each name once: the first's, or
@@ -375,17 +406,17 @@ fn one_of_each<'a>(symbols: Vec<(MemberSymbol<'a>, u32)>, tool: Tool) -> Vec<Ind
     for (i, (s, _)) in symbols.iter().enumerate() {
         let mut at = name_hash(&s.name) as usize & mask;
         loop {
-            let w = slots[at];
-            if w == u32::MAX {
+            let winner = slots[at];
+            if winner == u32::MAX {
                 // (Positions fit: a symbol table's count is 32-bit.)
                 slots[at] = i as u32;
                 keep[i] = true;
                 break;
             }
-            let w = w as usize;
-            if symbols[w].0.name == s.name {
-                if symbols[w].0.definer.yields_to(s.definer, tool) {
-                    keep[w] = false;
+            let winner = winner as usize;
+            if symbols[winner].0.name == s.name {
+                if symbols[winner].0.definer.yields_to(s.definer, tool) {
+                    keep[winner] = false;
                     keep[i] = true;
                     slots[at] = i as u32;
                 }
@@ -561,17 +592,20 @@ fn padded(len: usize, inside: bool) -> usize {
     if inside { len + (len & 1) } else { len }
 }
 
+/// A member header: `name` (as stored, cut to its field), `fields`, and
+/// `size` (cut to its field's ten digits).
 fn header(name: &[u8], fields: &Fields, size: u64) -> [u8; HEADER_LEN] {
     let mut h = [b' '; HEADER_LEN];
-    h[..name.len().min(16)].copy_from_slice(&name[..name.len().min(16)]);
-    h[16..28].copy_from_slice(&fields.date);
-    h[28..34].copy_from_slice(&fields.uid);
-    h[34..40].copy_from_slice(&fields.gid);
-    h[40..48].copy_from_slice(&fields.mode);
-    let (s, sl) = number(size, 10);
-    h[48..48 + sl.min(10)].copy_from_slice(&s[..sl.min(10)]);
-    h[58] = b'`';
-    h[59] = b'\n';
+    let name = &name[..name.len().min(header::len(header::NAME))];
+    h[header::NAME.start..][..name.len()].copy_from_slice(name);
+    h[header::DATE].copy_from_slice(&fields.date);
+    h[header::UID].copy_from_slice(&fields.uid);
+    h[header::GID].copy_from_slice(&fields.gid);
+    h[header::MODE].copy_from_slice(&fields.mode);
+    let (size, len) = digits(size, 10);
+    let len = len.min(header::len(header::SIZE));
+    h[header::SIZE.start..][..len].copy_from_slice(&size[..len]);
+    h[header::TERMINATOR].copy_from_slice(header::TERMINATOR_TEXT);
     h
 }
 
@@ -706,7 +740,7 @@ impl<'a> Layout<'a> {
         let mut seen: BTreeMap<&[u8], u32> = BTreeMap::new();
         let mut fields = Vec::with_capacity(members.len());
         for (i, m) in members.iter().enumerate() {
-            if m.size > 9_999_999_999 {
+            if m.size > header::MAX_SIZE {
                 return Err(WriteError::MemberTooLarge { member: i });
             }
             // (An empty name would be `/`, the linker members'.)
@@ -732,9 +766,9 @@ impl<'a> Layout<'a> {
             fields.push(NameField::Long(at));
         }
 
-        let n = index.symbols.len();
-        let first_len = 4 + 4 * n + names;
-        let second_len = 4 + 4 * list.len() + 4 + 2 * n + names;
+        let symbol_count = index.symbols.len();
+        let first_len = 4 + 4 * symbol_count + names;
+        let second_len = 4 + 4 * list.len() + 4 + 2 * symbol_count + names;
         let table = |len: usize| HEADER_LEN + padded(len, inside) + (padded(len, inside) & 1);
         let mut head_len = MAGIC.len() + table(first_len) + table(second_len);
         if !long_names.is_empty() {
@@ -777,8 +811,8 @@ impl<'a> Layout<'a> {
             Padding::After(conventions.padding)
         };
         // The first linker member.
-        push_table_with(&mut head, b"/", &fields, first_len, pad, |body| {
-            body.extend_from_slice(&u32_len(n).to_be_bytes());
+        push_table_with(&mut head, SYMBOL_TABLE, &fields, first_len, pad, |body| {
+            body.extend_from_slice(&u32_len(symbol_count).to_be_bytes());
             for s in &index.symbols {
                 body.extend_from_slice(&offset(s.member).to_be_bytes());
             }
@@ -789,12 +823,12 @@ impl<'a> Layout<'a> {
         });
         // The second, sorted.
         let order = sorted_order(index.symbols.iter().map(|s| &*s.name), sort);
-        push_table_with(&mut head, b"/", &fields, second_len, pad, |body| {
+        push_table_with(&mut head, SYMBOL_TABLE, &fields, second_len, pad, |body| {
             body.extend_from_slice(&u32_len(list.len()).to_le_bytes());
             for m in &list {
                 body.extend_from_slice(&m.map_or(0, offset).to_le_bytes());
             }
-            body.extend_from_slice(&u32_len(n).to_le_bytes());
+            body.extend_from_slice(&u32_len(symbol_count).to_le_bytes());
             for &i in &order {
                 let number = numbers[index.symbols[i as usize].member as usize];
                 body.extend_from_slice(&number.to_le_bytes());
@@ -809,7 +843,7 @@ impl<'a> Layout<'a> {
             let pad = if inside { Padding::Inside(b'\n') } else { pad };
             push_table(
                 &mut head,
-                b"//",
+                LONG_NAMES,
                 &conventions.long_names_fields,
                 &long_names,
                 pad,
@@ -817,7 +851,7 @@ impl<'a> Layout<'a> {
         }
         if let (Some(ec), Some(ec_len)) = (&index.ec_symbols, ec_len) {
             let order = sorted_order(ec.iter().map(|s| &*s.name), sort);
-            push_table_with(&mut head, b"/<ECSYMBOLS>/", &fields, ec_len, pad, |body| {
+            push_table_with(&mut head, EC_SYMBOLS, &fields, ec_len, pad, |body| {
                 body.extend_from_slice(&u32_len(ec.len()).to_le_bytes());
                 for &i in &order {
                     let number = numbers[ec[i as usize].member as usize];
@@ -874,16 +908,16 @@ impl<'a> Layout<'a> {
         let (m, f, _) = &self.members[i];
         match f {
             NameField::Short => {
-                let mut name = [b' '; 16];
+                let mut name = [b' '; header::len(header::NAME)];
                 name[..m.name.len()].copy_from_slice(m.name);
                 name[m.name.len()] = b'/';
                 header(&name, &m.fields, m.size)
             }
             NameField::Long(at) => {
-                let (d, dl) = number(u64::from(*at), 10);
-                let mut name = [b' '; 16];
+                let (offset, offset_len) = digits(u64::from(*at), 10);
+                let mut name = [b' '; header::len(header::NAME)];
                 name[0] = b'/';
-                name[1..=dl].copy_from_slice(&d[..dl]);
+                name[1..=offset_len].copy_from_slice(&offset[..offset_len]);
                 header(&name, &m.fields, m.size)
             }
         }
@@ -1021,13 +1055,13 @@ impl core::error::Error for ReadError {}
 
 /// The size of the first linker member's contents, without padding.
 fn first_member_len(data: &[u8]) -> Option<usize> {
-    let n = usize::try_from(u32::from_be_bytes(data.get(..4)?.try_into().ok()?)).ok()?;
-    names_end(data, 4usize.checked_add(n.checked_mul(4)?)?, n)
+    let count = usize::try_from(u32::from_be_bytes(data.get(..4)?.try_into().ok()?)).ok()?;
+    names_end(data, 4usize.checked_add(count.checked_mul(4)?)?, count)
 }
 
-/// The position after `n` NUL-terminated names from `at`.
-fn names_end(data: &[u8], mut at: usize, n: usize) -> Option<usize> {
-    for _ in 0..n {
+/// The position after `count` NUL-terminated names from `at`.
+fn names_end(data: &[u8], mut at: usize, count: usize) -> Option<usize> {
+    for _ in 0..count {
         at += turbonop_core::find_nul(data.get(at..)?)? + 1;
     }
     Some(at)
@@ -1035,19 +1069,22 @@ fn names_end(data: &[u8], mut at: usize, n: usize) -> Option<usize> {
 
 /// The size of the second linker member's contents, without padding.
 fn second_member_len(data: &[u8]) -> Option<usize> {
-    let le = |at: usize| -> Option<usize> {
-        usize::try_from(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?)).ok()
-    };
-    let m = le(0)?;
-    let at = 4usize.checked_add(m.checked_mul(4)?)?;
-    let n = le(at)?;
-    names_end(data, at.checked_add(4)?.checked_add(n.checked_mul(2)?)?, n)
+    let u32_at =
+        |at: usize| -> Option<usize> { usize::try_from(turbonop_core::u32_le_at(data, at)?).ok() };
+    let member_count = u32_at(0)?;
+    let at = 4usize.checked_add(member_count.checked_mul(4)?)?;
+    let count = u32_at(at)?;
+    names_end(
+        data,
+        at.checked_add(4)?.checked_add(count.checked_mul(2)?)?,
+        count,
+    )
 }
 
 /// The size of `/<ECSYMBOLS>/`'s contents, without padding.
 fn ec_member_len(data: &[u8]) -> Option<usize> {
-    let n = usize::try_from(u32::from_le_bytes(data.get(..4)?.try_into().ok()?)).ok()?;
-    names_end(data, 4usize.checked_add(n.checked_mul(2)?)?, n)
+    let count = usize::try_from(u32::from_le_bytes(data.get(..4)?.try_into().ok()?)).ok()?;
+    names_end(data, 4usize.checked_add(count.checked_mul(2)?)?, count)
 }
 
 impl<'a> Contents<'a> {
@@ -1067,7 +1104,7 @@ impl<'a> Contents<'a> {
                 offset: m.header_offset,
             });
         }
-        let linker: Vec<&Member<'a>> = tables.iter().filter(|m| &*m.name == b"/").collect();
+        let linker: Vec<&Member<'a>> = tables.iter().filter(|m| &*m.name == SYMBOL_TABLE).collect();
         let [first, _second] = linker[..] else {
             return Err(ReadError::NotMicrosoft);
         };
@@ -1075,7 +1112,7 @@ impl<'a> Contents<'a> {
         // The conventions, from the tables themselves.
         let table_fields = Fields::of(first).ok_or(ReadError::BadTable("a linker member"))?;
         let style = match (first.date, first.uid) {
-            (b"-1", b"") => Some(Style::LibExeBrepro),
+            (BREPRO_DATE, b"") => Some(Style::LibExeBrepro),
             (b"0", b"0") => Some(Style::LlvmLib),
             (date, b"") if !date.is_empty() && date.iter().all(u8::is_ascii_digit) => {
                 core::str::from_utf8(date)

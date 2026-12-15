@@ -42,6 +42,30 @@ pub mod dll_characteristics {
     pub const TERMINAL_SERVER_AWARE: u16 = 0x8000;
 }
 
+/// `IMAGE_DLLCHARACTERISTICS_EX_*` flags: the extended DLL characteristics,
+/// in the debug directory's `IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS` entry.
+pub mod ex_dll_characteristics {
+    /// Compatible with CET shadow stacks (`/CETCOMPAT`).
+    pub const CET_COMPAT: u32 = 0x01;
+    /// CET's strict mode (`/CETCOMPATSTRICT`).
+    pub const CET_COMPAT_STRICT_MODE: u32 = 0x02;
+    /// `SetThreadContext`'s instruction pointer validated in CET's relaxed
+    /// mode (`/CETIPVALIDATIONRELAXED`).
+    pub const CET_SET_CONTEXT_IP_VALIDATION_RELAXED_MODE: u32 = 0x04;
+    /// CET's dynamic APIs allowed in the process only
+    /// (`/CETDYNAMICAPISINPROC`).
+    pub const CET_DYNAMIC_APIS_ALLOW_IN_PROC: u32 = 0x08;
+    /// Reserved for CET.
+    pub const CET_RESERVED_1: u32 = 0x10;
+    /// Reserved for CET.
+    pub const CET_RESERVED_2: u32 = 0x20;
+    /// Compatible with forward control-flow integrity: Intel's indirect
+    /// branch tracking, ARM64's branch target identification.
+    pub const FORWARD_CFI_COMPAT: u32 = 0x40;
+    /// Compatible with hot patching (`/HOTPATCHCOMPATIBLE`).
+    pub const HOTPATCH_COMPATIBLE: u32 = 0x80;
+}
+
 /// Indexes into the data directory array.
 pub mod directory {
     pub const EXPORT: usize = 0;

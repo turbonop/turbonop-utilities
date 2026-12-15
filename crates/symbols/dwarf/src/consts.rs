@@ -2,6 +2,14 @@
 //! versions' that it dropped), and the GNU, LLVM, and Apple extensions in
 //! use.
 
+// Initial lengths: a 32-bit length below the reserved values, or the
+// escape to a 64-bit one.
+/// The first reserved initial length; none from here on is a 32-bit
+/// length.
+pub const DW_LENGTH_LO_RESERVED: u32 = 0xFFFF_FFF0;
+/// The initial length that says a 64-bit length follows (64-bit DWARF).
+pub const DW_LENGTH_DWARF64: u32 = 0xFFFF_FFFF;
+
 // Unit types (DWARF 5).
 pub const DW_UT_COMPILE: u8 = 0x01;
 pub const DW_UT_TYPE: u8 = 0x02;
@@ -217,6 +225,7 @@ pub const DW_AT_MIPS_LINKAGE_NAME: u16 = 0x2007;
 pub const DW_AT_GNU_VECTOR: u16 = 0x2107;
 pub const DW_AT_GNU_TEMPLATE_NAME: u16 = 0x2110;
 pub const DW_AT_GNU_CALL_SITE_VALUE: u16 = 0x2111;
+pub const DW_AT_GNU_CALL_SITE_DATA_VALUE: u16 = 0x2112;
 pub const DW_AT_GNU_CALL_SITE_TARGET: u16 = 0x2113;
 pub const DW_AT_GNU_TAIL_CALL: u16 = 0x2115;
 pub const DW_AT_GNU_ALL_TAIL_CALL_SITES: u16 = 0x2116;
@@ -247,6 +256,8 @@ pub const DW_AT_LLVM_PTRAUTH_EXTRA_DISCRIMINATOR: u16 = 0x3E06;
 pub const DW_AT_LLVM_PTRAUTH_ISA_POINTER: u16 = 0x3E08;
 pub const DW_AT_LLVM_PTRAUTH_AUTHENTICATES_NULL_VALUES: u16 = 0x3E09;
 pub const DW_AT_LLVM_PTRAUTH_AUTHENTICATION_MODE: u16 = 0x3E0A;
+/// The type a heap allocation site allocates (`DW_AT_LLVM_alloc_type`).
+pub const DW_AT_LLVM_ALLOC_TYPE: u16 = 0x3E0E;
 
 // Forms.
 pub const DW_FORM_ADDR: u16 = 0x01;
@@ -296,6 +307,35 @@ pub const DW_FORM_GNU_ADDR_INDEX: u16 = 0x1F01;
 pub const DW_FORM_GNU_STR_INDEX: u16 = 0x1F02;
 pub const DW_FORM_GNU_REF_ALT: u16 = 0x1F20;
 pub const DW_FORM_GNU_STRP_ALT: u16 = 0x1F21;
+
+// Line number programs' standard opcodes. Opcode 0 introduces an
+// extended one.
+pub const DW_LNS_EXTENDED_OP: u8 = 0x00;
+pub const DW_LNS_COPY: u8 = 0x01;
+pub const DW_LNS_ADVANCE_PC: u8 = 0x02;
+pub const DW_LNS_ADVANCE_LINE: u8 = 0x03;
+pub const DW_LNS_SET_FILE: u8 = 0x04;
+pub const DW_LNS_SET_COLUMN: u8 = 0x05;
+pub const DW_LNS_NEGATE_STMT: u8 = 0x06;
+pub const DW_LNS_SET_BASIC_BLOCK: u8 = 0x07;
+pub const DW_LNS_CONST_ADD_PC: u8 = 0x08;
+pub const DW_LNS_FIXED_ADVANCE_PC: u8 = 0x09;
+pub const DW_LNS_SET_PROLOGUE_END: u8 = 0x0A;
+pub const DW_LNS_SET_EPILOGUE_BEGIN: u8 = 0x0B;
+pub const DW_LNS_SET_ISA: u8 = 0x0C;
+
+// Line number programs' extended opcodes.
+pub const DW_LNE_END_SEQUENCE: u8 = 0x01;
+pub const DW_LNE_SET_ADDRESS: u8 = 0x02;
+pub const DW_LNE_DEFINE_FILE: u8 = 0x03;
+pub const DW_LNE_SET_DISCRIMINATOR: u8 = 0x04;
+
+// Line table header entry formats' content types (DWARF 5).
+pub const DW_LNCT_PATH: u64 = 0x1;
+pub const DW_LNCT_DIRECTORY_INDEX: u64 = 0x2;
+pub const DW_LNCT_TIMESTAMP: u64 = 0x3;
+pub const DW_LNCT_SIZE: u64 = 0x4;
+pub const DW_LNCT_MD5: u64 = 0x5;
 
 // Range list entries (DWARF 5).
 pub const DW_RLE_END_OF_LIST: u8 = 0;
@@ -507,6 +547,15 @@ pub const DW_LANG_ASSEMBLY: u16 = 0x31;
 pub const DW_LANG_C_SHARP: u16 = 0x32;
 pub const DW_LANG_MOJO: u16 = 0x33;
 pub const DW_LANG_MIPS_ASSEMBLER: u16 = 0x8001;
+
+// Apple accelerator tables (`__apple_names`, `__apple_types`, and the
+// rest: `.debug_names`'s precursor).
+/// An Apple accelerator table's magic: `HASH`.
+pub const APPLE_HASH_MAGIC: u32 = 0x4841_5348;
+/// The header's size before its header data.
+pub const APPLE_HEADER_SIZE: usize = 20;
+/// The atom that is a DIE's offset.
+pub const DW_ATOM_DIE_OFFSET: u16 = 1;
 
 // Name index attributes (`.debug_names`).
 pub const DW_IDX_COMPILE_UNIT: u16 = 1;

@@ -406,7 +406,7 @@ Made by the user on 2026-12-13:
 
 | Phase | State |
 |---|---|
-| 0. Safety net | both gates run. Left: the `/Zi`, Rust, and unpatchable-relink workloads; lld's tests and the fuzzer in the coverage report; the map of the hot code |
+| 0. Safety net | both gates run. Left: the `/Zi` workload; lld's tests and the fuzzer in the coverage report; the map of the hot code |
 | 1. Audit | done 2026-12-13; its findings await review |
 | 2. Tests and cleanup | |
 | 3. Architecture | |

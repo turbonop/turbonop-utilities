@@ -2,6 +2,7 @@
 //! types renumbered, on its own core.
 
 use crate::diagnostic::{Code, Diagnostic};
+use crate::index::{FileId, List, Place, SectionId};
 use crate::object::{Object, Selection, scn};
 use crate::paths::module_key;
 use crate::resolve::{FileKind, Resolved};
@@ -11,17 +12,16 @@ use crate::write::{Patch, PatchList};
 use std::borrow::Cow;
 use turbonop_codeview::lines::subsection;
 use turbonop_codeview::symbols::kind as symbol_kind;
-use turbonop_codeview::types::TypeIndex;
 use turbonop_pdb_write::StringTable;
-use turbonop_pdb_write::dbi::{Contrib, ModuleInfo};
-use turbonop_pdb_write::merge::IndexMap;
+use turbonop_pdb_write::dbi::{Contrib, ModuleId, ModuleInfo};
+use turbonop_pdb_write::merge::{IndexMap, MergedIndex, SourceIndex};
 use turbonop_pdb_write::module::ModuleStream;
 
 /// Whether an object's section is debug information that stays: a
 /// `.debug$S` not a COMDAT's, or one whose COMDAT is in the image.
-pub fn kept_debug(object: &Object, placed: &dyn Fn(usize) -> bool, s: usize) -> bool {
+pub fn kept_debug(object: &Object, placed: &dyn Fn(SectionId) -> bool, s: SectionId) -> bool {
     match object.sections[s].comdat {
-        Some(Selection::Associative(parent)) => placed(parent as usize),
+        Some(Selection::Associative(parent)) => placed(parent),
         Some(_) => false,
         None => true,
     }
@@ -34,7 +34,7 @@ pub fn damaged_debug_info(name: &str) -> Diagnostic {
 }
 
 /// Section `s` of an object: its bytes, its patches added to a list.
-type Relocated<'a> = dyn Fn(usize, &mut Vec<Patch>) -> Cow<'static, [u8]> + 'a;
+type Relocated<'a> = dyn Fn(SectionId, &mut Vec<Patch>) -> Cow<'static, [u8]> + 'a;
 
 /// An object's debug information (its sections `of`): its `.debug$S` sections the link keeps
 /// (`placed`: whether a section is in the image), each relocated
@@ -46,10 +46,10 @@ type Relocated<'a> = dyn Fn(usize, &mut Vec<Patch>) -> Cow<'static, [u8]> + 'a;
 /// for every object at once: chrome.dll's are 0.7 GB.)
 pub fn object_debug(
     object: &Object,
-    of: impl Iterator<Item = usize>,
-    placed: &dyn Fn(usize) -> bool,
+    of: impl Iterator<Item = SectionId>,
+    placed: &dyn Fn(SectionId) -> bool,
     relocated: &Relocated<'_>,
-    later: Option<u32>,
+    later: Option<FileId>,
 ) -> ObjectDebug {
     let mut subs = Vec::new();
     let mut sections = Vec::new();
@@ -82,7 +82,7 @@ pub fn object_debug(
             if whole.cut_off {
                 cut_off.push(at);
             }
-            let origin = later.map(|f| (f, crate::n32(s)));
+            let origin = later.map(|f| (f, s));
             sections.push((data, first..crate::n32(patches.len()), origin));
         }
     }
@@ -95,12 +95,9 @@ pub fn object_debug(
     }
 }
 
-/// The module number of what is in none.
-pub const NO_MODULE: u16 = u16::MAX;
-
 /// The most modules a PDB can have: each is known by a 16-bit number, and
 /// its stream by another, beside the PDB's other streams (under 32).
-pub const MOST_MODULES: usize = NO_MODULE as usize - 32;
+pub const MOST_MODULES: usize = ModuleId::NONE.place() - 32;
 
 /// LNK1318, if `count` modules are more than a PDB can have.
 pub fn too_many_modules(count: usize) -> Option<Diagnostic> {
@@ -285,10 +282,10 @@ fn string_at(strings: &[u8], at: u32) -> &[u8] {
 
 /// A module's first contribution, as its entry among the modules gives it:
 /// of `contribs`, the first of its code's, if it has any.
-pub fn first_contribution(contribs: &[Contrib], module: usize) -> Contrib {
+pub fn first_contribution(contribs: &[Contrib], module: ModuleId) -> Contrib {
     contribs
         .iter()
-        .find(|c| usize::from(c.module) == module && c.characteristics & scn::CNT_CODE != 0)
+        .find(|c| c.module == module && c.characteristics & scn::CNT_CODE != 0)
         .copied()
         .unwrap_or(Contrib::NONE)
 }
@@ -365,8 +362,8 @@ pub fn finish_module(
 pub fn module_built(
     d: &Patched<'_>,
     map: &IndexMap,
-    func_type: &(dyn Fn(u32) -> u32 + Sync),
-    m: u16,
+    func_type: &(dyn Fn(MergedIndex) -> MergedIndex + Sync),
+    m: ModuleId,
     typedef_kept: &dyn Fn(&[u8]) -> bool,
 ) -> Built {
     // (Built in buffers of its own, their room made once from its
@@ -381,14 +378,14 @@ fn module_built_in(
     mut stream: ModuleStream,
     d: &Patched<'_>,
     map: &IndexMap,
-    func_type: &(dyn Fn(u32) -> u32 + Sync),
-    m: u16,
+    func_type: &(dyn Fn(MergedIndex) -> MergedIndex + Sync),
+    m: ModuleId,
     typedef_kept: &dyn Fn(&[u8]) -> bool,
 ) -> Built {
     let mut strings = Vec::new();
     let mut checksums = Vec::new();
     let mut frames = Vec::new();
-    let remap = |ti: u32, id: bool| map.map(ti, id);
+    let remap = |ti: SourceIndex, id: bool| map.map(ti, id);
     // (The stream's room made once: the records grow only by their padding,
     // and leave for the globals (on chrome.dll, 2.5 of 3.8 GB stay; the
     // globals kept, 0.7 GB, are under a quarter in most modules); the
@@ -475,6 +472,7 @@ fn module_built_in(
                         let mut at = 4usize;
                         while at + 12 <= v.len() {
                             let ti = u32::from_le_bytes(v[at..at + 4].try_into().expect("4"));
+                            let ti = SourceIndex::new(ti);
                             v[at..at + 4].copy_from_slice(&map.map(ti, true).to_le_bytes());
                             at += 12;
                             if extra && at + 4 <= v.len() {
@@ -530,7 +528,11 @@ pub struct ObjectDebug {
     /// The sections: each its bytes, its patches' run of `patches`, and
     /// (if its patches are made later) its object and its index there.
     #[allow(clippy::type_complexity)]
-    pub sections: Vec<(Cow<'static, [u8]>, std::ops::Range<u32>, Option<(u32, u32)>)>,
+    pub sections: Vec<(
+        Cow<'static, [u8]>,
+        std::ops::Range<u32>,
+        Option<(FileId, SectionId)>,
+    )>,
     /// The patches that relocate the sections, one run for each.
     pub patches: Vec<Patch>,
     /// Each subsection: its kind, its section, where it is in that.
@@ -583,7 +585,7 @@ impl ObjectDebug {
     /// chrome.dll's allocations).
     pub fn patched<'a>(
         &'a self,
-        patches_into: &dyn Fn(u32, u32, &mut Vec<Patch>),
+        patches_into: &dyn Fn(FileId, SectionId, &mut Vec<Patch>),
         list: &'a mut Vec<Patch>,
         runs: &'a mut Vec<std::ops::Range<u32>>,
     ) -> Patched<'a> {
@@ -625,8 +627,8 @@ impl ObjectDebug {
 }
 
 /// Each input section's data CRC, as link.exe gives its section
-/// contribution (`inputs`: (file, section), the file `u32::MAX` for what the
-/// linker makes, whose CRC is 0), on every core.
+/// contribution (`inputs`: (file, section), none for what the linker
+/// makes, whose CRC is 0), on every core.
 ///
 /// Without `/OPT:ICF`, the checksum its object gives it ([`data_crc`]).
 /// With it, what ICF hashed instead: the object's own checksum of the
@@ -635,11 +637,11 @@ impl ObjectDebug {
 /// (but a function's associated data other than its unwind data: LLVM's
 /// exception tables), the first 4 bytes of the contents' SHA-256, and 0 for
 /// the rest (link.exe hashes nothing else).
-pub fn data_crcs(r: &Resolved, inputs: &[(u32, u32)]) -> Vec<u32> {
+pub fn data_crcs(r: &Resolved, inputs: &[Option<(FileId, SectionId)>]) -> Vec<u32> {
     let icf = r.config.icf();
     // (Each object's `.chks64` section, if it has one: found once.)
-    let checksums: Vec<Option<&[u8]>> = if icf {
-        turbonop_par::map_range(r.files.len(), 64, |f| match &r.files[f].kind {
+    let checksums: List<FileId, Option<&[u8]>> = if icf {
+        r.files.map_places(64, |f| match &r.files[f].kind {
             FileKind::Object { object, .. } => object
                 .sections
                 .iter()
@@ -648,20 +650,21 @@ pub fn data_crcs(r: &Resolved, inputs: &[(u32, u32)]) -> Vec<u32> {
             FileKind::Import { .. } => None,
         })
     } else {
-        Vec::new()
+        List::default()
     };
-    turbonop_par::map_balanced(inputs, 256, |&(f, s)| {
-        let Some(FileKind::Object { object, .. }) = r.files.get(f as usize).map(|x| &x.kind) else {
+    turbonop_par::map_balanced(inputs, 256, |&input| {
+        let Some((f, s)) = input else { return 0 };
+        let FileKind::Object { object, .. } = &r.files[f].kind else {
             return 0;
         };
-        let Some(sec) = object.sections.get(s as usize) else {
+        let Some(sec) = object.sections.get(s) else {
             return 0;
         };
         if !icf {
             return data_crc(sec);
         }
-        if let Some(Some(c)) = checksums.get(f as usize) {
-            let at = 8 * s as usize;
+        if let Some(Some(c)) = checksums.get(f) {
+            let at = 8 * s.index();
             return c
                 .get(at..at + 4)
                 .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
@@ -671,7 +674,7 @@ pub fn data_crcs(r: &Resolved, inputs: &[(u32, u32)]) -> Vec<u32> {
         let associated_data = matches!(sec.comdat, Some(Selection::Associative(_)))
             && sec.characteristics & scn::MEM_EXECUTE == 0
             && !sec.name(object).starts_with(b".xdata");
-        if !associated_data && crate::icf::is_candidate(r, f as usize, s as usize) {
+        if !associated_data && crate::icf::is_candidate(r, f, s) {
             use sha2::Digest;
             let h = sha2::Sha256::digest(sec.data(object));
             return u32::from_le_bytes([h[0], h[1], h[2], h[3]]);
@@ -709,7 +712,7 @@ pub fn index_refs(
     data: &[u8],
     map: &IndexMap,
     refs: &mut Vec<turbonop_codeview::type_refs::Ref>,
-    found: &mut dyn FnMut(u32, bool),
+    found: &mut dyn FnMut(MergedIndex, bool),
 ) {
     match kind {
         subsection::DEBUG_S_SYMBOLS => {
@@ -729,8 +732,8 @@ pub fn index_refs(
                     let Some(b) = body.get(o..o + 4) else {
                         continue;
                     };
-                    let ti = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                    if ti < TypeIndex::FIRST_NON_SIMPLE {
+                    let ti = SourceIndex::new(u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+                    if ti.record().is_none() {
                         continue;
                     }
                     found(map.map(ti, r.id), r.id);
@@ -743,7 +746,8 @@ pub fn index_refs(
             let mut at = 4usize;
             while at + 12 <= data.len() {
                 let ti = u32::from_le_bytes(data[at..at + 4].try_into().expect("4"));
-                if ti >= TypeIndex::FIRST_NON_SIMPLE {
+                let ti = SourceIndex::new(ti);
+                if ti.record().is_some() {
                     found(map.map(ti, true), true);
                 }
                 at += 12;
@@ -765,20 +769,19 @@ pub fn index_refs(
 /// (`last`; which of its modules is whose isn't known); and none of x86's, whose frame data goes
 /// to the DBI's new FPO stream, made each link from the relocated debug
 /// sections.
-pub fn copyable(r: &Resolved, unchanged: &[bool], last: &[u8]) -> Vec<bool> {
-    if !unchanged.contains(&true) || has_x86(r) {
-        return Vec::new();
+pub fn copyable(r: &Resolved, unchanged: &List<FileId, bool>, last: &[u8]) -> List<FileId, bool> {
+    if !unchanged.as_slice().contains(&true) || has_x86(r) {
+        return List::default();
     }
     let last = turbonop_pdb::Pdb::parse(last).ok();
     let Some(dbi) = last.as_ref().and_then(|p| p.dbi().ok()) else {
-        return Vec::new();
+        return List::default();
     };
     let mut theirs: turbonop_hash::Map<_, u32> = turbonop_hash::Map::default();
     for m in dbi.modules() {
         *theirs.entry((m.name, m.object_name)).or_default() += 1;
     }
-    let files: Vec<usize> = (0..r.files.len()).collect();
-    let keys = turbonop_par::map_balanced(&files, 64, |&f| match r.files[f].kind {
+    let keys = r.files.map_places(64, |f| match r.files[f].kind {
         FileKind::Object { .. } => Some(module_key(&r.files[f].name)),
         FileKind::Import { .. } => None,
     });
@@ -786,11 +789,11 @@ pub fn copyable(r: &Resolved, unchanged: &[bool], last: &[u8]) -> Vec<bool> {
     for key in keys.iter().flatten() {
         *named.entry(key).or_default() += 1;
     }
-    files
-        .iter()
-        .map(|&f| {
+    r.files
+        .enumerate()
+        .map(|(f, file)| {
             unchanged.get(f) == Some(&true)
-                && r.files[f].idata.is_none()
+                && file.idata.is_none()
                 && keys[f].as_ref().is_some_and(|k| {
                     named.get(k) == Some(&1) && theirs.get(&(&*k.0, &*k.1)) == Some(&1)
                 })
@@ -856,8 +859,8 @@ impl ModuleKeys {
 }
 
 /// `globals` (a module's, whole records) with each reference's module
-/// (S_PROCREF, S_DATAREF, S_LPROCREF: 1-based) set to `m + 1`.
-pub fn set_module(globals: &mut [u8], m: u16) {
+/// (S_PROCREF, S_DATAREF, S_LPROCREF) set to `m`.
+pub fn set_module(globals: &mut [u8], m: ModuleId) {
     let mut at = 0usize;
     while at + 4 <= globals.len() {
         let len = usize::from(u16::from_le_bytes([globals[at], globals[at + 1]]));
@@ -869,7 +872,7 @@ pub fn set_module(globals: &mut [u8], m: u16) {
         if matches!(kind, symbol_kind::S_PROCREF..=symbol_kind::S_LPROCREF)
             && at + 14 <= globals.len()
         {
-            globals[at + 12..at + 14].copy_from_slice(&(m + 1).to_le_bytes());
+            globals[at + 12..at + 14].copy_from_slice(&m.number().to_le_bytes());
         }
         at += 2 + len;
     }

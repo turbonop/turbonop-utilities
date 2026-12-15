@@ -3,6 +3,7 @@
 
 use super::contributions::{Contributed, section_and_offset};
 use super::{LastPdb, Making};
+use crate::address::Rva;
 use crate::link_exe;
 use crate::object::Object;
 use crate::patch::Declined;
@@ -12,16 +13,16 @@ use crate::pdb::linker_modules::{
     IMPORT_NAME_CHARACTERISTICS, THUNK_CHARACTERISTICS, aligned, import_symbols, thunk_symbols,
 };
 use crate::pdb::modules::{
-    MOST_MODULES, NO_MODULE, ObjectDebug, data_crc, finish_module, first_contribution,
-    module_built, object_debug,
+    MOST_MODULES, ObjectDebug, data_crc, finish_module, first_contribution, module_built,
+    object_debug,
 };
 use crate::pdb::types::{TypeLookups, Types};
 use crate::resolve::{File, FileKind};
 use std::borrow::Cow;
 use turbonop_hash::Map;
 use turbonop_pdb_write::StringTable;
-use turbonop_pdb_write::dbi::{Contrib, ModuleFiles, ModuleInfo};
-use turbonop_pdb_write::merge::IndexMap;
+use turbonop_pdb_write::dbi::{Contrib, ModuleFiles, ModuleId, ModuleInfo};
+use turbonop_pdb_write::merge::{IndexMap, MergedIndex};
 use turbonop_pdb_write::module::ModuleStream;
 
 /// The size of an x64 import's thunk: `jmp [rip + x]`.
@@ -39,14 +40,14 @@ pub(super) struct FreshModule {
 pub(super) struct FreshModules {
     /// The modules, by their places among the last PDB's, then the added
     /// objects', after those.
-    pub modules: Map<usize, FreshModule>,
+    pub modules: Map<ModuleId, FreshModule>,
     added: usize,
     /// The changed sections' contributions now, by where each was.
-    pub changed: Map<u32, Contributed>,
+    pub changed: Map<Rva, Contributed>,
     /// The added ones'.
     pub new: Vec<Contributed>,
     /// Each added import's module.
-    pub import_modules: Vec<usize>,
+    pub import_modules: Vec<ModuleId>,
     /// `/names`: the last PDB's strings first, at their offsets.
     pub names: StringTable,
     /// Their x86 frames.
@@ -127,14 +128,14 @@ impl FreshModules {
             Some(&i) => i,
             None => self.add_module(last)?,
         };
-        let module = crate::n16(i);
+        let module = i;
         self.contribute(patcher, &file.name, object, module);
         let places = patcher.places(&file.name, object);
         let debug = match map {
             None => ObjectDebug::default(),
             Some(_) => object_debug(
                 object,
-                0..object.sections.len(),
+                object.sections.places(),
                 &|s| places.get(s).is_some_and(Option::is_some),
                 &|s, _| Cow::Owned(patcher.relocated(object, &places, s)),
                 None,
@@ -180,17 +181,17 @@ impl FreshModules {
     }
 
     /// The number of a module for an object that the last PDB has none of.
-    fn add_module(&mut self, last: &LastPdb<'_>) -> Result<usize, Declined> {
+    fn add_module(&mut self, last: &LastPdb<'_>) -> Result<ModuleId, Declined> {
         let i = last.dbi.modules().len() + self.added;
         if i >= MOST_MODULES {
             return Err("more modules than a PDB can have".into());
         }
         self.added += 1;
-        Ok(i)
+        Ok(ModuleId::new(i))
     }
 
     /// Notes the contributions of `object`, `path`'s, to the image.
-    fn contribute(&mut self, patcher: &Patcher<'_>, path: &str, object: &Object, module: u16) {
+    fn contribute(&mut self, patcher: &Patcher<'_>, path: &str, object: &Object, module: ModuleId) {
         let places = patcher.places(path, object);
         let ids = crate::incremental::section_identities(path, object);
         for ((section, place), id) in object.sections.iter().zip(&places).zip(&ids) {
@@ -231,7 +232,7 @@ impl FreshModules {
         modules.dedup();
         let cpu = link_exe::codeview_cpu(turbonop_coff::Machine(last.dbi.machine()));
         for i in modules {
-            let module = crate::n16(i);
+            let module = i;
             let mut stream = symbols_of(last, i);
             let its = imports.iter().zip(&self.import_modules);
             for (import, _) in its.filter(|(_, of)| **of == i) {
@@ -257,7 +258,7 @@ impl FreshModules {
                     });
                 }
             }
-            let was = &last.dbi.modules()[i];
+            let was = &last.dbi.modules()[i.place()];
             let module = FreshModule {
                 info: ModuleInfo {
                     name: was.name.to_vec(),
@@ -275,17 +276,17 @@ impl FreshModules {
 }
 
 /// A stream with the last PDB's module `i`'s symbols, to add to.
-fn symbols_of(last: &LastPdb<'_>, i: usize) -> ModuleStream {
+fn symbols_of(last: &LastPdb<'_>, i: ModuleId) -> ModuleStream {
     /// A module's stream's signature, before its symbols.
     const SIGNATURE: usize = 4;
-    let module = &last.dbi.modules()[i];
+    let module = &last.dbi.modules()[i.place()];
     let old = module.stream();
     let old = old.and_then(|s| last.pdb.msf().stream(s).ok());
     let mut stream = ModuleStream::default();
     if let Some(old) = old {
         let end = (module.header.sym_byte_size.get() as usize).min(old.len());
         let symbols = old.get(SIGNATURE..end).unwrap_or(&[]);
-        stream.add_symbols(symbols, &|ty, _| ty, &|ty| ty, crate::n16(i));
+        stream.add_symbols(symbols, &|ty, _| MergedIndex::same(ty), &|ty| ty, i);
     }
     stream
 }
@@ -299,7 +300,7 @@ pub(super) struct ModuleList {
     pub kept: Vec<Option<u32>>,
     /// The fresh modules' globals, those that have some, and which are whose.
     pub globals: Vec<Vec<u8>>,
-    pub globals_of: Map<usize, usize>,
+    pub globals_of: Map<ModuleId, usize>,
     /// Whether some have other numbers than in the last PDB.
     pub renumbered: bool,
 }
@@ -312,7 +313,7 @@ impl ModuleList {
         last: &LastPdb<'_>,
         fresh: &mut FreshModules,
         contribs: &[Contrib],
-        removed: Option<usize>,
+        removed: Option<ModuleId>,
         files_kept: bool,
     ) -> ModuleList {
         let mut list = ModuleList {
@@ -323,6 +324,7 @@ impl ModuleList {
             renumbered: false,
         };
         for (i, was) in last.dbi.modules().iter().enumerate() {
+            let i = ModuleId::new(i);
             if Some(i) == removed {
                 continue;
             }
@@ -343,7 +345,7 @@ impl ModuleList {
             let files = if files_kept {
                 ModuleFiles::default()
             } else {
-                let files = last.dbi.module_files(i);
+                let files = last.dbi.module_files(i.place());
                 files
                     .map(|files| files.into_iter().collect())
                     .unwrap_or_default()
@@ -365,7 +367,7 @@ impl ModuleList {
             list.modules.push((info, stream.map(|_| Vec::new())));
         }
         let added = last.dbi.modules().len()..;
-        for i in added.take(fresh.added) {
+        for i in added.take(fresh.added).map(ModuleId::new) {
             if let Some(mut module) = fresh.modules.remove(&i) {
                 module.info.first = first_contribution(contribs, i);
                 list.push(i, module);
@@ -375,7 +377,7 @@ impl ModuleList {
     }
 
     /// Adds `module`, the one numbered `i`.
-    fn push(&mut self, i: usize, module: FreshModule) {
+    fn push(&mut self, i: ModuleId, module: FreshModule) {
         if !module.globals.is_empty() {
             self.globals_of.insert(i, self.globals.len());
             self.globals.push(module.globals);
@@ -388,18 +390,18 @@ impl ModuleList {
 
     /// Numbers the modules after `removed` one lower, here and in `contribs`,
     /// which lose its own.
-    pub fn leave_out(&mut self, removed: usize, contribs: &mut Vec<Contrib>) {
+    pub fn leave_out(&mut self, removed: ModuleId, contribs: &mut Vec<Contrib>) {
         self.renumbered = true;
-        contribs.retain(|c| usize::from(c.module) != removed);
+        contribs.retain(|c| c.module != removed);
         let firsts = self.modules.iter_mut().map(|m| &mut m.0.first);
         for contrib in firsts.chain(contribs) {
-            if contrib.module != NO_MODULE && usize::from(contrib.module) > removed {
-                contrib.module -= 1;
+            if contrib.module != ModuleId::NONE && contrib.module > removed {
+                contrib.module = contrib.module.before();
             }
         }
         let globals = std::mem::take(&mut self.globals_of).into_iter();
         self.globals_of = globals
-            .map(|(i, buffer)| (if i > removed { i - 1 } else { i }, buffer))
+            .map(|(i, buffer)| (if i > removed { i.before() } else { i }, buffer))
             .collect();
     }
 }

@@ -61,12 +61,16 @@ driver.sys | all | {program} /DRIVER /SUBSYSTEM:NATIVE
 def.exe | all | {program} exported.obj /DEF:../exports.def
 export.dll | all | {program} exported.obj /DLL /EXPORT:plain /EXPORT:renamed=plain,@4 /EXPORT:forty,DATA /EXPORT:hidden=plain,PRIVATE
 export-numbers.dll | all | {program} exported.obj /DLL /EXPORT:plain,@3,NONAME /EXPORT:elsewhere=host.host_add
+merged.dll | all | {program} exported.obj /DLL /DEF:../merged.def
+underscore.dll | x86 | {program} exported.obj /DLL /EXPORT:_exported_add,@4 /EXPORT:exported_add /EXPORT:exported_level,DATA
 no-entry.dll | all | exported.obj more.obj support.obj library.lib host.lib /DLL /NOENTRY
 resources.dll | all | resources.res /DLL /NOENTRY
 two-resources.dll | x64 | resources.res more.res /DLL /NOENTRY /MACHINE:X64
 debug.dll | all | {program} exported.obj /DLL /DEBUG /PDBALTPATH:%_PDB% /OPT:REF /OPT:ICF /GUARD:CF
 debug-type.exe | all | {program} /DEBUG /PDBALTPATH:%_PDB% /DEBUGTYPE:CV,FIXUP /INCREMENTAL:NO
 delay.exe | all | main.obj late.obj support.obj library.lib host.lib late.lib /ENTRY:entry /SUBSYSTEM:CONSOLE /DELAYLOAD:late.dll
+delay-map.exe | all | main.obj late.obj support.obj library.lib host.lib late.lib /ENTRY:entry /SUBSYSTEM:CONSOLE /DELAYLOAD:late.dll /DEBUG /PDBALTPATH:%_PDB% /INCREMENTAL:NO /MAP
+delay-map-ref.exe | arm64 | main.obj late.obj support.obj library.lib host.lib late.lib /ENTRY:entry /SUBSYSTEM:CONSOLE /DELAYLOAD:late.dll /OPT:REF /MAP
 delay-unload.exe | all | main.obj late.obj support.obj library.lib host.lib late.lib /ENTRY:entry /SUBSYSTEM:CONSOLE /DELAYLOAD:late.dll /DELAY:UNLOAD /DELAY:NOBIND
 not-delayed.exe | all | main.obj late.obj support.obj library.lib host.lib late.lib /ENTRY:entry /SUBSYSTEM:CONSOLE
 no-handlers.exe | x86 | {program} /SAFESEH:NO

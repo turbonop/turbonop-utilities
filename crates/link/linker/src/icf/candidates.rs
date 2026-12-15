@@ -1,5 +1,6 @@
 //! The sections that may fold, and what is associated with each.
 
+use crate::index::{FileId, List, Place, SectionId};
 use crate::object::{Object, Selection, Symbol, SymbolKind, scn};
 use crate::resolve::{FileKind, Resolved};
 
@@ -7,27 +8,27 @@ use crate::resolve::{FileKind, Resolved};
 /// two lists, not a list per parent).
 #[derive(Default)]
 pub(super) struct Children {
-    parents: Vec<u32>,
-    kids: Vec<u32>,
+    parents: Vec<SectionId>,
+    kids: Vec<SectionId>,
 }
 
 impl Children {
     /// Made of (parent, section) pairs.
-    fn of(mut pairs: Vec<(u32, u32)>) -> Self {
+    fn of(mut pairs: Vec<(SectionId, SectionId)>) -> Self {
         pairs.sort_unstable();
         let (parents, kids) = pairs.into_iter().unzip();
         Self { parents, kids }
     }
 
     /// `parent`'s associative sections, in order.
-    pub(super) fn of_parent(&self, parent: u32) -> &[u32] {
+    pub(super) fn of_parent(&self, parent: SectionId) -> &[SectionId] {
         let start = self.parents.partition_point(|&p| p < parent);
         let end = start + self.parents[start..].partition_point(|&p| p == parent);
         &self.kids[start..end]
     }
 
     /// Each parent and its associative sections.
-    fn iter(&self) -> impl Iterator<Item = (u32, &[u32])> {
+    fn iter(&self) -> impl Iterator<Item = (SectionId, &[SectionId])> {
         self.parents
             .chunk_by(|a, b| a == b)
             .scan(0usize, |at, run| {
@@ -42,16 +43,16 @@ impl Children {
 /// associative sections.
 #[derive(Default)]
 pub(super) struct Scan {
-    candidates: Vec<u32>,
+    candidates: Vec<SectionId>,
     pub(super) children: Children,
     /// Under `/DEBUG`, each associative debug section's parent, sorted:
     /// a section's number of them, its run's length.
-    debug: Vec<u32>,
+    debug: Vec<SectionId>,
 }
 
 impl Scan {
     /// How many associative debug sections section `s` has, under `/DEBUG`.
-    pub(super) fn debug_sections(&self, s: u32) -> usize {
+    pub(super) fn debug_sections(&self, s: SectionId) -> usize {
         let start = self.debug.partition_point(|&p| p < s);
         self.debug[start..].partition_point(|&p| p == s)
     }
@@ -65,15 +66,15 @@ pub(super) struct Candidates {
     /// `u32::MAX`.
     pub(super) index: Vec<u32>,
     /// The candidates: (file, section).
-    pub(super) list: Vec<(u32, u32)>,
+    pub(super) list: Vec<(FileId, SectionId)>,
     /// What each file has.
-    pub(super) scans: Vec<Scan>,
+    pub(super) scans: List<FileId, Scan>,
 }
 
 impl Candidates {
     /// The candidates of the sections in the image, which `live` says: file
     /// by file, in parallel.
-    pub(super) fn find(r: &Resolved, live: &[Vec<bool>]) -> Self {
+    pub(super) fn find(r: &Resolved, live: &List<FileId, List<SectionId, bool>>) -> Self {
         let mut base = Vec::with_capacity(r.files.len() + 1);
         let mut total = 0usize;
         for file in &r.files {
@@ -83,16 +84,16 @@ impl Candidates {
             }
         }
         base.push(total);
-        let scans = turbonop_par::map_range(r.files.len(), 64, |f| match &r.files[f].kind {
+        let scans = r.files.map_places(64, |f| match &r.files[f].kind {
             FileKind::Object { object, .. } => scan(r, f, object, &live[f]),
             FileKind::Import { .. } => Scan::default(),
         });
         let mut index = vec![u32::MAX; total];
-        let mut list: Vec<(u32, u32)> = Vec::new();
-        for (f, scan) in scans.iter().enumerate() {
+        let mut list: Vec<(FileId, SectionId)> = Vec::new();
+        for (f, scan) in scans.enumerate() {
             for &s in &scan.candidates {
-                index[base[f] + s as usize] = crate::n32(list.len());
-                list.push((crate::n32(f), s));
+                index[base[f.index()] + s.index()] = crate::n32(list.len());
+                list.push((f, s));
             }
         }
         Self {
@@ -106,17 +107,17 @@ impl Candidates {
 
 /// The candidates of file `f`, `object`, whose sections in the image are
 /// `live`.
-fn scan(r: &Resolved, f: usize, object: &Object, live: &[bool]) -> Scan {
+fn scan(r: &Resolved, f: FileId, object: &Object, live: &List<SectionId, bool>) -> Scan {
     let with_debug = r.config.debug != crate::config::Debug::None;
-    let mut candidates: Vec<u32> = Vec::new();
-    let mut children: Vec<(u32, u32)> = Vec::new();
-    let mut debug: Vec<u32> = Vec::new();
+    let mut candidates: Vec<SectionId> = Vec::new();
+    let mut children: Vec<(SectionId, SectionId)> = Vec::new();
+    let mut debug: Vec<SectionId> = Vec::new();
     // Which sections a symbol labels ([`label_of`]). Found when first
     // needed, for all of them.
-    let mut labelled: Option<Vec<bool>> = None;
-    let mut is_labelled = |s: usize| {
+    let mut labelled: Option<List<SectionId, bool>> = None;
+    let mut is_labelled = |s: SectionId| {
         labelled.get_or_insert_with(|| {
-            let mut v = vec![false; object.sections.len()];
+            let mut v = object.sections.filled(false);
             for sym in &object.symbols {
                 if let Some(at) = label_of(object, sym).and_then(|s| v.get_mut(s)) {
                     *at = true;
@@ -125,7 +126,7 @@ fn scan(r: &Resolved, f: usize, object: &Object, live: &[bool]) -> Scan {
             v
         })[s]
     };
-    for (s, sec) in object.sections.iter().enumerate() {
+    for (s, sec) in object.sections.enumerate() {
         // Under `/DEBUG`, link.exe keeps a function with debug information
         // apart from one without: it counts each COMDAT's associative
         // debug sections (`.debug$S`, `.debug$T`, `.debug$F`; neither
@@ -146,10 +147,10 @@ fn scan(r: &Resolved, f: usize, object: &Object, live: &[bool]) -> Scan {
         if let Some(Selection::Associative(parent)) = sec.comdat
             && !is_bookkeeping(sec.name(object))
         {
-            children.push((parent, crate::n32(s)));
+            children.push((parent, s));
         }
         if may_fold(r, f, object, s, &mut is_labelled) {
-            candidates.push(crate::n32(s));
+            candidates.push(s);
         }
     }
     // A COMDAT with an associative section other than code, unwind data
@@ -161,28 +162,28 @@ fn scan(r: &Resolved, f: usize, object: &Object, live: &[bool]) -> Scan {
     // writable data.
     let children = Children::of(children);
     debug.sort_unstable();
-    let mut blocked: Vec<u32> = Vec::new();
+    let mut blocked: Vec<SectionId> = Vec::new();
     for (parent, kids) in children.iter() {
-        let mut blocks = |k: u32| {
-            let kid = &object.sections[k as usize];
+        let mut blocks = |k: SectionId| {
+            let kid = &object.sections[k];
             let c = kid.characteristics;
             !(c & scn::MEM_EXECUTE != 0
                 || kid.name(object).starts_with(b".xdata")
                 || kid.name(object) == b".pdata")
-                && (c & scn::MEM_WRITE != 0 || !is_labelled(k as usize))
+                && (c & scn::MEM_WRITE != 0 || !is_labelled(k))
         };
         if kids.iter().any(|&k| blocks(k)) {
             blocked.push(parent);
         }
     }
     if !blocked.is_empty() {
-        let mut keep = vec![true; object.sections.len()];
+        let mut keep = object.sections.filled(true);
         for &b in &blocked {
-            if let Some(k) = keep.get_mut(b as usize) {
+            if let Some(k) = keep.get_mut(b) {
                 *k = false;
             }
         }
-        candidates.retain(|&s| keep[s as usize]);
+        candidates.retain(|&s| keep[s]);
     }
     Scan {
         candidates,
@@ -205,7 +206,7 @@ fn is_bookkeeping(name: &[u8]) -> bool {
 /// the image): a read-only COMDAT of code, unwind data or a vtable, or a
 /// read-only section associated with one. (The PDB's section contributions
 /// carry these sections' hashes: see `pdb::data_crcs`.)
-pub(crate) fn is_candidate(r: &Resolved, f: usize, s: usize) -> bool {
+pub(crate) fn is_candidate(r: &Resolved, f: FileId, s: SectionId) -> bool {
     let FileKind::Object { object, .. } = &r.files[f].kind else {
         return false;
     };
@@ -220,12 +221,12 @@ pub(crate) fn is_candidate(r: &Resolved, f: usize, s: usize) -> bool {
 /// The section `sym` defines as a C++ EH `FuncInfo` (`$cppxdata$`) or a vtable
 /// (`??_7`), if it does: of associative data, only such a section folds, or
 /// lets its function fold.
-fn label_of(object: &Object, sym: &Symbol) -> Option<usize> {
+fn label_of(object: &Object, sym: &Symbol) -> Option<SectionId> {
     let (SymbolKind::Defined { section, .. } | SymbolKind::Local { section, .. }) = sym.kind else {
         return None;
     };
     let name = sym.name(object);
-    (name.starts_with(b"$cppxdata$") || name.starts_with(b"??_7")).then_some(section as usize)
+    (name.starts_with(b"$cppxdata$") || name.starts_with(b"??_7")).then_some(section)
 }
 
 /// [`is_candidate`], for section `s` of the object `object` (file `f`);
@@ -233,10 +234,10 @@ fn label_of(object: &Object, sym: &Symbol) -> Option<usize> {
 /// [`label_of`] has it.
 fn may_fold(
     r: &Resolved,
-    f: usize,
+    f: FileId,
     object: &Object,
-    s: usize,
-    is_labelled: &mut impl FnMut(usize) -> bool,
+    s: SectionId,
+    is_labelled: &mut impl FnMut(SectionId) -> bool,
 ) -> bool {
     let Some(sec) = object.sections.get(s) else {
         return false;
@@ -280,7 +281,7 @@ fn may_fold(
     let leader = object
         .comdat_leaders
         .get(s)
-        .and_then(|&l| object.symbols.get(l as usize))
+        .and_then(|&l| object.symbols.get(l?))
         .map_or(&b""[..], |sym| sym.name(object));
     let vtable = leader.starts_with(b"??_7");
     // (Nor a dynamic initializer or atexit destructor, `??__E` and `??__F`,

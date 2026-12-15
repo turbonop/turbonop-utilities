@@ -17,6 +17,7 @@ mod hashing;
 
 pub(crate) use candidates::is_candidate;
 
+use crate::index::{FileId, List, Place, SectionId};
 use crate::resolve::{FileKind, Resolved};
 use candidates::Candidates;
 use classes::{Classes, Referrers};
@@ -33,7 +34,7 @@ pub struct Folds {
     /// Each section's candidate (by its number), or `u32::MAX`.
     index: Vec<u32>,
     /// The candidates: (file, section).
-    candidates: Vec<(u32, u32)>,
+    candidates: Vec<(FileId, SectionId)>,
     /// Each candidate's leader (a candidate), or `u32::MAX` for one not
     /// folded.
     leader: Vec<u32>,
@@ -47,9 +48,9 @@ pub struct Folds {
 
 impl Folds {
     /// File `f`'s section `s`'s candidate, if it is one.
-    fn candidate(&self, f: u32, s: u32) -> Option<usize> {
-        let (&b, &e) = (self.base.get(f as usize)?, self.base.get(f as usize + 1)?);
-        let i = b + s as usize;
+    fn candidate(&self, f: FileId, s: SectionId) -> Option<usize> {
+        let (&b, &e) = (self.base.get(f.index())?, self.base.get(f.index() + 1)?);
+        let i = b + s.index();
         let c = *self.index.get(i).filter(|_| i < e)?;
         (c != u32::MAX).then_some(c as usize)
     }
@@ -61,25 +62,25 @@ impl Folds {
 
     /// The section file `f`'s section `s` is folded into (file, section),
     /// if it is folded.
-    pub fn get(&self, f: u32, s: u32) -> Option<(u32, u32)> {
+    pub fn get(&self, f: FileId, s: SectionId) -> Option<(FileId, SectionId)> {
         let l = self.leader[self.candidate(f, s)?];
         (l != u32::MAX).then(|| self.candidates[l as usize])
     }
 
     /// Whether file `f`'s section `s` is folded.
-    pub fn contains(&self, f: u32, s: u32) -> bool {
+    pub fn contains(&self, f: FileId, s: SectionId) -> bool {
         self.get(f, s).is_some()
     }
 
     /// The largest alignment of the class file `f`'s section `s` leads, if
     /// it leads one.
-    pub fn leader_align(&self, f: u32, s: u32) -> Option<u32> {
+    pub fn leader_align(&self, f: FileId, s: SectionId) -> Option<u32> {
         let a = self.align[self.candidate(f, s)?];
         (a != 0).then_some(a)
     }
 
     /// Each folded section and its leader (both (file, section)).
-    pub fn iter(&self) -> impl Iterator<Item = ((u32, u32), (u32, u32))> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = ((FileId, SectionId), (FileId, SectionId))> + '_ {
         self.leader
             .iter()
             .enumerate()
@@ -90,7 +91,7 @@ impl Folds {
 
 /// The sections `/OPT:ICF` folds. `live` says which sections are in the
 /// image.
-pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
+pub fn fold(r: &Resolved, live: &List<FileId, List<SectionId, bool>>) -> Folds {
     let started = std::time::Instant::now();
     let candidates = Candidates::find(r, live);
     if candidates.list.len() < 2 {
@@ -153,11 +154,16 @@ impl Leaders {
     /// link.exe keeps (its group, by name, then the link's order: a
     /// `.text$di` copy before a `.text$mn` one). `aligns`: each candidate's
     /// alignment.
-    fn of(r: &Resolved, candidates: &[(u32, u32)], aligns: &[u32], classes: &Classes) -> Self {
+    fn of(
+        r: &Resolved,
+        candidates: &[(FileId, SectionId)],
+        aligns: &[u32],
+        classes: &Classes,
+    ) -> Self {
         let name = |i: usize| {
             let (f, s) = candidates[i];
-            match &r.files[f as usize].kind {
-                FileKind::Object { object, .. } => object.sections[s as usize].name(object),
+            match &r.files[f].kind {
+                FileKind::Object { object, .. } => object.sections[s].name(object),
                 FileKind::Import { .. } => &b""[..],
             }
         };

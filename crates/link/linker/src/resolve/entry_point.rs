@@ -1,13 +1,15 @@
 //! Where the program starts: the entry point, and the subsystem it implies.
 
 use super::Linker;
+use super::global::Referrer;
 use super::global::ends_undefined;
-use super::global::{COMMAND_LINE, Def, NONE, Synthetic};
+use super::global::{Def, Synthetic};
 use super::names::undecorated;
 use super::{Ended, Step};
 use crate::config::Entry;
 use crate::config::Subsystem;
 use crate::diagnostic::{Code, Diagnostic};
+use crate::index::GlobalId;
 
 /// The symbol `/ENTRY:name` names: x86's `name` with the `_` before it
 /// that a C function's has, as link.exe adds it, whatever `name` is but a
@@ -129,7 +131,7 @@ impl Mains {
     /// searched, those the directives export too.
     pub fn named(l: &Linker, searched: bool) -> Self {
         let x86 = l.config.target_machine().is_x86();
-        let directives = l.config.def_file.exports + l.config.found.option_exports;
+        let directives = l.config.exports_given();
         let is_named = |symbol: &str| {
             l.names.get(symbol.as_bytes()).is_some()
                 || (searched
@@ -180,12 +182,12 @@ impl Linker {
     /// `?f@@YAXXZ` or `f@4`), as link.exe matches it, wanted in its place.
     /// More than one is LNK4022, with an LNK4002 for each, and LNK1152 ends
     /// the link.
-    pub fn match_entry(&mut self, g: u32) -> Result<Option<u32>, Vec<Diagnostic>> {
-        if self.globals[g as usize].def != Def::Undefined {
+    pub fn match_entry(&mut self, g: GlobalId) -> Result<Option<GlobalId>, Vec<Diagnostic>> {
+        if self.globals[g].def != Def::Undefined {
             return Ok(None);
         }
         let x86 = self.config.target_machine().is_x86();
-        let name = self.globals[g as usize].name;
+        let name = self.globals[g].name;
         // (The name as given: x86's without the `_` the link added.)
         let given = match name.strip_prefix(b"_") {
             Some(given) if x86 => given,
@@ -198,13 +200,13 @@ impl Linker {
                 let one = self.intern(one.symbol);
                 // (A file that refers to the name as given gets the image's
                 // base, as link.exe gives it; an export's is unresolved.)
-                if self.globals[g as usize].referenced_by == COMMAND_LINE {
-                    self.globals[g as usize].referenced_by = NONE;
+                if self.globals[g].referenced_by == Referrer::COMMAND_LINE {
+                    self.globals[g].referenced_by = Referrer::NONE;
                 } else {
-                    self.globals[g as usize].def = Def::Synthetic(Synthetic::ImageBase);
+                    self.globals[g].def = Def::Synthetic(Synthetic::ImageBase);
                 }
-                if self.globals[one as usize].referenced_by == NONE {
-                    self.globals[one as usize].referenced_by = COMMAND_LINE;
+                if self.globals[one].referenced_by.is_none() {
+                    self.globals[one].referenced_by = Referrer::COMMAND_LINE;
                 }
                 Ok(Some(one))
             }
@@ -227,7 +229,7 @@ impl Linker {
 pub(super) struct Start {
     /// The entry point's name, and its symbol.
     name: Option<String>,
-    pub entry: Option<u32>,
+    pub entry: Option<GlobalId>,
     /// What the link names of the functions a program starts in.
     pub mains: Mains,
 }
@@ -341,7 +343,7 @@ impl Linker {
         if !self.config.target_machine().is_x86() || !self.config.is_entered_as_a_dll() {
             return;
         }
-        let entry = start.entry.map(|g| &self.globals[g as usize]);
+        let entry = start.entry.map(|g| &self.globals[g]);
         if let Some(global) = entry.filter(|g| !ends_undefined(&self.globals, g))
             && !global.name.ends_with(b"@12")
         {

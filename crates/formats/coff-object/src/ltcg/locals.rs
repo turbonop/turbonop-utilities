@@ -10,17 +10,23 @@ use alloc::vec::Vec;
 use turbonop_core::Result;
 
 use super::Reader;
-use super::globals::{Constant, NamedType, Traits, attribute_list, tag, traits};
+use super::globals::{Constant, NamedType, Traits, attribute_list, tag, traits, value_type};
+
+/// A scope's record's tag (`.cil$sy`'s own).
+const SCOPE: u8 = 0x03;
 
 /// A scope: the function's own (kind 0x1F), a block's (0x1E), a label
 /// (0, named), and others (`try`, `__try`, a coroutine's: 0x08 to 0x48
 /// seen).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Scope<'data> {
+    /// The record's offset in `.cil$sy`.
     pub offset: usize,
     /// Its depth, it seems (1 the function's).
     pub level: u8,
+    /// Its id.
     pub id: u32,
+    /// What it is (see [`Scope`]).
     pub kind: u8,
     /// A label's name (none for others).
     pub name: &'data [u8],
@@ -35,28 +41,42 @@ pub enum LocalKind<'data> {
     Variable {
         /// 3 a parameter, 1 an automatic variable (as seen).
         class: u8,
+        /// Its size.
         size: u32,
+        /// Its type's index in `.cil$db` (or a CodeView primitive's).
         type_index: u32,
+        /// Its value's type (as [`IlSymbol::machine_type`](super::IlSymbol::machine_type)).
         machine_type: u8,
+        /// The class of its type (as [`IlSymbol::type_class`](super::IlSymbol::type_class)).
         type_class: u8,
         /// An aggregate's alignment.
         alignment: Option<u8>,
+        /// The common fields.
         traits: Traits<'data>,
     },
     /// A temporary the compiler made (tag 0x1A), with no name.
     Unnamed {
+        /// Its size.
         size: u32,
+        /// Its type's index in `.cil$db` (or a CodeView primitive's).
         type_index: u32,
+        /// Its value's type.
         machine_type: u8,
+        /// The class of its type.
         type_class: u8,
+        /// The common fields.
         traits: Traits<'data>,
     },
     /// A local static (tag 0x07): the global variable it is (by its id;
     /// its record in `.cil$gl`, if anything refers to it).
     Static {
+        /// Its size.
         size: u32,
+        /// Its type's index in `.cil$db` (or a CodeView primitive's).
         type_index: u32,
+        /// Its value's type.
         machine_type: u8,
+        /// The global variable's id.
         global: u32,
     },
 }
@@ -64,51 +84,62 @@ pub enum LocalKind<'data> {
 /// A local symbol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Local<'data> {
+    /// The record's offset in `.cil$sy`.
     pub offset: usize,
     /// The number of the scope it is in (its [`LocalItem::Begin`]).
     pub scope: u8,
+    /// Its id.
     pub id: u32,
+    /// The byte before its name (as [`IlSymbol::flags`](super::IlSymbol::flags); 0 for
+    /// records without one).
     pub flags: u8,
     /// Its name: undecorated for parameters and automatic variables,
     /// decorated for a local static.
     pub name: &'data [u8],
+    /// What it is.
     pub kind: LocalKind<'data>,
 }
 
 /// One of a function's records.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LocalItem<'data> {
+    /// A scope.
     Scope(Scope<'data>),
     /// A scope's start: its number (1 the parameters', 2 the function
     /// body's, and on in order).
     Begin(u8),
+    /// A local symbol.
     Local(Local<'data>),
+    /// A named type the function declares.
     Type(NamedType<'data>),
+    /// A constant the function declares.
     Constant(Constant<'data>),
 }
 
 /// One function's stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FunctionLocals<'data> {
-    /// Where it starts and ends (past its end tag) in `.cil$sy`.
+    /// Where it starts in `.cil$sy`.
     pub offset: usize,
+    /// Where it ends (past its end tag) in `.cil$sy`.
     pub end: usize,
+    /// Its records, in order.
     pub items: Vec<LocalItem<'data>>,
 }
 
 impl<'data> FunctionLocals<'data> {
     /// Its local symbols.
     pub fn locals(&self) -> impl Iterator<Item = &Local<'data>> + '_ {
-        self.items.iter().filter_map(|i| match i {
-            LocalItem::Local(l) => Some(l),
+        self.items.iter().filter_map(|item| match item {
+            LocalItem::Local(local) => Some(local),
             _ => None,
         })
     }
 
     /// Its function scope's id (the first scope).
     pub fn scope_id(&self) -> Option<u32> {
-        self.items.iter().find_map(|i| match i {
-            LocalItem::Scope(s) => Some(s.id),
+        self.items.iter().find_map(|item| match item {
+            LocalItem::Scope(scope) => Some(scope.id),
             _ => None,
         })
     }
@@ -117,6 +148,7 @@ impl<'data> FunctionLocals<'data> {
 /// `.cil$sy`, read.
 #[derive(Clone, Debug)]
 pub struct Locals<'data> {
+    /// Each function's stream, in order.
     pub functions: Vec<FunctionLocals<'data>>,
     /// Whether every stream was walked to the section's end; else where
     /// the first record not understood starts (the streams before it are
@@ -134,19 +166,20 @@ impl Default for Locals<'_> {
 }
 
 impl<'data> Locals<'data> {
-    pub fn parse(sy: &'data [u8]) -> Result<Self> {
+    /// Reads `.cil$sy`, as far as it is understood ([`Locals::walked`]).
+    pub fn parse(section: &'data [u8]) -> Result<Self> {
         let mut out = Self::default();
-        let mut r = Reader::new(sy, 0);
-        while r.p < sy.len() {
-            let start = r.p;
-            match function(&mut r) {
+        let mut reader = Reader::new(section, 0);
+        while reader.position < section.len() {
+            let start = reader.position;
+            match function(&mut reader) {
                 Some(items) => out.functions.push(FunctionLocals {
                     offset: start,
-                    end: r.p,
+                    end: reader.position,
                     items,
                 }),
                 None => {
-                    out.walked = Err(r.p.max(start));
+                    out.walked = Err(reader.position.max(start));
                     break;
                 }
             }
@@ -156,32 +189,32 @@ impl<'data> Locals<'data> {
 
     /// The stream that starts at `offset`.
     pub fn at(&self, offset: u32) -> Option<&FunctionLocals<'data>> {
-        let i = self
+        let index = self
             .functions
-            .binary_search_by_key(&(offset as usize), |f| f.offset)
+            .binary_search_by_key(&(offset as usize), |function| function.offset)
             .ok()?;
-        self.functions.get(i)
+        self.functions.get(index)
     }
 }
 
-/// A function's stream, from `r.p` to past its end tag.
-fn function<'d>(r: &mut Reader<'d>) -> Option<Vec<LocalItem<'d>>> {
+/// A function's stream, from `reader.position` to past its end tag.
+fn function<'d>(reader: &mut Reader<'d>) -> Option<Vec<LocalItem<'d>>> {
     let mut items = Vec::new();
     loop {
-        let at = r.p;
-        let t = *r.d.get(at)?;
-        let item = match t {
+        let at = reader.position;
+        let item_tag = *reader.data.get(at)?;
+        let item = match item_tag {
             tag::END => {
-                r.p += 1;
+                reader.position += 1;
                 return Some(items);
             }
-            0x03 => {
-                r.p += 1;
-                let level = r.u8()?;
-                let id = r.id()?;
-                let kind = r.u8()?;
-                let name = r.sz()?;
-                let counts = [r.u8()?, r.u8()?];
+            SCOPE => {
+                reader.position += 1;
+                let level = reader.u8()?;
+                let id = reader.id()?;
+                let kind = reader.u8()?;
+                let name = reader.c_string()?;
+                let counts = [reader.u8()?, reader.u8()?];
                 LocalItem::Scope(Scope {
                     offset: at,
                     level,
@@ -192,28 +225,28 @@ fn function<'d>(r: &mut Reader<'d>) -> Option<Vec<LocalItem<'d>>> {
                 })
             }
             tag::BEGIN => {
-                r.p += 1;
-                LocalItem::Begin(r.u8()?)
+                reader.position += 1;
+                LocalItem::Begin(reader.u8()?)
             }
             tag::SCALAR | tag::AGGREGATE => {
-                r.p += 1;
-                let scope = r.u8()?;
-                let id = r.id()?;
-                let flags = r.u8()?;
-                let name = r.sz()?;
-                let (machine_type, type_class) = value_type(r)?;
-                let _zero = r.u8()?;
-                let class = r.u8()?;
-                let _storage = r.u8()?;
-                let size = r.c32()?;
-                let mut traits = traits(r, false)?;
-                let type_index = r.c32()?;
-                let alignment = if t == tag::AGGREGATE {
-                    Some(r.u8()?)
+                reader.position += 1;
+                let scope = reader.u8()?;
+                let id = reader.id()?;
+                let flags = reader.u8()?;
+                let name = reader.c_string()?;
+                let (machine_type, type_class) = value_type(reader)?;
+                let _zero = reader.u8()?;
+                let class = reader.u8()?;
+                let _storage = reader.u8()?;
+                let size = reader.compressed_u32()?;
+                let mut traits = traits(reader, false)?;
+                let type_index = reader.compressed_u32()?;
+                let alignment = if item_tag == tag::AGGREGATE {
+                    Some(reader.u8()?)
                 } else {
                     None
                 };
-                attribute_list(r, &mut traits)?;
+                attribute_list(reader, &mut traits)?;
                 LocalItem::Local(Local {
                     offset: at,
                     scope,
@@ -232,14 +265,14 @@ fn function<'d>(r: &mut Reader<'d>) -> Option<Vec<LocalItem<'d>>> {
                 })
             }
             tag::UNNAMED => {
-                r.p += 1;
-                let scope = r.u8()?;
-                let id = r.id()?;
-                let (machine_type, type_class) = value_type(r)?;
-                let size = r.c32()?;
-                let mut traits = traits(r, false)?;
-                let type_index = r.c32()?;
-                attribute_list(r, &mut traits)?;
+                reader.position += 1;
+                let scope = reader.u8()?;
+                let id = reader.id()?;
+                let (machine_type, type_class) = value_type(reader)?;
+                let size = reader.compressed_u32()?;
+                let mut traits = traits(reader, false)?;
+                let type_index = reader.compressed_u32()?;
+                attribute_list(reader, &mut traits)?;
                 LocalItem::Local(Local {
                     offset: at,
                     scope,
@@ -256,17 +289,17 @@ fn function<'d>(r: &mut Reader<'d>) -> Option<Vec<LocalItem<'d>>> {
                 })
             }
             tag::LOCAL_STATIC => {
-                r.p += 1;
-                let scope = r.u8()?;
-                let id = r.id()?;
-                let name = r.sz()?;
-                let (machine_type, _class) = value_type(r)?;
-                let _zero = r.u8()?;
-                let size = r.c32()?;
-                let _storage = r.take(2)?;
-                let type_index = r.c32()?;
-                let global = r.id()?;
-                let _unknown = r.u8()?;
+                reader.position += 1;
+                let scope = reader.u8()?;
+                let id = reader.id()?;
+                let name = reader.c_string()?;
+                let (machine_type, _class) = value_type(reader)?;
+                let _zero = reader.u8()?;
+                let size = reader.compressed_u32()?;
+                let _storage = reader.take(2)?;
+                let type_index = reader.compressed_u32()?;
+                let global = reader.id()?;
+                let _unknown = reader.u8()?;
                 LocalItem::Local(Local {
                     offset: at,
                     scope,
@@ -281,18 +314,10 @@ fn function<'d>(r: &mut Reader<'d>) -> Option<Vec<LocalItem<'d>>> {
                     },
                 })
             }
-            tag::TYPE => LocalItem::Type(super::globals::named_type_at(r, at)?),
-            tag::CONSTANT => LocalItem::Constant(super::globals::constant_at(r, at)?),
+            tag::TYPE => LocalItem::Type(super::globals::named_type_at(reader, at)?),
+            tag::CONSTANT => LocalItem::Constant(super::globals::constant_at(reader, at)?),
             _ => return None,
         };
         items.push(item);
     }
-}
-
-fn value_type(r: &mut Reader<'_>) -> Option<(u8, u8)> {
-    let mt = r.u8()?;
-    if mt & 0x40 != 0 {
-        r.u8()?;
-    }
-    Some((mt, r.u8()?))
 }

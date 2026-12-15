@@ -1,7 +1,8 @@
 //! What is known of an object across links: its identity and its sections',
 //! and hashes of what an edit may change.
 
-use crate::identity::{Id, stable_id};
+use crate::identity::{ContentHash, ContributionId, NameHash, ObjectKey};
+use crate::index::{List, SectionId, SymbolId};
 use turbonop_codeview::types::leaf;
 use turbonop_hash::Map;
 
@@ -11,7 +12,7 @@ use turbonop_hash::Map;
 /// its sections' sizes, its local symbols, or where its relocations are.
 /// Two objects of one shape (and sizes that fit) resolve, mark and lay out
 /// alike, and nothing else in the image refers to them differently.
-pub fn shape(object: &crate::object::Object) -> Id {
+pub fn shape(object: &crate::object::Object) -> ContentHash {
     shape_of(object, true)
 }
 
@@ -19,13 +20,13 @@ pub fn shape(object: &crate::object::Object) -> Id {
 // [`section_layouts`], which keeps it section by section.)
 
 /// The names an object refers to without defining them (its undefined
-/// external symbols'), each one's [`stable_id`], sorted, once each.
-pub fn references(object: &crate::object::Object) -> Vec<Id> {
-    let mut out: Vec<Id> = object
+/// external symbols'), each one's hash, sorted, once each.
+pub fn references(object: &crate::object::Object) -> Vec<NameHash> {
+    let mut out: Vec<NameHash> = object
         .symbols
         .iter()
         .filter(|s| matches!(s.kind, crate::object::SymbolKind::Undefined))
-        .map(|s| stable_id(&[s.name(object)]))
+        .map(|s| NameHash::of(&[s.name(object)]))
         .collect();
     out.sort_unstable();
     out.dedup();
@@ -38,7 +39,10 @@ pub fn references(object: &crate::object::Object) -> Vec<Id> {
 /// [`section_identities`]), sorted: its name, characteristics, selection,
 /// and the externals defined in it. An added section leaves the others'
 /// as they were.
-pub fn section_layouts(name: &str, object: &crate::object::Object) -> (Id, Vec<(Id, Id)>) {
+pub fn section_layouts(
+    name: &str,
+    object: &crate::object::Object,
+) -> (ContentHash, Vec<(ContributionId, ContentHash)>) {
     layouts_of(name, object, true)
 }
 
@@ -46,12 +50,19 @@ pub fn section_layouts(name: &str, object: &crate::object::Object) -> (Id, Vec<(
 /// sections of one form but other layouts differ only in which externals
 /// they define, and where (functions added to, or removed from, an object's
 /// one `.text$mn`, the others moved within it).
-pub fn section_forms(name: &str, object: &crate::object::Object) -> Vec<(Id, Id)> {
+pub fn section_forms(
+    name: &str,
+    object: &crate::object::Object,
+) -> Vec<(ContributionId, ContentHash)> {
     layouts_of(name, object, false).1
 }
 
 /// [`section_layouts`], the externals' values in them if `values`.
-fn layouts_of(name: &str, object: &crate::object::Object, values: bool) -> (Id, Vec<(Id, Id)>) {
+fn layouts_of(
+    name: &str,
+    object: &crate::object::Object,
+    values: bool,
+) -> (ContentHash, Vec<(ContributionId, ContentHash)>) {
     use crate::object::{Selection, SymbolKind};
     let ids = section_identities(name, object);
     let mut rest: Vec<u8> = Vec::new();
@@ -64,51 +75,47 @@ fn layouts_of(name: &str, object: &crate::object::Object, values: bool) -> (Id, 
     for d in &object.directives {
         put(&mut rest, format!("{d:?}").as_bytes());
     }
-    let mut each: Vec<Vec<u8>> = object
-        .sections
-        .iter()
-        .map(|sec| {
-            let mut out = Vec::new();
-            put(&mut out, sec.name(object));
-            // (Its alignment in the layout, not the form: a patch checks its
-            // place still has it, or moves it.)
-            let chars = if values {
-                sec.characteristics
-            } else {
-                sec.characteristics & !crate::object::scn::ALIGN_MASK
-            };
-            put(&mut out, &chars.to_le_bytes());
-            match sec.comdat {
-                None => put(&mut out, b"-"),
-                Some(Selection::ExactMatch) => {
-                    put(&mut out, format!("exact {}", sec.checksum).as_bytes());
-                }
-                Some(Selection::SameSize | Selection::Largest) => {
-                    put(
-                        &mut out,
-                        format!("{:?} {} {}", sec.comdat, sec.checksum, sec.size).as_bytes(),
-                    );
-                }
-                // (Its parent by identity, not by number: a section added
-                // before it renumbers it.)
-                Some(Selection::Associative(parent)) => {
-                    let id = ids.get(parent as usize).copied().unwrap_or(0);
-                    put(
-                        &mut out,
-                        &[b"associative ".as_slice(), &id.to_le_bytes()].concat(),
-                    );
-                }
-                Some(sel) => put(&mut out, format!("{sel:?}").as_bytes()),
+    let mut each: List<SectionId, Vec<u8>> = object.sections.map(|sec| {
+        let mut out = Vec::new();
+        put(&mut out, sec.name(object));
+        // (Its alignment in the layout, not the form: a patch checks its
+        // place still has it, or moves it.)
+        let chars = if values {
+            sec.characteristics
+        } else {
+            sec.characteristics & !crate::object::scn::ALIGN_MASK
+        };
+        put(&mut out, &chars.to_le_bytes());
+        match sec.comdat {
+            None => put(&mut out, b"-"),
+            Some(Selection::ExactMatch) => {
+                put(&mut out, format!("exact {}", sec.checksum).as_bytes());
             }
-            out
-        })
-        .collect();
+            Some(Selection::SameSize | Selection::Largest) => {
+                put(
+                    &mut out,
+                    format!("{:?} {} {}", sec.comdat, sec.checksum, sec.size).as_bytes(),
+                );
+            }
+            // (Its parent by identity, not by number: a section added
+            // before it renumbers it.)
+            Some(Selection::Associative(parent)) => {
+                let id = ids.get(parent).copied().unwrap_or_default();
+                put(
+                    &mut out,
+                    &[b"associative ".as_slice(), &id.to_le_bytes()].concat(),
+                );
+            }
+            Some(sel) => put(&mut out, format!("{sel:?}").as_bytes()),
+        }
+        out
+    });
     // (A symbol's section, by its identity.)
-    let section_id = |section: u32| ids.get(section as usize).copied().unwrap_or(0);
+    let section_id = |section: SectionId| ids.get(section).copied().unwrap_or_default();
     for sym in object.symbols.iter().filter(|s| s.is_external()) {
         match sym.kind {
             SymbolKind::Defined { section, value } => {
-                if values && let Some(out) = each.get_mut(section as usize) {
+                if values && let Some(out) = each.get_mut(section) {
                     put(out, sym.name(object));
                     put(out, &sym.ty.to_le_bytes());
                     put(out, &value.to_le_bytes());
@@ -117,7 +124,7 @@ fn layouts_of(name: &str, object: &crate::object::Object, values: bool) -> (Id, 
             SymbolKind::Undefined => {}
             SymbolKind::Weak { default, search } => {
                 put(&mut rest, sym.name(object));
-                let to = object.symbols.get(default as usize);
+                let to = object.symbols.get(default);
                 let target = match to.map(|t| (t.is_external(), t.kind)) {
                     Some((true, _)) => to.map_or(&[][..], |t| t.name(object)).to_vec(),
                     Some((false, SymbolKind::Local { section, value })) => [
@@ -135,13 +142,13 @@ fn layouts_of(name: &str, object: &crate::object::Object, values: bool) -> (Id, 
             }
         }
     }
-    let mut sections: Vec<(Id, Id)> = ids
+    let mut sections: Vec<(ContributionId, ContentHash)> = ids
         .iter()
         .zip(&mut each)
-        .map(|(&id, out)| (id, stable_id(&[out])))
+        .map(|(&id, out)| (id, ContentHash::of(&[out])))
         .collect();
     sections.sort_unstable();
-    (stable_id(&[&rest]), sections)
+    (ContentHash::of(&[&rest]), sections)
 }
 
 /// Whether a section named `name` (characteristics `characteristics`) is
@@ -199,9 +206,9 @@ pub fn is_initializer_piece(name: &[u8]) -> bool {
 }
 
 /// The external names `object` defines (in a section, or common), each
-/// one's [`stable_id`], sorted, once each.
-pub fn definitions(object: &crate::object::Object) -> Vec<Id> {
-    let mut out: Vec<Id> = object
+/// one's hash, sorted, once each.
+pub fn definitions(object: &crate::object::Object) -> Vec<NameHash> {
+    let mut out: Vec<NameHash> = object
         .symbols
         .iter()
         .filter(|s| {
@@ -210,7 +217,7 @@ pub fn definitions(object: &crate::object::Object) -> Vec<Id> {
                 crate::object::SymbolKind::Defined { .. } | crate::object::SymbolKind::Common(_)
             )
         })
-        .map(|s| stable_id(&[s.name(object)]))
+        .map(|s| NameHash::of(&[s.name(object)]))
         .collect();
     out.sort_unstable();
     out.dedup();
@@ -218,13 +225,13 @@ pub fn definitions(object: &crate::object::Object) -> Vec<Id> {
 }
 
 /// The names `object` gives as weak externals, each one's
-/// [`stable_id`], sorted (see [`ObjectReferences::weaks`](super::references::ObjectReferences::weaks)).
-pub fn weak_names(object: &crate::object::Object) -> Vec<Id> {
-    let mut out: Vec<Id> = object
+/// hash, sorted (see [`ObjectReferences::weaks`](super::references::ObjectReferences::weaks)).
+pub fn weak_names(object: &crate::object::Object) -> Vec<NameHash> {
+    let mut out: Vec<NameHash> = object
         .symbols
         .iter()
         .filter(|s| matches!(s.kind, crate::object::SymbolKind::Weak { .. }))
-        .map(|s| stable_id(&[s.name(object)]))
+        .map(|s| NameHash::of(&[s.name(object)]))
         .collect();
     out.sort_unstable();
     out.dedup();
@@ -232,7 +239,7 @@ pub fn weak_names(object: &crate::object::Object) -> Vec<Id> {
 }
 
 /// [`shape`], or without what it refers to.
-fn shape_of(object: &crate::object::Object, references: bool) -> Id {
+fn shape_of(object: &crate::object::Object, references: bool) -> ContentHash {
     use crate::object::{Selection, SymbolKind};
     let mut out: Vec<u8> = Vec::new();
     let mut put = |b: &[u8]| {
@@ -259,15 +266,15 @@ fn shape_of(object: &crate::object::Object, references: bool) -> Id {
     }
     // What a symbol is, as others see it: an external one by its name and
     // definition; a local one by its section alone.
-    let target = |i: u32| -> Vec<u8> {
-        let Some(sym) = object.symbols.get(i as usize) else {
+    let target = |i: SymbolId| -> Vec<u8> {
+        let Some(sym) = object.symbols.get(i) else {
             return b"?".to_vec();
         };
         if sym.is_external() {
             [b"e:".as_slice(), sym.name(object)].concat()
         } else {
             match sym.kind {
-                SymbolKind::Local { section, .. } => format!("s:{section}").into_bytes(),
+                SymbolKind::Local { section, .. } => format!("s:{}", section.raw()).into_bytes(),
                 SymbolKind::Absolute(v) => format!("a:{v}").into_bytes(),
                 _ => b"o".to_vec(),
             }
@@ -281,7 +288,7 @@ fn shape_of(object: &crate::object::Object, references: bool) -> Id {
         put(&sym.ty.to_le_bytes());
         match sym.kind {
             SymbolKind::Defined { section, value } => {
-                put(format!("d {section} {value}").as_bytes());
+                put(format!("d {} {value}", section.raw()).as_bytes());
             }
             SymbolKind::Weak { default, search } => {
                 let mut w = format!("w {search} ").into_bytes();
@@ -295,7 +302,7 @@ fn shape_of(object: &crate::object::Object, references: bool) -> Id {
         let mut targets: Vec<Vec<u8>> = sec
             .relocations(object)
             .iter()
-            .map(|r| target(r.symbol_table_index.get()))
+            .map(|r| target(SymbolId::of(r)))
             .collect();
         targets.sort_unstable();
         targets.dedup();
@@ -304,39 +311,39 @@ fn shape_of(object: &crate::object::Object, references: bool) -> Id {
             put(t);
         }
     }
-    stable_id(&[&out])
+    ContentHash::of(&[&out])
 }
 
 /// An object's key in the state: its name, its library and its place
 /// among the library's members of its name (a name alone isn't one
 /// object's: an import library's pieces, or two libraries' members, share
 /// theirs). Not its offset: that moves when an earlier member changes.
-pub fn object_key(file: &crate::resolve::File) -> Id {
+pub fn object_key(file: &crate::resolve::File) -> ObjectKey {
     key_of(&file.name, file.library, file.member_ordinal)
 }
 
 /// [`object_key`], of an object named `name`, a member of the library
 /// `library` (its place among its members of its name: `ordinal`), if
 /// one.
-pub fn key_of(name: &str, library: Option<u32>, ordinal: Option<u32>) -> Id {
+pub fn key_of(name: &str, library: Option<u32>, ordinal: Option<u32>) -> ObjectKey {
     let library = library.unwrap_or(u32::MAX).to_le_bytes();
     let member = ordinal.map_or(u64::MAX, u64::from).to_le_bytes();
-    stable_id(&[name.as_bytes(), &library, &member])
+    ObjectKey::of(&[name.as_bytes(), &library, &member])
 }
 
-/// [`stable_id`]'s like, of many megabytes (a precompiled header's
+/// [`ContentHash::of`]'s like, of many megabytes (a precompiled header's
 /// records): each megabyte's on its own core, then theirs (another hash
-/// than [`stable_id`]'s of the same bytes).
-pub fn stable_id_parallel(parts: &[&[u8]]) -> Id {
+/// than that's of the same bytes).
+pub fn hash_parallel(parts: &[&[u8]]) -> ContentHash {
     const CHUNK: usize = 1 << 20;
     let chunks: Vec<&[u8]> = parts.iter().flat_map(|p| p.chunks(CHUNK)).collect();
-    let ids: Vec<Id> = turbonop_par::map(&chunks, 1, |c| stable_id(&[c]));
+    let ids: Vec<ContentHash> = turbonop_par::map(&chunks, 1, |c| ContentHash::of(&[c]));
     let joined: Vec<u8> = ids.iter().flat_map(|h| h.to_le_bytes()).collect();
     let lens: Vec<u8> = parts
         .iter()
         .flat_map(|p| (p.len() as u64).to_le_bytes())
         .collect();
-    stable_id(&[&joined, &lens])
+    ContentHash::of(&[&joined, &lens])
 }
 
 /// The name `file`'s sections' identities are by: its own, but for a
@@ -352,15 +359,18 @@ pub fn identity_name(file: &crate::resolve::File) -> std::borrow::Cow<'_, str> {
 /// The identities of `object`'s sections (its file named `name`): each
 /// one's by its name, its COMDAT's symbol, and its ordinal among those
 /// alike (see [`identities`](super::this_link::identities)).
-pub fn section_identities(name: &str, object: &crate::object::Object) -> Vec<Id> {
+pub fn section_identities(
+    name: &str,
+    object: &crate::object::Object,
+) -> List<SectionId, ContributionId> {
     // (A COMDAT's symbol: the first symbol defined in it other than
     // the section's own.)
-    let mut leader: Vec<Option<&[u8]>> = vec![None; object.sections.len()];
+    use crate::object::SymbolKind;
+    let mut leader: List<SectionId, Option<&[u8]>> = object.sections.filled(None);
     for s in &object.symbols {
-        let section = match s.kind {
-            crate::object::SymbolKind::Defined { section, .. }
-            | crate::object::SymbolKind::Local { section, .. } => section as usize,
-            _ => continue,
+        let (SymbolKind::Defined { section, .. } | SymbolKind::Local { section, .. }) = s.kind
+        else {
+            continue;
         };
         if let Some(sec) = object.sections.get(section)
             && sec.comdat.is_some()
@@ -373,7 +383,7 @@ pub fn section_identities(name: &str, object: &crate::object::Object) -> Vec<Id>
     // (An associative COMDAT without a symbol of its own, its function's
     // `.pdata`, `.xdata` or `.debug$S`, by the section it goes with: so
     // that a function added before it leaves it as it was.)
-    let lead_of = |i: usize| -> Vec<u8> {
+    let lead_of = |i: SectionId| -> Vec<u8> {
         let mut at = i;
         for depth in 0..4 {
             if let Some(l) = leader[at] {
@@ -385,26 +395,25 @@ pub fn section_identities(name: &str, object: &crate::object::Object) -> Vec<Id>
             }
             match object.sections[at].comdat {
                 Some(crate::object::Selection::Associative(parent))
-                    if (parent as usize) < object.sections.len() =>
+                    if object.sections.get(parent).is_some() =>
                 {
-                    at = parent as usize;
+                    at = parent;
                 }
                 _ => break,
             }
         }
         Vec::new()
     };
-    let leads: Vec<Vec<u8>> = (0..object.sections.len()).map(lead_of).collect();
+    let leads: List<SectionId, Vec<u8>> = object.sections.places().map(lead_of).collect();
     let mut seen: Map<(&[u8], &[u8]), u32> = Map::default();
     object
         .sections
-        .iter()
         .enumerate()
         .map(|(i, sec)| {
             let lead = leads[i].as_slice();
             let n = seen.entry((sec.name(object), lead)).or_insert(0);
             *n += 1;
-            stable_id(&[
+            ContributionId::of(&[
                 name.as_bytes(),
                 sec.name(object),
                 lead,
@@ -446,7 +455,7 @@ pub fn pch_signature(object: &crate::object::Object) -> Option<u32> {
 /// relocations, then its bytes, as they are (not copied); and its symbols'
 /// (which name what its relocations refer to, and where). See
 /// [`State::stamps`](super::state::State::stamps).
-pub fn sections_hash(object: &crate::object::Object) -> Id {
+pub fn sections_hash(object: &crate::object::Object) -> ContentHash {
     let heads: Vec<Vec<u8>> = object
         .sections
         .iter()
@@ -471,44 +480,46 @@ pub fn sections_hash(object: &crate::object::Object) -> Id {
     }
     let symbols = object.symbol_table_bytes();
     parts.extend(symbols);
-    stable_id(&parts)
+    ContentHash::of(&parts)
 }
 
 /// An object's types' hash: its `.debug$T`'s contents (see
 /// [`State::types`](super::state::State::types)).
-pub fn types_hash(object: &crate::object::Object) -> Id {
+pub fn types_hash(object: &crate::object::Object) -> ContentHash {
     let types: Vec<&[u8]> = object
         .sections
         .iter()
         .filter(|s| s.name(object) == b".debug$T")
         .map(|s| s.data(object))
         .collect();
-    stable_id(&types)
+    ContentHash::of(&types)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::identity::numbered::hash;
 
     #[test]
     fn an_identity_is_stable_and_tells_its_parts_apart() {
         // (The same in every process: a value fixed here.)
-        let a = stable_id(&[b"a.obj", b".text$mn"]);
-        assert_eq!(a, stable_id(&[b"a.obj", b".text$mn"]));
-        assert_ne!(a, 0);
+        let a = ContentHash::of(&[b"a.obj", b".text$mn"]);
+        assert_eq!(a, ContentHash::of(&[b"a.obj", b".text$mn"]));
+        assert_ne!(a, ContentHash::NONE);
         // (Where one part ends and the next begins counts.)
-        assert_ne!(a, stable_id(&[b"a.ob", b"j.text$mn"]));
-        assert_ne!(a, stable_id(&[b"a.obj", b".text$mn", b""]));
+        assert_ne!(a, ContentHash::of(&[b"a.ob", b"j.text$mn"]));
+        assert_ne!(a, ContentHash::of(&[b"a.obj", b".text$mn", b""]));
         // (A word's top bit, changed, moves to one bit alone: the lanes
         // rotate apart, so that no one change of the next word undoes it
         // in both. Rotated alike, it did: bit 28.)
-        let words = |a: u64, b: u64| stable_id(&[&[a.to_le_bytes(), b.to_le_bytes()].concat()]);
+        let words =
+            |a: u64, b: u64| ContentHash::of(&[&[a.to_le_bytes(), b.to_le_bytes()].concat()]);
         for bit in 0..64 {
             assert_ne!(words(1, 2), words(1 ^ 1 << 63, 2 ^ 1 << bit), "bit {bit}");
         }
         // (Fixed: a change of the hash makes every state file stale, so a
         // new format's version with it.)
-        assert_eq!(a, 0x07ec_f918_fe50_01c0_5753_5dad_dd41_7468);
+        assert_eq!(a, hash(0x07ec_f918_fe50_01c0_5753_5dad_dd41_7468));
     }
 
     /// The initializer tables' pieces: the CRT's and the run-time checks',

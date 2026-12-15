@@ -209,6 +209,48 @@ fn not_images_are_errors() {
     assert!(bad.is_err());
 }
 
+#[test]
+fn a_tls_template_running_past_4_gb_names_nothing_there() {
+    let a = program("link-1");
+    let mut p = Linked::read(&a.0, &a.1, "the program").unwrap();
+    // A template whose RVA and size (from the TLS directory) run past 2^32.
+    p.tls = Some((u32::MAX - 1, 16));
+    assert!(p.tls_at(1).is_some());
+    assert_eq!(p.tls_at(4), None);
+}
+
+#[test]
+fn a_procedure_running_past_4_gb_has_no_end() {
+    use crate::bytes::Names;
+    let a = program("link-1");
+    let mut p = Linked::read(&a.0, &a.1, "the program").unwrap();
+    // A procedure whose RVA and length (from the PDB) run past 2^32.
+    p.code = vec![program::Code {
+        rva: u32::MAX - 1,
+        len: 16,
+    }];
+    assert!(Names::in_code(&p, u32::MAX));
+    assert_eq!(Names::procedure_end(&p, u32::MAX), None);
+}
+
+#[test]
+fn content_at_an_image_base_near_2_to_the_64_is_read_without_overflow() {
+    let a = program("link-1");
+    let mut p = Linked::read(&a.0, &a.1, "the program").unwrap();
+    // An image base from the header: its contributions' addresses pass
+    // 2^64.
+    p.image_base = u64::MAX;
+    let relocated: Vec<&Contribution> = p
+        .contributions
+        .iter()
+        .filter(|c| !p.relocations_in(c.rva, c.size).is_empty())
+        .collect();
+    assert!(!relocated.is_empty());
+    for c in relocated {
+        content(&p, c);
+    }
+}
+
 #[path = "image_equiv_tests.rs"]
 mod equiv;
 

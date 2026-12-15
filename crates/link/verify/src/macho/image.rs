@@ -49,6 +49,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use turbonop_dwarf::Sections;
 use turbonop_macho::MachO;
 use turbonop_macho::{CpuType, SectionType, indirect_symbol, nlist, section_flags};
+use turbonop_macho_image::unwind_info::{
+    ARM64_MODE_DWARF, DWARF_SECTION_OFFSET, MODE_MASK, PERSONALITY_MASK, X86_64_MODE_DWARF,
+};
 use turbonop_macho_image::{FixupKind, ImageFile};
 
 use crate::bytes::{self, Fields, Isa, Names, Side};
@@ -57,7 +60,6 @@ use crate::elf::program::CONTENT;
 use crate::report::{Report, show};
 
 const ANCHOR: &[u8] = b"~turbonop-lib.anchor.";
-const UNWIND_MODE_MASK: u32 = 0x0F00_0000;
 /// How many bytes a name by contents holds at most.
 const CONTENT_BYTES: usize = 4096;
 
@@ -83,6 +85,12 @@ struct Sect<'a> {
 }
 
 impl Sect<'_> {
+    /// Whether its extent ends at an address there can be (the comparison
+    /// reads up to it).
+    fn fits(&self) -> bool {
+        self.addr.checked_add(self.size).is_some()
+    }
+
     fn code(&self) -> bool {
         self.flags
             & (section_flags::S_ATTR_PURE_INSTRUCTIONS | section_flags::S_ATTR_SOME_INSTRUCTIONS)
@@ -172,6 +180,26 @@ pub(crate) struct Image<'a> {
     orphan_lsdas: u64,
 }
 
+/// `addr` as an offset from the image's base (`__TEXT`'s address), as the
+/// byte comparison takes it: its low 32 bits, wrapping (a crafted image
+/// may have sections below its base).
+fn rva_of(base: u64, addr: u64) -> u32 {
+    addr.wrapping_sub(base) as u32
+}
+
+/// The fixups of `fixes` (by address) in `[addr, addr + len)`: up to the
+/// end of the address space, for a crafted personality's address.
+fn fixes_in(fixes: &[Fix], addr: u64, len: u64) -> &[Fix] {
+    let lo = fixes.partition_point(|f| f.addr < addr);
+    let hi = fixes.partition_point(|f| f.addr < addr.saturating_add(len));
+    &fixes[lo..hi]
+}
+
+/// The address of `rva` from the image's base (see [`rva_of`]).
+fn address_of(base: u64, rva: u32) -> u64 {
+    base.wrapping_add(u64::from(rva))
+}
+
 fn le(b: &[u8], at: usize, n: usize) -> Option<u64> {
     let s = b.get(at..at.checked_add(n)?)?;
     let mut v = [0u8; 8];
@@ -218,6 +246,9 @@ impl<'a> Image<'a> {
                 }
             })
             .collect();
+        if !sections.iter().all(Sect::fits) {
+            return Err(format!("{what}: a section runs past 2^64"));
+        }
         let symbols = mach.symbols();
         // The indirect symbol table: stubs' and pointers' imports.
         let indirect: Vec<u32> = mach
@@ -589,9 +620,7 @@ impl<'a> Image<'a> {
     }
 
     fn fixes_in(&self, addr: u64, len: u64) -> &[Fix] {
-        let lo = self.fixes.partition_point(|f| f.addr < addr);
-        let hi = self.fixes.partition_point(|f| f.addr < addr + len);
-        &self.fixes[lo..hi]
+        fixes_in(&self.fixes, addr, len)
     }
 
     fn isa(&self) -> Isa {
@@ -644,7 +673,7 @@ impl Names for Image<'_> {
         self.name_of(self.base + u64::from(rva))
     }
     fn in_code(&self, rva: u32) -> bool {
-        self.section_at(self.base + u64::from(rva))
+        self.section_at(address_of(self.base, rva))
             .is_some_and(Sect::code)
     }
     fn image_base(&self) -> u64 {
@@ -796,12 +825,12 @@ fn region(
     };
     let sa = Side {
         image: a,
-        rva: (ra.1 - a.base) as u32,
+        rva: rva_of(a.base, ra.1),
         bytes: &ma,
     };
     let sb = Side {
         image: b,
-        rva: (rb.1 - b.base) as u32,
+        rva: rva_of(b.base, rb.1),
         bytes: &mb,
     };
     let f: Fields = bytes::compare(&sa, &sb, isa, key, rep);
@@ -887,8 +916,8 @@ fn unwind(img: &Image<'_>) -> BTreeMap<String, String> {
         .iter()
         .find(|s| s.seg == b"__TEXT" && s.name == b"__eh_frame");
     let dwarf_mode = match img.cputype {
-        CpuType::X86_64 => 0x0400_0000,
-        _ => 0x0300_0000,
+        CpuType::X86_64 => X86_64_MODE_DWARF,
+        _ => ARM64_MODE_DWARF,
     };
     // Each function's: the entry at or below its start (entries are runs
     // of functions with one encoding, as the layout puts them together).
@@ -905,20 +934,20 @@ fn unwind(img: &Image<'_>) -> BTreeMap<String, String> {
         };
         let mut enc = e.encoding;
         let mut fde = String::new();
-        if enc & UNWIND_MODE_MASK == dwarf_mode {
-            let off = enc & 0x00FF_FFFF;
-            enc &= !0x00FF_FFFF;
+        if enc & MODE_MASK == dwarf_mode {
+            let off = enc & DWARF_SECTION_OFFSET;
+            enc &= !DWARF_SECTION_OFFSET;
             if let Some(eh) = eh {
                 fde = canonical_fde(img, eh, off as usize);
             }
         }
         // The personality: its index's GOT entry, by what it names.
-        let p = (enc >> 28) & 3;
+        let p = (enc & PERSONALITY_MASK) >> PERSONALITY_MASK.trailing_zeros();
         let personality = if p > 0 {
             personalities
                 .get(p as usize - 1)
                 .map(|&o| {
-                    let at = img.base + u64::from(o);
+                    let at = address_of(img.base, o);
                     img.fixes_in(at, 8)
                         .first()
                         .map_or_else(|| img.render_of(at), |f| f.text(img))
@@ -1172,3 +1201,7 @@ fn tables(a: &Image<'_>, b: &Image<'_>, rep: &mut Report) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "image_tests.rs"]
+mod tests;

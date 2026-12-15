@@ -1,24 +1,32 @@
 //! A PDB without its private symbols ([`strip`]): what link.exe's
 //! `/PDBSTRIPPED` writes beside the PDB, to be given to others.
 
+use crate::dbi::ModuleId;
 use crate::dbi::{self, Contrib, ModuleInfo};
 use crate::gsi::Public;
+use crate::merge::MergedIndex;
 use crate::module::ModuleStream;
 use crate::{Input, StringTable, Written};
-use turbonop_codeview::symbols::{Symbol, kind::S_LPROC32};
+use turbonop_codeview::symbols::Symbol;
+use turbonop_codeview::symbols::kind::{S_END, S_LPROC32};
+use turbonop_coff::raw::SectionHeader;
 use turbonop_core::U32Le;
 use turbonop_pdb::Pdb;
+use turbonop_pdb::dbi::{FRAME_DATA_PROGRAM, FRAME_DATA_RECORD_SIZE};
 
-/// `S_END`, whole.
-const END: [u8; 4] = [2, 0, 6, 0];
+/// `S_END`, whole: its length (its kind's), and its kind.
+const END: [u8; 4] = {
+    let kind = S_END.to_le_bytes();
+    [2, 0, kind[0], kind[1]]
+};
 
 /// Where an `S_LPROC32`'s type is in its record.
 const PROC_TYPE: std::ops::Range<usize> = 28..32;
 
 /// A frame's size (`FRAMEDATA`), and where its program is in it (an offset
 /// in `/names`).
-const FRAME_BYTES: usize = 32;
-const FRAME_PROGRAM: std::ops::Range<usize> = 20..24;
+const FRAME_BYTES: usize = FRAME_DATA_RECORD_SIZE;
+const FRAME_PROGRAM: std::ops::Range<usize> = FRAME_DATA_PROGRAM..FRAME_DATA_PROGRAM + 4;
 
 /// The stripped PDB of `pdb`, as link.exe 14.52's `/PDBSTRIPPED` makes it,
 /// with `pdb`'s GUID, signature and age, so that either is found for the
@@ -36,10 +44,12 @@ const FRAME_PROGRAM: std::ops::Range<usize> = 20..24;
 ///
 /// No types, and nothing else: no source link, no injected sources, no map.
 ///
+/// It is in blocks of the first of `block_sizes` it fits in.
+///
 /// # Errors
 ///
 /// If `pdb` can't be read, or its symbols are too large for a PDB.
-pub fn strip(pdb: &Pdb<'_>, block_size: u32) -> Result<Written, String> {
+pub fn strip(pdb: &Pdb<'_>, block_sizes: &[u32]) -> Result<Written, String> {
     use dbi::debug_stream::{FPO, NEW_FPO, PDATA, SECTION_HEADERS, XDATA};
     let text = |e: turbonop_core::Error| e.to_string();
     let dbi = pdb.dbi().map_err(text)?;
@@ -60,8 +70,13 @@ pub fn strip(pdb: &Pdb<'_>, block_size: u32) -> Result<Written, String> {
             if let Some(full) = pdb.module_stream(m).map_err(text)? {
                 let functions = local_functions(full.symbol_bytes());
                 if !functions.is_empty() {
-                    let module = crate::n16(m.index);
-                    stream.add_symbols(&functions, &|_, _| 0, &|_| 0, module);
+                    let module = ModuleId::new(m.index);
+                    stream.add_symbols(
+                        &functions,
+                        &|_, _| MergedIndex::NONE,
+                        &|_| MergedIndex::NONE,
+                        module,
+                    );
                 }
             }
             let info = ModuleInfo {
@@ -88,10 +103,11 @@ pub fn strip(pdb: &Pdb<'_>, block_size: u32) -> Result<Written, String> {
     let u32_at =
         |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().expect("four bytes"));
     let sections = section_headers
-        .as_chunks::<40>()
+        .as_chunks::<{ size_of::<SectionHeader>() }>()
         .0
         .iter()
-        .map(|h| (u32_at(h, 36), u32_at(h, 8)))
+        .filter_map(|h| turbonop_core::from_bytes::<SectionHeader>(h))
+        .map(|h| (h.characteristics.get(), h.virtual_size.get()))
         .collect();
     let mut names = StringTable::default();
     let mut new_fpo = debug_stream(NEW_FPO)?;
@@ -139,8 +155,7 @@ pub fn strip(pdb: &Pdb<'_>, block_size: u32) -> Result<Written, String> {
         file_info: None,
         ahead: None,
     };
-    let mut written =
-        crate::write(input, block_size).map_err(|_| "too large for a PDB".to_owned())?;
+    let mut written = crate::write_in(input, block_sizes).map_err(|e| e.0)?;
     written.set_guid(info.guid());
     Ok(written)
 }

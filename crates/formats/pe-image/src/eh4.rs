@@ -47,15 +47,15 @@ struct Cursor<'a, 'data> {
 
 impl Cursor<'_, '_> {
     fn u8(&mut self) -> Option<u8> {
-        let b = self.file.bytes_at_rva(Rva(self.at), 1).ok()?[0];
+        let b = *self.file.bytes_at_rva(Rva(self.at), 1).ok()?.first()?;
         self.at = self.at.checked_add(1)?;
         Some(b)
     }
 
     fn int(&mut self) -> Option<u32> {
-        let b = self.file.bytes_at_rva(Rva(self.at), 4).ok()?;
+        let value = self.file.u32_at_rva(Rva(self.at))?;
         self.at = self.at.checked_add(4)?;
-        Some(u32::from_le_bytes(b.try_into().ok()?))
+        Some(value)
     }
 
     fn compressed(&mut self) -> Option<u32> {

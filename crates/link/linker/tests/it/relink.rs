@@ -1,6 +1,7 @@
 //! Relinks: what a patch does, and what makes a relink a full link.
 
 use std::path::Path;
+use turbonop_linker::diagnostic::Diagnostic;
 
 #[cfg(windows)]
 use crate::common::link_outcome;
@@ -50,10 +51,14 @@ fn a_relinks_repro_case_has_its_type_servers() {
 
 /// Links `words` (a command line) in `dir` into `out.img`: whether a patch
 /// relink did it (`/TURBONOP:incremental`'s), and the errors' codes.
-fn run_patching(dir: &Path, words: &[&str]) -> (bool, Vec<u32>) {
-    // (Warned of: a section /SECTION names that isn't there.)
-    let linked = link_to(dir, words, "out.img").warning_only(&[4039]);
-    (linked.patched, linked.codes(false))
+fn run_patching(dir: &Path, words: &[&str]) -> (bool, Vec<u32>, Vec<String>) {
+    let linked = link_to(dir, words, "out.img");
+    // (Not counted: a section /SECTION names that isn't there.)
+    let warned = (linked.messages.iter())
+        .filter(|m| !m.is_error() && !m.is_note() && m.number() != 4039)
+        .map(Diagnostic::line)
+        .collect();
+    (linked.patched, linked.codes(false), warned)
 }
 
 /// A link of the command line `TURBONOP_RULES_WORDS` (one word a line) in
@@ -69,8 +74,8 @@ fn link_in_a_process_of_its_own() {
         return;
     };
     let words: Vec<&str> = words.lines().collect();
-    let (patch, errors) = run_patching(Path::new(&dir), &words);
-    println!("patch={patch} errors={errors:?}");
+    let (patch, errors, warned) = run_patching(Path::new(&dir), &words);
+    println!("patch={patch} errors={errors:?} warnings={warned:?}");
 }
 
 /// Code told by `name`, its first bytes `mov al, name`, of `size` bytes.
@@ -424,22 +429,43 @@ fn a_relink_writes_a_missing_import_library() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A relink with `/Brepro` is never a patch, which doesn't hash the whole
-/// image: its time stamp is a full link's.
+/// A relink with `/Brepro` is a patch, as link.exe's is, and says that its
+/// image's time stamp, now the time, is no hash of its contents. The debug
+/// directory's stamps and hash stay the full link's.
 #[test]
-fn a_reproducible_relink_has_its_hash() {
+fn a_reproducible_relink_is_a_patch_that_warns() {
     let dir = scratch("relink-brepro");
     let words = incremental_link(&["/Brepro", "main.obj", "f.obj"]);
     std::fs::write(dir.join("main.obj"), main_calling("f")).unwrap();
+    let mut full = Vec::new();
     for name in [1u8, 2] {
         let object = coff(
             &[code(&named_code(name, 16), &[], true)],
             &[Symbol("f", 0, 1, 0x20, 2)],
         );
         std::fs::write(dir.join("f.obj"), object).unwrap();
-        assert!(!patched_apart(&dir, &words));
+        let said = linked_apart(&dir, &words);
+        assert!(said.contains("errors=[]"), "{said}");
         let image = std::fs::read(dir.join("out.img")).unwrap();
-        assert_ne!(u32_at(&image, u32_at(&image, 0x3C) as usize + 8), 0);
+        let stamp = u32_at(&image, u32_at(&image, 0x3C) as usize + 8);
+        assert_ne!(stamp, 0);
+        if name == 1 {
+            assert!(said.contains("patch=false errors=[] warnings=[]"), "{said}");
+            full = image;
+            continue;
+        }
+        assert!(said.contains("patch=true"), "{said}");
+        assert!(said.contains("Brepro: the image was patched"), "{said}");
+        // (The time now, not the full link's hash.)
+        let full_stamp = u32_at(&full, u32_at(&full, 0x3C) as usize + 8);
+        assert_ne!(stamp, full_stamp);
+        // (The full link's stamp kept wherever it was but the file
+        // header: in each debug directory entry, and the hash.)
+        let count = |image: &[u8]| {
+            let full_stamp = full_stamp.to_le_bytes();
+            image.windows(4).filter(|w| *w == full_stamp).count()
+        };
+        assert_eq!(count(&image), count(&full) - 1);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

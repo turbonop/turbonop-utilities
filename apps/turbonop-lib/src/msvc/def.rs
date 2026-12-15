@@ -24,10 +24,11 @@
 //!   exports with one ordinal), which then stops it.
 
 use super::args::Flavor;
-use super::diag::{Diag, Kind, Reporter};
+use super::diag::{Diagnostic, Kind, Reporter};
 use super::inputs::{self, InputKind, MachineCheck};
 use super::options::Options;
 use super::run::{Env, now, read_input, resolve, write_file};
+use crate::bytes;
 use std::borrow::Cow;
 use turbonop_archive::coff::{Style, Tool};
 use turbonop_moduledef::descriptors::Stamp;
@@ -54,7 +55,7 @@ pub fn run(flavor: Flavor, opts: &Options, env: &Env, r: &mut Reporter) -> Resul
 fn llvm(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
     use turbonop_coff::arm64ec::insertion;
     use turbonop_moduledef::llvm::{members, parse};
-    let fail = |r: &mut Reporter, text: String| r.report(Diag::llvm(Kind::Fatal, text));
+    let fail = |r: &mut Reporter, text: String| r.report(Diagnostic::llvm(Kind::Fatal, text));
     let Some(out) = &opts.out else {
         return fail(r, "no output path given".into());
     };
@@ -126,19 +127,19 @@ fn llvm(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
         Err(e) => return fail(r, format!("{out}: {e}")),
     };
     if write_file(&resolve(&env.cwd, out), &bytes).is_err() {
-        return r.report(Diag::llvm(Kind::Fatal, "cannot write the output").on(out.clone()));
+        return r.report(Diagnostic::llvm(Kind::Fatal, "cannot write the output").on(out.clone()));
     }
     Ok(())
 }
 
 /// The file name of `path` (after its last `\` or `/`).
-fn file_name(path: &str) -> &str {
+pub(super) fn file_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
 /// `path` with its last extension (in its file name) replaced by `ext`,
 /// or `ext` added.
-fn with_extension(path: &str, ext: &str) -> String {
+pub(super) fn with_extension(path: &str, ext: &str) -> String {
     let base = path.len() - file_name(path).len();
     match path[base..].rfind('.') {
         Some(dot) => format!("{}.{ext}", &path[..base + dot]),
@@ -174,12 +175,8 @@ fn first_word(text: &[u8], line: usize) -> String {
     String::from_utf8_lossy(w).into_owned()
 }
 
-fn show(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
-}
-
 /// A warning `lib.exe` gives even under `/IGNORE`.
-fn report_unignorable(r: &mut Reporter, d: Diag) -> Result<(), ()> {
+fn report_unignorable(r: &mut Reporter, d: Diagnostic) -> Result<(), ()> {
     let saved = r.policy.ignored.clone();
     r.policy.ignored.retain(|&c| c != d.code);
     let result = r.report(d);
@@ -194,18 +191,18 @@ fn def_warnings(r: &mut Reporter, def: &DefText, w: &[Warning<'_>]) -> Result<()
         match *w {
             Warning::Ignored { line, statement } => report_unignorable(
                 r,
-                Diag::warning(
+                Diagnostic::warning(
                     4017,
                     format!(
                         "{} means nothing for this machine; skipped",
-                        show(statement)
+                        bytes::text(statement)
                     ),
                 )
                 .on(at(line)),
             )?,
             Warning::SecondModule { line } => report_unignorable(
                 r,
-                Diag::warning(
+                Diagnostic::warning(
                     4275,
                     format!(
                         "'{}' must come before LIBRARY and NAME; skipped",
@@ -215,7 +212,7 @@ fn def_warnings(r: &mut Reporter, def: &DefText, w: &[Warning<'_>]) -> Result<()
                 .on(at(line)),
             )?,
             Warning::DirectoryIgnored { line } => r.report(
-                Diag::warning(
+                Diagnostic::warning(
                     4093,
                     format!(
                         "only the file name counts in '{}'; its path is dropped",
@@ -225,14 +222,14 @@ fn def_warnings(r: &mut Reporter, def: &DefText, w: &[Warning<'_>]) -> Result<()
                 .on(at(line)),
             )?,
             Warning::Constant { line } => r.report(
-                Diag::warning(4087, "CONSTANT is an old spelling; write DATA").on(at(line)),
+                Diagnostic::warning(4087, "CONSTANT is an old spelling; write DATA").on(at(line)),
             )?,
             Warning::DuplicateExport { name, .. } => r.report(
-                Diag::warning(
+                Diagnostic::warning(
                     4197,
                     format!(
                         "'{}' is exported more than once; the first export counts",
-                        show(name)
+                        bytes::text(name)
                     ),
                 )
                 .on(def.name.clone()),
@@ -243,19 +240,24 @@ fn def_warnings(r: &mut Reporter, def: &DefText, w: &[Warning<'_>]) -> Result<()
 }
 
 /// A `.def` file's error, as `lib.exe` words it.
-fn def_error(def: &DefText, e: &ParseError<'_>) -> Diag {
+fn def_error(def: &DefText, e: &ParseError<'_>) -> Diagnostic {
     let at = |line: usize| format!("{}({line})", def.name);
     match *e {
-        ParseError::Syntax { line, word } => {
-            Diag::fatal(1118, format!("syntax error in '{}' statement", show(word))).on(at(line))
-        }
-        ParseError::InvalidOrdinal { line, text } => {
-            Diag::fatal(1119, format!("not an export ordinal: '{}'", show(text))).on(at(line))
-        }
+        ParseError::Syntax { line, word } => Diagnostic::fatal(
+            1118,
+            format!("syntax error in '{}' statement", bytes::text(word)),
+        )
+        .on(at(line)),
+        ParseError::InvalidOrdinal { line, text } => Diagnostic::fatal(
+            1119,
+            format!("not an export ordinal: '{}'", bytes::text(text)),
+        )
+        .on(at(line)),
         ParseError::DuplicateOrdinal { ordinal } => {
-            Diag::fatal(1121, format!("two exports have ordinal {ordinal}")).on(def.name.clone())
+            Diagnostic::fatal(1121, format!("two exports have ordinal {ordinal}"))
+                .on(def.name.clone())
         }
-        ParseError::CommitAboveReserve { line } => Diag::fatal(
+        ParseError::CommitAboveReserve { line } => Diagnostic::fatal(
             1229,
             format!(
                 "more memory committed than reserved by '{}'",
@@ -267,10 +269,10 @@ fn def_error(def: &DefText, e: &ParseError<'_>) -> Diag {
 }
 
 /// Reads the `.def` file named `name`.
-fn read_def(env: &Env, name: &str) -> Result<DefText, Diag> {
+fn read_def(env: &Env, name: &str) -> Result<DefText, Diagnostic> {
     let path = resolve(&env.cwd, name);
     let text = std::fs::read(&path)
-        .map_err(|_| Diag::fatal(1104, format!("cannot open file '{name}'")))?;
+        .map_err(|_| Diagnostic::fatal(1104, format!("cannot open file '{name}'")))?;
     Ok(DefText {
         name: name.to_string(),
         full: full_path(&path),
@@ -327,11 +329,11 @@ fn object_exports(name: &str, data: &[u8]) -> Option<ObjectExports> {
     })
 }
 
-fn option_error(e: OptionError<'_>) -> Diag {
+fn option_error(e: OptionError<'_>) -> Diagnostic {
     match e {
-        OptionError::Invalid => Diag::fatal(1161, "malformed export"),
+        OptionError::Invalid => Diagnostic::fatal(1161, "malformed export"),
         OptionError::InvalidOrdinal(t) => {
-            Diag::fatal(1119, format!("not an export ordinal: '{}'", show(t)))
+            Diagnostic::fatal(1119, format!("not an export ordinal: '{}'", bytes::text(t)))
         }
     }
 }
@@ -391,7 +393,7 @@ fn lib(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
         match parse_export_option(spec.as_bytes()) {
             Ok(o) => {
                 if o.extra_delimiter {
-                    r.report(Diag::warning(4051, "/EXPORT has a comma too many"))?;
+                    r.report(Diagnostic::warning(4051, "/EXPORT has a comma too many"))?;
                 }
                 given.push((o.export, Origin::Option));
             }
@@ -405,11 +407,11 @@ fn lib(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
             Some((k, _)) => {
                 let same = Export { line: 0, ..*k } == Export { line: 0, ..e };
                 if !same {
-                    r.report(Diag::warning(
+                    r.report(Diagnostic::warning(
                         4197,
                         format!(
                             "'{}' is exported more than once; the first export counts",
-                            show(e.name)
+                            bytes::text(e.name)
                         ),
                     ))?;
                 }
@@ -442,7 +444,7 @@ fn lib(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
                 }
                 let Some(x) = object_exports(&i.name, &i.data) else {
                     return r.report(
-                        Diag::fatal(1107, "not a file of a known kind, or a damaged one")
+                        Diagnostic::fatal(1107, "not a file of a known kind, or a damaged one")
                             .on(i.name.clone()),
                     );
                 };
@@ -458,7 +460,7 @@ fn lib(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
     let machine = match check.machine {
         Some(m) => m,
         None => {
-            r.report(Diag::warning(
+            r.report(Diagnostic::warning(
                 4068,
                 "no /MACHINE given, and nothing to tell it from: X64 assumed",
             ))?;
@@ -467,7 +469,10 @@ fn lib(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
     };
     // (Measured: LNK4068 comes first.)
     if objects.is_empty() && libraries > 0 {
-        r.report(Diag::warning(4001, "only libraries given, no objects"))?;
+        r.report(Diagnostic::warning(
+            4001,
+            "only libraries given, no objects",
+        ))?;
     }
     let directive_specs: Vec<&Vec<u8>> = objects.iter().flat_map(|o| &o.directives).collect();
     for spec in &directive_specs {
@@ -483,7 +488,10 @@ fn lib(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
         .clone()
         .or_else(|| def_name.as_ref().map(|d| format!("{}.lib", stem(d))))
     else {
-        return r.report(Diag::fatal(1159, "the output file has no name: give /OUT"));
+        return r.report(Diagnostic::fatal(
+            1159,
+            "the output file has no name: give /OUT",
+        ));
     };
     let exp = with_extension(&out, "exp");
     let def_stem = def_name.as_deref().map_or_else(|| stem(&out), stem);
@@ -570,7 +578,12 @@ fn lib(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
     };
     let library = match plan.members(stamp).write(style, Tool::LibExe) {
         Ok(b) => b,
-        Err(e) => return r.report(Diag::fatal(1104, format!("cannot write the library: {e}"))),
+        Err(e) => {
+            return r.report(Diagnostic::fatal(
+                1104,
+                format!("cannot write the library: {e}"),
+            ));
+        }
     };
 
     // The export file.
@@ -629,7 +642,10 @@ fn lib(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
     drop(read);
     for (path, bytes) in &files {
         if write_file(&resolve(&env.cwd, path), bytes).is_err() {
-            return r.report(Diag::fatal(1104, format!("cannot open file '{path}'")));
+            return r.report(Diagnostic::fatal(
+                1104,
+                format!("cannot open file '{path}'"),
+            ));
         }
     }
     Ok(())
@@ -651,11 +667,14 @@ fn unresolved(
             Unresolved::Missing(n) => n.clone(),
             Unresolved::Ambiguous(n, matches) => {
                 r.report(
-                    Diag::warning(4022, format!("more than one symbol could be '{}'", show(n)))
-                        .on(at.clone()),
+                    Diagnostic::warning(
+                        4022,
+                        format!("more than one symbol could be '{}'", bytes::text(n)),
+                    )
+                    .on(at.clone()),
                 )?;
                 for m in matches {
-                    let text = show(m);
+                    let text = bytes::text(m);
                     let plain =
                         turbonop_demangle::msvc::demangle(&text, 0).unwrap_or_else(|| text.clone());
                     let object = objects
@@ -663,23 +682,26 @@ fn unresolved(
                         .find(|o| o.defined.iter().any(|d| d == m))
                         .map_or("", |o| o.name.as_str());
                     r.report(
-                        Diag::warning(4002, format!("\"{plain}\" ({text}) defined in {object}"))
-                            .on(at.clone()),
+                        Diagnostic::warning(
+                            4002,
+                            format!("\"{plain}\" ({text}) defined in {object}"),
+                        )
+                        .on(at.clone()),
                     )?;
                 }
                 Cow::Borrowed(*n)
             }
         };
         count += 1;
-        let d = Diag {
+        let d = Diagnostic {
             kind: Kind::Error,
             code: 2001,
             file: Some(at.clone()),
-            text: format!("undefined symbol {}", show(&name)),
+            text: format!("undefined symbol {}", bytes::text(&name)),
         };
         r.report(d)?;
     }
-    r.report(Diag::fatal(1120, format!("{count} undefined symbols")).on(out.to_string()))
+    r.report(Diagnostic::fatal(1120, format!("{count} undefined symbols")).on(out.to_string()))
 }
 
 /// A count as a 32-bit number.

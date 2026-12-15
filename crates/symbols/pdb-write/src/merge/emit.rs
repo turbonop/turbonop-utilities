@@ -1,8 +1,9 @@
 //! The kept records made: each copied, padded, its indices the new ones.
 
 use super::merged::{IndexMap, RecordsOut, Stream, TypeTags, tag_hash};
-use super::records::{index_at, kind_of, object_record_len};
+use super::records::{kind_of, object_record_len, source_index_at};
 use super::{Place, Source, Winner, winner_record};
+use crate::msf::TooLarge;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
 use turbonop_codeview::type_refs::{self, Ref};
@@ -12,6 +13,35 @@ use turbonop_codeview::types::leaf;
 /// end is so much more.
 #[allow(clippy::cast_possible_truncation)]
 const PAD: u8 = leaf::LF_PAD0 as u8;
+
+/// The most bytes a TPI's or IPI's records may be: with their header, a
+/// stream under 4 GB (a stream's length is a `u32`, and `u32::MAX` says
+/// that it is nil).
+pub const MOST_RECORD_BYTES: u64 =
+    u32::MAX as u64 - 1 - size_of::<turbonop_pdb::tpi::TpiHeader>() as u64;
+
+/// Where each of records of `sizes` is, one after another, and their
+/// length; an error if they are more than [`MOST_RECORD_BYTES`] (`what`
+/// they are, "type" or "id", for it).
+fn offsets_of(sizes: &[u32], what: &str) -> Result<(Vec<u32>, u32), TooLarge> {
+    let mut offsets = Vec::with_capacity(sizes.len());
+    let mut at = 0u64;
+    for &z in sizes {
+        // (Truncated past 4 GB: then refused, below.)
+        #[allow(clippy::cast_possible_truncation)]
+        offsets.push(at as u32);
+        at += u64::from(z);
+    }
+    let total = u32::try_from(at)
+        .ok()
+        .filter(|_| at <= MOST_RECORD_BYTES)
+        .ok_or_else(|| {
+            TooLarge(format!(
+                "its {what} records are {at} bytes, more than the {MOST_RECORD_BYTES} a stream holds"
+            ))
+        })?;
+    Ok((offsets, total))
+}
 
 /// Makes records: what their sources are, and their new indices.
 pub(super) struct Writer<'x> {
@@ -58,7 +88,7 @@ impl Writer<'_> {
             let map = &self.maps[p.source as usize];
             for f in refs.iter() {
                 let o = 4 + f.offset as usize;
-                let ti = index_at(dst, o);
+                let ti = source_index_at(dst, o);
                 let id = match self.sources[p.source as usize] {
                     Source::Object(_) | Source::Prefixed { .. } => false,
                     Source::Pdb { .. } | Source::Known { .. } => f.id,
@@ -71,22 +101,26 @@ impl Writer<'_> {
 
     /// The type winners' records (`list`), and their tags' names' hashes:
     /// given to `out` as they're made, if there is one, not held.
-    pub fn types(&self, list: &[Winner], out: Option<&dyn RecordsOut>) -> (Stream, TypeTags) {
-        let placed = Placed::new(self, list);
+    pub fn types(
+        &self,
+        list: &[Winner],
+        out: Option<&dyn RecordsOut>,
+    ) -> Result<(Stream, TypeTags), TooLarge> {
+        let placed = Placed::new(self, list, "type")?;
         let tags = TagRuns(Some(Mutex::default()));
         let (records, hashes) = match out {
             Some(out) => (Vec::new(), placed.make_into(self, out, &tags)),
             None => placed.make(self, &tags),
         };
         let tags = tags.table(placed.places.len());
-        (placed.stream(records, hashes), tags)
+        Ok((placed.stream(records, hashes), tags))
     }
 
     /// The id winners' records (`list`).
-    pub fn ids(&self, list: &[Winner]) -> Stream {
-        let placed = Placed::new(self, list);
+    pub fn ids(&self, list: &[Winner]) -> Result<Stream, TooLarge> {
+        let placed = Placed::new(self, list, "id")?;
         let (records, hashes) = placed.make(self, &TagRuns(None));
-        placed.stream(records, hashes)
+        Ok(placed.stream(records, hashes))
     }
 }
 
@@ -138,9 +172,11 @@ struct Placed {
 }
 
 impl Placed {
-    /// The records of `list`, but a known source's, one after another.
-    /// (Found on every core: each size read from its source's record.)
-    fn new(writer: &Writer<'_>, list: &[Winner]) -> Placed {
+    /// The records of `list`, but a known source's, one after another
+    /// (`what` they are: "type" or "id"); an error if they are more than
+    /// [`MOST_RECORD_BYTES`]. (Found on every core: each size read from its
+    /// source's record.)
+    fn new(writer: &Writer<'_>, list: &[Winner], what: &str) -> Result<Placed, TooLarge> {
         let places: Vec<Place> = turbonop_par::map_chunks(list, 1 << 16, |part| {
             let mut out = Vec::with_capacity(part.len());
             let places = part.iter().map(|w| w.place);
@@ -159,18 +195,13 @@ impl Placed {
             };
             crate::n32(padded(len))
         });
-        let mut offsets = Vec::with_capacity(sizes.len());
-        let mut total = 0u32;
-        for &z in &sizes {
-            offsets.push(total);
-            total = total.checked_add(z).expect("type records under 4 GB");
-        }
-        Placed {
+        let (offsets, total) = offsets_of(&sizes, what)?;
+        Ok(Placed {
             places,
             sizes,
             offsets,
             total,
-        }
+        })
     }
 
     /// The records made, held, and their hashes; their tags' added to
@@ -279,5 +310,25 @@ fn padded(len: usize) -> usize {
         len
     } else {
         len.next_multiple_of(4)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Records of more than [`MOST_RECORD_BYTES`] are too large for a type
+    /// stream (theirs and their header under 4 GB); as many fit.
+    #[test]
+    fn type_records_fit_a_stream() {
+        let most = u32::try_from(MOST_RECORD_BYTES).unwrap();
+        let (offsets, total) = offsets_of(&[8, most - 16, 8], "type").unwrap();
+        assert_eq!((offsets, total), (vec![0, 8, most - 8], most));
+        assert!(offsets_of(&[8, most - 16, 12], "type").is_err());
+        // (65,536 records of 65,536 bytes: 4 GB.)
+        let Err(TooLarge(why)) = offsets_of(&vec![1 << 16; 1 << 16], "id") else {
+            panic!("4 GB of records fit");
+        };
+        assert!(why.contains("id records are 4294967296 bytes"), "{why}");
     }
 }

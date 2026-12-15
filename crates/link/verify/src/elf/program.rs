@@ -136,10 +136,12 @@ impl<'a> Program<'a> {
         let sections = file.sections().to_vec();
         let symtab = sections.iter().find(|s| s.kind == SectionType::SYMTAB);
         let symbols = symtab.map(|t| file.symbols_in(t)).unwrap_or_default();
-        if sections
-            .iter()
-            .any(|s| s.is_alloc() && s.addr + s.size > u64::from(u32::MAX))
-        {
+        if sections.iter().any(|s| {
+            s.is_alloc()
+                && s.addr
+                    .checked_add(s.size)
+                    .is_none_or(|end| end > u64::from(u32::MAX))
+        }) {
             return Err(format!("{what}: addresses past 4 GiB aren't compared"));
         }
         let mut p = Program {
@@ -257,7 +259,8 @@ impl<'a> Program<'a> {
                 self.tls.push((s.value, key.clone()));
                 continue;
             }
-            if !sec.is_alloc() {
+            // (Nor a symbol whose extent runs past 2^64: it names nothing.)
+            if !sec.is_alloc() || s.value.checked_add(s.size).is_none() {
                 continue;
             }
             let global = s.bind != SymbolBinding::LOCAL;
@@ -481,6 +484,17 @@ impl<'a> Program<'a> {
         }
     }
 
+    /// The address of each whole word (of the program's size) of section
+    /// `s`, in order.
+    pub fn words(&self, s: &Section<'_>) -> impl Iterator<Item = u64> {
+        let w = u64::from(self.word());
+        // (Saturated: a section that isn't allocated may claim any
+        // address.)
+        let end = s.addr.saturating_add(s.size);
+        std::iter::successors(Some(s.addr), move |&at| at.checked_add(w))
+            .take_while(move |&at| at.checked_add(w).is_some_and(|next| next <= end))
+    }
+
     /// The labels of PLT entries and GOT slots.
     fn label_linker_tables(&mut self) {
         let mut add = Vec::new();
@@ -502,16 +516,13 @@ impl<'a> Program<'a> {
             if !(s.name == b".got" || s.name == b".got.plt") || s.kind == SectionType::NOBITS {
                 continue;
             }
-            let w = u64::from(self.word());
-            let mut at = s.addr;
-            while at + w <= s.addr + s.size {
+            for at in self.words(s) {
                 if let std::collections::btree_map::Entry::Vacant(e) = got.entry(at) {
                     let v = self.read_word(at, self.word()).unwrap_or(0);
                     let mut n = b"got:=".to_vec();
                     n.extend_from_slice(self.render(v).as_bytes());
                     e.insert(n.into());
                 }
-                at += w;
             }
         }
         for (&addr, name) in &got {

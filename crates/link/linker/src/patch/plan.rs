@@ -10,8 +10,10 @@ use super::objects::{ChangedObject, read_object};
 use super::patcher::{Patcher, span_to_next};
 use super::place::Placing;
 use super::{Declined, Laps, Write};
-use crate::identity::{Id, stable_id};
+use crate::address::Rva;
+use crate::identity::{ContributionId, NameHash};
 use crate::incremental::{Place, SectionState, is_initializer_piece, section_identities};
+use crate::index::{List, SectionId, SymbolId};
 use crate::layout::Target;
 use crate::object::{Section, scn};
 use std::borrow::Cow;
@@ -26,7 +28,7 @@ pub(super) struct Plan<'a> {
     /// is moved after it (see [`super::image::ImageWriter::move_pe_header`]).
     pub rich_padding: Option<u32>,
     /// See [`Placing`].
-    pub rooms_taken: Vec<(Id, Place)>,
+    pub rooms_taken: Vec<(ContributionId, Place)>,
     pub aliases: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
@@ -44,7 +46,7 @@ pub(super) fn plan<'a>(
     let mut relocations = BaseRelocations::read(&last.state.sections, image)?;
     // (An import library or export object no longer there: a full link's to
     // write.)
-    if head.exports.0 != 0 && !export_files_there(last) {
+    if head.exports.0 != Rva::ZERO && !export_files_there(last) {
         return Err("the import library or export object isn't there".into());
     }
     let placing = Placing::all(last, found, patcher, &head, image)?;
@@ -89,7 +91,7 @@ pub(super) fn plan<'a>(
     // `.pdata`: the table is written again, without gaps.
     let table = last.state.sections.iter().find(|x| x.name == b".pdata");
     let in_table =
-        |rva: u32| table.is_some_and(|x| rva >= x.rva && rva < x.rva.saturating_add(x.raw_size));
+        |rva: Rva| table.is_some_and(|x| rva >= x.rva && rva < x.rva.saturating_add(x.raw_size));
     for (_, place) in &patcher.removed {
         if !in_table(place.rva) && !reused.contains(&place.rva) {
             relocations.gone((place.rva, place.rva + place.size));
@@ -171,7 +173,7 @@ impl Sections<'_, '_, '_> {
         let placing = self.placing;
         let patcher = &placing.patcher;
         let places = patcher.places(path, object);
-        for (s, sec) in object.sections.iter().enumerate() {
+        for (s, sec) in object.sections.enumerate() {
             let Some(place) = places[s] else { continue };
             let name = sec.name(object);
             if sec.size > place.size + place.room {
@@ -216,20 +218,20 @@ impl Sections<'_, '_, '_> {
 /// needs at `place`, sorted; declines if it refers to what isn't in the image.
 fn sites(
     changed: &ChangedObject,
-    places: &[Option<Place>],
+    places: &List<SectionId, Option<Place>>,
     sec: &Section,
     place: Place,
     patcher: &Patcher<'_>,
-) -> Result<Vec<(u32, u16)>, Declined> {
+) -> Result<Vec<(Rva, u16)>, Declined> {
     let object = &changed.object;
     let discardable = sec.characteristics & scn::MEM_DISCARDABLE != 0;
     let relocated = !patcher.is_discardable(place.rva);
     let mut sites = Vec::new();
     for relocation in sec.relocations(object) {
-        let symbol = relocation.symbol_table_index.get();
+        let symbol = SymbolId::of(relocation);
         let target = patcher.target(object, places, symbol, false);
         if !discardable && target == Target::None {
-            let symbol = object.symbols.get(symbol as usize);
+            let symbol = object.symbols.get(symbol);
             let symbol = symbol.map_or(Cow::Borrowed("?"), |x| {
                 String::from_utf8_lossy(x.name(object))
             });
@@ -287,10 +289,10 @@ fn dependents<'a>(
     // tables are the link's own, and no section refers to it.)
     let terminator = |name: &[u8]| name.starts_with(b"\x7f") && name.ends_with(b"_NULL_THUNK_DATA");
     let moved = patcher.moved_symbols.keys();
-    let directly: Vec<Id> = moved
+    let directly: Vec<NameHash> = moved
         .filter(|name| !patcher.added_symbols.contains_key(*name) && !terminator(name))
         .filter(|name| last.symbols.place(name).is_some_and(|x| x.stub.is_none()))
-        .map(|name| stable_id(&[name]))
+        .map(|name| NameHash::of(&[name]))
         .collect();
     if directly.is_empty() {
         return Ok(Vec::new());
@@ -321,13 +323,13 @@ fn relocate_again(
     let places = patcher.places(path, &object);
     let refers = |sec: &Section| {
         sec.relocations(&object).iter().any(|relocation| {
-            let symbol = relocation.symbol_table_index.get() as usize;
+            let symbol = SymbolId::of(relocation);
             object.symbols.get(symbol).is_some_and(|sym| {
                 sym.is_external() && patcher.moved_symbols.contains_key(sym.name(&object))
             })
         })
     };
-    for (s, sec) in object.sections.iter().enumerate() {
+    for (s, sec) in object.sections.enumerate() {
         let Some(place) = places[s] else { continue };
         let data = sec.data(&object);
         if data.is_empty()
@@ -356,7 +358,7 @@ fn add_imports(references: &mut crate::incremental::References, found: &Found) {
             import.thunk.as_deref(),
         ];
         for name in names.into_iter().flatten() {
-            let id = stable_id(&[name]);
+            let id = NameHash::of(&[name]);
             if let Err(at) = references.members.binary_search(&id) {
                 references.members.insert(at, id);
             }
@@ -393,7 +395,7 @@ fn function_table(
     table: &SectionState,
     patcher: &Patcher<'_>,
     entries: &[[u8; 12]],
-    owned: &[(u32, u32)],
+    owned: &[(Rva, u32)],
     directory: (usize, u32),
 ) -> Result<Vec<Write>, Declined> {
     let grown = patcher.grown.iter().find(|g| g.0 == table.rva);
@@ -410,9 +412,9 @@ fn function_table(
 
 /// The places (RVA and size) whose functions' `.pdata` entries are left out:
 /// the changed objects' code as it was, and what was removed.
-fn owned_code(last: &LastLink<'_>, found: &Found, patcher: &Patcher<'_>) -> Vec<(u32, u32)> {
+fn owned_code(last: &LastLink<'_>, found: &Found, patcher: &Patcher<'_>) -> Vec<(Rva, u32)> {
     let removed = patcher.removed.iter().map(|(_, p)| (p.rva, p.size));
-    let mut owned: Vec<(u32, u32)> = removed.collect();
+    let mut owned: Vec<(Rva, u32)> = removed.collect();
     for ChangedObject { path, object, .. } in &found.objects {
         let ids = section_identities(path, object);
         for (sec, id) in object.sections.iter().zip(&ids) {

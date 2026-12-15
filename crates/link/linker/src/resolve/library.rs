@@ -2,10 +2,11 @@
 //! searched in.
 
 use super::Linker;
-use super::input::{LoadedKind, load, map};
+use super::input::{LoadedKind, cannot_open_input, load, map};
 use super::prefetch::Parsed;
 use crate::config::NoDefaultLib;
 use crate::diagnostic::{Code, Diagnostic};
+use crate::index::GlobalId;
 use std::path::{Path, PathBuf};
 use turbonop_archive::Archive;
 use turbonop_hash::{Map, Set};
@@ -17,6 +18,7 @@ pub(super) struct Unopened {
     stem: String,
     /// Its place among the default libraries ([`Library::order`]).
     order: u32,
+    /// Why it couldn't be opened.
     pub error: Diagnostic,
 }
 
@@ -24,7 +26,9 @@ pub(super) struct Unopened {
 /// index).
 #[derive(Clone, Copy)]
 pub(super) enum Searched {
+    /// One of the libraries.
     Library(usize),
+    /// One of the default libraries that couldn't be opened.
     Unopened(usize),
 }
 
@@ -41,31 +45,35 @@ pub(super) struct Library {
     /// named it (a default library the command line names later is the
     /// command line's, where it names it, as link.exe searches it).
     order: u32,
+    /// Where it is.
     pub path: PathBuf,
+    /// Its contents.
     pub archive: Archive<'static>,
     /// Each symbol's member (its header's offset), the first member that
     /// defines it.
     pub index: LibraryIndex,
+    /// The members loaded (their headers' offsets).
     pub loaded: Set<u64>,
     /// The names whose lookups loaded its members (their globals), with
-    /// the members (their headers' offsets), in order: what a patch needs to know whether a name now another
-    /// member's first would have taken another member.
-    pub found_by: Vec<(u32, u64)>,
+    /// the members (their headers' offsets), in order: what a patch needs
+    /// to know whether a name now another member's first would have taken
+    /// another member.
+    pub found_by: Vec<(GlobalId, u64)>,
     /// Members parsed ahead and not loaded (yet): kept from walk to walk,
     /// so that none is parsed twice.
     pub parsed: Map<u64, Parsed>,
     /// Each member's place among those of its name (see
-    /// [`File::member_ordinal`](super::file::File::member_ordinal)), by offset: worked out once a member is
-    /// loaded.
+    /// [`File::member_ordinal`](super::file::File::member_ordinal)), by
+    /// offset: worked out once a member is loaded.
     pub ordinals: Option<Map<u64, u32>>,
     /// The globals below this were looked up in its index by its last
     /// walk (every one pending then: a name not pending then isn't again,
     /// but as [`Linker::forget_lookups`] says): of them, only `found`'s
     /// are in it.
-    pub looked_upto: u32,
+    pub looked_upto: usize,
     /// The names its last walk found in it whose members weren't loaded,
     /// with those members, by global.
-    pub found: Vec<(u32, u64)>,
+    pub found: Vec<(GlobalId, u64)>,
 }
 
 /// The machine a library is for, as link.exe has it: that of the member of
@@ -75,15 +83,20 @@ pub(super) fn library_machine(library: &Library) -> Option<turbonop_coff::Machin
     let first = library.archive.symbols().first()?.member;
     let member = library.archive.member_at_offset(first)?;
     let at = library.path.display().to_string();
-    member_machine(member_bytes(&library.archive, &at, &member).ok()?)
+    file_machine(member_bytes(&library.archive, &at, &member).ok()?)
 }
 
-/// The machine of an archive member: an object's, or an import object's
-/// (or a big object's); `None` if it is neither or says none.
-fn member_machine(data: &[u8]) -> Option<turbonop_coff::Machine> {
+/// The machine of an archive member or an input: an object's, an import
+/// object's, a big object's or a `/GL` object's; `None` if it is none of those
+/// or says none.
+pub(super) fn file_machine(data: &[u8]) -> Option<turbonop_coff::Machine> {
     let u16_at = |o: usize| data.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
-    let m = if u16_at(0)? == 0 && u16_at(2)? == 0xFFFF {
-        u16_at(6)?
+    // (An anonymous header's machine is after its signature and version.)
+    let m = if data.starts_with(&turbonop_coff::ANONYMOUS_SIGNATURE) {
+        u16_at(core::mem::offset_of!(
+            turbonop_coff::raw::AnonymousHeader,
+            machine
+        ))?
     } else {
         u16_at(0)?
     };
@@ -99,7 +112,9 @@ fn member_machine(data: &[u8]) -> Option<turbonop_coff::Machine> {
 /// failed) is called off, one begun waited for: no thread reads an input
 /// once the link is over (see `inputs::quiesce`).
 pub(super) struct LibraryIndex {
+    /// The build, until it is waited for.
     building: Option<turbonop_par::Task<turbonop_hash::Names<'static, u64>>>,
+    /// The index, once built: each name's member.
     pub built: std::sync::Arc<turbonop_hash::Names<'static, u64>>,
 }
 
@@ -165,12 +180,7 @@ pub fn member_bytes(
         return Ok(m.data);
     }
     let path = Archive::thin_member_path(library, &m.name);
-    let data = map(Path::new(&path)).map_err(|_| {
-        Diagnostic::error(
-            Code::CANNOT_OPEN_INPUT,
-            format!("cannot open input file '{path}'"),
-        )
-    })?;
+    let data = map(Path::new(&path)).map_err(|_| cannot_open_input(&path))?;
     let Some(at) = m.origin else {
         return Ok(data);
     };
@@ -194,10 +204,18 @@ pub fn library_directories() -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// The longest library name [`Linker::add_default_lib`] lowers on the stack.
+const LOWERED_ON_STACK: usize = 256;
+
+/// A library's extension, as link.exe adds it to a name without one.
+const LIBRARY_EXTENSION: &str = ".lib";
+
 /// A library name's stem: lower case, without `.lib`.
 pub(super) fn lib_stem(name: &str) -> String {
     let key = name.to_ascii_lowercase();
-    key.strip_suffix(".lib").unwrap_or(&key).to_owned()
+    key.strip_suffix(LIBRARY_EXTENSION)
+        .unwrap_or(&key)
+        .to_owned()
 }
 
 /// A library `name` as link.exe shows it: with `.lib`, if it has no
@@ -206,7 +224,7 @@ pub(super) fn with_lib(name: &str) -> String {
     if Path::new(name).extension().is_some() {
         name.to_owned()
     } else {
-        format!("{name}.lib")
+        format!("{name}{LIBRARY_EXTENSION}")
     }
 }
 
@@ -257,28 +275,33 @@ impl Linker {
         self.config
             .lib_paths
             .iter()
-            .chain(&self.lib_env)
+            .chain(&self.lib_directories)
             .map(|dir| dir.join(&file))
             .find(|p| p.is_file())
     }
 
+    /// Adds default library `name` (`/DEFAULTLIB`'s, the command line's or
+    /// an object's) to those searched: once, and not one `/NODEFAULTLIB`
+    /// leaves out or that is an input already. One that can't be opened is
+    /// an error only when the search comes to it.
     pub fn add_default_lib(&mut self, name: &str) {
         // (Lowered on the stack: every object names its libraries again.)
-        let mut buf = [0u8; 256];
+        let mut buf = [0u8; LOWERED_ON_STACK];
         let lowered;
-        let key: &str = match buf.get_mut(..name.len()) {
-            Some(b) => {
-                b.copy_from_slice(name.as_bytes());
-                b.make_ascii_lowercase();
-                // (ASCII lowered in UTF-8 is still UTF-8.)
-                std::str::from_utf8(b).unwrap_or_else(|_| unreachable!())
-            }
+        // (ASCII lowered in UTF-8 is still UTF-8.)
+        let on_stack = buf.get_mut(..name.len()).and_then(|b| {
+            b.copy_from_slice(name.as_bytes());
+            b.make_ascii_lowercase();
+            std::str::from_utf8(b).ok()
+        });
+        let key: &str = match on_stack {
+            Some(key) => key,
             None => {
                 lowered = name.to_ascii_lowercase();
                 &lowered
             }
         };
-        let stem = key.strip_suffix(".lib").unwrap_or(key);
+        let stem = key.strip_suffix(LIBRARY_EXTENSION).unwrap_or(key);
         // (Seen already, as most are, object after object: nothing more
         // to do, whatever /NODEFAULTLIB says now.)
         if self.default_libs_seen.contains(stem) {
@@ -287,9 +310,9 @@ impl Linker {
         match &self.config.no_default_lib {
             NoDefaultLib::All => return,
             NoDefaultLib::These(list)
-                if list
-                    .iter()
-                    .any(|n| n == key || n.strip_suffix(".lib").unwrap_or(n) == stem) =>
+                if list.iter().any(|n| {
+                    n == key || n.strip_suffix(LIBRARY_EXTENSION).unwrap_or(n) == stem
+                }) =>
             {
                 return;
             }
@@ -306,8 +329,11 @@ impl Linker {
         let same_stem = |p: &Path, wanted: &str| {
             p.file_name().is_some_and(|f| {
                 let f = f.to_string_lossy();
-                let f = match f.len().checked_sub(4) {
-                    Some(n) if f.is_char_boundary(n) && f[n..].eq_ignore_ascii_case(".lib") => {
+                let f = match f.len().checked_sub(LIBRARY_EXTENSION.len()) {
+                    Some(n)
+                        if f.is_char_boundary(n)
+                            && f[n..].eq_ignore_ascii_case(LIBRARY_EXTENSION) =>
+                    {
                         &f[..n]
                     }
                     _ => &f[..],
@@ -317,7 +343,8 @@ impl Linker {
         };
         let wanted = Path::new(name).file_name().map(|f| {
             let f = f.to_string_lossy().to_ascii_lowercase();
-            f.strip_suffix(".lib").map_or(f.clone(), str::to_owned)
+            f.strip_suffix(LIBRARY_EXTENSION)
+                .map_or(f.clone(), str::to_owned)
         });
         if let Some(wanted) = wanted
             && (self
@@ -509,7 +536,7 @@ impl Linker {
         let parsed = turbonop_par::map(&members, 8, |(_, name, m)| {
             member_bytes(&archive, &path, m).and_then(|data| load(data, name))
         });
-        self.t_members += start.elapsed();
+        self.member_time += start.elapsed();
         for ((offset, name, _), r) in members.into_iter().zip(parsed) {
             // (An import is left to the search: link.exe loads only those
             // something refers to.)

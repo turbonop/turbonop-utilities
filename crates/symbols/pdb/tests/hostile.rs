@@ -10,13 +10,11 @@ use turbonop_codeview::layout;
 use turbonop_codeview::{TypeFormatter, TypeIndex};
 use turbonop_pdb::{StreamData, TypeStream};
 
-const LF_MODIFIER: u16 = 0x1001;
-const LF_POINTER: u16 = 0x1002;
-const LF_FIELDLIST: u16 = 0x1203;
-const LF_ARRAY: u16 = 0x1503;
-const LF_STRUCTURE: u16 = 0x1505;
-const LF_ENUM: u16 = 0x1507;
-const LF_MEMBER: u16 = 0x150D;
+use turbonop_codeview::types::leaf::{
+    LF_ARGLIST, LF_ARRAY, LF_ENUM, LF_FIELDLIST, LF_MEMBER, LF_MODIFIER, LF_POINTER, LF_PROCEDURE,
+    LF_STRUCTURE,
+};
+use turbonop_pdb::tpi::{TpiHeader, VERSION_V80};
 
 /// A type stream of `records` (kind, body), the first at 0x1000.
 fn stream(records: &[(u16, Vec<u8>)]) -> TypeStream<'static> {
@@ -32,16 +30,17 @@ fn stream(records: &[(u16, Vec<u8>)]) -> TypeStream<'static> {
     }
     let mut s = Vec::new();
     let end = 0x1000 + u32::try_from(records.len()).unwrap();
+    let header_size = u32::try_from(size_of::<TpiHeader>()).unwrap();
     for v in [
-        20_040_203u32,
-        56,
+        VERSION_V80,
+        header_size,
         0x1000,
         end,
         u32::try_from(bytes.len()).unwrap(),
     ] {
         s.extend_from_slice(&v.to_le_bytes());
     }
-    s.resize(56, 0);
+    s.resize(size_of::<TpiHeader>(), 0);
     s.extend_from_slice(&bytes);
     TypeStream::parse(StreamData::Owned(s), StreamData::Borrowed(&[])).unwrap()
 }
@@ -128,8 +127,6 @@ fn a_structure_that_holds_itself() {
 fn a_procedure_whose_arguments_are_itself() {
     // 0x1000: int (0x1001), a procedure whose argument list is 0x1001;
     // 0x1001: (0x1000, 0x1000). Named naively, each level doubles.
-    const LF_PROCEDURE: u16 = 0x1008;
-    const LF_ARGLIST: u16 = 0x1201;
     let mut proc_ = u32s(&[0x0074]); // returns int
     proc_.extend_from_slice(&[0, 0]); // call convention, attributes
     proc_.extend_from_slice(&2u16.to_le_bytes()); // parameter count

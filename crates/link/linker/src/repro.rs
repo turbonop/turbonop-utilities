@@ -493,7 +493,7 @@ fn guid() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let id = crate::identity::stable_id(&[&now.to_le_bytes(), &std::process::id().to_le_bytes()]);
+    let id = crate::identity::stable_hash(&[&now.to_le_bytes(), &std::process::id().to_le_bytes()]);
     let h = format!("{id:032X}");
     format!(
         "{{{}-{}-{}-{}-{}}}",

@@ -2,9 +2,10 @@
 //! its types are defined at.
 
 use super::definitions::{Definitions, definitions_of, find_definitions, tag_key};
+use super::index::{MergedIndex, SourceIndex, WinnerId};
 use super::merged::IndexMap;
-use super::records::{index_at, kind_of, object_record};
-use super::{FIRST_RECORD, Place, Source, Winner, winner_record};
+use super::records::{index_at, kind_of, object_record, source_index_at};
+use super::{Place, Source, Winner, winner_record};
 use std::sync::atomic::{AtomicBool, Ordering};
 use turbonop_codeview::type_refs::{self, Ref};
 use turbonop_codeview::types::leaf;
@@ -27,17 +28,17 @@ impl Claim {
     /// The record a merged index `ti` (an id's if `id`) names, if this is
     /// its first claim: (whether it is an id, its winner); `None` if
     /// claimed already, or not a merged record's.
-    pub fn claim(&self, ti: u32, id: bool) -> Option<(bool, u32)> {
-        let g = ti.checked_sub(FIRST_RECORD + self.base[usize::from(id)])?;
+    pub fn claim(&self, ti: MergedIndex, id: bool) -> Option<(bool, WinnerId)> {
+        let g = ti.winner(self.base[usize::from(id)])?;
         self.claim_winner(id, g).then_some((id, g))
     }
 
     /// Whether winner `g` (of the ids if `id`) is claimed now, by this.
-    pub(super) fn claim_winner(&self, id: bool, g: u32) -> bool {
+    pub(super) fn claim_winner(&self, id: bool, g: WinnerId) -> bool {
         // (Read first: most are claimed already, and a read leaves the
         // line shared where a swap takes it.)
         self.seen[usize::from(id)]
-            .get(g as usize)
+            .get(g.place())
             .is_some_and(|b| !b.load(Ordering::Relaxed) && !b.swap(true, Ordering::Relaxed))
     }
 
@@ -78,7 +79,7 @@ pub(super) struct Unpruned<'x> {
 /// [`super::Merged::src_names`].
 #[derive(Default)]
 pub(super) struct SourceLines {
-    pub lines: Vec<(u32, std::ops::Range<u32>, u32, u32)>,
+    pub lines: Vec<(WinnerId, std::ops::Range<u32>, u32, u32)>,
     pub names: Vec<u8>,
 }
 
@@ -90,20 +91,16 @@ impl<'x> Unpruned<'x> {
 
     /// Source `s`'s local index `ti` (in its types, or ids if `id`) as a
     /// winner: (whether it is an id, its index before pruning).
-    fn target(&self, s: usize, ti: u32, id: bool) -> Option<(bool, u32)> {
-        if ti < FIRST_RECORD {
-            return None;
-        }
+    fn target(&self, s: usize, ti: SourceIndex, id: bool) -> Option<(bool, WinnerId)> {
+        let local = ti.record()?;
         let m = &self.maps[s];
-        let local = (ti - FIRST_RECORD) as usize;
         let (class, g) = if m.is_id.is_empty() && m.prefix.is_none() {
             (id, m.map(ti, id))
         } else {
             m.index_at(local)?
         };
         // (A known table's record: written already, never walked.)
-        let b = self.base[usize::from(class)];
-        (g >= FIRST_RECORD + b).then(|| (class, g - FIRST_RECORD - b))
+        Some((class, g.winner(self.base[usize::from(class)])?))
     }
 
     /// Which type winners (id winners if `ids`) are kept: those `reached`,
@@ -137,7 +134,7 @@ impl<'x> Unpruned<'x> {
     pub fn reached(
         &self,
         definitions: Option<Vec<Definitions>>,
-        roots: impl FnOnce(&[IndexMap], &Claim) -> Vec<Vec<(bool, u32)>>,
+        roots: impl FnOnce(&[IndexMap], &Claim) -> Vec<Vec<(bool, WinnerId)>>,
         lap: &mut impl FnMut(&str),
     ) -> [Vec<bool>; 2] {
         let claims = Claim::new(self.types.len(), self.ids.len(), self.base);
@@ -152,7 +149,7 @@ impl<'x> Unpruned<'x> {
         // (Each part's roots claimed as they were found: those claimed
         // first start the walk; the rest were duplicates, of which there
         // are millions.)
-        let roots: Vec<(bool, u32)> = found.concat();
+        let roots: Vec<(bool, WinnerId)> = found.concat();
         drop(found);
         self.walk(roots, &defs, &claims);
         drop(defs);
@@ -168,24 +165,24 @@ impl<'x> Unpruned<'x> {
     /// Claims everything that `roots` (claimed already) reach: what their
     /// records name, and a forward reference's definitions (`defs`: a key's
     /// list walked once, however many forward references name it).
-    fn walk(&self, roots: Vec<(bool, u32)>, defs: &[Definitions], claims: &Claim) {
-        let claim = |(is_id, g): (bool, u32)| claims.claim_winner(is_id, g);
+    fn walk(&self, roots: Vec<(bool, WinnerId)>, defs: &[Definitions], claims: &Claim) {
+        let claim = |(is_id, g): (bool, WinnerId)| claims.claim_winner(is_id, g);
         let parallel = self.types.len() + self.ids.len() >= 4096;
         // (Walked in batches, each step for a whole batch at once: a
         // record is found through misses one after another (its
         // winner, its start, its bytes), and a batch's are independent
         // of each other, so they overlap; one by one, each waited.)
         const BATCH: usize = 256;
-        let batches: Vec<Vec<(bool, u32)>> = roots.chunks(BATCH).map(<[_]>::to_vec).collect();
+        let batches: Vec<Vec<(bool, WinnerId)>> = roots.chunks(BATCH).map(<[_]>::to_vec).collect();
         drop(roots);
-        type Scratch<'r> = (Vec<Ref>, Vec<(u32, &'r [u8])>, Vec<(bool, u32)>);
+        type Scratch<'r> = (Vec<Ref>, Vec<(u32, &'r [u8])>, Vec<(bool, WinnerId)>);
         let new_scratch = || -> Scratch<'_> { (Vec::new(), Vec::new(), Vec::new()) };
         turbonop_par::traverse(batches, parallel, new_scratch, |batch, more, scratch| {
             let (refs, recs, next) = scratch;
             recs.clear();
             recs.extend(batch.iter().map(|&(is_id, g)| {
                 let list = if is_id { self.ids } else { self.types };
-                let p = &list[g as usize].place;
+                let p = &list[g.place()].place;
                 (p.source, self.record(p))
             }));
             next.clear();
@@ -199,7 +196,7 @@ impl<'x> Unpruned<'x> {
                 let _ = type_refs::refs(kind, &r[4..], refs);
                 for f in refs.iter() {
                     let o = 4 + f.offset as usize;
-                    let ti = index_at(r, o);
+                    let ti = source_index_at(r, o);
                     if let Some(x) = self.target(s as usize, ti, f.id)
                         && claim(x)
                     {
@@ -229,7 +226,7 @@ impl<'x> Unpruned<'x> {
     pub fn source_lines(&self, kept: &[bool]) -> SourceLines {
         const STRETCH: usize = 1 << 14;
         // (Each one: its UDT, its file's name, its line, its source.)
-        type Found<'f> = Vec<(u32, &'f [u8], u32, u32)>;
+        type Found<'f> = Vec<(WinnerId, &'f [u8], u32, u32)>;
         let found: Vec<Found<'_>> =
             turbonop_par::map_range(self.ids.len().div_ceil(STRETCH), 1, |c| {
                 let mut out = Vec::new();
@@ -237,27 +234,33 @@ impl<'x> Unpruned<'x> {
                     let p = &w.place;
                     let r = self.record(p);
                     let kind = kind_of(r);
-                    if !is_source_line(kind) || r.len() < 16 {
+                    // (After the record's length and kind: the UDT's
+                    // index, its file's (a string id's, or a `/names`
+                    // offset's), and its line.)
+                    const UDT: usize = 4;
+                    const FILE: usize = 8;
+                    const LINE: usize = 12;
+                    if !is_source_line(kind) || r.len() < LINE + 4 {
                         continue;
                     }
                     let s = p.source as usize;
-                    let Some((false, udt)) = self.target(s, index_at(r, 4), false) else {
+                    let Some((false, udt)) = self.target(s, source_index_at(r, UDT), false) else {
                         continue;
                     };
-                    if !kept[udt as usize] {
+                    if !kept[udt.place()] {
                         continue;
                     }
-                    let Some(file) = self.udt_file(s, kind, index_at(r, 8)) else {
+                    let Some(file) = self.udt_file(s, kind, index_at(r, FILE)) else {
                         continue;
                     };
-                    out.push((udt, file, index_at(r, 12), p.source));
+                    out.push((udt, file, index_at(r, LINE), p.source));
                 }
                 out
             });
         let mut lined = vec![false; self.types.len()];
         let mut out = SourceLines::default();
         for (udt, file, line, source) in found.into_iter().flatten() {
-            if !std::mem::replace(&mut lined[udt as usize], true) {
+            if !std::mem::replace(&mut lined[udt.place()], true) {
                 // (A name the last line had too, as a source's UDTs' run
                 // together, not added again.)
                 let at = match out.lines.last() {
@@ -288,7 +291,7 @@ impl<'x> Unpruned<'x> {
                 _ => None,
             };
         }
-        let at = file.checked_sub(FIRST_RECORD)? as usize;
+        let at = SourceIndex::new(file).record()?;
         let string = match source {
             Source::Object(_) | Source::Prefixed { .. } => object_record(source, at),
             Source::Pdb { ids, .. } => ids.get(at),

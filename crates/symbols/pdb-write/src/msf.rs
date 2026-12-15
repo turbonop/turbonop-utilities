@@ -15,8 +15,7 @@ pub use compact::compact;
 pub use plan::{Plan, write};
 pub use update::{NewStream, Update, UpdateError, Write};
 
-/// The superblock's magic.
-pub const MAGIC: &[u8; 32] = b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0";
+use turbonop_pdb::msf::{BLOCKS_BEFORE_DATA, FREE_BLOCK_MAPS};
 
 /// Why the streams don't fit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,17 +33,22 @@ pub struct Layout {
 impl Layout {
     /// The file offset of byte `offset` of stream `stream`.
     pub fn file_offset(&self, stream: usize, offset: usize) -> usize {
-        let bs = self.block_size as usize;
-        self.blocks[stream][offset / bs] as usize * bs + offset % bs
+        let block_size = self.block_size as usize;
+        self.blocks[stream][offset / block_size] as usize * block_size + offset % block_size
     }
 }
 
+/// How many blocks of each interval of block-size blocks are free block
+/// maps' ([`FREE_BLOCK_MAPS`]).
+const FREE_MAPS_PER_INTERVAL: u32 = 2;
+const _: () = assert!(FREE_BLOCK_MAPS.len() == FREE_MAPS_PER_INTERVAL as usize);
+
 /// The `i`th of the blocks a stream may have (from 0): the file's blocks
 /// but the superblock and the free block maps', in order (3, 4, ...,
-/// `bs`, `bs + 3`, ...).
+/// block size, block size + 3, ...).
 pub fn data_block(block_size: u32, i: u32) -> u32 {
-    let per = block_size - 2;
-    (i / per) * block_size + 3 + i % per
+    let per_interval = block_size - FREE_MAPS_PER_INTERVAL;
+    (i / per_interval) * block_size + BLOCKS_BEFORE_DATA + i % per_interval
 }
 
 /// A stream written ahead of the rest of its file ([`crate::Ahead`]): its
@@ -57,9 +61,10 @@ pub struct Placed {
 }
 
 impl Placed {
-    /// How many blocks it has.
+    /// How many blocks it has (at most `u32::MAX`: more than a file may
+    /// have, [`turbonop_pdb::msf::MAX_BLOCKS`]).
     pub fn block_count(&self, block_size: u32) -> u32 {
-        crate::n32(self.len.div_ceil(block_size as usize))
+        u32::try_from(self.len.div_ceil(block_size as usize)).unwrap_or(u32::MAX)
     }
 }
 
@@ -103,6 +108,100 @@ fn starts<T>(parts: &[T], len: impl Fn(&T) -> usize) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use turbonop_pdb::msf::{LINK_BLOCK_SIZES, MAX_BLOCKS, max_file_len};
+
+    /// A stream's most bytes (the directory's length of one: under 4 GB,
+    /// and not the nil one's), in whole blocks of `block_size`.
+    fn longest(block_size: u32) -> usize {
+        (u32::MAX as usize - 1) / block_size as usize * block_size as usize
+    }
+
+    /// Streams of `blocks` blocks of `block_size` in all (stream 0 empty):
+    /// as many of the longest as they take.
+    fn streams_of(blocks: usize, block_size: u32) -> Vec<usize> {
+        let block_bytes = block_size as usize;
+        let per = longest(block_size) / block_bytes;
+        let mut lens = vec![0];
+        let mut left = blocks;
+        while left > 0 {
+            let n = left.min(per);
+            lens.push(n * block_bytes);
+            left -= n;
+        }
+        lens
+    }
+
+    /// The most a file may have is [`MAX_BLOCKS`] blocks, at every block
+    /// size link.exe writes: the streams of the largest file planned fill
+    /// it to within a block of the free block maps', and a block more of
+    /// them is too large; a file of 4096-byte blocks so is under 4 GB, one
+    /// of 32768-byte blocks 32 GB.
+    #[test]
+    fn a_file_has_at_most_max_blocks() {
+        assert_eq!(max_file_len(4096), 4_294_963_200);
+        assert_eq!(max_file_len(32768), 34_359_705_600);
+        for block_size in LINK_BLOCK_SIZES {
+            let fits = |blocks: usize| Plan::new(&streams_of(blocks, block_size), block_size);
+            // (The most stream blocks that fit, found by halves.)
+            let (mut low, mut high) = (0usize, MAX_BLOCKS as usize + 1);
+            while high - low > 1 {
+                let mid = low.midpoint(high);
+                if fits(mid).is_ok() {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+            let plan = fits(low).unwrap();
+            let size = plan.size() as u64;
+            assert!(size <= max_file_len(block_size), "{block_size}");
+            // (The next block of a stream may take the free block maps'
+            // with it.)
+            let next = 1 + u64::from(FREE_MAPS_PER_INTERVAL);
+            assert!(
+                size + next * u64::from(block_size) > max_file_len(block_size),
+                "{block_size}: {size}"
+            );
+            let Err(TooLarge(why)) = fits(low + 1) else {
+                panic!("{block_size}: a block more fits");
+            };
+            assert!(why.contains(&MAX_BLOCKS.to_string()), "{why}");
+            assert_eq!(why.contains("/PDBPAGESIZE"), block_size < 32768, "{why}");
+        }
+    }
+
+    /// A stream of 4 GB or more is too large at every block size, before
+    /// any block is given out; one just under fits a file of blocks larger
+    /// than 4096 bytes (in 4096-byte blocks it is a whole file's).
+    #[test]
+    fn a_stream_is_under_4_gb() {
+        for block_size in LINK_BLOCK_SIZES {
+            assert_eq!(
+                Plan::new(&[0, longest(block_size)], block_size).is_ok(),
+                block_size > 4096
+            );
+            assert!(Plan::new(&[0, u32::MAX as usize], block_size).is_err());
+            assert!(Plan::new(&[0, usize::MAX], block_size).is_err());
+        }
+    }
+
+    /// Streams written ahead past the most blocks a file may have: the
+    /// plan is refused (with no block numbered past them).
+    #[test]
+    fn placed_past_the_most_blocks_is_too_large() {
+        for block_size in LINK_BLOCK_SIZES {
+            let placed = [
+                None,
+                Some(Placed {
+                    first: 0,
+                    len: 4096,
+                }),
+            ];
+            assert!(Plan::with_placed(&[0, 4096], &placed, 1, block_size).is_ok());
+            assert!(Plan::with_placed(&[0, 4096], &placed, MAX_BLOCKS + 1, block_size).is_err());
+            assert!(Plan::with_placed(&[0, 4096], &placed, u32::MAX, block_size).is_err());
+        }
+    }
 
     /// A stream in pieces reads back as the pieces one after another, the
     /// pieces crossing blocks anywhere (and some empty).

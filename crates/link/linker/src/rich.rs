@@ -52,7 +52,7 @@ pub fn entries(r: &Resolved, resources: Option<&crate::resources::Rsrc>) -> Vec<
     walk.extend(r.walk().into_iter().filter_map(|walked| match walked {
         Walked::Generated => generated_id,
         Walked::File(f) => {
-            let file = &r.files[f as usize];
+            let file = &r.files[f];
             (!generated(file)).then(|| id(file))
         }
     }));

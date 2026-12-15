@@ -7,6 +7,8 @@ use turbonop_core::{
 };
 
 pod! {
+    /// The DBI stream's header (`NewDBIHdr`): its version, the indexes of
+    /// the symbol streams, and the sizes of the substreams that follow.
     #[derive(Debug)]
     pub struct DbiHeader {
         pub version_signature: I32Le,
@@ -45,6 +47,8 @@ pod! {
         pub reloc_crc: U32Le,
     }
 
+    /// A module's entry in the module info substream (`MODI`), before its
+    /// name and its object's name.
     #[derive(Debug)]
     pub struct ModInfoHeader {
         pub unused: U32Le,
@@ -61,6 +65,8 @@ pod! {
         pub pdb_file_path_name_index: U32Le,
     }
 
+    /// An entry of the section map substream: a logical segment of the
+    /// image.
     #[derive(Debug)]
     pub struct SectionMapEntry {
         pub flags: U16Le,
@@ -74,24 +80,89 @@ pod! {
     }
 }
 
-/// Section contribution substream versions.
-const SC_VER60: u32 = 0xEFFE_0000 + 19970605;
-const SC_V2: u32 = 0xEFFE_0000 + 20140516;
+/// The header's signature: a DBI stream of a version that says which.
+pub const SIGNATURE: i32 = -1;
+
+/// The header's version, since Visual C++ 7.0.
+pub const VERSION_V70: u32 = 19_990_903;
+
+/// The header's flag of a PDB without private symbols.
+pub const FLAG_STRIPPED: u16 = 2;
+
+/// The section contribution substream's version (its first word): the
+/// original layout, of [`SectionContrib`]s.
+pub const SC_VER60: u32 = crate::VERSION_TAG + 19_970_605;
+/// The section contribution substream's version: V2, each
+/// [`SectionContrib`] followed by its COFF section index in its object.
+pub const SC_V2: u32 = crate::VERSION_TAG + 20_140_516;
+
+/// The size of the section contribution substream's version.
+const SC_VERSION_SIZE: usize = size_of::<U32Le>();
+
+/// The size of what V2 appends to each [`SectionContrib`]: the COFF
+/// section index.
+const SC_V2_COFF_SECTION_SIZE: usize = size_of::<U32Le>();
+
+/// The size of the section map substream's header: its entry count and its
+/// count of logical segments, 16 bits each.
+const SECTION_MAP_HEADER_SIZE: usize = 2 * size_of::<U16Le>();
+
+/// The alignment of each module's entry in the module info substream.
+const MODULE_INFO_ALIGNMENT: usize = 4;
+
+/// A section map entry's flags.
+pub mod section_map_flags {
+    /// The segment is readable.
+    pub const READ: u16 = 0x0001;
+    /// The segment is writable.
+    pub const WRITE: u16 = 0x0002;
+    /// The segment is executable.
+    pub const EXECUTE: u16 = 0x0004;
+    /// The segment's addresses are 32-bit.
+    pub const ADDRESS_IS_32_BIT: u16 = 0x0008;
+    /// The frame is a selector.
+    pub const IS_SELECTOR: u16 = 0x0100;
+    /// The frame is an absolute address.
+    pub const IS_ABSOLUTE_ADDRESS: u16 = 0x0200;
+}
 
 /// Indexes of the optional debug header's streams.
 pub mod dbg_stream {
+    /// Frame pointer omission records (`FPO_DATA`).
     pub const FPO: usize = 0;
+    /// Exception data.
     pub const EXCEPTION: usize = 1;
+    /// The relocations the linker applied ([`crate::fixup`]).
     pub const FIXUP: usize = 2;
+    /// The address map from a rewritten image's addresses to the original's.
     pub const OMAP_TO_SRC: usize = 3;
+    /// The address map from the original image's addresses to the rewritten's.
     pub const OMAP_FROM_SRC: usize = 4;
+    /// The image's section headers.
     pub const SECTION_HEADERS: usize = 5;
+    /// The map of metadata tokens to record ids.
     pub const TOKEN_RID_MAP: usize = 6;
+    /// A copy of the image's `.xdata`.
     pub const XDATA: usize = 7;
+    /// A copy of the image's `.pdata`.
     pub const PDATA: usize = 8;
+    /// Frame data records (`FRAMEDATA`).
     pub const NEW_FPO: usize = 9;
+    /// The original image's section headers, before it was rewritten.
     pub const SECTION_HEADERS_ORIG: usize = 10;
+    /// How many there are.
+    pub const COUNT: usize = 11;
 }
+
+/// A record of the `FPO` debug stream (`FPO_DATA`): its length.
+pub const FPO_RECORD_SIZE: usize = 16;
+
+/// A record of the `NEW_FPO` debug stream (`FRAMEDATA`): its length.
+pub const FRAME_DATA_RECORD_SIZE: usize = 32;
+
+/// Where a `FRAMEDATA` record names its frame's program (`frameFunc`: an
+/// offset in `/names`).
+pub const FRAME_DATA_PROGRAM: usize = 20;
 
 /// The section contribution substream: an array of [`SectionContrib`]s,
 /// 28 bytes each in the original version and 32 in V2 (which appends the
@@ -112,7 +183,7 @@ impl<'s> SectionContribs<'s> {
         }
         let stride = match read_at::<U32Le>(data, 0)?.get() {
             SC_VER60 => size_of::<SectionContrib>(),
-            SC_V2 => size_of::<SectionContrib>() + 4,
+            SC_V2 => size_of::<SectionContrib>() + SC_V2_COFF_SECTION_SIZE,
             _ => {
                 return Err(Error::new(
                     ErrorKind::Unsupported,
@@ -122,7 +193,7 @@ impl<'s> SectionContribs<'s> {
             }
         };
         Ok(Self {
-            entries: &data[4..],
+            entries: data.get(SC_VERSION_SIZE..).unwrap_or_default(),
             stride,
         })
     }
@@ -132,14 +203,17 @@ impl<'s> SectionContribs<'s> {
         self.stride != size_of::<SectionContrib>()
     }
 
+    /// How many contributions there are.
     pub fn len(&self) -> usize {
         self.entries.len() / self.stride
     }
 
+    /// Whether there are none.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
+    /// Contribution `index`.
     pub fn get(&self, index: usize) -> Option<&'s SectionContrib> {
         let offset = index.checked_mul(self.stride)?;
         if index >= self.len() {
@@ -159,6 +233,7 @@ impl<'s> SectionContribs<'s> {
             .map(|v| v.get())
     }
 
+    /// Every contribution, in order.
     pub fn iter(&self) -> impl Iterator<Item = &'s SectionContrib> + 's {
         let this = *self;
         // `get` cannot fail for an index below `len`.
@@ -182,6 +257,7 @@ impl Module<'_> {
         (s != SN_NIL).then_some(u32::from(s))
     }
 
+    /// The module's name, as text (lossily).
     pub fn name_str(&self) -> std::borrow::Cow<'_, str> {
         String::from_utf8_lossy(self.name)
     }
@@ -197,13 +273,15 @@ pub struct DbiStream<'s> {
     section_map: &'s [u8],
     file_info: &'s [u8],
     ec: &'s [u8],
-    dbg_streams: &'s [U16Le],
+    debug_streams: &'s [U16Le],
 }
 
 impl<'s> DbiStream<'s> {
+    /// The DBI stream `data`: its header, its modules, and where each
+    /// substream is.
     pub fn parse(data: &'s [u8]) -> Result<Self> {
         let header: &DbiHeader = read_at(data, 0)?;
-        if header.version_signature.get() != -1 {
+        if header.version_signature.get() != SIGNATURE {
             return Err(Error::new(ErrorKind::Unsupported, 0, "DBI version"));
         }
         let mut r = Reader::with_base(data, 0);
@@ -218,16 +296,20 @@ impl<'s> DbiStream<'s> {
         let file_info = r.bytes(size(header.source_info_size.get())?)?;
         r.skip(size(header.type_server_map_size.get())?)?;
         let ec = r.bytes(size(header.ec_substream_size.get())?)?;
-        let dbg = r.bytes(size(header.optional_dbg_header_size.get())?)?;
-        let dbg_streams = read_slice_at(dbg, 0, (dbg.len() / 2) as u64)?;
+        let debug_header = r.bytes(size(header.optional_dbg_header_size.get())?)?;
+        let debug_streams = read_slice_at(
+            debug_header,
+            0,
+            (debug_header.len() / size_of::<U16Le>()) as u64,
+        )?;
 
         let mut modules = Vec::new();
-        let mut m = Reader::new(mod_info);
-        while !m.is_empty() {
-            let header: &ModInfoHeader = m.read()?;
-            let name = m.cstr()?;
-            let object_name = m.cstr()?;
-            m.align_to(4)?;
+        let mut module_info = Reader::new(mod_info);
+        while !module_info.is_empty() {
+            let header: &ModInfoHeader = module_info.read()?;
+            let name = module_info.cstr()?;
+            let object_name = module_info.cstr()?;
+            module_info.align_to(MODULE_INFO_ALIGNMENT)?;
             modules.push(Module {
                 index: modules.len(),
                 header,
@@ -242,35 +324,38 @@ impl<'s> DbiStream<'s> {
             section_map,
             file_info,
             ec,
-            dbg_streams,
+            debug_streams,
         })
     }
 
+    /// The modules, in order.
     pub fn modules(&self) -> &[Module<'s>] {
         &self.modules
     }
 
+    /// The image's machine (`IMAGE_FILE_MACHINE_*`).
     pub fn machine(&self) -> u16 {
         self.header.machine.get()
     }
 
-    /// Stream indexes of the global and public symbol hashes and the symbol
-    /// record stream.
+    /// The stream index of the global symbols' hash (the GSI).
     pub fn globals_stream(&self) -> u32 {
         u32::from(self.header.global_stream_index.get())
     }
 
+    /// The stream index of the public symbols' hash (the PSI).
     pub fn publics_stream(&self) -> u32 {
         u32::from(self.header.public_stream_index.get())
     }
 
+    /// The stream index of the symbol records the hashes index.
     pub fn symbol_records_stream(&self) -> u32 {
         u32::from(self.header.sym_record_stream.get())
     }
 
     /// A stream from the optional debug header (see [`dbg_stream`]).
     pub fn debug_stream(&self, which: usize) -> Option<u32> {
-        let s = self.dbg_streams.get(which)?.get();
+        let s = self.debug_streams.get(which)?.get();
         (s != SN_NIL).then_some(u32::from(s))
     }
 
@@ -301,12 +386,17 @@ impl<'s> DbiStream<'s> {
         .then_some(c)
     }
 
+    /// The section map's entries.
     pub fn section_map(&self) -> Result<&'s [SectionMapEntry]> {
-        if self.section_map.len() < 4 {
+        if self.section_map.len() < SECTION_MAP_HEADER_SIZE {
             return Ok(&[]);
         }
         let count = read_at::<U16Le>(self.section_map, 0)?.get();
-        read_slice_at(self.section_map, 4, u64::from(count))
+        read_slice_at(
+            self.section_map,
+            SECTION_MAP_HEADER_SIZE as u64,
+            u64::from(count),
+        )
     }
 
     /// The source files of each module (as offsets into the file name
@@ -327,10 +417,7 @@ impl<'s> DbiStream<'s> {
             return Ok(Vec::new());
         }
         let mut r = Reader::new(self.file_info);
-        let modules = usize::from(r.u16_le()?);
-        let _ignored = r.u16_le()?;
-        let _indices: &[U16Le] = r.read_slice(modules)?;
-        let counts: &[U16Le] = r.read_slice(modules)?;
+        let counts = file_counts(&mut r)?;
         Ok(counts.iter().map(|c| c.get()).collect())
     }
 
@@ -338,6 +425,16 @@ impl<'s> DbiStream<'s> {
     pub fn ec_names(&self) -> Result<crate::names::StringTable<'s>> {
         crate::names::StringTable::parse(self.ec)
     }
+}
+
+/// The file info substream's count of each module's files, `r` left after
+/// them (at the files' name offsets). Its 16-bit total and start indices
+/// are passed over: past 65,535 files they wrap.
+fn file_counts<'s>(r: &mut Reader<'s>) -> Result<&'s [U16Le]> {
+    let modules = usize::from(r.u16_le()?);
+    let _total_files: u16 = r.u16_le()?;
+    let _start_indices: &[U16Le] = r.read_slice(modules)?;
+    r.read_slice(modules)
 }
 
 /// Module `module`'s source files, from the DBI's file info substream
@@ -348,10 +445,7 @@ fn files_of(file_info: &[u8], module: usize) -> Result<Vec<&[u8]>> {
         return Ok(Vec::new());
     }
     let mut r = Reader::new(file_info);
-    let modules = usize::from(r.u16_le()?);
-    let _ignored = r.u16_le()?;
-    let _indices: &[U16Le] = r.read_slice(modules)?;
-    let counts: &[U16Le] = r.read_slice(modules)?;
+    let counts = file_counts(&mut r)?;
     let total: usize = counts.iter().map(|c| usize::from(c.get())).sum();
     let offsets: &[U32Le] = r.read_slice(total)?;
     let names = r.remaining();
@@ -392,7 +486,7 @@ mod files_tests {
             let off: u32 = if i + 1 == total { 2 } else { 0 };
             d.extend_from_slice(&off.to_le_bytes());
         }
-        d.extend_from_slice(b"a z ");
+        d.extend_from_slice(b"a\0z\0");
         assert_eq!(super::files_of(&d, 2).unwrap(), vec![&b"z"[..]]);
         assert_eq!(super::files_of(&d, 1).unwrap().len(), 40_000);
         assert_eq!(super::files_of(&d, 0).unwrap()[0], b"a");

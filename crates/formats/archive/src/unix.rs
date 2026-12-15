@@ -55,7 +55,7 @@ pub mod symbols;
 
 pub use read::{Contents, ReadError};
 
-use crate::{Fields, IndexSymbol, bsd, coff, gnu};
+use crate::{Fields, IndexSymbol, bsd, coff, gnu, header};
 
 /// The size of a member header.
 pub const HEADER_LEN: usize = crate::HEADER_LEN;
@@ -186,7 +186,8 @@ pub enum WriteError {
         /// Its position in the index's list.
         symbol: usize,
     },
-    /// A member's size doesn't fit its header's ten digits.
+    /// A member's size doesn't fit its header's ten digits (in the BSD
+    /// and Darwin dialects, with its name and padding counted in).
     MemberTooLarge {
         /// The member's position.
         member: usize,
@@ -238,6 +239,10 @@ pub struct Layout {
     pub(crate) size: u64,
 }
 
+/// 4 GiB: the offset from which an index's offsets need 64 bits (unless
+/// `llvm-ar`'s `SYM64_THRESHOLD` says otherwise, F24).
+pub(crate) const FOUR_GIB: u64 = 1 << 32;
+
 /// The padding bytes after members' data: newlines.
 pub(crate) const NEWLINES: [u8; 8] = [b'\n'; 8];
 
@@ -284,8 +289,8 @@ impl Layout {
 
     /// Member `i`'s bytes in the archive: header, data, and padding.
     pub fn span(&self, i: usize) -> u64 {
-        let m = &self.members[i];
-        m.header.len() as u64 + m.data + u64::from(m.padding)
+        let member = &self.members[i];
+        member.header.len() as u64 + member.data + u64::from(member.padding)
     }
 
     /// The archive, each member's data from `data` (which must be the
@@ -338,22 +343,23 @@ pub(crate) fn pad_to(out: &mut Vec<u8>, start: usize, width: usize) {
 /// A 60-byte member header: `name` (already as stored), `fields`, `size`.
 pub(crate) fn header(out: &mut Vec<u8>, name: &[u8], fields: &Fields, size: u64) {
     let start = out.len();
-    out.extend_from_slice(&name[..name.len().min(16)]);
-    pad_to(out, start, 16);
-    for (text, width) in [
-        (fields.date(), 12),
-        (fields.uid(), 6),
-        (fields.gid(), 6),
-        (fields.mode(), 8),
+    let name_len = header::len(header::NAME);
+    out.extend_from_slice(&name[..name.len().min(name_len)]);
+    pad_to(out, start, name_len);
+    for (text, field) in [
+        (fields.date(), header::DATE),
+        (fields.uid(), header::UID),
+        (fields.gid(), header::GID),
+        (fields.mode(), header::MODE),
     ] {
         let at = out.len();
         out.extend_from_slice(text);
-        pad_to(out, at, width);
+        pad_to(out, at, header::len(field));
     }
     let at = out.len();
     decimal(out, size);
-    pad_to(out, at, 10);
-    out.extend_from_slice(b"`\n");
+    pad_to(out, at, header::len(header::SIZE));
+    out.extend_from_slice(header::TERMINATOR_TEXT);
 }
 
 /// A table's header fields: its date, owner 0, group 0, mode 0 (F8, F11).
@@ -362,9 +368,6 @@ pub(crate) fn table_fields(date: i64) -> Fields {
     signed(&mut d, date);
     Fields::new(&d, b"0", b"0", b"0").unwrap_or(Fields::BLANK)
 }
-
-/// The most a header's size field holds.
-const MAX_SIZE: u64 = 9_999_999_999;
 
 /// Checks the symbols name members in order, and hold no NUL.
 fn check_symbols(symbols: &[IndexSymbol<'_>], members: usize) -> Result<(), WriteError> {
@@ -393,7 +396,7 @@ pub fn layout(
         check_symbols(s, entries.len())?;
     }
     for (i, e) in entries.iter().enumerate() {
-        if e.size > MAX_SIZE {
+        if e.size > header::MAX_SIZE {
             return Err(WriteError::MemberTooLarge { member: i });
         }
     }
@@ -417,8 +420,8 @@ pub fn write(
     options: &Options,
 ) -> Result<Vec<u8>, WriteError> {
     let entries: Vec<Entry<'_>> = members.iter().map(|m| m.entry).collect();
-    let l = layout(&entries, symbols, options)?;
-    Ok(l.to_vec(|i| members[i].data))
+    let laid_out = layout(&entries, symbols, options)?;
+    Ok(laid_out.to_vec(|i| members[i].data))
 }
 
 /// The members' symbols grouped by member: for each, its symbols' names.
@@ -429,13 +432,13 @@ pub(crate) fn by_member<'s, 'a>(
     let mut out = vec![&symbols[..0]; members];
     let mut at = 0;
     while at < symbols.len() {
-        let m = symbols[at].member as usize;
+        let member = symbols[at].member as usize;
         let end = at
             + symbols[at..]
                 .iter()
-                .take_while(|s| s.member as usize == m)
+                .take_while(|s| s.member as usize == member)
                 .count();
-        out[m] = &symbols[at..end];
+        out[member] = &symbols[at..end];
         at = end;
     }
     out

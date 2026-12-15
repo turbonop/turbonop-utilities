@@ -180,9 +180,9 @@ pub fn server_hashes_now<'k>(
     // (Records `range`'s bytes' hash.)
     let bytes = |r: &merge::Records<'_>, range: std::ops::Range<usize>| {
         let parts: Vec<&[u8]> = range.filter_map(|i| r.get(i)).collect();
-        crate::identity::stable_id(&parts)
+        crate::identity::ContentHash::of(&parts)
     };
-    let chunks = |r: &merge::Records<'_>| -> Vec<crate::identity::Id> {
+    let chunks = |r: &merge::Records<'_>| -> Vec<crate::identity::ContentHash> {
         let n = r.len();
         let starts: Vec<usize> = (0..n).step_by(SERVER_CHUNK).collect();
         turbonop_par::map_balanced(&starts, 1, |&s| bytes(r, s..n.min(s + SERVER_CHUNK)))

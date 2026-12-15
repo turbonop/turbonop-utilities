@@ -2,7 +2,7 @@
 
 use turbonop_codeview::symbols::kind as symbol_kind;
 use turbonop_codeview::types::{TypeIndex, leaf};
-use turbonop_pdb_write::merge;
+use turbonop_pdb_write::merge::{self, MergedIndex};
 
 /// What building a module looks up in the types: an id's function type
 /// (LF_FUNC_ID's and LF_MFUNC_ID's: at 8), and whether a typedef names its
@@ -13,7 +13,7 @@ use turbonop_pdb_write::merge;
 pub struct TypeLookups<'a> {
     /// How many types and ids the last PDB has ([`merge::Merged::known`]).
     known: [u32; 2],
-    func_types: Vec<u32>,
+    func_types: Vec<MergedIndex>,
     /// The merged types' tags' names' hashes.
     tags: merge::TypeTags,
     last_tpi: Option<turbonop_pdb::tpi::LazyTypeStream<'a, 'a>>,
@@ -25,13 +25,13 @@ impl<'a> TypeLookups<'a> {
         merged: &mut merge::Merged,
         last: Option<&'a turbonop_pdb::Msf<'a>>,
     ) -> TypeLookups<'a> {
-        let func_types: Vec<u32> = turbonop_par::map(&merged.ids.offsets, 1 << 14, |&o| {
+        let func_types: Vec<MergedIndex> = turbonop_par::map(&merged.ids.offsets, 1 << 14, |&o| {
             let r = &merged.ids.records[o as usize..];
             let kind = u16::from_le_bytes([r[2], r[3]]);
             if matches!(kind, leaf::LF_FUNC_ID | leaf::LF_MFUNC_ID) && r.len() >= 12 {
-                u32::from_le_bytes([r[8], r[9], r[10], r[11]])
+                MergedIndex::new(u32::from_le_bytes([r[8], r[9], r[10], r[11]]))
             } else {
-                0
+                MergedIndex::NONE
             }
         });
         let stream = |n: u32| last.and_then(|m| turbonop_pdb::tpi::LazyTypeStream::new(m, n).ok());
@@ -44,27 +44,29 @@ impl<'a> TypeLookups<'a> {
         }
     }
 
-    /// Id `id`'s function type (0 if none).
-    pub fn func_type(&self, id: u32) -> u32 {
-        let Some(i) = id.checked_sub(TypeIndex::FIRST_NON_SIMPLE) else {
-            return 0;
+    /// Id `id`'s function type, if it has one.
+    pub fn func_type(&self, id: MergedIndex) -> MergedIndex {
+        let Some(i) = id.record() else {
+            return MergedIndex::NONE;
         };
         match i.checked_sub(self.known[1]) {
-            Some(i) => self.func_types.get(i as usize).copied().unwrap_or(0),
+            Some(i) => self.func_types.get(i as usize).copied().unwrap_or_default(),
             None => self
                 .last_ipi
                 .as_ref()
                 .and_then(|s| {
-                    s.with_record(turbonop_codeview::types::TypeIndex(id), |r| {
+                    s.with_record(TypeIndex(id.raw()), |r| {
                         (matches!(r.kind, leaf::LF_FUNC_ID | leaf::LF_MFUNC_ID)
                             && r.data.len() >= 8)
                             .then(|| {
-                                u32::from_le_bytes([r.data[4], r.data[5], r.data[6], r.data[7]])
+                                MergedIndex::new(u32::from_le_bytes([
+                                    r.data[4], r.data[5], r.data[6], r.data[7],
+                                ]))
                             })
                     })
                 })
                 .flatten()
-                .unwrap_or(0),
+                .unwrap_or_default(),
         }
     }
 
@@ -75,8 +77,8 @@ impl<'a> TypeLookups<'a> {
         if g.len() < 12 || u16::from_le_bytes([g[2], g[3]]) != symbol_kind::S_UDT {
             return true;
         }
-        let ti = u32::from_le_bytes([g[4], g[5], g[6], g[7]]);
-        let Some(i) = ti.checked_sub(TypeIndex::FIRST_NON_SIMPLE) else {
+        let ti = MergedIndex::new(u32::from_le_bytes([g[4], g[5], g[6], g[7]]));
+        let Some(i) = ti.record() else {
             return true;
         };
         // (A known type: the last PDB's record, whole.)
@@ -84,7 +86,7 @@ impl<'a> TypeLookups<'a> {
             let name = &g[8..];
             let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
             let whole = self.last_tpi.as_ref().and_then(|s| {
-                s.with_record(turbonop_codeview::types::TypeIndex(ti), |r| {
+                s.with_record(TypeIndex(ti.raw()), |r| {
                     let mut w = Vec::with_capacity(4 + r.data.len());
                     w.extend_from_slice(&crate::n16(2 + r.data.len()).to_le_bytes());
                     w.extend_from_slice(&r.kind.to_le_bytes());

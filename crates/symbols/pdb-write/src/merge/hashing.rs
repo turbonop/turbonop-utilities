@@ -1,6 +1,7 @@
 //! Records' hashes: each one's covers its bytes and, in place of each
 //! index it holds, the hash of the record that index names.
 
+use super::index::SourceIndex;
 use super::records::{ObjectRecords, Records, index_at, kind_of};
 use super::{FIRST_RECORD, Source};
 use turbonop_codeview::type_refs::{self, Ref};
@@ -65,7 +66,7 @@ const K: [u64; 4] = [
 /// `x` times `y`, its two halves folded together.
 fn fold(x: u64, y: u64) -> u64 {
     let p = u128::from(x) * u128::from(y);
-    crate::lo(p) ^ crate::hi(p)
+    crate::low_half(p) ^ crate::high_half(p)
 }
 
 impl Hasher {
@@ -124,7 +125,7 @@ pub(super) fn widened(global: u64) -> u128 {
 pub(super) fn record_hash(
     record: &[u8],
     refs: &mut Vec<Ref>,
-    hash_of: impl Fn(u32, bool) -> Option<u128>,
+    hash_of: impl Fn(SourceIndex, bool) -> Option<u128>,
     kind: TypeHash,
 ) -> Result<u128, String> {
     match kind {
@@ -137,9 +138,11 @@ pub(super) fn record_hash(
 fn global_hash(
     record: &[u8],
     refs: &mut Vec<Ref>,
-    hash_of: impl Fn(u32, bool) -> Option<u128>,
+    hash_of: impl Fn(SourceIndex, bool) -> Option<u128>,
 ) -> Result<u128, String> {
-    let global = crate::ghash::record(record, refs, |ti, id| hash_of(ti, id).map(crate::lo))?;
+    let global = crate::ghash::record(record, refs, |ti, id| {
+        hash_of(SourceIndex::new(ti), id).map(crate::low_half)
+    })?;
     global.map(widened).ok_or_else(|| {
         let kind = kind_of(record);
         format!("a type record (kind {kind:#06x}) refers to a record not before it")
@@ -151,7 +154,7 @@ fn global_hash(
 fn folded_hash(
     record: &[u8],
     refs: &mut Vec<Ref>,
-    hash_of: impl Fn(u32, bool) -> Option<u128>,
+    hash_of: impl Fn(SourceIndex, bool) -> Option<u128>,
 ) -> Result<u128, String> {
     if record.len() < 4 {
         return Err("a truncated type record".into());
@@ -169,11 +172,11 @@ fn folded_hash(
         if ti < FIRST_RECORD {
             h.word(u64::from(ti) | (1 << 63));
         } else {
-            let t = hash_of(ti, r.id).ok_or_else(|| {
+            let t = hash_of(SourceIndex::new(ti), r.id).ok_or_else(|| {
                 format!("a type record (kind {kind:#06x}) refers to {ti:#x}, not an earlier record")
             })?;
-            h.word(crate::hi(t));
-            h.word(crate::lo(t));
+            h.word(crate::high_half(t));
+            h.word(crate::low_half(t));
         }
         at = o + 4;
     }
@@ -238,8 +241,8 @@ impl HashedTable {
     }
 
     /// The hash of the record at `ti` (a type index), unless it is dropped.
-    pub(super) fn hash_of(&self, ti: u32) -> Option<u128> {
-        let i = ((ti - FIRST_RECORD) as usize).checked_sub(self.skipped)?;
+    pub(super) fn hash_of(&self, ti: SourceIndex) -> Option<u128> {
+        let i = ti.record()?.checked_sub(self.skipped)?;
         let h = *self.hashes.get(i)?;
         (self.flags.get(i)? & DROPPED == 0).then_some(h)
     }

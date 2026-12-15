@@ -1,6 +1,8 @@
 //! ARM64's branches that can't reach their targets, and the thunks they go by.
 
 use super::Layout;
+use crate::address::Rva;
+use crate::index::{ChunkId, List};
 use crate::object::scn;
 use crate::resolve::Resolved;
 use turbonop_hash::Map;
@@ -24,7 +26,7 @@ struct Branch {
     at: u32,
     back: u32,
     forward: u32,
-    target: (u32, u32),
+    target: (ChunkId, u32),
 }
 
 /// ARM64's range-extension thunks (`adrp x16`; `add x16`; `br x16`), as
@@ -45,20 +47,19 @@ pub(super) fn range_thunks(r: &Resolved, l: &mut Layout) {
         return;
     }
     // Where each target is: its chunk and its offset in it.
-    let mut starts: Vec<(u32, u32)> = l
+    let mut starts: Vec<(Rva, ChunkId)> = l
         .chunks
-        .iter()
         .enumerate()
         .filter(|(_, c)| c.size > 0)
-        .map(|(i, c)| (c.rva, crate::n32(i)))
+        .map(|(i, c)| (c.rva, i))
         .collect();
     starts.sort_unstable();
-    let place = |rva: u32| -> Option<(u32, u32)> {
+    let place = |rva: Rva| -> Option<(ChunkId, u32)> {
         let i = starts.partition_point(|&(s, _)| s <= rva).checked_sub(1)?;
         let (s, c) = starts[i];
         Some((c, rva - s))
     };
-    let mut branches: Map<u32, Vec<Branch>> = Map::default();
+    let mut branches: Map<ChunkId, Vec<Branch>> = Map::default();
     for (c, list) in found {
         let mine: Vec<Branch> = list
             .into_iter()
@@ -76,7 +77,7 @@ pub(super) fn range_thunks(r: &Resolved, l: &mut Layout) {
             branches.insert(c, mine);
         }
     }
-    let reaches = |from: u32, to: u32, b: &Branch| {
+    let reaches = |from: Rva, to: Rva, b: &Branch| {
         if to >= from {
             to - from <= b.forward
         } else {
@@ -86,10 +87,10 @@ pub(super) fn range_thunks(r: &Resolved, l: &mut Layout) {
     // (Each piece's branches out of reach: their targets, distinct, in
     // order, and the farthest forward their island may end.)
     let out_of_reach =
-        |l: &Layout, c: u32, rva_of: &dyn Fn(u32) -> u32| -> (Vec<(u32, u32)>, u32) {
-            let mut targets: Vec<(u32, u32)> = Vec::new();
-            let mut deadline = u32::MAX;
-            let start = l.chunks[c as usize].rva;
+        |l: &Layout, c: ChunkId, rva_of: &dyn Fn(ChunkId) -> Rva| -> (Vec<(ChunkId, u32)>, Rva) {
+            let mut targets: Vec<(ChunkId, u32)> = Vec::new();
+            let mut deadline = Rva::new(u32::MAX);
+            let start = l.chunks[c].rva;
             for b in branches.get(&c).map_or(&[][..], Vec::as_slice) {
                 let from = start + b.at;
                 let to = rva_of(b.target.0) + b.target.1;
@@ -104,9 +105,9 @@ pub(super) fn range_thunks(r: &Resolved, l: &mut Layout) {
         };
     // With /OPT:NOLBR's room: each piece's own thunks there.
     if !l.islands.is_empty() {
-        let rvas: Vec<u32> = l.chunks.iter().map(|c| c.rva).collect();
-        let rva_of = |c: u32| rvas[c as usize];
-        let callers: Vec<u32> = branches.keys().copied().collect();
+        let rvas: List<ChunkId, Rva> = l.chunks.map(|c| c.rva);
+        let rva_of = |c: ChunkId| rvas[c];
+        let callers: Vec<ChunkId> = branches.keys().copied().collect();
         for c in callers {
             let (targets, _) = out_of_reach(l, c, &rva_of);
             if !targets.is_empty() && l.islands.contains_key(&c) {
@@ -119,7 +120,7 @@ pub(super) fn range_thunks(r: &Resolved, l: &mut Layout) {
     let code_sections: Vec<usize> = (0..l.sections.len())
         .filter(|&i| l.sections[i].characteristics & scn::CNT_CODE != 0)
         .collect();
-    let mut previous: Vec<u32> = l.chunks.iter().map(|c| c.rva).collect();
+    let mut previous: List<ChunkId, Rva> = l.chunks.map(|c| c.rva);
     for _ in 0..8 {
         l.islands.clear();
         l.thunks.clear();
@@ -127,33 +128,34 @@ pub(super) fn range_thunks(r: &Resolved, l: &mut Layout) {
         l.assign_addresses();
         for &si in &code_sections {
             let chunks = l.sections[si].chunks.clone();
-            let index: Map<u32, usize> = chunks.iter().enumerate().map(|(i, &c)| (c, i)).collect();
-            let mut pending: Vec<(u32, Vec<(u32, u32)>)> = Vec::new();
-            let mut deadline = u32::MAX;
+            let index: Map<ChunkId, usize> =
+                chunks.iter().enumerate().map(|(i, &c)| (c, i)).collect();
+            let mut pending: Vec<(ChunkId, Vec<(ChunkId, u32)>)> = Vec::new();
+            let mut deadline = Rva::new(u32::MAX);
             let mut i = 0;
             while i < chunks.len() {
                 let c = chunks[i];
                 // (A target not yet passed: where the last layout had it,
                 // moved as this piece has.)
-                let moved = l.chunks[c as usize].rva.wrapping_sub(previous[c as usize]);
-                let rva_of = |t: u32| match index.get(&t) {
-                    Some(&k) if k > i => previous[t as usize].wrapping_add(moved),
-                    _ => l.chunks[t as usize].rva,
+                let moved = l.chunks[c].rva.wrapping_sub(previous[c]);
+                let rva_of = |t: ChunkId| match index.get(&t) {
+                    Some(&k) if k > i => previous[t].wrapping_add(moved),
+                    _ => l.chunks[t].rva,
                 };
                 let (mine, mine_deadline) = out_of_reach(l, c, &rva_of);
                 if !pending.is_empty() {
-                    let mut all: Vec<(u32, u32)> = pending
+                    let mut all: Vec<(ChunkId, u32)> = pending
                         .iter()
                         .flat_map(|(_, t)| t.iter().copied())
                         .collect();
                     all.extend(mine.iter().copied());
                     all.sort_unstable();
                     all.dedup();
-                    let chunk = &l.chunks[c as usize];
+                    let chunk = &l.chunks[c];
                     let end = chunk.rva + chunk.size + 12 * crate::n32(all.len());
                     if end > deadline {
                         island(l, chunks[i - 1], &mut pending);
-                        deadline = u32::MAX;
+                        deadline = Rva::new(u32::MAX);
                         l.assign_addresses();
                         continue;
                     }
@@ -171,7 +173,7 @@ pub(super) fn range_thunks(r: &Resolved, l: &mut Layout) {
                 l.assign_addresses();
             }
         }
-        let now: Vec<u32> = l.chunks.iter().map(|c| c.rva).collect();
+        let now = l.chunks.map(|c| c.rva);
         if now == previous {
             break;
         }
@@ -181,8 +183,8 @@ pub(super) fn range_thunks(r: &Resolved, l: &mut Layout) {
 
 /// An island after chunk `after` for the pending pieces' thunks: their
 /// targets once each, the latest piece's first.
-fn island(l: &mut Layout, after: u32, pending: &mut Vec<(u32, Vec<(u32, u32)>)>) {
-    let mut targets: Vec<(u32, u32)> = Vec::new();
+fn island(l: &mut Layout, after: ChunkId, pending: &mut Vec<(ChunkId, Vec<(ChunkId, u32)>)>) {
+    let mut targets: Vec<(ChunkId, u32)> = Vec::new();
     for (c, mine) in pending.drain(..).rev() {
         for t in mine {
             if !targets.contains(&t) {

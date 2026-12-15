@@ -134,7 +134,9 @@ pub mod tls;
 pub mod version;
 
 pub use debug::{CodeView, CoffGroup, DebugEntry, Pogo};
-pub use definitions::{debug_type, directory, dll_characteristics, magic, subsystem};
+pub use definitions::{
+    debug_type, directory, dll_characteristics, ex_dll_characteristics, magic, subsystem,
+};
 pub use file::{ImageFile, OptionalHeader};
 pub use load_config::{
     CodeKind, CodeRange, EnclaveConfig, EnclaveImport, GuardEntry, GuardTable, HybridMetadata,

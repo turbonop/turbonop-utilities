@@ -3,37 +3,39 @@
 use super::addresses::align_up;
 use super::chunk::ChunkKind;
 use super::{Layout, OutputSection};
+use crate::address::Rva;
+use crate::index::{ChunkId, List};
 use crate::object::scn;
 
 /// The incremental layout's room after each chunk (see [`Layout::slack`]),
 /// by chunk: none for one that can't have room (`Room::NONE`), or how much
 /// (perhaps 0).
 #[derive(Clone, Debug, Default)]
-pub struct Room(pub Vec<u32>);
+pub struct Room(List<ChunkId, u32>);
 
 impl Room {
-    pub const NONE: u32 = u32::MAX;
+    const NONE: u32 = u32::MAX;
 
     /// Whether chunk `c` can have room.
-    pub fn has(&self, c: u32) -> bool {
-        self.0.get(c as usize).is_some_and(|&r| r != Room::NONE)
+    pub fn has(&self, c: ChunkId) -> bool {
+        self.0.get(c).is_some_and(|&r| r != Room::NONE)
     }
 
     /// Chunk `c`'s room (0 if it can't have any).
-    pub fn of(&self, c: u32) -> u32 {
+    pub fn of(&self, c: ChunkId) -> u32 {
         self.0
-            .get(c as usize)
+            .get(c)
             .copied()
             .filter(|&r| r != Room::NONE)
             .unwrap_or(0)
     }
 
     /// Gives chunk `c` room `r`.
-    pub fn set(&mut self, c: u32, r: u32) {
-        if self.0.len() <= c as usize {
-            self.0.resize(c as usize + 1, Room::NONE);
+    pub fn set(&mut self, c: ChunkId, r: u32) {
+        while self.0.next_place() <= c {
+            self.0.push(Room::NONE);
         }
-        self.0[c as usize] = r;
+        self.0[c] = r;
     }
 }
 
@@ -80,7 +82,7 @@ pub(super) const HEADER_ROOM: u32 = 100;
 /// callbacks), the TLS template (each variable's offset is in code), the
 /// imports, unwind and exception data, guard and debug data, resources.
 pub(super) fn incremental_slack(l: &Layout, percent: u32, groups: Option<&[String]>) -> Room {
-    let mut out = Room(vec![Room::NONE; l.chunks.len()]);
+    let mut out = Room(l.chunks.filled(Room::NONE));
     for s in &l.sections {
         for (group, chunks) in &s.groups {
             let base = group
@@ -95,7 +97,7 @@ pub(super) fn incremental_slack(l: &Layout, percent: u32, groups: Option<&[Strin
                 continue;
             }
             for &c in chunks {
-                let chunk = &l.chunks[c as usize];
+                let chunk = &l.chunks[c];
                 if matches!(chunk.kind, ChunkKind::Input(..) | ChunkKind::Common(_)) {
                     let mut room = u32::try_from(u64::from(chunk.size) * u64::from(percent) / 100)
                         .unwrap_or(u32::MAX);
@@ -125,12 +127,12 @@ pub(super) fn incremental_slack(l: &Layout, percent: u32, groups: Option<&[Strin
         if s.name == b".tls"
             && let Some(end) = s.groups.iter().position(|g| g.0 == b".tls$ZZZ")
             && let Some(&c) = s.groups[..end].iter().rev().find_map(|g| g.1.last())
-            && matches!(l.chunks[c as usize].kind, ChunkKind::Input(..))
+            && matches!(l.chunks[c].kind, ChunkKind::Input(..))
         {
             let size: u64 = s.groups[..end]
                 .iter()
                 .flat_map(|g| &g.1)
-                .map(|&c| u64::from(l.chunks[c as usize].size))
+                .map(|&c| u64::from(l.chunks[c].size))
                 .sum();
             let room = u32::try_from(size * u64::from(percent) / 100)
                 .unwrap_or(u32::MAX)
@@ -160,7 +162,7 @@ const INITIALIZER_ROOM: u32 = 128;
 /// The chunks before section `s`'s initializer tables' end markers, each
 /// with its room (`percent` of the table's size, at least
 /// [`INITIALIZER_ROOM`], in whole pointers).
-fn initializer_rooms_of(l: &Layout, s: &OutputSection, percent: u32) -> Vec<(u32, u32)> {
+fn initializer_rooms_of(l: &Layout, s: &OutputSection, percent: u32) -> Vec<(ChunkId, u32)> {
     let mut out = Vec::new();
     for (table, end) in INITIALIZER_TABLES {
         let Some(at) = s.groups.iter().position(|g| g.0 == end) else {
@@ -174,10 +176,10 @@ fn initializer_rooms_of(l: &Layout, s: &OutputSection, percent: u32) -> Vec<(u32
         let Some(&c) = pieces.clone().last() else {
             continue;
         };
-        if !matches!(l.chunks[c as usize].kind, ChunkKind::Input(..)) {
+        if !matches!(l.chunks[c].kind, ChunkKind::Input(..)) {
             continue;
         }
-        let size: u64 = pieces.map(|&c| u64::from(l.chunks[c as usize].size)).sum();
+        let size: u64 = pieces.map(|&c| u64::from(l.chunks[c].size)).sum();
         let room = u32::try_from(size * u64::from(percent) / 100)
             .unwrap_or(u32::MAX)
             .max(INITIALIZER_ROOM);
@@ -212,7 +214,7 @@ impl Layout {
     /// A patch puts the pieces it adds there; each pointer's base
     /// relocation is there already, of type 0 (which the loader skips), for
     /// the patch to make the pointer's.
-    pub fn initializer_rooms(&self) -> Vec<(u32, u32)> {
+    pub fn initializer_rooms(&self) -> Vec<(Rva, u32)> {
         let mut out = Vec::new();
         for s in &self.sections {
             for (table, end) in INITIALIZER_TABLES {
@@ -226,7 +228,7 @@ impl Layout {
                     .filter(|g| g.0.starts_with(table))
                     .flat_map(|g| &g.1)
                     .max_by_key(|&&c| {
-                        let chunk = &self.chunks[c as usize];
+                        let chunk = &self.chunks[c];
                         chunk.rva + chunk.size
                     })
                 else {
@@ -236,9 +238,10 @@ impl Layout {
                 if room == 0 {
                     continue;
                 }
-                let chunk = &self.chunks[c as usize];
-                let from = align_up(chunk.rva + chunk.size, 8);
-                let to = (chunk.rva + chunk.size + room) & !7;
+                let chunk = &self.chunks[c];
+                let end = chunk.rva + chunk.size;
+                let from = end.align_up(8);
+                let to = Rva::new((end + room).raw() & !7);
                 if to > from {
                     out.push((from, to - from));
                 }

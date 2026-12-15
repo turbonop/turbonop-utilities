@@ -25,11 +25,12 @@ pod! {
     /// `IMAGE_RESOURCE_DIRECTORY_ENTRY`.
     #[derive(Debug)]
     pub struct ResourceDirectoryEntry {
-        /// High bit set: the low 31 bits are the offset of the name (an
-        /// `IMAGE_RESOURCE_DIR_STRING_U`); clear: the low 16 bits are the ID.
+        /// [`NAME_IS_STRING`] set: the low 31 bits are the offset of the
+        /// name (an `IMAGE_RESOURCE_DIR_STRING_U`); clear: the low 16 bits
+        /// are the ID.
         pub name: U32Le,
-        /// High bit set: the low 31 bits are the offset of a subdirectory;
-        /// clear: the offset of a data entry.
+        /// [`DATA_IS_DIRECTORY`] set: the low 31 bits are the offset of a
+        /// subdirectory; clear: the offset of a data entry.
         pub offset: U32Le,
     }
 
@@ -43,6 +44,15 @@ pod! {
         pub reserved: U32Le,
     }
 }
+
+/// `IMAGE_RESOURCE_NAME_IS_STRING`: a directory entry's name with this
+/// bit set is the offset of a string; clear, its low 16 bits are an ID.
+pub const NAME_IS_STRING: u32 = 0x8000_0000;
+/// `IMAGE_RESOURCE_DATA_IS_DIRECTORY`: a directory entry's offset with
+/// this bit set is a subdirectory's; clear, a data entry's.
+pub const DATA_IS_DIRECTORY: u32 = 0x8000_0000;
+/// The offset in a directory entry's name or offset field, below the flag.
+pub const OFFSET_MASK: u32 = 0x7FFF_FFFF;
 
 /// The size of a directory's header.
 pub const DIRECTORY_HEADER_SIZE: u32 = 16;
@@ -156,8 +166,8 @@ impl<'data> ResourceDirectory<'data> {
         let rva = self.rva.get();
         self.entries.iter().zip(0u32..).map(move |(e, i)| {
             let raw_name = e.name.get();
-            let name = if raw_name & 0x8000_0000 != 0 {
-                let at = base.wrapping_add(raw_name & 0x7FFF_FFFF);
+            let name = if raw_name & NAME_IS_STRING != 0 {
+                let at = base.wrapping_add(raw_name & OFFSET_MASK);
                 file.resource_string(Rva(at))
                     .map(|units| ResourceName::Name {
                         rva: Rva(at),
@@ -167,8 +177,8 @@ impl<'data> ResourceDirectory<'data> {
                 Some(ResourceName::Id((raw_name & 0xFFFF) as u16))
             };
             let offset = e.offset.get();
-            let at = Rva(base.wrapping_add(offset & 0x7FFF_FFFF));
-            let target = if offset & 0x8000_0000 != 0 {
+            let at = Rva(base.wrapping_add(offset & OFFSET_MASK));
+            let target = if offset & DATA_IS_DIRECTORY != 0 {
                 ResourceTarget::Directory(at)
             } else {
                 ResourceTarget::Data(at)

@@ -1,6 +1,8 @@
 //! The function table (`.pdata`), in order of address.
 
 use super::Image;
+use crate::address::Rva;
+use crate::index::{ChunkId, FileId, SymbolId};
 use crate::layout::{ChunkKind, Target};
 use crate::resolve::FileKind;
 
@@ -64,47 +66,53 @@ impl<'a> Image<'a> {
     /// (each after the last; the same one twice isn't): link.exe's
     /// LNK1223, on x64 and ARM64. (Each section on its own: one object's
     /// sections needn't be in order among them.)
-    pub fn unordered_function_table(&self) -> Option<u32> {
+    ///
+    /// (On one core: it runs beside the image's body, and on every core it
+    /// measured more CPU for no less time.)
+    pub fn unordered_function_table(&self) -> Option<FileId> {
+        (self.l.sections.iter()).find_map(|sec| self.unordered_among(&sec.chunks))
+    }
+
+    /// [`Self::unordered_function_table`], of these chunks alone.
+    fn unordered_among(&self, chunks: &[ChunkId]) -> Option<FileId> {
         let entry = self.function_entry();
         // (One list's room, section to section.)
-        let mut begins: Vec<(u32, u32)> = Vec::new();
-        for sec in &self.l.sections {
-            for &c in &sec.chunks {
-                let ChunkKind::Input(f, s) = self.l.chunks[c as usize].kind else {
-                    continue;
-                };
-                let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
-                    continue;
-                };
-                let input = &object.sections[s as usize];
-                if input.name(object) != b".pdata" {
-                    continue;
-                }
-                let input_data = input.data(object);
-                begins.clear();
-                begins.extend(
-                    input
-                        .relocations(object)
-                        .iter()
-                        .filter(|rel| rel.virtual_address.get() % entry == 0)
-                        .filter_map(|rel| match self.symbol(f, rel.symbol_table_index.get()) {
-                            // (With the addend: clang's functions of a named
-                            // section are entries against its section symbol.)
-                            Target::Rva(t) => {
-                                let at = rel.virtual_address.get();
-                                let addend = usize::try_from(at)
-                                    .ok()
-                                    .and_then(|at| turbonop_core::u32_le_at(input_data, at))
-                                    .unwrap_or(0);
-                                Some((at, t.wrapping_add(addend)))
-                            }
-                            _ => None,
-                        }),
-                );
-                begins.sort_unstable_by_key(|&(at, _)| at);
-                if begins.windows(2).any(|w| w[1].1 <= w[0].1) {
-                    return Some(f);
-                }
+        let mut begins: Vec<(u32, Rva)> = Vec::new();
+        for &c in chunks {
+            let ChunkKind::Input(f, s) = self.l.chunks[c].kind else {
+                continue;
+            };
+            let FileKind::Object { object, .. } = &self.r.files[f].kind else {
+                continue;
+            };
+            let input = &object.sections[s];
+            if input.name(object) != b".pdata" {
+                continue;
+            }
+            let input_data = input.data(object);
+            begins.clear();
+            begins.extend(
+                input
+                    .relocations(object)
+                    .iter()
+                    .filter(|rel| rel.virtual_address.get() % entry == 0)
+                    .filter_map(|rel| match self.symbol(f, SymbolId::of(rel)) {
+                        // (With the addend: clang's functions of a named
+                        // section are entries against its section symbol.)
+                        Target::Rva(t) => {
+                            let at = rel.virtual_address.get();
+                            let addend = usize::try_from(at)
+                                .ok()
+                                .and_then(|at| turbonop_core::u32_le_at(input_data, at))
+                                .unwrap_or(0);
+                            Some((at, t.wrapping_add(addend)))
+                        }
+                        _ => None,
+                    }),
+            );
+            begins.sort_unstable_by_key(|&(at, _)| at);
+            if begins.windows(2).any(|w| w[1].1 <= w[0].1) {
+                return Some(f);
             }
         }
         None
@@ -118,14 +126,14 @@ impl<'a> Image<'a> {
     /// Where an address in the function table (`.pdata`) ends up once the
     /// table is sorted (its entries are, once relocated): the address in
     /// the same entry, wherever the entry goes. Others are as they are.
-    pub(crate) fn function_table_moves(&self) -> impl Fn(u32) -> u32 + Sync + '_ {
+    pub(crate) fn function_table_moves(&self) -> impl Fn(Rva) -> Rva + Sync + '_ {
         let table = self.l.function_table();
         let entry = self.function_entry();
         let moved: Vec<u32> = table.map_or_else(Vec::new, |(i, rva, size)| {
             let bytes = self.section_bytes(&self.l.sections[i], rva, rva + size);
             function_table_order(&bytes, entry as usize)
         });
-        move |at: u32| -> u32 {
+        move |at: Rva| -> Rva {
             match table {
                 Some((_, rva, size)) if (rva..rva + size).contains(&at) => {
                     let (e, within) = ((at - rva) / entry, (at - rva) % entry);
@@ -150,14 +158,14 @@ impl<'a> Image<'a> {
         });
         let xdata = self.l.sections.iter().find_map(|sec| {
             let (_, chunks) = sec.groups.iter().find(|(g, _)| g == b".xdata")?;
-            let placed = chunks.iter().map(|&c| &self.l.chunks[c as usize]);
+            let placed = chunks.iter().map(|&c| &self.l.chunks[c]);
             let from = placed.clone().map(|c| c.rva).min()?;
             let last = placed.map(|c| c.rva + c.size).max()?;
-            let after = sec.chunks.iter().map(|&c| self.l.chunks[c as usize].rva);
+            let after = sec.chunks.iter().map(|&c| self.l.chunks[c].rva);
             let to = after.filter(|&rva| rva >= last).min().unwrap_or(last);
             Some(self.debug_copy(from, &self.section_bytes(sec, from, to)))
         });
-        let nothing = || self.debug_copy(0, &[]);
+        let nothing = || self.debug_copy(Rva::ZERO, &[]);
         (pdata.unwrap_or_else(nothing), xdata.unwrap_or_else(nothing))
     }
 }

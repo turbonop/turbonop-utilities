@@ -10,7 +10,7 @@
 //! case, too).
 
 use super::*;
-use turbonop_linker::resolve::{self, Def, NONE};
+use turbonop_linker::resolve::{self, Def, Referrer};
 use turbonop_linker::{args, config};
 
 /// Each client's `test`, renamed for its fixture (run.py's wrapper).
@@ -74,7 +74,7 @@ fn resolve_with(dir: &Path, library: &str) -> (Vec<String>, Vec<String>) {
     let mut undefined: Vec<String> = resolved
         .globals
         .iter()
-        .filter(|g| g.def == Def::Undefined && g.referenced_by != NONE)
+        .filter(|g| g.def == Def::Undefined && g.referenced_by != Referrer::NONE)
         .map(|g| String::from_utf8_lossy(g.name).into_owned())
         .collect();
     undefined.sort();

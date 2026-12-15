@@ -14,6 +14,11 @@ use std::path::{Path, PathBuf};
 pub struct Directives {
     /// The exports' names.
     pub exports: ExportNames,
+    /// The objects' exports dropped as given ones by their undecorated
+    /// names ([`crate::exports::given_by_undecorated_name`]), by their
+    /// names: a later export of one's name is a repeat of it, as of an
+    /// export kept (LNK4197 if it says otherwise; its ordinal not counted).
+    merged: turbonop_hash::Map<String, crate::config::Export>,
     /// Whether an object gave `/EDITANDCONTINUE` already: its warning is
     /// said once.
     edit_and_continue: bool,
@@ -33,7 +38,10 @@ impl Directives {
     /// - An export whose name an earlier one exports is dropped as it is
     ///   read, LNK4197 if it says otherwise
     ///   ([`crate::exports::directive_differs`]), among [`crate::config::Unsaid`]'s in
-    ///   order with the exports' other messages.
+    ///   order with the exports' other messages; one that a `.def` file's
+    ///   or the command line's export is by its undecorated name (x86's
+    ///   `_f`, `.def`'s `f`) is dropped without a word
+    ///   ([`crate::exports::given_by_undecorated_name`]).
     pub fn apply(&mut self, c: &mut Config, args: &[Arg], diags: &mut Vec<OptionProblem>) {
         for a in args {
             if let Arg::Option { name, value, .. } = a
@@ -98,30 +106,51 @@ impl Directives {
     }
 
     /// Drops the last of `c`'s exports, if it was just read (there were
-    /// `before`) and an earlier one exports its name.
+    /// `before`) and an earlier one exports its name (LNK4197 if it says
+    /// otherwise), or a given one its undecorated name (its ordinal kept
+    /// in the ordinals' range, its place in the import library's index).
     fn drop_repeated_export(&mut self, c: &mut Config, before: usize) {
-        if c.exports.len() == before {
-            return;
-        }
-        let first = self
-            .exports
-            .first(&c.exports[..before], &c.exports[before].name);
-        let Some(first) = first else {
-            c.unsaid
-                .exports
-                .extend(crate::exports::deleting_destructor(&c.exports[before]));
+        let Some((earlier, [read])) = c.exports.split_at_checked(before) else {
             return;
         };
-        let later = c.exports.pop().unwrap_or_else(|| unreachable!());
-        let given = first < c.def_file.exports + c.found.option_exports;
-        if crate::exports::directive_differs(&c.exports[first], &later, given) {
-            c.unsaid
-                .exports
-                .push(crate::diagnostic::Diagnostic::warning(
-                    Code::EXPORTED_TWICE,
-                    crate::exports::repeated_message(&later.name),
-                ));
+        let first = match self.exports.first(earlier, &read.name) {
+            Some(first) => {
+                let given = first < c.exports_given();
+                earlier.get(first).map(|e| (e, given))
+            }
+            // (None, in most links: no hashing then.)
+            None if self.merged.is_empty() => None,
+            None => self.merged.get(&read.name).map(|e| (e, false)),
+        };
+        if let Some((first, given)) = first {
+            if crate::exports::directive_differs(first, read, given) {
+                c.unsaid
+                    .exports
+                    .push(crate::diagnostic::Diagnostic::warning(
+                        Code::EXPORTED_TWICE,
+                        crate::exports::repeated_message(&read.name),
+                    ));
+            }
+            c.exports.truncate(before);
+            return;
         }
+        let x86 = c.target_machine().is_x86();
+        let given = c.exports_given();
+        if crate::exports::given_by_undecorated_name(&mut self.exports, earlier, given, read, x86)
+            .is_some()
+        {
+            c.def_file.dropped_ordinals.extend(read.ordinal);
+            if !read.private {
+                c.found.export_holes.push(before);
+            }
+            if let Some(read) = c.exports.pop() {
+                self.merged.insert(read.name.clone(), read);
+            }
+            return;
+        }
+        c.unsaid
+            .exports
+            .extend(crate::exports::deleting_destructor(read));
     }
 }
 
@@ -347,6 +376,81 @@ mod tests {
             });
             assert_eq!(said, want.into_iter().collect::<Vec<_>>(), "{line}");
         }
+    }
+
+    /// The configuration of `line`'s exports (as the `.def` file's and the
+    /// command line's are settled), then each of `objects`' directives.
+    fn exported(line: &str, objects: &[&str]) -> Config {
+        let words: Vec<Arg> = args::split_words(line)
+            .iter()
+            .map(|w| Arg::parse(w))
+            .collect();
+        let mut c = crate::config::parse(&words, &mut Vec::new());
+        crate::exports::settle(&mut c, None);
+        let mut directives = Directives::default();
+        for text in objects {
+            directives.apply(&mut c, &args::directives(text.as_bytes()), &mut Vec::new());
+        }
+        c
+    }
+
+    fn names(c: &Config) -> Vec<&str> {
+        c.exports.iter().map(|e| e.name.as_str()).collect()
+    }
+
+    fn codes(c: &Config) -> Vec<u32> {
+        c.unsaid
+            .exports
+            .iter()
+            .map(crate::diagnostic::Diagnostic::number)
+            .collect()
+    }
+
+    /// An object's export that a given one (the `.def` file's, the command
+    /// line's) is by its undecorated name is dropped without a word, as
+    /// link.exe 14.52 drops it (x86's `/EXPORT:_f` is `.def`'s `f`): its
+    /// ordinal counts in the range, it has an empty place in the import
+    /// library's index (but a `PRIVATE` one), and a later export of its
+    /// name is its repeat.
+    #[test]
+    fn an_objects_export_is_a_given_one_by_its_undecorated_name() {
+        let c = exported(
+            "/MACHINE:X86 /EXPORT:f /EXPORT:a",
+            &[
+                "/EXPORT:_f,@9 /EXPORT:_z",
+                "/EXPORT:_f /EXPORT:_f,DATA /EXPORT:_a,PRIVATE",
+            ],
+        );
+        assert_eq!(names(&c), ["f", "a", "_z"]);
+        assert_eq!(c.exports[0].ordinal, None);
+        assert_eq!(c.def_file.dropped_ordinals, [9]);
+        assert_eq!(c.found.export_holes, [2]);
+        // (`_f,DATA` says otherwise than the first `_f`, dropped.)
+        assert_eq!(codes(&c), [4197]);
+        // Decorated names too: `_s@4` and `@q@4` are `s` and `q`.
+        let c = exported(
+            "/MACHINE:X86 /EXPORT:s /EXPORT:q",
+            &["/EXPORT:_s@4,@5 /EXPORT:@q@4"],
+        );
+        assert_eq!(names(&c), ["s", "q"]);
+        assert_eq!(c.def_file.dropped_ordinals, [5]);
+        assert_eq!(c.found.export_holes, [2, 2]);
+        assert!(codes(&c).is_empty());
+        // On x64 a C++ name is its function's (`_f` is `_f`).
+        let c = exported(
+            "/MACHINE:X64 /EXPORT:h /EXPORT:_f",
+            &["/EXPORT:?h@@YAHH@Z,@5 /EXPORT:f"],
+        );
+        assert_eq!(names(&c), ["h", "_f", "f"]);
+        assert_eq!(c.found.export_holes, [2]);
+        // An object's are never another's so, nor a given one's by another
+        // name than its undecorated one (`__f` is `_f`).
+        let c = exported(
+            "/MACHINE:X86 /EXPORT:f",
+            &["/EXPORT:_g /EXPORT:__f", "/EXPORT:g"],
+        );
+        assert_eq!(names(&c), ["f", "_g", "__f", "g"]);
+        assert!(c.found.export_holes.is_empty() && c.def_file.dropped_ordinals.is_empty());
     }
 
     /// What isn't a directive is LNK4229, as written; an option that needs a

@@ -253,32 +253,35 @@ pub fn map_range<R: Send>(len: usize, min: usize, f: impl Fn(usize) -> R + Sync)
 /// joined after, on one thread). `keep` is asked twice of each.
 pub fn kept<T: Copy + Send + Sync>(items: &[T], keep: impl Fn(usize) -> bool + Sync) -> Vec<T> {
     use rayon::prelude::*;
+    /// The items of a stretch.
     const STRETCH: usize = 1 << 16;
-    let stretch = |c: usize| c * STRETCH..((c + 1) * STRETCH).min(items.len());
+    let stretch = |number: usize| number * STRETCH..((number + 1) * STRETCH).min(items.len());
     let stretches = items.len().div_ceil(STRETCH);
-    let counts: Vec<usize> = map_range(stretches, 1, |c| stretch(c).filter(|&i| keep(i)).count());
-    let n: usize = counts.iter().sum();
+    let counts: Vec<usize> = map_range(stretches, 1, |number| {
+        stretch(number).filter(|&i| keep(i)).count()
+    });
+    let total: usize = counts.iter().sum();
     let Some(&first) = items.first() else {
         return Vec::new();
     };
     // (Made whole first, on every core: its pages touched there, not on
     // one thread.)
-    let mut out = in_place(n, |out| {
-        rayon::iter::repeat_n(first, n).collect_into_vec(out);
+    let mut out = in_place(total, |out| {
+        rayon::iter::repeat_n(first, total).collect_into_vec(out);
     });
     let mut parts: Vec<(usize, &mut [T])> = Vec::with_capacity(stretches);
     let mut rest: &mut [T] = &mut out;
-    for (c, &k) in counts.iter().enumerate() {
-        let (mine, tail) = std::mem::take(&mut rest).split_at_mut(k);
-        parts.push((c, mine));
+    for (number, &count) in counts.iter().enumerate() {
+        let (mine, tail) = std::mem::take(&mut rest).split_at_mut(count);
+        parts.push((number, mine));
         rest = tail;
     }
-    for_each_chunk_mut(&mut parts, 1, |ps| {
-        for (c, dst) in ps.iter_mut() {
+    for_each_chunk_mut(&mut parts, 1, |chunk| {
+        for (number, destination) in chunk.iter_mut() {
             let mut at = 0;
-            for i in stretch(*c) {
+            for i in stretch(*number) {
                 if keep(i) {
-                    dst[at] = items[i];
+                    destination[at] = items[i];
                     at += 1;
                 }
             }
@@ -330,15 +333,15 @@ pub fn map_balanced<T: Sync, R: Send>(
                 move || {
                     let mut mine = Vec::new();
                     loop {
-                        let b = next.fetch_add(1, Ordering::Relaxed);
-                        let start = b.saturating_mul(batch);
+                        let number = next.fetch_add(1, Ordering::Relaxed);
+                        let start = number.saturating_mul(batch);
                         let Some(part) = items.get(start..items.len().min(start + batch)) else {
                             break;
                         };
                         if part.is_empty() {
                             break;
                         }
-                        mine.push((b, part.iter().map(f).collect()));
+                        mine.push((number, part.iter().map(f).collect()));
                     }
                     mine
                 }
@@ -346,8 +349,8 @@ pub fn map_balanced<T: Sync, R: Send>(
             .collect(),
     );
     let mut parts: Vec<Option<Vec<R>>> = (0..batches).map(|_| None).collect();
-    for (b, part) in done.into_iter().flatten() {
-        parts[b] = Some(part);
+    for (number, part) in done.into_iter().flatten() {
+        parts[number] = Some(part);
     }
     let mut out = Vec::with_capacity(items.len());
     for part in parts.into_iter().flatten() {
@@ -388,8 +391,8 @@ pub fn map_costed<R: Send>(
             .collect(),
     );
     let mut slots: Vec<Option<R>> = (0..len).map(|_| None).collect();
-    for (i, r) in done.into_iter().flatten() {
-        slots[i] = Some(r);
+    for (i, result) in done.into_iter().flatten() {
+        slots[i] = Some(result);
     }
     slots.into_iter().flatten().collect()
 }
@@ -404,19 +407,23 @@ pub fn for_each_chunk_mut<T: Send>(items: &mut [T], min: usize, f: impl Fn(&mut 
     run_all(items.chunks_mut(size).map(|part| move || f(part)).collect());
 }
 
-/// Sorts `v` stably by `cmp`, on every core: each chunk sorted on its
+/// The fewest items [`sort_by`] sorts on a thread: below twice this, it
+/// sorts on the caller's.
+const MIN_SORT_RUN: usize = 16 * 1024;
+
+/// Sorts `items` stably by `cmp`, on every core: each chunk sorted on its
 /// own thread, then the sorted runs merged, pairs at once (of equal
 /// items, the earlier run's first: as `slice::sort_by` orders them).
-pub fn sort_by<T: Send>(v: &mut Vec<T>, cmp: impl Fn(&T, &T) -> std::cmp::Ordering + Sync) {
-    let Some(size) = chunk(v.len(), 16 * 1024) else {
-        v.sort_by(cmp);
+pub fn sort_by<T: Send>(items: &mut Vec<T>, cmp: impl Fn(&T, &T) -> std::cmp::Ordering + Sync) {
+    let Some(size) = chunk(items.len(), MIN_SORT_RUN) else {
+        items.sort_by(cmp);
         return;
     };
     let cmp = &cmp;
     let mut runs: Vec<Vec<T>> = Vec::new();
-    while !v.is_empty() {
-        let at = v.len().saturating_sub(size);
-        runs.push(v.split_off(at));
+    while !items.is_empty() {
+        let at = items.len().saturating_sub(size);
+        runs.push(items.split_off(at));
     }
     runs.reverse();
     run_all(
@@ -426,23 +433,23 @@ pub fn sort_by<T: Send>(v: &mut Vec<T>, cmp: impl Fn(&T, &T) -> std::cmp::Orderi
     );
     while runs.len() > 1 {
         let mut pairs = Vec::with_capacity(runs.len().div_ceil(2));
-        let mut it = runs.into_iter();
-        while let Some(a) = it.next() {
-            pairs.push((a, it.next()));
+        let mut remaining = runs.into_iter();
+        while let Some(first) = remaining.next() {
+            pairs.push((first, remaining.next()));
         }
         runs = run_all(
             pairs
                 .into_iter()
-                .map(|(a, b)| {
-                    move || match b {
-                        Some(b) => merge(a, b, cmp),
-                        None => a,
+                .map(|(first, second)| {
+                    move || match second {
+                        Some(second) => merge(first, second, cmp),
+                        None => first,
                     }
                 })
                 .collect(),
         );
     }
-    *v = runs.pop().unwrap_or_default();
+    *items = runs.pop().unwrap_or_default();
 }
 
 /// `a` and `b` (each sorted) merged; of equal items, `a`'s first.
@@ -470,10 +477,10 @@ fn merge<T>(a: Vec<T>, b: Vec<T>, cmp: &impl Fn(&T, &T) -> std::cmp::Ordering) -
 ///
 /// Each thread works from a stack of its own, and while no work is queued
 /// for the others it hands half of its stack to the queue (and, its stack
-/// past 256, all but 128); one that runs out takes half of what's queued. There's no step to wait for the
-/// slowest thread at: on a machine busy with other programs, which pause
-/// some threads, the others take the work. Serial if `parallel` is false
-/// or there's one thread.
+/// past 256, all but 128); one that runs out takes half of what's queued
+/// (at most 128). There's no step to wait for the slowest thread at: on a
+/// machine busy with other programs, which pause some threads, the others
+/// take the work. Serial if `parallel` is false or there's one thread.
 pub fn traverse<T: Send, A: Send>(
     roots: Vec<T>,
     parallel: bool,
@@ -486,8 +493,8 @@ pub fn traverse<T: Send, A: Send>(
     if threads < 2 || !parallel {
         let mut acc = new_acc();
         let mut stack = roots;
-        while let Some(x) = stack.pop() {
-            visit(x, &mut stack, &mut acc);
+        while let Some(item) = stack.pop() {
+            visit(item, &mut stack, &mut acc);
         }
         return vec![acc];
     }
@@ -528,58 +535,58 @@ pub fn traverse<T: Send, A: Send>(
         let mut acc = new_acc();
         let mut stack: Vec<T> = Vec::new();
         {
-            let mut q = queue.lock().unwrap_or_else(PoisonError::into_inner);
-            if q.done {
+            let mut shared = queue.lock().unwrap_or_else(PoisonError::into_inner);
+            if shared.done {
                 return acc;
             }
-            q.started += 1;
+            shared.started += 1;
         }
         loop {
-            while let Some(x) = stack.pop() {
-                visit(x, &mut stack, &mut acc);
+            while let Some(item) = stack.pop() {
+                visit(item, &mut stack, &mut acc);
                 // Shared: half the stack while nothing is queued, and all
                 // but KEEP of a stack past twice that (a thread the machine
                 // pauses holds up only what it keeps).
                 let hungry = stack.len() >= 2 && queued.load(Ordering::Relaxed) == 0;
                 if hungry || stack.len() > 2 * KEEP {
-                    let mut q = queue.lock().unwrap_or_else(PoisonError::into_inner);
+                    let mut shared = queue.lock().unwrap_or_else(PoisonError::into_inner);
                     let give = if hungry {
                         stack.len() / 2
                     } else {
                         stack.len() - KEEP
                     };
                     // The oldest: what leads to the most.
-                    q.items.extend(stack.drain(..give));
-                    queued.store(q.items.len(), Ordering::Relaxed);
-                    if q.waiting > 0 {
+                    shared.items.extend(stack.drain(..give));
+                    queued.store(shared.items.len(), Ordering::Relaxed);
+                    if shared.waiting > 0 {
                         wake.notify_all();
                     }
                 }
             }
-            let mut q = queue.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut shared = queue.lock().unwrap_or_else(PoisonError::into_inner);
             loop {
-                if q.done {
+                if shared.done {
                     return acc;
                 }
-                if !q.items.is_empty() {
+                if !shared.items.is_empty() {
                     // At most KEEP: a thread taking more than it may keep
                     // would hand the rest straight back, under the lock,
                     // after its next visit (with a million roots queued,
                     // the threads did little but move them back and forth).
-                    let take = q.items.len().div_ceil(2).min(KEEP);
-                    let from = q.items.len() - take;
-                    stack.extend(q.items.drain(from..));
-                    queued.store(q.items.len(), Ordering::Relaxed);
+                    let take = shared.items.len().div_ceil(2).min(KEEP);
+                    let from = shared.items.len() - take;
+                    stack.extend(shared.items.drain(from..));
+                    queued.store(shared.items.len(), Ordering::Relaxed);
                     break;
                 }
-                q.waiting += 1;
-                if q.waiting == q.started {
-                    q.done = true;
+                shared.waiting += 1;
+                if shared.waiting == shared.started {
+                    shared.done = true;
                     wake.notify_all();
                     return acc;
                 }
-                q = wake.wait(q).unwrap_or_else(PoisonError::into_inner);
-                q.waiting -= 1;
+                shared = wake.wait(shared).unwrap_or_else(PoisonError::into_inner);
+                shared.waiting -= 1;
             }
         }
     };

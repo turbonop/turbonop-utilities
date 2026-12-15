@@ -1002,3 +1002,23 @@ fn ignored_warnings_and_warnings_as_errors() {
     assert!(c.makes_an_error_of(&error.forced_if(true)));
     assert!(!c.makes_an_error_of(&Diagnostic::note(String::new())));
 }
+
+/// A given export dropped as another's name leaves its ordinal in the
+/// range and an empty place in the import library's index where it was
+/// (but a `PRIVATE` one); the places after it move with the exports.
+#[test]
+fn a_dropped_given_export_keeps_its_place() {
+    let mut c = clean("/EXPORT:_a,@5 /EXPORT:a /EXPORT:_b,PRIVATE /EXPORT:b /EXPORT:x");
+    crate::exports::settle(&mut c, None);
+    c.found.export_holes = vec![4, 5];
+    c.drop_given_export(2);
+    c.drop_given_export(0);
+    let names: Vec<&str> = c.exports.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["a", "b", "x"]);
+    assert_eq!((c.exports_given(), c.found.option_exports), (3, 3));
+    assert_eq!(c.def_file.dropped_ordinals, [5]);
+    assert_eq!(c.found.export_holes, [0, 2, 3]);
+    // (Only a given one.)
+    c.drop_given_export(3);
+    assert_eq!(c.exports.len(), 3);
+}

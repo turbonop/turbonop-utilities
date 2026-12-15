@@ -295,7 +295,7 @@ fn shards() -> usize {
 }
 
 /// One copy in a group: its member's index, the member, and the unit.
-type Copy<'m> = (usize, &'m Member, &'m Unit);
+type UnitCopy<'m> = (usize, &'m Member, &'m Unit);
 
 /// Where each shard's items start in a list sorted by shard: `n + 1`
 /// offsets.
@@ -319,7 +319,8 @@ fn comdats(facts: &[Member]) -> Comdats {
     });
     let shards: Vec<u64> = (0..n).collect();
     let parts = turbonop_par::map_balanced(&shards, 1, |&shard| {
-        let mut groups: turbonop_hash::Map<&[u8], Vec<Copy<'_>>> = turbonop_hash::Map::default();
+        let mut groups: turbonop_hash::Map<&[u8], Vec<UnitCopy<'_>>> =
+            turbonop_hash::Map::default();
         for (i, (m, (order, bounds))) in facts.iter().zip(&sorted).enumerate() {
             let s = shard as usize;
             for &u in &order[bounds[s] as usize..bounds[s + 1] as usize] {
@@ -341,7 +342,7 @@ fn comdats(facts: &[Member]) -> Comdats {
 }
 
 /// The copies of one name, in member order.
-fn group(copies: &[Copy<'_>], c: &mut Comdats) {
+fn group(copies: &[UnitCopy<'_>], c: &mut Comdats) {
     c.names += 1;
     c.units += copies.len() as u64;
     for (_, _, u) in copies {

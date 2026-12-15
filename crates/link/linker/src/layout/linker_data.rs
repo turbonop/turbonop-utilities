@@ -9,6 +9,7 @@ use super::inputs::Inputs;
 use super::safe_seh::safe_seh;
 use crate::config::{Config, Subsystem};
 use crate::image_headers::DEBUG_ENTRY;
+use crate::index::{ChunkId, FileId, GlobalId};
 use crate::object::scn;
 use crate::resolve::{Def, Resolved};
 use turbonop_hash::Map;
@@ -74,16 +75,16 @@ pub(super) fn add_resources(
 pub(super) struct SafeSeh {
     /// The handlers (each a chunk and an offset in it, in no order), if the
     /// image is a SafeSEH image.
-    pub handlers: Option<Vec<(u32, u32)>>,
+    pub handlers: Option<Vec<(ChunkId, u32)>>,
     /// The file whose load configuration keeps it from being one.
-    pub refused: Option<u32>,
+    pub refused: Option<FileId>,
 }
 
 /// Adds x86's SafeSEH table: the handlers the objects' `.sxdata` sections
 /// name, each once (`.rdata$sxdata`, before `.rdata$voltmd`). (Windows finds
 /// it by the load configuration: without its place there, no SafeSEH image.)
 pub(super) fn add_safe_seh(r: &Resolved, inputs: &Inputs, groups: &mut Groups<'_>) -> SafeSeh {
-    let handlers = safe_seh(r, &inputs.section_chunks);
+    let handlers = safe_seh(r, &|f, s| inputs.chunk_of(f, s));
     let count = handlers.as_ref().map_or(0, Vec::len);
     if count == 0 {
         return SafeSeh {
@@ -108,16 +109,21 @@ pub(super) fn add_safe_seh(r: &Resolved, inputs: &Inputs, groups: &mut Groups<'_
 /// What [`add_debug_data`] added.
 pub(super) struct DebugData {
     /// Each locally imported `__imp_x` global's pointer chunk.
-    pub local_imports: Map<u32, u32>,
+    pub local_imports: Map<GlobalId, ChunkId>,
     /// The COFF groups' chunk, to be sized once the groups are known.
-    pub coff_groups: Option<u32>,
+    pub coff_groups: Option<ChunkId>,
 }
 
 /// Adds what link.exe adds to .rdata: the volatile metadata (for the load
 /// configuration), the debug directory (at the end of the .rdata group),
 /// the locally imported symbols' pointers after it, and the directory's data
-/// (the COFF groups, /Brepro's hash) in .rdata$zzzdbg.
-pub(super) fn add_debug_data(r: &Resolved, pointer: u32, groups: &mut Groups<'_>) -> DebugData {
+/// (the COFF groups, /Brepro's hash, the PDB's name) in .rdata$zzzdbg.
+pub(super) fn add_debug_data(
+    r: &Resolved,
+    pointer: u32,
+    pdb_name: &[u8],
+    groups: &mut Groups<'_>,
+) -> DebugData {
     let config = &r.config;
     // (Load configuration or not: link.exe writes it for an object with no
     // CRT and /NODEFAULTLIB too. Without it, the load configuration's
@@ -133,9 +139,8 @@ pub(super) fn add_debug_data(r: &Resolved, pointer: u32, groups: &mut Groups<'_>
         groups.add(b".rdata", READ_ONLY_DATA, directory);
     }
     let mut local_imports = Map::default();
-    for (g, global) in r.globals.iter().enumerate() {
+    for (g, global) in r.globals.enumerate() {
         if let Def::LocalImport(_) = global.def {
-            let g = crate::n32(g);
             let chunk = Chunk::new(ChunkKind::LocalImport(g), pointer, pointer);
             local_imports.insert(g, groups.add(b".rdata", READ_ONLY_DATA, chunk));
         }
@@ -144,8 +149,8 @@ pub(super) fn add_debug_data(r: &Resolved, pointer: u32, groups: &mut Groups<'_>
     for ty in entries {
         let kind = debug_data(ty);
         let size = match kind {
-            // Sized once the PDB's name is known (`set_codeview_name`).
-            ChunkKind::CodeView => 24,
+            // ("RSDS", the PDB's GUID and age, and its name.)
+            ChunkKind::CodeView => 24 + crate::n32(pdb_name.len() + 1),
             ChunkKind::VcFeature => 20,
             ChunkKind::Repro => 36,
             // (The COFF groups' sized once the groups are known.)

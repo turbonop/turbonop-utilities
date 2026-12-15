@@ -704,12 +704,43 @@ fn assert_same_pdb(a: &Path, b: &Path, context: &str) {
 /// it, what its relink is to be), checking each image. Returns how many
 /// patches were compared with the pinned relink.
 fn scenario(name: &str, first: &Program, steps: &[(&str, Program, Expect)]) -> usize {
+    scenario_paged(name, None, first, steps)
+}
+
+/// [`scenario`], each link with `/PDBPAGESIZE:` `page_size` (if given),
+/// and each PDB checked to have blocks of that size.
+fn scenario_paged(
+    name: &str,
+    page_size: Option<u32>,
+    first: &Program,
+    steps: &[(&str, Program, Expect)],
+) -> usize {
     let mut compared = 0;
-    for (mode, options) in [
-        ("patch", &["/OPT:NOREF"]),
-        ("both", &["/OPT:NOREF"]),
-        ("ref", &["/OPT:REF"]),
+    let page_option = page_size.map(|n| format!("/PDBPAGESIZE:{n}"));
+    let block_size = page_size.unwrap_or(4096);
+    for (mode, reference) in [
+        ("patch", "/OPT:NOREF"),
+        ("both", "/OPT:NOREF"),
+        ("ref", "/OPT:REF"),
     ] {
+        let options: Vec<&str> = [reference]
+            .into_iter()
+            .chain(page_option.as_deref())
+            .collect();
+        let options = &options[..];
+        let paged = |dir: &Path, context: &str| {
+            let pdb = std::fs::read(dir.join("out.pdb")).unwrap();
+            assert_eq!(
+                u32_at(&pdb, 32),
+                block_size,
+                "{context}: the PDB's block size"
+            );
+            assert_eq!(
+                pdb.len() % block_size as usize,
+                0,
+                "{context}: the PDB's length"
+            );
+        };
         let dir = scratch(&format!("{name}-{mode}"));
         // (Files of ten seconds ago: ones whose times a relink trusts.)
         let then = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
@@ -722,6 +753,7 @@ fn scenario(name: &str, first: &Program, steps: &[(&str, Program, Expect)]) -> u
         let context = format!("{name} ({mode}), the first link");
         linked(&dir, first, options, How::Patch, &context);
         check(&dir, first, &context);
+        paged(&dir, &context);
         for (edit, program, expect) in steps {
             let context = format!("{name} ({mode}), {edit}");
             for i in program {
@@ -733,6 +765,7 @@ fn scenario(name: &str, first: &Program, steps: &[(&str, Program, Expect)]) -> u
             let last = (mode == "both").then(|| copied(&dir, "last"));
             let said = linked(&dir, program, options, How::Patch, &context);
             check(&dir, program, &context);
+            paged(&dir, &context);
             // (The same relink from the same state, pinned: in the same
             // directory, which the image and the PDB name.)
             if let Some(last) = last {
@@ -741,6 +774,7 @@ fn scenario(name: &str, first: &Program, steps: &[(&str, Program, Expect)]) -> u
                 std::fs::rename(&last, &dir).unwrap();
                 let pinned_said = linked(&dir, program, options, How::Pinned, &context);
                 check(&dir, program, &context);
+                paged(&dir, &context);
                 // (What moves goes elsewhere in a patch than in a pinned
                 // relink: a section's tail, not a section of its own.)
                 if pinned_said.contains("incremental patch: yes") {
@@ -1138,4 +1172,82 @@ fn copies_of_an_inline_function_lost_and_gained() {
         &before,
         &[("its object removed", first, Expect::Patch)],
     );
+}
+
+/// Relinks at every `/PDBPAGESIZE` link.exe takes: patched and pinned
+/// relinks update the last PDB in blocks of its size, and a patch writes
+/// what the pinned relink does.
+#[test]
+fn relinks_at_every_pdb_page_size() {
+    for size in [4096, 8192, 16384, 32768] {
+        let first = program();
+        let changed = edited(&first, "a.obj", |i| {
+            i[0] = function("one", 13, 64, &["three"], &["value"]);
+        });
+        let grown = edited(&changed, "a.obj", |i| {
+            i[0] = function("one", 23, 900, &["three", "two"], &["value", "table"]);
+            i.push(function("new", 9, 100, &["two"], &["value"]));
+        });
+        let compared = scenario_paged(
+            &format!("paged-{size}"),
+            Some(size),
+            &first,
+            &[
+                ("changed", changed, Expect::Patch),
+                ("grown", grown, Expect::Patch),
+            ],
+        );
+        assert!(
+            compared > 0,
+            "{size}: no patch was one a pinned relink could be"
+        );
+    }
+}
+
+/// A relink after `/PDBPAGESIZE` changed: the last PDB, of the other block
+/// size, written anew in blocks of the new one (not a patch).
+#[test]
+fn relinks_after_the_pdb_page_size_changed() {
+    let dir = scratch("relink-page-size-changed");
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+    let first = program();
+    for i in &first {
+        let path = dir.join(i.file());
+        std::fs::write(&path, i.bytes()).unwrap();
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(then).unwrap();
+    }
+    let changed = edited(&first, "a.obj", |i| {
+        i[0] = function("one", 13, 64, &["three"], &["value"]);
+    });
+    let mut program = &first;
+    let mut last = None;
+    for size in [4096u32, 32768, 8192, 8192, 16384, 4096] {
+        let context = format!("relinked at {size}");
+        let option = format!("/PDBPAGESIZE:{size}");
+        // (Each link but the first with a.obj edited: a relink that could
+        // be a patch, but for the page size.)
+        program = if std::ptr::eq(program, &first) {
+            &changed
+        } else {
+            &first
+        };
+        for i in program {
+            std::fs::write(dir.join(i.file()), i.bytes()).unwrap();
+        }
+        let said = linked(&dir, program, &[&option], How::Patch, &context);
+        check(&dir, program, &context);
+        // (A patch only of a PDB of the same block size.)
+        if last.is_some() {
+            let patched = said.contains("incremental patch: done");
+            assert_eq!(patched, last == Some(size), "{context}: {said}");
+        }
+        last = Some(size);
+        let pdb = std::fs::read(dir.join("out.pdb")).unwrap();
+        assert_eq!(u32_at(&pdb, 32), size, "{context}");
+        assert_eq!(pdb.len() % size as usize, 0, "{context}");
+        let msf = turbonop_pdb::Msf::parse(&pdb).unwrap();
+        assert_eq!(msf.block_size(), size, "{context}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

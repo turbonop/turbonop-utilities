@@ -4,7 +4,9 @@ use alloc::vec::Vec;
 
 use turbonop_coff::raw::{BigObjHeader, FileHeader, Relocation, SectionHeader};
 use turbonop_coff::section_characteristics as scn;
-use turbonop_coff::{BIGOBJ_CLASS_ID, Coff, FileKind, Machine, SymbolTable, file_kind};
+use turbonop_coff::{
+    ANONYMOUS_SIGNATURE, BIGOBJ_CLASS_ID, Coff, FileKind, Machine, SymbolTable, file_kind,
+};
 use turbonop_core::{Error, ErrorKind, Result, U16Le, read_at};
 
 /// Where an object's first section is laid out (see
@@ -40,7 +42,7 @@ impl<'data> ObjectFile<'data> {
         let file_header: &FileHeader = read_at(data, 0)?;
         // `ANON_OBJECT_HEADER` (import objects, bigobj) has machine 0 and
         // 0xFFFF in the section count's position.
-        if file_header.machine.get() == 0 && file_header.number_of_sections.get() == 0xFFFF {
+        if data.starts_with(&ANONYMOUS_SIGNATURE) {
             return Self::parse_anonymous(data);
         }
         let sections_offset =
@@ -164,14 +166,15 @@ impl<'data> ObjectFile<'data> {
         let mut next = OBJECT_BASE;
         self.sections()
             .iter()
-            .map(|h| {
-                let c = h.characteristics.get();
-                if c & (scn::LNK_REMOVE | scn::LNK_INFO | scn::MEM_DISCARDABLE) != 0 {
+            .map(|header| {
+                let characteristics = header.characteristics.get();
+                if characteristics & (scn::LNK_REMOVE | scn::LNK_INFO | scn::MEM_DISCARDABLE) != 0 {
                     return 0;
                 }
-                let align = u64::from(scn::alignment(c).unwrap_or(16));
+                let align =
+                    u64::from(scn::alignment(characteristics).unwrap_or(scn::DEFAULT_ALIGNMENT));
                 let at = next.checked_next_multiple_of(align).unwrap_or(next);
-                next = at.saturating_add(u64::from(h.size_of_raw_data.get()));
+                next = at.saturating_add(u64::from(header.size_of_raw_data.get()));
                 at
             })
             .collect()

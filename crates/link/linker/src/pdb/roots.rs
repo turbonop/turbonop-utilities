@@ -4,27 +4,28 @@
 
 use super::modules::{ObjectDebug, REFS, index_refs, kept_debug};
 use super::types::Types;
+use crate::index::{List, Place, SectionId, UnitId};
 use crate::layout::Layout;
 use crate::object::Selection;
 use crate::pdb_units::Unit;
 use crate::resolve::FileKind;
 use crate::subsections::Subsections;
 use turbonop_codeview::type_refs::Ref;
-use turbonop_pdb_write::merge::{Claim, IndexMap};
+use turbonop_pdb_write::merge::{Claim, IndexMap, MergedIndex, WinnerId};
 
 /// What refers to the types.
 pub struct Roots<'a> {
     pub l: &'a Layout,
-    pub units: &'a [Unit<'a>],
+    pub units: &'a List<UnitId, Unit<'a>>,
     /// Each unit's types, and its debug information.
-    pub types: &'a [Types],
-    pub debug: &'a [Option<ObjectDebug>],
+    pub types: &'a List<UnitId, Types>,
+    pub debug: &'a List<UnitId, Option<ObjectDebug>>,
 }
 
 impl Roots<'_> {
     /// The indices referred to, the sources' maps `maps`: each claimed as it's
     /// found, only its first finding kept.
-    pub fn claimed(&self, maps: &[IndexMap], claim: &Claim) -> Vec<Vec<(bool, u32)>> {
+    pub fn claimed(&self, maps: &[IndexMap], claim: &Claim) -> Vec<Vec<(bool, WinnerId)>> {
         /// (A list for each few units, not each; threads take them as they
         /// finish.)
         const UNITS: usize = 8;
@@ -36,19 +37,19 @@ impl Roots<'_> {
             .collect();
         turbonop_par::map_balanced(&batches, 1, |batch| {
             let mut claimed = Vec::new();
-            for f in batch.clone() {
-                let Some(d) = self.debug[f].as_ref() else {
+            for u in batch.clone().map(UnitId::new) {
+                let Some(d) = self.debug[u].as_ref() else {
                     continue;
                 };
-                let mut found = |ti: u32, id: bool| claimed.extend(claim.claim(ti, id));
-                let map = self.types[f].map(maps, &none);
+                let mut found = |ti: MergedIndex, id: bool| claimed.extend(claim.claim(ti, id));
+                let map = self.types[u].map(maps, &none);
                 // (A record's index fields: room kept on each thread, file to
                 // file.)
                 let mut refs = REFS.take();
                 for (kind, data) in d.subs() {
                     index_refs(kind, data, map, &mut refs, &mut found);
                 }
-                self.left_out(&self.units[f], map, &mut refs, &mut found);
+                self.left_out(&self.units[u], map, &mut refs, &mut found);
                 REFS.set(refs);
             }
             claimed
@@ -64,13 +65,13 @@ impl Roots<'_> {
         unit: &Unit<'_>,
         map: &IndexMap,
         refs: &mut Vec<Ref>,
-        found: &mut dyn FnMut(u32, bool),
+        found: &mut dyn FnMut(MergedIndex, bool),
     ) {
         let FileKind::Object { object, kept, .. } = &unit.file.kind else {
             return;
         };
-        let chunks = &self.l.section_chunks[unit.index];
-        let placed = |s: usize| chunks.get(s).is_some_and(|&c| c != u32::MAX);
+        let chunks = &self.l.section_chunks[unit.place];
+        let placed = |s: SectionId| chunks.get(s).copied().flatten().is_some();
         for s in unit.sections(object) {
             let sec = &object.sections[s];
             if sec.name(object) != b".debug$S" || kept_debug(object, &placed, s) {
@@ -79,7 +80,7 @@ impl Roots<'_> {
             let Some(Selection::Associative(parent)) = sec.comdat else {
                 continue;
             };
-            if !kept.get(parent as usize).copied().unwrap_or(false) {
+            if !kept.get(parent).copied().unwrap_or(false) {
                 continue;
             }
             // (Not relocated: only their index fields are read.)

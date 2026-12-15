@@ -15,6 +15,37 @@
 
 use turbonop_core::{i32_be_at, i64_be_at};
 
+/// Seconds in a minute.
+pub const SECONDS_PER_MINUTE: i64 = 60;
+/// Seconds in an hour.
+pub const SECONDS_PER_HOUR: i64 = 60 * SECONDS_PER_MINUTE;
+/// Seconds in a day.
+pub const SECONDS_PER_DAY: i64 = 24 * SECONDS_PER_HOUR;
+/// Days in 400 years of the Gregorian calendar: an era, after which its
+/// days of the week and leap years repeat.
+const DAYS_PER_ERA: i64 = 146_097;
+/// Days from 0000-03-01 (where the eras are counted from, so that a leap
+/// day ends a year) to 1970-01-01.
+const DAYS_FROM_ERAS_TO_1970: i64 = 719_468;
+
+/// When a POSIX TZ rule's daylight saving time starts or ends without a
+/// time given: 02:00 local time.
+const DEFAULT_TRANSITION_TIME: i64 = 2 * SECONDS_PER_HOUR;
+
+/// What starts a TZif file (and its version 2 part).
+const TZIF_MAGIC: &[u8; 4] = b"TZif";
+/// Where a TZif header has its version.
+const TZIF_VERSION: usize = 4;
+/// Where a TZif header has its six counts, each 32 bits.
+const TZIF_COUNTS: usize = 20;
+/// The size of a TZif header.
+const TZIF_HEADER_LEN: usize = 44;
+/// The size of a TZif local time type record (`ttinfo`): its UTC offset (32
+/// bits), whether it is daylight saving time, and its name's index.
+const TZIF_TYPE_LEN: usize = 6;
+/// Where a `ttinfo` has whether it is daylight saving time.
+const TZIF_TYPE_IS_DST: usize = 4;
+
 /// Which C library call the dates are converted with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Call {
@@ -44,7 +75,7 @@ pub fn offset_at(t: i64, tz: Option<&str>, call: Call) -> i64 {
         }
     };
     match zone {
-        Some(bytes) if bytes.starts_with(b"TZif") => tzif(&bytes, t).unwrap_or(0),
+        Some(bytes) if bytes.starts_with(TZIF_MAGIC) => tzif(&bytes, t).unwrap_or(0),
         Some(bytes) => std::str::from_utf8(&bytes)
             .ok()
             .and_then(|r| Rule::parse(r.trim()))
@@ -71,7 +102,8 @@ struct Zone {
     footer: Option<Rule>,
 }
 
-/// Reads a TZif file.
+/// Reads a TZif file. (Its counts are checked as they're summed: a damaged
+/// file's can overflow where `usize` is 32 bits.)
 fn zone(b: &[u8]) -> Option<Zone> {
     let count = |at: usize| {
         i32_be_at(b, at)
@@ -79,26 +111,37 @@ fn zone(b: &[u8]) -> Option<Zone> {
             .and_then(|v| usize::try_from(v).ok())
     };
     let header = |at: usize| -> Option<[usize; 6]> {
+        let field = |k: usize| count(at.checked_add(TZIF_COUNTS + k * 4)?);
         Some([
-            count(at + 20)?,
-            count(at + 24)?,
-            count(at + 28)?,
-            count(at + 32)?,
-            count(at + 36)?,
-            count(at + 40)?,
+            field(0)?,
+            field(1)?,
+            field(2)?,
+            field(3)?,
+            field(4)?,
+            field(5)?,
         ])
     };
-    let version = *b.get(4)?;
+    let version = *b.get(TZIF_VERSION)?;
     let [isut, isstd, leap, times, types, chars] = header(0)?;
-    let v1_len = times * 4 + times + types * 6 + chars + leap * 8 + isstd + isut;
+    let v1_len = times
+        .checked_mul(5)?
+        .checked_add(types.checked_mul(TZIF_TYPE_LEN)?)?
+        .checked_add(chars)?
+        .checked_add(leap.checked_mul(8)?)?
+        .checked_add(isstd)?
+        .checked_add(isut)?;
     let (start, wide, counts) = if version >= b'2' {
-        let second = 44 + v1_len;
-        if b.get(second..second + 4) != Some(b"TZif") {
+        let second = v1_len.checked_add(TZIF_HEADER_LEN)?;
+        if b.get(second..second.checked_add(TZIF_MAGIC.len())?) != Some(TZIF_MAGIC) {
             return None;
         }
-        (second + 44, true, header(second)?)
+        (second.checked_add(TZIF_HEADER_LEN)?, true, header(second)?)
     } else {
-        (44, false, [isut, isstd, leap, times, types, chars])
+        (
+            TZIF_HEADER_LEN,
+            false,
+            [isut, isstd, leap, times, types, chars],
+        )
     };
     let [isut, isstd, leap, times, types, chars] = counts;
     let w = if wide { 8 } else { 4 };
@@ -109,9 +152,16 @@ fn zone(b: &[u8]) -> Option<Zone> {
             i32_be_at(b, start + i * 4).map(i64::from)
         }
     };
-    let index_at = start + times * w;
-    let types_at = index_at + times;
-    let end = types_at + types * 6 + chars + leap * (w + 4) + isstd + isut;
+    let index_at = start.checked_add(times.checked_mul(w)?)?;
+    let types_at = index_at.checked_add(times)?;
+    let end = || {
+        types_at
+            .checked_add(types.checked_mul(TZIF_TYPE_LEN)?)?
+            .checked_add(chars)?
+            .checked_add(leap.checked_mul(w + 4)?)?
+            .checked_add(isstd)?
+            .checked_add(isut)
+    };
     let mut z = Zone {
         times: Vec::with_capacity(times.min(1 << 16)),
         kinds: Vec::with_capacity(times.min(1 << 16)),
@@ -123,14 +173,15 @@ fn zone(b: &[u8]) -> Option<Zone> {
         z.kinds.push(usize::from(*b.get(index_at + i)?));
     }
     for k in 0..types {
+        let at = types_at.checked_add(k.checked_mul(TZIF_TYPE_LEN)?)?;
         z.types.push((
-            i32_be_at(b, types_at + k * 6).map(i64::from)?,
-            *b.get(types_at + k * 6 + 4)? != 0,
+            i32_be_at(b, at).map(i64::from)?,
+            *b.get(at.checked_add(TZIF_TYPE_IS_DST)?)? != 0,
         ));
     }
     if wide {
-        z.footer = b
-            .get(end..)
+        z.footer = end()
+            .and_then(|end| b.get(end..))
             .and_then(|f| std::str::from_utf8(f).ok())
             .map(str::trim)
             .filter(|t| !t.is_empty())
@@ -160,15 +211,15 @@ fn posixrules(b: &[u8], rule: &Rule, t: i64, call: Call) -> Option<i64> {
             continue;
         };
         let zone_std = z.types.get(z.kinds[i + 1])?.0;
-        let start = z.times[i] + (rule.std - zone_std);
+        let start = z.times[i].saturating_add(rule.std.saturating_sub(zone_std));
         let end = match call {
             Call::Localtime => end,
-            Call::LocaltimeR => end + dst,
+            Call::LocaltimeR => end.saturating_add(dst),
         };
         if start <= t && t < end {
             return Some(dst);
         }
-        if start > t + 366 * 86_400 {
+        if start > t.saturating_add(366 * SECONDS_PER_DAY) {
             break;
         }
     }
@@ -216,7 +267,7 @@ struct Rule {
 }
 
 /// `hh[:mm[:ss]]`, with an optional sign: seconds.
-fn hms(s: &str) -> Option<(i64, &str)> {
+fn hours_minutes_seconds(s: &str) -> Option<(i64, &str)> {
     let (sign, s) = match s.as_bytes().first() {
         Some(b'-') => (-1, &s[1..]),
         Some(b'+') => (1, &s[1..]),
@@ -224,7 +275,10 @@ fn hms(s: &str) -> Option<(i64, &str)> {
     };
     let mut total = 0i64;
     let mut rest = s;
-    for (i, scale) in [3600, 60, 1].into_iter().enumerate() {
+    for (i, scale) in [SECONDS_PER_HOUR, SECONDS_PER_MINUTE, 1]
+        .into_iter()
+        .enumerate()
+    {
         if i > 0 {
             match rest.strip_prefix(':') {
                 Some(r) => rest = r,
@@ -235,7 +289,8 @@ fn hms(s: &str) -> Option<(i64, &str)> {
         if n == 0 {
             return None;
         }
-        total += rest[..n].parse::<i64>().ok()? * scale;
+        // (Saturating: a TZ string's numbers can be any length.)
+        total = total.saturating_add(rest[..n].parse::<i64>().ok()?.saturating_mul(scale));
         rest = &rest[n..];
     }
     Some((sign * total, rest))
@@ -285,20 +340,26 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let mp = (m + 9) % 12;
     let doy = (153 * mp + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    era * DAYS_PER_ERA + doe - DAYS_FROM_ERAS_TO_1970
+}
+
+/// The civil date `days` after 1970-01-01: year, month (1 to 12), day (1
+/// to 31).
+pub fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + DAYS_FROM_ERAS_TO_1970;
+    let era = z.div_euclid(DAYS_PER_ERA);
+    let doe = z - era * DAYS_PER_ERA;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
 /// The year `t` (seconds since 1970) is in.
 fn year_of(t: i64) -> i64 {
-    let days = t.div_euclid(86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    yoe + era * 400 + i64::from(m <= 2)
+    civil_from_days(t.div_euclid(SECONDS_PER_DAY)).0
 }
 
 impl Day {
@@ -334,7 +395,7 @@ impl Day {
 impl Rule {
     fn parse(s: &str) -> Option<Rule> {
         let r = zone_name(s)?;
-        let (west, r) = hms(r)?;
+        let (west, r) = hours_minutes_seconds(r)?;
         let std = -west;
         if r.is_empty() {
             return Some(Rule {
@@ -344,27 +405,32 @@ impl Rule {
             });
         }
         let r = zone_name(r)?;
-        let (dst_offset, r) = match hms(r) {
+        let (dst_offset, r) = match hours_minutes_seconds(r) {
             Some((west, rest)) => (-west, rest),
-            None => (std + 3600, r),
+            None => (std.saturating_add(SECONDS_PER_HOUR), r),
         };
         let implicit = !r.starts_with(',');
         let (start, start_time, end, end_time) = match r.strip_prefix(',') {
             Some(r) => {
                 let (start, r) = day(r)?;
                 let (start_time, r) = match r.strip_prefix('/') {
-                    Some(r) => hms(r)?,
-                    None => (7200, r),
+                    Some(r) => hours_minutes_seconds(r)?,
+                    None => (DEFAULT_TRANSITION_TIME, r),
                 };
                 let (end, r) = day(r.strip_prefix(',')?)?;
                 let (end_time, _) = match r.strip_prefix('/') {
-                    Some(r) => hms(r)?,
-                    None => (7200, r),
+                    Some(r) => hours_minutes_seconds(r)?,
+                    None => (DEFAULT_TRANSITION_TIME, r),
                 };
                 (start, start_time, end, end_time)
             }
             // The US rules, as glibc assumes without them.
-            None => (Day::Month(3, 2, 0), 7200, Day::Month(11, 1, 0), 7200),
+            None => (
+                Day::Month(3, 2, 0),
+                DEFAULT_TRANSITION_TIME,
+                Day::Month(11, 1, 0),
+                DEFAULT_TRANSITION_TIME,
+            ),
         };
         Some(Rule {
             std,
@@ -377,11 +443,19 @@ impl Rule {
         let Some((dst, start, start_time, end, end_time)) = self.dst else {
             return self.std;
         };
-        let y = year_of(t + self.std);
+        let y = year_of(t.saturating_add(self.std));
         // The transitions in UTC: the start in standard time, the end in
         // daylight saving time.
-        let on = start.in_year(y) * 86_400 + start_time - self.std;
-        let off = end.in_year(y) * 86_400 + end_time - dst;
+        let on = start
+            .in_year(y)
+            .saturating_mul(SECONDS_PER_DAY)
+            .saturating_add(start_time)
+            .saturating_sub(self.std);
+        let off = end
+            .in_year(y)
+            .saturating_mul(SECONDS_PER_DAY)
+            .saturating_add(end_time)
+            .saturating_sub(dst);
         let in_dst = if on < off {
             t >= on && t < off
         } else {
@@ -415,6 +489,67 @@ mod tests {
         assert_eq!(syd.offset_at(1_767_225_600), 11 * 3600);
         assert_eq!(syd.offset_at(1_782_907_200), 10 * 3600);
         assert!(Rule::parse("X1").is_none());
+    }
+
+    /// A TZif file of version 2, its 64-bit part's transitions at `times`
+    /// (all daylight saving time but the last), and its footer `footer`.
+    fn tzif_file(times: &[i64], footer: &str) -> Vec<u8> {
+        let header = |times: usize| {
+            let mut h = b"TZif2".to_vec();
+            h.resize(20, 0);
+            for count in [0, 0, 0, times, 2, 4] {
+                h.extend_from_slice(&u32::try_from(count).unwrap().to_be_bytes());
+            }
+            h
+        };
+        // An empty version 1 part (but its two types and their names).
+        let mut f = header(0);
+        f.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0]);
+        f.extend(header(times.len()));
+        for t in times {
+            f.extend_from_slice(&t.to_be_bytes());
+        }
+        for i in 0..times.len() {
+            f.push(u8::from(i + 1 < times.len()));
+        }
+        f.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0x0E, 0x10, 1, 0, 0, 0, 0, 0]);
+        f.extend_from_slice(format!("\n{footer}\n").as_bytes());
+        f
+    }
+
+    /// Zone files' transitions at the ends of time, and their footers'
+    /// extreme rules, are read without overflow.
+    #[test]
+    fn extreme_zone_files() {
+        let file = tzif_file(&[i64::MIN, 0, i64::MAX], "AAA-999999999999999999");
+        let rule = Rule::parse("EST5EDT").unwrap();
+        for t in [i64::MIN, -1, 0, 1, i64::MAX] {
+            let _ = tzif(&file, t);
+            for call in [Call::Localtime, Call::LocaltimeR] {
+                let _ = posixrules(&file, &rule, t, call);
+            }
+        }
+        assert_eq!(tzif(&file, -1), Some(3600));
+        assert!(zone(&file).unwrap().footer.is_some());
+    }
+
+    /// A TZ string's numbers past what 64 bits hold in seconds are read
+    /// without overflow.
+    #[test]
+    fn extreme_rules() {
+        for tz in [
+            "AAA999999999999999999",
+            "AAA-999999999999999999",
+            "AAA2562047788015215BBB",
+            "AAA-2562047788015215BBB",
+            "AAA0BBB-2562047788015215",
+            "AAA0BBB,M3.2.0/999999999999999999,M11.1.0",
+        ] {
+            for t in [i64::MIN, -1, 0, 1_782_907_200, i64::MAX] {
+                let _ = offset_at(t, Some(tz), Call::Localtime);
+                let _ = crate::unix::listing::date(t, Some(tz), Call::LocaltimeR);
+            }
+        }
     }
 
     #[test]

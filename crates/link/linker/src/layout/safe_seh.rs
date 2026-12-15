@@ -1,5 +1,6 @@
 //! x86's SafeSEH table: the handlers the objects name.
 
+use crate::index::{ChunkId, FileId, SectionId, SymbolId};
 use crate::object::{SymbolKind, scn};
 use crate::resolve::{Def, FileKind, Resolved};
 
@@ -20,13 +21,15 @@ pub fn safe_seh_compatible(object: &crate::object::Object) -> bool {
 /// objects' `.sxdata` sections name (each entry a symbol's index in its
 /// object), where they are in the image (a chunk and an offset), each
 /// once: a handler not in the image (its section dropped) isn't listed.
-pub(super) fn safe_seh(r: &Resolved, section_chunks: &[Vec<u32>]) -> Option<Vec<(u32, u32)>> {
+pub(super) fn safe_seh(
+    r: &Resolved,
+    chunk_of: &dyn Fn(FileId, SectionId) -> Option<ChunkId>,
+) -> Option<Vec<(ChunkId, u32)>> {
     if !r.config.target_machine().is_x86() || r.config.safe_seh == Some(false) {
         return None;
     }
     let objects = || {
         r.files
-            .iter()
             .enumerate()
             .filter_map(|(f, file)| match &file.kind {
                 FileKind::Object {
@@ -38,15 +41,8 @@ pub(super) fn safe_seh(r: &Resolved, section_chunks: &[Vec<u32>]) -> Option<Vec<
     if !objects().all(|(_, object, _)| safe_seh_compatible(object)) {
         return None;
     }
-    let chunk_of = |f: usize, s: u32| {
-        section_chunks
-            .get(f)
-            .and_then(|c| c.get(s as usize))
-            .copied()
-            .filter(|&c| c != u32::MAX)
-    };
-    let mut handlers: Vec<(u32, u32)> = Vec::new();
-    let mut seen: turbonop_hash::Set<(u32, u32)> = turbonop_hash::Set::default();
+    let mut handlers: Vec<(ChunkId, u32)> = Vec::new();
+    let mut seen: turbonop_hash::Set<(ChunkId, u32)> = turbonop_hash::Set::default();
     for (f, object, globals) in objects() {
         // (Information for the linker: one of ordinary data is only data.)
         for sec in object
@@ -55,23 +51,20 @@ pub(super) fn safe_seh(r: &Resolved, section_chunks: &[Vec<u32>]) -> Option<Vec<
             .filter(|s| s.name(object) == b".sxdata" && s.characteristics & scn::LNK_INFO != 0)
         {
             for entry in sec.data(object).as_chunks::<4>().0 {
-                let i = u32::from_le_bytes(*entry) as usize;
+                let i = SymbolId::from_raw(u32::from_le_bytes(*entry));
                 let at = match object.symbols.get(i).map(|s| s.kind) {
                     Some(
                         SymbolKind::Local { section, value }
                         | SymbolKind::Defined { section, value },
                     ) => chunk_of(f, section).map(|c| (c, value)),
                     Some(SymbolKind::Undefined | SymbolKind::Weak { .. }) => {
-                        let g = globals
-                            .get(i)
-                            .copied()
-                            .filter(|&g| g != crate::resolve::NONE);
-                        match g.map(|g| r.globals[r.definition(g) as usize].def) {
+                        let g = globals.get(i).copied().flatten();
+                        match g.map(|g| r.globals[r.definition(g)].def) {
                             Some(Def::Section {
                                 file,
                                 section,
                                 value,
-                            }) => chunk_of(file as usize, section).map(|c| (c, value)),
+                            }) => chunk_of(file, section).map(|c| (c, value)),
                             _ => None,
                         }
                     }

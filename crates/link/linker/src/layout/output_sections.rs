@@ -8,7 +8,9 @@ use super::guard_targets::group_is_there;
 use super::live::keep_executed;
 use super::room::IMPORTS;
 use super::section_names::{base_name, discardable_section, kept_in_memory, output_name};
+use crate::address::Rva;
 use crate::config::Config;
+use crate::index::{ChunkId, FileId, List, SectionId};
 use crate::merge::{CONTENTS, Plan, attributes_given, made_by_link, stronger_contents};
 use crate::object::{Selection, scn};
 use crate::resolve::{FileKind, Resolved};
@@ -256,7 +258,11 @@ fn rank(config: &Config, made: &Map<&[u8], usize>, met: &FirstMet, s: &Named) ->
 
 /// `/ORDER`: in each group, the functions it names first, in its order
 /// (`order`), then the rest as they were (as link.exe orders them).
-pub(super) fn apply_order(r: &Resolved, order: &Map<(u32, u32), u32>, groups: &mut Groups<'_>) {
+pub(super) fn apply_order(
+    r: &Resolved,
+    order: &Map<(FileId, SectionId), u32>,
+    groups: &mut Groups<'_>,
+) {
     if order.is_empty() {
         return;
     }
@@ -265,22 +271,21 @@ pub(super) fn apply_order(r: &Resolved, order: &Map<(u32, u32), u32>, groups: &m
     let chunks = &groups.chunks;
     for group in &mut groups.list {
         // A function's associative sections (its unwind data) follow it.
-        group
-            .chunks
-            .sort_by_key(|&c| match chunks[c as usize].kind {
-                ChunkKind::Input(f, mut s) => {
-                    if let FileKind::Object { object, .. } = &r.files[f as usize].kind {
-                        for _ in 0..CHAIN {
-                            match object.sections[s as usize].comdat {
-                                Some(Selection::Associative(p)) => s = p,
-                                _ => break,
-                            }
+        // (Found once for each, not for each comparison.)
+        group.chunks.sort_by_cached_key(|&c| match chunks[c].kind {
+            ChunkKind::Input(f, mut s) => {
+                if let FileKind::Object { object, .. } = &r.files[f].kind {
+                    for _ in 0..CHAIN {
+                        match object.sections[s].comdat {
+                            Some(Selection::Associative(p)) => s = p,
+                            _ => break,
                         }
                     }
-                    order.get(&(f, s)).copied().unwrap_or(u32::MAX)
                 }
-                _ => u32::MAX,
-            });
+                order.get(&(f, s)).copied().unwrap_or(u32::MAX)
+            }
+            _ => u32::MAX,
+        });
     }
 }
 
@@ -305,12 +310,12 @@ fn drop_unexecuted(
     let functions = guard.count(0);
     let chunks = &mut groups.chunks;
     let has_table = |g: &Group| {
-        let table = |c: &u32| matches!(chunks[*c as usize].kind, ChunkKind::GuardTable(0));
+        let table = |c: &ChunkId| matches!(chunks[*c].kind, ChunkKind::GuardTable(0));
         g.name == crate::guard::GROUPS[0] && g.chunks.iter().any(table)
     };
     if let Some(g) = groups.list.iter().position(has_table) {
         for &c in &groups.list[g].chunks {
-            chunks[c as usize].size = functions * crate::guard::entry_size(guard);
+            chunks[c].size = functions * crate::guard::entry_size(guard);
         }
         if functions == 0 {
             groups.list.remove(g);
@@ -326,7 +331,7 @@ pub(super) fn output_sections(
     r: &Resolved,
     plan: &Plan,
     guard: &mut crate::guard::Tables,
-    coff_groups: Option<u32>,
+    coff_groups: Option<ChunkId>,
     groups: &mut Groups<'_>,
 ) -> Vec<OutputSection> {
     let config = &r.config;
@@ -360,7 +365,7 @@ pub(super) fn output_sections(
                 // (In the groups' order: uninitialized data among the rest
                 // takes room in the file too, as link.exe lays it out.)
                 chunks: mine.iter().flat_map(|g| g.chunks.iter().copied()).collect(),
-                rva: 0,
+                rva: Rva::ZERO,
                 virtual_size: 0,
                 raw_size: 0,
                 file_offset: 0,
@@ -372,12 +377,12 @@ pub(super) fn output_sections(
         })
         .collect();
     if let Some(c) = coff_groups {
-        groups.chunks[c as usize].size = coff_groups_size(&out, &groups.chunks);
+        groups.chunks[c].size = coff_groups_size(&out, &groups.chunks);
     }
     // Empty sections aren't written (the loader refuses a section of no
     // size).
     let chunks = &groups.chunks;
-    out.retain(|s| s.chunks.iter().any(|&c| chunks[c as usize].size > 0));
+    out.retain(|s| s.chunks.iter().any(|&c| chunks[c].size > 0));
     set_attributes(config, plan, &mut out);
     out
 }
@@ -461,7 +466,7 @@ fn place_exports(groups: &mut Vec<&Group>) {
 /// for every group something is in, empty or not (an assembler's empty
 /// .gssep$x and .gsspr$y, whose sections aren't written), as link.exe
 /// reserves it; only those not empty are listed.
-fn coff_groups_size(sections: &[OutputSection], chunks: &[super::Chunk]) -> u32 {
+fn coff_groups_size(sections: &[OutputSection], chunks: &List<ChunkId, super::Chunk>) -> u32 {
     4 + sections
         .iter()
         .flat_map(|s| &s.groups)

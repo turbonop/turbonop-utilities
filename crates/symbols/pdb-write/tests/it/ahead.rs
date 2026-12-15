@@ -226,3 +226,47 @@ fn modules_written_ahead_are_the_whole_files_streams() {
 fn small_blocks_are_not_written_ahead() {
     assert!(Ahead::new(Arc::new(Memory::default()), 1024).is_none());
 }
+
+/// Streams placed ahead past the most blocks a file may have
+/// ([`turbonop_pdb::msf::MAX_BLOCKS`]) aren't written, and the PDB is too
+/// large; those before them are written. (The streams' bytes, one buffer
+/// named over and over, aren't read.)
+#[test]
+fn placed_past_the_most_blocks_isnt_written() {
+    let memory = Arc::new(Memory::default());
+    let mut a = Ahead::new(memory.clone(), 4096).unwrap();
+    let small = a.place(5000);
+    let piece = vec![7u8; 64 << 20];
+    let pieces: Vec<&[u8]> = vec![&piece[..]; 63];
+    // (Each about 4 GB: the second ends past the most blocks.)
+    let first = a.place(63 << 26);
+    let second = a.place(63 << 26);
+    a.write(small, &[&[1u8; 5000][..]]);
+    a.write(second, &pieces);
+    // (The small one's two blocks alone, after the superblock and the
+    // free block maps'.)
+    assert_eq!(memory.0.lock().unwrap().len(), 5 * 4096);
+    let _ = first;
+    let modules = vec![
+        (info(0, 5000), Some(StreamBytes::Placed(small))),
+        (info(1, 63 << 26), Some(StreamBytes::Placed(first))),
+        (info(2, 63 << 26), Some(StreamBytes::Placed(second))),
+    ];
+    assert!(turbonop_pdb_write::write(input(modules, Some(a)), 4096).is_err());
+}
+
+/// A PDB of more modules' streams than 16 bits number is an error, not a
+/// panic; one fewer is written.
+#[test]
+fn more_module_streams_than_a_pdb_numbers_is_an_error() {
+    // (Those before the modules' are the fixed streams.)
+    let fixed = turbonop_pdb_write::stream::FIRST_MODULE;
+    let modules = |n: usize| {
+        (0..n)
+            .map(|i| (info(i, 4), Some(StreamBytes::Bytes(vec![4, 0, 0, 0]))))
+            .collect()
+    };
+    let most = usize::from(u16::MAX) - fixed;
+    assert!(turbonop_pdb_write::write(input(modules(most + 1), None), 4096).is_err());
+    assert!(turbonop_pdb_write::write(input(modules(most), None), 4096).is_ok());
+}

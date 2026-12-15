@@ -94,23 +94,29 @@ struct Header<'d> {
     end: usize,
 }
 
-// DW_EH_PE_*.
-const PE_OMIT: u8 = 0xFF;
-const PE_ABSPTR: u8 = 0x00;
-const PE_ULEB128: u8 = 0x01;
-const PE_UDATA2: u8 = 0x02;
-const PE_UDATA4: u8 = 0x03;
-const PE_UDATA8: u8 = 0x04;
-const PE_SLEB128: u8 = 0x09;
-const PE_SDATA2: u8 = 0x0A;
-const PE_SDATA4: u8 = 0x0B;
-const PE_SDATA8: u8 = 0x0C;
-const PE_PCREL: u8 = 0x10;
-const PE_TEXTREL: u8 = 0x20;
-const PE_DATAREL: u8 = 0x30;
-const PE_FUNCREL: u8 = 0x40;
-const PE_ALIGNED: u8 = 0x50;
-const PE_INDIRECT: u8 = 0x80;
+// `DW_EH_PE_*`: a pointer's encoding, a format (the low nibble) and an
+// application (how the value is relative, bits 4-6), plus the indirect
+// bit; `PE_OMIT` says there's no pointer.
+pub const PE_OMIT: u8 = 0xFF;
+pub const PE_ABSPTR: u8 = 0x00;
+pub const PE_ULEB128: u8 = 0x01;
+pub const PE_UDATA2: u8 = 0x02;
+pub const PE_UDATA4: u8 = 0x03;
+pub const PE_UDATA8: u8 = 0x04;
+pub const PE_SLEB128: u8 = 0x09;
+pub const PE_SDATA2: u8 = 0x0A;
+pub const PE_SDATA4: u8 = 0x0B;
+pub const PE_SDATA8: u8 = 0x0C;
+/// The bits of an encoding that are its format.
+pub const PE_FORMAT_MASK: u8 = 0x0F;
+/// The bits of an encoding that are its application.
+pub const PE_APPLICATION_MASK: u8 = 0x70;
+pub const PE_PCREL: u8 = 0x10;
+pub const PE_TEXTREL: u8 = 0x20;
+pub const PE_DATAREL: u8 = 0x30;
+pub const PE_FUNCREL: u8 = 0x40;
+pub const PE_ALIGNED: u8 = 0x50;
+pub const PE_INDIRECT: u8 = 0x80;
 
 impl<'d> Cfi<'d> {
     /// Reads a pointer with `encoding`, at `r` (an offset into the
@@ -121,11 +127,11 @@ impl<'d> Cfi<'d> {
             return None;
         }
         let at = self.address.wrapping_add(r.pos as u64);
-        if encoding & 0x70 == PE_ALIGNED {
+        if encoding & PE_APPLICATION_MASK == PE_ALIGNED {
             let a = usize::from(address_size.max(1));
             r.pos = r.pos.checked_add(a - 1)? / a * a;
         }
-        let raw = match encoding & 0x0F {
+        let raw = match encoding & PE_FORMAT_MASK {
             PE_ABSPTR => r.uint(usize::from(address_size.clamp(1, 8)))?,
             PE_ULEB128 => r.uleb()?,
             PE_UDATA2 => r.uint(2)?,
@@ -137,7 +143,7 @@ impl<'d> Cfi<'d> {
             PE_SDATA8 => r.uint(8)?,
             _ => return None,
         };
-        let base = match encoding & 0x70 {
+        let base = match encoding & PE_APPLICATION_MASK {
             PE_ABSPTR | PE_ALIGNED | PE_FUNCREL => 0,
             PE_PCREL => at,
             PE_TEXTREL => self.text_base?,

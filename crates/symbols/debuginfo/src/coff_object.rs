@@ -22,23 +22,13 @@
 //! whose types are a precompiled header's (`LF_PRECOMP`), its symbols and
 //! lines, and no types.
 
+use turbonop_codeview::TypeIndex;
+use turbonop_codeview::c13::CV_SIGNATURE_C13;
 use turbonop_codeview::lines::subsection;
 use turbonop_codeview::symbols::kind;
+use turbonop_codeview::types::leaf::{LF_FUNC_ID, LF_MFUNC_ID, LF_PRECOMP, LF_TYPESERVER2};
 use turbonop_coff_object::ObjectFile;
 use turbonop_core::Reader;
-
-/// `CV_SIGNATURE_C13`: what `.debug$S` and `.debug$T` start with.
-const SIGNATURE: u32 = 4;
-
-/// The leaves a `.debug$T` that holds no types of its own starts with.
-const LF_TYPESERVER2: u16 = 0x1515;
-const LF_PRECOMP: u16 = 0x1509;
-/// The ids of functions, with their types after their scopes.
-const LF_FUNC_ID: u16 = 0x1601;
-const LF_MFUNC_ID: u16 = 0x1602;
-
-/// The first type index (those below are the basic types).
-const FIRST_TYPE: u32 = 0x1000;
 
 /// An MSF block's size.
 const BLOCK: usize = 4096;
@@ -90,7 +80,7 @@ pub fn pdb_of_with(data: &[u8], server: Option<&[u8]>) -> Option<Vec<u8>> {
             .filter(move |(_, s)| pe.section_name(s) == name)
     };
     named(b".debug$S").next()?;
-    // The types (and ids), in index order from FIRST_TYPE.
+    // The types (and ids), in index order from `TypeIndex::FIRST_NON_SIMPLE`.
     let types = named(b".debug$T")
         .chain(named(b".debug$P"))
         .find_map(|(_, s)| section_bytes(&pe, s))
@@ -316,7 +306,7 @@ fn section_bytes<'d>(
     let at = usize::try_from(s.pointer_to_raw_data.get()).ok()?;
     let len = usize::try_from(s.size_of_raw_data.get()).ok()?;
     let bytes = pe.data().get(at..at.checked_add(len)?)?;
-    (bytes.get(..4)? == SIGNATURE.to_le_bytes()).then_some(bytes)
+    (bytes.get(..4)? == CV_SIGNATURE_C13.to_le_bytes()).then_some(bytes)
 }
 
 /// Applies the relocations of section `index` (0-based) that CodeView
@@ -380,7 +370,7 @@ fn type_records(data: &[u8]) -> Option<Vec<&[u8]>> {
 
 /// The type a function id (`LF_FUNC_ID`, `LF_MFUNC_ID`) names.
 fn function_type(types: &[&[u8]], id: u32) -> Option<u32> {
-    let body = types.get(usize::try_from(id.checked_sub(FIRST_TYPE)?).ok()?)?;
+    let body = types.get(usize::try_from(id.checked_sub(TypeIndex::FIRST_NON_SIMPLE)?).ok()?)?;
     let kind = u16::from_le_bytes([body[0], body[1]]);
     if !matches!(kind, LF_FUNC_ID | LF_MFUNC_ID) {
         return None;
@@ -549,7 +539,7 @@ impl Module {
     /// The stream: its signature, symbols, C13 subsections, and global
     /// references (none).
     fn stream(&self) -> Vec<u8> {
-        let mut out = SIGNATURE.to_le_bytes().to_vec();
+        let mut out = CV_SIGNATURE_C13.to_le_bytes().to_vec();
         out.extend_from_slice(&self.symbols);
         out.extend_from_slice(&self.c13_bytes());
         u32s(&mut out, &[0]);
@@ -611,7 +601,8 @@ fn type_stream(types: &[&[u8]], hash_stream: u16) -> (Vec<u8>, Vec<u8>) {
     let mut index = Vec::new();
     let mut next_index = 0;
     for (i, body) in types.iter().enumerate() {
-        let ti = FIRST_TYPE + u32::try_from(i).unwrap_or(u32::MAX - FIRST_TYPE);
+        let ti = TypeIndex::FIRST_NON_SIMPLE
+            + u32::try_from(i).unwrap_or(u32::MAX - TypeIndex::FIRST_NON_SIMPLE);
         // (An index entry every 8 KB, as MSVC's linker writes them.)
         if records.len() >= next_index {
             u32s(&mut index, &[ti, u32::try_from(records.len()).unwrap_or(0)]);
@@ -638,8 +629,8 @@ fn type_stream(types: &[&[u8]], hash_stream: u16) -> (Vec<u8>, Vec<u8>) {
         &[
             20_040_203,
             56,
-            FIRST_TYPE,
-            FIRST_TYPE + count,
+            TypeIndex::FIRST_NON_SIMPLE,
+            TypeIndex::FIRST_NON_SIMPLE + count,
             u32::try_from(records.len()).unwrap_or(0),
         ],
     );

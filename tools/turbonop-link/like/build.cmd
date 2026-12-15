@@ -34,6 +34,6 @@ lib /nologo /Brepro /out:library.lib %MEMBERS% || exit /b 1
 for %%f in (host late) do lib /nologo /Brepro /machine:%1 /def:"%SRC%%%f.def" /out:%%f.lib || exit /b 1
 for %%f in (resources more) do rc /nologo /fo %%f.res "%SRC%%%f.rc" || exit /b 1
 for %%f in (main.obj more.obj exported.obj late.obj support.obj library.lib host.lib late.lib resources.res more.res) do copy /y %%f "%OUT%\%1\in" >nul || exit /b 1
-for %%f in (exports.def order.txt) do copy /y "%SRC%%%f" "%OUT%" >nul || exit /b 1
+for %%f in (exports.def merged.def order.txt) do copy /y "%SRC%%%f" "%OUT%" >nul || exit /b 1
 python -I "%SRC%links.py" make %1 || exit /b 1
 exit /b 0

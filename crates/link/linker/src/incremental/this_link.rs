@@ -4,11 +4,12 @@ use super::libraries::library_layouts;
 use super::objects::{
     identity_name, object_key, pch_signature, section_identities, sections_hash, shape, types_hash,
 };
-use super::pinned::kind_name;
+use super::pinned::{Hashes, kind_name};
 use super::places::{Place, Places};
 use super::stamps::{Stamp, library_stamp, stamp};
 use super::state::{Contents, ObjectStamp, PchObject, SectionState, State, Stubs};
-use crate::identity::{Id, stable_id};
+use crate::identity::{ContentHash, ContributionId, LinkId, ObjectKey};
+use crate::index::{ChunkId, List, Place as _, SectionId};
 use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 use std::path::Path;
@@ -16,37 +17,43 @@ use turbonop_hash::Map;
 
 /// Each chunk's identity (see [`super`]), by chunk; each
 /// file's sections' worked out on every core.
-pub fn identities(r: &Resolved, l: &Layout) -> Vec<Id> {
+pub fn identities(r: &Resolved, l: &Layout) -> List<ChunkId, ContributionId> {
     // Each input section's: per file, (name, COMDAT symbol) and the
     // ordinal among those alike.
-    let section_ids: Vec<Vec<Id>> = turbonop_par::map(&r.files, 16, |file| {
-        let FileKind::Object { object, .. } = &file.kind else {
-            return Vec::new();
-        };
-        section_identities(&identity_name(file), object)
-    });
+    let section_ids: Vec<List<SectionId, ContributionId>> =
+        turbonop_par::map(r.files.as_slice(), 16, |file| {
+            let FileKind::Object { object, .. } = &file.kind else {
+                return List::default();
+            };
+            section_identities(&identity_name(file), object)
+        });
     // The chunks: an input's by its section's; the linker's by group.
-    let mut out = vec![0; l.chunks.len()];
+    let mut out = l.chunks.filled(ContributionId::NONE);
     for s in &l.sections {
         for (group, chunks) in &s.groups {
             let mut ordinal: Map<String, u32> = Map::default();
             for &c in chunks {
-                let chunk = &l.chunks[c as usize];
-                out[c as usize] = match chunk.kind {
+                let chunk = &l.chunks[c];
+                out[c] = match chunk.kind {
                     ChunkKind::Input(f, sec) => section_ids
-                        .get(f as usize)
-                        .and_then(|ids| ids.get(sec as usize))
+                        .get(f.index())
+                        .and_then(|ids| ids.get(sec))
                         .copied()
-                        .unwrap_or(0),
+                        .unwrap_or_default(),
                     // (A common symbol's, by its name.)
                     ChunkKind::Common(g) => {
-                        stable_id(&[b"[common]", group, r.globals[g as usize].name])
+                        ContributionId::of(&[b"[common]", group, r.globals[g].name])
                     }
                     _ => {
                         let kind = kind_name(chunk.kind);
                         let n = ordinal.entry(kind.clone()).or_insert(0);
                         *n += 1;
-                        stable_id(&[b"[linker]", group, kind.as_bytes(), &(*n - 1).to_le_bytes()])
+                        ContributionId::of(&[
+                            b"[linker]",
+                            group,
+                            kind.as_bytes(),
+                            &(*n - 1).to_le_bytes(),
+                        ])
                     }
                 };
             }
@@ -56,13 +63,12 @@ pub fn identities(r: &Resolved, l: &Layout) -> Vec<Id> {
 }
 
 /// The state this link leaves (`ids`: see [`identities`]).
-/// (`contents`: the objects' contents' hashes, if [`prepare`](super::pinned::prepare) worked them
-/// out already.)
+/// (`hashes`: those [`prepare`](super::pinned::prepare) worked out already.)
 pub fn state(
     r: &Resolved,
     l: &Layout,
-    ids: &[Id],
-    contents: Option<Contents>,
+    ids: &List<ChunkId, ContributionId>,
+    hashes: Hashes,
     started: std::time::SystemTime,
 ) -> State {
     // (Its steps timed, with /TIME+.)
@@ -77,9 +83,9 @@ pub fn state(
         at = std::time::Instant::now();
     };
     let mut places = Vec::with_capacity(l.chunks.len());
-    for (c, chunk) in l.chunks.iter().enumerate() {
+    for (c, chunk) in l.chunks.enumerate() {
         // (Those made after the identities, `.reloc`'s, have none.)
-        let Some(&id) = ids.get(c).filter(|&&id| id != 0) else {
+        let Some(&id) = ids.get(c).filter(|&&id| id != ContributionId::NONE) else {
             continue;
         };
         places.push((
@@ -87,7 +93,7 @@ pub fn state(
             Place {
                 rva: chunk.rva,
                 size: chunk.size,
-                room: l.slack.of(crate::n32(c)),
+                room: l.slack.of(c),
             },
         ));
     }
@@ -96,7 +102,7 @@ pub fn state(
     let stubs = Stubs::from_entries(
         l.stubs
             .iter()
-            .map(|(&g, &n)| (r.globals[g as usize].name, n))
+            .map(|(&g, &n)| (r.globals[g].name, n))
             .collect(),
     );
     let stub_room = l
@@ -105,7 +111,7 @@ pub fn state(
         .find(|c| c.kind == ChunkKind::Stubs)
         .map_or(0, |c| c.size / 5);
     lap("stubs");
-    let types = object_types(r);
+    let types = hashes.types.unwrap_or_else(|| object_types(r));
     lap("objects' types");
     let inputs = inputs_of(r, started);
     lap("inputs stamped");
@@ -123,7 +129,7 @@ pub fn state(
     let layouts = library_layouts(r);
     lap("libraries' layouts");
     let pch = pch_of(r);
-    let contents = contents.unwrap_or_else(|| object_contents(r, None, started));
+    let contents = (hashes.contents).unwrap_or_else(|| object_contents(r, None, started));
     lap("contents");
     let s = State {
         sections: l
@@ -145,7 +151,7 @@ pub fn state(
         objects: Vec::new(),
         stamps: Vec::new(),
         shapes: Vec::new(),
-        link: 0,
+        link: LinkId::NONE,
         command: r.config.command,
         command_inputs: r.config.inputs.clone(),
         order: r.config.found.order_contents,
@@ -200,8 +206,8 @@ fn pch_of(r: &Resolved) -> Vec<PchObject> {
 
 /// Each object's types' hash (its `.debug$T`'s contents: see
 /// [`State::types`]), by its name's, sorted.
-pub(super) fn object_types(r: &Resolved) -> Vec<(Id, Id)> {
-    let mut v: Vec<(Id, Id)> = turbonop_par::map(&r.files, 16, |file| {
+pub(super) fn object_types(r: &Resolved) -> Vec<(ObjectKey, ContentHash)> {
+    let mut v: Vec<(ObjectKey, ContentHash)> = turbonop_par::map(r.files.as_slice(), 16, |file| {
         let FileKind::Object { object, .. } = &file.kind else {
             return None;
         };
@@ -226,7 +232,7 @@ pub fn object_contents(
     // (Each library's stamp once.)
     let libraries: Vec<Option<Stamp>> =
         turbonop_par::map(&r.library_paths, 1, |p| library_stamp(p, started));
-    let both = turbonop_par::map(&r.files, 4, |file| {
+    let both = turbonop_par::map(r.files.as_slice(), 4, |file| {
         let FileKind::Object { object, kept, .. } = &file.kind else {
             return None;
         };
@@ -247,7 +253,7 @@ pub fn object_contents(
         let sections = known.unwrap_or_else(|| sections_hash(object));
         let kept = crate::resolve::sections_kept(object, kept);
         let kept: Vec<u8> = kept.into_iter().map(u8::from).collect();
-        let contents = stable_id(&[&sections.to_le_bytes(), &kept]);
+        let contents = ContentHash::of(&[&sections.to_le_bytes(), &kept]);
         Some((
             (name, contents),
             now.map(|s| (name, s, sections, form)),
@@ -264,10 +270,10 @@ pub fn object_contents(
             libraries.len()
         ));
     }
-    let mut contents: Vec<(Id, Id)> = Vec::new();
+    let mut contents: Vec<(ObjectKey, ContentHash)> = Vec::new();
     let mut stamps: Vec<ObjectStamp> = Vec::new();
-    let mut shapes: Vec<(Id, Id)> = Vec::new();
-    let mut kept_bits: Vec<(Id, Vec<u8>)> = Vec::new();
+    let mut shapes: Vec<(ObjectKey, ContentHash)> = Vec::new();
+    let mut kept_bits: Vec<(ObjectKey, Vec<u8>)> = Vec::new();
     for (c, s, f, k) in both.into_iter().flatten() {
         contents.push(c);
         stamps.extend(s);

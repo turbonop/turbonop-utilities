@@ -205,20 +205,33 @@ fn dependency_info(inputs: &[String], missing: &[String], output: &str) -> Vec<u
         out.extend_from_slice(s.as_bytes());
         out.push(0);
     };
-    add(0x00, TOOL_VERSION);
+    add(dependency_opcode::VERSION, TOOL_VERSION);
     let mut found: Vec<&String> = inputs.iter().collect();
     found.sort();
     for f in found {
-        add(0x10, f);
+        add(dependency_opcode::INPUT_FOUND, f);
     }
     let mut not: Vec<&String> = missing.iter().collect();
     not.sort();
     not.dedup();
     for f in not {
-        add(0x11, f);
+        add(dependency_opcode::INPUT_MISSING, f);
     }
-    add(0x40, output);
+    add(dependency_opcode::OUTPUT, output);
     out
+}
+
+/// The opcodes of `-dependency_info`'s records (ld64's format): each is
+/// followed by a NUL-terminated string.
+mod dependency_opcode {
+    /// The tool's version.
+    pub const VERSION: u8 = 0x00;
+    /// An input file read.
+    pub const INPUT_FOUND: u8 = 0x10;
+    /// A path searched for an input and not found.
+    pub const INPUT_MISSING: u8 = 0x11;
+    /// The output file.
+    pub const OUTPUT: u8 = 0x40;
 }
 
 /// Joins a directory and a name as `sys::path::append` does.
@@ -279,7 +292,7 @@ impl Reader<'_, '_> {
     /// Adds a member that must be a Mach-O object (`verifyAndAddMachOObject`).
     fn add_object(&mut self, item: Item, file: &str) -> Result<(), Fatal> {
         let data = item.data();
-        if data.starts_with(b"BC\xC0\xDE") || data.get(..4) == Some(&[0xDE, 0xC0, 0x17, 0x0B]) {
+        if turbonop_bitcode::is_bitcode(data) {
             return Err(self.error(format!(
                 "'{}': LLVM bitcode members aren't read by turbonop-lib",
                 item.name
@@ -342,7 +355,7 @@ impl Reader<'_, '_> {
                 continue;
             }
             let fields = if self.deterministic {
-                Fields::new(b"0", b"0", b"0", b"644").unwrap_or(Fields::BLANK)
+                run::deterministic_fields()
             } else {
                 let mode = std::str::from_utf8(m.mode)
                     .ok()
@@ -354,7 +367,7 @@ impl Reader<'_, '_> {
             };
             let at = m.data.as_ptr() as usize - base + start;
             let item = Item {
-                name: String::from_utf8_lossy(&m.name).into_owned(),
+                name: crate::bytes::text(&m.name),
                 origin: None,
                 fields,
                 size: m.data.len() as u64,
@@ -408,7 +421,7 @@ impl Reader<'_, '_> {
                     let item = Item {
                         name: name.clone(),
                         origin: None,
-                        fields: Fields::new(b"0", b"0", b"0", b"644").unwrap_or(Fields::BLANK),
+                        fields: run::deterministic_fields(),
                         size: len as u64,
                         bytes: Some(Bytes {
                             map: Arc::clone(&map),

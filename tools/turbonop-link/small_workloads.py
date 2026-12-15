@@ -124,6 +124,57 @@ fn main() {
 """
 
 
+# An object's versions, for relinks: from each to the next an edit that a relink
+# patches into the image, then one it can't, as it needs a DLL's first import.
+EDITED = ["""int scale(int n) { return 3 * n; }
+""", """int scale(int n) { return 5 * n - 1; }
+""", """extern "C" __declspec(dllimport) int __stdcall MessageBeep(unsigned);
+int scale(int n) { return 5 * n - MessageBeep(0); }
+"""]
+EDITED_MAIN = """int scale(int n);
+int main(int argc, char**) { return scale(argc) - 3; }
+"""
+
+
+def compiled(home, environment, flags, sources):
+    """Why cl.exe made no objects of `sources` in `home`, if it didn't."""
+    for source, text in sources.items():
+        with open(os.path.join(home, source), "w", encoding="utf-8") as f:
+            f.write(text)
+    compiler = shutil.which("cl", path=environment.get("Path", environment.get("PATH")))
+    said = subprocess.run([compiler, "/nologo", "/c", *flags, *sources], cwd=home,
+                          env=environment, capture_output=True, text=True)
+    return said.stdout + said.stderr if said.returncode else None
+
+
+def library_paths(environment):
+    return [p for p in environment["LIB"].split(";") if p]
+
+
+def relink_workload(directory, studio):
+    """A program linked again after each of its object's edits."""
+    name = "x64-relink"
+    home = os.path.join(directory, name)
+    os.makedirs(home)
+    environment = developer_environment(studio, "x64")
+    sources = {f"edit{n}.cpp": text for n, text in enumerate(EDITED)}
+    if why := compiled(home, environment, ["/O2", "/Z7", "/EHsc", "/MT"],
+                       {"main.cpp": EDITED_MAIN, **sources}):
+        print(f"{name}: not made, its compiler failed:\n{why}")
+        return None
+    lines = ["main.obj", "%EDIT%", "user32.lib"]
+    lines += [f'/LIBPATH:"{p}"' for p in library_paths(environment)]
+    with open(os.path.join(home, "response.rsp"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    return {"name": name, "directory": home, "response": os.path.join(home, "response.rsp"),
+            # (Not /Brepro, whose patch warns.)
+            "options": ["/DEBUG", "/INCREMENTAL", "/TURBONOP:incremental"],
+            "image": name + ".exe", "debug": True, "stamped": True,
+            "edit": {"marker": "%EDIT%",
+                     "versions": [os.path.join(home, f"edit{n}.obj") for n in range(len(EDITED))]},
+            "gates": ["identity"]}
+
+
 def rust_workload(directory, studio):
     """A Rust program's link, its inputs kept as rustc gave them to its linker."""
     name = "x64-rust"
@@ -146,7 +197,7 @@ def rust_workload(directory, studio):
     # (Each word quoted, as Rust writes a string; the linker the first.)
     words = [re.sub(r"\\(.)", r"\1", w) for w in re.findall(r'"((?:[^"\\]|\\.)*)"', said.stdout)][1:]
     words = [w for w in words if not w.upper().startswith("/OUT:")]
-    words += [f"/LIBPATH:{p}" for p in environment["LIB"].split(";") if p]
+    words += [f"/LIBPATH:{p}" for p in library_paths(environment)]
     with open(os.path.join(home, "response.rsp"), "w", encoding="utf-8") as f:
         f.write("".join(f'"{w}"\n' for w in words))
     return {"name": name, "directory": home, "response": os.path.join(home, "response.rsp"),
@@ -168,15 +219,9 @@ def main():
     for name, target, flags, sources, library, options in PROGRAMS:
         home = os.path.join(directory, name)
         os.makedirs(home)
-        for source, text in sources.items():
-            with open(os.path.join(home, source), "w", encoding="utf-8") as f:
-                f.write(text)
         environment = developer_environment(studio, target)
-        compiler = shutil.which("cl", path=environment.get("Path", environment.get("PATH")))
-        said = subprocess.run([compiler, "/nologo", "/c", *flags, *sources], cwd=home,
-                              env=environment, capture_output=True, text=True)
-        if said.returncode:
-            print(f"{name}: not made, its compiler failed:\n{said.stdout}{said.stderr}")
+        if why := compiled(home, environment, flags, sources):
+            print(f"{name}: not made, its compiler failed:\n{why}")
             continue
         # (Where a target's compiler isn't installed, another's answers. An
         # LTCG object has no machine here.)
@@ -186,9 +231,8 @@ def main():
             if machine != MACHINES[target]:
                 print(f"{name}: not made, no compiler for {target} (its object's machine is 0x{machine:04X})")
                 continue
-        paths = [p for p in environment["LIB"].split(";") if p]
         lines = [os.path.splitext(s)[0] + ".obj" for s in sources]
-        lines += [f'/LIBPATH:"{p}"' for p in paths]
+        lines += [f'/LIBPATH:"{p}"' for p in library_paths(environment)]
         with open(os.path.join(home, "response.rsp"), "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
         w = {"name": name, "directory": home, "response": os.path.join(home, "response.rsp"),
@@ -199,13 +243,15 @@ def main():
         if library:
             w["library"] = True
         if "/LTCG" in options:  # (c2.dll, beside the compiler.)
+            compiler = shutil.which("cl", path=environment.get("Path", environment.get("PATH")))
             w["environment"] = {"PATH": os.path.dirname(compiler)}
         if name == "x64-c":  # What every link costs, however small.
             w.update(gates=["identity", "like", "performance"], pairs=20, repeat=20)
         workloads.append(w)
-    if rust := rust_workload(directory, studio):
-        workloads.append(rust)
-    names = {p[0] for p in PROGRAMS} | {"x64-rust"}
+    for made_of in (relink_workload, rust_workload):
+        if w := made_of(directory, studio):
+            workloads.append(w)
+    names = {p[0] for p in PROGRAMS} | {"x64-relink", "x64-rust"}
     made["workloads"] = workloads + [w for w in made["workloads"] if w["name"] not in names]
     with open(file, "w", encoding="utf-8") as f:
         json.dump(made, f, indent=2)

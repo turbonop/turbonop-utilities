@@ -15,6 +15,16 @@ Exports (`crates/link/linker/src/exports.rs`), as link.exe 14.52 takes them:
   adds `NONAME` or `PRIVATE`, differs in `DATA` or in the symbol as written
   (`f` and `f=f` differ), or, against a `.def`'s or the command line's, in
   `EXPORTAS`.
+- A directive's export that no export has the name of, but a `.def`'s or the
+  command line's has its undecorated name (x86's `/EXPORT:_f` and `.def`'s
+  `f`; `_g@4` and `@g@4` are `g`, and on every machine `?h@@YAHH@Z` is `h`),
+  is that one, kept as given, whatever the directive says, and nothing is
+  said. Its ordinal counts in the range as a `.def`'s repeat's does (`f` and
+  `/EXPORT:_f,@5` export `f` at 5), and the import library's index keeps an
+  empty place (offset 0) for it, but a `PRIVATE` one, after the exports before
+  it. A later directive of its name is a repeat of it, as above (LNK4197 if it
+  says otherwise, its ordinal not counted). Directives' exports aren't matched
+  so with each other (`/EXPORT:_f` and `/EXPORT:f` are two exports).
 - The unnumbered ones, in the order of their names, take the free ordinals from
   the smallest given (1 if none) up, filling the gaps between given ones (4 and
   7 given: 5, 6, 8, ...); with too few free up to 65535, from as far below as
@@ -31,8 +41,20 @@ Exports (`crates/link/linker/src/exports.rs`), as link.exe 14.52 takes them:
   then, and what it refers to is searched for next): among the objects'
   definitions, then the opened libraries' names, as given (x86's `f` as `_f`);
   then as the undecorated name of one symbol there (`f` takes `_f@4`, `@f@8`,
-  `f@@4`, `?f@@YAHXZ`). Two are LNK4022 and an LNK4002 for each (the objects'
-  by name, then each library's), and the export is unresolved. Alternate names,
+  `f@@4`, `?f@@YAHXZ`): of those not C++ names, the one; with none, the one
+  C++ name (`@f@4` beside `?f@@YAHH@Z` is `@f@4`). On x64 the name as given
+  comes first; on x86 its `_f` is only one of them (`_f` and `@f@4`, or `_f`
+  and `_f@4`, are two; `_f` and `?f@@YAHH@Z`, `_f`). Two are LNK4022 and an
+  LNK4002 for each, C++ names too (the objects' by name, then each
+  library's), about the `.def` file for its exports, and the export is
+  unresolved (LNK2001 by its name, LNK1120; no files).
+- On x86, a `.def` or command-line export named `_f` that is found as nothing
+  (no `__f`, nor anything else, whatever it exports: `_f=nothere` too) is the
+  export named `f`, if that one was found as given (as `_f`, or `f=g` as
+  `_g`; not `f` found as `_f@4`): dropped without a word, whichever comes
+  first, its ordinal counted in the range, and an empty place in the import
+  library's index where it was (but a `PRIVATE` one's). Alone, or beside an
+  `f` not found so, it is undefined; `__f` beside a dropped `_f` is too. Alternate names,
   weak externals' defaults and what the linker defines aren't definitions here.
   A directive's exports are only looked for as they are. What a member loaded
   later exports by a directive is not exported.

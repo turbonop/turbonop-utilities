@@ -1,23 +1,24 @@
 //! The link as resolved.
 
-use super::file::{File, FileKind, GlObject};
-use super::global::{Global, definition};
+use super::file::{FileKind, Files, GlObject};
+use super::global::{Globals, definition};
+use crate::index::{FileId, GlobalId, List, Place, SectionId, SymbolId};
 use std::path::PathBuf;
 use turbonop_hash::Map;
 
 /// The link after symbol resolution.
 pub struct Resolved {
     /// The loaded files, in order (their place is their index).
-    pub files: Vec<File>,
+    pub files: Files,
     /// The globals.
-    pub globals: Vec<Global>,
+    pub globals: Globals,
     /// The globals that were commons when first defined, in that order
     /// (some may be defined otherwise since, or be here twice).
-    pub commons: Vec<u32>,
+    pub commons: Vec<GlobalId>,
     /// Each name's global.
     pub names: crate::global_names::GlobalNames,
     /// The entry point's global, if there is one.
-    pub entry: Option<u32>,
+    pub entry: Option<GlobalId>,
     /// The configuration, with what the objects' directives added.
     pub config: crate::config::Settled,
     /// `/VERBOSE`'s lines.
@@ -47,15 +48,15 @@ pub struct Resolved {
     pub export_object_at: u32,
     /// For each of the generated object's symbol records, the `/GL` object
     /// its definition came from: its place in [`Self::ltcg_objects`].
-    pub ltcg_origins: Vec<Option<u32>>,
+    pub ltcg_origins: List<SymbolId, Option<u32>>,
     /// The generated object's sections whose address is taken
     /// ([`GeneratedCode::address_taken`](super::code_generation::GeneratedCode::address_taken)).
-    pub ltcg_address_taken: Vec<bool>,
+    pub ltcg_address_taken: List<SectionId, bool>,
     /// Each library's path, by its index (see [`File::library`]).
     pub library_paths: Vec<PathBuf>,
     /// Each library's names whose lookups loaded its members (their
     /// globals), with the members (their headers' offsets), by its index.
-    pub library_found_by: Vec<Vec<(u32, u64)>>,
+    pub library_found_by: Vec<Vec<(GlobalId, u64)>>,
     /// Precompiled headers' records' hashes, made while symbols were
     /// resolved (see [`crate::warm`]): some, or all, or none.
     pub header_hashes: crate::warm::HeaderHashes,
@@ -65,7 +66,7 @@ pub struct Resolved {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Walked {
     /// A file, the generated object too.
-    File(u32),
+    File(FileId),
     /// A `/GL` object, whose code is the generated object's now.
     Generated,
 }
@@ -95,9 +96,9 @@ impl Resolved {
         let put =
             |walk: &mut Vec<Walked>, n| walk.extend(std::iter::repeat_n(Walked::Generated, n));
         put(&mut walk, generated_after[self.files.len()]);
-        for (i, file) in self.files.iter().enumerate().rev() {
-            put(&mut walk, generated_after[i]);
-            let walked = Walked::File(crate::n32(i));
+        for (i, file) in self.files.enumerate().rev() {
+            put(&mut walk, generated_after[i.index()]);
+            let walked = Walked::File(i);
             match file.library {
                 Some(library) => members
                     .entry(library)
@@ -122,7 +123,7 @@ impl Resolved {
     }
 
     /// The global that defines `g`, its aliases followed.
-    pub fn definition(&self, g: u32) -> u32 {
+    pub fn definition(&self, g: GlobalId) -> GlobalId {
         definition(&self.globals, g)
     }
 
@@ -135,18 +136,16 @@ impl Resolved {
 
     /// The `/GL` object that defines the generated object's symbol record
     /// `k`, if one does.
-    pub fn gl_object(&self, k: usize) -> Option<&GlObject> {
+    pub fn gl_object(&self, k: SymbolId) -> Option<&GlObject> {
         let object = (*self.ltcg_origins.get(k)?)?;
         self.ltcg_objects.get(object as usize)
     }
 
     /// Whether section `section` of file `file` is kept: not a COMDAT
     /// another copy of which is, nor one associated with such.
-    pub fn keeps(&self, file: u32, section: u32) -> bool {
-        match self.files.get(file as usize).map(|f| &f.kind) {
-            Some(FileKind::Object { kept, .. }) => {
-                kept.get(section as usize).copied().unwrap_or(true)
-            }
+    pub fn keeps(&self, file: FileId, section: SectionId) -> bool {
+        match self.files.get(file).map(|f| &f.kind) {
+            Some(FileKind::Object { kept, .. }) => kept.get(section).copied().unwrap_or(true),
             _ => true,
         }
     }

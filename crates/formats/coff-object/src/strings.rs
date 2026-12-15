@@ -9,20 +9,34 @@
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
+use turbonop_coff::raw::name_field_text;
+
 use crate::object::Style;
+
+/// The size of the table's size field, which leads it: offsets count
+/// from it, so the first string is at this offset.
+pub(crate) const SIZE_FIELD: usize = size_of::<u32>();
+
+/// The largest offset a section's name field gives in decimal
+/// (`/<seven digits>`).
+const MAX_DECIMAL_OFFSET: u32 = 9_999_999;
+
+/// The base-64 digits of LLVM's `//<base 64>` section names, by value.
+const BASE64_DIGITS: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// The NUL-terminated string at `offset` in `table` (up to the end of the
 /// table, if it has no NUL). Offset 0, which a symbol's all-zero name
 /// field holds, is the empty name.
 pub(crate) fn get(table: &[u8], offset: u32) -> Option<&[u8]> {
-    let o = usize::try_from(offset).ok()?;
-    if o == 0 {
+    let start = usize::try_from(offset).ok()?;
+    if start == 0 {
         return Some(&[]);
     }
-    if o < 4 {
+    if start < SIZE_FIELD {
         return None;
     }
-    let rest = table.get(o..)?;
+    let rest = table.get(start..)?;
     if rest.is_empty() {
         return None;
     }
@@ -33,27 +47,7 @@ pub(crate) fn get(table: &[u8], offset: u32) -> Option<&[u8]> {
 /// The string-table offset a section's name field refers to, if it is of
 /// the form `/<decimal>` or `//<base 64>`.
 pub(crate) fn section_name_offset(field: &[u8; 8]) -> Option<u32> {
-    let len = field.iter().position(|&b| b == 0).unwrap_or(8);
-    match &field[..len] {
-        [b'/', b'/', digits @ ..] if !digits.is_empty() => {
-            digits.iter().try_fold(0u32, |acc, &d| {
-                let value = match d {
-                    b'A'..=b'Z' => d - b'A',
-                    b'a'..=b'z' => d - b'a' + 26,
-                    b'0'..=b'9' => d - b'0' + 52,
-                    b'+' => 62,
-                    b'/' => 63,
-                    _ => return None,
-                };
-                acc.checked_mul(64)?.checked_add(u32::from(value))
-            })
-        }
-        [b'/', digits @ ..] if !digits.is_empty() => digits.iter().try_fold(0u32, |acc, &d| {
-            d.is_ascii_digit()
-                .then(|| acc.checked_mul(10)?.checked_add(u32::from(d - b'0')))?
-        }),
-        _ => None,
-    }
+    turbonop_coff::section_name_offset(name_field_text(field))
 }
 
 /// The name field of a section whose name is at `offset` in the string
@@ -61,31 +55,29 @@ pub(crate) fn section_name_offset(field: &[u8; 8]) -> Option<u32> {
 /// `//<base 64>` above.
 pub(crate) fn section_name_field(offset: u32) -> [u8; 8] {
     let mut field = [0u8; 8];
-    if offset <= 9_999_999 {
+    if offset <= MAX_DECIMAL_OFFSET {
         let mut digits = [0u8; 7];
-        let mut n = offset;
+        let mut rest = offset;
         let mut len = 0;
         loop {
-            digits[len] = b'0' + (n % 10) as u8;
+            digits[len] = b'0' + (rest % 10) as u8;
             len += 1;
-            n /= 10;
-            if n == 0 {
+            rest /= 10;
+            if rest == 0 {
                 break;
             }
         }
         field[0] = b'/';
-        for i in 0..len {
-            field[1 + i] = digits[len - 1 - i];
+        for position in 0..len {
+            field[1 + position] = digits[len - 1 - position];
         }
     } else {
-        const DIGITS: &[u8; 64] =
-            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         field[0] = b'/';
         field[1] = b'/';
-        let mut n = offset;
-        for i in (2..8).rev() {
-            field[i] = DIGITS[(n % 64) as usize];
-            n /= 64;
+        let mut rest = offset;
+        for position in (2..8).rev() {
+            field[position] = BASE64_DIGITS[(rest % 64) as usize];
+            rest /= 64;
         }
     }
     field
@@ -94,7 +86,9 @@ pub(crate) fn section_name_field(offset: u32) -> [u8; 8] {
 /// A name the table must hold, and where it was in the table read, if
 /// anywhere.
 pub(crate) struct Request<'a> {
+    /// The name.
     pub name: &'a [u8],
+    /// Its offset in the table read, if it had one there.
     pub hint: Option<u32>,
 }
 
@@ -123,10 +117,12 @@ pub(crate) fn build(
 fn extend(requests: &[Request<'_>], table: &[u8]) -> (Vec<u8>, Vec<u32>) {
     let mut offsets = alloc::vec![0u32; requests.len()];
     let mut missing = Vec::new();
-    for (i, r) in requests.iter().enumerate() {
-        match r.hint {
-            Some(at) if get(table, at) == Some(r.name) && at != 0 => offsets[i] = at,
-            _ => missing.push(i),
+    for (request_index, request) in requests.iter().enumerate() {
+        match request.hint {
+            Some(at) if get(table, at) == Some(request.name) && at != 0 => {
+                offsets[request_index] = at;
+            }
+            _ => missing.push(request_index),
         }
     }
     let mut out = table.to_vec();
@@ -135,31 +131,37 @@ fn extend(requests: &[Request<'_>], table: &[u8]) -> (Vec<u8>, Vec<u32>) {
     }
     // The table's strings, by content, to reuse an entry that has the name.
     let mut existing: Vec<(&[u8], u32)> = Vec::new();
-    let mut o = 4;
-    while o < table.len() {
-        let len = table[o..]
+    let mut start = SIZE_FIELD;
+    while start < table.len() {
+        let len = table[start..]
             .iter()
             .position(|&b| b == 0)
-            .unwrap_or(table.len() - o);
+            .unwrap_or(table.len() - start);
         // Offsets past 4 GiB can't be referred to; the writer refuses such
         // tables.
-        existing.push((&table[o..o + len], u32::try_from(o).unwrap_or(u32::MAX)));
-        o += len + 1;
+        existing.push((
+            &table[start..start + len],
+            u32::try_from(start).unwrap_or(u32::MAX),
+        ));
+        start += len + 1;
     }
     existing.sort_unstable();
     // Names appended are themselves deduplicated, in first-use order.
-    let names: Vec<&[u8]> = missing.iter().map(|&i| requests[i].name).collect();
+    let names: Vec<&[u8]> = missing
+        .iter()
+        .map(|&request_index| requests[request_index].name)
+        .collect();
     let leads = leads(&names);
-    if out.len() < 4 {
-        out.resize(4, 0);
+    if out.len() < SIZE_FIELD {
+        out.resize(SIZE_FIELD, 0);
     }
-    if out.len() > 4 && out.last().is_some_and(|&b| b != 0) {
+    if out.len() > SIZE_FIELD && out.last().is_some_and(|&b| b != 0) {
         out.push(0);
     }
-    for (k, &i) in missing.iter().enumerate() {
-        let name = names[k];
-        let lead = leads[k] as usize;
-        offsets[i] = if lead == k {
+    for (missing_index, &request_index) in missing.iter().enumerate() {
+        let name = names[missing_index];
+        let lead = leads[missing_index] as usize;
+        offsets[request_index] = if lead == missing_index {
             let at = existing
                 .binary_search_by(|e| e.0.cmp(name).then(Ordering::Greater))
                 .unwrap_err();
@@ -177,7 +179,7 @@ fn extend(requests: &[Request<'_>], table: &[u8]) -> (Vec<u8>, Vec<u32>) {
         };
     }
     let size = u32::try_from(out.len()).unwrap_or(u32::MAX);
-    out[..4].copy_from_slice(&size.to_le_bytes());
+    out[..SIZE_FIELD].copy_from_slice(&size.to_le_bytes());
     (out, offsets)
 }
 
@@ -186,15 +188,15 @@ fn leads(names: &[&[u8]]) -> Vec<u32> {
     let mut order: Vec<u32> = (0..names.len() as u32).collect();
     order.sort_unstable_by(|&a, &b| names[a as usize].cmp(names[b as usize]).then(a.cmp(&b)));
     let mut leads = alloc::vec![0u32; names.len()];
-    let mut i = 0;
-    while i < order.len() {
-        let lead = order[i];
-        let mut j = i;
-        while j < order.len() && names[order[j] as usize] == names[lead as usize] {
-            leads[order[j] as usize] = lead;
-            j += 1;
+    let mut run_start = 0;
+    while run_start < order.len() {
+        let lead = order[run_start];
+        let mut run_end = run_start;
+        while run_end < order.len() && names[order[run_end] as usize] == names[lead as usize] {
+            leads[order[run_end] as usize] = lead;
+            run_end += 1;
         }
-        i = j;
+        run_start = run_end;
     }
     leads
 }
@@ -202,15 +204,15 @@ fn leads(names: &[&[u8]]) -> Vec<u32> {
 /// MSVC's table: an entry for each use, in order, the same name as often
 /// as it is used.
 fn per_use(requests: &[Request<'_>]) -> (Vec<u8>, Vec<u32>) {
-    let mut out = alloc::vec![0u8; 4];
+    let mut out = alloc::vec![0u8; SIZE_FIELD];
     let mut offsets = Vec::with_capacity(requests.len());
-    for r in requests {
+    for request in requests {
         offsets.push(u32::try_from(out.len()).unwrap_or(u32::MAX));
-        out.extend_from_slice(r.name);
+        out.extend_from_slice(request.name);
         out.push(0);
     }
     let size = u32::try_from(out.len()).unwrap_or(u32::MAX);
-    out[..4].copy_from_slice(&size.to_le_bytes());
+    out[..SIZE_FIELD].copy_from_slice(&size.to_le_bytes());
     (out, offsets)
 }
 

@@ -4,6 +4,7 @@
 
 use crate::config::{Config, WINDOWS_8};
 use crate::diagnostic::{Code, Diagnostic};
+use crate::index::{FileId, SymbolId};
 use crate::object::Section;
 use crate::resolve::{Def, FileKind, Resolved};
 use turbonop_pe_image::load_config::{Field, field};
@@ -74,20 +75,20 @@ impl Ends {
 
 /// The section `_load_config_used` is in: its file, the section, and where
 /// in it. `None` if no object's section has it.
-fn place(r: &Resolved) -> Option<(u32, &Section, u32)> {
+fn place(r: &Resolved) -> Option<(FileId, &Section, u32)> {
     let g = r.names.get(&r.config.symbol(b"_load_config_used")[..])?;
     let Def::Section {
         file,
         section,
         value,
-    } = r.globals[r.definition(g) as usize].def
+    } = r.globals[r.definition(g)].def
     else {
         return None;
     };
-    let FileKind::Object { object, .. } = &r.files[file as usize].kind else {
+    let FileKind::Object { object, .. } = &r.files[file].kind else {
         return None;
     };
-    Some((file, &object.sections[section as usize], value))
+    Some((file, &object.sections[section], value))
 }
 
 /// LNK1329, about the object, if its load configuration can't be one: its
@@ -97,7 +98,7 @@ fn place(r: &Resolved) -> Option<(u32, &Section, u32)> {
 /// takes it as 0x40.)
 pub(crate) fn refused(r: &Resolved) -> Option<Diagnostic> {
     let (file, section, value) = place(r)?;
-    let FileKind::Object { object, .. } = &r.files[file as usize].kind else {
+    let FileKind::Object { object, .. } = &r.files[file].kind else {
         return None;
     };
     let data = section.data(object).get(value as usize..).unwrap_or(&[]);
@@ -117,18 +118,15 @@ pub(crate) fn refused(r: &Resolved) -> Option<Diagnostic> {
         data.len(),
         ends.needed(&r.config).max(4)
     );
-    Some(
-        Diagnostic::error(Code::BAD_LOAD_CONFIGURATION, message)
-            .about(&r.files[file as usize].name),
-    )
+    Some(Diagnostic::error(Code::BAD_LOAD_CONFIGURATION, message).about(&r.files[file].name))
 }
 
 /// The file that defines x86's load configuration, if its fields for the
 /// SafeSEH handlers aren't the addresses of the linker's table and count
 /// (whatever its `Size` says): link.exe makes no SafeSEH image with it.
-pub(crate) fn without_handlers(r: &Resolved) -> Option<u32> {
+pub(crate) fn without_handlers(r: &Resolved) -> Option<FileId> {
     let (file, section, value) = place(r)?;
-    let FileKind::Object { object, .. } = &r.files[file as usize].kind else {
+    let FileKind::Object { object, .. } = &r.files[file].kind else {
         return None;
     };
     let relocations = section.relocations(object);
@@ -137,7 +135,7 @@ pub(crate) fn without_handlers(r: &Resolved) -> Option<u32> {
             relocation.virtual_address.get() == value + u32::from(field)
                 && object
                     .symbols
-                    .get(relocation.symbol_table_index.get() as usize)
+                    .get(SymbolId::of(relocation))
                     .is_some_and(|symbol| symbol.name(object) == name)
         })
     };

@@ -35,6 +35,18 @@ use std::path::Path;
 
 pub use turbonop_core::Source;
 
+/// Windows' `FILE_SHARE_READ`: other handles may read the file.
+#[cfg(windows)]
+const FILE_SHARE_READ: u32 = 0x1;
+
+/// Windows' `FILE_SHARE_WRITE`: other handles may write the file.
+#[cfg(windows)]
+const FILE_SHARE_WRITE: u32 = 0x2;
+
+/// The fewest bytes [`Mmap::prefetch`] reads at once: a page.
+#[cfg(any(windows, unix))]
+const MIN_PREFETCH_CHUNK: usize = 4096;
+
 /// A read-only view of a file's contents.
 pub struct Mmap {
     inner: Inner,
@@ -207,7 +219,7 @@ impl Prefetch {
         use std::sync::atomic::Ordering;
         let shared = Self::state(len, 0);
         let file = std::sync::Arc::new(file);
-        let chunk = chunk.max(4096);
+        let chunk = chunk.max(MIN_PREFETCH_CHUNK);
         let mut handles = Vec::with_capacity(threads.max(1));
         for _ in 0..threads.max(1) {
             let state = std::sync::Arc::clone(&shared);
@@ -222,8 +234,8 @@ impl Prefetch {
                     if at >= state.len {
                         return;
                     }
-                    let want = usize::try_from((state.len - at).min(chunk as u64))
-                        .expect("a chunk fits in memory");
+                    // (At most `chunk`, which is a `usize`.)
+                    let want = usize::try_from((state.len - at).min(chunk as u64)).unwrap_or(chunk);
                     if let Err(e) = read_at(&file, &mut buf[..want], at) {
                         let mut slot = state
                             .error
@@ -315,6 +327,7 @@ fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
     use std::os::unix::fs::FileExt;
     file.read_exact_at(buf, offset)
 }
+
 impl From<Vec<u8>> for Mmap {
     fn from(data: Vec<u8>) -> Self {
         Self {
@@ -366,6 +379,8 @@ pub fn evict_from_cache(path: &Path) -> io::Result<bool> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
+        /// Windows' `FILE_FLAG_NO_BUFFERING`: reads and writes bypass the
+        /// file cache.
         const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
         let file = std::fs::OpenOptions::new()
             .read(true)
@@ -450,10 +465,14 @@ impl Output {
     /// sparse.
     fn sized(file: File, len: u64) -> io::Result<Self> {
         use std::os::windows::fs::MetadataExt;
+        /// Windows' `FILE_ATTRIBUTE_SPARSE_FILE`.
         const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x200;
+        /// Windows' `FILE_ATTRIBUTE_COMPRESSED`.
         const FILE_ATTRIBUTE_COMPRESSED: u32 = 0x800;
-        let m = file.metadata()?;
-        if m.file_attributes() & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED) != 0 {
+        let metadata = file.metadata()?;
+        if metadata.file_attributes() & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED)
+            != 0
+        {
             return Err(io::Error::other("a compressed or sparse file"));
         }
         // (NTFS allocates the clusters here: a full disk is this error,
@@ -476,8 +495,11 @@ impl Output {
     /// shorter), in order. `size` is rounded up to a multiple of 64 KiB
     /// (where Windows lets a view start). None for an empty file.
     pub fn views(&mut self, size: usize) -> io::Result<Vec<ViewMut<'_>>> {
+        /// Windows' allocation granularity: where a view may start.
         const GRANULE: usize = 64 << 10;
-        let size = size.max(1).div_ceil(GRANULE) * GRANULE;
+        // (Saturated: a size past the largest multiple is larger than any
+        // file.)
+        let size = size.max(1).div_ceil(GRANULE).saturating_mul(GRANULE);
         let mut out = Vec::new();
         let mut offset = 0u64;
         while offset < self.len {
@@ -653,17 +675,20 @@ impl fmt::Debug for ReadFile {
 /// (Windows connects to a share to see whether a file is there). Checking
 /// the text, before any file system call, on every host.
 pub fn is_local_path(path: &Path) -> bool {
-    let s = path.as_os_str().as_encoded_bytes();
-    let sep = |b: u8| b == b'\\' || b == b'/';
-    let doubled = s.len() >= 2 && sep(s[0]) && sep(s[1]);
-    let nt = s.len() >= 4 && sep(s[0]) && s[1] == b'?' && s[2] == b'?' && sep(s[3]);
-    !s.is_empty() && !doubled && !nt && !s.contains(&0)
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let is_separator = |b: u8| b == b'\\' || b == b'/';
+    let doubled =
+        matches!(bytes, [first, second, ..] if is_separator(*first) && is_separator(*second));
+    let nt_namespace = matches!(
+        bytes,
+        [first, b'?', b'?', fourth, ..] if is_separator(*first) && is_separator(*fourth)
+    );
+    !bytes.is_empty() && !doubled && !nt_namespace && !bytes.contains(&0)
 }
 
 #[cfg(windows)]
 fn open_read_only(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
-    const FILE_SHARE_READ: u32 = 0x1;
     std::fs::OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ)
@@ -681,8 +706,6 @@ fn open_read_only(path: &Path) -> io::Result<File> {
 #[cfg(windows)]
 fn open_updatable(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
-    const FILE_SHARE_READ: u32 = 0x1;
-    const FILE_SHARE_WRITE: u32 = 0x2;
     std::fs::OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
@@ -797,6 +820,24 @@ mod tests {
         assert!(Mmap::open_named(std::env::temp_dir()).is_err());
         let path = temp_file("named", b"abc");
         assert_eq!(&*Mmap::open_named(&path).unwrap(), b"abc");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Views of any size are asked for without overflow: one larger than
+    /// the file is the whole file.
+    #[cfg(windows)]
+    #[test]
+    fn views_of_any_size() {
+        let path = std::env::temp_dir().join(format!("turbonop-mmap-{}-views", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let mut output = Output::create_new(&path, 100).unwrap();
+            for size in [0, 1, usize::MAX - 1, usize::MAX] {
+                let views = output.views(size).unwrap();
+                assert_eq!(views.len(), 1, "{size}");
+                assert_eq!(views[0].len(), 100, "{size}");
+            }
+        }
         std::fs::remove_file(&path).unwrap();
     }
 

@@ -39,6 +39,33 @@ pub fn base_relocation_blocks(sites: &[(Rva, u16)]) -> Vec<u8> {
     out
 }
 
+/// The size of one page's block of `n` base relocations (none: no block):
+/// its header, and its entries, an even count of them.
+fn block_size(n: usize) -> usize {
+    if n == 0 { 0 } else { 8 + 2 * (n + n % 2) }
+}
+
+/// The size [`base_relocation_blocks`] of `sites` and `more` together would
+/// have (both sorted; `sites_size`: the size of `sites`' own blocks). Only
+/// the pages `more` falls on are counted again: `more` is a few addresses
+/// beside millions, and the lists aren't merged.
+fn blocks_size_with(sites: &[(Rva, u16)], sites_size: usize, more: &[(Rva, u16)]) -> usize {
+    let mut size = sites_size;
+    let mut i = 0;
+    while i < more.len() {
+        let page = more[i].0.page();
+        let added = more[i..].iter().take_while(|m| m.0.page() == page).count();
+        let first = sites.partition_point(|s| s.0.page() < page);
+        let had = sites[first..]
+            .iter()
+            .take_while(|s| s.0.page() == page)
+            .count();
+        size = size - block_size(had) + block_size(had + added);
+        i += added;
+    }
+    size
+}
+
 /// The `.reloc` section's contents, and the room link.exe keeps for them
 /// while it lays out the image.
 pub struct BaseRelocations {
@@ -73,9 +100,9 @@ impl<'a> Image<'a> {
         };
         let mut room = crate::n32(blocks.len());
         if !absolute.is_empty() {
-            absolute.extend_from_slice(&sites);
             absolute.sort_unstable();
-            room = room.max(crate::n32(base_relocation_blocks(&absolute).len()));
+            let sites_size = if sites.is_empty() { 0 } else { blocks.len() };
+            room = room.max(crate::n32(blocks_size_with(&sites, sites_size, &absolute)));
         }
         BaseRelocations { blocks, room }
     }
@@ -187,5 +214,42 @@ impl<'a> Image<'a> {
             merged.extend(next);
         }
         (merged, absolute)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The size counted page by page is that of the blocks of both lists
+    /// merged: on pages of their own, on pages shared, odd and even counts.
+    #[test]
+    fn the_room_with_more_addresses_is_their_merged_blocks_size() {
+        let at = |rva: u32| (Rva::new(rva), u16::from(DIR64));
+        let sites: Vec<_> = [0x1000, 0x1008, 0x1010, 0x2000, 0x5000, 0x5008]
+            .into_iter()
+            .map(at)
+            .collect();
+        let cases: [&[u32]; 6] = [
+            &[0x1018],
+            &[0x3000],
+            &[0x1018, 0x1020, 0x5010, 0x9000],
+            &[0x0, 0x2008, 0x2010, 0x2018],
+            &[0xFFFF_F000],
+            &[],
+        ];
+        for more in cases {
+            let more: Vec<_> = more.iter().copied().map(at).collect();
+            for sites in [&sites[..], &[]] {
+                let mut merged = [sites, &more[..]].concat();
+                merged.sort_unstable();
+                let size = base_relocation_blocks(sites).len();
+                assert_eq!(
+                    blocks_size_with(sites, size, &more),
+                    base_relocation_blocks(&merged).len(),
+                    "{more:x?} beside {sites:x?}"
+                );
+            }
+        }
     }
 }

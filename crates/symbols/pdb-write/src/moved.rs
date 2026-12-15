@@ -786,7 +786,9 @@ fn module_stream(
             let section = u16_at(symbols, section_at as usize)?;
             let rva = sections.old_rva(section, value)?;
             // (Its end too: a label after its last instruction.)
-            (p.rva <= rva && rva <= p.rva + p.len).then_some(k)
+            rva.checked_sub(p.rva)
+                .is_some_and(|d| d <= p.len)
+                .then_some(k)
         };
         // The inlinees' files, from the module's inlinee lines.
         let mut inlinee_files: HashMap<u32, u32> = HashMap::new();
@@ -1573,4 +1575,75 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
         blocks_widened: modules_out.iter().map(|m| m.blocks_widened).sum(),
         addresses: modules_out.iter().map(|m| m.addresses).sum::<usize>() + record_addresses,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An `S_GPROC32` of code `len` bytes long at `offset` in section 1,
+    /// and its `S_END`.
+    fn procedure(offset: u32, len: u32) -> Vec<u8> {
+        // pParent pEnd pNext len dbgStart dbgEnd type off seg flags, name
+        let mut body = vec![0u8; 35];
+        body[12..16].copy_from_slice(&len.to_le_bytes());
+        body[28..32].copy_from_slice(&offset.to_le_bytes());
+        body[32..34].copy_from_slice(&1u16.to_le_bytes());
+        body.extend_from_slice(b"f\0\0");
+        let mut out = u16::try_from(2 + body.len())
+            .unwrap()
+            .to_le_bytes()
+            .to_vec();
+        out.extend_from_slice(&kind::S_GPROC32.to_le_bytes());
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&[2, 0, 0x06, 0]);
+        out
+    }
+
+    /// A procedure whose code is said to run past 4 GB, beside one moved
+    /// in pieces: its addresses are told apart from the other's without
+    /// a panic.
+    #[test]
+    fn a_procedure_past_4_gb_is_no_panic() {
+        let mut data = 4u32.to_le_bytes().to_vec();
+        data.extend_from_slice(&procedure(0, 0x20));
+        data.extend_from_slice(&procedure(0x1000, u32::MAX - 0x1800));
+        let sections = Sections {
+            old: vec![0x1000],
+            old_sizes: vec![0x1000],
+            new: vec![0x1000],
+            headers: vec![[0; 40]],
+        };
+        let map = AddressMap::new(vec![Stretch {
+            old: 0x1000,
+            new: 0x1000,
+            old_len: u32::MAX - 0x1000,
+            new_len: u32::MAX - 0x1000,
+        }])
+        .unwrap();
+        let pieces = vec![
+            Piece {
+                old_start: 0,
+                new_start: 0,
+                len: 0x10,
+            },
+            Piece {
+                old_start: 0x10,
+                new_start: 0x20,
+                len: 0x10,
+            },
+        ];
+        let functions = [(0x1000, CodeMap::new(0x20, 0x30, pieces).unwrap())];
+        let out = module_stream(
+            0,
+            &data,
+            (data.len(), 0, 0),
+            &sections,
+            &map,
+            &functions,
+            None,
+        )
+        .expect("rewritten");
+        assert_eq!(out.functions_rebuilt, 1);
+    }
 }

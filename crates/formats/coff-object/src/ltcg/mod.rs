@@ -46,6 +46,27 @@ pub use globals::*;
 pub use init::{InitItem, Initializer, Initializers};
 pub use locals::{FunctionLocals, Local, LocalItem, LocalKind, Locals, Scope};
 
+/// The IL object's sections' names.
+pub mod stream_name {
+    /// The linker directives: the back end to load.
+    pub const DIRECTIVES: &[u8] = b".drectve";
+    /// The back end's command line.
+    pub const BACKEND_ARGS: &[u8] = b".cil$fg";
+    /// The global symbol table ([`super::Globals`]).
+    pub const GLOBALS: &[u8] = b".cil$gl";
+    /// The functions' IL ([`super::IlUnits`]).
+    pub const IL: &[u8] = b".cil$ex";
+    /// The functions' scopes and local symbols ([`super::Locals`]).
+    pub const LOCALS: &[u8] = b".cil$sy";
+    /// The variables' initial values ([`super::Initializers`]).
+    pub const INITIALIZERS: &[u8] = b".cil$in";
+    /// The CodeView type and id records ([`super::Types`]).
+    pub const TYPES: &[u8] = b".cil$db";
+}
+
+/// The size of `.cil$fg`'s argument count, which leads it.
+const BACKEND_ARG_COUNT_SIZE: usize = size_of::<u32>();
+
 /// The size of the anonymous object header (version 1).
 pub const HEADER_SIZE: usize = size_of::<AnonymousHeader>();
 
@@ -274,7 +295,7 @@ impl<'data> LtcgObject<'data> {
 
     /// The back end the linker is to load: `.drectve`'s `-compiler:` path.
     pub fn compiler(&self) -> Option<&'data [u8]> {
-        let directives = self.stream(b".drectve")?;
+        let directives = self.stream(stream_name::DIRECTIVES)?;
         let key = b"-compiler:";
         let at = directives.windows(key.len()).position(|w| w == key)? + key.len();
         let rest = &directives[at..];
@@ -291,12 +312,12 @@ impl<'data> LtcgObject<'data> {
 
     /// The back end's command line (`.cil$fg`): its arguments.
     pub fn backend_args(&self) -> Vec<&'data [u8]> {
-        let Some(arguments) = self.stream(b".cil$fg") else {
+        let Some(arguments) = self.stream(stream_name::BACKEND_ARGS) else {
             return Vec::new();
         };
         let count = u32_le_at(arguments, 0).unwrap_or(0) as usize;
         arguments
-            .get(4..)
+            .get(BACKEND_ARG_COUNT_SIZE..)
             .unwrap_or(&[])
             .split(|&b| b == 0)
             .take(count)
@@ -305,7 +326,7 @@ impl<'data> LtcgObject<'data> {
 
     /// The global symbol table (`.cil$gl`).
     pub fn globals(&self) -> Result<Globals<'data>> {
-        let section = self.stream(b".cil$gl").ok_or(Error::new(
+        let section = self.stream(stream_name::GLOBALS).ok_or(Error::new(
             ErrorKind::Malformed,
             0,
             "no .cil$gl section",
@@ -315,7 +336,7 @@ impl<'data> LtcgObject<'data> {
 
     /// The CodeView type and id records (`.cil$db`), in index order.
     pub fn types(&self) -> Result<Types<'data>> {
-        let section = self.stream(b".cil$db").ok_or(Error::new(
+        let section = self.stream(stream_name::TYPES).ok_or(Error::new(
             ErrorKind::Malformed,
             0,
             "no .cil$db section",
@@ -326,18 +347,18 @@ impl<'data> LtcgObject<'data> {
     /// The functions' scopes and local symbols (`.cil$sy`), a stream per
     /// IL unit (none if the object has no such section).
     pub fn locals(&self) -> Result<Locals<'data>> {
-        Locals::parse(self.stream(b".cil$sy").unwrap_or(&[]))
+        Locals::parse(self.stream(stream_name::LOCALS).unwrap_or(&[]))
     }
 
     /// The variables' initial values (`.cil$in`; none if the object has no
     /// such section).
     pub fn initializers(&self) -> Result<Initializers<'data>> {
-        Initializers::parse(self.stream(b".cil$in").unwrap_or(&[]))
+        Initializers::parse(self.stream(stream_name::INITIALIZERS).unwrap_or(&[]))
     }
 
     /// Where each function's IL starts and ends in `.cil$ex`.
     pub fn il_units(&self) -> IlUnits {
-        IlUnits::find(self.stream(b".cil$ex").unwrap_or(&[]))
+        IlUnits::find(self.stream(stream_name::IL).unwrap_or(&[]))
     }
 }
 

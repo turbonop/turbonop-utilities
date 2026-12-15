@@ -366,11 +366,47 @@ impl<'data> LoadConfig<'data> {
         let header = file.bytes_at_rva(rva, 8).ok()?;
         let version = u32::from_le_bytes(header[..4].try_into().ok()?);
         let size = u32::from_le_bytes(header[4..].try_into().ok()?);
-        let data = file.bytes_at_rva(Rva(rva.get() + 8), size).ok()?;
+        let data = file
+            .bytes_at_rva(Rva(rva.get().checked_add(8)?), size)
+            .ok()?;
         Some(DynamicRelocationTable {
             version,
             data,
             is_64: self.is_64(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use std::vec;
+
+    use super::*;
+    use crate::testutil::image64_with;
+
+    /// A dynamic value relocation table whose header is the address space's
+    /// last eight bytes: its entries have no RVA, and there is no table (it
+    /// once overflowed).
+    #[test]
+    fn a_dynamic_relocation_table_at_the_top_of_the_address_space() {
+        let section = 0xFFFF_F000u32;
+        let mut contents = vec![0u8; 0x1000];
+        contents[..4].copy_from_slice(&0x100u32.to_le_bytes());
+        let (_, offset, _) = field::DYNAMIC_VALUE_RELOC_TABLE;
+        let offset = usize::from(offset);
+        let table = 0x1_8000_0000u64 + 0xFFFF_FFF8;
+        contents[offset..offset + 8].copy_from_slice(&table.to_le_bytes());
+        contents[0xFF8..0xFFC].copy_from_slice(&1u32.to_le_bytes());
+        let data = image64_with(
+            b".rdata",
+            section,
+            &contents,
+            &[(directory::LOAD_CONFIG, section, 0x100)],
+        );
+        let file = ImageFile::parse(&data).unwrap();
+        let config = file.load_config().unwrap();
+        assert!(config.has(field::DYNAMIC_VALUE_RELOC_TABLE));
+        assert!(config.dynamic_relocations().is_none());
     }
 }

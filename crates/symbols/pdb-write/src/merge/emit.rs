@@ -24,22 +24,22 @@ pub const MOST_RECORD_BYTES: u64 =
 /// length; an error if they are more than [`MOST_RECORD_BYTES`] (`what`
 /// they are, "type" or "id", for it).
 fn offsets_of(sizes: &[u32], what: &str) -> Result<(Vec<u32>, u32), TooLarge> {
-    let all: u64 = sizes.iter().map(|&z| u64::from(z)).sum();
-    let total = u32::try_from(all)
+    let mut offsets = Vec::with_capacity(sizes.len());
+    let mut at = 0u64;
+    for &z in sizes {
+        // (Truncated past 4 GB: then refused, below.)
+        #[allow(clippy::cast_possible_truncation)]
+        offsets.push(at as u32);
+        at += u64::from(z);
+    }
+    let total = u32::try_from(at)
         .ok()
-        .filter(|_| all <= MOST_RECORD_BYTES)
+        .filter(|_| at <= MOST_RECORD_BYTES)
         .ok_or_else(|| {
             TooLarge(format!(
-                "its {what} records are {all} bytes, more than the {MOST_RECORD_BYTES} a stream holds"
+                "its {what} records are {at} bytes, more than the {MOST_RECORD_BYTES} a stream holds"
             ))
         })?;
-    let mut offsets = Vec::with_capacity(sizes.len());
-    let mut at = 0u32;
-    for &z in sizes {
-        offsets.push(at);
-        // (Under `total`.)
-        at = at.wrapping_add(z);
-    }
     Ok((offsets, total))
 }
 

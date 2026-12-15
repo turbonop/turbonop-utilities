@@ -3,10 +3,11 @@
 
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
+use core::mem::offset_of;
 
 use turbonop_coff::raw::{
-    self, BigObjHeader as RawBigObjHeader, EXTENDED_RELOCATION_COUNT, FileHeader, SectionHeader,
-    name_field_text, symbol_name_offset,
+    self, BigObjHeader as RawBigObjHeader, EXTENDED_RELOCATION_COUNT, FileHeader, NAME_SIZE,
+    SectionHeader, name_field_text, symbol_name_offset,
 };
 use turbonop_coff::section_characteristics as scn;
 use turbonop_coff::{ANONYMOUS_SIG1, ANONYMOUS_SIG2, BIGOBJ_CLASS_ID, section_number};
@@ -21,6 +22,34 @@ use crate::object::{
 use crate::read::{LINE_NUMBER_SIZE, RELOCATION_SIZE, SECTION_HEADER_SIZE};
 use crate::strings::{self, Request};
 
+/// A symbol record's `Value` (the same in both formats).
+const SYMBOL_VALUE: usize = offset_of!(raw::Symbol, value);
+/// A symbol record's `SectionNumber` (the same in both formats; 16 bits
+/// in a regular object, 32 in big-obj).
+const SYMBOL_SECTION_NUMBER: usize = offset_of!(raw::Symbol, section_number);
+/// Where a name field holds a string-table offset (after four zero
+/// bytes).
+const NAME_OFFSET: usize = 4;
+/// A line number record's `Linenumber`.
+const LINE_NUMBER_LINE: usize = offset_of!(raw::LineNumber, line);
+
+/// A symbol record's last fields' offsets in `format`: `Type`,
+/// `StorageClass`, and `NumberOfAuxSymbols`.
+fn symbol_tail(format: Format) -> (usize, usize, usize) {
+    match format {
+        Format::Regular => (
+            offset_of!(raw::Symbol, kind),
+            offset_of!(raw::Symbol, storage_class),
+            offset_of!(raw::Symbol, number_of_aux_symbols),
+        ),
+        Format::BigObj => (
+            offset_of!(raw::SymbolEx, kind),
+            offset_of!(raw::SymbolEx, storage_class),
+            offset_of!(raw::SymbolEx, number_of_aux_symbols),
+        ),
+    }
+}
+
 fn invalid(what: &'static str) -> Error {
     Error::new(ErrorKind::Malformed, 0, what)
 }
@@ -32,10 +61,10 @@ fn too_big(what: &'static str) -> Error {
 /// How a name is written: its field as read, a fresh inline field, or a
 /// string-table request.
 enum NameField {
-    Field([u8; 8]),
+    Field([u8; NAME_SIZE]),
     /// A request in the string table (its index), and the field as read if
     /// it may be kept (it is, if the request gets the same offset).
-    Table(usize, Option<[u8; 8]>),
+    Table(usize, Option<[u8; NAME_SIZE]>),
 }
 
 /// Where the object's parts go.
@@ -417,7 +446,7 @@ impl<'data> Object<'data> {
                     LineNumber::Function(symbol) => put32(r, 0, indices[symbol.index()]),
                     LineNumber::Line { address, number } => {
                         put32(r, 0, address);
-                        put16(r, 4, number);
+                        put16(r, LINE_NUMBER_LINE, number);
                     }
                 }
                 at += LINE_NUMBER_SIZE;
@@ -431,22 +460,23 @@ impl<'data> Object<'data> {
         };
         let mut at = plan.symbol_table as usize;
         let symbol_table = (at - file.shift(at)) as u32;
+        let (kind_at, storage_class_at, aux_count_at) = symbol_tail(format);
         for (s, name) in self.symbols.iter().zip(&symbol_names) {
             let r = file.at(at, stride);
             match *name {
-                NameField::Field(f) => r[..8].copy_from_slice(&f),
-                NameField::Table(i, _) => put32(r, 4, offsets[i]),
+                NameField::Field(f) => r[..NAME_SIZE].copy_from_slice(&f),
+                NameField::Table(i, _) => put32(r, NAME_OFFSET, offsets[i]),
             }
-            put32(r, 8, s.value);
+            put32(r, SYMBOL_VALUE, s.value);
             match format {
                 // The number was checked to fit.
-                Format::Regular => put16(r, 12, s.section.raw() as u16),
-                Format::BigObj => put32(r, 12, s.section.raw() as u32),
+                Format::Regular => put16(r, SYMBOL_SECTION_NUMBER, s.section.raw() as u16),
+                Format::BigObj => put32(r, SYMBOL_SECTION_NUMBER, s.section.raw() as u32),
             }
-            put16(r, stride - 4, s.kind);
-            r[stride - 2] = s.storage_class.0;
+            put16(r, kind_at, s.kind);
+            r[storage_class_at] = s.storage_class.0;
             let count = s.aux.count(stride);
-            r[stride - 1] = count as u8;
+            r[aux_count_at] = count as u8;
             at += stride;
             auxiliary::encode(&s.aux, format, &place, file.at(at, count * stride));
             at += count * stride;
@@ -737,7 +767,7 @@ fn section_name<'a>(
             None => {}
         }
     }
-    if bytes.len() <= 8 && strings::section_name_offset(&inline_field(bytes)).is_none() {
+    if bytes.len() <= NAME_SIZE && strings::section_name_offset(&inline_field(bytes)).is_none() {
         NameField::Field(inline_field(bytes))
     } else {
         requests.push(Request {
@@ -774,7 +804,7 @@ fn symbol_name<'a>(
             }
         }
     }
-    if bytes.len() <= 8 {
+    if bytes.len() <= NAME_SIZE {
         NameField::Field(inline_field(bytes))
     } else {
         requests.push(Request {
@@ -785,8 +815,8 @@ fn symbol_name<'a>(
     }
 }
 
-fn inline_field(bytes: &[u8]) -> [u8; 8] {
-    let mut field = [0u8; 8];
+fn inline_field(bytes: &[u8]) -> [u8; NAME_SIZE] {
+    let mut field = [0u8; NAME_SIZE];
     field[..bytes.len()].copy_from_slice(bytes);
     field
 }

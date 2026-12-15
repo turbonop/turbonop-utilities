@@ -263,16 +263,57 @@ impl<'data> ImageFunctions<'data> {
     /// lowering made a section (a new `.xdata`) that an image has no
     /// piece for.
     pub fn lower(&self, orders: &[Vec<usize>]) -> Result<LoweredFunctions<'data>, LowerError> {
-        let mut lowered = self.functions.lower_with_metadata(orders)?;
-        let sections = &mut lowered.module.sections;
-        if sections.len() != self.pieces + self.debug_sections()
+        self.lower_overflowing(orders, false)
+    }
+
+    /// [`lower`](Self::lower), and, where `overflow`, a table that would
+    /// grow a pinned piece of data written in the overflow section
+    /// ([`OVERFLOW`](super::OVERFLOW): a piece of its own there, after its
+    /// code) rather than its function kept in order
+    /// ([`FunctionModule::lower_with_metadata_overflowing`]). The image
+    /// must have room for that section ([`can_overflow`](super::can_overflow)).
+    ///
+    /// # Errors
+    ///
+    /// As [`lower`](Self::lower).
+    pub fn lower_overflowing(
+        &self,
+        orders: &[Vec<usize>],
+        overflow: bool,
+    ) -> Result<LoweredFunctions<'data>, LowerError> {
+        let mut lowered = self
+            .functions
+            .lower_with_metadata_overflowing(orders, overflow)?;
+        let debug = self.debug_sections();
+        let module = &mut lowered.module;
+        let sections = &module.sections;
+        // (After the pieces and the `.debug$S` sections, the section of
+        // tables that overflowed, if any.)
+        if sections.len() < self.pieces + debug
+            || sections.len() > self.pieces + debug + usize::from(overflow)
             || sections[self.pieces..]
                 .iter()
                 .any(|s| !matches!(s.format, SectionFormat::New))
         {
             return Err(LowerError::Format);
         }
-        sections.truncate(self.pieces);
+        let tables = sections.len() > self.pieces + debug;
+        module.sections.drain(self.pieces..self.pieces + debug);
+        if tables {
+            // (Its symbol's section, now that the `.debug$S` sections are
+            // gone.)
+            let (from, to) = (self.pieces + debug, self.pieces);
+            for symbol in &mut module.symbols {
+                if let Definition::Label { section, .. } = &mut symbol.definition
+                    && section.0 as usize == from
+                {
+                    *section = SectionId(u32::try_from(to).map_err(|_| LowerError::Layout)?);
+                }
+            }
+            if !super::overflow_data(module, to) {
+                return Err(LowerError::Format);
+            }
+        }
         let mut procedures: Vec<(u32, CodeMap)> = lowered
             .rebuilt
             .iter()
@@ -374,16 +415,19 @@ impl<'data> ImageFunctions<'data> {
         // Pieces that went and couldn't reach what they name, sorted.
         let mut stay: Vec<usize> = Vec::new();
         let mut overflowing = overflow;
+        // (Tables that would grow a pinned piece go to the overflow
+        // section too, where it can be.)
+        let tables_overflow = overflow && any_pinned && super::can_overflow(&fm.module);
         let mut passes = 0;
         loop {
             passes += 1;
-            let mut lowered = self.lower(&orders)?;
+            let mut lowered = self.lower_overflowing(&orders, tables_overflow)?;
             let module = &mut lowered.lowered.module;
             if !moved_out.is_empty() && super::overflow(module, &moved_out) != moved_out {
                 return Err(LowerError::Layout);
             }
             if any_pinned {
-                let mut fit = super::fit(module, self.pieces, &spans)?;
+                let mut fit = super::fit(module, module.sections.len(), &spans)?;
                 // (Where the code that grew may go to the overflow section,
                 // it does; the layout is fitted again.)
                 while overflowing && !fit.restore.is_empty() {
@@ -402,7 +446,7 @@ impl<'data> ImageFunctions<'data> {
                     }
                     moved_out.extend(moved);
                     moved_out.sort_unstable();
-                    fit = super::fit(module, self.pieces, &spans)?;
+                    fit = super::fit(module, module.sections.len(), &spans)?;
                 }
                 if !fit.restore.is_empty() {
                     let mut progress = false;

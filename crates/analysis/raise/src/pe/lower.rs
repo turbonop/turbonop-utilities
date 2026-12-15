@@ -16,7 +16,7 @@ use turbonop_pe_image::{directory, model};
 use super::raise::align_up;
 use super::thunks;
 use super::value::{Places, field_value, fits, in_width};
-use super::{DirectoryFormat, OutputContents, PieceFormat, SymbolKind};
+use super::{DirectoryFormat, ImageFormat, OutputContents, PieceFormat, SymbolKind};
 use crate::code::{self, KindChoice};
 use crate::error::LowerError;
 use crate::module::{Contents, Definition, FormatData, Module, SectionFormat, SymbolFormat};
@@ -863,12 +863,7 @@ pub fn overflow(module: &mut Module<'_>, pieces: &[usize]) -> Vec<usize> {
     if pieces.is_empty() || format.unsorted_tables {
         return Vec::new();
     }
-    let image = &format.image;
-    let existing = image
-        .sections
-        .iter()
-        .position(|s| s.name == OVERFLOW)
-        .filter(|&i| i + 1 == image.sections.len());
+    let existing = existing_overflow(format);
     let group = |k: usize| piece_format(module, k).map(|p| (p.output, p.group.as_deref()));
     let mut movable: Vec<usize> = pieces
         .iter()
@@ -878,7 +873,8 @@ pub fn overflow(module: &mut Module<'_>, pieces: &[usize]) -> Vec<usize> {
                 return false;
             };
             let o = usize::from(p.output);
-            let code = image
+            let code = format
+                .image
                 .sections
                 .get(o)
                 .is_some_and(|s| s.characteristics & scn::CNT_CODE != 0)
@@ -900,44 +896,7 @@ pub fn overflow(module: &mut Module<'_>, pieces: &[usize]) -> Vec<usize> {
     else {
         return Vec::new();
     };
-    let index = match existing {
-        Some(i) => i,
-        None => {
-            // (Room for one more header, where the first section starts.)
-            let end = image.headers_end() + 40;
-            let first = image.sections.first().map_or(0, |s| s.virtual_address);
-            let room = u64::from(align_up(
-                u32::try_from(end).unwrap_or(u32::MAX),
-                image.headers.file_alignment.max(1),
-            ))
-            .max(u64::from(image.headers.size_of_headers));
-            if room > u64::from(first) || image.sections.len() >= 96 {
-                return Vec::new();
-            }
-            let from = &image.sections[source];
-            let section = model::Section {
-                name: OVERFLOW,
-                virtual_size: 0,
-                virtual_address: 0,
-                size_of_raw_data: 0,
-                pointer_to_raw_data: 0,
-                pointer_to_relocations: 0,
-                pointer_to_linenumbers: 0,
-                number_of_relocations: 0,
-                number_of_linenumbers: 0,
-                characteristics: from.characteristics,
-                data: Cow::Borrowed(&[]),
-            };
-            let output = format.outputs[source];
-            let FormatData::Pe(format) = &mut module.format else {
-                return Vec::new();
-            };
-            format.image.sections.push(section);
-            format.outputs.push(output);
-            format.image.sections.len() - 1
-        }
-    };
-    let Ok(index) = u16::try_from(index) else {
+    let Some(index) = overflow_section(module, source) else {
         return Vec::new();
     };
     for &k in &movable {
@@ -946,6 +905,110 @@ pub fn overflow(module: &mut Module<'_>, pieces: &[usize]) -> Vec<usize> {
         }
     }
     movable
+}
+
+/// The overflow section's index, if the image has one: its last.
+fn existing_overflow(format: &ImageFormat<'_>) -> Option<usize> {
+    let image = &format.image;
+    image
+        .sections
+        .iter()
+        .position(|s| s.name == OVERFLOW)
+        .filter(|&i| i + 1 == image.sections.len())
+}
+
+/// Whether the image has room for another section's header before its
+/// first section, and room for another section.
+fn room_for_section(format: &ImageFormat<'_>) -> bool {
+    let image = &format.image;
+    let end = image.headers_end() + 40;
+    let first = image.sections.first().map_or(0, |s| s.virtual_address);
+    let room = u64::from(align_up(
+        u32::try_from(end).unwrap_or(u32::MAX),
+        image.headers.file_alignment.max(1),
+    ))
+    .max(u64::from(image.headers.size_of_headers));
+    room <= u64::from(first) && image.sections.len() < 96
+}
+
+/// Whether `module` (an image's) has the overflow section ([`OVERFLOW`]),
+/// or room to add it.
+#[must_use]
+pub fn can_overflow(module: &Module<'_>) -> bool {
+    match &module.format {
+        FormatData::Pe(format) => existing_overflow(format).is_some() || room_for_section(format),
+        _ => false,
+    }
+}
+
+/// The overflow section's index ([`OVERFLOW`]), added the first time like
+/// output section `source` (a code section); `None` where there is no
+/// room for it.
+fn overflow_section(module: &mut Module<'_>, source: usize) -> Option<u16> {
+    let FormatData::Pe(format) = &mut module.format else {
+        return None;
+    };
+    if let Some(i) = existing_overflow(format) {
+        return u16::try_from(i).ok();
+    }
+    if !room_for_section(format) {
+        return None;
+    }
+    let from = format.image.sections.get(source)?;
+    let section = model::Section {
+        name: OVERFLOW,
+        virtual_size: 0,
+        virtual_address: 0,
+        size_of_raw_data: 0,
+        pointer_to_raw_data: 0,
+        pointer_to_relocations: 0,
+        pointer_to_linenumbers: 0,
+        number_of_relocations: 0,
+        number_of_linenumbers: 0,
+        characteristics: from.characteristics,
+        data: Cow::Borrowed(&[]),
+    };
+    let output = *format.outputs.get(source)?;
+    format.image.sections.push(section);
+    format.outputs.push(output);
+    u16::try_from(format.image.sections.len() - 1).ok()
+}
+
+/// Makes section `k` of `module` (data layer 3 made in no piece: tables
+/// that would have grown a pinned piece, [`OVERFLOW_TABLES`](crate::function::OVERFLOW_TABLES))
+/// a piece of the overflow section ([`OVERFLOW`], added the first time,
+/// like the image's first code section). False where the image has no
+/// room for it, or no code section.
+pub fn overflow_data(module: &mut Module<'_>, k: usize) -> bool {
+    let FormatData::Pe(format) = &module.format else {
+        return false;
+    };
+    let Some(source) = format
+        .image
+        .sections
+        .iter()
+        .position(|s| s.characteristics & scn::CNT_CODE != 0)
+    else {
+        return false;
+    };
+    let source = existing_overflow(format).unwrap_or(source);
+    let Some(output) = overflow_section(module, source) else {
+        return false;
+    };
+    let Some(section) = module.sections.get_mut(k) else {
+        return false;
+    };
+    section.format = SectionFormat::Pe(PieceFormat {
+        output,
+        rva: 0,
+        size: 0,
+        module: None,
+        group: None,
+        sort: None,
+        kinds: Vec::new(),
+        pinned: false,
+    });
+    true
 }
 
 /// Places output section `pieces` from `address`, each `span(k)` long:

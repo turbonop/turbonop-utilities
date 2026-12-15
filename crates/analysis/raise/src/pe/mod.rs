@@ -55,7 +55,8 @@ pub use infer::{
     inferred_references, jump_table_shapes, raise_inferred, score,
 };
 pub use lower::{
-    Fit, LabelPlace, Lowered, OVERFLOW, Relocation, SortedPiece, fit, lower, lower_pieces, overflow,
+    Fit, LabelPlace, Lowered, OVERFLOW, Relocation, SortedPiece, can_overflow, fit, lower,
+    lower_pieces, overflow, overflow_data,
 };
 pub use pdb::{
     FixupCounts, FixupError, PdbError, WithPdb, address_map, fixups, identify, with_pdb,

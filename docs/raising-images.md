@@ -1925,6 +1925,136 @@ most is still words in data, not broken down further here.
   `ADRP`s are likely and pin whole pages (image-arm64.dll: one cause
   pins 41 pieces).
 
+## As built: tables that grow, and chained unwind
+
+Two of the reasons layer 3 kept a function in order (*What still keeps
+code from moving*, above) are gone: in tier B the largest, in tier A the
+only one.
+
+**Tables that grow go to the overflow section.** A moved function whose
+unwind record, FH3 or FH4 IP-to-state map, FH4 handler array, or ARM64
+record re-expressed from packed unwind data grows is written anew at
+the end of its section, and what names it pointed there. In tiers B
+and C that section (`.xdata`, `.rdata`) is pinned data, whose size can't
+change, so the function was kept in order (`KeepReason::Pinned`:
+hexcavator.exe's tier B, 5,121 functions). Now, where the image has the
+overflow section (`.moved`) or room for its header,
+`FunctionModule::lower_with_metadata_overflowing` writes those tables in
+a data section of the lowered module's own (`function::OVERFLOW_TABLES`),
+each field that named the old table pointed at the new one (in the
+pinned piece, in place: its size doesn't change); and
+`ImageFunctions::lower_overflowing` makes that section a piece of
+`.moved` (`pe::overflow_data`), after the code that went there. The old
+tables stay where they were, unused, as before. Tier C's ARM64 records
+re-expressed from packed data, which had no `.xdata` piece to go after
+(tier C knows no modules: `KeepReason::NoSymbol`), go there too. Tier A
+is unchanged: nothing is pinned.
+
+**Chained x64 unwind information is rewritten.** A fragment (MSVC's
+records with `UNW_FLAG_CHAININFO`, which chain to their parent's) has its
+own codes, then the function it chains to: its record is now rewritten
+like any other (its prolog kept, its version 2 epilogs moved), the 12
+bytes of the parent's entry carried after the codes with their
+references, rather than every such function kept (`KeepReason::Chained`,
+hexcavator.exe's tier A 140). A fragment's exception handler is the one
+its chain ends in, whose tables describe the parent's code; so a fragment
+is still kept where that record names a handler whose tables may name
+the fragment's code by its place: C++'s (FH3, FH4), one not known, or a
+scope table with a range that begins or ends inside the fragment. (A
+range that holds the fragment whole holds it whole in any order;
+`__GSHandlerCheck`'s data names no code.) A parent that moves leaves its
+old record where a fragment's chain names it: its codes are the same but
+its epilogs' places, which the unwinder reads for the function it starts
+in only (hypothesis; `check`, with our own unwinder, finds no
+difference).
+
+Regression tests: `grown_tables_overflow` (tests/it/pinned.rs: tiers B
+and C keep no function for a table that would grow, every unwind record
+of the new image decodes, the image raises again to itself, and without
+the overflow section the fixtures do keep some) and
+`chained_unwind_information_moves` (tests/it/image_functions.rs: tier A
+keeps no fixture's fragment, some move, and every chained record names a
+`.pdata` entry's begin and end).
+
+### Measurements
+
+Seed 1; before is main after #399. `check`: no unwinding difference in
+any shuffle.
+
+**hexcavator.exe** (release, 19.5 MB, link.exe with
+`/DEBUGTYPE:CV,FIXUP`; tier B without reading the FIXUP stream):
+
+| Tier | Code bytes free | Blocks free | Reordered of the reorderable | Kept in order (after) |
+|---|---|---|---|---|
+| A | 99.7% → 99.996% (486 bytes left) | 99.7% → 99.99% | 20,254 → 20,388 of 20,394 | 5: a procedure over several functions whose padding doesn't fit; 1: its prolog would move |
+| B | 38.7% → 73.5% | 39.5% → 76.7% | 13,948 → 19,186 of 21,882 | 16: chained, its chain's handler's tables name its code; pieces pinned: 1,512 by a word in data, 1,054 by an indirect jump, 108 by an immediate; 5 padding, 1 prolog |
+| C | 41.5% → 41.7% | 39.7% → 39.9% | 15,980 → 16,096 of 22,103 | 5,058: a handler whose data isn't known; 14 chained; pieces pinned: 729 word, 180 jump, 26 immediate |
+
+Seed 0 gives the image's bytes in every tier; every shuffle printed what
+the original prints for 12 commands on the fixtures (12 of 12, each
+tier). Line and inline frames differ at 398 (tier A) and 330 (tier B)
+instructions, before and after alike, all in 4 functions of drop glue
+(likely shared by identical code folding, as in #399's measurement).
+
+**testdata's fixtures** (seed 1; seeds 1 and 2 give the same shares;
+`check` 0 differences in all 90 shuffles, seed 0 the same bytes in all
+45):
+
+| image | tier | code bytes free | blocks free | reordered of the reorderable |
+|---|---|---|---|---|
+| fixup-x64.exe, fixup-tnl.exe | A | 89.0% → 100.0% | 92.2% → 100.0% | 37 → 39 of 39 |
+| fixup-x64.exe, fixup-tnl.exe | B | 66.3% → 90.5% | 71.4% → 92.1% | 32 → 36 of 39 |
+| fixup-x64.exe, fixup-tnl.exe | C | 64.1% → 76.1% | 69.6% → 78.3% | 29 → 31 of 35 |
+| fixup-x64-ltcg.exe | A | 87.8% → 98.8% | 91.7% → 99.4% | 37 → 39 of 40 |
+| fixup-x64-ltcg.exe | B | 65.4% → 92.2% | 70.7% → 95.0% | 32 → 37 of 40 |
+| fixup-x64-ltcg.exe | C | 64.3% → 76.3% | 70.0% → 78.6% | 30 → 32 of 36 |
+| image.dll, image-tnl.dll | A | 82.5% → 100.0% | 88.0% → 100.0% | 36 → 38 of 38 |
+| image.dll, image-tnl.dll | B | 49.4% → 91.7% | 51.3% → 94.1% | 28 → 35 of 38 |
+| image.dll, image-tnl.dll | C | 45.7% → 64.5% | 46.2% → 59.0% | 22 → 24 of 29 |
+| fixup-arm64.exe, fixup-arm64-tnl.exe | B | 37.2% → 69.1% | 39.4% → 69.5% | 17 → 33 of 43 |
+| fixup-arm64.exe, fixup-arm64-tnl.exe | C | 27.1% → 42.1% | 29.0% → 41.6% | 13 → 21 of 35 |
+| image-arm64.dll, image-arm64-tnl.dll | B | 10.1% → 17.6% | 10.6% → 17.3% | 2 → 6 of 37 |
+| image-arm64.dll, image-arm64-tnl.dll | C | 8.3% → 9.9% | 6.6% → 7.9% | 3 → 4 of 28 |
+
+(The ARM64 images' tier A, the x86 images' every tier and the thunk
+images' are unchanged: 100% in tier A, x86 has no `.pdata`, and the
+thunk images have no base relocations.)
+
+**tools/shuffle's programs** (`tiers.py --arch x64,arm64,x86`, seeds 1
+and 2; each tier's mean over its programs and linkers):
+
+| machine | tier | shuffles | code bytes free (mean) | blocks free (mean) | reordered of the reorderable |
+|---|---|---|---|---|---|
+| x64 | A | 24 | 93.9% → 100.0% | 93.8% → 100.0% | 10,648 → 11,320 of 11,320 |
+| x64 | B | 36 | 69.9% → 85.7% | 69.9% → 86.7% | 13,428 → 15,954 of 16,980 |
+| x64 | C | 36 | 50.1% → 54.0% | 51.7% → 55.8% | 8,550 → 9,288 of 13,422 |
+| arm64 | A | 24 | 99.7% → 99.7% | 99.7% → 99.7% | 10,828 of 10,876 (the same) |
+| arm64 | B | 36 | 28.5% → 64.4% | 28.7% → 65.2% | 5,052 → 11,886 of 16,314 |
+| arm64 | C | 36 | 18.1% → 41.9% | 18.2% → 42.5% | 2,700 → 7,350 of 14,022 |
+| x86 | A, B, C | | unchanged: 98.3%, 87.8%, 78.7% | | |
+
+All 432 shuffles pass: seed 0 gives the image's bytes (144), `check`
+finds no difference (288), and every x64 and x86 program prints what it
+printed (192). Over all three machines, tier A leaves 99.4% of code
+bytes free (97.3% before), tier B 78.8% (60.5%), tier C 58.0% (48.4%).
+
+The system directory's survey (tier C) wasn't run for this step.
+
+What remains below 100%, after this step:
+
+- **Tier A:** 6 of hexcavator.exe's functions (a procedure over several
+  functions whose padding has less room, MSVC's CRT's and mimalloc's;
+  one whose prolog would move), and fixup-x64-ltcg.exe's one function
+  of 40 (not yet looked at).
+- **Tier B:** pinned pieces (words in data, indirect jumps whose tables
+  aren't found, immediates), and LLVM's funclets, which tier B can't cut
+  from their parents.
+- **Tier C:** exception handlers it can't name (hexcavator.exe's 5,058
+  functions: the handler's kind from its code or data would let them
+  move), the same pins as tier B.
+- **ARM64:** MSVC's jump tables in code, whose cases' `ADRP`s pin whole
+  pages.
+
 ## Decisions
 
 Decided (2026-12-12), all of them:

@@ -9,9 +9,10 @@ leave this list when they ship.
 - **Raising images without FIXUP** (docs/raising-images.md, *As built,
   8.6.5*): tiers B and C infer, raise, lower byte-identical, and move
   code around what they pin (*Moving in tiers B and C*); left:
-  - Tables that grow (FH3/FH4 IP-to-state maps, ARM64 epilog scopes) in
-    pinned `.xdata`: written anew in the overflow section (`.moved`)
-    rather than keeping the function in order.
+  - Tables that grow in pinned data now go to the overflow section
+    (docs/raising-images.md, *As built: tables that grow, and chained
+    unwind*); where the image has no room for its header they still keep
+    their functions in order.
   - Fewer pins (docs/raising-images.md, *Free to move*): x64 LLVM jump
     tables whose base is loaded outside the jump's run of code (`lea r14,
     [table]` hoisted), or whose bound a `cmov` or the type gives, aren't
@@ -21,8 +22,13 @@ leave this list when they ship.
   - Tier C keeps in order every function whose exception handler it
     can't name (a statically linked `__C_specific_handler`,
     `__GSHandlerCheck_EH4`, ...): the handler's kind found from its code
-    or its data would let them move. Tier A keeps functions with chained
-    x64 unwind information (layer 3 doesn't rewrite chains).
+    or its data would let them move. Chained x64 unwind information is
+    rewritten; a fragment whose chain ends in a handler whose tables may
+    name its code (C++'s, a scope bound inside it) is still kept (16 of
+    hexcavator.exe's): rewriting the parent's tables for the fragment's
+    new layout would move them. Tier A's last 6 of hexcavator.exe's
+    functions: a procedure over several functions whose padding has less
+    room (5), and a prolog that would move (1).
   - The overflow section: an `S_SECTION` record for it in the tier B
     PDB's `* Linker *` module; ARM64 pieces with short branches out
     (`TBZ`, `B.cond`) placed in reach rather than kept.

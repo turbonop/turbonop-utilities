@@ -102,6 +102,41 @@ pub struct LoweredFunctions<'data> {
     pub procedures: Vec<(u32, CodeMap)>,
 }
 
+/// An image's functions lowered with its pinned pieces in their places
+/// ([`ImageFunctions::lower_pinned`]).
+#[derive(Clone, Debug)]
+pub struct PinnedLowering<'data> {
+    /// The functions, lowered.
+    pub functions: LoweredFunctions<'data>,
+    /// The image.
+    pub image: super::Lowered,
+    /// The functions kept in their order to keep pinned pieces in place,
+    /// and why (layer 3's own are in the functions' [`kept`](function::Lowered::kept)).
+    pub kept: Vec<(usize, ImageKeep)>,
+    /// How many times the functions were lowered.
+    pub passes: usize,
+}
+
+/// Why a function of an image kept its order to keep pinned pieces in
+/// their places.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ImageKeep {
+    /// Its piece is pinned.
+    Pinned,
+    /// Its piece grew, and what grew would push a pinned piece from its
+    /// place.
+    Room,
+}
+
+impl core::fmt::Display for ImageKeep {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            ImageKeep::Pinned => "its piece keeps its place",
+            ImageKeep::Room => "moved, it would push a piece that keeps its place",
+        })
+    }
+}
+
 impl<'data> ImageFunctions<'data> {
     /// `module` (an image's, [`raise`](super::raise)d) as functions of
     /// blocks ([`function::raise`]), with `debug` (its PDB's modules,
@@ -172,6 +207,114 @@ impl<'data> ImageFunctions<'data> {
     /// [`LowerError`]: as [`lower`](super::lower).
     pub fn lower_original(&self) -> Result<super::Lowered, LowerError> {
         super::lower_pieces(&self.functions.module, self.pieces)
+    }
+
+    /// Whether function `f` is in a pinned piece
+    /// ([`PieceFormat::pinned`](super::PieceFormat::pinned)): its code
+    /// keeps its place, so its blocks keep their order.
+    #[must_use]
+    pub fn is_pinned(&self, f: usize) -> bool {
+        self.functions
+            .functions
+            .get(f)
+            .and_then(|function| {
+                self.functions
+                    .module
+                    .sections
+                    .get(function.section.0 as usize)
+            })
+            .is_some_and(|s| matches!(&s.format, SectionFormat::Pe(p) if p.pinned))
+    }
+
+    /// [`lower`](Self::lower), and the image lowered from it
+    /// ([`lower`](super::lower)), keeping every pinned piece at its place:
+    /// the functions in pinned pieces keep their order
+    /// ([`ImageKeep::Pinned`]), and where the code that moved would push a
+    /// pinned piece (the next section's, when a section of code can't
+    /// grow past its end), the pieces that grew most take their old sizes
+    /// back, their functions in order ([`ImageKeep::Room`]), until it fits
+    /// ([`fit`](super::fit)). `original` is the image as raised
+    /// ([`lower_original`](Self::lower_original)).
+    ///
+    /// # Errors
+    ///
+    /// [`LowerError`]: as [`lower`](Self::lower) and [`lower`](super::lower);
+    /// [`LowerError::Pinned`] where keeping every function in order doesn't
+    /// keep a pinned piece's place.
+    pub fn lower_pinned(
+        &self,
+        orders: &[Vec<usize>],
+        original: &super::Lowered,
+    ) -> Result<PinnedLowering<'data>, LowerError> {
+        let fm = &self.functions;
+        let mut orders: Vec<Vec<usize>> = fm
+            .functions
+            .iter()
+            .enumerate()
+            .map(|(f, function)| match orders.get(f) {
+                Some(o) if !o.is_empty() => o.clone(),
+                _ => function.identity(),
+            })
+            .collect();
+        let identity = |o: &[usize]| o.iter().enumerate().all(|(k, &b)| k == b);
+        let mut kept: Vec<(usize, ImageKeep)> = Vec::new();
+        for (f, function) in fm.functions.iter().enumerate() {
+            if self.is_pinned(f) && !identity(&orders[f]) {
+                orders[f] = function.identity();
+                kept.push((f, ImageKeep::Pinned));
+            }
+        }
+        let any_pinned = fm.module.sections[..self.pieces.min(fm.module.sections.len())]
+            .iter()
+            .any(|s| matches!(&s.format, SectionFormat::Pe(p) if p.pinned));
+        let spans: Vec<u32> = original
+            .sizes
+            .iter()
+            .zip(&original.rooms)
+            .map(|(&s, &r)| s.saturating_add(r))
+            .collect();
+        let mut passes = 0;
+        loop {
+            passes += 1;
+            let lowered = self.lower(&orders)?;
+            if any_pinned {
+                let fit = super::fit(&lowered.lowered.module, self.pieces, &spans)?;
+                if !fit.restore.is_empty() {
+                    let mut progress = false;
+                    for (f, function) in fm.functions.iter().enumerate() {
+                        if !identity(&orders[f])
+                            && fit
+                                .restore
+                                .binary_search(&(function.section.0 as usize))
+                                .is_ok()
+                        {
+                            orders[f] = function.identity();
+                            if !lowered.lowered.kept.iter().any(|k| k.function == f) {
+                                kept.push((f, ImageKeep::Room));
+                            }
+                            progress = true;
+                        }
+                    }
+                    if !progress {
+                        return Err(LowerError::Pinned {
+                            rva: fit
+                                .restore
+                                .first()
+                                .and_then(|&k| original.rvas.get(k).copied())
+                                .unwrap_or(0),
+                        });
+                    }
+                    continue;
+                }
+            }
+            let image = super::lower(&lowered.lowered.module)?;
+            return Ok(PinnedLowering {
+                functions: lowered,
+                image,
+                kept,
+                passes,
+            });
+        }
     }
 
     /// How many `.debug$S` sections were laid in.

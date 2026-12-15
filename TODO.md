@@ -7,14 +7,19 @@ leave this list when they ship.
 ## TurboNOP's tools
 
 - **Raising images without FIXUP** (docs/raising-images.md, *As built,
-  8.6.5*): tiers B and C infer, raise and lower byte-identical (every image
-  the identity check raises); left:
-  - Moving with tiers B and C: lowering that keeps pinned pieces at their
-    RVAs (pinned data, functions an unknown RVA may name), and
-    `turbonop-shuffle` on images without a FIXUP stream (tier B: the PDB
-    rewritten without one; tier C: no PDB), shuffling only within
-    functions whose handlers we read; checked with `turbonop-shuffle
-    check` and our own programs run.
+  8.6.5*): tiers B and C infer, raise, lower byte-identical, and move
+  code around what they pin (*Moving in tiers B and C*); left:
+  - Room for code that grows: in tiers B and C a code section can't grow
+    past the next section's start (its data is pinned), so most moved
+    functions are kept in order for room. A section of its own for the
+    code that doesn't fit (before `.reloc`), and in tier B the PDB's
+    section map, headers and `S_SECTION` records rewritten for it.
+  - Tables that grow (FH3/FH4 IP-to-state maps, ARM64 epilog scopes) in
+    pinned `.xdata`: written anew in that new section rather than keeping
+    the function in order.
+  - Fewer pins: LLVM's jump tables (distances from the table) found, so
+    a function with one needn't keep its place; tier C's data words that
+    read as RVAs of code (`Value`) narrowed by what reads them.
   - Tier C's cuts: functions reached only through tables the image
     doesn't describe (jump tables in data, vtables) start no piece, so
     references into them name the piece before plus an offset.

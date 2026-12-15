@@ -9,8 +9,11 @@
 //! - **Debug information:** each image's PDB gives the instruction the
 //!   same source line and the same inlined calls.
 //!
-//! Functions are found in each PDB by their module (the object's file
-//! name) and their procedure's name and occurrence in it.
+//! Functions are found by the RVAs the moves file gives (an image's
+//! shuffle writes them), or else in each PDB by their module (the object's
+//! file name) and their procedure's name and occurrence in it. Without a
+//! PDB beside each image (an image shuffled in tier C), only unwinding is
+//! compared.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -44,7 +47,8 @@ fn mix(x: u64) -> u64 {
 /// One side: an image, its PDB, and its functions by module and name.
 struct Side<'a> {
     image: ImageFile<'a>,
-    table: FunctionTable,
+    /// Its PDB's functions and lines, if it has a PDB.
+    table: Option<FunctionTable>,
     /// (module's file name, lowercase; procedure name) → each one's RVA,
     /// in the module's order.
     procedures: HashMap<(String, String), Vec<u32>>,
@@ -60,13 +64,33 @@ fn file_name(path: &[u8]) -> String {
 }
 
 impl<'a> Side<'a> {
-    fn new(image: &'a [u8], pdb: &[u8]) -> Result<Self, String> {
+    fn new(image: &'a [u8], pdb: Option<&[u8]>) -> Result<Self, String> {
         let file = ImageFile::parse(image).map_err(|e| e.to_string())?;
+        let mut procedures: HashMap<(String, String), Vec<u32>> = HashMap::new();
+        let table = match pdb {
+            Some(pdb) => Some(Self::procedures(pdb, &mut procedures)?),
+            None => None,
+        };
+        let pdata = file
+            .data_directory(turbonop_pe_image::directory::EXCEPTION)
+            .map_or((0, 0), |d| (d.virtual_address.get(), d.size.get()));
+        Ok(Side {
+            image: file,
+            table,
+            procedures,
+            pdata,
+        })
+    }
+
+    /// `pdb`'s procedures, by module and name, and its function table.
+    fn procedures(
+        pdb: &[u8],
+        procedures: &mut HashMap<(String, String), Vec<u32>>,
+    ) -> Result<FunctionTable, String> {
         let parsed = Pdb::parse(pdb).map_err(|e| e.to_string())?;
         let table = FunctionTable::from_pdb(pdb).map_err(|e| e.to_string())?;
         let sections = parsed.sections().map_err(|e| e.to_string())?;
         let dbi = parsed.dbi().map_err(|e| e.to_string())?;
-        let mut procedures: HashMap<(String, String), Vec<u32>> = HashMap::new();
         for m in dbi.modules() {
             let Ok(Some(stream)) = parsed.module_stream(m) else {
                 continue;
@@ -88,15 +112,7 @@ impl<'a> Side<'a> {
                 }
             }
         }
-        let pdata = file
-            .data_directory(turbonop_pe_image::directory::EXCEPTION)
-            .map_or((0, 0), |d| (d.virtual_address.get(), d.size.get()));
-        Ok(Side {
-            image: file,
-            table,
-            procedures,
-            pdata,
-        })
+        Ok(table)
     }
 
     fn rva(&self, module: &str, procedure: &str, occurrence: usize) -> Option<u32> {
@@ -176,6 +192,8 @@ struct Line {
     symbol: String,
     map: CodeMap,
     instructions: Vec<u32>,
+    /// The function's old and new RVAs, if the file gives them.
+    rvas: Option<(u32, u32)>,
 }
 
 fn hex(s: &str) -> Option<u32> {
@@ -184,7 +202,7 @@ fn hex(s: &str) -> Option<u32> {
 
 fn parse_line(line: &str) -> Option<Line> {
     let f: Vec<&str> = line.split('\t').collect();
-    if f.len() != 9 {
+    if f.len() != 9 && f.len() != 11 {
         return None;
     }
     let pieces: Vec<Piece> = f[7]
@@ -211,11 +229,95 @@ fn parse_line(line: &str) -> Option<Line> {
             .filter(|s| !s.is_empty())
             .map(hex)
             .collect::<Option<_>>()?,
+        rvas: match (f.get(9), f.get(10)) {
+            (Some(old), Some(new)) => Some((hex(old)?, hex(new)?)),
+            _ => None,
+        },
     })
 }
 
-fn pdb_of(image: &Path) -> PathBuf {
-    image.with_extension("pdb")
+/// The PDB beside `image`, if there is one.
+fn pdb_of(image: &Path) -> Result<Option<Vec<u8>>, String> {
+    let path: PathBuf = image.with_extension("pdb");
+    match std::fs::read(&path) {
+        Ok(data) => Ok(Some(data)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// What a check found.
+#[derive(Clone, Debug, Default)]
+pub struct Summary {
+    /// Moved functions checked, and those not found in the images.
+    pub functions: u64,
+    pub absent: u64,
+    /// Their instructions, those that unwound the same, and those with the
+    /// same line and inline frames (with PDBs).
+    pub instructions: u64,
+    pub unwinds: u64,
+    pub debug: u64,
+    /// Whether lines and inline frames were compared (both images have a
+    /// PDB).
+    pub lines: bool,
+    /// Each difference.
+    pub failures: Vec<String>,
+}
+
+/// The shuffled image `b` against the original `a` (each with its PDB, if
+/// both have one), at every instruction of every function the moves
+/// file's `text` lists; on every core if `parallel`.
+pub fn compare(
+    a_image: &[u8],
+    b_image: &[u8],
+    pdbs: Option<(&[u8], &[u8])>,
+    text: &str,
+    parallel: bool,
+) -> Result<Summary, String> {
+    let a = Side::new(a_image, pdbs.map(|p| p.0))?;
+    let b = Side::new(b_image, pdbs.map(|p| p.1))?;
+    let arm64 = a.image.machine() == turbonop_coff::Machine::ARM64;
+    let lines: Vec<Line> = text.lines().filter_map(parse_line).collect();
+    let one = |line: &Line| check_function(&a, &b, line, arm64);
+    let results = if parallel {
+        turbonop_par::map_balanced(&lines, 1, one)
+    } else {
+        lines.iter().map(one).collect()
+    };
+    let mut out = Summary {
+        lines: a.table.is_some(),
+        ..Summary::default()
+    };
+    // (The unwinder searches `.pdata` by halves: out of order, it finds
+    // the wrong entry, or none.)
+    if is_sorted(&a.image) && !is_sorted(&b.image) {
+        out.failures
+            .push("the shuffled image's .pdata entries are out of order".into());
+    }
+    for r in results {
+        match r {
+            None => out.absent += 1,
+            Some((n, u, d, f)) => {
+                out.functions += 1;
+                out.instructions += n;
+                out.unwinds += u;
+                out.debug += d;
+                out.failures.extend(f);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Whether `image`'s exception directory lists its functions in order of
+/// their starts.
+fn is_sorted(image: &ImageFile<'_>) -> bool {
+    let starts: Vec<u32> = image
+        .runtime_functions()
+        .filter(|e| e.in_exception_directory)
+        .map(|e| e.function.begin().0)
+        .collect();
+    starts.is_sorted()
 }
 
 /// Runs `check <original> <shuffled> <moves>`: 0 if everything agrees.
@@ -226,37 +328,31 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
     let (a, b) = (Path::new(original), Path::new(shuffled));
     let (a_image, b_image) = (read(a)?, read(b)?);
-    let (a_pdb, b_pdb) = (read(&pdb_of(a))?, read(&pdb_of(b))?);
-    let a = Side::new(&a_image, &a_pdb)?;
-    let b = Side::new(&b_image, &b_pdb)?;
-    let arm64 = a.image.machine() == turbonop_coff::Machine::ARM64;
+    let (a_pdb, b_pdb) = (pdb_of(a)?, pdb_of(b)?);
+    // (Lines and inline frames only where both images have a PDB.)
+    let pdbs = match (&a_pdb, &b_pdb) {
+        (Some(x), Some(y)) => Some((x.as_slice(), y.as_slice())),
+        _ => None,
+    };
     let text = std::fs::read_to_string(moves).map_err(|e| format!("{moves}: {e}"))?;
-    let lines: Vec<Line> = text.lines().filter_map(parse_line).collect();
-
-    let results = turbonop_par::map_balanced(&lines, 1, |line| check_function(&a, &b, line, arm64));
-    let (mut functions, mut absent, mut instructions, mut unwinds, mut debug) =
-        (0, 0, 0u64, 0u64, 0u64);
-    let mut failures: Vec<String> = Vec::new();
-    for r in results {
-        match r {
-            None => absent += 1,
-            Some((n, u, d, f)) => {
-                functions += 1;
-                instructions += n;
-                unwinds += u;
-                debug += d;
-                failures.extend(f);
-            }
-        }
-    }
+    let s = compare(&a_image, &b_image, pdbs, &text, true)?;
+    let lines = if s.lines {
+        format!(", {} with the same line and inline frames", s.debug)
+    } else {
+        String::from(" (no PDBs: lines not compared)")
+    };
     println!(
-        "{functions} moved functions checked ({absent} not in the images); {instructions} instructions: {unwinds} unwound the same, {debug} with the same line and inline frames; {} differences",
-        failures.len()
+        "{} moved functions checked ({} not in the images); {} instructions: {} unwound the same{lines}; {} differences",
+        s.functions,
+        s.absent,
+        s.instructions,
+        s.unwinds,
+        s.failures.len()
     );
-    for f in failures.iter().take(40) {
+    for f in s.failures.iter().take(40) {
         println!("  {f}");
     }
-    Ok(i32::from(!failures.is_empty()))
+    Ok(i32::from(!s.failures.is_empty()))
 }
 
 /// Checks one function: (instructions, unwound the same, same debug
@@ -267,20 +363,28 @@ fn check_function(
     line: &Line,
     arm64: bool,
 ) -> Option<(u64, u64, u64, Vec<String>)> {
-    if line.procedure.is_empty() {
-        return None;
-    }
-    let old = a.rva(&line.original, &line.procedure, line.occurrence)?;
-    let new = b.rva(&line.shuffled, &line.procedure, line.occurrence)?;
+    let (old, new) = match line.rvas {
+        Some(rvas) => rvas,
+        None => {
+            if line.procedure.is_empty() {
+                return None;
+            }
+            (
+                a.rva(&line.original, &line.procedure, line.occurrence)?,
+                b.rva(&line.shuffled, &line.procedure, line.occurrence)?,
+            )
+        }
+    };
     let mut failures = Vec::new();
     let (mut unwinds, mut debug) = (0, 0);
     let mut checked = 0u64;
     for &x in &line.instructions {
         // (Padding after the procedure, in the function's last block: no
         // line, and not code anything runs.)
-        if a.table
-            .function(u64::from(old + x))
-            .is_none_or(|(start, _)| start != u64::from(old))
+        if let Some(table) = &a.table
+            && table
+                .function(u64::from(old + x))
+                .is_none_or(|(start, _)| start != u64::from(old))
         {
             continue;
         }
@@ -303,14 +407,17 @@ fn check_function(
                 line.symbol
             ));
         }
-        let (la, lb) = (a.table.line(u64::from(ra)), b.table.line(u64::from(rb)));
+        let (Some(ta), Some(tb)) = (&a.table, &b.table) else {
+            continue;
+        };
+        let (la, lb) = (ta.line(u64::from(ra)), tb.line(u64::from(rb)));
         let names = |t: &FunctionTable, r: u32| -> Vec<String> {
             t.inlines(u64::from(r))
                 .into_iter()
                 .map(|(_, n)| n.to_string())
                 .collect()
         };
-        let (ia, ib) = (names(&a.table, ra), names(&b.table, rb));
+        let (ia, ib) = (names(ta, ra), names(tb, rb));
         if la == lb && ia == ib {
             debug += 1;
         } else {

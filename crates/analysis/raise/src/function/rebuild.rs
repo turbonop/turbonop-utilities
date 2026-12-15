@@ -102,6 +102,9 @@ pub enum KeepReason {
     NoSymbol,
     /// Its CodeView records can't be rebuilt.
     Debug(turbonop_codeview::rebuild::Error),
+    /// A table of its would grow, in an image's piece that keeps its place
+    /// and its size ([`PieceFormat::pinned`](crate::pe::PieceFormat::pinned)).
+    Pinned,
 }
 
 impl fmt::Display for KeepReason {
@@ -130,6 +133,9 @@ impl fmt::Display for KeepReason {
             KeepReason::Shared => f.write_str("a table shared with another function"),
             KeepReason::NoSymbol => f.write_str("nothing to refer to a new table from"),
             KeepReason::Debug(e) => write!(f, "its CodeView records: {e}"),
+            KeepReason::Pinned => {
+                f.write_str("a table of its would grow data that keeps its place")
+            }
         }
     }
 }
@@ -279,6 +285,16 @@ fn data_of<'a>(module: &'a Module<'_>, section: SectionId) -> Option<&'a Data<An
         Contents::Data(d) => Some(d),
         _ => None,
     }
+}
+
+/// Whether `section` can't grow: an image's piece that keeps its place
+/// ([`PieceFormat::pinned`](crate::pe::PieceFormat::pinned)), so that what
+/// follows it keeps its place too.
+fn keeps_size(module: &Module<'_>, section: SectionId) -> bool {
+    module
+        .sections
+        .get(section.0 as usize)
+        .is_some_and(|s| matches!(&s.format, SectionFormat::Pe(p) if p.pinned))
 }
 
 fn data_mut<'a>(module: &'a mut Module<'_>, section: SectionId) -> Option<&'a mut Data<AnyField>> {
@@ -1401,8 +1417,12 @@ impl Rebuild<'_, '_> {
             .filter(|g| g.unwind.as_ref().and_then(|u| u.information) == Some(info))
             .count()
             > 1;
+        let grows = bytes.len() != old_len || shared;
+        if grows && keeps_size(module, info.section) {
+            return Err(KeepReason::Pinned);
+        }
         let d = data_mut(module, info.section).ok_or(KeepReason::Pdata)?;
-        if bytes.len() == old_len && !shared {
+        if !grows {
             splice(d, info.start, &bytes, references);
             return Ok(());
         }
@@ -1657,6 +1677,9 @@ impl Rebuild<'_, '_> {
         from: (u32, u32),
         field: u32,
     ) -> Result<(), KeepReason> {
+        if keeps_size(module, SectionId(section)) {
+            return Err(KeepReason::Pinned);
+        }
         let d = data_mut(module, SectionId(section)).ok_or(KeepReason::NoSymbol)?;
         let at = append(d, bytes, references);
         let f = data_mut(module, SectionId(from.0)).ok_or(KeepReason::NoSymbol)?;
@@ -2217,6 +2240,9 @@ fn point_at_record(
     entry: u32,
 ) -> Result<(), KeepReason> {
     let (xdata, symbol, at) = place;
+    if keeps_size(module, xdata) {
+        return Err(KeepReason::Pinned);
+    }
     let d = data_mut(module, xdata).ok_or(KeepReason::NoSymbol)?;
     let offset = append(d, record, Vec::new());
     let reference = Reference::new(

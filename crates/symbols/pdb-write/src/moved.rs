@@ -23,7 +23,8 @@
 //! - **The section headers** stream: the new image's.
 //! - **FPO and frame data** (x86's): each record's start moved, sorted
 //!   again.
-//! - **The FIXUP stream**: the given one.
+//! - **The FIXUP stream**: the given one; with none given, an old one is
+//!   dropped (its records name the old layout's places).
 //! - **ARM64's range-extension thunks**, if lowering made them anew
 //!   ([`Thunks`]): the linker module's `S_TRAMPOLINE` records of branch
 //!   islands, and its section contributions of the rooms for them, are
@@ -309,7 +310,8 @@ pub struct MovedImage<'a> {
     pub guid: [u8; 16],
     /// The new PDB's age.
     pub age: u32,
-    /// The new FIXUP stream's records, if the PDB is to have one.
+    /// The new FIXUP stream's records, if the PDB is to have one; `None`
+    /// drops an old one (its records name the old layout's places).
     pub fixups: Option<&'a [Fixup]>,
     /// Functions whose code moved in pieces, by their old RVA (sorted):
     /// each one's map. A procedure (and a lines subsection) that starts at
@@ -1454,6 +1456,8 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
     let stream_count = u32::try_from(msf.stream_count()).map_err(|_| RewriteError::TooLarge)?;
     let fixup_new = match (image.fixups, fixup_old) {
         (Some(_), None) => Some(u16::try_from(stream_count).map_err(|_| RewriteError::TooLarge)?),
+        // (Dropped: no stream in the slot.)
+        (None, Some(_)) => Some(u16::MAX),
         _ => None,
     };
     let old_dbi = msf
@@ -1519,8 +1523,14 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
     if let Some(s) = section_header_stream {
         changed.insert(s, image.section_headers);
     }
-    if let (Some(s), Some(b)) = (fixup_old, &fixup_bytes) {
-        changed.insert(s, b);
+    match (fixup_old, &fixup_bytes) {
+        (Some(s), Some(b)) => {
+            changed.insert(s, b);
+        }
+        (Some(s), None) => {
+            changed.insert(s, &[]);
+        }
+        _ => {}
     }
     for (s, b) in &frame_streams {
         changed.insert(*s, b);
@@ -1555,7 +1565,7 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
             }
         }
     }
-    if let (Some(_), Some(b)) = (fixup_new, &fixup_bytes) {
+    if let (Some(_), None, Some(b)) = (fixup_new, fixup_old, &fixup_bytes) {
         streams.push(NewStream::Fresh(vec![b]));
         written += 1;
     }

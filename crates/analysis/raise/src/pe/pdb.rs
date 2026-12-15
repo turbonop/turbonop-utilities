@@ -497,12 +497,14 @@ pub fn with_pdb(
     pdb: &[u8],
     fixups: &[Fixup],
 ) -> Result<WithPdb, PdbError> {
-    with_pdb_functions(original, lowered, pdb, fixups, &[])
+    with_pdb_functions(original, lowered, pdb, Some(fixups), &[])
 }
 
 /// [`with_pdb`], with the maps of the functions whose code moved in
 /// pieces (by old RVA, sorted: [`LoweredFunctions::procedures`](super::LoweredFunctions::procedures)),
-/// which their procedures and lines are rebuilt over.
+/// which their procedures and lines are rebuilt over. With no `fixups`
+/// (an image raised in tier B, from a PDB without a FIXUP stream), the
+/// rewritten PDB has none either.
 ///
 /// # Errors
 ///
@@ -511,7 +513,7 @@ pub fn with_pdb_functions(
     original: &Lowered,
     lowered: &Lowered,
     pdb: &[u8],
-    fixups: &[Fixup],
+    fixups: Option<&[Fixup]>,
     functions: &[(u32, turbonop_codeview::rebuild::CodeMap)],
 ) -> Result<WithPdb, PdbError> {
     let map = address_map(original, lowered).map_err(PdbError::Map)?;
@@ -536,8 +538,14 @@ pub fn with_pdb_functions(
         .collect();
     contributions.sort_unstable();
     let changed = changed_pieces(original, lowered, &pieces);
-    let (records, counts) =
-        self::fixups(fixups, &map, original, lowered).map_err(PdbError::Fixup)?;
+    let (records, counts) = match fixups {
+        Some(fixups) => {
+            let (records, counts) =
+                self::fixups(fixups, &map, original, lowered).map_err(PdbError::Fixup)?;
+            (Some(records), counts)
+        }
+        None => (None, FixupCounts::default()),
+    };
     let mut image = lowered.image.clone();
     // (An image lowered unchanged keeps its identity, its age too.)
     let (guid, age) = if lowered.image == original.image {
@@ -573,7 +581,7 @@ pub fn with_pdb_functions(
             section_headers,
             guid,
             age,
-            fixups: Some(&records),
+            fixups: records.as_deref(),
             functions,
             contributions: &contributions,
             changed: &changed,

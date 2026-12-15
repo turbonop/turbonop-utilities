@@ -65,6 +65,9 @@ pub(super) struct Hints<'h> {
     pub data: &'h [(u32, u32)],
     /// Keep a code piece that doesn't raise as code as data.
     pub lenient: bool,
+    /// The RVAs (sorted) of code pieces to keep as data whatever they
+    /// hold: pieces layer 3 couldn't raise to functions.
+    pub as_data: &'h [u32],
 }
 
 /// The image `data` raised from `fixups` (the FIXUP stream's, or records
@@ -1197,7 +1200,7 @@ impl<'data> Layout<'data> {
         hints: &Hints<'_>,
     ) -> Result<Module<'data>, RaiseError> {
         let n = self.pieces.len();
-        let sorts = self.sorted_tables(&image, file);
+        let (sorts, unsorted_tables) = self.sorted_tables(&image, file);
         let mut targets = Targets {
             layout: &self,
             sorts: &sorts,
@@ -1492,6 +1495,7 @@ impl<'data> Layout<'data> {
                 tls,
                 // (Tiers B and C don't find rooms: whatever was there is a
                 // piece, and lowering makes none.)
+                unsorted_tables,
                 thunk_rooms: match self.rooms.found {
                     None if hints.lenient => Some(false),
                     found => found,
@@ -1509,11 +1513,22 @@ impl<'data> Layout<'data> {
 
     /// Which pieces are sorted tables: `.pdata` (the exception
     /// directory, all of a piece no contribution covers), and each guard
-    /// table that fills a piece.
-    fn sorted_tables(&self, image: &model::Image<'_>, file: &ImageFile<'_>) -> Vec<Option<Sort>> {
+    /// table that fills a piece; and whether a table isn't one piece (a
+    /// PDB's contributions cut it), so that lowering sorts it only piece
+    /// by piece.
+    fn sorted_tables(
+        &self,
+        image: &model::Image<'_>,
+        file: &ImageFile<'_>,
+    ) -> (Vec<Option<Sort>>, bool) {
         let mut sorts = vec![None; self.pieces.len()];
+        let mut unsorted = false;
         let mut mark = |rva: u32, size: u32, stride: u32, table: SortedTable, contributed: bool| {
-            if rva == 0 || size == 0 || stride < 4 || !size.is_multiple_of(stride) {
+            if rva == 0 || size == 0 {
+                return;
+            }
+            if stride < 4 || !size.is_multiple_of(stride) {
+                unsorted = true;
                 return;
             }
             // The piece is the table, but for padding to 4 bytes after
@@ -1524,6 +1539,8 @@ impl<'data> Layout<'data> {
                 && (contributed || self.pieces[k].module.is_none())
             {
                 sorts[k] = Some(Sort { stride, table });
+            } else {
+                unsorted = true;
             }
         };
         let exception = image
@@ -1564,7 +1581,7 @@ impl<'data> Layout<'data> {
                 }
             }
         }
-        sorts
+        (sorts, unsorted)
     }
 
     /// The grouped section's name at `rva`, if the POGO entry gives one.
@@ -1651,7 +1668,7 @@ impl<'data> Layout<'data> {
                 None => tables.push((offset, r, symbol, from)),
             }
         }
-        if self.is_code(p) && tables.is_empty() {
+        if self.is_code(p) && tables.is_empty() && hints.as_data.binary_search(&p.rva).is_err() {
             let section = SectionId(u32::try_from(k).unwrap_or(u32::MAX));
             // (What tiers B and C found to be data in it.)
             let known: Vec<(u32, u32)> = hints

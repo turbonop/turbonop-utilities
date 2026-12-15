@@ -120,6 +120,20 @@ pub const SN_NIL: u16 = 0xFFFF;
 /// The block (page) sizes an MSF may use.
 pub const BLOCK_SIZES: [u32; 7] = [512, 1024, 2048, 4096, 8192, 16384, 32768];
 
+/// The size the stream directory gives a nil stream: one that isn't there.
+pub const NIL_STREAM_SIZE: u32 = u32::MAX;
+
+/// The two free block maps' places in each interval of block-size blocks:
+/// a map's blocks are 1 and 1 + block size, 1 + 2 * block size... (the
+/// first map's) and 2, 2 + block size... (the second's). The superblock
+/// names the map that is the file's.
+pub const FREE_BLOCK_MAPS: [u32; 2] = [1, 2];
+
+/// How many blocks start each interval of block-size blocks before its
+/// data: the superblock's place (block 0, in the first) and the two free
+/// block maps'.
+pub const BLOCKS_BEFORE_DATA: u32 = 3;
+
 impl<'data> Msf<'data> {
     pub fn parse(data: &'data [u8]) -> Result<Self> {
         Self::of(Bytes::Mapped(data))

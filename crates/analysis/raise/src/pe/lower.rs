@@ -171,91 +171,33 @@ pub fn lower(module: &Module<'_>) -> Result<Lowered, LowerError> {
 /// As [`lower`].
 #[allow(clippy::too_many_lines)]
 pub fn lower_pieces(module: &Module<'_>, count: usize) -> Result<Lowered, LowerError> {
-    let FormatData::Pe(format) = &module.format else {
-        return Err(LowerError::Format);
-    };
-    let map = relocation::coff(module.machine()).ok_or(LowerError::NoMap)?;
-    let count = count.min(module.sections.len());
-    let pieces: Vec<&PieceFormat<'_>> = module.sections[..count]
-        .iter()
-        .map(|s| match &s.format {
-            SectionFormat::Pe(p) => Ok(p),
-            _ => Err(LowerError::Format),
-        })
-        .collect::<Result<_, _>>()?;
-
-    // Each piece, lowered on its own, in parallel.
-    let indexes: Vec<usize> = (0..count).collect();
-    let outs =
-        turbonop_par::map_balanced(&indexes, 16, |&k| lower_piece(module, k, pieces[k], map));
-    let outs: Vec<Out> = outs.into_iter().collect::<Result<_, _>>()?;
-
-    // The layout: each output section after the last, as the format
-    // model's `lay_out` places them; each piece at its alignment.
+    let Prepared {
+        format,
+        map,
+        pieces,
+        outs,
+        by_output,
+        rooms,
+        places,
+        size_of_headers,
+        file_alignment,
+        section_alignment,
+    } = prepare(module, count)?;
+    let indexes: Vec<usize> = (0..pieces.len()).collect();
     let image = &format.image;
     let headers = &image.headers;
-    let file_alignment = headers.file_alignment;
-    let section_alignment = headers.section_alignment;
-    let size_of_headers = align_up(
-        u32::try_from(image.headers_end()).map_err(|_| LowerError::Layout)?,
+    let (placed, piece_rvas, mut relocations_bytes) = lay_out(
+        module,
+        format,
+        &by_output,
+        &outs,
+        &rooms,
+        &places,
+        map,
+        size_of_headers,
         file_alignment,
-    )
-    .max(headers.size_of_headers);
-    // (Headers past the first section's address: no image a loader maps,
-    // and laying it out would write them whole.)
-    if image
-        .sections
-        .first()
-        .is_some_and(|s| size_of_headers > s.virtual_address)
-    {
-        return Err(LowerError::Layout);
-    }
-    let mut by_output: Vec<Vec<usize>> = vec![Vec::new(); format.outputs.len()];
-    for (k, p) in pieces.iter().enumerate() {
-        by_output
-            .get_mut(usize::from(p.output))
-            .ok_or(LowerError::Layout)?
-            .push(k);
-    }
-    // ARM64's room for range-extension thunks after each piece of code
-    // that branches out of itself: as the image had them, or, if it had
-    // no code that branches out, by link.exe's rule (once the code is
-    // 32 KB, under `/DEBUG`, which an image with a PDB was linked with).
-    let rooms = if module.machine() == Machine::ARM64 {
-        thunk_rooms(module, format, &pieces, &outs)
-    } else {
-        vec![0; outs.len()]
-    };
-    let none = vec![0; outs.len()];
-    let lay_out = |rooms: &[u32]| {
-        lay_out(
-            module,
-            format,
-            &by_output,
-            &outs,
-            rooms,
-            map,
-            size_of_headers,
-            file_alignment,
-            section_alignment,
-        )
-    };
-    let with_rooms = rooms.iter().any(|&r| r != 0)
-        && match format.thunk_rooms {
-            Some(found) => found,
-            None => {
-                let (placed, _, _) = lay_out(&none)?;
-                let code: u32 = placed
-                    .iter()
-                    .zip(&image.sections)
-                    .filter(|(_, s)| s.characteristics & scn::CNT_CODE != 0)
-                    .map(|(p, _)| p.extent)
-                    .sum();
-                code >= thunks::ROOMS_FROM
-            }
-        };
-    let rooms = if with_rooms { rooms } else { none };
-    let (placed, piece_rvas, mut relocations_bytes) = lay_out(&rooms)?;
+        section_alignment,
+    )?;
 
     // Where every label and symbol is.
     let mut labels: Vec<(Label, u32)> = Vec::new();
@@ -534,6 +476,19 @@ pub fn lower_pieces(module: &Module<'_>, count: usize) -> Result<Lowered, LowerE
     {
         h.base_of_code = b;
     }
+    // (PE32's first section that isn't code, as link.exe has it, where
+    // the original's was that.)
+    let first_data = |sections: &[model::Section<'_>]| {
+        sections
+            .iter()
+            .find(|s| s.characteristics & scn::CNT_CODE == 0)
+            .map(|s| s.virtual_address)
+    };
+    if let Some(b) = first_data(&new.sections)
+        && first_data(&image.sections) == Some(image.headers.base_of_data)
+    {
+        h.base_of_data = b;
+    }
     h.size_of_code = code;
     h.size_of_initialized_data = initialized;
     h.size_of_uninitialized_data = uninitialized;
@@ -609,6 +564,454 @@ pub fn lower_pieces(module: &Module<'_>, count: usize) -> Result<Lowered, LowerE
         relocations,
         sorted,
     })
+}
+
+/// What laying a module's pieces out starts from.
+struct Prepared<'a, 'data> {
+    format: &'a super::ImageFormat<'data>,
+    map: &'static RelocationMap,
+    pieces: Vec<&'a PieceFormat<'data>>,
+    /// Each piece, lowered on its own.
+    outs: Vec<Out>,
+    /// Each output section's pieces, in the module's order.
+    by_output: Vec<Vec<usize>>,
+    /// ARM64's room for range-extension thunks after each piece.
+    rooms: Vec<u32>,
+    /// Each piece's fields a base relocation patches, if no page may
+    /// cross them ([`pages_uncrossed`](super::ImageFormat::pages_uncrossed)).
+    places: Vec<Vec<(u32, u32)>>,
+    size_of_headers: u32,
+    file_alignment: u32,
+    section_alignment: u32,
+}
+
+/// The module's first `count` sections, each lowered on its own (in
+/// parallel), with what laying them out needs.
+fn prepare<'a, 'data>(
+    module: &'a Module<'data>,
+    count: usize,
+) -> Result<Prepared<'a, 'data>, LowerError> {
+    let FormatData::Pe(format) = &module.format else {
+        return Err(LowerError::Format);
+    };
+    let map = relocation::coff(module.machine()).ok_or(LowerError::NoMap)?;
+    let count = count.min(module.sections.len());
+    let pieces: Vec<&PieceFormat<'_>> = module.sections[..count]
+        .iter()
+        .map(|s| match &s.format {
+            SectionFormat::Pe(p) => Ok(p),
+            _ => Err(LowerError::Format),
+        })
+        .collect::<Result<_, _>>()?;
+
+    // Each piece, lowered on its own, in parallel.
+    let indexes: Vec<usize> = (0..count).collect();
+    let outs =
+        turbonop_par::map_balanced(&indexes, 16, |&k| lower_piece(module, k, pieces[k], map));
+    let outs: Vec<Out> = outs.into_iter().collect::<Result<_, _>>()?;
+    let places: Vec<Vec<(u32, u32)>> = if format.pages_uncrossed {
+        (0..outs.len())
+            .map(|k| piece_places(module, &outs, map, k))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    // The layout: each output section after the last, as the format
+    // model's `lay_out` places them; each piece at its alignment.
+    let image = &format.image;
+    let headers = &image.headers;
+    let file_alignment = headers.file_alignment;
+    let section_alignment = headers.section_alignment;
+    let size_of_headers = align_up(
+        u32::try_from(image.headers_end()).map_err(|_| LowerError::Layout)?,
+        file_alignment,
+    )
+    .max(headers.size_of_headers);
+    // (Headers past the first section's address: no image a loader maps,
+    // and laying it out would write them whole.)
+    if image
+        .sections
+        .first()
+        .is_some_and(|s| size_of_headers > s.virtual_address)
+    {
+        return Err(LowerError::Layout);
+    }
+    let mut by_output: Vec<Vec<usize>> = vec![Vec::new(); format.outputs.len()];
+    for (k, p) in pieces.iter().enumerate() {
+        by_output
+            .get_mut(usize::from(p.output))
+            .ok_or(LowerError::Layout)?
+            .push(k);
+    }
+    // ARM64's room for range-extension thunks after each piece of code
+    // that branches out of itself: as the image had them, or, if it had
+    // no code that branches out, by link.exe's rule (once the code is
+    // 32 KB, under `/DEBUG`, which an image with a PDB was linked with).
+    let rooms = if module.machine() == Machine::ARM64 {
+        thunk_rooms(module, format, &pieces, &outs)
+    } else {
+        vec![0; outs.len()]
+    };
+    let none = vec![0; outs.len()];
+    let with_rooms = rooms.iter().any(|&r| r != 0)
+        && match format.thunk_rooms {
+            Some(found) => found,
+            None => {
+                let (placed, _, _) = lay_out(
+                    module,
+                    format,
+                    &by_output,
+                    &outs,
+                    &none,
+                    &places,
+                    map,
+                    size_of_headers,
+                    file_alignment,
+                    section_alignment,
+                )?;
+                let code: u32 = placed
+                    .iter()
+                    .zip(&image.sections)
+                    .filter(|(_, s)| s.characteristics & scn::CNT_CODE != 0)
+                    .map(|(p, _)| p.extent)
+                    .sum();
+                code >= thunks::ROOMS_FROM
+            }
+        };
+    let rooms = if with_rooms { rooms } else { none };
+    Ok(Prepared {
+        format,
+        map,
+        pieces,
+        outs,
+        by_output,
+        rooms,
+        places,
+        size_of_headers,
+        file_alignment,
+        section_alignment,
+    })
+}
+
+/// What [`fit`] found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fit {
+    /// The pieces that must take their original sizes for every pinned
+    /// piece to keep its place, by the module's section order; empty if
+    /// the module lays out as it is.
+    pub restore: Vec<usize>,
+}
+
+/// Whether the pinned pieces of `module`'s first `count` sections keep
+/// their places as the pieces are now, and if not, which pieces that grew
+/// must take their sizes in `original` (each piece's size and room, by the
+/// module's section order, as the module was raised: [`Lowered::sizes`]
+/// and [`Lowered::rooms`]) for them to.
+///
+/// Lowering places a piece that would overlap a pinned one after it
+/// ([`place_pieces`]), so what grows only pushes the pinned pieces of the
+/// sections after: where a section of pieces would end past the next
+/// section's start (and a later section holds a pinned piece), the fewest
+/// of its pieces that grew take their old sizes, those that grew most
+/// first.
+///
+/// # Errors
+///
+/// [`LowerError`]: as [`lower_pieces`]; or [`LowerError::Pinned`] where no
+/// choice keeps a pinned piece's place (one grew itself).
+pub fn fit(module: &Module<'_>, count: usize, original: &[u32]) -> Result<Fit, LowerError> {
+    let p = prepare(module, count)?;
+    let image = &p.format.image;
+    let span = |k: usize| p.outs[k].size.checked_add(p.rooms[k]);
+    let pinned = |k: usize| p.pieces[k].pinned;
+    // Whether an output section after each holds a pinned piece: if so,
+    // its end can't pass the next section's start.
+    let n = p.format.outputs.len();
+    let mut later = vec![false; n];
+    for i in (0..n.saturating_sub(1)).rev() {
+        later[i] = later[i + 1] || p.by_output[i + 1].iter().any(|&k| pinned(k));
+    }
+    let mut restored = vec![false; p.pieces.len()];
+    let mut address = align_up(p.size_of_headers, p.section_alignment);
+    for (i, output) in p.format.outputs.iter().enumerate() {
+        let end = match output.contents {
+            OutputContents::BaseRelocations => {
+                let extent = image.sections.get(i).map_or(0, model::Section::extent);
+                address.checked_add(extent).ok_or(LowerError::Layout)?
+            }
+            OutputContents::Pieces => {
+                // (A section with a pinned piece starts where it did: after
+                // one that shrank, past a gap.)
+                if p.by_output[i].iter().any(|&k| pinned(k))
+                    && let Some(va) = image.sections.get(i).map(|s| s.virtual_address)
+                    && va > address
+                {
+                    address = va;
+                }
+                let limit = if later[i] {
+                    image
+                        .sections
+                        .get(i + 1)
+                        .map_or(u32::MAX, |s| s.virtual_address)
+                } else {
+                    u32::MAX
+                };
+                let pieces = &p.by_output[i];
+                // The pieces that grew, the most first; each one's place in
+                // that order (`usize::MAX` if it didn't grow).
+                let mut grew: Vec<(u32, usize)> = pieces
+                    .iter()
+                    .filter(|&&k| !pinned(k))
+                    .filter_map(|&k| {
+                        let (now, was) = (span(k)?, *original.get(k)?);
+                        (now > was).then_some((now - was, k))
+                    })
+                    .collect();
+                grew.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+                let mut rank = vec![usize::MAX; p.pieces.len()];
+                for (r, &(_, k)) in grew.iter().enumerate() {
+                    rank[k] = r;
+                }
+                // Where the section ends with the first `m` that grew at
+                // their old sizes.
+                let end = |m: usize| {
+                    place_pieces(module, pieces, address, &p.places, |k| {
+                        if rank[k] < m {
+                            original.get(k).copied()
+                        } else {
+                            span(k)
+                        }
+                    })
+                    .map(|(_, end)| end)
+                };
+                let fits = |m: usize| end(m).is_ok_and(|e| e <= limit);
+                let m = if fits(0) {
+                    0
+                } else if !fits(grew.len()) {
+                    return Err(LowerError::Pinned { rva: limit });
+                } else {
+                    // (The fewest: the end mostly falls as more take their
+                    // old sizes; where it doesn't, the search lands on a
+                    // count that fits all the same.)
+                    let (mut lo, mut hi) = (0, grew.len());
+                    while lo < hi {
+                        let mid = lo + (hi - lo) / 2;
+                        if fits(mid) {
+                            hi = mid;
+                        } else {
+                            lo = mid + 1;
+                        }
+                    }
+                    lo
+                };
+                for &(_, k) in &grew[..m] {
+                    restored[k] = true;
+                }
+                end(m)?
+            }
+        };
+        address = align_up(end, p.section_alignment);
+    }
+    let restore = (0..restored.len()).filter(|&k| restored[k]).collect();
+    Ok(Fit { restore })
+}
+
+/// The name of the code section [`overflow`] adds.
+pub const OVERFLOW: [u8; 8] = *b".moved\0\0";
+
+/// Moves those of `pieces` (by the module's section order) that may go
+/// into a code section of their own after the image's last
+/// ([`OVERFLOW`], added the first time), so that what grew in a section
+/// whose end can't pass the next one's start (a later section holds a
+/// pinned piece) goes where nothing is pinned; which it moved, sorted.
+///
+/// None moves where a sorted table is more than one piece (its pieces'
+/// order must hold, [`unsorted_tables`](super::ImageFormat::unsorted_tables)),
+/// or where the headers have no room for another section's header before
+/// the first section. A piece doesn't move if it is pinned, data, in the
+/// overflow already, or the first or last of a COFF group (the POGO
+/// entry's groups are each a range from one to the other).
+pub fn overflow(module: &mut Module<'_>, pieces: &[usize]) -> Vec<usize> {
+    let FormatData::Pe(format) = &module.format else {
+        return Vec::new();
+    };
+    if pieces.is_empty() || format.unsorted_tables {
+        return Vec::new();
+    }
+    let image = &format.image;
+    let existing = image
+        .sections
+        .iter()
+        .position(|s| s.name == OVERFLOW)
+        .filter(|&i| i + 1 == image.sections.len());
+    let group = |k: usize| piece_format(module, k).map(|p| (p.output, p.group.as_deref()));
+    let mut movable: Vec<usize> = pieces
+        .iter()
+        .copied()
+        .filter(|&k| {
+            let Some(p) = piece_format(module, k) else {
+                return false;
+            };
+            let o = usize::from(p.output);
+            let code = image
+                .sections
+                .get(o)
+                .is_some_and(|s| s.characteristics & scn::CNT_CODE != 0)
+                && format
+                    .outputs
+                    .get(o)
+                    .is_some_and(|o| o.contents == OutputContents::Pieces);
+            let bound = p.group.is_some()
+                && (k.checked_sub(1).and_then(group) != group(k) || group(k + 1) != group(k));
+            !p.pinned && code && Some(o) != existing && !bound
+        })
+        .collect();
+    movable.sort_unstable();
+    movable.dedup();
+    let Some(source) = movable
+        .first()
+        .and_then(|&k| piece_format(module, k))
+        .map(|p| usize::from(p.output))
+    else {
+        return Vec::new();
+    };
+    let index = match existing {
+        Some(i) => i,
+        None => {
+            // (Room for one more header, where the first section starts.)
+            let end = image.headers_end() + 40;
+            let first = image.sections.first().map_or(0, |s| s.virtual_address);
+            let room = u64::from(align_up(
+                u32::try_from(end).unwrap_or(u32::MAX),
+                image.headers.file_alignment.max(1),
+            ))
+            .max(u64::from(image.headers.size_of_headers));
+            if room > u64::from(first) || image.sections.len() >= 96 {
+                return Vec::new();
+            }
+            let from = &image.sections[source];
+            let section = model::Section {
+                name: OVERFLOW,
+                virtual_size: 0,
+                virtual_address: 0,
+                size_of_raw_data: 0,
+                pointer_to_raw_data: 0,
+                pointer_to_relocations: 0,
+                pointer_to_linenumbers: 0,
+                number_of_relocations: 0,
+                number_of_linenumbers: 0,
+                characteristics: from.characteristics,
+                data: Cow::Borrowed(&[]),
+            };
+            let output = format.outputs[source];
+            let FormatData::Pe(format) = &mut module.format else {
+                return Vec::new();
+            };
+            format.image.sections.push(section);
+            format.outputs.push(output);
+            format.image.sections.len() - 1
+        }
+    };
+    let Ok(index) = u16::try_from(index) else {
+        return Vec::new();
+    };
+    for &k in &movable {
+        if let Some(SectionFormat::Pe(p)) = module.sections.get_mut(k).map(|s| &mut s.format) {
+            p.output = index;
+        }
+    }
+    movable
+}
+
+/// Places output section `pieces` from `address`, each `span(k)` long:
+/// a pinned piece at its RVA, each other after the last at its alignment
+/// (and on until none of its `places`, offsets and widths of fields a base
+/// relocation patches, crosses a page), past any pinned piece it would
+/// overlap (unless a sorted table is more
+/// than one piece, [`unsorted_tables`](super::ImageFormat::unsorted_tables): moving a piece past
+/// another would leave its entries out of order). Each piece's RVA (by the
+/// order of `pieces`) and the end of the last.
+///
+/// # Errors
+///
+/// [`LowerError::Pinned`]: a pinned piece is before `address`, overlaps
+/// the next pinned one, or a piece would have to go past it while a
+/// sorted table is more than one piece; [`LowerError::Layout`]: an RVA
+/// overflows.
+fn place_pieces(
+    module: &Module<'_>,
+    pieces: &[usize],
+    address: u32,
+    places: &[Vec<(u32, u32)>],
+    span: impl Fn(usize) -> Option<u32>,
+) -> Result<(Vec<u32>, u32), LowerError> {
+    // Pinned pieces keep their RVAs; each other piece goes after the last,
+    // at its alignment, or past a pinned piece it would overlap.
+    let mut pinned: Vec<(u32, u32)> = pieces
+        .iter()
+        .filter(|&&k| piece_format(module, k).is_some_and(|p| p.pinned))
+        .map(|&k| {
+            let rva = piece_format(module, k).map_or(0, |p| p.rva);
+            Some((rva, rva.checked_add(span(k)?)?))
+        })
+        .collect::<Option<_>>()
+        .ok_or(LowerError::Layout)?;
+    pinned.sort_unstable();
+    for pair in pinned.windows(2) {
+        if pair[1].0 < pair[0].1 {
+            return Err(LowerError::Pinned { rva: pair[1].0 });
+        }
+    }
+    let keep_order = matches!(&module.format, FormatData::Pe(f) if f.unsorted_tables);
+    let mut rvas = Vec::with_capacity(pieces.len());
+    let mut cursor = address;
+    let mut end = address;
+    // (The first pinned piece that ends past the cursor: the cursor only
+    // rises.)
+    let mut next_pinned = 0;
+    for &k in pieces {
+        let size = span(k).ok_or(LowerError::Layout)?;
+        let rva = match piece_format(module, k).filter(|p| p.pinned) {
+            Some(p) => {
+                if p.rva < address {
+                    return Err(LowerError::Pinned { rva: p.rva });
+                }
+                p.rva
+            }
+            None => {
+                let alignment = module.sections[k].alignment;
+                let mut rva = align_up(cursor, alignment);
+                // (Past each pinned piece it would overlap; and on until
+                // none of its fields a base relocation patches crosses a
+                // page.)
+                loop {
+                    if let Some(places) = places.get(k).filter(|p| !p.is_empty()) {
+                        rva = super::raise::uncrossed(0, rva, alignment, places);
+                    }
+                    while pinned.get(next_pinned).is_some_and(|q| q.1 <= rva) {
+                        next_pinned += 1;
+                    }
+                    let next = rva.checked_add(size).ok_or(LowerError::Layout)?;
+                    match pinned.get(next_pinned) {
+                        Some(q) if q.0 < next.max(rva + 1) => {
+                            if keep_order {
+                                return Err(LowerError::Pinned { rva: q.0 });
+                            }
+                            rva = align_up(q.1, alignment);
+                        }
+                        _ => break,
+                    }
+                }
+                rva
+            }
+        };
+        rvas.push(rva);
+        let after = rva.checked_add(size).ok_or(LowerError::Layout)?;
+        cursor = cursor.max(after);
+        end = end.max(after);
+    }
+    Ok((rvas, end))
 }
 
 /// What a FIXUP record says of a reference to `id`: a function, or a
@@ -713,6 +1116,35 @@ impl VisitCode for LowerCode<'_> {
         })?;
         code::lower(isa, code, self.section, self.map, self.choices)
     }
+}
+
+/// Piece `k`'s fields a base relocation patches (its absolute references'
+/// of 4 or 8 bytes): offsets and widths.
+fn piece_places(
+    module: &Module<'_>,
+    outs: &[Out],
+    map: &RelocationMap,
+    k: usize,
+) -> Vec<(u32, u32)> {
+    let mut places = Vec::new();
+    for r in &outs[k].relocations {
+        if let Some(m) = map.mapping(r.kind)
+            && super::raise::is_absolute(m)
+            && matches!(m.addend.width(), 4 | 8)
+        {
+            places.push((r.offset, m.addend.width()));
+        }
+    }
+    if let Contents::Data(data) = &module.sections[k].contents {
+        for r in &data.references {
+            if r.reference.relation == Relation::Address
+                && let DataField::Width(w @ (4 | 8)) = r.field
+            {
+                places.push((r.offset, u32::from(w)));
+            }
+        }
+    }
+    places
 }
 
 /// The sites of every absolute reference, with their base relocation
@@ -1019,6 +1451,7 @@ fn lay_out(
     by_output: &[Vec<usize>],
     outs: &[Out],
     rooms: &[u32],
+    places: &[Vec<(u32, u32)>],
     map: &RelocationMap,
     size_of_headers: u32,
     file_alignment: u32,
@@ -1034,58 +1467,28 @@ fn lay_out(
         let (extent, held) = match output.contents {
             OutputContents::Pieces => {
                 let span = |k: usize| outs[k].size.checked_add(rooms[k]);
-                // Pinned pieces keep their RVAs (and so does their
-                // section); each other piece goes after the last, at its
-                // alignment, or past a pinned piece it would overlap.
-                let pinned: Vec<(u32, u32)> = by_output[i]
+                let has_pinned = by_output[i]
                     .iter()
-                    .filter(|&&k| piece_format(module, k).is_some_and(|p| p.pinned))
-                    .map(|&k| {
-                        let rva = piece_format(module, k).map_or(0, |p| p.rva);
-                        Some((rva, rva.checked_add(span(k)?)?))
-                    })
-                    .collect::<Option<_>>()
-                    .ok_or(LowerError::Layout)?;
-                if !pinned.is_empty()
-                    && format.image.sections.get(i).map(|s| s.virtual_address) != Some(address)
-                {
-                    return Err(LowerError::Pinned { rva: pinned[0].0 });
-                }
-                for pair in pinned.windows(2) {
-                    if pair[1].0 < pair[0].1 {
-                        return Err(LowerError::Pinned { rva: pair[1].0 });
+                    .any(|&k| piece_format(module, k).is_some_and(|p| p.pinned));
+                // (Pinned pieces keep their section's place too: after a
+                // section that shrank, a gap.)
+                if has_pinned {
+                    match format.image.sections.get(i).map(|s| s.virtual_address) {
+                        Some(va) if va >= address => address = va,
+                        _ => {
+                            let first = by_output[i]
+                                .iter()
+                                .find_map(|&k| piece_format(module, k).filter(|p| p.pinned))
+                                .map_or(address, |p| p.rva);
+                            return Err(LowerError::Pinned { rva: first });
+                        }
                     }
                 }
-                let mut cursor = address;
-                let mut end = address;
+                let (rvas, end) = place_pieces(module, &by_output[i], address, places, span)?;
                 let mut held = 0;
-                for &k in &by_output[i] {
-                    let size = span(k).ok_or(LowerError::Layout)?;
-                    let rva = match piece_format(module, k).filter(|p| p.pinned) {
-                        Some(p) => {
-                            if p.rva < address {
-                                return Err(LowerError::Pinned { rva: p.rva });
-                            }
-                            p.rva
-                        }
-                        None => {
-                            let alignment = module.sections[k].alignment;
-                            let mut rva = align_up(cursor, alignment);
-                            // (Past each pinned piece it would overlap.)
-                            loop {
-                                let next = rva.checked_add(size).ok_or(LowerError::Layout)?;
-                                match pinned.iter().find(|q| q.0 < next.max(rva + 1) && rva < q.1) {
-                                    Some(q) => rva = align_up(q.1, alignment),
-                                    None => break,
-                                }
-                            }
-                            rva
-                        }
-                    };
+                for (&k, &rva) in by_output[i].iter().zip(&rvas) {
                     piece_rvas[k] = rva;
-                    let after = rva.checked_add(size).ok_or(LowerError::Layout)?;
-                    cursor = cursor.max(after);
-                    end = end.max(after);
+                    let after = rva + span(k).ok_or(LowerError::Layout)?;
                     if !outs[k].uninitialized {
                         held = held.max(after - address);
                     }
@@ -1109,6 +1512,19 @@ fn lay_out(
                 (size, size)
             }
         };
+        // (Before a section with a pinned piece, one that shrank keeps
+        // its old end in memory, so that the next starts where it did.)
+        let mut extent = extent;
+        if let Some(next) = by_output.get(i + 1)
+            && next
+                .iter()
+                .any(|&k| piece_format(module, k).is_some_and(|p| p.pinned))
+            && let Some(va) = format.image.sections.get(i + 1).map(|s| s.virtual_address)
+            && let Some(end) = address.checked_add(extent)
+            && align_up(end, section_alignment) < va
+        {
+            extent = va - address;
+        }
         let raw = align_up(held, file_alignment);
         placed[i] = Placed {
             rva: address,

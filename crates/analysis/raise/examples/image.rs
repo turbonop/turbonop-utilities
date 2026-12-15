@@ -259,10 +259,11 @@ fn pdb_checks(
         Err(report) => println!("  PDB, moved: NOT equivalent by compare-images:\n{report}"),
     }
     println!(
-        "  PDB, moved: {} publics, {} procedures, {} lines at their moved addresses; {} addresses symbolized alike; raised again from {} FIXUP records, lowered identical ({:.1} s)",
+        "  PDB, moved: {} publics, {} procedures, {} lines, {} frame records at their moved addresses; {} addresses symbolized alike; raised again from {} FIXUP records, lowered identical ({:.1} s)",
         moved.publics,
         moved.procedures,
         moved.lines,
+        moved.frames,
         moved.symbolized,
         moved.fixups,
         t.elapsed().as_secs_f64()

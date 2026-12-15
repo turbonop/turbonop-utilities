@@ -1828,6 +1828,7 @@ dependencies = [
  "turbonop-archive",
  "turbonop-codeview",
  "turbonop-coff",
+ "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-image",
  "turbonop-isa",
@@ -1835,9 +1836,11 @@ dependencies = [
  "turbonop-par",
  "turbonop-pdb",
  "turbonop-pe-image",
+ "turbonop-process",
  "turbonop-raise",
  "turbonop-symbolize",
  "turbonop-unwind",
+ "turbonop-x86",
 ]
 
 [[package]]

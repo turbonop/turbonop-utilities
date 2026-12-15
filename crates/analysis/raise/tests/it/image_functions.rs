@@ -1,5 +1,5 @@
-//! Images' functions of blocks (raising 8.6.3, 8.6.4): the x64 and ARM64
-//! images of
+//! Images' functions of blocks (raising 8.6.3, 8.6.4, 8.6.6): the x64,
+//! ARM64, and x86 images of
 //! tests/it/pe.rs raised to functions from their PDBs' procedures and
 //! `.pdata`, then lowered.
 //!
@@ -22,7 +22,7 @@ fn read(name: &str) -> Vec<u8> {
     std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-/// The x64 and ARM64 images, each with its PDB.
+/// The x64, ARM64, and x86 images, each with its PDB.
 const IMAGES: &[(&str, &str)] = &[
     ("fixup/fixup-x64.exe", "fixup/fixup-x64.pdb"),
     ("fixup/fixup-x64-ltcg.exe", "fixup/fixup-x64-ltcg.pdb"),
@@ -38,6 +38,20 @@ const IMAGES: &[(&str, &str)] = &[
     (
         "raise-image/fixup-arm64-tnl.exe",
         "raise-image/fixup-arm64-tnl.pdb",
+    ),
+    ("raise-image/image-x86.dll", "raise-image/image-x86.pdb"),
+    (
+        "raise-image/image-x86-tnl.dll",
+        "raise-image/image-x86-tnl.pdb",
+    ),
+    ("raise-image/fixup-x86.exe", "raise-image/fixup-x86.pdb"),
+    (
+        "raise-image/fixup-x86-tnl.exe",
+        "raise-image/fixup-x86-tnl.pdb",
+    ),
+    (
+        "raise-image/fixup-x86-od.exe",
+        "raise-image/fixup-x86-od.pdb",
     ),
 ];
 
@@ -75,7 +89,7 @@ fn image_functions_lower_to_themselves() {
             &original,
             &image_lowered,
             &pdb_data,
-            fixups,
+            Some(fixups),
             &lowered.procedures,
         )
         .unwrap_or_else(|e| panic!("{image}: {e}"));
@@ -126,11 +140,12 @@ fn image_functions_shuffle() {
                 &original,
                 &image_lowered,
                 &pdb_data,
-                fixups,
+                Some(fixups),
                 &lowered.procedures,
             )
             .unwrap_or_else(|e| panic!("{image}, seed {seed}: {e}"));
             assert_eq!(with.fixups.dropped, 0, "{image}, seed {seed}");
+            super::pe::laid_out_as_link_exe(&with.image, image);
             assert!(
                 with.rewritten.functions_rebuilt > 10,
                 "{image}, seed {seed}"

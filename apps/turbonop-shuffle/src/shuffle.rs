@@ -45,6 +45,13 @@ pub struct Move {
     pub pieces: Vec<(u32, u32, u32)>,
     /// Each instruction's old offset.
     pub instructions: Vec<u32>,
+    /// The function, by index in its module's functions.
+    pub function: usize,
+    /// Its offset in its section (an image's piece).
+    pub start: u32,
+    /// An image's function: its old RVA and its new one (the moves file
+    /// says them, so that `check` finds functions without a PDB).
+    pub rvas: Option<(u32, u32)>,
 }
 
 /// Each function's order for `seed`: its blocks shuffled by its own seed
@@ -286,6 +293,9 @@ pub fn moves(
             continue;
         };
         out.push(Move {
+            function: f,
+            start: u32::try_from(start).unwrap_or(u32::MAX),
+            rvas: None,
             module,
             procedure,
             occurrence,
@@ -355,7 +365,7 @@ impl Move {
             .collect();
         let instructions: Vec<String> =
             self.instructions.iter().map(|o| format!("{o:x}")).collect();
-        format!(
+        let mut line = format!(
             "{original}\t{shuffled}\t{}\t{}\t{}\t{:x}\t{:x}\t{}\t{}",
             self.procedure,
             self.occurrence,
@@ -364,6 +374,10 @@ impl Move {
             self.new_len,
             pieces.join(","),
             instructions.join(",")
-        )
+        );
+        if let Some((old, new)) = self.rvas {
+            line.push_str(&format!("\t{old:x}\t{new:x}"));
+        }
+        line
     }
 }

@@ -724,7 +724,7 @@ fn unpadded(b: &[u8], isa: Isa) -> usize {
             }
             end
         }
-        Isa::Data => b.len(),
+        Isa::Data | Isa::X86 => b.len(),
     }
 }
 

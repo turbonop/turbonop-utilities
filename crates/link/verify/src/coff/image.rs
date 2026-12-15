@@ -267,6 +267,7 @@ fn isa(p: &Linked<'_>, c: &Contribution) -> Isa {
     }
     match p.machine {
         turbonop_coff::Machine::AMD64 => Isa::X64,
+        turbonop_coff::Machine::I386 => Isa::X86,
         turbonop_coff::Machine::ARM64 => Isa::Arm64,
         _ => Isa::Data,
     }

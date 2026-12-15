@@ -39,21 +39,27 @@ mod functions;
 mod infer;
 mod lower;
 mod pdb;
+mod pin;
 mod raise;
 mod thunks;
 mod value;
 
 pub use debug::{Contribution, Debug, DebugSymbol, DebugSymbolKind};
-pub use functions::{ImageFunctions, LoweredFunctions, ModuleDebug, read_modules};
+pub use functions::{
+    ImageFunctions, ImageKeep, LoweredFunctions, ModuleDebug, PinnedLowering, read_modules,
+};
 pub use infer::{
     Confidence, Inference, Inferred, Score, ScoreLine, Source, Tier, infer, inferred_references,
     raise_inferred, score,
 };
-pub use lower::{LabelPlace, Lowered, Relocation, SortedPiece, lower, lower_pieces};
+pub use lower::{
+    Fit, LabelPlace, Lowered, OVERFLOW, Relocation, SortedPiece, fit, lower, lower_pieces, overflow,
+};
 pub use pdb::{
     FixupCounts, FixupError, PdbError, WithPdb, address_map, fixups, identify, with_pdb,
     with_pdb_functions,
 };
+pub use pin::{MoveError, PinReason, Pinning, Trust, pin, raise_for_moving};
 pub use raise::{raise, references};
 
 use alloc::borrow::Cow;
@@ -91,6 +97,15 @@ pub struct ImageFormat<'data> {
     /// thread-local is from the template's start, wherever its groups
     /// were merged, as link.exe has it.
     pub tls: Option<(Reference, Reference)>,
+    /// Whether a table lowering sorts (the exception directory, a guard
+    /// table) is more than one piece (a PDB's contributions cut it), so
+    /// that only each piece's entries are sorted: lowering then keeps the
+    /// pieces in their order, placing none past a pinned one.
+    pub unsorted_tables: bool,
+    /// Whether the image may move anywhere (`DYNAMIC_BASE`) and no field a
+    /// base relocation patches crosses a page in it: link.exe moves a
+    /// piece on until none of its does, and lowering places pieces so.
+    pub pages_uncrossed: bool,
     /// ARM64: whether the image had room for range-extension thunks after
     /// its pieces of code that branch out of themselves (link.exe's, under
     /// `/DEBUG`, once the code is 32 KB); `None` if it had no such piece,
@@ -162,7 +177,7 @@ pub struct PieceFormat<'data> {
     pub kinds: Vec<KindChoice>,
     /// Whether lowering keeps it at its RVA ([`rva`](Self::rva)), whatever
     /// moves around it: tiers B and C pin what something they couldn't
-    /// account for may point into.
+    /// account for may point into ([`pin`]). Its size can't change.
     pub pinned: bool,
 }
 
@@ -189,6 +204,9 @@ pub enum SortedTable {
     GuardLongJumpTargets,
     /// The guard EH continuation table.
     GuardEhContinuations,
+    /// x86's SafeSEH table: the RVAs of the image's exception handlers
+    /// (the load config's `SEHandlerTable`).
+    SafeSehHandlers,
 }
 
 /// What of a symbol of an image the module doesn't interpret: where in

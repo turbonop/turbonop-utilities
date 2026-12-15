@@ -301,8 +301,8 @@ Each is refused with a clear reason, never raised wrong:
   table, and DVRT ARM64X fixups. They come after x64 and ARM64. We have
   no hybrid test images yet, and turbonop-link can't make them.
 - **`/clr` and IL-only images**: raised as pinned bytes at most.
-- **x86**, until x86's EH tables are values and SafeSEH and FPO
-  regeneration exist. It comes after x64 and ARM64, before hybrids.
+- **x86 in tiers B and C**: tier A raises x86 (*As built, 8.6.6*);
+  inference doesn't read x86's operands and tables yet.
 - **XFG**: the hash before each function moves with it, as part of the
   function's piece. That needs the piece to start at the hash, which
   the PDB's contribution does; it is checked, not assumed.
@@ -366,8 +366,8 @@ real bottlenecks named.
 | 8.6.2 | Layer 2, tier A, x64: pieces from contributions, symbols from the PDB, references from FIXUP and the tables, the cross-check; lowering with layout, assembly, and derived tables; the identity check | 2–3 days | reproducing link.exe's padding, fill, and table order exactly — **done**, see *As built, 8.6.2* below |
 | 8.6.3 | The PDB rewritten for the new layout, with a new FIXUP stream; the spread check; `compare-images` | 2 days | publics' address map; section contributions under ICF — **done**, see *As built, 8.6.3* below |
 | 8.6.4 | Layer 3 on images, and `turbonop-shuffle` on images within functions: the two-roads check, shuffled programs running; then ARM64, with range thunks | 2 days | 8.5; ARM64 thunk placement — **done**, see *As built, 8.6.4* below (x64, then ARM64) |
-| 8.6.5 | Tiers B and C: inference without FIXUP, pinned data, scored against tier A; the identity check over System32 | 2–3 days | `ADRP` pairs across blocks; RVAs in data no table defines — **done** (raising, scoring, the identity check; moving is next), see *As built, 8.6.5* below |
-| 8.6.6 | x86: SafeSEH, FPO and frame data, x86 EH tables as values | 2 days | x86 EH tables |
+| 8.6.5 | Tiers B and C: inference without FIXUP, pinned data, scored against tier A; the identity check over this PC's system directory | 2–3 days | `ADRP` pairs across blocks; RVAs in data no table defines — **done**, see *As built, 8.6.5* below (moving: *Moving in tiers B and C*) |
+| 8.6.6 | x86: SafeSEH, FPO and frame data, x86 EH tables as values | 2 days | x86 EH tables — **done** (tier A), see *As built, 8.6.6* below |
 | 8.6.7 | ARM64EC and ARM64X | 3 days | hybrid test images; DVRT ARM64X fixups as values |
 
 Shuffling across functions (8.5b) applies to images as soon as it works
@@ -1076,9 +1076,319 @@ ms. Inference decodes every code piece on every core
 (`turbonop_par::map_balanced`), and the identity check runs one image per
 core.
 
-**Not done in 8.6.5** (TODO.md): moving with tiers B and C — lowering
-keeps pinned pieces at their RVAs (`PieceFormat::pinned`), and
-`turbonop-shuffle` on images without a FIXUP stream is the next PR.
+### Moving in tiers B and C
+
+`turbonop-shuffle` shuffles images without a FIXUP stream: in tier B
+(the image and its PDB; the PDB is rewritten, with no FIXUP stream) and
+in tier C (the image alone). `--tier A|B|C` chooses; by default the
+best the PDB allows. `pe::raise_for_moving`
+(crates/analysis/raise/src/pe/pin.rs) raises the inference, pins what
+can't move (`pe::pin`), and raises to functions (layer 3);
+`ImageFunctions::lower_pinned` lowers the shuffled functions around the
+pinned pieces. Seed 0 (`--identity`) gives the image's bytes in every
+tier.
+
+**The pinning rule.** A piece is pinned (it keeps its RVA and its size;
+`PieceFormat::pinned`) when:
+
+- it is data, or code that didn't raise as code (`Data`): every data
+  piece of tiers B and C, as a table no format defines may hold an RVA
+  into it;
+- the image has no base relocations (`NotRelocatable`): no code moves;
+- a reference the inference doesn't vouch for may name it
+  (`Uncertain`): by default (`Trust::Certain`) every reference that is
+  one of two (both pieces pinned) or likely (switch tables, RTTI, TLS
+  offsets, `ADRP` pairs across blocks), and an ARM64 `ADRP` pins every
+  piece its 4 KB page overlaps. `--trust-likely` moves code that they
+  name as if they were certain. The site of such a reference may move:
+  what it names keeps its place, so its field is written as it was;
+- a 32-bit word in data that no reference's field covers lands in it,
+  read as an RVA (`Value`), at every byte: FH4's compressed tables hold
+  RVAs unaligned (a shuffled `/Od` FH4 program crashed when only aligned
+  words were read);
+- code kept as data names it with a PC-relative operand that no
+  reference accounts for (`Operand`);
+- x64: an instruction's 32-bit immediate or displacement (not
+  RIP-relative) lands in it, read as an RVA (`Immediate`): code can add
+  the image's base to it;
+- it holds an indirect jump through a register that the instruction
+  just before didn't load whole from memory (`IndirectJump`): its
+  targets may come from a table of distances (LLVM's jump tables, MSVC's
+  on ARM64) that names no address. A jump through a pointer just loaded
+  (an import, a tail call through a table of pointers) names its targets
+  by their addresses, which base relocations cover;
+- code runs on from it into the next piece, or into it from the one
+  before (`FallThrough`): both keep their places. Its last instruction
+  but padding `nop`s decides (LLVM pads between functions with them;
+  read as running on, they pinned 22,719 of hexcavator.exe's pieces).
+
+A piece that layer 3 can't raise to functions (in tier C, a function
+starting inside an instruction where decoding and `.pdata` disagree) is
+kept as data, and so pinned, and the image raised again (at most 32
+times). A pinned piece's functions keep their block order; layer 3
+refuses a change that would grow a table in a pinned piece of data
+(`KeepReason::Pinned`: an FH4 IP-to-state map, a grown `.xdata`
+record), keeping that function in order. "Likely" and "one of n" are
+pinned rather than moved, as moving on a guess could break the program
+with nothing to show it.
+
+**Lowering around pinned pieces.** A pinned piece is placed at its RVA;
+every other piece goes after the last at its alignment, past any pinned
+piece it would overlap (it leaves its order). A section with a pinned
+piece starts where it did: after one that shrank, the one before keeps
+its old end in memory. Where a sorted table is more than one piece (a
+PDB's contributions cut `.pdata` or a guard table, as turbonop-link
+records them), no piece goes past a pinned one: its entries are sorted
+piece by piece, and the order across pieces must hold. Tier B drops the
+PDB's contributions inside the exception directory, so `.pdata` is one
+piece, sorted whole, as link.exe's PDBs have it (before, tier B's
+shuffles of turbonop-link's images had `.pdata` out of order; `check`
+now finds that).
+
+In tiers B and C every data section is pinned, so a code section can't
+end past the next section's start. `pe::fit` lays the pieces out as
+lowering will and finds the fewest pieces that grew (those that grew
+most first, by a binary search) that must not stay. They go to a code
+section of their own, `.moved`, after the image's last
+(`pe::overflow`): its header fits in the headers' room before the first
+section, and nothing after it is pinned. A piece stays if it is the
+first or last of a COFF group (the POGO entry gives each group as a
+range), and, ARM64, if code there can't reach what it names (a `TBZ`'s
+32 KB, a `B.cond`'s 1 MB): the lowering that fails names the piece,
+which goes back, at most 8 times before none go. What still doesn't fit
+takes its old size back, its functions in order (`Room`). In tier B
+the PDB is rewritten with the new section: its section headers, a
+section map entry like the code section's (before the absolute one),
+and contributions and symbols that name it. (Its `* Linker *` module
+gets no `S_SECTION` record for it.)
+
+**`check` without a PDB.** Each line of the moves file now ends with
+the function's old and new RVA, so `turbonop-shuffle check` unwinds
+from every instruction of a tier C shuffle with no PDB (lines and
+inline frames are compared only where both images have a PDB). It also
+checks that the shuffled image's `.pdata` is in order.
+
+**`turbonop-shuffle survey <dir>...`** shuffles every image under the
+directories in tier C in memory, one image per core, checks each as
+`check` does, and prints totals: images
+shuffled, functions moved, pieces pinned by reason, differences, and
+failures by cause (paths only with `--list`). Nothing is written or run.
+Lowering takes some hundreds of times an image's size in memory (all
+the largest at once took 55 GB), and some images far more than their
+size suggests, so the images in flight total at most `--budget-mb`
+(64 MB; one larger alone), the largest that fits taken first and the
+smallest filling in; while less memory than `--reserve-mb` (6 GB) is
+available, no image starts but the first; and images over `--max-mb`
+(16 MB) are counted and skipped. Lowering faults pages in fast (some
+200,000 a second), and a process's faults are served one at a time: one
+survey process kept 3 to 4 of 8 cores busy however many threads it ran.
+`--part K/N` surveys every Nth image by size, so N processes share the
+work.
+
+**tools/shuffle/tiers.py** builds run.py's MSVC programs (eh.cpp FH4
+and FH3, seh.c; `/O2 /Zi` and `/Od /Z7`) by link.exe and turbonop-link
+with the FIXUP stream and by link.exe without, or takes `--images`; it
+shuffles each in every tier its PDB allows, checks seed 0 gives the
+same bytes, runs `check`, runs the programs it built and compares their
+output, and compares each tier B or C shuffle with tier A's of the same
+image and seed.
+
+### Measurements, moving in tiers B and C
+
+**The fixtures** (seed 1; seed 0 gives every image's bytes in every
+tier; `check` finds no difference in any):
+
+| Image | Tier A | Tier B | Tier C |
+|---|---|---|---|
+| fixup-tnl.exe | 33 of 104 | 29 of 104 | 24 of 46 |
+| image.dll, image-tnl.dll | 33 of 75 | 26 of 75 | 19 of 42 |
+| fixup-arm64-tnl.exe | 41 of 117 | 16 of 117 | 14 of 55 |
+| image-arm64.dll, image-arm64-tnl.dll | 34 of 89 | 2 of 89 | 3 of 51 |
+| thunk-arm64.exe, thunk-arm64-tnl.exe | 2 of 4 | 0 of 4 | 0 of 4 |
+
+(Tier C counts fewer functions: its pieces are `.pdata`'s, and a
+function no `.pdata` entry starts is part of the one before.)
+
+**tools/shuffle's programs** (`tiers.py`, seeds 1 and 2: eh.cpp with FH4
+and FH3, seh.c, `/O2` and `/Od`, x64 and ARM64; linked by link.exe and
+turbonop-link with the FIXUP stream, and by link.exe without):
+
+| | Shuffles | Functions moved | Instructions checked | Differences |
+|---|---|---|---|---|
+| x64, tier A | 24 | 9,892 of 15,944 (62.0%) | 558,520 | 0 |
+| x64, tier B | 36 | 9,261 of 23,778 (38.9%) | 368,043 | 0 |
+| x64, tier C | 36 | 5,631 of 17,934 (31.4%) | 239,274 | 0 |
+| ARM64, tier A | 24 | 10,370 of 15,996 (64.8%) | 509,800 | 0 |
+| ARM64, tier B | 36 | 3,282 of 23,994 (13.7%) | 147,795 | 0 |
+| ARM64, tier C | 36 | 1,815 of 18,366 (9.9%) | 89,256 | 0 |
+
+Every x64 shuffle (96, all tiers) printed what its original prints;
+ARM64's are checked statically only (this machine runs x64). Seed 0 gave
+every image's bytes (96 of 96, both architectures). Tiers B and C shuffle
+the builds without the FIXUP stream too: 18 images per machine and
+seed, tier A 12.
+
+**Against tier A** (the same image and seed): every function tier B
+moved, tier A moved, and the same way (6,174 of 6,174 on x64, 2,164 of
+2,164 on ARM64). Tier C moved 3,744 functions tier A moved too on x64
+(774 the same way) and 1,154 on ARM64 (512); it alone moved 10 and 56. The orders differ, not the code: of 135 functions moved by
+both one way and another in one program, 133 have the same blocks and
+length. A function's seed is a hash of its contents, and tier C's
+references name pieces rather than the PDB's symbols, so (likely) the
+hash, and so the order, differs.
+
+**hexcavator.exe** (release, 19.5 MB, linked by link.exe with and
+without `/DEBUGTYPE:CV,FIXUP`; seed 1):
+
+| Tier | Functions moved | Instructions checked | Unwinding differences | Commands printed the same |
+|---|---|---|---|---|
+| A | 18,616 of 32,473 (57.3%) | 2,031,260 | 0 | 12 of 12 |
+| B | 5,371 of 32,471 (16.5%) | 452,197 | 0 | 12 of 12 (both builds) |
+| C | 9,841 of 31,271 (31.5%) | 440,331 | 0 | 12 of 12 |
+
+Seed 0 gave the image's bytes in all three tiers. Tier B moves fewer
+than tier C here: a function moves in tier B only where the PDB's
+references and the image agree, and 6,792 functions were kept in order
+because their piece is pinned (4,866 by a word in data that no
+reference accounts for) or a table of theirs would grow pinned data
+(1,922). Line and inline frames compared in tiers A and B differ at 398
+and 158 instructions, all in the functions shown that share their code
+with another by identical code folding (likely `check` choosing one of
+the procedures at the address differently in the two PDBs). Tier B
+lowered in 199 s on an otherwise idle machine (layer 3 runs on one
+core).
+
+**This PC's system directory** (`survey --seed 1 --max-mb 2`, tier C,
+read only, in 8 processes of one thread, `--part K/8`): 20,680 files,
+9,387 of them images (2,162 MB), in 1,398 s (1.5 MB/s of images read,
+0.28 MB/s shuffled). 724 images over 2 MB were skipped.
+
+| | Images |
+|---|---|
+| shuffled and checked | 1,297 (392 MB) |
+| ... with a function moved | 719 |
+| ... nothing to move (the same bytes) | 580 |
+| ... with a difference in `check` | 0 |
+| refused: a dynamic value relocation table | 4,720 |
+| refused: x86 (8.6.6) | 3,220 |
+| refused: /clr or IL-only | 121 |
+| refused: `.pdata` entry naming no function | 15 |
+| refused: XFG | 14 |
+
+Of the shuffled images' 829,207 functions, 222,906 moved (26.9%), and
+`check` unwound all 11,565,672 of their instructions as the originals
+did. Of 900,623 pieces of code, 319,287 were pinned: by a data word no
+reference accounts for 251,289, by not raising as code 43,565, by a
+reference that isn't certain 13,716, by an immediate or displacement
+5,055, by an unknown indirect jump 2,909, by falling through 2,173, by
+code kept as data 470, and in images without base relocations 110. So
+the `Value` rule pins most: narrowing it (TODO) is where tier C gains
+most.
+
+## As built, 8.6.6
+
+Tier A raises and lowers x86 (32-bit, machine `0x14c`) images linked
+with `/DEBUGTYPE:CV,FIXUP`, through the x64 path; what is x86's own:
+
+- **References:** `DIR32` (`HIGHLOW`, given a base relocation),
+  `DIR32NB` and `REL32` from FIXUP, as an object's relocations of those
+  types. x86 code is padded with `int3`, as x64's.
+- **Functions:** x86 has no `.pdata`, so functions start at the PDB's
+  procedures, its publics marked as functions, and a FIXUP record's
+  target marked as a function's (`0x8000`: an object's function symbol
+  named it). The last is how a catch block (`__catch$...`, which no
+  procedure or public names) starts a function of its own, as it does
+  raised from its object.
+- **The SafeSEH table** (the load config's `SEHandlerTable`, 4-byte
+  RVAs): a table lowering sorts, as the guard tables are.
+- **x86's EH and SEH tables** (FuncInfo, its try and unwind maps,
+  `_except_handler4`'s scope tables with their `/GS` cookie offsets):
+  values. Their code addresses are `DIR32` references, so they name
+  labels and move with the code. The state numbers are stored by the
+  code itself (no IP-to-state map), so nothing is regenerated.
+- **FPO and frame data:** the PDB's FPO stream (16-byte `FPO_DATA`) and
+  the DBI's new FPO stream (32-byte `FRAMEDATA`; link.exe writes no
+  `DEBUG_S_FRAMEDATA` in the modules) are read as a module of their own:
+  frame data in a subsection for each procedure, an FPO record in one of
+  its own whose base is its start (as an object relocates each). Layer 3
+  finds a function's frame records there as it finds an object's (and an
+  object's `.debug$F`), and keeps each record's prolog in one block run.
+  The PDB's rewrite moves a record in a function whose code moved in
+  pieces by rebuilding it (`turbonop_codeview::rebuild::rebuild_frames`):
+  the old code is cut into runs by the record found there (records nest
+  and overlap: one from the function's start, one after each push of its
+  prolog, one for an `__except` block's code; the one found is the last
+  to start that still holds the address), and each run's new ranges
+  become parts of its record, so each new address finds the record its
+  old address found. The part at a record's start keeps its prolog and
+  function-start flag; the others have neither.
+- **Placing pieces as link.exe does:** link.exe never lets a field a base
+  relocation patches cross a page (it moves a piece on until none does),
+  in an image that may move anywhere. x86's code is full of such fields,
+  so a gap before a piece that this explains is no gap piece: lowering
+  places every piece so (the image flag `pages_uncrossed`, set where the
+  original has no field across a page). PE32's `BaseOfData` follows the
+  first section that isn't code.
+- **Jump tables:** an indirect jump's table is data in the same object
+  (the same PDB module) that refers into the function. An image's raise
+  sees other objects' references too (an x87 helper's labels, named from
+  another object's table); counting them would move a function its
+  object's raise keeps whole.
+
+`compare-images` (turbonop-verify) decodes x86 code by its instructions
+too; a switch table in code (a `[disp32 + reg*4]` operand naming a place
+later in the function) is compared as data.
+
+`turbonop-shuffle check` on x86 compares, at each moved instruction, the
+frame record found (its sizes, saved registers, program and flags; not
+its start or size), the offset into its prolog, how the frame unwinds,
+and the caller's registers unwound with memory hashed, plus the line and
+inline frames, as for x64.
+It also checks every absolute address in data (the k-th `HIGHLOW` site
+outside code in each image): one naming a moved function names the place
+its code moved to. Without a PDB, x86 instructions are compared by
+mnemonic.
+
+**Fixtures** (testdata/raise-image, `tools/raise-image/build-x86.cmd`,
+the `raise-image-x86` step of tools/fixtures.py): image-x86.dll
+(image.cpp, `/O2 /guard:cf /SAFESEH`) and fixup-x86.exe (fixup.cpp:
+C++ EH, SEH, a delay load, TLS, `/SAFESEH /guard:cf`), each linked by
+link.exe and by turbonop-link (`-tnl`), and fixup-x86-od.exe (`/Od`:
+frames with EBP, `_except_handler4`'s scope tables).
+
+**Results:**
+
+- Identity: all five lower to their own bytes, raised as modules and as
+  functions of blocks, and their PDBs rewrite to themselves.
+- The spread check (1, 16 and 4,096 bytes before each code piece): every
+  image equivalent by `compare-images`, its frame records at their moved
+  addresses, raised again from the new PDB to the same bytes; the moved
+  programs print what the originals print.
+- Shuffled (seeds 1–3, 15 shuffles): 32–48 functions moved per image,
+  24,011 instructions checked, 0 differences; 238 addresses in data
+  checked. The shuffled programs and DLLs (loaded by a host program of
+  our own) print what the originals print under WOW64 (but for
+  fixup.cpp's tick count).
+- Two roads, one image (tools/shuffle/roads.py `--arch x86`: eh.cpp
+  with FH4 and FH3 and seh.c, `/O2` and `/Od`, with the static CRT; seeds
+  0–3): all 24 byte-identical, from link.exe's and turbonop-link's links
+  alike. 36 road 2 images checked (each about 26,000 instructions of
+  450–490 moved functions), 0 differences; each printed what its
+  original prints; seed 0 gave the originals' bytes. The x64 and ARM64
+  roads (48) stay byte-identical with the rules above.
+
+Getting the two roads to one image took, besides the frame records: the
+`.debug$F` prologs glued (an assembler function's FPO record), the
+labels an FPO record's start makes in the image as in the object, the
+page rule, catch blocks as functions, jump tables of the same object
+only, and `BaseOfData`.
+
+**Not done:** an object's `DEBUG_S_FRAMEDATA` and `.debug$F` records
+aren't rebuilt when its functions move (road 1's PDB has them as they
+were: its image is right, its frame records describe the old code); the
+two roads haven't been tried with delay loads on x86 (turbonop-link's
+x86 delay-load thunks are laid out unlike link.exe's); x86 in tiers B
+and C.
 
 ## Decisions
 

@@ -276,6 +276,8 @@ pub(super) fn unwind(
 const SIGNATURE: u32 = 4;
 const SYMBOLS: u32 = 0xF1;
 const LINES: u32 = 0xF2;
+/// x86's frame data subsection.
+const FRAMEDATA: u32 = 0xF5;
 
 /// Procedure records: `S_LPROC32`, `S_GPROC32`, `S_LPROC32_ID`,
 /// `S_GPROC32_ID`, `S_LPROC32_DPC`, `S_LPROC32_DPC_ID`.
@@ -294,7 +296,8 @@ const PROCEDURE_ADDRESS: usize = 32;
 
 /// Each function's `.debug$S` records: the procedure records whose
 /// address refers to its entry, each through the `S_END` closing it, and
-/// the line tables whose address does.
+/// the line tables and x86 frame data whose address does; and x86's FPO
+/// records (`.debug$F`) whose start is in its code.
 pub(super) fn debug(
     module: &Module<'_>,
     positions: &Positions,
@@ -310,6 +313,10 @@ pub(super) fn debug(
         let (SectionKind::Debug, Contents::Data(d)) = (s.kind, &s.contents) else {
             continue;
         };
+        if &s.name[..] == b".debug$F" {
+            fpo(i, d, positions, &by_entry, functions);
+            continue;
+        }
         if &s.name[..] != b".debug$S" || word(&d.bytes, 0) != Some(SIGNATURE) {
             continue;
         }
@@ -318,6 +325,10 @@ pub(super) fn debug(
             let r = reference_at(d, u32::try_from(offset).ok()?)?;
             let (s, o) = positions.of(&r.reference)?;
             by_entry.get(&(s.0, o)).copied()
+        };
+        let function_holding = |offset: usize| -> Option<(usize, u32)> {
+            let r = reference_at(d, u32::try_from(offset).ok()?)?;
+            holding(positions.of(&r.reference)?, &by_entry)
         };
         let bytes = &d.bytes;
         let mut at = 4usize;
@@ -345,6 +356,15 @@ pub(super) fn debug(
             {
                 functions[f].debug.lines.push(range(at, end));
             }
+            // (Frame data with a base: the base, then 32 bytes a record.
+            // The base is in a function's code: an object relocates an
+            // FPO record's start to where it is.)
+            if kind == FRAMEDATA
+                && size % 32 == 4
+                && let Some((f, offset)) = function_holding(start)
+            {
+                functions[f].debug.frames.push((range(start, end), offset));
+            }
             if kind == SYMBOLS {
                 let mut r = start;
                 while let Some(record) = record(bytes, r, end) {
@@ -363,6 +383,51 @@ pub(super) fn debug(
         }
     }
 }
+
+/// x86: the FPO records (16 bytes each, their start relocated) of
+/// `.debug$F` section `section`, by the function whose code their start
+/// is in (the one whose entry is last at or before it, in its section).
+fn fpo(
+    section: usize,
+    d: &Data<AnyField>,
+    positions: &Positions,
+    by_entry: &BTreeMap<(u32, u32), usize>,
+    functions: &mut [Function],
+) {
+    let section = SectionId(u32::try_from(section).unwrap_or(u32::MAX));
+    let Ok(len) = u32::try_from(d.bytes.len()) else {
+        return;
+    };
+    for at in (0..len / FPO_SIZE).map(|k| k * FPO_SIZE) {
+        if let Some((f, offset)) = reference_at(d, at)
+            .and_then(|r| positions.of(&r.reference))
+            .and_then(|p| holding(p, by_entry))
+        {
+            functions[f].debug.fpo.push((
+                DataRange {
+                    section,
+                    start: at,
+                    end: at + FPO_SIZE,
+                },
+                offset,
+            ));
+        }
+    }
+}
+
+/// The function whose code `(section, offset)` is in (the one whose entry
+/// is last at or before it, in its section), and the offset from its
+/// entry.
+fn holding(
+    (section, offset): (SectionId, u32),
+    by_entry: &BTreeMap<(u32, u32), usize>,
+) -> Option<(usize, u32)> {
+    let (&(s, entry), &f) = by_entry.range(..=(section.0, offset)).next_back()?;
+    (s == section.0).then_some((f, offset - entry))
+}
+
+/// The size of an FPO record (`FPO_DATA`).
+const FPO_SIZE: u32 = 16;
 
 /// The record at `r` (before `end`): its kind, and where the next starts.
 fn record(bytes: &[u8], r: usize, end: usize) -> Option<(u16, usize)> {

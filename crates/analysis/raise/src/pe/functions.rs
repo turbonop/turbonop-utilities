@@ -71,7 +71,93 @@ pub fn read_modules(pdb: &turbonop_pdb::Pdb<'_>) -> Result<Vec<ModuleDebug>, tur
             c13,
         })
     });
-    Ok(read.into_iter().flatten().collect())
+    let mut out: Vec<ModuleDebug> = read.into_iter().flatten().collect();
+    if let Some(frames) = frames(pdb, &dbi, &out)? {
+        out.push(frames);
+    }
+    Ok(out)
+}
+
+/// x86: the PDB's frame records (the DBI's frame data and FPO streams: a
+/// linker moves its objects' `DEBUG_S_FRAMEDATA` and `.debug$F` there) as
+/// `DEBUG_S_FRAMEDATA` subsections of a module of their own. Frame data
+/// is a subsection for each procedure with records, its base the
+/// procedure's start, as an object's is; an FPO record (in frame data's
+/// form: its start, size, and prolog) is a subsection of its own, its
+/// base its start, as an object relocates each one's start. So layer 3
+/// finds each function's frame records as it finds an object's (and the
+/// same labels in its code), and keeps each one's prolog whole. (Lowering
+/// drops the module: the PDB's rewrite moves the records themselves.)
+/// `None` if the PDB has none.
+fn frames(
+    pdb: &turbonop_pdb::Pdb<'_>,
+    dbi: &turbonop_pdb::dbi::DbiStream<'_>,
+    modules: &[ModuleDebug],
+) -> Result<Option<ModuleDebug>, turbonop_core::Error> {
+    use turbonop_pdb::dbi::dbg_stream;
+    let stream = |which: usize| -> Result<Vec<u8>, turbonop_core::Error> {
+        match dbi.debug_stream(which) {
+            Some(s) => Ok(pdb.msf().stream(s)?.into_owned()),
+            None => Ok(Vec::new()),
+        }
+    };
+    let records: Vec<[u8; 32]> = stream(dbg_stream::NEW_FPO)?.as_chunks::<32>().0.to_vec();
+    let fpo = stream(dbg_stream::FPO)?;
+    if records.is_empty() && fpo.len() < 16 {
+        return Ok(None);
+    }
+    let mut c13 = Vec::new();
+    for f in fpo.as_chunks::<16>().0 {
+        // (Its base, then the record: start 0, its size, its prolog.)
+        let mut data = [0u8; 36];
+        data[..4].copy_from_slice(&f[..4]);
+        data[8..12].copy_from_slice(&f[4..8]);
+        data[4 + 24] = f[14];
+        turbonop_codeview::c13::push_subsection(&mut c13, 0xF5, &data);
+    }
+    // The procedures: (start RVA, length), sorted.
+    let sections = pdb.sections()?;
+    let mut procedures: Vec<(u32, u32)> = Vec::new();
+    for m in modules {
+        for r in SymbolIter::new(&m.symbols, 0) {
+            if is_procedure(r.kind)
+                && let (Some(len), Some(offset), Some(section)) =
+                    (word(r.data, 12), word(r.data, 28), half(r.data, 32))
+                && let Some(s) = usize::from(section)
+                    .checked_sub(1)
+                    .and_then(|k| sections.get(k))
+            {
+                procedures.push((s.0.wrapping_add(offset), len));
+            }
+        }
+    }
+    procedures.sort_unstable();
+    // Each record by the procedure holding it (else by its own start).
+    let mut by_base: BTreeMap<u32, Vec<[u8; 32]>> = BTreeMap::new();
+    for mut r in records {
+        let start = word(&r, 0).unwrap_or(0);
+        let k = procedures.partition_point(|p| p.0 <= start);
+        let base = k
+            .checked_sub(1)
+            .map(|k| procedures[k])
+            .filter(|&(s, len)| start - s < len.max(1))
+            .map_or(start, |p| p.0);
+        r[..4].copy_from_slice(&(start - base).to_le_bytes());
+        by_base.entry(base).or_default().push(r);
+    }
+    for (base, list) in by_base {
+        let mut data = Vec::with_capacity(4 + 32 * list.len());
+        data.extend_from_slice(&base.to_le_bytes());
+        for r in list {
+            data.extend_from_slice(&r);
+        }
+        turbonop_codeview::c13::push_subsection(&mut c13, 0xF5, &data);
+    }
+    Ok(Some(ModuleDebug {
+        module: u16::MAX,
+        symbols: Vec::new(),
+        c13,
+    }))
 }
 
 /// An image's module raised to functions of blocks, with its PDB's
@@ -101,6 +187,48 @@ pub struct LoweredFunctions<'data> {
     /// joined from the functions it covers), sorted by RVA.
     pub procedures: Vec<(u32, CodeMap)>,
 }
+
+/// An image's functions lowered with its pinned pieces in their places
+/// ([`ImageFunctions::lower_pinned`]).
+#[derive(Clone, Debug)]
+pub struct PinnedLowering<'data> {
+    /// The functions, lowered.
+    pub functions: LoweredFunctions<'data>,
+    /// The image.
+    pub image: super::Lowered,
+    /// The functions kept in their order to keep pinned pieces in place,
+    /// and why (layer 3's own are in the functions' [`kept`](function::Lowered::kept)).
+    pub kept: Vec<(usize, ImageKeep)>,
+    /// How many times the functions were lowered.
+    pub passes: usize,
+    /// The pieces moved to the overflow section
+    /// ([`OVERFLOW`](super::OVERFLOW)), by the module's section order.
+    pub moved_out: Vec<usize>,
+}
+
+/// Why a function of an image kept its order to keep pinned pieces in
+/// their places.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ImageKeep {
+    /// Its piece is pinned.
+    Pinned,
+    /// Its piece grew, and what grew would push a pinned piece from its
+    /// place.
+    Room,
+}
+
+impl core::fmt::Display for ImageKeep {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            ImageKeep::Pinned => "its piece keeps its place",
+            ImageKeep::Room => "moved, it would push a piece that keeps its place",
+        })
+    }
+}
+
+/// How many pieces [`ImageFunctions::lower_pinned`] takes back from the
+/// overflow section, one lowering each, before it moves none there.
+const STAY: usize = 8;
 
 impl<'data> ImageFunctions<'data> {
     /// `module` (an image's, [`raise`](super::raise)d) as functions of
@@ -174,6 +302,172 @@ impl<'data> ImageFunctions<'data> {
         super::lower_pieces(&self.functions.module, self.pieces)
     }
 
+    /// Whether function `f` is in a pinned piece
+    /// ([`PieceFormat::pinned`](super::PieceFormat::pinned)): its code
+    /// keeps its place, so its blocks keep their order.
+    #[must_use]
+    pub fn is_pinned(&self, f: usize) -> bool {
+        self.functions
+            .functions
+            .get(f)
+            .and_then(|function| {
+                self.functions
+                    .module
+                    .sections
+                    .get(function.section.0 as usize)
+            })
+            .is_some_and(|s| matches!(&s.format, SectionFormat::Pe(p) if p.pinned))
+    }
+
+    /// [`lower`](Self::lower), and the image lowered from it
+    /// ([`lower`](super::lower)), keeping every pinned piece at its place:
+    /// the functions in pinned pieces keep their order
+    /// ([`ImageKeep::Pinned`]). Where the code that moved would push a
+    /// pinned piece (the next section's, when a section of code can't
+    /// grow past its end), the pieces that grew most ([`fit`](super::fit))
+    /// go to a code section of their own after the last, if `overflow`
+    /// allows and the image has room for it ([`overflow`](super::overflow));
+    /// else they take their old sizes back, their functions in order
+    /// ([`ImageKeep::Room`]), until it fits. `original` is the image as
+    /// raised ([`lower_original`](Self::lower_original)).
+    ///
+    /// # Errors
+    ///
+    /// [`LowerError`]: as [`lower`](Self::lower) and [`lower`](super::lower);
+    /// [`LowerError::Pinned`] where keeping every function in order doesn't
+    /// keep a pinned piece's place.
+    pub fn lower_pinned(
+        &self,
+        orders: &[Vec<usize>],
+        original: &super::Lowered,
+        overflow: bool,
+    ) -> Result<PinnedLowering<'data>, LowerError> {
+        let fm = &self.functions;
+        let mut orders: Vec<Vec<usize>> = fm
+            .functions
+            .iter()
+            .enumerate()
+            .map(|(f, function)| match orders.get(f) {
+                Some(o) if !o.is_empty() => o.clone(),
+                _ => function.identity(),
+            })
+            .collect();
+        let identity = |o: &[usize]| o.iter().enumerate().all(|(k, &b)| k == b);
+        let mut kept: Vec<(usize, ImageKeep)> = Vec::new();
+        for (f, function) in fm.functions.iter().enumerate() {
+            if self.is_pinned(f) && !identity(&orders[f]) {
+                orders[f] = function.identity();
+                kept.push((f, ImageKeep::Pinned));
+            }
+        }
+        let any_pinned = fm.module.sections[..self.pieces.min(fm.module.sections.len())]
+            .iter()
+            .any(|s| matches!(&s.format, SectionFormat::Pe(p) if p.pinned));
+        let spans: Vec<u32> = original
+            .sizes
+            .iter()
+            .zip(&original.rooms)
+            .map(|(&s, &r)| s.saturating_add(r))
+            .collect();
+        // The pieces moved to the overflow section, sorted.
+        let mut moved_out: Vec<usize> = Vec::new();
+        // Pieces that went and couldn't reach what they name, sorted.
+        let mut stay: Vec<usize> = Vec::new();
+        let mut overflowing = overflow;
+        let mut passes = 0;
+        loop {
+            passes += 1;
+            let mut lowered = self.lower(&orders)?;
+            let module = &mut lowered.lowered.module;
+            if !moved_out.is_empty() && super::overflow(module, &moved_out) != moved_out {
+                return Err(LowerError::Layout);
+            }
+            if any_pinned {
+                let mut fit = super::fit(module, self.pieces, &spans)?;
+                // (Where the code that grew may go to the overflow section,
+                // it does; the layout is fitted again.)
+                while overflowing && !fit.restore.is_empty() {
+                    let more: Vec<usize> = fit
+                        .restore
+                        .iter()
+                        .copied()
+                        .filter(|k| {
+                            moved_out.binary_search(k).is_err() && stay.binary_search(k).is_err()
+                        })
+                        .collect();
+                    let moved = super::overflow(module, &more);
+                    if moved.is_empty() {
+                        overflowing = false;
+                        break;
+                    }
+                    moved_out.extend(moved);
+                    moved_out.sort_unstable();
+                    fit = super::fit(module, self.pieces, &spans)?;
+                }
+                if !fit.restore.is_empty() {
+                    let mut progress = false;
+                    for (f, function) in fm.functions.iter().enumerate() {
+                        if !identity(&orders[f])
+                            && fit
+                                .restore
+                                .binary_search(&(function.section.0 as usize))
+                                .is_ok()
+                        {
+                            orders[f] = function.identity();
+                            if !lowered.lowered.kept.iter().any(|k| k.function == f) {
+                                kept.push((f, ImageKeep::Room));
+                            }
+                            progress = true;
+                        }
+                    }
+                    if !progress {
+                        return Err(LowerError::Pinned {
+                            rva: fit
+                                .restore
+                                .first()
+                                .and_then(|&k| original.rvas.get(k).copied())
+                                .unwrap_or(0),
+                        });
+                    }
+                    continue;
+                }
+            }
+            let image = match super::lower(&lowered.lowered.module) {
+                Ok(image) => image,
+                // (Where code in the overflow section can't reach what it
+                // names, ARM64's shorter branches and `ADR`: none goes
+                // there, and what grew keeps its order instead.)
+                Err(e) if !moved_out.is_empty() => {
+                    // (The piece that can't reach stays, if it is one that
+                    // went; after a few, or if it isn't, none go.)
+                    let k = match e {
+                        LowerError::Value { section, .. } => Some(section.0 as usize),
+                        _ => None,
+                    };
+                    match k.map(|k| moved_out.binary_search(&k)) {
+                        Some(Ok(i)) if stay.len() < STAY => {
+                            stay.push(moved_out.remove(i));
+                            stay.sort_unstable();
+                        }
+                        _ => {
+                            moved_out.clear();
+                            overflowing = false;
+                        }
+                    }
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            return Ok(PinnedLowering {
+                functions: lowered,
+                image,
+                kept,
+                passes,
+                moved_out,
+            });
+        }
+    }
+
     /// How many `.debug$S` sections were laid in.
     fn debug_sections(&self) -> usize {
         self.functions.module.sections.len() - self.pieces
@@ -207,8 +501,10 @@ impl Pieces {
 /// symbol at the procedure's start (its offset a `SectionRelative`
 /// addend, its section a `SectionIndex`), as an object relocates it; each
 /// address in code of a record outside procedures (an assembler's label),
-/// one to the symbol before it in its piece; and each lines subsection's
-/// start, a reference to the symbol there. The
+/// one to the symbol before it in its piece; each lines subsection's
+/// start, a reference to the symbol there; and each x86 frame data
+/// subsection's base, an image-relative reference to the symbol before it
+/// in its piece. The
 /// procedures: (section, record offset, RVA), sorted.
 fn lay_in(module: &mut Module<'_>, debug: &[ModuleDebug]) -> Vec<(SectionId, u32, u32)> {
     let FormatData::Pe(format) = &module.format else {
@@ -401,6 +697,7 @@ fn section_of(
         }
     }
     // Each lines subsection's start.
+    let mut frame_references = Vec::new();
     if let Ok(subsections) = turbonop_codeview::c13::subsections(&m.c13) {
         let mut at = c13_at;
         for s in subsections {
@@ -412,9 +709,33 @@ fn section_of(
             {
                 reference(&mut bytes, data, data + 4, symbol, 0);
             }
+            // x86's frame data, with a base (an RVA, which an object's
+            // relocation makes): a reference to the symbol before it in
+            // its piece.
+            if s.kind == 0xF5
+                && s.data.len() % 32 == 4
+                && let Some(rva) = word(s.data, 0)
+                && let Some(piece) = pieces.holding(rva).filter(|&k| pieces.code[k])
+                && let Some((&from, &symbol)) =
+                    at_rva.range(pieces.starts[piece].0..=rva).next_back()
+            {
+                bytes[data as usize..data as usize + 4].fill(0);
+                frame_references.push(DataReference {
+                    offset: data,
+                    field: DataField::Width(4),
+                    reference: Reference {
+                        referent: Referent::Symbol(symbol),
+                        addend: i64::from(rva - from),
+                        relation: Relation::ImageRelative,
+                        part: Part::Whole,
+                        certainty: Certainty::Certain,
+                    },
+                });
+            }
             at = data + len + (len.wrapping_neg() & 3);
         }
     }
+    references.extend(frame_references);
     references.sort_by_key(|r| r.offset);
     (
         Data {

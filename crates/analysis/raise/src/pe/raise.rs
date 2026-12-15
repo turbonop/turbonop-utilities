@@ -1,4 +1,4 @@
-//! An x64 PE image raised into a module, from its PDB's contributions,
+//! A PE image raised into a module, from its PDB's contributions,
 //! symbols, and FIXUP stream.
 
 use alloc::borrow::Cow;
@@ -37,7 +37,7 @@ use crate::relocation::{self, Addend, Mapping, RelocationMap};
 /// # Errors
 ///
 /// [`RaiseError`]: the image doesn't read; it is one this doesn't raise
-/// ([`Unsupported`]: not x64 or ARM64, no FIXUP stream, `/clr`, hybrid, dynamic
+/// ([`Unsupported`]: not x64, ARM64, or x86, no FIXUP stream, `/clr`, hybrid, dynamic
 /// relocations, XFG); or a check fails, at an RVA ([`ImageProblem`]): a
 /// base relocation with no absolute reference, a site that doesn't hold
 /// its target plus an addend in the image, a PC-relative operand leaving
@@ -65,6 +65,9 @@ pub(super) struct Hints<'h> {
     pub data: &'h [(u32, u32)],
     /// Keep a code piece that doesn't raise as code as data.
     pub lenient: bool,
+    /// The RVAs (sorted) of code pieces to keep as data whatever they
+    /// hold: pieces layer 3 couldn't raise to functions.
+    pub as_data: &'h [u32],
 }
 
 /// The image `data` raised from `fixups` (the FIXUP stream's, or records
@@ -141,7 +144,7 @@ fn prepare<'data>(
     let file = ImageFile::parse(data)?;
     let image = model::Image::parse(data)?;
     let machine = Machine(image.headers.machine);
-    if machine != Machine::AMD64 && machine != Machine::ARM64 {
+    if !raised(machine) {
         return Err(RaiseError::Unsupported(Unsupported::Machine(machine)));
     }
     if debug.machine != 0 && debug.machine != machine.0 {
@@ -189,6 +192,11 @@ fn prepare<'data>(
         }
     }
     Ok((layout, references, image, file, map, isa))
+}
+
+/// Whether images of `machine` are raised: x64, ARM64, and x86.
+pub(super) fn raised(machine: Machine) -> bool {
+    matches!(machine, Machine::AMD64 | Machine::ARM64 | Machine::I386)
 }
 
 /// Refuses images this doesn't raise.
@@ -250,9 +258,14 @@ impl Output<'_> {
     /// `alignment`: the fill, as many as reach the alignment. (Bytes the
     /// file doesn't hold are zero.)
     fn padding(&self, from: u32, to: u32, alignment: u32) -> bool {
+        align_up(self.rva + from, alignment) == self.rva + to && self.filled(from, to)
+    }
+
+    /// Whether its bytes `from..to` are all the fill. (Bytes the file
+    /// doesn't hold are zero.)
+    fn filled(&self, from: u32, to: u32) -> bool {
         let held = len32(self.bytes.len());
-        align_up(self.rva + from, alignment) == self.rva + to
-            && (to <= held || self.fill == 0)
+        (to <= held || self.fill == 0)
             && self.bytes[from.min(held) as usize..to.min(held) as usize]
                 .iter()
                 .all(|&b| b == self.fill)
@@ -314,6 +327,11 @@ pub(super) struct Layout<'data> {
     file_size: usize,
     /// The base relocations' section, if the image has them.
     relocatable: bool,
+    /// Whether no field a base relocation patches crosses a page, in an
+    /// image that may move anywhere (`DYNAMIC_BASE`): as link.exe places
+    /// pieces, moving each on until none of its does
+    /// ([`ImageFormat::pages_uncrossed`]).
+    pages_uncrossed: bool,
     /// The POGO entry's groups: (RVA, size, name).
     groups: Vec<(u32, u32, &'data [u8])>,
     /// The TLS template's start and end, if the image has a TLS
@@ -361,11 +379,11 @@ impl<'data> Layout<'data> {
             .get(directory::BASERELOC)
             .copied()
             .unwrap_or_default();
-        // (x64's code is padded with `int3`; ARM64's with zeros.)
-        let code_fill = if Machine(image.headers.machine) == Machine::AMD64 {
-            0xCC
-        } else {
+        // (x64's and x86's code is padded with `int3`; ARM64's with zeros.)
+        let code_fill = if Machine(image.headers.machine) == Machine::ARM64 {
             0
+        } else {
+            0xCC
         };
         let mut outputs: Vec<Output<'data>> = image
             .sections
@@ -432,6 +450,19 @@ impl<'data> Layout<'data> {
         for list in &mut contributions {
             list.sort_by_key(|c| c.0);
         }
+        // The fields base relocations patch: (RVA, width), sorted.
+        let sites = outputs
+            .iter()
+            .find(|o| o.contents == OutputContents::BaseRelocations)
+            .map(|o| relocation_sites(&o.bytes[..o.bytes.len().min(relocations.size as usize)]))
+            .unwrap_or_default();
+        let pages_uncrossed = image.headers.dll_characteristics
+            & turbonop_pe_image::dll_characteristics::DYNAMIC_BASE
+            != 0
+            && !sites.is_empty()
+            && sites
+                .iter()
+                .all(|&(at, width)| at % PAGE_SIZE <= PAGE_SIZE - width);
         let rooms = Self::rooms(image, &outputs, &mut contributions, debug, records);
         let groups: Vec<(u32, u32, &[u8])> = file
             .debug_entries()
@@ -482,12 +513,31 @@ impl<'data> Layout<'data> {
                     // object's `.text$mn` most often, aligned it further:
                     // the least alignment, up to 16, that the padding
                     // reaches.)
-                    match (1..=4)
-                        .map(|k| 1u32 << k)
-                        .find(|&a| a > alignment && o.padding(cursor, offset, a))
-                    {
-                        Some(further) => alignment = further,
-                        None => gap(&mut pieces, cursor, offset),
+                    // (Or it was moved on so that no field a base
+                    // relocation patches crosses a page.)
+                    let moved_on = || {
+                        let from = sites.partition_point(|s| s.0 < rva);
+                        let places: Vec<(u32, u32)> = sites[from..]
+                            .iter()
+                            .take_while(|s| s.0 < rva + size)
+                            .map(|&(at, width)| (at - rva, width))
+                            .collect();
+                        let start = align_up(cursor, alignment);
+                        pages_uncrossed
+                            && o.filled(cursor, offset)
+                            && start < offset
+                            && uncrossed(o.rva, start, alignment, &places) == offset
+                    };
+                    // (link.exe's rule first: a further alignment the
+                    // padding happens to reach is only a guess.)
+                    if !moved_on() {
+                        match (1..=4)
+                            .map(|k| 1u32 << k)
+                            .find(|&a| a > alignment && o.padding(cursor, offset, a))
+                        {
+                            Some(further) => alignment = further,
+                            None => gap(&mut pieces, cursor, offset),
+                        }
                     }
                 }
                 pieces.push(Piece {
@@ -513,6 +563,7 @@ impl<'data> Layout<'data> {
             size_of_image: image.headers.size_of_image,
             file_size: file.data().len(),
             relocatable: relocations.address != 0,
+            pages_uncrossed,
             groups,
             rooms,
             tls: file.tls().and_then(|t| {
@@ -1159,11 +1210,12 @@ impl<'data> Layout<'data> {
 
         // The guard tables' entries.
         if let Some(config) = file.load_config() {
-            let stride = 4 + u32::try_from(config.guard_table_stride()).unwrap_or(0);
-            for (table, count, _) in GUARD_TABLES {
+            let guard_stride = 4 + u32::try_from(config.guard_table_stride()).unwrap_or(0);
+            for (table, count, which) in GUARD_TABLES {
                 let (Some(va), Some(n)) = (config.get(table), config.get(count)) else {
                     continue;
                 };
+                let stride = stride_of(which, guard_stride);
                 if va == 0 {
                     continue;
                 }
@@ -1199,7 +1251,7 @@ impl<'data> Layout<'data> {
         hints: &Hints<'_>,
     ) -> Result<Module<'data>, RaiseError> {
         let n = self.pieces.len();
-        let sorts = self.sorted_tables(&image, file);
+        let (sorts, unsorted_tables) = self.sorted_tables(&image, file);
         let mut targets = Targets {
             layout: &self,
             sorts: &sorts,
@@ -1491,9 +1543,11 @@ impl<'data> Layout<'data> {
                 directories,
                 modules: debug.modules.clone(),
                 relocatable: self.relocatable,
+                pages_uncrossed: self.pages_uncrossed,
                 tls,
                 // (Tiers B and C don't find rooms: whatever was there is a
                 // piece, and lowering makes none.)
+                unsorted_tables,
                 thunk_rooms: match self.rooms.found {
                     None if hints.lenient => Some(false),
                     found => found,
@@ -1511,11 +1565,22 @@ impl<'data> Layout<'data> {
 
     /// Which pieces are sorted tables: `.pdata` (the exception
     /// directory, all of a piece no contribution covers), and each guard
-    /// table that fills a piece.
-    fn sorted_tables(&self, image: &model::Image<'_>, file: &ImageFile<'_>) -> Vec<Option<Sort>> {
+    /// table that fills a piece; and whether a table isn't one piece (a
+    /// PDB's contributions cut it), so that lowering sorts it only piece
+    /// by piece.
+    fn sorted_tables(
+        &self,
+        image: &model::Image<'_>,
+        file: &ImageFile<'_>,
+    ) -> (Vec<Option<Sort>>, bool) {
         let mut sorts = vec![None; self.pieces.len()];
+        let mut unsorted = false;
         let mut mark = |rva: u32, size: u32, stride: u32, table: SortedTable, contributed: bool| {
-            if rva == 0 || size == 0 || stride < 4 || !size.is_multiple_of(stride) {
+            if rva == 0 || size == 0 {
+                return;
+            }
+            if stride < 4 || !size.is_multiple_of(stride) {
+                unsorted = true;
                 return;
             }
             // The piece is the table, but for padding to 4 bytes after
@@ -1526,6 +1591,8 @@ impl<'data> Layout<'data> {
                 && (contributed || self.pieces[k].module.is_none())
             {
                 sorts[k] = Some(Sort { stride, table });
+            } else {
+                unsorted = true;
             }
         };
         let exception = image
@@ -1548,11 +1615,12 @@ impl<'data> Layout<'data> {
             false,
         );
         if let Some(config) = file.load_config() {
-            let stride = 4 + u32::try_from(config.guard_table_stride()).unwrap_or(0);
+            let guard_stride = 4 + u32::try_from(config.guard_table_stride()).unwrap_or(0);
             for (table, count, which) in GUARD_TABLES {
                 let (Some(va), Some(n)) = (config.get(table), config.get(count)) else {
                     continue;
                 };
+                let stride = stride_of(which, guard_stride);
                 let rva = va
                     .checked_sub(self.base)
                     .and_then(|r| u32::try_from(r).ok())
@@ -1566,14 +1634,14 @@ impl<'data> Layout<'data> {
                 }
             }
         }
-        sorts
+        (sorts, unsorted)
     }
 
     /// The grouped section's name at `rva`, if the POGO entry gives one.
     fn group_at(&self, rva: u32) -> Option<&'data [u8]> {
         self.groups
             .iter()
-            .find(|g| g.0 <= rva && rva < g.0 + g.1)
+            .find(|g| g.0 <= rva && rva - g.0 < g.1)
             .map(|g| g.2)
     }
 
@@ -1653,7 +1721,7 @@ impl<'data> Layout<'data> {
                 None => tables.push((offset, r, symbol, from)),
             }
         }
-        if self.is_code(p) && tables.is_empty() {
+        if self.is_code(p) && tables.is_empty() && hints.as_data.binary_search(&p.rva).is_err() {
             let section = SectionId(u32::try_from(k).unwrap_or(u32::MAX));
             // (What tiers B and C found to be data in it.)
             let known: Vec<(u32, u32)> = hints
@@ -1862,7 +1930,7 @@ impl<'data> Targets<'_, 'data> {
 }
 
 /// The guard tables: each one's pointer and count in the load config.
-const GUARD_TABLES: [(Field, Field, SortedTable); 4] = [
+const GUARD_TABLES: [(Field, Field, SortedTable); 5] = [
     (
         field::GUARD_CF_FUNCTION_TABLE,
         field::GUARD_CF_FUNCTION_COUNT,
@@ -1883,7 +1951,23 @@ const GUARD_TABLES: [(Field, Field, SortedTable); 4] = [
         field::GUARD_EH_CONTINUATION_COUNT,
         SortedTable::GuardEhContinuations,
     ),
+    // (x86's SafeSEH table: RVAs, 4 bytes each, never with flags.)
+    (
+        field::SE_HANDLER_TABLE,
+        field::SE_HANDLER_COUNT,
+        SortedTable::SafeSehHandlers,
+    ),
 ];
+
+/// A load config table's entries' size: the guard tables' stride (4, and
+/// their flags' bytes), but 4 for the SafeSEH table, which has no flags.
+fn stride_of(table: SortedTable, guard_stride: u32) -> u32 {
+    if table == SortedTable::SafeSehHandlers {
+        4
+    } else {
+        guard_stride
+    }
+}
 
 /// Which words of ARM64 `code` the flow of control reaches from its start
 /// and `entries` (its symbols but data's): through each word that falls through, and
@@ -2044,4 +2128,59 @@ fn section_kind(contents: &Contents, name: &[u8], p: &Piece, sort: Option<Sort>)
             }
         }
     }
+}
+
+/// The fields a base relocation table patches (`HIGHLOW`s and `DIR64`s):
+/// (RVA, width), sorted. A table that doesn't read gives what it read.
+fn relocation_sites(table: &[u8]) -> Vec<(u32, u32)> {
+    let mut sites = Vec::new();
+    let mut at = 0usize;
+    while let (Some(page), Some(size)) = (u32_at(table, at), u32_at(table, at + 4)) {
+        let size = size as usize;
+        let Some(entries) = table.get(at + 8..at + size.max(8)) else {
+            break;
+        };
+        for e in entries.as_chunks::<2>().0 {
+            let e = u16::from_le_bytes(*e);
+            let width = match e >> 12 {
+                t if t == u16::from(base_relocation_type::HIGHLOW) => 4,
+                t if t == u16::from(base_relocation_type::DIR64) => 8,
+                _ => continue,
+            };
+            sites.push((page.wrapping_add(u32::from(e & 0xFFF)), width));
+        }
+        if size < 8 {
+            break;
+        }
+        at += size;
+    }
+    sites.sort_unstable();
+    sites
+}
+
+/// A page, as base relocations count them.
+const PAGE_SIZE: u32 = 0x1000;
+
+/// The little-endian word at `at` in `bytes`.
+fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+    let b = bytes.get(at..at.checked_add(4)?)?;
+    Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+/// The first offset from `at`, on `alignment`, at which none of `places`
+/// (offsets and widths, in a piece at `base + offset`) crosses a page: as
+/// link.exe moves a piece on (at most a page's worth of tries).
+pub(super) fn uncrossed(base: u32, mut at: u32, alignment: u32, places: &[(u32, u32)]) -> u32 {
+    let crosses = |at: u32| {
+        places
+            .iter()
+            .any(|&(o, w)| base.wrapping_add(at).wrapping_add(o) % PAGE_SIZE > PAGE_SIZE - w)
+    };
+    for _ in 0..=PAGE_SIZE / alignment.max(1) {
+        if !crosses(at) {
+            return at;
+        }
+        at = align_up(at.saturating_add(1), alignment.max(1));
+    }
+    at
 }

@@ -19,7 +19,9 @@ use super::{
     Block, CodeLayout, DebugRecords, DisplacedReference, Function, FunctionError, FunctionModule,
     Piece, Pin, PinnedRegion, ReferenceLocation, Terminator,
 };
-use crate::module::{Binding, Contents, Definition, Module, SectionKind, SymbolFormat};
+use crate::module::{
+    Binding, Contents, Definition, Module, SectionFormat, SectionKind, SymbolFormat,
+};
 
 /// What an item of a code section is, as assembled.
 #[derive(Clone, Copy, Debug)]
@@ -536,7 +538,12 @@ pub fn raise(mut module: Module<'_>) -> Result<FunctionModule<'_>, FunctionError
             ..found.partition_point(|f| f.target.0.0 <= section.0)];
         for f in found_here.iter().filter(|f| !f.distance) {
             referred.insert(f.target.1);
-            if !matches!(f.from, SectionKind::Unwind | SectionKind::Debug) {
+            // (A jump table's: data, in the same object. An image's raise
+            // sees other objects' data too, which a raise from the object
+            // doesn't: what it finds there is no table of the function's.)
+            if !matches!(f.from, SectionKind::Unwind | SectionKind::Debug)
+                && same_object(&module, location_section(&f.location), section)
+            {
                 tables.insert(f.target.1);
             }
         }
@@ -810,6 +817,28 @@ fn positions(module: &Module<'_>, analyses: &[Option<Analysis>]) -> super::raise
         })
         .collect();
     Positions { symbols, sizes }
+}
+
+/// The section a reference is in.
+fn location_section(location: &ReferenceLocation) -> SectionId {
+    match *location {
+        ReferenceLocation::Data { section, .. }
+        | ReferenceLocation::CodeData { section, .. }
+        | ReferenceLocation::Instruction { section, .. } => section,
+    }
+}
+
+/// Whether sections `a` and `b` came from one object: an image's pieces
+/// if the same PDB module contributed both, else always (an object's).
+fn same_object(module: &Module<'_>, a: SectionId, b: SectionId) -> bool {
+    let module_of = |s: SectionId| match module.sections.get(s.0 as usize).map(|s| &s.format) {
+        Some(SectionFormat::Pe(p)) => Some(p.module),
+        _ => None,
+    };
+    match (module_of(a), module_of(b)) {
+        (Some(x), Some(y)) => x.is_some() && x == y,
+        _ => true,
+    }
 }
 
 /// Every reference to a symbol that lands in a code section raised as
@@ -1290,13 +1319,17 @@ impl VisitCode for Rereferences<'_> {
     }
 }
 
-/// Whether an image's symbol of `kind` starts a function: a procedure, or
-/// a public the PDB marks as a function (`cvpsfFunction`).
+/// Whether an image's symbol of `kind` starts a function: a procedure, a
+/// public the PDB marks as a function (`cvpsfFunction`), or a target a
+/// FIXUP record says is a function's (an object's function symbol named
+/// it: x86's catch blocks, which no procedure or public names, among
+/// them).
 fn is_image_function(kind: crate::pe::SymbolKind) -> bool {
     use crate::pe::{DebugSymbolKind, SymbolKind};
     match kind {
         SymbolKind::Debug(DebugSymbolKind::Procedure { .. }) => true,
         SymbolKind::Debug(DebugSymbolKind::Public { flags }) => flags & 2 != 0,
+        SymbolKind::Target { flags } => flags & turbonop_pdb::fixup::flags::FUNCTION != 0,
         _ => false,
     }
 }

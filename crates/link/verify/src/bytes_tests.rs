@@ -922,3 +922,72 @@ fn a_region_running_past_4_gb_is_compared_without_overflow() {
         assert!(rep.passed(), "{isa:?}: {}", rep.text());
     }
 }
+
+/// A 32-bit image: `inner`'s, its base `X86_BASE`.
+struct Fake32(Fake);
+
+const X86_BASE: u64 = 0x40_0000;
+
+impl Names for Fake32 {
+    fn name(&self, rva: u32) -> Option<(&[u8], u32)> {
+        self.0.name(rva)
+    }
+
+    fn in_code(&self, rva: u32) -> bool {
+        self.0.in_code(rva)
+    }
+
+    fn image_base(&self) -> u64 {
+        X86_BASE
+    }
+
+    fn relocations_in(&self, rva: u32, len: u32) -> &[(u32, u8)] {
+        self.0.relocations_in(rva, len)
+    }
+
+    fn procedure_end(&self, rva: u32) -> Option<u32> {
+        self.0.procedure_end(rva)
+    }
+}
+
+/// x86 code at `at` (`f`): `call target`, then `jmp [eax*4 + T]`, then
+/// the jump table `T` of two cases, each the address of a `ret` after it,
+/// in the procedure; and the table's entries' sites (base relocations).
+fn x86_code(at: u32, target: u32) -> (Vec<u8>, Vec<(u32, u8)>) {
+    let mut v = vec![0xE8];
+    v.extend(rel32(at + 5, target));
+    // (jmp dword ptr [eax*4 + T]: 7 bytes; T after it.)
+    let table = at + 12;
+    v.extend([0xFF, 0x24, 0x85]);
+    v.extend(((X86_BASE as u32) + table).to_le_bytes());
+    let cases = table + 8;
+    let entries = [(X86_BASE as u32) + cases, (X86_BASE as u32) + cases + 1];
+    for e in entries {
+        v.extend(e.to_le_bytes());
+    }
+    v.extend([0xC3, 0xC3]);
+    (v, vec![(at + 8, 4), (table, 4), (table + 4, 4)])
+}
+
+#[test]
+fn x86_operands_and_switch_tables_are_compared_by_what_they_name() {
+    let (mut a, mut b) = images();
+    let (x, ra) = x86_code(0x1000, 0x3000);
+    let (y, rb) = x86_code(0x2000, 0x5000);
+    a.relocations = ra;
+    b.relocations = rb;
+    let (a, b) = (Fake32(a), Fake32(b));
+    assert_ne!(x, y);
+    let (rep, f) = run(&a, 0x1000, &x, &b, 0x2000, &y, Isa::X86);
+    assert!(rep.passed(), "{}", rep.text());
+    assert_eq!(f.relative, 1);
+    assert_eq!(f.absolute, 3);
+    // The call goes to h in the second image.
+    let (y, _) = x86_code(0x2000, 0x3000);
+    let (rep, _) = run(&a, 0x1000, &x, &b, 0x2000, &y, Isa::X86);
+    assert!(
+        rep.failed("code whose operands name other functions or data"),
+        "{}",
+        rep.text()
+    );
+}

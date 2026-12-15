@@ -102,6 +102,9 @@ pub enum KeepReason {
     NoSymbol,
     /// Its CodeView records can't be rebuilt.
     Debug(turbonop_codeview::rebuild::Error),
+    /// A table of its would grow, in an image's piece that keeps its place
+    /// and its size ([`PieceFormat::pinned`](crate::pe::PieceFormat::pinned)).
+    Pinned,
 }
 
 impl fmt::Display for KeepReason {
@@ -130,6 +133,9 @@ impl fmt::Display for KeepReason {
             KeepReason::Shared => f.write_str("a table shared with another function"),
             KeepReason::NoSymbol => f.write_str("nothing to refer to a new table from"),
             KeepReason::Debug(e) => write!(f, "its CodeView records: {e}"),
+            KeepReason::Pinned => {
+                f.write_str("a table of its would grow data that keeps its place")
+            }
         }
     }
 }
@@ -279,6 +285,16 @@ fn data_of<'a>(module: &'a Module<'_>, section: SectionId) -> Option<&'a Data<An
         Contents::Data(d) => Some(d),
         _ => None,
     }
+}
+
+/// Whether `section` can't grow: an image's piece that keeps its place
+/// ([`PieceFormat::pinned`](crate::pe::PieceFormat::pinned)), so that what
+/// follows it keeps its place too.
+fn keeps_size(module: &Module<'_>, section: SectionId) -> bool {
+    module
+        .sections
+        .get(section.0 as usize)
+        .is_some_and(|s| matches!(&s.format, SectionFormat::Pe(p) if p.pinned))
 }
 
 fn data_mut<'a>(module: &'a mut Module<'_>, section: SectionId) -> Option<&'a mut Data<AnyField>> {
@@ -577,6 +593,26 @@ impl<'data> FunctionModule<'data> {
                         .and_then(|k| o.items.get(k))
                         .map_or(0, |&e| e - start);
                     spans.extend(unwind_spans(u, &bytes, &self.module, x64, length));
+                }
+                // x86: each frame data record's prolog (its unwinder takes
+                // the bytes after the record's start as the prolog's).
+                for (range, base) in &function.debug.frames {
+                    if let Some(d) = data_of(&self.module, range.section) {
+                        spans.extend(
+                            frame_spans(&d.bytes, range.start, range.end)
+                                .into_iter()
+                                .map(|(s, e)| (base + s, base + e)),
+                        );
+                    }
+                }
+                // (And each FPO record's: its prolog size at byte 14.)
+                for (range, start) in &function.debug.fpo {
+                    let prolog = data_of(&self.module, range.section)
+                        .and_then(|d| d.bytes.get(range.start as usize + 14))
+                        .map_or(0, |&b| u32::from(b));
+                    if prolog > 0 {
+                        spans.push((*start, start.saturating_add(prolog)));
+                    }
                 }
                 for (b, block) in function.blocks.iter().enumerate() {
                     let next = function.blocks.get(b + 1);
@@ -892,6 +928,25 @@ fn unwind_spans(
         }
     }
     spans
+}
+
+/// x86: the prologs of the frame data records in `bytes[start..end]` (a
+/// frame data subsection's contents: its base, then 32 bytes a record),
+/// as offsets from the base (start, end).
+fn frame_spans(bytes: &[u8], start: u32, end: u32) -> Vec<(u32, u32)> {
+    let Some(records) = bytes.get(start as usize + 4..end as usize) else {
+        return Vec::new();
+    };
+    records
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .filter_map(|r| {
+            let at = u32::from_le_bytes([r[0], r[1], r[2], r[3]]);
+            let prolog = u32::from(u16::from_le_bytes([r[24], r[25]]));
+            (prolog > 0).then(|| (at, at.saturating_add(prolog)))
+        })
+        .collect()
 }
 
 /// Whether x64 `bytes` are an instruction the unwinder takes as part of an
@@ -1401,8 +1456,12 @@ impl Rebuild<'_, '_> {
             .filter(|g| g.unwind.as_ref().and_then(|u| u.information) == Some(info))
             .count()
             > 1;
+        let grows = bytes.len() != old_len || shared;
+        if grows && keeps_size(module, info.section) {
+            return Err(KeepReason::Pinned);
+        }
         let d = data_mut(module, info.section).ok_or(KeepReason::Pdata)?;
-        if bytes.len() == old_len && !shared {
+        if !grows {
             splice(d, info.start, &bytes, references);
             return Ok(());
         }
@@ -1657,6 +1716,9 @@ impl Rebuild<'_, '_> {
         from: (u32, u32),
         field: u32,
     ) -> Result<(), KeepReason> {
+        if keeps_size(module, SectionId(section)) {
+            return Err(KeepReason::Pinned);
+        }
         let d = data_mut(module, SectionId(section)).ok_or(KeepReason::NoSymbol)?;
         let at = append(d, bytes, references);
         let f = data_mut(module, SectionId(from.0)).ok_or(KeepReason::NoSymbol)?;
@@ -2217,6 +2279,9 @@ fn point_at_record(
     entry: u32,
 ) -> Result<(), KeepReason> {
     let (xdata, symbol, at) = place;
+    if keeps_size(module, xdata) {
+        return Err(KeepReason::Pinned);
+    }
     let d = data_mut(module, xdata).ok_or(KeepReason::NoSymbol)?;
     let offset = append(d, record, Vec::new());
     let reference = Reference::new(

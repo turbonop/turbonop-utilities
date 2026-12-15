@@ -497,12 +497,14 @@ pub fn with_pdb(
     pdb: &[u8],
     fixups: &[Fixup],
 ) -> Result<WithPdb, PdbError> {
-    with_pdb_functions(original, lowered, pdb, fixups, &[])
+    with_pdb_functions(original, lowered, pdb, Some(fixups), &[])
 }
 
 /// [`with_pdb`], with the maps of the functions whose code moved in
 /// pieces (by old RVA, sorted: [`LoweredFunctions::procedures`](super::LoweredFunctions::procedures)),
-/// which their procedures and lines are rebuilt over.
+/// which their procedures and lines are rebuilt over. With no `fixups`
+/// (an image raised in tier B, from a PDB without a FIXUP stream), the
+/// rewritten PDB has none either.
 ///
 /// # Errors
 ///
@@ -511,7 +513,7 @@ pub fn with_pdb_functions(
     original: &Lowered,
     lowered: &Lowered,
     pdb: &[u8],
-    fixups: &[Fixup],
+    fixups: Option<&[Fixup]>,
     functions: &[(u32, turbonop_codeview::rebuild::CodeMap)],
 ) -> Result<WithPdb, PdbError> {
     let map = address_map(original, lowered).map_err(PdbError::Map)?;
@@ -536,8 +538,14 @@ pub fn with_pdb_functions(
         .collect();
     contributions.sort_unstable();
     let changed = changed_pieces(original, lowered, &pieces);
-    let (records, counts) =
-        self::fixups(fixups, &map, original, lowered).map_err(PdbError::Fixup)?;
+    let (records, counts) = match fixups {
+        Some(fixups) => {
+            let (records, counts) =
+                self::fixups(fixups, &map, original, lowered).map_err(PdbError::Fixup)?;
+            (Some(records), counts)
+        }
+        None => (None, FixupCounts::default()),
+    };
     let mut image = lowered.image.clone();
     // (An image lowered unchanged keeps its identity, its age too.)
     let (guid, age) = if lowered.image == original.image {
@@ -573,7 +581,7 @@ pub fn with_pdb_functions(
             section_headers,
             guid,
             age,
-            fixups: Some(&records),
+            fixups: records.as_deref(),
             functions,
             contributions: &contributions,
             changed: &changed,
@@ -639,7 +647,7 @@ impl<'a> Unrelocated<'a> {
 
     /// The piece of `size` bytes at `rva` (none past the file's data).
     fn piece(&self, rva: u32, size: u32) -> UnrelocatedPiece {
-        use turbonop_coff::relocation::{amd64, arm64};
+        use turbonop_coff::relocation::{amd64, arm64, i386};
         let section = self.file.sections().iter().find(|s| {
             let va = s.virtual_address.get();
             va <= rva && rva < va.saturating_add(s.virtual_size.get().max(s.size_of_raw_data.get()))
@@ -663,6 +671,7 @@ impl<'a> Unrelocated<'a> {
         };
         let x64 = self.machine == turbonop_coff::Machine::AMD64;
         let arm64 = self.machine == turbonop_coff::Machine::ARM64;
+        let x86 = self.machine == turbonop_coff::Machine::I386;
         let end = rva.saturating_add(size);
         let relocations = &self.lowered.relocations;
         let first = relocations.partition_point(|r| r.site < rva);
@@ -692,6 +701,9 @@ impl<'a> Unrelocated<'a> {
                 k if (x64 && k == amd64::ADDR32NB) || (arm64 && k == arm64::ADDR32NB) => {
                     Some(target)
                 }
+                k if x86 && k == i386::DIR32 => Some(base.wrapping_add(target)),
+                k if x86 && k == i386::DIR32NB => Some(target),
+                k if x86 && k == i386::REL32 => Some(target - i64::from(r.site) - 4),
                 k if x64 && (amd64::REL32..=amd64::REL32_5).contains(&k) => {
                     Some(target - i64::from(r.site) - 4 - i64::from(k - amd64::REL32))
                 }

@@ -170,6 +170,11 @@ pub struct Inference<'data> {
     /// Handlers' tables that didn't read (their functions' unwind
     /// information names a handler whose data couldn't be followed).
     pub unread_tables: u32,
+    /// The RVAs (sorted) of code pieces kept as data whatever they hold:
+    /// pieces that layer 3 couldn't raise to functions
+    /// ([`raise_for_moving`](super::raise_for_moving)). Empty from
+    /// [`infer`].
+    pub as_data: Vec<u32>,
 }
 
 impl Inference<'_> {
@@ -216,13 +221,32 @@ pub fn infer<'data>(
     }
     refuse(&file, &image)?;
     let (tier, debug) = match debug {
-        Some(d) => (
-            Tier::B,
-            Debug {
+        Some(d) => {
+            // `.pdata` is one piece, as link.exe's PDBs have it (no
+            // contribution there): lowering sorts it whole, where pieces of
+            // code may go past one that keeps its place. (turbonop-link
+            // records each object's.)
+            let mut d = Debug {
                 fixups: None,
                 ..d.clone()
-            },
-        ),
+            };
+            if let Some(e) = file.data_directory(directory::EXCEPTION)
+                && e.size.get() != 0
+            {
+                let (start, end) = (
+                    e.virtual_address.get(),
+                    e.virtual_address.get().saturating_add(e.size.get()),
+                );
+                d.contributions.retain(|c| {
+                    let rva = usize::from(c.section)
+                        .checked_sub(1)
+                        .and_then(|k| image.sections.get(k))
+                        .map(|s| s.virtual_address.wrapping_add(c.offset));
+                    !rva.is_some_and(|rva| start <= rva && rva < end)
+                });
+            }
+            (Tier::B, d)
+        }
         None => (Tier::C, made(&file, &image, machine)),
     };
     let layout = Layout::new(&image, &file, &debug, None)?;
@@ -327,6 +351,7 @@ pub fn infer<'data>(
         dropped,
         short_branches,
         unread_tables,
+        as_data: Vec::new(),
     })
 }
 
@@ -352,6 +377,7 @@ pub fn raise_inferred<'data>(
             inferred: &uncertain,
             data: &inference.data,
             lenient: true,
+            as_data: &inference.as_data,
         },
     )
 }
@@ -376,6 +402,7 @@ pub fn inferred_references<'data>(
             inferred: &uncertain,
             data: &inference.data,
             lenient: true,
+            as_data: &inference.as_data,
         },
     )
 }

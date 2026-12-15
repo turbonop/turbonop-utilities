@@ -152,6 +152,8 @@ fn x86_prefixed(name: &[u8]) -> Option<Vec<u8>> {
     Some(v)
 }
 
+/// Where `name` is among the objects' definitions: see the module's
+/// documentation for the order they are tried in.
 fn find<'a>(
     name: &'a [u8],
     x86: bool,
@@ -192,6 +194,7 @@ fn find<'a>(
     }
 }
 
+/// `parts`, one after another.
 fn concat<'a>(parts: &[&[u8]]) -> Cow<'a, [u8]> {
     Cow::Owned(parts.concat())
 }
@@ -290,6 +293,8 @@ pub fn resolve_with_holes<'a>(
     }
 }
 
+/// What every export starts as: its name its symbol, imported by name (or
+/// as its `EXPORTAS` name).
 fn base<'a>(e: &Export<'a>) -> Resolved<'a> {
     Resolved {
         symbol: Cow::Borrowed(e.name),

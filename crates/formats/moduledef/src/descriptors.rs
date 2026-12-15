@@ -101,9 +101,10 @@ const DESCRIPTOR_RELOCATIONS: [(usize, u32); 3] = [
     (offset_of!(ImportDescriptor, import_address_table), 4),
 ];
 
-/// The linker `lib.exe` is, in `S_COMPILE2_ST`: its name, and its versions
-/// (front end, then back end: major, minor, and build).
+/// The linker's name, in `S_COMPILE2_ST`.
 const LINKER_NAME: &[u8] = b"Microsoft (R) LINK";
+/// The linker's versions, in `S_COMPILE2_ST`: the front end's, then the back
+/// end's (major, minor, and build).
 const LINKER_VERSIONS: [u16; 6] = [0, 0, 0, 14, 52, 37029];
 /// [`LINKER_NAME`]'s length, as its length byte has it.
 #[allow(clippy::cast_possible_truncation, reason = "the name is 18 bytes")]
@@ -144,6 +145,7 @@ impl Descriptors<'_> {
         }
     }
 
+    /// Whether the library is x86's.
     fn is_x86(&self) -> bool {
         self.machine == Machine::I386
     }
@@ -198,6 +200,7 @@ impl Descriptors<'_> {
         debug_s
     }
 
+    /// An empty object for the descriptors' machine.
     fn object(&self) -> Object<'static> {
         let mut object = Object::new(Format::Regular, self.object_machine());
         if self.is_x86() {
@@ -206,6 +209,7 @@ impl Descriptors<'_> {
         object
     }
 
+    /// Whether these are `lib.exe`'s objects (else `llvm-lib`'s).
     fn lib_exe(&self) -> bool {
         self.tool == Tool::LibExe
     }
@@ -379,6 +383,7 @@ impl Descriptors<'_> {
         ]
     }
 
+    /// `bytes`, an object, with its file header's time stamp `stamp`.
     fn stamped(&self, mut bytes: Vec<u8>, stamp: Stamp) -> Vec<u8> {
         set_stamp(&mut bytes, 4, stamp);
         bytes

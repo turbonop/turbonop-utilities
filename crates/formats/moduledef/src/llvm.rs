@@ -111,34 +111,56 @@ pub struct LlvmDefinition {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LlvmParseError(pub String);
 
+/// What a token is (LLVM's `Kind`): the end, a word, punctuation, or a
+/// keyword (the rest).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TokenKind {
+    /// None read yet.
     Unknown,
+    /// The end of the file (or a NUL).
     Eof,
+    /// A word.
     Identifier,
+    /// `,`.
     Comma,
+    /// `=`.
     Equal,
+    /// `==`.
     EqualEqual,
+    /// `BASE`.
     Base,
+    /// `CONSTANT`.
     Constant,
+    /// `DATA`.
     Data,
+    /// `EXPORTS`.
     Exports,
+    /// `EXPORTAS`.
     ExportAs,
+    /// `HEAPSIZE`.
     Heapsize,
+    /// `LIBRARY`.
     Library,
+    /// `NAME`.
     Name,
+    /// `NONAME`.
     Noname,
+    /// `PRIVATE`.
     Private,
+    /// `STACKSIZE`.
     Stacksize,
+    /// `VERSION`.
     Version,
 }
 
+/// A token, and its text (a word's without quotes).
 #[derive(Clone, Copy, Debug)]
 struct Token<'a> {
     kind: TokenKind,
     value: &'a [u8],
 }
 
+/// LLVM's `Lexer`: the text not yet read.
 struct Lexer<'a> {
     rest: &'a [u8],
 }
@@ -152,6 +174,7 @@ fn trim(s: &[u8]) -> &[u8] {
 }
 
 impl<'a> Lexer<'a> {
+    /// The next token (LLVM's `lex`).
     fn next_token(&mut self) -> Token<'a> {
         loop {
             self.rest = trim(self.rest);
@@ -286,6 +309,7 @@ fn is_decorated(s: &[u8]) -> bool {
     s.first() == Some(&b'@') || s.first() == Some(&b'?') || s.contains(&b'@')
 }
 
+/// `_` and `s`.
 fn underscored(s: &[u8]) -> Vec<u8> {
     let mut v = Vec::with_capacity(s.len() + 1);
     v.push(b'_');
@@ -336,6 +360,8 @@ fn has_extension(p: &[u8]) -> bool {
     f != b"." && f != b".." && f.contains(&b'.')
 }
 
+/// LLVM's `Parser`: the tokens, one read ahead and those put back, and
+/// what has been read.
 struct Parser<'a> {
     lexer: Lexer<'a>,
     token: Token<'a>,
@@ -344,15 +370,18 @@ struct Parser<'a> {
     definition: LlvmDefinition,
 }
 
+/// An error with `msg`.
 fn error<T>(msg: impl Into<String>) -> Result<T, LlvmParseError> {
     Err(LlvmParseError(msg.into()))
 }
 
+/// `b` as text, for a message.
 fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
 impl<'a> Parser<'a> {
+    /// The next token, into `token`: one put back, or the lexer's.
     fn read(&mut self) {
         self.token = match self.stack.pop() {
             Some(t) => t,
@@ -360,10 +389,12 @@ impl<'a> Parser<'a> {
         };
     }
 
+    /// Puts `token` back, to be read again.
     fn unget(&mut self) {
         self.stack.push(self.token);
     }
 
+    /// A number (LLVM's `readAsInt`).
     fn read_int(&mut self) -> Result<u64, LlvmParseError> {
         self.read();
         if self.token.kind != TokenKind::Identifier {
@@ -373,6 +404,7 @@ impl<'a> Parser<'a> {
             .ok_or_else(|| LlvmParseError("integer expected".into()))
     }
 
+    /// One statement (LLVM's `parseOne`).
     fn parse_one(&mut self) -> Result<(), LlvmParseError> {
         self.read();
         match self.token.kind {
@@ -414,6 +446,7 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// One export, its name the token read (LLVM's `parseExport`).
     fn parse_export(&mut self) -> Result<(), LlvmParseError> {
         let mut e = ShortExport {
             name: self.token.value.to_vec(),
@@ -491,6 +524,7 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// `HEAPSIZE`'s or `STACKSIZE`'s numbers (LLVM's `parseNumbers`).
     fn parse_numbers(&mut self) -> Result<(u64, u64), LlvmParseError> {
         let reserve = self.read_int()?;
         self.read();
@@ -501,6 +535,7 @@ impl<'a> Parser<'a> {
         Ok((reserve, self.read_int()?))
     }
 
+    /// `NAME`'s or `LIBRARY`'s name and `BASE` (LLVM's `parseName`).
     fn parse_name(&mut self) -> Result<Vec<u8>, LlvmParseError> {
         self.read();
         if self.token.kind != TokenKind::Identifier {
@@ -522,6 +557,7 @@ impl<'a> Parser<'a> {
         Ok(name)
     }
 
+    /// `VERSION`'s numbers (LLVM's `parseVersion`).
     fn parse_version(&mut self) -> Result<(), LlvmParseError> {
         self.read();
         if self.token.kind != TokenKind::Identifier {
@@ -697,6 +733,7 @@ pub fn members(
     })
 }
 
+/// An import object (LLVM's `createShortImport`).
 fn short_import(
     symbol: &[u8],
     ordinal: u16,
@@ -718,6 +755,8 @@ fn short_import(
     object.to_vec().unwrap_or_default()
 }
 
+/// The import objects (and weak externals) of `exports` for
+/// `member_machine`, after `data` (LLVM's loop in `writeImportLibrary`).
 fn add_exports(
     data: &mut Vec<Vec<u8>>,
     exports: &[ShortExport],

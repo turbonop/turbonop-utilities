@@ -241,6 +241,8 @@ impl Module<'_> {
     }
 }
 
+/// The module's file name when no name is given: the `.def` file's name
+/// without its extension, and `.dll`.
 fn default_file_name(def_stem: &[u8]) -> Vec<u8> {
     let mut v = def_stem.to_vec();
     v.extend_from_slice(b".dll");
@@ -515,6 +517,7 @@ impl<'a> ModuleDefinition<'a> {
     }
 }
 
+/// Whether `b` separates words: a space or a tab.
 fn is_space(b: u8) -> bool {
     b == b' ' || b == b'\t'
 }
@@ -579,6 +582,7 @@ fn trim_start_c_space(s: &[u8]) -> &[u8] {
     &s[at..]
 }
 
+/// `s` without the spaces and tabs it starts with.
 fn skip_space(s: &[u8]) -> &[u8] {
     let at = s.iter().position(|&b| !is_space(b)).unwrap_or(s.len());
     &s[at..]
@@ -657,10 +661,14 @@ const STATEMENTS: [&[u8]; 7] = [
     b"VERSION",
 ];
 
+/// What a line that isn't a statement is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
+    /// An ignored statement (LNK4017).
     Top,
+    /// An entry of `EXPORTS`.
     Exports,
+    /// An entry of `SECTIONS`.
     Sections,
 }
 
@@ -780,6 +788,8 @@ pub fn parse(text: &[u8]) -> Result<ModuleDefinition<'_>, ParseError<'_>> {
     Ok(def)
 }
 
+/// The `NAME` or `LIBRARY` statement (`statement_word`) whose arguments are
+/// `rest`.
 fn module<'a>(
     kind: ModuleKind,
     statement_word: &'a [u8],
@@ -870,6 +880,7 @@ fn module<'a>(
     Ok(statement)
 }
 
+/// The `EXPORTS` entry `s`.
 fn export<'a>(
     s: &'a [u8],
     line: usize,
@@ -950,6 +961,7 @@ fn export<'a>(
     Ok(entry)
 }
 
+/// The `SECTIONS` entry `s`.
 fn section(s: &[u8], line: usize) -> Result<Section<'_>, ParseError<'_>> {
     let mut words = words(s);
     let name = words.next().unwrap_or(&[]);
@@ -974,6 +986,8 @@ fn section(s: &[u8], line: usize) -> Result<Section<'_>, ParseError<'_>> {
     })
 }
 
+/// The `HEAPSIZE` or `STACKSIZE` statement (`word`) whose arguments are
+/// `rest`.
 fn sizes<'a>(word: &'a [u8], rest: &'a [u8], line: usize) -> Result<Sizes, ParseError<'a>> {
     let error = ParseError::Syntax { line, word };
     let (reserve, after) = match number_prefix(rest) {

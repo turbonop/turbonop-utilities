@@ -180,9 +180,10 @@ const UTF8_BYTE_ORDER_MARK: &[u8] = b"\xEF\xBB\xBF";
 /// Before an export's symbol: its x64 entry thunk's (ARM64EC).
 const THUNK_PREFIX: &[u8] = b"EXP+";
 
-/// The linker `lib.exe` is, in `S_COMPILE3`: its name, and its versions
-/// (front end, then back end: major, minor, build, and QFE).
+/// The linker's name, in `S_COMPILE3`.
 const LINKER_NAME: &[u8] = b"Microsoft (R) LINK\0";
+/// The linker's versions, in `S_COMPILE3`: the front end's, then the back
+/// end's (major, minor, build, and QFE).
 const LINKER_VERSIONS: [u16; 8] = [0, 0, 0, 0, 14, 52, 37029, 0];
 
 /// The ordinal base, and each export's ordinal, for `exports` in their
@@ -342,8 +343,9 @@ const KIND_SIZE: u16 = 2;
 /// `S_THUNK32`'s size without its name: the kind, the three pointers, the
 /// offset, the segment, the length, and the ordinal.
 const THUNK32_FIXED_SIZE: usize = 2 + 4 * 4 + 2 + 2 + 1;
-/// Where `S_THUNK32`'s `off` is in the record, and its `seg`.
+/// Where `S_THUNK32`'s `off` is in the record.
 const THUNK32_OFFSET: u32 = 16;
+/// Where `S_THUNK32`'s `seg` is in the record.
 const THUNK32_SEGMENT: u32 = 20;
 
 impl ExportFile<'_> {

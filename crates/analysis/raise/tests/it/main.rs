@@ -9,6 +9,7 @@ mod image_functions;
 mod infer;
 mod metadata;
 mod pe;
+mod pinned;
 mod relocation;
 mod rewrite;
 mod spread;

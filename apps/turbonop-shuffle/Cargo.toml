@@ -22,6 +22,7 @@ turbonop-isa-code.workspace = true
 turbonop-par.workspace = true
 turbonop-pdb.workspace = true
 turbonop-pe-image.workspace = true
+turbonop-process.workspace = true
 turbonop-raise.workspace = true
 turbonop-symbolize.workspace = true
 turbonop-unwind.workspace = true

@@ -75,7 +75,7 @@ fn image_functions_lower_to_themselves() {
             &original,
             &image_lowered,
             &pdb_data,
-            fixups,
+            Some(fixups),
             &lowered.procedures,
         )
         .unwrap_or_else(|e| panic!("{image}: {e}"));
@@ -126,7 +126,7 @@ fn image_functions_shuffle() {
                 &original,
                 &image_lowered,
                 &pdb_data,
-                fixups,
+                Some(fixups),
                 &lowered.procedures,
             )
             .unwrap_or_else(|e| panic!("{image}, seed {seed}: {e}"));

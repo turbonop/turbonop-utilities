@@ -1823,6 +1823,7 @@ dependencies = [
  "turbonop-par",
  "turbonop-pdb",
  "turbonop-pe-image",
+ "turbonop-process",
  "turbonop-raise",
  "turbonop-symbolize",
  "turbonop-unwind",

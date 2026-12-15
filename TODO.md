@@ -7,14 +7,25 @@ leave this list when they ship.
 ## TurboNOP's tools
 
 - **Raising images without FIXUP** (docs/raising-images.md, *As built,
-  8.6.5*): tiers B and C infer, raise and lower byte-identical (every image
-  the identity check raises); left:
-  - Moving with tiers B and C: lowering that keeps pinned pieces at their
-    RVAs (pinned data, functions an unknown RVA may name), and
-    `turbonop-shuffle` on images without a FIXUP stream (tier B: the PDB
-    rewritten without one; tier C: no PDB), shuffling only within
-    functions whose handlers we read; checked with `turbonop-shuffle
-    check` and our own programs run.
+  8.6.5*): tiers B and C infer, raise, lower byte-identical, and move
+  code around what they pin (*Moving in tiers B and C*); left:
+  - Tables that grow (FH3/FH4 IP-to-state maps, ARM64 epilog scopes) in
+    pinned `.xdata`: written anew in the overflow section (`.moved`)
+    rather than keeping the function in order.
+  - Fewer pins: LLVM's jump tables (distances from the table) found, so
+    a function with one needn't keep its place; `Value` (any data word
+    that reads as an RVA of code, at every byte) narrowed by what reads
+    the data.
+  - The overflow section: an `S_SECTION` record for it in the tier B
+    PDB's `* Linker *` module; ARM64 pieces with short branches out
+    (`TBZ`, `B.cond`) placed in reach rather than kept.
+  - Speed: layer 3's lowering of a whole image runs on one core
+    (hexcavator.exe: minutes per pass); `lower_pinned` lowers again for
+    each round of fitting. Memory: lowering takes some hundreds of times
+    an image's size and faults pages in fast (a process's faults are
+    served one at a time), so the survey of this PC's system directory
+    covered only images up to 2 MB (with those of 2 to 16 MB, it ran for
+    hours).
   - Tier C's cuts: functions reached only through tables the image
     doesn't describe (jump tables in data, vtables) start no piece, so
     references into them name the piece before plus an offset.

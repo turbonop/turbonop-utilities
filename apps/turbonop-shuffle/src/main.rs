@@ -22,6 +22,7 @@ use turbonop_global_alloc as _;
 mod check;
 mod image;
 mod shuffle;
+mod survey;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -31,19 +32,25 @@ use shuffle::Shuffled;
 
 const USAGE: &str = "\
 usage: turbonop-shuffle [options] --out <dir> <object or library>...
-       turbonop-shuffle [options] --out <dir> <image> [--pdb <its PDB>]
+       turbonop-shuffle [options] --out <dir> <image> [--pdb <its PDB>] [--tier A|B|C]
        turbonop-shuffle link [options] --out <dir> -- <linker> <its arguments>...
        turbonop-shuffle check <original image> <shuffled image> <moves file>
+       turbonop-shuffle survey [--seed N] [--trust-likely] [--list] [--max-mb N]
+                [--budget-mb N] [--reserve-mb N] [--part K/N] <directory>...
 
 Shuffles the basic blocks of each function of the objects, regenerating
 their unwind, exception-handling and debug information, and writes the
 shuffled copies to <dir> (as NNNN-<name>; libraries rebuilt).
 
 An image (.exe, .dll) is raised from its PDB (by default the image's
-name with .pdb), which must hold the FIXUP stream (/DEBUGTYPE:CV,FIXUP);
-its functions are shuffled as the objects it was linked from would be
-(the same function, the same order), and the image and its PDB, rewritten
-for the new layout, are written to <dir> under their names.
+name with .pdb, if there is one): from its FIXUP stream
+(/DEBUGTYPE:CV,FIXUP) in tier A, where anything may move; without one,
+from references inferred from the image and the PDB (tier B), or from the
+image alone (tier C, with no PDB), where data and the code that something
+inferred may name keep their places. Its functions are shuffled as the
+objects it was linked from would be (the same function, the same order),
+and the image and its PDB (tiers A and B), rewritten for the new layout,
+are written to <dir> under their names.
 
 link: shuffles the objects the linker's command line names (and its
 libraries named by path, with --libraries), and runs it with them
@@ -52,7 +59,18 @@ instead (a response file in <dir>). Its exit code is the linker's.
 check: unwinds from every instruction of every moved function of the
 shuffled image and of the original (with turbonop-unwind) and compares
 the callers' registers; and compares each instruction's line and inline
-frames, from the images' PDBs. Exit code 1 if anything differs.
+frames, from the images' PDBs (where both have one). Exit code 1 if
+anything differs.
+
+survey: shuffles every image under the directories in memory, in tier C,
+one image per core, checks each as check does, and prints how many
+shuffled, how much moved, and how many passed. Nothing is written or run.
+Images over --max-mb (default 16) are counted and skipped; those being
+shuffled at once total at most --budget-mb (default 64) unless one alone
+is larger, and while less memory than --reserve-mb (default 6144) is
+available, no image starts but the first. --part K/N surveys every Nth
+image by size from the Kth (from 0): N processes, one per part, keep
+more cores busy than one, whose page faults are served one at a time.
 
 options:
   --seed N       the seed (default 1); 0 shuffles nothing
@@ -60,6 +78,11 @@ options:
   --libraries    shuffle libraries' members too
   --moves FILE   write where each moved function's code went (for check)
   --pdb FILE     an image's PDB
+  --tier T       raise an image in tier A, B, or C (default: the best its
+                 PDB allows)
+  --trust-likely tiers B and C: move code that likely references (and
+                 one of two at a boundary) name, as certain ones' (by
+                 default, it keeps its place)
   -j N           use N threads (default: one per core)
   -v             list the functions kept in their order, and why
 ";
@@ -70,6 +93,8 @@ struct Options {
     libraries: bool,
     moves: Option<PathBuf>,
     pdb: Option<PathBuf>,
+    tier: Option<image::Tier>,
+    trust: turbonop_raise::pe::Trust,
     verbose: bool,
     rest: Vec<String>,
 }
@@ -81,6 +106,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
         libraries: false,
         moves: None,
         pdb: None,
+        tier: None,
+        trust: turbonop_raise::pe::Trust::Certain,
         verbose: false,
         rest: Vec::new(),
     };
@@ -98,6 +125,10 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--out" => o.out = Some(PathBuf::from(value()?)),
             "--moves" => o.moves = Some(PathBuf::from(value()?)),
             "--pdb" => o.pdb = Some(PathBuf::from(value()?)),
+            "--tier" => {
+                o.tier = Some(image::Tier::parse(&value()?).ok_or("--tier takes A, B, or C")?);
+            }
+            "--trust-likely" => o.trust = turbonop_raise::pe::Trust::Likely,
             "-j" => {
                 let n: usize = value()?.parse().map_err(|_| "-j needs a number")?;
                 turbonop_par::set_threads(n);
@@ -123,6 +154,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Some("check") => check::run(&args[1..]),
+        Some("survey") => survey::run(&args[1..]),
         Some("link") => parse(&args[1..]).and_then(|o| link(&o)),
         Some(_) => parse(&args).and_then(|o| {
             let inputs: Vec<PathBuf> = o.rest.iter().map(PathBuf::from).collect();
@@ -168,40 +200,93 @@ fn shuffle_image(o: &Options, input: &Path) -> Result<(), String> {
     let out = o.out.as_ref().ok_or("--out is needed")?;
     std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
-    let pdb_path = o.pdb.clone().unwrap_or_else(|| input.with_extension("pdb"));
-    let (data, pdb) = (read(input)?, read(&pdb_path)?);
+    let data = read(input)?;
+    // (The PDB named, or the one beside the image if there is one; none in
+    // tier C.)
+    let pdb = match (&o.pdb, o.tier) {
+        (_, Some(image::Tier::C)) => None,
+        (Some(p), _) => Some(read(p)?),
+        (None, _) => {
+            let beside = input.with_extension("pdb");
+            match std::fs::read(&beside) {
+                Ok(d) => Some(d),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(format!("{}: {e}", beside.display())),
+            }
+        }
+    };
     let started = std::time::Instant::now();
-    let r = image::image(&data, &pdb, o.seed).map_err(|e| format!("{}: {e}", input.display()))?;
+    let r = image::image(&data, pdb.as_deref(), o.seed, o.tier, o.trust)
+        .map_err(|e| format!("{}: {e}", input.display()))?;
     let elapsed = started.elapsed();
     let name = input.file_name().ok_or("the image has no name")?;
     let image_path = out.join(name);
     let pdb_out = image_path.with_extension("pdb");
-    std::fs::write(&image_path, &r.image).map_err(|e| format!("{}: {e}", image_path.display()))?;
-    std::fs::write(&pdb_out, &r.pdb).map_err(|e| format!("{}: {e}", pdb_out.display()))?;
-    if let Some(m) = &o.moves {
+    // (Every output is made before any is written: an error leaves none.)
+    let moves = o.moves.as_ref().map(|_| {
         let mut text = String::new();
         for mv in &r.moves {
             let module = mv.module.as_deref().unwrap_or("");
             text.push_str(&mv.line(module, module));
             text.push('\n');
         }
-        std::fs::write(m, text).map_err(|e| format!("{}: {e}", m.display()))?;
+        text
+    });
+    // (After an error, none of the outputs stay.)
+    let mut outputs: Vec<(&Path, &[u8])> = vec![(&image_path, &r.image)];
+    if let Some(p) = &r.pdb {
+        outputs.push((&pdb_out, p));
+    }
+    if let (Some(m), Some(text)) = (&o.moves, &moves) {
+        outputs.push((m, text.as_bytes()));
+    }
+    let written = |n: usize| {
+        for (path, _) in &outputs[..n] {
+            let _ = std::fs::remove_file(path);
+        }
+    };
+    for (i, (path, bytes)) in outputs.iter().enumerate() {
+        if let Err(e) = std::fs::write(path, bytes) {
+            written(i);
+            return Err(format!("{}: {e}", path.display()));
+        }
+    }
+    if r.pdb.is_none() {
+        // (A PDB left from an earlier shuffle would describe another
+        // layout.)
+        match std::fs::remove_file(&pdb_out) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                written(outputs.len());
+                return Err(format!("{}: {e}", pdb_out.display()));
+            }
+        }
     }
     if r.certificate_dropped {
         eprintln!("{}", signed_warning(input));
     }
     let mb = data.len() as f64 / 1e6;
     eprintln!(
-        "turbonop-shuffle: seed {}: {}: {} functions, {} moved; {} lexical blocks widened; {mb:.1} MB in {:.2} s ({:.1} MB/s)",
+        "turbonop-shuffle: seed {}: {}: tier {}: {} functions, {} moved; {} lexical blocks widened; {mb:.1} MB in {:.2} s ({:.1} MB/s)",
         o.seed,
         input.display(),
+        r.tier.name(),
         r.functions,
         r.moved,
         r.widenings,
         elapsed.as_secs_f64(),
         mb / elapsed.as_secs_f64().max(1e-9),
     );
+    if let Some((pieces, by)) = &r.pinned {
+        let pinned: usize = by.iter().map(|b| b.1).sum();
+        eprintln!("  pieces of code: {pieces}, {pinned} pinned");
+        for (reason, n) in by {
+            eprintln!("    {n}: {reason}");
+        }
+    }
     if o.verbose {
+        eprintln!("  the functions lowered {} times", r.passes);
         for (what, t) in &r.times {
             eprintln!("  {what}: {:.3} s", t.as_secs_f64());
         }
@@ -573,19 +658,25 @@ mod tests {
     }
 
     /// A signed image shuffled drops its certificate (and the driver
-    /// warns); seed 0, which changes nothing, keeps it.
+    /// warns), in every tier; seed 0, which changes nothing, keeps it.
     #[test]
     fn a_signed_image_shuffled_drops_its_certificate() {
+        use crate::image::Tier;
+        use turbonop_raise::pe::Trust;
         let data = signed(read("raise-image/image-arm64.dll"));
         let pdb = read("raise-image/image-arm64.pdb");
-        let same = crate::image::image(&data, &pdb, 0).unwrap();
-        assert!(!same.certificate_dropped);
-        assert!(same.image == data);
-        let shuffled = crate::image::image(&data, &pdb, 1).unwrap();
-        assert!(shuffled.moved > 0);
-        assert!(shuffled.certificate_dropped);
-        assert_eq!(security(&shuffled.image), [0; 8]);
-        assert_ne!(security(&data), [0; 8]);
+        for tier in [Tier::A, Tier::B, Tier::C] {
+            let same =
+                crate::image::image(&data, Some(&pdb), 0, Some(tier), Trust::Certain).unwrap();
+            assert!(!same.certificate_dropped);
+            assert!(same.image == data);
+            let shuffled =
+                crate::image::image(&data, Some(&pdb), 1, Some(tier), Trust::Certain).unwrap();
+            assert!(shuffled.moved > 0);
+            assert!(shuffled.certificate_dropped);
+            assert_eq!(security(&shuffled.image), [0; 8]);
+            assert_ne!(security(&data), [0; 8]);
+        }
         let warning = super::signed_warning(std::path::Path::new("signed.dll"));
         assert!(warning.contains("signed.dll was Authenticode-signed"));
         assert!(warning.contains("signature would be invalid"));

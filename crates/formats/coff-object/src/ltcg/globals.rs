@@ -10,7 +10,7 @@
 use alloc::vec::Vec;
 use turbonop_core::{Error, ErrorKind, Result, u32_le_at};
 
-use super::{Reader, Types};
+use super::{COMPRESSED_32, Reader, Types};
 
 /// The records' tags.
 pub mod tag {
@@ -714,6 +714,40 @@ impl Globals<'_> {
 /// The size of `.cil$gl`'s header.
 pub(super) const GLOBALS_HEADER: usize = 30;
 
+/// The directives record's head: its tag and two zero bytes (a count
+/// follows).
+const DIRECTIVES_HEAD: [u8; 3] = [tag::DIRECTIVES, 0, 0];
+/// The smallest directives record: its head and its count.
+const DIRECTIVES_MIN_SIZE: usize = DIRECTIVES_HEAD.len() + 1;
+
+/// The size of a [`tag::CXX20`] record: its tag and five bytes.
+const CXX20_SIZE: usize = 6;
+
+/// The bytes after a name by which a record found by its head is checked:
+/// a function's machine type, class, storage, return size, attributes, and
+/// flags; a variable's machine type, class, a zero, writability, storage,
+/// and its size's first byte.
+const HEAD_FIELDS: usize = 6;
+/// Of [`HEAD_FIELDS`], those before a variable's size.
+const DATA_HEAD_BEFORE_SIZE: usize = 5;
+/// The highest flags byte a record found by its head has.
+const HEAD_FLAGS_MAX: u8 = 0x3F;
+/// A machine type's high bits ([`IlSymbol::machine_type`]), which are
+/// [`MACHINE_TYPE_HIGH`] (0x80 always; 0x40, an explicit alignment, is
+/// not taken from a record found by its head).
+const MACHINE_TYPE_HIGH_MASK: u8 = 0xF0;
+/// A machine type's high bits, as every record found by its head has them.
+const MACHINE_TYPE_HIGH: u8 = 0x80;
+/// How far past a record head's start another head that ends at the same
+/// name is looked for.
+const HEAD_LOOKAHEAD: usize = 8;
+/// Where, from past a function's [`HEAD_FIELDS`], its body's compressed
+/// type index is looked for.
+const BODY_SEARCH: core::ops::Range<usize> = 8..24;
+/// The bound under which a type or id index found by search is taken for
+/// one.
+const INDEX_LIMIT: u32 = 0x0100_0000;
+
 /// Whether `name` could be a symbol's name: of the characters decorated
 /// and C names are made of, starting as they do.
 fn is_name(name: &[u8]) -> bool {
@@ -1008,8 +1042,8 @@ fn file_at(g: &[u8], p: usize) -> Option<(SourceFile<'_>, usize)> {
 }
 
 fn directives_at(g: &[u8], at: usize) -> Option<Vec<Directive<'_>>> {
-    let mut r = Reader::new(g, at.checked_add(3)?);
-    if g.get(at..at.checked_add(3)?)? != [tag::DIRECTIVES, 0, 0] {
+    let mut r = Reader::new(g, at.checked_add(DIRECTIVES_HEAD.len())?);
+    if g.get(at..at.checked_add(DIRECTIVES_HEAD.len())?)? != DIRECTIVES_HEAD {
         return None;
     }
     let count = r.u8()?;
@@ -1030,7 +1064,7 @@ fn directives_at(g: &[u8], at: usize) -> Option<Vec<Directive<'_>>> {
 
 impl<'data> Globals<'data> {
     pub fn parse(g: &'data [u8]) -> Result<Self> {
-        if g.len() < GLOBALS_HEADER + 4 {
+        if g.len() < GLOBALS_HEADER + DIRECTIVES_MIN_SIZE {
             return Err(Error::new(ErrorKind::Truncated, 0, ".cil$gl header"));
         }
         let mut out = Self {
@@ -1129,7 +1163,7 @@ impl<'data> Globals<'data> {
                 self.attributes.push(a);
             }
             tag::CXX20 => {
-                r.take(6)?;
+                r.take(CXX20_SIZE)?;
             }
             tag::SCALAR | tag::AGGREGATE => {
                 let s = data_record(&mut r, p)?;
@@ -1167,7 +1201,7 @@ impl<'data> Globals<'data> {
                     // ends at the same name has the longer name: it is
                     // the record, the first a run of bytes before it,
                     // its id's, that happened to look like one.)
-                    for q in p + 1..(p + 8).min(e) {
+                    for q in p + 1..(p + HEAD_LOOKAHEAD).min(e) {
                         if let Some((t, e2)) = symbol_at(&g[..end], q)
                             && e2 == e
                             && t.name.len() > s.name.len()
@@ -1189,7 +1223,7 @@ impl<'data> Globals<'data> {
     fn find_directives(g: &'data [u8], from: usize) -> (Vec<Directive<'data>>, usize) {
         // (The last place one parses to the very end; searched for from
         // the end.)
-        let mut at = g.len().saturating_sub(4);
+        let mut at = g.len().saturating_sub(DIRECTIVES_MIN_SIZE);
         while at >= from {
             if let Some(d) = directives_at(g, at) {
                 return (d, at);
@@ -1292,7 +1326,7 @@ fn symbol_at(g: &[u8], p: usize) -> Option<(IlSymbol<'_>, usize)> {
     }
     let id = r.id()?;
     let flags = r.u8()?;
-    if flags > 0x3F {
+    if flags > HEAD_FLAGS_MAX {
         return None;
     }
     let name = r.sz()?;
@@ -1300,9 +1334,8 @@ fn symbol_at(g: &[u8], p: usize) -> Option<(IlSymbol<'_>, usize)> {
         return None;
     }
     let end = r.p;
-    let a = g.get(r.p..r.p.checked_add(6)?)?;
-    // (The first attribute: the value's machine type, 0x80-0x8F.)
-    if a[0] & 0xF0 != 0x80 {
+    let a = g.get(r.p..r.p.checked_add(HEAD_FIELDS)?)?;
+    if a[0] & MACHINE_TYPE_HIGH_MASK != MACHINE_TYPE_HIGH {
         return None;
     }
     let kind = if function {
@@ -1329,7 +1362,7 @@ fn symbol_at(g: &[u8], p: usize) -> Option<(IlSymbol<'_>, usize)> {
             Storage::Unknown(_) | Storage::Imported => return None,
             storage => storage,
         };
-        r.p += 5;
+        r.p += DATA_HEAD_BEFORE_SIZE;
         let size = r.c32()?;
         SymbolKind::Data {
             storage,
@@ -1338,7 +1371,7 @@ fn symbol_at(g: &[u8], p: usize) -> Option<(IlSymbol<'_>, usize)> {
         }
     };
     let il = if tag == tag::BODY {
-        function_il(g, end + 6)
+        function_il(g, end + HEAD_FIELDS)
     } else {
         None
     };
@@ -1370,11 +1403,11 @@ fn symbol_at(g: &[u8], p: usize) -> Option<(IlSymbol<'_>, usize)> {
 /// the id past the type.
 fn function_il(g: &[u8], p: usize) -> Option<FunctionIl<'_>> {
     let first = Types::FIRST_INDEX;
-    let at = (p + 8..p + 24).find(|&q| {
-        g.get(q) == Some(&0x80)
+    let at = (p + BODY_SEARCH.start..p + BODY_SEARCH.end).find(|&q| {
+        g.get(q) == Some(&COMPRESSED_32)
             && matches!(
                 (u32_le_at(g, q + 1), u32_le_at(g, q + 5)),
-                (Some(t), Some(i)) if t >= first && t < 0x0100_0000 && i > t && i < 0x0100_0000
+                (Some(t), Some(i)) if t >= first && t < INDEX_LIMIT && i > t && i < INDEX_LIMIT
             )
     })?;
     let mut r = Reader::new(g, at);

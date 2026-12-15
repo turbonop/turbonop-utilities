@@ -333,6 +333,14 @@ impl<'data> LtcgObject<'data> {
     }
 }
 
+/// A compressed value's first byte when the value follows it in full (a
+/// byte below it is the value).
+pub(crate) const COMPRESSED_32: u8 = 0x80;
+/// An id's first 16-bit unit's bit that says a second unit follows.
+const ID_CONTINUES: u16 = 0x8000;
+/// How many of an id's bits its first unit holds.
+const ID_FIRST_BITS: u32 = 15;
+
 /// A reader of the IL's encodings, every read bounds-checked.
 #[derive(Clone)]
 pub(crate) struct Reader<'a> {
@@ -371,20 +379,20 @@ impl<'a> Reader<'a> {
 
     /// An id: a 16-bit unit, and another when the first's top bit is set.
     pub(crate) fn id(&mut self) -> Option<u32> {
-        let w = self.u16()?;
-        if w & 0x8000 == 0 {
-            return Some(w.into());
+        let first = self.u16()?;
+        if first & ID_CONTINUES == 0 {
+            return Some(first.into());
         }
-        let hi = self.u16()?;
-        Some(u32::from(w & 0x7FFF) | (u32::from(hi) << 15))
+        let high = self.u16()?;
+        Some(u32::from(first & !ID_CONTINUES) | (u32::from(high) << ID_FIRST_BITS))
     }
 
     /// A compressed 16-bit value: a byte below 0x80, else 0x80 and the
     /// value.
     pub(crate) fn c16(&mut self) -> Option<u16> {
         match self.u8()? {
-            b if b < 0x80 => Some(b.into()),
-            0x80 => self.u16(),
+            byte if byte < COMPRESSED_32 => Some(byte.into()),
+            COMPRESSED_32 => self.u16(),
             _ => None,
         }
     }
@@ -392,8 +400,8 @@ impl<'a> Reader<'a> {
     /// A compressed 32-bit value.
     pub(crate) fn c32(&mut self) -> Option<u32> {
         match self.u8()? {
-            b if b < 0x80 => Some(b.into()),
-            0x80 => self.u32(),
+            byte if byte < COMPRESSED_32 => Some(byte.into()),
+            COMPRESSED_32 => self.u32(),
             _ => None,
         }
     }

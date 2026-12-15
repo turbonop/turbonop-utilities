@@ -114,7 +114,7 @@ impl<'s> SymbolHash<'s> {
     }
 
     /// Offsets (into the symbol record stream) of the symbols in `name`'s
-    /// bucket.
+    /// bucket. (A record whose offset is zero or less names none.)
     pub fn bucket(&self, name: &[u8]) -> impl Iterator<Item = u32> + '_ {
         let b = hash_v1(name) as usize % BUCKETS;
         let (s, e) = (self.starts[b] as usize, self.starts[b + 1] as usize);
@@ -122,7 +122,7 @@ impl<'s> SymbolHash<'s> {
             .get(s..e.min(self.records.len()))
             .unwrap_or(&[])
             .iter()
-            .map(|r| (r.offset.get() - 1) as u32)
+            .filter_map(|r| u32::try_from(r.offset.get()).ok()?.checked_sub(1))
     }
 }
 
@@ -214,5 +214,40 @@ mod tests {
         let hash = SymbolHash::parse(&data).unwrap();
         assert!(hash.records().is_empty());
         assert_eq!(hash.bucket(b"main").count(), 0);
+    }
+
+    /// A hash whose one record, in `name`'s bucket, has offset `offset`.
+    fn hash_of_one(name: &[u8], offset: i32) -> Vec<u8> {
+        let bitmap_words = (BUCKETS + 1).div_ceil(32);
+        let mut data = Vec::new();
+        data.extend_from_slice(&GSI_SIGNATURE.to_le_bytes());
+        data.extend_from_slice(&GSI_V70.to_le_bytes());
+        data.extend_from_slice(&8u32.to_le_bytes());
+        data.extend_from_slice(&u32::try_from(bitmap_words * 4 + 4).unwrap().to_le_bytes());
+        data.extend_from_slice(&offset.to_le_bytes());
+        data.extend_from_slice(&1i32.to_le_bytes());
+        let bucket = hash_v1(name) as usize % BUCKETS;
+        let mut bitmap = vec![0u32; bitmap_words];
+        bitmap[bucket / 32] |= 1 << (bucket % 32);
+        for word in bitmap {
+            data.extend_from_slice(&word.to_le_bytes());
+        }
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data
+    }
+
+    /// A record's offset (one past it in the record stream) that is zero
+    /// or negative names no record.
+    #[test]
+    fn a_record_offset_of_zero_or_less_names_none() {
+        for offset in [i32::MIN, -1, 0] {
+            let data = hash_of_one(b"main", offset);
+            let hash = SymbolHash::parse(&data).unwrap();
+            assert_eq!(hash.records().len(), 1);
+            assert_eq!(hash.bucket(b"main").count(), 0, "{offset}");
+        }
+        let data = hash_of_one(b"main", 5);
+        let hash = SymbolHash::parse(&data).unwrap();
+        assert_eq!(hash.bucket(b"main").collect::<Vec<_>>(), [4]);
     }
 }

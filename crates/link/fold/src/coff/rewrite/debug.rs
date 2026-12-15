@@ -238,7 +238,15 @@ pub(super) fn read_types(section: SectionId, data: &[u8]) -> Types {
                 continue;
             }
         }
-        let index = base + offsets.len() as u32;
+        // (The index after the last must fit too: the records' range ends
+        // there.)
+        let Some(index) = u32::try_from(offsets.len())
+            .ok()
+            .and_then(|n| base.checked_add(n))
+            .filter(|&index| index < u32::MAX)
+        else {
+            return Types::Bad("more records than type indices".into());
+        };
         if record.kind == leaf::LF_TYPESERVER2 || record.kind == leaf::LF_PRECOMP {
             return Types::Bad(format!("{:#06x} at {index:#x}", record.kind));
         }

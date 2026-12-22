@@ -225,7 +225,7 @@ function toolsFor(entry, caps, baseCaps) {
               run: "text",
               args: ["xref", "-n", "0", file, "--", base],
             }),
-            t("findingsDiff", "Findings Compared", "lightbulb", "what each build's findings gained and lost", { run: "text", args: ["size", "-findings", file, "--", base] }),
+            t("findingsDiff", "Findings Compared", "lightbulb", "what each build's findings gained and lost", { run: "text", args: ["size", "-findings", "-top", "0", file, "--", base] }),
             t("typesDiff", "Type Layouts Compared", "symbol-structure", "the types whose layout changed, and those added or removed", {
               run: "text",
               args: ["types", "-n", "0", file, "--", base],

@@ -454,6 +454,9 @@ async function treeTests(exe) {
   assert.deepStrictEqual(diffTop.map((n) => n.type), ["tool", "tool", "tool", "tool", "tool"]);
   assert.deepStrictEqual(await Promise.all(diffTop.map(async (n) => (await item(n)).label)), ["Symbols", "Sections Compared", "Functions Compared", "Findings Compared", "Types"]);
   assert.deepStrictEqual(diffTop.map((n) => n.tool.id), ["symbols", "sectionsDiff", "functionsDiff", "findingsDiff", "typesDiff"]);
+  // (All of each: none stops at the command line's default count.)
+  const all = Object.fromEntries(diffTop.slice(1).map(({ tool }) => [tool.id, tool.args.slice(tool.id === "findingsDiff" ? 2 : -5, tool.id === "findingsDiff" ? 4 : -3)]));
+  assert.deepStrictEqual(all, { sectionsDiff: ["-n", "0"], functionsDiff: ["-n", "0"], findingsDiff: ["-top", "0"], typesDiff: ["-n", "0"] });
   // Each one's command answers (as the pages ask it).
   for (const { tool } of diffTop.slice(1)) {
     const out = await run(h.isTable(tool) ? h.jsonArgs(tool.args) : tool.args);

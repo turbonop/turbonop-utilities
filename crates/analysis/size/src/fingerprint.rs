@@ -110,7 +110,7 @@ fn elf_unfoldable(name: &str) -> bool {
 /// says.
 pub fn build(image: &AnyImage<'_>, model: &Model, x: &Xref, mode: Mode) -> Fingerprints {
     let slots = imports(image);
-    let (items, _) = items(image, model, x, mode, &slots);
+    let (items, _) = items(image, model, x, mode, &slots, true);
     let classes = refine(&items, ROUNDS);
     let identities = x
         .ids()
@@ -129,7 +129,7 @@ pub fn build(image: &AnyImage<'_>, model: &Model, x: &Xref, mode: Mode) -> Finge
 /// What the linker could fold in `image`: [`build`]'s classes, of
 /// [`Mode::Foldable`].
 pub fn foldable(image: &AnyImage<'_>, model: &Model, x: &Xref) -> Foldable {
-    let (items, shapes) = items(image, model, x, Mode::Foldable, &imports(image));
+    let (items, shapes) = items(image, model, x, Mode::Foldable, &imports(image), true);
     Foldable {
         classes: refine(&items, ROUNDS),
         shapes,
@@ -172,13 +172,15 @@ fn alike(x: &Xref, candidates: &[(u32, &[u8])], nodes: usize) -> (Vec<bool>, Vec
 
 /// Each node's local hash and references, as `mode` says (`slots`: the
 /// image's [`imports`]); and, of [`Mode::Foldable`], the functions' shapes
-/// (see [`Foldable`]).
+/// (see [`Foldable`]). `screen`: whether functions no other is like may be
+/// told by that alone (see [`alike`]), as is as good but for tests.
 fn items(
     image: &AnyImage<'_>,
     model: &Model,
     x: &Xref,
     mode: Mode,
     slots: &rustc_hash::FxHashMap<u64, String>,
+    screen: bool,
 ) -> (Vec<Item>, Vec<Option<u64>>) {
     let graph = &x.graph;
     let resolve = Nodes(graph);
@@ -250,7 +252,7 @@ fn items(
     // does: only the others' code is worth reading closely. (Not 32-bit
     // ARM's, whose shape is read as one instruction set and fingerprint as
     // another, where it starts at an odd address.)
-    let screened = mode == Mode::Foldable && x.arch != Arch::Arm;
+    let screened = screen && mode == Mode::Foldable && x.arch != Arch::Arm;
     let (may_match, shapes) = if screened {
         let candidates: Vec<(u32, &[u8])> = x
             .ids()
@@ -414,10 +416,7 @@ pub fn near_identical(
     let mut groups: rustc_hash::FxHashMap<(&str, u64), Vec<u32>> = rustc_hash::FxHashMap::default();
     for (&n, candidate) in functions.iter().zip(&candidates) {
         if let Some((family, shape)) = candidate {
-            groups
-                .entry((family.as_str(), *shape))
-                .or_default()
-                .push(n);
+            groups.entry((family.as_str(), *shape)).or_default().push(n);
         }
     }
     let classes = &folds.classes;
@@ -579,4 +578,66 @@ pub fn compare(
         added,
         removed,
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Screening functions by size and shape finds the classes that
+    /// reading every one closely does, in every format.
+    #[test]
+    fn screening_changes_no_class() {
+        let testdata = format!("{}/../../../testdata", env!("CARGO_MANIFEST_DIR"));
+        let read = |path: &str| {
+            let path = format!("{testdata}/{path}");
+            std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+        };
+        let mut folded = 0;
+        for (image, debug) in IMAGES {
+            let (image_data, debug_data) = (read(image), read(debug));
+            let parsed = AnyImage::parse(&image_data).unwrap();
+            let debug = turbonop_debuginfo::DebugInfo::parse(&debug_data).unwrap();
+            let model = crate::model::model(&parsed, &debug).unwrap();
+            let symbols = crate::symbols::build(&parsed, &debug, &model).unwrap();
+            let x = crate::xref::build(&parsed, &debug, &model, &symbols).unwrap();
+            let slots = imports(&parsed);
+            let (every, _) = items(&parsed, &model, &x, Mode::Foldable, &slots, false);
+            let want = refine(&every, ROUNDS);
+            let got = foldable(&parsed, &model, &x).classes;
+            // (The classes' values differ; which nodes share one doesn't.)
+            assert_eq!(first_of_class(&got), first_of_class(&want), "{image}");
+            folded += identical(&x, &got).len();
+        }
+        assert!(folded > 0, "no image has identical functions");
+    }
+
+    /// Each node's class, as the first node of it.
+    fn first_of_class(classes: &[u64]) -> Vec<usize> {
+        let mut first = rustc_hash::FxHashMap::default();
+        let by_node = classes.iter().enumerate();
+        by_node
+            .map(|(n, class)| *first.entry(class).or_insert(n))
+            .collect()
+    }
+
+    /// Images, and the files with their debug information.
+    const IMAGES: [(&str, &str); 7] = [
+        (
+            "sizebench/bin/PEParser.Tests.Dllx64.dll",
+            "sizebench/bin/PEParser.Tests.Dllx64.pdb",
+        ),
+        (
+            "sizebench/bin/PEParser.Tests.Dllx86.dll",
+            "sizebench/bin/PEParser.Tests.Dllx86.pdb",
+        ),
+        (
+            "sizebench/bin/PEParser.Tests.Dllarm32.dll",
+            "sizebench/bin/PEParser.Tests.Dllarm32.pdb",
+        ),
+        ("linkopts/funcs-plain", "linkopts/funcs-plain"),
+        ("linkopts/near", "linkopts/near"),
+        ("macho/program-arm64", "macho/program-arm64.dwarf"),
+        ("wasm/sample-dwarf.wasm", "wasm/sample-dwarf.wasm"),
+    ];
 }

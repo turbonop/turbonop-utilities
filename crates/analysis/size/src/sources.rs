@@ -597,6 +597,8 @@ fn pe_references(
         (at < p.range.end()).then_some(p.compiland)
     };
     let labeled = &map.vm;
+    // (See `disasm::code_mode`.)
+    let position_independent = pe.optional_header().image_base().get() > u64::from(u32::MAX);
     let refs: Vec<crate::disasm::Reference> = std::thread::scope(|scope| {
         let handles: Vec<_> = functions
             .chunks(chunk)
@@ -605,7 +607,14 @@ fn pe_references(
                     let mut out = Vec::new();
                     for &(at, code) in part {
                         // (Addresses are RVAs: the image starts at 0.)
-                        crate::disasm::references_in_image(arch, code, at, Some(0), &mut out);
+                        crate::disasm::references_in_image(
+                            arch,
+                            position_independent,
+                            code,
+                            at,
+                            Some(0),
+                            &mut out,
+                        );
                     }
                     // What a symbol labels isn't charged (most references);
                     // nor another object's data, which is that object's,

@@ -462,7 +462,7 @@ fn referenced_data_goes_to_the_first_referrer() {
             let at = (u64::from(sec.offset) + s.n_value - sec.addr) as usize;
             let code = &data[at..at + (end - s.n_value) as usize];
             let mut ours = Vec::new();
-            crate::disasm::references(arch, code, s.n_value, &mut ours);
+            crate::disasm::references(arch, true, code, s.n_value, &mut ours);
             let ours: Vec<u64> = ours.iter().map(|r| r.to).collect();
             assert_eq!(&ours, want, "{name} {fname}");
             for &t in want {

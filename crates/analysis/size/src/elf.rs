@@ -313,9 +313,10 @@ impl Builder<'_> {
                 continue;
             }
             let sections = u.elf().sections();
+            let position_independent = u.elf().header().kind != FileType::Executable;
             let loaded: Vec<(u64, u64)> = sections
                 .iter()
-                .filter(|s| s.is_alloc())
+                .filter(|s| s.is_alloc() && !is_table(s))
                 .map(|s| (s.addr, s.addr.saturating_add(s.size)))
                 .collect();
             refs.clear();
@@ -340,7 +341,13 @@ impl Builder<'_> {
                     let code = &code[..code
                         .len()
                         .min(usize::try_from(sym.size).unwrap_or(usize::MAX))];
-                    crate::disasm::references(arch, code, sym.value, &mut refs);
+                    crate::disasm::references(
+                        arch,
+                        position_independent,
+                        code,
+                        sym.value,
+                        &mut refs,
+                    );
                 }
             }
             crate::disasm::charge(map, base, &refs, &loaded, &[]);
@@ -477,6 +484,15 @@ impl Builder<'_> {
             }
         }
     }
+}
+
+/// Whether `s` is a table for the loader or the unwinder, each of whose
+/// entries is some symbol's (see `tables_into`) or no one's: not data of
+/// whoever takes its address (the C runtime registers all of `.eh_frame`;
+/// a static executable relocates itself from `.rela.dyn`).
+fn is_table(s: &Section<'_>) -> bool {
+    !matches!(s.kind, SectionType::PROGBITS | SectionType::NOBITS)
+        || matches!(s.name, b".eh_frame" | b".eh_frame_hdr")
 }
 
 /// Labels `[start, end)` of the file: translated through `base` when

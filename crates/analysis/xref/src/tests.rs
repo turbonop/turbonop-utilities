@@ -528,6 +528,30 @@ fn x86_64_objects_fields_and_returns() {
     );
 }
 
+/// In position-independent code a constant is a number: LLVM makes one
+/// from another a register holds (`lea rsi, [r15 + 20002h]`), and an image
+/// linked at 0 has something at every small address.
+#[test]
+fn x86_64_position_independent_code_s_constants() {
+    let code = [
+        0x49, 0x8D, 0xB7, 0x02, 0x00, 0x02, 0x00, // 1000: lea rsi, [r15+20002h]
+        0xBE, 0x00, 0x00, 0x02, 0x00, // 1007: mov esi, 20000h
+        0x48, 0x8D, 0x0D, 0x00, 0x01, 0x00, 0x00, // 100c: lea rcx, [rip+100h] -> 1113
+        0xC3,
+    ];
+    let scan = |position_independent| {
+        let mode = Mode {
+            position_independent,
+            ..Mode::default()
+        };
+        let mut out = Vec::new();
+        scan_image(Arch::X64, mode, &code, 0x1000, None, &mut out);
+        out.iter().map(|r| r.to).collect::<Vec<u64>>()
+    };
+    assert_eq!(scan(true), [0x1113]);
+    assert_eq!(scan(false), [0x2_0002, 0x2_0000, 0x1113]);
+}
+
 /// The instructions whose bits hold an address's parts: a PC-relative
 /// upper part and its completion, an absolute one's (`lui`) and the load
 /// that completes it.

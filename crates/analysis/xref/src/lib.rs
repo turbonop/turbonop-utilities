@@ -655,6 +655,19 @@ impl Reach {
         self.parent[node as usize] == ROOT
     }
 
+    /// The root [`Reach::chain`] starts from. `None` if `node` is
+    /// unreached.
+    pub fn root_of(&self, node: u32) -> Option<u32> {
+        let mut at = node;
+        loop {
+            match self.parent[at as usize] {
+                UNREACHED => return None,
+                ROOT => return Some(at),
+                parent => at = parent,
+            }
+        }
+    }
+
     /// The chain from a root to `node`: the root, then each node with the
     /// edge that reached it. `None` if `node` is unreached.
     pub fn chain(&self, node: u32) -> Option<(u32, Vec<(Edge, u32)>)> {

@@ -907,7 +907,7 @@ fn got_entries(
     {
         let data = file_bytes(image, s.addr, s.size.file.min(s.size.vm.max(s.size.file)));
         for (i, w) in data.chunks_exact(width as usize).enumerate() {
-            let slot = s.addr.saturating_add(i as u64) * width;
+            let slot = s.addr.saturating_add(i as u64 * width);
             let word = if big {
                 w.iter().fold(0u64, |v, &x| (v << 8) | u64::from(x))
             } else {

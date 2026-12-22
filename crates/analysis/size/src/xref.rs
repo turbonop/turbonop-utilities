@@ -83,6 +83,30 @@ pub enum Linker {
     MachO,
 }
 
+/// Why what a file's roots reach doesn't say what is used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Unknown {
+    /// An object file: what is used of it is its link's to decide.
+    Object,
+    /// Debug information apart from its program: no code to read.
+    NoCode,
+    /// Nothing in it is known to be where it starts, or is entered.
+    NoRoots,
+}
+
+impl std::fmt::Display for Unknown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Unknown::Object => {
+                "it is an object file: what is used of it is known once it is linked"
+            }
+            Unknown::NoCode => "it describes a program's code without holding it",
+            Unknown::NoRoots => "it has no entry point, exports, or initializers to start from",
+        })
+    }
+}
+
 /// The graph of an image, its nodes' names, and what its roots reach.
 pub struct Xref {
     /// Whose terms its input sections are in.
@@ -100,7 +124,12 @@ pub struct Xref {
     pub kinds: Vec<Option<SymbolKind>>,
     /// Each root, and why.
     pub roots: Vec<(u32, Root)>,
+    /// What the roots reach. What they don't is unused only if `unknown` is
+    /// `None`: ask [`Xref::unreached`].
     pub reach: Reach,
+    /// Why what is used can't be known from this file, if it can't: nothing
+    /// in it is then known to be unused.
+    pub unknown: Option<Unknown>,
     /// Each node's input section, from the debug information's section
     /// contributions: the compiland (an index into `compilands`), and
     /// whether the section was a COMDAT (which `/OPT:REF` can drop alone).
@@ -146,6 +175,17 @@ impl Xref {
             .filter(|&i| {
                 self.names[i as usize] == name || self.aliases[i as usize].iter().any(|a| a == name)
             })
+            .collect()
+    }
+
+    /// The functions and data nothing reaches, in order. None where that
+    /// can't be known (`unknown`).
+    pub fn unreached(&self) -> Vec<u32> {
+        if self.unknown.is_some() {
+            return Vec::new();
+        }
+        self.ids()
+            .filter(|&n| !self.reach.is_reached(n) && self.kinds[n as usize].is_some())
             .collect()
     }
 
@@ -250,7 +290,7 @@ pub fn pe(
     };
     let executable = |addr: u64| {
         model.sections.iter().any(|s| {
-            s.executable()
+            s.code()
                 && addr >= s.addr
                 && addr < s.addr.saturating_add(s.size.vm.max(s.size.file))
         })
@@ -286,14 +326,33 @@ pub fn pe(
             _ => None,
         })
         .collect();
-    unlabeled_data(&mut nodes, relocs.iter().map(|r| r.0), model);
-    let (mut b, infos) = builder(nodes);
+    // Linked /FIXED (no base relocations): its data's words that are its
+    // addresses, as an ELF executable's without relocations are.
+    let pointer_size: u64 = if file.is_some_and(|f| f.optional_header().is_64()) {
+        8
+    } else {
+        4
+    };
+    let base = file.map_or(0, |f| f.optional_header().image_base().get());
+    let words = if relocs.is_empty() {
+        data_words(image, model, pointer_size, |v| v.checked_sub(base))
+    } else {
+        Vec::new()
+    };
+    let slots = relocs.iter().map(|r| r.0);
+    let slots = slots.chain(word_slots(&words, &nodes));
+    unlabeled_data(&mut nodes, slots.collect::<Vec<u64>>().into_iter(), model);
+    let (mut b, mut infos) = builder(nodes);
     // Nodes are at RVAs: the image starts at 0, and an absolute address
     // code builds (32-bit ARM's) is its preferred base more.
     b.image_base(0);
-    let base = file.map_or(0, |f| f.optional_header().image_base().get());
     b.absolute_bias(base);
-    b.mode(crate::disasm::code_mode(image));
+    b.mode(turbonop_isa_code::Mode {
+        x86_absolute: relocs.is_empty(),
+        ..crate::disasm::code_mode(image)
+    });
+    let bytes = |start: u64, end: u64| -> &[u8] { file_bytes(image, start, end - start) };
+    jumps(&mut b, model, arch, &bytes);
 
     // Code (scanned on every core).
     let mut code: Vec<(u32, &[u8])> = Vec::new();
@@ -314,13 +373,9 @@ pub fn pe(
         }
     }
     b.code_all(arch, &code, &|_| None);
+    unnamed_functions(&mut b, &mut infos, image, model, symbols, arch, &|_| None);
 
     // Each vtable's RTTI slot: the pointer just before it.
-    let pointer_size: u64 = if file.is_some_and(|f| f.optional_header().is_64()) {
-        8
-    } else {
-        4
-    };
     let mut rtti_slots = rustc_hash::FxHashMap::default();
     for (i, info) in infos.iter().enumerate() {
         if info.name.contains("`vftable'") || info.aliases.iter().any(|a| a.contains("`vftable'")) {
@@ -366,11 +421,7 @@ pub fn pe(
             },
         );
     }
-    // Linked /FIXED (no base relocations): its data's words that are its
-    // addresses, as an ELF executable's without relocations are.
-    if relocs.is_empty() {
-        data_words(&mut b, image, model, pointer_size, |v| v.checked_sub(base));
-    }
+    word_edges(&mut b, &infos, &words);
 
     // Exception data: functions own their .pdata entries, which own their
     // unwind data.
@@ -446,6 +497,11 @@ pub fn pe(
             targets.entry(n.start).or_insert((i as u32, table));
         }
     }
+    for (at, to) in b.forwards() {
+        if let Some(n) = b.node_starting_at(to) {
+            targets.entry(at).or_insert((n, false));
+        }
+    }
     for &t in &tables {
         let n = b.nodes()[t as usize];
         let (Ok(rva), Ok(len)) = (u32::try_from(n.start), u32::try_from(n.end - n.start)) else {
@@ -465,7 +521,7 @@ pub fn pe(
     // Roots.
     let mut roots: Vec<(u32, Root)> = Vec::new();
     if let Some(h) = file.map(ImageFile::optional_header)
-        && let Some(n) = b.node_at(u64::from(h.address_of_entry_point()))
+        && let Some(n) = code_at(&b, u64::from(h.address_of_entry_point()))
     {
         roots.push((n, Root::EntryPoint));
     }
@@ -597,6 +653,195 @@ fn symbol_nodes(symbols: &[Symbol], executable: &dyn Fn(u64) -> bool) -> Vec<(No
     nodes
 }
 
+/// Adds the functions no symbol gives the extent of that something refers
+/// to ([`crate::inferred`]), so that what they refer to is reached through
+/// them: each is named by the symbol there, if one is (without a size: an
+/// assembler's, or a stripped PDB's), else by its address.
+fn unnamed_functions(
+    b: &mut Builder,
+    infos: &mut Vec<Info>,
+    image: &turbonop_image::AnyImage<'_>,
+    model: &Model,
+    symbols: &[Symbol],
+    arch: Arch,
+    literal: &(dyn Fn(u64) -> Option<u64> + Sync),
+) {
+    use crate::inferred::{How, Reference, Wanted};
+    if image.kind() == turbonop_image::FileType::Object {
+        return;
+    }
+    let references: Vec<Reference> = b
+        .missed()
+        .map(|r| Reference {
+            to: r.to,
+            how: match r.via {
+                turbonop_xref::Via::Call => How::Call,
+                turbonop_xref::Via::Jump => How::Jump,
+                _ => How::Address,
+            },
+            from: r.from,
+        })
+        .collect();
+    let mut covered: Vec<(u64, u64)> = b.nodes().iter().map(|n| (n.start, n.end)).collect();
+    covered.extend(b.forwards().map(|(at, _)| (at, at.saturating_add(1))));
+    let named: Vec<(u64, &str)> = symbols
+        .iter()
+        .filter(|s| s.size.vm.max(s.size.file) == 0 && !s.folded)
+        .map(|s| (s.addr, s.name.as_str()))
+        .collect();
+    let found = crate::inferred::functions(
+        image,
+        &model.sections,
+        &covered,
+        &named,
+        Wanted::ReferredTo(&references),
+    );
+    let nodes: Vec<Node> = found
+        .iter()
+        .map(|f| Node {
+            start: f.start,
+            end: f.end,
+            code: true,
+        })
+        .collect();
+    let placed = b.insert(arch, &nodes);
+    let mut added = placed
+        .iter()
+        .copied()
+        .zip(found.into_iter().map(|f| {
+            Info {
+                kind: Some(if f.name.is_some() {
+                    SymbolKind::Public
+                } else {
+                    SymbolKind::Inferred
+                }),
+                name: f
+                    .name
+                    .unwrap_or_else(|| crate::inferred::unnamed(image, f.start)),
+                aliases: Vec::new(),
+                unlabeled: None,
+            }
+        }))
+        .peekable();
+    let mut old = std::mem::take(infos).into_iter();
+    for i in 0..b.nodes().len() as u32 {
+        match added.next_if(|a| a.0 == i) {
+            Some((_, info)) => infos.push(info),
+            None => infos.extend(old.next()),
+        }
+    }
+    let sections = image.sections();
+    let code: Vec<(u32, &[u8])> = placed
+        .iter()
+        .zip(&nodes)
+        .map(|(&i, n)| (i, file_bytes_in(image, sections, n.start, n.end - n.start)))
+        .collect();
+    b.code_all(arch, &code, literal);
+}
+
+/// The jumps in code no symbol names, to functions one does: an
+/// incremental link's table of them (`/INCREMENTAL`: every call and every
+/// pointer goes to a function's jump there, so that the function can move
+/// without them), as what refers to a jump means the function
+/// ([`Builder::forward`]). Each is taken only if it goes to a function's
+/// first byte.
+fn jumps<'d>(b: &mut Builder, model: &Model, arch: Arch, bytes: &dyn Fn(u64, u64) -> &'d [u8]) {
+    let mut found: Vec<(u64, u64)> = Vec::new();
+    for s in model.sections.iter().filter(|s| s.code()) {
+        let end = s.addr.saturating_add(s.size.vm.max(s.size.file));
+        let mut at = s.addr;
+        let first = b.nodes().partition_point(|n| n.start < s.addr);
+        let nodes = b.nodes()[first..].iter().take_while(|n| n.start < end);
+        for (start, past) in nodes.map(|n| (n.start, n.end)).chain([(end, end)]) {
+            if start > at {
+                jumps_in(b, arch, at, bytes(at, start), &mut found);
+            }
+            at = at.max(past);
+        }
+    }
+    for (at, to) in found {
+        b.forward(at, to);
+    }
+}
+
+/// The jumps to functions in `code`, at `start`, in no function: (each
+/// one's address, where it goes).
+fn jumps_in(b: &Builder, arch: Arch, start: u64, code: &[u8], out: &mut Vec<(u64, u64)>) {
+    let function = |to: u64| {
+        b.node_starting_at(to)
+            .is_some_and(|n| b.nodes()[n as usize].code)
+    };
+    match arch {
+        // `jmp rel32`, one after another, not aligned.
+        Arch::X64 | Arch::X86 => {
+            let mut i = 0;
+            // (Where one may start: at the start, after padding, or after
+            // another; not a function's last instruction.)
+            let mut apart = true;
+            while let Some(&[op, a, b, c, d]) = code.get(i..i + 5) {
+                let next = start.wrapping_add(i as u64 + 5);
+                let to = next.wrapping_add_signed(i64::from(i32::from_le_bytes([a, b, c, d])));
+                if op == 0xE9 && apart && function(to) {
+                    out.push((next.wrapping_sub(5), to));
+                    i += 5;
+                } else {
+                    apart = op == 0xCC;
+                    i += 1;
+                }
+            }
+        }
+        // `b`, or, farther, `adrp x16`, `add x16, x16`, `br x16`.
+        Arch::Arm64 => {
+            let skip = start.wrapping_neg() % 4;
+            let words = code.get(skip as usize..).unwrap_or_default();
+            let words: Vec<u32> = words
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|w| u32::from_le_bytes(*w))
+                .collect();
+            let mut apart = true;
+            // (The rest of one just found.)
+            let mut rest = 0;
+            for (i, &w) in words.iter().enumerate() {
+                if rest > 0 {
+                    rest -= 1;
+                    continue;
+                }
+                // (Padding: zeros, or `brk`.)
+                let padding = w == 0 || w & 0xFFE0_001F == 0xD420_0000;
+                let starts = std::mem::replace(&mut apart, padding);
+                if !starts {
+                    continue;
+                }
+                let pc = start.wrapping_add(skip + 4 * i as u64);
+                let to = if w >> 26 == 0b00_0101 {
+                    let words = (w << 6).cast_signed() >> 6;
+                    pc.wrapping_add_signed(i64::from(words) * 4)
+                } else if let Some(&[adrp, add, br]) = words.get(i..i + 3)
+                    && adrp & 0x9F00_001F == 0x9000_0010
+                    && add & 0xFFC0_03FF == 0x9100_0210
+                    && br == 0xD61F_0200
+                {
+                    let pages = ((adrp >> 5 & 0x7_FFFF) << 2 | adrp >> 29 & 3) << 11;
+                    let page = i64::from(pages.cast_signed() >> 11) << 12;
+                    (pc & !0xFFF)
+                        .wrapping_add_signed(page)
+                        .wrapping_add(u64::from(add >> 10 & 0xFFF))
+                } else {
+                    continue;
+                };
+                if function(to) {
+                    out.push((pc, to));
+                    apart = true;
+                    rest = if w >> 26 == 0b00_0101 { 0 } else { 2 };
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Data that holds pointers (at `slots`) but has no symbol (a Rust trait
 /// object's vtable, a compiler's anonymous table): the range between its
 /// neighbors in its section, as a node, so that what refers to it and
@@ -623,7 +868,7 @@ fn unlabeled_data(nodes: &mut Vec<(Node, Info)>, slots: impl Iterator<Item = u64
             .sections
             .iter()
             .find(|s| slot >= s.addr && slot < s.addr.saturating_add(s.size.vm.max(s.size.file)))
-            .filter(|s| !s.executable())
+            .filter(|s| !s.code())
         else {
             continue;
         };
@@ -795,6 +1040,7 @@ fn finish(
         kinds,
         roots,
         reach,
+        unknown: None,
         contribution,
         compilands,
         libraries,
@@ -810,46 +1056,83 @@ pub fn build(
     model: &Model,
     symbols: &[Symbol],
 ) -> Result<Xref, String> {
-    if image.coff().is_some() {
-        return pe(image, debug, model, symbols);
+    let mut x = if image.coff().is_some() {
+        pe(image, debug, model, symbols)?
+    } else if image.elf().is_some() {
+        elf(image, debug, model, symbols)?
+    } else if image.macho().is_some() {
+        macho(image, debug, model, symbols)?
+    } else if image.wasm().is_some() {
+        wasm(image, debug, model, symbols)?
+    } else {
+        return Err(
+            "cross-references are of PE, ELF, Mach-O, and WebAssembly images, so far".into(),
+        );
+    };
+    x.unknown = unknown(image, &x);
+    Ok(x)
+}
+
+/// Why what `x`'s roots reach doesn't say what is used, if it doesn't.
+fn unknown(image: &turbonop_image::AnyImage<'_>, x: &Xref) -> Option<Unknown> {
+    match image.kind() {
+        turbonop_image::FileType::Object => return Some(Unknown::Object),
+        turbonop_image::FileType::Debug => return Some(Unknown::NoCode),
+        turbonop_image::FileType::Dump | turbonop_image::FileType::Linked => {}
     }
-    if image.elf().is_some() {
-        return elf(image, debug, model, symbols);
+    // (A debug file not marked as one: MinGW's, of `--only-keep-debug`.)
+    let sections = image.sections();
+    let mut code = x.graph.nodes().iter().filter(|n| n.code).peekable();
+    if code.peek().is_some()
+        && code.all(|n| file_bytes_in(image, sections, n.start, n.end - n.start).is_empty())
+    {
+        return Some(Unknown::NoCode);
     }
-    if image.macho().is_some() {
-        return macho(image, debug, model, symbols);
-    }
-    if image.wasm().is_some() {
-        return wasm(image, debug, model, symbols);
-    }
-    Err("cross-references are of PE, ELF, Mach-O, and WebAssembly images, so far".into())
+    x.roots.is_empty().then_some(Unknown::NoRoots)
 }
 
 /// The parts of a graph every format's builder makes the same way: the
 /// symbols' nodes (with unlabeled data where pointers are), their code's
 /// references, and the pointers the image's slots hold. The builder, the
-/// nodes' names, and the slots.
+/// nodes' names, and the slots. `in_place`: of an image whose linker
+/// resolved every address in place (one with no slots), what address a word
+/// of its data is ([`data_words`]).
 fn common(
     image: &turbonop_image::AnyImage<'_>,
     model: &Model,
     symbols: &[Symbol],
     arch: Arch,
+    in_place: Option<&dyn Fn(u64) -> Option<u64>>,
 ) -> (Builder, Vec<Info>, Vec<turbonop_image::PointerSlot>) {
     let executable = |addr: u64| {
         model.sections.iter().any(|s| {
-            s.executable()
+            s.code()
                 && addr >= s.addr
                 && addr < s.addr.saturating_add(s.size.vm.max(s.size.file))
         })
     };
     let mut nodes = symbol_nodes(symbols, &executable);
     let slots = image.pointer_slots();
-    unlabeled_data(&mut nodes, slots.iter().map(|s| s.address), model);
-    let (mut b, infos) = builder(nodes);
+    let width = u64::from(arch.pointer_size().unwrap_or(8));
+    let words = match in_place {
+        Some(target) if slots.is_empty() => data_words(image, model, width, target),
+        _ => Vec::new(),
+    };
+    let filled = slots.iter().map(|s| s.address);
+    let filled = filled.chain(word_slots(&words, &nodes));
+    unlabeled_data(&mut nodes, filled.collect::<Vec<u64>>().into_iter(), model);
+    let (mut b, mut infos) = builder(nodes);
     b.mode(crate::disasm::code_mode(image));
+    if arch == Arch::Arm {
+        const EF_ARM_BE8: u32 = 0x0080_0000;
+        let big = image.endian() == turbonop_core::Endian::Big
+            && image
+                .elf()
+                .is_some_and(|e| e.header().flags & EF_ARM_BE8 == 0);
+        b.a32(a32_functions(image, b.nodes()), big);
+    }
     got_entries(&mut b, image, model, &slots);
     // (Code's literals: its sections' words.)
-    let width = u64::from(arch.pointer_size().unwrap_or(8));
     let big = image.endian() == turbonop_core::Endian::Big;
     let sections = image.sections();
     let literal = |at: u64| -> Option<u64> {
@@ -873,12 +1156,42 @@ fn common(
         })
         .collect();
     b.code_all(arch, &code, &literal);
+    unnamed_functions(&mut b, &mut infos, image, model, symbols, arch, &literal);
     for s in &slots {
         if let Some(to) = s.target {
             pointer_edge(&mut b, s.address, to);
         }
     }
+    word_edges(&mut b, &infos, &words);
     (b, infos, slots)
+}
+
+/// Which of a 32-bit ARM ELF image's `nodes` (by start) are A32 code: a
+/// function's symbol says by its address's low bit (set for T32). Where no
+/// symbol says, as the program's first instruction is.
+fn a32_functions(image: &turbonop_image::AnyImage<'_>, nodes: &[Node]) -> turbonop_hash::Set<u64> {
+    let Some(elf) = image.elf() else {
+        return turbonop_hash::Set::default();
+    };
+    let mut set: rustc_hash::FxHashMap<u64, bool> = rustc_hash::FxHashMap::default();
+    for table in elf
+        .sections()
+        .iter()
+        .filter(|s| s.kind == SectionType::SYMTAB || s.kind == SectionType::DYNSYM)
+    {
+        for s in elf.symbols_in(table) {
+            if s.kind == turbonop_elf::SymbolType::FUNC {
+                set.insert(s.value & !1, s.value & 1 == 0);
+            }
+        }
+    }
+    let entry = elf.header().entry;
+    let otherwise = entry != 0 && entry & 1 == 0;
+    nodes
+        .iter()
+        .filter(|n| n.code && set.get(&n.start).copied().unwrap_or(otherwise))
+        .map(|n| n.start)
+        .collect()
 }
 
 /// An ELF image's GOT entries (`.got`'s and `.got2`'s words), each one's target (its
@@ -945,6 +1258,12 @@ fn file_bytes_in<'d>(
     image.bytes_at(start, len).unwrap_or(&[])
 }
 
+/// The function an entry point's `address` is in. (Data isn't one: a file
+/// whose header gives an address in data has no entry point to speak of.)
+fn code_at(b: &Builder, address: u64) -> Option<u32> {
+    b.node_at(address).filter(|&n| b.nodes()[n as usize].code)
+}
+
 /// The functions the loader calls (see
 /// [`turbonop_image::ImageView::initializers`]): roots,
 /// with what is in their lists' sections.
@@ -963,25 +1282,34 @@ fn loader_roots(b: &Builder, image: &turbonop_image::AnyImage<'_>, roots: &mut V
     }
 }
 
-/// A pointer at `slot` to `to`: an address code takes, or data's pointer.
-/// An image whose addresses are resolved in place (a static ELF
-/// executable; a PE image linked `/FIXED`: no relocations to say where
-/// they are; a WebAssembly module): its data's words that are a node's
-/// start (as `target` gives a word's address in the image: less a PE
-/// image's preferred base, or in a module's linear memory), as pointers.
+/// The addresses in the data of an image whose linker resolved them in
+/// place (a static ELF executable; a PE image linked `/FIXED`: no
+/// relocations to say where they are; a WebAssembly module): its aligned
+/// words that are addresses in its sections (as `target` gives a word's
+/// address in the image: less a PE image's preferred base, or in a module's
+/// linear memory). Each one's slot, and what it holds.
 fn data_words(
-    b: &mut Builder,
     image: &turbonop_image::AnyImage<'_>,
     model: &Model,
     width: u64,
     target: impl Fn(u64) -> Option<u64>,
-) {
-    let starts: rustc_hash::FxHashSet<u64> = b.nodes().iter().map(|n| n.start).collect();
+) -> Vec<(u64, u64)> {
+    let loaded: Vec<(u64, u64)> = model
+        .sections
+        .iter()
+        .map(|s| {
+            let size = s.size.vm.max(s.size.file);
+            (s.addr, s.addr.saturating_add(size))
+        })
+        .collect();
     let big = image.endian() == turbonop_core::Endian::Big;
+    let mut out = Vec::new();
     for s in model
         .sections
         .iter()
-        .filter(|s| !s.executable() && s.size.file > 0)
+        .filter(|s| !s.code() && s.size.file > 0)
+        // (A GOT's entry is its code's reference: see [`got_entries`].)
+        .filter(|s| s.name != ".got" && s.name != ".got2")
     {
         // (The bytes the file has: a section's size is what its header
         // says, which a damaged file can make anything.)
@@ -1000,14 +1328,42 @@ fn data_words(
                 w.iter().rev().fold(0u64, |v, &x| (v << 8) | u64::from(x))
             };
             if let Some(to) = target(v)
-                && starts.contains(&to)
+                && loaded.iter().any(|&(start, end)| to >= start && to < end)
             {
-                pointer_edge(b, first + i as u64 * width, to);
+                out.push((first + i as u64 * width, to));
             }
+        }
+    }
+    out
+}
+
+/// The slots of `words` that hold the start of one of `nodes`: pointers,
+/// whether or not a symbol names the data they are in.
+fn word_slots(words: &[(u64, u64)], nodes: &[(Node, Info)]) -> Vec<u64> {
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let starts: rustc_hash::FxHashSet<u64> = nodes.iter().map(|(n, _)| n.start).collect();
+    words
+        .iter()
+        .filter(|w| starts.contains(&w.1))
+        .map(|w| w.0)
+        .collect()
+}
+
+/// `words` as pointers: those that are a node's start, or in unlabeled data
+/// (which has pointers of its own, and so is no number's likely value).
+fn word_edges(b: &mut Builder, infos: &[Info], words: &[(u64, u64)]) {
+    for &(slot, to) in words {
+        if let Some(n) = b.node_at(to)
+            && (b.nodes()[n as usize].start == to || infos[n as usize].unlabeled.is_some())
+        {
+            pointer_edge(b, slot, to);
         }
     }
 }
 
+/// A pointer at `slot` to `to`: an address code takes, or data's pointer.
 fn pointer_edge(b: &mut Builder, slot: u64, to: u64) {
     let in_code = b.node_at(slot).is_some_and(|f| b.nodes()[f as usize].code);
     b.edge_at(
@@ -1067,14 +1423,14 @@ pub fn macho(
     if !matches!(arch, Arch::X64 | Arch::X86 | Arch::Arm64 | Arch::Arm) {
         return Err(format!("no cross-references for {}", arch.name()));
     }
-    let (mut b, infos, slots) = common(image, model, symbols, arch);
+    let (mut b, infos, slots) = common(image, model, symbols, arch, None);
     attach_exception_data(&mut b, image);
 
     let mut roots: Vec<(u32, Root)> = Vec::new();
     let mi = image.macho_image();
     if let Some(n) = mi
         .and_then(turbonop_macho_image::ImageFile::entry)
-        .and_then(|e| b.node_at(e))
+        .and_then(|e| code_at(&b, e))
     {
         roots.push((n, Root::EntryPoint));
     }
@@ -1205,7 +1561,14 @@ pub fn wasm(
     use turbonop_wasm_isa::code;
     let m = image.wasm().ok_or("not a WebAssembly module")?;
     let arch = image.arch();
-    let (mut b, infos, _) = common(image, model, symbols, arch);
+    // (Its data's pointers to data: a module's pointers are linear memory's
+    // addresses; its functions' are table indices.)
+    let in_place = |v: u64| {
+        (v != 0)
+            .then(|| turbonop_image::WASM_MEMORY.checked_add(v))
+            .flatten()
+    };
+    let (mut b, infos, _) = common(image, model, symbols, arch, Some(&in_place));
     let code_at = m
         .sections()
         .iter()
@@ -1316,14 +1679,6 @@ pub fn wasm(
             ));
         }
     }
-    // Data's pointers to data (a module's pointers are linear memory's
-    // addresses; its functions' are table indices).
-    let width = u64::from(arch.pointer_size().unwrap_or(4));
-    data_words(&mut b, image, model, width, |v| {
-        (v != 0)
-            .then(|| turbonop_image::WASM_MEMORY.checked_add(v))
-            .flatten()
-    });
     let mut x = finish(b, &infos, roots, debug, arch, Linker::Elf, |_| true)?;
     units_of_data(&mut x, symbols, |_| true);
     Ok(x)
@@ -1373,17 +1728,19 @@ pub fn elf(
     ) {
         return Err(format!("no cross-references for {}", arch.name()));
     }
-    let (mut b, infos, slots) = common(image, model, symbols, arch);
-    let width = u64::from(arch.pointer_size().unwrap_or(8));
-    if slots.is_empty() && !file.is_object() {
-        data_words(&mut b, image, model, width, Some);
-    }
+    let (mut b, infos, _) = common(
+        image,
+        model,
+        symbols,
+        arch,
+        (!file.is_object()).then_some(&Some),
+    );
 
     attach_exception_data(&mut b, image);
 
     // Roots.
     let mut roots: Vec<(u32, Root)> = Vec::new();
-    if let Some(n) = b.node_at(file.header().entry) {
+    if let Some(n) = code_at(&b, file.header().entry) {
         roots.push((n, Root::EntryPoint));
     }
     for sym in file

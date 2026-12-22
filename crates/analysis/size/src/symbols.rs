@@ -90,6 +90,9 @@ pub enum SymbolKind {
     ClrMetadata,
     /// A .NET manifest resource embedded in the image.
     ClrResource,
+    /// A function no symbol names, found by what the image keeps when it
+    /// is stripped (see [`crate::inferred`]): called `sub_` and its address.
+    Inferred,
 }
 
 impl SymbolKind {
@@ -131,6 +134,7 @@ impl SymbolKind {
             K::RsrcStringTables => "resource-string-tables",
             K::ClrMetadata => "clr-metadata",
             K::ClrResource => "clr-resource",
+            K::Inferred => "inferred",
         }
     }
 
@@ -171,11 +175,12 @@ impl SymbolKind {
             // (SizeBench reads no managed code: names of their kind.)
             SymbolKind::ClrMetadata => "ClrMetadataSymbol",
             SymbolKind::ClrResource => "ClrResourceSymbol",
+            SymbolKind::Inferred => "InferredFunctionSymbol",
         }
     }
 
     /// Every kind, in declaration order (`ALL[k as usize] == k`).
-    pub const ALL: [SymbolKind; 33] = [
+    pub const ALL: [SymbolKind; 34] = [
         SymbolKind::Function,
         SymbolKind::PrimaryBlock,
         SymbolKind::SeparatedBlock,
@@ -209,6 +214,7 @@ impl SymbolKind {
         SymbolKind::RsrcStringTables,
         SymbolKind::ClrMetadata,
         SymbolKind::ClrResource,
+        SymbolKind::Inferred,
     ];
 
     /// The prefix of the names of symbols of this kind that describe

@@ -2103,6 +2103,7 @@ dependencies = [
  "turbonop-arm64",
  "turbonop-core",
  "turbonop-global-alloc",
+ "turbonop-hash",
  "turbonop-isa",
  "turbonop-isa-any",
  "turbonop-isa-code",

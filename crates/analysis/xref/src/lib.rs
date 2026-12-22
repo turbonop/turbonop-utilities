@@ -92,11 +92,21 @@ pub struct Builder {
     mode: Mode,
     /// See [`Builder::through`].
     through: std::collections::BTreeMap<u64, u64>,
+    /// See [`Builder::forward`].
+    forwards: Forwards,
+    /// See [`Builder::a32`].
+    a32: turbonop_hash::Set<u64>,
+    a32_big: bool,
+    /// The references to addresses in no node (and the node of each).
+    missed: Vec<(u32, CodeRef)>,
     /// Which nodes to split where they are referred to (empty: none).
     split: Vec<bool>,
     /// The edges to or from a node to split, by address.
     addressed: Vec<Addressed>,
 }
+
+/// Jumps in no node, and where each goes (see [`Builder::forward`]).
+type Forwards = turbonop_hash::Map<u64, u64>;
 
 /// An edge to or from a node to split: from (and its address), to (and its
 /// address), and its kind.
@@ -129,6 +139,10 @@ impl Builder {
             bias: 0,
             mode: Mode::default(),
             through: std::collections::BTreeMap::new(),
+            forwards: Forwards::default(),
+            a32: turbonop_hash::Set::default(),
+            a32_big: false,
+            missed: Vec::new(),
             split: Vec::new(),
             addressed: Vec::new(),
         }
@@ -182,6 +196,14 @@ impl Builder {
         self.mode
     }
 
+    /// Which nodes (by start) of a 32-bit ARM image are A32 code: the rest
+    /// is read as T32. `big`: its instructions are big-endian (as well as
+    /// its literals: not linked BE8). Call it before scanning code.
+    pub fn a32(&mut self, starts: turbonop_hash::Set<u64>, big: bool) {
+        self.a32 = starts;
+        self.a32_big = big;
+    }
+
     /// The word at `slot` (a GOT's entry) holds `to`: code that loads it
     /// refers to `to`, not to the GOT (as PIC code reaches its data and
     /// functions, MIPS's and others' whose linker didn't relax the load).
@@ -190,21 +212,90 @@ impl Builder {
         self.through.insert(slot, to);
     }
 
+    /// The code at `at`, in no node, only jumps to `to` (an incremental
+    /// link's table of jumps, a linker's thunk): what refers to `at` means
+    /// the node there. Call it before adding edges.
+    pub fn forward(&mut self, at: u64, to: u64) {
+        self.forwards.insert(at, to);
+    }
+
+    /// Each jump given to [`Builder::forward`], and where it goes.
+    pub fn forwards(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        self.forwards.iter().map(|(&at, &to)| (at, to))
+    }
+
+    /// The references code makes to addresses in no node: what a caller may
+    /// find nodes for ([`Builder::insert`]).
+    pub fn missed(&self) -> impl Iterator<Item = CodeRef> + '_ {
+        self.missed.iter().map(|m| m.1)
+    }
+
+    /// Adds nodes (each sorted by start, apart from one another and from
+    /// every node here), and the edges of the references that missed them.
+    /// Every node's index after is by its place among them all: each added
+    /// one's is returned, and the others keep their order.
+    pub fn insert(&mut self, arch: Arch, added: &[Node]) -> Vec<u32> {
+        if added.is_empty() {
+            return Vec::new();
+        }
+        assert!(
+            u32::try_from(self.nodes.len() + added.len()).is_ok_and(|n| n < u32::MAX - 1),
+            "too many nodes"
+        );
+        let old = std::mem::take(&mut self.nodes);
+        let split = std::mem::take(&mut self.split);
+        let mut nodes = Vec::with_capacity(old.len() + added.len());
+        let mut moved = Vec::with_capacity(old.len());
+        let mut placed = Vec::with_capacity(added.len());
+        let mut new = added.iter().copied().peekable();
+        for node in old {
+            while let Some(n) = new.next_if(|n| n.start < node.start) {
+                placed.push(index(nodes.len()));
+                nodes.push(n);
+            }
+            moved.push(index(nodes.len()));
+            nodes.push(node);
+        }
+        for n in new {
+            placed.push(index(nodes.len()));
+            nodes.push(n);
+        }
+        if !split.is_empty() {
+            self.split = vec![false; nodes.len()];
+            for (i, s) in split.into_iter().enumerate() {
+                self.split[moved[i] as usize] = s;
+            }
+        }
+        self.nodes = nodes;
+        for e in &mut self.edges {
+            (e.0, e.1) = (moved[e.0 as usize], moved[e.1 as usize]);
+        }
+        for a in &mut self.addressed {
+            (a.0, a.2) = (moved[a.0 as usize], moved[a.2 as usize]);
+        }
+        for (from, r) in std::mem::take(&mut self.missed) {
+            self.apply(moved[from as usize], arch, &[r]);
+        }
+        placed
+    }
+
     /// The nodes, in the builder's order.
     pub fn nodes(&self) -> &[Node] {
         &self.nodes
     }
 
     /// The node `address` is in: the last starting at or before it that
-    /// extends past it.
+    /// extends past it; or, of a jump in none, the node it goes to (see
+    /// [`Builder::forward`]).
     pub fn node_at(&self, address: u64) -> Option<u32> {
         node_at(&self.nodes, address)
+            .or_else(|| node_at(&self.nodes, *self.forwards.get(&address)?))
     }
 
-    /// The node starting at `address`.
+    /// The node starting at `address` (or that a jump there goes to).
     pub fn node_starting_at(&self, address: u64) -> Option<u32> {
-        let i = self.nodes.partition_point(|n| n.start < address);
-        (self.nodes.get(i)?.start == address).then_some(index(i))
+        node_starting_at(&self.nodes, address)
+            .or_else(|| node_starting_at(&self.nodes, *self.forwards.get(&address)?))
     }
 
     /// The code node whose ELFv2 local entry point `address` may be: one
@@ -286,15 +377,17 @@ impl Builder {
     ) {
         // (Scanned and resolved to nodes on every core, then added.)
         let this = &*self;
-        let resolved: Vec<Vec<Addition>> =
+        let resolved: Vec<(Vec<Addition>, Vec<Missed>)> =
             turbonop_par::map_balanced(code, 256, |&(node, bytes)| {
                 let mut refs = Vec::new();
                 this.scan_into(node, arch, bytes, literal, &mut refs);
                 let mut adds = Vec::with_capacity(refs.len());
-                this.resolve(node, arch, &refs, &mut adds);
-                adds
+                let mut missed = Vec::new();
+                this.resolve(node, arch, &refs, &mut adds, &mut missed);
+                (adds, missed)
             });
-        for adds in resolved {
+        for (adds, missed) in resolved {
+            self.missed.extend(missed);
             for (f, fa, t, ta, k) in adds {
                 self.add(f, fa, t, ta, k);
             }
@@ -310,6 +403,10 @@ impl Builder {
         literal: &dyn Fn(u64) -> Option<u64>,
         refs: &mut Vec<CodeRef>,
     ) {
+        let start = self.nodes[node as usize].start;
+        if arch == Arch::Arm && self.a32.contains(&start) {
+            return scan::a32(code, start, self.bias, (self.a32_big, self.mode.big), refs);
+        }
         let through = &self.through;
         let got = |at: u64| through.get(&at).copied();
         scan_with(
@@ -327,15 +424,26 @@ impl Builder {
     /// Adds the edges of `refs`, references from `node`'s code.
     fn apply(&mut self, node: u32, arch: Arch, refs: &[CodeRef]) {
         let mut adds = Vec::new();
-        self.resolve(node, arch, refs, &mut adds);
+        let mut missed = std::mem::take(&mut self.missed);
+        self.resolve(node, arch, refs, &mut adds, &mut missed);
+        self.missed = missed;
         for (f, fa, t, ta, k) in adds {
             self.add(f, fa, t, ta, k);
         }
     }
 
     /// The edges `refs` (references from `node`'s code) make, to add in
-    /// order: (from, its address, to, its address, kind).
-    fn resolve(&self, node: u32, arch: Arch, refs: &[CodeRef], out: &mut Vec<Addition>) {
+    /// order: (from, its address, to, its address, kind); and those to
+    /// addresses in no node (see [`Builder::missed`]).
+    fn resolve(
+        &self,
+        node: u32,
+        arch: Arch,
+        refs: &[CodeRef],
+        out: &mut Vec<Addition>,
+        missed: &mut Vec<(u32, CodeRef)>,
+    ) {
+        let own = self.nodes[node as usize];
         for r in refs {
             // (A load of a GOT's entry: of what it points to.)
             let through = (r.via == Via::Address)
@@ -358,6 +466,10 @@ impl Builder {
                             .flatten()
                     };
                     let Some(to) = self.node_starting_at(r.to).or_else(local) else {
+                        // (Most are the node's own branches.)
+                        if !(own.start..own.end).contains(&r.to) && self.node_at(r.to).is_none() {
+                            missed.push((node, *r));
+                        }
                         continue;
                     };
                     (
@@ -390,6 +502,7 @@ impl Builder {
                         ));
                     }
                     let Some(to) = at.or(next) else {
+                        missed.push((node, *r));
                         continue;
                     };
                     (to, Edge::Address)
@@ -437,6 +550,7 @@ impl Builder {
             pieces,
             out,
             inn,
+            forwards: self.forwards,
         }
     }
 
@@ -506,6 +620,15 @@ impl Builder {
 /// An edge to add: (from, its address, to, its address, kind).
 type Addition = (u32, u64, u32, u64, Edge);
 
+/// A node, and a reference of its code's to an address in no node.
+type Missed = (u32, CodeRef);
+
+/// The node starting at `address` (the outermost, if several do).
+fn node_starting_at(nodes: &[Node], address: u64) -> Option<u32> {
+    let i = nodes.partition_point(|n| n.start < address);
+    (nodes.get(i)?.start == address).then_some(index(i))
+}
+
 fn node_at(nodes: &[Node], address: u64) -> Option<u32> {
     let i = nodes.partition_point(|n| n.start <= address);
     // The nearest starts at or before the address; a nested node (one
@@ -563,6 +686,8 @@ pub struct Graph {
     pieces: Vec<(u32, u32)>,
     out: Csr,
     inn: Csr,
+    /// See [`Builder::forward`].
+    forwards: Forwards,
 }
 
 impl Graph {
@@ -585,12 +710,20 @@ impl Graph {
     /// The node `address` is in (see [`Builder::node_at`]).
     pub fn node_at(&self, address: u64) -> Option<u32> {
         node_at(&self.nodes, address)
+            .or_else(|| node_at(&self.nodes, *self.forwards.get(&address)?))
     }
 
-    /// The node starting at `address` (the outermost, if several do).
+    /// The node starting at `address` (the outermost, if several do), or
+    /// that a jump there goes to (see [`Builder::forward`]).
     pub fn node_starting_at(&self, address: u64) -> Option<u32> {
-        let i = self.nodes.partition_point(|n| n.start < address);
-        (self.nodes.get(i)?.start == address).then_some(index(i))
+        node_starting_at(&self.nodes, address)
+            .or_else(|| node_starting_at(&self.nodes, *self.forwards.get(&address)?))
+    }
+
+    /// Where the jump at `address`, in no node, goes, if one is there (see
+    /// [`Builder::forward`]).
+    pub fn forwarded(&self, address: u64) -> Option<u64> {
+        self.forwards.get(&address).copied()
     }
 
     /// What `node` refers to: (node, how), by node.

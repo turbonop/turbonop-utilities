@@ -13,6 +13,9 @@
 //!   ([`crate::fingerprint::Mode::Foldable`]), when the link didn't fold.
 //! - Define a duplicated variable once: a file-scope variable (or a
 //!   `const` in a header) with the same bytes in several objects.
+//! - Keep one definition of read-only data defined twice, under two names
+//!   ([`identical_data`]): `/OPT:ICF`, wasm-ld, and the Mach-O linkers fold
+//!   none; lld's ELF linker does, if told that no address of data matters.
 //!
 //! Only a PDB records the link's options. Elsewhere ([`Link::evidence`])
 //! what the link left says what it did: functions of different objects at
@@ -49,7 +52,7 @@ use turbonop_image::ImageView;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Recommendation {
     /// What kind it is: `function-sections`, `data-sections`, `gc`, `icf`,
-    /// `duplicates`, `relr`, `hash-style`, `strip`, `unused-libraries`,
+    /// `duplicates`, `identical-data`, `relr`, `hash-style`, `strip`, `unused-libraries`,
     /// ...
     pub kind: &'static str,
     /// What to do.
@@ -501,10 +504,8 @@ pub fn recommend(
         format!(" (and link with {})", toolchain.gc_option())
     };
     let mut out = Vec::new();
-    let unreached: Vec<u32> = x
-        .ids()
-        .filter(|&n| !x.reach.is_reached(n) && x.kinds[n as usize].is_some())
-        .collect();
+    // (None where what is used can't be known: no saving is claimed then.)
+    let unreached = x.unreached();
     // Per object: what /Gy and /Gw would let /OPT:REF drop.
     let mut per_object: std::collections::BTreeMap<(u32, bool), Vec<u32>> =
         std::collections::BTreeMap::new();
@@ -636,6 +637,130 @@ pub fn recommend(
             .then_with(|| a.advice.cmp(&b.advice))
     });
     out
+}
+
+/// Whether the compiler or linker made the data `name` names (a vtable, type
+/// information, a string literal), so that no source defines it.
+fn made_by_compiler(name: &str) -> bool {
+    const PARTS: [&str; 9] = [
+        "`vftable'",
+        "`vbtable'",
+        "`RTTI ",
+        "`string'",
+        "`local static",
+        "{vtable",
+        "vtable for ",
+        "typeinfo ",
+        "VTT for ",
+    ];
+    PARTS.iter().any(|p| name.contains(p))
+}
+
+/// The recommendation read-only data makes that is defined more than once,
+/// under different names, with the same bytes: to keep one definition.
+/// Each is reached (what nothing reaches is to be collected, not shared)
+/// and at least [`MIN_SAVING`] bytes; the copies of one definition
+/// (`duplicates`) are another recommendation's.
+pub fn identical_data(
+    image: &turbonop_image::AnyImage<'_>,
+    x: &Xref,
+    duplicates: &[DuplicateData],
+) -> Option<Recommendation> {
+    use crate::symbols::SymbolKind;
+    use turbonop_image::SectionFlags;
+    // (A WebAssembly module's memory is all writable: its read-only data
+    // is in the segments wasm-ld names so.)
+    let wasm = image.wasm().is_some();
+    let constant: Vec<(u64, u64)> = image
+        .sections()
+        .iter()
+        .filter(|s| {
+            !s.flags.contains(SectionFlags::NOT_LOADED)
+                && if wasm {
+                    s.name.starts_with(b".rodata")
+                } else {
+                    !s.flags.contains(SectionFlags::WRITE)
+                }
+        })
+        .filter_map(|s| Some((s.address, s.address.checked_add(s.file_size)?)))
+        .collect();
+    // One copy of each duplicated variable stands for it.
+    let copies: rustc_hash::FxHashSet<u64> = duplicates
+        .iter()
+        .flat_map(|d| d.copies.iter().skip(1).map(|c| c.0))
+        .collect();
+    let system = |n: u32| {
+        x.contribution[n as usize].is_some_and(|(c, _)| {
+            let of = |v: &[String]| v.get(c as usize).is_some_and(|l| system_library(l));
+            of(&x.libraries) || of(&x.compilands)
+        })
+    };
+    let mut candidates: Vec<(u32, &[u8])> = Vec::new();
+    for n in x.ids() {
+        let node = x.graph.nodes()[n as usize];
+        let size = node.end - node.start;
+        if node.code
+            || size < MIN_SAVING
+            || !matches!(
+                x.kinds[n as usize],
+                Some(SymbolKind::Data | SymbolKind::Public)
+            )
+            || !x.reach.is_reached(n)
+            || copies.contains(&node.start)
+            || made_by_compiler(&x.names[n as usize])
+            || !constant
+                .iter()
+                .any(|&(a, e)| node.start >= a && node.end <= e)
+            // (Where the loader writes its pointers, its bytes don't say
+            // what they are.)
+            || image.coff().is_none()
+                && x.graph
+                    .references(n)
+                    .iter()
+                    .any(|r| r.1 == turbonop_xref::Edge::Pointer)
+            || system(n)
+        {
+            continue;
+        }
+        if let Some(bytes) = image.bytes_at(node.start, size) {
+            candidates.push((n, bytes));
+        }
+    }
+    let mut groups: rustc_hash::FxHashMap<&[u8], Vec<u32>> = rustc_hash::FxHashMap::default();
+    for (n, bytes) in candidates {
+        groups.entry(bytes).or_default().push(n);
+    }
+    let mut same: Vec<(String, u64)> = groups
+        .into_values()
+        .filter(|g| g.len() > 1)
+        .map(|g| {
+            let names: Vec<&str> = g.iter().map(|&n| x.names[n as usize].as_str()).collect();
+            (names.join(" = "), x.size(g[0]) * (g.len() as u64 - 1))
+        })
+        .collect();
+    if same.is_empty() {
+        return None;
+    }
+    same.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let linker = if image.elf().is_some() {
+        "; or, compiled with -fdata-sections, link with -Wl,--icf=all,--ignore-data-address-equality (lld), if nothing compares their addresses"
+    } else if image.coff().is_some() {
+        " (link.exe's /OPT:ICF doesn't fold constants)"
+    } else if wasm {
+        " (wasm-ld folds none)"
+    } else {
+        " (the linker folds functions, not constants)"
+    };
+    Some(Recommendation {
+        kind: "identical-data",
+        advice: format!(
+            "keep one definition of read-only data that is defined under several names with the same bytes, {} {}{linker}",
+            same.len(),
+            if same.len() == 1 { "case" } else { "cases" },
+        ),
+        saving: same.iter().map(|s| s.1).sum(),
+        examples: same.into_iter().take(EXAMPLES).collect(),
+    })
 }
 
 /// Whether a function owns `n`, directly or through at most `depth`

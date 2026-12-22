@@ -1653,3 +1653,178 @@ fn arm64e_graph_is_arm64s() {
         plain[1].replacen("start() (80 bytes)", "start() (84 bytes)", 1)
     );
 }
+
+/// The path of a file under testdata.
+fn testdata(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata")
+        .join(name)
+}
+
+/// What `hexcavator xref -json` says of `image` (and `options`).
+fn summary(options: &[&str], image: &Path) -> serde_json::Value {
+    let args = [options, &["-json", "-n", "0"]].concat();
+    serde_json::from_str(&ok(&args, image)).unwrap()
+}
+
+/// The names of what a summary says is unreachable.
+fn unreached_names(summary: &serde_json::Value) -> Vec<&str> {
+    let list = summary["unreachable"].as_array().unwrap();
+    let mut names: Vec<&str> = list.iter().map(|n| n["name"].as_str().unwrap()).collect();
+    names.sort_unstable();
+    names
+}
+
+/// An incremental link (`/INCREMENTAL`) calls through a table of jumps no
+/// symbol names: what it reaches is what the same objects linked without
+/// one reach.
+#[test]
+fn incremental_link_reaches_as_a_full_one() {
+    let of = |name: &str| {
+        let pdb = testdata(&format!("binary-diff/incremental/{name}.pdb"));
+        summary(
+            &["-debug", pdb.to_str().unwrap()],
+            &testdata(&format!("binary-diff/incremental/{name}.exe")),
+        )
+    };
+    let (incremental, full) = (of("inc"), of("full"));
+    let (a, b) = (unreached_names(&incremental), unreached_names(&full));
+    assert_eq!(a, b);
+    // (Its unused 64 KiB of padding, and pieces of the debug CRT.)
+    assert!(a.contains(&"padding") && a.len() < 200, "{}", a.len());
+}
+
+/// ARM64's linker reaches what is far through thunks, which no symbol
+/// names either.
+#[test]
+fn linker_thunks() {
+    for image in ["thunk-arm64", "thunk-arm64-tnl"] {
+        let v = summary(&[], &testdata(&format!("raise-image/{image}.exe")));
+        assert_eq!(v["unreachableCount"], 0, "{image}: {v}");
+    }
+}
+
+/// A stripped PDB says where functions start and not where they end, nor
+/// which object each came from: what they refer to is still found.
+#[test]
+fn functions_without_sizes() {
+    for image in ["frames-fp", "frames-fpo"] {
+        let v = summary(&[], &testdata(&format!("x86fpo/{image}.exe")));
+        let (count, nodes) = (
+            v["unreachableCount"].as_u64().unwrap(),
+            v["nodes"].as_u64().unwrap(),
+        );
+        assert!(count * 10 < nodes, "{image}: {count} of {nodes}");
+    }
+}
+
+/// Code whose addresses are its own to work out: 32-bit ARM's A32 (little-
+/// and big-endian), i386's (absolute), and i386's, PowerPC's, and MIPS's
+/// position-independent code. The program uses all it has.
+#[test]
+fn every_elf_program_reaches_its_all() {
+    for target in [
+        "aarch64-linux-gnu",
+        "arm-linux-gnueabihf",
+        "armeb-linux-gnueabi",
+        "i386-linux-gnu",
+        "mipsel-pic-linux-gnu",
+        "powerpc-pic-linux-gnu",
+        "x86_64-linux-gnu",
+    ] {
+        let v = summary(&[], &elf(&format!("program-{target}")));
+        assert_eq!(v["unreachableCount"], 0, "{target}: {v}");
+    }
+}
+
+/// Where what is used can't be known (an object file, a file of debug
+/// information alone, a program with nowhere to start), xref says so, and
+/// recommend promises nothing for dropping it.
+#[test]
+fn reachability_unknown() {
+    for (image, why) in [
+        ("elf/program-x86_64-linux-gnu.o", "an object file"),
+        ("macho/model/c-g-arm64.o", "an object file"),
+        ("elf/program-split.debug", "without holding it"),
+        ("mingw/program.debug", "without holding it"),
+        ("macho/program-arm64.dwarf", "without holding it"),
+        ("rust/enums-x86_64-linux", "no entry point"),
+    ] {
+        let path = testdata(image);
+        for args in [&[][..], &["-unreachable"]] {
+            let out = ok(args, &path);
+            assert!(
+                out.contains("can't be known") && out.contains(why),
+                "{image}: {out}"
+            );
+            assert!(
+                !out.contains("Unreachable, largest first"),
+                "{image}: {out}"
+            );
+        }
+        let v = summary(&[], &path);
+        assert!(
+            v["unreachableUnknown"].as_str().unwrap().contains(why),
+            "{image}: {v}"
+        );
+        assert!(
+            v["unreachable"].is_null() && v["unreachableSize"].is_null(),
+            "{image}: {v}"
+        );
+        let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
+            .args(["recommend", "-json"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{image}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(
+            v["unreachableUnknown"].as_str().unwrap().contains(why),
+            "{image}: {v}"
+        );
+        assert!(
+            v["recommendations"].as_array().unwrap().iter().all(|r| {
+                !["gc", "function-sections", "data-sections"].contains(&r["kind"].as_str().unwrap())
+            }),
+            "{image}: {v}"
+        );
+    }
+    let out = ok(&["-why", "compute"], &elf("program-x86_64-linux-gnu.o"));
+    assert!(out.contains("what reaches it can't be known"), "{out}");
+}
+
+/// Functions a debug file only describes aren't alike for having no code
+/// there; and an image's constants aren't functions.
+#[test]
+fn nothing_identical_without_code() {
+    let out = ok(&["-identical"], &testdata("macho/program-arm64.dwarf"));
+    assert!(out.starts_with("0 groups"), "{out}");
+}
+
+/// Read-only data defined twice under two names: advice to keep one, with
+/// what the linker would do with it (wasm-ld, nothing).
+#[test]
+fn recommend_identical_data() {
+    let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
+        .args(["recommend", "-json"])
+        .arg(testdata("wasm/data.wasm"))
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let list = v["recommendations"].as_array().unwrap();
+    let found = list.iter().find(|r| r["kind"] == "identical-data");
+    let found = found.unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(found["saving"], 64);
+    assert_eq!(found["examples"][0]["name"], "twice_a = twice_b");
+    assert!(
+        found["advice"]
+            .as_str()
+            .unwrap()
+            .contains("wasm-ld folds none"),
+        "{found}"
+    );
+}

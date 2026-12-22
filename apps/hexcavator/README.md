@@ -252,12 +252,22 @@ Layouts come from the PDB's type records (an image's, or a PDB given
 directly). An empty base takes no space; virtual bases, whose offsets the
 records don't give, are placed after the rest of the object, aligned, as
 MSVC places them. A type with a member of a type that has no definition in
-the PDB is marked incomplete rather than counted as padding. A Rust enum,
-from DWARF, has its variants: each with its members and the discriminants
-it is live for (`otherwise`: a niche's variant with data), and where the
-discriminant lies; only bytes that no variant uses are padding. (From a
-PDB, it is the union that rustc describes there.) On clang's
-1.45 GB PDB, 292,170 types are laid out in about 2.5 seconds.
+the PDB is marked incomplete rather than counted as padding. A Rust enum
+has its variants (from a PDB too, where rustc describes it as a union): each
+with its members and the discriminants it is live for (`otherwise`, in
+DWARF: a niche's variant with data), and where the discriminant lies; only
+bytes that no variant uses are padding.
+
+Rust's types are named as Rust names them, from a PDB too, where rustc
+spells them for a C++ debugger: `core::option::Option<&str>`, not
+`enum2$<core::option::Option<ref$<str$> > >`. `-layout`, `-refs`,
+`-definition`, and `-filter` take either spelling, for any format. A PDB
+doesn't say all that DWARF does: a `usize` is a `u64` there, a thin pointer
+(`&T`, `&mut T`, `*const T`, `*mut T`, or `Box<T>`) is `*T`, and a function
+pointer doesn't say that it is `unsafe` or `extern "C"`. Functions' names,
+with their parameters' types, are as the PDB spells them.
+
+On clang's 1.45 GB PDB, 292,170 types are laid out in about 2.5 seconds.
 
 ### Inlining and source files
 

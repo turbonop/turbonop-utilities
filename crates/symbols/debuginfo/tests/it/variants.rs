@@ -24,6 +24,9 @@ const OTHERWISE: u8 = 8;
 const LIST: u8 = 9;
 const WIDE: u8 = 10;
 const VIRTUAL_BASE: u8 = 11;
+const DECLARED: u8 = 12;
+const ARRAY: u8 = 13;
+const NO_BOUND: u8 = 14;
 
 const ABBREVS: &[u8] = &[
     1,
@@ -109,6 +112,29 @@ const ABBREVS: &[u8] = &[
     0x0B,
     0,
     0, // base: type, virtuality
+    DECLARED,
+    0x13,
+    0,
+    0x03,
+    0x08,
+    0x0B,
+    0x0F,
+    0x3C,
+    0x19,
+    0,
+    0, // structure: name, byte size, declaration
+    ARRAY,
+    0x01,
+    1,
+    0x49,
+    0x13,
+    0,
+    0, // array: type
+    NO_BOUND,
+    0x21,
+    0,
+    0,
+    0, // subrange
     0,
 ];
 
@@ -284,6 +310,99 @@ fn every_way_to_say_which() {
     );
 }
 
+/// Members that take no room (an empty structure, a flexible array) are not
+/// ones whose size isn't known (a structure only declared, though its
+/// declaration says a size).
+#[test]
+fn no_room_is_not_unknown() {
+    let mut dies = Dies::default();
+    let int = dies.basic("int", 4, SIGNED);
+    let empty = dies.open_struct("Empty", 0);
+    dies.end();
+    let declared = dies.here();
+    dies.0.push(DECLARED);
+    dies.name("Declared");
+    dies.uleb(0);
+    let array = dies.here();
+    dies.0.push(ARRAY);
+    dies.0.extend_from_slice(&int.to_le_bytes());
+    dies.0.push(NO_BOUND);
+    dies.end();
+    for (name, ty) in [("A", empty), ("B", array), ("C", declared)] {
+        dies.open_struct(name, 8);
+        dies.member("x", int, 0);
+        dies.member("last", ty, 4);
+        dies.end();
+    }
+    let file = dies.file();
+    let d = DebugInfo::parse(&file).unwrap();
+    for (name, incomplete) in [("Empty", false), ("A", false), ("B", false), ("C", true)] {
+        let l = find(&d, name);
+        assert_eq!(l.incomplete, incomplete, "{l:?}");
+        assert_eq!(l.waste(), if name == "A" || name == "B" { 4 } else { 0 });
+    }
+    assert_eq!(d.type_size(TypeRef(u64::from(empty))), Some(0));
+    assert_eq!(d.type_size(TypeRef(u64::from(declared))), None);
+}
+
+/// A Rust unit's types, named as Rust: a pointer by its own name, or by what
+/// it points to; an array, and a slice. And a function kept as a member,
+/// which is described as a pointer but takes no room.
+#[test]
+fn rust_units() {
+    const POINTER: u8 = 15;
+    const NAMED_POINTER: u8 = 16;
+    const COUNTED: u8 = 17;
+    // (The unit's language is in its abbreviation: DW_FORM_implicit_const.)
+    let mut abbrevs = vec![1, 0x11, 1, 0x13, 0x21, 0x1C, 0, 0];
+    abbrevs.extend_from_slice(&ABBREVS[5..ABBREVS.len() - 1]);
+    abbrevs.extend([POINTER, 0x0F, 0, 0x49, 0x13, 0, 0]);
+    abbrevs.extend([NAMED_POINTER, 0x0F, 0, 0x49, 0x13, 0x03, 0x08, 0, 0]);
+    abbrevs.extend([COUNTED, 0x21, 0, 0x37, 0x0B, 0, 0, 0]);
+    let mut dies = Dies::default();
+    let int = dies.basic("u32", 4, UNSIGNED);
+    let to = |dies: &mut Dies, code: u8, ty: u32| {
+        let at = dies.here();
+        dies.0.push(code);
+        dies.0.extend_from_slice(&ty.to_le_bytes());
+        at
+    };
+    let pointer = to(&mut dies, POINTER, int);
+    let function = to(&mut dies, NAMED_POINTER, int);
+    dies.name("fn(u32) -> u32");
+    let array = to(&mut dies, ARRAY, int);
+    dies.0.extend([COUNTED, 3]);
+    dies.end();
+    let slice = to(&mut dies, ARRAY, int);
+    dies.0.push(NO_BOUND);
+    dies.end();
+    dies.open_struct("Map", 24);
+    dies.member("kept", function, 0);
+    dies.member("array", array, 8);
+    dies.member("called", function, 24);
+    dies.end();
+    let data = |abbrevs: &[u8]| elf(&[(".debug_info", &unit(&dies.0)), (".debug_abbrev", abbrevs)]);
+    let rust = data(&abbrevs);
+    let d = DebugInfo::parse(&rust).unwrap();
+    let name = |at: u32| d.type_name(TypeRef(u64::from(at)));
+    assert_eq!(name(pointer), "*u32");
+    assert_eq!(name(function), "fn(u32) -> u32");
+    assert_eq!(name(array), "[u32; 3]");
+    assert_eq!(name(slice), "[u32]");
+    let l = find(&d, "Map");
+    let sizes: Vec<_> = l.parts.iter().map(|p| (p.name.as_str(), p.size)).collect();
+    assert_eq!(sizes, [("kept", 8), ("array", 12), ("", 4), ("called", 0)]);
+    // (Another language's are C++'s.)
+    abbrevs[5] = 0x04;
+    let other = data(&abbrevs);
+    let d = DebugInfo::parse(&other).unwrap();
+    let name = |at: u32| d.type_name(TypeRef(u64::from(at)));
+    assert_eq!(
+        (name(pointer), name(array)),
+        ("u32 *".into(), "u32[3]".into())
+    );
+}
+
 /// Everything a type's layout is used for.
 fn use_all(d: &DebugInfo<'_>) -> usize {
     let layouts = d.layouts().unwrap_or_default();
@@ -403,21 +522,32 @@ fn damaged_variants() {
     });
 }
 
-fn rust_enums() -> Vec<u8> {
+fn rust_enums(name: &str) -> Vec<u8> {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../testdata/rust/enums-x86_64-linux");
+        .join("../../../testdata/rust")
+        .join(name);
     std::fs::read(path).unwrap()
 }
 
-/// SAMPLE, read: each enum's live variant, and its members.
+/// SAMPLE, read: each enum's live variant, and its members; from DWARF, and
+/// from a PDB.
 #[test]
 fn rust_enum_values() {
-    let data = rust_enums();
-    let d = DebugInfo::parse(&data).unwrap();
+    let linux = rust_enums("enums-x86_64-linux");
+    read_sample(&linux, &linux);
+    read_sample(
+        &rust_enums("enums-x86_64-windows.dll"),
+        &rust_enums("enums-x86_64-windows.pdb"),
+    );
+}
+
+/// SAMPLE of the image `data`, by `debug`.
+fn read_sample(data: &[u8], debug: &[u8]) {
+    let d = DebugInfo::parse(debug).unwrap();
     let symbols = d.symbols().unwrap();
     let sample = symbols.iter().find(|s| s.name.ends_with("SAMPLE")).unwrap();
     let ty = TypeRef(sample.type_index);
-    let image = turbonop_image::AnyImage::parse(&data).unwrap();
+    let image = turbonop_image::AnyImage::parse(data).unwrap();
     let section = image
         .sections()
         .iter()
@@ -463,7 +593,7 @@ fn rust_enum_values() {
 /// The DWARF of rustc's enums damaged, a byte at a time: no panics.
 #[test]
 fn damaged_rust_enums() {
-    let mut data = rust_enums();
+    let mut data = rust_enums("enums-x86_64-linux");
     let image = turbonop_image::AnyImage::parse(&data).unwrap();
     let places: Vec<_> = image
         .sections()

@@ -82,6 +82,8 @@ struct UnitMeta {
     /// Its compiland's index, for compile (and partial and skeleton) units,
     /// and a split unit's skeleton's.
     compiland: Option<u32>,
+    /// Whether it is of Rust.
+    rust: bool,
 }
 
 #[derive(Debug, Default)]
@@ -823,6 +825,7 @@ impl<'data> DwarfInfo<'data> {
                             .find(|a| a.name == name)
                             .and_then(|a| u.uint(&a.value))
                     };
+                    let rust = attr(DW_AT_LANGUAGE) == Some(u64::from(DW_LANG_RUST));
                     let dwo_id = u.dwo_id.or_else(|| attr(DW_AT_GNU_DWO_ID));
                     let ranges_base = attr(DW_AT_GNU_RANGES_BASE).unwrap_or(0);
                     if split.is_some() {
@@ -891,6 +894,7 @@ impl<'data> DwarfInfo<'data> {
                         loclists_base: u.loclists_base,
                         low_pc: u.low_pc,
                         compiland,
+                        rust,
                     });
                 }
             }

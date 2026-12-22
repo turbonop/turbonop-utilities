@@ -2,7 +2,9 @@
 //!
 //! Names are C++, in the style of the PDB backend's (`const char *`,
 //! `int[3]`, `int (int, char)`), but keep typedefs' names (`uint32_t`),
-//! which DWARF records and PDB doesn't.
+//! which DWARF records and PDB doesn't. A Rust unit's are Rust: rustc names
+//! nearly all of its types itself (`&str`, `*mut T`, `(u8, u16)`), and an
+//! array is `[T; 3]`.
 //!
 //! Layouts: a structure's bases (an empty one takes no space),
 //! members (bitfields by DWARF 4's `DW_AT_data_bit_offset`, or DWARF 2 and
@@ -25,10 +27,10 @@ use turbonop_dwarf::consts::*;
 use turbonop_dwarf::{Abbrevs, Die, Unit, Value};
 
 use super::{DwarfInfo, VOID, Walk, to_ref};
-use crate::TypeRef;
 use crate::layout::{
     DiscriminantRange, Layout, Part, PartKind, Selector, Variant, VariantPart, fill,
 };
+use crate::{TypeRef, TypeSpelling};
 
 /// How deep a name is written, and how long it grows.
 const MAX_NAME_DEPTH: u32 = 20;
@@ -39,7 +41,25 @@ const MAX_BASE_DEPTH: u32 = 64;
 const MAX_VARIANT_DEPTH: u32 = 8;
 
 impl DwarfInfo<'_> {
-    /// The type's name, as C++.
+    /// Whose spelling `ty` is named in: its unit's.
+    pub fn type_spelling(&self, ty: TypeRef) -> TypeSpelling {
+        match self.meta_of(ty) {
+            Some(m) if m.rust => TypeSpelling::Rust,
+            _ => TypeSpelling::Cpp,
+        }
+    }
+
+    /// See [`crate::DebugInfo::compiland_spelling`].
+    pub fn compiland_spelling(&self, compiland: u32) -> TypeSpelling {
+        let mut units = self.index().units.iter();
+        if units.any(|m| m.compiland == Some(compiland) && m.rust) {
+            TypeSpelling::Rust
+        } else {
+            TypeSpelling::Cpp
+        }
+    }
+
+    /// The type's name: C++, or in a Rust unit, Rust.
     pub fn type_name(&self, ty: TypeRef) -> String {
         let mut out = String::new();
         self.write_name(ty, &mut out, 0);
@@ -107,6 +127,16 @@ impl DwarfInfo<'_> {
                 self.write_name(target, out, depth + 1);
                 out.push_str(" __restrict");
             }
+            // (rustc names its pointers: `&T`, `*mut T`, `fn(u8) -> T`.)
+            DW_TAG_POINTER_TYPE if d.attr(DW_AT_NAME).is_some() => {
+                out.push_str(&Self::string(&u, &d, DW_AT_NAME).unwrap_or_default());
+            }
+            // (But for those inside a reference to a slice, a string, or a
+            // trait object, whose own names say what they are.)
+            DW_TAG_POINTER_TYPE if self.type_spelling(ty) == TypeSpelling::Rust => {
+                out.push('*');
+                self.write_name(target, out, depth + 1);
+            }
             DW_TAG_POINTER_TYPE | DW_TAG_REFERENCE_TYPE | DW_TAG_RVALUE_REFERENCE_TYPE => {
                 self.write_name(target, out, depth + 1);
                 out.push_str(match d.tag {
@@ -125,6 +155,15 @@ impl DwarfInfo<'_> {
                     self.write_name(c, out, depth + 1);
                 }
                 out.push_str("::*");
+            }
+            DW_TAG_ARRAY_TYPE if self.type_spelling(ty) == TypeSpelling::Rust => {
+                out.push('[');
+                self.write_name(target, out, depth + 1);
+                match self.array_count(&u, &d) {
+                    Some(n) => out.push_str(&format!("; {n}]")),
+                    // (A slice, at the end of a structure.)
+                    None => out.push(']'),
+                }
             }
             DW_TAG_ARRAY_TYPE => {
                 self.write_name(target, out, depth + 1);
@@ -340,7 +379,7 @@ impl DwarfInfo<'_> {
                     let size = if self.is_empty_class(base) {
                         0
                     } else {
-                        self.type_size(base).filter(|&s| s > 0).unwrap_or_else(|| {
+                        self.type_size(base).unwrap_or_else(|| {
                             incomplete = true;
                             0
                         })
@@ -348,7 +387,9 @@ impl DwarfInfo<'_> {
                     parts.push(typed(Part::new(offset, size, PartKind::Base), base));
                 }
                 DW_TAG_MEMBER => {
-                    parts.extend(self.member(&u, &c, Zero::Unknown, &mut incomplete));
+                    let mut part = self.member(&u, &c, &mut incomplete);
+                    self.fit(&mut part, size);
+                    parts.extend(part);
                 }
                 DW_TAG_VARIANT_PART => variant_parts.push(c),
                 DW_TAG_STRUCTURE_TYPE => {
@@ -382,6 +423,7 @@ impl DwarfInfo<'_> {
         let name = self.qualified_name(at);
         let mut l = fill(name.clone(), size, union, parts);
         l.ty = at;
+        l.spelling = self.type_spelling(at);
         l.key = if crate::layout::is_anonymous(&name) {
             // (Anonymous types can't be told apart by name.)
             format!("{name}@{:#x}", at.0)
@@ -401,7 +443,7 @@ impl DwarfInfo<'_> {
 
     /// The part the member `c` is; none for a static member, which isn't in
     /// the object. `incomplete` is set if its size isn't known.
-    fn member(&self, u: &Unit<'_>, c: &Die<'_>, zero: Zero, incomplete: &mut bool) -> Option<Part> {
+    fn member(&self, u: &Unit<'_>, c: &Die<'_>, incomplete: &mut bool) -> Option<Part> {
         if c.flag(DW_AT_DECLARATION) || c.flag(DW_AT_EXTERNAL) {
             return None;
         }
@@ -439,9 +481,10 @@ impl DwarfInfo<'_> {
             ));
             p
         } else {
-            let known = |&s: &u64| s > 0 || zero == Zero::Empty;
-            let size = self.type_size(ty).filter(known).unwrap_or_else(|| {
-                *incomplete = true;
+            // (0 is the size of what takes no room: Rust's `()`, C's empty
+            // structures, and its flexible array members.)
+            let size = self.type_size(ty).unwrap_or_else(|| {
+                *incomplete |= !self.is_unbounded_array(ty);
                 0
             });
             Part::new(offset.unwrap_or(0), size, PartKind::Member)
@@ -450,6 +493,22 @@ impl DwarfInfo<'_> {
         p.type_name = self.type_name(ty);
         p.ty = ty;
         Some(p)
+    }
+
+    /// Corrects the size of a Rust function kept as a member, of a type of
+    /// `size` bytes: it takes no room (its type is the function itself), but
+    /// rustc describes it as a pointer to one. Where such a pointer wouldn't
+    /// fit, that is what it is.
+    fn fit<'p>(&self, parts: impl IntoIterator<Item = &'p mut Part>, size: u64) {
+        for p in parts {
+            if p.offset.saturating_add(p.size) > size
+                && p.bits.is_none()
+                && self.type_spelling(p.ty) == TypeSpelling::Rust
+                && matches!(self.die(p.ty), Some((_, _, d)) if d.tag == DW_TAG_POINTER_TYPE)
+            {
+                p.size = 0;
+            }
+        }
     }
 
     /// The variant part `d` of a type of `size` bytes, whose structures not
@@ -470,7 +529,7 @@ impl DwarfInfo<'_> {
             .and_then(|a| self.reference(u, a))
             .and_then(|r| self.die(r))
             .filter(|(_, _, m)| m.tag == DW_TAG_MEMBER)
-            .and_then(|(u, _, m)| self.member(&u, &m, Zero::Unknown, incomplete))
+            .and_then(|(u, _, m)| self.member(&u, &m, incomplete))
             .map(|mut p| {
                 p.kind = PartKind::Discriminant;
                 p
@@ -485,6 +544,7 @@ impl DwarfInfo<'_> {
             .map(|c| {
                 let mut members = Vec::new();
                 self.variant_members(u, abbrevs, c, 0, &mut members, incomplete);
+                self.fit(&mut members, size);
                 let selector = match selector(u, c, signed, bytes) {
                     Some(s) => s,
                     None if recorded && !has_discriminants(c) => Selector::Otherwise,
@@ -498,7 +558,8 @@ impl DwarfInfo<'_> {
                             .remove(&at)
                             .then(|| self.structure_members(at, incomplete))
                             .flatten()
-                            .map(|(name, parts)| {
+                            .map(|(name, mut parts)| {
+                                self.fit(&mut parts, size);
                                 // (A coroutine's states: numbers, of
                                 // structures named `Unresumed`, `Suspend0`.)
                                 let number = only.name.bytes().all(|b| b.is_ascii_digit());
@@ -553,7 +614,7 @@ impl DwarfInfo<'_> {
         }
         for c in u.children(abbrevs, d) {
             match c.tag {
-                DW_TAG_MEMBER => out.extend(self.member(u, &c, Zero::Empty, incomplete)),
+                DW_TAG_MEMBER => out.extend(self.member(u, &c, incomplete)),
                 DW_TAG_VARIANT_PART | DW_TAG_VARIANT => {
                     self.variant_members(u, abbrevs, &c, depth + 1, out, incomplete);
                 }
@@ -578,7 +639,7 @@ impl DwarfInfo<'_> {
         }
         let members = children.iter().filter(|c| c.tag == DW_TAG_MEMBER);
         let parts = members
-            .filter_map(|c| self.member(&u, c, Zero::Empty, incomplete))
+            .filter_map(|c| self.member(&u, c, incomplete))
             .collect();
         Some((Self::string(&u, &d, DW_AT_NAME), parts))
     }
@@ -639,15 +700,6 @@ impl DwarfInfo<'_> {
         }
         Ok(out)
     }
-}
-
-/// What a member's type having no size means.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Zero {
-    /// Its size isn't known (C's flexible arrays, say).
-    Unknown,
-    /// It takes no room (Rust's `()`, `PhantomData`, and `!`).
-    Empty,
 }
 
 /// Parts are in order of their offset, then their first bit.

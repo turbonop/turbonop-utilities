@@ -90,7 +90,7 @@ fn msf(streams: &[Vec<u8>]) -> Vec<u8> {
 
 /// A PDB whose types are `records`: an info stream, the type stream, and
 /// an empty DBI stream.
-fn pdb(records: &[(u16, Vec<u8>)]) -> Vec<u8> {
+pub fn pdb(records: &[(u16, Vec<u8>)]) -> Vec<u8> {
     // Version 20000404, signature, age, GUID; then no named streams.
     let mut info = u32s(&[20_000_404, 0, 1]);
     info.extend_from_slice(&[0; 16]);

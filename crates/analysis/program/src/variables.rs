@@ -7,7 +7,7 @@
 use turbonop_codeview::registers;
 use turbonop_core::Arch;
 use turbonop_debuginfo::layout::{self, FlatField};
-use turbonop_debuginfo::{Place, TypeRef};
+use turbonop_debuginfo::{Place, TypeRef, TypeSpelling};
 use turbonop_image::ImageView;
 
 use crate::Program;
@@ -82,6 +82,7 @@ impl Program<'_> {
                 .register_name(arch, n)
                 .unwrap_or_else(|| format!("reg{n}"))
         };
+        let own = compiland.map_or(TypeSpelling::Cpp, |c| self.debug.compiland_spelling(c));
         vars.variables
             .iter()
             .map(|v| {
@@ -91,7 +92,10 @@ impl Program<'_> {
                     .map(|p| layout::flat_fields(d, p))
                     .unwrap_or_default();
                 let (type_name, size, fields) = (
-                    d.type_name(ty),
+                    match d.type_spelling(ty) {
+                        TypeSpelling::Cpp => d.type_name_as(ty, own),
+                        spelling => d.type_name_as(ty, spelling),
+                    },
                     d.type_size(ty).unwrap_or(0),
                     layout::flat_fields(d, ty),
                 );

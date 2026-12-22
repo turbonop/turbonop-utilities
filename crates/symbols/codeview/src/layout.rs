@@ -12,7 +12,7 @@
 
 use turbonop_core::Reader;
 
-use crate::types::{Field, TypeFormatter, leaf};
+use crate::types::{Field, TypeFormatter, leaf, simple};
 use crate::types::{TypeIndex, TypeSource};
 
 /// What a part of a layout is.
@@ -79,11 +79,17 @@ pub struct Layout {
     pub incomplete: bool,
     /// Its size in bytes, as its record says.
     pub size: u64,
+    /// Whether rustc described it.
+    pub rust: bool,
     /// Whether it is a union (its parts overlap).
     pub union: bool,
     /// By offset (and bit).
     pub parts: Vec<Part>,
 }
+
+/// Rust's type of no values, which type records can't name: a member of it
+/// has no type, and this type name.
+pub const RUST_NEVER: &str = "!";
 
 /// How deep base classes may nest before a layout gives up (hostile input
 /// can make a type its own base).
@@ -94,6 +100,11 @@ const MAX_DEPTH: u32 = 64;
 /// definition.
 pub fn layout(types: &dyn TypeSource, ti: TypeIndex) -> Option<Layout> {
     build(types, ti, true, &mut Cache::default())
+}
+
+/// [`layout`], without the parts' type names (as [`all`] gives them).
+pub fn layout_unnamed(types: &dyn TypeSource, ti: TypeIndex) -> Option<Layout> {
+    build(types, ti, false, &mut Cache::default())
 }
 
 /// Types' sizes and whether they are empty, as found: a type stream's
@@ -149,13 +160,10 @@ fn build(types: &dyn TypeSource, ti: TypeIndex, names: bool, cache: &mut Cache) 
                 let size = if cache.empty(types, ty) {
                     0
                 } else {
-                    cache
-                        .size(&formatter, ty)
-                        .filter(|&s| s > 0)
-                        .unwrap_or_else(|| {
-                            incomplete = true;
-                            0
-                        })
+                    cache.size(&formatter, ty).unwrap_or_else(|| {
+                        incomplete = true;
+                        0
+                    })
                 };
                 parts.push(typed(
                     part(
@@ -211,16 +219,22 @@ fn build(types: &dyn TypeSource, ti: TypeIndex, names: bool, cache: &mut Cache) 
                             base,
                         ));
                     }
+                    // (Rust's `!`, which has no values and takes no room.)
+                    None if ty.0 == simple::T_NOTYPE && udt.is_rust() => {
+                        parts.push(part(
+                            offset,
+                            0,
+                            None,
+                            PartKind::Member,
+                            name,
+                            RUST_NEVER.into(),
+                        ));
+                    }
                     None => {
-                        // No member is empty: one of size 0 is of a type
-                        // with no definition here.
-                        let size = cache
-                            .size(&formatter, ty)
-                            .filter(|&s| s > 0)
-                            .unwrap_or_else(|| {
-                                incomplete = true;
-                                0
-                            });
+                        let size = cache.size(&formatter, ty).unwrap_or_else(|| {
+                            incomplete = true;
+                            0
+                        });
                         parts.push(typed(
                             part(offset, size, None, PartKind::Member, name, type_name(ty)),
                             ty,
@@ -288,6 +302,7 @@ fn build(types: &dyn TypeSource, ti: TypeIndex, names: bool, cache: &mut Cache) 
         key: udt_name(udt.unique_name.unwrap_or(udt.name)),
         incomplete,
         size: udt.size,
+        rust: udt.is_rust(),
         union,
         parts,
     })
@@ -478,6 +493,45 @@ mod tests {
         data.extend_from_slice(name);
         data.push(0);
         (leaf::LF_STRUCTURE, data)
+    }
+
+    /// A member of an empty structure or a flexible array takes no room;
+    /// one of a structure with no definition has a size that isn't known.
+    #[test]
+    fn no_room_is_not_unknown() {
+        let member = |ty: u32| {
+            let mut field = leaf::LF_MEMBER.to_le_bytes().to_vec();
+            field.extend_from_slice(&3u16.to_le_bytes()); // public
+            field.extend_from_slice(&ty.to_le_bytes());
+            field.extend_from_slice(&0u16.to_le_bytes()); // offset
+            field.extend_from_slice(b"m\0");
+            (leaf::LF_FIELDLIST, field)
+        };
+        let mut declared = structure(0, 0, b"Declared");
+        declared.1[2..4].copy_from_slice(&0x80u16.to_le_bytes()); // forward
+        let mut array = Vec::new();
+        array.extend_from_slice(&0x74u32.to_le_bytes()); // int
+        array.extend_from_slice(&0x23u32.to_le_bytes()); // unsigned __int64
+        array.extend_from_slice(&0u16.to_le_bytes()); // size
+        array.push(0); // name
+        let types = Records(vec![
+            structure(0, 0, b"Empty"),
+            declared,
+            (leaf::LF_ARRAY, array),
+            member(0x1000),
+            member(0x1001),
+            member(0x1002),
+            structure(0x1003, 4, b"OfEmpty"),
+            structure(0x1004, 4, b"OfDeclared"),
+            structure(0x1005, 4, b"OfArray"),
+        ]);
+        let incomplete = |ti| layout(&types, TypeIndex(ti)).unwrap().incomplete;
+        assert!(!incomplete(0x1006));
+        assert!(incomplete(0x1007));
+        assert!(!incomplete(0x1008));
+        let formatter = TypeFormatter { types: &types };
+        assert_eq!(formatter.size_of(TypeIndex(0x1000)), Some(0));
+        assert_eq!(formatter.size_of(TypeIndex(0x1001)), None);
     }
 
     /// A class whose vfptr's type and virtual base are a structure of

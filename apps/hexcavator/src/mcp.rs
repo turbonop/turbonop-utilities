@@ -5,15 +5,16 @@
 //! PE, ELF, Mach-O, and WebAssembly files alike, with their debug
 //! information (a PDB, or DWARF), opened as `hexcavator`'s commands open them.
 //!
-//! Loaded binaries are cached for the session: the first question about a
-//! large image reads its debug information; later ones are fast.
+//! What is built from a binary is kept in memory for the session (see
+//! [`turbonop_program::cache`]): the first question about a large image
+//! reads its debug information, and later ones are fast, until its files
+//! change. The files themselves are open only while a question about them
+//! is answered, so that they can be built again between questions.
 
-use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
+use std::cell::OnceCell;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -44,7 +45,7 @@ const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 /// A program's model and symbols, built.
 type Built = (Arc<Model>, Arc<Vec<Symbol>>);
 
-/// A binary, read once per session: opened as every `hexcavator` command opens
+/// A binary, read for one request: opened as every `hexcavator` command opens
 /// one (see [`turbonop_program::Opened`]), whatever its format.
 struct Loaded {
     path: PathBuf,
@@ -61,10 +62,6 @@ struct Loaded {
     opened: OnceCell<Result<turbonop_program::Opened, String>>,
     /// The size model and symbols, built when first needed.
     built: OnceCell<Result<Built, String>>,
-    /// The cross-reference graph, built once.
-    xref: OnceCell<Result<turbonop_size::xref::Xref, String>>,
-    /// Maps built so far, by their sources.
-    maps: RefCell<HashMap<Vec<Source>, Arc<Maps>>>,
 }
 
 impl Loaded {
@@ -89,8 +86,6 @@ impl Loaded {
             debug_arg: debug.map(Path::to_path_buf),
             opened: OnceCell::new(),
             built: OnceCell::new(),
-            xref: OnceCell::new(),
-            maps: RefCell::default(),
         })
     }
 
@@ -147,35 +142,13 @@ impl Loaded {
         Ok(&self.built(slice)?.1)
     }
 
-    /// The cross-reference graph of the image, built once.
-    fn xref(
-        &self,
-        slice: turbonop_macho::SliceChoice,
-    ) -> Result<&turbonop_size::xref::Xref, String> {
-        self.xref
-            .get_or_init(|| {
-                let program = self.program(slice)?;
-                turbonop_size::xref::build(
-                    &program.image,
-                    &program.debug,
-                    self.model(slice)?,
-                    self.symbols(slice)?,
-                )
-            })
-            .as_ref()
-            .map_err(Clone::clone)
-    }
-
-    /// The maps for `list` (as `hexcavator size` builds them), built once.
+    /// The maps for `list`, as `hexcavator size` builds them.
     fn maps(
         &self,
         list: &[Source],
         slice: turbonop_macho::SliceChoice,
     ) -> Result<Arc<Maps>, String> {
-        if let Some(m) = self.maps.borrow().get(list) {
-            return Ok(Arc::clone(m));
-        }
-        let m = crate::size::maps_of(
+        crate::size::maps_of(
             &self.path,
             self.debug_arg.as_deref(),
             None,
@@ -183,16 +156,12 @@ impl Loaded {
             list,
             false,
             slice,
-        )?;
-        self.maps.borrow_mut().insert(list.to_vec(), Arc::clone(&m));
-        Ok(m)
+        )
     }
 }
 
-#[derive(Default)]
-struct Server {
-    cache: HashMap<(PathBuf, Option<PathBuf>), Rc<Loaded>>,
-}
+/// The server: it keeps nothing of its own (see the module).
+struct Server;
 
 /// A tool's failure, reported to the client as a tool result.
 type ToolResult = Result<(String, Value), String>;
@@ -237,32 +206,17 @@ fn parse_address(v: &Value) -> Option<u64> {
 }
 
 impl Server {
-    fn load(
-        &mut self,
-        path: &Path,
-        pdb: Option<&Path>,
-        slice: turbonop_macho::SliceChoice,
-    ) -> Result<Rc<Loaded>, String> {
-        let key = (path.to_path_buf(), pdb.map(Path::to_path_buf));
-        if let Some(l) = self.cache.get(&key) {
-            return Ok(Rc::clone(l));
-        }
-        let l = Rc::new(Loaded::open(path, pdb, slice)?);
-        self.cache.insert(key, Rc::clone(&l));
-        Ok(l)
-    }
-
     fn loaded_from(
-        &mut self,
+        &self,
         args: &Value,
         slice: turbonop_macho::SliceChoice,
-    ) -> Result<Rc<Loaded>, String> {
+    ) -> Result<Loaded, String> {
         let path = arg_path(args, "path").ok_or("`path` is required")?;
         let debug = arg_path(args, "debug").or_else(|| arg_path(args, "pdb"));
-        self.load(&path, debug.as_deref(), slice)
+        Loaded::open(&path, debug.as_deref(), slice)
     }
 
-    fn size_report(&mut self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
+    fn size_report(&self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
         let loaded = self.loaded_from(args, slice)?;
         let list = arg_sources(args, &[Source::Sections])?;
         let rows = args.get("rows").and_then(Value::as_u64).unwrap_or(20);
@@ -292,7 +246,7 @@ impl Server {
         let base = match arg_path(args, "base") {
             Some(b) => {
                 let base_pdb = arg_path(args, "base_debug").or_else(|| arg_path(args, "base_pdb"));
-                let l = self.load(&b, base_pdb.as_deref(), slice)?;
+                let l = Loaded::open(&b, base_pdb.as_deref(), slice)?;
                 // (Described only if both are of one format.)
                 format = format.filter(|f| l.format == Some(*f));
                 Some(Rollup::filtered(&*l.maps(&list, slice)?, filter.as_ref()))
@@ -307,7 +261,7 @@ impl Server {
         Ok((report.pretty(&options), structured))
     }
 
-    fn symbols(&mut self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
+    fn symbols(&self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
         let loaded = self.loaded_from(args, slice)?;
         let limit = args
             .get("limit")
@@ -438,17 +392,18 @@ impl Server {
         ))
     }
 
-    fn why(&mut self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
+    fn why(&self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
         let name = arg_str(args, "name")
             .ok_or("`name` is required")?
             .to_string();
         let loaded = self.loaded_from(args, slice)?;
-        let x = loaded.xref(slice).map_err(|e| format!("why: {e}"))?;
+        let program = loaded.program(slice).map_err(|e| format!("why: {e}"))?;
+        let x = program.references().map_err(|e| format!("why: {e}"))?;
         let n = crate::xref::lookup(x, &name)?;
         Ok((crate::xref::why_text(x, n), crate::xref::why_json(x, n)))
     }
 
-    fn recommend(&mut self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
+    fn recommend(&self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
         let loaded = self.loaded_from(args, slice)?;
         let importers: Vec<PathBuf> = match args.get("importers") {
             None | Some(Value::Null) => Vec::new(),
@@ -463,7 +418,7 @@ impl Server {
             let program = loaded
                 .program(slice)
                 .map_err(|e| format!("recommend: {e}"))?;
-            let x = loaded.xref(slice)?;
+            let x = program.references()?;
             crate::recommend::recommendations(
                 &program.image,
                 &program.debug,
@@ -487,7 +442,7 @@ impl Server {
         Ok((crate::recommend::as_text(&r), structured))
     }
 
-    fn query(&mut self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
+    fn query(&self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
         use turbonop_size::table::{COLUMNS, SymbolTable};
         let text = arg_str(args, "query").unwrap_or("");
         let mut query = turbonop_query::parse(text, &COLUMNS).map_err(|e| e.to_string())?;
@@ -527,7 +482,7 @@ impl Server {
         ))
     }
 
-    fn lookup(&mut self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
+    fn lookup(&self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
         let loaded = self.loaded_from(args, slice)?;
         let addr = args
             .get("address")
@@ -615,14 +570,14 @@ impl Server {
         ))
     }
 
-    fn about(&mut self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
+    fn about(&self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
         let path = arg_path(args, "path").ok_or("about: no path")?;
         let name = arg_str(args, "name").ok_or("about: no name")?;
         let pdb = arg_path(args, "debug").or_else(|| arg_path(args, "pdb"));
         crate::about::report(&path, pdb.as_deref(), name, slice)
     }
 
-    fn findings(&mut self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
+    fn findings(&self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
         let loaded = self.loaded_from(args, slice)?;
         let program = loaded
             .program(slice)
@@ -653,7 +608,7 @@ impl Server {
         Ok((text, structured))
     }
 
-    fn linker_log(&mut self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
+    fn linker_log(&self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
         let log = arg_path(args, "log").ok_or("`log` is required")?;
         let limit = args
             .get("limit")
@@ -675,7 +630,7 @@ impl Server {
     }
 
     fn call(
-        &mut self,
+        &self,
         name: &str,
         args: &Value,
         slice: turbonop_macho::SliceChoice,
@@ -699,7 +654,7 @@ impl Server {
     }
 
     /// The response to one message, if it needs one.
-    fn handle(&mut self, message: &Value, slice: turbonop_macho::SliceChoice) -> Option<Value> {
+    fn handle(&self, message: &Value, slice: turbonop_macho::SliceChoice) -> Option<Value> {
         let id = message.get("id").cloned();
         let method = message.get("method").and_then(Value::as_str);
         let params = message.get("params").cloned().unwrap_or(Value::Null);
@@ -739,7 +694,12 @@ impl Server {
                     .get("arguments")
                     .cloned()
                     .unwrap_or(object::<&str>([]));
-                match self.call(name, &args, slice) {
+                // (A bug in one tool fails its call, not the session.)
+                let called = std::panic::catch_unwind(|| self.call(name, &args, slice))
+                    .unwrap_or_else(|_| {
+                        Some(Err("internal error (a bug: please report it)".to_string()))
+                    });
+                match called {
                     None => return Some(error(id, -32602, &format!("unknown tool '{name}'"))),
                     Some(Ok((text, structured))) => object([
                         (
@@ -1375,7 +1335,7 @@ pub fn serve(
     mut output: impl Write,
     slice: turbonop_macho::SliceChoice,
 ) -> io::Result<()> {
-    let mut server = Server::default();
+    let server = Server;
     for line in input.lines() {
         let line = line?;
         if line.trim().is_empty() {
@@ -1398,6 +1358,7 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
         ereport!("{USAGE}");
         return ExitCode::from(2);
     }
+    turbonop_program::cache::keep_in_memory(true);
     let stdin = io::stdin().lock();
     let stdout = io::stdout().lock();
     match serve(stdin, stdout, slice) {

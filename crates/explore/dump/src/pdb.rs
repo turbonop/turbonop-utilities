@@ -1,7 +1,7 @@
-//! `hexcavator pdb`: dumps PDB contents.
+//! A PDB's contents, as text.
 
 use std::io::{self, Write};
-use std::process::ExitCode;
+use std::path::Path;
 
 use turbonop_codeview::TypeIndex;
 use turbonop_codeview::lines::subsection;
@@ -9,200 +9,134 @@ use turbonop_codeview::symbols::{Symbol, kind};
 use turbonop_codeview::types::{Field, TypeFormatter, leaf};
 use turbonop_pdb::{Pdb, info::format_guid};
 
-pub const USAGE: &str = "\
-usage: hexcavator pdb [options] <file>
-
-Dumps a PDB: the file given, or (given an image) the one found for it, as
-every command finds an image's debug information (-debug gives it).
-
-options:
-  -summary          header, GUID/age, stream counts (default)
-  -streams          stream directory
-  -sizes            where the file's bytes go: each stream by its role (types,
-                    ids, DBI substreams, globals, publics, modules' symbols,
-                    lines, checksums, ...), the blocks each takes, and the
-                    record kinds that take the most; modules of turbonop-lib's
-                    synthesized members (S_OBJNAME turbonop-lib:...) apart
-  -modules          modules and their source files
-  -contribs         section contributions
-  -publics          public symbols (in address order)
-  -globals          global symbols
-  -symbols          each module's symbols
-  -lines            each module's line numbers
-  -types            type records (TPI)
-  -ids              id records (IPI)
-  -linker           the linker's recorded environment (command line, ...)
-  -find <name>      look up a global, public, and type by name
-  -addr <sec:off>   the public symbol and source line at an address
-  -lookup <address> the same, at an address relative to the image (an RVA,
-                    hexadecimal), as hexcavator dwarf -lookup takes one
-  -debug <path>     the image's PDB, if it isn't found from the image
-  -all              everything above except -find/-addr/-lookup
-  -diaformat        the line format of tools/diadump (for comparison tests)";
-
-#[derive(Default)]
-struct Options {
-    summary: bool,
-    streams: bool,
-    sizes: bool,
-    modules: bool,
-    contribs: bool,
-    publics: bool,
-    globals: bool,
-    symbols: bool,
-    lines: bool,
-    types: bool,
-    ids: bool,
-    linker: bool,
-    find: Vec<String>,
-    addr: Vec<(u16, u32)>,
-    /// `-lookup`'s addresses (RVAs), to `section:offset` once the PDB's
-    /// sections are read.
-    lookup: Vec<u32>,
-    dia: bool,
+/// What to show.
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// The header, GUID and age, and stream counts.
+    pub summary: bool,
+    /// The stream directory.
+    pub streams: bool,
+    /// Where the file's bytes go: each stream by its role.
+    pub sizes: bool,
+    /// Modules, and their source files.
+    pub modules: bool,
+    /// Section contributions.
+    pub contribs: bool,
+    /// Public symbols, by address.
+    pub publics: bool,
+    /// Global symbols.
+    pub globals: bool,
+    /// Each module's symbols.
+    pub symbols: bool,
+    /// Each module's line numbers.
+    pub lines: bool,
+    /// Type records (TPI).
+    pub types: bool,
+    /// Id records (IPI).
+    pub ids: bool,
+    /// The linker's recorded environment.
+    pub linker: bool,
+    /// Names to look up: globals, publics, and types.
+    pub find: Vec<String>,
+    /// Places (`section:offset`) to look up: the public symbol and the
+    /// source line there.
+    pub addr: Vec<(u16, u32)>,
+    /// The same, by address relative to the image (RVAs).
+    pub lookup: Vec<u32>,
+    /// Everything, in the line format of tools/diadump instead (for
+    /// comparison tests).
+    pub dia: bool,
 }
 
-pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    let mut o = Options::default();
-    let mut path = None;
-    let mut debug: Option<std::path::PathBuf> = None;
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.trim_start_matches(['-', '/']) {
-            "summary" => o.summary = true,
-            "streams" => o.streams = true,
-            "sizes" => o.sizes = true,
-            "modules" => o.modules = true,
-            "contribs" => o.contribs = true,
-            "publics" => o.publics = true,
-            "globals" => o.globals = true,
-            "symbols" => o.symbols = true,
-            "lines" => o.lines = true,
-            "types" => o.types = true,
-            "ids" => o.ids = true,
-            "linker" => o.linker = true,
-            "all" => {
-                o.summary = true;
-                o.streams = true;
-                o.sizes = true;
-                o.modules = true;
-                o.contribs = true;
-                o.publics = true;
-                o.globals = true;
-                o.symbols = true;
-                o.lines = true;
-                o.types = true;
-                o.ids = true;
-                o.linker = true;
-            }
-            "diaformat" => o.dia = true,
-            "find" => o.find.extend(it.next().cloned()),
-            "addr" => {
-                let v = it.next().map_or("", String::as_str);
-                match v.split_once(':').and_then(|(s, off)| {
-                    Some((
-                        u16::from_str_radix(s, 16).ok()?,
-                        u32::from_str_radix(off, 16).ok()?,
-                    ))
-                }) {
-                    Some(a) => o.addr.push(a),
-                    None => {
-                        ereport!("hexcavator pdb: -addr: not <section>:<offset> (hex): '{v}'");
-                        return ExitCode::from(2);
-                    }
-                }
-            }
-            "lookup" => {
-                let v = it.next().map_or("", String::as_str);
-                let hex = v.trim_start_matches("0x").trim_start_matches("0X");
-                match u32::from_str_radix(hex, 16) {
-                    Ok(a) => o.lookup.push(a),
-                    Err(_) => {
-                        ereport!("hexcavator pdb: -lookup: not an address (hex): '{v}'");
-                        return ExitCode::from(2);
-                    }
-                }
-            }
-            "debug" | "pdb" => debug = it.next().map(std::path::PathBuf::from),
-            _ if !a.starts_with('-') => path = Some(a.clone()),
-            _ => {
-                crate::commands::misused("pdb", &format!("unknown option '{a}'"));
-                return ExitCode::from(2);
-            }
+impl Options {
+    /// Everything but the lookups.
+    pub fn all() -> Self {
+        Self {
+            summary: true,
+            streams: true,
+            sizes: true,
+            modules: true,
+            contribs: true,
+            publics: true,
+            globals: true,
+            symbols: true,
+            lines: true,
+            types: true,
+            ids: true,
+            linker: true,
+            ..Self::default()
         }
     }
-    let Some(path) = path else {
-        ereport!("{USAGE}");
-        return ExitCode::from(2);
-    };
-    let has_any = o.streams
-        || o.sizes
-        || o.modules
-        || o.contribs
-        || o.publics
-        || o.globals
-        || o.symbols
-        || o.lines
-        || o.types
-        || o.ids
-        || o.linker;
-    if !has_any && !o.dia && o.find.is_empty() && o.addr.is_empty() && o.lookup.is_empty() {
-        o.summary = true;
+
+    /// Whether nothing is asked for.
+    pub fn is_empty(&self) -> bool {
+        !(self.summary
+            || self.streams
+            || self.sizes
+            || self.modules
+            || self.contribs
+            || self.publics
+            || self.globals
+            || self.symbols
+            || self.lines
+            || self.types
+            || self.ids
+            || self.linker
+            || self.dia)
+            && self.find.is_empty()
+            && self.addr.is_empty()
+            && self.lookup.is_empty()
     }
-    let map = match pdb_of(std::path::Path::new(&path), debug.as_deref(), slice) {
+}
+
+/// Dumps to `out` what `options` ask for of the PDB at `path`, or (`path`
+/// an image) of the image's PDB: `debug`, or the one found for it. The
+/// outer result is an output error; the inner one, what is wrong with the
+/// file.
+///
+/// # Errors
+///
+/// `out`'s (and a damaged stream's, as an error of its reading).
+pub fn dump(
+    out: &mut dyn Write,
+    path: &Path,
+    debug: Option<&Path>,
+    options: &Options,
+    slice: turbonop_macho::SliceChoice,
+) -> io::Result<Result<(), String>> {
+    let map = match pdb_of(path, debug, slice) {
         Ok(m) => m,
-        Err(e) => {
-            ereport!("hexcavator: {e}");
-            return ExitCode::FAILURE;
-        }
+        Err(e) => return Ok(Err(e)),
     };
     let pdb = match Pdb::parse(&map) {
         Ok(p) => p,
-        Err(e) => {
-            ereport!("hexcavator: {path}: {e}");
-            return ExitCode::FAILURE;
-        }
+        Err(e) => return Ok(Err(format!("{}: {e}", path.display()))),
     };
-    // -lookup's addresses, by the image's sections (as the PDB has them).
-    if !o.lookup.is_empty() {
+    if options.dia {
+        return dia_format(out, &pdb).map(Ok);
+    }
+    // The lookups' addresses, by the image's sections (as the PDB has them).
+    let mut options = options.clone();
+    if !options.lookup.is_empty() {
         let sections = pdb.sections().unwrap_or_default();
-        for &rva in &o.lookup {
-            match sections
+        for rva in std::mem::take(&mut options.lookup) {
+            let at = sections
                 .iter()
-                .enumerate()
-                .find(|(_, (va, size, _))| rva >= *va && rva - va < (*size).max(1))
-            {
-                Some((i, &(va, _, _))) => {
-                    o.addr
-                        .push((u16::try_from(i + 1).unwrap_or(u16::MAX), rva - va));
-                }
-                None => {
-                    ereport!("hexcavator pdb: {rva:#x} is in none of the image's sections");
-                    return ExitCode::FAILURE;
-                }
-            }
+                .position(|(va, size, _)| rva >= *va && rva - va < (*size).max(1));
+            let Some(i) = at else {
+                return Ok(Err(format!("{rva:#x} is in none of the image's sections")));
+            };
+            options.addr.push((
+                u16::try_from(i + 1).unwrap_or(u16::MAX),
+                rva - sections[i].0,
+            ));
         }
     }
-    let mut out = io::BufWriter::new(crate::out::stdout());
-    let result = if o.dia {
-        dia_format(&mut out, &pdb)
-    } else {
-        dump(&mut out, &pdb, &o).and_then(|()| {
-            if o.linker {
-                linker(&mut out, &map, slice)
-            } else {
-                Ok(())
-            }
-        })
-    };
-    match result.and_then(|_| out.flush()) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
-        Err(e) => {
-            ereport!("hexcavator: {e}");
-            ExitCode::FAILURE
-        }
+    dump_parts(out, &pdb, &options)?;
+    if options.linker {
+        linker(out, &map, slice)?;
     }
+    Ok(Ok(()))
 }
 
 /// A row of `-sizes`: how many streams (or records), their bytes, and the
@@ -483,7 +417,7 @@ fn sizes(out: &mut dyn Write, pdb: &Pdb<'_>, dbi: &turbonop_pdb::DbiStream<'_>) 
 }
 
 /// The linker's environment block (`S_ENVBLOCK` in `* Linker *`).
-fn linker(out: &mut impl Write, data: &[u8], slice: turbonop_macho::SliceChoice) -> io::Result<()> {
+fn linker(out: &mut dyn Write, data: &[u8], slice: turbonop_macho::SliceChoice) -> io::Result<()> {
     let info = turbonop_debuginfo::DebugInfo::parse_with(data, slice)
         .and_then(|d| d.linker_info())
         .map_err(io::Error::other)?;
@@ -512,7 +446,7 @@ fn err(e: turbonop_core::Error) -> io::Error {
     io::Error::other(e.to_string())
 }
 
-fn dump(out: &mut dyn Write, pdb: &Pdb<'_>, o: &Options) -> io::Result<()> {
+fn dump_parts(out: &mut dyn Write, pdb: &Pdb<'_>, o: &Options) -> io::Result<()> {
     let dbi = pdb.dbi().map_err(err)?;
     if o.summary {
         let info = pdb.info();
@@ -741,11 +675,11 @@ fn dump(out: &mut dyn Write, pdb: &Pdb<'_>, o: &Options) -> io::Result<()> {
 /// The PDB at `path`, or (an image) the one `debug` names or that is found
 /// for it.
 fn pdb_of(
-    path: &std::path::Path,
-    debug: Option<&std::path::Path>,
+    path: &Path,
+    debug: Option<&Path>,
     slice: turbonop_macho::SliceChoice,
 ) -> Result<turbonop_mmap::Mmap, String> {
-    let show = |p: &std::path::Path| p.display().to_string();
+    let show = |p: &Path| p.display().to_string();
     let map = turbonop_mmap::Mmap::open(path).map_err(|e| format!("{}: {e}", show(path)))?;
     if debug.is_none() && Pdb::parse(&map).is_ok() {
         return Ok(map);

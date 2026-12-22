@@ -146,20 +146,20 @@ pub fn dump(
         // Linker-only bits (alignment, COMDAT) do not distinguish sections.
         let flags = section.characteristics.get() & !(scn::ALIGN_MASK | scn::LNK_COMDAT);
         let key = (name.to_vec(), flags);
-        if !summary.contains_key(&key) && summary.keys().any(|(n, _)| n == name) {
-            ereport!(
-                "hexcavator: warning: another section '{}', with attributes of its own ({flags:08X})",
+        if !summary.sizes.contains_key(&key) && summary.sizes.keys().any(|(n, _)| n == name) {
+            summary.notes.push(format!(
+                "warning: another section '{}', with attributes of its own ({flags:08X})",
                 String::from_utf8_lossy(name)
-            );
+            ));
         }
-        *summary.entry(key).or_default() += size;
+        *summary.sizes.entry(key).or_default() += size;
     }
     Ok(())
 }
 
 pub fn summary(out: &mut dyn Write, summary: &Summary) -> io::Result<()> {
     writeln!(out, "\n  Summary\n")?;
-    for ((name, _), size) in summary {
+    for ((name, _), size) in &summary.sizes {
         writeln!(out, "{size:12X} {}", String::from_utf8_lossy(name))?;
     }
     Ok(())

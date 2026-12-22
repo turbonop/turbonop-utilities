@@ -1,8 +1,9 @@
-//! `hexcavator dump`: a dumpbin-compatible dumper.
+//! Images, objects, and libraries, as the platforms' own tools show them.
 //!
-//! For PE images and COFF objects the output follows `dumpbin` closely, so
-//! that the two can be compared line by line. Formats dumpbin does not handle
-//! (DOS, NE, LE/LX) get output in the same style.
+//! PE images and COFF objects are dumped as `dumpbin` dumps them, closely
+//! enough that the two can be compared line by line; what dumpbin does not
+//! read (DOS, NE, LE/LX), in the same style; and ELF, Mach-O, and
+//! WebAssembly files, and archives of them, as `llvm-readobj` does.
 
 mod arm64_unwind;
 mod coff_symbols;
@@ -16,9 +17,10 @@ mod readobj;
 mod unwind;
 mod x64_eh;
 
+pub use readobj::Parts;
+
 use std::collections::BTreeMap;
 use std::io::{self, Write};
-use std::process::ExitCode;
 
 use turbonop_coff::Coff;
 use turbonop_coff_object::ObjectFile;
@@ -46,79 +48,60 @@ pub fn undecorate(name: &str) -> Option<String> {
     })
 }
 
-pub const USAGE: &str = "\
-usage: hexcavator dump [options] <file>...
-
-options (dumpbin-style; write as /name, -name, or --name):
-  /all          everything below
-  /coffgroups   the COFF groups the linker laid out (the POGO debug entry's;
-                hexcavator's own: dumpbin doesn't decode them)
-  /disasm       disassembly of code sections
-  /exports      exported functions
-  /headers      file, optional, and section headers
-  /imports      imported functions, including delay-loaded ones
-  /loadconfig   load configuration directory
-  /nopdb        do not load symbols from the image's PDB
-  /pdata        exception directory (function table)
-  /relocations  base relocations
-  /summary      section size totals (the default)
-  /symbols      COFF symbol table (an object's, or an image's that has one)
-  /tls          thread-local storage directory
-  /unwindinfo   function table with unwind information
-
-ELF, Mach-O, and WebAssembly files (and archives of them) are dumped as
-llvm-readobj shows them, with its options' names: --file-headers,
---sections, --program-headers, --dynamic-table, --relocations, --symbols,
---dyn-symbols, --notes, --needed-libs, --macho-segment, --macho-dysymtab,
---macho-version-min. /headers gives the file header, sections, and
-segments; /relocations, the relocations; /symbols, the symbols; /imports or /exports, the
-dynamic symbols and needed libraries; /all, everything; and nothing, the
-file header and sections. A Mach-O file's fixups (rebases and binds, and
-arm64e's signed pointers' keys and discriminators) are listed as
-llvm-objdump's --macho --dyld-info lists them, with --dyld-info.";
-
-/// Options that may be written with a leading `/` as well as `-`/`--`.
-const OPTIONS: &[&str] = &[
-    "all",
-    "coffgroups",
-    "disasm",
-    "exports",
-    "headers",
-    "imports",
-    "loadconfig",
-    "nopdb",
-    "pdata",
-    "relocations",
-    "summary",
-    "symbols",
-    "tls",
-    "unwindinfo",
-];
-
-#[derive(Default)]
-struct Options {
-    /// For ELF, Mach-O, and WebAssembly files: llvm-readobj's parts.
-    readobj: readobj::Parts,
-    headers: bool,
-    disasm: bool,
-    loadconfig: bool,
-    imports: bool,
-    exports: bool,
-    relocations: bool,
-    pdata: bool,
-    unwindinfo: bool,
-    tls: bool,
+/// What to show.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    /// Of ELF, Mach-O, and WebAssembly files: llvm-readobj's parts.
+    pub readobj: Parts,
+    /// The file, optional, and section headers.
+    pub headers: bool,
+    /// Code sections' disassembly.
+    pub disasm: bool,
+    /// The load configuration directory.
+    pub loadconfig: bool,
+    /// The functions imported, delay-loaded ones too.
+    pub imports: bool,
+    /// The functions exported.
+    pub exports: bool,
+    /// Relocations: an image's base relocations, an object's own.
+    pub relocations: bool,
+    /// The exception directory (the function table).
+    pub pdata: bool,
+    /// The function table, with its unwind information.
+    pub unwindinfo: bool,
+    /// The thread-local storage directory.
+    pub tls: bool,
     /// The POGO debug entry's COFF groups.
-    coffgroups: bool,
+    pub coffgroups: bool,
     /// The COFF symbol table (and, of other formats, their symbols).
-    symbols: bool,
+    pub symbols: bool,
     /// Do not look for the image's PDB.
-    nopdb: bool,
-    /// `-all`: every part of each file (none of them out of place).
-    all: bool,
+    pub nopdb: bool,
+    /// Every part of each file ([`Options::all`]): none is out of place.
+    pub all: bool,
 }
 
 impl Options {
+    /// Every part of each file.
+    pub fn all() -> Self {
+        Self {
+            readobj: Parts::default(),
+            headers: true,
+            disasm: true,
+            loadconfig: true,
+            imports: true,
+            exports: true,
+            relocations: true,
+            pdata: false,
+            unwindinfo: true,
+            tls: true,
+            coffgroups: true,
+            symbols: true,
+            nopdb: false,
+            all: true,
+        }
+    }
+
     /// The dumpbin options given that a file of another format (ELF,
     /// Mach-O, WebAssembly) has no part for, each with what shows it.
     fn pe_only(&self) -> Vec<&'static str> {
@@ -149,86 +132,31 @@ impl Options {
     }
 }
 
-/// Section sizes accumulated across all files, by name.
-/// Keyed by name and characteristics: like dumpbin, same-named sections with
-/// different attributes are totalled separately.
-type Summary = BTreeMap<(Vec<u8>, u32), u64>;
-
-pub fn run(args: &[String]) -> ExitCode {
-    let mut options = Options::default();
-    let mut paths = Vec::new();
-    for arg in args {
-        match option_name(arg) {
-            Some(name) => match name.to_ascii_lowercase().as_str() {
-                "headers" => options.headers = true,
-                "disasm" => options.disasm = true,
-                "loadconfig" => options.loadconfig = true,
-                "imports" => options.imports = true,
-                "exports" => options.exports = true,
-                "relocations" => options.relocations = true,
-                "pdata" => options.pdata = true,
-                "unwindinfo" => options.unwindinfo = true,
-                "tls" => options.tls = true,
-                "coffgroups" => options.coffgroups = true,
-                "symbols" => options.symbols = true,
-                "nopdb" => options.nopdb = true,
-                "all" => {
-                    options.all = true;
-                    options.headers = true;
-                    options.loadconfig = true;
-                    options.imports = true;
-                    options.exports = true;
-                    options.relocations = true;
-                    options.unwindinfo = true;
-                    options.tls = true;
-                    options.coffgroups = true;
-                    options.symbols = true;
-                    options.disasm = true;
-                }
-                "summary" => {}
-                other if options.readobj.set(other) => {}
-                _ => ereport!("hexcavator: warning: unknown option '{arg}', skipped"),
-            },
-            None => paths.push(arg.as_str()),
-        }
-    }
-    if paths.is_empty() {
-        ereport!("{USAGE}");
-        return ExitCode::from(2);
-    }
-
-    let mut out = io::BufWriter::new(crate::out::stdout());
-    match dump_files(&mut out, &options, &paths).and_then(|ok| out.flush().map(|_| ok)) {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
-        // A closed pipe (e.g. `| head`) is not an error.
-        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
-        Err(e) => {
-            ereport!("hexcavator: {e}");
-            ExitCode::FAILURE
-        }
-    }
+/// What the files dumped had, together.
+#[derive(Default)]
+struct Summary {
+    /// Their sections' sizes, by name and characteristics: like dumpbin,
+    /// same-named sections with different attributes are totalled
+    /// separately.
+    sizes: BTreeMap<(Vec<u8>, u32), u64>,
+    /// What there is to say of the file being dumped.
+    notes: Vec<String>,
 }
 
-/// The option name in `arg`, if it is an option.
+/// Dumps each file of `paths` to `out`: whether all of them could be. What
+/// there is to say beside the dump (a file that can't be read, an option
+/// that isn't of its format) goes to `note`, each after `out` is flushed.
 ///
-/// `/name` is only treated as an option when `name` is a known option, so
-/// that absolute Unix paths still work.
-fn option_name(arg: &str) -> Option<&str> {
-    if let Some(rest) = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-')) {
-        return (!rest.is_empty()).then_some(rest);
-    }
-    let rest = arg.strip_prefix('/')?;
-    let name = rest.split(':').next().unwrap_or(rest);
-    OPTIONS
-        .iter()
-        .any(|o| o.eq_ignore_ascii_case(name))
-        .then_some(rest)
-}
-
-/// Dumps each file; returns whether all of them could be dumped.
-fn dump_files(out: &mut dyn Write, options: &Options, paths: &[&str]) -> io::Result<bool> {
-    let mut summary = Summary::new();
+/// # Errors
+///
+/// `out`'s.
+pub fn dump(
+    out: &mut dyn Write,
+    options: &Options,
+    paths: &[&str],
+    note: &mut dyn FnMut(&str),
+) -> io::Result<bool> {
+    let mut summary = Summary::default();
     let mut ok = true;
     // (Each option out of place said once.)
     let mut warned_pe_only = false;
@@ -241,16 +169,16 @@ fn dump_files(out: &mut dyn Write, options: &Options, paths: &[&str]) -> io::Res
             let pe_only = options.pe_only();
             if !pe_only.is_empty() && !warned_pe_only {
                 warned_pe_only = true;
-                ereport!(
-                    "hexcavator: warning: {path}: not a PE or COFF file, which these are of: {}",
+                note(&format!(
+                    "warning: {path}: not a PE or COFF file, which these are of: {}",
                     pe_only.join("; ")
-                );
+                ));
             }
             match result {
                 Ok(text) => out.write_all(text.as_bytes())?,
                 Err(message) => {
                     out.flush()?;
-                    ereport!("hexcavator: {path}: {message}");
+                    note(&format!("{path}: {message}"));
                     ok = false;
                 }
             }
@@ -259,9 +187,9 @@ fn dump_files(out: &mut dyn Write, options: &Options, paths: &[&str]) -> io::Res
         // (llvm-readobj's parts are ELF's, Mach-O's, and WebAssembly's.)
         if options.readobj.any() && !options.all && !warned_readobj {
             warned_readobj = true;
-            ereport!(
-                "hexcavator: warning: {path}: llvm-readobj's options are of ELF, Mach-O, and WebAssembly files; dumpbin's (/headers, /exports, /relocations, ...) are of this one"
-            );
+            note(&format!(
+                "warning: {path}: llvm-readobj's options are of ELF, Mach-O, and WebAssembly files; dumpbin's (/headers, /exports, /relocations, ...) are of this one"
+            ));
         }
         // Like `dumpbin /nologo`: a blank line before the first file, and a
         // form feed between files.
@@ -271,14 +199,17 @@ fn dump_files(out: &mut dyn Write, options: &Options, paths: &[&str]) -> io::Res
             Ok(map) => dump_file(out, options, path, &map, &mut summary),
             Err(e) => Ok(Err(e.to_string())),
         };
+        for n in summary.notes.drain(..) {
+            note(&n);
+        }
         if let Err(message) = result? {
             out.flush()?;
-            ereport!("hexcavator: {path}: {message}");
+            note(&format!("{path}: {message}"));
             ok = false;
         }
     }
     // (dumpbin's summary: of the PE and COFF files dumped, if any were.)
-    if !summary.is_empty()
+    if !summary.sizes.is_empty()
         || paths.iter().all(|p| {
             Mmap::open(p).is_ok_and(|m| {
                 readobj_file(options, p, &m).is_none()
@@ -400,7 +331,9 @@ fn readobj_bytes(
 /// A file `dump` shows as dumpbin does: a PE image or a COFF object.
 #[derive(Clone, Copy)]
 pub enum Dumped<'a, 'data> {
+    /// A PE image.
     Image(&'a ImageFile<'data>),
+    /// A COFF object.
     Object(&'a ObjectFile<'data>),
 }
 
@@ -453,7 +386,7 @@ fn dump_file(
 
 /// An LTCG (`/GL`) object, as dumpbin shows one: its anonymous object
 /// header (with /headers), and nothing more (its contents are the
-/// compiler's: `hexcavator ltcg` dumps them).
+/// compiler's: [`crate::ltcg`] dumps them).
 fn ltcg_header(out: &mut dyn Write, options: &Options, data: &[u8]) -> io::Result<()> {
     writeln!(out, "File Type: ANONYMOUS OBJECT")?;
     if !options.headers {
@@ -499,21 +432,4 @@ ANON OBJECT HEADER VALUES"
     writeln!(out, "{:16X} size", u32_at(28))?;
     // (Version 1 has no flags; dumpbin shows 0.)
     writeln!(out, "{:16X} flags", 0)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn option_syntax() {
-        assert_eq!(option_name("/headers"), Some("headers"));
-        assert_eq!(option_name("/HEADERS"), Some("HEADERS"));
-        assert_eq!(option_name("-headers"), Some("headers"));
-        assert_eq!(option_name("--headers"), Some("headers"));
-        assert_eq!(option_name("--bogus"), Some("bogus"));
-        assert_eq!(option_name("/usr/lib/foo.so"), None);
-        assert_eq!(option_name("foo.dll"), None);
-        assert_eq!(option_name("-"), None);
-    }
 }

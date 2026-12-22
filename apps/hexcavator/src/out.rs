@@ -134,6 +134,35 @@ pub fn print(bytes: &[u8]) -> std::process::ExitCode {
     }
 }
 
+/// A command's exit status, from whether its output, written as it went,
+/// all got there and what it was asked for could be done. As for
+/// [`printed`], a closed pipe is no error.
+pub fn finished(written: io::Result<bool>) -> std::process::ExitCode {
+    match written {
+        Ok(true) => std::process::ExitCode::SUCCESS,
+        Ok(false) => std::process::ExitCode::FAILURE,
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            stderr_line(&format!("hexcavator: writing the output: {e}"));
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+/// [`finished`], of `command`, which says why what it was asked for
+/// couldn't be done.
+pub fn finished_with(
+    command: &str,
+    written: io::Result<Result<(), String>>,
+) -> std::process::ExitCode {
+    finished(written.map(|done| {
+        if let Err(e) = &done {
+            stderr_line(&format!("hexcavator {command}: {e}"));
+        }
+        done.is_ok()
+    }))
+}
+
 /// Writes a line to standard error, cleaned as [`stdout`] is if it is a
 /// terminal: messages quote what files hold (names, paths they record).
 macro_rules! ereport {

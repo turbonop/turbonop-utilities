@@ -76,6 +76,7 @@ turbonop-linkmap.workspace = true
 turbonop-xref.workspace = true
 turbonop-query.workspace = true
 turbonop-program.workspace = true
+turbonop-dump.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

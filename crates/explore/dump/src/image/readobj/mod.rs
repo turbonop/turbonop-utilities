@@ -1,4 +1,4 @@
-//! `hexcavator dump` of ELF, Mach-O, and WebAssembly files, as llvm-readobj
+//! ELF, Mach-O, and WebAssembly files, as llvm-readobj
 //! shows them (its LLVM style): file headers, sections, segments,
 //! symbols, relocations, the dynamic table, notes, and the like, in its
 //! layout and spelling, so that its output and ours can be compared line
@@ -17,17 +17,29 @@ pub mod wasm;
 /// What to show.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Parts {
+    /// The file header.
     pub file_headers: bool,
+    /// The sections.
     pub sections: bool,
+    /// ELF's segments.
     pub program_headers: bool,
+    /// The symbol table.
     pub symbols: bool,
+    /// The dynamic symbols.
     pub dyn_symbols: bool,
+    /// The relocations.
     pub relocations: bool,
+    /// ELF's dynamic table.
     pub dynamic_table: bool,
+    /// ELF's notes.
     pub notes: bool,
+    /// Mach-O's segments.
     pub macho_segment: bool,
+    /// Mach-O's `LC_DYSYMTAB`.
     pub macho_dysymtab: bool,
+    /// The system versions a Mach-O file was built for.
     pub macho_version_min: bool,
+    /// The libraries it needs.
     pub needed_libs: bool,
     /// A Mach-O file's fixups, as llvm-objdump's `--macho --dyld-info`
     /// lists them (not llvm-readobj's: only when asked for by name).

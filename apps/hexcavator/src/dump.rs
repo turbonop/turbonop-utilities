@@ -1,0 +1,133 @@
+//! `hexcavator dump`: a dumpbin-compatible dumper (see
+//! [`turbonop_dump::image`]).
+
+use std::io::{self, Write as _};
+use std::process::ExitCode;
+
+use turbonop_dump::image::Options;
+
+pub const USAGE: &str = "\
+usage: hexcavator dump [options] <file>...
+
+options (dumpbin-style; write as /name, -name, or --name):
+  /all          everything below
+  /coffgroups   the COFF groups the linker laid out (the POGO debug entry's;
+                hexcavator's own: dumpbin doesn't decode them)
+  /disasm       disassembly of code sections
+  /exports      exported functions
+  /headers      file, optional, and section headers
+  /imports      imported functions, including delay-loaded ones
+  /loadconfig   load configuration directory
+  /nopdb        do not load symbols from the image's PDB
+  /pdata        exception directory (function table)
+  /relocations  base relocations
+  /summary      section size totals (the default)
+  /symbols      COFF symbol table (an object's, or an image's that has one)
+  /tls          thread-local storage directory
+  /unwindinfo   function table with unwind information
+
+ELF, Mach-O, and WebAssembly files (and archives of them) are dumped as
+llvm-readobj shows them, with its options' names: --file-headers,
+--sections, --program-headers, --dynamic-table, --relocations, --symbols,
+--dyn-symbols, --notes, --needed-libs, --macho-segment, --macho-dysymtab,
+--macho-version-min. /headers gives the file header, sections, and
+segments; /relocations, the relocations; /symbols, the symbols; /imports or /exports, the
+dynamic symbols and needed libraries; /all, everything; and nothing, the
+file header and sections. A Mach-O file's fixups (rebases and binds, and
+arm64e's signed pointers' keys and discriminators) are listed as
+llvm-objdump's --macho --dyld-info lists them, with --dyld-info.";
+
+/// Options that may be written with a leading `/` as well as `-`/`--`.
+const OPTIONS: &[&str] = &[
+    "all",
+    "coffgroups",
+    "disasm",
+    "exports",
+    "headers",
+    "imports",
+    "loadconfig",
+    "nopdb",
+    "pdata",
+    "relocations",
+    "summary",
+    "symbols",
+    "tls",
+    "unwindinfo",
+];
+
+pub fn run(args: &[String]) -> ExitCode {
+    let mut options = Options::default();
+    let mut paths = Vec::new();
+    for arg in args {
+        match option_name(arg) {
+            Some(name) => match name.to_ascii_lowercase().as_str() {
+                "headers" => options.headers = true,
+                "disasm" => options.disasm = true,
+                "loadconfig" => options.loadconfig = true,
+                "imports" => options.imports = true,
+                "exports" => options.exports = true,
+                "relocations" => options.relocations = true,
+                "pdata" => options.pdata = true,
+                "unwindinfo" => options.unwindinfo = true,
+                "tls" => options.tls = true,
+                "coffgroups" => options.coffgroups = true,
+                "symbols" => options.symbols = true,
+                "nopdb" => options.nopdb = true,
+                "all" => {
+                    options = Options {
+                        readobj: options.readobj,
+                        pdata: options.pdata,
+                        nopdb: options.nopdb,
+                        ..Options::all()
+                    }
+                }
+                "summary" => {}
+                other if options.readobj.set(other) => {}
+                _ => ereport!("hexcavator: warning: unknown option '{arg}', skipped"),
+            },
+            None => paths.push(arg.as_str()),
+        }
+    }
+    if paths.is_empty() {
+        ereport!("{USAGE}");
+        return ExitCode::from(2);
+    }
+
+    let mut out = io::BufWriter::new(crate::out::stdout());
+    let mut note = |message: &str| ereport!("hexcavator: {message}");
+    let dumped = turbonop_dump::image::dump(&mut out, &options, &paths, &mut note);
+    crate::out::finished(dumped.and_then(|ok| out.flush().map(|()| ok)))
+}
+
+/// The option name in `arg`, if it is an option.
+///
+/// `/name` is only treated as an option when `name` is a known option, so
+/// that absolute Unix paths still work.
+fn option_name(arg: &str) -> Option<&str> {
+    if let Some(rest) = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-')) {
+        return (!rest.is_empty()).then_some(rest);
+    }
+    let rest = arg.strip_prefix('/')?;
+    let name = rest.split(':').next().unwrap_or(rest);
+    OPTIONS
+        .iter()
+        .any(|o| o.eq_ignore_ascii_case(name))
+        .then_some(rest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn option_syntax() {
+        assert_eq!(option_name("/headers"), Some("headers"));
+        assert_eq!(option_name("/HEADERS"), Some("HEADERS"));
+        assert_eq!(option_name("-headers"), Some("headers"));
+        assert_eq!(option_name("--headers"), Some("headers"));
+        assert_eq!(option_name("--bogus"), Some("bogus"));
+        assert_eq!(option_name("/usr/lib/foo.so"), None);
+        assert_eq!(option_name("foo.dll"), None);
+        assert_eq!(option_name("-"), None);
+    }
+}

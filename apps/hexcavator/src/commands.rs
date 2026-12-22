@@ -88,8 +88,8 @@ static COMMANDS: &[Command] = &[
         group: Group::Look,
         arguments: "[options] <file>",
         summary: "a PDB's contents, or those of an image's PDB",
-        usage: crate::pdbdump::USAGE,
-        run: crate::pdbdump::run,
+        usage: crate::pdb::USAGE,
+        run: crate::pdb::run,
     },
     Command {
         name: "dwarf",
@@ -97,8 +97,8 @@ static COMMANDS: &[Command] = &[
         group: Group::Look,
         arguments: "[options] <file>",
         summary: "its DWARF, as llvm-dwarfdump shows it",
-        usage: crate::dwarfdump::USAGE,
-        run: crate::dwarfdump::run,
+        usage: crate::dwarf::USAGE,
+        run: crate::dwarf::run,
     },
     Command {
         name: "ltcg",

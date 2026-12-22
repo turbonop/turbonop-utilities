@@ -1,4 +1,4 @@
-//! `hexcavator dwarf`: a file's DWARF, as `llvm-dwarfdump` shows it: units and
+//! A file's DWARF, as `llvm-dwarfdump` shows it: units and
 //! their DIEs (`-info`, in llvm-dwarfdump's layout: each attribute's
 //! value as it prints them, expressions, location and range lists, and
 //! referenced types by name), line tables (`-lines`), address ranges
@@ -6,19 +6,18 @@
 //! information (`-frames`: CIEs, FDEs, and their unwind rows), and a
 //! summary of what is there (the default).
 //!
-//! The counterpart of `hexcavator pdb` for DWARF. The file is an ELF or Mach-O
+//! The counterpart of [`crate::pdb`] for DWARF. The file is an ELF or Mach-O
 //! image or object with its own DWARF, a separate debug file (a dSYM's
 //! DWARF, a `.debug` file), or an image whose debug file is found as
-//! every command finds it.
+//! [`turbonop_program::find_debug`] finds it.
 //!
 //! Every walk is bounded by the input: DIEs by their unit, nesting by
 //! [`MAX_DEPTH`], type names by [`MAX_TYPE_DEPTH`], lists by their
 //! sections.
 
 use std::fmt::Write as _;
-use std::io::Write as _;
+use std::io::{self, Write};
 use std::path::Path;
-use std::process::ExitCode;
 use turbonop_image::ImageView;
 
 use turbonop_core::Arch;
@@ -30,27 +29,33 @@ use turbonop_mmap::Mmap;
 mod types;
 use types::Types;
 
-pub const USAGE: &str = "\
-usage: hexcavator dwarf [options] <file>
-
-A file's DWARF, as llvm-dwarfdump shows it. The file: an ELF or Mach-O
-image or object with DWARF, a separate debug file (a dSYM's DWARF, a .debug
-file), or an image whose debug file is found as every command finds it.
-
-options:
-  -summary        the sections, their sizes, and each unit (default)
-  -info           each unit's DIEs and their attributes (llvm-dwarfdump
-                  --debug-info's layout)
-  -lines          each line table: its directories, files, and rows
-  -aranges        .debug_aranges
-  -abbrev         the abbreviation tables
-  -str            .debug_str's strings
-  -frames         .eh_frame and .debug_frame: CIEs, FDEs, and unwind rows
-  -find <name>    the DIEs named <name> (and their children)
-  -lookup <addr>  the unit, function, and line at an address
-  -all            everything above except -find and -lookup
-  -debug <path>   the debug file to read (default: the file's own DWARF, or
-                  the one it names)";
+/// What to show, of which file.
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// The sections, their sizes, and each unit.
+    pub summary: bool,
+    /// Each unit's DIEs and their attributes.
+    pub info: bool,
+    /// Each line table: its directories, files, and rows.
+    pub lines: bool,
+    /// `.debug_aranges`.
+    pub aranges: bool,
+    /// The abbreviation tables.
+    pub abbrev: bool,
+    /// `.debug_str`'s strings.
+    pub str: bool,
+    /// The call frame information.
+    pub frames: bool,
+    /// The DIEs of this name, and their children.
+    pub find: Option<String>,
+    /// The unit, function, and line at this address.
+    pub lookup: Option<u64>,
+    /// The debug file to read (else the file's own DWARF, or the debug
+    /// file it names).
+    pub debug: Option<String>,
+    /// The file.
+    pub file: Option<String>,
+}
 
 /// The deepest DIE nesting shown (deeper DIEs are counted, not shown).
 pub const MAX_DEPTH: i64 = 256;
@@ -58,116 +63,12 @@ pub const MAX_DEPTH: i64 = 256;
 /// How deep a referenced type's name is followed.
 pub const MAX_TYPE_DEPTH: usize = 16;
 
-#[derive(Default)]
-struct Options {
-    summary: bool,
-    info: bool,
-    lines: bool,
-    aranges: bool,
-    abbrev: bool,
-    str: bool,
-    frames: bool,
-    find: Option<String>,
-    lookup: Option<u64>,
-    debug: Option<String>,
-    file: Option<String>,
-}
-
-fn parse(args: &[String]) -> Result<Options, String> {
-    let mut o = Options::default();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.strip_prefix('-').or_else(|| a.strip_prefix('/')) {
-            Some("summary") => o.summary = true,
-            Some("info") => o.info = true,
-            Some("lines") => o.lines = true,
-            Some("aranges") => o.aranges = true,
-            Some("abbrev") => o.abbrev = true,
-            Some("str") => o.str = true,
-            Some("frames") => o.frames = true,
-            Some("all") => {
-                o.summary = true;
-                o.info = true;
-                o.lines = true;
-                o.aranges = true;
-                o.abbrev = true;
-                o.str = true;
-                o.frames = true;
-            }
-            Some("find") => o.find = Some(it.next().ok_or("-find: expected a name")?.clone()),
-            Some("lookup") => {
-                let v = it.next().ok_or("-lookup: expected an address")?;
-                let t = v.trim_start_matches("0x").trim_start_matches("0X");
-                o.lookup = Some(
-                    u64::from_str_radix(t, 16)
-                        .map_err(|_| format!("-lookup: not an address: {v}"))?,
-                );
-            }
-            Some("debug" | "pdb") => {
-                o.debug = Some(it.next().ok_or("-debug: expected a path")?.clone());
-            }
-            Some(other) if !other.is_empty() && o.file.is_none() && !a.starts_with('-') => {
-                // (A path that starts with '/'.)
-                o.file = Some(a.clone());
-            }
-            Some(other) => return Err(format!("unknown option '-{other}'")),
-            None if o.file.is_none() => o.file = Some(a.clone()),
-            None => return Err(format!("unexpected argument '{a}'")),
-        }
-    }
-    if o.file.is_none() {
-        return Err("expected a file".into());
-    }
-    let any = o.info || o.lines || o.aranges || o.abbrev || o.str || o.frames;
-    if !any && o.find.is_none() && o.lookup.is_none() {
-        o.summary = true;
-    }
-    Ok(o)
-}
-
-pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    if args.is_empty() {
-        ereport!("{USAGE}");
-        return ExitCode::from(2);
-    }
-    let o = match parse(args) {
-        Ok(o) => o,
-        Err(e) => {
-            crate::commands::misused("dwarf", &e);
-            return ExitCode::from(2);
-        }
-    };
-    match dump(&o, slice) {
-        Ok((text, None)) => crate::out::print(text.as_bytes()),
-        Ok((text, Some(mut spill))) => {
-            // The rest of what was written as it went: and whether all of
-            // it got there (a closed pipe counts, as for `print`).
-            let rest = spill
-                .out
-                .write_all(text.as_bytes())
-                .and_then(|()| spill.out.flush());
-            match spill.error.map_or(rest, Err) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
-                Err(e) => {
-                    ereport!("hexcavator: writing the output: {e}");
-                    ExitCode::FAILURE
-                }
-            }
-        }
-        Err(e) => {
-            ereport!("hexcavator dwarf: {e}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-/// Standard output, written as the dump goes (rather than all at the end:
-/// a large file's DIEs are hundreds of megabytes of text), and the first
+/// Where the dump is written as it goes (rather than all at the end: a
+/// large file's DIEs are hundreds of megabytes of text), and the first
 /// error writing it.
-struct Spill {
-    out: crate::out::Out,
-    error: Option<std::io::Error>,
+struct Spill<'o> {
+    out: &'o mut dyn Write,
+    error: Option<io::Error>,
 }
 
 /// How much text a dump holds before writing it out.
@@ -196,21 +97,34 @@ fn open(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<(String, Mmap
     Ok((path.display().to_string(), image, map))
 }
 
-/// The dump's text: what is left of it, if some was written as it went
-/// (`Spill`), or all of it.
-fn dump(
+/// Dumps what `o` asks for to `out`. The outer result is an output error;
+/// the inner one, what is wrong with the file.
+///
+/// # Errors
+///
+/// `out`'s.
+pub fn dump(
+    out: &mut dyn Write,
     o: &Options,
     slice: turbonop_macho::SliceChoice,
-) -> Result<(String, Option<Spill>), String> {
+) -> io::Result<Result<(), String>> {
     let (path, image, debug) = match open(o, slice) {
         Ok(found) => found,
-        Err(e) => return debug_map(o, e, slice).map(|text| (text, None)),
+        Err(e) => {
+            return match debug_map(o, e, slice) {
+                Ok(text) => out.write_all(text.as_bytes()).map(Ok),
+                Err(e) => Ok(Err(e)),
+            };
+        }
     };
-    let spill = Spill {
-        out: crate::out::stdout(),
-        error: None,
-    };
-    dump_one(o, &path, &image, &debug, Some(spill), slice)
+    let spill = Spill { out, error: None };
+    match dump_one(o, &path, &image, &debug, Some(spill), slice) {
+        Err(e) => Ok(Err(e)),
+        Ok((_, Some(Spill { error: Some(e), .. }))) => Err(e),
+        // (What is left of the text.)
+        Ok((text, Some(spill))) => spill.out.write_all(text.as_bytes()).map(Ok),
+        Ok((_, None)) => Ok(Ok(())),
+    }
 }
 
 /// A Mach-O image without a dSYM: each object file of its debug map,
@@ -238,14 +152,14 @@ fn debug_map(
     Ok(out)
 }
 
-fn dump_one(
+fn dump_one<'o>(
     o: &Options,
     path: &str,
     image: &[u8],
     debug: &[u8],
-    spill: Option<Spill>,
+    spill: Option<Spill<'o>>,
     slice: turbonop_macho::SliceChoice,
-) -> Result<(String, Option<Spill>), String> {
+) -> Result<(String, Option<Spill<'o>>), String> {
     let info = turbonop_debuginfo::dwarf_backend::DwarfInfo::parse_with(debug, slice)
         .map_err(|e| format!("{path}: {e}"))?;
     let s = info.sections();
@@ -299,12 +213,12 @@ fn dump_one(
     Ok((d.out, d.spill))
 }
 
-struct Dumper<'d> {
+struct Dumper<'d, 'o> {
     s: Sections<'d>,
     arch: Arch,
     out: String,
     /// Where to write `out` as it grows, if anywhere.
-    spill: Option<Spill>,
+    spill: Option<Spill<'o>>,
     /// The files of a unit's line table that DIEs have named (by index),
     /// and the unit.
     paths: std::cell::RefCell<(usize, std::collections::HashMap<u64, Option<String>>)>,
@@ -314,7 +228,9 @@ struct Dumper<'d> {
 /// A unit, ready to read: its abbreviations and its first DIE's
 /// attributes (which set its bases), and its line table.
 pub struct Ready<'d> {
+    /// The unit.
     pub unit: Unit<'d>,
+    /// Its abbreviations.
     pub abbrevs: Abbrevs,
     line: Option<turbonop_dwarf::LineProgram<'d>>,
     comp_dir: Vec<u8>,
@@ -325,6 +241,7 @@ pub struct Ready<'d> {
 /// Every unit of the file, ready to read, to find any DIE by its offset
 /// (references across units, `DW_FORM_ref_addr`).
 pub struct Index<'d> {
+    /// The units, by section and offset.
     pub units: Vec<Ready<'d>>,
     /// Each unit's DIEs' parents, built when first asked for.
     parents: std::cell::RefCell<
@@ -400,7 +317,7 @@ impl<'d> Index<'d> {
     }
 }
 
-impl<'d> Dumper<'d> {
+impl<'d> Dumper<'d, '_> {
     fn units(&self) -> Vec<Ready<'d>> {
         let mut out = Vec::new();
         for section in [UnitSection::Info, UnitSection::Types] {

@@ -124,7 +124,7 @@ fn elf_costs(
     let tables: Vec<(u64, u64)> = sections
         .iter()
         .filter(|s| s.name == b".gcc_except_table")
-        .map(|s| (s.address, s.address + s.vm_size))
+        .map(|s| (s.address, s.address.saturating_add(s.vm_size)))
         .collect();
     let mut lsdas: Vec<u64> = fdes.iter().filter_map(|f| f.2).collect();
     lsdas.sort_unstable();
@@ -196,7 +196,7 @@ fn macho_costs(
     let table_end = sections
         .iter()
         .find(|s| s.name == b"__gcc_except_tab")
-        .map(|s| s.address + s.vm_size);
+        .map(|s| s.address.saturating_add(s.vm_size));
     for e in &entries {
         if let Some(n) = x.graph.node_starting_at(base + u64::from(e.function)) {
             costs.entry(n).or_default().0 += share;
@@ -252,7 +252,7 @@ fn arm_costs(
     let extab_end = sections
         .iter()
         .find(|s| s.name == b".ARM.extab")
-        .map(|s| s.address + s.vm_size);
+        .map(|s| s.address.saturating_add(s.vm_size));
     let mut tables: Vec<u64> = entries.iter().filter_map(|e| e.table).collect();
     tables.sort_unstable();
     tables.dedup();

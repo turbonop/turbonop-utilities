@@ -1458,7 +1458,10 @@ impl<'data> DwarfInfo<'data> {
         // section contributions have its data too), where no code is,
         // each address once (a variable many units define, an inline one,
         // is the first's).
-        let mut code: Vec<(u64, u64)> = out.iter().map(|c| (c.addr, c.addr + c.size)).collect();
+        let mut code: Vec<(u64, u64)> = out
+            .iter()
+            .map(|c| (c.addr, c.addr.saturating_add(c.size)))
+            .collect();
         code.sort_unstable();
         let in_code = |addr: u64| {
             let i = code.partition_point(|&(s, _)| s <= addr);

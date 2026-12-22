@@ -75,7 +75,7 @@ pub fn inputs(image: &AnyImage<'_>, map: &LinkMap) -> Result<(PeInputs, Vec<Symb
     let group_at = |rva: u64| -> Option<&DebugGroup> {
         let i = groups.partition_point(|g| g.addr <= rva);
         let g = *groups.get(i.checked_sub(1)?)?;
-        (rva < g.addr + g.size).then_some(g)
+        (rva < g.addr.saturating_add(g.size)).then_some(g)
     };
     // Symbols at RVAs, by address (aliases: the first listed).
     let mut located: Vec<(u64, usize)> = map

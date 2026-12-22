@@ -477,7 +477,12 @@ fn with_image_symbols(
     let mut covered: Vec<(u64, u64)> = symbols
         .iter()
         .filter(|s| !s.folded)
-        .map(|s| (s.addr, s.addr + s.size.vm.max(s.size.file).max(1)))
+        .map(|s| {
+            (
+                s.addr,
+                s.addr.saturating_add(s.size.vm.max(s.size.file).max(1)),
+            )
+        })
         .collect();
     covered.sort_unstable();
     let overlaps = |start: u64, end: u64| {
@@ -494,7 +499,7 @@ fn with_image_symbols(
             continue;
         };
         if !matches!(s.kind, ImageKind::Function | ImageKind::Data)
-            || overlaps(s.address, s.address + size)
+            || overlaps(s.address, s.address.saturating_add(size))
             || !seen.insert(s.address)
         {
             continue;
@@ -504,10 +509,11 @@ fn with_image_symbols(
             .sections
             .iter()
             .find(|sec| {
-                s.address >= sec.addr && s.address < sec.addr + sec.size.vm.max(sec.size.file)
+                s.address >= sec.addr
+                    && s.address < sec.addr.saturating_add(sec.size.vm.max(sec.size.file))
             })
             .map_or(0, |sec| {
-                (sec.addr + sec.size.file)
+                (sec.addr.saturating_add(sec.size.file))
                     .saturating_sub(s.address)
                     .min(size)
             });
@@ -765,7 +771,7 @@ fn zero_fill_at(model: &Model, addr: u64) -> bool {
     let i = model.groups.partition_point(|g| g.addr <= addr);
     i > 0 && {
         let g = &model.groups[i - 1];
-        addr < g.addr + g.extent() && g.zero_fill()
+        addr < g.addr.saturating_add(g.extent()) && g.zero_fill()
     }
 }
 

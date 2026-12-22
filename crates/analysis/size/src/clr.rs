@@ -701,7 +701,7 @@ pub fn inputs(image: &AnyImage<'_>) -> Result<(PeInputs, Vec<Symbol>)> {
         .map(|s| {
             (
                 s.addr,
-                s.addr + s.vm_size.max(s.raw_size),
+                s.addr.saturating_add(s.vm_size.max(s.raw_size)),
                 s.characteristics,
             )
         })
@@ -721,7 +721,7 @@ pub fn inputs(image: &AnyImage<'_>) -> Result<(PeInputs, Vec<Symbol>)> {
         };
         if groups
             .iter()
-            .any(|g| at < g.addr + g.size && g.addr < at + size)
+            .any(|g| at < g.addr.saturating_add(g.size) && g.addr < at + size)
         {
             return;
         }
@@ -782,7 +782,9 @@ pub fn inputs(image: &AnyImage<'_>) -> Result<(PeInputs, Vec<Symbol>)> {
     // sections): a group of each run of it (gaps of alignment padding
     // inside), so that it's attributed.
     let in_group = |at: u64, groups: &[DebugGroup]| {
-        groups.iter().any(|g| at >= g.addr && at < g.addr + g.size)
+        groups
+            .iter()
+            .any(|g| at >= g.addr && at < g.addr.saturating_add(g.size))
     };
     let mut runs: Vec<(u64, u64)> = Vec::new();
     for p in &merged {

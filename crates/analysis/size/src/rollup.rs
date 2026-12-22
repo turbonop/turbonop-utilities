@@ -107,12 +107,12 @@ impl Rollup {
                         .iter()
                         .any(|l| l.is_none() && re.is_match("[None]"));
                     if !keep {
-                        let n = (end - start) as i64;
-                        if vm {
-                            self.filtered_vm += n;
+                        let total = if vm {
+                            &mut self.filtered_vm
                         } else {
-                            self.filtered_file += n;
-                        }
+                            &mut self.filtered_file
+                        };
+                        *total = total.saturating_add(signed(end - start));
                         return;
                     }
                 }
@@ -122,17 +122,14 @@ impl Rollup {
                         .iter()
                         .map(|l| l.map_or(&none, |l| maps.labels.shared(l))),
                 );
-                self.add(&names, (end - start) as i64, vm);
+                self.add(&names, signed(end - start), vm);
             });
         }
     }
 
     fn add(&mut self, names: &[&Arc<str>], size: i64, vm: bool) {
-        if vm {
-            self.vm += size;
-        } else {
-            self.file += size;
-        }
+        let total = if vm { &mut self.vm } else { &mut self.file };
+        *total = total.saturating_add(size);
         if let Some((first, rest)) = names.split_first() {
             match self.children.get_mut(&***first) {
                 Some(child) => child.add(rest, size, vm),
@@ -144,6 +141,12 @@ impl Rollup {
             }
         }
     }
+}
+
+/// A size as rows have them, signed: a damaged image may claim more than
+/// an `i64` holds.
+fn signed(size: u64) -> i64 {
+    i64::try_from(size).unwrap_or(i64::MAX)
 }
 
 /// How rows are sorted.
@@ -723,7 +726,9 @@ fn sort_and_aggregate(
         Threshold::None => 0,
         Threshold::Bytes(b) => b,
         Threshold::Percent(p) => {
-            let all: i64 = children.iter().map(|c| key(c.vm, c.file, by, true)).sum();
+            let all = (children.iter())
+                .map(|c| key(c.vm, c.file, by, true))
+                .fold(0i64, i64::saturating_add);
             (all as f64 * p / 100.0).ceil() as i64
         }
     };
@@ -747,12 +752,12 @@ fn sort_and_aggregate(
     let mut others_base = Rollup::default();
     let mut others_row = Row::default();
     for c in &rest {
-        others_row.vm += c.vm;
-        others_row.file += c.file;
+        others_row.vm = others_row.vm.saturating_add(c.vm);
+        others_row.file = others_row.file.saturating_add(c.file);
         others_row.other_count += 1;
         if let Some(b) = c.base {
-            others_base.vm += b.vm;
-            others_base.file += b.file;
+            others_base.vm = others_base.vm.saturating_add(b.vm);
+            others_base.file = others_base.file.saturating_add(b.file);
         }
     }
     let mut rows: Vec<(Row, Option<Rollups<'_>>)> = children
@@ -778,8 +783,8 @@ fn sort_and_aggregate(
         if diff {
             // Others' percentage is of the old sizes of the rows it holds
             // (bloaty compares the difference less the old sizes).
-            others.vm += others_base.vm;
-            others.file += others_base.file;
+            others.vm = others.vm.saturating_add(others_base.vm);
+            others.file = others.file.saturating_add(others_base.file);
             others_row.old_vm = others_base.vm;
             others_row.old_file = others_base.file;
         }
@@ -904,15 +909,12 @@ pub fn table(maps: &Maps) -> Vec<(Vec<Option<crate::rangemap::Label>>, i64, i64)
             all.extend(maps.sources.iter().map(|(_, m)| domain(m, vm)));
         }
         sweep(&all, |start, end, labels| {
-            let size = (end - start) as i64;
+            let size = signed(end - start);
             let key = &labels[1..=n];
             match rows.get_mut(key) {
                 Some(r) => {
-                    if vm {
-                        r.1 += size;
-                    } else {
-                        r.0 += size;
-                    }
+                    let total = if vm { &mut r.1 } else { &mut r.0 };
+                    *total = total.saturating_add(size);
                 }
                 None => {
                     rows.insert(key.to_vec(), if vm { (0, size) } else { (size, 0) });

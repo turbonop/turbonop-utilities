@@ -325,6 +325,88 @@ fn unix(name: &str, data: &[u8], s: &Scratch) {
     }
 }
 
+/// An image with DWARF of its own: what the analyses need of an input that
+/// is one file.
+fn is_self_described(p: &Path, d: &[u8]) -> bool {
+    (is_elf(p, d) || is_macho(p, d) || is_wasm(p, d))
+        && turbonop_debuginfo::DebugInfo::parse(d).is_ok()
+}
+
+/// The commands that analyze a whole program: the image at `f`, with the
+/// debug information `debug` gives (`-debug` and a path; or nothing, for
+/// its own).
+fn analyses(f: &str, debug: &[&str]) {
+    let run = |command: &str, options: &[&str], after: &[&str]| {
+        let mut args = vec![command];
+        args.extend(debug);
+        args.extend(options);
+        args.push(f);
+        args.extend(after);
+        hexcavator(&args);
+    };
+    for json in [&[][..], &["-json"]] {
+        run("recommend", json, &[]);
+        run("relocations", json, &[]);
+        run("vtables", json, &[]);
+        run("annotations", json, &[]);
+        run("inlines", json, &[]);
+        run("sourcefiles", json, &[]);
+        run("xref", json, &[]);
+    }
+    run("relocations", &["-list"], &[]);
+    run("xref", &["-identical"], &[]);
+    run("xref", &["-vtables"], &[]);
+    // (Itself for a base: every function is matched.)
+    run("xref", &["-json"], &["--", f]);
+    // (Its own names, as they come: the symbols of a small program.)
+    for name in ["main", "_main", "DllMain", "compute", "add", "square"] {
+        run("about", &[], &[name]);
+        run("data", &[], &[name]);
+        run("xref", &["-why", name], &[]);
+        run("xref", &["-refs", name], &[]);
+    }
+}
+
+/// An ELF, Mach-O, or WebAssembly image, and its DWARF: every analysis.
+fn program(data: &[u8], s: &Scratch) {
+    let f = s.file("input-program.bin", data);
+    analyses(&f, &[]);
+    hexcavator(&["diff", &f, &f]);
+}
+
+/// The program [`pe_program`] and [`pdb_program`] damage a file of: a
+/// small one of SizeBench's tests.
+const PE_PROGRAM: (&[u8], &[u8]) = (
+    include_bytes!("../../../testdata/sizebench/bin/CppTestCases_BasicDiffObjectsBefore.dll"),
+    include_bytes!("../../../testdata/sizebench/bin/CppTestCases_BasicDiffObjectsBefore.pdb"),
+);
+
+fn is_pe_program(_: &Path, d: &[u8]) -> bool {
+    d == PE_PROGRAM.0
+}
+
+fn is_pdb_program(_: &Path, d: &[u8]) -> bool {
+    d == PE_PROGRAM.1
+}
+
+/// A PE image damaged, with its PDB whole: every analysis.
+fn pe_program(data: &[u8], s: &Scratch) {
+    let f = s.file("input-program.dll", data);
+    let whole = s.file("whole-program.dll", PE_PROGRAM.0);
+    let pdb = s.file("whole-program.pdb", PE_PROGRAM.1);
+    analyses(&f, &["-debug", &pdb]);
+    hexcavator(&["diff", &whole, &f]);
+}
+
+/// A PDB damaged, with its image whole: every analysis.
+fn pdb_program(data: &[u8], s: &Scratch) {
+    let f = s.file("whole-program.dll", PE_PROGRAM.0);
+    let pdb = s.file("input-program.pdb", data);
+    let whole = s.file("whole-program.pdb", PE_PROGRAM.1);
+    analyses(&f, &["-debug", &pdb]);
+    hexcavator(&["diff", &whole, &pdb]);
+}
+
 fn is_xz(_: &Path, d: &[u8]) -> bool {
     starts(d, b"\xFD7zXZ\0")
 }
@@ -2210,6 +2292,24 @@ pub const TARGETS: &[Target] = &[
         about: "WebAssembly modules: size by every source, disassembly",
         seeds: is_wasm,
         run: wasm,
+    },
+    Target {
+        name: "program",
+        about: "ELF, Mach-O, and WebAssembly images with DWARF: every analysis of a whole program",
+        seeds: is_self_described,
+        run: program,
+    },
+    Target {
+        name: "pe-program",
+        about: "a PE image, with its PDB whole: every analysis of a whole program",
+        seeds: is_pe_program,
+        run: pe_program,
+    },
+    Target {
+        name: "pdb-program",
+        about: "a PDB, with its image whole: every analysis of a whole program",
+        seeds: is_pdb_program,
+        run: pdb_program,
     },
     Target {
         name: "bitcode",

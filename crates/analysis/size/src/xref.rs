@@ -249,10 +249,11 @@ pub fn pe(
         m => return Err(format!("no cross-references for machine {m:#06x}")),
     };
     let executable = |addr: u64| {
-        model
-            .sections
-            .iter()
-            .any(|s| s.executable() && addr >= s.addr && addr < s.addr + s.size.vm.max(s.size.file))
+        model.sections.iter().any(|s| {
+            s.executable()
+                && addr >= s.addr
+                && addr < s.addr.saturating_add(s.size.vm.max(s.size.file))
+        })
     };
 
     let mut nodes = symbol_nodes(symbols, &executable);
@@ -264,7 +265,7 @@ pub fn pe(
         nodes.push((
             Node {
                 start: g.addr,
-                end: g.addr + g.extent(),
+                end: g.addr.saturating_add(g.extent()),
                 code: false,
             },
             Info {
@@ -528,7 +529,7 @@ pub fn pe(
         .iter()
         .filter(|g| is_initializer_group(&g.name))
     {
-        for n in within(&b, g.addr, g.addr + g.extent()) {
+        for n in within(&b, g.addr, g.addr.saturating_add(g.extent())) {
             roots.push((n, Root::Initializers(g.name.clone())));
         }
     }
@@ -582,7 +583,7 @@ fn symbol_nodes(symbols: &[Symbol], executable: &dyn Fn(u64) -> bool) -> Vec<(No
         nodes.push((
             Node {
                 start: s.addr,
-                end: s.addr + size,
+                end: s.addr.saturating_add(size),
                 code: executable(s.addr),
             },
             Info {
@@ -621,7 +622,7 @@ fn unlabeled_data(nodes: &mut Vec<(Node, Info)>, slots: impl Iterator<Item = u64
         let Some(sec) = model
             .sections
             .iter()
-            .find(|s| slot >= s.addr && slot < s.addr + s.size.vm.max(s.size.file))
+            .find(|s| slot >= s.addr && slot < s.addr.saturating_add(s.size.vm.max(s.size.file)))
             .filter(|s| !s.executable())
         else {
             continue;
@@ -630,7 +631,7 @@ fn unlabeled_data(nodes: &mut Vec<(Node, Info)>, slots: impl Iterator<Item = u64
         let hi = spans
             .get(i)
             .map_or(u64::MAX, |s| s.0)
-            .min(sec.addr + sec.size.vm.max(sec.size.file));
+            .min(sec.addr.saturating_add(sec.size.vm.max(sec.size.file)));
         gaps.entry(lo).or_insert((hi, sec.name.clone()));
     }
     for (lo, (hi, section)) in gaps {
@@ -682,7 +683,7 @@ fn attach_exception_data(b: &mut Builder, image: &turbonop_image::AnyImage<'_>) 
         .sections()
         .iter()
         .filter(|s| s.name == b".gcc_except_table" || s.name == b"__gcc_except_tab")
-        .map(|s| (s.address, s.address + s.vm_size))
+        .map(|s| (s.address, s.address.saturating_add(s.vm_size)))
         .collect();
     let mut lsdas: Vec<u64> = frames.iter().filter_map(|f| f.lsda).collect();
     lsdas.sort_unstable();
@@ -774,7 +775,7 @@ fn finish(
             let i = contributions.partition_point(|c| c.addr <= n.start);
             let c = contributions[..i]
                 .last()
-                .filter(|c| n.start < c.addr + c.size)?;
+                .filter(|c| n.start < c.addr.saturating_add(c.size))?;
             Some((c.compiland, comdat(c)))
         })
         .collect();
@@ -835,10 +836,11 @@ fn common(
     arch: Arch,
 ) -> (Builder, Vec<Info>, Vec<turbonop_image::PointerSlot>) {
     let executable = |addr: u64| {
-        model
-            .sections
-            .iter()
-            .any(|s| s.executable() && addr >= s.addr && addr < s.addr + s.size.vm.max(s.size.file))
+        model.sections.iter().any(|s| {
+            s.executable()
+                && addr >= s.addr
+                && addr < s.addr.saturating_add(s.size.vm.max(s.size.file))
+        })
     };
     let mut nodes = symbol_nodes(symbols, &executable);
     let slots = image.pointer_slots();
@@ -905,7 +907,7 @@ fn got_entries(
     {
         let data = file_bytes(image, s.addr, s.size.file.min(s.size.vm.max(s.size.file)));
         for (i, w) in data.chunks_exact(width as usize).enumerate() {
-            let slot = s.addr + i as u64 * width;
+            let slot = s.addr.saturating_add(i as u64) * width;
             let word = if big {
                 w.iter().fold(0u64, |v, &x| (v << 8) | u64::from(x))
             } else {
@@ -1443,7 +1445,7 @@ pub fn elf(
             continue;
         }
         let why = format!("in {name}, which __start_{name} and __stop_{name} enumerate");
-        for n in within(&b, s.addr, s.addr + s.size) {
+        for n in within(&b, s.addr, s.addr.saturating_add(s.size)) {
             roots.push((n, Root::Kept(why.clone())));
         }
     }

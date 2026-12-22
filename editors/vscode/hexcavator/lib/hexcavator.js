@@ -122,6 +122,9 @@ function quote(arg, shell = shellOf()) {
       const t = shell === "pwsh" ? s : forWindowsPowerShell(s);
       // (It takes the typographic quotes for ' too.)
       const literal = (x) => `'${x.replace(/['\u2018-\u201b]/g, "$&$&")}'`;
+      if (t === "--%") {
+        return `@(${literal(t)})`; // (PowerShell 7 drops it, quoted or not, but not from an array.)
+      }
       if (!CONTROL.test(t)) {
         return literal(t);
       }

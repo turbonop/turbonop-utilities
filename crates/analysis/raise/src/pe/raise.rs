@@ -551,7 +551,9 @@ impl<'data> Layout<'data> {
                     module: Some(module),
                 });
                 // (ARM64's room for thunks after it is no piece's.)
-                cursor = offset + size + rooms.after(rva + size);
+                cursor = offset
+                    .saturating_add(size)
+                    .saturating_add(rooms.after(rva.saturating_add(size)));
             }
             if cursor < o.extent {
                 gap(&mut pieces, cursor, o.extent);

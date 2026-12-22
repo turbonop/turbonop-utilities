@@ -198,7 +198,11 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
         }
         let zero_fill = s.flags.contains(SectionFlags::ZERO_FILL);
         pieces.push(Piece {
-            range: Range::new(c.addr, c.size.min(s.addr + s.size.vm - c.addr), zero_fill),
+            range: Range::new(
+                c.addr,
+                c.size.min(s.addr.saturating_add(s.size.vm) - c.addr),
+                zero_fill,
+            ),
             compiland: c.compiland,
             section: u32::try_from(si).unwrap_or(u32::MAX),
             group: NO_GROUP,

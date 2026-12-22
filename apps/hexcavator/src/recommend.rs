@@ -425,7 +425,7 @@ pub(crate) fn recommendations(
             .filter(|s| {
                 s.size.vm > 0 && !matches!(s.kind, turbonop_size::symbols::SymbolKind::Function)
             })
-            .map(|s| (s.addr, s.addr + s.size.vm, s.name.clone()))
+            .map(|s| (s.addr, s.addr.saturating_add(s.size.vm), s.name.clone()))
             .collect();
         data.sort_by_key(|s| s.0);
         // (The image's own symbols where the debug information has none.)

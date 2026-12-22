@@ -323,7 +323,7 @@ fn modules(files: &[coredump::MappedFile<'_>], memory: &CoreMemory<'_>) -> Vec<M
         out.push(Module {
             path: String::from_utf8_lossy(f.path).into_owned(),
             base: f.start,
-            size: end - f.start,
+            size: end.saturating_sub(f.start),
             image_id: build_id.clone().map(ImageId::BuildId),
             debug_id: build_id.map(DebugId::BuildId),
             source: ModuleSource::ModuleList,

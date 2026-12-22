@@ -197,3 +197,11 @@ debug = "full"
 
 [profile.release]
 debug = true
+
+# What the fuzzer is built as: the release's code, with the checks release
+# builds leave out, so that an overflow, which wraps silently in a release
+# (to a wrong answer, or a wrong index), is a finding.
+[profile.fuzz]
+inherits = "release"
+overflow-checks = true
+debug-assertions = true

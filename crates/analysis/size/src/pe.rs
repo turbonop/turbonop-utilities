@@ -322,8 +322,8 @@ fn sections(inputs: &PeInputs, groups: &[RawGroup]) -> Vec<Section> {
         match merged.last_mut() {
             Some(last) if last.0 == s.name && last.4 == s.characteristics => {
                 // The merged section spans both, with any gap between.
-                last.2 = (s.addr + s.raw_size).saturating_sub(last.1);
-                last.3 = (s.addr + s.vm_size).saturating_sub(last.1);
+                last.2 = s.addr.saturating_add(s.raw_size).saturating_sub(last.1);
+                last.3 = s.addr.saturating_add(s.vm_size).saturating_sub(last.1);
             }
             _ => merged.push((
                 s.name.clone(),
@@ -438,7 +438,7 @@ fn raw_groups(inputs: &PeInputs) -> Vec<RawGroup> {
         if let Some(fam) = family(&g.name) {
             match (&prefix, merged.last_mut()) {
                 (Some(p), Some(last)) if g.name.starts_with(p.as_str()) => {
-                    last.size = (g.addr + g.size).saturating_sub(last.addr);
+                    last.size = g.addr.saturating_add(g.size).saturating_sub(last.addr);
                 }
                 _ => {
                     merged.push(RawGroup {
@@ -471,10 +471,9 @@ fn groups(inputs: &PeInputs, raw: Vec<RawGroup>, sections: &[Section]) -> Vec<Gr
     let mut out = Vec::new();
     for g in raw {
         // The group must fit in the section's memory extent.
-        let Some(section) = sections
-            .iter()
-            .position(|s| g.addr >= s.addr && g.addr + g.size <= s.addr + s.size.vm)
-        else {
+        let Some(section) = sections.iter().position(|s| {
+            g.addr >= s.addr && g.addr.saturating_add(g.size) <= s.addr.saturating_add(s.size.vm)
+        }) else {
             continue;
         };
         let zero_fill = inputs.section_alignment >= 0x1000

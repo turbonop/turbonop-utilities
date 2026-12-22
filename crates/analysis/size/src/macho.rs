@@ -579,7 +579,9 @@ fn extents<'d>(m: &MachO<'d>) -> Vec<(turbonop_macho::Nlist<'d>, u64)> {
         let next = starts.partition_point(|&a| a <= s.n_value);
         let end = starts
             .get(next)
-            .map_or(sec.addr + sec.size, |&n| n.min(sec.addr + sec.size));
+            .map_or(sec.addr.saturating_add(sec.size), |&n| {
+                n.min(sec.addr.saturating_add(sec.size))
+            });
         out.push((s, end));
     }
     // Where symbols share an address, the first claims it: let that be a

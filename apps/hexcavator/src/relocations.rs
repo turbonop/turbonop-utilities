@@ -103,7 +103,7 @@ fn report(path: &Path, a: &Args, slice: turbonop_macho::SliceChoice) -> Result<S
             let mut v: Vec<(u64, u64, String)> = syms
                 .iter()
                 .filter(|s| s.size.vm > 0)
-                .map(|s| (s.addr, s.addr + s.size.vm, s.name.clone()))
+                .map(|s| (s.addr, s.addr.saturating_add(s.size.vm), s.name.clone()))
                 .collect();
             v.sort_by_key(|s| s.0);
             // (And the debug file's symbol table, a stripped image's
@@ -146,7 +146,7 @@ pub(crate) fn summarize(
         .map(|s| {
             (
                 s.address,
-                s.address + s.vm_size,
+                s.address.saturating_add(s.vm_size),
                 String::from_utf8_lossy(s.name).into_owned(),
             )
         })

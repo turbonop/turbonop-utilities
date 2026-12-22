@@ -851,7 +851,7 @@ fn packed(out: &mut dyn Write, listing: &Listing<'_, '_>, p: &Arm64PackedUnwind)
     for text in &prolog {
         let (_, actual) = listing.actual(offset);
         writeln!(out, "      +{offset:04X} {text:<25}; Actual={actual}")?;
-        offset += 4;
+        offset = offset.wrapping_add(4);
     }
     let start = p
         .function_length
@@ -861,7 +861,7 @@ fn packed(out: &mut dyn Write, listing: &Listing<'_, '_>, p: &Arm64PackedUnwind)
     for text in &epilog {
         let (_, actual) = listing.actual(offset);
         writeln!(out, "      +{offset:04X} {text:<25}; Actual={actual}")?;
-        offset += 4;
+        offset = offset.wrapping_add(4);
     }
     Ok(())
 }

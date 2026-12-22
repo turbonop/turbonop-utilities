@@ -683,11 +683,11 @@ fn sections(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         if let Some(sb) = b.sections.iter().find(|x| x.4 == sa.4) {
             let ca = a
                 .data
-                .get(sa.2 as usize..(sa.2 + sa.3) as usize)
+                .get(sa.2 as usize..sa.2 as usize + sa.3 as usize)
                 .unwrap_or(&[]);
             let cb = b
                 .data
-                .get(sb.2 as usize..(sb.2 + sb.3) as usize)
+                .get(sb.2 as usize..sb.2 as usize + sb.3 as usize)
                 .unwrap_or(&[]);
             if ca != cb {
                 let same = ca.iter().zip(cb).filter(|(x, y)| x == y).count();

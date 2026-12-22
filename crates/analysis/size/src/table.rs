@@ -126,12 +126,12 @@ impl<'a> SymbolTable<'a> {
         let sections: Vec<(u64, u64)> = model
             .sections
             .iter()
-            .map(|s| (s.addr, s.addr + s.size.vm.max(s.size.file)))
+            .map(|s| (s.addr, s.addr.saturating_add(s.size.vm.max(s.size.file))))
             .collect();
         let groups: Vec<(u64, u64)> = model
             .groups
             .iter()
-            .map(|g| (g.addr, g.addr + g.extent()))
+            .map(|g| (g.addr, g.addr.saturating_add(g.extent())))
             .collect();
         let places = symbols
             .iter()
@@ -156,7 +156,9 @@ impl<'a> SymbolTable<'a> {
     fn line_at(&self, addr: u64) -> Option<&'a turbonop_debuginfo::LineSpan> {
         let spans = &self.lines?.spans;
         let i = spans.partition_point(|s| s.addr <= addr);
-        spans[..i].last().filter(|s| addr < s.addr + s.size)
+        spans[..i]
+            .last()
+            .filter(|s| addr < s.addr.saturating_add(s.size))
     }
 }
 

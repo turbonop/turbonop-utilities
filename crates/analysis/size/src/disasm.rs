@@ -360,7 +360,7 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
             };
             let x86 = turbonop_x86::X86::new(mode, turbonop_x86::Features::default());
             while rest < f.code.len() {
-                let pc = f.address + rest as u64;
+                let pc = f.address.saturating_add(rest as u64);
                 let Ok(i) = turbonop_x86::decode(&f.code[rest..], mode) else {
                     break;
                 };
@@ -380,7 +380,7 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
         }
         Arch::Arm64 => {
             for w in f.code.as_chunks::<4>().0 {
-                let pc = f.address + rest as u64;
+                let pc = f.address.saturating_add(rest as u64);
                 let word = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
                 let Ok(i) = turbonop_arm64::decode(word) else {
                     break;
@@ -415,7 +415,7 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
             let outside = turbonop_arm32::Context::new();
             while rest < stop {
                 use turbonop_isa::Isa;
-                let pc = f.address + rest as u64;
+                let pc = f.address.saturating_add(rest as u64);
                 let bytes = &f.code[rest..];
                 let decoded = if f.thumb {
                     turbonop_arm32::T32
@@ -470,7 +470,7 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
         Arch::RiscV32 | Arch::RiscV64 => {
             let features = riscv_features(f);
             while rest < f.code.len() {
-                let pc = f.address + rest as u64;
+                let pc = f.address.saturating_add(rest as u64);
                 let Ok(i) = turbonop_riscv::decode(&f.code[rest..], &features) else {
                     break;
                 };
@@ -491,7 +491,7 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
         Arch::LoongArch32 | Arch::LoongArch64 => {
             let features = loongarch_features(f.isa);
             while rest < f.code.len() {
-                let pc = f.address + rest as u64;
+                let pc = f.address.saturating_add(rest as u64);
                 let Ok(i) = turbonop_loongarch::decode(&f.code[rest..], &features) else {
                     break;
                 };
@@ -512,7 +512,7 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
         Arch::PowerPc | Arch::PowerPc64 => {
             let features = turbonop_powerpc::Features::standard(f.isa == Arch::PowerPc64);
             while rest < f.code.len() {
-                let pc = f.address + rest as u64;
+                let pc = f.address.saturating_add(rest as u64);
                 let Ok(i) = turbonop_powerpc::decode(&f.code[rest..], f.big_endian, &features)
                 else {
                     break;
@@ -534,7 +534,7 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
         Arch::Mips | Arch::Mips64 => {
             let features = mips_features(f);
             while rest < f.code.len() {
-                let pc = f.address + rest as u64;
+                let pc = f.address.saturating_add(rest as u64);
                 let Ok(i) = turbonop_mips::decode(&f.code[rest..], f.big_endian, &features) else {
                     break;
                 };
@@ -684,7 +684,12 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
         name: f.name.clone(),
         lines,
         blocks,
-        rest: (rest < f.code.len()).then(|| (f.address + rest as u64, f.code[rest..].to_vec())),
+        rest: (rest < f.code.len()).then(|| {
+            (
+                f.address.saturating_add(rest as u64),
+                f.code[rest..].to_vec(),
+            )
+        }),
         labels: style,
     }
 }

@@ -860,7 +860,7 @@ pub fn maps(image: &AnyImage<'_>, inputs: Inputs<'_>, sources: &[Source]) -> Map
                 if let Some(model) = inputs.model {
                     for g in &model.groups {
                         let l = labels.intern(&g.name);
-                        map.add_vm(g.addr, g.addr + g.extent(), l, &base);
+                        map.add_vm(g.addr, g.addr.saturating_add(g.extent()), l, &base);
                     }
                 }
                 fill(&mut labels, &mut map, &base);

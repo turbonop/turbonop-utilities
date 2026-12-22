@@ -209,7 +209,7 @@ pub fn find(
         } else {
             // The next symbol, else the section's end.
             let next = starts.partition_point(|&a| a <= t.addr);
-            let section_end = section.map_or(u64::MAX, |(_, s)| s.addr + s.size);
+            let section_end = section.map_or(u64::MAX, |(_, s)| s.addr.saturating_add(s.size));
             starts
                 .get(next)
                 .copied()

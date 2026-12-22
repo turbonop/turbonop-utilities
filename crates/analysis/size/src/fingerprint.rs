@@ -191,23 +191,21 @@ fn items(
         .filter_map(|p| Some((p.address, u32::from(p.width), p.target?)))
         .collect();
     // A node's file bytes (what its section has in the file of it).
-    let bytes = |start: u64, end: u64| -> &[u8] {
-        let Some(sec) = model
-            .sections
-            .iter()
-            .find(|s| start >= s.addr && start < s.addr + s.size.vm.max(s.size.file))
-        else {
-            return &[];
+    let bytes =
+        |start: u64, end: u64| -> &[u8] {
+            let Some(sec) = model.sections.iter().find(|s| {
+                start >= s.addr && start < s.addr.saturating_add(s.size.vm.max(s.size.file))
+            }) else {
+                return &[];
+            };
+            let available = sec.addr.saturating_add(sec.size.file).saturating_sub(start);
+            let len = (end - start).min(available);
+            image.bytes_at(start, len).unwrap_or(&[])
         };
-        let available = (sec.addr + sec.size.file).saturating_sub(start);
-        let len = (end - start).min(available);
-        image.bytes_at(start, len).unwrap_or(&[])
-    };
     let writable = |at: u64| {
-        model
-            .sections
-            .iter()
-            .any(|s| at >= s.addr && at < s.addr + s.size.vm.max(s.size.file) && s.writable())
+        model.sections.iter().any(|s| {
+            at >= s.addr && at < s.addr.saturating_add(s.size.vm.max(s.size.file)) && s.writable()
+        })
     };
     let in_range = |start: u64, end: u64| {
         let i = pointers.partition_point(|p| p.0 < start);
@@ -225,7 +223,7 @@ fn items(
         model
             .sections
             .iter()
-            .position(|s| at >= s.addr && at < s.addr + s.size.vm.max(s.size.file))
+            .position(|s| at >= s.addr && at < s.addr.saturating_add(s.size.vm.max(s.size.file)))
     };
     // What is known by its name: an import address table slot (the
     // function it imports), and what the linker made for imports.
@@ -386,19 +384,18 @@ pub fn near_identical(
                 && x.size(n) >= NEAR_MIN_SIZE
         })
         .collect();
-    let bytes = |start: u64, end: u64| -> &[u8] {
-        let Some(sec) = model
-            .sections
-            .iter()
-            .find(|s| start >= s.addr && start < s.addr + s.size.vm.max(s.size.file))
-        else {
-            return &[];
+    let bytes =
+        |start: u64, end: u64| -> &[u8] {
+            let Some(sec) = model.sections.iter().find(|s| {
+                start >= s.addr && start < s.addr.saturating_add(s.size.vm.max(s.size.file))
+            }) else {
+                return &[];
+            };
+            let available = sec.addr.saturating_add(sec.size.file).saturating_sub(start);
+            image
+                .bytes_at(start, (end - start).min(available))
+                .unwrap_or(&[])
         };
-        let available = (sec.addr + sec.size.file).saturating_sub(start);
-        image
-            .bytes_at(start, (end - start).min(available))
-            .unwrap_or(&[])
-    };
     // Each template's instantiation: its template's name, and its shape.
     let candidates: Vec<Option<(String, u64)>> =
         turbonop_par::map_balanced(&functions, BATCH, |&n| {

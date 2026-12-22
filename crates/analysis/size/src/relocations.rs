@@ -403,7 +403,7 @@ pub fn image_symbols(image: &turbonop_image::AnyImage<'_>) -> Vec<(u64, u64, Str
             let size = s.size.filter(|&n| n > 0)?;
             Some((
                 s.address,
-                s.address + size,
+                s.address.saturating_add(size),
                 String::from_utf8_lossy(s.name).into_owned(),
             ))
         })

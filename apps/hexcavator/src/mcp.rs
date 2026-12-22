@@ -323,7 +323,9 @@ impl Server {
             model
                 .sections
                 .iter()
-                .find(|s| addr >= s.addr && addr < s.addr + s.size.file.max(s.size.vm))
+                .find(|s| {
+                    addr >= s.addr && addr < s.addr.saturating_add(s.size.file.max(s.size.vm))
+                })
                 .map_or("", |s| s.name.as_str())
         };
         let mut found: Vec<&Symbol> = all
@@ -536,7 +538,9 @@ impl Server {
             if let Some(start) = all[..i]
                 .iter()
                 .rev()
-                .find(|s| !s.folded && addr < s.addr + s.size.vm.max(s.size.file).max(1))
+                .find(|s| {
+                    !s.folded && addr < s.addr.saturating_add(s.size.vm.max(s.size.file).max(1))
+                })
                 .map(|s| s.addr)
             {
                 for s in all.iter().filter(|s| s.addr == start) {

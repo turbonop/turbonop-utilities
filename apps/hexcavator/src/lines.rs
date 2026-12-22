@@ -362,7 +362,7 @@ fn distinct_spans(lines: &SourceLines) -> Vec<(u64, u64, u32, u32)> {
     let mut end = 0u64;
     for s in &lines.spans {
         let start = s.addr.max(end);
-        let stop = s.addr + s.size;
+        let stop = s.addr.saturating_add(s.size);
         if stop > start {
             out.push((start, stop - start, s.file, s.line));
             end = stop;
@@ -509,7 +509,7 @@ fn annotations(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String
                 let s = lines.spans[..i]
                     .iter()
                     .rev()
-                    .find(|s| addr < s.addr + s.size.max(1))?;
+                    .find(|s| addr < s.addr.saturating_add(s.size.max(1)))?;
                 Some((
                     lines.files.get(s.file as usize).map_or("", String::as_str),
                     s.line,

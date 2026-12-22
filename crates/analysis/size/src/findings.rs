@@ -667,7 +667,8 @@ pub fn compare(new: &Findings, base: &Findings, limit: usize, com: bool) -> (Str
         [
             f.duplicates.iter().map(|d| d.wasted().file).sum(),
             f.families.iter().map(|t| t.size.file).sum(),
-            f.virtuals.iter().map(WastefulVirtual::wasted).sum(),
+            // (As the items are: COM classes' only if asked for.)
+            virtuals(f).iter().map(|v| v.1).sum(),
         ]
     };
     let (tb, tn) = (totals(base), totals(new));
@@ -905,6 +906,43 @@ mod tests {
         ));
         assert!(is_com_name("winrt::impl::root_implements<D,I>"));
         assert!(!is_com_name("IUnknownish"));
+    }
+
+    #[test]
+    fn compared_totals_follow_com() {
+        let class = |name: &str, functions: usize, com: bool| WastefulVirtual {
+            class: name.into(),
+            per_slot: 16,
+            pure_with_one_override: Vec::new(),
+            unoverridden: vec!["f()".into(); functions],
+            com,
+        };
+        let findings = |virtuals: Vec<WastefulVirtual>| Findings {
+            duplicates: Vec::new(),
+            families: Vec::new(),
+            virtuals,
+        };
+        let base = findings(vec![class("Shape", 1, false), class("IWidget", 2, true)]);
+        let new = findings(vec![class("Shape", 3, false), class("IWidget", 7, true)]);
+        // Each total, and what the listed items add up to: the same change.
+        let totals = |com: bool| {
+            let (text, json) = compare(&new, &base, 0, com);
+            let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+            let v = &json["wasteful_virtuals"];
+            let sum = |key: &str| -> u64 {
+                let changes = v["changes"].as_array().unwrap();
+                changes.iter().map(|c| c[key].as_u64().unwrap()).sum()
+            };
+            let (base, new) = (v["base"].as_u64().unwrap(), v["new"].as_u64().unwrap());
+            assert_eq!((base, new), (sum("base"), sum("new")));
+            assert!(text.contains(&format!(
+                "Wasteful virtuals (wasted bytes): {base} -> {new} (+{})",
+                new - base
+            )));
+            (base, new)
+        };
+        assert_eq!(totals(false), (16, 48));
+        assert_eq!(totals(true), (48, 160));
     }
 
     #[test]

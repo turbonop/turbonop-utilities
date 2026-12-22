@@ -400,25 +400,21 @@ pub(crate) fn recommendations(
     // (and most across cores themselves). Their advice is gathered in
     // the same order as ever.
     let fingerprints = || {
-        let classes = turbonop_size::fingerprint::build(
-            image,
-            model,
-            x,
-            turbonop_size::fingerprint::Mode::Foldable,
-        )
-        .classes;
+        let folds = turbonop_size::fingerprint::foldable(image, model, x);
         // Templates' instantiations alike but for constants, sizes, callees.
-        let near = turbonop_size::fingerprint::near_identical(image, model, x, &classes);
-        (classes, near)
+        let near = turbonop_size::fingerprint::near_identical(image, model, x, &folds);
+        (folds.classes, near)
     };
     // Functions inlined where calls would cost less.
     let inlined = || -> Option<Recommendation> {
-        let sites = debug.inline_sites().ok()?;
-        let defined: rustc_hash::FxHashSet<&str> = syms
-            .iter()
-            .filter(|s| matches!(s.kind, turbonop_size::symbols::SymbolKind::Function))
-            .map(|s| findings::strip_parameters(&s.name))
-            .collect();
+        let defined = || -> rustc_hash::FxHashSet<&str> {
+            syms.iter()
+                .filter(|s| matches!(s.kind, turbonop_size::symbols::SymbolKind::Function))
+                .map(|s| findings::strip_parameters(&s.name))
+                .collect()
+        };
+        let (defined, sites) = join(defined, || debug.inline_sites());
+        let sites = sites.ok()?;
         let weighed = turbonop_size::inlining::weigh(sites, image.arch(), &|n| defined.contains(n));
         turbonop_size::recommend::inlining(&weighed, toolchain, image.arch(), rust)
     };

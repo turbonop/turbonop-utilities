@@ -161,7 +161,7 @@ impl Xref {
                 code: self.graph.nodes()[node as usize].code,
             };
         }
-        if let Some((root, _)) = self.kept_reach.chain(node)
+        if let Some(root) = self.kept_reach.root_of(node)
             && root != node
         {
             return Kept::ReferencedBy(root);

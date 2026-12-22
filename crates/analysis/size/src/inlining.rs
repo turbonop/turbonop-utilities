@@ -21,7 +21,7 @@
 //! fewer argument moves (arguments already where they go).
 
 use turbonop_core::Arch;
-use turbonop_debuginfo::{InlineSites, exclusive_sizes_by_index};
+use turbonop_debuginfo::{InlineSites, exclusive_order};
 
 /// What a call costs, in bytes, on an architecture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,50 +121,41 @@ pub fn weigh(sites: InlineSites, arch: Arch, defined: &dyn Fn(&str) -> bool) -> 
     let Some(cost) = CallCost::of(arch) else {
         return Vec::new();
     };
+    #[derive(Clone, Default)]
     struct Acc {
         copies: u64,
         functions: u64,
         inlined: u64,
         largest: u64,
+        /// The function its last copy counted was in.
+        last: Option<u64>,
     }
     let mut sites = sites;
-    let own = exclusive_sizes_by_index(&sites.sites);
     // Each inlinee's copies, in how many functions, their bytes, and the
-    // largest copy's: the sites by inlinee and function (on every core),
-    // then counted.
-    let mut keyed: Vec<(u32, u64, u64)> = sites
-        .sites
-        .iter()
-        .zip(&own)
-        .filter_map(|(s, &own)| Some((s.inlinee, s.function, own?)))
-        .collect();
+    // largest copy's: counted in one pass, as the sites come by function.
+    let (kept, own) = exclusive_order(&sites.sites);
+    let mut by = vec![Acc::default(); sites.inlinees.len()];
+    // (Those whose inlinee isn't known.)
+    let mut unknown: std::collections::BTreeMap<u32, Acc> = std::collections::BTreeMap::new();
+    for (&k, own) in kept.iter().zip(own) {
+        let site = &sites.sites[k as usize];
+        let a = match by.get_mut(site.inlinee as usize) {
+            Some(a) => a,
+            None => unknown.entry(site.inlinee).or_default(),
+        };
+        a.copies += 1;
+        a.functions += u64::from(a.last != Some(site.function));
+        a.inlined += own;
+        a.largest = a.largest.max(own);
+        a.last = Some(site.function);
+    }
     // (Freed on another thread: millions of small allocations.)
     let ranges = std::mem::take(&mut sites.sites);
     std::thread::spawn(move || drop(ranges));
-    turbonop_par::sort_by(&mut keyed, |a, b| (a.0, a.1).cmp(&(b.0, b.1)));
-    let mut by: Vec<(u32, Acc)> = Vec::new();
-    for (k, &(inlinee, function, own)) in keyed.iter().enumerate() {
-        let new_function = k == 0 || keyed[k - 1].0 != inlinee || keyed[k - 1].1 != function;
-        match by.last_mut() {
-            Some((i, a)) if *i == inlinee => {
-                a.copies += 1;
-                a.functions += u64::from(new_function);
-                a.inlined += own;
-                a.largest = a.largest.max(own);
-            }
-            _ => by.push((
-                inlinee,
-                Acc {
-                    copies: 1,
-                    functions: 1,
-                    inlined: own,
-                    largest: own,
-                },
-            )),
-        }
-    }
-    let mut out: Vec<Inlinee> = by
-        .into_iter()
+    let mut out: Vec<Inlinee> = (0u32..)
+        .zip(by)
+        .filter(|(_, a)| a.copies > 0)
+        .chain(unknown)
         .map(|(i, a)| {
             let name = sites.inlinees.get(i as usize).cloned().unwrap_or_default();
             let parameters = sites.params.get(i as usize).copied().flatten();
@@ -234,6 +225,26 @@ mod tests {
         assert!(once.out_of_line);
         assert_eq!((once.body, once.saving()), (0, 100 - 28));
         assert_eq!(w[0].name, "big");
+        // Two copies in one function; and an inlinee not known.
+        let sites = InlineSites {
+            inlinees: vec!["twice".into()],
+            params: vec![None],
+            sites: vec![
+                site(7, 0x100, 0x150, 20),
+                site(0, 0x100, 0x110, 8),
+                site(0, 0x100, 0x120, 9),
+                site(0, 0x200, 0x210, 8),
+            ],
+        };
+        let mut counts: Vec<_> = weigh(sites, Arch::X64, &|_| false)
+            .into_iter()
+            .map(|i| (i.name, i.copies, i.functions, i.inlined, i.largest))
+            .collect();
+        counts.sort();
+        assert_eq!(
+            counts,
+            [(String::new(), 1, 1, 20, 20), ("twice".into(), 3, 2, 25, 9)]
+        );
         // Without known call costs: nothing.
         let none = InlineSites::default();
         assert!(weigh(none, Arch::Mips, &|_| false).is_empty());

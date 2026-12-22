@@ -208,9 +208,11 @@ impl<'data> PdbInfo<'data> {
     pub fn inline_sites(&self) -> Result<crate::InlineSites> {
         let dbi = self.pdb.dbi()?;
         let sections = &self.sections;
-        // Sites with their inlinees' id records for now: each module read
-        // and decoded on whichever thread is free, while another reads and
-        // indexes the types and ids that name them.
+        // Sites with their inlinees' places in their module's list of id
+        // records for now: each module read and decoded on whichever
+        // thread is free, while another reads and indexes the types and
+        // ids that name them.
+        type ModuleSites = (Vec<crate::InlineSite>, Vec<u32>);
         let (indexed, sites) = turbonop_par::join(
             || -> Result<_> {
                 let types = self.pdb.types()?;
@@ -218,31 +220,29 @@ impl<'data> PdbInfo<'data> {
                 turbonop_par::join(|| types.build_offsets(), || ids.build_offsets());
                 Ok((types, ids))
             },
-            || -> Result<Vec<crate::InlineSite>> {
-                let per_module = turbonop_par::map_balanced(dbi.modules(), 4, |module| {
+            || -> Result<Vec<ModuleSites>> {
+                turbonop_par::map_balanced(dbi.modules(), 4, |module| {
                     let mut out = Vec::new();
                     if let Some(stream) = self.pdb.module_stream(module)? {
                         let compiland = u32::try_from(module.index).unwrap_or(u32::MAX);
                         module_inline_sites(sections, compiland, stream.symbols(), &mut out);
                     }
-                    Ok::<_, Error>(out)
-                });
-                let mut sites = Vec::new();
-                for m in per_module {
-                    sites.extend(m?);
-                }
-                Ok(sites)
+                    let ids = numbered(&mut out);
+                    Ok::<_, Error>((out, ids))
+                })
+                .into_iter()
+                .collect()
             },
         );
         let (types, ids) = indexed?;
-        let mut sites = sites?;
+        let modules = sites?;
         // Each inlinee named once, on every core: the distinct ids in the
         // order first seen, then named.
         let mut seen: HashMap<u32, u32> = HashMap::default();
         let mut distinct: Vec<u32> = Vec::new();
-        for s in &sites {
-            seen.entry(s.inlinee).or_insert_with(|| {
-                distinct.push(s.inlinee);
+        for &id in modules.iter().flat_map(|m| &m.1) {
+            seen.entry(id).or_insert_with(|| {
+                distinct.push(id);
                 u32::try_from(distinct.len() - 1).unwrap_or(u32::MAX)
             });
         }
@@ -273,12 +273,17 @@ impl<'data> PdbInfo<'data> {
                 })
             })
             .collect();
-        for s in &mut sites {
-            s.inlinee = seen
-                .get(&s.inlinee)
-                .and_then(|&k| slot.get(k as usize))
-                .copied()
-                .unwrap_or(u32::MAX);
+        let mut sites = Vec::with_capacity(modules.iter().map(|m| m.0.len()).sum());
+        for (module, ids) in modules {
+            let slots: Vec<Option<u32>> = ids
+                .iter()
+                .map(|id| slot.get(*seen.get(id)? as usize).copied())
+                .collect();
+            sites.extend(module.into_iter().map(|mut s| {
+                let found = slots.get(s.inlinee as usize).copied().flatten();
+                s.inlinee = found.unwrap_or(u32::MAX);
+                s
+            }));
         }
         Ok(crate::InlineSites {
             inlinees,
@@ -1236,6 +1241,20 @@ fn symbol(kind: SymbolKind, addr: u64, name: &[u8]) -> DebugSymbol {
         type_index: 0,
         flags: 0,
     }
+}
+
+/// `sites`' distinct inlinees, in the order first seen, each site's
+/// replaced by its place among them.
+fn numbered(sites: &mut [crate::InlineSite]) -> Vec<u32> {
+    let mut places: HashMap<u32, u32> = HashMap::default();
+    let mut distinct = Vec::new();
+    for s in sites {
+        s.inlinee = *places.entry(s.inlinee).or_insert_with(|| {
+            distinct.push(s.inlinee);
+            u32::try_from(distinct.len() - 1).unwrap_or(u32::MAX)
+        });
+    }
+    distinct
 }
 
 /// One module's inline sites, each with its inlinee's id record (for the

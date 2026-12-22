@@ -57,6 +57,42 @@ window.acquireVsCodeApi = function () {
 """
 
 
+# The pages' Content-Security-Policy, as extension.js gives them it (each
+# page has its own copy: all the same, but that the Resources page may show
+# data: images). Here the scripts and styles are in the page, by nonce, where
+# the extension's are files; what is refused is otherwise the same: a
+# style="" attribute set from a script, an inline handler, eval.
+NONCE = "harness"
+
+
+def policy(images=False):
+    with open(os.path.join(os.path.dirname(HERE), "extension.js"), encoding="utf-8") as f:
+        given = re.findall(r'http-equiv="Content-Security-Policy" content="(.*)">', f.read())
+    extra = """${images ? " img-src data:;" : ""}"""
+    plain = {g.replace(extra, "").replace("panel.webview", "webview") for g in given}
+    assert len(plain) == 1 and any(extra in g for g in given), f"the pages' policies: {given}"
+    p = plain.pop()
+    for ours, name in [("${webview.cspSource}", f"'nonce-{NONCE}'"), ("${nonce}", NONCE)]:
+        assert ours in p, p
+        p = p.replace(ours, name)
+    assert "$" not in p and "unsafe" not in p, p
+    return p + (" img-src data:;" if images else "")
+
+
+def head(images=False):
+    """A page's start: its policy, and a note on <html> of what it refuses."""
+    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{policy(images)}">
+<script nonce="{NONCE}">document.addEventListener("securitypolicyviolation", function (e) {{
+  document.documentElement.setAttribute("data-refused", e.effectiveDirective + " " + e.blockedURI + " at line " + e.lineNumber);
+}});</script>"""
+
+
+def refused(dom):
+    """What the page's policy refused, or None."""
+    m = re.search(r'<html[^>]* data-refused="([^"]*)"', dom)
+    return m and html.unescape(m.group(1))
+
+
 def without_scripts(dom):
     """`dom` without its script elements (any case, any end tag's spacing)."""
     return re.sub(r"<script\b.*?</script\b[^>]*>", "", dom, flags=re.S | re.I)
@@ -67,17 +103,17 @@ def page(message, then="", vscode=False):
         with open(os.path.join(MEDIA, name), encoding="utf-8") as f:
             return f.read()
 
-    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>{THEME}{read("view.css")}{read("loading.css")}</style></head><body>
+    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("view.css")}{read("loading.css")}</style></head><body>
 <header id="header"></header><div id="toolbar"></div>
 <div id="main"><div id="map"></div><div id="tip"></div></div>
 <div id="legend"></div><div id="details"></div><pre id="posted"></pre>
-<script>{VSCODE_STUB if vscode else ""}</script>
-<script>{read("loading.js")}</script>
-<script>{read("treemap.js")}</script>
-<script>{read("disasm.js")}</script>
-<script>{read("table.js")}</script>
-<script>{read("view.js")}</script>
-<script>window.postMessage({json.dumps(message)}, "*");
+<script nonce="{NONCE}">{VSCODE_STUB if vscode else ""}</script>
+<script nonce="{NONCE}">{read("loading.js")}</script>
+<script nonce="{NONCE}">{read("treemap.js")}</script>
+<script nonce="{NONCE}">{read("disasm.js")}</script>
+<script nonce="{NONCE}">{read("table.js")}</script>
+<script nonce="{NONCE}">{read("view.js")}</script>
+<script nonce="{NONCE}">window.postMessage({json.dumps(message)}, "*");
 setTimeout(function () {{ {then} }}, 50);</script>
 </body></html>"""
 
@@ -92,14 +128,14 @@ def disasm_page(message, then="", vscode=False, state=None):
         stub = (stub or "window.acquireVsCodeApi = function () { return { postMessage: function () {}, setState: function () {}, getState: function () { return null; } }; };").replace(
             "getState: function () { return null; }", "getState: function () { return %s; }" % json.dumps(state)
         )
-    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>{THEME}{read("disasm-view.css")}{read("loading.css")}</style></head><body>
+    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("disasm-view.css")}{read("loading.css")}</style></head><body>
 <header id="header"></header><div id="toolbar"></div><div id="body"></div><pre id="posted"></pre>
-<script>{stub}</script>
-<script>{read("loading.js")}</script>
-<script>{read("graph.js")}</script>
-<script>{read("disasm.js")}</script>
-<script>{read("disasm-view.js")}</script>
-<script>window.postMessage({json.dumps(message)}, "*");
+<script nonce="{NONCE}">{stub}</script>
+<script nonce="{NONCE}">{read("loading.js")}</script>
+<script nonce="{NONCE}">{read("graph.js")}</script>
+<script nonce="{NONCE}">{read("disasm.js")}</script>
+<script nonce="{NONCE}">{read("disasm-view.js")}</script>
+<script nonce="{NONCE}">window.postMessage({json.dumps(message)}, "*");
 setTimeout(function () {{ {then} }}, 50);</script>
 </body></html>"""
 
@@ -112,12 +148,12 @@ def data_page(message, then="", state=None):
     stub = VSCODE_STUB
     if state is not None:
         stub = stub.replace("getState: function () { return null; }", "getState: function () { return %s; }" % json.dumps(state))
-    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>{THEME}{read("disasm-view.css")}{read("data-view.css")}{read("loading.css")}</style></head><body>
+    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("disasm-view.css")}{read("data-view.css")}{read("loading.css")}</style></head><body>
 <header id="header"></header><div id="toolbar"></div><div id="body"></div><pre id="posted"></pre>
-<script>{stub}</script>
-<script>{read("loading.js")}</script>
-<script>{read("data-view.js")}</script>
-<script>window.postMessage({json.dumps(message)}, "*");
+<script nonce="{NONCE}">{stub}</script>
+<script nonce="{NONCE}">{read("loading.js")}</script>
+<script nonce="{NONCE}">{read("data-view.js")}</script>
+<script nonce="{NONCE}">window.postMessage({json.dumps(message)}, "*");
 setTimeout(function () {{ {then} }}, 50);</script>
 </body></html>"""
 
@@ -127,13 +163,13 @@ def table_page(message, then=""):
         with open(os.path.join(MEDIA, name), encoding="utf-8") as f:
             return f.read()
 
-    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>{THEME}{read("disasm-view.css")}{read("table-view.css")}{read("loading.css")}</style></head><body>
+    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("disasm-view.css")}{read("table-view.css")}{read("loading.css")}</style></head><body>
 <header id="header"></header><div id="toolbar"></div><div id="body"></div><pre id="posted"></pre>
-<script>{VSCODE_STUB}</script>
-<script>{read("loading.js")}</script>
-<script>{read("table.js")}</script>
-<script>{read("table-view.js")}</script>
-<script>window.postMessage({json.dumps(message)}, "*");
+<script nonce="{NONCE}">{VSCODE_STUB}</script>
+<script nonce="{NONCE}">{read("loading.js")}</script>
+<script nonce="{NONCE}">{read("table.js")}</script>
+<script nonce="{NONCE}">{read("table-view.js")}</script>
+<script nonce="{NONCE}">window.postMessage({json.dumps(message)}, "*");
 setTimeout(function () {{ {then} }}, 50);</script>
 </body></html>"""
 
@@ -169,11 +205,22 @@ def render(message, then="", shot=None, vscode=False, html_page=None):
         if shot:
             subprocess.run(common + [f"--screenshot={shot}", url], capture_output=True, timeout=120)
         out = subprocess.run(common + ["--dump-dom", url], capture_output=True, text=True, encoding="utf-8", timeout=120)
+        assert refused(out.stdout) is None, f"the page's policy refused {refused(out.stdout)}"
         return out.stdout
 
 
 def hexcavator(*args):
     return json.loads(subprocess.run(list(args), capture_output=True, text=True, check=True).stdout)
+
+
+def policy_checks():
+    """That a page's policy is in force, and what it refuses is seen."""
+    try:
+        render(None, html_page=types_page({}, "document.body.setAttribute('style', 'color: red');", script="layout-view.js"))
+    except AssertionError as e:
+        assert "style-src" in str(e), e
+    else:
+        raise AssertionError("a style attribute set by a script was not refused")
 
 
 def main():
@@ -184,6 +231,7 @@ def main():
     EXE = exe
     shots = sys.argv[4] if len(sys.argv) > 4 else None
     shot = (lambda name: os.path.join(shots, name + ".png")) if shots else (lambda name: None)
+    policy_checks()
     report = hexcavator(exe, "size", "-d", "sections,symbols", "-n", "20", "-json", image)
     # (The page opens as a tree: the map checks switch to the treemap.)
     to_map = "document.querySelectorAll('.segmented')[1].firstChild.click();"
@@ -460,12 +508,12 @@ window.__answers = {json.dumps(pages or {})};
     getState: function () {{ return null; }}, setState: function () {{}} }}; }};
 }})();
 """
-    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>{THEME}{read("view.css")}{read("loading.css")}</style></head><body class="treemode">
+    return f"""{head(images="resources-view.js" in script)}<style nonce="{NONCE}">{THEME}{read("view.css")}{read("loading.css")}</style></head><body class="treemode">
 <header id="header"></header><div id="toolbar"></div><div id="main"></div><pre id="posted"></pre>
-<script>{VSCODE_STUB}{answers}</script>
-<script>{read("loading.js")}</script>
-{"".join(f"<script>{read(s)}</script>" for s in ([script] if isinstance(script, str) else script))}
-<script>window.postMessage({json.dumps(message)}, "*");
+<script nonce="{NONCE}">{VSCODE_STUB}{answers}</script>
+<script nonce="{NONCE}">{read("loading.js")}</script>
+{"".join(f"<script nonce='{NONCE}'>{read(s)}</script>" for s in ([script] if isinstance(script, str) else script))}
+<script nonce="{NONCE}">window.postMessage({json.dumps(message)}, "*");
 setTimeout(function () {{ {then} }}, 100);</script>
 </body></html>"""
 
@@ -630,6 +678,13 @@ def build_checks(exe, shot):
     assert "TODO: &lt;Company name&gt;" in dom and "Product version" in dom, "version details"
     assert "/DYNAMICBASE" in dom, "a check's detail"
     assert "link.exe" in dom and "/OPT:REF" in dom, "the linker's command line"
+    # Grouped by library and compiler: the inner groups set in, by a style
+    # the page's policy lets it set.
+    two = render(
+        None,
+        html_page=page("document.querySelector('.gchip[data-id=\"compiler\"]').click(); document.querySelector('#objwrap .twisty').click();"),
+    )
+    assert re.search(r'<tr class="group"[^>]*aria-level="2".*?<span class="indent" style="width: 16px;"', two, re.S), "an inner group's indent"
     # Grouped by library: the groups, closed.
     assert "MSVCRT.lib" in dom and "(not from a library)" in dom, "library groups"
     assert '<td class="mono cmd"' not in dom, "groups start closed"
@@ -742,12 +797,12 @@ window.__answers = {json.dumps(answers)};
     getState: function () {{ return null; }}, setState: function () {{}} }}; }};
 }})();
 """
-    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>{THEME}{read("view.css")}{read("loading.css")}</style></head><body class="treemode">
+    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("view.css")}{read("loading.css")}</style></head><body class="treemode">
 <header id="header"></header><div id="toolbar"></div><div id="main"></div><pre id="posted"></pre>
-<script>{VSCODE_STUB}{stub}</script>
-<script>{read("loading.js")}</script>
-<script>{read("init-view.js")}</script>
-<script>window.postMessage({json.dumps(message)}, "*");
+<script nonce="{NONCE}">{VSCODE_STUB}{stub}</script>
+<script nonce="{NONCE}">{read("loading.js")}</script>
+<script nonce="{NONCE}">{read("init-view.js")}</script>
+<script nonce="{NONCE}">window.postMessage({json.dumps(message)}, "*");
 setTimeout(function () {{ {then} }}, 150);</script>
 </body></html>"""
 

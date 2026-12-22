@@ -190,6 +190,249 @@ fn dwarf() {
     );
 }
 
+/// The builds of the Rust enums (tools/types/enums.rs).
+const RUST_ENUMS: [(&str, &str); 3] = [
+    ("enums-x86_64-linux", "enums-x86_64-linux.sizes.txt"),
+    ("enums-wasm.wasm", "enums-wasm.sizes.txt"),
+    ("enums-arm64-macos.o", "enums-arm64-macos.sizes.txt"),
+];
+
+/// A variant's fields: (name, offset, size).
+type Fields = Vec<(String, u64, u64)>;
+
+/// A type's layout as rustc gives it (-Zprint-type-sizes).
+#[derive(Debug, Default)]
+struct RustLayout {
+    size: u64,
+    /// Its tag's size, if it has one of its own (at its start).
+    tag: u64,
+    variants: std::collections::BTreeMap<String, Fields>,
+}
+
+/// rustc's account of the type it calls `name`.
+fn rustc_layout(text: &str, name: &str) -> RustLayout {
+    let mut out = RustLayout::default();
+    let number = |s: &str| -> u64 {
+        let digits = s.trim_start().split(' ').next().unwrap();
+        digits.parse().unwrap()
+    };
+    let mut lines = text
+        .lines()
+        .map(|l| l.strip_prefix("print-type-size").unwrap().trim());
+    let start = format!("type: `{name}`: ");
+    let size = lines.find_map(|l| l.strip_prefix(&start));
+    out.size = number(size.unwrap_or_else(|| panic!("no {name}")));
+    let mut variant = String::new();
+    let mut at = 0;
+    for line in lines.take_while(|l| !l.starts_with("type: ")) {
+        if let Some(n) = line.strip_prefix("discriminant: ") {
+            out.tag = number(n);
+        } else if let Some(rest) = line.strip_prefix("variant `") {
+            variant = rest.split_once('`').unwrap().0.to_string();
+            out.variants.insert(variant.clone(), Vec::new());
+            at = out.tag;
+        } else if let Some(n) = line.strip_prefix("padding: ") {
+            at += number(n);
+        } else if let Some(rest) = line.strip_prefix("field `.") {
+            let (field, rest) = rest.split_once("`: ").unwrap();
+            if let Some((_, offset)) = rest.split_once("offset: ") {
+                at = number(offset);
+            }
+            // (DWARF names a tuple's fields `__0`, `__1`, ...)
+            let digits = field.bytes().all(|b| b.is_ascii_digit());
+            let field = if digits {
+                format!("__{field}")
+            } else {
+                field.to_string()
+            };
+            let size = number(rest);
+            out.variants
+                .get_mut(&variant)
+                .unwrap()
+                .push((field, at, size));
+            at += size;
+        }
+    }
+    out
+}
+
+/// Rust's enums, from DWARF in an ELF image, a WebAssembly module, and a
+/// Mach-O object: each variant's fields where rustc says it put them, and
+/// as padding just the bytes none of them (nor a tag) uses.
+#[test]
+fn rust_enums_match_rustc() {
+    let box_u32 = "core::option::Option<alloc::boxed::Box<u32, alloc::alloc::Global>>";
+    for (image, sizes) in RUST_ENUMS {
+        let text = std::fs::read_to_string(fixture(sizes)).unwrap();
+        let image = fixture(image);
+        let image = image.to_str().unwrap();
+        for (theirs, ours) in [
+            ("core::option::Option<alloc::boxed::Box<u32>>", box_u32),
+            (
+                "core::option::Option<alloc::string::String>",
+                "core::option::Option<alloc::string::String>",
+            ),
+            ("Shape", "enums::Shape"),
+            ("Message", "enums::Message"),
+            ("Signed", "enums::Signed"),
+            ("Wide", "enums::Wide"),
+            ("Single", "enums::Single"),
+            ("Fallible", "enums::Fallible"),
+            (
+                "core::result::Result<u32, !>",
+                "core::result::Result<u32, !>",
+            ),
+            (
+                "core::option::Option<core::option::Option<bool>>",
+                "core::option::Option<core::option::Option<bool>>",
+            ),
+            (
+                "core::option::Option<Shape>",
+                "core::option::Option<enums::Shape>",
+            ),
+            (
+                "core::option::Option<Color>",
+                "core::option::Option<enums::Color>",
+            ),
+        ] {
+            let want = rustc_layout(&text, theirs);
+            let (code, out, err) = hexcavator(&["-json", "-layout", ours, image]);
+            assert_eq!(code, 0, "{image} {ours}: {err}");
+            let have: serde_json::Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(have["size"], want.size, "{image} {ours}");
+            assert_eq!(have["incomplete"], false, "{image} {ours}");
+            let part = &have["variantParts"][0];
+            if want.tag > 0 {
+                assert_eq!(part["discriminant"]["offset"], 0, "{image} {ours}");
+                assert_eq!(part["discriminant"]["size"], want.tag, "{image} {ours}");
+            }
+            let mut used = vec![false; usize::try_from(want.size).unwrap()];
+            used[..usize::try_from(want.tag).unwrap()].fill(true);
+            let variants = part["variants"].as_array().unwrap();
+            for (name, fields) in &want.variants {
+                let v = variants
+                    .iter()
+                    .find(|v| v["name"] == **name)
+                    .unwrap_or_else(|| panic!("{image} {ours}: no {name}"));
+                let mut fields = fields.clone();
+                fields.sort();
+                let mut parts: Fields = v["parts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|p| {
+                        (
+                            p["name"].as_str().unwrap().to_string(),
+                            p["offset"].as_u64().unwrap(),
+                            p["size"].as_u64().unwrap(),
+                        )
+                    })
+                    .collect();
+                parts.sort();
+                assert_eq!(parts, fields, "{image} {ours}::{name}");
+                for (_, at, size) in fields {
+                    let at = usize::try_from(at).unwrap();
+                    used[at..at + usize::try_from(size).unwrap()].fill(true);
+                }
+            }
+            // (Those rustc leaves out can't be.)
+            for v in variants {
+                let known = want.variants.contains_key(v["name"].as_str().unwrap());
+                assert!(known || v["uninhabited"] == true, "{image} {ours}: {v}");
+            }
+            let wasted = used.iter().filter(|u| !**u).count();
+            assert_eq!(have["waste"], wasted, "{image} {ours}");
+        }
+    }
+}
+
+/// How a Rust enum's layout reads: a niche, a tag of its own, a signed one,
+/// one variant, and variants that can't be.
+#[test]
+fn rust_enum_text() {
+    let image = fixture("enums-x86_64-linux");
+    let image = image.to_str().unwrap();
+    for want in [
+        "core::option::Option<alloc::string::String> (24 bytes; 0 wasted)\n\
+         \x20 offset  size  part\n\
+         \x20      0     8  [discriminant]  u64\n\
+         \x20 variant None: discriminant 0xffffffffffffffff\n\
+         \x20 variant Some: otherwise\n\
+         \x20      0    24  __0             alloc::string::String\n",
+        "enums::Shape (16 bytes; 2 wasted)\n\
+         \x20 offset  size  part\n\
+         \x20      0     1  [discriminant]  u8\n\
+         \x20      2     2  [padding]\n\
+         \x20 variant Empty: discriminant 0\n\
+         \x20 variant Circle: discriminant 1\n\
+         \x20      8     8  __0             f64\n\
+         \x20 variant Dot: discriminant 2\n\
+         \x20      1     1  __0             u8\n\
+         \x20 variant Rectangle: discriminant 3\n\
+         \x20      4     4  width           u32\n\
+         \x20      8     4  height          u32\n",
+        "enums::Signed (16 bytes; 6 wasted)\n\
+         \x20 offset  size  part\n\
+         \x20      0     8  [discriminant]  i64\n\
+         \x20     10     6  [tail padding]\n\
+         \x20 variant Below: discriminant -5\n\
+         \x20      8     1  __0             u8\n\
+         \x20 variant Above: discriminant 7\n\
+         \x20      8     2  __0             u16\n",
+        "enums::Single (8 bytes; 3 wasted)\n\
+         \x20 offset  size  part\n\
+         \x20      5     3  [tail padding]\n\
+         \x20 variant Only: always\n\
+         \x20      0     4  __0             u32\n\
+         \x20      4     1  __1             u8\n",
+        "core::result::Result<u32, !> (4 bytes; 0 wasted)\n\
+         \x20 offset  size  part\n\
+         \x20 variant Ok: always\n\
+         \x20      0     4  __0  u32\n\
+         \x20 variant Err: no discriminant recorded (can't be: uninhabited)\n\
+         \x20      0     0  __0  !\n",
+    ] {
+        let name = want.split_once(" (").unwrap().0;
+        let (code, out, err) = hexcavator(&["-layout", name, image]);
+        assert_eq!(code, 0, "{name}: {err}");
+        assert_eq!(out, want);
+    }
+}
+
+/// The list: enums by the bytes no variant uses, and no variant's own
+/// structure as a type (nor an enum of no fields, which has no layout);
+/// what refers to a type, in a variant; and two builds alike.
+#[test]
+fn rust_enums_listed() {
+    for (image, _) in RUST_ENUMS {
+        let image = fixture(image);
+        let image = image.to_str().unwrap();
+        let (code, out, err) = hexcavator(&["-n", "0", image]);
+        assert_eq!(code, 0, "{err}");
+        for row in [
+            "        32        12  enums::Wide",
+            "        16         6  enums::Signed",
+            "        16         2  enums::Shape",
+        ] {
+            assert!(out.lines().any(|l| l == row), "{row}: {out}");
+        }
+        for name in ["::None", "::Some", "::Quit", "::Circle", "::Ok", "Color"] {
+            assert!(
+                !out.lines().any(|l| l.ends_with(name)),
+                "{image} {name}: {out}"
+            );
+        }
+        let (code, out, _) = hexcavator(&["-refs", "enums::Shape", image]);
+        assert_eq!(code, 0);
+        assert!(
+            out.contains("core::option::Option<enums::Shape>  (member: enums::Shape Some::__0)"),
+            "{out}"
+        );
+        let (_, out, _) = hexcavator(&[image, "--", image]);
+        assert!(out.starts_with("Types: 0 changed layout"), "{out}");
+    }
+}
+
 /// arm64e's `__ptrauth`-qualified pointers (tools/macho/ptrauth.c): laid
 /// out as pointers (their structure's padding known), and named with their
 /// signing as the source gives it.

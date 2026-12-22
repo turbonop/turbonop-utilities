@@ -10,7 +10,7 @@
 //! [`compare`] compares two builds' layouts; [`flat_fields`] flattens one
 //! into the fields a disassembly can name.
 
-use crate::{DebugInfo, TypeRef, TypeShape};
+use crate::{DebugInfo, TypeRef, TypeShape, TypeSpelling};
 
 /// What a part of a layout is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -223,6 +223,11 @@ pub struct Layout {
     pub ty: TypeRef,
     /// Its qualified name.
     pub name: String,
+    /// Its name as the debug information spells it, if that isn't `name`:
+    /// rustc spells `&str` as `ref$<str$>` in a PDB.
+    pub recorded: Option<String>,
+    /// Whose spelling its name and its parts' types' are in.
+    pub spelling: TypeSpelling,
     /// What tells it from others of its name across builds: its unique
     /// (decorated) name if the format has one, else its qualified name.
     pub key: String,
@@ -246,6 +251,12 @@ pub struct Layout {
 }
 
 impl Layout {
+    /// Its name as the debug information (and so its symbols' names) spells
+    /// it.
+    pub fn recorded_name(&self) -> &str {
+        self.recorded.as_deref().unwrap_or(&self.name)
+    }
+
     /// The bytes that hold nothing, counting unused bits in whole bytes
     /// (rounded down); none known if the layout is incomplete.
     pub fn waste(&self) -> u64 {
@@ -322,6 +333,8 @@ pub fn fill(name: String, size: u64, union: bool, parts: Vec<Part>) -> Layout {
     let layout = |parts, padding, bit_padding| Layout {
         ty: TypeRef(0),
         name,
+        recorded: None,
+        spelling: TypeSpelling::Cpp,
         key: String::new(),
         incomplete: false,
         size,

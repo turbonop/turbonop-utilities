@@ -79,6 +79,8 @@ pub struct Layout {
     pub incomplete: bool,
     /// Its size in bytes, as its record says.
     pub size: u64,
+    /// Whether rustc described it.
+    pub rust: bool,
     /// Whether it is a union (its parts overlap).
     pub union: bool,
     /// By offset (and bit).
@@ -300,6 +302,7 @@ fn build(types: &dyn TypeSource, ti: TypeIndex, names: bool, cache: &mut Cache) 
         key: udt_name(udt.unique_name.unwrap_or(udt.name)),
         incomplete,
         size: udt.size,
+        rust: udt.is_rust(),
         union,
         parts,
     })

@@ -191,7 +191,7 @@ fn dwarf() {
 }
 
 /// The builds of the Rust enums (tools/rust/enums.rs).
-const RUST_ENUMS: [(&str, &str); 3] = [
+const RUST_ENUMS: [(&str, &str); 4] = [
     (
         "../rust/enums-x86_64-linux",
         "../rust/enums-x86_64-linux.sizes.txt",
@@ -200,6 +200,10 @@ const RUST_ENUMS: [(&str, &str); 3] = [
     (
         "../rust/enums-arm64-macos.o",
         "../rust/enums-arm64-macos.sizes.txt",
+    ),
+    (
+        "../rust/enums-x86_64-windows.dll",
+        "../rust/enums-x86_64-windows.sizes.txt",
     ),
 ];
 
@@ -263,7 +267,7 @@ fn rustc_layout(text: &str, name: &str) -> RustLayout {
 }
 
 /// Rust's enums, from DWARF in an ELF image, a WebAssembly module, and a
-/// Mach-O object: each variant's fields where rustc says it put them, and
+/// Mach-O object, and from a PDB: each variant's fields where rustc says it put them, and
 /// as padding just the bytes none of them (nor a tag) uses.
 #[test]
 fn rust_enums_match_rustc() {
@@ -402,6 +406,47 @@ fn rust_enum_text() {
         let (code, out, err) = hexcavator(&["-layout", name, image]);
         assert_eq!(code, 0, "{name}: {err}");
         assert_eq!(out, want);
+    }
+}
+
+/// A type by either spelling, whatever the format: Rust's own, or a PDB's.
+#[test]
+fn rust_types_by_either_spelling() {
+    let ours = "core::option::Option<alloc::string::String>";
+    let theirs = "enum2$<core::option::Option<alloc::string::String> >";
+    for (image, _) in RUST_ENUMS {
+        let image = fixture(image);
+        let image = image.to_str().unwrap();
+        let start = format!("{ours} (");
+        for name in [ours, theirs, "Option<alloc::string::String>$"] {
+            let (code, out, err) = hexcavator(&["-layout", name, image]);
+            assert_eq!(code, 0, "{image} {name}: {err}");
+            assert!(out.starts_with(&start), "{image} {name}: {out}");
+            let (code, out, err) = hexcavator(&["-refs", name, image]);
+            assert_eq!(code, 0, "{image} {name}: {err}");
+            assert!(out.starts_with(&format!("{ours}: in 2 types")), "{out}");
+        }
+        for filter in [
+            ours,
+            theirs,
+            "ref_mut$<dyn$<core::any::Any> >",
+            "&mut dyn core::any::Any",
+        ] {
+            let (code, out, err) = hexcavator(&["-json", "-filter", filter, image]);
+            assert_eq!(code, 0, "{image} {filter}: {err}");
+            let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+            assert!(v["matched"].as_u64().unwrap() >= 1, "{filter}: {out}");
+        }
+        // (The PDB's own is its mangled name; C++'s mangling is no name of
+        // a Rust type.)
+        let (_, out, _) = hexcavator(&["-json", "-filter", ours, image]);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["list"][0][0], ours);
+        if image.ends_with(".dll") {
+            assert_eq!(v["list"][0][1], theirs);
+        } else {
+            assert!(v["list"][0][1].is_null());
+        }
     }
 }
 

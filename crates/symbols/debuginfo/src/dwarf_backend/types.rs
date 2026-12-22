@@ -175,7 +175,7 @@ impl DwarfInfo<'_> {
     }
 
     /// How many elements an array has: the product of its dimensions.
-    fn array_count(&self, u: &Unit<'_>, d: &Die<'_>) -> Option<u64> {
+    pub(super) fn array_count(&self, u: &Unit<'_>, d: &Die<'_>) -> Option<u64> {
         let a = self.abbrevs_of(u)?;
         let mut size = 1u64;
         for (i, c) in u.children(a, d).iter().enumerate() {
@@ -273,6 +273,7 @@ impl DwarfInfo<'_> {
             };
             let mut class = Class {
                 name: self.qualified_name(w.at),
+                recorded: None,
                 ty: w.at,
                 bases: Vec::new(),
                 methods: Vec::new(),

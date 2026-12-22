@@ -9,7 +9,7 @@
 //!   that can't be may be left out.)
 //! - `tag`: the number that tells which is live, a tag of its own or a
 //!   niche; or `tag128_lo` and `tag128_hi`, the halves of a 16-byte one; or
-//!   neither, if only one variant can be.
+//!   neither, if only one variant can be, or none.
 //!
 //! The tag's values for which a variant is live are constants among the
 //! global symbols, named as static members of its structure:
@@ -25,7 +25,8 @@ use turbonop_codeview::types::{Numeric, TypeSource};
 use turbonop_codeview::{TypeFormatter, TypeIndex};
 use turbonop_pdb::SymbolHash;
 
-use super::{BasicType, PdbInfo, TypeShape, neutral_layout, simple_shape, to_ref};
+use super::{BasicType, PdbInfo, TypeShape, rust_names, simple_shape, to_ref};
+use crate::TypeSpelling;
 use crate::layout::{
     DiscriminantRange, Layout, Part, PartKind, Selector, Variant, VariantPart, fill,
 };
@@ -116,10 +117,24 @@ impl RustEnums<'_, '_> {
                 return None;
             }
         }
-        if variants.is_empty() {
+        // (rustc leaves all of them out of an enum that has none that can
+        // be.)
+        if variants.is_empty() && !(l.rust && l.parts.is_empty()) {
             return None;
         }
-        let (discriminant, signed) = tags.discriminant()?;
+        let (mut discriminant, signed) = tags.discriminant()?;
+        let (name, recorded, spelling) = if l.rust {
+            let (name, recorded) = rust_names::respell(l.name.clone());
+            (name, recorded, TypeSpelling::Rust)
+        } else {
+            (l.name.clone(), None, TypeSpelling::Cpp)
+        };
+        if let Some(d) = &mut discriminant
+            && self.named
+            && d.ty.0 != 0
+        {
+            d.type_name = self.info.type_name_as(d.ty, spelling);
+        }
         let mut variants: Vec<Variant> = match &discriminant {
             Some(d) => variants
                 .into_iter()
@@ -139,12 +154,14 @@ impl RustEnums<'_, '_> {
             }
         }
         let mut layout =
-            fill(l.name.clone(), l.size, false, Vec::new()).with_variant_parts(vec![VariantPart {
+            fill(name, l.size, false, Vec::new()).with_variant_parts(vec![VariantPart {
                 discriminant,
                 signed,
                 variants,
             }]);
         layout.ty = to_ref(l.ti);
+        layout.recorded = recorded;
+        layout.spelling = spelling;
         layout.key.clone_from(&l.key);
         layout.incomplete = incomplete;
         Some(RustEnum { layout, own })
@@ -180,12 +197,7 @@ impl RustEnums<'_, '_> {
             uninhabited: false,
             parts: Vec::new(),
         };
-        let structure = if self.named {
-            records::layout(self.types, value.ty)
-        } else {
-            records::layout_unnamed(self.types, value.ty)
-        };
-        let Some(structure) = structure else {
+        let Some(structure) = records::layout_unnamed(self.types, value.ty) else {
             // (Declared, but not defined here.)
             let types = self.types;
             variant.name = inside(&TypeFormatter { types }.name(value.ty))?;
@@ -194,7 +206,7 @@ impl RustEnums<'_, '_> {
         variant.name = inside(&structure.name)?;
         let complete = !structure.incomplete;
         own.push(structure.key.clone());
-        let structure = neutral_layout(structure);
+        let structure = self.info.neutral_layout(structure, self.named);
         variant.parts = structure.parts;
         variant.parts.retain(|p| !p.kind.is_padding());
         variant.uninhabited = variant.parts.iter().any(|p| p.type_name == RUST_NEVER);
@@ -243,7 +255,6 @@ impl Tags<'_> {
     fn discriminant(&self) -> Option<(Option<Part>, bool)> {
         let of = |p: &records::Part, size| {
             let mut part = Part::new(p.offset, size, PartKind::Discriminant);
-            part.type_name.clone_from(&p.type_name);
             part.ty = to_ref(p.ty);
             part
         };

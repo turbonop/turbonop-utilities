@@ -1084,6 +1084,7 @@ dependencies = [
  "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-core",
+ "turbonop-demangle",
  "turbonop-dwarf",
  "turbonop-elf",
  "turbonop-elf-object",

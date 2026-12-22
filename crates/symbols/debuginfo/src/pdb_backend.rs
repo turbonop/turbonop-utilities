@@ -1,6 +1,7 @@
 //! The PDB backend.
 
 mod rust_enums;
+mod rust_names;
 
 use turbonop_hash::Map as HashMap;
 use turbonop_hash::Set as HashSet;
@@ -604,8 +605,14 @@ impl<'data> PdbInfo<'data> {
             if udt.is_forward_ref() || udt.field_list.0 == 0 {
                 return None;
             }
+            let (name, recorded) = if udt.is_rust() {
+                rust_names::respell(lossy(udt.name))
+            } else {
+                (lossy(udt.name), None)
+            };
             let mut class = Class {
-                name: lossy(udt.name),
+                name,
+                recorded,
                 ty: to_ref(ti),
                 bases: Vec::new(),
                 methods: Vec::new(),
@@ -691,21 +698,68 @@ impl<'data> PdbInfo<'data> {
         Some(crate::Enumerators { signed, values })
     }
 
-    /// The type's name, as C++.
-    pub fn type_name(&self, ty: TypeRef) -> String {
-        match self.pdb.types() {
-            Ok(types) => TypeFormatter { types }.name(index(ty)),
-            Err(_) => String::new(),
-        }
-    }
-
     pub fn layout(&self, ty: TypeRef) -> Option<crate::layout::Layout> {
         let types = self.pdb.types().ok()?;
-        let l = turbonop_codeview::layout::layout(types, index(ty))?;
+        let l = turbonop_codeview::layout::layout_unnamed(types, index(ty))?;
         Some(match self.rust_enums(types, true).read(&l) {
             Some(e) => e.layout,
-            None => neutral_layout(l),
+            None => self.neutral_layout(l, true),
         })
+    }
+
+    /// A PDB type's parts, laid out with the holes between them; their types
+    /// named, if `named`.
+    fn neutral_layout(
+        &self,
+        l: turbonop_codeview::layout::Layout,
+        named: bool,
+    ) -> crate::layout::Layout {
+        use crate::layout::PartKind as K;
+        use turbonop_codeview::layout::PartKind as P;
+        let kind = |k: P| match k {
+            P::Base => K::Base,
+            P::VirtualBase => K::VirtualBase,
+            P::VfPtr => K::VfPtr,
+            P::VbPtr => K::VbPtr,
+            // (Member, and kinds the PDB crate adds before this does.)
+            _ => K::Member,
+        };
+        let (name, recorded, spelling) = if l.rust {
+            let (name, recorded) = rust_names::respell(l.name);
+            (name, recorded, crate::TypeSpelling::Rust)
+        } else {
+            (l.name, None, crate::TypeSpelling::Cpp)
+        };
+        let parts = l
+            .parts
+            .into_iter()
+            .map(|p| {
+                let ty = to_ref(p.ty);
+                let kind = kind(p.kind);
+                // (A table's pointer has no type.)
+                let typed = ty.0 != 0 || kind == K::Member;
+                crate::layout::Part {
+                    offset: p.offset,
+                    size: p.size,
+                    bits: p.bits,
+                    kind,
+                    name: p.name,
+                    type_name: if named && typed && p.type_name.is_empty() {
+                        self.type_name_as(ty, spelling)
+                    } else {
+                        p.type_name
+                    },
+                    ty,
+                }
+            })
+            .collect();
+        let mut out = crate::layout::fill(name, l.size, l.union, parts);
+        out.ty = to_ref(l.ti);
+        out.recorded = recorded;
+        out.spelling = spelling;
+        out.key = l.key;
+        out.incomplete = l.incomplete;
+        out
     }
 
     pub fn layouts(&self) -> Result<Vec<crate::layout::Layout>> {
@@ -713,9 +767,10 @@ impl<'data> PdbInfo<'data> {
         let enums = self.rust_enums(types, false);
         // (Each filled out on every core.)
         let read = turbonop_par::map_into(turbonop_codeview::layout::all(types), 1024, |l| {
-            enums
-                .read(&l)
-                .map_or_else(|| (neutral_layout(l), Vec::new()), |e| (e.layout, e.own))
+            enums.read(&l).map_or_else(
+                || (self.neutral_layout(l, false), Vec::new()),
+                |e| (e.layout, e.own),
+            )
         });
         // The structures that are only a Rust enum's variants are no types
         // of the program's.
@@ -964,38 +1019,6 @@ fn string_id(ids: &turbonop_pdb::tpi::TypeStream<'_>, id: u32, depth: usize) -> 
 /// The shape of a simple (built-in) type index: a basic type, or a pointer
 /// to one by the index's mode bits.
 /// A type index as a [`TypeRef`].
-/// A PDB type's parts, laid out with the holes between them.
-fn neutral_layout(l: turbonop_codeview::layout::Layout) -> crate::layout::Layout {
-    use crate::layout::PartKind as K;
-    use turbonop_codeview::layout::PartKind as P;
-    let kind = |k: P| match k {
-        P::Base => K::Base,
-        P::VirtualBase => K::VirtualBase,
-        P::VfPtr => K::VfPtr,
-        P::VbPtr => K::VbPtr,
-        // (Member, and kinds the PDB crate adds before this does.)
-        _ => K::Member,
-    };
-    let parts = l
-        .parts
-        .into_iter()
-        .map(|p| crate::layout::Part {
-            offset: p.offset,
-            size: p.size,
-            bits: p.bits,
-            kind: kind(p.kind),
-            name: p.name,
-            type_name: p.type_name,
-            ty: to_ref(p.ty),
-        })
-        .collect();
-    let mut out = crate::layout::fill(l.name, l.size, l.union, parts);
-    out.ty = to_ref(l.ti);
-    out.key = l.key;
-    out.incomplete = l.incomplete;
-    out
-}
-
 fn to_ref(ti: TypeIndex) -> TypeRef {
     TypeRef(u64::from(ti.0))
 }

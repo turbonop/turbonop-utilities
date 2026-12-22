@@ -1,4 +1,4 @@
-//! Rust's enums from a PDB, where rustc describes them as unions: the same
+//! Rust's types from a PDB, its enums first, where rustc describes them as unions: the same
 //! program's (tools/rust/enums.rs) laid out as from its DWARF, unions that
 //! only look like enums, and damaged ones.
 
@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use turbonop_codeview::types::leaf::{LF_FIELDLIST, LF_MEMBER, LF_STRUCTURE, LF_UNION};
 use turbonop_debuginfo::layout::{Layout, Selector, VariantPart, flat_fields};
-use turbonop_debuginfo::{DebugInfo, TypeRef};
+use turbonop_debuginfo::{DebugInfo, TypeRef, TypeSpelling};
 
 use crate::hostile_pdb::pdb;
 
@@ -91,7 +91,8 @@ fn a_pdb_and_dwarf_agree() {
             "enums::wait::{async_fn_env#0}",
         ),
     ] {
-        let (p, d) = (find(&from_pdb, theirs), find(&from_dwarf, ours));
+        let (p, d) = (find(&from_pdb, ours), find(&from_dwarf, ours));
+        assert_eq!((p.recorded_name(), d.recorded_name()), (theirs, ours));
         assert_eq!((p.size, p.union, p.incomplete), (d.size, false, false));
         assert_eq!(p.waste(), d.waste(), "{ours}: {p:#?}");
         let places = |l: &Layout| -> Vec<(u64, u64, _)> {
@@ -142,16 +143,115 @@ fn a_pdb_and_dwarf_agree() {
     let enums = |all: &[Layout]| all.iter().filter(|l| !l.variant_parts.is_empty()).count();
     assert!(enums(&from_pdb) >= 13);
     for l in &from_pdb {
-        assert!(!l.name.contains(">::"), "{}", l.name);
+        assert!(!l.recorded_name().contains(">::"), "{}", l.name);
         assert!(!l.union && !l.incomplete, "{}", l.name);
     }
+}
+
+/// `ours` (from DWARF), as a PDB can say it: it has no `usize`, nor which
+/// kind of pointer one is.
+fn as_a_pdb_says(ours: &str) -> String {
+    let ours = ours.replace("usize", "u64").replace("unsafe ", "");
+    let boxed = |s: &str| {
+        Some(
+            s.strip_prefix("alloc::boxed::Box<")?
+                .split(',')
+                .next()?
+                .into(),
+        )
+    };
+    if ours.starts_with("fn(") {
+        return ours.replace("*const ", "*");
+    }
+    let unsized_ = ["str", "dyn ", "(dyn "];
+    let pointers = ["&mut ", "&", "*const ", "*mut "];
+    match pointers.iter().find_map(|p| ours.strip_prefix(p)) {
+        // (Those of a type with no size of its own are structures, which
+        // have names.)
+        Some(to)
+            if !unsized_.iter().any(|u| to.starts_with(u))
+                && (!to.starts_with('[') || to.contains("; ")) =>
+        {
+            format!("*{}", as_a_pdb_says(to))
+        }
+        _ => boxed(&ours).map_or(ours.clone(), |to: String| format!("*{to}")),
+    }
+}
+
+/// Every type both builds have, by its name in Rust: members' types' names
+/// too, but for what a PDB doesn't say.
+#[test]
+fn names_agree() {
+    let (windows, linux) = (read("enums-x86_64-windows.pdb"), read("enums-x86_64-linux"));
+    let windows = DebugInfo::parse(&windows).unwrap();
+    let linux = DebugInfo::parse(&linux).unwrap();
+    let from_dwarf = linux.layouts().unwrap();
+    let from_pdb = windows.layouts().unwrap();
+    assert_eq!(from_pdb.len(), 50);
+    let (mut compared, mut only) = (0, Vec::new());
+    for l in &from_pdb {
+        assert!(!l.name.contains('$'), "{}", l.name);
+        assert_eq!(l.spelling, TypeSpelling::Rust);
+        assert_eq!(windows.type_name(l.ty), l.name);
+        let Some(d) = from_dwarf.iter().find(|d| d.name == l.name) else {
+            only.push(l.name.as_str());
+            continue;
+        };
+        assert_eq!(d.spelling, TypeSpelling::Rust);
+        let (p, d) = (windows.layout(l.ty).unwrap(), linux.layout(d.ty).unwrap());
+        let parts = |l: &Layout| -> Vec<(u64, String, String)> {
+            let variants = l.variant_parts.iter().flat_map(|v| {
+                let of_variants = v.variants.iter().flat_map(|v| &v.parts);
+                v.discriminant.iter().chain(of_variants)
+            });
+            let all = l.parts.iter().chain(variants);
+            all.map(|p| (p.offset, p.name.clone(), p.type_name.clone()))
+                .collect()
+        };
+        let (mut p, mut d) = (parts(&p), parts(&d));
+        for (_, _, ty) in &mut d {
+            *ty = as_a_pdb_says(ty);
+        }
+        // (A coroutine's discriminant has a name in DWARF.)
+        for (_, name, _) in &mut d {
+            if name == "__state" {
+                name.clear();
+            }
+        }
+        // (`Err`'s, of a `Result<u32, !>`, isn't in the PDB; and a 16-byte
+        // discriminant has no type there.)
+        if l.name == "core::result::Result<u32, !>" {
+            d.retain(|p| p.2 != "!");
+        }
+        if l.name == "enums::Wide" {
+            d[1].2.clear();
+        }
+        p.sort();
+        d.sort();
+        assert_eq!(p, d, "{}", l.name);
+        compared += p.len();
+    }
+    assert!(compared > 80, "{compared}");
+    // (Those of a panic only Windows' code has; and `()` has no structure in
+    // DWARF.)
+    only.sort_unstable();
+    assert_eq!(
+        only,
+        [
+            "()",
+            "*const str",
+            "core::marker::PhantomData<&str>",
+            "core::panic::location::Location",
+            "core::ptr::non_null::NonNull<str>",
+        ]
+    );
 }
 
 /// The fields a disassembly names: a variant's, by its name.
 #[test]
 fn fields_of_variants() {
     for (file, name) in [
-        ("enums-x86_64-windows.pdb", "enum2$<enums::Shape>"),
+        ("enums-x86_64-windows.pdb", "enums::Shape"),
         ("enums-x86_64-linux", "enums::Shape"),
     ] {
         let data = read(file);

@@ -245,7 +245,7 @@ fn method_of(debug: &DebugInfo<'_>, name: &str) -> Option<(String, Vec<MethodKin
     let classes = debug.classes().ok()?;
     let by_name: std::collections::HashMap<String, &turbonop_debuginfo::Class> = classes
         .iter()
-        .map(|c| (turbonop_size::members::normalize(&c.name), c))
+        .map(|c| (turbonop_size::members::normalize(c.recorded_name()), c))
         .collect();
     let scopes = turbonop_size::members::scopes(name);
     let class = scopes

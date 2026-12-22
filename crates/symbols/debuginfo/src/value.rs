@@ -11,7 +11,7 @@
 //! MSVC's and x86's ABIs have it.
 
 use crate::layout::{Part, PartKind};
-use crate::{BasicType, DebugInfo, PointerKind, TypeRef, TypeShape};
+use crate::{BasicType, DebugInfo, PointerKind, TypeRef, TypeShape, TypeSpelling};
 
 /// What a value is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +129,7 @@ pub fn read(debug: &DebugInfo<'_>, ty: TypeRef, bytes: &[u8], limits: Limits) ->
         bytes,
         limits,
         nodes: 0,
+        spelling: debug.type_spelling(ty),
     };
     r.value(ty, 0, String::new(), 0)
 }
@@ -141,6 +142,9 @@ struct Values<'d, 'a, 'b> {
     bytes: &'b [u8],
     limits: Limits,
     nodes: usize,
+    /// Whose types those being read are named as: the structure's they are
+    /// in.
+    spelling: TypeSpelling,
 }
 
 /// A basic type's value kind, and whether it is signed.
@@ -315,7 +319,7 @@ impl Values<'_, '_, '_> {
 
     fn value(&mut self, ty: TypeRef, offset: u64, name: String, depth: u32) -> Value {
         self.nodes += 1;
-        let type_name = self.debug.type_name(ty);
+        let type_name = self.debug.type_name_as(ty, self.spelling);
         let size = self.debug.type_size(ty).unwrap_or(0);
         if depth > self.limits.depth || self.nodes > self.limits.nodes {
             let mut v = self.raw(name, type_name, ValueKind::Unknown, offset, size);
@@ -547,6 +551,7 @@ impl Values<'_, '_, '_> {
         if !l.variant_parts.is_empty() {
             parts.sort_by_key(|p| p.offset);
         }
+        let around = std::mem::replace(&mut self.spelling, l.spelling);
         for p in parts {
             if self.nodes > self.limits.nodes {
                 v.elided += 1;
@@ -554,6 +559,7 @@ impl Values<'_, '_, '_> {
             }
             v.children.extend(self.part(p, offset, depth));
         }
+        self.spelling = around;
         v
     }
 

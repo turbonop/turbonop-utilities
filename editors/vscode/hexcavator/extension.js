@@ -300,6 +300,7 @@ function pageHtml(webview, context, title) {
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="stylesheet" href="${media("view.css")}">
 <link rel="stylesheet" href="${media("loading.css")}">
+<link rel="stylesheet" href="${media("list.css")}">
 <title>${esc(title)}</title>
 </head>
 <body>
@@ -311,6 +312,7 @@ function pageHtml(webview, context, title) {
 <script nonce="${nonce}" src="${media("loading.js")}"></script>
 <script nonce="${nonce}" src="${media("treemap.js")}"></script>
 <script nonce="${nonce}" src="${media("disasm.js")}"></script>
+<script nonce="${nonce}" src="${media("list.js")}"></script>
 <script nonce="${nonce}" src="${media("table.js")}"></script>
 <script nonce="${nonce}" src="${media("view.js")}"></script>
 </body>
@@ -794,6 +796,7 @@ async function openTable(title, args, options) {
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="stylesheet" href="${media("disasm-view.css")}">
 <link rel="stylesheet" href="${media("loading.css")}">
+<link rel="stylesheet" href="${media("list.css")}">
 <link rel="stylesheet" href="${media("table-view.css")}">
 </head>
 <body>
@@ -801,6 +804,7 @@ async function openTable(title, args, options) {
 <div id="toolbar"></div>
 <div id="body"></div>
 <script nonce="${nonce}" src="${media("loading.js")}"></script>
+<script nonce="${nonce}" src="${media("list.js")}"></script>
 <script nonce="${nonce}" src="${media("table.js")}"></script>
 <script nonce="${nonce}" src="${media("table-view.js")}"></script>
 </body>
@@ -906,6 +910,7 @@ async function openData(file, name) {
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="stylesheet" href="${media("disasm-view.css")}">
 <link rel="stylesheet" href="${media("loading.css")}">
+<link rel="stylesheet" href="${media("list.css")}">
 <link rel="stylesheet" href="${media("data-view.css")}">
 </head>
 <body>
@@ -913,6 +918,7 @@ async function openData(file, name) {
 <div id="toolbar"></div>
 <div id="body"></div>
 <script nonce="${nonce}" src="${media("loading.js")}"></script>
+<script nonce="${nonce}" src="${media("list.js")}"></script>
 <script nonce="${nonce}" src="${media("data-view.js")}"></script>
 </body>
 </html>`;
@@ -983,6 +989,7 @@ function disasmHtml(webview, context, title) {
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="stylesheet" href="${media("disasm-view.css")}">
 <link rel="stylesheet" href="${media("loading.css")}">
+<link rel="stylesheet" href="${media("list.css")}">
 <title>${esc(title)}</title>
 </head>
 <body>
@@ -992,6 +999,7 @@ function disasmHtml(webview, context, title) {
 <script nonce="${nonce}" src="${media("loading.js")}"></script>
 <script nonce="${nonce}" src="${media("graph.js")}"></script>
 <script nonce="${nonce}" src="${media("disasm.js")}"></script>
+<script nonce="${nonce}" src="${media("list.js")}"></script>
 <script nonce="${nonce}" src="${media("disasm-view.js")}"></script>
 </body>
 </html>`;
@@ -1126,6 +1134,7 @@ function plainHtml(webview, context, title, script, images) {
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="stylesheet" href="${media("view.css")}">
 <link rel="stylesheet" href="${media("loading.css")}">
+<link rel="stylesheet" href="${media("list.css")}">
 <title>${esc(title)}</title>
 </head>
 <body class="treemode">
@@ -1133,6 +1142,7 @@ function plainHtml(webview, context, title, script, images) {
 <div id="toolbar"></div>
 <div id="main"></div>
 <script nonce="${nonce}" src="${media("loading.js")}"></script>
+<script nonce="${nonce}" src="${media("list.js")}"></script>
 ${[].concat(script).map((s) => `<script nonce="${nonce}" src="${media(s)}"></script>`).join("\n")}
 </body>
 </html>`;

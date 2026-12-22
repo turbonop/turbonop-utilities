@@ -103,7 +103,7 @@ def page(message, then="", vscode=False):
         with open(os.path.join(MEDIA, name), encoding="utf-8") as f:
             return f.read()
 
-    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("view.css")}{read("loading.css")}</style></head><body>
+    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("view.css")}{read("loading.css")}{read("list.css")}</style></head><body>
 <header id="header"></header><div id="toolbar"></div>
 <div id="main"><div id="map"></div><div id="tip"></div></div>
 <div id="legend"></div><div id="details"></div><pre id="posted"></pre>
@@ -111,6 +111,7 @@ def page(message, then="", vscode=False):
 <script nonce="{NONCE}">{read("loading.js")}</script>
 <script nonce="{NONCE}">{read("treemap.js")}</script>
 <script nonce="{NONCE}">{read("disasm.js")}</script>
+<script nonce="{NONCE}">{read("list.js")}</script>
 <script nonce="{NONCE}">{read("table.js")}</script>
 <script nonce="{NONCE}">{read("view.js")}</script>
 <script nonce="{NONCE}">window.postMessage({json.dumps(message)}, "*");
@@ -128,12 +129,13 @@ def disasm_page(message, then="", vscode=False, state=None):
         stub = (stub or "window.acquireVsCodeApi = function () { return { postMessage: function () {}, setState: function () {}, getState: function () { return null; } }; };").replace(
             "getState: function () { return null; }", "getState: function () { return %s; }" % json.dumps(state)
         )
-    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("disasm-view.css")}{read("loading.css")}</style></head><body>
+    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("disasm-view.css")}{read("loading.css")}{read("list.css")}</style></head><body>
 <header id="header"></header><div id="toolbar"></div><div id="body"></div><pre id="posted"></pre>
 <script nonce="{NONCE}">{stub}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
 <script nonce="{NONCE}">{read("graph.js")}</script>
 <script nonce="{NONCE}">{read("disasm.js")}</script>
+<script nonce="{NONCE}">{read("list.js")}</script>
 <script nonce="{NONCE}">{read("disasm-view.js")}</script>
 <script nonce="{NONCE}">window.postMessage({json.dumps(message)}, "*");
 setTimeout(function () {{ {then} }}, 50);</script>
@@ -148,10 +150,11 @@ def data_page(message, then="", state=None):
     stub = VSCODE_STUB
     if state is not None:
         stub = stub.replace("getState: function () { return null; }", "getState: function () { return %s; }" % json.dumps(state))
-    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("disasm-view.css")}{read("data-view.css")}{read("loading.css")}</style></head><body>
+    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("disasm-view.css")}{read("data-view.css")}{read("loading.css")}{read("list.css")}</style></head><body>
 <header id="header"></header><div id="toolbar"></div><div id="body"></div><pre id="posted"></pre>
 <script nonce="{NONCE}">{stub}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
+<script nonce="{NONCE}">{read("list.js")}</script>
 <script nonce="{NONCE}">{read("data-view.js")}</script>
 <script nonce="{NONCE}">window.postMessage({json.dumps(message)}, "*");
 setTimeout(function () {{ {then} }}, 50);</script>
@@ -163,10 +166,11 @@ def table_page(message, then=""):
         with open(os.path.join(MEDIA, name), encoding="utf-8") as f:
             return f.read()
 
-    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("disasm-view.css")}{read("table-view.css")}{read("loading.css")}</style></head><body>
+    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("disasm-view.css")}{read("table-view.css")}{read("loading.css")}{read("list.css")}</style></head><body>
 <header id="header"></header><div id="toolbar"></div><div id="body"></div><pre id="posted"></pre>
 <script nonce="{NONCE}">{VSCODE_STUB}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
+<script nonce="{NONCE}">{read("list.js")}</script>
 <script nonce="{NONCE}">{read("table.js")}</script>
 <script nonce="{NONCE}">{read("table-view.js")}</script>
 <script nonce="{NONCE}">window.postMessage({json.dumps(message)}, "*");
@@ -190,7 +194,7 @@ def tools_of(file):
     return TOOLS[file]
 
 
-def render(message, then="", shot=None, vscode=False, html_page=None):
+def render(message, then="", shot=None, vscode=False, html_page=None, budget=3000):
     # (A page's message has its file's tools, as the extension gives them.)
     if isinstance(message, dict) and "tools" not in message and isinstance(message.get("file"), str):
         tools = tools_of(message["file"])
@@ -201,7 +205,7 @@ def render(message, then="", shot=None, vscode=False, html_page=None):
         with open(path, "w", encoding="utf-8") as f:
             f.write(html_page if html_page is not None else page(message, then, vscode))
         url = "file:///" + path.replace("\\", "/")
-        common = [EDGE, "--headless", "--disable-gpu", "--hide-scrollbars", "--window-size=1200,800", "--virtual-time-budget=3000"]
+        common = [EDGE, "--headless", "--disable-gpu", "--hide-scrollbars", "--window-size=1200,800", f"--virtual-time-budget={budget}"]
         if shot:
             subprocess.run(common + [f"--screenshot={shot}", url], capture_output=True, timeout=120)
         out = subprocess.run(common + ["--dump-dom", url], capture_output=True, text=True, encoding="utf-8", timeout=120)
@@ -387,7 +391,7 @@ def main():
         assert html.escape(r["advice"]) in rdom, r["advice"]
     assert f"save " in rdom, "the saving"
     assert "Recoverable" in dom, "findings header"
-    rows = dom.count("<tr>")
+    rows = sum(int(n) for n in re.findall(r'aria-rowcount="(\d+)"', dom))
     # A heading row per section with items, and a row per item.
     counts = [findings["duplicate_data"]["count"], len(findings["wasteful_virtuals"]["items"]), len(findings["template_families"]["items"])]
     expected = sum(1 + n for n in counts if n)
@@ -403,7 +407,7 @@ def main():
             "document.querySelectorAll('details').forEach(function (d) { d.open = true; });"
             " var t = document.querySelector('table.sortable-table'); var ths = t.querySelectorAll('th'); ths[ths.length - 1].click();",
         )
-        table = re.search(r'<table class="rows sortable-table">(.*?)</table>', dom, re.S).group(1)
+        table = re.search(r'<table class="rows sortable-table"[^>]*>(.*?)</table>', dom, re.S).group(1)
         body = table.split("<tbody>", 1)[1]
         names = [html.unescape(re.findall(r"<td[^>]*>([^<]*)</td>", tr)[-1]) for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", body, re.S)]
         assert names and names == sorted(names, key=str.lower), f"sorted by name: {names[:5]}"
@@ -480,6 +484,7 @@ def main():
     init_checks(exe, shot)
     resources_checks(exe, shot)
     relocations_checks(exe, shot)
+    long_table_checks(shot)
     diff_checks(exe, shot)
     print(f"ok: {outer} sections in the treemap; zoom, search, disassembly actions, sunburst, tree, diff, and findings ({rows} rows) render; disassembly: {modes}")
 
@@ -508,10 +513,11 @@ window.__answers = {json.dumps(pages or {})};
     getState: function () {{ return null; }}, setState: function () {{}} }}; }};
 }})();
 """
-    return f"""{head(images="resources-view.js" in script)}<style nonce="{NONCE}">{THEME}{read("view.css")}{read("loading.css")}</style></head><body class="treemode">
+    return f"""{head(images="resources-view.js" in script)}<style nonce="{NONCE}">{THEME}{read("view.css")}{read("loading.css")}{read("list.css")}</style></head><body class="treemode">
 <header id="header"></header><div id="toolbar"></div><div id="main"></div><pre id="posted"></pre>
 <script nonce="{NONCE}">{VSCODE_STUB}{answers}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
+<script nonce="{NONCE}">{read("list.js")}</script>
 {"".join(f"<script nonce='{NONCE}'>{read(s)}</script>" for s in ([script] if isinstance(script, str) else script))}
 <script nonce="{NONCE}">window.postMessage({json.dumps(message)}, "*");
 setTimeout(function () {{ {then} }}, 100);</script>
@@ -822,10 +828,11 @@ window.__answers = {json.dumps(answers)};
     getState: function () {{ return null; }}, setState: function () {{}} }}; }};
 }})();
 """
-    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("view.css")}{read("loading.css")}</style></head><body class="treemode">
+    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("view.css")}{read("loading.css")}{read("list.css")}</style></head><body class="treemode">
 <header id="header"></header><div id="toolbar"></div><div id="main"></div><pre id="posted"></pre>
 <script nonce="{NONCE}">{VSCODE_STUB}{stub}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
+<script nonce="{NONCE}">{read("list.js")}</script>
 <script nonce="{NONCE}">{read("init-view.js")}</script>
 <script nonce="{NONCE}">window.postMessage({json.dumps(message)}, "*");
 setTimeout(function () {{ {then} }}, 150);</script>
@@ -912,6 +919,132 @@ def init_checks(exe, shot):
     assert int(got.group(3)) > 2000, f"{got.group(3)} rows"
     assert got.group(1) == "20000" and got.group(2) == "true", f"scrolled to {got.group(1)}, same element: {got.group(2)}"
     assert widget["name"] not in shown(dom), "the long tree closed too"
+
+
+# What the checks of long lists use: keys pressed, a turn waited for, what
+# copying gives, and the rows in view; what `done` is given is what
+# long_result reads.
+LONG = """
+  var key = function (k, more) { (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', Object.assign({ key: k, bubbles: true, cancelable: true }, more || {}))); };
+  var wait = function (ms) { return new Promise(function (r) { setTimeout(r, ms || 30); }); };
+  // (Headless, no frame comes to tell the page of a scroll.)
+  var frame = function (scroller) { scroller.dispatchEvent(new Event('scroll')); return wait(); };
+  var until = async function (what) { for (var i = 0; i < 2000 && !what(); i++) await wait(10); return what(); };
+  var type = function (id, text) { var f = document.getElementById(id); f.value = text; f.dispatchEvent(new Event('input')); };
+  var copy = function () { var d = new DataTransfer(); (document.activeElement || document.body).dispatchEvent(new ClipboardEvent('copy', { clipboardData: d, bubbles: true, cancelable: true })); return d.getData('text/plain'); };
+  var rowsOf = function (t) { return Array.from(t.querySelectorAll('[data-row]')); };
+  // (The rows a person sees: those within what scrolls, below its headings.)
+  var seen = function (t, scroller) {
+    var b = scroller.getBoundingClientRect(); var th = t.querySelector('th'); var top = th ? th.getBoundingClientRect().bottom : b.top;
+    return rowsOf(t).filter(function (r) { var x = r.getBoundingClientRect(); return x.top >= Math.max(top, b.top) - 1 && x.bottom <= b.bottom + 1; }).map(function (r) { return Number(r.dataset.row); });
+  };
+  var done = function (r) { document.body.replaceChildren(); document.documentElement.setAttribute('data-result', JSON.stringify(r)); };
+  window.addEventListener('unhandledrejection', function (e) { done({ error: String(e.reason && e.reason.stack || e.reason) }); });
+"""
+
+
+def long_result(html_page, shot=None):
+    """What a check of a long list found (its `done`)."""
+    dom = render(None, shot=shot, html_page=html_page, budget=60000)
+    m = re.search(r'<html[^>]* data-result="([^"]*)"', dom)
+    assert m, "the check of a long list didn't finish"
+    r = json.loads(html.unescape(m.group(1)))
+    assert "error" not in r, r["error"]
+    return r
+
+
+def long_table_checks(shot):
+    """A table of a million rows (made in the page): only those in view are
+    drawn, and every one is reached (by scrolling and the keyboard),
+    filtered, found, sorted, selected, and copied."""
+    n = 1_000_000
+    script = LONG + """
+  (async function () {
+    var r = {}, n = %d, rows = new Array(n);
+    for (var i = 0; i < n; i++) rows[i] = { name: 'function_' + ((i * 7919) %% n), size: n - i, file: 'C:/src/file' + (i %% 97) + '.cpp' };
+    rows[n - 1].late = 'only in the last';
+    window.dispatchEvent(new MessageEvent('message', { data: { kind: 'table', title: 'Long', file: 'a.exe', debug: true, command: 'hexcavator', json: { rows: rows } } }));
+    var table = document.querySelector('table.rows'), body = document.getElementById('body');
+    var count = function () { return document.querySelector('.tablebar .muted').textContent; };
+    await until(function () { return count() === n.toLocaleString() + ' rows'; });
+    r.columns = Array.from(table.querySelectorAll('th')).map(function (t) { return t.firstChild.data; });
+    r.drawn = rowsOf(table).length; r.rowcount = table.getAttribute('aria-rowcount');
+    r.height = body.scrollHeight; r.widths = Array.from(table.querySelectorAll('th')).map(function (t) { return t.offsetWidth; });
+    // Every part of it: the rows seen follow the scroll bar, without gaps.
+    r.places = [];
+    for (var p = 0; p <= 20; p++) {
+      body.scrollTop = (body.scrollHeight - body.clientHeight) * p / 20; await frame(body);
+      var s = seen(table, body);
+      r.places.push([s[0], s[s.length - 1], s.length]);
+    }
+    // The wheel, from there: row by row, not by the scale.
+    body.scrollTop = body.scrollHeight / 2; await frame(body);
+    var before = seen(table, body)[0];
+    body.dispatchEvent(new WheelEvent('wheel', { deltaY: 44, bubbles: true, cancelable: true })); await wait();
+    r.wheel = seen(table, body)[0] - before;
+    // The keyboard.
+    table.focus(); table.list.move(0);
+    var at = function () { var c = table.querySelector('.cursor'); return c && document.activeElement === table && table.getAttribute('aria-activedescendant') === c.id && seen(table, body).indexOf(Number(c.dataset.row)) >= 0 ? Number(c.getAttribute('aria-rowindex')) - 2 : null; };
+    r.keys = [];
+    var keys = ['Home', 'ArrowDown', 'ArrowDown', 'ArrowUp', 'End', 'ArrowDown', 'ArrowUp', 'PageUp', 'Home', 'PageDown', 'PageDown', 'PageUp'];
+    for (var k of keys) { key(k); await wait(); r.keys.push(at()); }
+    // Far down, row by row: each step one row, always in view.
+    table.list.move(777777); await wait(); r.steps = [];
+    for (var j = 0; j < 60; j++) { key('ArrowDown'); r.steps.push(at()); }
+    // A selection larger than what is drawn, copied whole.
+    table.list.move(100); await wait(); table.list.move(50099, true); await wait();
+    var lines = copy().split('\\n'); r.copied = [lines.length, lines[0], lines[lines.length - 1], new Set(lines).size];
+    key('a', { ctrlKey: true }); r.all = copy().split('\\n').length;
+    // The filter, to the last row; then a letter more, and none.
+    type('filter', 'only in the last'); await until(function () { return /^1 of/.test(count()); });
+    r.filtered = [count(), table.querySelector('tbody [data-row]').textContent];
+    type('filter', 'nothing has this'); await until(function () { return /^0 of/.test(count()); });
+    r.none = [count(), !document.querySelector('p.note').hidden];
+    type('filter', ''); await until(function () { return count() === n.toLocaleString() + ' rows'; });
+    // Sorted by name: item 2 before item 10.
+    table.querySelectorAll('th')[0].click(); await until(function () { return count() === n.toLocaleString() + ' rows'; });
+    body.scrollTop = 0; await frame(body);
+    r.byname = rowsOf(table).slice(0, 3).map(function (t) { return t.cells[0].textContent; });
+    // Find (Ctrl+F): every row, drawn or not; the next, and the one before.
+    key('f', { ctrlKey: true });
+    var find = document.querySelector('.findbar input'); r.findfocus = document.activeElement === find;
+    find.value = 'FILE96.cpp'; find.dispatchEvent(new Event('input'));
+    var told = function () { return document.querySelector('.findbar .count').textContent; };
+    await until(function () { return /^1 of [0-9,]+$/.test(told()); }); r.found = [told()];
+    var cursor = function () { var c = table.querySelector('.cursor'); return c && seen(table, body).indexOf(Number(c.dataset.row)) >= 0 ? c.cells[2].textContent : null; };
+    r.foundrow = [cursor()];
+    key('Enter'); await wait(); r.found.push(told()); r.foundrow.push(cursor());
+    key('Enter', { shiftKey: true }); key('Enter', { shiftKey: true }); await wait(); r.found.push(told()); r.foundrow.push(cursor());
+    key('Escape'); r.closed = !document.querySelector('.findbar') && document.activeElement === table;
+    done(r);
+  })();""" % n
+    r = long_result(table_page({"kind": "none"}, script))
+    assert r["columns"] == ["Name", "Size", "File", "Late"], f"a column only the last row has: {r['columns']}"
+    assert r["drawn"] < 200 and r["rowcount"] == str(n + 1), r
+    assert r["widths"][0] > 100 and all(w > 40 for w in r["widths"]) and sum(r["widths"]) > 1100, f"the columns' widths: {r['widths']}"
+    assert r["height"] < 16_000_000, f"taller than browsers allow: {r['height']}"
+    seen = r["places"]
+    assert seen[0][0] == 0 and seen[-1][1] == n - 1, f"both ends: {seen}"
+    for k, (first, last, count) in enumerate(seen):
+        assert last - first + 1 == count > 20, f"a gap: {seen[k]}"
+        assert abs(first - n * k / 20) < n / 1000, f"place {k}: {seen[k]}"
+    assert r["wheel"] == 2, f"two rows of the wheel moved {r['wheel']}"
+    keys = r["keys"]
+    assert None not in keys, f"the cursor's row in view, with the focus on its table: {keys}"
+    assert keys[:7] == [0, 1, 2, 1, n - 1, n - 1, n - 2], keys
+    page = keys[9]
+    assert keys[7] == n - 2 - page and page > 15 and keys[8:] == [0, page, 2 * page, page], keys
+    assert r["steps"] == list(range(777778, 777838)), r["steps"]
+    assert r["copied"][0] == 50_000 and r["copied"][3] == 50_000, r["copied"]
+    assert r["copied"][1].split("\t")[1] == str(n - 100) and r["copied"][2].split("\t")[1] == str(n - 50_099), r["copied"]
+    assert r["all"] == n, f"all copied: {r['all']}"
+    assert r["filtered"][0] == "1 of 1,000,000 rows" and "only in the last" in r["filtered"][1], r["filtered"]
+    assert r["none"] == ["0 of 1,000,000 rows", True], r["none"]
+    assert r["byname"] == ["function_0", "function_1", "function_2"], r["byname"]
+    hits = f"{len(range(96, n, 97)):,}"
+    assert r["findfocus"] and r["closed"], r
+    assert r["found"] == [f"1 of {hits}", f"2 of {hits}", f"{hits} of {hits}"], r["found"]
+    assert r["foundrow"] == ["file96.cpp"] * 3, r["foundrow"]
 
 
 def relocations_checks(exe, shot):

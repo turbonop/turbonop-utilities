@@ -1,5 +1,6 @@
 // A tool's output as tables (hexcavator ... -json): its numbers as a summary,
-// each list as a sortable table with a filter, names that open their
+// each list as a sortable table with a filter (of every row, however many:
+// only those in view are drawn), names that open their
 // symbols, and source paths that open their files. A query's view has
 // its query to edit and run again.
 "use strict";
@@ -120,19 +121,40 @@
     });
   }
 
-  function matches(row, columns, filter) {
-    if (!filter) {
-      return true;
+  /** What a cell sorts by: a number, an address's value, or its text. */
+  function sortOf(v) {
+    if (typeof v === "number") {
+      return v;
     }
-    const f = filter.toLowerCase();
-    return columns.some((c) => cellText(row[c.key]).toLowerCase().includes(f));
+    const text = cellText(v);
+    return /^0x[0-9a-f]+$/i.test(text) ? parseInt(text, 16) : text;
   }
 
-  function csv(table) {
+  /**
+   * Whether a row of `table` has `filter` in it. (Each row's text is kept,
+   * so that each letter typed doesn't make it again.)
+   */
+  function matcher(table, filter) {
+    const f = filter.toLowerCase();
+    if (!f) {
+      return null;
+    }
+    table.texts = table.texts || new Map();
+    return (row) => {
+      let text = table.texts.get(row);
+      if (text === undefined) {
+        text = table.columns.map((c) => cellText(row[c.key])).join("\n").toLowerCase();
+        table.texts.set(row, text);
+      }
+      return text.includes(f);
+    };
+  }
+
+  function csv(columns, rows) {
     const q = (s) => (/[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s);
-    const lines = [table.columns.map((c) => q(c.label)).join(",")];
-    for (const r of table.rows) {
-      lines.push(table.columns.map((c) => q(cellText(r[c.key]))).join(","));
+    const lines = [columns.map((c) => q(c.label)).join(",")];
+    for (const r of rows) {
+      lines.push(columns.map((c) => q(cellText(r[c.key]))).join(","));
     }
     return lines.join("\n") + "\n";
   }
@@ -182,7 +204,9 @@
           value: state.filter,
           oninput: (e) => {
             state.filter = e.target.value;
-            renderBody();
+            for (const f of filters) {
+              f();
+            }
           },
         }),
         el("code", { class: "cmd muted", title: m.command }, m.command),
@@ -191,10 +215,14 @@
     renderBody();
   }
 
+  /** What filters each table shown, by the filter as it is. */
+  let filters = [];
+
   function renderBody() {
     const m = state.message;
     const body = $("body");
     body.replaceChildren();
+    filters = [];
     if (m.error) {
       body.append(el("pre", { class: "note error" }, m.error));
       return;
@@ -212,18 +240,33 @@
       );
     }
     for (const t of tables) {
-      const rows = t.rows.filter((r) => matches(r, t.columns, state.filter));
+      const total = t.rows.length.toLocaleString();
+      const count = el("span", { class: "muted", role: "status" });
+      const none = el("p", { class: "note" }, t.rows.length ? "No rows match the filter." : "None.");
+      const changed = (n) => {
+        count.textContent = n === null ? `… of ${total} rows` : n === t.rows.length ? `${total} rows` : `${n.toLocaleString()} of ${total} rows`;
+        none.hidden = n !== 0;
+      };
       const first = t.columns.findIndex((c) => c.size);
-      const table = rows.length
-        ? sortableTable(
-            t.columns.map((c) => ({ label: c.label, numeric: c.numeric })),
-            rows.map((r) => Object.assign(t.columns.map((c) => cell(r, c, t)), { raw: r })),
-            {
-              sort: first >= 0 ? { col: first, desc: true } : undefined,
-              onrow: (tr, cells) => tr.setAttribute("data-vscode-context", rowContext(cells.raw, t)),
-            }
-          )
-        : el("p", { class: "note" }, t.rows.length ? "No rows match the filter." : "None.");
+      let table = null;
+      if (t.rows.length) {
+        table = sortableTable(
+          t.columns.map((c) => ({ label: c.label, numeric: c.numeric })),
+          t.rows,
+          {
+            cell: (r, c) => cell(r, t.columns[c], t),
+            key: (r, c) => sortOf(r[t.columns[c].key]),
+            text: (r, c) => cellText(r[t.columns[c].key]),
+            sort: first >= 0 ? { col: first, desc: true } : undefined,
+            filter: matcher(t, state.filter),
+            changed,
+            onrow: (tr, row) => tr.setAttribute("data-vscode-context", rowContext(row, t)),
+          }
+        );
+        filters.push(() => table.filter(matcher(t, state.filter)));
+      } else {
+        changed(0);
+      }
       body.append(
         el(
           "section",
@@ -232,11 +275,12 @@
             "div",
             { class: "tablebar" },
             el("h2", {}, t.title || "Rows"),
-            el("span", { class: "muted" }, rows.length === t.rows.length ? `${t.rows.length} rows` : `${rows.length} of ${t.rows.length} rows`),
+            count,
             el("span", { class: "spacer" }),
-            vscode && t.rows.length ? el("a", { href: "#", onclick: (e) => { e.preventDefault(); post({ command: "copy", text: csv({ columns: t.columns, rows }), what: "the table as CSV" }); } }, "Copy as CSV") : null
+            vscode && table ? el("a", { href: "#", onclick: (e) => { e.preventDefault(); post({ command: "copy", text: csv(t.columns, table.shown()), what: "the table as CSV" }); } }, "Copy as CSV") : null
           ),
-          table
+          table,
+          none
         )
       );
     }

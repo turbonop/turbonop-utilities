@@ -267,7 +267,10 @@ fn summary_and_errors() {
     assert!(lines[9].starts_with("  (16 more"), "{out}");
 
     let (good, _, stderr) = hexcavator(&["-why", "nope"], &image);
-    assert!(!good && stderr.contains("nothing named 'nope'"), "{stderr}");
+    assert!(
+        !good && stderr.contains("no function or data named 'nope'"),
+        "{stderr}"
+    );
     let (good, _, stderr) = hexcavator(&["-bogus"], &image);
     assert!(
         !good && stderr.contains("unknown option 'bogus'"),

@@ -4,7 +4,7 @@
 //! - [`image`]: PE images and COFF objects as `dumpbin` shows them, and
 //!   ELF, Mach-O, and WebAssembly files as `llvm-readobj` does.
 //! - [`dwarf`]: DWARF, as `llvm-dwarfdump` shows it.
-//! - [`pdb`]: PDBs.
+//! - [`pdb`], for PDBs.
 //! - [`ltcg`]: Visual C++ link-time code generation (`/GL`) objects.
 //!
 //! Each writes to any [`std::io::Write`] as it goes, and leaves what is to

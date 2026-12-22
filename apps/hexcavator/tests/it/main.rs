@@ -13,6 +13,7 @@ mod debugmap;
 mod deps;
 mod diff;
 mod dwarf;
+mod four_formats;
 mod info;
 mod init;
 mod layers;

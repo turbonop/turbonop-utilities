@@ -594,6 +594,11 @@ fn elf_checks(
             State::On,
             "full: PT_GNU_RELRO, and bound now (-z now)",
         ),
+        (true, false) if has(DynamicTag::JMPREL).is_none() => c(
+            "RELRO",
+            State::On,
+            "full: PT_GNU_RELRO, and there is nothing to bind lazily (no PLT relocations)",
+        ),
         (true, false) => c(
             "RELRO",
             State::Partial,
@@ -694,10 +699,18 @@ fn elf_checks(
         "realpath",
         "stpcpy",
     ];
+    // (Imported: a definition of its own, a static program's C library's,
+    // says nothing of who calls it.)
+    let imported: Vec<&[u8]> = elf
+        .symbols()
+        .iter()
+        .filter(|s| s.shndx == turbonop_elf::section_index::UNDEF)
+        .map(|s| s.name)
+        .collect();
     let plain: Vec<&str> = FORTIFIABLE
         .iter()
         .copied()
-        .filter(|f| named(f.as_bytes()))
+        .filter(|f| imported.contains(&f.as_bytes()))
         .collect();
     out.push(match (fortified.is_empty(), plain.is_empty()) {
         (false, _) => c(

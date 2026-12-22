@@ -150,9 +150,13 @@
       return;
     }
     state.flash = b;
-    const target = document.querySelector(`[data-block="${b}"]`);
+    let target = document.querySelector(`[data-block="${b}"]`);
     if (target) {
       target.scrollIntoView({ block: state.mode === "graph" ? "center" : "start", inline: "center", behavior: "smooth" });
+    } else {
+      target = drawBlock(b);
+    }
+    if (target) {
       target.classList.remove("flash");
       void target.offsetWidth;
       target.classList.add("flash");
@@ -160,6 +164,58 @@
   }
 
   // ---------------------------------------------------------------- views
+
+  // The listing's rows ({ make, text, block }: the block it starts, if any),
+  // and what draws them: a short listing whole, its text to select as any
+  // is; past LONG lines, only the lines in view.
+  const LONG = 2000;
+  let shown = null;
+
+  /** Puts `rows` on the page, in an element of class `cls`. */
+  function putLines(body, cls, rows, long) {
+    const box = el("div", { class: "code " + cls });
+    const draw = (r) => {
+      const e = r.make();
+      if (r.block !== undefined) {
+        e.setAttribute("data-block", String(r.block));
+      }
+      return e;
+    };
+    if (long) {
+      // (As wide as its longest line, whichever are drawn.)
+      box.style.minWidth = `${rows.reduce((n, r) => Math.max(n, Math.min(r.text.length, 500)), 0) + 16}ch`;
+    }
+    shown = {
+      rows,
+      list: new RowList(box, box, {
+        count: () => rows.length,
+        row: (i) => draw(rows[i]),
+        text: (i) => rows[i].text,
+        height: 19,
+        whole: !long,
+        prose: !long,
+        scroller: body,
+        header: false,
+      }),
+    };
+    body.append(box);
+    shown.list.paint();
+  }
+
+  /** Scrolls to where block `k` starts, in a listing with only some lines drawn. */
+  function drawBlock(k) {
+    const i = shown ? shown.rows.findIndex((r) => r.block === k) : -1;
+    if (i < 0) {
+      return null;
+    }
+    shown.list.reveal(i, "center");
+    return document.querySelector(`[data-block="${k}"]`);
+  }
+
+  /** A line's row, `opts` as lineRow's. */
+  const lineText = (line, label) => `${hex(line.address)}  ${state.bytes ? line.bytes + "  " : ""}${label ? label + ": " : ""}${line.text}${varText(line)}`;
+  const lineOf = (line, opts) => ({ make: () => lineRow(line, opts), text: lineText(line, opts && opts.label) });
+  const isLong = () => listing().lines.length > LONG;
 
   /** The block each line is in, and each block's label (or the entry's name). */
   function blockOfLines() {
@@ -189,12 +245,21 @@
   // ------------------------------------------------------------ variables
 
   /** The variables' notes for a line (as windbg shows them), or null. */
-  function varNote(line) {
+  function varNotes(line) {
     const vars = listing().variables;
     if (!state.vars || !Array.isArray(vars) || !vars.length) {
-      return null;
+      return [];
     }
-    const notes = annotate(line.text, BigInt(line.address), vars);
+    return annotate(line.text, BigInt(line.address), vars);
+  }
+
+  const varText = (line) => {
+    const notes = varNotes(line);
+    return notes.length ? "  ; " + notes.join(", ") : "";
+  };
+
+  function varNote(line) {
+    const notes = varNotes(line);
     return notes.length ? el("span", { class: "vars", title: notes.join("\n") }, "; " + notes.join(", ")) : null;
   }
 
@@ -232,28 +297,21 @@
     );
   }
 
+  /** What of the function isn't instructions, as a row (none: no rows). */
   function rest() {
     const r = listing().rest;
-    return r ? el("div", { class: "ln rest" }, el("span", { class: "addr" }, hex(r.address)), el("span", { class: "ins muted" }, "(not instructions) " + r.bytes.replace(/(..)(?!$)/g, "$1 "))) : null;
+    if (!r) {
+      return [];
+    }
+    const text = "(not instructions) " + r.bytes.replace(/(..)(?!$)/g, "$1 ");
+    return [{ make: () => el("div", { class: "ln rest" }, el("span", { class: "addr" }, hex(r.address)), el("span", { class: "ins muted" }, text)), text: `${hex(r.address)}  ${text}` }];
   }
 
   function renderRaw(body) {
     const of = blockOfLines();
     const blocks = listing().blocks;
-    body.append(
-      el(
-        "div",
-        { class: "code raw" },
-        listing().lines.map((line, i) => {
-          const row = lineRow(line, { label: line.label || "" });
-          if (blocks[of[i]].first === i) {
-            row.setAttribute("data-block", String(of[i]));
-          }
-          return row;
-        }),
-        rest()
-      )
-    );
+    const rows = listing().lines.map((line, i) => Object.assign(lineOf(line, { label: line.label || "" }), blocks[of[i]].first === i ? { block: of[i] } : {}));
+    putLines(body, "raw", [...rows, ...rest()], isLong());
   }
 
   function edgeText(b) {
@@ -282,32 +340,37 @@
     const target = document.querySelector(`[data-block="${k}"]`);
     if (target) {
       target.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
+    } else {
+      drawBlock(k);
     }
   }
 
   function renderBlocks(body) {
     const l = listing();
-    const code = el("div", { class: "code blocks" });
-    l.blocks.forEach((b, k) => {
-      const lines = l.lines.slice(b.first, b.first + b.count);
-      const preds = l.blocks.map((p, j) => (p.successors.some((s) => s.block === k) ? j : -1)).filter((j) => j >= 0);
-      code.append(
-        el(
-          "section",
-          { class: "block", "data-block": String(k) },
-          el(
-            "div",
-            { class: "bhead" },
-            el("span", { class: "bname" }, b.label ? b.label + ":" : k === 0 ? l.name + ":" : ""),
-            preds.length ? el("span", { class: "from muted" }, "from ", preds.map((j, i) => [i ? ", " : "", el("a", { class: "lbl", href: "#", onclick: (e) => { e.preventDefault(); goToBlock(j); } }, blockName(j))])) : null
-          ),
-          lines.map((line) => lineRow(line)),
-          el("div", { class: "bfoot" }, "↳ ", successorLinks(b))
-        )
+    const from = l.blocks.map(() => []);
+    l.blocks.forEach((b, j) => new Set(b.successors.map((s) => s.block)).forEach((k) => from[k] && from[k].push(j)));
+    const title = (b, k) => (b.label ? b.label + ":" : k === 0 ? l.name + ":" : "");
+    const head = (b, k) =>
+      el(
+        "div",
+        { class: "bhead" },
+        el("span", { class: "bname" }, title(b, k)),
+        from[k].length ? el("span", { class: "from muted" }, "from ", from[k].map((j, i) => [i ? ", " : "", el("a", { class: "lbl", href: "#", onclick: (e) => { e.preventDefault(); goToBlock(j); } }, blockName(j))])) : null
       );
-    });
-    code.append(rest());
-    body.append(code);
+    const foot = (b) => el("div", { class: "bfoot" }, "↳ ", successorLinks(b));
+    const headText = (b, k) => `${title(b, k)}${from[k].length ? "  from " + from[k].map(blockName).join(", ") : ""}`;
+    const footText = (b) => "↳ " + (edgeText(b).map(([what, name]) => `${what} ${name}`).join(" · ") || "(leaves the function)");
+    const linesOf = (b) => l.lines.slice(b.first, b.first + b.count);
+    // (Long: each block's lines are rows, one after another; short: each
+    // block a panel of its own.)
+    const rows = isLong()
+      ? l.blocks.flatMap((b, k) => [{ make: () => head(b, k), text: headText(b, k), block: k }, ...linesOf(b).map((line) => lineOf(line)), { make: () => foot(b), text: footText(b) }])
+      : l.blocks.map((b, k) => ({
+          make: () => el("section", { class: "block" }, head(b, k), linesOf(b).map((line) => lineRow(line)), foot(b)),
+          text: [headText(b, k), ...linesOf(b).map((line) => lineText(line)), footText(b)].join("\n"),
+          block: k,
+        }));
+    putLines(body, "blocks", [...rows, ...rest()], isLong());
   }
 
   function renderSource(body) {
@@ -315,9 +378,9 @@
     const files = l.files || [];
     const sources = state.message.sources || [];
     const of = blockOfLines();
-    const code = el("div", { class: "code source" });
+    const rows = [];
     if (!files.length) {
-      code.append(el("p", { class: "note" }, "No line information for this function in its debug information."));
+      body.append(el("p", { class: "note" }, "No line information for this function in its debug information."));
     }
     let last = null;
     l.lines.forEach((line, i) => {
@@ -328,7 +391,9 @@
         if (src) {
           const [fi, n] = src;
           const text = sources[fi] && sources[fi].lines ? sources[fi].lines[n - 1] : null;
-          code.append(
+          const missing = text === null || text === undefined;
+          const at = `${short(files[fi])}:${n}`;
+          const make = () =>
             el(
               "div",
               { class: "src" },
@@ -343,23 +408,18 @@
                     post({ command: "openSource", file: files[fi], line: n });
                   },
                 },
-                `${short(files[fi])}:${n}`
+                at
               ),
-              el("span", { class: "stext" + (text === null || text === undefined ? " muted" : "") }, text === null || text === undefined ? "(source not found on this machine)" : text.replace(/\t/g, "    ") || " ")
-            )
-          );
+              el("span", { class: "stext" + (missing ? " muted" : "") }, missing ? "(source not found on this machine)" : text.replace(/\t/g, "    ") || " ")
+            );
+          rows.push({ make, text: `${at}  ${missing ? "" : text}` });
         } else if (files.length) {
-          code.append(el("div", { class: "src" }, el("span", { class: "where muted" }, "(no line)")));
+          rows.push({ make: () => el("div", { class: "src" }, el("span", { class: "where muted" }, "(no line)")), text: "(no line)" });
         }
       }
-      const row = lineRow(line, { label: line.label || "" });
-      if (l.blocks[of[i]].first === i) {
-        row.setAttribute("data-block", String(of[i]));
-      }
-      code.append(row);
+      rows.push(Object.assign(lineOf(line, { label: line.label || "" }), l.blocks[of[i]].first === i ? { block: of[i] } : {}));
     });
-    code.append(rest());
-    body.append(code);
+    putLines(body, "source", [...rows, ...rest()], isLong());
   }
 
   // ---------------------------------------------------------------- graph
@@ -402,6 +462,7 @@
       lines.append(svg("path", { d: edgePath(e), class: "edge " + e.kind + (e.back ? " back" : ""), "marker-end": `url(#arrow-${e.kind})`, "data-from": e.from, "data-to": e.to }));
     }
     canvas.append(lines);
+    const nodes = new Map();
     g.nodes.forEach((n, k) => {
       const b = l.blocks[k];
       const node = el(
@@ -413,13 +474,30 @@
           onmouseleave: () => highlight(k, false),
         },
         el("div", { class: "ghead" }, el("span", { class: "bname" }, k === 0 && !b.label ? l.name : blockName(k)), el("span", { class: "muted" }, hex(l.lines[b.first].address))),
-        l.lines.slice(b.first, b.first + b.count).map((line) =>
-          el("div", { class: "gline" }, state.bytes ? el("span", { class: "bytes" }, line.bytes) : null, el("span", { class: "ins" }, instruction(line)), varNote(line))
+        l.lines.slice(b.first, b.first + b.count).map((line, i) =>
+          el("div", { class: "gline", "data-line": String(b.first + i) }, state.bytes ? el("span", { class: "bytes" }, line.bytes) : null, el("span", { class: "ins" }, instruction(line)), varNote(line))
         )
       );
       Object.assign(node.style, { left: n.x + "px", top: n.y + "px", width: n.w + "px", minHeight: n.h + "px" });
       canvas.append(node);
+      nodes.set(k, node);
     });
+    findOnly(
+      canvas,
+      {
+        count: () => l.lines.length,
+        text: (i) => lineText(l.lines[i], l.lines[i].label),
+        go: (i) => {
+          for (const e of canvas.querySelectorAll(".gline.hit")) {
+            e.classList.remove("hit");
+          }
+          const line = canvas.querySelector(`.gline[data-line="${i}"]`);
+          line.classList.add("hit");
+          line.scrollIntoView({ block: "center", inline: "center" });
+        },
+      },
+      nodes
+    );
     const wrap = el("div", { class: "gwrap" }, canvas);
     applyZoom(canvas);
     body.append(wrap);
@@ -615,9 +693,11 @@
     renderToolbar();
     const body = $("body");
     body.replaceChildren();
+    shown = null;
     body.className = "mode-" + state.mode;
     if (!hasCode()) {
-      body.append(el("pre", { class: "code text" }, l.text || ""));
+      const lines = (l.text || "").split("\n");
+      putLines(body, "text", lines.map((text) => ({ make: () => el("div", {}, text || " "), text })), lines.length > LONG);
       return;
     }
     if (state.mode !== "graph") {

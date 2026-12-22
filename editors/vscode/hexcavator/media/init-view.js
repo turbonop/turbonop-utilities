@@ -21,7 +21,9 @@
     callees: new Map(),
     asked: new Set(),
     open: new Set(),
-    selected: null,
+    // The rows the tree shows, and the list that draws them.
+    rows: [],
+    list: null,
   };
 
   function el(tag, attrs, ...children) {
@@ -108,78 +110,81 @@
       el("span", { class: "spacer" }),
       el("a", { href: "#", onclick: (e) => { e.preventDefault(); state.open.clear(); renderTree(); } }, "Collapse all")
     );
+    state.list = null;
     renderTree();
   }
 
+  /** Draws the tree's rows as they now are: in the table there is, if there is one. */
   function renderTree() {
-    const tbody = el("tbody");
-    for (const r of rows()) {
-      if (r.phase) {
-        tbody.append(
-          el(
-            "tr",
-            { class: "phase" },
-            el("td", { colspan: 2 }, el("span", { class: "phasename" }, r.phase.name), r.phase.detail ? el("span", { class: "muted" }, `  ${r.phase.detail}`) : null)
-          )
-        );
-        continue;
-      }
-      if (r.loading) {
-        tbody.append(el("tr", {}, el("td", { class: "tname muted" }, el("span", { class: "indent" }, indent(r.depth)), "…"), el("td")));
-        continue;
-      }
-      const f = r.f;
-      const twisty = r.expandable
-        ? el("span", { class: "twisty", role: "button", "aria-label": r.open ? "Collapse" : "Expand", onclick: (e) => { e.stopPropagation(); toggle(r); } }, r.open ? "▾" : "▸")
-        : el("span", { class: "twisty leaf" });
-      const place = f.file ? `${base(f.file)}${f.line ? ":" + f.line : ""}` : "";
-      const tr = el(
+    state.rows = rows();
+    if (state.list) {
+      state.list.refresh();
+      return;
+    }
+    const table = el("table", { class: "rows tree init", role: "treegrid" }, el("thead", {}, el("tr", {}, el("th", {}, "Function"), el("th", {}, "Source"))), el("tbody"));
+    const wrap = el("div", { class: "treewrap" }, table);
+    $("main").replaceChildren(wrap);
+    state.list = new RowList(table, table.tBodies[0], {
+      count: () => state.rows.length,
+      row: (i) => drawRow(state.rows[i]),
+      text: (i) => {
+        const { phase, f } = state.rows[i];
+        return phase ? [phase.name, phase.detail || ""].join("\t") : f ? [f.name, f.file ? `${f.file}${f.line ? ":" + f.line : ""}` : f.address].join("\t") : "";
+      },
+      keep: (i) => state.rows[i].key,
+      scroller: wrap,
+      key: treeKeys({
+        open: (i) => (state.rows[i].expandable ? state.rows[i].open : undefined),
+        depth: (i) => state.rows[i].depth || 0,
+        toggle: (i) => toggle(state.rows[i]),
+      }),
+    });
+  }
+
+  function drawRow(r) {
+    if (r.phase) {
+      const { name, detail } = r.phase;
+      return el(
         "tr",
-        {
-          class: r.key === state.selected ? "selected" : "",
-          "data-key": r.key,
-          "data-vscode-context": f.node != null ? JSON.stringify({ webviewSection: "symbol", file: state.file, name: f.name, symbolKind: "code", canQuery: true, preventDefaultContextMenuItems: true }) : undefined,
-          onclick: () => {
-            state.selected = r.key;
-            for (const x of tbody.querySelectorAll("tr.selected")) {
-              x.classList.remove("selected");
-            }
-            tr.classList.add("selected");
-          },
-          ondblclick: () => {
-            if (f.file) {
-              post({ command: "openSource", file: f.file, line: f.line || 1 });
-            } else if (r.expandable) {
-              toggle(r);
-            }
-          },
-        },
-        el(
-          "td",
-          { class: "tname" },
-          el("span", { class: "indent" }, indent(r.depth)),
-          twisty,
-          r.number ? el("span", { class: "muted" }, `${r.number}  `) : null,
-          r.depth > 1 ? el("span", { class: "muted" }, f.jump ? "jumps to " : "calls ") : null,
-          el("span", { class: "label" }, f.name),
-          r.recursive ? el("span", { class: "muted" }, "  (recursion)") : null
-        ),
-        el("td", { class: "where mono muted", title: f.file ? `${f.file}${f.line ? ":" + f.line : ""}  ·  ${f.address}` : f.address }, place || f.address)
+        { class: "phase" },
+        el("td", { colspan: 2, title: detail ? `${name}: ${detail}` : name }, el("span", { class: "phasename" }, name), detail ? el("span", { class: "muted" }, `  ${detail}`) : null)
       );
-      tbody.append(tr);
     }
-    const table = el("table", { class: "rows tree init" }, el("thead", {}, el("tr", {}, el("th", {}, "Function"), el("th", {}, "Source"))), tbody);
-    // The same scrolling element throughout, its table replaced: a new one
-    // would lose a scroll under way (and start at the top).
-    const main = $("main");
-    let wrap = main.querySelector(".treewrap");
-    if (!wrap) {
-      wrap = el("div", { class: "treewrap" });
-      main.replaceChildren(wrap);
+    if (r.loading) {
+      return el("tr", {}, el("td", { class: "tname muted" }, el("span", { class: "indent" }, indent(r.depth)), "…"), el("td"));
     }
-    const top = wrap.scrollTop;
-    wrap.replaceChildren(table);
-    wrap.scrollTop = top;
+    const f = r.f;
+    const twisty = r.expandable
+      ? el("span", { class: "twisty", role: "button", "aria-label": r.open ? "Collapse" : "Expand", onclick: (e) => { e.stopPropagation(); toggle(r); } }, r.open ? "▾" : "▸")
+      : el("span", { class: "twisty leaf" });
+    const place = f.file ? `${base(f.file)}${f.line ? ":" + f.line : ""}` : "";
+    return el(
+      "tr",
+      {
+        "aria-level": String(r.depth),
+        "aria-expanded": r.expandable ? String(r.open) : undefined,
+        "data-key": r.key,
+        "data-vscode-context": f.node != null ? JSON.stringify({ webviewSection: "symbol", file: state.file, name: f.name, symbolKind: "code", canQuery: true, preventDefaultContextMenuItems: true }) : undefined,
+        ondblclick: () => {
+          if (f.file) {
+            post({ command: "openSource", file: f.file, line: f.line || 1 });
+          } else if (r.expandable) {
+            toggle(r);
+          }
+        },
+      },
+      el(
+        "td",
+        { class: "tname", title: f.name },
+        el("span", { class: "indent" }, indent(r.depth)),
+        twisty,
+        r.number ? el("span", { class: "muted" }, `${r.number}  `) : null,
+        r.depth > 1 ? el("span", { class: "muted" }, f.jump ? "jumps to " : "calls ") : null,
+        el("span", { class: "label" }, f.name),
+        r.recursive ? el("span", { class: "muted" }, "  (recursion)") : null
+      ),
+      el("td", { class: "where mono muted", title: f.file ? `${f.file}${f.line ? ":" + f.line : ""}  ·  ${f.address}` : f.address }, place || f.address)
+    );
   }
 
   /** The tree drawn again once, shortly, for however many changes come
@@ -223,7 +228,6 @@
       state.callees.clear();
       state.asked.clear();
       state.open.clear();
-      state.selected = null;
       const listed = state.data.phases.flatMap((p) => p.entries).concat(state.data.main ? [state.data.main] : []);
       for (const f of listed) {
         if (f.node != null && Array.isArray(f.calls)) {

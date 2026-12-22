@@ -1,0 +1,314 @@
+//! Finding a function or datum by the name someone types: the same way in
+//! every command.
+//!
+//! A name is looked for as it is, then as people shorten names: without
+//! its parameters (`f` for `f(int)`), without its scope (`total` for
+//! `shop::total(Order const&)`), and without its template arguments
+//! (`largest` for `shop::largest<int>(int const*, int)`). The first of
+//! these that anything answers to decides; if several do, none is
+//! guessed: the [`NotFound`] lists them.
+
+use std::fmt;
+
+/// How closely a name answers to the one asked for (least: exactly).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    Exact,
+    WithoutParameters,
+    WithoutScope,
+    WithoutArguments,
+}
+
+/// The most names an ambiguous one's error lists.
+const LISTED: usize = 10;
+
+/// Finds the one item whose name answers to `name`, of those offered. Items
+/// are kept by address, so that a function listed twice (as in an ELF
+/// file's two symbol tables) is still one.
+pub struct Lookup<'n, T> {
+    name: &'n str,
+    rank: Rank,
+    found: Vec<(u64, String, T)>,
+    /// How many addresses answered (`found` holds the first few).
+    count: usize,
+}
+
+/// Why a name found nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotFound {
+    name: String,
+    /// The first of the names it could be, if it could be several.
+    pub candidates: Vec<String>,
+    /// How many it could be.
+    pub count: usize,
+}
+
+impl<'n, T> Lookup<'n, T> {
+    /// A search for `name`.
+    pub fn new(name: &'n str) -> Self {
+        Lookup {
+            name,
+            rank: Rank::WithoutArguments,
+            found: Vec::new(),
+            count: 0,
+        }
+    }
+
+    /// Offers the item at `address` named `shown`.
+    pub fn offer(&mut self, address: u64, shown: &str, item: impl FnOnce() -> T) {
+        let Some(rank) = rank(self.name, shown).filter(|&r| r <= self.rank) else {
+            return;
+        };
+        if rank < self.rank {
+            self.rank = rank;
+            self.found.clear();
+            self.count = 0;
+        }
+        if self.found.iter().any(|f| f.0 == address) {
+            return;
+        }
+        self.count += 1;
+        if self.found.len() < LISTED {
+            self.found.push((address, shown.to_string(), item()));
+        }
+    }
+
+    /// The one item that answers.
+    ///
+    /// # Errors
+    ///
+    /// If none does, or several do.
+    pub fn take(mut self) -> Result<T, NotFound> {
+        if self.count == 1
+            && let Some((_, _, item)) = self.found.pop()
+        {
+            return Ok(item);
+        }
+        Err(NotFound {
+            name: self.name.to_string(),
+            candidates: self.found.into_iter().map(|f| f.1).collect(),
+            count: self.count,
+        })
+    }
+}
+
+impl NotFound {
+    /// As text, `kind` being what was looked for (`function`).
+    pub fn describe(&self, kind: &str) -> String {
+        if self.candidates.is_empty() {
+            return format!("no {kind} named '{}'", self.name);
+        }
+        let mut out = format!(
+            "'{}' could be any of {}: give more of its name:",
+            self.name, self.count
+        );
+        for c in &self.candidates {
+            out.push_str("\n  ");
+            out.push_str(c);
+        }
+        if self.count > self.candidates.len() {
+            out.push_str(&format!(
+                "\n  and {} more",
+                self.count - self.candidates.len()
+            ));
+        }
+        out
+    }
+}
+
+impl fmt::Display for NotFound {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.describe("function or data"))
+    }
+}
+
+/// How `shown` answers to `name`, if it does.
+fn rank(name: &str, shown: &str) -> Option<Rank> {
+    if name.is_empty() {
+        return None;
+    }
+    if shown == name {
+        return Some(Rank::Exact);
+    }
+    // (Each place it is in, by the least rank any gives it.)
+    shown
+        .match_indices(name)
+        .filter_map(|(at, _)| {
+            let scoped = match at {
+                0 => false,
+                _ if shown[..at].ends_with("::") && is_scope(&shown[..at]) => true,
+                _ => return None,
+            };
+            let rest = &shown[at + name.len()..];
+            if rest.is_empty() || is_parameters(rest) {
+                return Some(if scoped {
+                    Rank::WithoutScope
+                } else {
+                    Rank::WithoutParameters
+                });
+            }
+            let after = after_arguments(rest)?;
+            (after.is_empty() || is_parameters(after)).then_some(Rank::WithoutArguments)
+        })
+        .min()
+}
+
+/// Whether `text` (what precedes a name, ending in `::`) is only the
+/// scopes it is in: not within template arguments or parameters.
+fn is_scope(text: &str) -> bool {
+    let mut depth = 0i32;
+    let mut previous = ' ';
+    for c in text.chars() {
+        match c {
+            '(' | '[' | '<' => depth += 1,
+            // (`->` closes nothing.)
+            '>' if previous == '-' => {}
+            ')' | ']' | '>' => depth -= 1,
+            _ => {}
+        }
+        previous = c;
+    }
+    depth == 0
+}
+
+/// What follows the template arguments `rest` starts with.
+fn after_arguments(rest: &str) -> Option<&str> {
+    if !rest.starts_with('<') {
+        return None;
+    }
+    let (mut depth, mut round) = (0usize, 0usize);
+    let mut previous = ' ';
+    for (i, c) in rest.char_indices() {
+        match c {
+            '(' => round += 1,
+            ')' => round = round.saturating_sub(1),
+            '<' if round == 0 => depth += 1,
+            '>' if round == 0 && previous != '-' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&rest[i + 1..]);
+                }
+            }
+            _ => {}
+        }
+        previous = c;
+    }
+    None
+}
+
+/// Whether `rest` (what follows a function's name) is just its parameters:
+/// a parenthesized list, then at most qualifiers (` const`, ` &&`), not
+/// more of a name (as `f(int)::{lambda()#1}::operator()` has).
+fn is_parameters(rest: &str) -> bool {
+    if !rest.starts_with('(') {
+        return false;
+    }
+    let mut depth = 0usize;
+    for (i, c) in rest.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    let after = &rest[i + 1..];
+                    return !after.contains("::") && !after.contains('(');
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn find(name: &str, offers: &[(u64, &str)]) -> Result<u64, Vec<String>> {
+        let mut a = Lookup::new(name);
+        for &(addr, shown) in offers {
+            a.offer(addr, shown, || addr);
+        }
+        a.take().map_err(|e| e.candidates)
+    }
+
+    #[test]
+    fn by_name_without_parameters() {
+        let lambda = (2, "f(int)::$_0::operator()(int) const");
+        assert_eq!(find("f", &[(1, "f(int)"), lambda]), Ok(1));
+        assert_eq!(find("f", &[(1, "f(int) const"), (5, "g(int)")]), Ok(1));
+        assert_eq!(find("f", &[(1, "f(void (*)(int), char)&&")]), Ok(1));
+        // The same function twice (two symbol tables) is one.
+        assert_eq!(find("f", &[(1, "f(int)"), (1, "f(int)")]), Ok(1));
+        // Overloads: either, so neither.
+        assert_eq!(
+            find("f", &[(1, "f(int)"), (3, "f(long)")]),
+            Err(vec!["f(int)".into(), "f(long)".into()])
+        );
+        assert_eq!(find("f(long)", &[(1, "f(int)"), (3, "f(long)")]), Ok(3));
+        // Not part of a longer name, nor nothing's.
+        for shown in ["fg(int)", "f2", "f::g(int)", "f(int", "f(int)(x)"] {
+            assert_eq!(find("f", &[(1, shown)]), Err(vec![]), "{shown}");
+        }
+        assert_eq!(find("", &[(1, "f(int)"), (2, "(int)")]), Err(vec![]));
+    }
+
+    #[test]
+    fn by_name_without_scope() {
+        let order = "shop::total(const shop::Order&)";
+        assert_eq!(find("total", &[(1, order), (2, "subtotal(int)")]), Ok(1));
+        assert_eq!(find("stock", &[(1, "shop::stock")]), Ok(1));
+        assert_eq!(find("Order", &[(1, order)]), Err(vec![]));
+        // With its parameters, and with some of its scope.
+        assert_eq!(find("total(int)", &[(1, "a::total(int)")]), Ok(1));
+        assert_eq!(find("b::f", &[(1, "a::b::f()"), (2, "a::c::f()")]), Ok(1));
+        // One without a scope first.
+        assert_eq!(find("run", &[(1, "a::run()"), (2, "run()")]), Ok(2));
+        assert_eq!(
+            find("run", &[(1, "a::run()"), (2, "b::run()")]),
+            Err(vec!["a::run()".into(), "b::run()".into()])
+        );
+        // Not a template argument's, or a parameter's.
+        assert_eq!(
+            find("T", &[(1, "f<a::T>(a::T)"), (2, "g(a::T)")]),
+            Err(vec![])
+        );
+        // In a template's scope.
+        assert_eq!(find("push", &[(1, "vec<a::T>::push(a::T)")]), Ok(1));
+    }
+
+    #[test]
+    fn by_name_without_template_arguments() {
+        let ints = "shop::largest<int>(const int*, int)";
+        assert_eq!(find("largest", &[(1, ints)]), Ok(1));
+        assert_eq!(find("shop::largest", &[(1, ints)]), Ok(1));
+        assert_eq!(
+            find("largest<int>", &[(1, ints), (2, "largest<char>()")]),
+            Ok(1)
+        );
+        assert_eq!(
+            find("f", &[(1, "f<(a->*b)(int)>()"), (2, "f<x<y>>::g()")]),
+            Ok(1)
+        );
+    }
+
+    #[test]
+    fn what_a_name_not_found_says() {
+        let mut a: Lookup<'_, ()> = Lookup::new("f");
+        assert_eq!(
+            Lookup::<()>::new("f").take().unwrap_err().describe("datum"),
+            "no datum named 'f'"
+        );
+        for i in 0..12 {
+            a.offer(i, &format!("a{i}::f()"), || ());
+        }
+        let e = a.take().unwrap_err();
+        assert_eq!(e.count, 12);
+        let text = e.describe("function");
+        assert!(
+            text.starts_with("'f' could be any of 12: give more of its name:\n  a0::f()\n"),
+            "{text}"
+        );
+        assert!(text.ends_with("\n  a9::f()\n  and 2 more"), "{text}");
+    }
+}

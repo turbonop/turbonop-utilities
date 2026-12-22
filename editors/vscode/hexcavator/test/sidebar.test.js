@@ -429,10 +429,21 @@ async function treeTests(exe) {
   // The source of a function, from the PDB.
   const where = await sidebar.sourceOf(roots[0].entry, "main(int, char**)");
   assert.ok(where.file.endsWith("main.cpp") && where.line === 53, JSON.stringify(where));
-  // Symbols to pick from, largest first.
-  const fns = await sidebar.symbols(roots[0].entry, true);
-  assert.ok(fns.length > 10 && fns.some((r) => r.name === "main(int, char**)"));
-  assert.ok(fns[0].file >= fns[1].file);
+  // Symbols to pick from, largest first; all of them counted, and looked in.
+  const of = roots[0].entry.file;
+  const ask = async (args) => JSON.parse(await run(args));
+  const some = await ask(h.symbolsArgs(of, true, "", 5));
+  assert.strictEqual(some.rows.length, 5);
+  assert.ok(some.matched > 10 && some.rows[0].file >= some.rows[1].file);
+  const mains = await ask(h.symbolsArgs(of, true, "MAIN char**", 5));
+  assert.ok(mains.rows.some((r) => r.name === "main(int, char**)"), JSON.stringify(mains));
+  assert.ok((await ask(h.symbolsArgs(of, false, "exe_common.inl", 5))).matched > 0, "by source file");
+  assert.strictEqual((await ask(h.symbolsArgs(of, true, "no 'such\" [name", 5))).matched, 0);
+  const types = await ask(h.typesArgs(of, "exc rec", 1));
+  assert.ok(types.matched > 1 && types.list.length === 1 && /exc.*rec/i.test(types.list[0][0]), JSON.stringify(types));
+  const others = await ask(h.compareArgs(of, "main(int, char**)", "", 3, null));
+  assert.strictEqual(others.matched, some.matched - 1);
+  assert.strictEqual(others.rows.length, 3);
 
   // Lenses over the functions of the fixture's main.cpp, from the PDB.
   const { SizeLenses } = require(path.join(__dirname, "..", "sidebar.js"));
@@ -566,6 +577,7 @@ test("Query Symbols, from the Command Palette and on a binary", async () => {
   assert.deepStrictEqual(did.asked, []);
   assert.deepStrictEqual(did.tables[0].args.slice(0, 2), ["query", "/b/a.exe"]);
   assert.strictEqual(did.tables[0].options.query, did.tables[0].args[2]);
+  assert.doesNotMatch(did.tables[0].options.query, /limit/);
   // Several: which? (A diff's new build is one, once.)
   ({ run, did } = registered([["/b/a.exe", null], ["/b/b.exe", "/old/b.exe"], ["/b/b.exe", null]], { pick: "b.exe" }));
   await run("hexcavator.query");
@@ -588,6 +600,105 @@ test("Query Symbols, from the Command Palette and on a binary", async () => {
   await run("hexcavator.query");
   assert.match(did.messages[0], /debug information/);
   assert.strictEqual(did.tables.length, 0);
+});
+
+/** A stand-in for createQuickPick's, driven by hand. */
+function quickPick() {
+  const on = {};
+  const qp = { value: "", items: [], selectedItems: [], show() {}, dispose: () => (qp.disposed = true) };
+  for (const e of ["DidChangeValue", "DidAccept", "DidHide"]) {
+    qp["on" + e] = (f) => void (on[e] = f);
+  }
+  qp.type = (v) => ((qp.value = v), on.DidChangeValue(v));
+  qp.enter = (label) => ((qp.selectedItems = qp.items.filter((i) => i.label.startsWith(label))), on.DidAccept());
+  qp.hide = () => on.DidHide();
+  return qp;
+}
+
+test("a name picked from a great many: found by hexcavator, and what is listed said", async () => {
+  const { searchPick } = loadSidebar({});
+  const vscode = require.cache.vscode.exports;
+  const names = Array.from({ length: 300000 }, (_, i) => `f${i}`);
+  const asked = [];
+  let qp;
+  vscode.window = { createQuickPick: () => (qp = quickPick()) };
+  const pick = (more) =>
+    searchPick({
+      title: "Function",
+      asTyped: true,
+      search: async (typed, n) => {
+        asked.push([typed, n]);
+        const all = names.filter((x) => x.includes(typed));
+        return { items: all.slice(0, n).map((name) => ({ label: name, name })), matched: all.length };
+      },
+      ...more,
+    });
+  const settled = () => new Promise((r) => setTimeout(r, 200));
+
+  let answer = pick();
+  await settled();
+  assert.strictEqual(qp.title, `Function (the largest 200 of ${(300000).toLocaleString()})`);
+  assert.strictEqual(qp.items.length, 201);
+  // More of them, from where the list ended.
+  qp.enter("$(ellipsis)");
+  await settled();
+  assert.strictEqual(qp.items.length, 2001);
+  assert.strictEqual(qp.activeItems[0].name, "f200");
+  // The last of all, found; as typed quickly, asked for once.
+  asked.length = 0;
+  for (const v of ["f2", "f29", "f299999"]) {
+    qp.type(v);
+  }
+  await settled();
+  assert.deepStrictEqual(asked, [["f299999", 200]]);
+  assert.strictEqual(qp.title, "Function (1 that matches)");
+  qp.enter("f299999");
+  assert.strictEqual(await answer, "f299999");
+  assert.ok(qp.disposed);
+
+  // Entered before its matches came: not one of what was listed before.
+  answer = pick();
+  await settled();
+  qp.type("f123456");
+  qp.enter("f0");
+  assert.strictEqual(await answer, "f123456");
+  // Nothing matches: as typed, or nothing.
+  for (const [asTyped, want] of [[true, "zz"], [false, undefined]]) {
+    answer = pick({ asTyped });
+    await settled();
+    qp.type(" zz ");
+    qp.enter("");
+    assert.strictEqual(await answer, want);
+  }
+  // Dismissed; and what can't be listed, typed.
+  answer = pick();
+  qp.hide();
+  assert.strictEqual(await answer, undefined);
+  answer = pick({ search: async () => Promise.reject(new Error("no symbols")) });
+  await settled();
+  assert.match(qp.placeholder, /no symbols/);
+  qp.type("main");
+  await settled();
+  qp.enter("nothing listed");
+  assert.strictEqual(await answer, "main");
+});
+
+test("template families, to compare instances of", () => {
+  assert.strictEqual(h.familyOf("std::vector<int, std::allocator<int>>::push_back(int)"), "std::vector<>::push_back");
+  assert.strictEqual(h.familyOf("main(int, char**)"), null);
+  const q = h.compareArgs("a.exe", "v<int>::f(int)", "", 9, "v<>::f")[3];
+  assert.match(q, /name~'\^v<\.\*>::f'/);
+  assert.doesNotMatch(q, /limit/);
+});
+
+test("nothing the extension asks for is cut to a count", () => {
+  for (const tool of h.toolsFor({ file: "a.exe" }, IMAGE).concat(h.toolsFor({ file: "a.exe", base: "b.exe" }, IMAGE)).flatMap((g) => g.tools)) {
+    const args = tool.args || [];
+    const n = args.indexOf("-n");
+    assert.ok(n < 0 || args[n + 1] === "0", args.join(" "));
+    // (These list 20 without it.)
+    assert.ok(n >= 0 || !["types", "inlines", "sourcefiles", "relocations"].includes(args[0]), args.join(" "));
+  }
 });
 
 test("About a Symbol: a name typed, listed or not", async () => {

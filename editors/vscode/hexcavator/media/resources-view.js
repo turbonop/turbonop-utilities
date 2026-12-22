@@ -23,6 +23,10 @@
     selected: null,
     // The selected item, decoded (once it's come).
     item: null,
+    // The list's rows (groups, and the items of those open), and what draws
+    // them.
+    rows: [],
+    rowList: null,
   };
   const saved = vscode && vscode.getState();
   if (saved) {
@@ -92,6 +96,7 @@
         el("div", { class: "resitem", id: "resitem" })
       )
     );
+    state.rowList = null;
     renderList();
     if (!l.items.length) {
       $("resitem").replaceChildren(el("div", { class: "muted" }, "No resources or metadata."));
@@ -114,62 +119,86 @@
       }
       groups.get(i.group).push(i);
     }
-    const tbody = el("tbody");
+    state.rows = [];
     for (const [g, items] of groups) {
-      const open = q || !state.closed.has(g);
-      tbody.append(
-        el(
-          "tr",
-          {
-            class: "group",
-            onclick: () => {
-              if (state.closed.has(g)) {
-                state.closed.delete(g);
-              } else {
-                state.closed.add(g);
-              }
-              save();
-              renderList();
-            },
-          },
-          el("td", { colspan: 3 }, el("span", { class: "twisty" }, open ? "▾" : "▸"), el("b", {}, g), el("span", { class: "muted" }, `  ${items.length}`))
-        )
-      );
-      if (!open) {
-        continue;
-      }
-      for (const i of items) {
-        tbody.append(
-          el(
-            "tr",
-            {
-              class: "res" + (i.id === state.selected ? " selected" : ""),
-              "data-id": i.id,
-              onclick: () => select(i.id),
-              title: i.id,
-            },
-            el("td", { class: "rname" }, el("span", { class: "twisty leaf" }), i.name, i.language ? el("span", { class: "muted" }, `  ${i.language}`) : null),
-            el("td", { class: "rsummary muted" }, i.summary),
-            el("td", { class: "num muted" }, i.size ? size(i.size) : "")
-          )
-        );
+      const open = !!q || !state.closed.has(g);
+      state.rows.push({ group: g, count: items.length, open });
+      if (open) {
+        for (const item of items) {
+          state.rows.push({ item });
+        }
       }
     }
-    const list = $("reslist");
-    const top = list.scrollTop;
-    list.replaceChildren(groups.size ? el("table", { class: "rows restable" }, tbody) : el("div", { class: "muted" }, "Nothing matches."));
-    list.scrollTop = top;
+    if (!state.rowList) {
+      const table = el("table", { class: "rows restable", role: "treegrid" }, el("tbody"));
+      const none = el("div", { class: "muted", id: "resnone" }, "Nothing matches.");
+      $("reslist").replaceChildren(table, none);
+      let asking = 0;
+      state.rowList = new RowList(table, table.tBodies[0], {
+        count: () => state.rows.length,
+        row: (i) => drawRow(state.rows[i]),
+        text: (i) => {
+          const { group, item } = state.rows[i];
+          return group !== undefined ? group : [item.id, item.name, item.language || "", item.summary, item.size].join("\t");
+        },
+        keep: (i) => (state.rows[i].item ? state.rows[i].item.id : `group ${state.rows[i].group}`),
+        header: false,
+        columns: 3,
+        // (Going down the list by the keyboard: the one stopped at.)
+        select: (i) => {
+          clearTimeout(asking);
+          const { item } = state.rows[i];
+          if (item && item.id !== state.selected) {
+            asking = setTimeout(() => select(item.id), 80);
+          }
+        },
+        key: treeKeys({
+          open: (i) => state.rows[i].open,
+          depth: (i) => (state.rows[i].item ? 1 : 0),
+          toggle: (i) => toggleGroup(state.rows[i].group),
+        }),
+      });
+    } else {
+      state.rowList.refresh();
+    }
+    $("resnone").hidden = groups.size > 0;
+  }
+
+  function toggleGroup(g) {
+    if (state.closed.has(g)) {
+      state.closed.delete(g);
+    } else {
+      state.closed.add(g);
+    }
+    save();
+    renderList();
+  }
+
+  function drawRow(r) {
+    if (r.group !== undefined) {
+      return el(
+        "tr",
+        { class: "group", "aria-expanded": String(r.open), onclick: () => toggleGroup(r.group) },
+        el("td", { colspan: 3 }, el("span", { class: "twisty" }, r.open ? "▾" : "▸"), el("b", {}, r.group), el("span", { class: "muted" }, `  ${r.count}`))
+      );
+    }
+    const i = r.item;
+    return el(
+      "tr",
+      { class: "res", "data-id": i.id, onclick: () => select(i.id), title: i.id },
+      el("td", { class: "rname" }, el("span", { class: "twisty leaf" }), i.name, i.language ? el("span", { class: "muted" }, `  ${i.language}`) : null),
+      el("td", { class: "rsummary muted" }, i.summary),
+      el("td", { class: "num muted" }, i.size ? size(i.size) : "")
+    );
   }
 
   function select(id) {
     state.selected = id;
     save();
-    for (const x of document.querySelectorAll("tr.res.selected")) {
-      x.classList.remove("selected");
-    }
-    const row = document.querySelector(`tr.res[data-id="${CSS.escape(id)}"]`);
-    if (row) {
-      row.classList.add("selected");
+    const at = state.rows.findIndex((r) => r.item && r.item.id === id);
+    if (at !== state.rowList.cursor) {
+      state.rowList.put(at);
+      state.rowList.mark();
     }
     if (state.item && state.item.id === id) {
       renderItem();
@@ -190,17 +219,17 @@
   }
 
   function hexdump(data, truncated) {
-    const lines = [];
-    for (let at = 0; at < data.length; at += 16) {
-      const row = data.subarray(at, at + 16);
-      const hex = [...row].map((b) => b.toString(16).padStart(2, "0")).join(" ");
-      const text = [...row].map((b) => (b >= 0x20 && b < 0x7f ? String.fromCharCode(b) : ".")).join("");
-      lines.push(`${at.toString(16).padStart(8, "0")}  ${hex.padEnd(48)} ${text}`);
-    }
-    if (truncated) {
-      lines.push("… (the first 64 KB)");
-    }
-    return el("pre", { class: "hex" }, lines.join("\n"));
+    return [
+      truncated
+        ? el(
+            "p",
+            { class: "muted" },
+            `Its first ${size(data.length)}. `,
+            el("a", { href: "#", onclick: (e) => { e.preventDefault(); e.target.replaceWith("Reading…"); post({ command: "whole", id: state.item.id }); } }, "Show all of it")
+          )
+        : null,
+      hexList(data),
+    ];
   }
 
   const pairs = (rows) =>
@@ -331,8 +360,14 @@
         break;
       case "strings":
       case "messages": {
-        const rows = v[v.view].map(([id, s]) => el("tr", {}, el("td", { class: "num" }, id), el("td", { class: "pre" }, s)));
-        body = el("table", { class: "rows" }, el("thead", {}, el("tr", {}, el("th", {}, "ID"), el("th", {}, v.view === "strings" ? "String" : "Message"))), el("tbody", {}, rows));
+        const list = v[v.view];
+        body = el("table", { class: "rows texts" }, el("thead", {}, el("tr", {}, el("th", {}, "ID"), el("th", {}, v.view === "strings" ? "String" : "Message"))), el("tbody"));
+        new RowList(body, body.tBodies[0], {
+          count: () => list.length,
+          row: (i) => el("tr", {}, el("td", { class: "num" }, list[i][0]), el("td", { class: "pre", title: list[i][1] }, list[i][1])),
+          text: (i) => `${list[i][0]}\t${list[i][1].replace(/\s*[\t\r\n]\s*/g, " ")}`,
+          whole: list.length <= 200,
+        });
         break;
       }
       case "dialog":

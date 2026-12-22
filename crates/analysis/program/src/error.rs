@@ -50,12 +50,12 @@ pub enum Error {
         /// Why.
         why: String,
     },
-    /// No datum has the name asked for.
+    /// No datum (or no one datum) has the name asked for.
     NoDatum {
         /// The image.
         path: PathBuf,
-        /// The name.
-        name: String,
+        /// That, as text.
+        why: String,
     },
     /// The name asked for is code's, not data's.
     IsCode {
@@ -91,9 +91,7 @@ impl fmt::Display for Error {
                 tried.join(", "),
                 option_for(what)
             ),
-            Error::NoDatum { path, name } => {
-                write!(f, "{}: no datum named '{name}'", path.display())
-            }
+            Error::NoDatum { path, why } => write!(f, "{}: {why}", path.display()),
             Error::IsCode { path, name } => write!(
                 f,
                 "{}: '{name}' is code, not data: disassemble it instead",

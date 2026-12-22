@@ -24,7 +24,7 @@ use turbonop_xref::Edge;
 
 use crate::Model;
 use crate::xref::Xref;
-use turbonop_elf::{FileType, Machine, SegmentType};
+use turbonop_elf::{DynamicTag, FileType, Machine, SegmentType};
 
 /// A phase of loading: what runs, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,13 +215,21 @@ fn pe_startup(
     }
 }
 
+/// `DT_FLAGS_1`'s flag of a position-independent program.
+const DF_1_PIE: u64 = 0x0800_0000;
+
 fn elf_startup(image: &AnyImage<'_>, elf: &turbonop_elf::Elf<'_>, x: &Xref) -> Startup {
     use turbonop_image::{InitializerList, When};
     let h = elf.header();
-    let library = h.kind == FileType::SharedObject
-        && !image
-            .elf_image()
-            .is_some_and(|i| i.segments().iter().any(|s| s.kind == SegmentType::INTERP));
+    // (A position-independent program is a shared object by its type: it
+    // names its loader, or, linked statically, says so in DT_FLAGS_1.)
+    let program = image.elf_image().is_some_and(|i| {
+        i.segments().iter().any(|s| s.kind == SegmentType::INTERP)
+            || i.dynamic()
+                .iter()
+                .any(|d| d.tag == DynamicTag::FLAGS_1 && d.value & DF_1_PIE != 0)
+    });
+    let library = h.kind == FileType::SharedObject && !program;
     // (Thumb functions' addresses have their low bit set.)
     let code = |v: u64| if h.machine == Machine::ARM { v & !1 } else { v };
     let lists = image.initializers();

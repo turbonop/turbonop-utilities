@@ -62,6 +62,21 @@ Mach-O file with DWARF gets what a PE image with its PDB does):
 - The answers asked for (why a symbol is there, what refers to it) follow,
   each reference opening into its own, until closed.
 
+No list is cut short, whatever its length: only the rows in view are drawn,
+and filtering, sorting, finding, selecting, and copying are of all of them.
+In any of the lists:
+
+- the arrows, Page Up and Page Down, Home, and End move (with Shift, they
+  select; Ctrl+A selects all); Right and Left open and close a tree's rows;
+- **Ctrl+F** finds, in the rows not drawn too, with a count (Enter and
+  Shift+Enter, or F3 and Shift+F3, for the next and the previous; Esc closes
+  it);
+- Ctrl+C copies the rows selected, tab-separated.
+
+Where a function, symbol, or type is asked for, `hexcavator` looks for what is
+typed among all there are (its words, in order, any case); the title says how
+many are listed of how many, and the last item lists more.
+
 **Query Symbols…** and **About a Symbol…** (a name typed: all that is known
 of it, or, if the binary doesn't have it, why not) are also in a binary's
 context menu and in the Command Palette, where they ask which binary if
@@ -342,11 +357,13 @@ binaries with the hexcavator given:
     "%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe" test\treemap.test.js
     "%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe" test\disasm.test.js
     "%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe" test\graph.test.js
+    "%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe" test\list.test.js
+    "%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe" test\table.test.js
     "%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe" test\sidebar.test.js <hexcavator.exe>
 
 `test/harness.py` renders the views in headless Edge with real reports (a
 treemap, a zoom, a search, the disassembly actions, a sunburst, the tree,
-a diff, the findings, and each disassembly view) and checks what they
+a diff, the findings, each disassembly view, and a table of a million rows) and checks what they
 drew; with a directory as a fourth argument, it also saves a screenshot
 of each there:
 

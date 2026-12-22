@@ -1568,6 +1568,24 @@ impl<'data> DwarfInfo<'data> {
                 ));
             }
         }
+        // A WebAssembly function starts with its locals, which are no
+        // instructions: its first row is after them. They are its first
+        // line's too.
+        if matches!(self.arch, Arch::Wasm32 | Arch::Wasm64) {
+            let mut starts: Vec<(u64, usize)> =
+                rows.iter().enumerate().map(|(i, r)| (r.0, i)).collect();
+            starts.sort_unstable();
+            for (at, size) in self.function_ranges(&u, a) {
+                let i = starts.partition_point(|s| s.0 < at);
+                if let Some(&(first, row)) = starts.get(i)
+                    && first > at
+                    && first - at < size
+                {
+                    rows[row].0 = at;
+                    rows[row].1 += first - at;
+                }
+            }
+        }
         Some(UnitLines {
             rows,
             program,
@@ -1597,12 +1615,19 @@ impl<'data> DwarfInfo<'data> {
                     let Some(&(addr, size)) = ranges.first() else {
                         return Walk::Into;
                     };
-                    let (decl, _) = self.origin(w.at);
+                    let (decl, name) = self.origin(w.at);
+                    // (What the compiler made has no name in the source,
+                    // only its symbol's: `_GLOBAL__sub_I_x.cpp`, a thunk's.)
+                    let name = match name {
+                        None => self.linkage_name(w.at),
+                        Some(_) => None,
+                    }
+                    .unwrap_or_else(|| self.qualified_name(w.at));
                     out.push(Symbol {
                         kind: SymbolKind::Function,
                         addr,
                         size: Some(size),
-                        name: self.qualified_name(w.at),
+                        name,
                         compiland,
                         global: self.external(decl),
                         thread_local: false,
@@ -1688,13 +1713,27 @@ impl<'data> DwarfInfo<'data> {
                         return Walk::Into;
                     }
                     let (decl, _) = self.origin(w.at);
-                    let ty = self.declared_type(w.at);
+                    let mut ty = self.declared_type(w.at);
+                    let mut size = self.type_size(ty);
+                    let mut name = self.qualified_name(w.at);
+                    // (Clang 21 and later describe a class's vtable as a
+                    // variable of one pointer in it, at first named
+                    // `_vtable$`: named here as its symbol is, its size
+                    // not said.)
+                    if let Some(class) = name
+                        .strip_suffix("::__clang_vtable")
+                        .or_else(|| name.strip_suffix("::_vtable$"))
+                    {
+                        name = format!("vtable for {class}");
+                        size = None;
+                        ty = TypeRef(0);
+                    }
                     let enclosing = function.and_then(|f| self.enclosing(f.at));
                     out.push(Symbol {
                         kind: SymbolKind::Data,
                         addr,
-                        size: self.type_size(ty),
-                        name: self.qualified_name(w.at),
+                        size,
+                        name,
                         compiland,
                         global: self.external(decl),
                         thread_local: tls,

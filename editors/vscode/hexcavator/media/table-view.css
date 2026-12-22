@@ -70,6 +70,8 @@ code.cmd {
   gap: 12px;
   position: sticky;
   top: -8px;
+  z-index: 2;
+  height: 28px;
   background: var(--bg);
   padding: 4px 0;
 }
@@ -102,6 +104,14 @@ table.rows th {
   white-space: nowrap;
   cursor: pointer;
   user-select: none;
+}
+
+/* (Below its title, which stays too: #body's padding is 8 pixels.) */
+table.rows thead th {
+  position: sticky;
+  top: 20px;
+  z-index: 1;
+  background: var(--bg);
 }
 
 table.rows th.sorted {

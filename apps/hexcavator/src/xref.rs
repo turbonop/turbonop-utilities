@@ -153,14 +153,13 @@ fn build(
     Ok((x, classes))
 }
 
-/// The node `name` names: exactly, or (if just one function has it) without
-/// its parameters.
+/// The node `name` names (see `turbonop_size::lookup`).
 pub(crate) fn lookup(x: &Xref, name: &str) -> Result<u32, String> {
     let found = x.find(name);
     if let Some(&n) = found.first() {
         return Ok(n);
     }
-    let mut alone = turbonop_size::disasm::ByNameAlone::new(name);
+    let mut alone = turbonop_size::lookup::Lookup::new(name);
     for i in x.ids() {
         alone.offer(
             x.graph.nodes()[i as usize].start,
@@ -168,9 +167,7 @@ pub(crate) fn lookup(x: &Xref, name: &str) -> Result<u32, String> {
             || i,
         );
     }
-    alone
-        .take()
-        .ok_or_else(|| format!("nothing named '{name}'"))
+    alone.take().map_err(|e| e.to_string())
 }
 
 fn report(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {

@@ -11,6 +11,7 @@ use std::process::ExitCode;
 
 use serde_json::{Value, json};
 use turbonop_debuginfo::{DebugInfo, MethodKind};
+use turbonop_image::ImageView as _;
 use turbonop_size::Model;
 use turbonop_size::symbols::{Symbol, SymbolKind};
 
@@ -107,19 +108,21 @@ fn bare(name: &str) -> &str {
     turbonop_size::findings::strip_parameters(name).trim()
 }
 
-/// The symbols named `name` (or, if none is, the one whose name without
-/// its parameters is, if just one): its main symbol first.
+/// The symbols named `name` (or, if none is, those of the one name that
+/// answers to it: see `turbonop_size::lookup`): its main symbol first.
 fn find<'s>(symbols: &'s [Symbol], name: &str) -> Vec<&'s Symbol> {
     let mut found: Vec<&Symbol> = symbols.iter().filter(|s| s.name == name).collect();
     if found.is_empty() {
-        let mut names: Vec<&str> = symbols
-            .iter()
-            .filter(|s| bare(&s.name) == name)
-            .map(|s| s.name.as_str())
-            .collect();
-        names.sort_unstable();
-        names.dedup();
-        if let [one] = names[..] {
+        // (By name, not address: a name can have several symbols, a
+        // function's blocks or a static's copies.)
+        let mut ids: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
+        let mut one = turbonop_size::lookup::Lookup::new(name);
+        for s in symbols {
+            let next = ids.len() as u64;
+            let id = *ids.entry(&s.name).or_insert(next);
+            one.offer(id, &s.name, || s.name.as_str());
+        }
+        if let Ok(one) = one.take() {
             found = symbols.iter().filter(|s| s.name == one).collect();
         }
     }
@@ -340,7 +343,7 @@ pub(crate) fn report(
     files.extend(opened.split_paths());
     let found = find(symbols, name);
     let v = match found.first() {
-        Some(&main) => present(&found, main, symbols, model, debug, &files, slice),
+        Some(&main) => present(&found, main, &program, symbols, model, &files, slice),
         None => missing(name, symbols, debug),
     };
     Ok((text(&v), v))
@@ -350,12 +353,14 @@ pub(crate) fn report(
 fn present(
     found: &[&Symbol],
     main: &Symbol,
+    program: &turbonop_program::Program<'_>,
     symbols: &[Symbol],
     model: &Model,
-    debug: &DebugInfo<'_>,
     files: &[&std::path::Path],
     slice: turbonop_macho::SliceChoice,
 ) -> Value {
+    let debug = &program.debug;
+    let shown = |address: u64| format!("{:#x}", program.image.shown_address(address));
     let code = is_code(main.kind);
     // Identical code folding: the symbol whose bytes these are, and the
     // other names at its address (of its kind: code with code, data with
@@ -393,6 +398,7 @@ fn present(
         .map(|s| {
             json!({
                 "block": if s.kind == SymbolKind::PrimaryBlock { "primary" } else { "separated" },
+                "address": shown(s.addr),
                 "rva": format!("0x{:x}", s.addr),
                 "file": s.size.file,
                 "vm": s.size.vm,
@@ -431,6 +437,7 @@ fn present(
         "name": main.name,
         "found": true,
         "kind": main.kind.label(),
+        "address": shown(main.addr),
         "rva": format!("0x{:x}", main.addr),
         "file": size.file,
         "vm": size.vm,
@@ -536,7 +543,7 @@ fn text(v: &Value) -> String {
         out,
         "{} at {}: {} bytes in the file, {} in memory",
         s("kind").unwrap_or(""),
-        s("rva").unwrap_or(""),
+        s("address").unwrap_or(""),
         n("file"),
         n("vm")
     );
@@ -631,7 +638,7 @@ fn text(v: &Value) -> String {
                 out,
                 "  {:<9} {} {:>8} bytes  {}",
                 b["block"].as_str().unwrap_or(""),
-                b["rva"].as_str().unwrap_or(""),
+                b["address"].as_str().unwrap_or(""),
                 b["file"].as_u64().unwrap_or(0),
                 b["placement"]["group"].as_str().unwrap_or("")
             );

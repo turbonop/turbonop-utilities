@@ -621,7 +621,7 @@ pub fn function<'d>(
     let mut names: Vec<(u64, String)> = Vec::new();
     let mut data_marks: Vec<u64> = Vec::new();
     let mut found = None;
-    let mut alone = crate::disasm::ByNameAlone::new(name);
+    let mut alone = crate::lookup::Lookup::new(name);
     let mut short = String::new();
     for table in sections
         .iter()
@@ -666,9 +666,10 @@ pub fn function<'d>(
     }
     names.sort_by_key(|n| n.0);
     names.dedup_by_key(|n| n.0);
-    let (sym, shown) = found
-        .or_else(|| alone.take())
-        .ok_or_else(|| format!("no function named '{name}'"))?;
+    let (sym, shown) = match found {
+        Some(f) => f,
+        None => alone.take().map_err(|e| e.describe("function"))?,
+    };
     let sec = sections
         .get(sym.shndx as usize)
         .filter(|s| s.kind != SectionType::NOBITS && sym.value >= s.addr)

@@ -9,6 +9,7 @@ const vscode = require("vscode");
 const { spawn } = require("child_process");
 const path = require("path");
 const fs = require("fs");
+const os = require("os");
 const crypto = require("crypto");
 const disasm = require("./media/disasm.js");
 const sidebarModule = require("./sidebar.js");
@@ -925,9 +926,12 @@ async function openData(file, name) {
   dataPanels.set(key, panel);
   panel.onDidDispose(() => dataPanels.delete(key));
   let shown = false;
+  // How much of it to read (hexcavator's own choice, the first megabyte, until
+  // the page asks for all of it).
+  let most = [];
   const load = async () => {
     try {
-      const out = await paneRun(panel.webview, `Reading ${short}…`, ["data", "-json", file, name]);
+      const out = await paneRun(panel.webview, `Reading ${short}…`, ["data", "-json", ...most, file, name]);
       panel.webview.postMessage({ kind: "data", file, data: lib.parsed(out) });
       shown = true;
     } catch (e) {
@@ -952,6 +956,12 @@ async function openData(file, name) {
       case "copy":
         await vscode.env.clipboard.writeText(m.text || "");
         vscode.window.setStatusBarMessage("Copied the bytes", 2000);
+        break;
+      case "readAll":
+        if (Number.isSafeInteger(m.size) && m.size > 0) {
+          most = ["-max", String(m.size)];
+          await load();
+        }
         break;
       case "refresh":
         await load();
@@ -1214,6 +1224,12 @@ function openTypes(context, file) {
         break;
       case "page":
         await page(m);
+        break;
+      case "copy":
+        if (typeof m.text === "string") {
+          await vscode.env.clipboard.writeText(m.text);
+          vscode.window.setStatusBarMessage(m.what ? `Copied ${m.what}` : "Copied", 2000);
+        }
         break;
       case "layout":
         if (typeof m.name === "string" && m.name) {
@@ -1523,6 +1539,26 @@ function openResources(context, file) {
         if (typeof m.text === "string") {
           await vscode.env.clipboard.writeText(m.text);
           vscode.window.setStatusBarMessage(m.what ? `Copied ${m.what}` : "Copied", 2000);
+        }
+        break;
+      case "whole":
+        // (All of an item's bytes: -show gives the first 64 KB.)
+        if (typeof m.id === "string") {
+          if (typeof fs.mkdtempSync !== "function") {
+            vscode.window.showWarningMessage("The web version can't show more of it: Save… writes all of it to a file.");
+            break;
+          }
+          const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hexcavator-"));
+          try {
+            const out = lib.parsed(await runHexc(["resources", "-json", "-show", m.id, file]));
+            const saved = path.join(dir, "item.bin");
+            await runHexc(["resources", "-save", m.id, saved, file]);
+            panel.webview.postMessage({ kind: "item", item: Object.assign(out, { hex: fs.readFileSync(saved).toString("base64"), truncated: false }) });
+          } catch (e) {
+            panel.webview.postMessage({ kind: "itemFailed", id: m.id, message: e.message });
+          } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+          }
         }
         break;
       case "save": {

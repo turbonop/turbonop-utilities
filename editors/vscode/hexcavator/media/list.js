@@ -219,10 +219,13 @@ function scrollerOf(e) {
  *   text(i)       its text, a tab between columns: what copying gives, and
  *                 what find looks in (unless `find`)
  *   height        a row's height (measured once drawn)
+ *   prose         (of a short list) text to select and copy as any text is:
+ *                 no cursor, only find
  *   whole         draw every row, however tall each (short lists)
  *   scroller      what scrolls (found, if not given)
  *   open(i, e)    Enter
- *   key(e, i)     another key, with the cursor's row (-1: none); true if used
+ *   key(e, i, list)  another key, with the cursor's row (-1: none); true if
+ *                 used
  *   select(i)     the cursor moved to row i
  *   keep(i)       a row's identity: the cursor stays on it through refresh()
  *   need(a, b)    rows a to b are about to be shown (to fetch them)
@@ -241,6 +244,7 @@ class RowList {
     this.id = `rows${++listIds}`;
     this.height = options.height || 22;
     this.drawn = new Map();
+    this.stale = [];
     this.cursor = -1;
     this.anchor = -1;
     this.selected = [];
@@ -265,16 +269,20 @@ class RowList {
     this.after = spacer();
     this.fixed = !options.whole;
     table.classList.toggle("fixedrows", this.fixed);
-    table.tabIndex = 0;
-    if (!table.hasAttribute("role")) {
-      table.setAttribute("role", "grid");
+    if (!options.prose) {
+      table.tabIndex = 0;
+      if (!table.hasAttribute("role")) {
+        table.setAttribute("role", "grid");
+      }
+      table.setAttribute("aria-multiselectable", "true");
     }
-    table.setAttribute("aria-multiselectable", "true");
     if (this.header && table.tHead && table.tHead.rows[0]) {
       table.tHead.rows[0].setAttribute("aria-rowindex", "1");
     }
     table.addEventListener("focus", () => (active = this));
     body.addEventListener("mousedown", (e) => this.mousedown(e));
+    // (A click with no mouse, as a screen reader's: it selects too.)
+    body.addEventListener("click", (e) => e.detail === 0 && this.mousedown(e));
     body.addEventListener("contextmenu", (e) => this.contextmenu(e));
     this.onscroll = () => (this.table.isConnected ? this.paint() : this.gone());
     this.onwheel = (e) => this.wheel(e);
@@ -328,11 +336,22 @@ class RowList {
     this.redraw();
   }
 
+  /** Rows `from` to `to` (past the end) have come, or changed: drawn anew. */
+  renew(from, to) {
+    for (const [k, e] of this.drawn) {
+      if (k >= from && k < to) {
+        e.remove();
+        this.drawn.delete(k);
+      }
+    }
+    this.paint();
+  }
+
   /** The same rows, each drawn anew. */
   redraw() {
-    for (const e of this.drawn.values()) {
-      e.remove();
-    }
+    // (The old go once the new are there: with neither, the list would be
+    // shorter for a moment, and its scroller stop short.)
+    this.stale.push(...this.drawn.values());
     this.drawn.clear();
     this.paint();
     // (Fewer rows than before: the scroller may have stopped short, just
@@ -378,7 +397,9 @@ class RowList {
     if (this.fixed && !this.table.getClientRects().length) {
       return;
     }
-    this.table.setAttribute("aria-rowcount", String(this.count + this.header));
+    if (!this.o.prose) {
+      this.table.setAttribute("aria-rowcount", String(this.count + this.header));
+    }
     let w = { first: 0, last: this.count, before: 0, after: 0 };
     if (this.fixed) {
       const p = this.place();
@@ -409,8 +430,10 @@ class RowList {
       let e = this.drawn.get(k);
       if (!e) {
         e = this.o.row(k);
-        e.setAttribute("aria-rowindex", String(k + 1 + this.header));
-        e.id = `${this.id}-${k}`;
+        if (!this.o.prose) {
+          e.setAttribute("aria-rowindex", String(k + 1 + this.header));
+          e.id = `${this.id}-${k}`;
+        }
         e.dataset.row = String(k);
         this.drawn.set(k, e);
         fresh = true;
@@ -419,6 +442,9 @@ class RowList {
         this.body.insertBefore(e, next);
       }
       next = e;
+    }
+    for (const e of this.stale.splice(0)) {
+      e.remove();
     }
     this.mark();
     // (A link in a row that scrolled away: the list keeps the keyboard.)
@@ -431,25 +457,27 @@ class RowList {
     }
   }
 
-  /** Rows drawn taller than thought (a larger font): their height, once. */
+  /** Rows drawn taller than thought (a larger font): their height, once (each is as tall). */
   measure(w) {
-    if (!this.fixed || w.last - w.first < 1 || this.measuring) {
+    if (!this.fixed || w.last - w.first < 1 || this.measured) {
       return;
     }
+    this.measured = true;
     const a = this.drawn.get(w.first).getBoundingClientRect();
     const b = this.drawn.get(w.last - 1).getBoundingClientRect();
     const h = (b.bottom - a.top) / (w.last - w.first);
     if (h > 0 && Math.abs(h - this.height) > 0.05) {
-      this.measuring = true;
       this.height = h;
       this.pin = null;
       this.paint();
-      this.measuring = false;
     }
   }
 
   /** The drawn rows' looks: which are selected, which is the cursor's. */
   mark() {
+    if (this.o.prose) {
+      return;
+    }
     for (const [k, e] of this.drawn) {
       const on = ranges.has(this.selected, k);
       e.classList.toggle("selected", on);
@@ -485,6 +513,9 @@ class RowList {
     }
     active = this;
     this.reveal(to, where);
+    if (this.o.prose) {
+      this.put(-1);
+    }
     this.mark();
     if (this.o.select) {
       this.o.select(to);
@@ -575,6 +606,9 @@ class RowList {
       return;
     }
     active = this;
+    if (this.o.prose) {
+      return;
+    }
     // (A link or a twisty does what it does; the row is still selected.)
     if (e.shiftKey && this.anchor >= 0) {
       e.preventDefault();
@@ -589,7 +623,9 @@ class RowList {
       this.selected = on ? ranges.remove(was, i) : ranges.add(was, i, i);
     } else {
       this.put(i);
-      this.drag(i);
+      if (e.type === "mousedown") {
+        this.drag(i);
+      }
     }
     this.mark();
     this.table.focus({ preventScroll: true });
@@ -640,7 +676,7 @@ class RowList {
 
   contextmenu(e) {
     const i = this.rowAt(e);
-    if (i >= 0 && !ranges.has(this.selected, i)) {
+    if (i >= 0 && !this.o.prose && !ranges.has(this.selected, i)) {
       active = this;
       this.put(i);
       this.mark();
@@ -651,6 +687,9 @@ class RowList {
   }
 
   keydown(e) {
+    if (this.o.prose) {
+      return false;
+    }
     const ctrl = e.ctrlKey || e.metaKey;
     if (ctrl && !e.altKey && !e.shiftKey && (e.key === "a" || e.key === "A")) {
       if (!this.count) {
@@ -665,9 +704,9 @@ class RowList {
       return true;
     }
     if (ctrl || e.altKey || !this.count) {
-      return !ctrl && !!this.o.key && this.o.key(e, this.cursor);
+      return !ctrl && !!this.o.key && this.o.key(e, this.cursor, this);
     }
-    if (this.o.key && this.o.key(e, this.cursor)) {
+    if (this.o.key && this.o.key(e, this.cursor, this)) {
       return true;
     }
     const page = () => Math.max(1, Math.floor((this.scroller.clientHeight - this.covered()) / this.height) - 1);
@@ -724,6 +763,83 @@ class RowList {
       e.clipboardData.setData("text/plain", this.selection());
     }
   }
+}
+
+/**
+ * What Ctrl+F looks in where there are no rows to draw (a graph): `find`,
+ * as a RowList's, over `box`; `drawn` (a Map) has the elements to mark
+ * what is found in.
+ */
+function findOnly(box, find, drawn) {
+  const none = () => false;
+  const it = { table: box, mounted: true, o: { find }, drawn, cursor: -1, paint: none, keydown: none, copied: none, gone: () => lists.delete(it) };
+  lists.add(it);
+  findSoon();
+}
+
+/**
+ * A tree's own keys (a list's `key`): Right opens a row, or goes into it;
+ * Left closes it, or goes to the row it is in; Enter and Space open and
+ * close. `open(i)`: whether row i is open (undefined: nothing to open);
+ * `depth(i)`: how deep it is; `toggle(i)` opens or closes it.
+ */
+function treeKeys({ open, depth, toggle }) {
+  return (e, i, list) => {
+    if (i < 0) {
+      return false;
+    }
+    const now = open(i);
+    if (e.key === "ArrowRight") {
+      if (now === false) {
+        toggle(i);
+      } else if (now) {
+        list.move(i + 1);
+      }
+      return true;
+    }
+    if (e.key === "ArrowLeft") {
+      if (now) {
+        toggle(i);
+        return true;
+      }
+      let up = i - 1;
+      while (up >= 0 && depth(up) >= depth(i)) {
+        up--;
+      }
+      if (up >= 0) {
+        list.move(up);
+      }
+      return true;
+    }
+    if ((e.key === "Enter" || e.key === " ") && now !== undefined) {
+      toggle(i);
+      return true;
+    }
+    return false;
+  };
+}
+
+/**
+ * `data` (bytes) as a debugger shows memory, sixteen to a line, in an
+ * element of its own to put on the page.
+ */
+function hexList(data) {
+  const box = document.createElement("div");
+  box.className = "hex";
+  const text = (i) => {
+    const row = data.subarray(i * 16, i * 16 + 16);
+    const hex = Array.from(row, (b) => b.toString(16).padStart(2, "0")).join(" ");
+    const ascii = Array.from(row, (b) => (b >= 0x20 && b < 0x7f ? String.fromCharCode(b) : ".")).join("");
+    return `${(i * 16).toString(16).padStart(8, "0")}  ${hex.padEnd(48)} ${ascii}`;
+  };
+  new RowList(box, box, {
+    count: () => Math.ceil(data.length / 16),
+    row: (i) => Object.assign(document.createElement("div"), { textContent: text(i) }),
+    text,
+    height: 18,
+    header: false,
+  });
+  return box;
 }
 
 // -------------------------------------------------------------------- find

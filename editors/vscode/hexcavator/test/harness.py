@@ -328,7 +328,7 @@ def main():
     sections = tree_report["total"]["children"]
     to_tree = "document.querySelectorAll('.segmented')[1].lastChild.click();"
     dom = render({"kind": "report", "file": image, "report": tree_report})
-    assert 'class="rows tree"' in dom, "a tree, at first"
+    assert 'class="rows tree ' in dom, "a tree, at first"
     assert dom.count('role="row"') == len(sections), "a row per section"
     assert 'id="details"></div>' in dom, "no table below the tree"
     ordered = sorted(sections, key=lambda c: -abs(c["file"]))
@@ -345,7 +345,8 @@ def main():
       }, 100);""" % (1 + len(first.get("children", [])))
     dom = render({"kind": "report", "file": image, "report": tree_report}, then, shot=shot("tree"))
     want = len(sections) + len(first.get("children", [])) + len(second.get("children", []))
-    assert dom.count('role="row"') == want, f"{dom.count('role=\"row\"')} rows after opening two sections, expected {want}"
+    got = int(re.search(r'aria-rowcount="(\d+)"', dom).group(1)) - 1
+    assert got == want, f"{got} rows after opening two sections, expected {want}"
     assert dom.count('aria-expanded="true"') == 2, "two open rows"
     assert 'class="guide elbow' in dom, "guide lines"
     # Rollups: each open section's share of the whole, and its item count.
@@ -485,6 +486,7 @@ def main():
     resources_checks(exe, shot)
     relocations_checks(exe, shot)
     long_table_checks(shot)
+    long_symbols_checks(shot)
     diff_checks(exe, shot)
     print(f"ok: {outer} sections in the treemap; zoom, search, disassembly actions, sunburst, tree, diff, and findings ({rows} rows) render; disassembly: {modes}")
 
@@ -595,7 +597,7 @@ def types_checks(exe, image, shot):
     )
     rows = [
         " ".join(html.unescape(re.sub(r"<[^>]*>", " ", r)).split())
-        for r in re.findall(r"<tr[^>]*>(.*?)</tr>", re.search(r"<tbody>(.*?)</tbody>", dom, re.S).group(1), re.S)
+        for r in re.findall(r"<tr[^>]* data-row=[^>]*>(.*?)</tr>", re.search(r"<tbody>(.*?)</tbody>", dom, re.S).group(1), re.S)
     ]
     assert rows == [
         "0 1 [discriminant] u8",
@@ -792,7 +794,7 @@ def deps_checks(exe, shot):
     assert "gone.dll (loaded by helper.dll): not found" in text, "a problem"
     # A problem clicked: its library shown and selected, its imports below.
     dom = render(None, shot=shot("deps-problem"), html_page=page("document.querySelectorAll('.problem')[1].click();"))
-    sel = re.search(r'<tr data-key="[^"]*" class="selected[^"]*">(.*?)</tr>', dom, re.S)
+    sel = re.search(r'<tr data-key="[^"]*" class="[^"]*\bselected\b[^"]*"[^>]*>(.*?)</tr>', dom, re.S)
     assert sel and "gone.dll" in sel.group(1), "the problem's library selected"
     details = html.unescape(dom.split('id="depdetails"')[1].split("</div></div>")[0])
     assert "GoneFn" in details and "null" not in details, "its imports"
@@ -911,7 +913,7 @@ def init_checks(exe, shot):
             + arrive
             + " setTimeout(function () { var x = document.querySelector('.treewrap');"
             " document.getElementById('posted').textContent += 'scrolled ' + x.scrollTop + ' same ' + (x === window.__w)"
-            " + ' rows ' + x.querySelectorAll('tbody tr').length; }, 300);",
+            " + ' rows ' + x.querySelector('table').getAttribute('aria-rowcount'); }, 300);",
         ),
     )
     got = re.search(r"scrolled (\d+) same (\w+) rows (\d+)", posted(dom))
@@ -1047,6 +1049,66 @@ def long_table_checks(shot):
     assert r["foundrow"] == ["file96.cpp"] * 3, r["foundrow"]
 
 
+def long_symbols_checks(shot):
+    """The Symbols page of 200,000 symbols in sections: the tree, all of it
+    open, and the table below a map: every row there, reached, filtered,
+    found (in closed rows too), and copied."""
+    n, per = 200_000, 50_000
+    script = LONG + """
+  (async function () {
+    var r = {}, n = %d, per = %d, kids = [];
+    for (var s = 0; s * per < n; s++) {
+      var c = [];
+      for (var i = 0; i < per; i++) c.push({ name: 'symbol_' + (s * per + i), file: n - s * per - i, vm: 1 });
+      kids.push({ name: '.s' + s, file: c.reduce(function (a, x) { return a + x.file; }, 0), vm: per, children: c });
+    }
+    var total = { name: 'TOTAL', file: kids.reduce(function (a, x) { return a + x.file; }, 0), vm: n, children: kids };
+    window.dispatchEvent(new MessageEvent('message', { data: { kind: 'report', file: 'a.exe', report: { sources: ['sections', 'symbols'], total: total } } }));
+    await wait();
+    var tree = function () { return document.querySelector('table.tree'); }, wrap = function () { return document.querySelector('.treewrap'); };
+    var name = function () { var c = document.querySelector('.cursor .label, .cursor .name'); return c && c.textContent; };
+    r.closed = tree().getAttribute('aria-rowcount');
+    // Find looks in the closed rows, and opens what holds what it finds.
+    key('f', { ctrlKey: true });
+    var find = document.querySelector('.findbar input'), told = function () { return document.querySelector('.findbar .count').textContent; };
+    find.value = 'symbol_19999'; find.dispatchEvent(new Event('input'));
+    await until(function () { return /^1 of [0-9]+$/.test(told()); }); r.found = [told(), name()];
+    find.focus(); key('Enter', { shiftKey: true }); await wait(); r.found.push(told(), name(), document.activeElement === find); key('Escape');
+    // Everything opened: no limit to it.
+    Array.from(document.querySelectorAll('.tablebar a')).find(function (a) { return a.textContent === 'Expand all'; }).click();
+    r.open = [tree().getAttribute('aria-rowcount'), document.querySelector('.tablebar').textContent];
+    tree().focus(); key('End'); r.end = name(); key('PageUp'); key('Home'); r.home = name(); key('ArrowDown'); r.second = name();
+    r.drawn = rowsOf(tree()).length;
+    // To the row it is in; closed, and open again.
+    key('End'); key('ArrowLeft'); r.up = name(); key('ArrowLeft'); r.shut = tree().getAttribute('aria-rowcount'); r.focus = document.activeElement === tree(); key('ArrowRight');
+    // Selected from one end to the other, and copied.
+    key('Home'); key('End', { shiftKey: true }); r.copied = copy().split('\\n').length;
+    // The filter, to the last symbol.
+    type('search', 'symbol_199999'); await wait(100); r.filtered = Array.from(document.querySelectorAll('table.tree .label')).map(function (x) { return x.textContent; });
+    type('search', ''); await wait(100);
+    // The table below the treemap: a section's symbols, all of them.
+    document.querySelectorAll('.segmented')[1].firstChild.click(); await wait();
+    r.legend = document.getElementById('legend').textContent;
+    document.querySelector('.box.zoomable').click(); await wait(300);
+    var table = document.querySelector('#details table');
+    r.below = [document.querySelector('#details .tablebar').textContent, table.getAttribute('aria-rowcount')];
+    table.focus(); key('End'); r.last = name(); r.seen = seen(table, document.getElementById('details')).length;
+    done(r);
+  })();""" % (n, per)
+    r = long_result(page(None, script), shot=shot("symbols-long"))
+    assert r["closed"] == "5", r
+    # (symbol_19999, then symbol_199990 to symbol_199999.)
+    assert r["found"] == ["1 of 11", "symbol_19999", "11 of 11", "symbol_199999", True], r["found"]
+    assert r["open"][0] == str(n + 5) and f"{n + 4:,} rows" in r["open"][1], r["open"]
+    assert (r["end"], r["home"], r["second"]) == ("symbol_199999", ".s0", "symbol_0"), r
+    assert r["drawn"] < 200, r["drawn"]
+    assert r["up"] == ".s3" and r["shut"] == str(n + 5 - per) and r["focus"], r
+    assert r["copied"] == n + 4, r["copied"]
+    assert r["filtered"] == [".s3", "symbol_199999"], r["filtered"]
+    assert f"{per:,} rows" in r["below"][0] and r["below"][1] == str(per + 1), r["below"]
+    assert r["last"] == "symbol_49999" and r["seen"] > 3, r
+
+
 def relocations_checks(exe, shot):
     """The Relocations page: libptrs.so's (testdata/linkopts), its tables and
     breakdowns as cards, sortable; and the page of an image with none."""
@@ -1164,7 +1226,7 @@ def data_checks(exe, shot):
     dom = render(None, shot=shot("data"), html_page=data_page(message, "document.querySelector('.tablebar a').click();"))
     assert 'class="vtree"' in dom, "the typed tree"
     for name in ["padded", "bits", "color", "ratio", "text", "numbers", "either"]:
-        assert f'<span class="label">{name}</span>' in dom, name
+        assert f'<span class="label" title="{name}">{name}</span>' in dom, name
     assert "Green (2)" in dom, "an enumerator"
     assert dom.count('class="hrow"') == (data["size"] + 15) // 16, "a line per 16 bytes"
     assert 'class="b ptr' in dom, "the pointer's bytes"
@@ -1179,6 +1241,35 @@ def data_checks(exe, shot):
     # Pointing at a member lights its bytes.
     dom = render(None, html_page=data_page(message, "var r = document.querySelector('tr[data-key=\"/0\"]'); r.dispatchEvent(new MouseEvent('mouseenter'));"))
     assert dom.count(" hot") >= 12, "a member's bytes lit"
+    # A long one: a million elements' bytes, and thousands of its values;
+    # closed values are found, and opened; and the rest of it can be asked for.
+    script = LONG + """
+  (async function () {
+    var r = {}, n = 1 << 22, kids = [];
+    for (var i = 0; i < 6000; i++) kids.push({ name: '[' + i + ']', kind: 'struct', type: 'Pair', offset: i * 8, size: 8, text: '', children: [
+      { name: 'first', kind: 'integer', type: 'int', offset: i * 8, size: 4, text: 'value_' + i }, { name: 'second', kind: 'integer', type: 'int', offset: i * 8 + 4, size: 4, text: '7' }] });
+    var d = { name: 'g_long', kind: 'data', address: '0x140001000', section: '.data', size: 2 * n, fileSize: 2 * n, read: n, bytes: '00010203'.repeat(n / 4 - 1) + 'cafebabe', pointers: [], value: { name: '', type: 'Pair[]', kind: 'array', offset: 0, size: n, text: '', children: kids } };
+    window.dispatchEvent(new MessageEvent('message', { data: { kind: 'data', file: 'a.exe', data: d } })); await wait();
+    var tree = document.querySelector('.vtree'), hex = document.querySelector('.hex');
+    r.rows = [tree.getAttribute('aria-rowcount'), hex.getAttribute('aria-rowcount')]; r.drawn = [rowsOf(tree).length, rowsOf(hex).length];
+    hex.focus(); key('End'); r.last = hex.querySelector('.cursor').textContent;
+    key('Home'); key('End', { shiftKey: true }); r.copied = copy().split('\\n').length;
+    tree.focus(); key('f', { ctrlKey: true });
+    var find = document.querySelector('.findbar input'); find.value = 'value_5999'; find.dispatchEvent(new Event('input'));
+    await until(function () { return document.querySelector('.findbar .count').textContent === '1 of 1'; });
+    r.found = document.querySelector('.vtree .cursor').textContent; key('Escape');
+    r.marked = document.querySelectorAll('.hex .sel').length;
+    document.querySelector('.tablebar a').click(); await wait(); r.all = document.querySelector('.vtree').getAttribute('aria-rowcount');
+    document.getElementById('readall').click(); r.asked = window.__posted.pop();
+    done(r);
+  })();"""
+    r = long_result(data_page({"kind": "none"}, script))
+    assert r["rows"] == ["6002", str((1 << 22) // 16)] and max(r["drawn"]) < 200, r
+    assert r["last"].endswith("....") and "ca" in r["last"] and "0000000140400ff0" in r["last"], r["last"]
+    assert r["copied"] == (1 << 22) // 16, r["copied"]
+    assert "first" in r["found"] and "value_5999" in r["found"], r["found"]
+    assert r["all"] == str(2 + 6000 * 3), r["all"]
+    assert r["asked"] == {"command": "readAll", "size": 1 << 23}, r["asked"]
 
 
 def disasm_checks(exe, shot):
@@ -1250,6 +1341,38 @@ def disasm_checks(exe, shot):
     wasm = hexcavator(exe, "size", "-disassemble", "main", "-json", os.path.join(repo, "testdata", "wasm", "module.wasm"))
     dom = render(None, html_page=disasm_page({"kind": "disasm", "file": "module.wasm", "listing": wasm, "sources": []}, vscode=True, state={"mode": "graph"}))
     assert 'class="code text"' in dom and "i32.const" in dom, "text-only listing"
+    # A long function (120,000 instructions, 20,000 blocks), in each listing:
+    # the lines in view drawn; its last label gone to, its last line found
+    # and copied. In a short one, and a graph, find works too.
+    script = LONG + """
+  (async function () {
+    var r = [], n = 120000, per = 6, lines = [], blocks = [];
+    for (var i = 0; i < n; i++) lines.push({ address: '0x' + (0x140001000 + i * 4).toString(16), bytes: '90909090', text: i %% per == per - 1 ? 'jmp L' + (i < per ? n / per - 1 : 1) : 'mov eax, 0x' + i.toString(16), flow: 'next', label: i %% per == 0 && i ? 'L' + i / per : undefined, source: ['0', 1 + (i / 3 | 0)] });
+    for (var b = 0; b < n / per; b++) blocks.push({ first: b * per, count: per, label: b ? 'L' + b : null, successors: [{ edge: 'jump', block: b ? Math.min(b + 1, n / per - 1) : n / per - 1 }] });
+    window.dispatchEvent(new MessageEvent('message', { data: { kind: 'disasm', file: 'a.exe', listing: { name: 'long()', lines: lines, blocks: blocks, files: ['a.cpp'], size: n * 4 }, sources: [] } })); await wait();
+    for (var m = 0; m < 3; m++) {
+      document.querySelectorAll('.segmented button')[m].click(); await wait();
+      var code = document.querySelector('.code'), x = { mode: code.className, rows: code.getAttribute('aria-rowcount'), drawn: rowsOf(code).length };
+      code.focus(); code.querySelector('a.lbl').click(); await wait(); x.label = !!document.querySelector('.flash[data-block="' + (n / per - 1) + '"]');
+      key('Home'); key('End', { shiftKey: true }); x.copied = copy().split('\\n').length;
+      key('Home'); key('f', { ctrlKey: true });
+      var find = document.querySelector('.findbar input'); find.value = 'mov eax, 0x' + (n - 2).toString(16); find.dispatchEvent(new Event('input'));
+      await until(function () { return document.querySelector('.findbar .count').textContent === '1 of 1'; });
+      x.found = document.querySelector('.code .cursor').textContent; key('Escape');
+      r.push(x);
+    }
+    done(r);
+  })();""".replace("%%", "%")
+    n = 120_000
+    for x, want in zip(long_result(disasm_page({"kind": "none"}, script, state={"mode": "raw"})), [n, n + 2 * n // 6, n + n // 3], strict=True):
+        assert x["rows"] == str(want) and x["drawn"] < 150 and x["copied"] == want, x
+        assert x["label"] and "mov eax, 0x1d4be" in x["found"], x
+    find = LONG + "key('f', { ctrlKey: true }); var f = document.querySelector('.findbar input'); f.value = 'cmp'; f.dispatchEvent(new Event('input')); setTimeout(function () { done(document.querySelector('.findbar .count').textContent); }, 300);"
+    hits = len([x for x in listing["lines"] if "cmp" in x["text"]])
+    assert hits > 1
+    for mode in ("raw", "graph"):
+        told = long_result(disasm_page(message, find, state={"mode": mode}))
+        assert told == f"1 of {hits}", f"{mode}: {told}, not {hits}"
     return f"raw, blocks ({len(blocks)}), source, graph ({edges} edges), text"
 
 

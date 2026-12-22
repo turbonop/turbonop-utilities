@@ -39,13 +39,22 @@
   }
 
   const data = () => state.message.data;
+  /** Its bytes (kept, for the message they came in). */
+  let read = { of: null, bytes: null };
   const bytes = () => {
-    const hex = data().bytes || "";
-    const out = new Uint8Array(hex.length / 2);
-    for (let i = 0; i < out.length; i++) {
-      out[i] = parseInt(hex.substr(i * 2, 2), 16);
+    if (read.of !== data()) {
+      const hex = data().bytes || "";
+      const digit = (i) => {
+        const c = hex.charCodeAt(i);
+        return c <= 57 ? c - 48 : (c | 32) - 87;
+      };
+      const out = new Uint8Array(hex.length / 2);
+      for (let i = 0; i < out.length; i++) {
+        out[i] = digit(2 * i) * 16 + digit(2 * i + 1);
+      }
+      read = { of: data(), bytes: out };
     }
-    return out;
+    return read.bytes;
   };
   const hexAddr = (n) => BigInt(data().address) + BigInt(n);
   const fmtAddr = (a) => a.toString(16).padStart(16, "0");
@@ -53,14 +62,14 @@
   // ------------------------------------------------------------- the tree
 
   /** Each value with its path (a key), depth, and parent's key. */
-  function flatten(root) {
+  function flatten(root, every) {
     const out = [];
     const walk = (v, key, depth) => {
       out.push({ v, key, depth });
-      if (v.children && state.open.has(key)) {
+      if (v.children && (every || state.open.has(key))) {
         v.children.forEach((c, i) => walk(c, key + "/" + i, depth + 1));
         if (v.elided) {
-          out.push({ v: { name: `… ${v.elided} more`, kind: "elided", offset: v.offset, size: 0, text: "" }, key: key + "/more", depth: depth + 1 });
+          out.push({ v: { name: `… ${v.elided.toLocaleString()} more (their bytes are in the hex)`, kind: "elided", offset: v.offset, size: 0, text: "" }, key: key + "/more", depth: depth + 1 });
         }
       }
     };
@@ -102,6 +111,10 @@
     );
   }
 
+  // The lists that draw the value's tree and the bytes.
+  let treeList = null;
+  let hexRows = null;
+
   function renderTree(box) {
     const root = data().value;
     if (!root) {
@@ -111,59 +124,102 @@
     const rows = flatten(root);
     const table = el(
       "table",
-      { class: "vtree" },
-      el("thead", {}, el("tr", {}, el("th", {}, "Name"), el("th", {}, "Value"), el("th", {}, "Type"), el("th", { class: "n" }, "Offset"), el("th", { class: "n" }, "Size")))
+      { class: "vtree", role: "treegrid" },
+      el("thead", {}, el("tr", {}, el("th", {}, "Name"), el("th", {}, "Value"), el("th", {}, "Type"), el("th", { class: "n" }, "Offset"), el("th", { class: "n" }, "Size"))),
+      el("tbody")
     );
-    const body = el("tbody");
-    for (const r of rows) {
+    const labelOf = (v) => (v.kind === "padding" ? "(padding)" : v.name || v.type || "");
+    const draw = (r) => {
       const v = r.v;
       const open = state.open.has(r.key);
       const twisty = v.children && v.children.length ? el("span", { class: "twisty", onclick: (e) => { e.stopPropagation(); toggle(r.key); } }, open ? "▾" : "▸") : el("span", { class: "twisty leaf" });
-      const label = v.kind === "padding" ? "(padding)" : v.name || v.type || "";
       const bits = v.bits ? el("span", { class: "muted" }, ` :${v.bits[1]} @bit ${v.bits[0]}`) : null;
       const value = [v.text ? el("span", { class: "val k-" + v.kind }, v.text) : null, v.target ? [" ", targetLink(v.target)] : null];
-      const tr = el(
+      return el(
         "tr",
         {
-          class: "k-" + v.kind + (state.sel === r.key ? " selected" : ""),
+          class: "k-" + v.kind,
           "data-key": r.key,
           onmouseenter: () => lightBytes(v.offset, v.size),
           onmouseleave: () => lightBytes(-1, 0),
-          onclick: () => {
-            state.sel = r.key;
-            render();
-          },
+          "aria-level": String(r.depth + 1),
+          "aria-expanded": v.children && v.children.length ? String(open) : undefined,
           ondblclick: () => v.children && toggle(r.key),
         },
-        el("td", { class: "vname" }, el("span", { class: "indent" }, " ".repeat(r.depth * 3)), twisty, el("span", { class: "label" }, label), bits),
-        el("td", { class: "vval" }, value),
-        el("td", { class: "vtype muted" }, v.name ? v.type : ""),
+        el("td", { class: "vname" }, el("span", { class: "indent" }, " ".repeat(r.depth * 3)), twisty, el("span", { class: "label", title: labelOf(v) }, labelOf(v)), bits),
+        el("td", { class: "vval", title: v.text || "" }, value),
+        el("td", { class: "vtype muted", title: v.type || "" }, v.name ? v.type : ""),
         el("td", { class: "n muted" }, "+" + Number(v.offset).toString(16)),
         el("td", { class: "n muted" }, v.size ? String(v.size) : "")
       );
-      body.append(tr);
-    }
-    table.append(body);
+    };
+    const list = new RowList(table, table.tBodies[0], {
+      count: () => rows.length,
+      row: (i) => draw(rows[i]),
+      text: (i) => {
+        const v = rows[i].v;
+        return [labelOf(v), [v.text, v.target].filter(Boolean).join(" "), v.type || "", "+" + Number(v.offset).toString(16), v.size].join("\t");
+      },
+      scroller: box,
+      whole: rows.length <= 200,
+      // (Its bytes are marked beside it.)
+      select: (i) => {
+        state.sel = rows[i].key;
+        if (hexRows) {
+          hexRows.redraw();
+        }
+      },
+      key: treeKeys({
+        open: (i) => (rows[i].v.children && rows[i].v.children.length ? state.open.has(rows[i].key) : undefined),
+        depth: (i) => rows[i].depth,
+        toggle: (i) => toggle(rows[i].key),
+      }),
+      find: finder(root),
+    });
+    treeList = { list, rows };
+    list.put(rows.findIndex((r) => r.key === state.sel));
     box.append(
       el(
         "div",
         { class: "tablebar" },
-        el("a", { href: "#", onclick: (e) => { e.preventDefault(); expandAll(root, "", 0); render(); } }, "Expand all"),
+        el("a", { href: "#", onclick: (e) => { e.preventDefault(); expandAll(root, ""); render(); } }, "Expand all"),
         el("a", { href: "#", onclick: (e) => { e.preventDefault(); state.open = new Set([""]); render(); } }, "Collapse all")
       ),
       table
     );
   }
 
-  function expandAll(v, key, n) {
-    if (n > 4000 || !v.children) {
-      return n;
+  /** What Ctrl+F looks in: every value, in those closed too. */
+  function finder(root) {
+    let every = null;
+    return {
+      start: (done) => {
+        every = every || flatten(root, true);
+        done();
+      },
+      count: () => every.length,
+      text: (i) => [every[i].v.name, every[i].v.text, every[i].v.target, every[i].v.type].filter(Boolean).join("\n"),
+      go: (i) => {
+        const key = every[i].key;
+        let shut = false;
+        for (let up = key; up; ) {
+          up = up.slice(0, up.lastIndexOf("/"));
+          shut = shut || !state.open.has(up);
+          state.open.add(up);
+        }
+        if (shut) {
+          render();
+        }
+        treeList.list.move(treeList.rows.findIndex((r) => r.key === key), false, "center");
+      },
+    };
+  }
+
+  function expandAll(v, key) {
+    if (v.children) {
+      state.open.add(key);
+      v.children.forEach((c, i) => expandAll(c, key + "/" + i));
     }
-    state.open.add(key);
-    v.children.forEach((c, i) => {
-      n = expandAll(c, key + "/" + i, n + 1);
-    });
-    return n;
   }
 
   function toggle(key) {
@@ -186,9 +242,9 @@
         pointers.set(p.offset + i, p);
       }
     }
-    const selected = state.sel !== null ? findByKey(state.sel) : null;
-    const rows = el("div", { class: "hex" });
-    for (let line = 0; line < b.length; line += 16) {
+    const asciiOf = (line) => Array.from(b.subarray(line, line + 16), (x) => (x >= 0x20 && x < 0x7f ? String.fromCharCode(x) : ".")).join("");
+    const draw = (line) => {
+      const selected = state.sel !== null ? findByKey(state.sel) : null;
       const cells = [];
       for (let i = line; i < Math.min(line + 16, b.length); i += unit) {
         // A unit's bytes, little-endian, as one number.
@@ -217,23 +273,41 @@
           )
         );
       }
-      const ascii = Array.from(b.slice(line, line + 16), (x) => (x >= 0x20 && x < 0x7f ? String.fromCharCode(x) : ".")).join("");
-      rows.append(el("div", { class: "hrow" }, el("span", { class: "addr" }, fmtAddr(hexAddr(line))), el("span", { class: "cells u" + unit }, cells), el("span", { class: "ascii" }, ascii)));
-    }
-    box.append(rows);
+      return el("div", { class: "hrow" }, el("span", { class: "addr" }, fmtAddr(hexAddr(line))), el("span", { class: "cells u" + unit }, cells), el("span", { class: "ascii" }, asciiOf(line)));
+    };
+    const hexBox = el("div", { class: "hex" });
+    hexRows = new RowList(hexBox, hexBox, {
+      count: () => Math.ceil(b.length / 16),
+      row: (i) => draw(i * 16),
+      text: (i) => `${fmtAddr(hexAddr(i * 16))}  ${Array.from(b.subarray(i * 16, i * 16 + 16), (x) => x.toString(16).padStart(2, "0")).join(" ")}  ${asciiOf(i * 16)}`,
+      height: 19,
+      scroller: box,
+      header: false,
+    });
+    box.append(hexBox);
     const ps = data().pointers || [];
     if (ps.length) {
+      const pointer = (p) => el("div", { class: "prow" }, el("span", { class: "muted" }, "+" + p.offset.toString(16).padEnd(6)), " ", el("span", { class: "num" }, p.target), " ", p.name ? targetLink(p.name) : el("span", { class: "muted" }, "(no symbol)"));
+      const list = el("div", {});
+      new RowList(list, list, {
+        count: () => ps.length,
+        row: (i) => pointer(ps[i]),
+        text: (i) => `+${ps[i].offset.toString(16)}\t${ps[i].target}\t${ps[i].name || ""}`,
+        height: 19,
+        scroller: box,
+        header: false,
+      });
       box.append(
         el(
           "div",
           { class: "ptrs" },
-          el("h3", {}, `Pointers (${ps.length}, from base relocations)`),
-          ps.map((p) => el("div", { class: "prow" }, el("span", { class: "muted" }, "+" + p.offset.toString(16).padEnd(6)), " ", el("span", { class: "num" }, p.target), " ", p.name ? targetLink(p.name) : el("span", { class: "muted" }, "(no symbol)")))
+          el("h3", {}, `Pointers (${ps.length.toLocaleString()}, from base relocations)`),
+          list
         )
       );
     }
     if (data().read < data().size) {
-      box.append(el("p", { class: "note" }, `The first ${data().read} of ${data().size} bytes.`));
+      box.append(el("p", { class: "note" }, `The first ${data().read.toLocaleString()} of ${data().size.toLocaleString()} bytes. `, el("a", { href: "#", id: "readall", onclick: (e) => { e.preventDefault(); post({ command: "readAll", size: data().size }); } }, "Read all of them")));
     }
   }
 
@@ -341,7 +415,11 @@
       el("span", { id: "byteinfo", class: "muted" })
     );
     const body = $("body");
+    // (Drawn again as a row opens, say: scrolled where it was.)
+    const at = [...body.children].map((p) => [p.className, p.scrollTop]);
+    const focused = document.activeElement && document.activeElement.classList.contains("vtree");
     body.replaceChildren();
+    hexRows = null;
     body.className = "mode-" + state.mode;
     if (state.mode !== "hex") {
       const box = el("div", { class: "pane typed" });
@@ -352,6 +430,17 @@
       const box = el("div", { class: "pane hexpane" });
       renderHex(box);
       body.append(box);
+    }
+    for (const [name, top] of at) {
+      const pane = [...body.children].find((p) => p.className === name);
+      if (pane && top) {
+        liveLists().forEach((l) => l.paint());
+        pane.scrollTop = top;
+        liveLists().forEach((l) => l.paint());
+      }
+    }
+    if (focused && treeList) {
+      treeList.list.table.focus({ preventScroll: true });
     }
   }
 

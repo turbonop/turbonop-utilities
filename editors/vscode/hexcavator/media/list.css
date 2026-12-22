@@ -1,11 +1,11 @@
 /* Long lists (list.js): rows one line tall, so that where each is follows
    from its number; the selected rows; and the page's find. */
 
-table.sortable-table.fixedrows {
+table.fixedrows:not(.tree) {
   table-layout: fixed;
 }
 
-table.sortable-table.fixedrows tbody td {
+table.fixedrows:not(.tree) tbody td {
   height: 22px;
   line-height: 20px;
   padding-top: 0;
@@ -13,6 +13,88 @@ table.sortable-table.fixedrows tbody td {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* The table below a map. */
+table.below.fixedrows th.n {
+  width: 110px;
+}
+
+table.below.fixedrows th.share {
+  width: 170px;
+}
+
+/* The data view's values. */
+table.vtree.fixedrows {
+  table-layout: fixed;
+}
+
+table.vtree.fixedrows th:first-child {
+  width: 30%;
+}
+
+table.vtree.fixedrows th:nth-child(3) {
+  width: 22%;
+}
+
+table.vtree.fixedrows th.n {
+  width: 84px;
+}
+
+table.vtree.fixedrows td.vval {
+  white-space: nowrap;
+}
+
+/* Lists of bytes, and of lines of code: rows that aren't a table's. */
+.hex .selected,
+.hex + .ptrs .selected,
+.code.fixedrows .selected {
+  background: var(--selected);
+}
+
+.hex.fixedrows {
+  white-space: pre;
+  font-family: var(--vscode-editor-font-family, monospace);
+}
+
+table.owned.fixedrows th:first-child,
+table.owned.fixedrows th:nth-child(2) {
+  width: 110px;
+}
+
+table.imports.fixedrows th:last-child {
+  width: 45%;
+}
+
+table.texts.fixedrows th:first-child {
+  width: 90px;
+}
+
+.resbody table.texts.fixedrows td.pre {
+  white-space: nowrap;
+}
+
+/* (A phase's row: as tall as the others.) */
+table.init.fixedrows tr.phase td {
+  height: 22px;
+  line-height: 22px;
+  padding-top: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 0;
+}
+
+table.restable.fixedrows tr.group td {
+  padding-top: 0;
+}
+
+table.restable.fixedrows td:first-child {
+  width: 40%;
+}
+
+table.restable.fixedrows td.num {
+  width: 70px;
 }
 
 .fixedrows .spacer,
@@ -26,6 +108,11 @@ table.fixedrows.fixedrows.fixedrows tr.spacer td {
   padding: 0;
   border: none;
   line-height: 0;
+}
+
+/* (Where the rows are is worked out here, not by the browser's anchoring.) */
+[aria-rowcount] {
+  overflow-anchor: none;
 }
 
 tbody tr.selected {

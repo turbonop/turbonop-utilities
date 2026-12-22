@@ -17,7 +17,7 @@ use serde_json::{Value as Json, json};
 use turbonop_elf::{DynamicTag, FileType, Machine, SectionType, SegmentType, segment_flags};
 use turbonop_mmap::Mmap;
 
-const USAGE: &str = "\
+pub const USAGE: &str = "\
 usage: hexcavator checksec [options] <image>...
 
 The exploit mitigations each image was built with: for PE images ASLR,
@@ -61,7 +61,7 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
                 }
             },
             Some(x) if !x.is_empty() && !Path::new(a).exists() => {
-                ereport!("hexcavator checksec: unknown option '{a}'\n\n{USAGE}");
+                crate::commands::misused("checksec", &format!("unknown option '{a}'"));
                 return ExitCode::from(2);
             }
             _ => o.files.push(a.clone()),

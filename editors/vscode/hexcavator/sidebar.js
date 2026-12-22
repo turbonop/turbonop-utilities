@@ -37,11 +37,18 @@ function listFolder(p) {
     return [];
   }
 }
-const disasm = require("./media/disasm.js");
 
 const STORE = "hexcavator.entries";
 const MAX_ENTRIES = 20;
 const OUT_SCHEME = "hexcavator-out";
+
+/** The settings `hexcavator serve` is started by (runHexc, lib serveLaunch). */
+const SERVER_SETTINGS = ["path", "arch", "symbolPath", "symbolServers", "debuginfod", "symbolCache"].map((s) => `hexcavator.${s}`);
+
+/** The command line that runs hexcavator with `args`, as the terminal's shell needs it typed. */
+function commandLine(args) {
+  return h.commandLine(h.hexcPath(vscode.workspace.getConfiguration("hexcavator").get("path")), args, h.shellOf(vscode.env.shell));
+}
 
 const keyOf = (entry) => `${entry.file}\u0000${entry.base || ""}`;
 
@@ -71,8 +78,7 @@ class OutputProvider {
     if (!args) {
       return "(no command)";
     }
-    const exe = h.hexcPath(vscode.workspace.getConfiguration("hexcavator").get("path"));
-    const header = `$ ${h.commandLine(exe, args)}\n\n`;
+    const header = `$ ${commandLine(args)}\n\n`;
     try {
       // (Its text, a `-json` command's too.)
       return header + (await this.runHexc(args, cancel, true));
@@ -100,6 +106,14 @@ class Sidebar {
     this.cache = new Map();
     this.watchers = new Map();
     this.entries.forEach((e) => this.watch(e));
+    // Another hexcavator, or one started otherwise: what the last said (or
+    // that it couldn't be run) no longer holds.
+    this.settings = vscode.workspace.onDidChangeConfiguration((e) => {
+      if (SERVER_SETTINGS.some((s) => e.affectsConfiguration(s))) {
+        looseCaps.clear();
+        this.refresh();
+      }
+    });
   }
 
   // ------------------------------------------------------------ entries
@@ -183,6 +197,7 @@ class Sidebar {
   }
 
   dispose() {
+    this.settings.dispose();
     for (const subs of this.watchers.values()) {
       subs.forEach((w) => w.dispose());
     }
@@ -198,63 +213,33 @@ class Sidebar {
     return c;
   }
 
-  /** `what` of an entry, run once (and kept) until it is refreshed. */
-  once(entry, what, args, parse) {
+  /**
+   * `what` of an entry, run once (and kept) until it is refreshed. A
+   * command's failure is kept too, and shown, until then; not one to run
+   * hexcavator at all, nor one that `retry` says to ask again after.
+   */
+  once(entry, what, args, parse, retry) {
     const c = this.state(entry);
     if (!c[what]) {
-      c[what] = this.deps.runHexc(args).then((out) => (parse ? parse(out) : out));
-      // What it gave, for tree items to show; and a failure is kept too,
-      // and shown, until a refresh.
-      c[what].then((v) => {
-        if (this.cache.get(keyOf(entry)) === c) {
-          c.values = c.values || {};
-          c.values[what] = v;
-          if (what === "report" || what === "recs" || what === "fdiff") {
-            // (The node's description shows it.)
-            this.changed.fire();
-          }
+      const asked = this.deps.runHexc(args).then((out) => (parse ? parse(out) : out));
+      c[what] = asked;
+      asked.catch((e) => {
+        if ((retry || e.unavailable) && c[what] === asked) {
+          delete c[what];
         }
-      }, () => {});
+      });
     }
     return c[what];
   }
 
   /**
    * What hexcavator says `file` (the entry's, or its base's) supports: its
-   * format, debug information, and tools (`hexcavator info -json`); what its
-   * name suggests if hexcavator can't say.
+   * format, debug information, and tools (`hexcavator info -json`). Rejects
+   * if hexcavator can't be run (`unavailable`) or can't read the file.
    */
   caps(entry, which = "file") {
     const file = which === "base" ? entry.base : entry.file;
-    return this.once(entry, which + "Caps", ["info", "-json", file], (out) => parseCaps(out, file)).catch(() => h.capsFallback());
-  }
-
-  /** `caps`, if it has finished (else what the file's name suggests). */
-  capsNow(entry, which = "file") {
-    const file = which === "base" ? entry.base : entry.file;
-    return this.value(entry, which + "Caps") || h.capsFallback();
-  }
-
-  /** The functions of a diff's builds compared (`hexcavator xref -- base`). */
-  functionsDiff(entry) {
-    return this.once(entry, "fdiff", ["xref", "-json", "-n", "500", entry.file, "--", entry.base], h.parsed);
-  }
-
-  /** What `once` gave for `what`, if it has finished. */
-  value(entry, what) {
-    const c = this.cache.get(keyOf(entry));
-    return c && c.values ? c.values[what] : undefined;
-  }
-
-  report(entry) {
-    const config = vscode.workspace.getConfiguration("hexcavator");
-    const sources = config.get("treeSources") || config.get("sources") || ["sections", "compileunits", "symbols"];
-    const rows = config.get("rows");
-    const args = ["size", "-d", sources.join(","), "-n", String(rows ?? 100), "-json", entry.file];
-    if (entry.base) {
-      args.push("--", entry.base);
-    }
-    return this.once(entry, "report", args, h.parsed);
+    return this.once(entry, which + "Caps", ["info", "-json", file], parseCaps, true);
   }
 
   symbols(entry, functionsOnly) {
@@ -301,14 +286,13 @@ class Sidebar {
           if (entry.base) {
             // A diff: its Symbols page (the change: what was added,
             // removed, grew, or shrank; each function's code compared), and
-            // its Types (their layouts compared). (The rest, by section, by
-            // function, and of the findings, the page shows.)
+            // what else of the two builds both support comparing.
             kids.push({ type: "tool", entry, tool: { id: "symbols", label: "Symbols", icon: "symbol-method", detail: "every symbol's change in size: added, removed, grew, shrank; grouped, filtered, as a tree or a map", run: "panel" } });
-            const types = h.toolsFor(entry, caps, baseCaps)
-              .flatMap((g) => g.tools)
-              .find((t) => t.id === "typesDiff");
-            if (types) {
-              kids.push({ type: "tool", entry, tool: Object.assign({}, types, { label: "Types" }) });
+            for (const tool of h.toolsFor(entry, caps, baseCaps).flatMap((g) => g.tools)) {
+              // (The Symbols page is the size diff.)
+              if (tool.id !== "sizeDiff") {
+                kids.push({ type: "tool", entry, tool: tool.id === "typesDiff" ? Object.assign({}, tool, { label: "Types" }) : tool });
+              }
             }
           } else {
             const { items, misc } = h.sidebarFor(entry, caps);
@@ -323,58 +307,11 @@ class Sidebar {
             kids.push({ type: "result", entry, result });
           }
           return kids;
-        });
+        }).catch((e) => problemNodes(entry, e));
       case "group":
-        // (Recommendations: a tree of their own.)
-        return node.group.tools.map((tool) => (tool.id === "recommend" ? { type: "recs", entry } : { type: "tool", entry, tool }));
-      case "size":
-        return this.report(entry).then(
-          (r) => this.rowsOf(entry, r, r.total, []),
-          (e) => [failure(e)]
-        );
-      case "row":
-        return this.rowsOf(entry, node.report, node.row, node.path);
-      case "recs":
-        return this.once(entry, "recs", ["recommend", "-json", entry.file], h.parsed).then(
-          (r) => {
-            const kids = (r.recommendations || []).map((rec) => ({ type: "rec", entry, rec }));
-            const linked = h.linkSummary(r);
-            if (linked) {
-              kids.push({ type: "info", label: "Linked with", description: linked, icon: "link" });
-            }
-            if (r.debug === false) {
-              // (Without debug information, only what its structure shows.)
-              kids.push({ type: "info", label: "No debug information", description: "only what its structure shows", icon: "info" });
-            }
-            if (!(r.recommendations || []).length) {
-              kids.unshift({ type: "info", label: "Nothing to recommend", description: "", icon: "check" });
-            }
-            return kids;
-          },
-          (e) => [failure(e)]
-        );
-      case "rec":
-        return (node.rec.examples || []).map((ex) => ({ type: "symbol", entry, name: ex.name, description: h.formatSize(ex.size), icon: "symbol-misc" }));
+        return node.group.tools.map((tool) => ({ type: "tool", entry, tool }));
       case "result":
         return this.resultChildren(entry, node.result);
-      case "fdiff":
-        return this.functionsDiff(entry).then(
-          (d) =>
-            h.functionGroups(d).map((g) => ({ type: "fgroup", entry, group: g })),
-          (e) => [failure(e)]
-        );
-      case "fgroup":
-        return node.group.items.map((it) => ({
-          type: "symbol",
-          // What is in the new build is the new image's; what was removed, the base's.
-          entry: { file: it.removed ? entry.base : entry.file, base: null },
-          name: it.name,
-          label: it.label,
-          description: it.description,
-          icon: it.icon,
-          color: it.color,
-          tooltip: it.tooltip,
-        })).concat(node.group.more ? [{ type: "info", label: `${node.group.more} more`, description: "", icon: "ellipsis" }] : []);
       case "refGroup":
         return node.list.map((r) => ({ type: "ref", entry, name: r.name, edge: r.edge }));
       case "ref":
@@ -382,19 +319,6 @@ class Sidebar {
       default:
         return [];
     }
-  }
-
-  rowsOf(entry, report, row, at) {
-    const symbolLevel = disasm.isSymbolLevel(report.sources, at.length);
-    return h.sortedRows(row, "file").map((child) => ({
-      type: "row",
-      entry,
-      report,
-      row: child,
-      parent: row,
-      path: [...at, child.name],
-      symbol: symbolLevel && disasm.isSymbolName(child.name) && !child.children,
-    }));
   }
 
   resultChildren(entry, result) {
@@ -441,58 +365,6 @@ class Sidebar {
         item.resourceUri = undefined;
         return item;
       }
-      case "size": {
-        const item = new vscode.TreeItem(node.entry.base ? "Size Change" : "Size", C.Collapsed);
-        item.id = "size:" + keyOf(node.entry);
-        item.iconPath = icon("graph");
-        item.contextValue = "hexcavator.size";
-        item.tooltip = "Where the bytes go, rolled up at every level (file sizes). The levels are hexcavator.treeSources (or hexcavator.sources).";
-        // The totals, once read (reading starts when it is expanded).
-        const r = this.value(node.entry, "report");
-        if (r) {
-          const t = r.total;
-          const sign = (n) => (r.diff && n > 0 ? "+" : "");
-          item.description = `${sign(t.file)}${h.formatSize(t.file)} file · ${sign(t.vm)}${h.formatSize(t.vm)} memory`;
-        }
-        return item;
-      }
-      case "row": {
-        const d = h.describeRow(node.row, node.parent, node.report.total, node.report.diff, "file");
-        const item = new vscode.TreeItem(d.label, node.row.children ? C.Collapsed : C.None);
-        item.id = "row:" + keyOf(node.entry) + "\u0000" + node.path.join("\u0000");
-        item.description = d.description;
-        item.tooltip = d.tooltip;
-        const v = node.row.file || 0;
-        if (node.report.diff) {
-          item.iconPath = icon(v > 0 ? "arrow-up" : v < 0 ? "arrow-down" : "dash", v > 0 ? "charts.red" : v < 0 ? "charts.green" : undefined);
-        } else {
-          item.iconPath = icon(node.symbol ? "symbol-method" : node.row.other_count ? "ellipsis" : levelIcon(node.report.sources[node.path.length - 1]));
-        }
-        // (Symbols of an image with debug information: why, references, data.)
-        const full = !node.entry.base && h.can(this.capsNow(node.entry), "why");
-        item.contextValue = node.symbol ? (full ? "hexcavator.row.symbol.pe" : "hexcavator.row.symbol") : "hexcavator.row";
-        return item;
-      }
-      case "recs": {
-        const item = new vscode.TreeItem("Recommendations", C.Collapsed);
-        item.id = "recs:" + keyOf(node.entry);
-        item.iconPath = icon("lightbulb", "charts.yellow");
-        item.tooltip = "Build changes that would make it smaller, each measured (hexcavator recommend)";
-        const r = this.value(node.entry, "recs");
-        if (r) {
-          item.description = r.saving ? `save ${h.formatSize(r.saving)}` : "none";
-        }
-        return item;
-      }
-      case "rec": {
-        const advice = node.rec.advice || "";
-        const short = advice.split(":")[0];
-        const item = new vscode.TreeItem(short, (node.rec.examples || []).length ? C.Collapsed : C.None);
-        item.description = `save ${h.formatSize(node.rec.saving)}`;
-        item.tooltip = new vscode.MarkdownString().appendText(advice).appendMarkdown(`\n\n**Saves ${h.formatSize(node.rec.saving)}** (${h.formatBytes(node.rec.saving)} bytes)`);
-        item.iconPath = icon("lightbulb");
-        return item;
-      }
       case "result": {
         const r = node.result;
         const item = new vscode.TreeItem(r.name, C.Expanded);
@@ -525,25 +397,6 @@ class Sidebar {
         item.tooltip = node.tooltip || node.name;
         return item;
       }
-      case "fdiff": {
-        const item = new vscode.TreeItem("Functions", C.Collapsed);
-        item.id = "fdiff:" + keyOf(node.entry);
-        item.iconPath = icon("symbol-method");
-        item.tooltip = "The functions of the two builds compared: by name the same or changed, then by fingerprint renamed (the same code under another name), and the rest added or removed (hexcavator xref -- base)";
-        const d = this.value(node.entry, "fdiff");
-        if (d) {
-          item.description = h.functionsSummary(d);
-        }
-        return item;
-      }
-      case "fgroup": {
-        const g = node.group;
-        const item = new vscode.TreeItem(g.label, g.items.length ? C.Collapsed : C.None);
-        item.id = `fgroup:${keyOf(node.entry)}\u0000${g.label}`;
-        item.description = g.description;
-        item.iconPath = icon(g.icon, g.color);
-        return item;
-      }
       case "group": {
         const item = new vscode.TreeItem(node.group.label, node.group.collapsed ? C.Collapsed : C.Expanded);
         item.id = `group:${keyOf(node.entry)}\u0000${node.group.label}`;
@@ -569,6 +422,7 @@ class Sidebar {
         const item = new vscode.TreeItem(node.label, C.None);
         item.description = node.description;
         item.iconPath = icon(node.icon || "info", node.color);
+        item.command = node.command;
         item.tooltip = node.tooltip || [node.label, node.description].filter(Boolean).join(": ");
         return item;
       }
@@ -583,37 +437,36 @@ class Sidebar {
 
   /** The command line a tool runs (with what it asks for as `<…>`). */
   commandFor(node, answer) {
-    const exe = h.hexcPath(vscode.workspace.getConfiguration("hexcavator").get("path"));
     const t = node.tool;
     const e = node.entry;
     const ask = answer ?? (t.ask ? `<${t.ask}>` : undefined);
     switch (t.id) {
       case "report":
       case "symbols":
-        return h.commandLine(exe, ["size", "-d", "symbols", "-n", "0", e.file, ...(e.base ? ["--", e.base] : [])]);
+        return commandLine(["size", "-d", "symbols", "-n", "0", e.file, ...(e.base ? ["--", e.base] : [])]);
       case "buildinfo":
-        return h.commandLine(exe, ["checksec", "-audit", e.file]);
+        return commandLine(["checksec", "-audit", e.file]);
       case "resources":
-        return h.commandLine(exe, ["resources", e.file]);
+        return commandLine(["resources", e.file]);
       case "relocations":
-        return h.commandLine(exe, ["relocations", e.file]);
+        return commandLine(["relocations", e.file]);
       case "sourcesPage":
-        return h.commandLine(exe, ["size", "-d", "sourcefiles,symbols", "-n", "0", e.file]);
+        return commandLine(["size", "-d", "sourcefiles,symbols", "-n", "0", e.file]);
       case "typesPage":
-        return h.commandLine(exe, ["types", "-json", "-n", "0", e.file]);
+        return commandLine(["types", "-json", "-n", "0", e.file]);
       case "sizeDiff":
-        return h.commandLine(exe, ["size", "-d", "sections,compileunits,symbols", e.file, "--", e.base]);
+        return commandLine(["size", "-d", "sections,compileunits,symbols", e.file, "--", e.base]);
       case "findings":
-        return h.commandLine(exe, ["size", "-findings", e.file]);
+        return commandLine(["size", "-findings", e.file]);
       case "why":
-        return h.commandLine(exe, ["xref", "-why", ask, e.file]);
+        return commandLine(["xref", "-why", ask, e.file]);
       case "refs":
-        return h.commandLine(exe, ["xref", "-refs", ask, e.file]);
+        return commandLine(["xref", "-refs", ask, e.file]);
       case "disassemble":
-        return h.commandLine(exe, ["size", "-disassemble", ask, e.file]);
+        return commandLine(["size", "-disassemble", ask, e.file]);
       default: {
         const args = t.ask ? h.argsWith(t, e, ask) : t.args;
-        return args ? h.commandLine(exe, args) : null;
+        return args ? commandLine(args) : null;
       }
     }
   }
@@ -623,23 +476,31 @@ function failure(e) {
   return { type: "info", label: "hexcavator failed", description: e.message.split("\n")[0], tooltip: e.message, icon: "error", color: "errorForeground" };
 }
 
-/** An icon for a report level's rows, by its data source. */
-function levelIcon(source) {
-  switch (source) {
-    case "sections":
-    case "segments":
-    case "groups":
-      return "symbol-namespace";
-    case "compileunits":
-    case "inputfiles":
-    case "armembers":
-      return "file-code";
-    case "libraries":
-      return "library";
-    case "inlines":
-      return "fold";
-    default:
-      return "symbol-field";
+/** What opens the setting for the hexcavator to run. */
+const OPEN_PATH_SETTING = { command: "workbench.action.openSettings", title: "Set hexcavator.path", arguments: ["hexcavator.path"] };
+
+/**
+ * An entry's items when hexcavator can't say what it is: why (the program
+ * can't be run, or it can't read the file), and what to do about it.
+ */
+function problemNodes(entry, e) {
+  const first = e.message.split("\n")[0];
+  const again = { type: "info", label: "Try Again", icon: "refresh", command: { command: "hexcavator.refresh", title: "Try Again", arguments: [{ type: "entry", entry }] } };
+  if (!e.unavailable) {
+    return [{ type: "info", label: "hexcavator can't read it", description: first, tooltip: e.message, icon: "error", color: "errorForeground" }, again];
+  }
+  return [
+    { type: "info", label: "hexcavator can't be run", description: first, tooltip: e.message, icon: "error", color: "errorForeground", command: OPEN_PATH_SETTING },
+    { type: "info", label: "Set hexcavator.path…", description: "the hexcavator to run", icon: "gear", command: OPEN_PATH_SETTING },
+    again,
+  ];
+}
+
+/** Says why a command couldn't be done; if hexcavator can't be run, with a button for its setting. */
+async function showProblem(e) {
+  const set = "Set hexcavator.path";
+  if ((await vscode.window.showErrorMessage(`hexcavator: ${e.message}`, ...(e.unavailable ? [set] : []))) === set) {
+    vscode.commands.executeCommand(OPEN_PATH_SETTING.command, ...OPEN_PATH_SETTING.arguments);
   }
 }
 
@@ -652,7 +513,14 @@ function levelIcon(source) {
  */
 async function askName(sidebar, entry, what) {
   // (A list to pick from needs the symbols hexcavator's queries give.)
-  const listed = h.can(await sidebar.caps(entry), "query");
+  let caps;
+  try {
+    caps = await sidebar.caps(entry);
+  } catch (e) {
+    showProblem(e);
+    return undefined;
+  }
+  const listed = h.can(caps, "query");
   if (!listed || what === "query") {
     return vscode.window.showInputBox({
       title: what === "query" ? `Query the symbols of ${h.baseName(entry.file)}` : `Function in ${h.baseName(entry.file)}`,
@@ -715,6 +583,71 @@ async function askName(sidebar, entry, what) {
       qp.dispose();
     });
   });
+}
+
+/**
+ * The binary a command is about: that of the item it was run on; else (from
+ * the Command Palette) the one open in the sidebar, one picked if there are
+ * more, or one opened if there is none. Undefined if none was picked.
+ */
+async function askBinary(sidebar, node, title) {
+  if (node && node.entry) {
+    return { file: node.entry.file, base: null };
+  }
+  const files = [...new Set(sidebar.entries.map((e) => e.file))];
+  if (!files.length) {
+    const uri = await sidebar.deps.pickBinary(title);
+    return uri && sidebar.add(uri.fsPath, null);
+  }
+  if (files.length === 1) {
+    return { file: files[0], base: null };
+  }
+  const picked = await vscode.window.showQuickPick(
+    files.map((file) => ({ label: h.baseName(file), description: path.dirname(file), file })),
+    { title, placeHolder: "Of which binary?", matchOnDescription: true }
+  );
+  return picked && { file: picked.file, base: null };
+}
+
+/** Query Symbols: a binary's, its query to edit where its answer is. */
+async function querySymbols(sidebar, provider, node) {
+  const entry = await askBinary(sidebar, node, "Query the symbols of…");
+  if (!entry) {
+    return;
+  }
+  let caps;
+  try {
+    caps = await sidebar.caps(entry);
+  } catch (e) {
+    showProblem(e);
+    return;
+  }
+  const tool = h.toolsFor(entry, caps).flatMap((g) => g.tools).find((t) => t.id === "query");
+  if (!tool) {
+    vscode.window.showInformationMessage(`hexcavator queries symbols by the debug information; none was found for ${h.baseName(entry.file)}.`);
+    return;
+  }
+  await runTool(sidebar, provider, { tool, entry });
+}
+
+/**
+ * About a Symbol: all that is known of one, by a name typed as it is (not
+ * picked from those there are: for one that isn't, it says why).
+ */
+async function aboutSymbol(sidebar, node) {
+  const entry = await askBinary(sidebar, node, "About a symbol of…");
+  if (!entry) {
+    return;
+  }
+  const name = await vscode.window.showInputBox({
+    title: `About a symbol of ${h.baseName(entry.file)}`,
+    prompt: "A function or datum, by its full name (demangled or mangled). If the binary doesn't have it, why not.",
+    placeHolder: "ns::function(int, char const*)",
+    ignoreFocusOut: true,
+  });
+  if (name && name.trim()) {
+    await vscode.commands.executeCommand("hexcavator.row.about", { file: entry.file, name: name.trim() });
+  }
 }
 
 // --------------------------------------------------------------- commands
@@ -787,7 +720,7 @@ async function runTool(sidebar, provider, node) {
       }
       const args = tool.ask ? h.argsWith(tool, entry, answer) : tool.args;
       if (h.isTable(tool) && sidebar.deps.openTable) {
-        return sidebar.deps.openTable(h.titleOf(tool, entry, answer), args, { file: entry.file });
+        return sidebar.deps.openTable(h.titleOf(tool, entry, answer), args, { file: entry.file, base: entry.base });
       }
       return openOutput(provider, h.titleOf(tool, entry, answer), args);
     }
@@ -798,9 +731,6 @@ async function runTool(sidebar, provider, node) {
 function symbolOf(node) {
   if (!node) {
     return null;
-  }
-  if (node.type === "row") {
-    return { entry: node.entry, name: node.row.name };
   }
   return node.name ? { entry: node.entry, name: node.name } : null;
 }
@@ -825,11 +755,14 @@ class SizeLenses {
     const here = h.samePath(doc.uri.fsPath);
     const lenses = [];
     for (const entry of this.sidebar.entries) {
-      if (entry.base || !h.can(await this.sidebar.caps(entry), "lenses")) {
+      if (entry.base) {
         continue;
       }
       let rows;
       try {
+        if (!h.can(await this.sidebar.caps(entry), "lenses")) {
+          continue;
+        }
         rows = await this.sidebar.symbols(entry, true);
       } catch {
         continue;
@@ -932,9 +865,11 @@ function register(context, deps) {
       if (!node) {
         return;
       }
-      deps.openReport(node.entry.file, node.entry.base, node.type === "row" ? node.path : undefined);
+      deps.openReport(node.entry.file, node.entry.base);
     }),
     cmd("hexcavator.runTool", (node) => node && runTool(sidebar, provider, node)),
+    cmd("hexcavator.query", (node) => querySymbols(sidebar, provider, node)),
+    cmd("hexcavator.about", (node) => aboutSymbol(sidebar, node)),
     cmd("hexcavator.copyCommand", async (node) => {
       const line = node && sidebar.commandFor(node);
       if (line) {
@@ -1069,15 +1004,26 @@ function findSource(recorded, binary) {
   return h.localSource(recorded, sourceMaps(), roots);
 }
 
-/** `hexcavator info -json`'s answer for `file`, else what its name suggests. */
-function parseCaps(out, file) {
+/**
+ * What `hexcavator info -json` answered of one file. Throws if it couldn't
+ * read the file (it says why), or if this isn't its answer; an older
+ * hexcavator's, without `tools`: what every file has.
+ */
+function parseCaps(out) {
+  let all;
   try {
-    const all = h.parsed(out);
-    const caps = Array.isArray(all) ? all[0] : null;
-    return caps && Array.isArray(caps.tools) ? caps : h.capsFallback();
+    all = h.parsed(out);
   } catch {
-    return h.capsFallback();
+    all = null;
   }
+  const caps = Array.isArray(all) ? all[0] : null;
+  if (!caps) {
+    throw Object.assign(new Error("hexcavator info's answer was not understood (is hexcavator.path hexcavator?)"), { unavailable: true });
+  }
+  if (caps.error) {
+    throw new Error(caps.error);
+  }
+  return Array.isArray(caps.tools) ? caps : h.capsFallback();
 }
 
 /** What hexcavator says files support, outside the sidebar's entries, by path. */
@@ -1085,16 +1031,20 @@ const looseCaps = new Map();
 
 /**
  * What hexcavator says `file` supports (`hexcavator info -json`), with `runHexc`; kept
- * for a minute (a rebuilt file may say otherwise).
+ * for a minute (a rebuilt file may say otherwise); what every file has if it
+ * can't say, which isn't kept.
  */
 function capsOf(file, runHexc) {
   const kept = looseCaps.get(file);
   if (kept && Date.now() - kept.at < 60000) {
     return kept.caps;
   }
-  const caps = runHexc(["info", "-json", file]).then((out) => parseCaps(out, file), () => h.capsFallback());
+  const caps = runHexc(["info", "-json", file]).then(parseCaps).catch(() => {
+    looseCaps.delete(file);
+    return h.capsFallback();
+  });
   looseCaps.set(file, { at: Date.now(), caps });
   return caps;
 }
 
-module.exports = { register, Sidebar, SizeLenses, OutputProvider, keyOf, capsOf, parseCaps, findSource, openDefinition };
+module.exports = { register, commandLine, Sidebar, SizeLenses, OutputProvider, keyOf, capsOf, parseCaps, findSource, openDefinition };

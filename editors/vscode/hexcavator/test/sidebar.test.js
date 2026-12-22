@@ -27,19 +27,6 @@ test("which hexcavator runs", () => {
   assert.strictEqual(h.hexcPath("C:/tools/hexcavator.exe", (p) => p === bundled), "C:/tools/hexcavator.exe");
 });
 
-test("what a link did, in its toolchain's terms", () => {
-  assert.strictEqual(h.linkSummary({ toolchain: "msvc", link: { optRef: true, optIcf: false }, judged: { optRef: true, optIcf: false } }), "/OPT:REF on, /OPT:ICF off");
-  assert.strictEqual(
-    h.linkSummary({ toolchain: "gnu", link: null, judged: { optRef: true, optIcf: true } }),
-    "--gc-sections on, --icf on (as the image shows it)"
-  );
-  assert.strictEqual(h.linkSummary({ toolchain: "apple", judged: { optRef: false, optIcf: false } }), "-dead_strip off, ICF off (as the image shows it)");
-  // (An older hexcavator's report: neither.)
-  assert.strictEqual(h.linkSummary({ toolchain: "gnu", link: null }), "");
-  // (Without debug information: neither, judged null.)
-  assert.strictEqual(h.linkSummary({ toolchain: "gnu", link: null, judged: null, debug: false }), "");
-});
-
 test("file names", () => {
   assert.strictEqual(h.baseName("C:\\a/b\\c.exe"), "c.exe");
 });
@@ -74,39 +61,11 @@ const IMAGE = {
   tools: ["report", "compare", "info", "dump", "deps", "resources", "relocations", "disassemble", "init", "findings", "recommend", "why", "refs", "xref", "unreachable", "vtables", "identical", "query", "types", "layout", "inlines", "sourcefiles", "annotations", "data", "functionsDiff", "findingsDiff", "typesDiff", "lenses"],
 };
 
-test("command lines quote what a shell would split", () => {
-  assert.strictEqual(h.commandLine("hexcavator", ["xref", "-why", "main(int, char**)", "C:\\a b\\x.exe"]), 'hexcavator xref -why "main(int, char**)" "C:\\a b\\x.exe"');
-  assert.strictEqual(h.quote('say "hi"'), '"say \\"hi\\""');
-  assert.strictEqual(h.quote("C:\\dir with space\\"), '"C:\\dir with space\\\\"');
-  assert.strictEqual(h.quote(""), '""');
-  assert.strictEqual(h.quote("plain.exe"), "plain.exe");
-});
-
 test("a query that names a symbol exactly", () => {
   assert.strictEqual(h.nameIs("main"), "name='main'");
   assert.strictEqual(h.nameIs("`string'"), 'name="`string\'"');
   assert.strictEqual(h.nameIs(`\`string': "%s"`), "name~'^`string.: .%s.$'");
   assert.strictEqual(h.nameIs(`a'"(b)`), "name~'^a..\\(b\\)$'");
-});
-
-test("paths read as their file names", () => {
-  assert.ok(h.isPath("C:\\work\\main.obj"));
-  assert.ok(h.isPath("/usr/lib/x.o"));
-  assert.ok(!h.isPath("std::ratio<1/2>"));
-  assert.ok(!h.isPath(".text"));
-  const d = h.describeRow({ name: "C:\\w\\main.obj", file: 512, vm: 600 }, { name: ".text", file: 2048, vm: 2048 }, { name: "TOTAL", file: 4096, vm: 4096 }, false, "file");
-  assert.strictEqual(d.label, "main.obj");
-  assert.strictEqual(d.description, "512 B · 25%");
-  assert.ok(d.tooltip.includes("C:\\w\\main.obj") && d.tooltip.includes("25% of .text, 13% of all"));
-});
-
-test("rows roll up: children counted, diffs signed", () => {
-  const row = { name: ".text", file: 2048, vm: 2000, children: [{}, {}, {}] };
-  assert.strictEqual(h.describeRow(row, { name: "TOTAL", file: 4096 }, null, false, "file").description, "2.00 KiB · 50%  (3)");
-  assert.strictEqual(h.describeRow({ name: "x", file: 100, vm: -4 }, null, null, true, "file").description, "+100 B");
-  assert.strictEqual(h.describeRow({ name: "x", file: -100, vm: -4 }, null, null, true, "vm").description, "-4 B");
-  const kids = h.sortedRows({ children: [{ name: "a", file: 1 }, { name: "b", file: -9 }, { name: "c", file: 5 }] }, "file");
-  assert.deepStrictEqual(kids.map((k) => k.name), ["b", "c", "a"]);
 });
 
 test("tools: every one for an image with debug information, the same few for any file hexcavator can't say of, comparisons for a diff", () => {
@@ -253,37 +212,6 @@ test("source paths from another machine", () => {
   assert.strictEqual(h.functionsByLine(rows, h.samePath("C:\\repo\\tools\\xref\\main.cpp"), maps).length, 1);
 });
 
-test("functions compared, as groups", () => {
-  const d = {
-    unchanged: 5,
-    changed: [
-      { old: "a", new: "a", oldSize: 10, newSize: 40 },
-      { old: "b", new: "b", oldSize: 100, newSize: 20 },
-    ],
-    changedCount: 3,
-    renamed: [{ old: "f_old", new: "f", oldSize: 8, newSize: 8 }],
-    renamedCount: 1,
-    added: [{ name: "n", size: 16 }],
-    addedCount: 1,
-    removed: [{ name: "r", size: 4 }],
-    removedCount: 1,
-  };
-  assert.strictEqual(h.functionsSummary(d), "3 changed · 1 renamed · 1 added · 1 removed");
-  assert.strictEqual(h.functionsSummary({ unchanged: 7, changedCount: 0, renamedCount: 0, addedCount: 0, removedCount: 0 }), "7 the same");
-  const [changed, renamed, added, removed] = h.functionGroups(d);
-  // Largest change first; one more than listed.
-  assert.deepStrictEqual(changed.items.map((i) => i.name), ["b", "a"]);
-  assert.strictEqual(changed.more, 1);
-  assert.strictEqual(changed.items[0].description, "100 B → 20 B (-80 B)");
-  assert.strictEqual(changed.items[0].color, "charts.green");
-  assert.strictEqual(changed.description, "3, -50 B");
-  assert.strictEqual(renamed.items[0].description, "was f_old");
-  assert.strictEqual(added.items[0].description, "+16 B");
-  assert.strictEqual(removed.items[0].description, "-4 B");
-  assert.strictEqual(removed.items[0].removed, true);
-  assert.strictEqual(removed.description, "1, -4 B");
-});
-
 // ------------------------------------------------------- the tree itself
 
 /** Enough of the `vscode` module for sidebar.js's tree. */
@@ -291,7 +219,10 @@ function fakeVscode(config) {
   class EventEmitter {
     constructor() {
       this.listeners = [];
-      this.event = (l) => this.listeners.push(l);
+      this.event = (l) => {
+        this.listeners.push(l);
+        return { dispose: () => (this.listeners = this.listeners.filter((x) => x !== l)) };
+      };
     }
     fire(v) {
       this.listeners.forEach((l) => l(v));
@@ -320,7 +251,13 @@ function fakeVscode(config) {
       return this;
     }
   }
+  const configChanged = new EventEmitter();
   return {
+    /** Changes setting hexcavator.`key`, as the settings editor does. */
+    setConfig(key, value) {
+      config[key] = value;
+      configChanged.fire({ affectsConfiguration: (s) => s === `hexcavator.${key}` });
+    },
     EventEmitter,
     TreeItem,
     MarkdownString,
@@ -342,9 +279,11 @@ function fakeVscode(config) {
         Object.assign(this, { range, command });
       }
     },
+    env: { shell: "/bin/sh" },
     Uri: { file: (p) => ({ fsPath: p }), from: (x) => x },
     workspace: {
       getConfiguration: () => ({ get: (k, d) => (k in config ? config[k] : d) }),
+      onDidChangeConfiguration: configChanged.event,
       createFileSystemWatcher: () => ({ onDidChange() {}, onDidCreate() {}, dispose() {} }),
     },
   };
@@ -357,7 +296,10 @@ function loadSidebar(config) {
     return request === "vscode" ? "vscode" : resolve.call(this, request, ...rest);
   };
   require.cache.vscode = { id: "vscode", filename: "vscode", loaded: true, exports: vscode };
-  return require(path.join(__dirname, "..", "sidebar.js"));
+  // (Loaded anew, on this `vscode`.)
+  const file = path.join(__dirname, "..", "sidebar.js");
+  delete require.cache[file];
+  return require(file);
 }
 
 function runner(exe) {
@@ -379,11 +321,12 @@ async function treeTests(exe) {
   const repo = path.join(__dirname, "..", "..", "..", "..");
   const image = path.join(repo, "testdata", "xref", "xref-x64.exe");
   const renamed = path.join(repo, "testdata", "xref", "xref-x64-renamed.exe");
-  const { Sidebar } = loadSidebar({ path: exe, sources: ["sections", "compileunits", "symbols"], rows: 100 });
+  const { Sidebar } = loadSidebar({ path: exe });
   const { run, calls } = runner(exe);
   const context = { workspaceState: memento(), subscriptions: [] };
   const sidebar = new Sidebar(context, { runHexc: run });
   const kids = async (node) => await sidebar.getChildren(node);
+  const typed = (arg) => h.quote(arg, "sh");
   const item = async (node) => await sidebar.getTreeItem(node);
 
   // Entries: in the order opened (a binary opened again keeps its place),
@@ -408,14 +351,14 @@ async function treeTests(exe) {
   assert.strictEqual(top[2].tool.run, "deps");
   // Resources: a page of its own.
   assert.strictEqual(top[3].tool.run, "resources");
-  assert.ok(sidebar.commandFor(top[3]).includes(`resources ${image}`));
+  assert.ok(sidebar.commandFor(top[3]).includes(`resources ${typed(image)}`));
   // Relocations: a page of its own.
   assert.strictEqual(top[4].tool.run, "relocations");
-  assert.ok(sidebar.commandFor(top[4]).includes(`relocations ${image}`));
+  assert.ok(sidebar.commandFor(top[4]).includes(`relocations ${typed(image)}`));
   assert.strictEqual(top[11].tool.id, "findings");
   // Build Information: a page of its own.
   assert.strictEqual(top[5].tool.run, "buildinfo");
-  assert.ok(sidebar.commandFor(top[5]).includes(`checksec -audit ${image}`));
+  assert.ok(sidebar.commandFor(top[5]).includes(`checksec -audit ${typed(image)}`));
   // Debug Information: the PDB hexcavator found.
   const debugTool = top[6].tool;
   assert.deepStrictEqual(debugTool.args.slice(0, 2), ["pdb", "-summary"]);
@@ -426,7 +369,7 @@ async function treeTests(exe) {
   assert.strictEqual(top[9].tool.run, "types");
   // Sources: the Symbols page, grouped by source file.
   assert.strictEqual(top[10].tool.run, "sources");
-  assert.ok(sidebar.commandFor(top[10]).includes(`size -d "sourcefiles,symbols" -n 0 ${image}`));
+  assert.ok(sidebar.commandFor(top[10]).includes(`size -d 'sourcefiles,symbols' -n 0 ${typed(image)}`));
   const misc = top[13];
   assert.strictEqual((await item(misc)).collapsibleState, 1, "collapsed");
   const miscKids = await kids(misc);
@@ -437,16 +380,25 @@ async function treeTests(exe) {
   const tools = miscKids.filter((n) => n.type === "tool");
   const unreachable = tools.find((t) => t.tool.id === "unreachable");
   const tip = (await item(unreachable)).tooltip.value;
-  assert.ok(tip.includes(`xref -unreachable -n 0 ${image}`), tip);
+  assert.ok(tip.includes(`xref -unreachable -n 0 ${typed(image)}`), tip);
   // (Not what the pages do: Disassemble, Why Is This Here?, References,
-  // Query Symbols, a type's layout; Hardening and the audit; type layouts by
+  // a type's layout; Hardening and the audit; type layouts by
   // padding; code by source file.)
-  for (const id of ["disassemble", "why", "refs", "query", "layout", "checksec", "audit", "types", "sourcefiles", "recommend", "findings", "annotations"]) {
+  assert.strictEqual(tools.filter((t) => t.tool.id === "query").length, 1, "Query Symbols");
+  for (const id of ["disassemble", "why", "refs", "layout", "checksec", "audit", "types", "sourcefiles", "recommend", "findings", "annotations"]) {
     assert.ok(!tools.some((t) => t.tool.id === id), id);
   }
   const whyTool = { tool: h.toolsFor({ file: image }, IMAGE).flatMap((g) => g.tools).find((t) => t.id === "why"), entry: roots[0].entry };
-  assert.ok(sidebar.commandFor(whyTool).includes(`xref -why "<symbol>"`));
-  assert.ok(sidebar.commandFor(whyTool, "main").endsWith(`xref -why main ${image}`));
+  assert.ok(sidebar.commandFor(whyTool).includes(`xref -why '<symbol>'`));
+  assert.ok(sidebar.commandFor(whyTool, "main").endsWith(`xref -why main ${typed(image)}`));
+
+  // The command line, for the shell the terminal runs.
+  const env = require.cache.vscode.exports.env;
+  env.shell = "C:\\Windows\\System32\\cmd.exe";
+  assert.ok(sidebar.commandFor(whyTool, 'f" & calc "%x%').includes('xref -why ^"f\\^"^ ^&^ calc^ \\^"^%^x^%^"'), sidebar.commandFor(whyTool, 'f" & calc "%x%'));
+  env.shell = "powershell.exe";
+  assert.ok(sidebar.commandFor(whyTool, "$(calc)`'").includes("xref -why '$(calc)`'''"));
+  env.shell = "/bin/sh";
 
   // Why main is there, and what refers to it, as results under the binary.
   sidebar.addResult(roots[0].entry, { kind: "why", name: "main(int, char**)" });
@@ -496,12 +448,20 @@ async function treeTests(exe) {
   // None for a file the binaries have no code from, nor for diffs.
   assert.deepStrictEqual(await lenses.provideCodeLenses({ uri: { scheme: "file", fsPath: path.join(repo, "README.md") } }), []);
 
-  // A diff: its Symbols page (the change), and its Types (their layouts
-  // compared); nothing else.
+  // A diff: its Symbols page (the change), and its sections, functions,
+  // findings, and types compared.
   const diffTop = await kids(roots[1]);
-  assert.deepStrictEqual(diffTop.map((n) => n.type), ["tool", "tool"]);
-  assert.deepStrictEqual(await Promise.all(diffTop.map(async (n) => (await item(n)).label)), ["Symbols", "Types"]);
-  assert.strictEqual(diffTop[1].tool.id, "typesDiff");
+  assert.deepStrictEqual(diffTop.map((n) => n.type), ["tool", "tool", "tool", "tool", "tool"]);
+  assert.deepStrictEqual(await Promise.all(diffTop.map(async (n) => (await item(n)).label)), ["Symbols", "Sections Compared", "Functions Compared", "Findings Compared", "Types"]);
+  assert.deepStrictEqual(diffTop.map((n) => n.tool.id), ["symbols", "sectionsDiff", "functionsDiff", "findingsDiff", "typesDiff"]);
+  // (All of each: none stops at the command line's default count.)
+  const all = Object.fromEntries(diffTop.slice(1).map(({ tool }) => [tool.id, tool.args.slice(tool.id === "findingsDiff" ? 2 : -5, tool.id === "findingsDiff" ? 4 : -3)]));
+  assert.deepStrictEqual(all, { sectionsDiff: ["-n", "0"], functionsDiff: ["-n", "0"], findingsDiff: ["-top", "0"], typesDiff: ["-n", "0"] });
+  // Each one's command answers (as the pages ask it).
+  for (const { tool } of diffTop.slice(1)) {
+    const out = await run(h.isTable(tool) ? h.jsonArgs(tool.args) : tool.args);
+    assert.ok(h.isTable(tool) ? Object.keys(JSON.parse(out)).length : out.includes("TOTAL"), tool.id);
+  }
 
   // A refresh: the results stay.
   sidebar.refresh(roots[0].entry);
@@ -512,6 +472,139 @@ async function treeTests(exe) {
   sidebar.clear();
   assert.strictEqual((await kids()).length, 0);
 }
+
+test("hexcavator missing, then found: said so in the tree, and recovered from by itself", async () => {
+  const { Sidebar } = loadSidebar({ path: "/no/hexcavator" });
+  const vscode = require.cache.vscode.exports;
+  const info = [{ format: "pe", tools: ["report", "compare", "info"] }];
+  let works = false;
+  let asked = 0;
+  const runHexc = async () => {
+    asked++;
+    if (!works) {
+      throw Object.assign(new Error('hexcavator was not found ("/no/hexcavator"); set hexcavator.path'), { unavailable: true });
+    }
+    return info;
+  };
+  const sidebar = new Sidebar({ workspaceState: memento(), subscriptions: [] }, { runHexc });
+  const entry = sidebar.add("/b/a.exe", null);
+  const kids = async () => (await sidebar.getChildren({ type: "entry", entry })).map((n) => sidebar.getTreeItem(n));
+  let items = await kids();
+  assert.deepStrictEqual(items.map((i) => i.label), ["hexcavator can't be run", "Set hexcavator.path…", "Try Again"]);
+  assert.match(items[0].description, /not found/);
+  assert.deepStrictEqual([items[1].command.command, items[1].command.arguments], ["workbench.action.openSettings", ["hexcavator.path"]]);
+  assert.strictEqual(items[2].command.command, "hexcavator.refresh");
+  // Not kept: asked again when the tree is.
+  await kids();
+  assert.strictEqual(asked, 2);
+  // Another setting changes nothing; the path set, the tree is read again.
+  let redrawn = 0;
+  sidebar.onDidChangeTreeData(() => redrawn++);
+  works = true;
+  vscode.setConfig("codeLens", false);
+  assert.strictEqual(redrawn, 0);
+  vscode.setConfig("path", "/yes/hexcavator");
+  assert.strictEqual(redrawn, 1);
+  items = await kids();
+  assert.deepStrictEqual(items.map((i) => i.label), ["File Format", "Symbols", "Compare With Another Build…"]);
+  // What works is kept, and what the last hexcavator said is not.
+  await kids();
+  assert.strictEqual(asked, 3);
+  works = false;
+  vscode.setConfig("path", "/no/hexcavator");
+  assert.strictEqual((await kids())[0].label, "hexcavator can't be run");
+  sidebar.dispose();
+});
+
+test("a file hexcavator can't read, and a program that isn't hexcavator", async () => {
+  const { Sidebar, parseCaps } = loadSidebar({});
+  const sidebar = new Sidebar({ workspaceState: memento(), subscriptions: [] }, { runHexc: async () => [{ path: "a", error: "The system cannot find the file specified." }] });
+  const entry = sidebar.add("/b/a.exe", null);
+  const items = (await sidebar.getChildren({ type: "entry", entry })).map((n) => sidebar.getTreeItem(n));
+  assert.deepStrictEqual(items.map((i) => i.label), ["hexcavator can't read it", "Try Again"]);
+  assert.match(items[0].description, /cannot find/);
+  assert.throws(() => parseCaps("usage: something else"), (e) => e.unavailable && /not understood/.test(e.message));
+  // (An older hexcavator's answer: what every file has.)
+  assert.deepStrictEqual(parseCaps([{ format: "pe" }]), h.capsFallback());
+});
+
+/** The sidebar as registered, its commands called as VS Code does, with what they opened. */
+function registered(entries, answers) {
+  const sidebarModule = loadSidebar({});
+  const vscode = require.cache.vscode.exports;
+  const commands = new Map();
+  const did = { tables: [], about: [], asked: [], messages: [] };
+  vscode.languages = { registerCodeLensProvider: () => ({}) };
+  vscode.workspace.registerTextDocumentContentProvider = () => ({});
+  vscode.commands = {
+    registerCommand: (id, f) => commands.set(id, f),
+    executeCommand: async (id, ...args) => (id === "hexcavator.row.about" ? did.about.push(args[0]) : commands.get(id)(...args)),
+  };
+  vscode.window = {
+    createTreeView: () => ({ reveal: async () => {} }),
+    showQuickPick: async (items) => (did.asked.push(items.map((i) => i.label)), items.find((i) => i.label === answers.pick)),
+    showInputBox: async () => answers.name,
+    showInformationMessage: async (m) => void did.messages.push(m),
+    showErrorMessage: async (m) => void did.messages.push(m),
+  };
+  const sidebar = sidebarModule.register(
+    { subscriptions: [], workspaceState: memento() },
+    {
+      runHexc: async (args) => [answers.info || { format: "pe", tools: IMAGE.tools }],
+      pickBinary: async () => answers.open && { fsPath: answers.open },
+      openTable: async (title, args, options) => did.tables.push({ title, args, options }),
+    }
+  );
+  entries.forEach(([file, base]) => sidebar.add(file, base));
+  return { run: (id, ...args) => vscode.commands.executeCommand(id, ...args), did, sidebar };
+}
+
+test("Query Symbols, from the Command Palette and on a binary", async () => {
+  // The one binary open: no question; its table has the query to edit.
+  let { run, did } = registered([["/b/a.exe", null]], {});
+  await run("hexcavator.query");
+  assert.deepStrictEqual(did.asked, []);
+  assert.deepStrictEqual(did.tables[0].args.slice(0, 2), ["query", "/b/a.exe"]);
+  assert.strictEqual(did.tables[0].options.query, did.tables[0].args[2]);
+  // Several: which? (A diff's new build is one, once.)
+  ({ run, did } = registered([["/b/a.exe", null], ["/b/b.exe", "/old/b.exe"], ["/b/b.exe", null]], { pick: "b.exe" }));
+  await run("hexcavator.query");
+  assert.deepStrictEqual(did.asked, [["a.exe", "b.exe"]]);
+  assert.strictEqual(did.tables[0].args[1], "/b/b.exe");
+  // On an item: its binary.
+  await run("hexcavator.query", { type: "entry", entry: { file: "/b/a.exe", base: null } });
+  assert.strictEqual(did.tables[1].args[1], "/b/a.exe");
+  // None open: one opened. None picked: nothing.
+  let sidebar;
+  ({ run, did, sidebar } = registered([], { open: "/b/c.exe" }));
+  await run("hexcavator.query");
+  assert.strictEqual(did.tables[0].args[1], "/b/c.exe");
+  assert.strictEqual(sidebar.entries.length, 1);
+  ({ run, did } = registered([], {}));
+  await run("hexcavator.query");
+  assert.strictEqual(did.tables.length, 0);
+  // Without debug information: said so.
+  ({ run, did } = registered([["/b/a.exe", null]], { info: { format: "pe", tools: ["report", "compare", "info"] } }));
+  await run("hexcavator.query");
+  assert.match(did.messages[0], /debug information/);
+  assert.strictEqual(did.tables.length, 0);
+});
+
+test("About a Symbol: a name typed, listed or not", async () => {
+  let { run, did } = registered([["/b/a.exe", null]], { name: "  ns::gone(int) " });
+  await run("hexcavator.about");
+  assert.deepStrictEqual(did.about, [{ file: "/b/a.exe", name: "ns::gone(int)" }]);
+  for (const name of [undefined, " "]) {
+    ({ run, did } = registered([["/b/a.exe", null]], { name }));
+    await run("hexcavator.about");
+    assert.deepStrictEqual(did.about, []);
+  }
+  // Both are in the Command Palette (not hidden there).
+  const { menus, commands } = require(path.join(__dirname, "..", "package.json")).contributes;
+  for (const id of ["hexcavator.query", "hexcavator.about"]) {
+    assert.ok(commands.some((c) => c.command === id) && !menus.commandPalette.some((m) => m.command === id), id);
+  }
+});
 
 (async () => {
   let failed = 0;

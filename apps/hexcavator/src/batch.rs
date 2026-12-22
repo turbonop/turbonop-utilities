@@ -84,7 +84,7 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
 }
 
 fn usage(message: &str) -> ExitCode {
-    ereport!("hexcavator batch: {message}\n\n{USAGE}");
+    crate::commands::misused("batch", message);
     ExitCode::from(2)
 }
 

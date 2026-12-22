@@ -126,7 +126,7 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
             "debug" | "pdb" => debug = it.next().map(std::path::PathBuf::from),
             _ if !a.starts_with('-') => path = Some(a.clone()),
             _ => {
-                ereport!("hexcavator pdb: unknown option '{a}'\n\n{USAGE}");
+                crate::commands::misused("pdb", &format!("unknown option '{a}'"));
                 return ExitCode::from(2);
             }
         }

@@ -1,6 +1,6 @@
 //! `hexcavator mcp` end to end: a client's session over stdio.
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -623,4 +623,54 @@ fn recommend_with_importers() {
             .any(|r| r["kind"] == "visibility"),
         "{v}"
     );
+}
+
+/// A binary rebuilt between two questions: its files can be written (none
+/// is held open), and the second answer is about the new ones.
+#[test]
+fn a_rebuilt_binary_is_read_again() {
+    let dir = std::env::temp_dir().join(format!("hexcavator-mcp-rebuilt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let put = |which: &str| {
+        for extension in ["dll", "pdb"] {
+            let from = format!("sizebench/bin/CppTestCases_BasicDiffObjects{which}.{extension}");
+            std::fs::copy(testdata(&from), dir.join(format!("app.{extension}"))).unwrap();
+        }
+    };
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut ask = |tool: &str| {
+        let image = dir.join("app.dll").to_string_lossy().into_owned();
+        let pdb = dir.join("app.pdb").to_string_lossy().into_owned();
+        let call = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": tool, "arguments": {
+                "path": image, "debug": pdb, "limit": 100_000, "name": "DllMain",
+                "sources": ["symbols"], "rows": 0,
+            }},
+        });
+        writeln!(input, "{call}").unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        let r: Value = serde_json::from_str(&line).unwrap();
+        result(&r).clone()
+    };
+    let tools = ["symbols", "size_report", "why"];
+    put("Before");
+    let before = tools.map(&mut ask);
+    assert_eq!(tools.map(&mut ask), before);
+    put("After");
+    let after = tools.map(&mut ask);
+    assert_ne!(after[0], before[0]);
+    assert_ne!(after[1], before[1]);
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    std::fs::remove_dir_all(&dir).unwrap();
 }

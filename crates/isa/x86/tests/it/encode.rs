@@ -217,6 +217,35 @@ fn canonical(isa: &X86, bytes: &[u8]) -> Result<(), Mismatch> {
     }
 }
 
+/// EVEX's compressed displacements with 16-bit addresses: a byte holds a
+/// multiple of the element's size, and only a multiple.
+#[test]
+fn compressed_displacements_in_16_bit_addresses() {
+    let isa = X86::new(Mode::Bits16, Features::default());
+    // vfmaddsub213ph zmm17{k5},zmm5,word bcst [bx+di-0EEh] (found by the
+    // fuzzer; the byte is -119, of 2 bytes each).
+    let byte = [0x62, 0xC6, 0x15, 0x5D, 0xA6, 0x49, 0x89];
+    testing::exact(&isa, &(), &byte, PLACE).unwrap();
+    canonical(&isa, &byte).unwrap();
+    // The same with a word of displacement: a multiple of 2 that a byte
+    // could hold, and 65h, which none can.
+    for displacement in [0xFF12u16, 0x0065] {
+        let mut word = [0x62, 0xC6, 0x15, 0x5D, 0xA6, 0x89, 0, 0];
+        word[6..].copy_from_slice(&displacement.to_le_bytes());
+        testing::exact(&isa, &(), &word, PLACE).unwrap();
+        canonical(&isa, &word).unwrap();
+        let i = isa.decode(&(), &word, PLACE).unwrap();
+        let m = isa
+            .machine_instruction(&(), &i, PLACE, &Numeric)
+            .canonical();
+        let mut out = [0u8; 15];
+        let e = isa
+            .encode(&(), &m, PLACE, &Numeric, &mut out, |_| {})
+            .unwrap();
+        assert_eq!(X86::len(&e), if displacement == 0x65 { 8 } else { 7 });
+    }
+}
+
 /// Random byte strings (a xorshift stream from `seed`) that decode in
 /// `mode`, `count` of them: half of them prefixed with prefix bytes and
 /// REX, so that redundant prefixes are common.

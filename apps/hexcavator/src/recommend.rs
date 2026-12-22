@@ -83,7 +83,7 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
 }
 
 fn usage(message: &str) -> ExitCode {
-    ereport!("hexcavator recommend: {message}\n\n{USAGE}");
+    crate::commands::misused("recommend", message);
     ExitCode::from(2)
 }
 
@@ -115,14 +115,12 @@ fn report(
     let (image, debug) = (&program.image, &program.debug);
     let model = program.model()?;
     let syms = program.symbols()?;
-    let x = turbonop_size::xref::build(image, debug, model, syms)
-        .map_err(|e| format!("{}: {e}", show(path)))?;
-    let mut r = recommendations(image, debug, model, &x, syms, slice);
+    let x = program.references()?;
+    let mut r = recommendations(image, debug, model, x, syms, slice);
     with_exports(&mut r, image, path, importers);
     with_libraries(&mut r, image, path, slice);
     let out = if json { as_json(&r) } else { as_text(&r) };
     // (Freeing a big program's analyses takes seconds: left to the exit.)
-    crate::out::dispose(x);
     crate::out::dispose(program);
     crate::out::dispose(opened);
     Ok(out)

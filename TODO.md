@@ -6,6 +6,8 @@ leave this list when they ship.
 
 ## TurboNOP's tools
 
+- **Hexcavator's first release**: the plan and its order are in
+  [docs/hexcavator-release.md](docs/hexcavator-release.md).
 - **Raising images without FIXUP** (docs/raising-images.md, *As built,
   8.6.5*): tiers B and C infer, raise, lower byte-identical, and move
   code around what they pin (*Moving in tiers B and C*); left:
@@ -578,6 +580,8 @@ numbers:
       binary; not looked for beyond the moved files.
 
 ## Managed and other non-native binaries
+
+(After the first release's other work: [docs/hexcavator-release.md](docs/hexcavator-release.md).)
 
 Binary analysis and size analysis for code that runs on a virtual
 machine, not only native images (PE, ELF, Mach-O) and WebAssembly:

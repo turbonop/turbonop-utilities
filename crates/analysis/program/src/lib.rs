@@ -39,7 +39,9 @@ use turbonop_debuginfo::DebugInfo;
 use turbonop_image::{AnyImage, ImageView};
 use turbonop_macho::SliceChoice;
 use turbonop_mmap::Mmap;
+use turbonop_size::fingerprint::{self, Fingerprints};
 use turbonop_size::symbols::{self, Symbol};
+use turbonop_size::xref::{self, Xref};
 use turbonop_size::{Model, model};
 
 /// The debug information for the image at `image_path`: `given`, if one
@@ -581,6 +583,7 @@ impl Opened {
             slice: self.slice,
             model: OnceCell::new(),
             symbols: OnceCell::new(),
+            references: OnceCell::new(),
         })
     }
 
@@ -682,6 +685,7 @@ pub struct Program<'a> {
     pub slice: SliceChoice,
     model: OnceCell<Arc<Model>>,
     symbols: OnceCell<Arc<Vec<Symbol>>>,
+    references: OnceCell<Arc<Xref>>,
 }
 
 /// Whether a program dropped leaves what it built for the process's exit
@@ -698,6 +702,7 @@ pub fn leave_to_exit(on: bool) {
 impl Drop for Program<'_> {
     fn drop(&mut self) {
         if LEAVE_TO_EXIT.load(std::sync::atomic::Ordering::Relaxed) {
+            std::mem::forget(self.references.take());
             std::mem::forget(self.symbols.take());
             std::mem::forget(self.model.take());
         }
@@ -755,6 +760,45 @@ impl Program<'_> {
         // while holding their place.)
         let s = cache::remember(&self.files(), self.slice, "symbols", build)?;
         Ok(self.symbols.get_or_init(|| s))
+    }
+
+    /// What refers to what in it, and what keeps each part of it (its
+    /// cross-reference graph): kept (see [`cache`]), or built.
+    ///
+    /// # Errors
+    ///
+    /// If the debug information is damaged, or the image's format has no
+    /// such graph.
+    pub fn references(&self) -> Result<&Arc<Xref>, Error> {
+        if let Some(x) = self.references.get() {
+            return Ok(x);
+        }
+        // (What it is built from first, as for the symbols.)
+        let model = self.model()?;
+        let symbols = self.symbols()?;
+        let build = || {
+            xref::build(&self.image, &self.debug, model, symbols).map_err(|why| Error::References {
+                path: self.path.to_path_buf(),
+                why,
+            })
+        };
+        let x = cache::remember(&self.files(), self.slice, "references", build)?;
+        Ok(self.references.get_or_init(|| x))
+    }
+
+    /// Which of its functions and data are alike, by `mode`: kept (see
+    /// [`cache`]), or built.
+    ///
+    /// # Errors
+    ///
+    /// As [`Program::references`].
+    pub fn fingerprints(&self, mode: fingerprint::Mode) -> Result<Arc<Fingerprints>, Error> {
+        let model = self.model()?;
+        let x = self.references()?;
+        let what = format!("fingerprints {mode:?}");
+        cache::remember(&self.files(), self.slice, &what, || {
+            Ok(fingerprint::build(&self.image, model, x, mode))
+        })
     }
 
     /// Its model and symbols, built if they aren't, shared (for callers

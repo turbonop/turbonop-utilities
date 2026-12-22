@@ -2,8 +2,10 @@
 //! built again); with their files changed, built again.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use turbonop_program::{Opened, cache};
+use turbonop_size::fingerprint::Mode;
 
 fn bin(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -11,14 +13,22 @@ fn bin(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// Where `path`'s program's symbols and model are; and its symbols' names.
-fn built(path: &Path, pdb: &Path) -> (usize, usize, Vec<String>) {
+/// Where `path`'s program's symbols, model, references, and fingerprints
+/// are; and its symbols' names.
+fn built(path: &Path, pdb: &Path) -> ([usize; 4], usize, Vec<String>) {
     let o = Opened::open(path, Some(pdb)).unwrap();
     let p = o.program().unwrap();
     let s = p.symbols().unwrap();
     let m: *const _ = p.model().unwrap();
+    let x: *const _ = Arc::as_ptr(p.references().unwrap());
+    let f: *const _ = Arc::as_ptr(&p.fingerprints(Mode::Same).unwrap());
+    let i: *const _ = Arc::as_ptr(&p.fingerprints(Mode::Foldable).unwrap());
     let names = s.iter().map(|s| s.name.clone()).collect();
-    (s.as_ptr() as usize, m as usize, names)
+    (
+        [m as usize, x as usize, f as usize, i as usize],
+        s.as_ptr() as usize,
+        names,
+    )
 }
 
 #[test]

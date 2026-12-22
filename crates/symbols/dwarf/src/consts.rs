@@ -308,6 +308,10 @@ pub const DW_FORM_GNU_STR_INDEX: u16 = 0x1F02;
 pub const DW_FORM_GNU_REF_ALT: u16 = 0x1F20;
 pub const DW_FORM_GNU_STRP_ALT: u16 = 0x1F21;
 
+// Discriminant lists' descriptors: one value, or a range of them.
+pub const DW_DSC_LABEL: u8 = 0x00;
+pub const DW_DSC_RANGE: u8 = 0x01;
+
 // Line number programs' standard opcodes. Opcode 0 introduces an
 // extended one.
 pub const DW_LNS_EXTENDED_OP: u8 = 0x00;

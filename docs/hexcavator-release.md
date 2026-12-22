@@ -1,0 +1,159 @@
+# Hexcavator's first release: the plan
+
+Agreed on 2026-12-22, after a review of Hexcavator and everything it
+depends on. What each step leaves goes to [TODO.md](../TODO.md); an item
+leaves this list when it ships.
+
+What the release is for: the features of Google's Bloaty and Microsoft's
+SizeBench, on the command line and in the UI, equally good on PE, ELF,
+Mach-O, and WebAssembly; Rust programs as well served as C++ ones (both
+tools predate Rust); and one coherent program. Nobody depends on
+Hexcavator's command line, JSON, or crates yet: they may change until the
+release, and nothing is published to crates.io until we decide to.
+
+## Order
+
+1. Correctness: the blockers below, fuzzing with overflow checks, and the
+   test of one program in every format.
+2. Foundation: the session, the command table, and `turbonop-explore`,
+   which bring the new command line, stable JSON, and a fast `serve`.
+3. Parity: SizeBench's gaps, Rust, stripped images, DWARF on every core.
+4. UI: links, diffs, search, accessibility, the Marketplace's material.
+5. The remaining crate splits, each when its commands are touched.
+6. After all of that: .NET, Java, DEX, and bitcode in every command and
+   page (their readers are done: TODO.md, *Managed and other non-native
+   binaries*).
+
+## 1. Blockers
+
+- [x] ELF size attribution: unwind entries and relocations charged to one
+  function (2.08 MiB to one of 6.5 KB).
+- [ ] Rust enums' layouts from DWARF (variant parts): `Option<String>`
+  "24 wasted".
+- [ ] `recommend` at scale: over 40 s on clang.exe.
+- [x] The MCP server notices a rebuilt binary, and never blocks a linker.
+- [x] Help: `<command> --help`, `help <command>`, a suggestion for a
+  mistyped command.
+- [x] The extension: Query Symbols reachable, dead settings removed, a
+  missing program reported, styles the page's CSP allows, a
+  machine-scoped `hexcavator.path`, copied command lines safe to paste.
+- [ ] A findings diff's totals follow `-com`, as its items do.
+- [ ] Fuzzing with overflow checks (release builds have none), and targets
+  for the ten commands without one and `serve`'s and `mcp`'s requests.
+- [ ] One program built in all four formats, every command on each,
+  compared; and symbols' sizes against Bloaty's on real programs, not
+  only small fixtures.
+
+## 2. Foundation
+
+### Crates
+
+The app is 28,800 lines. It keeps the command table, the parsing of
+arguments, the rendering of text, and the two servers. The rest moves by
+subject, not into one large core crate, which would only move the lump.
+
+| Crate | Where | What |
+| --- | --- | --- |
+| `turbonop-hardening` | `crates/analysis` | `checksec`, and the audit of compilers' options |
+| `turbonop-metadata` | `crates/analysis` | `resources`, and what `info` says of a file |
+| `turbonop-advice` | `crates/analysis` | findings, recommendations, budgets, inlining's cost (from the app and `turbonop-size`) |
+| `turbonop-program-model` | `crates/analysis` | sections, groups, compilands, symbols (from `turbonop-size`) |
+| `turbonop-listing` | `crates/analysis` | disassembly listings and their comparison (from `turbonop-size`) |
+| `turbonop-references` | `crates/analysis` | the cross-reference graph of a program, its fingerprints, exceptions, startup (from `turbonop-size`) |
+| `turbonop-program` | `crates/analysis` (there already) | files opened with their debug information, the session, its caches |
+| `turbonop-dump` | `crates/explore` | `dump`, `dwarf`, `pdb`, `ltcg`: 11,300 lines, 39% of the app |
+| `turbonop-explore` | `crates/explore` | a typed request and response for each command |
+
+`crates/explore` is a new layer, above the analyses and below the apps, a
+peer of `crates/debugger` (`apps/hexcavator/tests/it/layers.rs` enforces
+the layers). An analysis answers one question and knows nothing of
+commands; what is made of all of them, for a person or a program to ask,
+is above them.
+
+### The session, and one answer for each command
+
+`compute(&Session, Request) -> Result<Response, Error>`, once for each
+command. The command line, `serve`, and `mcp` call it and render the
+response. The session holds what process-wide state does now (symbol
+servers, the cache, the universal file's slice), and keeps what is costly
+to build: the model, symbols, the reference graph, fingerprints, layouts,
+bounded by bytes. A file that changed is read again; none is held open
+between requests.
+
+Responses are typed (`Serialize`), with one style of names and a
+`schemaVersion`. A request can be cancelled.
+
+### The command line
+
+One table of commands makes the parser, the help, shell completions, the
+MCP server's schemas, and the editor's list of tools.
+
+| Group | Commands |
+| --- | --- |
+| Look | `info`, `dump` (with `dwarf`, `pdb`, `ltcg`), `resources`, `signature` |
+| Size | `size` (with `inlines`, `sourcefiles`), `findings` (with `recommend`), `budget` |
+| Code and data | `symbols` (was `query`), `about`, `disasm`, `data`, `types`, `vtables`, `why`, `refs` |
+| Compare | `diff`: sizes, symbols, functions, types, findings, bytes |
+| Load | `deps`, `init`, `relocations`, `symbolize` |
+| Build | `security` (was `checksec`), `linkerlog`, `batch` |
+| Serve | `serve`, `mcp` |
+
+The same options everywhere (`--json`, `--csv`, `--limit`, `--sort`,
+`--filter`, `--debug`, `--base`); Bloaty's spellings accepted by `size`,
+dumpbin's by `dump`. Exit codes: 0, done; 1, the answer is no (a budget
+exceeded, two files that differ); 2, a usage error; 3, a failure.
+
+## 3. Parity
+
+- **SizeBench**: a type layout's diff, member by member; template
+  foldability (wasted size, unique and total counts); a symbol before and
+  after; findings' and functions' diffs in the UI; "why can't I find this
+  symbol?" by a typed name; one inlinee's call sites; findings that link
+  to what they name; symbols' addresses; a library's and an object's own
+  pages; Excel, SQLite, and links to a page.
+- **Bloaty**: custom data sources, source filters, and hierarchical
+  profiles in the UI; every remaining difference classified; WebAssembly
+  at least as fast.
+- **Four formats**: stripped images analyzed by their unwind data, exports,
+  and function tables; libraries named on ELF, Mach-O, and WebAssembly;
+  WebAssembly's disassembly with source lines and a graph; sources
+  described in every format's terms; findings' goldens from DWARF.
+- **Rust**: one spelling of a type in every format (Rust's), and either
+  accepted in a search; enums by variant, tag, and niche; trait objects'
+  vtables; generics by what they cost and which crate caused them; crates
+  with versions, and std, dependencies, and the program's own apart; what
+  panics cost; advice in Rust's terms only; the build's settings judged;
+  `cargo hexcavator`; async state machines' sizes.
+
+## 4. The extension and the web version
+
+- **No list is ever truncated**, however large. Lists are virtualized, and
+  a search looks at every row, not only those drawn.
+- Go to an address, search every symbol, back and forward, a link on every
+  symbol's name, every diff the command line makes.
+- Pages read again after a rebuild, and restored after a reload.
+- The keyboard, screen readers, light and high-contrast themes.
+- A walkthrough, screenshots, a changelog.
+- JavaScript type-checked; shared helpers and one client of `serve`.
+
+## Performance
+
+Measured on 2026-12-22 on clang.exe (269 MB, a 1.3 GB PDB): `serve` builds
+the reference graph again for each question about references (3.4 to
+3.7 s); the Symbols page's table takes 10 s cold, 3.7 s warm, and is
+107 MB of JSON. The same program's DWARF is commonly 5 to 10 times slower
+to read than its PDB: its reader has one thread. At most 3.9 of 8 cores
+are busy, and memory peaks at 4.2 GB.
+
+- The session's caches; the index on disk, by default.
+- DWARF's units read on every core; only the sections asked for inflated.
+- The UI sent the rows it draws, and searched by the server.
+- A nightly benchmark on a fixed PDB, ELF, Mach-O, and WebAssembly image.
+
+## Code and tests
+
+- `Result<_, String>` replaced by typed errors.
+- One symbol-server client, one CRC-32, one parser of addresses.
+- Files over 1,000 lines and functions over 150 split as they are touched.
+- Negative tests for signatures; the extension tested in VS Code itself.
+- CI: the oldest Rust we say we support, `cargo-deny`, Miri, rustdoc.

@@ -173,7 +173,9 @@ fn times() {
 
 #[test]
 fn sids() {
-    let system = [1u8, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
+    // (Sub-authorities are in this machine's byte order, as Windows gives them.)
+    let mut system = [1u8, 1, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0];
+    system[8..].copy_from_slice(&18u32.to_ne_bytes());
     assert_eq!(sid_len(&system), Some(12));
     assert_eq!(sid_string(&system).as_deref(), Some("S-1-5-18"));
     let user: Vec<u8> = [1u8, 5, 0, 0, 0, 0, 0, 5]

@@ -2275,6 +2275,11 @@ fn memory(
         },
     };
     let field = |size: u8| Some((Field::Displacement { size }, operand));
+    // Whether a displacement goes in a byte: in EVEX's units, exactly.
+    let fits_byte = |value: i64| {
+        let scale = i64::from(scale.max(1));
+        value % scale == 0 && fits_signed(value / scale, 1)
+    };
     if asz == 2 {
         if vsib.is_some() || rip || mo.scale != 1 || tile {
             return invalid;
@@ -2316,13 +2321,13 @@ fn memory(
         enc.shape.widths = if v.reference {
             1 << 2
         } else {
-            1 << 2 | u8::from(fits_signed(value, 1)) << 1 | u8::from(value == 0 && rm != 6)
+            1 << 2 | u8::from(fits_byte(value)) << 1 | u8::from(value == 0 && rm != 6)
         };
         let width = if v.reference {
             2
         } else if value == 0 && rm != 6 {
             0
-        } else if fits_signed(value, 1) {
+        } else if fits_byte(value) {
             1
         } else {
             2
@@ -2425,12 +2430,7 @@ fn memory(
                 enc.rm = base & 7;
                 enc.shape.sib_base = Some(base & 7);
             }
-            let compressed = scale > 1;
-            let byte = if compressed {
-                value % i64::from(scale) == 0 && fits_signed(value / i64::from(scale), 1)
-            } else {
-                fits_signed(value, 1)
-            };
+            let byte = fits_byte(value);
             enc.shape.widths = if v.reference {
                 1 << 4
             } else {

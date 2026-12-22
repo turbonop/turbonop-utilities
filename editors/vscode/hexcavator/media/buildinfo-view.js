@@ -63,6 +63,9 @@
         e.className = v;
       } else if (k.startsWith("on")) {
         e.addEventListener(k.slice(2), v);
+      } else if (k === "style") {
+        // (By the DOM: the page's policy refuses a style attribute.)
+        Object.assign(e.style, v);
       } else {
         e.setAttribute(k, v === true ? "" : v);
       }
@@ -307,7 +310,7 @@
             : l.signed && l.signed !== "pass"
               ? el("span", { class: "badge off small", title: l.signed }, "bad signature")
               : null;
-        return el("div", { class: "link", style: `margin-left:${i * 16}px` }, certificate(l.certificate, mark));
+        return el("div", { class: "link", style: { marginLeft: `${i * 16}px` } }, certificate(l.certificate, mark));
       })
     );
   }
@@ -728,7 +731,7 @@
     if (first > 0) {
       out.push(spacer(first));
     }
-    const indent = (d) => el("span", { class: "indent", style: `width:${d * 16}px` });
+    const indent = (d) => el("span", { class: "indent", style: { width: `${d * 16}px` } });
     for (let k = first; k < last; k++) {
       const r = rows[k];
       if (r.group) {

@@ -95,7 +95,7 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let o = match parse(args) {
         Ok(o) => o,
         Err(e) => {
-            ereport!("hexcavator init: {e}\n\n{USAGE}");
+            crate::commands::misused("init", &e);
             return ExitCode::from(2);
         }
     };
@@ -144,16 +144,11 @@ fn report(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, Str
     let opened = turbonop_program::Opened::open_with(path, o.pdb.as_deref(), slice)?;
     let program = opened.program()?;
     let model = program.model()?;
-    let syms = program.symbols()?;
-    // (Kept, for an editor's next question: what a function calls.)
-    let x = turbonop_program::cache::remember(&program.files(), slice, "xref", || {
-        turbonop_size::xref::build(&program.image, &program.debug, model, syms)
-    })
-    .map_err(|e| format!("{}: {e}", path.display()))?;
-    let s = startup::startup(&program.image, &x, model);
+    let x = program.references()?;
+    let s = startup::startup(&program.image, x, model);
     let mut named = Named {
         image: &program.image,
-        x: &x,
+        x,
         locator: program.debug.locator(),
         base: program.image.image_base(),
     };

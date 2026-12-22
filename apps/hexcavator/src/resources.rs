@@ -83,7 +83,7 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let o = match parse(args) {
         Ok(o) => o,
         Err(e) => {
-            ereport!("hexcavator resources: {e}\n\n{USAGE}");
+            crate::commands::misused("resources", &e);
             return ExitCode::from(2);
         }
     };

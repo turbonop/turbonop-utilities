@@ -315,6 +315,63 @@ fn symbols_take_their_table_entries() {
     }
 }
 
+/// A copy of the `unwind-x86_64` fixture, of the given kind, whose
+/// `_start` begins with the seven bytes `instruction` gives for its
+/// address and `.eh_frame`'s.
+fn starting_with(kind: u16, instruction: impl Fn(u64, u64) -> [u8; 7]) -> Vec<u8> {
+    let mut data = fixture("unwind-x86_64-linux-gnu").clone();
+    let (at, bytes) = {
+        let elf = ImageFile::parse(&data).unwrap();
+        let start = elf
+            .symbols()
+            .into_iter()
+            .find(|s| s.name == b"_start")
+            .unwrap();
+        assert!(start.size >= 7);
+        let code = &elf.sections()[start.shndx as usize];
+        let frame = elf.section_by_name(b".eh_frame").unwrap();
+        (
+            usize::try_from(code.offset + (start.value - code.addr)).unwrap(),
+            instruction(start.value, frame.addr),
+        )
+    };
+    data[at..at + 7].copy_from_slice(&bytes);
+    data[16..18].copy_from_slice(&kind.to_le_bytes());
+    data
+}
+
+/// Code that refers to `.eh_frame` (the C runtime's registers it all), or
+/// holds a constant that happens to be an address in it, doesn't own the
+/// unwind entries: each is its function's.
+#[test]
+fn unwind_entries_are_not_their_referrers() {
+    let whole = fixture("unwind-x86_64-linux-gnu");
+    let sizes = |data: &[u8]| {
+        let maps = maps(data, "unwind", &[Source::Symbols]).unwrap();
+        let (vm, file) = totals(&maps, 0);
+        ["_start", "compute", "[section .eh_frame]"].map(|n| (get(&vm, n), get(&file, n)))
+    };
+    let want = sizes(&whole);
+    let executable = FileType::ET_EXEC;
+    let shared = FileType::ET_DYN;
+    // lea rax, [rip + .eh_frame]
+    let relative = |at: u64, frame: u64| {
+        let d = u32::try_from(frame.wrapping_sub(at + 7) & 0xFFFF_FFFF)
+            .unwrap()
+            .to_le_bytes();
+        [0x48, 0x8D, 0x05, d[0], d[1], d[2], d[3]]
+    };
+    // lea rsi, [r15 + .eh_frame]
+    let constant = |_: u64, frame: u64| {
+        let d = u32::try_from(frame).unwrap().to_le_bytes();
+        [0x49, 0x8D, 0xB7, d[0], d[1], d[2], d[3]]
+    };
+    assert_eq!(sizes(&starting_with(executable, relative)), want);
+    assert_eq!(sizes(&starting_with(shared, relative)), want);
+    assert_eq!(sizes(&starting_with(executable, constant)), want);
+    assert_eq!(sizes(&starting_with(shared, constant)), want);
+}
+
 #[test]
 fn object_symbols() {
     let data = fixture("unwind-x86_64-linux-gnu.o");
@@ -741,7 +798,7 @@ fn referenced_data_goes_to_the_first_referrer() {
             let at = (s.value - sec.addr) as usize;
             let code = &elf.section_data(sec)[at..at + s.size as usize];
             let mut ours = Vec::new();
-            crate::disasm::references(arch, code, s.value, &mut ours);
+            crate::disasm::references(arch, false, code, s.value, &mut ours);
             let ours: Vec<u64> = ours.iter().map(|r| r.to).collect();
             assert_eq!(&ours, want, "{name} {fname}");
             for &a in want {

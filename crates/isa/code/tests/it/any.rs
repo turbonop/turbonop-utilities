@@ -108,6 +108,7 @@ fn image(path: &str, thumb: bool) -> (Arch, usize) {
         big: image.endian() == turbonop_core::Endian::Big,
         mips_flags: image.elf().map(|e| e.header().flags),
         mips_gp: None,
+        ..Mode::default()
     };
     let mut n = 0;
     for s in image.sections() {

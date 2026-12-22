@@ -1,6 +1,6 @@
 // What the sidebar shows and runs, as plain data: the tools for a binary
-// or a diff (each with its hexcavator command line), how a size row reads in a
-// tree, and the like. No `vscode` dependency, so it is tested under Node.
+// or a diff (each with its hexcavator command line), its settings, and the
+// like. No `vscode` dependency, so it is tested under Node.
 "use strict";
 
 /** The last part of a path (either separator). */
@@ -46,32 +46,100 @@ function bundleBinary(dir, isFile, list) {
   return null;
 }
 
-/** An argument as a shell would need it typed (for showing and copying). */
-function quote(arg) {
-  const s = String(arg);
-  if (s && !/[\s"'`$&|<>^%!;(),*?~]/.test(s)) {
-    return s;
+/**
+ * How the shell at `shell` (vscode.env.shell: the terminal's) quotes:
+ * "powershell" (Windows PowerShell), "pwsh" (PowerShell 7), "cmd", "fish",
+ * or "sh" (any POSIX shell); for one not known, as the platform's own does.
+ */
+function shellOf(shell, platform = process.platform) {
+  const name = baseName(shell).toLowerCase().replace(/\.exe$/, "");
+  if (["powershell", "pwsh", "cmd", "fish"].includes(name)) {
+    return name;
   }
-  return '"' + s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1") + '"';
+  if (/^pwsh-/.test(name)) {
+    return "pwsh";
+  }
+  return /^(ba|da|z|k|mk|a)?sh$|^wsl$/.test(name) || platform !== "win32" ? "sh" : "powershell";
+}
+
+/** Characters a terminal acts on rather than types: a paste must not hold them. */
+const CONTROL = /[\x00-\x1f\x7f-\x9f]/;
+
+/** `s`, split into runs of its control characters and of the rest. */
+const byControl = (s) => s.split(/([\x00-\x1f\x7f-\x9f])/).filter(Boolean);
+
+/** `s` as the C runtime reads an argument back from a command line, without the quotes around it. */
+const crtEscaped = (s) => s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1");
+
+/**
+ * `s` as Windows PowerShell must hold it to give it whole to a program. It
+ * escapes no quotes, drops an empty argument (and --%, even quoted), and
+ * quotes one with a space only if the quotes before the space are even in
+ * number: with any of that, the quotes around it are given here, and each
+ * in it as two, which keeps them odd at every space.
+ */
+function forWindowsPowerShell(s) {
+  if (s === "" || s === "--%" || s.includes('"')) {
+    return `"${s.replace(/(\\*)"/g, '$1$1""').replace(/(\\+)$/, "$1$1")}"`;
+  }
+  return /[\s\x85]/.test(s) ? crtEscaped(s) : s;
 }
 
 /**
- * What a link did, from `hexcavator recommend -json`'s report `r`, in its
- * toolchain's terms: its recorded options (a PDB's), or else what the
- * image shows (`judged`): "/OPT:REF on, /OPT:ICF off", "--gc-sections on,
- * --icf off (as the image shows it)". Empty if neither is there.
+ * An argument as it is typed in `shell` (see shellOf) to be given to a
+ * program as it is, whatever it holds (names come from the files looked at,
+ * and may be made to run something when pasted): nothing in it is expanded,
+ * ends the argument, or is a character the terminal would act on.
  */
-function linkSummary(r) {
-  const l = (r && (r.link || r.judged)) || null;
-  if (!l) {
-    return "";
+function quote(arg, shell = shellOf()) {
+  const s = String(arg);
+  const plain = shell === "sh" || shell === "fish" ? /^(--?[\w-]*|[\w/][\w./:+-]*)$/ : /^(--?[\w-]*|[\w\\/][\w.\\/:+-]*)$/;
+  if (plain.test(s) && !/[^\x20-\x7e]/.test(s)) {
+    return s;
   }
-  const terms = { msvc: ["/OPT:REF", "/OPT:ICF"], apple: ["-dead_strip", "ICF"], wasm: ["--gc-sections", "wasm-opt"] };
-  const [ref, icf] = terms[r.toolchain] || ["--gc-sections", "--icf"];
-  const s = `${ref} ${l.optRef ? "on" : "off"}, ${icf} ${l.optIcf ? "on" : "off"}`;
-  return r.link ? s : `${s} (as the image shows it)`;
+  switch (shell) {
+    case "cmd": {
+      // (It has no way to write a control character: a name with one won't
+      // be found, but nor will it do anything.)
+      const t = s.replace(new RegExp(CONTROL, "g"), "?");
+      const quoted = `"${crtEscaped(t)}"`;
+      if (!/["%]/.test(t)) {
+        return quoted;
+      }
+      // Quotes don't stop %variables%, and cmd doesn't know \" for a quote:
+      // each special character by its own ^, the quotes too, and what
+      // follows a %, so that it names no variable.
+      let out = "";
+      let last = "";
+      for (const c of quoted) {
+        out += (/[\x20-\x7e]/.test(c) && /[^\w.\\/:-]/.test(c)) || last === "%" ? "^" + c : c;
+        last = c;
+      }
+      return out;
+    }
+    case "powershell":
+    case "pwsh": {
+      const t = shell === "pwsh" ? s : forWindowsPowerShell(s);
+      // (It takes the typographic quotes for ' too.)
+      const literal = (x) => `'${x.replace(/['\u2018-\u201b]/g, "$&$&")}'`;
+      if (!CONTROL.test(t)) {
+        return literal(t);
+      }
+      return `(''+${byControl(t).map((x) => (CONTROL.test(x) ? `[char]${x.charCodeAt(0)}` : literal(x))).join("+")})`;
+    }
+    case "fish":
+      return byControl(s || "").map((x) => (CONTROL.test(x) ? `\\u${x.charCodeAt(0).toString(16).padStart(4, "0")}` : `'${x.replace(/[\\']/g, "\\$&")}'`)).join("") || "''";
+    default: {
+      if (!CONTROL.test(s)) {
+        return `'${s.replace(/'/g, "'\\''")}'`;
+      }
+      // $'...', everything special in it by its bytes in octal: in a shell
+      // without it, a wrong name, but still one harmless word.
+      const octal = (c) => [...Buffer.from(c, "utf8")].map((b) => "\\" + b.toString(8).padStart(3, "0")).join("");
+      return `$'${s.replace(/[\x00-\x1f\x7f-\x9f'\\]/g, octal)}'`;
+    }
+  }
 }
-
 
 /**
  * hexcavator's `args`, a size report's as if the file were stripped if
@@ -82,9 +150,18 @@ function withStripped(args, stripped) {
   return stripped && args[0] === "size" && !args.includes("-stripped") ? ["size", "-stripped", ...args.slice(1)] : args;
 }
 
-/** The command line that runs hexcavator `exe` with `args`. */
-function commandLine(exe, args) {
-  return [exe, ...args].map(quote).join(" ");
+/** The command line that runs hexcavator `exe` with `args`, typed in `shell` (see shellOf). */
+function commandLine(exe, args, shell = shellOf()) {
+  let program = quote(exe, shell);
+  if (program !== exe) {
+    if (shell === "cmd") {
+      // (A path has no quotes in it, and cmd takes no other way to write one with spaces.)
+      program = `"${exe}"`;
+    } else if (shell === "powershell" || shell === "pwsh") {
+      program = `& ${program}`; // (Else it is a string, not a command.)
+    }
+  }
+  return [program, ...args.map((a) => quote(a, shell))].join(" ");
 }
 
 /**
@@ -101,46 +178,6 @@ function nameIs(name) {
   }
   const re = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/['"]/g, ".");
   return `name~'^${re}$'`;
-}
-
-/** Whether a size row's name names a path (a compiland, a source file). */
-function isPath(name) {
-  return /^[A-Za-z]:[\\/]|^\\\\|^\/[^/]/.test(name) || (/\\/.test(name) && !/\s/.test(name));
-}
-
-/**
- * How a report row reads in a tree: a short label (a path's file name),
- * a description (its size, and its share of its parent, or a diff's
- * change), and a tooltip with the rest.
- */
-function describeRow(row, parent, total, diff, domain) {
-  const key = domain === "vm" ? "vm" : "file";
-  const v = row[key] || 0;
-  const label = isPath(row.name) ? baseName(row.name) || row.name : row.name;
-  const sign = diff && v > 0 ? "+" : "";
-  let description = sign + formatSize(v);
-  if (!diff && parent && parent[key]) {
-    description += " · " + percent(v, parent[key]);
-  }
-  if (row.children) {
-    description += `  (${row.children.length})`;
-  }
-  const lines = [row.name, ""];
-  const line = (what, n) => `${what}: ${diff && n > 0 ? "+" : ""}${formatSize(n)} (${formatBytes(n)} bytes)`;
-  lines.push(line("File", row.file || 0), line("Memory", row.vm || 0));
-  if (!diff && parent && parent[key]) {
-    lines.push(`${percent(v, parent[key])} of ${parent.name}` + (total && total !== parent ? `, ${percent(v, total[key])} of all` : ""));
-  }
-  if (row.other_count) {
-    lines.push(`${row.other_count} smaller rows together`);
-  }
-  return { label, description, tooltip: lines.join("\n") };
-}
-
-/** A row's children, largest (or largest change) first. */
-function sortedRows(row, domain) {
-  const key = domain === "vm" ? "vm" : "file";
-  return [...(row.children || [])].sort((a, b) => Math.abs(b[key] || 0) - Math.abs(a[key] || 0));
 }
 
 /**
@@ -188,7 +225,7 @@ function toolsFor(entry, caps, baseCaps) {
               run: "text",
               args: ["xref", "-n", "0", file, "--", base],
             }),
-            t("findingsDiff", "Findings Compared", "lightbulb", "what each build's findings gained and lost", { run: "text", args: ["size", "-findings", file, "--", base] }),
+            t("findingsDiff", "Findings Compared", "lightbulb", "what each build's findings gained and lost", { run: "text", args: ["size", "-findings", "-top", "0", file, "--", base] }),
             t("typesDiff", "Type Layouts Compared", "symbol-structure", "the types whose layout changed, and those added or removed", {
               run: "text",
               args: ["types", "-n", "0", file, "--", base],
@@ -261,7 +298,7 @@ function toolsFor(entry, caps, baseCaps) {
  * what it is (Headers, File Format, Build Information, Debug Information)
  * and the pages of
  * its contents (Symbols, Types), then Compare; and the rest, under
- * Miscellaneous Queries (Recommendations among them, as `recommend`).
+ * Miscellaneous Queries.
  * `caps` is what hexcavator says the file supports (`hexcavator info -json`): its
  * tools, and where its debug information is.
  */
@@ -320,13 +357,13 @@ function sidebarFor(entry, caps) {
     items.push(tool("compare"));
   }
   // The rest: queries, and what could be smaller. (Not those the pages
-  // do: Disassemble, a Type's Layout, Query Symbols, Why Is This Here?, and
+  // do: Disassemble, a Type's Layout, Why Is This Here?, and
   // References from the Symbols and Types pages; Hardening and the audit
   // on the Build Information page.)
   // (Not Recommendations and type layouts by padding either: the Findings
   // and Types pages have them; nor code by source file: the Sources page.)
   // (Annotations either: few binaries have any; hexcavator annotations shows them.)
-  const shown = new Set(["report", "compare", "dump", "info", "dwarf", "types", "disassemble", "layout", "query", "why", "refs", "checksec", "audit", "sourcefiles", "findings", "annotations"]);
+  const shown = new Set(["report", "compare", "dump", "info", "dwarf", "types", "disassemble", "layout", "why", "refs", "checksec", "audit", "sourcefiles", "findings", "annotations"]);
   const misc = all.filter((x) => !shown.has(x.id));
   return { items, misc };
 }
@@ -384,73 +421,6 @@ function whyRows(why) {
     rows.push({ label: step.name, description: step.edge, icon: step.edge.startsWith("call") ? "debug-step-into" : "arrow-right", name: step.name });
   }
   return rows;
-}
-
-/** A diff of functions (`hexcavator xref -json -- base`) in a line. */
-function functionsSummary(d) {
-  const parts = [];
-  const add = (n, what) => n && parts.push(`${n} ${what}`);
-  add(d.changedCount, "changed");
-  add(d.renamedCount, "renamed");
-  add(d.addedCount, "added");
-  add(d.removedCount, "removed");
-  return parts.length ? parts.join(" · ") : `${d.unchanged} the same`;
-}
-
-/**
- * A diff of functions as groups (changed, renamed, added, removed), each
- * with its items as tree rows: a label, a description of the size or its
- * change, an icon and its color, and the name (in the new build, or the
- * base for those removed).
- */
-function functionGroups(d) {
-  const delta = (n) => (n > 0 ? "+" : "") + formatSize(n);
-  const growth = (n) => (n > 0 ? "charts.red" : n < 0 ? "charts.green" : undefined);
-  const sum = (list, f) => list.reduce((s, x) => s + f(x), 0);
-  const group = (label, icon, color, list, count, item, total) => ({
-    label,
-    icon,
-    color,
-    description: `${count}${total !== undefined && count ? `, ${delta(total)}` : ""}`,
-    items: list.map(item),
-    more: Math.max(0, count - list.length),
-  });
-  const changed = (d.changed || []).slice().sort((a, b) => Math.abs(b.newSize - b.oldSize) - Math.abs(a.newSize - a.oldSize));
-  return [
-    group("Changed", "diff-modified", "charts.yellow", changed, d.changedCount || 0, (c) => {
-      const n = c.newSize - c.oldSize;
-      return {
-        name: c.new,
-        label: c.new,
-        description: `${formatSize(c.oldSize)} → ${formatSize(c.newSize)} (${delta(n)})`,
-        icon: n > 0 ? "arrow-up" : n < 0 ? "arrow-down" : "dash",
-        color: growth(n),
-        tooltip: `${c.new}\n${formatBytes(c.oldSize)} → ${formatBytes(c.newSize)} bytes`,
-      };
-    }, sum(d.changed || [], (c) => c.newSize - c.oldSize)),
-    group("Renamed", "diff-renamed", "charts.blue", d.renamed || [], d.renamedCount || 0, (r) => ({
-      name: r.new,
-      label: r.new,
-      description: `was ${r.old}` + (r.newSize !== r.oldSize ? ` (${delta(r.newSize - r.oldSize)})` : ""),
-      icon: "arrow-swap",
-      tooltip: `${r.old}\n→ ${r.new}\nthe same code (by fingerprint) under another name`,
-    })),
-    group("Added", "diff-added", "charts.red", d.added || [], d.addedCount || 0, (a) => ({
-      name: a.name,
-      label: a.name,
-      description: delta(a.size),
-      icon: "add",
-      color: "charts.red",
-    }), sum(d.added || [], (a) => a.size)),
-    group("Removed", "diff-removed", "charts.green", d.removed || [], d.removedCount || 0, (r) => ({
-      name: r.name,
-      label: r.name,
-      description: delta(-r.size),
-      icon: "remove",
-      color: "charts.green",
-      removed: true,
-    }), -sum(d.removed || [], (r) => r.size)),
-  ];
 }
 
 /**
@@ -582,17 +552,6 @@ function formatBytes(n) {
   return (n < 0 ? "-" : "") + Math.abs(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
-function percent(part, whole) {
-  if (!whole) {
-    return "";
-  }
-  const p = (100 * part) / whole;
-  if (p > 0 && p < 0.1) {
-    return "<0.1%";
-  }
-  return p.toFixed(p >= 10 ? 0 : 1) + "%";
-}
-
 /**
  * The hexcavator to run: `configured` (the hexcavator.path setting) if set;
  * else the one the extension's package carries (bin/, in a release
@@ -675,14 +634,11 @@ module.exports = {
   can,
   baseName,
   bundleBinary,
+  shellOf,
   quote,
   commandLine,
   withStripped,
-  linkSummary,
   nameIs,
-  isPath,
-  describeRow,
-  sortedRows,
   toolsFor,
   sidebarFor,
   argsWith,
@@ -692,10 +648,7 @@ module.exports = {
   samePath,
   isTable,
   jsonArgs,
-  functionsSummary,
-  functionGroups,
   functionsByLine,
   formatSize,
   formatBytes,
-  percent,
 };

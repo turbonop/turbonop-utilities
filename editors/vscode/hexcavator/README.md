@@ -67,7 +67,9 @@ of it, or, if the binary doesn't have it, why not) are also in a binary's
 context menu and in the Command Palette, where they ask which binary if
 several are open.
 
-A diff has its **Symbols** page (the change: below) and its **Types**
+A diff has its **Symbols** page (the change: below), **Sections
+Compared**, **Functions Compared** (changed, renamed, added, and removed),
+**Findings Compared** (what each build's gained and lost), and its **Types**
 (the types whose layout changed, and those added or removed).
 
 The list is kept per workspace, in the order the binaries were opened (one

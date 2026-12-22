@@ -764,7 +764,8 @@ const tablePanels = new Map();
 
 /**
  * A tool's output (hexcavator `args` with -json) as tables. `options.file` is
- * the binary (for opening symbols); `options.query`, a query to edit.
+ * the binary (for opening symbols), `options.base` that it is compared with
+ * (for those only it has); `options.query`, a query to edit.
  */
 async function openTable(title, args, options) {
   const context = extension;
@@ -811,7 +812,7 @@ async function openTable(title, args, options) {
     // (`debug`: the rows' symbols open in the views that need debug
     // information.)
     const debug = lib.can(await sidebarModule.capsOf(file, runHexc), "why");
-    const message = { kind: "table", title: current.title, file, debug, query: current.query, command: sidebarModule.commandLine(current.args) };
+    const message = { kind: "table", title: current.title, file, base: o.base || undefined, debug, query: current.query, command: sidebarModule.commandLine(current.args) };
     try {
       const out = await paneRun(panel.webview, `Running ${lib.commandLine("hexcavator", current.args)}…`, lib.jsonArgs(current.args));
       panel.webview.postMessage({ ...message, json: lib.parsed(out) });
@@ -833,7 +834,7 @@ async function openTable(title, args, options) {
     switch (m && m.command) {
       case "inspect":
         if (typeof m.name === "string" && m.name && file) {
-          await inspectSymbol(file, m.name);
+          await inspectSymbol(m.base && o.base ? o.base : file, m.name);
         }
         break;
       case "openSource":

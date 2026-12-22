@@ -448,12 +448,17 @@ async function treeTests(exe) {
   // None for a file the binaries have no code from, nor for diffs.
   assert.deepStrictEqual(await lenses.provideCodeLenses({ uri: { scheme: "file", fsPath: path.join(repo, "README.md") } }), []);
 
-  // A diff: its Symbols page (the change), and its Types (their layouts
-  // compared); nothing else.
+  // A diff: its Symbols page (the change), and its sections, functions,
+  // findings, and types compared.
   const diffTop = await kids(roots[1]);
-  assert.deepStrictEqual(diffTop.map((n) => n.type), ["tool", "tool"]);
-  assert.deepStrictEqual(await Promise.all(diffTop.map(async (n) => (await item(n)).label)), ["Symbols", "Types"]);
-  assert.strictEqual(diffTop[1].tool.id, "typesDiff");
+  assert.deepStrictEqual(diffTop.map((n) => n.type), ["tool", "tool", "tool", "tool", "tool"]);
+  assert.deepStrictEqual(await Promise.all(diffTop.map(async (n) => (await item(n)).label)), ["Symbols", "Sections Compared", "Functions Compared", "Findings Compared", "Types"]);
+  assert.deepStrictEqual(diffTop.map((n) => n.tool.id), ["symbols", "sectionsDiff", "functionsDiff", "findingsDiff", "typesDiff"]);
+  // Each one's command answers (as the pages ask it).
+  for (const { tool } of diffTop.slice(1)) {
+    const out = await run(h.isTable(tool) ? h.jsonArgs(tool.args) : tool.args);
+    assert.ok(h.isTable(tool) ? Object.keys(JSON.parse(out)).length : out.includes("TOTAL"), tool.id);
+  }
 
   // A refresh: the results stay.
   sidebar.refresh(roots[0].entry);

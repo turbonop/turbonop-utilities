@@ -286,14 +286,13 @@ class Sidebar {
           if (entry.base) {
             // A diff: its Symbols page (the change: what was added,
             // removed, grew, or shrank; each function's code compared), and
-            // its Types (their layouts compared). (The rest, by section, by
-            // function, and of the findings, the page shows.)
+            // what else of the two builds both support comparing.
             kids.push({ type: "tool", entry, tool: { id: "symbols", label: "Symbols", icon: "symbol-method", detail: "every symbol's change in size: added, removed, grew, shrank; grouped, filtered, as a tree or a map", run: "panel" } });
-            const types = h.toolsFor(entry, caps, baseCaps)
-              .flatMap((g) => g.tools)
-              .find((t) => t.id === "typesDiff");
-            if (types) {
-              kids.push({ type: "tool", entry, tool: Object.assign({}, types, { label: "Types" }) });
+            for (const tool of h.toolsFor(entry, caps, baseCaps).flatMap((g) => g.tools)) {
+              // (The Symbols page is the size diff.)
+              if (tool.id !== "sizeDiff") {
+                kids.push({ type: "tool", entry, tool: tool.id === "typesDiff" ? Object.assign({}, tool, { label: "Types" }) : tool });
+              }
             }
           } else {
             const { items, misc } = h.sidebarFor(entry, caps);
@@ -721,7 +720,7 @@ async function runTool(sidebar, provider, node) {
       }
       const args = tool.ask ? h.argsWith(tool, entry, answer) : tool.args;
       if (h.isTable(tool) && sidebar.deps.openTable) {
-        return sidebar.deps.openTable(h.titleOf(tool, entry, answer), args, { file: entry.file });
+        return sidebar.deps.openTable(h.titleOf(tool, entry, answer), args, { file: entry.file, base: entry.base });
       }
       return openOutput(provider, h.titleOf(tool, entry, answer), args);
     }

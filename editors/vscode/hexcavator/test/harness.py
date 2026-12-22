@@ -978,6 +978,16 @@ def table_checks(exe, image, shot):
     assert 'id="query"' in dom, "the query box"
     posted = re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S)
     assert posted and '"query":"kind=data"' in html.unescape(posted.group(1)), "a query runs"
+    # Functions compared: a removed one (and an old name) opens in the base
+    # build, the others in the new.
+    new, old = (os.path.join(REPO, "testdata", "diff", f"diff-v{n}.exe") for n in (2, 1))
+    compared = {"kind": "table", "title": "Functions Compared", "file": new, "base": old, "debug": True, "command": "hexcavator xref", "json": hexcavator(exe, "xref", "-json", "-n", "0", new, "--", old)}
+    dom = render(None, shot=shot("functions-compared"), html_page=table_page(compared, "document.querySelectorAll('a.sym').forEach(function (a) { a.click(); });"))
+    posted = json.loads(html.unescape(re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S).group(1)))
+    opened = {(m["name"], m.get("base", False)) for m in posted if m["command"] == "inspect"}
+    assert {("added_fn(int)", False), ("removed_fn(int)", True), ("transform(int)", True), ("transform(int)", False)} <= opened, opened
+    contexts = [json.loads(html.unescape(c)) for c in re.findall(r'data-vscode-context="([^"]*)"', dom)]
+    assert {c["name"]: c["file"] for c in contexts}["removed_fn(int)"] == old, "a removed function's menu"
     # A symbol that isn't there: said so, and why.
     about = hexcavator(exe, "about", "-json", image, "no_such_function(int)")
     dom = render(None, shot=shot("about"), html_page=table_page({"kind": "table", "title": "About", "file": image, "debug": True, "command": "hexcavator about", "json": about}))

@@ -50,7 +50,10 @@
   const PATH_KEYS = ["file", "source"];
   const isPath = (v) => typeof v === "string" && (/^[A-Za-z]:[\\/]/.test(v) || v.startsWith("/"));
 
-  function cell(row, col) {
+  /** Whether a comparison's row, or a name in it (its old one), is the base build's. */
+  const isBase = (table, key) => !!state.message.base && (table.title === "Removed" || key === "old");
+
+  function cell(row, col, table) {
     const v = row[col.key];
     const m = state.message;
     if (col.size && typeof v === "number") {
@@ -69,7 +72,7 @@
           title: `Open ${v} (code or data); right-click for more`,
           onclick: (e) => {
             e.preventDefault();
-            post({ command: "inspect", name: v });
+            post({ command: "inspect", name: v, base: isBase(table, col.key) || undefined });
           },
         },
         v
@@ -103,7 +106,7 @@
   }
 
   /** What VS Code's context menu needs for a row: its symbol, if any. */
-  function rowContext(row) {
+  function rowContext(row, table) {
     const m = state.message;
     const name = NAME_KEYS.map((k) => row[k]).find((v) => typeof v === "string" && v);
     return JSON.stringify({
@@ -111,7 +114,7 @@
       symbolKind: "any",
       canQuery: !!m.debug,
       canData: !!m.debug,
-      file: m.file,
+      file: isBase(table) ? m.base : m.file,
       name: name || "",
       preventDefaultContextMenuItems: true,
     });
@@ -214,10 +217,10 @@
       const table = rows.length
         ? sortableTable(
             t.columns.map((c) => ({ label: c.label, numeric: c.numeric })),
-            rows.map((r) => Object.assign(t.columns.map((c) => cell(r, c)), { raw: r })),
+            rows.map((r) => Object.assign(t.columns.map((c) => cell(r, c, t)), { raw: r })),
             {
               sort: first >= 0 ? { col: first, desc: true } : undefined,
-              onrow: (tr, cells) => tr.setAttribute("data-vscode-context", rowContext(cells.raw)),
+              onrow: (tr, cells) => tr.setAttribute("data-vscode-context", rowContext(cells.raw, t)),
             }
           )
         : el("p", { class: "note" }, t.rows.length ? "No rows match the filter." : "None.");

@@ -320,9 +320,13 @@ impl Layout {
 
 /// Whether a type's name is one every anonymous type shares (and so can't
 /// be told apart across builds): PDB's `<unnamed-tag>` (and other `<...>`
-/// names), DWARF's `(anonymous struct)` and the like.
+/// names, but for the vtables of a Rust type, `<T as Trait>::{vtable}`),
+/// DWARF's `(anonymous struct)` and the like.
 pub fn is_anonymous(name: &str) -> bool {
-    name.starts_with('<') || name.starts_with("(anonymous") || name.contains("::(anonymous")
+    let vtable = name.contains(" as ") && name.ends_with('}');
+    (name.starts_with('<') && !vtable)
+        || name.starts_with("(anonymous")
+        || name.contains("::(anonymous")
 }
 
 /// A layout of `size` bytes from its `parts` (sorted by offset and bit),
@@ -781,7 +785,12 @@ mod tests {
         ] {
             assert!(is_anonymous(n), "{n}");
         }
-        for n in ["Padded", "std::vector<int>", "ns::A"] {
+        for n in [
+            "Padded",
+            "std::vector<int>",
+            "ns::A",
+            "<&u32 as core::fmt::Debug>::{vtable_type}",
+        ] {
             assert!(!is_anonymous(n), "{n}");
         }
     }

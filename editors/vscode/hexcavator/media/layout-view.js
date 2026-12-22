@@ -206,7 +206,7 @@
       main.replaceChildren(wrap);
     }
     const top = wrap.scrollTop;
-    wrap.replaceChildren(table, owns());
+    wrap.replaceChildren(...[table, owns()].filter(Boolean));
     wrap.scrollTop = top;
   }
 

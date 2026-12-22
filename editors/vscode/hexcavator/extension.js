@@ -9,6 +9,7 @@ const vscode = require("vscode");
 const { spawn } = require("child_process");
 const path = require("path");
 const fs = require("fs");
+const os = require("os");
 const crypto = require("crypto");
 const disasm = require("./media/disasm.js");
 const sidebarModule = require("./sidebar.js");
@@ -300,6 +301,7 @@ function pageHtml(webview, context, title) {
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="stylesheet" href="${media("view.css")}">
 <link rel="stylesheet" href="${media("loading.css")}">
+<link rel="stylesheet" href="${media("list.css")}">
 <title>${esc(title)}</title>
 </head>
 <body>
@@ -311,6 +313,7 @@ function pageHtml(webview, context, title) {
 <script nonce="${nonce}" src="${media("loading.js")}"></script>
 <script nonce="${nonce}" src="${media("treemap.js")}"></script>
 <script nonce="${nonce}" src="${media("disasm.js")}"></script>
+<script nonce="${nonce}" src="${media("list.js")}"></script>
 <script nonce="${nonce}" src="${media("table.js")}"></script>
 <script nonce="${nonce}" src="${media("view.js")}"></script>
 </body>
@@ -624,33 +627,6 @@ async function findings(context, uri) {
   }
 }
 
-/**
- * `name` as a template family: its template arguments emptied and its
- * parameters dropped (`std::vector<>::push_back`), or null if it has none.
- */
-function familyOf(name) {
-  let out = "";
-  let depth = 0;
-  for (let i = 0; i < name.length; i++) {
-    const c = name[i];
-    const operator = name.slice(Math.max(0, i - 8), i) === "operator";
-    if (c === "(" && depth === 0 && !operator) {
-      break;
-    }
-    if (c === "<" && !operator) {
-      if (depth === 0) {
-        out += "<>";
-      }
-      depth++;
-    } else if (c === ">" && depth > 0 && !operator) {
-      depth--;
-    } else if (depth === 0) {
-      out += c;
-    }
-  }
-  return out.includes("<>") ? out : null;
-}
-
 /** Two functions of one binary, side by side (VS Code's diff editor), without their addresses. */
 function compareFunctions(file, a, b) {
   const side = (name) => vscode.Uri.from(disasm.disasmUri(file, name, "diff"));
@@ -662,19 +638,29 @@ function compareFunctions(file, a, b) {
  * template's instances first (what SizeBench's template foldability
  * compares), then the rest, largest first.
  */
-async function pickFunctionToCompare(file, name) {
-  const out = await runHexc(["query", "-json", file, "kind=function select name, file sort by file desc limit 50000"]);
-  const rows = (lib.parsed(out).rows || []).filter((r) => r.name !== name);
-  const family = familyOf(name);
-  const item = (r) => ({ label: r.name, description: `${Number(r.file).toLocaleString()} B` });
-  const same = family ? rows.filter((r) => familyOf(r.name) === family) : [];
-  const rest = family ? rows.filter((r) => familyOf(r.name) !== family) : rows;
-  const items = [
-    ...(same.length ? [{ label: `Instances of ${family}`, kind: vscode.QuickPickItemKind.Separator }, ...same.map(item)] : []),
-    ...(rest.length ? [{ label: "Other functions", kind: vscode.QuickPickItemKind.Separator }, ...rest.map(item)] : []),
-  ];
-  const picked = await vscode.window.showQuickPick(items, { placeHolder: `Compare ${name} with…`, matchOnDescription: false });
-  return picked && picked.label;
+function pickFunctionToCompare(file, name) {
+  const family = lib.familyOf(name);
+  const isSame = (r) => lib.familyOf(r.name) === family;
+  const query = async (typed, n, of) => lib.parsed(await runHexc(lib.compareArgs(file, name, typed, n, of)));
+  const item = (r) => ({ label: r.name, description: `${Number(r.file).toLocaleString()} B`, name: r.name });
+  const heading = (label) => ({ label, kind: vscode.QuickPickItemKind.Separator });
+  return sidebarModule.searchPick({
+    title: `Compare ${name} with…`,
+    placeholder: "Type to find, among all the functions",
+    search: async (typed, n) => {
+      const same = family ? ((await query(typed, 0, family)).rows || []).filter(isSame) : [];
+      // (As many more as the family has, which this one lists too.)
+      const all = await query(typed, n + same.length, null);
+      const rest = (all.rows || []).filter((r) => !family || !isSame(r));
+      return {
+        items: [
+          ...(same.length ? [heading(`Instances of ${family}`), ...same.map(item)] : []),
+          ...(rest.length ? [heading("Other functions"), ...rest.map(item)] : []),
+        ],
+        matched: all.matched,
+      };
+    },
+  });
 }
 
 /** Two of a template family's instances, picked, compared. */
@@ -794,6 +780,7 @@ async function openTable(title, args, options) {
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="stylesheet" href="${media("disasm-view.css")}">
 <link rel="stylesheet" href="${media("loading.css")}">
+<link rel="stylesheet" href="${media("list.css")}">
 <link rel="stylesheet" href="${media("table-view.css")}">
 </head>
 <body>
@@ -801,6 +788,7 @@ async function openTable(title, args, options) {
 <div id="toolbar"></div>
 <div id="body"></div>
 <script nonce="${nonce}" src="${media("loading.js")}"></script>
+<script nonce="${nonce}" src="${media("list.js")}"></script>
 <script nonce="${nonce}" src="${media("table.js")}"></script>
 <script nonce="${nonce}" src="${media("table-view.js")}"></script>
 </body>
@@ -906,6 +894,7 @@ async function openData(file, name) {
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="stylesheet" href="${media("disasm-view.css")}">
 <link rel="stylesheet" href="${media("loading.css")}">
+<link rel="stylesheet" href="${media("list.css")}">
 <link rel="stylesheet" href="${media("data-view.css")}">
 </head>
 <body>
@@ -913,15 +902,19 @@ async function openData(file, name) {
 <div id="toolbar"></div>
 <div id="body"></div>
 <script nonce="${nonce}" src="${media("loading.js")}"></script>
+<script nonce="${nonce}" src="${media("list.js")}"></script>
 <script nonce="${nonce}" src="${media("data-view.js")}"></script>
 </body>
 </html>`;
   dataPanels.set(key, panel);
   panel.onDidDispose(() => dataPanels.delete(key));
   let shown = false;
+  // How much of it to read (hexcavator's own choice, the first megabyte, until
+  // the page asks for all of it).
+  let most = [];
   const load = async () => {
     try {
-      const out = await paneRun(panel.webview, `Reading ${short}…`, ["data", "-json", file, name]);
+      const out = await paneRun(panel.webview, `Reading ${short}…`, ["data", "-json", ...most, file, name]);
       panel.webview.postMessage({ kind: "data", file, data: lib.parsed(out) });
       shown = true;
     } catch (e) {
@@ -946,6 +939,12 @@ async function openData(file, name) {
       case "copy":
         await vscode.env.clipboard.writeText(m.text || "");
         vscode.window.setStatusBarMessage("Copied the bytes", 2000);
+        break;
+      case "readAll":
+        if (Number.isSafeInteger(m.size) && m.size > 0) {
+          most = ["-max", String(m.size)];
+          await load();
+        }
         break;
       case "refresh":
         await load();
@@ -983,6 +982,7 @@ function disasmHtml(webview, context, title) {
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="stylesheet" href="${media("disasm-view.css")}">
 <link rel="stylesheet" href="${media("loading.css")}">
+<link rel="stylesheet" href="${media("list.css")}">
 <title>${esc(title)}</title>
 </head>
 <body>
@@ -992,6 +992,7 @@ function disasmHtml(webview, context, title) {
 <script nonce="${nonce}" src="${media("loading.js")}"></script>
 <script nonce="${nonce}" src="${media("graph.js")}"></script>
 <script nonce="${nonce}" src="${media("disasm.js")}"></script>
+<script nonce="${nonce}" src="${media("list.js")}"></script>
 <script nonce="${nonce}" src="${media("disasm-view.js")}"></script>
 </body>
 </html>`;
@@ -1126,6 +1127,7 @@ function plainHtml(webview, context, title, script, images) {
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="stylesheet" href="${media("view.css")}">
 <link rel="stylesheet" href="${media("loading.css")}">
+<link rel="stylesheet" href="${media("list.css")}">
 <title>${esc(title)}</title>
 </head>
 <body class="treemode">
@@ -1133,6 +1135,7 @@ function plainHtml(webview, context, title, script, images) {
 <div id="toolbar"></div>
 <div id="main"></div>
 <script nonce="${nonce}" src="${media("loading.js")}"></script>
+<script nonce="${nonce}" src="${media("list.js")}"></script>
 ${[].concat(script).map((s) => `<script nonce="${nonce}" src="${media(s)}"></script>`).join("\n")}
 </body>
 </html>`;
@@ -1204,6 +1207,12 @@ function openTypes(context, file) {
         break;
       case "page":
         await page(m);
+        break;
+      case "copy":
+        if (typeof m.text === "string") {
+          await vscode.env.clipboard.writeText(m.text);
+          vscode.window.setStatusBarMessage(m.what ? `Copied ${m.what}` : "Copied", 2000);
+        }
         break;
       case "layout":
         if (typeof m.name === "string" && m.name) {
@@ -1444,7 +1453,7 @@ function openRelocations(context, file) {
   panel.onDidDispose(() => relocationPanels.delete(file));
   const load = async () => {
     try {
-      const out = await paneRun(panel.webview, `Reading ${name}'s relocations…`, ["relocations", "-json", "-n", "500", file]);
+      const out = await paneRun(panel.webview, `Reading ${name}'s relocations…`, ["relocations", "-json", "-n", "0", file]);
       panel.webview.postMessage({ kind: "relocations", file, report: lib.parsed(out) });
     } catch (e) {
       if (!e.cancelled) {
@@ -1513,6 +1522,26 @@ function openResources(context, file) {
         if (typeof m.text === "string") {
           await vscode.env.clipboard.writeText(m.text);
           vscode.window.setStatusBarMessage(m.what ? `Copied ${m.what}` : "Copied", 2000);
+        }
+        break;
+      case "whole":
+        // (All of an item's bytes: -show gives the first 64 KB.)
+        if (typeof m.id === "string") {
+          if (typeof fs.mkdtempSync !== "function") {
+            vscode.window.showWarningMessage("The web version can't show more of it: Save… writes all of it to a file.");
+            break;
+          }
+          const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hexcavator-"));
+          try {
+            const out = lib.parsed(await runHexc(["resources", "-json", "-show", m.id, file]));
+            const saved = path.join(dir, "item.bin");
+            await runHexc(["resources", "-save", m.id, saved, file]);
+            panel.webview.postMessage({ kind: "item", item: Object.assign(out, { hex: fs.readFileSync(saved).toString("base64"), truncated: false }) });
+          } catch (e) {
+            panel.webview.postMessage({ kind: "itemFailed", id: m.id, message: e.message });
+          } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+          }
         }
         break;
       case "save": {

@@ -335,6 +335,34 @@ section.block:first-child {
   padding-left: 20px;
 }
 
+/* A long listing: each row one line tall. */
+.code.fixedrows {
+  display: block;
+}
+
+.code.fixedrows > :not(.spacer) {
+  height: 1.45em;
+  margin: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  font-size: inherit;
+}
+
+.code.fixedrows.blocks .bhead {
+  background: var(--block-bg);
+  border-left: 3px solid var(--link);
+  padding-left: 8px;
+}
+
+.code.fixedrows.blocks .ln,
+.code.fixedrows.blocks .bfoot {
+  padding-left: 12px;
+}
+
+.gline.hit {
+  background: var(--selected);
+}
+
 .flash {
   animation: flash 1.2s ease-out;
 }

@@ -21,6 +21,9 @@
     open: new Set(),
     closed: new Set(),
     selected: null,
+    // The rows the tree shows, and the list that draws them.
+    rows: [],
+    list: null,
     error: null,
   };
   const saved = vscode && vscode.getState();
@@ -177,6 +180,7 @@
       el("label", { class: "toggle", title: "read what system libraries load too (and report their problems)" }, system, " System libraries' own"),
       el("a", { href: "#", onclick: (e) => { e.preventDefault(); state.open.clear(); state.closed.clear(); renderTree(); } }, "Collapse all")
     );
+    state.list = null;
     renderTree();
   }
 
@@ -206,9 +210,9 @@
     }
     state.selected = hit.key;
     renderTree();
-    const row = document.querySelector(`tr[data-key="${hit.key}"]`);
-    if (row) {
-      row.scrollIntoView({ block: "center" });
+    const i = state.rows.findIndex((r) => r.key === hit.key);
+    if (i >= 0) {
+      state.list.move(i, false, "center");
     }
   }
 
@@ -223,51 +227,19 @@
     renderTree();
   }
 
+  /** Draws the tree's rows as they now are: in the table there is, if there is one. */
   function renderTree() {
-    const g = state.graph;
-    const all = rows();
-    const tbody = el("tbody");
-    for (const r of all) {
-      const w = where(r.target);
-      const name = isApiSet(r.d.name) && r.target.status === "found" ? `${r.d.name} → ${r.target.name}` : r.d.name;
-      const missing = r.d.missing || 0;
-      const twisty = r.expandable
-        ? el("span", { class: "twisty", role: "button", "aria-label": r.open ? "Collapse" : "Expand", onclick: (e) => { e.stopPropagation(); toggle(r); } }, r.open ? "▾" : "▸")
-        : el("span", { class: "twisty leaf" });
-      const tr = el(
-        "tr",
-        {
-          "data-key": r.key,
-          class: [r.key === state.selected ? "selected" : "", w.bad ? "grows" : "", r.target.system ? "system" : ""].join(" ").trim(),
-          onclick: () => {
-            state.selected = r.key;
-            for (const x of tbody.querySelectorAll("tr.selected")) {
-              x.classList.remove("selected");
-            }
-            tr.classList.add("selected");
-            details(r);
-          },
-          ondblclick: () => (r.again ? reveal(r.d.module) : r.expandable && toggle(r)),
-        },
-        el(
-          "td",
-          { class: "tname" },
-          el("span", { class: "indent" }, indent(r.depth)),
-          twisty,
-          el("span", { class: "label" }, name),
-          KIND[r.d.kind] ? el("span", { class: "muted" }, `  [${KIND[r.d.kind]}]`) : null,
-          missing ? el("span", { class: "bad" }, `  ${missing} missing`) : null
-        ),
-        el("td", { class: "where mono" + (w.bad ? " bad" : "") + (r.again ? " muted" : ""), title: w.text }, r.again ? "(above)" : w.text),
-        el("td", { class: "how muted" }, r.again ? "" : w.how || "")
-      );
-      tbody.append(tr);
+    state.rows = rows();
+    if (state.list) {
+      state.list.refresh();
+      return;
     }
+    const g = state.graph;
     const table = el(
       "table",
-      { class: "rows tree deps" },
+      { class: "rows tree deps", role: "treegrid" },
       el("thead", {}, el("tr", {}, el("th", {}, "Library"), el("th", {}, "Where"), el("th", {}, "Found by"))),
-      tbody
+      el("tbody")
     );
     const problems = g.problems.length
       ? el(
@@ -285,16 +257,65 @@
         )
       : el("div", { class: "problems none" }, "No problems: everything it loads was found, with what it imports.");
     const notes = (g.notes || []).map((n) => el("div", { class: "note muted" }, n));
-    const main = $("main");
-    const old = main.querySelector(".treewrap");
-    const top = old ? old.scrollTop : 0;
     const wrap = el("div", { class: "treewrap" }, table);
-    main.replaceChildren(el("div", { class: "depspage" }, problems, ...notes, wrap, el("div", { id: "depdetails" })));
-    wrap.scrollTop = top;
-    const sel = all.find((r) => r.key === state.selected);
-    if (sel) {
-      details(sel);
+    $("main").replaceChildren(el("div", { class: "depspage" }, problems, ...notes, wrap, el("div", { id: "depdetails" })));
+    state.list = new RowList(table, table.tBodies[0], {
+      count: () => state.rows.length,
+      row: (i) => drawRow(state.rows[i]),
+      text: (i) => {
+        const r = state.rows[i];
+        const w = where(r.target);
+        return [nameOf(r), r.again ? "(above)" : w.text, r.again ? "" : w.how || ""].join("\t");
+      },
+      keep: (i) => state.rows[i].key,
+      scroller: wrap,
+      select: (i) => {
+        state.selected = state.rows[i].key;
+        details(state.rows[i]);
+      },
+      key: treeKeys({
+        open: (i) => (state.rows[i].expandable ? state.rows[i].open : undefined),
+        depth: (i) => state.rows[i].depth,
+        toggle: (i) => toggle(state.rows[i]),
+      }),
+      open: (i) => state.rows[i].again && reveal(state.rows[i].d.module),
+    });
+    const at = state.rows.findIndex((r) => r.key === state.selected);
+    if (at >= 0) {
+      state.list.put(at);
+      details(state.rows[at]);
     }
+  }
+
+  const nameOf = (r) => (isApiSet(r.d.name) && r.target.status === "found" ? `${r.d.name} → ${r.target.name}` : r.d.name);
+
+  function drawRow(r) {
+    const w = where(r.target);
+    const missing = r.d.missing || 0;
+    const twisty = r.expandable
+      ? el("span", { class: "twisty", role: "button", "aria-label": r.open ? "Collapse" : "Expand", onclick: (e) => { e.stopPropagation(); toggle(r); } }, r.open ? "▾" : "▸")
+      : el("span", { class: "twisty leaf" });
+    return el(
+      "tr",
+      {
+        "data-key": r.key,
+        class: [w.bad ? "grows" : "", r.target.system ? "system" : ""].join(" ").trim(),
+        "aria-level": String(r.depth + 1),
+        "aria-expanded": r.expandable ? String(r.open) : undefined,
+        ondblclick: () => (r.again ? reveal(r.d.module) : r.expandable && toggle(r)),
+      },
+      el(
+        "td",
+        { class: "tname" },
+        el("span", { class: "indent" }, indent(r.depth)),
+        twisty,
+        el("span", { class: "label" }, nameOf(r)),
+        KIND[r.d.kind] ? el("span", { class: "muted" }, `  [${KIND[r.d.kind]}]`) : null,
+        missing ? el("span", { class: "bad" }, `  ${missing} missing`) : null
+      ),
+      el("td", { class: "where mono" + (w.bad ? " bad" : "") + (r.again ? " muted" : ""), title: w.text }, r.again ? "(above)" : w.text),
+      el("td", { class: "how muted" }, r.again ? "" : w.how || "")
+    );
   }
 
   /** The selected library: where, and what's imported from it. */
@@ -312,24 +333,29 @@
         ? el("a", { href: "#", title: "add it to the Hexcavator view, to look inside it", onclick: (e) => { e.preventDefault(); post({ command: "openBinary", path: m.path }); } }, "  Explore it")
         : null
     );
-    const rowsOf = (d.imports || []).map((i) =>
-      el(
-        "tr",
-        { class: i.status === "missing" || i.status === "brokenForwarder" ? "grows" : "" },
-        el("td", { class: "mono" }, i.name != null ? i.name + (i.version ? `@${i.version}` : "") : `#${i.ordinal}`),
-        el(
-          "td",
-          { class: i.status === "missing" || i.status === "brokenForwarder" ? "bad" : "muted" },
-          {
-            found: "found",
-            forwarded: `forwarded to ${i.forwardedTo}`,
-            brokenForwarder: `MISSING: forwarded to ${i.forwardedTo}, which isn't there`,
-            missing: i.weak ? "missing (weak: no failure)" : "MISSING",
-            unchecked: "not checked",
-          }[i.status] || i.status
-        )
-      )
-    );
+    const imports = d.imports || [];
+    const importName = (i) => (i.name != null ? i.name + (i.version ? `@${i.version}` : "") : `#${i.ordinal}`);
+    const importStatus = (i) =>
+      ({
+        found: "found",
+        forwarded: `forwarded to ${i.forwardedTo}`,
+        brokenForwarder: `MISSING: forwarded to ${i.forwardedTo}, which isn't there`,
+        missing: i.weak ? "missing (weak: no failure)" : "MISSING",
+        unchecked: "not checked",
+      })[i.status] || i.status;
+    const table = el("table", { class: "rows imports" }, el("thead", {}, el("tr", {}, el("th", {}, `Imported from it (${imports.length.toLocaleString()})`), el("th", {}, "Status"))), el("tbody"));
+    if (imports.length) {
+      new RowList(table, table.tBodies[0], {
+        count: () => imports.length,
+        row: (k) => {
+          const i = imports[k];
+          const bad = i.status === "missing" || i.status === "brokenForwarder";
+          return el("tr", { class: bad ? "grows" : "" }, el("td", { class: "mono", title: importName(i) }, importName(i)), el("td", { class: bad ? "bad" : "muted" }, importStatus(i)));
+        },
+        text: (k) => `${importName(imports[k])}\t${importStatus(imports[k])}`,
+        whole: imports.length <= 200,
+      });
+    }
     const unresolved = (m.unresolved || []).map((i) => el("li", { class: "bad mono" }, i.name + (i.version ? `@${i.version}` : "")));
     const box = $("depdetails");
     if (!box) {
@@ -339,8 +365,8 @@
     const parts = [
       head,
       el("div", { class: w.bad ? "bad" : "muted" }, w.text + (w.how ? `  (${w.how})` : "")),
-      rowsOf.length
-        ? el("table", { class: "rows imports" }, el("thead", {}, el("tr", {}, el("th", {}, `Imported from it (${rowsOf.length})`), el("th", {}, "Status"))), el("tbody", {}, rowsOf))
+      imports.length
+        ? table
         : el("div", { class: "muted" }, d.kind === "needed" || d.kind === "interpreter" ? "(ELF imports are by name from every library loaded: see what's unresolved, if anything.)" : "(nothing imported by name)"),
       unresolved.length ? el("div", {}, el("b", {}, "Used, and defined by nothing loaded:"), el("ul", {}, unresolved)) : null,
     ];

@@ -242,8 +242,9 @@ class Sidebar {
     return this.once(entry, which + "Caps", ["info", "-json", file], parseCaps, true);
   }
 
-  symbols(entry, functionsOnly) {
-    return this.once(entry, functionsOnly ? "functions" : "symbols", h.symbolsArgs(entry.file, functionsOnly), (out) => h.parsed(out).rows || []);
+  /** The functions from source files named as `source` is: all of them. */
+  functionsFrom(entry, source) {
+    return this.once(entry, "from:" + h.baseName(source).toLowerCase(), h.sourceFunctionsArgs(entry.file, source), (out) => h.parsed(out).rows || []);
   }
 
   /** The source file and line of the symbol `name`, if the debug information has them. */
@@ -506,10 +507,116 @@ async function showProblem(e) {
 
 // ----------------------------------------------------------------- asking
 
+/** Rows a pick list starts with (and a quick pick draws without a stall). */
+const PICKS = 200;
+
 /**
- * Asks for a symbol (or a function, or a type) of `entry`, from a list
- * hexcavator gives, largest first; a name typed that is not listed is taken as
- * given.
+ * A name picked from more than a list can show: hexcavator looks for what is
+ * typed among all of them. `search(typed, n)` gives `{items, matched}`: the
+ * first `n` (each with its `name`), and how many there are. The title says
+ * how many are listed of how many, and the last item lists more. A name
+ * typed that nothing matches is taken as given if `asTyped`.
+ */
+function searchPick({ title, placeholder, search, asTyped }) {
+  const qp = vscode.window.createQuickPick();
+  qp.title = title;
+  qp.placeholder = placeholder;
+  qp.busy = true;
+  let limit = PICKS;
+  let listed = null; // what was typed for the items listed
+  let running = false;
+  let again = false;
+  let accept = false;
+  let closed = false;
+  let timer = null;
+  return new Promise((resolve) => {
+    const finish = (name) => {
+      closed = true;
+      clearTimeout(timer);
+      resolve(name);
+      qp.dispose();
+    };
+    const take = (item) => finish(item ? item.name : (asTyped && qp.value.trim()) || undefined);
+    // (One search at a time: what is typed during one is looked for after.)
+    const run = async (from) => {
+      if (running) {
+        again = true;
+        return;
+      }
+      running = qp.busy = true;
+      const typed = qp.value;
+      const n = limit;
+      let found;
+      let failed;
+      try {
+        found = await search(typed, n);
+      } catch (e) {
+        failed = e;
+      }
+      running = false;
+      if (closed) {
+        return;
+      }
+      if (again || typed !== qp.value) {
+        again = false;
+        clearTimeout(timer);
+        run();
+        return;
+      }
+      listed = typed;
+      const { items, matched } = found || { items: [], matched: 0 };
+      const picks = items.filter((i) => i.name !== undefined).length;
+      const count = matched.toLocaleString();
+      const all = picks >= matched;
+      qp.title = failed ? title : `${title} (${all ? count : `the largest ${picks.toLocaleString()} of ${count}`}${typed.trim() ? (matched === 1 ? " that matches" : " that match") : ""})`;
+      if (failed) {
+        qp.placeholder = `hexcavator could not list them (${failed.message.split("\n")[0]})${asTyped ? ": type a name" : ""}`;
+      }
+      // (alwaysShow: hexcavator has filtered them; its matches aren't the list's own.)
+      qp.items = [
+        ...items.map((i) => ({ ...i, alwaysShow: true })),
+        ...(all ? [] : [{ label: `$(ellipsis) List more of the ${count}`, description: "or type more of the name", more: true, alwaysShow: true }]),
+      ];
+      if (from && qp.items[from]) {
+        qp.activeItems = [qp.items[from]];
+      }
+      qp.busy = false;
+      if (accept) {
+        accept = false;
+        take(items.find((i) => i.name !== undefined));
+      }
+    };
+    qp.onDidChangeValue(() => {
+      limit = PICKS;
+      accept = false;
+      clearTimeout(timer);
+      timer = setTimeout(run, 120);
+    });
+    qp.onDidAccept(() => {
+      const picked = qp.selectedItems[0];
+      // Entered before its matches came: the first of them, when they do.
+      if (listed !== qp.value) {
+        accept = true;
+        clearTimeout(timer);
+        run();
+      } else if (picked && picked.more) {
+        const from = qp.items.length - 1;
+        limit *= 10;
+        run(from);
+      } else {
+        take(picked);
+      }
+    });
+    qp.onDidHide(() => !closed && finish(undefined));
+    qp.show();
+    run();
+  });
+}
+
+/**
+ * Asks for a symbol (or a function, or a type) of `entry`, from those
+ * hexcavator finds for what is typed, largest first; a name typed that is not
+ * found is taken as given.
  */
 async function askName(sidebar, entry, what) {
   // (A list to pick from needs the symbols hexcavator's queries give.)
@@ -532,56 +639,28 @@ async function askName(sidebar, entry, what) {
       ignoreFocusOut: true,
     });
   }
-  const qp = vscode.window.createQuickPick();
-  qp.title =
-    what === "type" ? `Type in ${h.baseName(entry.file)}` : what === "function" ? `Function in ${h.baseName(entry.file)}` : `Symbol in ${h.baseName(entry.file)}`;
-  qp.placeholder = "Type to filter (largest first); Enter takes what is typed if nothing matches";
-  qp.matchOnDescription = false;
-  qp.matchOnDetail = true;
-  qp.busy = true;
-  qp.show();
-  const load =
-    what === "type"
-      ? sidebar
-          .once(entry, "types", ["types", "-json", "-n", "0", entry.file], (out) => h.parsed(out).list || [])
-          .then((list) =>
-            list
-              .slice()
-              .sort((a, b) => b.size - a.size)
-              .map((t) => ({ label: t.name, description: `${h.formatSize(t.size)}${t.waste ? ` · ${h.formatSize(t.waste)} padding` : ""}`, name: t.name }))
-          )
-      : sidebar.symbols(entry, what === "function").then((rows) =>
-          rows.map((r) => ({
-            label: r.name,
-            description: `${h.formatSize(r.file)} ${r.kind}`,
-            detail: r.source ? `${h.baseName(r.source)}:${r.line}` : r.compiland ? h.baseName(r.compiland) : undefined,
-            name: r.name,
-          }))
-        );
-  load.then(
-    (items) => {
-      qp.items = items;
-      qp.busy = false;
-    },
-    (e) => {
-      qp.busy = false;
-      qp.placeholder = `hexcavator could not list them (${e.message.split("\n")[0]}): type a name`;
-    }
-  );
-  return new Promise((resolve) => {
-    let done = false;
-    qp.onDidAccept(() => {
-      const picked = qp.selectedItems[0];
-      done = true;
-      resolve(picked ? picked.name : qp.value.trim() || undefined);
-      qp.hide();
-    });
-    qp.onDidHide(() => {
-      if (!done) {
-        resolve(undefined);
-      }
-      qp.dispose();
-    });
+  const ask = async (args) => h.parsed(await sidebar.deps.runHexc(args));
+  return searchPick({
+    title: `${what === "type" ? "Type" : what === "function" ? "Function" : "Symbol"} in ${h.baseName(entry.file)}`,
+    placeholder: "Type to find, among all of them; Enter takes what is typed if nothing matches",
+    asTyped: true,
+    search:
+      what === "type"
+        ? async (typed, n) => {
+            const out = await ask(h.typesArgs(entry.file, typed, n));
+            const items = (out.list || []).map(([name, , size, waste]) => ({ label: name, description: `${h.formatSize(size)}${waste ? ` · ${h.formatSize(waste)} padding` : ""}`, name }));
+            return { items, matched: out.matched };
+          }
+        : async (typed, n) => {
+            const out = await ask(h.symbolsArgs(entry.file, what === "function", typed, n));
+            const items = (out.rows || []).map((r) => ({
+              label: r.name,
+              description: `${h.formatSize(r.file)} ${r.kind}`,
+              detail: r.source ? `${h.baseName(r.source)}:${r.line}` : r.compiland ? h.baseName(r.compiland) : undefined,
+              name: r.name,
+            }));
+            return { items, matched: out.matched };
+          },
   });
 }
 
@@ -705,7 +784,7 @@ async function runTool(sidebar, provider, node) {
     case "text": {
       // A query opens its table, its query to edit there.
       if (tool.id === "query" && sidebar.deps.openTable) {
-        const last = sidebar.context.workspaceState.get("hexcavator.lastQuery") || "kind=function sort by file desc limit 200";
+        const last = sidebar.context.workspaceState.get("hexcavator.lastQuery") || "kind=function sort by file desc";
         return sidebar.deps.openTable(h.titleOf(tool, entry), ["query", entry.file, last], { file: entry.file, query: last });
       }
       let answer;
@@ -763,7 +842,7 @@ class SizeLenses {
         if (!h.can(await this.sidebar.caps(entry), "lenses")) {
           continue;
         }
-        rows = await this.sidebar.symbols(entry, true);
+        rows = await this.sidebar.functionsFrom(entry, doc.uri.fsPath);
       } catch {
         continue;
       }
@@ -1047,4 +1126,4 @@ function capsOf(file, runHexc) {
   return caps;
 }
 
-module.exports = { register, commandLine, Sidebar, SizeLenses, OutputProvider, keyOf, capsOf, parseCaps, findSource, openDefinition };
+module.exports = { register, commandLine, Sidebar, SizeLenses, OutputProvider, searchPick, keyOf, capsOf, parseCaps, findSource, openDefinition };

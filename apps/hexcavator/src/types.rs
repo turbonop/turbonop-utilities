@@ -9,8 +9,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use turbonop_debuginfo::DebugInfo;
 use turbonop_debuginfo::layout::{Layout, Part, PartKind, Selector, VariantPart};
+use turbonop_debuginfo::{DebugInfo, TypeSpelling};
 use turbonop_image::AnyImage;
 use turbonop_mmap::Mmap;
 
@@ -410,15 +410,23 @@ fn page(
         }
         Some(f) => {
             let needle = f.to_lowercase();
-            let has = |s: &str| {
+            // (A Rust type as rustc spells it in a PDB finds it in its own
+            // spelling, all there is in DWARF.)
+            let respelled = turbonop_demangle::rust::debugger::type_name(f)
+                .map(|n| n.to_lowercase())
+                .filter(|n| *n != needle);
+            let has_text = |s: &str, needle: &str| {
                 // (ASCII names, the usual: no allocation.)
                 if s.is_ascii() && needle.is_ascii() {
                     s.as_bytes()
                         .windows(needle.len())
                         .any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
                 } else {
-                    s.to_lowercase().contains(&needle)
+                    s.to_lowercase().contains(needle)
                 }
+            };
+            let has = |s: &str| {
+                has_text(s, &needle) || respelled.as_deref().is_some_and(|n| has_text(s, n))
             };
             order
                 .filter(|&i| has(&all[i].name) || mangled_names[i].as_deref().is_some_and(has))
@@ -524,7 +532,8 @@ impl Code<'_> {
         turbonop_program::cache::remember(&self.files, slice, "type code", || {
             let program = opened.program().map_err(|e| e.to_string())?;
             let symbols = program.symbols().map_err(|e| e.to_string())?;
-            let names: Vec<&str> = cat.all.iter().map(|l| l.name.as_str()).collect();
+            // (As the symbols' names spell them.)
+            let names: Vec<&str> = cat.all.iter().map(Layout::recorded_name).collect();
             let by = turbonop_size::members::by_type(symbols, &names);
             let mut owned: Vec<Option<OwnedType>> = vec![None; cat.all.len()];
             for (t, o) in by {
@@ -826,8 +835,12 @@ fn list(all: &[Layout], rows: usize, json_out: bool) -> String {
 
 /// A type's mangled (decorated) name: its PDB's unique name, or for one
 /// from DWARF (which has none for C++ types), its Itanium name where it can
-/// be made exactly (see [`itanium`]).
+/// be made exactly (see [`itanium`]). A Rust type's: its name as rustc
+/// spells it in a PDB, if that differs.
 fn mangled(l: &Layout) -> Option<String> {
+    if l.spelling == TypeSpelling::Rust {
+        return l.recorded.clone();
+    }
     if l.key != l.name {
         return Some(l.key.clone());
     }
@@ -1045,14 +1058,24 @@ fn refs(debug: &DebugInfo<'_>, all: &[Layout], target: &Layout, json_out: bool) 
     out
 }
 
-/// The type `name` names: exactly, or the one a regular expression matches.
+/// The type `name` names: exactly (a Rust type in its own spelling, or as
+/// rustc spells it in a PDB, whatever `all` is from), or the one a regular
+/// expression matches.
 fn find<'a>(all: &'a [Layout], name: &str) -> Result<&'a Layout, String> {
-    if let Some(l) = all.iter().find(|l| l.name == name) {
+    let exactly = |name: &str| {
+        all.iter()
+            .find(|l| l.name == name || l.recorded.as_deref() == Some(name))
+    };
+    let respelled = || turbonop_demangle::rust::debugger::type_name(name);
+    if let Some(l) = exactly(name).or_else(|| exactly(&respelled()?)) {
         return Ok(l);
     }
     let re = regex::Regex::new(name)
         .map_err(|e| format!("'{name}' is no type's name, nor a regular expression: {e}"))?;
-    let found: Vec<&Layout> = all.iter().filter(|l| re.is_match(&l.name)).collect();
+    let found: Vec<&Layout> = all
+        .iter()
+        .filter(|l| re.is_match(&l.name) || l.recorded.as_deref().is_some_and(|n| re.is_match(n)))
+        .collect();
     match found.as_slice() {
         [one] => Ok(one),
         [] => Err(format!("no type named '{name}'")),

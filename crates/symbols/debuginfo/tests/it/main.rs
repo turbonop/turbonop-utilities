@@ -9,6 +9,7 @@ mod hostile_pdb;
 mod locate;
 mod options;
 mod pdb;
+mod rust_enums;
 mod split_dwarf;
 mod values;
 mod values_golden;

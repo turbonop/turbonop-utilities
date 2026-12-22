@@ -175,7 +175,7 @@ impl DwarfInfo<'_> {
     }
 
     /// How many elements an array has: the product of its dimensions.
-    fn array_count(&self, u: &Unit<'_>, d: &Die<'_>) -> Option<u64> {
+    pub(super) fn array_count(&self, u: &Unit<'_>, d: &Die<'_>) -> Option<u64> {
         let a = self.abbrevs_of(u)?;
         let mut size = 1u64;
         for (i, c) in u.children(a, d).iter().enumerate() {
@@ -199,7 +199,27 @@ impl DwarfInfo<'_> {
         Some(size)
     }
 
-    /// The size of type `ty` in bytes, if it has one. (An array without a
+    /// Whether `ty` is an array that says no length (as a member, a
+    /// flexible array: `char data[]`).
+    pub(super) fn is_unbounded_array(&self, ty: TypeRef) -> bool {
+        let at = self.through(ty, Some(&mut Qualifiers::default()));
+        let Some((u, _, d)) = self.die(at) else {
+            return false;
+        };
+        let Some(a) = self.abbrevs_of(&u) else {
+            return false;
+        };
+        d.tag == DW_TAG_ARRAY_TYPE
+            && u.children(a, &d)
+                .iter()
+                .find(|c| c.tag == DW_TAG_SUBRANGE_TYPE)
+                .is_none_or(|c| {
+                    c.attr(DW_AT_COUNT).is_none() && c.attr(DW_AT_UPPER_BOUND).is_none()
+                })
+    }
+
+    /// The size of type `ty` in bytes, if it has one; a type that is only
+    /// declared doesn't, whatever it says. (An array without a
     /// byte size is its element's size times its count: the element type
     /// is followed in a loop, at most `MAX_CHAIN` arrays deep, so an
     /// array of itself ends.)
@@ -213,6 +233,9 @@ impl DwarfInfo<'_> {
                 return None;
             }
             let (u, _, d) = self.die(at)?;
+            if d.flag(DW_AT_DECLARATION) {
+                return None;
+            }
             if let Some(n) = Self::uint(&u, &d, DW_AT_BYTE_SIZE) {
                 return n.checked_mul(count);
             }
@@ -250,6 +273,7 @@ impl DwarfInfo<'_> {
             };
             let mut class = Class {
                 name: self.qualified_name(w.at),
+                recorded: None,
                 ty: w.at,
                 bases: Vec::new(),
                 methods: Vec::new(),

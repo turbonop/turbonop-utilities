@@ -12,10 +12,15 @@
 //! the crate's `LICENSE-LLVM`). Legacy output follows `rustc-demangle`'s
 //! alternate form: the path, escapes decoded, without the hash.
 //!
+//! [`debugger`] reads the names rustc gives types in PDBs, which are
+//! spelled for debuggers of C++.
+//!
 //! Both are bounded: nesting is limited, and so is the output (a backref
 //! can repeat what it refers to, so a short name can ask for a lot); and
 //! the thread's stack holds a bounded number of levels (see
 //! `Printer::drive`).
+
+pub mod debugger;
 
 use alloc::boxed::Box;
 use alloc::string::String;

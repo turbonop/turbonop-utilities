@@ -659,12 +659,23 @@ pub struct Method {
 pub struct Class {
     /// Its qualified name.
     pub name: String,
+    /// Its name as the debug information spells it, if that isn't `name`
+    /// (see [`layout::Layout::recorded`]).
+    pub recorded: Option<String>,
     /// Its type.
     pub ty: TypeRef,
     /// Direct base classes (virtual ones included), as definitions.
     pub bases: Vec<TypeRef>,
     /// Its methods, in declaration order.
     pub methods: Vec<Method>,
+}
+
+impl Class {
+    /// Its name as the debug information (and so its methods' symbols)
+    /// spells it.
+    pub fn recorded_name(&self) -> &str {
+        self.recorded.as_deref().unwrap_or(&self.name)
+    }
 }
 
 /// A reference to a type in the debug information (PDB: a type index;
@@ -801,6 +812,17 @@ pub enum TypeShape {
     },
     /// Something not described yet, or a reference that leads nowhere.
     Unknown,
+}
+
+/// Whose spelling a type's name is in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TypeSpelling {
+    /// C++'s: `unsigned int`, `const T *`.
+    #[default]
+    Cpp,
+    /// Rust's: `u32`, `&T`.
+    Rust,
 }
 
 /// An enumeration's values: whether its underlying type is signed, and
@@ -1477,11 +1499,40 @@ impl<'data> DebugInfo<'data> {
         }
     }
 
-    /// The name of type `ty`, as C++.
+    /// The name of type `ty`: a Rust type's as Rust, any other's as C++.
+    /// (See [`DebugInfo::type_spelling`] for which it is.)
     pub fn type_name(&self, ty: TypeRef) -> String {
         match self {
-            DebugInfo::Pdb(p) => p.type_name(ty),
+            DebugInfo::Pdb(p) => p.type_name_as(ty, p.type_spelling(ty)),
             DebugInfo::Dwarf(d) => d.type_name(ty),
+        }
+    }
+
+    /// The name of type `ty`, found where the code or the type around it is
+    /// `spelling`'s: a PDB's `unsigned __int64` is the `u64` of a Rust
+    /// structure and of a C++ one alike. (DWARF names each language's own.)
+    pub fn type_name_as(&self, ty: TypeRef, spelling: TypeSpelling) -> String {
+        match self {
+            DebugInfo::Pdb(p) => p.type_name_as(ty, spelling),
+            DebugInfo::Dwarf(d) => d.type_name(ty),
+        }
+    }
+
+    /// Whose spelling the types of `compiland`'s own variables are in: its
+    /// language's.
+    pub fn compiland_spelling(&self, compiland: u32) -> TypeSpelling {
+        match self {
+            DebugInfo::Pdb(p) => p.compiland_spelling(compiland),
+            DebugInfo::Dwarf(d) => d.compiland_spelling(compiland),
+        }
+    }
+
+    /// Whose spelling [`DebugInfo::type_name`] names `ty` in: Rust's, if it
+    /// is made of a structure or enumeration that is Rust's.
+    pub fn type_spelling(&self, ty: TypeRef) -> TypeSpelling {
+        match self {
+            DebugInfo::Pdb(p) => p.type_spelling(ty),
+            DebugInfo::Dwarf(d) => d.type_spelling(ty),
         }
     }
 

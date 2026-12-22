@@ -832,6 +832,7 @@ mod tests {
         // A and B each derive from both: a cycle with branching.
         let class = |n: &str, ty: u32, bases: &[u32]| Class {
             name: n.into(),
+            recorded: None,
             ty: TypeRef(u64::from(ty)),
             bases: bases.iter().map(|b| TypeRef(u64::from(*b))).collect(),
             methods: vec![turbonop_debuginfo::Method {
@@ -866,6 +867,7 @@ mod tests {
         use turbonop_debuginfo::{Class, Method, MethodKind, TypeRef};
         let class = |n: &str, ty: u32, bases: &[u32], methods: &[&str]| Class {
             name: n.into(),
+            recorded: None,
             ty: TypeRef(u64::from(ty)),
             bases: bases.iter().map(|b| TypeRef(u64::from(*b))).collect(),
             methods: methods

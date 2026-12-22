@@ -357,13 +357,13 @@ function sidebarFor(entry, caps) {
     items.push(tool("compare"));
   }
   // The rest: queries, and what could be smaller. (Not those the pages
-  // do: Disassemble, a Type's Layout, Query Symbols, Why Is This Here?, and
+  // do: Disassemble, a Type's Layout, Why Is This Here?, and
   // References from the Symbols and Types pages; Hardening and the audit
   // on the Build Information page.)
   // (Not Recommendations and type layouts by padding either: the Findings
   // and Types pages have them; nor code by source file: the Sources page.)
   // (Annotations either: few binaries have any; hexcavator annotations shows them.)
-  const shown = new Set(["report", "compare", "dump", "info", "dwarf", "types", "disassemble", "layout", "query", "why", "refs", "checksec", "audit", "sourcefiles", "findings", "annotations"]);
+  const shown = new Set(["report", "compare", "dump", "info", "dwarf", "types", "disassemble", "layout", "why", "refs", "checksec", "audit", "sourcefiles", "findings", "annotations"]);
   const misc = all.filter((x) => !shown.has(x.id));
   return { items, misc };
 }

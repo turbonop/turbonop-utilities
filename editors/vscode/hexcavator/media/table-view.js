@@ -203,7 +203,7 @@
           "div",
           { class: "chips" },
           summary.map((s) =>
-            el("span", { class: "chip" }, el("b", {}, s.label + " "), s.size && typeof s.value === "number" ? formatSize(s.value) : typeof s.value === "number" ? s.value.toLocaleString() : cellText(s.value))
+            el("span", { class: "chip" }, el("b", {}, s.label + " "), s.size && typeof s.value === "number" ? formatSize(s.value) : typeof s.value === "number" ? s.value.toLocaleString() : s.value === false ? "no" : cellText(s.value))
           )
         )
       );

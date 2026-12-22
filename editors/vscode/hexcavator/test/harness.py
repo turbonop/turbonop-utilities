@@ -978,6 +978,11 @@ def table_checks(exe, image, shot):
     assert 'id="query"' in dom, "the query box"
     posted = re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S)
     assert posted and '"query":"kind=data"' in html.unescape(posted.group(1)), "a query runs"
+    # A symbol that isn't there: said so, and why.
+    about = hexcavator(exe, "about", "-json", image, "no_such_function(int)")
+    dom = render(None, shot=shot("about"), html_page=table_page({"kind": "table", "title": "About", "file": image, "debug": True, "command": "hexcavator about", "json": about}))
+    drawn = without_scripts(dom)
+    assert re.search(r"<b>Found </b>no</span>", drawn) and html.escape(about["reason"], quote=False) in drawn, "why it isn't there"
 
 
 def data_checks(exe, shot):

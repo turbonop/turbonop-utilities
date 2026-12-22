@@ -382,9 +382,10 @@ async function treeTests(exe) {
   const tip = (await item(unreachable)).tooltip.value;
   assert.ok(tip.includes(`xref -unreachable -n 0 ${typed(image)}`), tip);
   // (Not what the pages do: Disassemble, Why Is This Here?, References,
-  // Query Symbols, a type's layout; Hardening and the audit; type layouts by
+  // a type's layout; Hardening and the audit; type layouts by
   // padding; code by source file.)
-  for (const id of ["disassemble", "why", "refs", "query", "layout", "checksec", "audit", "types", "sourcefiles", "recommend", "findings", "annotations"]) {
+  assert.strictEqual(tools.filter((t) => t.tool.id === "query").length, 1, "Query Symbols");
+  for (const id of ["disassemble", "why", "refs", "layout", "checksec", "audit", "types", "sourcefiles", "recommend", "findings", "annotations"]) {
     assert.ok(!tools.some((t) => t.tool.id === id), id);
   }
   const whyTool = { tool: h.toolsFor({ file: image }, IMAGE).flatMap((g) => g.tools).find((t) => t.id === "why"), entry: roots[0].entry };
@@ -517,6 +518,84 @@ test("a file hexcavator can't read, and a program that isn't hexcavator", async 
   assert.throws(() => parseCaps("usage: something else"), (e) => e.unavailable && /not understood/.test(e.message));
   // (An older hexcavator's answer: what every file has.)
   assert.deepStrictEqual(parseCaps([{ format: "pe" }]), h.capsFallback());
+});
+
+/** The sidebar as registered, its commands called as VS Code does, with what they opened. */
+function registered(entries, answers) {
+  const sidebarModule = loadSidebar({});
+  const vscode = require.cache.vscode.exports;
+  const commands = new Map();
+  const did = { tables: [], about: [], asked: [], messages: [] };
+  vscode.languages = { registerCodeLensProvider: () => ({}) };
+  vscode.workspace.registerTextDocumentContentProvider = () => ({});
+  vscode.commands = {
+    registerCommand: (id, f) => commands.set(id, f),
+    executeCommand: async (id, ...args) => (id === "hexcavator.row.about" ? did.about.push(args[0]) : commands.get(id)(...args)),
+  };
+  vscode.window = {
+    createTreeView: () => ({ reveal: async () => {} }),
+    showQuickPick: async (items) => (did.asked.push(items.map((i) => i.label)), items.find((i) => i.label === answers.pick)),
+    showInputBox: async () => answers.name,
+    showInformationMessage: async (m) => void did.messages.push(m),
+    showErrorMessage: async (m) => void did.messages.push(m),
+  };
+  const sidebar = sidebarModule.register(
+    { subscriptions: [], workspaceState: memento() },
+    {
+      runHexc: async (args) => [answers.info || { format: "pe", tools: IMAGE.tools }],
+      pickBinary: async () => answers.open && { fsPath: answers.open },
+      openTable: async (title, args, options) => did.tables.push({ title, args, options }),
+    }
+  );
+  entries.forEach(([file, base]) => sidebar.add(file, base));
+  return { run: (id, ...args) => vscode.commands.executeCommand(id, ...args), did, sidebar };
+}
+
+test("Query Symbols, from the Command Palette and on a binary", async () => {
+  // The one binary open: no question; its table has the query to edit.
+  let { run, did } = registered([["/b/a.exe", null]], {});
+  await run("hexcavator.query");
+  assert.deepStrictEqual(did.asked, []);
+  assert.deepStrictEqual(did.tables[0].args.slice(0, 2), ["query", "/b/a.exe"]);
+  assert.strictEqual(did.tables[0].options.query, did.tables[0].args[2]);
+  // Several: which? (A diff's new build is one, once.)
+  ({ run, did } = registered([["/b/a.exe", null], ["/b/b.exe", "/old/b.exe"], ["/b/b.exe", null]], { pick: "b.exe" }));
+  await run("hexcavator.query");
+  assert.deepStrictEqual(did.asked, [["a.exe", "b.exe"]]);
+  assert.strictEqual(did.tables[0].args[1], "/b/b.exe");
+  // On an item: its binary.
+  await run("hexcavator.query", { type: "entry", entry: { file: "/b/a.exe", base: null } });
+  assert.strictEqual(did.tables[1].args[1], "/b/a.exe");
+  // None open: one opened. None picked: nothing.
+  let sidebar;
+  ({ run, did, sidebar } = registered([], { open: "/b/c.exe" }));
+  await run("hexcavator.query");
+  assert.strictEqual(did.tables[0].args[1], "/b/c.exe");
+  assert.strictEqual(sidebar.entries.length, 1);
+  ({ run, did } = registered([], {}));
+  await run("hexcavator.query");
+  assert.strictEqual(did.tables.length, 0);
+  // Without debug information: said so.
+  ({ run, did } = registered([["/b/a.exe", null]], { info: { format: "pe", tools: ["report", "compare", "info"] } }));
+  await run("hexcavator.query");
+  assert.match(did.messages[0], /debug information/);
+  assert.strictEqual(did.tables.length, 0);
+});
+
+test("About a Symbol: a name typed, listed or not", async () => {
+  let { run, did } = registered([["/b/a.exe", null]], { name: "  ns::gone(int) " });
+  await run("hexcavator.about");
+  assert.deepStrictEqual(did.about, [{ file: "/b/a.exe", name: "ns::gone(int)" }]);
+  for (const name of [undefined, " "]) {
+    ({ run, did } = registered([["/b/a.exe", null]], { name }));
+    await run("hexcavator.about");
+    assert.deepStrictEqual(did.about, []);
+  }
+  // Both are in the Command Palette (not hidden there).
+  const { menus, commands } = require(path.join(__dirname, "..", "package.json")).contributes;
+  for (const id of ["hexcavator.query", "hexcavator.about"]) {
+    assert.ok(commands.some((c) => c.command === id) && !menus.commandPalette.some((m) => m.command === id), id);
+  }
 });
 
 (async () => {

@@ -38,14 +38,16 @@ Mach-O file with DWARF gets what a PE image with its PDB does):
   (below).
 - **Compare With Another Build…**: adds a diff of it.
 - **Miscellaneous Queries**: the rest: unreachable code and data,
-  unreferenced vtables, identical functions, and inlined functions.
+  unreferenced vtables, identical functions, inlined functions, and **Query
+  Symbols…** (filter, group, and sort them: `name~'^std::' group by
+  compiland`; the query is edited above its answer).
   (`hexcavator annotations` lists the strings MSVC's `__annotation` attaches to
   code, as drivers' WPP tracing does; few binaries have any.) (Disassembly, **Why Is This Here?**,
   **About This Symbol** (everything known of a function or datum: where it
   is, what was folded into it and inlined into it, what its class and PGO
   say of it; or why the binary doesn't have it), **Compare Disassembly
   With…** (another function of the binary, side by side: another instance
-  of its template, say), **References**, queries, a type's layout, and
+  of its template, say), **References**, a type's layout, and
   **View Definition** are on the Symbols and Types pages' context menus;
   types by padding and by code on the Types page; code by source file on
   the Sources page.) Each section and COFF group says what it holds, after
@@ -59,6 +61,11 @@ Mach-O file with DWARF gets what a PE image with its PDB does):
   output.
 - The answers asked for (why a symbol is there, what refers to it) follow,
   each reference opening into its own, until closed.
+
+**Query Symbols…** and **About a Symbol…** (a name typed: all that is known
+of it, or, if the binary doesn't have it, why not) are also in a binary's
+context menu and in the Command Palette, where they ask which binary if
+several are open.
 
 A diff has its **Symbols** page (the change: below) and its **Types**
 (the types whose layout changed, and those added or removed).

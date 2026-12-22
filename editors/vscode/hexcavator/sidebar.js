@@ -586,6 +586,71 @@ async function askName(sidebar, entry, what) {
   });
 }
 
+/**
+ * The binary a command is about: that of the item it was run on; else (from
+ * the Command Palette) the one open in the sidebar, one picked if there are
+ * more, or one opened if there is none. Undefined if none was picked.
+ */
+async function askBinary(sidebar, node, title) {
+  if (node && node.entry) {
+    return { file: node.entry.file, base: null };
+  }
+  const files = [...new Set(sidebar.entries.map((e) => e.file))];
+  if (!files.length) {
+    const uri = await sidebar.deps.pickBinary(title);
+    return uri && sidebar.add(uri.fsPath, null);
+  }
+  if (files.length === 1) {
+    return { file: files[0], base: null };
+  }
+  const picked = await vscode.window.showQuickPick(
+    files.map((file) => ({ label: h.baseName(file), description: path.dirname(file), file })),
+    { title, placeHolder: "Of which binary?", matchOnDescription: true }
+  );
+  return picked && { file: picked.file, base: null };
+}
+
+/** Query Symbols: a binary's, its query to edit where its answer is. */
+async function querySymbols(sidebar, provider, node) {
+  const entry = await askBinary(sidebar, node, "Query the symbols of…");
+  if (!entry) {
+    return;
+  }
+  let caps;
+  try {
+    caps = await sidebar.caps(entry);
+  } catch (e) {
+    showProblem(e);
+    return;
+  }
+  const tool = h.toolsFor(entry, caps).flatMap((g) => g.tools).find((t) => t.id === "query");
+  if (!tool) {
+    vscode.window.showInformationMessage(`hexcavator queries symbols by the debug information; none was found for ${h.baseName(entry.file)}.`);
+    return;
+  }
+  await runTool(sidebar, provider, { tool, entry });
+}
+
+/**
+ * About a Symbol: all that is known of one, by a name typed as it is (not
+ * picked from those there are: for one that isn't, it says why).
+ */
+async function aboutSymbol(sidebar, node) {
+  const entry = await askBinary(sidebar, node, "About a symbol of…");
+  if (!entry) {
+    return;
+  }
+  const name = await vscode.window.showInputBox({
+    title: `About a symbol of ${h.baseName(entry.file)}`,
+    prompt: "A function or datum, by its full name (demangled or mangled). If the binary doesn't have it, why not.",
+    placeHolder: "ns::function(int, char const*)",
+    ignoreFocusOut: true,
+  });
+  if (name && name.trim()) {
+    await vscode.commands.executeCommand("hexcavator.row.about", { file: entry.file, name: name.trim() });
+  }
+}
+
 // --------------------------------------------------------------- commands
 
 async function openOutput(provider, title, args) {
@@ -804,6 +869,8 @@ function register(context, deps) {
       deps.openReport(node.entry.file, node.entry.base);
     }),
     cmd("hexcavator.runTool", (node) => node && runTool(sidebar, provider, node)),
+    cmd("hexcavator.query", (node) => querySymbols(sidebar, provider, node)),
+    cmd("hexcavator.about", (node) => aboutSymbol(sidebar, node)),
     cmd("hexcavator.copyCommand", async (node) => {
       const line = node && sidebar.commandFor(node);
       if (line) {

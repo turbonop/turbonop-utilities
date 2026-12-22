@@ -37,7 +37,6 @@ function listFolder(p) {
     return [];
   }
 }
-const disasm = require("./media/disasm.js");
 
 const STORE = "hexcavator.entries";
 const MAX_ENTRIES = 20;
@@ -209,7 +208,7 @@ class Sidebar {
         if (this.cache.get(keyOf(entry)) === c) {
           c.values = c.values || {};
           c.values[what] = v;
-          if (what === "report" || what === "recs" || what === "fdiff") {
+          if (what === "recs" || what === "fdiff") {
             // (The node's description shows it.)
             this.changed.fire();
           }
@@ -229,12 +228,6 @@ class Sidebar {
     return this.once(entry, which + "Caps", ["info", "-json", file], (out) => parseCaps(out, file)).catch(() => h.capsFallback());
   }
 
-  /** `caps`, if it has finished (else what the file's name suggests). */
-  capsNow(entry, which = "file") {
-    const file = which === "base" ? entry.base : entry.file;
-    return this.value(entry, which + "Caps") || h.capsFallback();
-  }
-
   /** The functions of a diff's builds compared (`hexcavator xref -- base`). */
   functionsDiff(entry) {
     return this.once(entry, "fdiff", ["xref", "-json", "-n", "500", entry.file, "--", entry.base], h.parsed);
@@ -244,17 +237,6 @@ class Sidebar {
   value(entry, what) {
     const c = this.cache.get(keyOf(entry));
     return c && c.values ? c.values[what] : undefined;
-  }
-
-  report(entry) {
-    const config = vscode.workspace.getConfiguration("hexcavator");
-    const sources = config.get("treeSources") || config.get("sources") || ["sections", "compileunits", "symbols"];
-    const rows = config.get("rows");
-    const args = ["size", "-d", sources.join(","), "-n", String(rows ?? 100), "-json", entry.file];
-    if (entry.base) {
-      args.push("--", entry.base);
-    }
-    return this.once(entry, "report", args, h.parsed);
   }
 
   symbols(entry, functionsOnly) {
@@ -327,13 +309,6 @@ class Sidebar {
       case "group":
         // (Recommendations: a tree of their own.)
         return node.group.tools.map((tool) => (tool.id === "recommend" ? { type: "recs", entry } : { type: "tool", entry, tool }));
-      case "size":
-        return this.report(entry).then(
-          (r) => this.rowsOf(entry, r, r.total, []),
-          (e) => [failure(e)]
-        );
-      case "row":
-        return this.rowsOf(entry, node.report, node.row, node.path);
       case "recs":
         return this.once(entry, "recs", ["recommend", "-json", entry.file], h.parsed).then(
           (r) => {
@@ -384,19 +359,6 @@ class Sidebar {
     }
   }
 
-  rowsOf(entry, report, row, at) {
-    const symbolLevel = disasm.isSymbolLevel(report.sources, at.length);
-    return h.sortedRows(row, "file").map((child) => ({
-      type: "row",
-      entry,
-      report,
-      row: child,
-      parent: row,
-      path: [...at, child.name],
-      symbol: symbolLevel && disasm.isSymbolName(child.name) && !child.children,
-    }));
-  }
-
   resultChildren(entry, result) {
     if (result.kind === "why") {
       return this.once(entry, "why:" + result.name, ["xref", "-why", result.name, "-json", entry.file], h.parsed).then(
@@ -439,38 +401,6 @@ class Sidebar {
         item.iconPath = icon(e.base ? "diff" : "file-binary");
         item.contextValue = e.base ? "hexcavator.diff" : "hexcavator.binary";
         item.resourceUri = undefined;
-        return item;
-      }
-      case "size": {
-        const item = new vscode.TreeItem(node.entry.base ? "Size Change" : "Size", C.Collapsed);
-        item.id = "size:" + keyOf(node.entry);
-        item.iconPath = icon("graph");
-        item.contextValue = "hexcavator.size";
-        item.tooltip = "Where the bytes go, rolled up at every level (file sizes). The levels are hexcavator.treeSources (or hexcavator.sources).";
-        // The totals, once read (reading starts when it is expanded).
-        const r = this.value(node.entry, "report");
-        if (r) {
-          const t = r.total;
-          const sign = (n) => (r.diff && n > 0 ? "+" : "");
-          item.description = `${sign(t.file)}${h.formatSize(t.file)} file · ${sign(t.vm)}${h.formatSize(t.vm)} memory`;
-        }
-        return item;
-      }
-      case "row": {
-        const d = h.describeRow(node.row, node.parent, node.report.total, node.report.diff, "file");
-        const item = new vscode.TreeItem(d.label, node.row.children ? C.Collapsed : C.None);
-        item.id = "row:" + keyOf(node.entry) + "\u0000" + node.path.join("\u0000");
-        item.description = d.description;
-        item.tooltip = d.tooltip;
-        const v = node.row.file || 0;
-        if (node.report.diff) {
-          item.iconPath = icon(v > 0 ? "arrow-up" : v < 0 ? "arrow-down" : "dash", v > 0 ? "charts.red" : v < 0 ? "charts.green" : undefined);
-        } else {
-          item.iconPath = icon(node.symbol ? "symbol-method" : node.row.other_count ? "ellipsis" : levelIcon(node.report.sources[node.path.length - 1]));
-        }
-        // (Symbols of an image with debug information: why, references, data.)
-        const full = !node.entry.base && h.can(this.capsNow(node.entry), "why");
-        item.contextValue = node.symbol ? (full ? "hexcavator.row.symbol.pe" : "hexcavator.row.symbol") : "hexcavator.row";
         return item;
       }
       case "recs": {
@@ -621,26 +551,6 @@ class Sidebar {
 
 function failure(e) {
   return { type: "info", label: "hexcavator failed", description: e.message.split("\n")[0], tooltip: e.message, icon: "error", color: "errorForeground" };
-}
-
-/** An icon for a report level's rows, by its data source. */
-function levelIcon(source) {
-  switch (source) {
-    case "sections":
-    case "segments":
-    case "groups":
-      return "symbol-namespace";
-    case "compileunits":
-    case "inputfiles":
-    case "armembers":
-      return "file-code";
-    case "libraries":
-      return "library";
-    case "inlines":
-      return "fold";
-    default:
-      return "symbol-field";
-  }
 }
 
 // ----------------------------------------------------------------- asking
@@ -799,9 +709,6 @@ function symbolOf(node) {
   if (!node) {
     return null;
   }
-  if (node.type === "row") {
-    return { entry: node.entry, name: node.row.name };
-  }
   return node.name ? { entry: node.entry, name: node.name } : null;
 }
 
@@ -932,7 +839,7 @@ function register(context, deps) {
       if (!node) {
         return;
       }
-      deps.openReport(node.entry.file, node.entry.base, node.type === "row" ? node.path : undefined);
+      deps.openReport(node.entry.file, node.entry.base);
     }),
     cmd("hexcavator.runTool", (node) => node && runTool(sidebar, provider, node)),
     cmd("hexcavator.copyCommand", async (node) => {

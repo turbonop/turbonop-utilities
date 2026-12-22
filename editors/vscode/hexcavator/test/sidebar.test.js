@@ -89,26 +89,6 @@ test("a query that names a symbol exactly", () => {
   assert.strictEqual(h.nameIs(`a'"(b)`), "name~'^a..\\(b\\)$'");
 });
 
-test("paths read as their file names", () => {
-  assert.ok(h.isPath("C:\\work\\main.obj"));
-  assert.ok(h.isPath("/usr/lib/x.o"));
-  assert.ok(!h.isPath("std::ratio<1/2>"));
-  assert.ok(!h.isPath(".text"));
-  const d = h.describeRow({ name: "C:\\w\\main.obj", file: 512, vm: 600 }, { name: ".text", file: 2048, vm: 2048 }, { name: "TOTAL", file: 4096, vm: 4096 }, false, "file");
-  assert.strictEqual(d.label, "main.obj");
-  assert.strictEqual(d.description, "512 B · 25%");
-  assert.ok(d.tooltip.includes("C:\\w\\main.obj") && d.tooltip.includes("25% of .text, 13% of all"));
-});
-
-test("rows roll up: children counted, diffs signed", () => {
-  const row = { name: ".text", file: 2048, vm: 2000, children: [{}, {}, {}] };
-  assert.strictEqual(h.describeRow(row, { name: "TOTAL", file: 4096 }, null, false, "file").description, "2.00 KiB · 50%  (3)");
-  assert.strictEqual(h.describeRow({ name: "x", file: 100, vm: -4 }, null, null, true, "file").description, "+100 B");
-  assert.strictEqual(h.describeRow({ name: "x", file: -100, vm: -4 }, null, null, true, "vm").description, "-4 B");
-  const kids = h.sortedRows({ children: [{ name: "a", file: 1 }, { name: "b", file: -9 }, { name: "c", file: 5 }] }, "file");
-  assert.deepStrictEqual(kids.map((k) => k.name), ["b", "c", "a"]);
-});
-
 test("tools: every one for an image with debug information, the same few for any file hexcavator can't say of, comparisons for a diff", () => {
   const ids = (entry, caps, base) => h.toolsFor(entry, caps, base).flatMap((g) => g.tools.map((t) => t.id));
   const image = ids({ file: "a.exe" }, IMAGE);
@@ -379,7 +359,7 @@ async function treeTests(exe) {
   const repo = path.join(__dirname, "..", "..", "..", "..");
   const image = path.join(repo, "testdata", "xref", "xref-x64.exe");
   const renamed = path.join(repo, "testdata", "xref", "xref-x64-renamed.exe");
-  const { Sidebar } = loadSidebar({ path: exe, sources: ["sections", "compileunits", "symbols"], rows: 100 });
+  const { Sidebar } = loadSidebar({ path: exe });
   const { run, calls } = runner(exe);
   const context = { workspaceState: memento(), subscriptions: [] };
   const sidebar = new Sidebar(context, { runHexc: run });

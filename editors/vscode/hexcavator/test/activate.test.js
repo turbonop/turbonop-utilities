@@ -114,5 +114,20 @@ for (const w of pkg.contributes.viewsWelcome) {
   }
 }
 assert.ok(context.subscriptions.length > declared.length, "disposables kept");
+
+// Every setting declared is read somewhere, and every one read is declared.
+const fs = require("fs");
+const code = ["extension.js", "sidebar.js", "lib/hexcavator.js"].map((f) => fs.readFileSync(path.join(root, f), "utf8")).join("\n");
+const settings = Object.keys(pkg.contributes.configuration.properties);
+for (const s of settings) {
+  assert.ok(code.includes(`get("${s.replace(/^hexcavator\./, "")}"`), `${s} is read`);
+}
+for (const m of code.matchAll(/(?:getConfiguration\("hexcavator"\)|config)\.get\("(\w+)"/g)) {
+  assert.ok(settings.includes(`hexcavator.${m[1]}`), `${m[1]} is declared`);
+}
+
+// An export has every row, by the page's own grouping.
+assert.deepStrictEqual(ext.sizeArgs("a.exe", null, "-csv", ["sections", "symbols"]), ["size", "-d", "sections,symbols", "-n", "0", "-csv", "a.exe"]);
+assert.deepStrictEqual(ext.sizeArgs("a.exe", "b.exe", "-json", ["symbols"]), ["size", "-d", "symbols", "-n", "0", "-json", "a.exe", "--", "b.exe"]);
 console.log(`ok   activates: ${declared.length} commands, ${views.length} view`);
 console.log("all passed");

@@ -276,21 +276,11 @@ async function pickBinary(title) {
 }
 
 /**
- * hexcavator size's arguments for a report on `file` (against `base`): by the
- * view's grouping and Others threshold (`view`), or the settings'.
+ * hexcavator size's arguments for a report on `file` (against `base`), in
+ * `format`: every row, grouped by `sources`.
  */
-function sizeArgs(file, base, format, view) {
-  const config = vscode.workspace.getConfiguration("hexcavator");
-  const sources = (view && view.sources) || config.get("sources") || ["sections"];
-  const rows = config.get("rows");
-  // (The Symbols page has every row: its tree folds nothing, and its maps
-  // fold what they can't draw.)
-  const args = ["size", "-d", sources.join(","), "-n", view && view.all ? "0" : String(rows ?? 100)];
-  const min = view && !view.all && view.min;
-  if (min) {
-    args.push("-min", min);
-  }
-  args.push(format || "-json", file);
+function sizeArgs(file, base, format, sources) {
+  const args = ["size", "-d", sources.join(","), "-n", "0", format, file];
   if (base) {
     args.push("--", base);
   }
@@ -397,8 +387,7 @@ function attach(context, webview, onDispose, file, base, at, kind) {
   // (The Sources page: grouped by source file at first; remembered apart.)
   const viewKey = kind === "sources" ? "hexcavator.sourcesView" : "hexcavator.symbolsView";
   const first = kind === "sources" ? ["sourcefiles", "symbols"] : ["symbols"];
-  const view = Object.assign({ sources: first, min: "", all: true }, context.globalState.get(viewKey) || {});
-  view.all = true;
+  const view = Object.assign({ sources: first }, context.globalState.get(viewKey) || {});
   // (As if stripped: this page's own choice, its Stripped box; unchecked at first.)
   const state = { file, base, report: null, at, view, caps: null, names: false, stripped: false };
   // What hexcavator says the file supports (its tools, its format), for the
@@ -451,7 +440,6 @@ function attach(context, webview, onDispose, file, base, at, kind) {
         levels: (state.view.sources || ["symbols"]).filter((x) => x !== "symbols"),
         refresh,
         at: refresh ? undefined : state.at,
-        min: state.view.min || "",
         tools: caps && Array.isArray(caps.tools) ? caps.tools : undefined,
         format: caps && caps.format,
         // (The Stripped box: for files a strip takes something from.)
@@ -486,15 +474,6 @@ function attach(context, webview, onDispose, file, base, at, kind) {
           if (!m.local) {
             await load(true);
           }
-        }
-        break;
-      case "threshold":
-        if (typeof m.min === "string" && (m.min === "" || /^\s*\d+(\.\d+)?\s*(%|[kKmMgG])?\s*$/.test(m.min))) {
-          state.view.min = m.min.trim();
-          remember();
-          await load(true);
-        } else {
-          vscode.window.showWarningMessage(`Others below: a size (512, 4k, 1M) or a percentage (0.5%), not "${m.min}"`);
         }
         break;
       case "inspect":
@@ -599,7 +578,7 @@ async function exportReport(file, base, view, stripped) {
     return;
   }
   try {
-    const out = await withProgress(`hexcavator: exporting ${path.basename(file)}`, (cancel) => runHexc(lib.withStripped(sizeArgs(file, base, choice.flag, view), stripped), cancel, true));
+    const out = await withProgress(`hexcavator: exporting ${path.basename(file)}`, (cancel) => runHexc(lib.withStripped(sizeArgs(file, base, choice.flag, view.sources), stripped), cancel, true));
     await vscode.workspace.fs.writeFile(target, Buffer.from(out, "utf8"));
     vscode.window.showInformationMessage(`Exported to ${target.fsPath}`);
   } catch (e) {
@@ -1683,4 +1662,4 @@ function deactivate() {
   }
 }
 
-module.exports = { activate, deactivate, HexcServer, runHexc, EXTENSIONS };
+module.exports = { activate, deactivate, HexcServer, sizeArgs, runHexc, EXTENSIONS };

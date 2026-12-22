@@ -308,8 +308,7 @@ image, in the symbol directories (`hexcavator.symbolPath`, and
 `_NT_SYMBOL_PATH`'s), or on the symbol servers `hexcavator.symbolServers` and
 `hexcavator.debuginfod` name (nothing is asked of a server unless one is
 set; `hexcavator.symbolCache` keeps what they send). `hexcavator.arch` picks
-the image of universal Mach-O files. `hexcavator.rows` limits the rows per level
-(the rest are folded into "[N Others]").
+the image of universal Mach-O files.
 
 ## Development
 

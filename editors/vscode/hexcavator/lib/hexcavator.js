@@ -1,6 +1,6 @@
 // What the sidebar shows and runs, as plain data: the tools for a binary
-// or a diff (each with its hexcavator command line), how a size row reads in a
-// tree, and the like. No `vscode` dependency, so it is tested under Node.
+// or a diff (each with its hexcavator command line), its settings, and the
+// like. No `vscode` dependency, so it is tested under Node.
 "use strict";
 
 /** The last part of a path (either separator). */
@@ -101,46 +101,6 @@ function nameIs(name) {
   }
   const re = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/['"]/g, ".");
   return `name~'^${re}$'`;
-}
-
-/** Whether a size row's name names a path (a compiland, a source file). */
-function isPath(name) {
-  return /^[A-Za-z]:[\\/]|^\\\\|^\/[^/]/.test(name) || (/\\/.test(name) && !/\s/.test(name));
-}
-
-/**
- * How a report row reads in a tree: a short label (a path's file name),
- * a description (its size, and its share of its parent, or a diff's
- * change), and a tooltip with the rest.
- */
-function describeRow(row, parent, total, diff, domain) {
-  const key = domain === "vm" ? "vm" : "file";
-  const v = row[key] || 0;
-  const label = isPath(row.name) ? baseName(row.name) || row.name : row.name;
-  const sign = diff && v > 0 ? "+" : "";
-  let description = sign + formatSize(v);
-  if (!diff && parent && parent[key]) {
-    description += " · " + percent(v, parent[key]);
-  }
-  if (row.children) {
-    description += `  (${row.children.length})`;
-  }
-  const lines = [row.name, ""];
-  const line = (what, n) => `${what}: ${diff && n > 0 ? "+" : ""}${formatSize(n)} (${formatBytes(n)} bytes)`;
-  lines.push(line("File", row.file || 0), line("Memory", row.vm || 0));
-  if (!diff && parent && parent[key]) {
-    lines.push(`${percent(v, parent[key])} of ${parent.name}` + (total && total !== parent ? `, ${percent(v, total[key])} of all` : ""));
-  }
-  if (row.other_count) {
-    lines.push(`${row.other_count} smaller rows together`);
-  }
-  return { label, description, tooltip: lines.join("\n") };
-}
-
-/** A row's children, largest (or largest change) first. */
-function sortedRows(row, domain) {
-  const key = domain === "vm" ? "vm" : "file";
-  return [...(row.children || [])].sort((a, b) => Math.abs(b[key] || 0) - Math.abs(a[key] || 0));
 }
 
 /**
@@ -582,17 +542,6 @@ function formatBytes(n) {
   return (n < 0 ? "-" : "") + Math.abs(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
-function percent(part, whole) {
-  if (!whole) {
-    return "";
-  }
-  const p = (100 * part) / whole;
-  if (p > 0 && p < 0.1) {
-    return "<0.1%";
-  }
-  return p.toFixed(p >= 10 ? 0 : 1) + "%";
-}
-
 /**
  * The hexcavator to run: `configured` (the hexcavator.path setting) if set;
  * else the one the extension's package carries (bin/, in a release
@@ -680,9 +629,6 @@ module.exports = {
   withStripped,
   linkSummary,
   nameIs,
-  isPath,
-  describeRow,
-  sortedRows,
   toolsFor,
   sidebarFor,
   argsWith,
@@ -697,5 +643,4 @@ module.exports = {
   functionsByLine,
   formatSize,
   formatBytes,
-  percent,
 };

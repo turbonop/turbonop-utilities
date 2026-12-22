@@ -308,16 +308,6 @@
           "group": "2@1"
         },
         {
-          "command": "hexcavator.showReport",
-          "when": "view == hexcavator.binaries && viewItem =~ /^hexcavator\\.(row|size)/",
-          "group": "inline@1"
-        },
-        {
-          "command": "hexcavator.showReport",
-          "when": "view == hexcavator.binaries && viewItem =~ /^hexcavator\\.(row|size)/",
-          "group": "1@1"
-        },
-        {
           "command": "hexcavator.symbol.open",
           "when": "view == hexcavator.binaries && viewItem =~ /symbol\\.pe/",
           "group": "inline@2"
@@ -381,11 +371,6 @@
           "command": "hexcavator.removeResult",
           "when": "view == hexcavator.binaries && viewItem == hexcavator.result",
           "group": "inline@1"
-        },
-        {
-          "command": "hexcavator.symbol.disassemble",
-          "when": "view == hexcavator.binaries && viewItem =~ /symbol$/",
-          "group": "inline@2"
         },
         {
           "command": "hexcavator.symbol.viewData",
@@ -641,64 +626,6 @@
           "type": "string",
           "default": "",
           "description": "The hexcavator executable (a full path, or a name on PATH). Empty: the hexcavator this extension comes with; else, when it runs from a clone of the repository, its build (target/release, then target/debug); else hexcavator on PATH."
-        },
-        "hexcavator.sources": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "enum": [
-              "sections",
-              "segments",
-              "groups",
-              "symbols",
-              "rawsymbols",
-              "fullsymbols",
-              "compileunits",
-              "inlines",
-              "sourcefiles",
-              "crates",
-              "armembers",
-              "libraries",
-              "inputfiles",
-              "archs"
-            ]
-          },
-          "default": [
-            "sections",
-            "compileunits",
-            "symbols"
-          ],
-          "description": "The data sources to report by, outermost first: one treemap level each."
-        },
-        "hexcavator.rows": {
-          "type": "integer",
-          "default": 100,
-          "minimum": 0,
-          "description": "Rows per level before the rest are shown as [N Others] (0: all; large values make big reports slow)."
-        },
-        "hexcavator.treeSources": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "enum": [
-              "sections",
-              "segments",
-              "groups",
-              "symbols",
-              "rawsymbols",
-              "fullsymbols",
-              "compileunits",
-              "inlines",
-              "sourcefiles",
-              "crates",
-              "armembers",
-              "libraries",
-              "inputfiles",
-              "archs"
-            ]
-          },
-          "default": [],
-          "description": "The data sources of the sidebar's Size tree, outermost first (empty: those of hexcavator.sources)."
         },
         "hexcavator.disassemblyView": {
           "type": "string",

@@ -46,13 +46,16 @@
     mangled: new Map(),
     showMangled: false,
     selected: -1,
-    // The tree's open rows and selected row (keys of paths); and while
+    // The tree's open rows (keys of paths) and selected row ({ path, row });
+    // and while
     // filtering (when rows holding a match are open), those closed.
     open: new Set(),
     closed: new Set(),
     treeSel: null,
-    // The rows the tree shows (all of them; only those in view are drawn).
+    // The rows the tree shows (all of them; only those in view are drawn),
+    // and the list that draws them.
     treeRows: [],
+    list: null,
   };
   // Restore the view's settings across reloads.
   const saved = vscode && vscode.getState();
@@ -134,7 +137,7 @@
     const row = rowAt(total(), at.slice(0, n));
     if (n && row && !row.children) {
       go(at.slice(0, n - 1));
-      select(sortedChildren(current()).findIndex((c) => c.name === at[n - 1]));
+      state.list.move(sortedChildren(current()).findIndex((c) => c.name === at[n - 1]), false, "center");
     } else {
       go(at.slice(0, n));
     }
@@ -516,6 +519,7 @@
     } else {
       const lower = q.toLowerCase();
       state.matcher = (s) => s.toLowerCase().includes(lower);
+      state.matcher.lower = lower;
       state.invalid = false;
     }
     applyFilter();
@@ -528,6 +532,19 @@
   function applyFilter() {
     state.closed.clear();
     const m = state.matcher;
+    // Whether a symbol matches: its name, or its mangled name. (Its text in
+    // lower case is kept, so that each letter typed doesn't make it again.)
+    const matches = (row) => {
+      const mangled = state.mangled.get(row.name);
+      if (m.lower === undefined) {
+        return m(row.name) || (mangled !== undefined && m(mangled));
+      }
+      if (row.text === undefined || row.mangled !== mangled) {
+        row.mangled = mangled;
+        row.text = (mangled === undefined ? row.name : `${row.name}\n${mangled}`).toLowerCase();
+      }
+      return row.text.includes(m.lower);
+    };
     // (A diff's: what happened to each symbol, as the chips choose.)
     const kinds = isDiffMessage() && state.kinds.size ? state.kinds : null;
     if ((!m && !kinds) || !state.message || state.message.kind !== "report") {
@@ -542,8 +559,7 @@
         if (!m) {
           return row;
         }
-        const mangled = state.mangled.get(row.name);
-        return m(row.name) || (mangled !== undefined && m(mangled)) ? row : null;
+        return matches(row) ? row : null;
       }
       const kids = row.children.map(keep).filter(Boolean);
       if (!kids.length) {
@@ -622,6 +638,7 @@
     map.replaceChildren();
     const rect = { x: 0, y: 0, w: map.clientWidth, h: map.clientHeight };
     const boxes = layoutNested(current(), rect, state.domain, { levels: 2, limit: 900 });
+    state.left = boxes.left;
     if (!boxes.length) {
       map.append(el("div", { class: "empty" }, isDiff() ? "No change here." : "Nothing more to show here."));
       return;
@@ -711,17 +728,21 @@
 
   // ----------------------------------------------------------------- table
 
+  // Each row's children as sorted last.
+  const inOrder = new WeakMap();
+
   function sortedChildren(row) {
-    const kids = [...(row.children || [])];
+    const kids = row.children || [];
     const { key, desc } = state.sort;
-    const by = {
-      name: (a, b) => a.name.localeCompare(b.name),
-      size: (a, b) => value(a) - value(b),
-      file: (a, b) => a.file - b.file,
-      vm: (a, b) => a.vm - b.vm,
-    }[key];
-    kids.sort((a, b) => (desc ? -1 : 1) * by(a, b));
-    return kids;
+    const as = `${key} ${desc} ${key === "size" ? state.domain : ""}`;
+    const had = inOrder.get(row);
+    if (had && had.as === as) {
+      return had.kids;
+    }
+    const by = { name: (c) => c.name, size: value, file: (c) => c.file, vm: (c) => c.vm }[key];
+    const sorted = sortBy(kids, by, desc);
+    inOrder.set(row, { as, kids: sorted });
+    return sorted;
   }
 
   /**
@@ -823,23 +844,66 @@
   // of its parent and of the whole, and how many rows are inside).
   const treeKey = (path) => path.join("\u0000");
 
-  /** The rows shown: each open row's children, depth first, largest first. */
-  function visibleRows() {
+  /** A row of the tree: its report row, the tree row it is in, and how deep. */
+  class TreeRow {
+    constructor(row, up, depth, last) {
+      this.row = row;
+      this.up = up;
+      this.depth = depth;
+      this.last = last;
+    }
+    // (Made when asked for: a tree may have a million rows.)
+    get path() {
+      const out = [];
+      for (let r = this; r; r = r.up) {
+        out.push(r.row.name);
+      }
+      return [...state.path, ...out.reverse()];
+    }
+    get lasts() {
+      const out = [];
+      for (let r = this; r; r = r.up) {
+        out.push(r.last);
+      }
+      return out.reverse();
+    }
+  }
+
+  /**
+   * The rows shown: each open row's children, depth first, in order (or
+   * every row, with `every`).
+   */
+  function visibleRows(every) {
     const out = [];
-    const walk = (row, path, depth, lasts) => {
+    const walk = (row, up, depth, prefix) => {
       const kids = sortedChildren(row);
-      kids.forEach((c, i) => {
-        const p = [...path, c.name];
-        const last = i === kids.length - 1;
-        out.push({ row: c, parent: row, path: p, depth, lasts: [...lasts, last] });
-        // (Filtering opens every row that holds a match.)
-        if (c.children && isOpen(treeKey(p))) {
-          walk(c, p, depth + 1, [...lasts, last]);
+      for (let i = 0; i < kids.length; i++) {
+        const c = kids[i];
+        const r = new TreeRow(c, up, depth, i === kids.length - 1);
+        out.push(r);
+        if (c.children) {
+          const key = prefix === null ? c.name : prefix + "\u0000" + c.name;
+          // (Filtering opens every row that holds a match.)
+          if (every || isOpen(key)) {
+            walk(c, r, depth + 1, key);
+          }
         }
-      });
+      }
     };
-    walk(current(), state.path, 0, []);
+    walk(current(), null, 0, state.path.length ? treeKey(state.path) : null);
     return out;
+  }
+
+  /** Which of the tree's rows is the one selected (-1: none shown). */
+  function selectedIndex() {
+    const s = state.treeSel;
+    if (!s) {
+      return -1;
+    }
+    const at = state.treeRows.findIndex((r) => r.row === s.row);
+    // (Filtered, or a new report: a row of the same path.)
+    const row = at < 0 ? rowAt(total(), s.path) : null;
+    return row ? state.treeRows.findIndex((r) => r.row === row) : at;
   }
 
   /** Shows the row at `path` (from the top) in the tree: its ancestors open, it selected. */
@@ -847,31 +911,56 @@
     state.path = [];
     for (let k = 1; k < path.length; k++) {
       state.open.add(treeKey(path.slice(0, k)));
+      state.closed.delete(treeKey(path.slice(0, k)));
     }
-    state.treeSel = path.length ? treeKey(path) : null;
+    state.treeSel = path.length ? { path, row: rowAt(total(), path) } : null;
     render();
-    scrollToSelected("center");
+    const i = selectedIndex();
+    if (i >= 0) {
+      state.list.move(i, false, "center");
+    }
   }
 
-  /** Scrolls the tree so that its selected row is in view, and draws it. */
-  function scrollToSelected(where) {
-    const wrap = $("map").querySelector(".treewrap");
-    const i = state.treeRows.findIndex((r) => treeKey(r.path) === state.treeSel);
-    if (!wrap || i < 0) {
-      return;
-    }
-    const head = wrap.querySelector("thead");
-    const above = (head ? head.offsetHeight : 0) + (wrap.querySelector(".tablebar") || { offsetHeight: 0 }).offsetHeight;
-    const y = above + i * ROW;
-    if (where === "center") {
-      wrap.scrollTop = Math.max(0, y - wrap.clientHeight / 2);
-    } else if (y < wrap.scrollTop + above) {
-      wrap.scrollTop = y - above;
-    } else if (y + ROW > wrap.scrollTop + wrap.clientHeight) {
-      wrap.scrollTop = y + ROW - wrap.clientHeight;
-    }
-    paintTree();
+  /**
+   * What Ctrl+F looks in: every row of the tree below the current one,
+   * those in closed rows too (going to one opens them).
+   */
+  function treeFinder() {
+    let every = [];
+    let of = null;
+    return {
+      start: (done) => {
+        const now = `${state.sort.key} ${state.sort.desc} ${state.domain} ${treeKey(state.path)}`;
+        if (!of || of[0] !== now || of[1] !== total()) {
+          every = visibleRows(true);
+          of = [now, total()];
+        }
+        done();
+      },
+      count: () => every.length,
+      text: (i) => {
+        const c = every[i].row;
+        const mangled = state.mangled.get(c.name);
+        return [c.name, mangled, c.description].filter(Boolean).join("\n");
+      },
+      go: (i) => {
+        const shown = state.treeRows.findIndex((r) => r.row === every[i].row);
+        if (shown >= 0) {
+          state.list.move(shown, false, "center");
+          return;
+        }
+        for (let r = every[i].up; r; r = r.up) {
+          const k = treeKey(r.path);
+          state.open.add(k);
+          state.closed.delete(k);
+        }
+        state.treeSel = { path: every[i].path, row: every[i].row };
+        renderTree();
+        state.list.move(selectedIndex(), false, "center");
+      },
+    };
   }
+  const finder = treeFinder();
 
   /**
    * Whether the tree's row `key` is open: while filtering, every row that
@@ -898,36 +987,33 @@
     renderTree();
   }
 
-  /** Opens every row below the current one (up to `limit` rows shown). */
-  function expandAll(limit) {
-    const queue = [[current(), state.path]];
-    let shown = (current().children || []).length;
-    while (queue.length) {
-      const [row, path] = queue.shift();
+  /** Opens every row below the current one. */
+  function expandAll() {
+    const walk = (row, prefix) => {
       for (const c of row.children || []) {
-        if (c.children && shown + c.children.length <= limit) {
-          const p = [...path, c.name];
-          state.open.add(treeKey(p));
-          shown += c.children.length;
-          queue.push([c, p]);
+        if (c.children) {
+          const key = prefix === null ? c.name : prefix + "\u0000" + c.name;
+          state.open.add(key);
+          walk(c, key);
         }
       }
-    }
+    };
+    walk(current(), state.path.length ? treeKey(state.path) : null);
     renderTree();
   }
-
-  // Rows are this tall (view.css), so that only those in view are drawn.
-  const ROW = 22;
 
   function renderTree() {
     const map = $("map");
     const rows = visibleRows();
     state.treeRows = rows;
-    if (!rows.some((r) => treeKey(r.path) === state.treeSel)) {
-      state.treeSel = rows.length ? treeKey(rows[0].path) : null;
+    let at = selectedIndex();
+    if (at < 0) {
+      at = rows.length ? 0 : -1;
+      state.treeSel = rows.length ? { path: rows[0].path, row: rows[0].row } : null;
     }
     const old = map.querySelector(".treewrap");
     const top = old ? old.scrollTop : 0;
+    const focused = !!old && old.contains(document.activeElement);
     const mangledHead = state.showMangled ? el("th", {}, "Mangled") : null;
     // Sortable by name, or by either size (a diff's: its change, signed, so
     // that descending is growth first and ascending shrinkage first); a
@@ -951,7 +1037,7 @@
     const change = isDiff() ? " (its change: ▾ growth first, ▴ shrinkage first)" : "";
     const table = el(
       "table",
-      { class: "rows tree", role: "treegrid", "aria-rowcount": String(rows.length) },
+      { class: "rows tree", role: "treegrid" },
       el(
         "thead",
         {},
@@ -972,7 +1058,7 @@
     );
     const wrap = el(
       "div",
-      { class: "treewrap", onscroll: () => paintTree() },
+      { class: "treewrap" },
       el(
         "div",
         { class: "tablebar" },
@@ -994,44 +1080,43 @@
               "Mangled names"
             )
           : null,
-        el("a", { href: "#", onclick: (e) => { e.preventDefault(); if (state.filtered) { state.closed.clear(); renderTree(); } else { expandAll(5000); } } }, "Expand all"),
+        el("a", { href: "#", onclick: (e) => { e.preventDefault(); if (state.filtered) { state.closed.clear(); renderTree(); } else { expandAll(); } } }, "Expand all"),
         el("a", { href: "#", onclick: (e) => { e.preventDefault(); if (state.filtered) { for (const r of state.treeRows) { if (r.row.children) { state.closed.add(treeKey(r.path)); } } } else { state.open.clear(); } renderTree(); } }, "Collapse all")
       ),
       table
     );
     map.replaceChildren(wrap);
-    wrap.scrollTop = top;
-    paintTree();
-  }
-
-  /** Draws the tree's rows in view (and a few more), spacers for the rest. */
-  function paintTree() {
-    const wrap = $("map").querySelector(".treewrap");
-    const tbody = wrap && wrap.querySelector("tbody");
-    if (!tbody) {
-      return;
-    }
-    const rows = state.treeRows;
     const whole = value(total());
-    const first = Math.max(0, Math.floor(wrap.scrollTop / ROW) - 30);
-    const last = Math.min(rows.length, Math.ceil((wrap.scrollTop + wrap.clientHeight) / ROW) + 30);
-    const columns = state.showMangled ? 8 : 7;
-    const spacer = (n) => {
-      const tr = el("tr", { class: "spacer", "aria-hidden": "true" }, el("td", { colspan: String(columns) }));
-      tr.style.height = n * ROW + "px";
-      return tr;
-    };
-    const out = [];
-    if (first > 0) {
-      out.push(spacer(first));
+    const keys = treeKeys({
+      open: (i) => (rows[i].row.children ? isOpen(treeKey(rows[i].path)) : undefined),
+      depth: (i) => rows[i].depth,
+      toggle: (i) => toggle(rows[i].path),
+    });
+    state.list = new RowList(table, table.tBodies[0], {
+      count: () => rows.length,
+      row: (i) => treeRow(rows[i], whole),
+      text: (i) => {
+        const c = rows[i].row;
+        return [c.name, state.showMangled ? state.mangled.get(c.name) || "" : null, c.file, c.vm].filter((x) => x !== null).join("\t");
+      },
+      scroller: wrap,
+      select: (i) => (state.treeSel = { path: rows[i].path, row: rows[i].row }),
+      key: (e, i, list) => {
+        if ((e.key === "d" || e.key === "D") && i >= 0) {
+          openRow(rows[i].row, rows[i].path);
+          return true;
+        }
+        return keys(e, i, list);
+      },
+      find: finder,
+    });
+    state.list.put(at);
+    state.list.paint();
+    wrap.scrollTop = top;
+    state.list.paint();
+    if (focused) {
+      table.focus({ preventScroll: true });
     }
-    for (let k = first; k < last; k++) {
-      out.push(treeRow(rows[k], whole, tbody));
-    }
-    if (last < rows.length) {
-      out.push(spacer(rows.length - last));
-    }
-    tbody.replaceChildren(...out);
   }
 
   /**
@@ -1061,15 +1146,17 @@
   }
 
   /** One row of the tree. */
-  function treeRow(r, whole, tbody) {
+  function treeRow(r, whole) {
     const c = r.row;
-    const key = treeKey(r.path);
+    const path = r.path;
+    const lasts = r.lasts;
+    const key = treeKey(path);
     const open = isOpen(key);
-    const parentValue = value(r.parent);
+    const parentValue = value(r.up ? r.up.row : current());
     const share = parentValue ? (100 * value(c)) / parentValue : 0;
     // Guides: a line down through each ancestor level with rows below.
-    const guides = r.lasts.slice(0, -1).map((last) => el("span", { class: "guide" + (last ? " none" : "") }));
-    const elbow = el("span", { class: "guide elbow" + (r.lasts[r.lasts.length - 1] ? " last" : "") });
+    const guides = lasts.slice(0, -1).map((last) => el("span", { class: "guide" + (last ? " none" : "") }));
+    const elbow = el("span", { class: "guide elbow" + (lasts[lasts.length - 1] ? " last" : "") });
     const twisty = c.children
       ? el(
           "span",
@@ -1079,8 +1166,8 @@
             "aria-label": open ? "Collapse" : "Expand",
             onclick: (e) => {
               e.stopPropagation();
-              state.treeSel = key;
-              toggle(r.path);
+              state.treeSel = { path, row: c };
+              toggle(path);
             },
           },
           open ? "▾" : "▸"
@@ -1094,29 +1181,22 @@
       swatch = el("span", { class: "change " + kind, title: about, "aria-label": about }, mark);
     } else {
       swatch = el("span", { class: "swatch" });
-      swatch.style.background = colorFor(c.name, r.path.length - 1, r.path[0]);
+      swatch.style.background = colorFor(c.name, path.length - 1, path[0]);
     }
-    const act = openButton(c, r.path);
+    const act = openButton(c, path);
     const items = c.children ? `${c.children.length}` : c.other_count ? `${c.other_count} rows` : "";
     const mangled = state.mangled.get(c.name);
     const tr = el(
       "tr",
       {
-        class: (key === state.treeSel ? "selected" : "") + (isDiff() ? diffClass(signed(c)) : ""),
+        class: isDiff() ? diffClass(signed(c)).trim() : "",
         role: "row",
         "aria-level": String(r.depth + 1),
         "aria-expanded": c.children ? String(open) : undefined,
         "data-key": key,
-        "data-vscode-context": rowContext(c, r.path),
-        onclick: () => {
-          state.treeSel = key;
-          for (const x of tbody.querySelectorAll("tr.selected")) {
-            x.classList.remove("selected");
-          }
-          tr.classList.add("selected");
-        },
-        ondblclick: () => c.children && toggle(r.path),
-        onmousemove: (e) => card(c, r.path, e),
+        "data-vscode-context": rowContext(c, path),
+        ondblclick: () => c.children && toggle(path),
+        onmousemove: (e) => card(c, path, e),
         onmouseleave: hideCard,
       },
       el("td", { class: "acts" }, act),
@@ -1129,74 +1209,6 @@
       el("td", { class: "n muted" }, items)
     );
     return tr;
-  }
-
-  /** Moves the tree's selection, or opens and closes rows (the arrow keys). */
-  function treeKeydown(e) {
-    const rows = state.treeRows;
-    const i = rows.findIndex((r) => treeKey(r.path) === state.treeSel);
-    if (i < 0) {
-      return false;
-    }
-    const r = rows[i];
-    const open = isOpen(state.treeSel);
-    let next = i;
-    switch (e.key) {
-      case "ArrowDown":
-        next = Math.min(rows.length - 1, i + 1);
-        break;
-      case "ArrowUp":
-        next = Math.max(0, i - 1);
-        break;
-      case "Home":
-        next = 0;
-        break;
-      case "End":
-        next = rows.length - 1;
-        break;
-      case "ArrowRight":
-        if (r.row.children && !open) {
-          toggle(r.path, true);
-          return true;
-        }
-        next = r.row.children ? i + 1 : i;
-        break;
-      case "ArrowLeft":
-        if (open) {
-          toggle(r.path, false);
-          return true;
-        }
-        next = Math.max(0, rows.findIndex((x) => treeKey(x.path) === treeKey(r.path.slice(0, -1))));
-        if (r.depth === 0) {
-          next = i;
-        }
-        break;
-      case "Enter":
-      case " ":
-        if (r.row.children) {
-          toggle(r.path);
-        }
-        return true;
-      case "d":
-      case "D":
-        openRow(r.row, r.path);
-        return true;
-      default:
-        return false;
-    }
-    state.treeSel = treeKey(rows[next].path);
-    scrollToSelected("nearest");
-    return true;
-  }
-
-  function select(index) {
-    state.selected = index;
-    const rows = $("details").querySelectorAll("tbody tr");
-    rows.forEach((r, i) => r.classList.toggle("selected", i === index));
-    if (rows[index]) {
-      rows[index].scrollIntoView({ block: "nearest" });
-      rows[index].focus();
-    }
   }
 
   function renderTable() {
@@ -1218,9 +1230,7 @@
         label,
         state.sort.key === key ? (state.sort.desc ? " ▾" : " ▴") : ""
       );
-    const tbody = el("tbody");
-    const LIMIT = 500;
-    kids.slice(0, LIMIT).forEach((c, i) => {
+    const draw = (c) => {
       const share = whole ? (100 * value(c)) / whole : 0;
       const name = c.children
         ? el("a", { href: "#", onclick: (e) => { e.preventDefault(); go([...state.path, c.name]); } }, c.name)
@@ -1230,36 +1240,54 @@
       const tr = el(
         "tr",
         {
-          tabindex: "-1",
-          class: (i === state.selected ? "selected" : "") + (isDiff() ? diffClass(signed(c)) : ""),
+          class: isDiff() ? diffClass(signed(c)).trim() : "",
           "data-vscode-context": rowContext(c, [...state.path, c.name]),
-          onclick: () => select(i),
           ondblclick: () => c.children && go([...state.path, c.name]),
         },
         el("td", { class: "acts" }, act),
-        el("td", { class: "name" }, name, c.description ? el("span", { class: "desc", title: c.description }, c.description) : null),
+        el("td", { class: "name", title: c.name }, name, c.description ? el("span", { class: "desc", title: c.description }, c.description) : null),
         el("td", { class: "n" + (isDiff() ? diffClass(c.file) : "") }, shown(c.file)),
         el("td", { class: "n" + (isDiff() ? diffClass(c.vm) : "") }, shown(c.vm)),
         el("td", { class: "share" }, isDiff() ? "" : bar(share), isDiff() ? "" : el("span", { class: "pct" }, percent(value(c), whole)))
       );
-      tbody.append(tr);
-    });
+      return tr;
+    };
     const table = el(
       "table",
-      { class: "rows" },
+      { class: "rows below" },
       el("thead", {}, el("tr", {}, el("th", { class: "acts" }), head("name", "Name"), head("file", "File", "n"), head("vm", "Virtual", "n"), head("size", isDiff() ? "" : "Share", "share"))),
-      tbody
+      el("tbody")
     );
     details.replaceChildren(
       el(
         "div",
         { class: "tablebar" },
-        el("span", {}, kids.length > LIMIT ? `the largest ${LIMIT} of ${kids.length.toLocaleString()} rows (the filter finds the others)` : `${kids.length} rows`),
+        el("span", {}, `${kids.length.toLocaleString()} row${kids.length === 1 ? "" : "s"}`),
         el("span", { class: "spacer" }),
         vscode ? el("a", { href: "#", onclick: (e) => { e.preventDefault(); post({ command: "copy", text: markdown(row, kids) }); } }, "Copy as Markdown") : null
       ),
       table
     );
+    details.scrollTop = 0;
+    state.list = new RowList(table, table.tBodies[0], {
+      count: () => kids.length,
+      row: (i) => draw(kids[i]),
+      text: (i) => [kids[i].name, kids[i].file, kids[i].vm].join("\t"),
+      whole: kids.length <= 200,
+      scroller: details,
+      select: (i) => (state.selected = i),
+      open: (i) => kids[i].children && go([...state.path, kids[i].name]),
+      key: (e, i) => {
+        if ((e.key === "d" || e.key === "D") && i >= 0) {
+          openRow(kids[i], [...state.path, kids[i].name]);
+          return true;
+        }
+        return false;
+      },
+    });
+    if (state.selected >= 0 && state.selected < kids.length) {
+      state.list.put(state.selected);
+    }
   }
 
   // (Styles set through the DOM, which the page's security policy allows.)
@@ -1347,7 +1375,6 @@
           size(r.saving),
           r.advice,
           (r.examples || [])
-            .slice(0, 5)
             .map((e) => `${e.name} (${formatSize(e.size)})`)
             .join("; "),
         ]),
@@ -1485,41 +1512,22 @@
           )
         : isDiff()
         ? el("span", {}, el("i", { class: "sw grows" }), "grew ", el("i", { class: "sw shrinks" }), "shrank · stronger color, larger change")
-        : el("span", {}, tree ? "Arrows move, open, and close · Enter toggles · / filters · right-click a symbol for more" : "Click a box to open it · Backspace goes back · / filters")
+        : el("span", {}, tree ? "Arrows move, open, and close · Enter toggles · / filters · right-click a symbol for more" : `Click a box to open it · Backspace goes back · / filters${state.mode === "treemap" && state.left ? ` · ${state.left.toLocaleString()} too small to draw are in the table below` : ""}`)
     );
   }
 
   document.addEventListener("keydown", (e) => {
-    if (!state.message || state.message.kind !== "report") {
+    // (The rows' keys are the list's: list.js.)
+    if (e.defaultPrevented || !state.message || state.message.kind !== "report") {
       return;
     }
     const typing = e.target && e.target.tagName === "INPUT";
-    if (state.mode === "tree" && !typing && e.key !== "/" && treeKeydown(e)) {
-      e.preventDefault();
-      return;
-    }
     if (e.key === "/" && !typing) {
       e.preventDefault();
       $("search").focus();
     } else if ((e.key === "Backspace" || (e.altKey && e.key === "ArrowLeft")) && !typing && state.path.length) {
       e.preventDefault();
       go(state.path.slice(0, -1));
-    } else if (!typing && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
-      e.preventDefault();
-      const n = (current().children || []).length;
-      if (n) {
-        select(Math.max(0, Math.min(n - 1, state.selected + (e.key === "ArrowDown" ? 1 : -1))));
-      }
-    } else if (!typing && (e.key === "d" || e.key === "D") && state.selected >= 0) {
-      const c = sortedChildren(current())[state.selected];
-      if (c) {
-        openRow(c, [...state.path, c.name]);
-      }
-    } else if (!typing && e.key === "Enter" && state.selected >= 0) {
-      const c = sortedChildren(current())[state.selected];
-      if (c && c.children) {
-        go([...state.path, c.name]);
-      }
     }
   });
 

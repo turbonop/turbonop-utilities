@@ -78,7 +78,8 @@ impl InstructionFlow {
 /// but for `mipsel`'s; an instruction set whose words are little-endian
 /// whatever the image's byte order, as ARM64's, ignores it), and, for
 /// MIPS, its ELF image's `e_flags` (its ISA level and ASEs) and the value
-/// of `$gp` its code assumes, if known.
+/// of `$gp` its code assumes, if known; and whether it is
+/// position-independent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Mode {
     /// Whether its words are big-endian.
@@ -87,6 +88,10 @@ pub struct Mode {
     pub mips_flags: Option<u32>,
     /// MIPS's `$gp`, if known (its small data's and GOT's base).
     pub mips_gp: Option<u64>,
+    /// Whether the code is known to be position-independent: a constant in
+    /// it is then a number, never an address (x86-64's: other instruction
+    /// sets' constants are told apart otherwise).
+    pub position_independent: bool,
 }
 
 impl Mode {
@@ -96,6 +101,7 @@ impl Mode {
             big,
             mips_flags: None,
             mips_gp: None,
+            position_independent: false,
         }
     }
 }

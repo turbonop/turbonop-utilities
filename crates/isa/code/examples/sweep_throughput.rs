@@ -24,6 +24,7 @@ fn main() {
             big: image.endian() == turbonop_core::Endian::Big,
             mips_flags: image.elf().map(|e| e.header().flags),
             mips_gp: None,
+            ..Mode::default()
         };
         let code: Vec<(u64, &[u8])> = image
             .sections()

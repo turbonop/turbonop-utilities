@@ -292,6 +292,7 @@ pub fn pe(
     b.image_base(0);
     let base = file.map_or(0, |f| f.optional_header().image_base().get());
     b.absolute_bias(base);
+    b.mode(crate::disasm::code_mode(image));
 
     // Code (scanned on every core).
     let mut code: Vec<(u32, &[u8])> = Vec::new();

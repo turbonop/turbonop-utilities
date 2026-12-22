@@ -276,9 +276,24 @@ fn riscv_features(f: &Function<'_>) -> turbonop_riscv::Features {
     }
 }
 
-/// How an image's code is read: its byte order, and, for a MIPS ELF
-/// image, its flags.
+/// How an image's code is read: its byte order, for a MIPS ELF image its
+/// flags, and whether it is position-independent.
+///
+/// An ELF image is unless it is linked to run at one address (`ET_EXEC`):
+/// a shared object, and a position-independent executable, is linked at 0,
+/// where any small constant looks like an address in it. A PE image's
+/// x86-64 code holds no absolute address if the image's preferred base is
+/// past 4 GiB (none fits a displacement); a Mach-O image's never does (its
+/// executables start past 4 GiB, its libraries are position-independent).
 pub fn code_mode(image: &turbonop_image::AnyImage<'_>) -> turbonop_isa_code::Mode {
+    let position_independent = match image.format() {
+        turbonop_image::Format::Elf => image
+            .elf()
+            .is_some_and(|e| e.header().kind != turbonop_elf::FileType::Executable),
+        turbonop_image::Format::Pe => image.image_base() > u64::from(u32::MAX),
+        turbonop_image::Format::MachO => true,
+        _ => false,
+    };
     turbonop_isa_code::Mode {
         big: image.endian() == turbonop_core::Endian::Big,
         mips_flags: image
@@ -286,6 +301,7 @@ pub fn code_mode(image: &turbonop_image::AnyImage<'_>) -> turbonop_isa_code::Mod
             .filter(|e| e.header().machine == turbonop_elf::Machine::MIPS)
             .map(|e| e.header().flags),
         mips_gp: image.elf().and_then(turbonop_elf::Elf::mips_gp),
+        position_independent,
     }
 }
 
@@ -714,9 +730,16 @@ pub struct Reference {
 
 /// The references in `code`, which is at `address`: the addresses its
 /// operands compute or access (not its calls and branches; see
-/// `turbonop_xref::scan`).
-pub fn references(arch: Arch, code: &[u8], address: u64, out: &mut Vec<Reference>) {
-    references_in_image(arch, code, address, None, out);
+/// `turbonop_xref::scan`). `position_independent`: see
+/// [`turbonop_isa_code::Mode`].
+pub fn references(
+    arch: Arch,
+    position_independent: bool,
+    code: &[u8],
+    address: u64,
+    out: &mut Vec<Reference>,
+) {
+    references_in_image(arch, position_independent, code, address, None, out);
 }
 
 /// [`references`], knowing where the image starts (`image_base`, in the
@@ -724,6 +747,7 @@ pub fn references(arch: Arch, code: &[u8], address: u64, out: &mut Vec<Reference
 /// by their offset from a register holding the image's address, too.
 pub fn references_in_image(
     arch: Arch,
+    position_independent: bool,
     code: &[u8],
     address: u64,
     image_base: Option<u64>,
@@ -733,7 +757,10 @@ pub fn references_in_image(
     // (Its callers' code is x86-64's and ARM64's: little-endian.)
     turbonop_xref::scan_image(
         arch,
-        turbonop_isa_code::Mode::default(),
+        turbonop_isa_code::Mode {
+            position_independent,
+            ..turbonop_isa_code::Mode::default()
+        },
         code,
         address,
         image_base,
@@ -793,7 +820,7 @@ mod tests {
 
     fn refs(arch: Arch, code: &[u8], at: u64) -> Vec<(u64, u64)> {
         let mut out = Vec::new();
-        references(arch, code, at, &mut out);
+        references(arch, false, code, at, &mut out);
         out.into_iter().map(|r| (r.from, r.to)).collect()
     }
 

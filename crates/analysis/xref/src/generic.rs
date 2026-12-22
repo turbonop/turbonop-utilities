@@ -59,7 +59,7 @@ pub(crate) fn scan(
             };
             let o = Options {
                 image_base: image_base.filter(|_| wide),
-                absolute: wide.then_some(bias),
+                absolute: (wide && !mode.position_independent).then_some(bias),
                 ..options(mask, memory, &clobbered, &[], &[], &[], &[])
             };
             sweep(&isa, code, address, &o, out, parts);

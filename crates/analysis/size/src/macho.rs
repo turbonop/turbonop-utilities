@@ -382,7 +382,9 @@ impl Builder<'_> {
                     continue;
                 };
                 if let Some(bytes) = m.data().get(start..stop) {
-                    crate::disasm::references(arch, bytes, sym.n_value, &mut refs);
+                    // (Mach-O code is position-independent: see
+                    // `disasm::code_mode`.)
+                    crate::disasm::references(arch, true, bytes, sym.n_value, &mut refs);
                 }
             }
             let loaded: Vec<(u64, u64)> = sections

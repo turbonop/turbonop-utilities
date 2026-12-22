@@ -23,7 +23,9 @@
 //! isn't position-independent (a static executable's, linked below 2 GiB),
 //! to absolute addresses, which nothing relocates: a memory operand's
 //! displacement (`[table]`, `[rdi*4 + table]`, `[rax + table]`) and an
-//! address moved into a register (`mov esi, table`). 32-bit x86 code's
+//! address moved into a register (`mov esi, table`). [`Mode`] says whether
+//! it is position-independent, where such a constant is only a number
+//! (`lea rsi, [r15 + 20002h]` is arithmetic). 32-bit x86 code's
 //! absolute addresses are the image's relocations' to find.
 //!
 //! 32-bit ARM (Thumb-2: Windows on ARM's only code, and Linux's armhf

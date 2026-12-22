@@ -345,6 +345,64 @@ fn no_room_is_not_unknown() {
     assert_eq!(d.type_size(TypeRef(u64::from(declared))), None);
 }
 
+/// A Rust unit's types, named as Rust: a pointer by its own name, or by what
+/// it points to; an array, and a slice. And a function kept as a member,
+/// which is described as a pointer but takes no room.
+#[test]
+fn rust_units() {
+    const POINTER: u8 = 15;
+    const NAMED_POINTER: u8 = 16;
+    const COUNTED: u8 = 17;
+    // (The unit's language is in its abbreviation: DW_FORM_implicit_const.)
+    let mut abbrevs = vec![1, 0x11, 1, 0x13, 0x21, 0x1C, 0, 0];
+    abbrevs.extend_from_slice(&ABBREVS[5..ABBREVS.len() - 1]);
+    abbrevs.extend([POINTER, 0x0F, 0, 0x49, 0x13, 0, 0]);
+    abbrevs.extend([NAMED_POINTER, 0x0F, 0, 0x49, 0x13, 0x03, 0x08, 0, 0]);
+    abbrevs.extend([COUNTED, 0x21, 0, 0x37, 0x0B, 0, 0, 0]);
+    let mut dies = Dies::default();
+    let int = dies.basic("u32", 4, UNSIGNED);
+    let to = |dies: &mut Dies, code: u8, ty: u32| {
+        let at = dies.here();
+        dies.0.push(code);
+        dies.0.extend_from_slice(&ty.to_le_bytes());
+        at
+    };
+    let pointer = to(&mut dies, POINTER, int);
+    let function = to(&mut dies, NAMED_POINTER, int);
+    dies.name("fn(u32) -> u32");
+    let array = to(&mut dies, ARRAY, int);
+    dies.0.extend([COUNTED, 3]);
+    dies.end();
+    let slice = to(&mut dies, ARRAY, int);
+    dies.0.push(NO_BOUND);
+    dies.end();
+    dies.open_struct("Map", 24);
+    dies.member("kept", function, 0);
+    dies.member("array", array, 8);
+    dies.member("called", function, 24);
+    dies.end();
+    let data = |abbrevs: &[u8]| elf(&[(".debug_info", &unit(&dies.0)), (".debug_abbrev", abbrevs)]);
+    let rust = data(&abbrevs);
+    let d = DebugInfo::parse(&rust).unwrap();
+    let name = |at: u32| d.type_name(TypeRef(u64::from(at)));
+    assert_eq!(name(pointer), "*u32");
+    assert_eq!(name(function), "fn(u32) -> u32");
+    assert_eq!(name(array), "[u32; 3]");
+    assert_eq!(name(slice), "[u32]");
+    let l = find(&d, "Map");
+    let sizes: Vec<_> = l.parts.iter().map(|p| (p.name.as_str(), p.size)).collect();
+    assert_eq!(sizes, [("kept", 8), ("array", 12), ("", 4), ("called", 0)]);
+    // (Another language's are C++'s.)
+    abbrevs[5] = 0x04;
+    let other = data(&abbrevs);
+    let d = DebugInfo::parse(&other).unwrap();
+    let name = |at: u32| d.type_name(TypeRef(u64::from(at)));
+    assert_eq!(
+        (name(pointer), name(array)),
+        ("u32 *".into(), "u32[3]".into())
+    );
+}
+
 /// Everything a type's layout is used for.
 fn use_all(d: &DebugInfo<'_>) -> usize {
     let layouts = d.layouts().unwrap_or_default();

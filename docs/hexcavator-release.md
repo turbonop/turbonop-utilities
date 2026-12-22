@@ -31,7 +31,7 @@ release, and nothing is published to crates.io until we decide to.
 - [ ] Rust enums' layouts from DWARF (variant parts): `Option<String>`
   "24 wasted".
 - [ ] `recommend` at scale: over 40 s on clang.exe.
-- [ ] The MCP server notices a rebuilt binary, and never blocks a linker.
+- [x] The MCP server notices a rebuilt binary, and never blocks a linker.
 - [ ] Help: `<command> --help`, `help <command>`, a suggestion for a
   mistyped command.
 - [ ] The extension: Query Symbols reachable, dead settings removed, a

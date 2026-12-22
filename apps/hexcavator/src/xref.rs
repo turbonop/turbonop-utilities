@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use turbonop_size::fingerprint::Fingerprints;
@@ -137,22 +138,17 @@ fn build(
     pdb: Option<&Path>,
     mode: Option<turbonop_size::fingerprint::Mode>,
     slice: turbonop_macho::SliceChoice,
-) -> Result<(Xref, Fingerprints), String> {
-    let show = |p: &Path| p.display().to_string();
+) -> Result<(Arc<Xref>, Arc<Fingerprints>), String> {
     let opened = turbonop_program::Opened::open_with(path, pdb, slice)?;
     let program = opened.program()?;
-    let (image, debug) = (&program.image, &program.debug);
-    let model = program.model()?;
-    let syms = program.symbols()?;
-    let x = turbonop_size::xref::build(image, debug, model, syms)
-        .map_err(|e| format!("{}: {e}", show(path)))?;
+    let x = Arc::clone(program.references()?);
     let classes = match mode {
-        Some(mode) => turbonop_size::fingerprint::build(image, model, &x, mode),
-        None => Fingerprints {
+        Some(mode) => program.fingerprints(mode)?,
+        None => Arc::new(Fingerprints {
             items: Vec::new(),
             classes: Vec::new(),
             identities: Vec::new(),
-        },
+        }),
     };
     Ok((x, classes))
 }

@@ -30,7 +30,16 @@ static MEMORY: AtomicBool = AtomicBool::new(false);
 
 /// How many things are kept in memory (a program's model, its symbols,
 /// each set of maps): the least recently used goes first.
-const KEPT_MAX: usize = 32;
+const KEPT_MAX: usize = 64;
+
+/// How large the programs kept in memory may be, together: the bytes of
+/// their files, which what is built from them grows with. The least
+/// recently used program goes first, with all that is built from it.
+const KEPT_BYTES: u64 = 4 << 30;
+
+/// The programs kept however large they are: two, which a comparison
+/// reads.
+const KEPT_PROGRAMS: usize = 2;
 
 /// What is kept in memory, the most recently used last.
 static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
@@ -41,6 +50,10 @@ struct Kept {
     what: Vec<u8>,
     /// The files' identities, and the program's, when it was built.
     key: Key,
+    /// The program it is of: its image's full path.
+    program: PathBuf,
+    /// The bytes of the files it is built from.
+    bytes: u64,
     /// It, once built. (Locked while it is built: another request for it
     /// waits for that build.)
     value: Arc<Mutex<Option<Arc<dyn Any + Send + Sync>>>>,
@@ -59,6 +72,36 @@ pub fn keep_in_memory(on: bool) {
     if !on {
         lock(&KEPT).clear();
     }
+}
+
+/// Forgets what is past the limits ([`KEPT_MAX`], [`KEPT_BYTES`]), the
+/// least recently used first. (Whoever is using it still has it.)
+fn trim(all: &mut Vec<Kept>, max_bytes: u64) {
+    if all.len() > KEPT_MAX {
+        all.drain(..all.len() - KEPT_MAX);
+    }
+    // Each program, the most recently used first, and its files' bytes.
+    let mut programs: Vec<(&Path, u64)> = Vec::new();
+    for k in all.iter().rev() {
+        match programs.iter_mut().find(|(p, _)| *p == k.program) {
+            Some((_, bytes)) => *bytes = k.bytes.max(*bytes),
+            None => programs.push((&k.program, k.bytes)),
+        }
+    }
+    let mut total = 0u64;
+    let kept = programs
+        .iter()
+        .enumerate()
+        .take_while(|&(i, &(_, bytes))| {
+            total = total.saturating_add(bytes);
+            i < KEPT_PROGRAMS || total <= max_bytes
+        })
+        .count();
+    let gone: Vec<PathBuf> = programs[kept..]
+        .iter()
+        .map(|(p, _)| p.to_path_buf())
+        .collect();
+    all.retain(|k| !gone.contains(&k.program));
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -119,6 +162,14 @@ pub fn remember<T: Send + Sync + 'static, E>(
     let (Some(id), Some(key)) = (identity(files, &what, slice), key(files, slice)) else {
         return build().map(Arc::new);
     };
+    let program = files
+        .first()
+        .and_then(|f| std::fs::canonicalize(f).ok())
+        .unwrap_or_default();
+    let bytes = files
+        .iter()
+        .filter_map(|f| Some(std::fs::metadata(f).ok()?.len()))
+        .fold(0, u64::saturating_add);
     let slot = {
         let mut all = lock(&KEPT);
         let found = all.iter().position(|k| k.what == id);
@@ -127,19 +178,20 @@ pub fn remember<T: Send + Sync + 'static, E>(
             None => Kept {
                 what: id,
                 key: key.clone(),
+                program,
+                bytes,
                 value: Arc::default(),
             },
         };
         if kept.key != key {
             // Built from other files: built again.
             kept.key = key;
+            kept.bytes = bytes;
             kept.value = Arc::default();
         }
         let slot = Arc::clone(&kept.value);
         all.push(kept);
-        if all.len() > KEPT_MAX {
-            all.remove(0);
-        }
+        trim(&mut all, KEPT_BYTES);
         slot
     };
     let mut value = lock(&slot);
@@ -219,4 +271,53 @@ fn write_atomically(path: &Path, data: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Things of `(program, bytes)`, trimmed to `max` bytes: the programs
+    /// left, in order.
+    fn trimmed(things: &[(&str, u64)], max: u64) -> Vec<String> {
+        let mut all: Vec<Kept> = things
+            .iter()
+            .map(|&(program, bytes)| Kept {
+                what: Vec::new(),
+                key: Key::default(),
+                program: PathBuf::from(program),
+                bytes,
+                value: Arc::default(),
+            })
+            .collect();
+        trim(&mut all, max);
+        all.iter()
+            .map(|k| k.program.display().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn the_least_recently_used_programs_go_first() {
+        // Within the limit: all stay.
+        assert_eq!(trimmed(&[("a", 1), ("b", 2), ("a", 1)], 3).len(), 3);
+        // Past it: a program goes with all that is of it.
+        assert_eq!(
+            trimmed(&[("a", 5), ("a", 5), ("b", 5), ("c", 5), ("b", 5)], 10),
+            ["b", "c", "b"]
+        );
+        // Used again, it is the most recent.
+        assert_eq!(
+            trimmed(&[("a", 5), ("b", 5), ("c", 5), ("a", 5)], 10),
+            ["a", "c", "a"]
+        );
+        // Two stay, whatever their size.
+        assert_eq!(
+            trimmed(&[("a", 100), ("b", 100), ("c", 100)], 10),
+            ["b", "c"]
+        );
+        assert_eq!(
+            trimmed(&vec![("a", 1); KEPT_MAX + 5], u64::MAX).len(),
+            KEPT_MAX
+        );
+    }
 }

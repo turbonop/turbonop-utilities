@@ -138,7 +138,6 @@ fn build(
     mode: Option<turbonop_size::fingerprint::Mode>,
     slice: turbonop_macho::SliceChoice,
 ) -> Result<(Xref, Fingerprints), String> {
-    use turbonop_size::fingerprint::Mode;
     let show = |p: &Path| p.display().to_string();
     let opened = turbonop_program::Opened::open_with(path, pdb, slice)?;
     let program = opened.program()?;
@@ -148,13 +147,7 @@ fn build(
     let x = turbonop_size::xref::build(image, debug, model, syms)
         .map_err(|e| format!("{}: {e}", show(path)))?;
     let classes = match mode {
-        // (What the linker could fold: only the classes are asked for.)
-        Some(Mode::Foldable) => Fingerprints {
-            items: Vec::new(),
-            classes: turbonop_size::fingerprint::foldable(image, model, &x).classes,
-            identities: Vec::new(),
-        },
-        Some(Mode::Same) => turbonop_size::fingerprint::build(image, model, &x, Mode::Same),
+        Some(mode) => turbonop_size::fingerprint::build(image, model, &x, mode),
         None => Fingerprints {
             items: Vec::new(),
             classes: Vec::new(),

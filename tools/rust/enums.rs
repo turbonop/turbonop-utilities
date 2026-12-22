@@ -1,7 +1,7 @@
 //! Rust enums of each kind of layout, for the type layout tests: a null
 //! niche, a niche in a field, a tag of its own (unsigned and signed), one
 //! enum in another, no fields at all, one variant, and variants that can't
-//! be. See build-rust.cmd.
+//! be; and a coroutine's states. See build-enums.cmd.
 
 #![crate_type = "lib"]
 #![no_std]
@@ -78,6 +78,21 @@ pub struct Sample {
     pub sure: Result<u32, Infallible>,
     pub nested: Option<Option<bool>>,
     pub maybe_shape: Option<Shape>,
+}
+
+/// Any future (one the compiler can't see through).
+type Waited<'a> = &'a mut (dyn Future<Output = u16> + Unpin);
+
+/// A coroutine: its states are variants, which DWARF numbers.
+async fn wait(on: Waited<'_>, more: u16) -> u16 {
+    on.await + more
+}
+
+/// (So that the coroutine is compiled.)
+#[unsafe(no_mangle)]
+pub fn poll(on: Waited<'_>, context: &mut core::task::Context<'_>) -> bool {
+    let coroutine = core::pin::pin!(wait(on, 3));
+    Future::poll(coroutine, context).is_ready()
 }
 
 #[unsafe(no_mangle)]

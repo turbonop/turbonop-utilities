@@ -580,7 +580,7 @@ def types_checks(exe, image, shot):
     assert f'<td class="n">{member["offset"] + magic["offset"]}</td>' in dom, "absolute offsets"
     # A Rust enum: its discriminant, then its variants, each one's members
     # below it.
-    enums = os.path.join(REPO, "testdata", "types", "enums-x86_64-linux")
+    enums = os.path.join(REPO, "testdata", "rust", "enums-x86_64-linux")
     layout = hexcavator(exe, "types", "-layout", "enums::Shape", "-json", enums)
     dom = render(
         None,

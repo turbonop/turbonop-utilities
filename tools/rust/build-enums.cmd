@@ -1,5 +1,5 @@
 @echo off
-rem Builds the type layout tests' Rust enums (enums.rs) into testdata\types,
+rem Builds the type layout tests' Rust enums (enums.rs) into testdata\rust,
 rem with DWARF: a Linux image, a WebAssembly module, and a Mach-O object
 rem (Mach-O images leave their DWARF in their objects); and for each, the
 rem layouts rustc says it chose (-Zprint-type-sizes, which needs unstable
@@ -8,8 +8,8 @@ rem (rustup target add), and the rust-lld it comes with.
 setlocal
 rem (Run from R:, the repository mapped: see ..\neutral.cmd.)
 if /i not "%~d0"=="R:" (call "%~dp0..\neutral.cmd" "%~f0" & exit /b)
-set OUT=%~dp0..\..\testdata\types
-set WORK=%~dp0..\..\target\fixtures\types-rust
+set OUT=%~dp0..\..\testdata\rust
+set WORK=%~dp0..\..\target\fixtures\rust-enums
 if not exist "%WORK%" mkdir "%WORK%"
 cd /d "%WORK%" || exit /b 1
 for /f "delims=" %%s in ('rustc --print sysroot') do set "SYSROOT=%%s"

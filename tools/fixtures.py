@@ -50,7 +50,7 @@ STEPS = {
     "linkopts-msvc": (["cmd", "/c", r"R:\tools\linkopts\build-msvc.cmd"], ["msvc"]),
     "snapshots": (["cmd", "/c", r"R:\tools\fixtures\snapshots.cmd"], ["msvc"]),
     "types-dwarf": (["cmd", "/c", r"R:\tools\types\build-dwarf.cmd"], ["LLVM_BIN"]),
-    "types-rust": (["cmd", "/c", r"R:\tools\types\build-rust.cmd"], []),
+    "rust-enums": (["cmd", "/c", r"R:\tools\rust\build-enums.cmd"], []),
     "elf": (["cmd", "/c", r"R:\tools\elf\build.cmd"], ["LLVM_BIN"]),
     "macho": (["cmd", "/c", r"R:\tools\macho\build.cmd"], ["LLVM_BIN"]),
     "linkmap": (["cmd", "/c", r"R:\tools\linkmap\build.cmd"], ["LLVM_BIN"]),

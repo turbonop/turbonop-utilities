@@ -373,7 +373,7 @@ impl DwarfInfo<'_> {
                     .clamp(1, pointer.max(1))
                     .next_power_of_two()
                     .min(pointer.max(1));
-                at = at.next_multiple_of(align);
+                at = at.checked_next_multiple_of(align).unwrap_or(u64::MAX);
                 parts.push(typed(Part::new(at, size, PartKind::VirtualBase), b));
                 at = at.saturating_add(size);
             }
@@ -498,7 +498,13 @@ impl DwarfInfo<'_> {
                             .remove(&at)
                             .then(|| self.structure_members(at, incomplete))
                             .flatten()
-                            .map(|parts| (only.name.clone(), parts))
+                            .map(|(name, parts)| {
+                                // (A coroutine's states: numbers, of
+                                // structures named `Unresumed`, `Suspend0`.)
+                                let number = only.name.bytes().all(|b| b.is_ascii_digit());
+                                let name = name.filter(|_| number);
+                                (name.unwrap_or_else(|| only.name.clone()), parts)
+                            })
                     }
                     _ => None,
                 };
@@ -556,8 +562,12 @@ impl DwarfInfo<'_> {
         }
     }
 
-    /// The members of the structure `ty`, if it has nothing else.
-    fn structure_members(&self, ty: TypeRef, incomplete: &mut bool) -> Option<Vec<Part>> {
+    /// The name and members of the structure `ty`, if it has nothing else.
+    fn structure_members(
+        &self,
+        ty: TypeRef,
+        incomplete: &mut bool,
+    ) -> Option<(Option<String>, Vec<Part>)> {
         let (u, a, d) = self.die(ty)?;
         let children = u.children(a, &d);
         if children
@@ -567,11 +577,10 @@ impl DwarfInfo<'_> {
             return None;
         }
         let members = children.iter().filter(|c| c.tag == DW_TAG_MEMBER);
-        Some(
-            members
-                .filter_map(|c| self.member(&u, c, Zero::Empty, incomplete))
-                .collect(),
-        )
+        let parts = members
+            .filter_map(|c| self.member(&u, c, Zero::Empty, incomplete))
+            .collect();
+        Some((Self::string(&u, &d, DW_AT_NAME), parts))
     }
 
     /// Whether `ty` is a signed number.

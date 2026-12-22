@@ -190,11 +190,17 @@ fn dwarf() {
     );
 }
 
-/// The builds of the Rust enums (tools/types/enums.rs).
+/// The builds of the Rust enums (tools/rust/enums.rs).
 const RUST_ENUMS: [(&str, &str); 3] = [
-    ("enums-x86_64-linux", "enums-x86_64-linux.sizes.txt"),
-    ("enums-wasm.wasm", "enums-wasm.sizes.txt"),
-    ("enums-arm64-macos.o", "enums-arm64-macos.sizes.txt"),
+    (
+        "../rust/enums-x86_64-linux",
+        "../rust/enums-x86_64-linux.sizes.txt",
+    ),
+    ("../rust/enums-wasm.wasm", "../rust/enums-wasm.sizes.txt"),
+    (
+        "../rust/enums-arm64-macos.o",
+        "../rust/enums-arm64-macos.sizes.txt",
+    ),
 ];
 
 /// A variant's fields: (name, offset, size).
@@ -350,7 +356,7 @@ fn rust_enums_match_rustc() {
 /// one variant, and variants that can't be.
 #[test]
 fn rust_enum_text() {
-    let image = fixture("enums-x86_64-linux");
+    let image = fixture("../rust/enums-x86_64-linux");
     let image = image.to_str().unwrap();
     for want in [
         "core::option::Option<alloc::string::String> (24 bytes; 0 wasted)\n\
@@ -396,6 +402,29 @@ fn rust_enum_text() {
         let (code, out, err) = hexcavator(&["-layout", name, image]);
         assert_eq!(code, 0, "{name}: {err}");
         assert_eq!(out, want);
+    }
+}
+
+/// A coroutine's states, by the names of what each holds.
+#[test]
+fn rust_coroutine_states() {
+    for (image, _) in RUST_ENUMS {
+        let image = fixture(image);
+        let name = "enums::wait::{async_fn_env#0}";
+        let (code, out, err) = hexcavator(&["-json", "-layout", name, image.to_str().unwrap()]);
+        assert_eq!(code, 0, "{err}");
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let states = v["variantParts"][0]["variants"].as_array().unwrap();
+        let states: Vec<_> = states.iter().map(|s| (&s["name"], &s["when"])).collect();
+        assert_eq!(
+            serde_json::json!(states),
+            serde_json::json!([
+                ["Unresumed", "0"],
+                ["Returned", "1"],
+                ["Panicked", "2"],
+                ["Suspend0", "3"],
+            ])
+        );
     }
 }
 

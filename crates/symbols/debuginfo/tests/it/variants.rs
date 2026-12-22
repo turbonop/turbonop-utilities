@@ -1,6 +1,6 @@
 //! Variants (`DW_TAG_variant_part`): built by hand, each way DWARF says
 //! which discriminants a variant is live for, and damaged ones; and rustc's
-//! enums (tools/types/enums.rs), read as values, and with their DWARF
+//! enums (tools/rust/enums.rs), read as values, and with their DWARF
 //! damaged. (Their layouts are compared with rustc's own account in
 //! Hexcavator's tests.)
 
@@ -23,18 +23,92 @@ const VALUE: u8 = 7;
 const OTHERWISE: u8 = 8;
 const LIST: u8 = 9;
 const WIDE: u8 = 10;
+const VIRTUAL_BASE: u8 = 11;
 
 const ABBREVS: &[u8] = &[
-    1, 0x11, 1, 0, 0, // compile unit, children
-    STRUCT, 0x13, 1, 0x03, 0x08, 0x0B, 0x0F, 0, 0, // name, byte size (udata)
-    MEMBER, 0x0D, 0, 0x03, 0x08, 0x49, 0x13, 0x38, 0x0F, 0, 0, // name, type, location
-    BASIC, 0x24, 0, 0x03, 0x08, 0x0B, 0x0B, 0x3E, 0x0B, 0, 0, // name, size, encoding
-    PART, 0x33, 1, 0x15, 0x13, 0, 0, // variant part: discriminant (ref4)
-    PART_ALONE, 0x33, 1, 0, 0, // with none
-    VALUE, 0x19, 1, 0x16, 0x0B, 0, 0, // variant: discriminant value (data1)
-    OTHERWISE, 0x19, 1, 0, 0, // with none
-    LIST, 0x19, 1, 0x3D, 0x0A, 0, 0, // discriminant list (block1)
-    WIDE, 0x19, 1, 0x16, 0x0A, 0, 0, // discriminant value (block1)
+    1,
+    0x11,
+    1,
+    0,
+    0, // compile unit, children
+    STRUCT,
+    0x13,
+    1,
+    0x03,
+    0x08,
+    0x0B,
+    0x0F,
+    0,
+    0, // name, byte size (udata)
+    MEMBER,
+    0x0D,
+    0,
+    0x03,
+    0x08,
+    0x49,
+    0x13,
+    0x38,
+    0x0F,
+    0,
+    0, // name, type, location
+    BASIC,
+    0x24,
+    0,
+    0x03,
+    0x08,
+    0x0B,
+    0x0B,
+    0x3E,
+    0x0B,
+    0,
+    0, // name, size, encoding
+    PART,
+    0x33,
+    1,
+    0x15,
+    0x13,
+    0,
+    0, // variant part: discriminant (ref4)
+    PART_ALONE,
+    0x33,
+    1,
+    0,
+    0, // with none
+    VALUE,
+    0x19,
+    1,
+    0x16,
+    0x0B,
+    0,
+    0, // variant: discriminant value (data1)
+    OTHERWISE,
+    0x19,
+    1,
+    0,
+    0, // with none
+    LIST,
+    0x19,
+    1,
+    0x3D,
+    0x0A,
+    0,
+    0, // discriminant list (block1)
+    WIDE,
+    0x19,
+    1,
+    0x16,
+    0x0A,
+    0,
+    0, // discriminant value (block1)
+    VIRTUAL_BASE,
+    0x1C,
+    0,
+    0x49,
+    0x13,
+    0x4C,
+    0x0B,
+    0,
+    0, // base: type, virtuality
     0,
 ];
 
@@ -283,6 +357,13 @@ fn damaged_variants() {
     }
     dies.end();
     dies.end();
+    // (And a virtual base placed after a member there.)
+    dies.open_struct("Derived", 8);
+    dies.member("far", int, u64::MAX - 1);
+    dies.0.push(VIRTUAL_BASE);
+    dies.0.extend_from_slice(&int.to_le_bytes());
+    dies.0.push(1);
+    dies.end();
     // Variants in variants, a long way down.
     dies.open_struct("Deep", 8);
     for _ in 0..3000 {
@@ -324,7 +405,7 @@ fn damaged_variants() {
 
 fn rust_enums() -> Vec<u8> {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../testdata/types/enums-x86_64-linux");
+        .join("../../../testdata/rust/enums-x86_64-linux");
     std::fs::read(path).unwrap()
 }
 

@@ -340,7 +340,7 @@ impl DwarfInfo<'_> {
                     let size = if self.is_empty_class(base) {
                         0
                     } else {
-                        self.type_size(base).filter(|&s| s > 0).unwrap_or_else(|| {
+                        self.type_size(base).unwrap_or_else(|| {
                             incomplete = true;
                             0
                         })
@@ -348,7 +348,7 @@ impl DwarfInfo<'_> {
                     parts.push(typed(Part::new(offset, size, PartKind::Base), base));
                 }
                 DW_TAG_MEMBER => {
-                    parts.extend(self.member(&u, &c, Zero::Unknown, &mut incomplete));
+                    parts.extend(self.member(&u, &c, &mut incomplete));
                 }
                 DW_TAG_VARIANT_PART => variant_parts.push(c),
                 DW_TAG_STRUCTURE_TYPE => {
@@ -401,7 +401,7 @@ impl DwarfInfo<'_> {
 
     /// The part the member `c` is; none for a static member, which isn't in
     /// the object. `incomplete` is set if its size isn't known.
-    fn member(&self, u: &Unit<'_>, c: &Die<'_>, zero: Zero, incomplete: &mut bool) -> Option<Part> {
+    fn member(&self, u: &Unit<'_>, c: &Die<'_>, incomplete: &mut bool) -> Option<Part> {
         if c.flag(DW_AT_DECLARATION) || c.flag(DW_AT_EXTERNAL) {
             return None;
         }
@@ -439,9 +439,10 @@ impl DwarfInfo<'_> {
             ));
             p
         } else {
-            let known = |&s: &u64| s > 0 || zero == Zero::Empty;
-            let size = self.type_size(ty).filter(known).unwrap_or_else(|| {
-                *incomplete = true;
+            // (0 is the size of what takes no room: Rust's `()`, C's empty
+            // structures, and its flexible array members.)
+            let size = self.type_size(ty).unwrap_or_else(|| {
+                *incomplete |= !self.is_unbounded_array(ty);
                 0
             });
             Part::new(offset.unwrap_or(0), size, PartKind::Member)
@@ -470,7 +471,7 @@ impl DwarfInfo<'_> {
             .and_then(|a| self.reference(u, a))
             .and_then(|r| self.die(r))
             .filter(|(_, _, m)| m.tag == DW_TAG_MEMBER)
-            .and_then(|(u, _, m)| self.member(&u, &m, Zero::Unknown, incomplete))
+            .and_then(|(u, _, m)| self.member(&u, &m, incomplete))
             .map(|mut p| {
                 p.kind = PartKind::Discriminant;
                 p
@@ -553,7 +554,7 @@ impl DwarfInfo<'_> {
         }
         for c in u.children(abbrevs, d) {
             match c.tag {
-                DW_TAG_MEMBER => out.extend(self.member(u, &c, Zero::Empty, incomplete)),
+                DW_TAG_MEMBER => out.extend(self.member(u, &c, incomplete)),
                 DW_TAG_VARIANT_PART | DW_TAG_VARIANT => {
                     self.variant_members(u, abbrevs, &c, depth + 1, out, incomplete);
                 }
@@ -578,7 +579,7 @@ impl DwarfInfo<'_> {
         }
         let members = children.iter().filter(|c| c.tag == DW_TAG_MEMBER);
         let parts = members
-            .filter_map(|c| self.member(&u, c, Zero::Empty, incomplete))
+            .filter_map(|c| self.member(&u, c, incomplete))
             .collect();
         Some((Self::string(&u, &d, DW_AT_NAME), parts))
     }
@@ -639,15 +640,6 @@ impl DwarfInfo<'_> {
         }
         Ok(out)
     }
-}
-
-/// What a member's type having no size means.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Zero {
-    /// Its size isn't known (C's flexible arrays, say).
-    Unknown,
-    /// It takes no room (Rust's `()`, `PhantomData`, and `!`).
-    Empty,
 }
 
 /// Parts are in order of their offset, then their first bit.

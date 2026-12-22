@@ -1125,7 +1125,9 @@ impl TypeFormatter<'_> {
         }
     }
 
-    /// The size in bytes of a type, if known. (Modifiers and enums are
+    /// The size in bytes of a type, if known: that of a class with no
+    /// definition here isn't, and 0 is that of a type that takes no room
+    /// (Rust's `()`, C's empty structures and arrays of no length). (Modifiers and enums are
     /// followed to what they name, at most [`MAX_CHAIN`] deep: a hostile
     /// record can name itself.)
     pub fn size_of(&self, mut ti: TypeIndex) -> Option<u64> {
@@ -1171,9 +1173,12 @@ impl TypeFormatter<'_> {
         let record = self.types.record(ti)?;
         let mut r = Reader::new(record.data);
         match record.kind {
-            k if leaf::is_class(k) || leaf::is_union(k) => {
-                record.udt().map(|udt| Step::Size(udt.size))
-            }
+            // (A forward reference says 0; a definition that does is of a
+            // type that takes no room.)
+            k if leaf::is_class(k) || leaf::is_union(k) => record
+                .udt()
+                .filter(|udt| !udt.is_forward_ref())
+                .map(|udt| Step::Size(udt.size)),
             leaf::LF_ENUM => Some(Step::Follow(record.udt()?.underlying)),
             leaf::LF_MODIFIER => Some(Step::Follow(read_type_index(&mut r).ok()?)),
             leaf::LF_POINTER => {

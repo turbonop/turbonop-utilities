@@ -24,6 +24,9 @@ const OTHERWISE: u8 = 8;
 const LIST: u8 = 9;
 const WIDE: u8 = 10;
 const VIRTUAL_BASE: u8 = 11;
+const DECLARED: u8 = 12;
+const ARRAY: u8 = 13;
+const NO_BOUND: u8 = 14;
 
 const ABBREVS: &[u8] = &[
     1,
@@ -109,6 +112,29 @@ const ABBREVS: &[u8] = &[
     0x0B,
     0,
     0, // base: type, virtuality
+    DECLARED,
+    0x13,
+    0,
+    0x03,
+    0x08,
+    0x0B,
+    0x0F,
+    0x3C,
+    0x19,
+    0,
+    0, // structure: name, byte size, declaration
+    ARRAY,
+    0x01,
+    1,
+    0x49,
+    0x13,
+    0,
+    0, // array: type
+    NO_BOUND,
+    0x21,
+    0,
+    0,
+    0, // subrange
     0,
 ];
 
@@ -282,6 +308,41 @@ fn every_way_to_say_which() {
         read[..3],
         [("always", "1"), ("listed", "7"), ("listed_too", "0")]
     );
+}
+
+/// Members that take no room (an empty structure, a flexible array) are not
+/// ones whose size isn't known (a structure only declared, though its
+/// declaration says a size).
+#[test]
+fn no_room_is_not_unknown() {
+    let mut dies = Dies::default();
+    let int = dies.basic("int", 4, SIGNED);
+    let empty = dies.open_struct("Empty", 0);
+    dies.end();
+    let declared = dies.here();
+    dies.0.push(DECLARED);
+    dies.name("Declared");
+    dies.uleb(0);
+    let array = dies.here();
+    dies.0.push(ARRAY);
+    dies.0.extend_from_slice(&int.to_le_bytes());
+    dies.0.push(NO_BOUND);
+    dies.end();
+    for (name, ty) in [("A", empty), ("B", array), ("C", declared)] {
+        dies.open_struct(name, 8);
+        dies.member("x", int, 0);
+        dies.member("last", ty, 4);
+        dies.end();
+    }
+    let file = dies.file();
+    let d = DebugInfo::parse(&file).unwrap();
+    for (name, incomplete) in [("Empty", false), ("A", false), ("B", false), ("C", true)] {
+        let l = find(&d, name);
+        assert_eq!(l.incomplete, incomplete, "{l:?}");
+        assert_eq!(l.waste(), if name == "A" || name == "B" { 4 } else { 0 });
+    }
+    assert_eq!(d.type_size(TypeRef(u64::from(empty))), Some(0));
+    assert_eq!(d.type_size(TypeRef(u64::from(declared))), None);
 }
 
 /// Everything a type's layout is used for.

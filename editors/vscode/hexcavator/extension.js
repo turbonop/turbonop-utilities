@@ -627,33 +627,6 @@ async function findings(context, uri) {
   }
 }
 
-/**
- * `name` as a template family: its template arguments emptied and its
- * parameters dropped (`std::vector<>::push_back`), or null if it has none.
- */
-function familyOf(name) {
-  let out = "";
-  let depth = 0;
-  for (let i = 0; i < name.length; i++) {
-    const c = name[i];
-    const operator = name.slice(Math.max(0, i - 8), i) === "operator";
-    if (c === "(" && depth === 0 && !operator) {
-      break;
-    }
-    if (c === "<" && !operator) {
-      if (depth === 0) {
-        out += "<>";
-      }
-      depth++;
-    } else if (c === ">" && depth > 0 && !operator) {
-      depth--;
-    } else if (depth === 0) {
-      out += c;
-    }
-  }
-  return out.includes("<>") ? out : null;
-}
-
 /** Two functions of one binary, side by side (VS Code's diff editor), without their addresses. */
 function compareFunctions(file, a, b) {
   const side = (name) => vscode.Uri.from(disasm.disasmUri(file, name, "diff"));
@@ -665,19 +638,29 @@ function compareFunctions(file, a, b) {
  * template's instances first (what SizeBench's template foldability
  * compares), then the rest, largest first.
  */
-async function pickFunctionToCompare(file, name) {
-  const out = await runHexc(["query", "-json", file, "kind=function select name, file sort by file desc limit 50000"]);
-  const rows = (lib.parsed(out).rows || []).filter((r) => r.name !== name);
-  const family = familyOf(name);
-  const item = (r) => ({ label: r.name, description: `${Number(r.file).toLocaleString()} B` });
-  const same = family ? rows.filter((r) => familyOf(r.name) === family) : [];
-  const rest = family ? rows.filter((r) => familyOf(r.name) !== family) : rows;
-  const items = [
-    ...(same.length ? [{ label: `Instances of ${family}`, kind: vscode.QuickPickItemKind.Separator }, ...same.map(item)] : []),
-    ...(rest.length ? [{ label: "Other functions", kind: vscode.QuickPickItemKind.Separator }, ...rest.map(item)] : []),
-  ];
-  const picked = await vscode.window.showQuickPick(items, { placeHolder: `Compare ${name} with…`, matchOnDescription: false });
-  return picked && picked.label;
+function pickFunctionToCompare(file, name) {
+  const family = lib.familyOf(name);
+  const isSame = (r) => lib.familyOf(r.name) === family;
+  const query = async (typed, n, of) => lib.parsed(await runHexc(lib.compareArgs(file, name, typed, n, of)));
+  const item = (r) => ({ label: r.name, description: `${Number(r.file).toLocaleString()} B`, name: r.name });
+  const heading = (label) => ({ label, kind: vscode.QuickPickItemKind.Separator });
+  return sidebarModule.searchPick({
+    title: `Compare ${name} with…`,
+    placeholder: "Type to find, among all the functions",
+    search: async (typed, n) => {
+      const same = family ? ((await query(typed, 0, family)).rows || []).filter(isSame) : [];
+      // (As many more as the family has, which this one lists too.)
+      const all = await query(typed, n + same.length, null);
+      const rest = (all.rows || []).filter((r) => !family || !isSame(r));
+      return {
+        items: [
+          ...(same.length ? [heading(`Instances of ${family}`), ...same.map(item)] : []),
+          ...(rest.length ? [heading("Other functions"), ...rest.map(item)] : []),
+        ],
+        matched: all.matched,
+      };
+    },
+  });
 }
 
 /** Two of a template family's instances, picked, compared. */
@@ -1470,7 +1453,7 @@ function openRelocations(context, file) {
   panel.onDidDispose(() => relocationPanels.delete(file));
   const load = async () => {
     try {
-      const out = await paneRun(panel.webview, `Reading ${name}'s relocations…`, ["relocations", "-json", "-n", "500", file]);
+      const out = await paneRun(panel.webview, `Reading ${name}'s relocations…`, ["relocations", "-json", "-n", "0", file]);
       panel.webview.postMessage({ kind: "relocations", file, report: lib.parsed(out) });
     } catch (e) {
       if (!e.cancelled) {

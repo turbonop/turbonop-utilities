@@ -176,8 +176,17 @@ function nameIs(name) {
   if (!name.includes('"')) {
     return `name="${name}"`;
   }
-  const re = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/['"]/g, ".");
-  return `name~'^${re}$'`;
+  return `name~'^${asPattern(name)}$'`;
+}
+
+/** `text` as a regular expression in a query's `'` quotes (`.` for a quote). */
+function asPattern(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/['"]/g, ".");
+}
+
+/** What is typed to find a name, as a regular expression: its words, in order, any case. */
+function typedPattern(typed) {
+  return "(?i)" + typed.trim().split(/\s+/).map(asPattern).join(".*");
 }
 
 /**
@@ -274,10 +283,10 @@ function toolsFor(entry, caps, baseCaps) {
       tools: keep(
         [
           t("query", "Query Symbols…", "filter", "filter, group, and sort the symbols (name~'^std::' group by compiland)", { run: "text", ask: "query" }),
-          t("types", "Type Layouts", "symbol-structure", "classes and structures by the bytes their padding wastes", { run: "text", args: ["types", "-n", "200", file] }),
+          t("types", "Type Layouts", "symbol-structure", "classes and structures by the bytes their padding wastes", { run: "text", args: ["types", "-n", "0", file] }),
           t("layout", "A Type's Layout…", "symbol-field", "each base, vfptr, member, and hole of one type", { run: "text", ask: "type" }),
-          t("inlines", "Inlined Functions", "fold", "functions by the bytes their inlined copies take", { run: "text", args: ["inlines", "-n", "200", file] }),
-          t("sourcefiles", "Code by Source File", "file-code", "code bytes by the source file (and line) they came from", { run: "text", args: ["sourcefiles", "-n", "200", file] }),
+          t("inlines", "Inlined Functions", "fold", "functions by the bytes their inlined copies take", { run: "text", args: ["inlines", "-n", "0", file] }),
+          t("sourcefiles", "Code by Source File", "file-code", "code bytes by the source file (and line) they came from", { run: "text", args: ["sourcefiles", "-n", "0", file] }),
           t("annotations", "Annotations", "tag", "strings the code attached to addresses (__annotation)", { run: "text", args: ["annotations", file] }),
           t("disassemble", "Disassemble…", "code", "a function's code, by blocks", { run: "disassemble", ask: "function" }),
           t("checksec", "Hardening", "shield", "the exploit mitigations it was built with, and the inputs built without them", { run: "text", args: ["checksec", file] }),
@@ -399,10 +408,71 @@ function titleOf(tool, entry, answer) {
   return `${tool.label.replace(/…$/, "")}${answer ? ": " + answer : ""} (${name})`;
 }
 
-/** The arguments for a symbols list (to pick from): functions, or all. */
-function symbolsArgs(file, functionsOnly) {
-  const filter = functionsOnly ? "kind=function" : "(kind=function or kind=data or kind=public or kind=string)";
-  return ["query", file, `${filter} sort by file desc select name, kind, file, source, line, compiland limit 100000`, "-json"];
+/**
+ * The arguments for symbols to pick from: functions, or all; those whose
+ * names, source files, or objects have what is `typed`; the largest `n`
+ * (the answer's `matched` counts them all).
+ */
+function symbolsArgs(file, functionsOnly, typed, n) {
+  let filter = functionsOnly ? "kind=function" : "(kind=function or kind=data or kind=public or kind=string)";
+  if (typed && typed.trim()) {
+    const re = typedPattern(typed);
+    filter += ` and (name~'${re}' or source~'${re}' or compiland~'${re}')`;
+  }
+  return ["query", "-json", file, `${filter} sort by file desc select name, kind, file, source, line, compiland limit ${n}`];
+}
+
+/** The arguments for types to pick from: as symbolsArgs, by name. */
+function typesArgs(file, typed, n) {
+  return ["types", "-json", "-n", String(n), "-sort", "size", "-desc", ...(typed && typed.trim() ? ["-regex", "-filter", typedPattern(typed)] : []), file];
+}
+
+/** The arguments for all the functions from source files named as `source` is (functionsByLine's rows). */
+function sourceFunctionsArgs(file, source) {
+  return ["query", "-json", file, `kind=function and source~'(?i)(^|[\\\\/])${asPattern(baseName(source))}$' select name, file, source, line`];
+}
+
+/**
+ * `name` as a template family: its template arguments emptied and its
+ * parameters dropped (`std::vector<>::push_back`), or null if it has none.
+ */
+function familyOf(name) {
+  let out = "";
+  let depth = 0;
+  for (let i = 0; i < name.length; i++) {
+    const c = name[i];
+    const operator = name.slice(Math.max(0, i - 8), i) === "operator";
+    if (c === "(" && depth === 0 && !operator) {
+      break;
+    }
+    if (c === "<" && !operator) {
+      if (depth === 0) {
+        out += "<>";
+      }
+      depth++;
+    } else if (c === ">" && depth > 0 && !operator) {
+      depth--;
+    } else if (depth === 0) {
+      out += c;
+    }
+  }
+  return out.includes("<>") ? out : null;
+}
+
+/**
+ * The arguments for functions to compare `name` with, of those whose names
+ * have what is `typed`: all that may be of the template `family` (the
+ * caller keeps those familyOf says are), or, without one, the largest `n`.
+ */
+function compareArgs(file, name, typed, n, family) {
+  let filter = `kind=function and not ${nameIs(name)}`;
+  if (typed && typed.trim()) {
+    filter += ` and name~'${typedPattern(typed)}'`;
+  }
+  if (family) {
+    filter += ` and name~'^${family.split("<>").map(asPattern).join("<.*>")}'`;
+  }
+  return ["query", "-json", file, `${filter} sort by file desc select name, file${family ? "" : ` limit ${n}`}`];
 }
 
 /**
@@ -644,6 +714,10 @@ module.exports = {
   argsWith,
   titleOf,
   symbolsArgs,
+  typesArgs,
+  sourceFunctionsArgs,
+  familyOf,
+  compareArgs,
   whyRows,
   samePath,
   isTable,

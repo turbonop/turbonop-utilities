@@ -1113,7 +1113,7 @@ def relocations_checks(exe, shot):
     """The Relocations page: libptrs.so's (testdata/linkopts), its tables and
     breakdowns as cards, sortable; and the page of an image with none."""
     image = os.path.join(REPO, "testdata", "linkopts", "libptrs.so")
-    report = hexcavator(exe, "relocations", "-json", "-n", "500", image)
+    report = hexcavator(exe, "relocations", "-json", "-n", "0", image)
     message = {"kind": "relocations", "file": image, "report": report}
     dom = render(None, shot=shot("relocations"), html_page=types_page(message, script=["table.js", "relocations-view.js"]))
     for want in ["Relocations", "Tables", ".rela.dyn", "By type", "R_X86_64_RELATIVE", "By section", ".data.rel.ro", "By what each patches", "color_names", "vtable for Shape", "Pointer tables"]:

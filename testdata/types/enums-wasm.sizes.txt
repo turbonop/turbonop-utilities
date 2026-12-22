@@ -1,0 +1,186 @@
+print-type-size type: `Sample`: 160 bytes, alignment: 16 bytes
+print-type-size     field `.wide`: 32 bytes
+print-type-size     field `.signed`: 16 bytes
+print-type-size     field `.fallible`: 16 bytes
+print-type-size     field `.shape`: 16 bytes
+print-type-size     field `.maybe_shape`: 16 bytes
+print-type-size     field `.single`: 8 bytes
+print-type-size     field `.text`: 12 bytes
+print-type-size     field `.no_text`: 12 bytes
+print-type-size     field `.message`: 12 bytes
+print-type-size     field `.boxed`: 4 bytes
+print-type-size     field `.sure`: 4 bytes
+print-type-size     field `.nested`: 1 bytes
+print-type-size     field `.color`: 1 bytes
+print-type-size     field `.no_color`: 1 bytes
+print-type-size     end padding: 9 bytes
+print-type-size type: `Wide`: 32 bytes, alignment: 16 bytes
+print-type-size     discriminant: 16 bytes
+print-type-size     variant `High`: 4 bytes
+print-type-size         field `.0`: 4 bytes
+print-type-size     variant `Low`: 1 bytes
+print-type-size         field `.0`: 1 bytes
+print-type-size     end padding: 12 bytes
+print-type-size type: `Fallible`: 16 bytes, alignment: 8 bytes
+print-type-size     discriminant: 2 bytes
+print-type-size     variant `Value`: 14 bytes
+print-type-size         padding: 6 bytes
+print-type-size         field `.0`: 8 bytes, alignment: 8 bytes
+print-type-size     variant `Impossible`: 2 bytes
+print-type-size         field `.1`: 0 bytes
+print-type-size         field `.0`: 2 bytes
+print-type-size     variant `Never`: 0 bytes
+print-type-size         field `.0`: 0 bytes
+print-type-size type: `Shape`: 16 bytes, alignment: 8 bytes
+print-type-size     discriminant: 1 bytes
+print-type-size     variant `Circle`: 15 bytes
+print-type-size         padding: 7 bytes
+print-type-size         field `.0`: 8 bytes, alignment: 8 bytes
+print-type-size     variant `Rectangle`: 11 bytes
+print-type-size         padding: 3 bytes
+print-type-size         field `.width`: 4 bytes, alignment: 4 bytes
+print-type-size         field `.height`: 4 bytes
+print-type-size     variant `Dot`: 1 bytes
+print-type-size         field `.0`: 1 bytes
+print-type-size     variant `Empty`: 0 bytes
+print-type-size type: `Signed`: 16 bytes, alignment: 8 bytes
+print-type-size     discriminant: 8 bytes
+print-type-size     variant `Above`: 2 bytes
+print-type-size         field `.0`: 2 bytes
+print-type-size     variant `Below`: 1 bytes
+print-type-size         field `.0`: 1 bytes
+print-type-size     end padding: 6 bytes
+print-type-size type: `core::option::Option<Shape>`: 16 bytes, alignment: 8 bytes
+print-type-size     variant `Some`: 16 bytes
+print-type-size         field `.0`: 16 bytes
+print-type-size     variant `None`: 0 bytes
+print-type-size type: `core::panic::Location<'_>`: 16 bytes, alignment: 4 bytes
+print-type-size     field `.filename`: 8 bytes
+print-type-size     field `.line`: 4 bytes
+print-type-size     field `.col`: 4 bytes
+print-type-size     field `._filename`: 0 bytes
+print-type-size type: `Message`: 12 bytes, alignment: 4 bytes
+print-type-size     variant `Text`: 12 bytes
+print-type-size         field `.0`: 12 bytes
+print-type-size     variant `Move`: 12 bytes
+print-type-size         padding: 4 bytes
+print-type-size         field `.x`: 4 bytes, alignment: 4 bytes
+print-type-size         field `.y`: 4 bytes
+print-type-size     variant `Quit`: 0 bytes
+print-type-size type: `alloc::string::String`: 12 bytes, alignment: 4 bytes
+print-type-size     field `.vec`: 12 bytes
+print-type-size type: `alloc::vec::Vec<u8>`: 12 bytes, alignment: 4 bytes
+print-type-size     field `.buf`: 8 bytes
+print-type-size     field `.len`: 4 bytes
+print-type-size type: `core::option::Option<(core::ptr::NonNull<u8>, core::alloc::Layout)>`: 12 bytes, alignment: 4 bytes
+print-type-size     variant `Some`: 12 bytes
+print-type-size         field `.0`: 12 bytes
+print-type-size     variant `None`: 0 bytes
+print-type-size type: `core::option::Option<alloc::string::String>`: 12 bytes, alignment: 4 bytes
+print-type-size     variant `Some`: 12 bytes
+print-type-size         field `.0`: 12 bytes
+print-type-size     variant `None`: 0 bytes
+print-type-size type: `Single`: 8 bytes, alignment: 4 bytes
+print-type-size     variant `Only`: 5 bytes
+print-type-size         field `.0`: 4 bytes
+print-type-size         field `.1`: 1 bytes
+print-type-size     end padding: 3 bytes
+print-type-size type: `alloc::raw_vec::RawVec<u8>`: 8 bytes, alignment: 4 bytes
+print-type-size     field `.inner`: 8 bytes
+print-type-size     field `._marker`: 0 bytes
+print-type-size type: `alloc::raw_vec::RawVecInner`: 8 bytes, alignment: 4 bytes
+print-type-size     field `.cap`: 4 bytes
+print-type-size     field `.ptr`: 4 bytes
+print-type-size     field `.alloc`: 0 bytes
+print-type-size type: `core::alloc::Layout`: 8 bytes, alignment: 4 bytes
+print-type-size     field `.align`: 4 bytes
+print-type-size     field `.size`: 4 bytes
+print-type-size type: `core::ptr::NonNull<str>`: 8 bytes, alignment: 4 bytes
+print-type-size     field `.pointer`: 8 bytes
+print-type-size type: `alloc::boxed::Box<u32>`: 4 bytes, alignment: 4 bytes
+print-type-size     field `.0`: 4 bytes
+print-type-size     field `.1`: 0 bytes
+print-type-size type: `core::mem::Alignment`: 4 bytes, alignment: 4 bytes
+print-type-size     field `._inner_repr_trick`: 4 bytes
+print-type-size type: `core::mem::alignment::AlignmentEnum`: 4 bytes, alignment: 4 bytes
+print-type-size     discriminant: 4 bytes
+print-type-size     variant `_Align1Shl0`: 0 bytes
+print-type-size     variant `_Align1Shl1`: 0 bytes
+print-type-size     variant `_Align1Shl2`: 0 bytes
+print-type-size     variant `_Align1Shl3`: 0 bytes
+print-type-size     variant `_Align1Shl4`: 0 bytes
+print-type-size     variant `_Align1Shl5`: 0 bytes
+print-type-size     variant `_Align1Shl6`: 0 bytes
+print-type-size     variant `_Align1Shl7`: 0 bytes
+print-type-size     variant `_Align1Shl8`: 0 bytes
+print-type-size     variant `_Align1Shl9`: 0 bytes
+print-type-size     variant `_Align1Shl10`: 0 bytes
+print-type-size     variant `_Align1Shl11`: 0 bytes
+print-type-size     variant `_Align1Shl12`: 0 bytes
+print-type-size     variant `_Align1Shl13`: 0 bytes
+print-type-size     variant `_Align1Shl14`: 0 bytes
+print-type-size     variant `_Align1Shl15`: 0 bytes
+print-type-size     variant `_Align1Shl16`: 0 bytes
+print-type-size     variant `_Align1Shl17`: 0 bytes
+print-type-size     variant `_Align1Shl18`: 0 bytes
+print-type-size     variant `_Align1Shl19`: 0 bytes
+print-type-size     variant `_Align1Shl20`: 0 bytes
+print-type-size     variant `_Align1Shl21`: 0 bytes
+print-type-size     variant `_Align1Shl22`: 0 bytes
+print-type-size     variant `_Align1Shl23`: 0 bytes
+print-type-size     variant `_Align1Shl24`: 0 bytes
+print-type-size     variant `_Align1Shl25`: 0 bytes
+print-type-size     variant `_Align1Shl26`: 0 bytes
+print-type-size     variant `_Align1Shl27`: 0 bytes
+print-type-size     variant `_Align1Shl28`: 0 bytes
+print-type-size     variant `_Align1Shl29`: 0 bytes
+print-type-size     variant `_Align1Shl30`: 0 bytes
+print-type-size     variant `_Align1Shl31`: 0 bytes
+print-type-size type: `core::num::NonZero<usize>`: 4 bytes, alignment: 4 bytes
+print-type-size     field `.0`: 4 bytes
+print-type-size type: `core::num::niche_types::NonZeroUsizeInner`: 4 bytes, alignment: 4 bytes
+print-type-size     field `.0`: 4 bytes
+print-type-size type: `core::num::niche_types::UsizeNoHighBit`: 4 bytes, alignment: 4 bytes
+print-type-size     field `.0`: 4 bytes
+print-type-size type: `core::option::Option<alloc::boxed::Box<u32>>`: 4 bytes, alignment: 4 bytes
+print-type-size     variant `Some`: 4 bytes
+print-type-size         field `.0`: 4 bytes
+print-type-size     variant `None`: 0 bytes
+print-type-size type: `core::option::Option<core::mem::Alignment>`: 4 bytes, alignment: 4 bytes
+print-type-size     variant `Some`: 4 bytes
+print-type-size         field `.0`: 4 bytes
+print-type-size     variant `None`: 0 bytes
+print-type-size type: `core::ptr::NonNull<u32>`: 4 bytes, alignment: 4 bytes
+print-type-size     field `.pointer`: 4 bytes
+print-type-size type: `core::ptr::NonNull<u8>`: 4 bytes, alignment: 4 bytes
+print-type-size     field `.pointer`: 4 bytes
+print-type-size type: `core::ptr::Unique<u32>`: 4 bytes, alignment: 4 bytes
+print-type-size     field `.pointer`: 4 bytes
+print-type-size     field `._marker`: 0 bytes
+print-type-size type: `core::ptr::Unique<u8>`: 4 bytes, alignment: 4 bytes
+print-type-size     field `.pointer`: 4 bytes
+print-type-size     field `._marker`: 0 bytes
+print-type-size type: `core::result::Result<u32, !>`: 4 bytes, alignment: 4 bytes
+print-type-size     variant `Ok`: 4 bytes
+print-type-size         field `.0`: 4 bytes
+print-type-size type: `Color`: 1 bytes, alignment: 1 bytes
+print-type-size     discriminant: 1 bytes
+print-type-size     variant `Red`: 0 bytes
+print-type-size     variant `Green`: 0 bytes
+print-type-size     variant `Blue`: 0 bytes
+print-type-size type: `core::option::Option<Color>`: 1 bytes, alignment: 1 bytes
+print-type-size     variant `Some`: 1 bytes
+print-type-size         field `.0`: 1 bytes
+print-type-size     variant `None`: 0 bytes
+print-type-size type: `core::option::Option<bool>`: 1 bytes, alignment: 1 bytes
+print-type-size     variant `Some`: 1 bytes
+print-type-size         field `.0`: 1 bytes
+print-type-size     variant `None`: 0 bytes
+print-type-size type: `core::option::Option<core::option::Option<bool>>`: 1 bytes, alignment: 1 bytes
+print-type-size     variant `Some`: 1 bytes
+print-type-size         field `.0`: 1 bytes
+print-type-size     variant `None`: 0 bytes
+print-type-size type: `alloc::alloc::Global`: 0 bytes, alignment: 1 bytes
+print-type-size type: `core::marker::PhantomData<&str>`: 0 bytes, alignment: 1 bytes
+print-type-size type: `core::marker::PhantomData<u32>`: 0 bytes, alignment: 1 bytes
+print-type-size type: `core::marker::PhantomData<u8>`: 0 bytes, alignment: 1 bytes

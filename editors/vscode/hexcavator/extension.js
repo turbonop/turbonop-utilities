@@ -37,7 +37,7 @@ class HexcServer {
     this.next = 1;
     /**
      * Requests waiting for their responses, by id: { resolve, reject,
-     * args, started }.
+     * args, started, child } (the process each was sent to).
      */
     this.pending = new Map();
     /** Called when a request starts or ends (for the status bar). */
@@ -66,7 +66,7 @@ class HexcServer {
         parts = [];
         start = end + 1;
         if (line.trim()) {
-          this.answer(line);
+          this.answer(line, child);
         }
       }
       if (start < chunk.length) {
@@ -78,17 +78,16 @@ class HexcServer {
     child.stderr.on("data", (text) => log(`hexcavator serve: ${text.trimEnd()}`));
     // (Writing to a server that has just exited: its exit answers.)
     child.stdin.on("error", (e) => log(`hexcavator serve's input: ${e.message}`));
+    // (Stopped, it finishes what it was asked first: what it leaves
+    // unanswered fails here too.)
+    // (`unavailable`: it is the program that failed, not a command.)
     const gone = (why) => {
-      if (this.child !== child) {
-        return;
+      why.unavailable = true;
+      if (this.child === child) {
+        this.child = null;
+        log(`hexcavator serve ended: ${why.message}`);
       }
-      this.child = null;
-      log(`hexcavator serve ended: ${why.message}`);
-      for (const { reject } of this.pending.values()) {
-        reject(why);
-      }
-      this.pending.clear();
-      this.onChange();
+      this.fail(child, why);
     };
     child.on("error", (e) =>
       gone(new Error(e.code === "ENOENT" ? `hexcavator was not found ("${this.exe}"); set hexcavator.path` : e.message))
@@ -96,15 +95,49 @@ class HexcServer {
     child.on("exit", (code) => gone(new Error(`hexcavator serve exited (${code})`)));
   }
 
-  answer(line) {
+  /** Fails what `child` was asked and has not answered. */
+  fail(child, why) {
+    for (const [id, p] of [...this.pending]) {
+      if (p.child === child) {
+        this.pending.delete(id);
+        p.reject(why);
+      }
+    }
+    this.onChange();
+  }
+
+  /**
+   * A line of `child`'s output: a request's response. One that isn't (it
+   * can't be read) is logged, and fails the request it names, if its id can
+   * be made out; else every request waiting, as one of them was answered
+   * and will not be again.
+   */
+  answer(line, child) {
     let v;
     try {
       v = JSON.parse(line);
     } catch {
+      // (Said below.)
+    }
+    if (!v || typeof v !== "object" || Array.isArray(v)) {
+      log(`hexcavator serve's output could not be read (${line.length} characters): ${line.slice(0, 200)}`);
+      const why = new Error("hexcavator's answer could not be read (see Show hexcavator's Log)");
+      const named = /^\s*\{\s*"id"\s*:\s*(\d+)\s*[,}]/.exec(line);
+      const waiting = named && this.pending.get(Number(named[1]));
+      if (waiting) {
+        this.pending.delete(Number(named[1]));
+        waiting.reject(why);
+        this.onChange();
+      } else if (!named) {
+        this.fail(child, why);
+      }
       return;
     }
     const waiting = this.pending.get(v.id);
     if (!waiting) {
+      if (v.error !== undefined) {
+        log(`hexcavator serve: ${v.error}`); // (Of no request it could name.)
+      }
       return; // Cancelled.
     }
     this.pending.delete(v.id);
@@ -129,11 +162,16 @@ class HexcServer {
    */
   run(args, cancel, raw) {
     if (!this.child) {
-      this.start();
+      try {
+        this.start();
+      } catch (e) {
+        // (What can't be started at all: a path that is a folder, say.)
+        return Promise.reject(Object.assign(e, { unavailable: true }));
+      }
     }
     const id = this.next++;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject, args, started: Date.now() });
+      this.pending.set(id, { resolve, reject, args, started: Date.now(), child: this.child });
       log(`#${id} hexcavator ${args.map(lib.quote).join(" ")}`);
       this.onChange();
       if (cancel) {
@@ -165,15 +203,10 @@ class HexcServer {
     if (!child) {
       return;
     }
-    const why = new Error("hexcavator was restarted");
-    for (const { reject } of this.pending.values()) {
-      reject(why);
-    }
-    this.pending.clear();
     this.child = null;
     child.kill();
     log("hexcavator serve restarted");
-    this.onChange();
+    this.fail(child, new Error("hexcavator was restarted"));
   }
 }
 
@@ -1650,4 +1683,4 @@ function deactivate() {
   }
 }
 
-module.exports = { activate, deactivate, sizeArgs, runHexc, EXTENSIONS };
+module.exports = { activate, deactivate, HexcServer, runHexc, EXTENSIONS };

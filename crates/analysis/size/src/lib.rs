@@ -37,11 +37,13 @@ pub mod exceptions;
 pub mod exports;
 pub mod findings;
 pub mod fingerprint;
+
 pub mod frames;
 pub mod index;
 pub mod inlining;
 pub mod lcid;
 pub mod linediff;
+pub mod lookup;
 pub mod macho;
 pub mod map;
 pub mod members;
@@ -68,6 +70,7 @@ pub mod table;
 mod testimage;
 pub mod unixmap;
 pub mod wasm;
+mod wasm_fingerprint;
 pub mod xref;
 
 use std::collections::BTreeMap;

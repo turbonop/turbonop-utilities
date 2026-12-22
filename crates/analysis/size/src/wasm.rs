@@ -340,23 +340,23 @@ pub fn listing(data: &[u8], function: &str) -> std::result::Result<String, Strin
     for n in &funcs {
         raw_names.entry(n.index).or_insert(n.name);
     }
-    let piece = pieces
-        .iter()
-        .find(|p| {
-            raw_names.get(&p.index).is_some_and(|n| {
-                crate::elf::names_symbol(&mut demangler, &String::from_utf8_lossy(n), function)
-            }) || format!("func[{}]", p.index - base) == function
-        })
-        .or_else(|| {
-            let mut alone = crate::disasm::ByNameAlone::new(function);
+    let exact = pieces.iter().find(|p| {
+        raw_names.get(&p.index).is_some_and(|n| {
+            crate::elf::names_symbol(&mut demangler, &String::from_utf8_lossy(n), function)
+        }) || format!("func[{}]", p.index - base) == function
+    });
+    let piece = match exact {
+        Some(p) => p,
+        None => {
+            let mut alone = crate::lookup::Lookup::new(function);
             for p in &pieces {
                 if let Some(n) = name_of(p.index) {
                     alone.offer(u64::from(p.index), n, || p);
                 }
             }
-            alone.take()
-        })
-        .ok_or_else(|| format!("no function named '{function}'"))?;
+            alone.take().map_err(|e| e.describe("function"))?
+        }
+    };
     let (at, body) = m
         .body(piece)
         .ok_or_else(|| format!("{function}: body out of bounds"))?;
@@ -533,15 +533,25 @@ mod tests {
     #[test]
     fn listing_finds_functions_by_any_of_their_names() {
         let data = functions(&["_ZN3app4mainEv", "_Z1fi", "_Z1fl"]);
-        for name in ["_ZN3app4mainEv", "app::main()", "app::main", "func[0]"] {
+        for name in [
+            "_ZN3app4mainEv",
+            "app::main()",
+            "app::main",
+            "main",
+            "func[0]",
+        ] {
             let text = listing(&data, name).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(text.starts_with("app::main():\n"), "{name}: {text}");
             assert!(text.ends_with("end\n"), "{name}: {text}");
         }
         let text = listing(&data, "f(long)").unwrap();
         assert!(text.starts_with("f(long):\n"), "{text}");
-        // `f` is either of two.
-        for name in ["f", "app", "main", "app::main(int)", "func[3]", ""] {
+        // Either of two: neither.
+        assert_eq!(
+            listing(&data, "f"),
+            Err("'f' could be any of 2: give more of its name:\n  f(int)\n  f(long)".into())
+        );
+        for name in ["app", "app::main(int)", "func[3]", ""] {
             assert_eq!(
                 listing(&data, name),
                 Err(format!("no function named '{name}'")),

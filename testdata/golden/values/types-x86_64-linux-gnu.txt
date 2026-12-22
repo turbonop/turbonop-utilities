@@ -24,12 +24,6 @@ array "" "const char[6]" @0x0+6 = "\"hello\""
   char "[3]" "const char" @0x3+1 = "108 'l'"
   char "[4]" "const char" @0x4+1 = "111 'o'"
   char "[5]" "const char" @0x5+1 = "0 '\\0'"
-## Derived::__clang_vtable @0x2023f8
-pointer "" "void *" @0x0+8 = "nullptr"
-## Base::__clang_vtable @0x202440
-pointer "" "void *" @0x0+8 = "nullptr"
-## Diamond::__clang_vtable @0x202460
-pointer "" "void *" @0x0+8 = "0xc" -> 0xc
 ## g_sample @0x2034b0
 struct "" "Sample" @0x0+72
   struct "padded" "Padded" @0x0+12

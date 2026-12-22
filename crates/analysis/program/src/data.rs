@@ -3,10 +3,14 @@
 //! base relocations say hold addresses, each named by what it points into.
 //!
 //! (Pointer slots are the image's: PE's base relocations, ELF's dynamic
-//! and packed relocations; Mach-O's, not yet.)
+//! and packed relocations, Mach-O's fixups. What the file holds in one may
+//! not be the address: an ELF relocation's addend is in the relocation,
+//! and a Mach-O chained fixup is packed. A WebAssembly module has none:
+//! its pointers to data are addresses already, and those to functions are
+//! places in its table.)
 
 use turbonop_debuginfo::TypeRef;
-use turbonop_debuginfo::value::{self, Limits, Value};
+use turbonop_debuginfo::value::{self, Limits, Value, ValueKind};
 use turbonop_image::ImageView;
 use turbonop_size::symbols::{Symbol, SymbolKind};
 
@@ -67,10 +71,44 @@ pub struct Pointer {
     pub offset: u64,
     /// Its width in bytes.
     pub size: u64,
-    /// The address it holds.
+    /// The address it holds (0: an import's, which the loader finds).
     pub target: u64,
-    /// What that address is in.
+    /// What that address is in, or the import it is the address of.
     pub name: Option<String>,
+}
+
+/// Gives the pointers in `value` what they hold once loaded: what the
+/// loader writes in each slot of `pointers` (by offset), and the function
+/// a WebAssembly module's function pointer calls (`functions`: the
+/// function at each place of its table, by place), its address less
+/// `base`.
+fn resolve(value: &mut Value, pointers: &[Pointer], functions: &[(u64, u64)], base: u64) {
+    let mut stack = vec![value];
+    while let Some(v) = stack.pop() {
+        let slot = pointers
+            .binary_search_by_key(&v.offset, |p| p.offset)
+            .ok()
+            .map(|i| &pointers[i]);
+        let is_pointer = matches!(
+            v.kind,
+            ValueKind::Pointer | ValueKind::VfPtr | ValueKind::VbPtr
+        );
+        if is_pointer && let Some(p) = slot.filter(|p| p.size == v.size) {
+            if p.target != 0 {
+                v.text = format!("{:#x}", p.target);
+                v.pointer = Some(p.target);
+            } else if let Some(name) = &p.name {
+                v.text = format!("(imported) {name}");
+                v.pointer = None;
+            }
+        } else if v.to_code
+            && let Some(place) = v.pointer
+            && let Ok(i) = functions.binary_search_by_key(&place, |f| f.0)
+        {
+            v.pointer = Some(base.wrapping_add(functions[i].1));
+        }
+        stack.extend(&mut v.children);
+    }
 }
 
 /// A datum, read.
@@ -110,6 +148,32 @@ pub fn is_code(kind: SymbolKind) -> bool {
 }
 
 impl Program<'_> {
+    /// The imports whose addresses the loader writes in the image, by the
+    /// address of the slot each fills: demangled, with their library if
+    /// the format says.
+    pub fn import_names(&self) -> Vec<(u64, String)> {
+        let prefix = self.image.symbol_prefix();
+        let mut demangler = turbonop_demangle::Demangler::new();
+        let mut out: Vec<(u64, String)> = self
+            .image
+            .import_slots()
+            .into_iter()
+            .map(|s| {
+                let name = match s.imported {
+                    turbonop_image::Imported::Name(n) => demangler.source_name(
+                        &String::from_utf8_lossy(n),
+                        turbonop_demangle::msvc::flags::NO_PTR64,
+                        prefix,
+                    ),
+                    _ => s.qualified_name(),
+                };
+                (s.address, name)
+            })
+            .collect();
+        out.sort_by_key(|i| i.0);
+        out
+    }
+
     /// Names for this program's addresses.
     ///
     /// # Errors
@@ -122,8 +186,8 @@ impl Program<'_> {
         ))
     }
 
-    /// The datum named `name` (else the one whose name is it with
-    /// parameters or more), its first `max` bytes read.
+    /// The datum named `name` (see [`turbonop_size::lookup`]), its first
+    /// `max` bytes read.
     ///
     /// # Errors
     ///
@@ -144,13 +208,13 @@ impl Program<'_> {
                         name: name.to_string(),
                     });
                 }
-                let mut alone = turbonop_size::disasm::ByNameAlone::new(name);
+                let mut alone = turbonop_size::lookup::Lookup::new(name);
                 for s in &candidates {
                     alone.offer(s.addr, &s.name, || *s);
                 }
-                alone.take().ok_or_else(|| crate::Error::NoDatum {
+                alone.take().map_err(|e| crate::Error::NoDatum {
                     path: self.path.to_path_buf(),
-                    name: name.to_string(),
+                    why: e.describe("datum"),
                 })?
             }
         };
@@ -192,9 +256,9 @@ impl Program<'_> {
                 )
             })
             .map(|d| TypeRef(d.type_index));
-        let value = ti.map(|ty| value::read(&self.debug, ty, &bytes, Limits::default()));
         // The slots the loader writes addresses into.
         let names = AddressNames::new(base, syms);
+        let imports = self.import_names();
         let mut pointers = Vec::new();
         let slots = self.image.pointer_slots();
         let first = slots.partition_point(|p| p.address < rva);
@@ -215,15 +279,28 @@ impl Program<'_> {
                 .iter()
                 .rev()
                 .fold(0u64, |v, &x| (v << 8) | u64::from(x));
-            let v = slot.target.map_or(held, |t| base.wrapping_add(t));
+            let import = imports.binary_search_by_key(&at, |i| i.0).ok();
+            let (target, name) = match (slot.target, import) {
+                (Some(t), _) => {
+                    let v = base.wrapping_add(t);
+                    (v, names.name(v))
+                }
+                (None, Some(i)) => (0, Some(imports[i].1.clone())),
+                (None, None) => (held, None),
+            };
             pointers.push(Pointer {
                 offset: off,
                 size: w,
-                target: v,
-                name: slot.target.and_then(|_| names.name(v)),
+                target,
+                name,
             });
         }
         pointers.sort_by_key(|p| p.offset);
+        let value = ti.map(|ty| {
+            let mut v = value::read(&self.debug, ty, &bytes, Limits::default());
+            resolve(&mut v, &pointers, &self.image.function_table(), base);
+            v
+        });
         Ok(Datum {
             name: target.name.clone(),
             kind: target.kind,

@@ -28,7 +28,9 @@ options:
   -only <parts>   only these parts (comma-separated: bytes, headers,
                   sections, directories, imports, exports, relocations,
                   exceptions, loadconfig, tls, resources, debug, coffgroups, rich,
-                  functions; for PDBs: info, types, ids, modules,
+                  functions; for ELF, Mach-O, and WebAssembly: bytes, headers,
+                  sections, libraries, imports, exports, initializers,
+                  functions, data; for PDBs: info, types, ids, modules,
                   contributions, sectionmap, symbols, lines, globals, publics,
                   names, debug)
   -json           as JSON

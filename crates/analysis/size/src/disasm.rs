@@ -96,73 +96,6 @@ pub struct Function<'d> {
     pub mips_flags: u32,
 }
 
-/// The fallback when no function is named exactly as asked: the one
-/// function whose name is the given one followed by its parameters
-/// (`f` for `f(int)`), kept by address so that a function listed twice
-/// (as in an ELF file's two symbol tables) is still one.
-pub struct ByNameAlone<'n, T> {
-    name: &'n str,
-    found: Option<(u64, T)>,
-    ambiguous: bool,
-}
-
-impl<'n, T> ByNameAlone<'n, T> {
-    pub fn new(name: &'n str) -> Self {
-        ByNameAlone {
-            name,
-            found: None,
-            ambiguous: false,
-        }
-    }
-
-    /// Offers the function at `address` named `shown`.
-    pub fn offer(&mut self, address: u64, shown: &str, item: impl FnOnce() -> T) {
-        let matches =
-            !self.name.is_empty() && shown.strip_prefix(self.name).is_some_and(is_parameters);
-        if !matches {
-            return;
-        }
-        match &self.found {
-            None => self.found = Some((address, item())),
-            Some((a, _)) if *a != address => self.ambiguous = true,
-            Some(_) => {}
-        }
-    }
-
-    /// The one function offered, unless there were several.
-    pub fn take(self) -> Option<T> {
-        if self.ambiguous {
-            None
-        } else {
-            self.found.map(|f| f.1)
-        }
-    }
-}
-
-/// Whether `rest` (what follows a function's name) is just its parameters:
-/// a parenthesized list, then at most qualifiers (` const`, ` &&`), not
-/// more of a name (as `f(int)::{lambda()#1}::operator()` has).
-fn is_parameters(rest: &str) -> bool {
-    if !rest.starts_with('(') {
-        return false;
-    }
-    let mut depth = 0usize;
-    for (i, c) in rest.char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    let after = &rest[i + 1..];
-                    return !after.contains("::") && !after.contains('(');
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
 /// Names for the formatters: a local label for a target within the
 /// function (`>0` ahead, `<0` behind, as bloaty writes them), else the
 /// symbol at the address.
@@ -784,39 +717,6 @@ pub fn references_in_image(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn alone(name: &str, offers: &[(u64, &str)]) -> Option<u64> {
-        let mut a = ByNameAlone::new(name);
-        for &(addr, shown) in offers {
-            a.offer(addr, shown, || addr);
-        }
-        a.take()
-    }
-
-    #[test]
-    fn functions_by_name_alone() {
-        let lambda = (2, "f(int)::$_0::operator()(int) const");
-        assert_eq!(alone("f", &[(1, "f(int)"), lambda]), Some(1));
-        assert_eq!(alone("f", &[(1, "f(int) const"), (5, "g(int)")]), Some(1));
-        assert_eq!(alone("f", &[(1, "f(void (*)(int), char)&&")]), Some(1));
-        // The same function twice (two symbol tables) is one.
-        assert_eq!(alone("f", &[(1, "f(int)"), (1, "f(int)")]), Some(1));
-        // Overloads: either.
-        assert_eq!(alone("f", &[(1, "f(int)"), (3, "f(long)")]), None);
-        // Not a name with parameters.
-        for shown in [
-            "f",
-            "fg(int)",
-            "f::g(int)",
-            "f<int>(int)",
-            "f(int",
-            "f(int)(x)",
-        ] {
-            assert_eq!(alone("f", &[(1, shown)]), None, "{shown}");
-        }
-        assert_eq!(alone("", &[(1, "(int)")]), None);
-        assert_eq!(alone("f", &[]), None);
-    }
 
     fn refs(arch: Arch, code: &[u8], at: u64) -> Vec<(u64, u64)> {
         let mut out = Vec::new();

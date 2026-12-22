@@ -30,7 +30,7 @@ use turbonop_mmap::Mmap;
 mod types;
 use types::Types;
 
-const USAGE: &str = "\
+pub const USAGE: &str = "\
 usage: hexcavator dwarf [options] <file>
 
 A file's DWARF, as llvm-dwarfdump shows it. The file: an ELF or Mach-O
@@ -133,7 +133,7 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let o = match parse(args) {
         Ok(o) => o,
         Err(e) => {
-            ereport!("hexcavator dwarf: {e}\n\n{USAGE}");
+            crate::commands::misused("dwarf", &e);
             return ExitCode::from(2);
         }
     };

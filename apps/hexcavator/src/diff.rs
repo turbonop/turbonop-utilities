@@ -133,6 +133,6 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
 }
 
 fn usage(message: &str) -> ExitCode {
-    ereport!("hexcavator diff: {message}\n\n{USAGE}");
+    crate::commands::misused("diff", message);
     ExitCode::from(2)
 }

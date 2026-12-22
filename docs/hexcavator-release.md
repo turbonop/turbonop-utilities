@@ -32,9 +32,9 @@ release, and nothing is published to crates.io until we decide to.
   "24 wasted".
 - [ ] `recommend` at scale: over 40 s on clang.exe.
 - [x] The MCP server notices a rebuilt binary, and never blocks a linker.
-- [ ] Help: `<command> --help`, `help <command>`, a suggestion for a
+- [x] Help: `<command> --help`, `help <command>`, a suggestion for a
   mistyped command.
-- [ ] The extension: Query Symbols reachable, dead settings removed, a
+- [x] The extension: Query Symbols reachable, dead settings removed, a
   missing program reported, styles the page's CSP allows, a
   machine-scoped `hexcavator.path`, copied command lines safe to paste.
 - [ ] A findings diff's totals follow `-com`, as its items do.

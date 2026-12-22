@@ -50,7 +50,7 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     match parse(args) {
         Ok(o) => symbolize(&o, slice),
         Err(e) => {
-            ereport!("hexcavator symbolize: {e}\n\n{USAGE}");
+            crate::commands::misused("symbolize", &e);
             ExitCode::from(2)
         }
     }

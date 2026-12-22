@@ -115,6 +115,20 @@ for (const w of pkg.contributes.viewsWelcome) {
 }
 assert.ok(context.subscriptions.length > declared.length, "disposables kept");
 
+// Every condition on a tree item (`viewItem`) is met by one the sidebar
+// makes, and every kind of node it makes is one it draws.
+const tree = require("fs").readFileSync(path.join(root, "sidebar.js"), "utf8");
+const items = [...tree.matchAll(/"(hexcavator\.(?:binary|diff|tool|tool\.command|result|symbol\.pe|[\w.]*row[\w.]*|size))"/g)].map((m) => m[1]);
+for (const { command, when } of pkg.contributes.menus["view/item/context"]) {
+  const re = /viewItem =~ \/((?:\\.|[^/])+)\//.exec(when);
+  const is = /viewItem == ([\w.]+)/.exec(when);
+  assert.ok(re || is, when);
+  assert.ok(items.some((i) => (re ? new RegExp(re[1]).test(i) : i === is[1])), `${command}: no tree item is ${when}`);
+}
+const made = new Set([...tree.matchAll(/type: "(\w+)"/g)].map((m) => m[1]));
+const drawn = new Set([...tree.slice(tree.indexOf("getTreeItem(node)"), tree.indexOf("getParent()")).matchAll(/case "(\w+)"/g)].map((m) => m[1]));
+assert.deepStrictEqual([...made].sort(), [...drawn].sort(), "the nodes made are those drawn");
+
 // Every setting declared is read somewhere, and every one read is declared.
 const fs = require("fs");
 const code = ["extension.js", "sidebar.js", "lib/hexcavator.js"].map((f) => fs.readFileSync(path.join(root, f), "utf8")).join("\n");

@@ -56,24 +56,6 @@ function quote(arg) {
 }
 
 /**
- * What a link did, from `hexcavator recommend -json`'s report `r`, in its
- * toolchain's terms: its recorded options (a PDB's), or else what the
- * image shows (`judged`): "/OPT:REF on, /OPT:ICF off", "--gc-sections on,
- * --icf off (as the image shows it)". Empty if neither is there.
- */
-function linkSummary(r) {
-  const l = (r && (r.link || r.judged)) || null;
-  if (!l) {
-    return "";
-  }
-  const terms = { msvc: ["/OPT:REF", "/OPT:ICF"], apple: ["-dead_strip", "ICF"], wasm: ["--gc-sections", "wasm-opt"] };
-  const [ref, icf] = terms[r.toolchain] || ["--gc-sections", "--icf"];
-  const s = `${ref} ${l.optRef ? "on" : "off"}, ${icf} ${l.optIcf ? "on" : "off"}`;
-  return r.link ? s : `${s} (as the image shows it)`;
-}
-
-
-/**
  * hexcavator's `args`, a size report's as if the file were stripped if
  * `stripped` (a page's Stripped box): its debug information and symbol
  * tables still name what is left, but their own bytes don't count.
@@ -221,7 +203,7 @@ function toolsFor(entry, caps, baseCaps) {
  * what it is (Headers, File Format, Build Information, Debug Information)
  * and the pages of
  * its contents (Symbols, Types), then Compare; and the rest, under
- * Miscellaneous Queries (Recommendations among them, as `recommend`).
+ * Miscellaneous Queries.
  * `caps` is what hexcavator says the file supports (`hexcavator info -json`): its
  * tools, and where its debug information is.
  */
@@ -344,73 +326,6 @@ function whyRows(why) {
     rows.push({ label: step.name, description: step.edge, icon: step.edge.startsWith("call") ? "debug-step-into" : "arrow-right", name: step.name });
   }
   return rows;
-}
-
-/** A diff of functions (`hexcavator xref -json -- base`) in a line. */
-function functionsSummary(d) {
-  const parts = [];
-  const add = (n, what) => n && parts.push(`${n} ${what}`);
-  add(d.changedCount, "changed");
-  add(d.renamedCount, "renamed");
-  add(d.addedCount, "added");
-  add(d.removedCount, "removed");
-  return parts.length ? parts.join(" · ") : `${d.unchanged} the same`;
-}
-
-/**
- * A diff of functions as groups (changed, renamed, added, removed), each
- * with its items as tree rows: a label, a description of the size or its
- * change, an icon and its color, and the name (in the new build, or the
- * base for those removed).
- */
-function functionGroups(d) {
-  const delta = (n) => (n > 0 ? "+" : "") + formatSize(n);
-  const growth = (n) => (n > 0 ? "charts.red" : n < 0 ? "charts.green" : undefined);
-  const sum = (list, f) => list.reduce((s, x) => s + f(x), 0);
-  const group = (label, icon, color, list, count, item, total) => ({
-    label,
-    icon,
-    color,
-    description: `${count}${total !== undefined && count ? `, ${delta(total)}` : ""}`,
-    items: list.map(item),
-    more: Math.max(0, count - list.length),
-  });
-  const changed = (d.changed || []).slice().sort((a, b) => Math.abs(b.newSize - b.oldSize) - Math.abs(a.newSize - a.oldSize));
-  return [
-    group("Changed", "diff-modified", "charts.yellow", changed, d.changedCount || 0, (c) => {
-      const n = c.newSize - c.oldSize;
-      return {
-        name: c.new,
-        label: c.new,
-        description: `${formatSize(c.oldSize)} → ${formatSize(c.newSize)} (${delta(n)})`,
-        icon: n > 0 ? "arrow-up" : n < 0 ? "arrow-down" : "dash",
-        color: growth(n),
-        tooltip: `${c.new}\n${formatBytes(c.oldSize)} → ${formatBytes(c.newSize)} bytes`,
-      };
-    }, sum(d.changed || [], (c) => c.newSize - c.oldSize)),
-    group("Renamed", "diff-renamed", "charts.blue", d.renamed || [], d.renamedCount || 0, (r) => ({
-      name: r.new,
-      label: r.new,
-      description: `was ${r.old}` + (r.newSize !== r.oldSize ? ` (${delta(r.newSize - r.oldSize)})` : ""),
-      icon: "arrow-swap",
-      tooltip: `${r.old}\n→ ${r.new}\nthe same code (by fingerprint) under another name`,
-    })),
-    group("Added", "diff-added", "charts.red", d.added || [], d.addedCount || 0, (a) => ({
-      name: a.name,
-      label: a.name,
-      description: delta(a.size),
-      icon: "add",
-      color: "charts.red",
-    }), sum(d.added || [], (a) => a.size)),
-    group("Removed", "diff-removed", "charts.green", d.removed || [], d.removedCount || 0, (r) => ({
-      name: r.name,
-      label: r.name,
-      description: delta(-r.size),
-      icon: "remove",
-      color: "charts.green",
-      removed: true,
-    }), -sum(d.removed || [], (r) => r.size)),
-  ];
 }
 
 /**
@@ -627,7 +542,6 @@ module.exports = {
   quote,
   commandLine,
   withStripped,
-  linkSummary,
   nameIs,
   toolsFor,
   sidebarFor,
@@ -638,8 +552,6 @@ module.exports = {
   samePath,
   isTable,
   jsonArgs,
-  functionsSummary,
-  functionGroups,
   functionsByLine,
   formatSize,
   formatBytes,

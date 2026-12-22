@@ -202,18 +202,8 @@ class Sidebar {
     const c = this.state(entry);
     if (!c[what]) {
       c[what] = this.deps.runHexc(args).then((out) => (parse ? parse(out) : out));
-      // What it gave, for tree items to show; and a failure is kept too,
-      // and shown, until a refresh.
-      c[what].then((v) => {
-        if (this.cache.get(keyOf(entry)) === c) {
-          c.values = c.values || {};
-          c.values[what] = v;
-          if (what === "recs" || what === "fdiff") {
-            // (The node's description shows it.)
-            this.changed.fire();
-          }
-        }
-      }, () => {});
+      // (A failure is kept too, and shown, until a refresh.)
+      c[what].catch(() => {});
     }
     return c[what];
   }
@@ -226,17 +216,6 @@ class Sidebar {
   caps(entry, which = "file") {
     const file = which === "base" ? entry.base : entry.file;
     return this.once(entry, which + "Caps", ["info", "-json", file], (out) => parseCaps(out, file)).catch(() => h.capsFallback());
-  }
-
-  /** The functions of a diff's builds compared (`hexcavator xref -- base`). */
-  functionsDiff(entry) {
-    return this.once(entry, "fdiff", ["xref", "-json", "-n", "500", entry.file, "--", entry.base], h.parsed);
-  }
-
-  /** What `once` gave for `what`, if it has finished. */
-  value(entry, what) {
-    const c = this.cache.get(keyOf(entry));
-    return c && c.values ? c.values[what] : undefined;
   }
 
   symbols(entry, functionsOnly) {
@@ -307,49 +286,9 @@ class Sidebar {
           return kids;
         });
       case "group":
-        // (Recommendations: a tree of their own.)
-        return node.group.tools.map((tool) => (tool.id === "recommend" ? { type: "recs", entry } : { type: "tool", entry, tool }));
-      case "recs":
-        return this.once(entry, "recs", ["recommend", "-json", entry.file], h.parsed).then(
-          (r) => {
-            const kids = (r.recommendations || []).map((rec) => ({ type: "rec", entry, rec }));
-            const linked = h.linkSummary(r);
-            if (linked) {
-              kids.push({ type: "info", label: "Linked with", description: linked, icon: "link" });
-            }
-            if (r.debug === false) {
-              // (Without debug information, only what its structure shows.)
-              kids.push({ type: "info", label: "No debug information", description: "only what its structure shows", icon: "info" });
-            }
-            if (!(r.recommendations || []).length) {
-              kids.unshift({ type: "info", label: "Nothing to recommend", description: "", icon: "check" });
-            }
-            return kids;
-          },
-          (e) => [failure(e)]
-        );
-      case "rec":
-        return (node.rec.examples || []).map((ex) => ({ type: "symbol", entry, name: ex.name, description: h.formatSize(ex.size), icon: "symbol-misc" }));
+        return node.group.tools.map((tool) => ({ type: "tool", entry, tool }));
       case "result":
         return this.resultChildren(entry, node.result);
-      case "fdiff":
-        return this.functionsDiff(entry).then(
-          (d) =>
-            h.functionGroups(d).map((g) => ({ type: "fgroup", entry, group: g })),
-          (e) => [failure(e)]
-        );
-      case "fgroup":
-        return node.group.items.map((it) => ({
-          type: "symbol",
-          // What is in the new build is the new image's; what was removed, the base's.
-          entry: { file: it.removed ? entry.base : entry.file, base: null },
-          name: it.name,
-          label: it.label,
-          description: it.description,
-          icon: it.icon,
-          color: it.color,
-          tooltip: it.tooltip,
-        })).concat(node.group.more ? [{ type: "info", label: `${node.group.more} more`, description: "", icon: "ellipsis" }] : []);
       case "refGroup":
         return node.list.map((r) => ({ type: "ref", entry, name: r.name, edge: r.edge }));
       case "ref":
@@ -403,26 +342,6 @@ class Sidebar {
         item.resourceUri = undefined;
         return item;
       }
-      case "recs": {
-        const item = new vscode.TreeItem("Recommendations", C.Collapsed);
-        item.id = "recs:" + keyOf(node.entry);
-        item.iconPath = icon("lightbulb", "charts.yellow");
-        item.tooltip = "Build changes that would make it smaller, each measured (hexcavator recommend)";
-        const r = this.value(node.entry, "recs");
-        if (r) {
-          item.description = r.saving ? `save ${h.formatSize(r.saving)}` : "none";
-        }
-        return item;
-      }
-      case "rec": {
-        const advice = node.rec.advice || "";
-        const short = advice.split(":")[0];
-        const item = new vscode.TreeItem(short, (node.rec.examples || []).length ? C.Collapsed : C.None);
-        item.description = `save ${h.formatSize(node.rec.saving)}`;
-        item.tooltip = new vscode.MarkdownString().appendText(advice).appendMarkdown(`\n\n**Saves ${h.formatSize(node.rec.saving)}** (${h.formatBytes(node.rec.saving)} bytes)`);
-        item.iconPath = icon("lightbulb");
-        return item;
-      }
       case "result": {
         const r = node.result;
         const item = new vscode.TreeItem(r.name, C.Expanded);
@@ -453,25 +372,6 @@ class Sidebar {
         item.iconPath = icon(node.icon || "symbol-misc", node.color);
         item.contextValue = "hexcavator.symbol.pe";
         item.tooltip = node.tooltip || node.name;
-        return item;
-      }
-      case "fdiff": {
-        const item = new vscode.TreeItem("Functions", C.Collapsed);
-        item.id = "fdiff:" + keyOf(node.entry);
-        item.iconPath = icon("symbol-method");
-        item.tooltip = "The functions of the two builds compared: by name the same or changed, then by fingerprint renamed (the same code under another name), and the rest added or removed (hexcavator xref -- base)";
-        const d = this.value(node.entry, "fdiff");
-        if (d) {
-          item.description = h.functionsSummary(d);
-        }
-        return item;
-      }
-      case "fgroup": {
-        const g = node.group;
-        const item = new vscode.TreeItem(g.label, g.items.length ? C.Collapsed : C.None);
-        item.id = `fgroup:${keyOf(node.entry)}\u0000${g.label}`;
-        item.description = g.description;
-        item.iconPath = icon(g.icon, g.color);
         return item;
       }
       case "group": {

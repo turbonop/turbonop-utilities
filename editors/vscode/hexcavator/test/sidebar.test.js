@@ -27,19 +27,6 @@ test("which hexcavator runs", () => {
   assert.strictEqual(h.hexcPath("C:/tools/hexcavator.exe", (p) => p === bundled), "C:/tools/hexcavator.exe");
 });
 
-test("what a link did, in its toolchain's terms", () => {
-  assert.strictEqual(h.linkSummary({ toolchain: "msvc", link: { optRef: true, optIcf: false }, judged: { optRef: true, optIcf: false } }), "/OPT:REF on, /OPT:ICF off");
-  assert.strictEqual(
-    h.linkSummary({ toolchain: "gnu", link: null, judged: { optRef: true, optIcf: true } }),
-    "--gc-sections on, --icf on (as the image shows it)"
-  );
-  assert.strictEqual(h.linkSummary({ toolchain: "apple", judged: { optRef: false, optIcf: false } }), "-dead_strip off, ICF off (as the image shows it)");
-  // (An older hexcavator's report: neither.)
-  assert.strictEqual(h.linkSummary({ toolchain: "gnu", link: null }), "");
-  // (Without debug information: neither, judged null.)
-  assert.strictEqual(h.linkSummary({ toolchain: "gnu", link: null, judged: null, debug: false }), "");
-});
-
 test("file names", () => {
   assert.strictEqual(h.baseName("C:\\a/b\\c.exe"), "c.exe");
 });
@@ -231,37 +218,6 @@ test("source paths from another machine", () => {
   assert.deepStrictEqual(h.functionsByLine(rows, mine, [], () => false), []);
   // A mapping makes it exact.
   assert.strictEqual(h.functionsByLine(rows, h.samePath("C:\\repo\\tools\\xref\\main.cpp"), maps).length, 1);
-});
-
-test("functions compared, as groups", () => {
-  const d = {
-    unchanged: 5,
-    changed: [
-      { old: "a", new: "a", oldSize: 10, newSize: 40 },
-      { old: "b", new: "b", oldSize: 100, newSize: 20 },
-    ],
-    changedCount: 3,
-    renamed: [{ old: "f_old", new: "f", oldSize: 8, newSize: 8 }],
-    renamedCount: 1,
-    added: [{ name: "n", size: 16 }],
-    addedCount: 1,
-    removed: [{ name: "r", size: 4 }],
-    removedCount: 1,
-  };
-  assert.strictEqual(h.functionsSummary(d), "3 changed · 1 renamed · 1 added · 1 removed");
-  assert.strictEqual(h.functionsSummary({ unchanged: 7, changedCount: 0, renamedCount: 0, addedCount: 0, removedCount: 0 }), "7 the same");
-  const [changed, renamed, added, removed] = h.functionGroups(d);
-  // Largest change first; one more than listed.
-  assert.deepStrictEqual(changed.items.map((i) => i.name), ["b", "a"]);
-  assert.strictEqual(changed.more, 1);
-  assert.strictEqual(changed.items[0].description, "100 B → 20 B (-80 B)");
-  assert.strictEqual(changed.items[0].color, "charts.green");
-  assert.strictEqual(changed.description, "3, -50 B");
-  assert.strictEqual(renamed.items[0].description, "was f_old");
-  assert.strictEqual(added.items[0].description, "+16 B");
-  assert.strictEqual(removed.items[0].description, "-4 B");
-  assert.strictEqual(removed.items[0].removed, true);
-  assert.strictEqual(removed.description, "1, -4 B");
 });
 
 // ------------------------------------------------------- the tree itself

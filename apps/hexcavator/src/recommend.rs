@@ -402,16 +402,10 @@ pub(crate) fn recommendations(
     // (and most across cores themselves). Their advice is gathered in
     // the same order as ever.
     let fingerprints = || {
-        let classes = turbonop_size::fingerprint::build(
-            image,
-            model,
-            x,
-            turbonop_size::fingerprint::Mode::Foldable,
-        )
-        .classes;
+        let folds = turbonop_size::fingerprint::foldable(image, model, x);
         // Templates' instantiations alike but for constants, sizes, callees.
-        let near = turbonop_size::fingerprint::near_identical(image, model, x, &classes);
-        (classes, near)
+        let near = turbonop_size::fingerprint::near_identical(image, model, x, &folds);
+        (folds.classes, near)
     };
     // Functions inlined where calls would cost less.
     let inlined = || -> Option<Recommendation> {

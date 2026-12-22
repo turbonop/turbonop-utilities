@@ -59,6 +59,15 @@ pub struct Fingerprints {
     pub identities: Vec<String>,
 }
 
+/// What the linker could fold ([`Mode::Foldable`]): each node's class,
+/// and the shapes found on the way.
+pub struct Foldable {
+    pub classes: Vec<u64>,
+    /// The shape ([`turbonop_fingerprint::shape`]) of each function that
+    /// could be folded and isn't alone in its size, by node.
+    shapes: Vec<Option<u64>>,
+}
+
 /// Each slot that holds an import's address, and the import, by slot
 /// address, of any format (see [`ImageView::import_slots`]): `dll!function`
 /// (or `dll!#ordinal`) for PE's, `dylib!symbol` for Mach-O's binds, and
@@ -100,6 +109,77 @@ fn elf_unfoldable(name: &str) -> bool {
 /// The fingerprints of `x`'s nodes (of `image`, of any format), as `mode`
 /// says.
 pub fn build(image: &AnyImage<'_>, model: &Model, x: &Xref, mode: Mode) -> Fingerprints {
+    let slots = imports(image);
+    let (items, _) = items(image, model, x, mode, &slots);
+    let classes = refine(&items, ROUNDS);
+    let identities = x
+        .ids()
+        .map(|n| match slots.get(&x.graph.nodes()[n as usize].start) {
+            Some(import) => import.clone(),
+            None => x.names[n as usize].clone(),
+        })
+        .collect();
+    Fingerprints {
+        items,
+        classes,
+        identities,
+    }
+}
+
+/// What the linker could fold in `image`: [`build`]'s classes, of
+/// [`Mode::Foldable`].
+pub fn foldable(image: &AnyImage<'_>, model: &Model, x: &Xref) -> Foldable {
+    let (items, shapes) = items(image, model, x, Mode::Foldable, &imports(image));
+    Foldable {
+        classes: refine(&items, ROUNDS),
+        shapes,
+    }
+}
+
+/// The functions `candidates` (nodes, with their code) that may do what
+/// another does: those with another's size and shape, which are a small
+/// part of their fingerprints' cost. And the shapes this took, by node (of
+/// `nodes`).
+fn alike(x: &Xref, candidates: &[(u32, &[u8])], nodes: usize) -> (Vec<bool>, Vec<Option<u64>>) {
+    let mut of_size: rustc_hash::FxHashMap<usize, u32> = rustc_hash::FxHashMap::default();
+    for (_, code) in candidates {
+        *of_size.entry(code.len()).or_default() += 1;
+    }
+    let of_size = &of_size;
+    let found: Vec<Option<Option<u64>>> =
+        turbonop_par::map_balanced(candidates, BATCH, |(_, code)| {
+            (of_size.get(&code.len()).copied() > Some(1))
+                .then(|| turbonop_fingerprint::shape(x.arch, x.mode, code))
+        });
+    // (Code without a shape: alike by its size alone.)
+    let mut of_shape: rustc_hash::FxHashMap<(usize, Option<u64>), u32> =
+        rustc_hash::FxHashMap::default();
+    for ((_, code), shape) in candidates.iter().zip(&found) {
+        if let Some(shape) = shape {
+            *of_shape.entry((code.len(), *shape)).or_default() += 1;
+        }
+    }
+    let mut may = vec![false; nodes];
+    let mut shapes = vec![None; nodes];
+    for ((n, code), shape) in candidates.iter().zip(found) {
+        if let Some(shape) = shape {
+            may[*n as usize] = of_shape.get(&(code.len(), shape)).copied() > Some(1);
+            shapes[*n as usize] = shape;
+        }
+    }
+    (may, shapes)
+}
+
+/// Each node's local hash and references, as `mode` says (`slots`: the
+/// image's [`imports`]); and, of [`Mode::Foldable`], the functions' shapes
+/// (see [`Foldable`]).
+fn items(
+    image: &AnyImage<'_>,
+    model: &Model,
+    x: &Xref,
+    mode: Mode,
+    slots: &rustc_hash::FxHashMap<u64, String>,
+) -> (Vec<Item>, Vec<Option<u64>>) {
     let graph = &x.graph;
     let resolve = Nodes(graph);
     // The pointers the loader fills: (slot, width, target), by slot.
@@ -132,7 +212,6 @@ pub fn build(image: &AnyImage<'_>, model: &Model, x: &Xref, mode: Mode) -> Finge
         let j = pointers.partition_point(|p| p.0 < end);
         &pointers[i..j]
     };
-    let slots = imports(image);
     // (ELF, as lld folds: see [`Mode::Foldable`].)
     let elf = image.elf().is_some() && mode == Mode::Foldable;
     let lsda = if elf {
@@ -146,28 +225,53 @@ pub fn build(image: &AnyImage<'_>, model: &Model, x: &Xref, mode: Mode) -> Finge
             .iter()
             .position(|s| at >= s.addr && at < s.addr + s.size.vm.max(s.size.file))
     };
-    let identities: Vec<String> = x
-        .ids()
-        .map(|n| match slots.get(&graph.nodes()[n as usize].start) {
-            Some(import) => import.clone(),
-            None => x.names[n as usize].clone(),
-        })
-        .collect();
+    // What is known by its name: an import address table slot (the
+    // function it imports), and what the linker made for imports.
+    let import = |n: u32| -> Option<&str> {
+        if let Some(import) = slots.get(&graph.nodes()[n as usize].start) {
+            return Some(import);
+        }
+        matches!(
+            x.kinds[n as usize],
+            Some(SymbolKind::ImportThunk | SymbolKind::ImportByName | SymbolKind::ImportString)
+        )
+        .then(|| x.names[n as usize].as_str())
+    };
+    // Whether the linker can fold a node (of `section`): see
+    // [`Mode::Foldable`].
+    let folds = |n: u32, section: Option<usize>| {
+        let node = graph.nodes()[n as usize];
+        matches!(x.contribution[n as usize], Some((_, true)))
+            && !(elf
+                && (node.code && lsda.contains(&node.start)
+                    || section.is_none_or(|i| elf_unfoldable(&model.sections[i].name))))
+    };
+    // A function no other is like is in a class of its own, whatever it
+    // does: only the others' code is worth reading closely. (Not 32-bit
+    // ARM's, whose shape is read as one instruction set and fingerprint as
+    // another, where it starts at an odd address.)
+    let screened = mode == Mode::Foldable && x.arch != Arch::Arm;
+    let (may_match, shapes) = if screened {
+        let candidates: Vec<(u32, &[u8])> = x
+            .ids()
+            .filter_map(|n| {
+                let node = graph.nodes()[n as usize];
+                (node.code && import(n).is_none() && folds(n, section_of(node.start)))
+                    .then(|| (n, bytes(node.start, node.end)))
+            })
+            .collect();
+        alike(x, &candidates, graph.nodes().len())
+    } else {
+        (Vec::new(), Vec::new())
+    };
     // (Each node's fingerprint is its own: on every core, a few at a time.
     // Nodes are by address, and code, whose cost is nearly all of it, is
     // together: an equal share each would be one thread's work.)
     let ids: Vec<u32> = x.ids().collect();
     let items: Vec<Item> = turbonop_par::map_balanced(&ids, BATCH, |&n| {
         let node = graph.nodes()[n as usize];
-        // An import address table slot is the function it imports.
-        if let Some(import) = slots.get(&node.start) {
+        if let Some(import) = import(n) {
             return named(import);
-        }
-        if matches!(
-            x.kinds[n as usize],
-            Some(SymbolKind::ImportThunk | SymbolKind::ImportByName | SymbolKind::ImportString)
-        ) {
-            return named(&x.names[n as usize]);
         }
         // Writable data is a variable: two are never the same, however
         // alike their starting values (code that uses one isn't code
@@ -187,13 +291,11 @@ pub fn build(image: &AnyImage<'_>, model: &Model, x: &Xref, mode: Mode) -> Finge
                 Mode::Foldable => named(&format!("{}\0{:#x}", x.names[n as usize], node.start)),
             };
         }
-        // What the linker can't fold is only itself.
+        // What the linker can't fold, or is like nothing else, is only
+        // itself.
         let section = section_of(node.start);
         if mode == Mode::Foldable
-            && (!matches!(x.contribution[n as usize], Some((_, true)))
-                || elf
-                    && (node.code && lsda.contains(&node.start)
-                        || section.is_none_or(|i| elf_unfoldable(&model.sections[i].name))))
+            && (!folds(n, section) || screened && node.code && !may_match[n as usize])
         {
             return named(&format!("{}\0{:#x}", x.names[n as usize], node.start));
         }
@@ -239,12 +341,7 @@ pub fn build(image: &AnyImage<'_>, model: &Model, x: &Xref, mode: Mode) -> Finge
             apart(item)
         }
     });
-    let classes = refine(&items, ROUNDS);
-    Fingerprints {
-        items,
-        classes,
-        identities,
-    }
+    (items, shapes)
 }
 
 /// A family of near-identical functions: instantiations of one template
@@ -272,22 +369,20 @@ pub struct NearFamily {
 pub const NEAR_MIN_SIZE: u64 = 32;
 
 /// The families of near-identical functions of an image's graph `x`
-/// (`classes`: [`Mode::Foldable`]'s), largest saving first; shapes are
-/// computed in parallel.
+/// (`folds`: what of it could be folded), largest saving first.
 pub fn near_identical(
     image: &AnyImage<'_>,
     model: &Model,
     x: &Xref,
-    classes: &[u64],
+    folds: &Foldable,
 ) -> Vec<NearFamily> {
-    let candidates: Vec<(u32, String)> = x
+    let functions: Vec<u32> = x
         .ids()
         .filter(|&n| {
             x.graph.nodes()[n as usize].code
                 && x.kinds[n as usize].is_some()
                 && x.size(n) >= NEAR_MIN_SIZE
         })
-        .filter_map(|n| Some((n, crate::findings::template_family(&x.names[n as usize])?)))
         .collect();
     let bytes = |start: u64, end: u64| -> &[u8] {
         let Some(sec) = model
@@ -302,41 +397,30 @@ pub fn near_identical(
             .bytes_at(start, (end - start).min(available))
             .unwrap_or(&[])
     };
-    let threads = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZero::get)
-        .min(candidates.len().max(1));
-    let chunk = candidates.len().div_ceil(threads).max(1);
-    let shapes: Vec<Option<u64>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = candidates
-            .chunks(chunk)
-            .map(|part| {
-                let bytes = &bytes;
-                scope.spawn(move || {
-                    part.iter()
-                        .map(|&(n, _)| {
-                            let node = x.graph.nodes()[n as usize];
-                            let code = bytes(node.start, node.end);
-                            // (Code not all in the file: no shape.)
-                            if code.len() as u64 != node.end - node.start {
-                                return None;
-                            }
-                            turbonop_fingerprint::shape(x.arch, x.mode, code)
-                        })
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().unwrap_or_default())
-            .collect()
-    });
+    // Each template's instantiation: its template's name, and its shape.
+    let candidates: Vec<Option<(String, u64)>> =
+        turbonop_par::map_balanced(&functions, BATCH, |&n| {
+            let family = crate::findings::template_family(&x.names[n as usize])?;
+            let node = x.graph.nodes()[n as usize];
+            let code = bytes(node.start, node.end);
+            // (Code not all in the file: no shape.)
+            if code.len() as u64 != node.end - node.start {
+                return None;
+            }
+            let known = folds.shapes.get(n as usize).copied().flatten();
+            let shape = known.or_else(|| turbonop_fingerprint::shape(x.arch, x.mode, code))?;
+            Some((family, shape))
+        });
     let mut groups: rustc_hash::FxHashMap<(&str, u64), Vec<u32>> = rustc_hash::FxHashMap::default();
-    for ((n, family), shape) in candidates.iter().zip(shapes) {
-        if let Some(shape) = shape {
-            groups.entry((family.as_str(), shape)).or_default().push(*n);
+    for (&n, candidate) in functions.iter().zip(&candidates) {
+        if let Some((family, shape)) = candidate {
+            groups
+                .entry((family.as_str(), *shape))
+                .or_default()
+                .push(n);
         }
     }
+    let classes = &folds.classes;
     let mut out: Vec<NearFamily> = groups
         .into_iter()
         .filter_map(|((family, _), mut members)| {

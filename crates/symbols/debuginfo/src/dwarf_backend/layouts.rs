@@ -10,23 +10,33 @@
 //! its vtable pointer (clang's and GCC's artificial `_vptr` member), and
 //! its virtual bases, whose offsets are computed at run time and are
 //! placed here after the rest of the object, aligned, in order.
+//!
+//! Variants (`DW_TAG_variant_part`: rustc's enums): each variant's members,
+//! and the discriminants it is live for. rustc gives each variant one
+//! member, of a structure of its own inside the enum, as large as the enum:
+//! that structure's members are the variant's, and it is no type of its
+//! own among [`DwarfInfo::layouts`].
 
 use turbonop_hash::Map as HashMap;
 use turbonop_hash::Set as HashSet;
 
 use turbonop_core::Endian;
 use turbonop_dwarf::consts::*;
-use turbonop_dwarf::{Die, Unit, Value};
+use turbonop_dwarf::{Abbrevs, Die, Unit, Value};
 
-use super::{DwarfInfo, VOID, Walk};
+use super::{DwarfInfo, VOID, Walk, to_ref};
 use crate::TypeRef;
-use crate::layout::{Layout, Part, PartKind, fill};
+use crate::layout::{
+    DiscriminantRange, Layout, Part, PartKind, Selector, Variant, VariantPart, fill,
+};
 
 /// How deep a name is written, and how long it grows.
 const MAX_NAME_DEPTH: u32 = 20;
 const MAX_NAME_LEN: usize = 4096;
 /// How deep empty-base checks go.
 const MAX_BASE_DEPTH: u32 = 64;
+/// How deep variants' own variants are read.
+const MAX_VARIANT_DEPTH: u32 = 8;
 
 impl DwarfInfo<'_> {
     /// The type's name, as C++.
@@ -288,6 +298,7 @@ impl DwarfInfo<'_> {
                 c.attr(DW_AT_VIRTUALITY).is_none()
                     && self.is_empty_class_in(self.type_of(&u, c), depth + 1, known)
             }
+            DW_TAG_VARIANT_PART => false,
             _ => true,
         })
     }
@@ -309,6 +320,9 @@ impl DwarfInfo<'_> {
         let mut incomplete = false;
         let mut parts = Vec::new();
         let mut vbases = Vec::new();
+        let mut variant_parts = Vec::new();
+        // The structures inside this one, which may be its variants'.
+        let mut nested = HashSet::default();
         let typed = |mut p: Part, ty: TypeRef| {
             p.type_name = self.type_name(ty);
             p.ty = ty;
@@ -334,55 +348,11 @@ impl DwarfInfo<'_> {
                     parts.push(typed(Part::new(offset, size, PartKind::Base), base));
                 }
                 DW_TAG_MEMBER => {
-                    // (Static members aren't in the object.)
-                    if c.flag(DW_AT_DECLARATION) || c.flag(DW_AT_EXTERNAL) {
-                        continue;
-                    }
-                    let name = Self::string(&u, &c, DW_AT_NAME).unwrap_or_default();
-                    let mty = self.type_of(&u, &c);
-                    let offset = Self::member_offset(&u, &c);
-                    if c.flag(DW_AT_ARTIFICIAL) && name.starts_with("_vptr") {
-                        parts.push(Part::new(offset.unwrap_or(0), pointer, PartKind::VfPtr));
-                        continue;
-                    }
-                    if let Some(bits) = Self::uint(&u, &c, DW_AT_BIT_SIZE) {
-                        let unit = Self::uint(&u, &c, DW_AT_BYTE_SIZE)
-                            .or_else(|| self.type_size(mty))
-                            .filter(|&n| n > 0 && n <= 16)
-                            .unwrap_or(4);
-                        let (unit_at, first) = match Self::uint(&u, &c, DW_AT_DATA_BIT_OFFSET) {
-                            Some(dbo) => {
-                                let at = dbo / (unit * 8) * unit;
-                                (at, dbo - at * 8)
-                            }
-                            None => {
-                                let at = offset.unwrap_or(0);
-                                let from_top = Self::uint(&u, &c, DW_AT_BIT_OFFSET).unwrap_or(0);
-                                let first = match u.sections().endian {
-                                    Endian::Little => {
-                                        (unit * 8).saturating_sub(from_top).saturating_sub(bits)
-                                    }
-                                    Endian::Big => from_top,
-                                };
-                                (at, first)
-                            }
-                        };
-                        let mut p = Part::new(unit_at, unit, PartKind::Member);
-                        p.name = name;
-                        p.bits = Some((
-                            u8::try_from(first).unwrap_or(u8::MAX),
-                            u8::try_from(bits).unwrap_or(u8::MAX),
-                        ));
-                        parts.push(typed(p, mty));
-                        continue;
-                    }
-                    let size = self.type_size(mty).filter(|&s| s > 0).unwrap_or_else(|| {
-                        incomplete = true;
-                        0
-                    });
-                    let mut p = Part::new(offset.unwrap_or(0), size, PartKind::Member);
-                    p.name = name;
-                    parts.push(typed(p, mty));
+                    parts.extend(self.member(&u, &c, Zero::Unknown, &mut incomplete));
+                }
+                DW_TAG_VARIANT_PART => variant_parts.push(c),
+                DW_TAG_STRUCTURE_TYPE => {
+                    nested.insert(to_ref(u.source, u.section, c.offset));
                 }
                 _ => {}
             }
@@ -403,12 +373,12 @@ impl DwarfInfo<'_> {
                     .clamp(1, pointer.max(1))
                     .next_power_of_two()
                     .min(pointer.max(1));
-                at = at.next_multiple_of(align);
+                at = at.checked_next_multiple_of(align).unwrap_or(u64::MAX);
                 parts.push(typed(Part::new(at, size, PartKind::VirtualBase), b));
                 at = at.saturating_add(size);
             }
         }
-        parts.sort_by_key(|p| (p.offset, p.bits.map_or(0, |b| b.0)));
+        parts.sort_by_key(by_place);
         let name = self.qualified_name(at);
         let mut l = fill(name.clone(), size, union, parts);
         l.ty = at;
@@ -418,16 +388,227 @@ impl DwarfInfo<'_> {
         } else {
             name
         };
+        if !variant_parts.is_empty() {
+            let variant_parts = variant_parts
+                .iter()
+                .map(|c| self.variant_part(&u, a, c, size, &mut nested, &mut incomplete))
+                .collect();
+            l = l.with_variant_parts(variant_parts);
+        }
         l.incomplete = incomplete;
         Some(l)
     }
 
+    /// The part the member `c` is; none for a static member, which isn't in
+    /// the object. `incomplete` is set if its size isn't known.
+    fn member(&self, u: &Unit<'_>, c: &Die<'_>, zero: Zero, incomplete: &mut bool) -> Option<Part> {
+        if c.flag(DW_AT_DECLARATION) || c.flag(DW_AT_EXTERNAL) {
+            return None;
+        }
+        let name = Self::string(u, c, DW_AT_NAME).unwrap_or_default();
+        let ty = self.type_of(u, c);
+        let offset = Self::member_offset(u, c);
+        if c.flag(DW_AT_ARTIFICIAL) && name.starts_with("_vptr") {
+            let pointer = u64::from(u.address_size);
+            return Some(Part::new(offset.unwrap_or(0), pointer, PartKind::VfPtr));
+        }
+        let mut p = if let Some(bits) = Self::uint(u, c, DW_AT_BIT_SIZE) {
+            let unit = Self::uint(u, c, DW_AT_BYTE_SIZE)
+                .or_else(|| self.type_size(ty))
+                .filter(|&n| n > 0 && n <= 16)
+                .unwrap_or(4);
+            let (unit_at, first) = match Self::uint(u, c, DW_AT_DATA_BIT_OFFSET) {
+                Some(dbo) => {
+                    let at = dbo / (unit * 8) * unit;
+                    (at, dbo - at * 8)
+                }
+                None => {
+                    let at = offset.unwrap_or(0);
+                    let from_top = Self::uint(u, c, DW_AT_BIT_OFFSET).unwrap_or(0);
+                    let first = match u.sections().endian {
+                        Endian::Little => (unit * 8).saturating_sub(from_top).saturating_sub(bits),
+                        Endian::Big => from_top,
+                    };
+                    (at, first)
+                }
+            };
+            let mut p = Part::new(unit_at, unit, PartKind::Member);
+            p.bits = Some((
+                u8::try_from(first).unwrap_or(u8::MAX),
+                u8::try_from(bits).unwrap_or(u8::MAX),
+            ));
+            p
+        } else {
+            let known = |&s: &u64| s > 0 || zero == Zero::Empty;
+            let size = self.type_size(ty).filter(known).unwrap_or_else(|| {
+                *incomplete = true;
+                0
+            });
+            Part::new(offset.unwrap_or(0), size, PartKind::Member)
+        };
+        p.name = name;
+        p.type_name = self.type_name(ty);
+        p.ty = ty;
+        Some(p)
+    }
+
+    /// The variant part `d` of a type of `size` bytes, whose structures not
+    /// yet known to be a variant's own are `nested`.
+    fn variant_part(
+        &self,
+        u: &Unit<'_>,
+        abbrevs: &Abbrevs,
+        d: &Die<'_>,
+        size: u64,
+        nested: &mut HashSet<TypeRef>,
+        incomplete: &mut bool,
+    ) -> VariantPart {
+        // (A reference that leads to no member: the discriminants are
+        // known, but not where they are.)
+        let discriminant = d
+            .attr(DW_AT_DISCR)
+            .and_then(|a| self.reference(u, a))
+            .and_then(|r| self.die(r))
+            .filter(|(_, _, m)| m.tag == DW_TAG_MEMBER)
+            .and_then(|(u, _, m)| self.member(&u, &m, Zero::Unknown, incomplete))
+            .map(|mut p| {
+                p.kind = PartKind::Discriminant;
+                p
+            });
+        let signed = discriminant.as_ref().is_some_and(|p| self.is_signed(p.ty));
+        let bytes = discriminant.as_ref().map_or(0, |p| p.size);
+        let recorded = d.attr(DW_AT_DISCR).is_some();
+        let mut variants: Vec<Variant> = u
+            .children(abbrevs, d)
+            .iter()
+            .filter(|c| c.tag == DW_TAG_VARIANT)
+            .map(|c| {
+                let mut members = Vec::new();
+                self.variant_members(u, abbrevs, c, 0, &mut members, incomplete);
+                let selector = match selector(u, c, signed, bytes) {
+                    Some(s) => s,
+                    None if recorded && !has_discriminants(c) => Selector::Otherwise,
+                    None => Selector::Unrecorded,
+                };
+                // Its one member's structure's members, for it.
+                let own = match members.as_slice() {
+                    [only] if only.offset == 0 && only.size == size => {
+                        let at = self.through(only.ty, None);
+                        nested
+                            .remove(&at)
+                            .then(|| self.structure_members(at, incomplete))
+                            .flatten()
+                            .map(|(name, parts)| {
+                                // (A coroutine's states: numbers, of
+                                // structures named `Unresumed`, `Suspend0`.)
+                                let number = only.name.bytes().all(|b| b.is_ascii_digit());
+                                let name = name.filter(|_| number);
+                                (name.unwrap_or_else(|| only.name.clone()), parts)
+                            })
+                    }
+                    _ => None,
+                };
+                let (name, mut parts) = own.unwrap_or_else(|| {
+                    let name = Self::string(u, c, DW_AT_NAME)
+                        .or_else(|| members.first().map(|m| m.name.clone()));
+                    (name.unwrap_or_default(), members)
+                });
+                parts.sort_by_key(by_place);
+                Variant {
+                    name,
+                    selector,
+                    uninhabited: parts.iter().any(|p| p.type_name == "!"),
+                    parts,
+                }
+            })
+            .collect();
+        // With no discriminant, the one that can be is it.
+        if !recorded && variants.iter().all(|v| v.selector == Selector::Unrecorded) {
+            let mut possible = variants.iter_mut().filter(|v| !v.uninhabited);
+            if let (Some(only), None) = (possible.next(), possible.next()) {
+                only.selector = Selector::Always;
+            }
+        }
+        VariantPart {
+            discriminant,
+            signed,
+            variants,
+        }
+    }
+
+    /// The members of the variant `d`, and those of its own variants (which
+    /// no Rust enum has: they aren't told apart here).
+    fn variant_members(
+        &self,
+        u: &Unit<'_>,
+        abbrevs: &Abbrevs,
+        d: &Die<'_>,
+        depth: u32,
+        out: &mut Vec<Part>,
+        incomplete: &mut bool,
+    ) {
+        if depth > MAX_VARIANT_DEPTH {
+            *incomplete = true;
+            return;
+        }
+        for c in u.children(abbrevs, d) {
+            match c.tag {
+                DW_TAG_MEMBER => out.extend(self.member(u, &c, Zero::Empty, incomplete)),
+                DW_TAG_VARIANT_PART | DW_TAG_VARIANT => {
+                    self.variant_members(u, abbrevs, &c, depth + 1, out, incomplete);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The name and members of the structure `ty`, if it has nothing else.
+    fn structure_members(
+        &self,
+        ty: TypeRef,
+        incomplete: &mut bool,
+    ) -> Option<(Option<String>, Vec<Part>)> {
+        let (u, a, d) = self.die(ty)?;
+        let children = u.children(a, &d);
+        if children
+            .iter()
+            .any(|c| matches!(c.tag, DW_TAG_INHERITANCE | DW_TAG_VARIANT_PART))
+        {
+            return None;
+        }
+        let members = children.iter().filter(|c| c.tag == DW_TAG_MEMBER);
+        let parts = members
+            .filter_map(|c| self.member(&u, c, Zero::Empty, incomplete))
+            .collect();
+        Some((Self::string(&u, &d, DW_AT_NAME), parts))
+    }
+
+    /// Whether `ty` is a signed number.
+    fn is_signed(&self, ty: TypeRef) -> bool {
+        matches!(
+            self.type_shape(ty),
+            crate::TypeShape::Basic {
+                kind: crate::BasicType::Int | crate::BasicType::Long | crate::BasicType::Char,
+                ..
+            }
+        )
+    }
+
     /// Every defined class, structure, and union (one per key), with its
-    /// layout.
+    /// layout; not the structures that are only a variant's members (see
+    /// [`VariantPart`]).
     pub fn layouts(&self) -> Result<Vec<Layout>, turbonop_core::Error> {
         let mut defs = Vec::new();
+        // The types of variants' members, by the type the variants are of.
+        let mut variants = HashSet::default();
         self.walk(|w| {
             let d = w.die;
+            if d.tag == DW_TAG_MEMBER
+                && let [.., of, part, variant] = w.stack
+                && (part.tag, variant.tag) == (DW_TAG_VARIANT_PART, DW_TAG_VARIANT)
+            {
+                variants.insert((of.at, self.type_of(w.unit, d)));
+            }
             if matches!(
                 d.tag,
                 DW_TAG_STRUCTURE_TYPE
@@ -437,13 +618,19 @@ impl DwarfInfo<'_> {
             ) && !d.flag(DW_AT_DECLARATION)
                 && d.attr(DW_AT_BYTE_SIZE).is_some()
             {
-                defs.push(w.at);
+                defs.push((w.stack.last().map(|s| s.at), w.at));
             }
             Walk::Into
         });
         let mut seen = HashSet::default();
         let mut out = Vec::new();
-        for at in defs {
+        for (within, at) in defs {
+            if let Some(of) = within
+                && variants.contains(&(of, at))
+                && self.type_size(of) == self.type_size(at)
+            {
+                continue;
+            }
             if let Some(l) = self.layout(at)
                 && seen.insert(l.key.clone())
             {
@@ -452,4 +639,91 @@ impl DwarfInfo<'_> {
         }
         Ok(out)
     }
+}
+
+/// What a member's type having no size means.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Zero {
+    /// Its size isn't known (C's flexible arrays, say).
+    Unknown,
+    /// It takes no room (Rust's `()`, `PhantomData`, and `!`).
+    Empty,
+}
+
+/// Parts are in order of their offset, then their first bit.
+fn by_place(p: &Part) -> (u64, u8) {
+    (p.offset, p.bits.map_or(0, |b| b.0))
+}
+
+/// Whether the variant `d` says which discriminants it is live for (an empty
+/// list says none: it is live for those no other is).
+fn has_discriminants(d: &Die<'_>) -> bool {
+    d.attr(DW_AT_DISCR_VALUE).is_some()
+        || d.attr(DW_AT_DISCR_LIST)
+            .is_some_and(|a| !matches!(a.value, Value::Block([])))
+}
+
+/// The discriminants the variant `d` is live for, if it says (and they can
+/// be read); the discriminant is `size` bytes (0: not known).
+fn selector(u: &Unit<'_>, d: &Die<'_>, signed: bool, size: u64) -> Option<Selector> {
+    let mask = match size {
+        1..16 => (1 << (size * 8)) - 1,
+        _ => u128::MAX,
+    };
+    if let Some(a) = d.attr(DW_AT_DISCR_VALUE) {
+        let value = match a.value {
+            Value::Uint(v) => u128::from(v),
+            Value::Sint(v) => i128::from(v) as u128,
+            Value::Data(b) | Value::Block(b) => integer(b, u.sections().endian, signed)?,
+            _ => return None,
+        } & mask;
+        return Some(Selector::Values(vec![DiscriminantRange {
+            first: value,
+            last: value,
+        }]));
+    }
+    let Value::Block(b) = d.attr(DW_AT_DISCR_LIST)?.value else {
+        return None;
+    };
+    let mut r = turbonop_dwarf::Reader::new(b, 0, u.sections().endian);
+    let mut ranges = Vec::new();
+    while !r.is_empty() {
+        let kind = r.u8()?;
+        let mut value = || {
+            let v = if signed {
+                i128::from(r.sleb()?) as u128
+            } else {
+                u128::from(r.uleb()?)
+            };
+            Some(v & mask)
+        };
+        let first = value()?;
+        let last = match kind {
+            DW_DSC_LABEL => first,
+            DW_DSC_RANGE => value()?,
+            _ => return None,
+        };
+        ranges.push(DiscriminantRange { first, last });
+    }
+    (!ranges.is_empty()).then_some(Selector::Values(ranges))
+}
+
+/// The integer of up to 16 bytes `b` holds. A signed one is written in as
+/// few bytes as hold it (LLVM writes an `i64`'s -5 as the one byte 0xFB),
+/// and so is extended by its sign.
+fn integer(b: &[u8], endian: Endian, signed: bool) -> Option<u128> {
+    if b.is_empty() || b.len() > 16 {
+        return None;
+    }
+    let join = |v: u128, &x: &u8| (v << 8) | u128::from(x);
+    let value = match endian {
+        Endian::Little => b.iter().rev().fold(0, join),
+        Endian::Big => b.iter().fold(0, join),
+    };
+    let above = u32::try_from((16 - b.len()) * 8).ok()?;
+    Some(if signed {
+        (((value << above) as i128) >> above) as u128
+    } else {
+        value
+    })
 }

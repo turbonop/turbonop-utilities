@@ -10,7 +10,7 @@
 //! don't tell them from `signed char`.) A plain `char` reads as signed, as
 //! MSVC's and x86's ABIs have it.
 
-use crate::layout::PartKind;
+use crate::layout::{Part, PartKind};
 use crate::{BasicType, DebugInfo, PointerKind, TypeRef, TypeShape};
 
 /// What a value is.
@@ -90,7 +90,7 @@ pub struct Value {
     /// A bitfield's first bit and its length.
     pub bits: Option<(u8, u8)>,
     /// What it holds, as text (empty for a structure; a character array's
-    /// string).
+    /// string; a Rust enum's variant).
     pub text: String,
     /// A pointer's address.
     pub pointer: Option<u64>,
@@ -132,6 +132,9 @@ pub fn read(debug: &DebugInfo<'_>, ty: TypeRef, bytes: &[u8], limits: Limits) ->
     };
     r.value(ty, 0, String::new(), 0)
 }
+
+/// The most variant parts read of one type.
+const MAX_VARIANT_PARTS: usize = 8;
 
 struct Values<'d, 'a, 'b> {
     debug: &'d DebugInfo<'a>,
@@ -210,6 +213,15 @@ impl Values<'_, '_, '_> {
     fn uint(&self, offset: u64, size: u64) -> Option<u64> {
         let b = self.slice(offset, size.min(8))?;
         Some(b.iter().rev().fold(0u64, |v, &x| (v << 8) | u64::from(x)))
+    }
+
+    /// Little-endian, up to 16 bytes.
+    fn wide(&self, offset: u64, size: u64) -> Option<u128> {
+        if !(1..=16).contains(&size) {
+            return None;
+        }
+        let b = self.slice(offset, size)?;
+        Some(b.iter().rev().fold(0, |v, &x| (v << 8) | u128::from(x)))
     }
 
     fn leaf(
@@ -512,72 +524,99 @@ impl Values<'_, '_, '_> {
             ValueKind::Struct
         };
         let mut v = Self::leaf(name, type_name, kind, offset, size, String::new());
-        for p in &l.parts {
+        // A Rust enum: the variant its discriminant says is live, by name,
+        // and that variant's members. (No type has more than a few such
+        // parts, but a hostile one can.)
+        let mut parts: Vec<&Part> = l.parts.iter().collect();
+        for part in l.variant_parts.iter().take(MAX_VARIANT_PARTS) {
+            let discriminant = part.discriminant.as_ref();
+            let value =
+                discriminant.and_then(|d| self.wide(offset.saturating_add(d.offset), d.size));
+            if !v.text.is_empty() {
+                v.text.push_str(", ");
+            }
+            if let Some(live) = part.live(value) {
+                v.text.push_str(&live.name);
+                parts.extend(&live.parts);
+            } else {
+                // (Which can't be told: its bytes.)
+                let raw = self.raw(String::new(), String::new(), kind, offset, size);
+                v.text.push_str(&raw.text);
+            }
+        }
+        if !l.variant_parts.is_empty() {
+            parts.sort_by_key(|p| p.offset);
+        }
+        for p in parts {
             if self.nodes > self.limits.nodes {
                 v.elided += 1;
                 continue;
             }
-            let at = offset.saturating_add(p.offset);
-            let child = match p.kind {
-                PartKind::Base | PartKind::VirtualBase => {
-                    let mut c = self.value(p.ty, at, p.type_name.clone(), depth + 1);
-                    c.kind = if p.kind == PartKind::Base {
-                        ValueKind::Base
-                    } else {
-                        ValueKind::VirtualBase
-                    };
-                    c
-                }
-                PartKind::VfPtr | PartKind::VbPtr => {
-                    self.nodes += 1;
-                    let mut c = self.pointer(p.kind.label().into(), String::new(), at, p.size);
-                    c.kind = if p.kind == PartKind::VfPtr {
-                        ValueKind::VfPtr
-                    } else {
-                        ValueKind::VbPtr
-                    };
-                    c
-                }
-                PartKind::Member => match p.bits {
-                    Some((pos, len)) => {
-                        self.nodes += 1;
-                        let unit = self.uint(at, p.size).unwrap_or(0);
-                        let bits = if len >= 64 {
-                            unit
-                        } else {
-                            unit.checked_shr(u32::from(pos)).unwrap_or(0) & ((1u64 << len) - 1)
-                        };
-                        let mut c = Self::leaf(
-                            p.name.clone(),
-                            p.type_name.clone(),
-                            ValueKind::Integer,
-                            at,
-                            p.size,
-                            bits.to_string(),
-                        );
-                        if matches!(
-                            self.debug.type_shape(p.ty),
-                            TypeShape::Basic {
-                                kind: BasicType::Bool,
-                                ..
-                            }
-                        ) {
-                            c.kind = ValueKind::Bool;
-                            c.text = if bits == 0 { "false" } else { "true" }.into();
-                        }
-                        c.bits = Some((pos, len));
-                        c
-                    }
-                    None => self.value(p.ty, at, p.name.clone(), depth + 1),
-                },
-                PartKind::Padding | PartKind::TailPadding => {
-                    self.nodes += 1;
-                    self.raw(String::new(), String::new(), ValueKind::Padding, at, p.size)
-                }
-                _ => continue,
-            };
-            v.children.push(child);
+            v.children.extend(self.part(p, offset, depth));
         }
         v
+    }
+
+    /// The part `p` of the object at `offset`.
+    fn part(&mut self, p: &Part, offset: u64, depth: u32) -> Option<Value> {
+        let at = offset.saturating_add(p.offset);
+        Some(match p.kind {
+            PartKind::Base | PartKind::VirtualBase => {
+                let mut c = self.value(p.ty, at, p.type_name.clone(), depth + 1);
+                c.kind = if p.kind == PartKind::Base {
+                    ValueKind::Base
+                } else {
+                    ValueKind::VirtualBase
+                };
+                c
+            }
+            PartKind::VfPtr | PartKind::VbPtr => {
+                self.nodes += 1;
+                let mut c = self.pointer(p.kind.label().into(), String::new(), at, p.size);
+                c.kind = if p.kind == PartKind::VfPtr {
+                    ValueKind::VfPtr
+                } else {
+                    ValueKind::VbPtr
+                };
+                c
+            }
+            PartKind::Member => match p.bits {
+                Some((pos, len)) => {
+                    self.nodes += 1;
+                    let unit = self.uint(at, p.size).unwrap_or(0);
+                    let bits = if len >= 64 {
+                        unit
+                    } else {
+                        unit.checked_shr(u32::from(pos)).unwrap_or(0) & ((1u64 << len) - 1)
+                    };
+                    let mut c = Self::leaf(
+                        p.name.clone(),
+                        p.type_name.clone(),
+                        ValueKind::Integer,
+                        at,
+                        p.size,
+                        bits.to_string(),
+                    );
+                    if matches!(
+                        self.debug.type_shape(p.ty),
+                        TypeShape::Basic {
+                            kind: BasicType::Bool,
+                            ..
+                        }
+                    ) {
+                        c.kind = ValueKind::Bool;
+                        c.text = if bits == 0 { "false" } else { "true" }.into();
+                    }
+                    c.bits = Some((pos, len));
+                    c
+                }
+                None => self.value(p.ty, at, p.name.clone(), depth + 1),
+            },
+            PartKind::Padding | PartKind::TailPadding => {
+                self.nodes += 1;
+                self.raw(String::new(), String::new(), ValueKind::Padding, at, p.size)
+            }
+            _ => return None,
+        })
     }
 }

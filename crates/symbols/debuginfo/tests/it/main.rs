@@ -12,4 +12,5 @@ mod pdb;
 mod split_dwarf;
 mod values;
 mod values_golden;
+mod variants;
 mod xz;

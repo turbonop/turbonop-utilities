@@ -578,6 +578,31 @@ def types_checks(exe, image, shot):
     # Its members at their offsets in the outer type.
     magic = next(p for p in inner["parts"] if p["name"] == "magicNumber")
     assert f'<td class="n">{member["offset"] + magic["offset"]}</td>' in dom, "absolute offsets"
+    # A Rust enum: its discriminant, then its variants, each one's members
+    # below it.
+    enums = os.path.join(REPO, "testdata", "rust", "enums-x86_64-linux")
+    layout = hexcavator(exe, "types", "-layout", "enums::Shape", "-json", enums)
+    dom = render(
+        None,
+        shot=shot("enumlayout"),
+        html_page=types_page({"kind": "layout", "file": enums, "layout": layout}, "", script="layout-view.js"),
+    )
+    rows = [
+        " ".join(html.unescape(re.sub(r"<[^>]*>", " ", r)).split())
+        for r in re.findall(r"<tr[^>]*>(.*?)</tr>", re.search(r"<tbody>(.*?)</tbody>", dom, re.S).group(1), re.S)
+    ]
+    assert rows == [
+        "0 1 [discriminant] u8",
+        "2 2 [padding]",
+        "variant Empty discriminant 0",
+        "variant Circle discriminant 1",
+        "8 8 __0 f64",
+        "variant Dot discriminant 2",
+        "1 1 __0 u8",
+        "variant Rectangle discriminant 3",
+        "4 4 width u32",
+        "8 4 height u32",
+    ], rows
 
 
 def diff_checks(exe, shot):

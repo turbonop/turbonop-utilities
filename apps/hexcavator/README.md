@@ -252,7 +252,11 @@ Layouts come from the PDB's type records (an image's, or a PDB given
 directly). An empty base takes no space; virtual bases, whose offsets the
 records don't give, are placed after the rest of the object, aligned, as
 MSVC places them. A type with a member of a type that has no definition in
-the PDB is marked incomplete rather than counted as padding. On clang's
+the PDB is marked incomplete rather than counted as padding. A Rust enum,
+from DWARF, has its variants: each with its members and the discriminants
+it is live for (`otherwise`: a niche's variant with data), and where the
+discriminant lies; only bytes that no variant uses are padding. (From a
+PDB, it is the union that rustc describes there.) On clang's
 1.45 GB PDB, 292,170 types are laid out in about 2.5 seconds.
 
 ### Inlining and source files

@@ -123,8 +123,8 @@ pub fn exclusive_sizes_by_index(sites: &[InlineSite]) -> Vec<Option<u64>> {
 }
 
 /// The sites [`exclusive_sizes`] keeps (indexes into `sites`), in its
-/// order, and their own bytes.
-fn exclusive_order(all: &[InlineSite]) -> (Vec<u32>, Vec<u64>) {
+/// order (by the function they are in), and their own bytes.
+pub fn exclusive_order(all: &[InlineSite]) -> (Vec<u32>, Vec<u64>) {
     let first = |s: &InlineSite| s.ranges.first().map_or(0, |r| r.0);
     // The sites in a total order (what is left of copies, and the order
     // sites claim their bytes in, depend on nothing else): by function and

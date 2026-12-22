@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use turbonop_debuginfo::DebugInfo;
-use turbonop_debuginfo::layout::{Layout, Part, PartKind};
+use turbonop_debuginfo::layout::{Layout, Part, PartKind, Selector, VariantPart};
 use turbonop_image::AnyImage;
 use turbonop_mmap::Mmap;
 
@@ -19,7 +19,8 @@ usage: hexcavator types [options] <image or debug file> [-- <base image or debug
 
 The classes, structures, and unions of a program (from its PDB or DWARF),
 by the bytes their padding wastes; or one type's layout: each base, vfptr,
-vbptr, member (bitfields by bit), and hole. With a base: the types whose
+vbptr, member (bitfields by bit), and hole; a Rust enum's variants (from
+DWARF), each with the discriminants it is live for and its members. With a base: the types whose
 layout changed, and those added or removed.
 
 options:
@@ -969,7 +970,9 @@ fn refs(debug: &DebugInfo<'_>, all: &[Layout], target: &Layout, json_out: bool) 
         // (PDB layouts' parts are named only in a type's own layout.)
         let full = debug.layout(l.ty);
         let l = full.as_ref().unwrap_or(l);
-        for p in &l.parts {
+        let variants = l.variant_parts.iter().flat_map(|v| &v.variants);
+        let in_variants = variants.flat_map(|v| v.parts.iter().map(|p| (Some(v.name.as_str()), p)));
+        for (variant, p) in l.parts.iter().map(|p| (None, p)).chain(in_variants) {
             let how = match p.kind {
                 PartKind::Base => "base",
                 PartKind::VirtualBase => "virtual base",
@@ -980,7 +983,9 @@ fn refs(debug: &DebugInfo<'_>, all: &[Layout], target: &Layout, json_out: bool) 
                 types.push((
                     l.name.clone(),
                     how.to_string(),
-                    if p.kind == PartKind::Member {
+                    if let Some(variant) = variant {
+                        format!("{} {variant}::{}", p.type_name, p.name)
+                    } else if p.kind == PartKind::Member {
                         format!("{} {}", p.type_name, p.name)
                     } else {
                         p.type_name.clone()
@@ -1112,25 +1117,55 @@ fn layout_text(l: &Layout) -> String {
             format!(", and {} bits", l.bit_padding % 8)
         }
     );
-    let rows: Vec<(String, String, String, String)> = l
-        .parts
-        .iter()
-        .map(|p| (at(p), extent(p), label(p), p.type_name.clone()))
-        .collect();
-    let w0 = rows.iter().map(|r| r.0.len()).max().unwrap_or(0).max(6);
-    let w1 = rows.iter().map(|r| r.1.len()).max().unwrap_or(0).max(4);
-    let w2 = rows.iter().map(|r| r.2.chars().count()).max().unwrap_or(0);
-    let _ = writeln!(out, "  {:>w0$}  {:>w1$}  part", "offset", "size");
-    for (a, s, n, t) in rows {
-        let _ = writeln!(
-            out,
-            "  {a:>w0$}  {s:>w1$}  {}",
-            if t.is_empty() {
-                n
-            } else {
-                format!("{n:<w2$}  {t}")
+    let row = |p: &Part| (at(p), extent(p), label(p), p.type_name.clone());
+    // Those always there (a discriminant is), then each variant's.
+    let mut fixed: Vec<&Part> = l.parts.iter().collect();
+    fixed.extend(
+        l.variant_parts
+            .iter()
+            .filter_map(|v| v.discriminant.as_ref()),
+    );
+    if !l.variant_parts.is_empty() {
+        fixed.sort_by_key(|p| p.offset);
+    }
+    let mut sections = vec![(None, fixed.into_iter().map(row).collect::<Vec<_>>())];
+    for part in &l.variant_parts {
+        for v in &part.variants {
+            let when = part.selector_text(&v.selector);
+            let mut title = format!("variant {}: ", v.name);
+            match (&v.selector, when) {
+                (Selector::Values(_), Some(when)) => {
+                    let _ = write!(title, "discriminant {when}");
+                }
+                (_, Some(when)) => title.push_str(&when),
+                (_, None) => title.push_str("no discriminant recorded"),
             }
-        );
+            if v.uninhabited {
+                title.push_str(" (can't be: uninhabited)");
+            }
+            sections.push((Some(title), v.parts.iter().map(row).collect()));
+        }
+    }
+    let rows = || sections.iter().flat_map(|s| &s.1);
+    let w0 = rows().map(|r| r.0.len()).max().unwrap_or(0).max(6);
+    let w1 = rows().map(|r| r.1.len()).max().unwrap_or(0).max(4);
+    let w2 = rows().map(|r| r.2.chars().count()).max().unwrap_or(0);
+    let _ = writeln!(out, "  {:>w0$}  {:>w1$}  part", "offset", "size");
+    for (title, rows) in sections {
+        if let Some(title) = title {
+            let _ = writeln!(out, "  {title}");
+        }
+        for (a, s, n, t) in rows {
+            let _ = writeln!(
+                out,
+                "  {a:>w0$}  {s:>w1$}  {}",
+                if t.is_empty() {
+                    n
+                } else {
+                    format!("{n:<w2$}  {t}")
+                }
+            );
+        }
     }
     out
 }
@@ -1151,8 +1186,41 @@ fn expandable(debug: &DebugInfo<'_>, ty: turbonop_debuginfo::TypeRef) -> Option<
     None
 }
 
-fn layout_json(debug: &DebugInfo<'_>, l: &Layout) -> Value {
+fn part_json(debug: &DebugInfo<'_>, p: &Part) -> Value {
     json!({
+        "offset": p.offset,
+        "size": p.size,
+        "bit": p.bits.map(|b| b.0),
+        "bits": p.bits.map(|b| b.1),
+        "kind": p.kind.label(),
+        "name": p.name,
+        "type": p.type_name,
+        "expand": match p.kind {
+            PartKind::Base | PartKind::VirtualBase | PartKind::Member if p.ty.0 != 0 => expandable(debug, p.ty),
+            _ => None,
+        },
+    })
+}
+
+/// A variant part: its discriminant (null if it has none), and each
+/// variant's name, `when` it is live (its discriminants as text, for they
+/// can be past what a JSON number holds; `otherwise`; `always`; or null, if
+/// that isn't recorded), whether it can't be, and its members.
+fn variant_part_json(debug: &DebugInfo<'_>, part: &VariantPart) -> Value {
+    json!({
+        "discriminant": part.discriminant.as_ref().map(|p| part_json(debug, p)),
+        "variants": part.variants.iter().map(|v| json!({
+            "name": v.name,
+            "when": part.selector_text(&v.selector),
+            "uninhabited": v.uninhabited,
+            "parts": v.parts.iter().map(|p| part_json(debug, p)).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// A type's layout. (`variantParts` only for a type that has them.)
+fn layout_json(debug: &DebugInfo<'_>, l: &Layout) -> Value {
+    let mut out = json!({
         "name": l.name,
         "size": l.size,
         "union": l.union,
@@ -1160,20 +1228,13 @@ fn layout_json(debug: &DebugInfo<'_>, l: &Layout) -> Value {
         "padding": l.padding,
         "bitPadding": l.bit_padding,
         "incomplete": l.incomplete,
-        "parts": l.parts.iter().map(|p| json!({
-            "offset": p.offset,
-            "size": p.size,
-            "bit": p.bits.map(|b| b.0),
-            "bits": p.bits.map(|b| b.1),
-            "kind": p.kind.label(),
-            "name": p.name,
-            "type": p.type_name,
-            "expand": match p.kind {
-                PartKind::Base | PartKind::VirtualBase | PartKind::Member if p.ty.0 != 0 => expandable(debug, p.ty),
-                _ => None,
-            },
-        })).collect::<Vec<_>>(),
-    })
+        "parts": l.parts.iter().map(|p| part_json(debug, p)).collect::<Vec<_>>(),
+    });
+    if !l.variant_parts.is_empty() {
+        let parts = l.variant_parts.iter().map(|v| variant_part_json(debug, v));
+        out["variantParts"] = parts.collect();
+    }
+    out
 }
 
 /// The types whose layout changed between `old` and `new`, and those added

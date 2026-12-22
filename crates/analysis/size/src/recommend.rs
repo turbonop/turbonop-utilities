@@ -508,8 +508,10 @@ pub fn recommend(
     // Per object: what /Gy and /Gw would let /OPT:REF drop.
     let mut per_object: std::collections::BTreeMap<(u32, bool), Vec<u32>> =
         std::collections::BTreeMap::new();
-    for &n in &unreached {
-        let (owner, code) = match x.kept(n) {
+    // (Most of an image linked without /OPT:REF: on every core.)
+    let kept: Vec<Kept> = turbonop_par::map(&unreached, 4096, |&n| x.kept(n));
+    for (&n, &kept) in unreached.iter().zip(&kept) {
+        let (owner, code) = match kept {
             Kept::WithSection { code } => (n, code),
             Kept::ReferencedBy(by) => match x.kept(by) {
                 Kept::WithSection { code } => (by, code),
@@ -553,8 +555,9 @@ pub fn recommend(
         if !link.opt_ref {
             let nodes: Vec<u32> = unreached
                 .iter()
-                .copied()
-                .filter(|&n| matches!(x.kept(n), Kept::Comdat))
+                .zip(&kept)
+                .filter(|(_, kept)| matches!(kept, Kept::Comdat))
+                .map(|(&n, _)| n)
                 .collect();
             let saving: u64 = nodes.iter().map(|&n| x.size(n)).sum();
             if saving > 0 {
@@ -647,13 +650,22 @@ fn owned_by_code(x: &Xref, n: u32, depth: u32) -> bool {
 
 /// The largest of `nodes`, with their sizes.
 fn examples(x: &Xref, nodes: &[u32]) -> Vec<(String, u64)> {
-    let mut v: Vec<(String, u64)> = nodes
-        .iter()
-        .map(|&n| (x.names[n as usize].clone(), x.size(n)))
-        .collect();
-    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    v.truncate(EXAMPLES);
-    v
+    let order = |a: &u32, b: &u32| {
+        x.size(*b)
+            .cmp(&x.size(*a))
+            .then_with(|| x.names[*a as usize].cmp(&x.names[*b as usize]))
+    };
+    // (Of perhaps millions: the few apart from the rest, then in order.)
+    let mut largest = nodes.to_vec();
+    if largest.len() > EXAMPLES {
+        largest.select_nth_unstable_by(EXAMPLES, order);
+        largest.truncate(EXAMPLES);
+    }
+    largest.sort_by(order);
+    largest
+        .into_iter()
+        .map(|n| (x.names[n as usize].clone(), x.size(n)))
+        .collect()
 }
 
 /// What the image's own structure says could be smaller, by format, each

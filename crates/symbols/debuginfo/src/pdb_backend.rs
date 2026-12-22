@@ -1,6 +1,9 @@
 //! The PDB backend.
 
+mod rust_enums;
+
 use turbonop_hash::Map as HashMap;
+use turbonop_hash::Set as HashSet;
 
 use turbonop_codeview::symbols::{Symbol, SymbolIter, kind};
 use turbonop_codeview::{TypeFormatter, TypeIndex};
@@ -698,17 +701,34 @@ impl<'data> PdbInfo<'data> {
 
     pub fn layout(&self, ty: TypeRef) -> Option<crate::layout::Layout> {
         let types = self.pdb.types().ok()?;
-        turbonop_codeview::layout::layout(types, index(ty)).map(neutral_layout)
+        let l = turbonop_codeview::layout::layout(types, index(ty))?;
+        Some(match self.rust_enums(types, true).read(&l) {
+            Some(e) => e.layout,
+            None => neutral_layout(l),
+        })
     }
 
     pub fn layouts(&self) -> Result<Vec<crate::layout::Layout>> {
         let types = self.pdb.types()?;
+        let enums = self.rust_enums(types, false);
         // (Each filled out on every core.)
-        Ok(turbonop_par::map_into(
-            turbonop_codeview::layout::all(types),
-            1024,
-            neutral_layout,
-        ))
+        let read = turbonop_par::map_into(turbonop_codeview::layout::all(types), 1024, |l| {
+            enums
+                .read(&l)
+                .map_or_else(|| (neutral_layout(l), Vec::new()), |e| (e.layout, e.own))
+        });
+        // The structures that are only a Rust enum's variants are no types
+        // of the program's.
+        let mut own = HashSet::default();
+        let mut layouts = Vec::with_capacity(read.len());
+        for (layout, structures) in read {
+            own.extend(structures);
+            layouts.push(layout);
+        }
+        if !own.is_empty() {
+            layouts.retain(|l| !own.contains(&l.key));
+        }
+        Ok(layouts)
     }
 
     pub fn type_shape(&self, ty: TypeRef) -> TypeShape {

@@ -12,7 +12,7 @@
 
 use turbonop_core::Reader;
 
-use crate::types::{Field, TypeFormatter, leaf};
+use crate::types::{Field, TypeFormatter, leaf, simple};
 use crate::types::{TypeIndex, TypeSource};
 
 /// What a part of a layout is.
@@ -85,6 +85,10 @@ pub struct Layout {
     pub parts: Vec<Part>,
 }
 
+/// Rust's type of no values, which type records can't name: a member of it
+/// has no type, and this type name.
+pub const RUST_NEVER: &str = "!";
+
 /// How deep base classes may nest before a layout gives up (hostile input
 /// can make a type its own base).
 const MAX_DEPTH: u32 = 64;
@@ -94,6 +98,11 @@ const MAX_DEPTH: u32 = 64;
 /// definition.
 pub fn layout(types: &dyn TypeSource, ti: TypeIndex) -> Option<Layout> {
     build(types, ti, true, &mut Cache::default())
+}
+
+/// [`layout`], without the parts' type names (as [`all`] gives them).
+pub fn layout_unnamed(types: &dyn TypeSource, ti: TypeIndex) -> Option<Layout> {
+    build(types, ti, false, &mut Cache::default())
 }
 
 /// Types' sizes and whether they are empty, as found: a type stream's
@@ -206,6 +215,17 @@ fn build(types: &dyn TypeSource, ti: TypeIndex, names: bool, cache: &mut Cache) 
                                 type_name(base),
                             ),
                             base,
+                        ));
+                    }
+                    // (Rust's `!`, which has no values and takes no room.)
+                    None if ty.0 == simple::T_NOTYPE && udt.is_rust() => {
+                        parts.push(part(
+                            offset,
+                            0,
+                            None,
+                            PartKind::Member,
+                            name,
+                            RUST_NEVER.into(),
                         ));
                     }
                     None => {

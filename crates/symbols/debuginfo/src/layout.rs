@@ -451,6 +451,36 @@ fn flatten(
             _ => {}
         }
     }
+    // What tells the variants apart, and each variant's fields, by its name
+    // (`Some.__0`).
+    for part in &l.variant_parts {
+        for (variant, p) in
+            part.discriminant
+                .iter()
+                .map(|p| (None, p))
+                .chain(part.variants.iter().flat_map(|v| {
+                    let name = Some(v.name.as_str());
+                    v.parts.iter().map(move |p| (name, p))
+                }))
+        {
+            if out.len() > FLAT_MAX {
+                return;
+            }
+            let offset = at.saturating_add(p.offset);
+            let name = match variant {
+                None => format!("{prefix}{}", p.kind.label()),
+                Some(v) => format!("{prefix}{v}.{}", p.name),
+            };
+            out.push(FlatField {
+                name: name.clone(),
+                offset,
+                size: p.size,
+            });
+            if variant.is_some() && p.bits.is_none() {
+                flatten(debug, p.ty, &format!("{name}."), offset, depth + 1, out);
+            }
+        }
+    }
 }
 
 /// What the pointer (or reference: one is a pointer in memory) type `ty`

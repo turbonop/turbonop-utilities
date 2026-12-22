@@ -464,21 +464,32 @@ fn damaged_variants() {
     });
 }
 
-fn rust_enums() -> Vec<u8> {
+fn rust_enums(name: &str) -> Vec<u8> {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../testdata/rust/enums-x86_64-linux");
+        .join("../../../testdata/rust")
+        .join(name);
     std::fs::read(path).unwrap()
 }
 
-/// SAMPLE, read: each enum's live variant, and its members.
+/// SAMPLE, read: each enum's live variant, and its members; from DWARF, and
+/// from a PDB.
 #[test]
 fn rust_enum_values() {
-    let data = rust_enums();
-    let d = DebugInfo::parse(&data).unwrap();
+    let linux = rust_enums("enums-x86_64-linux");
+    read_sample(&linux, &linux);
+    read_sample(
+        &rust_enums("enums-x86_64-windows.dll"),
+        &rust_enums("enums-x86_64-windows.pdb"),
+    );
+}
+
+/// SAMPLE of the image `data`, by `debug`.
+fn read_sample(data: &[u8], debug: &[u8]) {
+    let d = DebugInfo::parse(debug).unwrap();
     let symbols = d.symbols().unwrap();
     let sample = symbols.iter().find(|s| s.name.ends_with("SAMPLE")).unwrap();
     let ty = TypeRef(sample.type_index);
-    let image = turbonop_image::AnyImage::parse(&data).unwrap();
+    let image = turbonop_image::AnyImage::parse(data).unwrap();
     let section = image
         .sections()
         .iter()
@@ -524,7 +535,7 @@ fn rust_enum_values() {
 /// The DWARF of rustc's enums damaged, a byte at a time: no panics.
 #[test]
 fn damaged_rust_enums() {
-    let mut data = rust_enums();
+    let mut data = rust_enums("enums-x86_64-linux");
     let image = turbonop_image::AnyImage::parse(&data).unwrap();
     let places: Vec<_> = image
         .sections()

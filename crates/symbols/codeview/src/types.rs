@@ -505,6 +505,10 @@ pub fn read_numeric(r: &mut Reader<'_>) -> Result<Numeric> {
     })
 }
 
+/// The most digits of the hash that is a Rust type's unique name (128 bits,
+/// in hexadecimal).
+const RUST_HASH_DIGITS: usize = 32;
+
 /// A class, structure, interface, union, or enum.
 #[derive(Clone, Copy, Debug)]
 pub struct Udt<'a> {
@@ -534,6 +538,15 @@ impl Udt<'_> {
     /// Whether it is a forward reference, not a definition.
     pub fn is_forward_ref(&self) -> bool {
         self.properties & prop::FWDREF != 0
+    }
+
+    /// Whether rustc described it: its unique name is then a hash in
+    /// hexadecimal (a C++ compiler's is a decorated name, `.?AU...`).
+    pub fn is_rust(&self) -> bool {
+        self.unique_name.is_some_and(|name| {
+            (1..=RUST_HASH_DIGITS).contains(&name.len())
+                && name.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
     }
 }
 

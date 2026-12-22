@@ -1,9 +1,10 @@
 @echo off
-rem Builds the type layout tests' Rust enums (enums.rs) into testdata\rust,
-rem with DWARF: a Linux image, a WebAssembly module, and a Mach-O object
-rem (Mach-O images leave their DWARF in their objects); and for each, the
+rem Builds the type layout tests' Rust enums (enums.rs) into testdata\rust:
+rem with DWARF, a Linux image, a WebAssembly module, and a Mach-O object
+rem (Mach-O images leave their DWARF in their objects); a Windows DLL and
+rem its PDB; and for each, the
 rem layouts rustc says it chose (-Zprint-type-sizes, which needs unstable
-rem options). Needs rustc, with the standard library for the three targets
+rem options). Needs rustc, with the standard library for the four targets
 rem (rustup target add), and the rust-lld it comes with.
 setlocal
 rem (Run from R:, the repository mapped: see ..\neutral.cmd.)
@@ -20,6 +21,12 @@ call :compile enums-wasm wasm32-wasip1 || exit /b 1
 "%LLD%" -flavor wasm --no-entry --allow-undefined --export=SAMPLE enums-wasm.o -o "%OUT%\enums-wasm.wasm" || exit /b 1
 call :compile enums-arm64-macos aarch64-apple-darwin || exit /b 1
 copy /y enums-arm64-macos.o "%OUT%" >nul || exit /b 1
+call :compile enums-x86_64-windows x86_64-pc-windows-msvc || exit /b 1
+rem (Copied here: a PDB names its linker, by its path.)
+copy /y "%LLD%" . >nul || exit /b 1
+.\rust-lld.exe -flavor link -dll -noentry -nodefaultlib -force:unresolved -brepro -debug -pdbaltpath:enums-x86_64-windows.pdb -export:SAMPLE,DATA -export:poll enums-x86_64-windows.o -out:enums-x86_64-windows.dll || exit /b 1
+copy /y enums-x86_64-windows.dll "%OUT%" >nul || exit /b 1
+copy /y enums-x86_64-windows.pdb "%OUT%" >nul || exit /b 1
 exit /b 0
 
 :compile

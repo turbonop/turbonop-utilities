@@ -285,13 +285,20 @@ impl<'data> Pdb<'data> {
 
     /// Finds global symbols named `name` (via the GSI hash).
     pub fn find_globals(&self, name: &str) -> Result<Vec<SymbolRecord<'_>>> {
-        let globals = self.globals()?;
+        Ok(self.find_in(&self.globals()?, name).collect())
+    }
+
+    /// Finds the symbols of `hash` ([`Self::globals`], kept by a caller that
+    /// looks up many) named `name`.
+    pub fn find_in<'a, 'name>(
+        &'a self,
+        hash: &'name SymbolHash<'_>,
+        name: &'name str,
+    ) -> impl Iterator<Item = SymbolRecord<'a>> + use<'a, 'name, 'data> {
         let records = self.symbol_records();
-        Ok(globals
-            .bucket(name.as_bytes())
+        hash.bucket(name.as_bytes())
             .filter_map(|off| gsi::symbol_at(records, off))
             .filter(|s| s.name() == Some(name.as_bytes()))
-            .collect())
     }
 
     /// Finds a public symbol by name (via the PSI hash).

@@ -18,6 +18,10 @@ use crate::xref::Xref;
 /// do; a chain of references this long is far past what images have).
 const ROUNDS: usize = 64;
 
+/// How many nodes a thread takes at a time: few enough that a run of large
+/// functions is shared, enough that taking them costs nothing.
+const BATCH: usize = 64;
+
 struct Nodes<'a>(&'a turbonop_xref::Graph);
 
 impl Resolve for Nodes<'_> {
@@ -149,9 +153,11 @@ pub fn build(image: &AnyImage<'_>, model: &Model, x: &Xref, mode: Mode) -> Finge
             None => x.names[n as usize].clone(),
         })
         .collect();
-    // (Each node's fingerprint is its own: on every core.)
+    // (Each node's fingerprint is its own: on every core, a few at a time.
+    // Nodes are by address, and code, whose cost is nearly all of it, is
+    // together: an equal share each would be one thread's work.)
     let ids: Vec<u32> = x.ids().collect();
-    let items: Vec<Item> = turbonop_par::map(&ids, 256, |&n| {
+    let items: Vec<Item> = turbonop_par::map_balanced(&ids, BATCH, |&n| {
         let node = graph.nodes()[n as usize];
         // An import address table slot is the function it imports.
         if let Some(import) = slots.get(&node.start) {

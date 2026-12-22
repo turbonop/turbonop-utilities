@@ -172,7 +172,7 @@ class HexcServer {
     const id = this.next++;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject, args, started: Date.now(), child: this.child });
-      log(`#${id} hexcavator ${args.map(lib.quote).join(" ")}`);
+      log(`#${id} ${lib.commandLine("hexcavator", args)}`);
       this.onChange();
       if (cancel) {
         // The command runs on (what it builds is kept for the next); its
@@ -240,7 +240,7 @@ function showBusy() {
     const oldest = Math.max(...slow.map(([, p]) => now - p.started));
     busy.text = `$(sync~spin) hexcavator: ${slow.length} running (${Math.round(oldest / 1000)} s)`;
     busy.tooltip = new vscode.MarkdownString(
-      slow.map(([id, p]) => `#${id} \`hexcavator ${p.args.map(lib.quote).join(" ").replace(/`/g, "'")}\` (${Math.round((now - p.started) / 1000)} s)`).join("\n\n") +
+      slow.map(([id, p]) => `#${id} \`${lib.commandLine("hexcavator", p.args).replace(/`/g, "'")}\` (${Math.round((now - p.started) / 1000)} s)`).join("\n\n") +
         "\n\nClick for the log; **Restart hexcavator**, in the Hexcavator pane's **…** menu, ends them."
     );
     busy.show();
@@ -806,13 +806,12 @@ async function openTable(title, args, options) {
 </html>`;
   tablePanels.set(key, panel);
   panel.onDidDispose(() => tablePanels.delete(key));
-  const exe = () => lib.hexcPath(vscode.workspace.getConfiguration("hexcavator").get("path"));
   let shown = false;
   const load = async () => {
     // (`debug`: the rows' symbols open in the views that need debug
     // information.)
     const debug = lib.can(await sidebarModule.capsOf(file, runHexc), "why");
-    const message = { kind: "table", title: current.title, file, debug, query: current.query, command: lib.commandLine(exe(), current.args) };
+    const message = { kind: "table", title: current.title, file, debug, query: current.query, command: sidebarModule.commandLine(current.args) };
     try {
       const out = await paneRun(panel.webview, `Running ${lib.commandLine("hexcavator", current.args)}…`, lib.jsonArgs(current.args));
       panel.webview.postMessage({ ...message, json: lib.parsed(out) });

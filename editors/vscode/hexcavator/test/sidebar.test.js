@@ -61,14 +61,6 @@ const IMAGE = {
   tools: ["report", "compare", "info", "dump", "deps", "resources", "relocations", "disassemble", "init", "findings", "recommend", "why", "refs", "xref", "unreachable", "vtables", "identical", "query", "types", "layout", "inlines", "sourcefiles", "annotations", "data", "functionsDiff", "findingsDiff", "typesDiff", "lenses"],
 };
 
-test("command lines quote what a shell would split", () => {
-  assert.strictEqual(h.commandLine("hexcavator", ["xref", "-why", "main(int, char**)", "C:\\a b\\x.exe"]), 'hexcavator xref -why "main(int, char**)" "C:\\a b\\x.exe"');
-  assert.strictEqual(h.quote('say "hi"'), '"say \\"hi\\""');
-  assert.strictEqual(h.quote("C:\\dir with space\\"), '"C:\\dir with space\\\\"');
-  assert.strictEqual(h.quote(""), '""');
-  assert.strictEqual(h.quote("plain.exe"), "plain.exe");
-});
-
 test("a query that names a symbol exactly", () => {
   assert.strictEqual(h.nameIs("main"), "name='main'");
   assert.strictEqual(h.nameIs("`string'"), 'name="`string\'"');
@@ -287,6 +279,7 @@ function fakeVscode(config) {
         Object.assign(this, { range, command });
       }
     },
+    env: { shell: "/bin/sh" },
     Uri: { file: (p) => ({ fsPath: p }), from: (x) => x },
     workspace: {
       getConfiguration: () => ({ get: (k, d) => (k in config ? config[k] : d) }),
@@ -333,6 +326,7 @@ async function treeTests(exe) {
   const context = { workspaceState: memento(), subscriptions: [] };
   const sidebar = new Sidebar(context, { runHexc: run });
   const kids = async (node) => await sidebar.getChildren(node);
+  const typed = (arg) => h.quote(arg, "sh");
   const item = async (node) => await sidebar.getTreeItem(node);
 
   // Entries: in the order opened (a binary opened again keeps its place),
@@ -357,14 +351,14 @@ async function treeTests(exe) {
   assert.strictEqual(top[2].tool.run, "deps");
   // Resources: a page of its own.
   assert.strictEqual(top[3].tool.run, "resources");
-  assert.ok(sidebar.commandFor(top[3]).includes(`resources ${image}`));
+  assert.ok(sidebar.commandFor(top[3]).includes(`resources ${typed(image)}`));
   // Relocations: a page of its own.
   assert.strictEqual(top[4].tool.run, "relocations");
-  assert.ok(sidebar.commandFor(top[4]).includes(`relocations ${image}`));
+  assert.ok(sidebar.commandFor(top[4]).includes(`relocations ${typed(image)}`));
   assert.strictEqual(top[11].tool.id, "findings");
   // Build Information: a page of its own.
   assert.strictEqual(top[5].tool.run, "buildinfo");
-  assert.ok(sidebar.commandFor(top[5]).includes(`checksec -audit ${image}`));
+  assert.ok(sidebar.commandFor(top[5]).includes(`checksec -audit ${typed(image)}`));
   // Debug Information: the PDB hexcavator found.
   const debugTool = top[6].tool;
   assert.deepStrictEqual(debugTool.args.slice(0, 2), ["pdb", "-summary"]);
@@ -375,7 +369,7 @@ async function treeTests(exe) {
   assert.strictEqual(top[9].tool.run, "types");
   // Sources: the Symbols page, grouped by source file.
   assert.strictEqual(top[10].tool.run, "sources");
-  assert.ok(sidebar.commandFor(top[10]).includes(`size -d "sourcefiles,symbols" -n 0 ${image}`));
+  assert.ok(sidebar.commandFor(top[10]).includes(`size -d 'sourcefiles,symbols' -n 0 ${typed(image)}`));
   const misc = top[13];
   assert.strictEqual((await item(misc)).collapsibleState, 1, "collapsed");
   const miscKids = await kids(misc);
@@ -386,7 +380,7 @@ async function treeTests(exe) {
   const tools = miscKids.filter((n) => n.type === "tool");
   const unreachable = tools.find((t) => t.tool.id === "unreachable");
   const tip = (await item(unreachable)).tooltip.value;
-  assert.ok(tip.includes(`xref -unreachable -n 0 ${image}`), tip);
+  assert.ok(tip.includes(`xref -unreachable -n 0 ${typed(image)}`), tip);
   // (Not what the pages do: Disassemble, Why Is This Here?, References,
   // Query Symbols, a type's layout; Hardening and the audit; type layouts by
   // padding; code by source file.)
@@ -394,8 +388,16 @@ async function treeTests(exe) {
     assert.ok(!tools.some((t) => t.tool.id === id), id);
   }
   const whyTool = { tool: h.toolsFor({ file: image }, IMAGE).flatMap((g) => g.tools).find((t) => t.id === "why"), entry: roots[0].entry };
-  assert.ok(sidebar.commandFor(whyTool).includes(`xref -why "<symbol>"`));
-  assert.ok(sidebar.commandFor(whyTool, "main").endsWith(`xref -why main ${image}`));
+  assert.ok(sidebar.commandFor(whyTool).includes(`xref -why '<symbol>'`));
+  assert.ok(sidebar.commandFor(whyTool, "main").endsWith(`xref -why main ${typed(image)}`));
+
+  // The command line, for the shell the terminal runs.
+  const env = require.cache.vscode.exports.env;
+  env.shell = "C:\\Windows\\System32\\cmd.exe";
+  assert.ok(sidebar.commandFor(whyTool, 'f" & calc "%x%').includes('xref -why ^"f\\^"^ ^&^ calc^ \\^"^%^x^%^"'), sidebar.commandFor(whyTool, 'f" & calc "%x%'));
+  env.shell = "powershell.exe";
+  assert.ok(sidebar.commandFor(whyTool, "$(calc)`'").includes("xref -why '$(calc)`'''"));
+  env.shell = "/bin/sh";
 
   // Why main is there, and what refers to it, as results under the binary.
   sidebar.addResult(roots[0].entry, { kind: "why", name: "main(int, char**)" });

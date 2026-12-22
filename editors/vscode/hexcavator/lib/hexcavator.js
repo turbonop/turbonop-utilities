@@ -46,13 +46,99 @@ function bundleBinary(dir, isFile, list) {
   return null;
 }
 
-/** An argument as a shell would need it typed (for showing and copying). */
-function quote(arg) {
+/**
+ * How the shell at `shell` (vscode.env.shell: the terminal's) quotes:
+ * "powershell" (Windows PowerShell), "pwsh" (PowerShell 7), "cmd", "fish",
+ * or "sh" (any POSIX shell); for one not known, as the platform's own does.
+ */
+function shellOf(shell, platform = process.platform) {
+  const name = baseName(shell).toLowerCase().replace(/\.exe$/, "");
+  if (["powershell", "pwsh", "cmd", "fish"].includes(name)) {
+    return name;
+  }
+  if (/^pwsh-/.test(name)) {
+    return "pwsh";
+  }
+  return /^(ba|da|z|k|mk|a)?sh$|^wsl$/.test(name) || platform !== "win32" ? "sh" : "powershell";
+}
+
+/** Characters a terminal acts on rather than types: a paste must not hold them. */
+const CONTROL = /[\x00-\x1f\x7f-\x9f]/;
+
+/** `s`, split into runs of its control characters and of the rest. */
+const byControl = (s) => s.split(/([\x00-\x1f\x7f-\x9f])/).filter(Boolean);
+
+/** `s` as the C runtime reads an argument back from a command line, without the quotes around it. */
+const crtEscaped = (s) => s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1");
+
+/**
+ * `s` as Windows PowerShell must hold it to give it whole to a program. It
+ * escapes no quotes, drops an empty argument (and --%, even quoted), and
+ * quotes one with a space only if the quotes before the space are even in
+ * number: with any of that, the quotes around it are given here, and each
+ * in it as two, which keeps them odd at every space.
+ */
+function forWindowsPowerShell(s) {
+  if (s === "" || s === "--%" || s.includes('"')) {
+    return `"${s.replace(/(\\*)"/g, '$1$1""').replace(/(\\+)$/, "$1$1")}"`;
+  }
+  return /[\s\x85]/.test(s) ? crtEscaped(s) : s;
+}
+
+/**
+ * An argument as it is typed in `shell` (see shellOf) to be given to a
+ * program as it is, whatever it holds (names come from the files looked at,
+ * and may be made to run something when pasted): nothing in it is expanded,
+ * ends the argument, or is a character the terminal would act on.
+ */
+function quote(arg, shell = shellOf()) {
   const s = String(arg);
-  if (s && !/[\s"'`$&|<>^%!;(),*?~]/.test(s)) {
+  const plain = shell === "sh" || shell === "fish" ? /^(--?[\w-]*|[\w/][\w./:+-]*)$/ : /^(--?[\w-]*|[\w\\/][\w.\\/:+-]*)$/;
+  if (plain.test(s) && !/[^\x20-\x7e]/.test(s)) {
     return s;
   }
-  return '"' + s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1") + '"';
+  switch (shell) {
+    case "cmd": {
+      // (It has no way to write a control character: a name with one won't
+      // be found, but nor will it do anything.)
+      const t = s.replace(new RegExp(CONTROL, "g"), "?");
+      const quoted = `"${crtEscaped(t)}"`;
+      if (!/["%]/.test(t)) {
+        return quoted;
+      }
+      // Quotes don't stop %variables%, and cmd doesn't know \" for a quote:
+      // each special character by its own ^, the quotes too, and what
+      // follows a %, so that it names no variable.
+      let out = "";
+      let last = "";
+      for (const c of quoted) {
+        out += (/[\x20-\x7e]/.test(c) && /[^\w.\\/:-]/.test(c)) || last === "%" ? "^" + c : c;
+        last = c;
+      }
+      return out;
+    }
+    case "powershell":
+    case "pwsh": {
+      const t = shell === "pwsh" ? s : forWindowsPowerShell(s);
+      // (It takes the typographic quotes for ' too.)
+      const literal = (x) => `'${x.replace(/['\u2018-\u201b]/g, "$&$&")}'`;
+      if (!CONTROL.test(t)) {
+        return literal(t);
+      }
+      return `(''+${byControl(t).map((x) => (CONTROL.test(x) ? `[char]${x.charCodeAt(0)}` : literal(x))).join("+")})`;
+    }
+    case "fish":
+      return byControl(s || "").map((x) => (CONTROL.test(x) ? `\\u${x.charCodeAt(0).toString(16).padStart(4, "0")}` : `'${x.replace(/[\\']/g, "\\$&")}'`)).join("") || "''";
+    default: {
+      if (!CONTROL.test(s)) {
+        return `'${s.replace(/'/g, "'\\''")}'`;
+      }
+      // $'...', everything special in it by its bytes in octal: in a shell
+      // without it, a wrong name, but still one harmless word.
+      const octal = (c) => [...Buffer.from(c, "utf8")].map((b) => "\\" + b.toString(8).padStart(3, "0")).join("");
+      return `$'${s.replace(/[\x00-\x1f\x7f-\x9f'\\]/g, octal)}'`;
+    }
+  }
 }
 
 /**
@@ -64,9 +150,18 @@ function withStripped(args, stripped) {
   return stripped && args[0] === "size" && !args.includes("-stripped") ? ["size", "-stripped", ...args.slice(1)] : args;
 }
 
-/** The command line that runs hexcavator `exe` with `args`. */
-function commandLine(exe, args) {
-  return [exe, ...args].map(quote).join(" ");
+/** The command line that runs hexcavator `exe` with `args`, typed in `shell` (see shellOf). */
+function commandLine(exe, args, shell = shellOf()) {
+  let program = quote(exe, shell);
+  if (program !== exe) {
+    if (shell === "cmd") {
+      // (A path has no quotes in it, and cmd takes no other way to write one with spaces.)
+      program = `"${exe}"`;
+    } else if (shell === "powershell" || shell === "pwsh") {
+      program = `& ${program}`; // (Else it is a string, not a command.)
+    }
+  }
+  return [program, ...args.map((a) => quote(a, shell))].join(" ");
 }
 
 /**
@@ -539,6 +634,7 @@ module.exports = {
   can,
   baseName,
   bundleBinary,
+  shellOf,
   quote,
   commandLine,
   withStripped,

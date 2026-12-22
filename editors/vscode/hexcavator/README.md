@@ -50,8 +50,9 @@ Mach-O file with DWARF gets what a PE image with its PDB does):
   types by padding and by code on the Types page; code by source file on
   the Sources page.) Each section and COFF group says what it holds, after
   its name and in its hover card.
-  Hover one for its `hexcavator` command line; right-click to copy it or run it
-  in a terminal. Each opens as tables (from `-json`): its numbers as a
+  Hover one for its `hexcavator` command line; right-click to copy it (quoted
+  for the shell VS Code's terminal runs: PowerShell, cmd, or a POSIX one) or
+  run it in a terminal. Each opens as tables (from `-json`): its numbers as a
   summary, each list sortable by any column, filterable, and copyable as
   CSV, with names that open their symbols (right-click for more) and
   source paths that open their files; **Open as Text** shows `hexcavator`'s own

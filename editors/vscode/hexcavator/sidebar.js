@@ -45,6 +45,11 @@ const OUT_SCHEME = "hexcavator-out";
 /** The settings `hexcavator serve` is started by (runHexc, lib serveLaunch). */
 const SERVER_SETTINGS = ["path", "arch", "symbolPath", "symbolServers", "debuginfod", "symbolCache"].map((s) => `hexcavator.${s}`);
 
+/** The command line that runs hexcavator with `args`, as the terminal's shell needs it typed. */
+function commandLine(args) {
+  return h.commandLine(h.hexcPath(vscode.workspace.getConfiguration("hexcavator").get("path")), args, h.shellOf(vscode.env.shell));
+}
+
 const keyOf = (entry) => `${entry.file}\u0000${entry.base || ""}`;
 
 /** hexcavator's output as a read-only document (`hexcavator-out:` URIs). */
@@ -73,8 +78,7 @@ class OutputProvider {
     if (!args) {
       return "(no command)";
     }
-    const exe = h.hexcPath(vscode.workspace.getConfiguration("hexcavator").get("path"));
-    const header = `$ ${h.commandLine(exe, args)}\n\n`;
+    const header = `$ ${commandLine(args)}\n\n`;
     try {
       // (Its text, a `-json` command's too.)
       return header + (await this.runHexc(args, cancel, true));
@@ -434,37 +438,36 @@ class Sidebar {
 
   /** The command line a tool runs (with what it asks for as `<…>`). */
   commandFor(node, answer) {
-    const exe = h.hexcPath(vscode.workspace.getConfiguration("hexcavator").get("path"));
     const t = node.tool;
     const e = node.entry;
     const ask = answer ?? (t.ask ? `<${t.ask}>` : undefined);
     switch (t.id) {
       case "report":
       case "symbols":
-        return h.commandLine(exe, ["size", "-d", "symbols", "-n", "0", e.file, ...(e.base ? ["--", e.base] : [])]);
+        return commandLine(["size", "-d", "symbols", "-n", "0", e.file, ...(e.base ? ["--", e.base] : [])]);
       case "buildinfo":
-        return h.commandLine(exe, ["checksec", "-audit", e.file]);
+        return commandLine(["checksec", "-audit", e.file]);
       case "resources":
-        return h.commandLine(exe, ["resources", e.file]);
+        return commandLine(["resources", e.file]);
       case "relocations":
-        return h.commandLine(exe, ["relocations", e.file]);
+        return commandLine(["relocations", e.file]);
       case "sourcesPage":
-        return h.commandLine(exe, ["size", "-d", "sourcefiles,symbols", "-n", "0", e.file]);
+        return commandLine(["size", "-d", "sourcefiles,symbols", "-n", "0", e.file]);
       case "typesPage":
-        return h.commandLine(exe, ["types", "-json", "-n", "0", e.file]);
+        return commandLine(["types", "-json", "-n", "0", e.file]);
       case "sizeDiff":
-        return h.commandLine(exe, ["size", "-d", "sections,compileunits,symbols", e.file, "--", e.base]);
+        return commandLine(["size", "-d", "sections,compileunits,symbols", e.file, "--", e.base]);
       case "findings":
-        return h.commandLine(exe, ["size", "-findings", e.file]);
+        return commandLine(["size", "-findings", e.file]);
       case "why":
-        return h.commandLine(exe, ["xref", "-why", ask, e.file]);
+        return commandLine(["xref", "-why", ask, e.file]);
       case "refs":
-        return h.commandLine(exe, ["xref", "-refs", ask, e.file]);
+        return commandLine(["xref", "-refs", ask, e.file]);
       case "disassemble":
-        return h.commandLine(exe, ["size", "-disassemble", ask, e.file]);
+        return commandLine(["size", "-disassemble", ask, e.file]);
       default: {
         const args = t.ask ? h.argsWith(t, e, ask) : t.args;
-        return args ? h.commandLine(exe, args) : null;
+        return args ? commandLine(args) : null;
       }
     }
   }
@@ -978,4 +981,4 @@ function capsOf(file, runHexc) {
   return caps;
 }
 
-module.exports = { register, Sidebar, SizeLenses, OutputProvider, keyOf, capsOf, parseCaps, findSource, openDefinition };
+module.exports = { register, commandLine, Sidebar, SizeLenses, OutputProvider, keyOf, capsOf, parseCaps, findSource, openDefinition };

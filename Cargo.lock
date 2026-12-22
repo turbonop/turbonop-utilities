@@ -372,6 +372,7 @@ dependencies = [
  "turbonop-demangle",
  "turbonop-deps",
  "turbonop-dex",
+ "turbonop-dump",
  "turbonop-dwarf",
  "turbonop-elf",
  "turbonop-elf-image",
@@ -1130,6 +1131,36 @@ dependencies = [
  "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-par",
+]
+
+[[package]]
+name = "turbonop-dump"
+version = "0.0.7"
+dependencies = [
+ "turbonop-archive",
+ "turbonop-arm64",
+ "turbonop-codeview",
+ "turbonop-coff",
+ "turbonop-coff-object",
+ "turbonop-core",
+ "turbonop-debuginfo",
+ "turbonop-demangle",
+ "turbonop-dwarf",
+ "turbonop-elf",
+ "turbonop-elf-image",
+ "turbonop-global-alloc",
+ "turbonop-image",
+ "turbonop-isa",
+ "turbonop-macho",
+ "turbonop-macho-image",
+ "turbonop-mmap",
+ "turbonop-mz",
+ "turbonop-par",
+ "turbonop-pdb",
+ "turbonop-pe-image",
+ "turbonop-program",
+ "turbonop-wasm",
+ "turbonop-x86",
 ]
 
 [[package]]

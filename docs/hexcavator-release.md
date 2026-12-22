@@ -28,16 +28,16 @@ release, and nothing is published to crates.io until we decide to.
 
 - [x] ELF size attribution: unwind entries and relocations charged to one
   function (2.08 MiB to one of 6.5 KB).
-- [ ] Rust enums' layouts from DWARF (variant parts): `Option<String>`
+- [x] Rust enums' layouts from DWARF (variant parts): `Option<String>`
   "24 wasted".
-- [ ] `recommend` at scale: over 40 s on clang.exe.
+- [x] `recommend` at scale: over 40 s on clang.exe.
 - [x] The MCP server notices a rebuilt binary, and never blocks a linker.
 - [x] Help: `<command> --help`, `help <command>`, a suggestion for a
   mistyped command.
 - [x] The extension: Query Symbols reachable, dead settings removed, a
   missing program reported, styles the page's CSP allows, a
   machine-scoped `hexcavator.path`, copied command lines safe to paste.
-- [ ] A findings diff's totals follow `-com`, as its items do.
+- [x] A findings diff's totals follow `-com`, as its items do.
 - [ ] Fuzzing with overflow checks (release builds have none), and targets
   for the ten commands without one and `serve`'s and `mcp`'s requests.
 - [ ] One program built in all four formats, every command on each,
@@ -61,7 +61,7 @@ subject, not into one large core crate, which would only move the lump.
 | `turbonop-listing` | `crates/analysis` | disassembly listings and their comparison (from `turbonop-size`) |
 | `turbonop-references` | `crates/analysis` | the cross-reference graph of a program, its fingerprints, exceptions, startup (from `turbonop-size`) |
 | `turbonop-program` | `crates/analysis` (there already) | files opened with their debug information, the session, its caches |
-| `turbonop-dump` | `crates/explore` | `dump`, `dwarf`, `pdb`, `ltcg`: 11,300 lines, 39% of the app |
+| `turbonop-dump` | `crates/explore` (done) | `dump`, `dwarf`, `pdb`, `ltcg`: 11,300 lines, 39% of the app |
 | `turbonop-explore` | `crates/explore` | a typed request and response for each command |
 
 `crates/explore` is a new layer, above the analyses and below the apps, a

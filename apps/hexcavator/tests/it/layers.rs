@@ -7,7 +7,7 @@
 //! | 1 | `crates/formats`, `crates/system` |
 //! | 2 | `crates/symbols`, `crates/isa` |
 //! | 3 | `crates/debug`, `crates/analysis`, `crates/trace`, `crates/link` |
-//! | 4 | `crates/debugger` |
+//! | 4 | `crates/debugger`, `crates/explore` |
 //! | 5 | `apps` |
 //!
 //! Layers of the same rank are peers and don't depend on each other.
@@ -27,6 +27,7 @@ const LAYERS: &[(&str, u32)] = &[
     ("crates/trace", 3),
     ("crates/link", 3),
     ("crates/debugger", 4),
+    ("crates/explore", 4),
     ("apps", 5),
 ];
 

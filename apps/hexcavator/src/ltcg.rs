@@ -88,9 +88,8 @@ pub fn run(args: &[String]) -> ExitCode {
                     init: true,
                 }
             }
-            "h" | "help" => return crate::out::print(format!("{USAGE}\n").as_bytes()),
             _ => {
-                ereport!("hexcavator ltcg: unknown option '{a}'\n\n{USAGE}");
+                crate::commands::misused("ltcg", &format!("unknown option '{a}'"));
                 return ExitCode::from(2);
             }
         }

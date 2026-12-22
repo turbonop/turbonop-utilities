@@ -102,7 +102,7 @@ fn run(
     let o = match parse(args, one) {
         Ok(o) => o,
         Err(e) => {
-            ereport!("hexcavator {command}: {e}\n\n{usage}");
+            crate::commands::misused(command, &e);
             return ExitCode::from(2);
         }
     };

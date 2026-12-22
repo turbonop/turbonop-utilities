@@ -94,7 +94,7 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let options = match parse_args(args) {
         Ok(o) => o,
         Err(e) => {
-            ereport!("hexcavator linkerlog: {e}\n\n{USAGE}");
+            crate::commands::misused("linkerlog", &e);
             return ExitCode::from(2);
         }
     };

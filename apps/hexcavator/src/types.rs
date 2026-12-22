@@ -155,7 +155,7 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let o = match parse(args) {
         Ok(o) => o,
         Err(e) => {
-            ereport!("hexcavator types: {e}\n\n{USAGE}");
+            crate::commands::misused("types", &e);
             return ExitCode::from(2);
         }
     };

@@ -12,7 +12,7 @@ use turbonop_signature::{
     CertInfo, Check, CodeSignature, Report, Signature, Signer, Status, Timestamp,
 };
 
-const USAGE: &str = "\
+pub const USAGE: &str = "\
 usage: hexcavator signature [-json] [-root <cert>]... <image>...
 
 Reads and verifies a PE image's Authenticode signatures (and those nested in
@@ -52,7 +52,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 }
             },
             Some(x) if !x.is_empty() && !Path::new(a).exists() => {
-                ereport!("hexcavator signature: unknown option '{a}'\n\n{USAGE}");
+                crate::commands::misused("signature", &format!("unknown option '{a}'"));
                 return ExitCode::from(2);
             }
             _ => files.push(a.clone()),

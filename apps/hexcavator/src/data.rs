@@ -56,7 +56,6 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 };
             }
             Some("json") => json = true,
-            Some("help" | "h" | "?") => return Err(String::new()),
             Some(o) if !o.is_empty() => return Err(format!("unknown option -{o}")),
             _ => positional.push(a.clone()),
         }
@@ -77,10 +76,7 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let o = match parse(args) {
         Ok(o) => o,
         Err(e) => {
-            if !e.is_empty() {
-                ereport!("hexcavator data: {e}\n");
-            }
-            ereport!("{USAGE}");
+            crate::commands::misused("data", &e);
             return ExitCode::from(2);
         }
     };

@@ -140,6 +140,21 @@ for (const m of code.matchAll(/(?:getConfiguration\("hexcavator"\)|config)\.get\
   assert.ok(settings.includes(`hexcavator.${m[1]}`), `${m[1]} is declared`);
 }
 
+// No workspace chooses the program run; nor, until it is trusted, where
+// files are read from and written, or the servers asked.
+const props = pkg.contributes.configuration.properties;
+assert.strictEqual(props["hexcavator.path"].scope, "machine");
+const { untrustedWorkspaces, virtualWorkspaces } = pkg.capabilities;
+assert.strictEqual(untrustedWorkspaces.supported, "limited");
+assert.deepStrictEqual(
+  settings.filter((s) => !untrustedWorkspaces.restrictedConfigurations.includes(s)).sort(),
+  ["hexcavator.arch", "hexcavator.codeLens", "hexcavator.disassemblyView", "hexcavator.path"],
+  "a new setting: is it safe from an untrusted workspace?"
+);
+assert.ok(untrustedWorkspaces.restrictedConfigurations.every((s) => settings.includes(s)));
+assert.strictEqual(virtualWorkspaces.supported, false);
+assert.ok(untrustedWorkspaces.description && virtualWorkspaces.description);
+
 // An export has every row, by the page's own grouping.
 assert.deepStrictEqual(ext.sizeArgs("a.exe", null, "-csv", ["sections", "symbols"]), ["size", "-d", "sections,symbols", "-n", "0", "-csv", "a.exe"]);
 assert.deepStrictEqual(ext.sizeArgs("a.exe", "b.exe", "-json", ["symbols"]), ["size", "-d", "symbols", "-n", "0", "-json", "a.exe", "--", "b.exe"]);

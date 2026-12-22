@@ -28,6 +28,23 @@
     "binary size"
   ],
   "main": "./extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Binaries can be opened: hexcavator reads them, and never runs them. The workspace's own settings for where to look for debug information and sources, which symbol servers to ask, and where to keep what they send are not used until it is trusted.",
+      "restrictedConfigurations": [
+        "hexcavator.symbolPath",
+        "hexcavator.symbolServers",
+        "hexcavator.debuginfod",
+        "hexcavator.symbolCache",
+        "hexcavator.sourcePathMap"
+      ]
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "Hexcavator runs a program that reads binaries and their debug information from disk: it can't read a virtual workspace's files."
+    }
+  },
   "contributes": {
     "commands": [
       {
@@ -624,6 +641,7 @@
         },
         "hexcavator.path": {
           "type": "string",
+          "scope": "machine",
           "default": "",
           "description": "The hexcavator executable (a full path, or a name on PATH). Empty: the hexcavator this extension comes with; else, when it runs from a clone of the repository, its build (target/release, then target/debug); else hexcavator on PATH."
         },

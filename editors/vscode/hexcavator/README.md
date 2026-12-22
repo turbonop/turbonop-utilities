@@ -311,6 +311,13 @@ image, in the symbol directories (`hexcavator.symbolPath`, and
 set; `hexcavator.symbolCache` keeps what they send). `hexcavator.arch` picks
 the image of universal Mach-O files.
 
+`hexcavator.path` is a machine setting: a workspace can't set it. In a
+workspace that isn't trusted, its other settings that name places to read
+from or write to, or servers to ask, are not used either. Virtual workspaces
+(whose files aren't on disk) aren't supported. If hexcavator can't be run, the
+sidebar says why, under each binary, with a link to the setting; it tries
+again when the setting changes.
+
 ## Development
 
 The extension is plain JavaScript with no dependencies and no build

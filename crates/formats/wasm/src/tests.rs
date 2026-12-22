@@ -32,6 +32,31 @@ fn sample() -> Vec<u8> {
     m
 }
 
+/// Function types as encoded, to the first of another kind.
+#[test]
+fn function_types() {
+    let mut m = b"\0asm\x01\0\0\0".to_vec();
+    let types = [
+        5, 0x60, 0, 0, 0x60, 2, 0x7F, 0x7E, 1, 0x7D, 0x60, 1, 0x70, 0, 0x5F, 0, 0x60, 0, 0,
+    ];
+    section(SECTION_TYPE, &types, &mut m);
+    let types = Module::parse(&m).unwrap().function_types();
+    assert_eq!(
+        types,
+        [&[0, 0][..], &[2, 0x7F, 0x7E, 1, 0x7D], &[1, 0x70, 0]]
+    );
+    // One that is cut short, and none.
+    let mut m = b"\0asm\x01\0\0\0".to_vec();
+    section(SECTION_TYPE, &[2, 0x60, 0, 0, 0x60, 3, 0x7F], &mut m);
+    assert_eq!(Module::parse(&m).unwrap().function_types().len(), 1);
+    assert!(
+        Module::parse(b"\0asm\x01\0\0\0")
+            .unwrap()
+            .function_types()
+            .is_empty()
+    );
+}
+
 #[test]
 fn parses_a_module() {
     let data = sample();

@@ -1564,6 +1564,24 @@ impl<'data> DwarfInfo<'data> {
                 ));
             }
         }
+        // A WebAssembly function starts with its locals, which are no
+        // instructions: its first row is after them. They are its first
+        // line's too.
+        if matches!(self.arch, Arch::Wasm32 | Arch::Wasm64) {
+            let mut starts: Vec<(u64, usize)> =
+                rows.iter().enumerate().map(|(i, r)| (r.0, i)).collect();
+            starts.sort_unstable();
+            for (at, size) in self.function_ranges(&u, a) {
+                let i = starts.partition_point(|s| s.0 < at);
+                if let Some(&(first, row)) = starts.get(i)
+                    && first > at
+                    && first - at < size
+                {
+                    rows[row].0 = at;
+                    rows[row].1 += first - at;
+                }
+            }
+        }
         Some(UnitLines {
             rows,
             program,

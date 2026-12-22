@@ -151,7 +151,7 @@ impl Program<'_> {
     /// The imports whose addresses the loader writes in the image, by the
     /// address of the slot each fills: demangled, with their library if
     /// the format says.
-    pub(crate) fn import_names(&self) -> Vec<(u64, String)> {
+    pub fn import_names(&self) -> Vec<(u64, String)> {
         let prefix = self.image.symbol_prefix();
         let mut demangler = turbonop_demangle::Demangler::new();
         let mut out: Vec<(u64, String)> = self
@@ -186,8 +186,8 @@ impl Program<'_> {
         ))
     }
 
-    /// The datum named `name` (else the one whose name is it with
-    /// parameters or more), its first `max` bytes read.
+    /// The datum named `name` (see [`turbonop_size::lookup`]), its first
+    /// `max` bytes read.
     ///
     /// # Errors
     ///
@@ -208,13 +208,13 @@ impl Program<'_> {
                         name: name.to_string(),
                     });
                 }
-                let mut alone = turbonop_size::disasm::ByNameAlone::new(name);
+                let mut alone = turbonop_size::lookup::Lookup::new(name);
                 for s in &candidates {
                     alone.offer(s.addr, &s.name, || *s);
                 }
-                alone.take().ok_or_else(|| crate::Error::NoDatum {
+                alone.take().map_err(|e| crate::Error::NoDatum {
                     path: self.path.to_path_buf(),
-                    name: name.to_string(),
+                    why: e.describe("datum"),
                 })?
             }
         };

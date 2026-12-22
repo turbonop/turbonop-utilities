@@ -664,6 +664,39 @@ impl<'d> Module<'d> {
         out
     }
 
+    /// The type section's function types, by type index, each as encoded
+    /// (its parameters, then its results): to the first type that is
+    /// another kind (a structure, an array, a recursion group), or whose
+    /// values this doesn't read.
+    pub fn function_types(&self) -> Vec<&'d [u8]> {
+        let mut out = Vec::new();
+        let Some(s) = self.section(SECTION_TYPE) else {
+            return out;
+        };
+        let mut r = self.contents(s);
+        let Some(count) = r.u32() else { return out };
+        for _ in 0..count {
+            if r.u8() != Some(0x60) {
+                break;
+            }
+            let start = r.pos;
+            // (Parameters, then results.)
+            for _ in 0..2 {
+                let Some(n) = r.u32() else { return out };
+                for _ in 0..n {
+                    if value_type(&mut r).is_none() {
+                        return out;
+                    }
+                }
+            }
+            let Some(ty) = r.data.get(start..r.pos) else {
+                break;
+            };
+            out.push(ty);
+        }
+        out
+    }
+
     /// The code section's entries (function bodies, size field included),
     /// indexed by function index (imports come first).
     pub fn functions(&self) -> Vec<Piece> {

@@ -1302,20 +1302,20 @@ fn pe_listing(
         .iter()
         .filter(|s| code(s.kind) && !s.folded && s.size.file > 0)
         .collect();
-    // The name as given, else the one name that is it with parameters.
-    let target = candidates
-        .iter()
-        .find(|s| s.name == function)
-        .copied()
-        .or_else(|| {
-            let mut alone = turbonop_size::disasm::ByNameAlone::new(function);
+    // The name as given, else the one that answers to it.
+    let target = candidates.iter().find(|s| s.name == function).copied();
+    let target = match target {
+        Some(t) => t,
+        None => {
+            let mut alone = turbonop_size::lookup::Lookup::new(function);
             for s in &candidates {
                 alone.offer(s.addr, &s.name, || *s);
             }
-            alone.take()
-        });
-    let target =
-        target.ok_or_else(|| format!("{}: no function named '{function}'", path.display()))?;
+            alone
+                .take()
+                .map_err(|e| format!("{}: {}", path.display(), e.describe("function")))?
+        }
+    };
     let rva = u32::try_from(target.addr).map_err(|_| format!("{}: bad address", path.display()))?;
     let size =
         u32::try_from(target.size.file).map_err(|_| format!("{}: bad size", path.display()))?;

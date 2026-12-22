@@ -10,7 +10,9 @@
 //! resources, the debug directory, the Rich header) and the functions and
 //! data by name: which are identical, which differ only where they refer
 //! to things that moved, which really differ, which are folded
-//! differently, which one image lacks.
+//! differently, which one image lacks. Of PE images, that is; those of
+//! other formats, by what every format has: bytes, sections, libraries,
+//! imports, exports, initializers, and functions and data by name.
 //!
 //! For PDBs: whether they say the same, not whether their bytes are:
 //! types and ids compared as records whose indices name records (so a
@@ -24,6 +26,7 @@ use turbonop_global_alloc as _;
 
 mod code;
 mod image;
+mod neutral;
 mod pdb;
 mod symbols;
 
@@ -200,13 +203,48 @@ fn open(path: &Path) -> Result<turbonop_mmap::Mmap, String> {
     turbonop_mmap::Mmap::open(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The ranges of bytes that differ between `x` and `y` (as far as both
+/// go), those less than 8 apart joined, and how many bytes in all.
+fn differing_ranges(x: &[u8], y: &[u8]) -> (Vec<(usize, usize)>, usize) {
+    let n = x.len().min(y.len());
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0;
+    let mut differing = 0usize;
+    while i < n {
+        if x[i] == y[i] {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut end = i + 1;
+        let mut j = i + 1;
+        while j < n && j < end + 8 {
+            if x[j] != y[j] {
+                end = j + 1;
+            }
+            j += 1;
+        }
+        differing += x[start..end]
+            .iter()
+            .zip(&y[start..end])
+            .filter(|(p, q)| p != q)
+            .count();
+        ranges.push((start, end));
+        i = end;
+    }
+    (ranges, differing)
+}
+
 /// Compares `o.a` and `o.b`.
 pub fn compare(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<Report, String> {
     let a = open(&o.a)?;
     let b = open(&o.b)?;
     match (is_pdb(&a), is_pdb(&b)) {
         (true, true) => pdb::compare(&a, &b, o),
-        (false, false) => image::compare(&a, &b, o, slice),
+        (false, false) if a.starts_with(b"MZ") && b.starts_with(b"MZ") => {
+            image::compare(&a, &b, o, slice)
+        }
+        (false, false) => neutral::compare(&a, &b, o, slice),
         _ => Err("one is a PDB and the other isn't: compare like with like".into()),
     }
 }

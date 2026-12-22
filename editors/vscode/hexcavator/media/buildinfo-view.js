@@ -13,7 +13,6 @@
   window.__hexcVscode = vscode;
   const post = (m) => vscode && vscode.postMessage(m);
   const $ = (id) => document.getElementById(id);
-  const ROW = 22;
 
   // The levels objects can be grouped by: id, label, what it groups by.
   const CHIPS = [
@@ -42,6 +41,10 @@
     closed: new Set(),
     selected: null,
     error: null,
+    // The objects table's rows (groups and objects, as open), and the list
+    // that draws them.
+    rows: [],
+    list: null,
   };
   const saved = vscode && vscode.getState();
   if (saved) {
@@ -124,7 +127,6 @@
     $("toolbar").replaceChildren();
     $("main").replaceChildren(page);
     page.scrollTop = top;
-    paint();
   }
 
   /** Draws the Objects section again, alone (the page stays where it is). */
@@ -137,7 +139,7 @@
     const card = objects(state.report);
     card.open = old.open;
     old.replaceWith(card);
-    paint();
+    state.list.paint();
     if (state.focusChip) {
       const c = card.querySelector(`.gchip[data-id="${state.focusChip}"]`);
       state.focusChip = null;
@@ -584,13 +586,16 @@
   const filtering = () => !!state.query.trim() || !!state.only;
   const isOpen = (key) => (filtering() ? !state.closed.has(key) : state.open.has(key));
 
-  /** The rows of the table: groups (by the levels) and objects, as open. */
-  function flatten(list) {
+  /**
+   * The rows of the table: groups (by the levels) and objects, as open; or,
+   * with `every`, all of them, each object with the keys of its groups.
+   */
+  function flatten(list, every) {
     const out = [];
-    const walk = (items, depth, prefix) => {
+    const walk = (items, depth, prefix, within) => {
       if (depth === state.levels.length) {
         for (const b of sorted(items)) {
-          out.push({ b, depth });
+          out.push({ b, depth, within });
         }
         return;
       }
@@ -607,14 +612,14 @@
       const ordered = [...groups.values()].sort((a, b) => b.items.length - a.items.length || a.name.localeCompare(b.name));
       for (const g of ordered) {
         const key = prefix + "\u0001" + g.name;
-        const open = isOpen(key);
+        const open = !!every || isOpen(key);
         out.push({ group: g, key, depth, open });
         if (open) {
-          walk(g.items, depth + 1, key);
+          walk(g.items, depth + 1, key, every ? [...within, key] : within);
         }
       }
     };
-    walk(list, 0, "");
+    walk(list, 0, "", []);
     return out;
   }
 
@@ -675,7 +680,7 @@
       plural(state.builds.length, "object"),
       bar,
       el("div", { class: "tablebar" }, count, only, el("span", { class: "spacer" }), el("span", { class: "muted" }, "Click an object for how it was built")),
-      el("div", { class: "objwrap", id: "objwrap", onscroll: () => paint() }, table()),
+      el("div", { class: "objwrap", id: "objwrap" }, table()),
       el("div", { id: "objdetail" }, detail())
     );
   }
@@ -704,88 +709,97 @@
         label,
         state.sort.key === key ? (state.sort.desc ? " ▾" : " ▴") : ""
       );
-    return el(
+    const t = el(
       "table",
       { class: "rows tree objects", role: "treegrid" },
       el("thead", {}, el("tr", {}, head("object", "Object"), head("library", "Library"), head("compiler", "Compiler"), head("language", "Language"), head("command", "Command Line"))),
       el("tbody")
     );
+    const keyAt = (i) => (state.rows[i].b ? keyOf(state.rows[i].b.object, state.rows[i].b.library) : null);
+    state.list = new RowList(t, t.tBodies[0], {
+      count: () => state.rows.length,
+      row: (i) => drawRow(state.rows[i]),
+      text: (i) => rowText(state.rows[i]),
+      find: finder,
+      select: (i) => {
+        if (state.rows[i].b) {
+          state.selected = keyAt(i);
+          $("objdetail").replaceChildren(detail());
+        }
+      },
+      key: treeKeys({
+        open: (i) => state.rows[i].open,
+        depth: (i) => state.rows[i].depth,
+        toggle: (i) => {
+          const { key } = state.rows[i];
+          toggle(key);
+          state.list.move(state.rows.findIndex((r) => r.key === key));
+        },
+      }),
+    });
+    if (state.selected) {
+      state.list.put(state.rows.findIndex((r, i) => keyAt(i) === state.selected));
+    }
+    return t;
   }
 
-  /** Draws the rows in view. */
-  function paint() {
-    const wrap = $("objwrap");
-    const tbody = wrap && wrap.querySelector("tbody");
-    if (!tbody) {
-      return;
-    }
-    const rows = state.rows || [];
-    const first = Math.max(0, Math.floor(wrap.scrollTop / ROW) - 20);
-    const last = Math.min(rows.length, Math.ceil((wrap.scrollTop + (wrap.clientHeight || 600)) / ROW) + 20);
-    const spacer = (n) => {
-      const tr = el("tr", { class: "spacer", "aria-hidden": "true" }, el("td", { colspan: "5" }));
-      tr.style.height = n * ROW + "px";
-      return tr;
-    };
-    const out = [];
-    if (first > 0) {
-      out.push(spacer(first));
-    }
+  /** Its rows: groups, which open, and objects, which show how they were built. */
+  function drawRow(r) {
     const indent = (d) => el("span", { class: "indent", style: { width: `${d * 16}px` } });
-    for (let k = first; k < last; k++) {
-      const r = rows[k];
-      if (r.group) {
-        const g = r.group;
-        out.push(
-          el(
-            "tr",
-            {
-              class: "group",
-              "aria-expanded": String(r.open),
-              "aria-level": String(r.depth + 1),
-              onclick: () => toggle(r.key),
-            },
-            el(
-              "td",
-              { class: "tname", colspan: "5", title: g.title || g.name },
-              indent(r.depth),
-              el("span", { class: "twisty", role: "button", "aria-label": r.open ? "Collapse" : "Expand" }, r.open ? "▾" : "▸"),
-              el("span", { class: "label" }, g.name),
-              el("span", { class: "count muted" }, " " + plural(g.items.length, "object"))
-            )
-          )
-        );
-        continue;
-      }
-      const b = r.b;
-      const key = keyOf(b.object, b.library);
-      const tr = el(
+    if (r.group) {
+      const g = r.group;
+      return el(
         "tr",
         {
-          class: (key === state.selected ? "selected" : "") + (b.compiled ? "" : " notcompiled"),
+          class: "group",
+          "aria-expanded": String(r.open),
           "aria-level": String(r.depth + 1),
-          onclick: () => {
-            state.selected = key;
-            for (const x of tbody.querySelectorAll("tr.selected")) {
-              x.classList.remove("selected");
-            }
-            tr.classList.add("selected");
-            $("objdetail").replaceChildren(detail());
-          },
+          onclick: () => toggle(r.key),
         },
-        el("td", { class: "tname", title: b.object }, indent(r.depth), el("span", { class: "twisty leaf" }), el("span", { class: "label" }, base(b.object) || "(unnamed)")),
-        el("td", { class: "lib", title: b.library || "" }, base(b.library)),
-        el("td", { class: "comp", title: b.compiler || "" }, b.compiler),
-        el("td", {}, b.language),
-        el("td", { class: "mono cmd", title: commandLine(b) }, b.command || (b.compiled ? "" : "(not compiled)"))
+        el(
+          "td",
+          { class: "tname", colspan: "5", title: g.title || g.name },
+          indent(r.depth),
+          el("span", { class: "twisty", role: "button", "aria-label": r.open ? "Collapse" : "Expand" }, r.open ? "▾" : "▸"),
+          el("span", { class: "label" }, g.name),
+          el("span", { class: "count muted" }, " " + plural(g.items.length, "object"))
+        )
       );
-      out.push(tr);
     }
-    if (last < rows.length) {
-      out.push(spacer(rows.length - last));
-    }
-    tbody.replaceChildren(...out);
+    const b = r.b;
+    return el(
+      "tr",
+      { class: b.compiled ? "" : "notcompiled", "aria-level": String(r.depth + 1) },
+      el("td", { class: "tname", title: b.object }, indent(r.depth), el("span", { class: "twisty leaf" }), el("span", { class: "label" }, base(b.object) || "(unnamed)")),
+      el("td", { class: "lib", title: b.library || "" }, base(b.library)),
+      el("td", { class: "comp", title: b.compiler || "" }, b.compiler),
+      el("td", {}, b.language),
+      el("td", { class: "mono cmd", title: commandLine(b) }, b.command || (b.compiled ? "" : "(not compiled)"))
+    );
   }
+
+  /** What Ctrl+F looks in: every object the filter leaves, those in closed groups too. */
+  const finder = {
+    start: (done) => {
+      finder.rows = flatten(shown(), true).filter((r) => r.b);
+      done();
+    },
+    count: () => finder.rows.length,
+    text: (i) => rowText(finder.rows[i]),
+    go: (i) => {
+      const b = finder.rows[i].b;
+      if (!state.rows.some((r) => r.b === b)) {
+        for (const key of finder.rows[i].within) {
+          state.open.add(key);
+          state.closed.delete(key);
+        }
+        refreshTable();
+      }
+      state.list.move(state.rows.findIndex((r) => r.b === b), false, "center");
+    },
+  };
+
+  const rowText = ({ group, b }) => (group ? group.name : [b.object, b.library, b.compiler, b.language, commandLine(b)].map((x) => x || "").join("\t"));
 
   /** How the selected object was built. */
   function detail() {
@@ -882,10 +896,15 @@
     state.rows = flatten(list);
     const wrap = $("objwrap");
     const top = wrap.scrollTop;
+    const focused = wrap.contains(document.activeElement);
     wrap.replaceChildren(table());
+    state.list.paint();
     wrap.scrollTop = top;
+    state.list.paint();
+    if (focused) {
+      state.list.table.focus({ preventScroll: true });
+    }
     $("count").textContent = countText(list.length);
-    paint();
   }
 
   let typing = 0;
@@ -1009,10 +1028,5 @@
       }
       render();
     }
-  });
-  let pending = 0;
-  window.addEventListener("resize", () => {
-    cancelAnimationFrame(pending);
-    pending = requestAnimationFrame(() => paint());
   });
 })();

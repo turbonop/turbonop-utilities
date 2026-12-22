@@ -13,9 +13,9 @@
   window.__hexcVscode = vscode;
   const post = (m) => vscode && vscode.postMessage(m);
   const $ = (id) => document.getElementById(id);
-  const ROW = 22;
-  // Rows asked for at a time.
+  // Rows asked for at a time: to show, and to look through (find, copy).
   const PAGE = 200;
+  const MANY = 20000;
 
   const state = {
     file: null,
@@ -35,6 +35,9 @@
     generation: 0,
     selected: null,
     error: null,
+    // The list that draws them; and what waits for every row to have come.
+    list: null,
+    waiting: [],
   };
   const saved = vscode && vscode.getState();
   if (saved) {
@@ -80,28 +83,70 @@
     state.generation++;
     state.rows.clear();
     state.asked.clear();
+    state.waiting = [];
     state.matched = null;
     state.error = null;
     renderTable();
   }
 
-  /** Asks hexcavator for the page holding row `at`, unless it has. */
-  function ask(at) {
-    const from = Math.floor(at / PAGE) * PAGE;
-    if (state.asked.has(from)) {
-      return;
-    }
-    state.asked.add(from);
+  /** Asks hexcavator for the `n` rows from row `from`. */
+  function request(from, n) {
     post({
       command: "page",
       generation: state.generation,
       from,
-      n: PAGE,
+      n,
       filter: state.query.trim(),
       regex: state.regex,
       sort: state.sort.key,
       desc: state.sort.desc,
     });
+  }
+
+  /** Asks for the page holding row `at`, unless it has been. */
+  function ask(at) {
+    const from = Math.floor(at / PAGE) * PAGE;
+    if (!state.asked.has(from)) {
+      state.asked.add(from);
+      request(from, PAGE);
+    }
+  }
+
+  /** The first row that hasn't come. */
+  function missing() {
+    let k = 0;
+    while (k < state.matched && state.rows.has(k)) {
+      k++;
+    }
+    return k;
+  }
+
+  /** Runs `done` once every row has come (to look through them all). */
+  function everyRow(done) {
+    if (state.matched != null && missing() >= state.matched) {
+      done();
+      return;
+    }
+    state.waiting.push(done);
+    if (state.waiting.length === 1 && state.matched != null) {
+      request(missing(), MANY);
+    }
+  }
+
+  /** More rows came: what waits for them all, or the rest asked for. */
+  function came(had) {
+    if (!state.waiting.length) {
+      return;
+    }
+    const next = missing();
+    // (An answer that gave nothing new: there is no more to have.)
+    if (next < state.matched && state.rows.size > had) {
+      request(next, MANY);
+      return;
+    }
+    for (const done of state.waiting.splice(0)) {
+      done();
+    }
   }
 
   let typing = 0;
@@ -221,7 +266,7 @@
       );
     const table = el(
       "table",
-      { class: "rows tree types", role: "grid", "aria-rowcount": String(state.matched || 0) },
+      { class: "rows tree types", role: "grid" },
       el(
         "thead",
         {},
@@ -249,7 +294,7 @@
             : `${state.types.toLocaleString()} types`;
     const wrap = el(
       "div",
-      { class: "treewrap", onscroll: () => paint() },
+      { class: "treewrap" },
       el(
         "div",
         { class: "tablebar" },
@@ -259,75 +304,64 @@
       ),
       table
     );
+    const focused = !!old && old.contains(document.activeElement);
+    const at = state.list ? state.list.cursor : -1;
     main.replaceChildren(wrap);
+    state.list = new RowList(table, table.tBodies[0], {
+      count: () => state.matched || 0,
+      row: drawRow,
+      // (Its name, and its mangled name: what the filter looks at.)
+      text: (i) => {
+        const [name, mangled, size, waste] = state.rows.get(i) || [];
+        return name === undefined ? "" : [name, mangled || "", size, waste].join("\t");
+      },
+      scroller: wrap,
+      need: (a, b) => {
+        for (let k = a; k < b; k += PAGE) {
+          ask(k);
+        }
+        ask(b - 1);
+      },
+      all: everyRow,
+      copy: (text) => post({ command: "copy", text, what: "the types" }),
+      select: (i) => (state.selected = (state.rows.get(i) || [null])[0]),
+      open: (i) => state.rows.has(i) && post({ command: "layout", name: state.rows.get(i)[0] }),
+    });
+    if (state.matched == null) {
+      ask(0);
+    } else if (at >= 0 && at < state.matched && state.selected === (state.rows.get(at) || [])[0]) {
+      state.list.put(at);
+    }
+    state.list.paint();
     wrap.scrollTop = state.matched == null ? 0 : top;
-    paint();
+    state.list.paint();
+    if (focused) {
+      table.focus({ preventScroll: true });
+    }
   }
 
-  /** Draws the rows in view (those hexcavator has sent; asks for the others). */
-  function paint() {
-    const wrap = $("main").querySelector(".treewrap");
-    const tbody = wrap && wrap.querySelector("tbody");
-    if (!tbody) {
-      return;
+  /** Row `k`, if hexcavator has sent it. */
+  function drawRow(k) {
+    const t = state.rows.get(k);
+    if (!t) {
+      return el("tr", { class: "pending" }, el("td", { colspan: String(3 + (state.showMangled ? 1 : 0) + (state.hasCode ? 2 : 0)), class: "muted" }, "…"));
     }
-    const total = state.matched == null ? PAGE : state.matched;
-    const first = Math.max(0, Math.floor(wrap.scrollTop / ROW) - 20);
-    const last = Math.min(total, Math.ceil((wrap.scrollTop + wrap.clientHeight) / ROW) + 20);
-    for (let k = first; k < Math.max(last, first + 1); k += PAGE) {
-      ask(k);
-    }
-    ask(Math.max(first, last - 1));
-    if (state.matched == null) {
-      tbody.replaceChildren();
-      return;
-    }
-    const columns = 3 + (state.showMangled ? 1 : 0) + (state.hasCode ? 2 : 0);
-    const spacer = (n) => {
-      const tr = el("tr", { class: "spacer", "aria-hidden": "true" }, el("td", { colspan: String(columns) }));
-      tr.style.height = n * ROW + "px";
-      return tr;
-    };
-    const out = [];
-    if (first > 0) {
-      out.push(spacer(first));
-    }
-    for (let k = first; k < last; k++) {
-      const t = state.rows.get(k);
-      if (!t) {
-        out.push(el("tr", { class: "pending" }, el("td", { colspan: String(columns), class: "muted" }, "…")));
-        continue;
-      }
-      const [name, mangled, size, waste, union, incomplete, code, data, functions] = t;
-      const tr = el(
-        "tr",
-        {
-          class: name === state.selected ? "selected" : "",
-          "data-vscode-context": JSON.stringify({ webviewSection: "type", file: state.file, name, preventDefaultContextMenuItems: true }),
-          onclick: () => {
-            state.selected = name;
-            for (const x of tbody.querySelectorAll("tr.selected")) {
-              x.classList.remove("selected");
-            }
-            tr.classList.add("selected");
-          },
-          ondblclick: () => post({ command: "layout", name }),
-        },
-        el("td", { class: "tname", title: mangled ? `${name}\n${mangled}` : name }, el("span", { class: "label" }, (union ? "union " : "") + name)),
-        state.showMangled ? el("td", { class: "mangled mono", title: mangled || "" }, mangled || "") : null,
-        el("td", { class: "n", title: `${size.toLocaleString()} bytes` }, formatSize(size)),
-        el("td", { class: "n muted" }, incomplete ? "?" : waste ? formatSize(waste) : ""),
-        state.hasCode
-          ? el("td", { class: "n", title: code ? `${functions} functions, ${code.toLocaleString()} bytes of code` : "no code in the binary" }, code ? formatSize(code) : "")
-          : null,
-        state.hasCode ? el("td", { class: "n muted", title: data ? `${data.toLocaleString()} bytes` : "" }, data ? formatSize(data) : "") : null
-      );
-      out.push(tr);
-    }
-    if (last < total) {
-      out.push(spacer(total - last));
-    }
-    tbody.replaceChildren(...out);
+    const [name, mangled, size, waste, union, incomplete, code, data, functions] = t;
+    return el(
+      "tr",
+      {
+        "data-vscode-context": JSON.stringify({ webviewSection: "type", file: state.file, name, preventDefaultContextMenuItems: true }),
+        ondblclick: () => post({ command: "layout", name }),
+      },
+      el("td", { class: "tname", title: mangled ? `${name}\n${mangled}` : name }, el("span", { class: "label" }, (union ? "union " : "") + name)),
+      state.showMangled ? el("td", { class: "mangled mono", title: mangled || "" }, mangled || "") : null,
+      el("td", { class: "n", title: `${size.toLocaleString()} bytes` }, formatSize(size)),
+      el("td", { class: "n muted" }, incomplete ? "?" : waste ? formatSize(waste) : ""),
+      state.hasCode
+        ? el("td", { class: "n", title: code ? `${functions} functions, ${code.toLocaleString()} bytes of code` : "no code in the binary" }, code ? formatSize(code) : "")
+        : null,
+      state.hasCode ? el("td", { class: "n muted", title: data ? `${data.toLocaleString()} bytes` : "" }, data ? formatSize(data) : "") : null
+    );
   }
 
   document.addEventListener("keydown", (e) => {
@@ -361,6 +395,7 @@
       state.generation++;
       state.rows.clear();
       state.asked.clear();
+      state.waiting = [];
       state.matched = null;
       render();
       return;
@@ -371,6 +406,7 @@
       state.waste = m.waste;
       state.matched = m.matched;
       state.error = null;
+      const had = state.rows.size;
       m.list.forEach((row, k) => state.rows.set(m.from + k, row));
       // (Rows carry their code where hexcavator read the image's symbols.)
       const hasCode = m.list.some((row) => row[6] != null);
@@ -384,13 +420,9 @@
         if (count) {
           count.textContent = state.query.trim() ? `${state.matched.toLocaleString()} of ${state.types.toLocaleString()} types match` : `${state.types.toLocaleString()} types`;
         }
-        paint();
+        state.list.renew(m.from, m.from + m.list.length);
       }
+      came(had);
     }
-  });
-  let pending = 0;
-  window.addEventListener("resize", () => {
-    cancelAnimationFrame(pending);
-    pending = requestAnimationFrame(() => paint());
   });
 })();

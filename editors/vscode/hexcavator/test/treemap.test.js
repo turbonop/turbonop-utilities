@@ -9,7 +9,7 @@ const {
   layoutNested,
   sunburst,
   arcPath,
-  search,
+  sortBy,
   formatSize,
   formatBytes,
   percent,
@@ -141,6 +141,10 @@ test("nested treemaps put children inside their parents", () => {
   // One level only, and a cap on boxes.
   assert.ok(layoutNested(tree, { x: 0, y: 0, w: 400, h: 300 }, "file", { levels: 1 }).every((b) => b.depth === 0));
   assert.strictEqual(layoutNested(tree, { x: 0, y: 0, w: 400, h: 300 }, "file", { limit: 2 }).length, 2);
+  // The cap leaves out what is inside before what is beside; and it says so.
+  assert.ok(layoutNested(tree, { x: 0, y: 0, w: 400, h: 300 }, "file", { limit: 2 }).every((b) => b.depth === 0));
+  assert.strictEqual(layoutNested(tree, { x: 0, y: 0, w: 400, h: 300 }, "file", { limit: 1 }).left, 1);
+  assert.strictEqual(layoutNested(tree, { x: 0, y: 0, w: 400, h: 300 }, "file").left, 0);
   // Small boxes are not nested.
   const small = layoutNested(tree, { x: 0, y: 0, w: 60, h: 40 }, "file");
   assert.ok(small.every((b) => b.depth === 0));
@@ -161,12 +165,17 @@ test("sunbursts span the circle by size", () => {
   assert.ok(arcPath(0, 0, 10, 20, 0, 2 * Math.PI).includes(" M"), "a full ring is two halves");
 });
 
-test("search finds names at any depth, largest first", () => {
-  const hits = search(tree, "a", "file");
-  assert.deepStrictEqual(hits.map((h) => h.path.join("/")), [".text/main", ".data", ".data/table"]);
-  assert.deepStrictEqual(search(tree, "  ", "file"), []);
-  assert.deepStrictEqual(search(tree, "MAIN", "file").map((h) => h.row.name), ["main"]);
-  assert.strictEqual(search(tree, "e", "file", 1).length, 1);
+test("rows sort by number or by text, equal ones as they were", () => {
+  const rows = [3, 1, -2, 3, 0, 1].map((n, i) => ({ n, i, s: `x${n}` }));
+  const by = (key, desc, list) => sortBy(list || rows, (r) => r[key], desc).map((r) => r.i);
+  assert.deepStrictEqual(by("n", false), [2, 4, 1, 5, 0, 3]);
+  assert.deepStrictEqual(by("n", true), [0, 3, 1, 5, 4, 2]);
+  assert.deepStrictEqual(by("s", false), [2, 4, 1, 5, 0, 3]);
+  assert.deepStrictEqual(by("s", true), [0, 3, 1, 5, 4, 2]);
+  assert.deepStrictEqual(by("n", true, []), []);
+  // Numbers too large to be packed with their rows', and fractions.
+  const large = [1, 2 ** 53, 0.5, 2 ** 52].map((n, i) => ({ n, i }));
+  assert.deepStrictEqual(by("n", true, large), [1, 3, 0, 2]);
 });
 
 test("numbers, shares, and diffs", () => {

@@ -594,7 +594,8 @@
         }
         const input = h("input", { class: "quick-input", type: "text", placeholder: qp.placeholder || "", "aria-label": qp.title || qp.placeholder || "Pick" });
         const list = h("div", { class: "quick-list", role: "listbox" });
-        box = h("div", { class: "quick" }, qp.title ? h("div", { class: "quick-title" }, qp.title) : null, input, list);
+        const title = h("div", { class: "quick-title" });
+        box = h("div", { class: "quick" }, title, input, list);
         const shown = () =>
           qp.items.filter((it) => {
             if (it.kind === -1 || it.alwaysShow) {
@@ -605,20 +606,30 @@
             return !v || hay.includes(v);
           });
         const draw = () => {
+          title.textContent = qp.title || "";
+          title.hidden = !qp.title;
+          input.placeholder = qp.placeholder || "";
           list.textContent = "";
           const items = shown().filter((it) => it.kind !== -1);
           active = Math.max(0, Math.min(active, items.length - 1));
           qp.activeItems = items[active] ? [items[active]] : [];
-          items.forEach((it, i) => {
+          let i = -1;
+          shown().forEach((it) => {
+            // (A separator heads the items after it.)
+            if (it.kind === -1) {
+              list.append(h("div", { class: "quick-detail", role: "presentation" }, it.label));
+              return;
+            }
+            const at = ++i;
             list.append(
               h(
                 "div",
                 {
-                  class: "quick-item" + (i === active ? " active" : ""),
+                  class: "quick-item" + (at === active ? " active" : ""),
                   role: "option",
                   onmousedown: (e) => {
                     e.preventDefault();
-                    active = i;
+                    active = at;
                     qp.activeItems = [it];
                     qp.selectedItems = [it];
                     selectionChanged.fire([it]);
@@ -676,8 +687,8 @@
         qp.hide();
       },
     };
-    // (Assigning items or busy redraws it, as VS Code's does.)
-    for (const key of ["items", "busy"]) {
+    // (Assigning any of these redraws it, as VS Code's does.)
+    for (const key of ["items", "busy", "title", "placeholder"]) {
       let v = qp[key];
       Object.defineProperty(qp, key, {
         get: () => v,

@@ -1,0 +1,201 @@
+/* Long lists (list.js): rows one line tall, so that where each is follows
+   from its number; the selected rows; and the page's find. */
+
+table.fixedrows:not(.tree) {
+  table-layout: fixed;
+}
+
+table.fixedrows:not(.tree) tbody td {
+  height: 22px;
+  line-height: 20px;
+  padding-top: 0;
+  padding-bottom: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The table below a map. */
+table.below.fixedrows th.n {
+  width: 110px;
+}
+
+table.below.fixedrows th.share {
+  width: 170px;
+}
+
+/* The data view's values. */
+table.vtree.fixedrows {
+  table-layout: fixed;
+}
+
+table.vtree.fixedrows th:first-child {
+  width: 30%;
+}
+
+table.vtree.fixedrows th:nth-child(3) {
+  width: 22%;
+}
+
+table.vtree.fixedrows th.n {
+  width: 84px;
+}
+
+table.vtree.fixedrows td.vval {
+  white-space: nowrap;
+}
+
+/* Lists of bytes, and of lines of code: rows that aren't a table's. */
+.hex .selected,
+.hex + .ptrs .selected,
+.code.fixedrows .selected {
+  background: var(--selected);
+}
+
+.hex.fixedrows {
+  white-space: pre;
+  font-family: var(--vscode-editor-font-family, monospace);
+}
+
+table.owned.fixedrows th:first-child,
+table.owned.fixedrows th:nth-child(2) {
+  width: 110px;
+}
+
+table.imports.fixedrows th:last-child {
+  width: 45%;
+}
+
+table.texts.fixedrows th:first-child {
+  width: 90px;
+}
+
+.resbody table.texts.fixedrows td.pre {
+  white-space: nowrap;
+}
+
+/* (A phase's row: as tall as the others.) */
+table.init.fixedrows tr.phase td {
+  height: 22px;
+  line-height: 22px;
+  padding-top: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 0;
+}
+
+table.restable.fixedrows tr.group td {
+  padding-top: 0;
+}
+
+table.restable.fixedrows td:first-child {
+  width: 40%;
+}
+
+table.restable.fixedrows td.num {
+  width: 70px;
+}
+
+.fixedrows .spacer,
+.fixedrows .spacer:hover {
+  background: none;
+}
+
+/* (Its height is the row's own, however small.) */
+table.fixedrows.fixedrows.fixedrows tr.spacer td {
+  height: 0;
+  padding: 0;
+  border: none;
+  line-height: 0;
+}
+
+/* (Where the rows are is worked out here, not by the browser's anchoring.) */
+[aria-rowcount] {
+  overflow-anchor: none;
+}
+
+tbody tr.selected {
+  background: var(--selected);
+}
+
+/* (The list has the focus, its cursor's row the outline.) */
+[aria-rowcount]:focus {
+  outline: none;
+}
+
+[aria-rowcount]:focus .cursor {
+  outline: 1px solid var(--focus, #007fd4);
+  outline-offset: -1px;
+}
+
+table.fixedrows th {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.grip {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+}
+
+.grip:hover {
+  background: var(--focus, #007fd4);
+}
+
+.findbar {
+  position: fixed;
+  top: 6px;
+  right: 18px;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  background: var(--vscode-editorWidget-background, #252526);
+  border: 1px solid var(--vscode-editorWidget-border, #454545);
+  border-radius: 4px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.4);
+}
+
+.findbar input {
+  width: 18em;
+  font: inherit;
+  color: var(--vscode-input-foreground, #ccc);
+  background: var(--vscode-input-background, #3c3c3c);
+  border: 1px solid var(--vscode-input-border, transparent);
+  border-radius: 3px;
+  padding: 3px 6px;
+}
+
+.findbar.none input {
+  border-color: var(--vscode-inputValidation-errorBorder, #be1100);
+}
+
+.findbar .count {
+  min-width: 7em;
+  color: var(--vscode-descriptionForeground, #999);
+  font-variant-numeric: tabular-nums;
+}
+
+.findbar button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  border-radius: 3px;
+  padding: 1px 6px;
+  cursor: pointer;
+}
+
+.findbar button:hover {
+  background: var(--vscode-toolbar-hoverBackground, #45494e);
+}
+
+::highlight(found) {
+  background-color: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, 0.45));
+}

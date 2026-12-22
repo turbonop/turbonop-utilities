@@ -94,6 +94,8 @@ pub struct Value {
     pub text: String,
     /// A pointer's address.
     pub pointer: Option<u64>,
+    /// Whether it is a pointer to a function.
+    pub to_code: bool,
     /// Its parts: members, elements, and bases.
     pub children: Vec<Value>,
     /// Elements (or members) not shown, past the limits.
@@ -241,6 +243,7 @@ impl Values<'_, '_, '_> {
             bits: None,
             text,
             pointer: None,
+            to_code: false,
             children: Vec::new(),
             elided: 0,
         }
@@ -352,7 +355,11 @@ impl Values<'_, '_, '_> {
                 kind: PointerKind::Member,
                 ..
             } => self.raw(name, type_name, ValueKind::Integer, offset, size),
-            TypeShape::Pointer { .. } => self.pointer(name, type_name, offset, size),
+            TypeShape::Pointer { target, .. } => {
+                let mut v = self.pointer(name, type_name, offset, size);
+                v.to_code = matches!(self.debug.type_shape(target), TypeShape::Function { .. });
+                v
+            }
             TypeShape::Array { element, .. } => {
                 self.array(element, name, type_name, offset, size, depth)
             }

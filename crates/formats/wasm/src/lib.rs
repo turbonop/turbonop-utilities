@@ -468,11 +468,35 @@ impl<'d> Module<'d> {
     /// is read (function indices, or `ref.func` expressions).
     pub fn element_functions(&self) -> Vec<u32> {
         let mut out = Vec::new();
+        self.elements(|_, function| out.push(function));
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// The first table's functions, as (place in the table, function
+    /// index), by place: what a function pointer's value, which is a place
+    /// in it, calls. A position-independent module's places are from its
+    /// imported `__table_base`, taken as 0.
+    pub fn function_table(&self) -> Vec<(u64, u32)> {
+        let mut out = Vec::new();
+        self.elements(|place, function| out.extend(place.map(|p| (p, function))));
+        // (Of two segments that fill a place, the later one's is there.)
+        out.reverse();
+        out.sort_by_key(|e| e.0);
+        out.dedup_by_key(|e| e.0);
+        out
+    }
+
+    /// Each function the element section holds, and its place in the first
+    /// table, if the segment puts it there at a place that is known.
+    fn elements(&self, mut each: impl FnMut(Option<u64>, u32)) {
         let Some(s) = self.section(SECTION_ELEMENT) else {
-            return out;
+            return;
         };
+        let globals = self.imported_globals();
         let mut r = self.contents(s);
-        let Some(count) = r.u32() else { return out };
+        let Some(count) = r.u32() else { return };
         for _ in 0..count {
             let Some(flags) = r.u32() else { break };
             if flags > 7 {
@@ -480,11 +504,25 @@ impl<'d> Module<'d> {
             }
             // Active segments with a table index (2, 6), or the default
             // table (0, 4), have an offset expression.
-            if flags & 2 != 0 && flags & 1 == 0 && r.u32().is_none() {
-                break;
+            let mut table = 0;
+            if flags & 2 != 0 && flags & 1 == 0 {
+                match r.u32() {
+                    Some(t) => table = t,
+                    None => break,
+                }
             }
-            if flags & 1 == 0 && !const_expr(&mut r) {
-                break;
+            let mut start = None;
+            if flags & 1 == 0 {
+                let Some(offset) = offset_expr(&mut r) else {
+                    break;
+                };
+                start = match offset {
+                    _ if table != 0 => None,
+                    SegmentOffset::I32(v) => Some(u64::from(v.cast_unsigned())),
+                    SegmentOffset::I64(v) => Some(v.cast_unsigned()),
+                    SegmentOffset::Global(g) if g < globals => Some(0),
+                    _ => None,
+                };
             }
             // An element kind (1, 2, 3) or reference type (5, 6, 7).
             if flags & 3 != 0 && r.u8().is_none() {
@@ -492,10 +530,11 @@ impl<'d> Module<'d> {
             }
             let Some(n) = r.u32() else { break };
             let mut ok = true;
-            for _ in 0..n {
+            for i in 0..n {
+                let place = start.and_then(|s: u64| s.checked_add(u64::from(i)));
                 if flags & 4 == 0 {
                     match r.u32() {
-                        Some(f) => out.push(f),
+                        Some(f) => each(place, f),
                         None => {
                             ok = false;
                             break;
@@ -508,7 +547,7 @@ impl<'d> Module<'d> {
                 if r.u8() == Some(0xD2)
                     && let Some(f) = r.u32()
                 {
-                    out.push(f);
+                    each(place, f);
                 }
                 r.pos = start;
                 if !const_expr(&mut r) {
@@ -520,9 +559,6 @@ impl<'d> Module<'d> {
                 break;
             }
         }
-        out.sort_unstable();
-        out.dedup();
-        out
     }
 
     /// The start function's index, if the module has one.
@@ -624,6 +660,39 @@ impl<'d> Module<'d> {
                 mutable: mutability & 1 != 0,
                 init,
             });
+        }
+        out
+    }
+
+    /// The type section's function types, by type index, each as encoded
+    /// (its parameters, then its results): to the first type that is
+    /// another kind (a structure, an array, a recursion group), or whose
+    /// values this doesn't read.
+    pub fn function_types(&self) -> Vec<&'d [u8]> {
+        let mut out = Vec::new();
+        let Some(s) = self.section(SECTION_TYPE) else {
+            return out;
+        };
+        let mut r = self.contents(s);
+        let Some(count) = r.u32() else { return out };
+        for _ in 0..count {
+            if r.u8() != Some(0x60) {
+                break;
+            }
+            let start = r.pos;
+            // (Parameters, then results.)
+            for _ in 0..2 {
+                let Some(n) = r.u32() else { return out };
+                for _ in 0..n {
+                    if value_type(&mut r).is_none() {
+                        return out;
+                    }
+                }
+            }
+            let Some(ty) = r.data.get(start..r.pos) else {
+                break;
+            };
+            out.push(ty);
         }
         out
     }
@@ -819,7 +888,6 @@ fn limits(r: &mut Reader<'_>) -> bool {
     true
 }
 
-/// Skips a constant expression (up to and including its `end`).
 /// An active segment's offset expression, if it is one constant or one
 /// global (else [`SegmentOffset::Other`]).
 fn offset_expr(r: &mut Reader<'_>) -> Option<SegmentOffset> {
@@ -887,6 +955,7 @@ fn sleb(r: &mut Reader<'_>) -> Option<i64> {
     leb128::read_signed_bounded(r.data, &mut r.pos, leb128::MAX_LEN_64).ok()
 }
 
+/// Skips a constant expression (up to and including its `end`).
 fn const_expr(r: &mut Reader<'_>) -> bool {
     loop {
         let Some(op) = r.u8() else { return false };

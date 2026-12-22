@@ -64,8 +64,12 @@ fn elf_on_and_off() {
     assert_eq!(state(&p, "RELRO"), "on");
     // A shared library is position-independent, whatever its flags.
     assert_eq!(state(&checks("testdata/elf/program.so"), "PIE"), "n/a");
-    // Lazily bound: partial RELRO.
-    assert_eq!(state(&checks("testdata/elf/relr.so"), "RELRO"), "partial");
+    // Lazily bound: partial RELRO; not if there is nothing to bind lazily.
+    assert_eq!(
+        state(&checks("testdata/elf/program.so"), "RELRO"),
+        "partial"
+    );
+    assert_eq!(state(&checks("testdata/elf/relr.so"), "RELRO"), "on");
 }
 
 #[test]

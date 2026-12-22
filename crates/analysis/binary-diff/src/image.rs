@@ -492,32 +492,7 @@ fn bytes(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         p.note(format!("sizes: {} | {} bytes", x.len(), y.len()));
     }
     let n = x.len().min(y.len());
-    // Ranges of differing bytes, those less than 8 apart joined.
-    let mut ranges: Vec<(usize, usize)> = Vec::new();
-    let mut i = 0;
-    let mut differing = 0usize;
-    while i < n {
-        if x[i] == y[i] {
-            i += 1;
-            continue;
-        }
-        let start = i;
-        let mut end = i + 1;
-        let mut j = i + 1;
-        while j < n && j < end + 8 {
-            if x[j] != y[j] {
-                end = j + 1;
-            }
-            j += 1;
-        }
-        differing += x[start..end]
-            .iter()
-            .zip(&y[start..end])
-            .filter(|(p, q)| p != q)
-            .count();
-        ranges.push((start, end));
-        i = end;
-    }
+    let (ranges, differing) = crate::differing_ranges(x, y);
     p.note(format!(
         "{differing} bytes differ in {} ranges (of {n} compared)",
         ranges.len()

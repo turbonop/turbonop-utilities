@@ -119,6 +119,30 @@ fn placed_segments_with(m: &Module<'_>, init: &InitMemory) -> Vec<Placed> {
     out
 }
 
+/// See [`crate::AnyImage::function_table`].
+pub(crate) fn function_table(m: &Module<'_>) -> Vec<(u64, u64)> {
+    let table = m.function_table();
+    let Some(code) = m.sections().iter().find(|s| s.id == SECTION_CODE) else {
+        return Vec::new();
+    };
+    if table.is_empty() {
+        return Vec::new();
+    }
+    let mut address: Vec<(u32, u64)> = m
+        .functions()
+        .iter()
+        .filter_map(|p| Some((p.index, m.body(p)?.0.checked_sub(code.contents_offset)?)))
+        .collect();
+    address.sort_unstable();
+    table
+        .into_iter()
+        .filter_map(|(place, f)| {
+            let i = address.binary_search_by_key(&f, |a| a.0).ok()?;
+            Some((place, address[i].1))
+        })
+        .collect()
+}
+
 /// What `__wasm_init_memory` does (see [`init_memory`]).
 #[derive(Clone)]
 pub(crate) struct InitMemory {

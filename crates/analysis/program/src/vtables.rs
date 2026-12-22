@@ -1,7 +1,8 @@
-//! The virtual function tables of a program (MSVC's `` `vftable' ``s): each
-//! one's slots, in order, and the functions they point to, by name.
+//! The virtual function tables of a program (MSVC's `` `vftable' ``s, and
+//! the Itanium C++ ABI's `vtable for X`: see [`itanium`]): each one's
+//! slots, in order, and the functions they point to, by name.
 //!
-//! The slots are the pointer slots the image's base relocations name, so a
+//! MSVC's: the slots are the pointer slots the image's base relocations name, so a
 //! table is read without its type: from public symbols alone (a stripped
 //! PDB's, as Microsoft's symbol server serves), where a table's symbol has
 //! no size. Its length is then inferred: the slots that follow it, one
@@ -24,9 +25,11 @@
 
 use turbonop_size::symbols::{Symbol, SymbolKind};
 
-use turbonop_image::{AnyImage, ImageView, PointerSlot};
+use turbonop_image::{AnyImage, Arch, ImageView, PointerSlot};
 
 use crate::Program;
+
+mod itanium;
 
 /// A virtual function table.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,6 +83,9 @@ impl Slot {
 /// The class a table's name is of, and the base it is for: ``const
 /// A::B::`vftable'{for `C'} `` is `A::B`'s, for `C`.
 pub fn class_of(name: &str) -> Option<(String, Option<String>)> {
+    if let Some(itanium) = itanium::class_of(name) {
+        return Some(itanium);
+    }
     let name = name.strip_prefix("const ").unwrap_or(name);
     let at = name.find("::`vftable'")?;
     let class = name[..at].to_string();
@@ -121,6 +127,67 @@ pub struct Span {
     pub executable: bool,
 }
 
+/// The section `addr` is in.
+fn section_of(sections: &[(String, Span)], addr: u64) -> Option<&(String, Span)> {
+    sections
+        .iter()
+        .find(|(_, s)| addr >= s.addr && addr - s.addr < s.size.max(1))
+}
+
+/// Whether `addr` is in a section of code.
+fn in_code(sections: &[(String, Span)], addr: u64) -> bool {
+    section_of(sections, addr).is_some_and(|(_, s)| s.executable)
+}
+
+/// Every symbol (folded ones too), by address.
+struct At<'a>(Vec<(u64, &'a Symbol)>);
+
+impl<'a> At<'a> {
+    fn new(symbols: &'a [Symbol]) -> Self {
+        let mut at: Vec<(u64, &Symbol)> = symbols.iter().map(|s| (s.addr, s)).collect();
+        at.sort_by_key(|(a, s)| (*a, s.folded));
+        Self(at)
+    }
+
+    /// Those at `addr`.
+    fn symbols(&self, addr: u64) -> impl Iterator<Item = &'a Symbol> {
+        let first = self.0.partition_point(|(a, _)| *a < addr);
+        self.0[first..]
+            .iter()
+            .take_while(move |(a, _)| *a == addr)
+            .map(|(_, s)| *s)
+    }
+
+    /// The names of the code at `target`: those of `class` first, and how
+    /// many they are.
+    fn names(&self, target: u64, class: &str) -> (Vec<String>, usize) {
+        let mut own = Vec::new();
+        let mut other = Vec::new();
+        for s in self.symbols(target) {
+            if !matches!(
+                s.kind,
+                SymbolKind::Function
+                    | SymbolKind::PrimaryBlock
+                    | SymbolKind::Thunk
+                    | SymbolKind::Public
+            ) {
+                continue;
+            }
+            let list = if is_member(&s.name, class) {
+                &mut own
+            } else {
+                &mut other
+            };
+            if !list.contains(&s.name) {
+                list.push(s.name.clone());
+            }
+        }
+        let n = own.len();
+        own.extend(other);
+        (own, n)
+    }
+}
+
 /// Whether a symbol's kind can be a table's.
 fn is_table_kind(kind: SymbolKind) -> bool {
     matches!(kind, SymbolKind::Data | SymbolKind::Public)
@@ -138,16 +205,16 @@ pub struct RttiTable {
 
 /// The tables among `symbols`, their slots read from `slots` (sorted by
 /// address), code told by `sections`; and those of `rtti` that no symbol
-/// names.
-pub fn find(
+/// names. Without `words`, MSVC's tables only.
+fn find(
     symbols: &[Symbol],
     slots: &[PointerSlot],
     sections: &[(String, Span)],
     rtti: &[RttiTable],
+    words: Option<&itanium::Words<'_>>,
 ) -> Vec<Vtable> {
     // Every name at each address (folded ones too), for naming targets.
-    let mut at: Vec<(u64, &Symbol)> = symbols.iter().map(|s| (s.addr, s)).collect();
-    at.sort_by_key(|(a, s)| (*a, s.folded));
+    let at = At::new(symbols);
     // Where symbols start (any of them), for bounding unsized tables.
     // (A table its RTTI names starts where it does.)
     let mut starts: Vec<u64> = symbols
@@ -158,12 +225,6 @@ pub fn find(
         .collect();
     starts.sort_unstable();
     starts.dedup();
-    let section_of = |addr: u64| {
-        sections
-            .iter()
-            .find(|(_, s)| addr >= s.addr && addr - s.addr < s.size.max(1))
-    };
-    let in_code = |addr: u64| section_of(addr).is_some_and(|(_, s)| s.executable);
 
     // The tables, one per address: the unfolded name, the rest aliases;
     // and those only their RTTI names (with no size).
@@ -193,17 +254,30 @@ pub fn find(
     tables.extend(unnamed);
     tables.sort_by(|a, b| (a.addr, a.folded, a.name).cmp(&(b.addr, b.folded, b.name)));
     let mut out: Vec<Vtable> = Vec::new();
+    // Where the last symbol's tables start in `out`, and its address.
+    let mut last: Option<(u64, usize)> = None;
     for t in tables {
-        if let Some(last) = out.last_mut().filter(|v| v.rva == t.addr) {
-            last.aliases.push(t.name.to_string());
+        if let Some((addr, first)) = last
+            && addr == t.addr
+        {
+            for v in &mut out[first..] {
+                v.aliases.push(t.name.to_string());
+            }
             continue;
         }
+        last = Some((t.addr, out.len()));
         let Some((class, for_base)) = class_of(t.name) else {
             continue;
         };
+        if itanium::class_of(t.name).is_some() {
+            if let Some(words) = words {
+                out.extend(itanium::tables(&t, &class, &at, sections, words));
+            }
+            continue;
+        }
         let size = t.size;
         let sized = size > 0;
-        let section = section_of(t.addr);
+        let section = section_of(sections, t.addr);
         let end = if sized {
             t.addr + size
         } else {
@@ -224,48 +298,22 @@ pub fn find(
                 break;
             }
             let Some(target) = slot.target else { break };
-            if !in_code(target) {
+            if !in_code(sections, target) {
                 break;
             }
             expect += w;
             // Its names: the table's class's first.
-            let first = at.partition_point(|(a, _)| *a < target);
-            let mut own = Vec::new();
-            let mut other = Vec::new();
-            for (_, s) in at[first..].iter().take_while(|(a, _)| *a == target) {
-                if !matches!(
-                    s.kind,
-                    SymbolKind::Function
-                        | SymbolKind::PrimaryBlock
-                        | SymbolKind::Thunk
-                        | SymbolKind::Public
-                ) {
-                    continue;
-                }
-                let list = if is_member(&s.name, &class) {
-                    &mut own
-                } else {
-                    &mut other
-                };
-                if !list.contains(&s.name) {
-                    list.push(s.name.clone());
-                }
-            }
+            let (names, own) = at.names(target, &class);
             // An inferred table ends where another begins: a COM object's
             // `QueryInterface` is always its table's first slot.
-            if !sized
-                && !found.is_empty()
-                && own.iter().chain(&other).any(|n| is_query_interface(n))
-            {
+            if !sized && !found.is_empty() && names.iter().any(|n| is_query_interface(n)) {
                 break;
             }
-            let n = own.len();
-            own.extend(other);
             found.push(Slot {
                 offset: slot.address - t.addr,
                 target,
-                names: own,
-                own: n,
+                names,
+                own,
             });
         }
         out.push(Vtable {
@@ -444,7 +492,18 @@ impl Program<'_> {
         let mut slots = self.image.pointer_slots();
         slots.sort_by_key(|p| p.address);
         let rtti = rtti_tables(&self.image, &slots);
-        Ok(find(symbols, &slots, &sections, &rtti))
+        let arch = self.image.arch();
+        let words = itanium::Words {
+            slots: &slots,
+            imports: &self.import_names(),
+            bytes: &|at, n| self.image.bytes_at(at, n).map(<[u8]>::to_vec),
+            functions: &self.image.function_table(),
+            wasm: self.image.wasm().is_some(),
+            width: arch.pointer_size().unwrap_or(8),
+            thumb: arch == Arch::Arm,
+            endian: self.image.endian(),
+        };
+        Ok(find(symbols, &slots, &sections, &rtti, Some(&words)))
     }
 }
 
@@ -574,7 +633,7 @@ mod tests {
             slot(0x2020, 0x2800),
             slot(0x2040, 0x1020),
         ];
-        let t = find(&symbols, &slots, &sections(), &[]);
+        let t = find(&symbols, &slots, &sections(), &[], None);
         assert_eq!(t.len(), 2);
         let c = &t[0];
         assert!(!c.sized);
@@ -635,7 +694,7 @@ mod tests {
             slot(0x2008, 0x1010),
             slot(0x2010, 0x1020),
         ];
-        let t = find(&symbols, &slots, &sections(), &[]);
+        let t = find(&symbols, &slots, &sections(), &[], None);
         assert_eq!(t[0].slots.len(), 2);
     }
 
@@ -653,7 +712,7 @@ mod tests {
             slot(0x2008, 0x1008),
             slot(0x2010, 0x1000),
         ];
-        let t = find(&symbols, &slots, &sections(), &[]);
+        let t = find(&symbols, &slots, &sections(), &[], None);
         assert_eq!(t.len(), 1);
         assert!(t[0].sized);
         assert_eq!(t[0].aliases, ["B::`vftable'"]);

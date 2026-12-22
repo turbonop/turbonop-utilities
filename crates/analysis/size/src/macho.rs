@@ -645,7 +645,7 @@ pub fn function<'d>(
     let mut demangler = Demangler::new();
     let mut names = Vec::new();
     let mut found = None;
-    let mut alone = crate::disasm::ByNameAlone::new(name);
+    let mut alone = crate::lookup::Lookup::new(name);
     let mut short = String::new();
     for (s, end) in extents(&image) {
         let raw = String::from_utf8_lossy(s.name);
@@ -676,9 +676,10 @@ pub fn function<'d>(
     }
     names.sort_by_key(|n| n.0);
     names.dedup_by_key(|n| n.0);
-    let (s, end, shown) = found
-        .or_else(|| alone.take())
-        .ok_or_else(|| format!("no function named '{name}'"))?;
+    let (s, end, shown) = match found {
+        Some(f) => f,
+        None => alone.take().map_err(|e| e.describe("function"))?,
+    };
     let sec = sections
         .iter()
         .find(|x| s.n_value >= x.addr && s.n_value - x.addr < x.size)

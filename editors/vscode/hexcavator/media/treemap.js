@@ -78,33 +78,37 @@ function worst(areas, start, end, sum, side) {
 /**
  * A nested treemap of `root`'s children in `rect`: each box big enough
  * gets a header strip and its own children laid out inside, down to
- * `levels` levels. At most `limit` boxes are made (the smallest are left
- * out; their space stays with their parent). Returns
- * [{row, path, depth, x, y, w, h, header}], parents before children.
+ * `levels` levels. At most `limit` boxes are made, a level at a time and
+ * the largest first, and none too small to see; their space stays with
+ * their parent, and `left` in what is returned says how many of `root`'s
+ * children had none. Returns [{row, path, depth, x, y, w, h, header}],
+ * parents before children.
  */
 function layoutNested(root, rect, domain, options) {
   const { levels = 2, limit = 800, header = 18, minNest = { w: 90, h: 54 }, pad = 2 } = options || {};
   const out = [];
-  function place(row, path, area, depth) {
-    if (out.length >= limit) {
-      return;
-    }
-    const kids = (row.children || []).map((c) => ({ value: rowValue(c, domain), row: c }));
-    for (const b of squarify(kids, area)) {
-      if (out.length >= limit) {
-        return;
-      }
-      const c = b.item.row;
-      const box = { row: c, path: [...path, c.name], depth, x: b.x, y: b.y, w: b.w, h: b.h, header: false };
-      out.push(box);
-      const nest = depth + 1 < levels && c.children && c.children.length && b.w >= minNest.w && b.h >= minNest.h;
-      if (nest) {
-        box.header = true;
-        place(c, box.path, { x: b.x + pad, y: b.y + header, w: b.w - 2 * pad, h: b.h - header - pad }, depth + 1);
+  out.left = 0;
+  let next = [{ row: root, path: [], area: rect }];
+  for (let depth = 0; depth < levels && next.length; depth++) {
+    const now = next;
+    next = [];
+    for (const { row, path, area } of now) {
+      const kids = (row.children || []).map((c) => ({ value: rowValue(c, domain), row: c }));
+      for (const b of squarify(kids, area)) {
+        const c = b.item.row;
+        if (out.length >= limit || b.w < 0.5 || b.h < 0.5) {
+          out.left += depth === 0 ? 1 : 0;
+          continue;
+        }
+        const box = { row: c, path: [...path, c.name], depth, x: b.x, y: b.y, w: b.w, h: b.h, header: false };
+        out.push(box);
+        if (depth + 1 < levels && c.children && c.children.length && b.w >= minNest.w && b.h >= minNest.h) {
+          box.header = true;
+          next.push({ row: c, path: box.path, area: { x: b.x + pad, y: b.y + header, w: b.w - 2 * pad, h: b.h - header - pad } });
+        }
       }
     }
   }
-  place(root, [], rect, 0);
   return out;
 }
 
@@ -161,27 +165,39 @@ function arcPath(cx, cy, r0, r1, a0, a1) {
 }
 
 /**
- * Rows anywhere below `root` whose names contain `query` (case-insensitive),
- * largest first: [{row, path}], at most `limit`.
+ * `list` sorted by what `by(row)` gives (numbers, or text: naturally),
+ * descending or not; equal ones as they were. (A million rows at once:
+ * the engine compares numbers, or strings, rather than calling back.)
  */
-function search(root, query, domain, limit) {
-  const q = query.trim().toLowerCase();
-  const out = [];
-  if (!q) {
-    return out;
+function sortBy(list, by, desc) {
+  const n = list.length;
+  const keys = list.map(by);
+  let numbers = true;
+  let most = 0;
+  for (const k of keys) {
+    numbers = numbers && Number.isInteger(k);
+    most = numbers ? Math.max(most, Math.abs(k)) : most;
   }
-  const visit = (row, path) => {
-    for (const c of row.children || []) {
-      const p = [...path, c.name];
-      if (c.name.toLowerCase().includes(q)) {
-        out.push({ row: c, path: p });
-      }
-      visit(c, p);
+  if (numbers && (most + 1) * n < Number.MAX_SAFE_INTEGER) {
+    // (Each number with its row's: as one.)
+    const packed = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      packed[i] = (desc ? -keys[i] : keys[i]) * n + i;
     }
-  };
-  visit(root, []);
-  out.sort((a, b) => rowValue(b.row, domain) - rowValue(a.row, domain));
-  return out.slice(0, limit ?? 200);
+    packed.sort();
+    return Array.from(packed, (p) => list[((p % n) + n) % n]);
+  }
+  const texts = numbers ? null : keys.map((k) => naturalText(k));
+  const order = keys.map((_, i) => i);
+  const down = desc ? -1 : 1;
+  const at = texts || keys;
+  order.sort((a, b) => (at[a] < at[b] ? -down : at[a] > at[b] ? down : a - b));
+  return order.map((i) => list[i]);
+}
+
+/** Text as a string that sorts naturally (see table.js), where that is loaded. */
+function naturalText(text) {
+  return typeof naturalKey === "function" ? naturalKey(text) : String(text).toLowerCase();
 }
 
 /** A size as bloaty prints it: 1024-based units, about three digits. */
@@ -285,7 +301,7 @@ if (typeof module !== "undefined") {
     layoutNested,
     sunburst,
     arcPath,
-    search,
+    sortBy,
     formatSize,
     formatBytes,
     percent,

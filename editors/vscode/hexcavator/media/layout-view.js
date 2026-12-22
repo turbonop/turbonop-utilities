@@ -20,7 +20,10 @@
     layouts: new Map(),
     asked: new Set(),
     open: new Set(),
-    selected: null,
+    // The rows the tree shows, and the lists that draw them and what the type
+    // owns.
+    rows: [],
+    list: null,
   };
 
   function el(tag, attrs, ...children) {
@@ -129,85 +132,91 @@
       el("span", { class: "spacer" }),
       el("a", { href: "#", onclick: (e) => { e.preventDefault(); state.open.clear(); renderTree(); } }, "Collapse all")
     );
+    state.list = null;
     renderTree();
   }
 
+  /** Draws the tree's rows as they now are: in the table there is, if there is one. */
   function renderTree() {
-    const tbody = el("tbody");
-    for (const r of rows()) {
-      if (r.loading) {
-        tbody.append(el("tr", {}, el("td"), el("td"), el("td", { class: "tname muted" }, el("span", { class: "indent" }, indent(r.depth)), "…"), el("td")));
-        continue;
-      }
-      if (r.variant) {
-        tbody.append(
-          el(
-            "tr",
-            { class: "variant" },
-            el("td"),
-            el("td"),
-            el("td", { class: "tname" }, el("span", { class: "indent" }, indent(r.depth)), el("span", { class: "twisty leaf" }), el("span", { class: "muted" }, "variant "), el("span", { class: "label" }, r.variant.name)),
-            el("td", { class: "muted" }, r.when)
-          )
-        );
-        continue;
-      }
-      const p = r.p;
-      const twisty =
-        p.expand != null
-          ? el(
-              "span",
-              {
-                class: "twisty",
-                role: "button",
-                "aria-label": r.open ? "Collapse" : "Expand",
-                onclick: (e) => {
-                  e.stopPropagation();
-                  toggle(r.key, p.expand);
-                },
-              },
-              r.open ? "▾" : "▸"
-            )
-          : el("span", { class: "twisty leaf" });
-      const hole = p.kind === "padding" || p.kind === "tail padding" || p.kind === "bit padding";
-      const tr = el(
-        "tr",
-        {
-          class: (r.key === state.selected ? "selected" : "") + (hole ? " hole" : ""),
-          "aria-expanded": p.expand != null ? String(r.open) : undefined,
-          onclick: () => {
-            state.selected = r.key;
-            for (const x of tbody.querySelectorAll("tr.selected")) {
-              x.classList.remove("selected");
-            }
-            tr.classList.add("selected");
-          },
-          ondblclick: () => p.expand != null && toggle(r.key, p.expand),
-        },
-        el("td", { class: "n" }, at(r.offset, p)),
-        el("td", { class: "n" }, extent(p)),
-        el("td", { class: "tname" }, el("span", { class: "indent" }, indent(r.depth)), twisty, el("span", { class: "label" + (hole ? " muted" : "") }, label(p))),
-        el("td", { class: "mono type", title: p.type || "" }, p.type || "")
-      );
-      tbody.append(tr);
+    state.rows = rows();
+    if (state.list) {
+      state.list.refresh();
+      return;
     }
     const table = el(
       "table",
-      { class: "rows tree layout" },
+      { class: "rows tree layout", role: "treegrid" },
       el("thead", {}, el("tr", {}, el("th", { class: "n" }, "Offset"), el("th", { class: "n" }, "Size"), el("th", {}, "Part"), el("th", {}, "Type"))),
-      tbody
+      el("tbody")
     );
-    // The same scrolling element throughout, its table replaced: a new one
-    // would lose a scroll under way (and start at the top).
-    const main = $("main");
-    let wrap = main.querySelector(".treewrap");
-    if (!wrap) {
-      wrap = el("div", { class: "treewrap" });
-      main.replaceChildren(wrap);
+    const wrap = el("div", { class: "treewrap" }, table);
+    $("main").replaceChildren(wrap);
+    state.list = new RowList(table, table.tBodies[0], {
+      count: () => state.rows.length,
+      row: (i) => drawRow(state.rows[i]),
+      text: (i) => {
+        const { p, variant, offset, when } = state.rows[i];
+        return p ? [at(offset, p), extent(p), label(p), p.type || ""].join("\t") : variant ? ["", "", `variant ${variant.name}`, when].join("\t") : "";
+      },
+      keep: (i) => state.rows[i].key,
+      scroller: wrap,
+      key: treeKeys({
+        open: (i) => (state.rows[i].p && state.rows[i].p.expand != null ? state.rows[i].open : undefined),
+        depth: (i) => state.rows[i].depth,
+        toggle: (i) => toggle(state.rows[i].key, state.rows[i].p.expand),
+      }),
+    });
+    const owned = owns();
+    if (owned) {
+      wrap.append(owned);
     }
-    const top = wrap.scrollTop;
-    wrap.replaceChildren(...[table, owns()].filter(Boolean));
-    wrap.scrollTop = top;
+  }
+
+  function drawRow(r) {
+    if (r.loading) {
+      return el("tr", {}, el("td"), el("td"), el("td", { class: "tname muted" }, el("span", { class: "indent" }, indent(r.depth)), "…"), el("td"));
+    }
+    if (r.variant) {
+      return el(
+        "tr",
+        { class: "variant" },
+        el("td"),
+        el("td"),
+        el("td", { class: "tname" }, el("span", { class: "indent" }, indent(r.depth)), el("span", { class: "twisty leaf" }), el("span", { class: "muted" }, "variant "), el("span", { class: "label" }, r.variant.name)),
+        el("td", { class: "muted" }, r.when)
+      );
+    }
+    const p = r.p;
+    const twisty =
+      p.expand != null
+        ? el(
+            "span",
+            {
+              class: "twisty",
+              role: "button",
+              "aria-label": r.open ? "Collapse" : "Expand",
+              onclick: (e) => {
+                e.stopPropagation();
+                toggle(r.key, p.expand);
+              },
+            },
+            r.open ? "▾" : "▸"
+          )
+        : el("span", { class: "twisty leaf" });
+    const hole = p.kind === "padding" || p.kind === "tail padding" || p.kind === "bit padding";
+    return el(
+      "tr",
+      {
+        class: hole ? "hole" : "",
+        "aria-level": String(r.depth + 1),
+        "aria-expanded": p.expand != null ? String(r.open) : undefined,
+        ondblclick: () => p.expand != null && toggle(r.key, p.expand),
+      },
+      el("td", { class: "n" }, at(r.offset, p)),
+      el("td", { class: "n" }, extent(p)),
+      el("td", { class: "tname" }, el("span", { class: "indent" }, indent(r.depth)), twisty, el("span", { class: "label" + (hole ? " muted" : "") }, label(p))),
+      el("td", { class: "mono type", title: p.type || "" }, p.type || "")
+    );
   }
 
   /** What the type owns in the binary: its symbols, largest first, and the
@@ -217,21 +226,29 @@
     if (!o) {
       return null;
     }
-    const rows = o.symbols.map((s) =>
+    const draw = (s) =>
       el(
         "tr",
         { class: s.folded ? "muted" : "" },
         el("td", { class: "n", title: `${s.file.toLocaleString()} bytes in the file, ${s.vm.toLocaleString()} in memory` }, Math.max(s.file, s.vm).toLocaleString()),
         el("td", { class: "mono" }, s.rva),
         el("td", { class: "label", title: s.folded ? "folded into another function's identical code: no bytes of its own" : s.kind }, s.name)
-      )
-    );
+      );
+    const table = el("table", { class: "rows owned" }, el("thead", {}, el("tr", {}, el("th", { class: "n" }, "Size"), el("th", {}, "RVA"), el("th", {}, "Symbol"))), el("tbody"));
+    if (o.symbols.length) {
+      new RowList(table, table.tBodies[0], {
+        count: () => o.symbols.length,
+        row: (i) => draw(o.symbols[i]),
+        text: (i) => [Math.max(o.symbols[i].file, o.symbols[i].vm), o.symbols[i].rva, o.symbols[i].name].join("\t"),
+        whole: o.symbols.length <= 200,
+      });
+    }
     return el(
       "section",
       { class: "owns" },
       el("h3", {}, `In the binary: ${o.functions} functions (${o.code.toLocaleString()} B of code), ${o.data.toLocaleString()} B of data`),
-      rows.length
-        ? el("table", { class: "rows" }, el("thead", {}, el("tr", {}, el("th", { class: "n" }, "Size"), el("th", {}, "RVA"), el("th", {}, "Symbol"))), el("tbody", {}, rows))
+      o.symbols.length
+        ? table
         : el("p", { class: "muted" }, "None of its code or data is in the binary."),
       o.absent.length
         ? el("p", { class: "muted" }, `Declared, with no code in the binary (inlined wherever called, or never called and removed): ${o.absent.join(", ")}`)

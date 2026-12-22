@@ -421,7 +421,10 @@ fn why_and_recommend_tools() {
     assert_eq!(v["link"]["optIcf"], true);
     let e = r[3].get("result").unwrap();
     assert_eq!(e["isError"], true, "{e}");
-    assert!(e.to_string().contains("nothing named 'nope'"), "{e}");
+    assert!(
+        e.to_string().contains("no function or data named 'nope'"),
+        "{e}"
+    );
 }
 
 /// The why and recommend tools beyond PE: ELF and Mach-O images with

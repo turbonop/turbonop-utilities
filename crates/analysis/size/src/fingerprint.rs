@@ -264,6 +264,7 @@ fn items(
     } else {
         (Vec::new(), Vec::new())
     };
+    let wasm = image.wasm().map(crate::wasm_fingerprint::Module::new);
     // (Each node's fingerprint is its own: on every core, a few at a time.
     // Nodes are by address, and code, whose cost is nearly all of it, is
     // together: an equal share each would be one thread's work.)
@@ -307,6 +308,9 @@ fn items(
             }
             item
         };
+        if let Some(wasm) = wasm.as_ref().filter(|_| node.code) {
+            return wasm.code(bytes(node.start, node.end), graph);
+        }
         if node.code {
             let absolute: Vec<(u64, u64)> = if x.arch == Arch::X86 {
                 here.iter().map(|&(s, _, t)| (s, t)).collect()
@@ -492,10 +496,22 @@ pub fn compare(
     new: &Xref,
     new_fp: &Fingerprints,
 ) -> FunctionDiff {
+    compare_nodes(old, old_fp, new, new_fp, true)
+}
+
+/// [`compare`], of the two builds' functions, or (not `code`) their data:
+/// the same if it holds the same bytes and refers to the same things.
+pub fn compare_nodes(
+    old: &Xref,
+    old_fp: &Fingerprints,
+    new: &Xref,
+    new_fp: &Fingerprints,
+    code: bool,
+) -> FunctionDiff {
     let (old_classes, new_classes) = (&old_fp.classes, &new_fp.classes);
     let functions = |x: &Xref| -> Vec<u32> {
         x.ids()
-            .filter(|&n| x.graph.nodes()[n as usize].code && x.kinds[n as usize].is_some())
+            .filter(|&n| x.graph.nodes()[n as usize].code == code && x.kinds[n as usize].is_some())
             .collect()
     };
     let (olds, news) = (functions(old), functions(new));

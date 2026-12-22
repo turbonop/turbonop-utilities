@@ -227,7 +227,10 @@ function fakeVscode(config) {
   class EventEmitter {
     constructor() {
       this.listeners = [];
-      this.event = (l) => this.listeners.push(l);
+      this.event = (l) => {
+        this.listeners.push(l);
+        return { dispose: () => (this.listeners = this.listeners.filter((x) => x !== l)) };
+      };
     }
     fire(v) {
       this.listeners.forEach((l) => l(v));
@@ -256,7 +259,13 @@ function fakeVscode(config) {
       return this;
     }
   }
+  const configChanged = new EventEmitter();
   return {
+    /** Changes setting hexcavator.`key`, as the settings editor does. */
+    setConfig(key, value) {
+      config[key] = value;
+      configChanged.fire({ affectsConfiguration: (s) => s === `hexcavator.${key}` });
+    },
     EventEmitter,
     TreeItem,
     MarkdownString,
@@ -281,6 +290,7 @@ function fakeVscode(config) {
     Uri: { file: (p) => ({ fsPath: p }), from: (x) => x },
     workspace: {
       getConfiguration: () => ({ get: (k, d) => (k in config ? config[k] : d) }),
+      onDidChangeConfiguration: configChanged.event,
       createFileSystemWatcher: () => ({ onDidChange() {}, onDidCreate() {}, dispose() {} }),
     },
   };
@@ -293,7 +303,10 @@ function loadSidebar(config) {
     return request === "vscode" ? "vscode" : resolve.call(this, request, ...rest);
   };
   require.cache.vscode = { id: "vscode", filename: "vscode", loaded: true, exports: vscode };
-  return require(path.join(__dirname, "..", "sidebar.js"));
+  // (Loaded anew, on this `vscode`.)
+  const file = path.join(__dirname, "..", "sidebar.js");
+  delete require.cache[file];
+  return require(file);
 }
 
 function runner(exe) {
@@ -448,6 +461,61 @@ async function treeTests(exe) {
   sidebar.clear();
   assert.strictEqual((await kids()).length, 0);
 }
+
+test("hexcavator missing, then found: said so in the tree, and recovered from by itself", async () => {
+  const { Sidebar } = loadSidebar({ path: "/no/hexcavator" });
+  const vscode = require.cache.vscode.exports;
+  const info = [{ format: "pe", tools: ["report", "compare", "info"] }];
+  let works = false;
+  let asked = 0;
+  const runHexc = async () => {
+    asked++;
+    if (!works) {
+      throw Object.assign(new Error('hexcavator was not found ("/no/hexcavator"); set hexcavator.path'), { unavailable: true });
+    }
+    return info;
+  };
+  const sidebar = new Sidebar({ workspaceState: memento(), subscriptions: [] }, { runHexc });
+  const entry = sidebar.add("/b/a.exe", null);
+  const kids = async () => (await sidebar.getChildren({ type: "entry", entry })).map((n) => sidebar.getTreeItem(n));
+  let items = await kids();
+  assert.deepStrictEqual(items.map((i) => i.label), ["hexcavator can't be run", "Set hexcavator.path…", "Try Again"]);
+  assert.match(items[0].description, /not found/);
+  assert.deepStrictEqual([items[1].command.command, items[1].command.arguments], ["workbench.action.openSettings", ["hexcavator.path"]]);
+  assert.strictEqual(items[2].command.command, "hexcavator.refresh");
+  // Not kept: asked again when the tree is.
+  await kids();
+  assert.strictEqual(asked, 2);
+  // Another setting changes nothing; the path set, the tree is read again.
+  let redrawn = 0;
+  sidebar.onDidChangeTreeData(() => redrawn++);
+  works = true;
+  vscode.setConfig("codeLens", false);
+  assert.strictEqual(redrawn, 0);
+  vscode.setConfig("path", "/yes/hexcavator");
+  assert.strictEqual(redrawn, 1);
+  items = await kids();
+  assert.deepStrictEqual(items.map((i) => i.label), ["File Format", "Symbols", "Compare With Another Build…"]);
+  // What works is kept, and what the last hexcavator said is not.
+  await kids();
+  assert.strictEqual(asked, 3);
+  works = false;
+  vscode.setConfig("path", "/no/hexcavator");
+  assert.strictEqual((await kids())[0].label, "hexcavator can't be run");
+  sidebar.dispose();
+});
+
+test("a file hexcavator can't read, and a program that isn't hexcavator", async () => {
+  const { Sidebar, parseCaps } = loadSidebar({});
+  const sidebar = new Sidebar({ workspaceState: memento(), subscriptions: [] }, { runHexc: async () => [{ path: "a", error: "The system cannot find the file specified." }] });
+  const entry = sidebar.add("/b/a.exe", null);
+  const items = (await sidebar.getChildren({ type: "entry", entry })).map((n) => sidebar.getTreeItem(n));
+  assert.deepStrictEqual(items.map((i) => i.label), ["hexcavator can't read it", "Try Again"]);
+  assert.match(items[0].description, /cannot find/);
+  assert.throws(() => parseCaps("usage: something else"), (e) => e.unavailable && /not understood/.test(e.message));
+  // (An older hexcavator's answer: what every file has.)
+  assert.deepStrictEqual(parseCaps([{ format: "pe" }]), h.capsFallback());
+});
 
 (async () => {
   let failed = 0;

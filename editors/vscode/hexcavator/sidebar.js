@@ -42,6 +42,9 @@ const STORE = "hexcavator.entries";
 const MAX_ENTRIES = 20;
 const OUT_SCHEME = "hexcavator-out";
 
+/** The settings `hexcavator serve` is started by (runHexc, lib serveLaunch). */
+const SERVER_SETTINGS = ["path", "arch", "symbolPath", "symbolServers", "debuginfod", "symbolCache"].map((s) => `hexcavator.${s}`);
+
 const keyOf = (entry) => `${entry.file}\u0000${entry.base || ""}`;
 
 /** hexcavator's output as a read-only document (`hexcavator-out:` URIs). */
@@ -99,6 +102,14 @@ class Sidebar {
     this.cache = new Map();
     this.watchers = new Map();
     this.entries.forEach((e) => this.watch(e));
+    // Another hexcavator, or one started otherwise: what the last said (or
+    // that it couldn't be run) no longer holds.
+    this.settings = vscode.workspace.onDidChangeConfiguration((e) => {
+      if (SERVER_SETTINGS.some((s) => e.affectsConfiguration(s))) {
+        looseCaps.clear();
+        this.refresh();
+      }
+    });
   }
 
   // ------------------------------------------------------------ entries
@@ -182,6 +193,7 @@ class Sidebar {
   }
 
   dispose() {
+    this.settings.dispose();
     for (const subs of this.watchers.values()) {
       subs.forEach((w) => w.dispose());
     }
@@ -197,25 +209,33 @@ class Sidebar {
     return c;
   }
 
-  /** `what` of an entry, run once (and kept) until it is refreshed. */
-  once(entry, what, args, parse) {
+  /**
+   * `what` of an entry, run once (and kept) until it is refreshed. A
+   * command's failure is kept too, and shown, until then; not one to run
+   * hexcavator at all, nor one that `retry` says to ask again after.
+   */
+  once(entry, what, args, parse, retry) {
     const c = this.state(entry);
     if (!c[what]) {
-      c[what] = this.deps.runHexc(args).then((out) => (parse ? parse(out) : out));
-      // (A failure is kept too, and shown, until a refresh.)
-      c[what].catch(() => {});
+      const asked = this.deps.runHexc(args).then((out) => (parse ? parse(out) : out));
+      c[what] = asked;
+      asked.catch((e) => {
+        if ((retry || e.unavailable) && c[what] === asked) {
+          delete c[what];
+        }
+      });
     }
     return c[what];
   }
 
   /**
    * What hexcavator says `file` (the entry's, or its base's) supports: its
-   * format, debug information, and tools (`hexcavator info -json`); what its
-   * name suggests if hexcavator can't say.
+   * format, debug information, and tools (`hexcavator info -json`). Rejects
+   * if hexcavator can't be run (`unavailable`) or can't read the file.
    */
   caps(entry, which = "file") {
     const file = which === "base" ? entry.base : entry.file;
-    return this.once(entry, which + "Caps", ["info", "-json", file], (out) => parseCaps(out, file)).catch(() => h.capsFallback());
+    return this.once(entry, which + "Caps", ["info", "-json", file], parseCaps, true);
   }
 
   symbols(entry, functionsOnly) {
@@ -284,7 +304,7 @@ class Sidebar {
             kids.push({ type: "result", entry, result });
           }
           return kids;
-        });
+        }).catch((e) => problemNodes(entry, e));
       case "group":
         return node.group.tools.map((tool) => ({ type: "tool", entry, tool }));
       case "result":
@@ -399,6 +419,7 @@ class Sidebar {
         const item = new vscode.TreeItem(node.label, C.None);
         item.description = node.description;
         item.iconPath = icon(node.icon || "info", node.color);
+        item.command = node.command;
         item.tooltip = node.tooltip || [node.label, node.description].filter(Boolean).join(": ");
         return item;
       }
@@ -453,6 +474,34 @@ function failure(e) {
   return { type: "info", label: "hexcavator failed", description: e.message.split("\n")[0], tooltip: e.message, icon: "error", color: "errorForeground" };
 }
 
+/** What opens the setting for the hexcavator to run. */
+const OPEN_PATH_SETTING = { command: "workbench.action.openSettings", title: "Set hexcavator.path", arguments: ["hexcavator.path"] };
+
+/**
+ * An entry's items when hexcavator can't say what it is: why (the program
+ * can't be run, or it can't read the file), and what to do about it.
+ */
+function problemNodes(entry, e) {
+  const first = e.message.split("\n")[0];
+  const again = { type: "info", label: "Try Again", icon: "refresh", command: { command: "hexcavator.refresh", title: "Try Again", arguments: [{ type: "entry", entry }] } };
+  if (!e.unavailable) {
+    return [{ type: "info", label: "hexcavator can't read it", description: first, tooltip: e.message, icon: "error", color: "errorForeground" }, again];
+  }
+  return [
+    { type: "info", label: "hexcavator can't be run", description: first, tooltip: e.message, icon: "error", color: "errorForeground", command: OPEN_PATH_SETTING },
+    { type: "info", label: "Set hexcavator.path…", description: "the hexcavator to run", icon: "gear", command: OPEN_PATH_SETTING },
+    again,
+  ];
+}
+
+/** Says why a command couldn't be done; if hexcavator can't be run, with a button for its setting. */
+async function showProblem(e) {
+  const set = "Set hexcavator.path";
+  if ((await vscode.window.showErrorMessage(`hexcavator: ${e.message}`, ...(e.unavailable ? [set] : []))) === set) {
+    vscode.commands.executeCommand(OPEN_PATH_SETTING.command, ...OPEN_PATH_SETTING.arguments);
+  }
+}
+
 // ----------------------------------------------------------------- asking
 
 /**
@@ -462,7 +511,14 @@ function failure(e) {
  */
 async function askName(sidebar, entry, what) {
   // (A list to pick from needs the symbols hexcavator's queries give.)
-  const listed = h.can(await sidebar.caps(entry), "query");
+  let caps;
+  try {
+    caps = await sidebar.caps(entry);
+  } catch (e) {
+    showProblem(e);
+    return undefined;
+  }
+  const listed = h.can(caps, "query");
   if (!listed || what === "query") {
     return vscode.window.showInputBox({
       title: what === "query" ? `Query the symbols of ${h.baseName(entry.file)}` : `Function in ${h.baseName(entry.file)}`,
@@ -632,11 +688,14 @@ class SizeLenses {
     const here = h.samePath(doc.uri.fsPath);
     const lenses = [];
     for (const entry of this.sidebar.entries) {
-      if (entry.base || !h.can(await this.sidebar.caps(entry), "lenses")) {
+      if (entry.base) {
         continue;
       }
       let rows;
       try {
+        if (!h.can(await this.sidebar.caps(entry), "lenses")) {
+          continue;
+        }
         rows = await this.sidebar.symbols(entry, true);
       } catch {
         continue;
@@ -876,15 +935,26 @@ function findSource(recorded, binary) {
   return h.localSource(recorded, sourceMaps(), roots);
 }
 
-/** `hexcavator info -json`'s answer for `file`, else what its name suggests. */
-function parseCaps(out, file) {
+/**
+ * What `hexcavator info -json` answered of one file. Throws if it couldn't
+ * read the file (it says why), or if this isn't its answer; an older
+ * hexcavator's, without `tools`: what every file has.
+ */
+function parseCaps(out) {
+  let all;
   try {
-    const all = h.parsed(out);
-    const caps = Array.isArray(all) ? all[0] : null;
-    return caps && Array.isArray(caps.tools) ? caps : h.capsFallback();
+    all = h.parsed(out);
   } catch {
-    return h.capsFallback();
+    all = null;
   }
+  const caps = Array.isArray(all) ? all[0] : null;
+  if (!caps) {
+    throw Object.assign(new Error("hexcavator info's answer was not understood (is hexcavator.path hexcavator?)"), { unavailable: true });
+  }
+  if (caps.error) {
+    throw new Error(caps.error);
+  }
+  return Array.isArray(caps.tools) ? caps : h.capsFallback();
 }
 
 /** What hexcavator says files support, outside the sidebar's entries, by path. */
@@ -892,14 +962,18 @@ const looseCaps = new Map();
 
 /**
  * What hexcavator says `file` supports (`hexcavator info -json`), with `runHexc`; kept
- * for a minute (a rebuilt file may say otherwise).
+ * for a minute (a rebuilt file may say otherwise); what every file has if it
+ * can't say, which isn't kept.
  */
 function capsOf(file, runHexc) {
   const kept = looseCaps.get(file);
   if (kept && Date.now() - kept.at < 60000) {
     return kept.caps;
   }
-  const caps = runHexc(["info", "-json", file]).then((out) => parseCaps(out, file), () => h.capsFallback());
+  const caps = runHexc(["info", "-json", file]).then(parseCaps).catch(() => {
+    looseCaps.delete(file);
+    return h.capsFallback();
+  });
   looseCaps.set(file, { at: Date.now(), caps });
   return caps;
 }

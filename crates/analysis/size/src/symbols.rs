@@ -263,7 +263,8 @@ struct Candidate<'a> {
 /// Builds the symbol list of `image` from `debug`, attributing sizes as
 /// file or memory-only by the groups of `model`.
 pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Result<Vec<Symbol>> {
-    let symbols = debug.symbols()?;
+    let mut symbols = debug.symbols()?;
+    size_vtables(image, &mut symbols);
     // Thunks of modules with no section contributions at all (lld-link
     // records its import thunks in such modules, `Import:<dll>`) are not
     // shown, as DIA doesn't show them; they still give the publics at the
@@ -279,8 +280,20 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Resu
     // overloads apart. (On every core, each with its own cache.)
     turbonop_par::for_each_chunk_mut(&mut shown, 2048, |part| {
         let mut namer = crate::names::Namer::new(debug);
+        let mut demangler = turbonop_demangle::itanium::Demangler::new();
         for s in part {
-            if matches!(s.kind, DebugKind::Function | DebugKind::SeparatedBlock) {
+            if s.kind == DebugKind::Function && s.name.starts_with("_Z") {
+                // (One with no name but its symbol's, such as
+                // `non-virtual thunk to C::f()`: whole.)
+                let mut whole = String::new();
+                if demangler.demangle_into(&s.name, &mut whole) {
+                    s.name = whole;
+                }
+            } else if s.kind == DebugKind::Data && s.name == UNNAMED {
+                if let Some(text) = literal(image, debug, s) {
+                    s.name = text;
+                }
+            } else if matches!(s.kind, DebugKind::Function | DebugKind::SeparatedBlock) {
                 s.name = namer.function(&s.name, turbonop_debuginfo::TypeRef(s.type_index));
             } else if let (DebugKind::Data, Some(f)) = (s.kind, &s.function) {
                 // A function's static: `x (in static bool C::f())`.
@@ -356,7 +369,9 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Resu
         let make_display = || {
             let mut demangler = turbonop_demangle::msvc::Demangler::default();
             move |s: &DebugSymbol, kind: SymbolKind, size: u64, name: String| match kind {
-                SymbolKind::String => string_name(image, s.addr, size, &s.name).unwrap_or(name),
+                SymbolKind::String if s.kind == DebugKind::Public => {
+                    string_name(image, s.addr, size, &s.name).unwrap_or(name)
+                }
                 SymbolKind::Public => undecorated.get(name.as_str()).cloned().unwrap_or(name),
                 // A thunk is named by its public, if it has one (x86 C names keep
                 // their underscore), undecorated without access, `virtual`, return
@@ -510,11 +525,110 @@ fn with_image_symbols(
             file_static: false,
         });
     }
+    // A Mach-O image's C strings, each a literal of its own in a section
+    // of nothing else (its debug information leaves them out).
+    if image.macho().is_some() {
+        for sec in image.sections() {
+            let strings = u32::from(turbonop_macho::SectionType::CSTRING_LITERALS.0);
+            let Some(bytes) = (sec.raw_flags & 0xFF == strings)
+                .then(|| image.bytes_at(sec.address, sec.vm_size))
+                .flatten()
+            else {
+                continue;
+            };
+            let mut at = sec.address;
+            for s in bytes.split_inclusive(|&b| b == 0) {
+                let (start, size) = (at, s.len() as u64);
+                at += size;
+                // (Zeros between strings align the next.)
+                if s == [0] || overlaps(start, start + size) || !seen.insert(start) {
+                    continue;
+                }
+                extra.push(Symbol {
+                    addr: start,
+                    size: Size {
+                        file: size,
+                        vm: size,
+                    },
+                    kind: SymbolKind::String,
+                    folded: false,
+                    name: literal_name(s, 1),
+                    compiland: None,
+                    file_static: false,
+                });
+            }
+        }
+    }
     if !extra.is_empty() {
         symbols.extend(extra);
         symbols.sort_by_key(|s| s.addr);
     }
     symbols
+}
+
+/// Gives the vtables that DWARF names (clang's; it doesn't say their
+/// sizes) the sizes of the image's own symbols for them; a WebAssembly
+/// module has none, so there a vtable is as long as its words go on being
+/// a vtable's: the offset to the whole object and the type information,
+/// then places of functions in the module's table, and again for each
+/// other base's.
+fn size_vtables(image: &AnyImage<'_>, symbols: &mut [DebugSymbol]) {
+    let unsized_vtable = |s: &DebugSymbol| {
+        s.kind == DebugKind::Data && s.size.is_none() && s.name.starts_with("vtable for ")
+    };
+    if !symbols.iter().any(unsized_vtable) {
+        return;
+    }
+    if image.wasm().is_none() {
+        let sizes: HashMap<u64, u64> = image
+            .symbols()
+            .iter()
+            .filter_map(|s| Some((s.address, s.size?)))
+            .collect();
+        for s in symbols.iter_mut().filter(|s| unsized_vtable(s)) {
+            s.size = sizes.get(&s.addr).copied();
+        }
+        return;
+    }
+    let functions: HashSet<u64> = image.function_table().iter().map(|f| f.0).collect();
+    let mut starts: Vec<u64> = symbols
+        .iter()
+        .filter(|s| s.kind == DebugKind::Data && !s.thread_local)
+        .map(|s| s.addr)
+        .collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let width = u64::from(image.arch().pointer_size().unwrap_or(4));
+    for s in symbols.iter_mut().filter(|s| unsized_vtable(s)) {
+        let next = starts.partition_point(|&a| a <= s.addr);
+        let end = starts.get(next).copied().unwrap_or(u64::MAX);
+        let word = |i: u64| -> Option<u64> {
+            let at = s.addr.checked_add(i.checked_mul(width)?)?;
+            if at.checked_add(width)? > end {
+                return None;
+            }
+            let bytes = image.bytes_at(at, width)?;
+            Some(bytes.iter().rev().fold(0, |v, &b| (v << 8) | u64::from(b)))
+        };
+        let is_function = |i: u64| word(i).is_some_and(|v| functions.contains(&v));
+        let rtti = word(1);
+        let mut words = 2;
+        while is_function(words) {
+            words += 1;
+        }
+        // (Another base's: its offset to the whole object is negative.)
+        let sign = 1u64 << (8 * width - 1);
+        while word(words).is_some_and(|v| v & sign != 0)
+            && word(words + 1) == rtti
+            && is_function(words + 2)
+        {
+            words += 2;
+            while is_function(words) {
+                words += 1;
+            }
+        }
+        s.size = (words > 2).then_some(words * width);
+    }
 }
 
 /// Names targets by the debug information's symbols, and knows handlers by
@@ -545,34 +659,81 @@ impl crate::eh::Context for Targets<'_> {
     }
 }
 
+/// What a variable with no name is called (a string literal's, in DWARF).
+const UNNAMED: &str = "(anonymous)";
+
+/// How a string literal's name starts.
+const LITERAL: &str = "`string': ";
+
+/// The name of the string literal the unnamed variable `s` is (clang
+/// describes each literal it puts in the image as one), if it is an array
+/// of characters.
+fn literal(image: &AnyImage<'_>, debug: &DebugInfo<'_>, s: &DebugSymbol) -> Option<String> {
+    use turbonop_debuginfo::{BasicType, TypeRef, TypeShape};
+    let TypeShape::Array { element, .. } = debug.type_shape(TypeRef(s.type_index)) else {
+        return None;
+    };
+    let mut shape = debug.type_shape(element);
+    if let TypeShape::Modified { base, .. } = shape {
+        shape = debug.type_shape(base);
+    }
+    let TypeShape::Basic { kind, size } = shape else {
+        return None;
+    };
+    let text = matches!(
+        kind,
+        BasicType::Char
+            | BasicType::Char8
+            | BasicType::Char16
+            | BasicType::Char32
+            | BasicType::WideChar
+    );
+    let bytes = image.bytes_at(s.addr, s.size?)?;
+    text.then(|| literal_name(bytes, size))
+}
+
+/// The name of the string literal of `bytes`, its characters each `width`
+/// bytes: `` `string': "text" ``, up to its terminator.
+fn literal_name(bytes: &[u8], width: u64) -> String {
+    let text = match width {
+        2 => {
+            let units: Vec<u16> = bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
+                .take_while(|&u| u != 0)
+                .collect();
+            String::from_utf16_lossy(&units)
+        }
+        4 => bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
+            .take_while(|&u| u != 0)
+            .map(|u| char::from_u32(u).unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect(),
+        _ => {
+            let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+            String::from_utf8_lossy(&bytes[..end]).into_owned()
+        }
+    };
+    let escaped = text
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('\t', "\\t");
+    let wide = if width > 1 { "L" } else { "" };
+    format!("{LITERAL}{wide}\"{escaped}\"")
+}
+
 /// A string literal's name as SizeBench shows it: `` `string': "text" ``
 /// (`L"text"` for wide strings), with newlines, returns, and tabs escaped.
 /// Its contents are read from the image; `None` if they can't be.
 pub fn string_name(image: &AnyImage<'_>, addr: u64, size: u64, decorated: &str) -> Option<String> {
     let bytes = image.bytes_at(addr, size)?;
     let wide = decorated.starts_with("??_C@_1");
-    let text = if wide {
-        let units: Vec<u16> = bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .take_while(|&u| u != 0)
-            .collect();
-        String::from_utf16_lossy(&units)
-    } else {
-        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-        String::from_utf8_lossy(&bytes[..end]).into_owned()
-    };
-    let escaped = text
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
-        .replace('\t', "\\t");
-    Some(if wide {
-        format!("`string': L\"{escaped}\"")
-    } else {
-        format!("`string': \"{escaped}\"")
-    })
+    Some(literal_name(bytes, if wide { 2 } else { 1 }))
 }
 
 /// The length in bytes of a string literal from its decorated name,
@@ -739,6 +900,9 @@ where
                 // Nameless data (ARM literal pools, jump tables) lies in
                 // its function's code, which holds its bytes.
                 DebugKind::Data if s.name.is_empty() || s.name.starts_with(" (in ") => continue,
+                DebugKind::Data if s.name.starts_with(LITERAL) => {
+                    (SymbolKind::String, s.name.clone())
+                }
                 DebugKind::Data => (SymbolKind::Data, s.name.clone()),
                 DebugKind::Public if s.name.starts_with("??_C@") => {
                     (SymbolKind::String, s.name.clone())
@@ -756,7 +920,8 @@ where
             }
             let size = match kind {
                 SymbolKind::String => {
-                    string_literal_length(&s.name).unwrap_or_else(|| public_size(s.addr))
+                    let length = string_literal_length(&s.name).or(s.size);
+                    length.unwrap_or_else(|| public_size(s.addr))
                 }
                 SymbolKind::Public => sized_at
                     .get(&s.addr)

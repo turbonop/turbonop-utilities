@@ -12,12 +12,14 @@ use turbonop_program::vtables::Vtable;
 pub const USAGE: &str = "\
 usage: hexcavator vtables [options] <image> [<text>]
 
-An image's virtual function tables (MSVC's `vftable's), with each slot's
-offset, the address it holds, and the function there, by name: the
-interface a class implements, in order. Given text, only the tables
-whose names hold it.
+An image's virtual function tables (MSVC's `vftable's, and the `vtable
+for X' of the C++ ABI every other platform has), with each slot's offset,
+the address it holds, and the function there, by name: the interface a
+class implements, in order. Given text, only the tables whose names hold
+it. A class with several bases has a table for each that has virtual
+functions of its own.
 
-Slots are read from the image's base relocations, so a table needs only
+With MSVC's, slots are read from the image's base relocations, so a table needs only
 its public symbol (a stripped PDB's): its length is then inferred, as
 the slots that follow it holding addresses in code, up to the next
 table. With RTTI (/GR), the slot before each table points to its
@@ -143,9 +145,15 @@ fn text(out: &mut String, t: &Vtable, all: bool, shown: &dyn Fn(u64) -> u64) {
         ", length inferred: at most"
     };
     let rtti = if t.by_rtti { ", named by its RTTI" } else { "" };
+    // (MSVC's name says which base; one of an Itanium class's tables has
+    // the name of all of them.)
+    let base = match &t.for_base {
+        Some(b) if !t.name.contains("{for ") => format!(" for {b}"),
+        _ => String::new(),
+    };
     let _ = writeln!(
         out,
-        "{}  ({:#x}, {}, {} slots{length}{rtti})",
+        "{}{base}  ({:#x}, {}, {} slots{length}{rtti})",
         t.name,
         shown(t.rva),
         t.section,
@@ -155,7 +163,13 @@ fn text(out: &mut String, t: &Vtable, all: bool, shown: &dyn Fn(u64) -> u64) {
         let _ = writeln!(out, "  also {a}");
     }
     for (i, s) in t.slots.iter().enumerate() {
-        let head = format!("  {i:>3}  +{:<5x} {:#x}", s.offset, shown(s.target));
+        // (An import's address is the loader's to find.)
+        let target = if s.target == 0 {
+            "(imported)".to_string()
+        } else {
+            format!("{:#x}", shown(s.target))
+        };
+        let head = format!("  {i:>3}  +{:<5x} {target}", s.offset);
         let shown_names: &[String] = if all || s.own == 0 {
             &s.names
         } else {

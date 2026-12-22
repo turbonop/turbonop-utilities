@@ -1593,12 +1593,19 @@ impl<'data> DwarfInfo<'data> {
                     let Some(&(addr, size)) = ranges.first() else {
                         return Walk::Into;
                     };
-                    let (decl, _) = self.origin(w.at);
+                    let (decl, name) = self.origin(w.at);
+                    // (What the compiler made has no name in the source,
+                    // only its symbol's: `_GLOBAL__sub_I_x.cpp`, a thunk's.)
+                    let name = match name {
+                        None => self.linkage_name(w.at),
+                        Some(_) => None,
+                    }
+                    .unwrap_or_else(|| self.qualified_name(w.at));
                     out.push(Symbol {
                         kind: SymbolKind::Function,
                         addr,
                         size: Some(size),
-                        name: self.qualified_name(w.at),
+                        name,
                         compiland,
                         global: self.external(decl),
                         thread_local: false,
@@ -1684,13 +1691,27 @@ impl<'data> DwarfInfo<'data> {
                         return Walk::Into;
                     }
                     let (decl, _) = self.origin(w.at);
-                    let ty = self.declared_type(w.at);
+                    let mut ty = self.declared_type(w.at);
+                    let mut size = self.type_size(ty);
+                    let mut name = self.qualified_name(w.at);
+                    // (Clang 21 and later describe a class's vtable as a
+                    // variable of one pointer in it, at first named
+                    // `_vtable$`: named here as its symbol is, its size
+                    // not said.)
+                    if let Some(class) = name
+                        .strip_suffix("::__clang_vtable")
+                        .or_else(|| name.strip_suffix("::_vtable$"))
+                    {
+                        name = format!("vtable for {class}");
+                        size = None;
+                        ty = TypeRef(0);
+                    }
                     let enclosing = function.and_then(|f| self.enclosing(f.at));
                     out.push(Symbol {
                         kind: SymbolKind::Data,
                         addr,
-                        size: self.type_size(ty),
-                        name: self.qualified_name(w.at),
+                        size,
+                        name,
                         compiland,
                         global: self.external(decl),
                         thread_local: tls,

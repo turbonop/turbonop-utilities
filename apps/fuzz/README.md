@@ -5,11 +5,11 @@ inputs, looking for denial of service: panics, stack overflows, hangs, and
 runaway allocation. (Rust rules out memory unsafety; these it doesn't.)
 It is in-house and runs on stable Rust, with no dependencies.
 
-    cargo run --release -p turbonop-fuzz -- list
-    cargo run --release -p turbonop-fuzz -- selftest
-    cargo run --release -p turbonop-fuzz -- run all -seconds 600
-    cargo run --release -p turbonop-fuzz -- replay pdb fuzz-findings/pdb-0123456789abcdef.bin
-    cargo run --release -p turbonop-fuzz -- minimize pdb fuzz-findings/pdb-0123456789abcdef.bin
+    cargo run --profile fuzz -p turbonop-fuzz -- list
+    cargo run --profile fuzz -p turbonop-fuzz -- selftest
+    cargo run --profile fuzz -p turbonop-fuzz -- run all -seconds 600
+    cargo run --profile fuzz -p turbonop-fuzz -- replay pdb fuzz-findings/pdb-0123456789abcdef.bin
+    cargo run --profile fuzz -p turbonop-fuzz -- minimize pdb fuzz-findings/pdb-0123456789abcdef.bin
 
 Run it from the repository: its seeds are the files under `testdata`, each
 seeding the targets that read its kind (PE images, COFF objects, archives,
@@ -57,7 +57,7 @@ it can be run again; and blind, with a seed and a count of batches for
 each target (`-batches`, rather than `-seconds`), it tries the same
 inputs every time:
 
-    cargo run --release -p turbonop-fuzz -- run all -seed 1 -batches 3 -batch 500
+    cargo run --profile fuzz -p turbonop-fuzz -- run all -seed 1 -batches 3 -batch 500
 
 CI's `fuzz-smoke` runs so, so that it fails only on what a change does
 (to the code, or to the seeds under `testdata`), never on a bug it
@@ -73,8 +73,8 @@ counter value it hasn't seen (by AFL's buckets) in its pool and in
 `fuzz-corpus/<target>/`, which later runs start from.
 
     set RUSTFLAGS=-C instrument-coverage
-    cargo build --release -p turbonop-fuzz --features coverage --target-dir target/fuzz-cov
-    target\fuzz-cov\release\turbonop-fuzz run all -seconds 3600
+    cargo build --profile fuzz -p turbonop-fuzz --features coverage --target-dir target/fuzz-cov
+    target\fuzz-cov\fuzz\turbonop-fuzz run all -seconds 3600
 
 Without it, mutation is blind (but much faster per input).
 

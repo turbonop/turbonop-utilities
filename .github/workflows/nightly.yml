@@ -57,11 +57,11 @@ jobs:
           path: fuzz-corpus
           key: fuzz-corpus-${{ github.run_id }}
           restore-keys: fuzz-corpus-
-      - run: cargo build --release -p turbonop-fuzz --features coverage --target-dir target/fuzz-cov
+      - run: cargo build --profile fuzz -p turbonop-fuzz --features coverage --target-dir target/fuzz-cov
         env:
           RUSTFLAGS: -C instrument-coverage
-      - run: target/fuzz-cov/release/turbonop-fuzz.exe selftest
-      - run: target/fuzz-cov/release/turbonop-fuzz.exe run all -seconds 3600 -batch 3000
+      - run: target/fuzz-cov/fuzz/turbonop-fuzz.exe selftest
+      - run: target/fuzz-cov/fuzz/turbonop-fuzz.exe run all -seconds 3600 -batch 3000
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

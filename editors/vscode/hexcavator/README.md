@@ -38,20 +38,23 @@ Mach-O file with DWARF gets what a PE image with its PDB does):
   (below).
 - **Compare With Another Build…**: adds a diff of it.
 - **Miscellaneous Queries**: the rest: unreachable code and data,
-  unreferenced vtables, identical functions, and inlined functions.
+  unreferenced vtables, identical functions, inlined functions, and **Query
+  Symbols…** (filter, group, and sort them: `name~'^std::' group by
+  compiland`; the query is edited above its answer).
   (`hexcavator annotations` lists the strings MSVC's `__annotation` attaches to
   code, as drivers' WPP tracing does; few binaries have any.) (Disassembly, **Why Is This Here?**,
   **About This Symbol** (everything known of a function or datum: where it
   is, what was folded into it and inlined into it, what its class and PGO
   say of it; or why the binary doesn't have it), **Compare Disassembly
   With…** (another function of the binary, side by side: another instance
-  of its template, say), **References**, queries, a type's layout, and
+  of its template, say), **References**, a type's layout, and
   **View Definition** are on the Symbols and Types pages' context menus;
   types by padding and by code on the Types page; code by source file on
   the Sources page.) Each section and COFF group says what it holds, after
   its name and in its hover card.
-  Hover one for its `hexcavator` command line; right-click to copy it or run it
-  in a terminal. Each opens as tables (from `-json`): its numbers as a
+  Hover one for its `hexcavator` command line; right-click to copy it (quoted
+  for the shell VS Code's terminal runs: PowerShell, cmd, or a POSIX one) or
+  run it in a terminal. Each opens as tables (from `-json`): its numbers as a
   summary, each list sortable by any column, filterable, and copyable as
   CSV, with names that open their symbols (right-click for more) and
   source paths that open their files; **Open as Text** shows `hexcavator`'s own
@@ -59,7 +62,14 @@ Mach-O file with DWARF gets what a PE image with its PDB does):
 - The answers asked for (why a symbol is there, what refers to it) follow,
   each reference opening into its own, until closed.
 
-A diff has its **Symbols** page (the change: below) and its **Types**
+**Query Symbols…** and **About a Symbol…** (a name typed: all that is known
+of it, or, if the binary doesn't have it, why not) are also in a binary's
+context menu and in the Command Palette, where they ask which binary if
+several are open.
+
+A diff has its **Symbols** page (the change: below), **Sections
+Compared**, **Functions Compared** (changed, renamed, added, and removed),
+**Findings Compared** (what each build's gained and lost), and its **Types**
 (the types whose layout changed, and those added or removed).
 
 The list is kept per workspace, in the order the binaries were opened (one
@@ -308,8 +318,14 @@ image, in the symbol directories (`hexcavator.symbolPath`, and
 `_NT_SYMBOL_PATH`'s), or on the symbol servers `hexcavator.symbolServers` and
 `hexcavator.debuginfod` name (nothing is asked of a server unless one is
 set; `hexcavator.symbolCache` keeps what they send). `hexcavator.arch` picks
-the image of universal Mach-O files. `hexcavator.rows` limits the rows per level
-(the rest are folded into "[N Others]").
+the image of universal Mach-O files.
+
+`hexcavator.path` is a machine setting: a workspace can't set it. In a
+workspace that isn't trusted, its other settings that name places to read
+from or write to, or servers to ask, are not used either. Virtual workspaces
+(whose files aren't on disk) aren't supported. If hexcavator can't be run, the
+sidebar says why, under each binary, with a link to the setting; it tries
+again when the setting changes.
 
 ## Development
 

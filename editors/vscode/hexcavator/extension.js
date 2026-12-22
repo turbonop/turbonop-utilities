@@ -37,7 +37,7 @@ class HexcServer {
     this.next = 1;
     /**
      * Requests waiting for their responses, by id: { resolve, reject,
-     * args, started }.
+     * args, started, child } (the process each was sent to).
      */
     this.pending = new Map();
     /** Called when a request starts or ends (for the status bar). */
@@ -66,7 +66,7 @@ class HexcServer {
         parts = [];
         start = end + 1;
         if (line.trim()) {
-          this.answer(line);
+          this.answer(line, child);
         }
       }
       if (start < chunk.length) {
@@ -78,17 +78,16 @@ class HexcServer {
     child.stderr.on("data", (text) => log(`hexcavator serve: ${text.trimEnd()}`));
     // (Writing to a server that has just exited: its exit answers.)
     child.stdin.on("error", (e) => log(`hexcavator serve's input: ${e.message}`));
+    // (Stopped, it finishes what it was asked first: what it leaves
+    // unanswered fails here too.)
+    // (`unavailable`: it is the program that failed, not a command.)
     const gone = (why) => {
-      if (this.child !== child) {
-        return;
+      why.unavailable = true;
+      if (this.child === child) {
+        this.child = null;
+        log(`hexcavator serve ended: ${why.message}`);
       }
-      this.child = null;
-      log(`hexcavator serve ended: ${why.message}`);
-      for (const { reject } of this.pending.values()) {
-        reject(why);
-      }
-      this.pending.clear();
-      this.onChange();
+      this.fail(child, why);
     };
     child.on("error", (e) =>
       gone(new Error(e.code === "ENOENT" ? `hexcavator was not found ("${this.exe}"); set hexcavator.path` : e.message))
@@ -96,15 +95,49 @@ class HexcServer {
     child.on("exit", (code) => gone(new Error(`hexcavator serve exited (${code})`)));
   }
 
-  answer(line) {
+  /** Fails what `child` was asked and has not answered. */
+  fail(child, why) {
+    for (const [id, p] of [...this.pending]) {
+      if (p.child === child) {
+        this.pending.delete(id);
+        p.reject(why);
+      }
+    }
+    this.onChange();
+  }
+
+  /**
+   * A line of `child`'s output: a request's response. One that isn't (it
+   * can't be read) is logged, and fails the request it names, if its id can
+   * be made out; else every request waiting, as one of them was answered
+   * and will not be again.
+   */
+  answer(line, child) {
     let v;
     try {
       v = JSON.parse(line);
     } catch {
+      // (Said below.)
+    }
+    if (!v || typeof v !== "object" || Array.isArray(v)) {
+      log(`hexcavator serve's output could not be read (${line.length} characters): ${line.slice(0, 200)}`);
+      const why = new Error("hexcavator's answer could not be read (see Show hexcavator's Log)");
+      const named = /^\s*\{\s*"id"\s*:\s*(\d+)\s*[,}]/.exec(line);
+      const waiting = named && this.pending.get(Number(named[1]));
+      if (waiting) {
+        this.pending.delete(Number(named[1]));
+        waiting.reject(why);
+        this.onChange();
+      } else if (!named) {
+        this.fail(child, why);
+      }
       return;
     }
     const waiting = this.pending.get(v.id);
     if (!waiting) {
+      if (v.error !== undefined) {
+        log(`hexcavator serve: ${v.error}`); // (Of no request it could name.)
+      }
       return; // Cancelled.
     }
     this.pending.delete(v.id);
@@ -129,12 +162,17 @@ class HexcServer {
    */
   run(args, cancel, raw) {
     if (!this.child) {
-      this.start();
+      try {
+        this.start();
+      } catch (e) {
+        // (What can't be started at all: a path that is a folder, say.)
+        return Promise.reject(Object.assign(e, { unavailable: true }));
+      }
     }
     const id = this.next++;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject, args, started: Date.now() });
-      log(`#${id} hexcavator ${args.map(lib.quote).join(" ")}`);
+      this.pending.set(id, { resolve, reject, args, started: Date.now(), child: this.child });
+      log(`#${id} ${lib.commandLine("hexcavator", args)}`);
       this.onChange();
       if (cancel) {
         // The command runs on (what it builds is kept for the next); its
@@ -165,15 +203,10 @@ class HexcServer {
     if (!child) {
       return;
     }
-    const why = new Error("hexcavator was restarted");
-    for (const { reject } of this.pending.values()) {
-      reject(why);
-    }
-    this.pending.clear();
     this.child = null;
     child.kill();
     log("hexcavator serve restarted");
-    this.onChange();
+    this.fail(child, new Error("hexcavator was restarted"));
   }
 }
 
@@ -207,7 +240,7 @@ function showBusy() {
     const oldest = Math.max(...slow.map(([, p]) => now - p.started));
     busy.text = `$(sync~spin) hexcavator: ${slow.length} running (${Math.round(oldest / 1000)} s)`;
     busy.tooltip = new vscode.MarkdownString(
-      slow.map(([id, p]) => `#${id} \`hexcavator ${p.args.map(lib.quote).join(" ").replace(/`/g, "'")}\` (${Math.round((now - p.started) / 1000)} s)`).join("\n\n") +
+      slow.map(([id, p]) => `#${id} \`${lib.commandLine("hexcavator", p.args).replace(/`/g, "'")}\` (${Math.round((now - p.started) / 1000)} s)`).join("\n\n") +
         "\n\nClick for the log; **Restart hexcavator**, in the Hexcavator pane's **…** menu, ends them."
     );
     busy.show();
@@ -243,21 +276,11 @@ async function pickBinary(title) {
 }
 
 /**
- * hexcavator size's arguments for a report on `file` (against `base`): by the
- * view's grouping and Others threshold (`view`), or the settings'.
+ * hexcavator size's arguments for a report on `file` (against `base`), in
+ * `format`: every row, grouped by `sources`.
  */
-function sizeArgs(file, base, format, view) {
-  const config = vscode.workspace.getConfiguration("hexcavator");
-  const sources = (view && view.sources) || config.get("sources") || ["sections"];
-  const rows = config.get("rows");
-  // (The Symbols page has every row: its tree folds nothing, and its maps
-  // fold what they can't draw.)
-  const args = ["size", "-d", sources.join(","), "-n", view && view.all ? "0" : String(rows ?? 100)];
-  const min = view && !view.all && view.min;
-  if (min) {
-    args.push("-min", min);
-  }
-  args.push(format || "-json", file);
+function sizeArgs(file, base, format, sources) {
+  const args = ["size", "-d", sources.join(","), "-n", "0", format, file];
   if (base) {
     args.push("--", base);
   }
@@ -364,8 +387,7 @@ function attach(context, webview, onDispose, file, base, at, kind) {
   // (The Sources page: grouped by source file at first; remembered apart.)
   const viewKey = kind === "sources" ? "hexcavator.sourcesView" : "hexcavator.symbolsView";
   const first = kind === "sources" ? ["sourcefiles", "symbols"] : ["symbols"];
-  const view = Object.assign({ sources: first, min: "", all: true }, context.globalState.get(viewKey) || {});
-  view.all = true;
+  const view = Object.assign({ sources: first }, context.globalState.get(viewKey) || {});
   // (As if stripped: this page's own choice, its Stripped box; unchecked at first.)
   const state = { file, base, report: null, at, view, caps: null, names: false, stripped: false };
   // What hexcavator says the file supports (its tools, its format), for the
@@ -418,7 +440,6 @@ function attach(context, webview, onDispose, file, base, at, kind) {
         levels: (state.view.sources || ["symbols"]).filter((x) => x !== "symbols"),
         refresh,
         at: refresh ? undefined : state.at,
-        min: state.view.min || "",
         tools: caps && Array.isArray(caps.tools) ? caps.tools : undefined,
         format: caps && caps.format,
         // (The Stripped box: for files a strip takes something from.)
@@ -453,15 +474,6 @@ function attach(context, webview, onDispose, file, base, at, kind) {
           if (!m.local) {
             await load(true);
           }
-        }
-        break;
-      case "threshold":
-        if (typeof m.min === "string" && (m.min === "" || /^\s*\d+(\.\d+)?\s*(%|[kKmMgG])?\s*$/.test(m.min))) {
-          state.view.min = m.min.trim();
-          remember();
-          await load(true);
-        } else {
-          vscode.window.showWarningMessage(`Others below: a size (512, 4k, 1M) or a percentage (0.5%), not "${m.min}"`);
         }
         break;
       case "inspect":
@@ -566,7 +578,7 @@ async function exportReport(file, base, view, stripped) {
     return;
   }
   try {
-    const out = await withProgress(`hexcavator: exporting ${path.basename(file)}`, (cancel) => runHexc(lib.withStripped(sizeArgs(file, base, choice.flag, view), stripped), cancel, true));
+    const out = await withProgress(`hexcavator: exporting ${path.basename(file)}`, (cancel) => runHexc(lib.withStripped(sizeArgs(file, base, choice.flag, view.sources), stripped), cancel, true));
     await vscode.workspace.fs.writeFile(target, Buffer.from(out, "utf8"));
     vscode.window.showInformationMessage(`Exported to ${target.fsPath}`);
   } catch (e) {
@@ -752,7 +764,8 @@ const tablePanels = new Map();
 
 /**
  * A tool's output (hexcavator `args` with -json) as tables. `options.file` is
- * the binary (for opening symbols); `options.query`, a query to edit.
+ * the binary (for opening symbols), `options.base` that it is compared with
+ * (for those only it has); `options.query`, a query to edit.
  */
 async function openTable(title, args, options) {
   const context = extension;
@@ -794,13 +807,12 @@ async function openTable(title, args, options) {
 </html>`;
   tablePanels.set(key, panel);
   panel.onDidDispose(() => tablePanels.delete(key));
-  const exe = () => lib.hexcPath(vscode.workspace.getConfiguration("hexcavator").get("path"));
   let shown = false;
   const load = async () => {
     // (`debug`: the rows' symbols open in the views that need debug
     // information.)
     const debug = lib.can(await sidebarModule.capsOf(file, runHexc), "why");
-    const message = { kind: "table", title: current.title, file, debug, query: current.query, command: lib.commandLine(exe(), current.args) };
+    const message = { kind: "table", title: current.title, file, base: o.base || undefined, debug, query: current.query, command: sidebarModule.commandLine(current.args) };
     try {
       const out = await paneRun(panel.webview, `Running ${lib.commandLine("hexcavator", current.args)}…`, lib.jsonArgs(current.args));
       panel.webview.postMessage({ ...message, json: lib.parsed(out) });
@@ -822,7 +834,7 @@ async function openTable(title, args, options) {
     switch (m && m.command) {
       case "inspect":
         if (typeof m.name === "string" && m.name && file) {
-          await inspectSymbol(file, m.name);
+          await inspectSymbol(m.base && o.base ? o.base : file, m.name);
         }
         break;
       case "openSource":
@@ -1650,4 +1662,4 @@ function deactivate() {
   }
 }
 
-module.exports = { activate, deactivate, sizeArgs, runHexc, EXTENSIONS };
+module.exports = { activate, deactivate, HexcServer, sizeArgs, runHexc, EXTENSIONS };

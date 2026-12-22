@@ -114,5 +114,49 @@ for (const w of pkg.contributes.viewsWelcome) {
   }
 }
 assert.ok(context.subscriptions.length > declared.length, "disposables kept");
+
+// Every condition on a tree item (`viewItem`) is met by one the sidebar
+// makes, and every kind of node it makes is one it draws.
+const tree = require("fs").readFileSync(path.join(root, "sidebar.js"), "utf8");
+const items = [...tree.matchAll(/"(hexcavator\.(?:binary|diff|tool|tool\.command|result|symbol\.pe|[\w.]*row[\w.]*|size))"/g)].map((m) => m[1]);
+for (const { command, when } of pkg.contributes.menus["view/item/context"]) {
+  const re = /viewItem =~ \/((?:\\.|[^/])+)\//.exec(when);
+  const is = /viewItem == ([\w.]+)/.exec(when);
+  assert.ok(re || is, when);
+  assert.ok(items.some((i) => (re ? new RegExp(re[1]).test(i) : i === is[1])), `${command}: no tree item is ${when}`);
+}
+const made = new Set([...tree.matchAll(/type: "(\w+)"/g)].map((m) => m[1]));
+const drawn = new Set([...tree.slice(tree.indexOf("getTreeItem(node)"), tree.indexOf("getParent()")).matchAll(/case "(\w+)"/g)].map((m) => m[1]));
+assert.deepStrictEqual([...made].sort(), [...drawn].sort(), "the nodes made are those drawn");
+
+// Every setting declared is read somewhere, and every one read is declared.
+const fs = require("fs");
+const code = ["extension.js", "sidebar.js", "lib/hexcavator.js"].map((f) => fs.readFileSync(path.join(root, f), "utf8")).join("\n");
+const settings = Object.keys(pkg.contributes.configuration.properties);
+for (const s of settings) {
+  assert.ok(code.includes(`get("${s.replace(/^hexcavator\./, "")}"`), `${s} is read`);
+}
+for (const m of code.matchAll(/(?:getConfiguration\("hexcavator"\)|config)\.get\("(\w+)"/g)) {
+  assert.ok(settings.includes(`hexcavator.${m[1]}`), `${m[1]} is declared`);
+}
+
+// No workspace chooses the program run; nor, until it is trusted, where
+// files are read from and written, or the servers asked.
+const props = pkg.contributes.configuration.properties;
+assert.strictEqual(props["hexcavator.path"].scope, "machine");
+const { untrustedWorkspaces, virtualWorkspaces } = pkg.capabilities;
+assert.strictEqual(untrustedWorkspaces.supported, "limited");
+assert.deepStrictEqual(
+  settings.filter((s) => !untrustedWorkspaces.restrictedConfigurations.includes(s)).sort(),
+  ["hexcavator.arch", "hexcavator.codeLens", "hexcavator.disassemblyView", "hexcavator.path"],
+  "a new setting: is it safe from an untrusted workspace?"
+);
+assert.ok(untrustedWorkspaces.restrictedConfigurations.every((s) => settings.includes(s)));
+assert.strictEqual(virtualWorkspaces.supported, false);
+assert.ok(untrustedWorkspaces.description && virtualWorkspaces.description);
+
+// An export has every row, by the page's own grouping.
+assert.deepStrictEqual(ext.sizeArgs("a.exe", null, "-csv", ["sections", "symbols"]), ["size", "-d", "sections,symbols", "-n", "0", "-csv", "a.exe"]);
+assert.deepStrictEqual(ext.sizeArgs("a.exe", "b.exe", "-json", ["symbols"]), ["size", "-d", "symbols", "-n", "0", "-json", "a.exe", "--", "b.exe"]);
 console.log(`ok   activates: ${declared.length} commands, ${views.length} view`);
 console.log("all passed");

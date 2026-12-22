@@ -4,6 +4,9 @@
 //! The backends give each type's parts: its bases, virtual function and
 //! base table pointers, members (bitfields with their bit positions), and
 //! virtual bases, where they lie. [`fill`] finds the holes between them;
+//! A type with variants (a Rust enum) has them beside its parts, each with
+//! its own parts and the discriminant values it is live for; a byte some
+//! variant uses is no hole.
 //! [`compare`] compares two builds' layouts; [`flat_fields`] flattens one
 //! into the fields a disassembly can name.
 
@@ -23,6 +26,8 @@ pub enum PartKind {
     VbPtr,
     /// A data member.
     Member,
+    /// What tells which variant is live (see [`VariantPart`]).
+    Discriminant,
     /// Bytes between parts that hold nothing.
     Padding,
     /// Bytes after the last part, up to the type's size.
@@ -40,6 +45,7 @@ impl PartKind {
             PartKind::VfPtr => "vfptr",
             PartKind::VbPtr => "vbptr",
             PartKind::Member => "member",
+            PartKind::Discriminant => "discriminant",
             PartKind::Padding => "padding",
             PartKind::TailPadding => "tail padding",
             PartKind::BitPadding => "bit padding",
@@ -90,6 +96,126 @@ impl Part {
     }
 }
 
+/// Discriminant values from `first` to `last`, both included; each as its
+/// bits, zero-extended from the discriminant's size. (A niche's values can
+/// wrap past the largest: `first` is then above `last`.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiscriminantRange {
+    /// The first value.
+    pub first: u128,
+    /// The last value.
+    pub last: u128,
+}
+
+/// When a variant is the live one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Selector {
+    /// The discriminant is in one of these ranges.
+    Values(Vec<DiscriminantRange>),
+    /// The discriminant is no other variant's: a niche's variant with data,
+    /// whose own field holds the discriminant.
+    Otherwise,
+    /// Always: no other variant can be.
+    Always,
+    /// The debug information doesn't say.
+    Unrecorded,
+}
+
+/// One variant of a [`VariantPart`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Variant {
+    /// Its name.
+    pub name: String,
+    /// When it is live.
+    pub selector: Selector,
+    /// Whether it can't be: it has a member of a type with no values
+    /// (Rust's `!`). (One found not to be may still not be.)
+    pub uninhabited: bool,
+    /// Its members, by offset (from the start of the whole type). Holes
+    /// between them aren't parts: other variants may use them.
+    pub parts: Vec<Part>,
+}
+
+/// A part of a type that is one of several variants at a time: a Rust
+/// enum's, a variant record's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VariantPart {
+    /// Where the value that tells the variants apart lies: a tag of its
+    /// own, or a niche (inside a member of the variant that is live
+    /// otherwise).
+    pub discriminant: Option<Part>,
+    /// Whether the discriminant is a signed number.
+    pub signed: bool,
+    /// The variants, as declared.
+    pub variants: Vec<Variant>,
+}
+
+impl VariantPart {
+    /// The bits of a discriminant, as a mask.
+    fn mask(&self) -> u128 {
+        match self.discriminant.as_ref().map(|d| d.size) {
+            Some(size @ 1..16) => (1 << (size * 8)) - 1,
+            _ => u128::MAX,
+        }
+    }
+
+    /// The variant live when the discriminant's bits are `value` (`None`:
+    /// there is none, or it can't be read), if that tells.
+    pub fn live(&self, value: Option<u128>) -> Option<&Variant> {
+        let whenever = |s: &Selector| self.variants.iter().find(|v| v.selector == *s);
+        let Some(value) = value else {
+            return whenever(&Selector::Always);
+        };
+        let mask = self.mask();
+        let within = |r: &DiscriminantRange| {
+            value.wrapping_sub(r.first) & mask <= r.last.wrapping_sub(r.first) & mask
+        };
+        self.variants
+            .iter()
+            .find(|v| matches!(&v.selector, Selector::Values(ranges) if ranges.iter().any(within)))
+            .or_else(|| whenever(&Selector::Otherwise))
+            .or_else(|| whenever(&Selector::Always))
+    }
+
+    /// A discriminant value as text: decimal, but for large unsigned ones
+    /// (niches are often the values just past a type's own).
+    fn value_text(&self, value: u128) -> String {
+        if self.signed {
+            let above = self.mask().leading_zeros();
+            (((value << above) as i128) >> above).to_string()
+        } else if value <= 0xFFFF {
+            value.to_string()
+        } else {
+            format!("{value:#x}")
+        }
+    }
+
+    /// When a variant with `selector` is live, as reports print it: its
+    /// discriminants (`3`, `1..=4, 7`), `otherwise`, or `always`; `None` if
+    /// the debug information doesn't say.
+    pub fn selector_text(&self, selector: &Selector) -> Option<String> {
+        match selector {
+            Selector::Values(ranges) => Some(
+                ranges
+                    .iter()
+                    .map(|r| {
+                        let first = self.value_text(r.first);
+                        if r.first == r.last {
+                            first
+                        } else {
+                            format!("{first}..={}", self.value_text(r.last))
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
+            Selector::Otherwise => Some("otherwise".into()),
+            Selector::Always => Some("always".into()),
+            Selector::Unrecorded => None,
+        }
+    }
+}
+
 /// A type's layout.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
@@ -107,8 +233,12 @@ pub struct Layout {
     pub size: u64,
     /// Whether it is a union.
     pub union: bool,
-    /// By offset (and bit).
+    /// The parts always there (whichever variant is live), and the holes,
+    /// by offset (and bit).
     pub parts: Vec<Part>,
+    /// What depends on which variant is live (a Rust enum has one of
+    /// these; most types, none).
+    pub variant_parts: Vec<VariantPart>,
     /// Bytes of padding (between parts and at the end).
     pub padding: u64,
     /// Bits of bitfield storage unused.
@@ -124,6 +254,56 @@ impl Layout {
         } else {
             self.padding + self.bit_padding / 8
         }
+    }
+
+    /// This layout (as [`fill`] made it, from the parts always there) with
+    /// `variant_parts`: what a discriminant or any variant's part covers is
+    /// padding no more.
+    #[must_use]
+    pub fn with_variant_parts(mut self, variant_parts: Vec<VariantPart>) -> Self {
+        // The bytes used, as ranges in order that neither overlap nor touch.
+        let mut covered: Vec<(u64, u64)> = variant_parts
+            .iter()
+            .flat_map(|v| {
+                let members = v.variants.iter().flat_map(|v| &v.parts);
+                v.discriminant.iter().chain(members)
+            })
+            .filter(|p| p.size > 0)
+            .map(|p| (p.offset, p.offset.saturating_add(p.size)))
+            .collect();
+        covered.sort_unstable();
+        covered.dedup_by(|next, last| {
+            let joined = next.0 <= last.1;
+            if joined {
+                last.1 = last.1.max(next.1);
+            }
+            joined
+        });
+        let filled = std::mem::take(&mut self.parts);
+        self.parts.reserve(filled.len());
+        self.padding = 0;
+        for hole in filled {
+            if !matches!(hole.kind, PartKind::Padding | PartKind::TailPadding) {
+                self.parts.push(hole);
+                continue;
+            }
+            let end = hole.offset.saturating_add(hole.size);
+            let mut at = hole.offset;
+            let first = covered.partition_point(|c| c.1 <= at);
+            for &(from, to) in covered[first..].iter().take_while(|c| c.0 < end) {
+                if from > at {
+                    self.padding += from - at;
+                    self.parts.push(Part::new(at, from - at, PartKind::Padding));
+                }
+                at = to;
+            }
+            if at < end {
+                self.padding += end - at;
+                self.parts.push(Part::new(at, end - at, hole.kind));
+            }
+        }
+        self.variant_parts = variant_parts;
+        self
     }
 }
 
@@ -147,6 +327,7 @@ pub fn fill(name: String, size: u64, union: bool, parts: Vec<Part>) -> Layout {
         size,
         union,
         parts,
+        variant_parts: Vec::new(),
         padding,
         bit_padding,
     };
@@ -322,11 +503,27 @@ pub fn compare<'a>(old: &'a [Layout], new: &'a [Layout]) -> LayoutDiff<'a> {
                     == (y.offset, y.size, y.bits, y.kind, &y.name, &y.type_name)
             })
     };
+    let same_variants = |a: &VariantPart, b: &VariantPart| {
+        same_parts(a.discriminant.as_slice(), b.discriminant.as_slice())
+            && a.variants.len() == b.variants.len()
+            && a.variants.iter().zip(&b.variants).all(|(x, y)| {
+                x.name == y.name && x.selector == y.selector && same_parts(&x.parts, &y.parts)
+            })
+    };
+    let same = |a: &Layout, b: &Layout| {
+        a.size == b.size
+            && same_parts(&a.parts, &b.parts)
+            && a.variant_parts.len() == b.variant_parts.len()
+            && a.variant_parts
+                .iter()
+                .zip(&b.variant_parts)
+                .all(|(x, y)| same_variants(x, y))
+    };
     let mut changed: Vec<(&Layout, &Layout)> = new
         .iter()
         .filter(named)
         .filter_map(|n| olds.get(n.key.as_str()).map(|o| (*o, n)))
-        .filter(|(o, n)| !same_parts(&o.parts, &n.parts) || o.size != n.size)
+        .filter(|(o, n)| !same(o, n))
         .collect();
     changed.sort_by(|a, b| {
         let d = |(o, n): &(&Layout, &Layout)| i128::from(n.size) - i128::from(o.size);
@@ -439,6 +636,98 @@ mod tests {
         assert!(!l.parts.is_empty());
     }
 
+    fn variant(name: &str, selector: Selector, parts: Vec<Part>) -> Variant {
+        Variant {
+            name: name.into(),
+            selector,
+            uninhabited: false,
+            parts,
+        }
+    }
+
+    fn values(first: u128, last: u128) -> Selector {
+        Selector::Values(vec![DiscriminantRange { first, last }])
+    }
+
+    #[test]
+    fn bytes_no_variant_uses_are_padding() {
+        // A tag at 0; a byte at 1; two u32s at 4 and 12: 2..4, 8..12, and
+        // 16..20 hold nothing.
+        let part = VariantPart {
+            discriminant: Some(Part::new(0, 1, PartKind::Discriminant)),
+            signed: false,
+            variants: vec![
+                variant("A", values(0, 0), vec![]),
+                variant("B", values(1, 1), vec![member(1, 1, "b")]),
+                variant(
+                    "C",
+                    values(2, 2),
+                    vec![member(4, 4, "c"), member(12, 4, "d")],
+                ),
+            ],
+        };
+        let l = fill("E".into(), 20, false, vec![]).with_variant_parts(vec![part.clone()]);
+        let holes: Vec<_> = l.parts.iter().map(|p| (p.offset, p.size, p.kind)).collect();
+        assert_eq!(
+            holes,
+            [
+                (2, 2, PartKind::Padding),
+                (8, 4, PartKind::Padding),
+                (16, 4, PartKind::TailPadding),
+            ]
+        );
+        assert_eq!((l.padding, l.waste()), (10, 10));
+        // Beside parts always there, and with offsets at the limits.
+        let mut far = part;
+        far.variants[1].parts[0].offset = u64::MAX;
+        far.variants[2].parts[1].size = u64::MAX;
+        let l = fill("F".into(), 20, false, vec![member(9, 1, "x")]).with_variant_parts(vec![far]);
+        let holes: Vec<_> = l.parts.iter().map(|p| (p.offset, p.size)).collect();
+        assert_eq!(holes, [(1, 3), (8, 1), (9, 1), (10, 2)]);
+        assert_eq!(l.padding, 6);
+    }
+
+    #[test]
+    fn the_live_variant() {
+        let mut part = VariantPart {
+            discriminant: Some(Part::new(0, 1, PartKind::Discriminant)),
+            signed: false,
+            variants: vec![
+                variant("Data", Selector::Otherwise, vec![]),
+                variant("Low", values(3, 4), vec![]),
+                // (A niche that wraps.)
+                variant("Wrapped", values(0xFE, 1), vec![]),
+            ],
+        };
+        let live = |p: &VariantPart, v| p.live(v).map(|v| v.name.clone());
+        for (value, want) in [
+            (0xFE, "Wrapped"),
+            (0xFF, "Wrapped"),
+            (0, "Wrapped"),
+            (1, "Wrapped"),
+            (2, "Data"),
+            (3, "Low"),
+            (4, "Low"),
+            (5, "Data"),
+        ] {
+            assert_eq!(live(&part, Some(value)).as_deref(), Some(want), "{value}");
+        }
+        assert_eq!(live(&part, None), None);
+        let text = |p: &VariantPart, i: usize| p.selector_text(&p.variants[i].selector);
+        assert_eq!(text(&part, 0).as_deref(), Some("otherwise"));
+        assert_eq!(text(&part, 1).as_deref(), Some("3..=4"));
+        part.signed = true;
+        assert_eq!(text(&part, 2).as_deref(), Some("-2..=1"));
+        // One variant, with nothing to tell it by; and one that can't be told.
+        part.variants = vec![variant("Only", Selector::Always, vec![])];
+        assert_eq!(live(&part, None).as_deref(), Some("Only"));
+        assert_eq!(text(&part, 0).as_deref(), Some("always"));
+        part.variants = vec![variant("Any", Selector::Unrecorded, vec![])];
+        assert_eq!(live(&part, None), None);
+        assert_eq!(live(&part, Some(0)), None);
+        assert_eq!(text(&part, 0), None);
+    }
+
     #[test]
     fn anonymous_names() {
         for n in [
@@ -464,6 +753,17 @@ mod tests {
         let old = [l("A", 4), l("B", 8), l("Gone", 1), l("<unnamed-tag>", 4)];
         let new = [l("A", 4), l("B", 16), l("New", 2), l("<unnamed-tag>", 8)];
         let d = compare(&old, &new);
+        // (The same but for a discriminant's value: changed.)
+        let with = |value| {
+            let part = VariantPart {
+                discriminant: None,
+                signed: false,
+                variants: vec![variant("V", values(value, value), vec![])],
+            };
+            [l("E", 4).with_variant_parts(vec![part])]
+        };
+        assert_eq!(compare(&with(1), &with(1)).changed.len(), 0);
+        assert_eq!(compare(&with(1), &with(2)).changed.len(), 1);
         assert_eq!(d.changed.len(), 1);
         assert_eq!((d.changed[0].0.size, d.changed[0].1.size), (8, 16));
         assert_eq!(

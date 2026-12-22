@@ -9,7 +9,7 @@
 use turbonop_debuginfo::DebugInfo;
 
 /// A little-endian ELF64 relocatable object with these sections.
-fn elf(sections: &[(&str, &[u8])]) -> Vec<u8> {
+pub(crate) fn elf(sections: &[(&str, &[u8])]) -> Vec<u8> {
     let mut names = vec![0u8];
     let mut name_at = Vec::new();
     for (n, _) in sections {
@@ -83,7 +83,7 @@ fn abbrevs() -> Vec<u8> {
 
 /// A DWARF 4 compile unit (64-bit addresses) holding `dies` (which start
 /// at unit offset 12, after the header and the unit's own DIE).
-fn unit(dies: &[u8]) -> Vec<u8> {
+pub(crate) fn unit(dies: &[u8]) -> Vec<u8> {
     let mut body = vec![4, 0, 0, 0, 0, 0, 8, CU];
     body.extend_from_slice(dies);
     body.push(0);
@@ -92,9 +92,9 @@ fn unit(dies: &[u8]) -> Vec<u8> {
     out
 }
 
-const FIRST_DIE: usize = 12;
+pub(crate) const FIRST_DIE: usize = 12;
 
-fn on_small_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+pub(crate) fn on_small_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     std::thread::Builder::new()
         .stack_size(256 << 10)
         .spawn(f)

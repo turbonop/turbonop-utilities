@@ -266,7 +266,8 @@ instances to see side by side.
 A type's bases, vfptr, vbptr, members (bitfields by bit), and holes, by
 offset; a base or member that is a class, structure, or union (or an array
 of them) opens to show its own, a layer at a time, at its offsets in the
-outermost type.
+outermost type. A Rust enum (from DWARF) shows its discriminant, and each
+variant with its members and the discriminants it is live for.
 
 ## Data
 

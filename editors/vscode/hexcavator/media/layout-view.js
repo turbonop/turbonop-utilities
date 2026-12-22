@@ -1,7 +1,9 @@
 // A type's layout as a tree: each base, vfptr, vbptr, member (bitfields by
 // bit), and hole, by offset; a base or member that is a class, structure,
 // or union (or an array of them) opens to show its own layout, a layer at
-// a time, asked of hexcavator when first opened (hexcavator types -ty). Offsets are
+// a time, asked of hexcavator when first opened (hexcavator types -ty). A Rust
+// enum's variants come after what it always has, each with the discriminants
+// it is live for and its members below it. Offsets are
 // from the start of the outermost type.
 "use strict";
 
@@ -47,8 +49,18 @@
   const at = (offset, p) => (p.bit != null ? `${offset}.${p.bit}` : String(offset));
   const extent = (p) => (p.bits != null ? `:${p.bits}` : String(p.size));
 
-  /** A layout's parts, by offset (then bit). */
-  const parts = (l) => [...(l.parts || [])].sort((a, b) => a.offset - b.offset || (a.bit || 0) - (b.bit || 0));
+  const byPlace = (list) => [...list].sort((a, b) => a.offset - b.offset || (a.bit || 0) - (b.bit || 0));
+  const variantParts = (l) => l.variantParts || [];
+
+  /** A layout's parts, by offset (then bit): those always there, a
+   * discriminant among them. */
+  const parts = (l) => byPlace([...(l.parts || []), ...variantParts(l).map((v) => v.discriminant).filter(Boolean)]);
+
+  /** When a variant is live, as its row says it. */
+  function whenText(variant) {
+    const when = variant.when == null ? "no discriminant recorded" : /^[a-z]+$/.test(variant.when) ? variant.when : `discriminant ${variant.when}`;
+    return variant.uninhabited ? `${when} (can't be: uninhabited)` : when;
+  }
 
   function toggle(key, ty) {
     if (state.open.has(key)) {
@@ -66,8 +78,8 @@
   /** The rows shown: each open row's parts below it, at its offset. */
   function rows() {
     const out = [];
-    const walk = (layout, base, depth, prefix, seen) => {
-      for (const [k, p] of parts(layout).entries()) {
+    const add = (list, base, depth, prefix, seen) => {
+      for (const [k, p] of list.entries()) {
         const key = `${prefix}/${k}`;
         const open = p.expand != null && state.open.has(key);
         out.push({ p, offset: base + p.offset, depth, key, open });
@@ -78,6 +90,16 @@
           } else if (!seen.includes(p.expand)) {
             walk(inner, base + p.offset, depth + 1, key, [...seen, p.expand]);
           }
+        }
+      }
+    };
+    const walk = (layout, base, depth, prefix, seen) => {
+      add(parts(layout), base, depth, prefix, seen);
+      for (const [i, part] of variantParts(layout).entries()) {
+        for (const [k, variant] of part.variants.entries()) {
+          const key = `${prefix}/v${i}.${k}`;
+          out.push({ variant, when: whenText(variant), depth, key });
+          add(byPlace(variant.parts), base, depth + 1, key, seen);
         }
       }
     };
@@ -115,6 +137,19 @@
     for (const r of rows()) {
       if (r.loading) {
         tbody.append(el("tr", {}, el("td"), el("td"), el("td", { class: "tname muted" }, el("span", { class: "indent" }, indent(r.depth)), "…"), el("td")));
+        continue;
+      }
+      if (r.variant) {
+        tbody.append(
+          el(
+            "tr",
+            { class: "variant" },
+            el("td"),
+            el("td"),
+            el("td", { class: "tname" }, el("span", { class: "indent" }, indent(r.depth)), el("span", { class: "twisty leaf" }), el("span", { class: "muted" }, "variant "), el("span", { class: "label" }, r.variant.name)),
+            el("td", { class: "muted" }, r.when)
+          )
+        );
         continue;
       }
       const p = r.p;
@@ -171,7 +206,7 @@
       main.replaceChildren(wrap);
     }
     const top = wrap.scrollTop;
-    wrap.replaceChildren(table, owns());
+    wrap.replaceChildren(...[table, owns()].filter(Boolean));
     wrap.scrollTop = top;
   }
 

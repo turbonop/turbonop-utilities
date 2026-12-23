@@ -6,50 +6,29 @@
 //! literal loads, and `ADRP` pairs (with the `ADD`, load, or store that
 //! completes the address) are references too.
 
-use super::image::{Same, Side};
+use turbonop_core::Arch;
 
-/// What an address in each image names, for [`compare`]: `Some(Some(n))`
-/// its names (and the offset into what has them), `Some(None)` inside
-/// the image but named in only one, `None` outside it.
-type Named = Option<Option<(Vec<String>, u32)>>;
-
-/// Whether two addresses name the same thing; `None` if one is named in
-/// only one image (so it can't be told), `Some(false)` if they differ.
-fn same_place(x: &Named, y: &Named) -> Option<bool> {
-    match (x, y) {
-        (Some(Some(tx)), Some(Some(ty))) => {
-            Some(tx.1 == ty.1 && tx.0.iter().any(|n| ty.0.contains(n)))
-        }
-        (Some(tx), Some(ty)) if tx.is_none() || ty.is_none() => None,
-        _ => Some(false),
-    }
-}
+use crate::fields::Same;
+use crate::places;
+use crate::side::{Place, Side, same_place};
 
 /// The references each instruction makes (by its offset in the copy):
 /// what the xref scan finds (ARM64's `ADRP` pairs at the instruction that
 /// completes them; x64's RIP-relative operands, MSVC's tables read from
 /// `__ImageBase`).
-fn references(
-    arch: turbonop_core::Arch,
-    code: &[u8],
-    at: u32,
-) -> turbonop_hash::Map<u32, Vec<u64>> {
+fn references(s: &Side<'_, '_>, code: &[u8], at: u64) -> turbonop_hash::Map<u32, Vec<u64>> {
     let mut refs = Vec::new();
     turbonop_xref::scan_image(
-        arch,
+        s.arch(),
         turbonop_xref::Mode::default(),
         code,
-        u64::from(at),
-        Some(0),
+        at,
+        s.is_pe().then_some(0),
         &mut refs,
     );
     let mut by: turbonop_hash::Map<u32, Vec<u64>> = turbonop_hash::Map::default();
     for r in refs {
-        if let Some(o) = r
-            .from
-            .checked_sub(u64::from(at))
-            .and_then(|o| u32::try_from(o).ok())
-        {
+        if let Some(o) = r.from.checked_sub(at).and_then(|o| u32::try_from(o).ok()) {
             by.entry(o).or_default().push(r.to);
         }
     }
@@ -77,14 +56,29 @@ impl Extent {
     }
 }
 
+/// The places an access touches: each element's start, and its last byte.
+fn probes(e: &Extent) -> impl Iterator<Item = u64> + use<> {
+    let (len, step) = (e.len, e.step.max(1));
+    (0..len.div_ceil(step))
+        .map(move |k| k * step)
+        .chain((len > 1).then(|| len - 1))
+}
+
 /// Explains a differing instruction's references: each pair of targets
 /// the same place, over all of what is accessed (each element's start,
 /// and the last byte: a load of two adjacent globals must load the same
 /// two). `Some(unnamed)` if so (whether one was named in only one
 /// image), `None` if not.
-fn targets(a: &Side<'_>, b: &Side<'_>, tx: &[Extent], ty: &[Extent]) -> Option<bool> {
+fn targets(a: &Side<'_, '_>, b: &Side<'_, '_>, tx: &[Extent], ty: &[Extent]) -> Option<bool> {
     if !a.through_stubs {
-        return targets_by(&|at| a.named(at), &|at| b.named(at), tx, ty);
+        return targets_by(
+            &|at| a.named(at),
+            &|at| b.named(at),
+            // (What no symbol names: by what is there.)
+            &|x, y, len| places::alike(a, x, b, y, len),
+            tx,
+            ty,
+        );
     }
     // (Comparing for equivalence, a place one image doesn't name is the
     // same place only by the layout's rules: see `Side::same_by_layout`.)
@@ -95,16 +89,9 @@ fn targets(a: &Side<'_>, b: &Side<'_>, tx: &[Extent], ty: &[Extent]) -> Option<b
         if p.len != q.len || p.step != q.step {
             return None;
         }
-        let step = p.step.max(1);
-        let probes = (0..p.len.div_ceil(step))
-            .map(|k| k * step)
-            .chain((p.len > 1).then(|| p.len - 1));
-        for d in probes {
+        for d in probes(p) {
             let (u, v) = (p.at.checked_add(d)?, q.at.checked_add(d)?);
-            let (nu, nv) = (
-                a.named(i64::try_from(u).ok()?),
-                b.named(i64::try_from(v).ok()?),
-            );
+            let (nu, nv) = (a.named(u), b.named(v));
             match same_place(&nu, &nv) {
                 Some(true) => {}
                 None if a.same_by_layout(u, &nu, b, v, &nv) => {}
@@ -115,10 +102,16 @@ fn targets(a: &Side<'_>, b: &Side<'_>, tx: &[Extent], ty: &[Extent]) -> Option<b
     Some(false)
 }
 
-/// [`targets`], naming addresses with `na` and `nb`.
+/// Whether what is at an address in each image, of so many bytes, named in
+/// neither, is the same (see [`places::alike`]).
+type Alike<'a> = &'a dyn Fn(u64, u64, u64) -> Option<bool>;
+
+/// [`targets`], naming addresses with `na` and `nb`, and telling those
+/// neither names with `alike`.
 fn targets_by(
-    na: &dyn Fn(i64) -> Named,
-    nb: &dyn Fn(i64) -> Named,
+    na: &dyn Fn(u64) -> Place,
+    nb: &dyn Fn(u64) -> Place,
+    alike: Alike<'_>,
     tx: &[Extent],
     ty: &[Extent],
 ) -> Option<bool> {
@@ -130,23 +123,67 @@ fn targets_by(
         if p.len != q.len || p.step != q.step {
             return None;
         }
-        let step = p.step.max(1);
-        let probes = (0..p.len.div_ceil(step))
-            .map(|k| k * step)
-            .chain((p.len > 1).then(|| p.len - 1));
-        for d in probes {
-            let (np, nq) = (
-                na(i64::try_from(p.at.checked_add(d)?).ok()?),
-                nb(i64::try_from(q.at.checked_add(d)?).ok()?),
-            );
+        for d in probes(p) {
+            let (np, nq) = (na(p.at.checked_add(d)?), nb(q.at.checked_add(d)?));
             match same_place(&np, &nq) {
                 Some(true) => {}
-                None => unnamed = true,
+                None => {
+                    if let (0, Some(None), Some(None)) = (d, &np, &nq) {
+                        match alike(p.at, q.at, p.len) {
+                            // (All of it.)
+                            Some(true) => break,
+                            Some(false) => return None,
+                            None => {}
+                        }
+                    }
+                    unnamed = true;
+                }
+                // (Outside both images, the same address: a call of a weak
+                // function nothing defines, to 0.)
+                Some(false) if np.is_none() && nq.is_none() && p.at == q.at => {}
                 Some(false) => return None,
             }
         }
     }
     Some(unnamed)
+}
+
+/// Whether what the instructions of `code` refer to, at `ra` in `a` and at
+/// `rb` in `b` alike byte for byte, is the same in both: bytes that didn't
+/// change may name another thing, if what they refer to moved as they did,
+/// or if another thing is where it was. The offset of the first instruction
+/// that certainly refers to something else, and what it refers to in each.
+pub(crate) fn refers_elsewhere(
+    a: &Side<'_, '_>,
+    ra: u64,
+    b: &Side<'_, '_>,
+    rb: u64,
+    code: &[u8],
+) -> Option<(usize, u64, u64)> {
+    let mut refs = Vec::new();
+    let base = a.is_pe().then_some(0);
+    turbonop_xref::scan_image(a.arch(), a.mode(), code, ra, base, &mut refs);
+    let mut there = Vec::new();
+    turbonop_xref::scan_image(b.arch(), b.mode(), code, rb, base, &mut there);
+    if refs.len() != there.len() {
+        return None;
+    }
+    let len = code.len() as u64;
+    refs.iter().zip(&there).find_map(|(p, q)| {
+        let into = p.from.checked_sub(ra)?;
+        if q.from.checked_sub(rb) != Some(into) || p.to.checked_sub(ra).is_some_and(|d| d < len) {
+            return None;
+        }
+        let (np, nq) = (a.named(p.to), b.named(q.to));
+        // (To the start of something in one of them: an address computed
+        // from a name before it, a table's less its first index, is into
+        // whatever precedes what it is of.)
+        let starts = |n: &Place| matches!(n, Some(Some((_, 0))));
+        let elsewhere = same_place(&np, &nq) == Some(false) && (starts(&np) || starts(&nq));
+        elsewhere
+            .then(|| Some((usize::try_from(into).ok()?, p.to, q.to)))
+            .flatten()
+    })
 }
 
 /// How much an ARM64 load or store accesses (its transfer registers'
@@ -231,25 +268,25 @@ fn one_field(x: &[u8], y: &[u8], width: usize) -> bool {
 /// a function by their decoded instructions: `None` where they can't be
 /// (not x64's or ARM64's code, or bytes that don't decode alike), for the
 /// byte comparison.
-pub(super) fn compare(
-    a: &Side<'_>,
-    ra: u32,
+pub(crate) fn compare(
+    a: &Side<'_, '_>,
+    ra: u64,
     x: &[u8],
-    b: &Side<'_>,
-    rb: u32,
+    b: &Side<'_, '_>,
+    rb: u64,
     y: &[u8],
 ) -> Option<Same> {
-    use turbonop_coff::Machine;
-    let arch = match a.pe.machine() {
-        Machine::AMD64 => turbonop_core::Arch::X64,
-        Machine::ARM64 => turbonop_core::Arch::Arm64,
-        _ => return None,
-    };
-    if b.pe.machine() != a.pe.machine() || x.len() != y.len() || !a.in_code(ra) || !b.in_code(rb) {
+    let arch = a.arch();
+    if !matches!(arch, Arch::X64 | Arch::Arm64)
+        || b.arch() != arch
+        || x.len() != y.len()
+        || !a.in_code(ra)
+        || !b.in_code(rb)
+    {
         return None;
     }
     let pad = |c: u8| c == 0xCC || c == 0;
-    let (rx, ry) = (references(arch, x, ra), references(arch, y, rb));
+    let (rx, ry) = (references(a, x, ra), references(b, y, rb));
     let (mut moved, mut unnamed, mut padded) = (false, false, false);
     // ARM64 `ADRP`s that differ (their offset, and the register they
     // write): explained by an instruction that completes the address from
@@ -264,8 +301,8 @@ pub(super) fn compare(
         }
         let o32 = u32::try_from(o).ok()?;
         let len = match arch {
-            turbonop_core::Arch::X64 => {
-                let (ax, ay) = (u64::from(ra) + o as u64, u64::from(rb) + o as u64);
+            Arch::X64 => {
+                let (ax, ay) = (ra.wrapping_add(o as u64), rb.wrapping_add(o as u64));
                 // (What doesn't decode, a switch's table after the code,
                 // is where the instructions stop: the fields may explain
                 // the rest.)
@@ -308,7 +345,7 @@ pub(super) fn compare(
                     return Some(Same::Different(o));
                 };
                 let w = |s: &[u8]| u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
-                let (ax, ay) = (u64::from(ra) + o as u64, u64::from(rb) + o as u64);
+                let (ax, ay) = (ra.wrapping_add(o as u64), rb.wrapping_add(o as u64));
                 let decoded = || {
                     Some((
                         turbonop_arm64::decode(w(wx)).ok()?,
@@ -366,8 +403,8 @@ pub(super) fn compare(
 /// the same places: `Some(unnamed)` if so.
 #[allow(clippy::too_many_arguments, reason = "both sides of each")]
 fn x64_alike(
-    a: &Side<'_>,
-    b: &Side<'_>,
+    a: &Side<'_, '_>,
+    b: &Side<'_, '_>,
     (ix, ax): (&turbonop_x86::EncodedInstruction, u64),
     (iy, ay): (&turbonop_x86::EncodedInstruction, u64),
     bx: &[u8],
@@ -482,8 +519,8 @@ enum Arm64 {
 }
 
 fn arm64_alike(
-    a: &Side<'_>,
-    b: &Side<'_>,
+    a: &Side<'_, '_>,
+    b: &Side<'_, '_>,
     (ix, ax): (&turbonop_arm64::EncodedInstruction, u64),
     (iy, ay): (&turbonop_arm64::EncodedInstruction, u64),
     rx: Option<&Vec<u64>>,
@@ -581,13 +618,10 @@ mod tests {
     use super::*;
 
     /// Names for addresses: each (start, size, name).
-    fn namer(items: &'static [(i64, i64, &'static str)]) -> impl Fn(i64) -> Named {
+    fn namer(items: &'static [(u64, u64, &'static str)]) -> impl Fn(u64) -> Place {
         move |at| {
             let (start, _, name) = items.iter().find(|&&(s, n, _)| at >= s && at < s + n)?;
-            Some(Some((
-                vec![(*name).to_string()],
-                u32::try_from(at - start).ok()?,
-            )))
+            Some(Some((vec![(*name).to_string()], at - start)))
         }
     }
 
@@ -595,6 +629,7 @@ mod tests {
     /// elements) is alike only if it loads the same two.
     #[test]
     fn a_pair_loads_the_same_two_globals() {
+        let unknown = |_: u64, _: u64, _: u64| None;
         let a = namer(&[(0x100, 8, "g1"), (0x108, 8, "g2")]);
         let same = namer(&[(0x200, 8, "g1"), (0x208, 8, "g2")]);
         let other = namer(&[(0x200, 8, "g1"), (0x208, 8, "g3")]);
@@ -608,8 +643,8 @@ mod tests {
             len: 16,
             step: 8,
         }];
-        assert_eq!(targets_by(&a, &same, &ex, &ey), Some(false));
-        assert_eq!(targets_by(&a, &other, &ex, &ey), None);
+        assert_eq!(targets_by(&a, &same, &unknown, &ex, &ey), Some(false));
+        assert_eq!(targets_by(&a, &other, &unknown, &ex, &ey), None);
         // A single load of the first is alike either way.
         let px = [Extent {
             at: 0x100,
@@ -621,14 +656,14 @@ mod tests {
             len: 8,
             step: 8,
         }];
-        assert_eq!(targets_by(&a, &other, &px, &py), Some(false));
+        assert_eq!(targets_by(&a, &other, &unknown, &px, &py), Some(false));
         // A 16-byte vector load across both (x64's movdqa), likewise.
         let vx = [Extent {
             at: 0x100,
             len: 16,
             step: 8,
         }];
-        assert_eq!(targets_by(&a, &other, &vx, &ey), None);
+        assert_eq!(targets_by(&a, &other, &unknown, &vx, &ey), None);
         // And the last byte: a 12-byte access past the first global's
         // 8 into another.
         let short = namer(&[(0x200, 8, "g1"), (0x208, 4, "g2"), (0x20C, 4, "g4")]);
@@ -643,7 +678,7 @@ mod tests {
             step: 4,
         }];
         let longer = namer(&[(0x100, 8, "g1"), (0x108, 8, "g2")]);
-        assert_eq!(targets_by(&longer, &short, &wx, &wy), None);
+        assert_eq!(targets_by(&longer, &short, &unknown, &wx, &wy), None);
     }
 
     /// What ARM64 loads and stores access: their registers' width, times

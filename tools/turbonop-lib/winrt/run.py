@@ -488,11 +488,11 @@ def main():
                 # A second opinion, the images' functions and data by name
                 # (hexcavator diff: names from the PDBs; a function that
                 # refers to what moved compared through its references).
-                by_name, names = run([hexcavator, "diff", "-only", "functions", "-n", "0", ref,
+                by_name, names = run([hexcavator, "diff", "-only", "functions,data", "-n", "0", ref,
                                       got], None, d, check=False)
                 entry.update(check="compare-images", exit=code, ok=code == 0,
                              by_name=by_name == 0)
-                return entry, f"{text}\n== hexcavator diff -only functions\n{names}"
+                return entry, f"{text}\n== hexcavator diff -only functions,data\n{names}"
 
             for entry, text in pool.map(chk, checks):
                 results["checks"].append(entry)

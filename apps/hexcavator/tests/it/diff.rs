@@ -107,6 +107,28 @@ fn errors_and_mixed_kinds() {
     assert!(err.contains("like with like"), "{err}");
 }
 
+/// Every part of every format's is one `--only`'s help lists.
+#[test]
+fn the_parts_are_those_the_help_lists() {
+    let (_, help, _) = diff(&["--help".as_ref()]);
+    let words: Vec<&str> = help.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+    for format in ["exe", "pdb", "elf", "macho", "wasm"] {
+        let file = testdata(&format!("four-formats/shop.{format}"));
+        let (code, _, err) = diff(&[
+            "--only".as_ref(),
+            "nothing".as_ref(),
+            file.as_os_str(),
+            file.as_os_str(),
+        ]);
+        assert_eq!(code, 3, "{err}");
+        let (_, parts) = err.split_once("(the parts are ").expect("the parts");
+        let (parts, _) = parts.split_once(')').unwrap();
+        for part in parts.split(", ") {
+            assert!(words.contains(&part), "{format}: {part}");
+        }
+    }
+}
+
 /// One thing that differs, as the command that shows it compares it.
 #[test]
 fn one_view() {
@@ -203,11 +225,16 @@ fn two_arm64_builds_by_their_instructions() {
     );
     let (code, out, err) = diff(&["-n".as_ref(), "0".as_ref(), a.as_os_str(), b.as_os_str()]);
     assert_eq!(code, 1, "{out}{err}");
-    let summary = out
+    // (Two functions, and two data.)
+    let summaries: Vec<&str> = out
         .lines()
-        .find(|l| l.contains("names in both"))
-        .unwrap_or_default();
-    assert!(summary.contains(" 4 differ;"), "{summary}");
+        .filter(|l| l.contains("names in both"))
+        .collect();
+    assert_eq!(summaries.len(), 2, "{out}");
+    assert!(
+        summaries.iter().all(|s| s.contains(" 2 differ;")),
+        "{summaries:?}"
+    );
     for changed in [
         "main(int, char**): contents differ",
         "g_lookup: size 0x80 | 0x180",

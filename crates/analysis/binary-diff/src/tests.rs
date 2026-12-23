@@ -12,12 +12,12 @@ fn maps_of_both_linkers() {
  0001:00000040       printf                     0000000140001040 f i hello.obj
 ";
     assert_eq!(
-        symbols::read_map(link),
+        names::read_map(link),
         [(0x1000, "main".to_owned()), (0x1040, "printf".to_owned())]
     );
     let turbonop_link = "00001000  main  hello.obj\n00002000  __xi_a  x.lib(y.obj)\n";
     assert_eq!(
-        symbols::read_map(turbonop_link),
+        names::read_map(turbonop_link),
         [(0x1000, "main".to_owned()), (0x2000, "__xi_a".to_owned())]
     );
 }

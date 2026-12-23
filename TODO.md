@@ -149,12 +149,11 @@ leave this list when they ship.
       over would let them be.
 
 - **`hexcavator diff`, what's still to do.**
-  - Code is compared by its instructions, decoded (x64, ARM64: branches,
-    RIP-relative operands, ADRP pairs, literal loads, each access in
-    full); x86's (32-bit) code, and bytes that don't decode, still by
-    bytes, a field's width at a time. Identical bytes are taken as the
-    same: an instruction that refers to the same address in both images
-    is not checked for what each image has there (the data parts tell).
+  - Bytes that don't decode as instructions are compared as bytes, a
+    field's width at a time. Comparing for equivalence, so is x86's
+    (32-bit) code, and identical bytes are taken as the same: an
+    instruction that refers to the same address in both images is not
+    checked for what each image has there (the data parts tell).
   - With map-only names, statics one map lists and the other doesn't
     become "only in a"; functions without exception data are bounded by
     the next name either image has.
@@ -1480,7 +1479,7 @@ compaction is opt-in, with `compact` (the plan's "Settings").
   - an RVA whose bytes read as text isn't taken for one: in an image
     under 0x8000 bytes, most of `.text`'s (the funclets fixture links with
     `/ALIGN:0x40000` for that).
-- **hexcavator diff on folded layouts** (`-only functions`, the C++/WinRT
+- **hexcavator diff on folded layouts** (`-only functions,data`, the C++/WinRT
   run's second opinion): a switch's jump table of image-relative offsets
   differs when its function moved; data at the end of `.data` without
   file bytes differs from the same zeros with them.

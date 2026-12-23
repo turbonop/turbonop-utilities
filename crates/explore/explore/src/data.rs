@@ -108,12 +108,18 @@ pub struct Value {
     pub elided: u64,
 }
 
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde passes it so")]
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes it so; on 64-bit targets it is no lint"
+)]
 fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde passes it so")]
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes it so; on 64-bit targets it is no lint"
+)]
 fn kind<S: Serializer>(kind: &ValueKind, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(kind.label())
 }
@@ -132,10 +138,10 @@ fn hexadecimal<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::E
 ///
 /// # Errors
 ///
-/// An image that can't be read, or has no debug information; no datum (or
+/// An image that can't be read; no datum (or
 /// no one datum) of the name.
 pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
-    let opened = session.open(request.image, request.debug)?;
+    let opened = session.open_or_infer(request.image, request.debug)?;
     let program = opened.program()?;
     let d = program.datum(request.name, request.most_bytes, request.elements)?;
     session.check()?;

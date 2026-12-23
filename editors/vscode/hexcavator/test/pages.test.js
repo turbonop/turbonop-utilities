@@ -1,0 +1,332 @@
+// The pages (pages.js) against a stand-in `vscode`: one per thing shown,
+// links followed in place, Back and Forward, read again after a rebuild,
+// and restored after a reload: `node test/pages.test.js`.
+"use strict";
+
+const assert = require("assert");
+const path = require("path");
+const Module = require("module");
+
+const root = path.join(__dirname, "..");
+
+/** An event: `on(f)`, `fire(x)`. */
+function event() {
+  const all = [];
+  return { on: (f) => (all.push(f), { dispose() {} }), fire: (x) => Promise.all(all.map((f) => f(x))) };
+}
+
+const made = { panels: [], watchers: [], serializers: {}, context: {}, errors: [], commands: {} };
+
+function panel(viewType, title, viewColumn) {
+  const [message, state, dispose] = [event(), event(), event()];
+  const p = {
+    viewType,
+    title,
+    viewColumn,
+    visible: true,
+    active: true,
+    revealed: 0,
+    posted: [],
+    webview: { cspSource: "self:", html: "", asWebviewUri: (u) => u.fsPath, postMessage: (m) => p.posted.push(m), onDidReceiveMessage: message.on },
+    onDidChangeViewState: state.on,
+    onDidDispose: dispose.on,
+    reveal: () => p.revealed++,
+    dispose() {
+      p.closed = true;
+      dispose.fire();
+    },
+    // (What VS Code or the page does.)
+    says: (m) => message.fire(m),
+    turn(on) {
+      p.visible = p.active = on;
+      return state.fire({ webviewPanel: p });
+    },
+    remembers: () => ({ page: JSON.parse(/data-page="([^"]*)"/.exec(p.webview.html)[1].replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")) }),
+    of: (kind) => p.posted.filter((m) => m.kind === kind),
+  };
+  made.panels.push(p);
+  return p;
+}
+
+class CancellationTokenSource {
+  constructor() {
+    this.token = { cancelled: false, on: [] };
+  }
+  cancel() {
+    this.token.cancelled = true;
+    this.token.on.forEach((f) => f());
+  }
+  dispose() {}
+}
+
+const vscode = {
+  env: { shell: "bash" },
+  CancellationTokenSource,
+  RelativePattern: class {
+    constructor(base, pattern) {
+      this.file = path.join(base.fsPath, pattern);
+    }
+  },
+  Uri: { file: (p) => ({ fsPath: p }) },
+  ViewColumn: { Active: -1, Beside: -2, One: 1 },
+  StatusBarAlignment: { Right: 2 },
+  EventEmitter: class {},
+  window: {
+    createWebviewPanel: panel,
+    createStatusBarItem: () => ({ show() {}, hide() {} }),
+    registerCustomEditorProvider: () => ({}),
+    registerWebviewPanelSerializer: (type, s) => (made.serializers[type] = s),
+    showErrorMessage: (m) => void made.errors.push(m),
+    showInformationMessage: () => {},
+    setStatusBarMessage: () => {},
+  },
+  workspace: {
+    getConfiguration: () => ({ get: () => undefined }),
+    createFileSystemWatcher: ({ file }) => {
+      const changed = event();
+      const w = { file, onDidChange: changed.on, onDidCreate: () => {}, write: () => changed.fire(), dispose: () => (w.gone = true) };
+      made.watchers.push(w);
+      return w;
+    },
+  },
+  commands: {
+    registerCommand: (id, f) => (made.commands[id] = f),
+    executeCommand: (id, k, v) => void (made.context[k] = v),
+  },
+};
+const resolve = Module._resolveFilename;
+Module._resolveFilename = function (request, ...rest) {
+  return request === "vscode" ? "vscode" : resolve.call(this, request, ...rest);
+};
+require.cache.vscode = { id: "vscode", filename: "vscode", loaded: true, exports: vscode };
+
+const pages = require(path.join(root, "pages.js"));
+
+/** What hexcavator answers, by its command; and what it was asked. */
+let answers = {};
+const asked = [];
+const caps = JSON.stringify([{ format: "pe", tools: ["query", "data", "why"] }]);
+const memento = () => {
+  const m = new Map();
+  return { get: (k) => m.get(k), update: (k, v) => m.set(k, v) };
+};
+pages.register(
+  { subscriptions: [], extensionPath: root, globalState: memento(), workspaceState: memento() },
+  {
+    runHexc: async (args, token) => {
+      asked.push(args);
+      const a = args[0] === "info" ? caps : answers[args[0]];
+      const v = typeof a === "function" ? await a(args, token) : a;
+      return typeof v === "string" ? v : JSON.stringify(v);
+    },
+    sidebar: () => ({ caps: async () => null, add() {} }),
+    compareInstances() {},
+    binaries: {},
+  }
+);
+
+/** Symbols named "g_…" are data; the rest, functions. */
+const usual = {
+  symbols: (args) => ({ rows: [{ name: "x", kind: /g_/.test(args[2]) ? "data" : "function" }] }),
+  disasm: (args) => ({ name: args[args.length - 1], files: [], lines: [] }),
+  data: (args) => ({ name: args[args.length - 1] }),
+  init: { phases: [] },
+};
+const last = () => made.panels[made.panels.length - 1];
+const tests = [];
+const test = (name, f) => tests.push([name, f]);
+
+test("one page for each thing shown; closed, it is made again", async () => {
+  await pages.openDisassembly("/b/a.exe", "main");
+  const p = last();
+  assert.strictEqual(p.viewType, "hexcSymbol");
+  assert.strictEqual(p.of("disasm")[0].listing.name, "main");
+  await pages.openDisassembly("/b/a.exe", "main");
+  assert.strictEqual(last(), p);
+  assert.strictEqual(p.revealed, 1);
+  p.dispose();
+  await pages.openDisassembly("/b/a.exe", "main");
+  assert.notStrictEqual(last(), p);
+  last().dispose();
+});
+
+test("a link is followed in place, back, and forward", async () => {
+  await pages.openDisassembly("/b/a.exe", "main");
+  const p = last();
+  const count = made.panels.length;
+  await p.says({ command: "disassemble", name: "f<int>()" });
+  await p.says({ command: "inspect", name: "g_table" });
+  assert.strictEqual(made.panels.length, count, "no page more");
+  assert.strictEqual(p.title, "▦ g_table");
+  assert.match(p.webview.html, /data-view\.js/);
+  assert.strictEqual(p.of("data")[0].data.name, "g_table");
+  assert.deepStrictEqual([made.context["hexcavator.canGoBack"], made.context["hexcavator.canGoForward"]], [true, false]);
+  assert.strictEqual(p.remembers().page.back, "⟨/⟩ f<int>()");
+
+  await p.says({ command: "back" });
+  assert.strictEqual(p.title, "⟨/⟩ f<int>()");
+  assert.match(p.webview.html, /disasm-view\.js/);
+  assert.strictEqual(p.remembers().page.forward, "▦ g_table");
+  await made.commands["hexcavator.back"]();
+  assert.strictEqual(p.title, "⟨/⟩ main");
+  await p.says({ command: "back" });
+  assert.strictEqual(p.title, "⟨/⟩ main", "nothing before the first");
+  await made.commands["hexcavator.forward"]();
+  assert.strictEqual(p.title, "⟨/⟩ f<int>()");
+  // Another link from there: what was forward is gone.
+  await p.says({ command: "disassemble", name: "h" });
+  assert.strictEqual(p.remembers().page.forward, undefined);
+  assert.strictEqual(p.remembers().page.visits.length, 3);
+
+  // Ctrl+click: a page of its own, among this one's tabs.
+  p.viewColumn = 2;
+  await p.says({ command: "disassemble", name: "k", aside: true });
+  assert.strictEqual(made.panels.length, count + 1);
+  assert.strictEqual(last().viewColumn, 2);
+  assert.strictEqual(p.title, "⟨/⟩ h");
+  last().dispose();
+  p.dispose();
+});
+
+test("an answer to a page that has moved on is dropped", async () => {
+  let answer;
+  answers.disasm = (args) => (args[args.length - 1] === "slow" ? new Promise((r) => (answer = r)) : usual.disasm(args));
+  await pages.openDisassembly("/b/a.exe", "main");
+  const p = last();
+  const going = p.says({ command: "disassemble", name: "slow" });
+  await new Promise((r) => setTimeout(r, 10));
+  await p.says({ command: "back" });
+  answer({ name: "slow", files: [] });
+  await going;
+  assert.deepStrictEqual(p.of("disasm").map((m) => m.listing.name), ["main", "main"]);
+  p.dispose();
+});
+
+test("cancelled as it opens, a page closes; read again, it stays", async () => {
+  const cancelled = (_, token) => new Promise((_, no) => token.on.push(() => no(Object.assign(new Error("Cancelled"), { cancelled: true }))));
+  answers.init = cancelled;
+  let opening = pages.openPage("init", { file: "/b/a.exe" });
+  await new Promise((r) => setTimeout(r, 5));
+  await last().says({ command: "cancel" });
+  await opening;
+  assert.ok(last().closed);
+  answers.init = usual.init;
+  await pages.openPage("init", { file: "/b/a.exe" });
+  const p = last();
+  answers.init = cancelled;
+  opening = p.says({ command: "refresh" });
+  await new Promise((r) => setTimeout(r, 5));
+  await p.says({ command: "cancel" });
+  await opening;
+  assert.ok(!p.closed);
+  assert.strictEqual(p.of("cancelled").length, 1);
+  p.dispose();
+});
+
+test("a failure is the page's; one of a page already read is said too", async () => {
+  answers.init = () => Promise.reject(new Error("no such file"));
+  await pages.openPage("init", { file: "/b/a.exe" });
+  const p = last();
+  assert.deepStrictEqual(p.of("failed"), [{ kind: "failed", message: "no such file" }]);
+  assert.deepStrictEqual(made.errors, []);
+  answers.init = usual.init;
+  await p.says({ command: "refresh" });
+  answers.init = () => Promise.reject(new Error("gone"));
+  await p.says({ command: "refresh" });
+  assert.deepStrictEqual(made.errors, ["hexcavator: gone"]);
+  p.dispose();
+});
+
+test("a binary built again is read again: once, when the page is in view", async () => {
+  await pages.openPage("init", { file: "/b/a.exe" });
+  const p = last();
+  const [w] = made.watchers.filter((w) => !w.gone);
+  assert.strictEqual(path.basename(w.file), "a.exe");
+  const settled = () => new Promise((r) => setTimeout(r, 1600));
+  await w.write();
+  await w.write();
+  await settled();
+  assert.strictEqual(p.of("init").length, 2);
+  // Hidden: not until it is shown.
+  await p.turn(false);
+  await w.write();
+  await settled();
+  assert.strictEqual(p.of("init").length, 2);
+  await p.turn(true);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.strictEqual(p.of("init").length, 3);
+  // Read while a linker writes it: tried again, and nothing said of it.
+  const errors = made.errors.length;
+  let times = 0;
+  answers.init = () => (times++ ? usual.init : Promise.reject(new Error("truncated")));
+  await w.write();
+  await settled();
+  await settled();
+  assert.strictEqual(p.of("init").length, 4);
+  assert.strictEqual(made.errors.length, errors);
+  p.dispose();
+  assert.ok(made.watchers.every((w) => w.gone), "none left watching");
+});
+
+test("restored after a reload, with its history", async () => {
+  await pages.openDisassembly("/b/a.exe", "main");
+  const before = last();
+  await before.says({ command: "disassemble", name: "f" });
+  const state = before.remembers();
+  before.dispose();
+  const p = panel("hexcSymbol", "", 1);
+  await made.serializers.hexcSymbol.deserializeWebviewPanel(p, state);
+  assert.strictEqual(p.title, "⟨/⟩ f");
+  assert.strictEqual(p.webview.options.enableScripts, true);
+  await p.says({ command: "back" });
+  assert.strictEqual(p.title, "⟨/⟩ main");
+  p.dispose();
+  // A state that says nothing of use: closed, not left empty.
+  for (const bad of [undefined, {}, { page: { visits: [], at: 0 } }, { page: { visits: [{ kind: "constructor", what: { file: "a" } }], at: 0 } }, { page: { visits: [{ kind: "code", what: null }], at: 0 } }]) {
+    const p = panel("hexcSymbol", "", 1);
+    await made.serializers.hexcSymbol.deserializeWebviewPanel(p, bad);
+    assert.ok(p.closed, JSON.stringify(bad));
+  }
+});
+
+test("a query edited is the page's own, restored too", async () => {
+  answers.symbols = { rows: [] };
+  await pages.openTable("Query", ["symbols", "/b/a.exe", "a"], { file: "/b/a.exe", query: "a" });
+  const p = last();
+  await p.says({ command: "query", query: " b " });
+  assert.deepStrictEqual(asked[asked.length - 1], ["symbols", "-json", "/b/a.exe", "b"]);
+  const { page } = p.of("visits")[0];
+  assert.strictEqual(page.visits[0].what.query, "b");
+  // Asked for again, it is this page; the first query, another.
+  await pages.openTable("Query", ["symbols", "/b/a.exe", "b"], { file: "/b/a.exe", query: "b" });
+  assert.strictEqual(p.revealed, 1);
+  p.dispose();
+});
+
+test("every kind of page: its files, and VS Code activated to restore it", () => {
+  const fs = require("fs");
+  const pkg = require(path.join(root, "package.json"));
+  for (const [name, k] of Object.entries(pages.KINDS)) {
+    for (const f of [...k.scripts, ...k.styles, ...(k.moreStyles || [])]) {
+      assert.ok(fs.existsSync(path.join(root, "media", f)), `${name}: ${f}`);
+    }
+    assert.ok(pkg.activationEvents.includes(`onWebviewPanel:${k.type}`), k.type);
+    assert.ok(made.serializers[k.type], k.type);
+  }
+  assert.strictEqual(pkg.activationEvents.length, Object.keys(made.serializers).length);
+});
+
+(async () => {
+  for (const [name, f] of tests) {
+    answers = { ...usual };
+    made.errors.length = 0;
+    await f();
+    console.log("ok   " + name);
+  }
+  console.log("all passed");
+  // (sidebar.js may keep a timer.)
+  process.exit(0);
+})().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

@@ -53,9 +53,15 @@ impl Session {
     }
 
     /// The image at `path`, with its debug information (`debug`, or what
-    /// is found for it); without any, what the image itself shows (see
-    /// [`note`]).
+    /// is found for it).
     pub(crate) fn open(&self, path: &Path, debug: Option<&Path>) -> Result<Opened, Error> {
+        self.check()?;
+        Ok(Opened::open_with(path, debug, self.slice)?)
+    }
+
+    /// [`Session::open`], but without debug information, what the image
+    /// itself shows (see [`note`]).
+    pub(crate) fn open_or_infer(&self, path: &Path, debug: Option<&Path>) -> Result<Opened, Error> {
         self.check()?;
         Ok(Opened::open_or_infer(path, debug, self.slice)?)
     }

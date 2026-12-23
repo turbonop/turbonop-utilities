@@ -1241,16 +1241,21 @@ dependencies = [
 name = "turbonop-explore"
 version = "0.0.7"
 dependencies = [
+ "regex",
  "serde",
  "serde_json",
+ "turbonop-core",
  "turbonop-debuginfo",
+ "turbonop-demangle",
  "turbonop-global-alloc",
  "turbonop-image",
  "turbonop-macho",
  "turbonop-mmap",
+ "turbonop-par",
  "turbonop-program",
  "turbonop-query",
  "turbonop-size",
+ "turbonop-xref",
 ]
 
 [[package]]

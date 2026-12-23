@@ -131,7 +131,7 @@ assert.deepStrictEqual([...made].sort(), [...drawn].sort(), "the nodes made are 
 
 // Every setting declared is read somewhere, and every one read is declared.
 const fs = require("fs");
-const code = ["extension.js", "sidebar.js", "lib/hexcavator.js"].map((f) => fs.readFileSync(path.join(root, f), "utf8")).join("\n");
+const code = ["extension.js", "pages.js", "sidebar.js", "lib/hexcavator.js"].map((f) => fs.readFileSync(path.join(root, f), "utf8")).join("\n");
 const settings = Object.keys(pkg.contributes.configuration.properties);
 for (const s of settings) {
   assert.ok(code.includes(`get("${s.replace(/^hexcavator\./, "")}"`), `${s} is read`);

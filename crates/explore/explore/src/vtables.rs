@@ -81,9 +81,9 @@ pub struct Slot {
 ///
 /// # Errors
 ///
-/// An image that can't be read, or has no debug information.
+/// An image that can't be read.
 pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
-    let opened = session.open(request.image, request.debug)?;
+    let opened = session.open_or_infer(request.image, request.debug)?;
     let program = opened.program()?;
     session.check()?;
     let mut tables = program.vtables()?;

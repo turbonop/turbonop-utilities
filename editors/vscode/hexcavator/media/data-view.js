@@ -100,7 +100,8 @@
       {
         class: "target",
         href: "#",
-        title: `Open ${symbolOf(target)}`,
+        title: `Open ${symbolOf(target)} (Ctrl+click: in a page of its own); right-click for more`,
+        "data-vscode-context": hexcSymbolContext(state.message.file, symbolOf(target)),
         onclick: (e) => {
           e.preventDefault();
           e.stopPropagation();

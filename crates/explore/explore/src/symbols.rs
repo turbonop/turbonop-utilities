@@ -89,7 +89,7 @@ impl Serialize for Response {
 /// # Errors
 ///
 /// [`Error::Request`], for a query that isn't one (known before the image
-/// is read); an image that can't be read, or has no debug information.
+/// is read); an image that can't be read.
 pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
     let query = request.query.unwrap_or("sort by file desc");
     let parsed = turbonop_query::parse(query, &COLUMNS).map_err(|e| {
@@ -103,7 +103,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         };
         Error::Request(format!("{e}\n  {query}\n  {at}^{named}"))
     })?;
-    let opened = session.open(request.image, request.debug)?;
+    let opened = session.open_or_infer(request.image, request.debug)?;
     let program = opened.program()?;
     // (The compilands and lines are read while the symbols are built.)
     let (modules, lines, built) = std::thread::scope(|scope| {

@@ -73,8 +73,7 @@ pub struct Options {
     /// Whether to read what system libraries load too (and report their
     /// problems). Without, a system library is a leaf, checked only for
     /// what it exports; but an ELF one's are read all the same (they are
-    /// few, and one alone can change the whole process), its problems
-    /// left out.
+    /// few, and one alone can change the whole process).
     pub system: bool,
     /// A universal file's image to read (the root's, and its libraries'
     /// when the root isn't a Mach-O image).
@@ -836,7 +835,9 @@ impl Ctx<'_> {
         let mut problems = Vec::new();
         let modules = &self.graph.modules;
         for (i, m) in modules.iter().enumerate() {
-            if m.system && !self.options.system {
+            // (An ELF system library's are read, and what one lacks stops the
+            // program too.)
+            if m.system && !self.options.system && self.format != Format::Elf {
                 continue;
             }
             for d in &m.deps {

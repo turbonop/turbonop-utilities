@@ -38,7 +38,7 @@ def main():
         shutil.copytree(os.path.join(HERE, d), os.path.join(out, d))
     ext = os.path.join(out, "ext")
     os.makedirs(ext)
-    for name in ["extension.js", "sidebar.js", "package.json"]:
+    for name in ["extension.js", "pages.js", "sidebar.js", "package.json"]:
         shutil.copy2(os.path.join(EXT, name), ext)
     for d in ["lib", "media"]:
         shutil.copytree(os.path.join(EXT, d), os.path.join(ext, d))

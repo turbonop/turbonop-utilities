@@ -278,6 +278,8 @@
     if (m.kind === "layout") {
       state.file = m.file;
       state.layout = m.layout;
+      state.layouts.clear();
+      state.asked.clear();
       render();
     } else if (m.kind === "inner") {
       state.layouts.set(m.ty, m.layout || { parts: [] });

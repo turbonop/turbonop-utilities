@@ -45,6 +45,19 @@
       "description": "Hexcavator runs a program that reads binaries and their debug information from disk: it can't read a virtual workspace's files."
     }
   },
+  "activationEvents": [
+    "onWebviewPanel:hexcSize",
+    "onWebviewPanel:hexcFindings",
+    "onWebviewPanel:hexcTable",
+    "onWebviewPanel:hexcSymbol",
+    "onWebviewPanel:hexcTypes",
+    "onWebviewPanel:hexcLayout",
+    "onWebviewPanel:hexcBuildInfo",
+    "onWebviewPanel:hexcDeps",
+    "onWebviewPanel:hexcInit",
+    "onWebviewPanel:hexcRelocations",
+    "onWebviewPanel:hexcResources"
+  ],
   "contributes": {
     "commands": [
       {
@@ -104,6 +117,20 @@
         "title": "Go to Symbol or Address…",
         "category": "Hexcavator",
         "icon": "$(search)"
+      },
+      {
+        "command": "hexcavator.back",
+        "title": "Back",
+        "category": "Hexcavator",
+        "icon": "$(arrow-left)",
+        "enablement": "hexcavator.canGoBack"
+      },
+      {
+        "command": "hexcavator.forward",
+        "title": "Forward",
+        "category": "Hexcavator",
+        "icon": "$(arrow-right)",
+        "enablement": "hexcavator.canGoForward"
       },
       {
         "command": "hexcavator.query",
@@ -565,47 +592,47 @@
       "webview/context": [
         {
           "command": "hexcavator.row.disassemble",
-          "when": "(webviewId == 'hexcSize' || webviewId == 'hexcavator.sizeEditor' || webviewId == 'hexcTable' || webviewId == 'hexcInit') && webviewSection == 'symbol' && symbolKind != 'data'",
+          "when": "webviewId =~ /^hexc/ && webviewSection == 'symbol' && symbolKind != 'data'",
           "group": "1@1"
         },
         {
           "command": "hexcavator.row.compareWith",
-          "when": "(webviewId == 'hexcSize' || webviewId == 'hexcavator.sizeEditor' || webviewId == 'hexcTable' || webviewId == 'hexcInit') && webviewSection == 'symbol' && symbolKind != 'data'",
+          "when": "webviewId =~ /^hexc/ && webviewSection == 'symbol' && symbolKind != 'data'",
           "group": "1@2"
         },
         {
           "command": "hexcavator.row.disassemblyDiff",
-          "when": "(webviewId == 'hexcSize' || webviewId == 'hexcavator.sizeEditor') && webviewSection == 'diffSymbol' && symbolKind != 'data' && (symbolChange == 'grew' || symbolChange == 'shrank' || symbolChange == 'same')",
+          "when": "webviewId =~ /^hexc/ && webviewSection == 'diffSymbol' && symbolKind != 'data' && (symbolChange == 'grew' || symbolChange == 'shrank' || symbolChange == 'same')",
           "group": "1@0"
         },
         {
           "command": "hexcavator.row.viewData",
-          "when": "(webviewId == 'hexcSize' || webviewId == 'hexcavator.sizeEditor' || webviewId == 'hexcTable') && webviewSection == 'symbol' && symbolKind != 'code' && canData",
+          "when": "webviewId =~ /^hexc/ && webviewSection == 'symbol' && symbolKind != 'code' && canData",
           "group": "1@2"
         },
         {
           "command": "hexcavator.row.why",
-          "when": "(webviewId == 'hexcSize' || webviewId == 'hexcavator.sizeEditor' || webviewId == 'hexcTable' || webviewId == 'hexcInit') && webviewSection == 'symbol' && canQuery",
+          "when": "webviewId =~ /^hexc/ && webviewSection == 'symbol' && canQuery",
           "group": "2@1"
         },
         {
           "command": "hexcavator.row.about",
-          "when": "(webviewId == 'hexcSize' || webviewId == 'hexcavator.sizeEditor' || webviewId == 'hexcTable' || webviewId == 'hexcInit') && webviewSection == 'symbol' && canQuery",
+          "when": "webviewId =~ /^hexc/ && webviewSection == 'symbol' && canQuery",
           "group": "2@0"
         },
         {
           "command": "hexcavator.row.refs",
-          "when": "(webviewId == 'hexcSize' || webviewId == 'hexcavator.sizeEditor' || webviewId == 'hexcTable' || webviewId == 'hexcInit') && webviewSection == 'symbol' && canQuery",
+          "when": "webviewId =~ /^hexc/ && webviewSection == 'symbol' && canQuery",
           "group": "2@2"
         },
         {
           "command": "hexcavator.row.goToSource",
-          "when": "(webviewId == 'hexcSize' || webviewId == 'hexcavator.sizeEditor' || webviewId == 'hexcTable' || webviewId == 'hexcInit') && webviewSection == 'symbol' && symbolKind != 'data'",
+          "when": "webviewId =~ /^hexc/ && webviewSection == 'symbol' && symbolKind != 'data'",
           "group": "1@3"
         },
         {
           "command": "hexcavator.row.copyName",
-          "when": "(webviewId == 'hexcSize' || webviewId == 'hexcavator.sizeEditor' || webviewId == 'hexcTable' || webviewId == 'hexcInit') && (webviewSection == 'symbol' || webviewSection == 'row' || webviewSection == 'diffSymbol')",
+          "when": "webviewId =~ /^hexc/ && (webviewSection == 'symbol' || webviewSection == 'row' || webviewSection == 'diffSymbol')",
           "group": "3@1"
         },
         {
@@ -636,6 +663,18 @@
         "key": "ctrl+g",
         "mac": "cmd+g",
         "when": "activeWebviewPanelId =~ /hexc/ || activeCustomEditorId == 'hexcavator.sizeEditor'"
+      },
+      {
+        "command": "hexcavator.back",
+        "key": "alt+left",
+        "mac": "ctrl+-",
+        "when": "activeWebviewPanelId =~ /hexcSymbol/ && hexcavator.canGoBack"
+      },
+      {
+        "command": "hexcavator.forward",
+        "key": "alt+right",
+        "mac": "ctrl+shift+-",
+        "when": "activeWebviewPanelId =~ /hexcSymbol/ && hexcavator.canGoForward"
       }
     ],
     "configuration": {

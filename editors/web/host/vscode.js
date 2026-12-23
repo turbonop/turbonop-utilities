@@ -1377,6 +1377,7 @@ code { font-family: var(--vscode-editor-font-family); color: var(--vscode-textPr
     },
     createWebviewPanel,
     registerCustomEditorProvider: () => new Disposable(),
+    registerWebviewPanelSerializer: () => new Disposable(),
     createTreeView,
     registerTreeDataProvider: (id, provider) => createTreeView(id, { treeDataProvider: provider }),
     showTextDocument,

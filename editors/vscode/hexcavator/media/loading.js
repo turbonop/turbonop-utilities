@@ -67,6 +67,10 @@
     } else {
       hide();
     }
+    // (These say nothing more: the page's own listener is after this one.)
+    if (["loading", "cancelled", "idle"].includes(m.kind)) {
+      e.stopImmediatePropagation();
+    }
   });
   // (The script is in the body: the body is there.)
   if (document.body) {

@@ -106,6 +106,8 @@ def main():
     check("app: a text tool's output", "FILE HEADER VALUES" in r.get("text", ""), r.get("text"))
     check("app: a row's context menu", "Disassemble" in r.get("menu", []) and "Why Is This Here?" in r.get("menu", []), r.get("menu"))
     check("app: disassembly", "push" in r.get("disasm", ""), r.get("disasm"))
+    f = r.get("followed", {})
+    check("app: a call followed in place, and back", f.get("added") == 0 and f.get("callee", "?")[:20] in f.get("tab", "") and "main" in f.get("back", "") and f.get("callee", "?")[:20] in f.get("forward", ""), f)
     check("app: no error notifications", not r.get("toasts"), r.get("toasts"))
     if failures:
         sys.exit(f"{len(failures)} failed")

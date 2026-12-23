@@ -64,6 +64,7 @@ miniz_oxide.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+turbonop-zip.workspace = true
 
 [lints]
 workspace = true

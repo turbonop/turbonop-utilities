@@ -41,9 +41,9 @@ type Word = (String, &'static str);
 impl Command {
     /// Its options, as they are typed, with their help.
     fn completions(&self) -> impl Iterator<Item = Word> {
-        self.options
-            .iter()
-            .chain(COMMON_OPTIONS)
+        self.options()
+            .into_iter()
+            .chain(COMMON_OPTIONS.iter().copied())
             .map(|o| (o.typed(), o.help))
             .chain([("--help".to_string(), "how it is used, and its options")])
     }
@@ -236,7 +236,7 @@ fn fish() -> String {
     }
     for c in COMMANDS {
         let condition = format!("__hexcavator_command {}", c.name);
-        for o in c.options.iter().chain(COMMON_OPTIONS) {
+        for o in c.options().iter().chain(COMMON_OPTIONS) {
             let kind = if o.names[0].len() == 1 { "-s" } else { "-l" };
             let value = if o.value.is_empty() { "" } else { " -r" };
             line(&condition, &format!("{kind} {}{value}", o.names[0]), o.help);
@@ -349,7 +349,7 @@ mod tests {
                 for word in c.name.split(' ') {
                     assert!(script.contains(word), "{shell}: {}", c.name);
                 }
-                for o in c.options {
+                for o in c.options() {
                     let typed = match shell {
                         "fish" if o.names[0].len() == 1 => format!("-s {}", o.names[0]),
                         "fish" => format!("-l {}", o.names[0]),

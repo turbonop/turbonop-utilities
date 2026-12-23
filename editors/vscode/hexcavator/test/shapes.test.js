@@ -41,8 +41,8 @@ test("the commands with tables of their own", () => {
   assert.strictEqual(h.shapeOf(["types", "-templates", "-n", "0", "a"]), "templates");
   assert.deepStrictEqual(["generics", "panics", "futures"].map((c) => h.shapeOf([c, "-n", "0", "a"])), ["generics", "panics", "futures"]);
   assert.strictEqual(h.shapeOf(["about", "a", "f", "--", "b"]), "aboutDiff");
-  assert.strictEqual(h.shapeOf(["about", "a", "--"]), undefined, "a symbol of that name");
-  for (const plain of [["types", "-n", "0", "a"], ["refs", "a"], ["types", "-refs", "T", "a"], ["findings", "-n", "0", "a", "--", "b"]]) {
+  assert.strictEqual(h.shapeOf(["about", "a", "--"]), "about", "a symbol of that name");
+  for (const plain of [["types", "-n", "0", "a"], ["refs", "a"], ["types", "-refs", "T", "a"], ["findings", "-n", "0", "a"]]) {
     assert.strictEqual(h.shapeOf(plain), undefined, plain.join(" "));
   }
 });
@@ -160,6 +160,110 @@ test("a symbol before and after: a datum's bytes and pointers, and names", () =>
   assert.strictEqual(link(refers, refers.rows[0], "After"), null, "no symbol's name");
   assert.ok(answer.notes.some((n) => /refers to 2 places/.test(n)) && answer.notes.some((n) => /1 differ/.test(n)), answer.notes.join(" "));
   assert.ok(texts(titled(answer, "Before and after")).some((r) => r[1] === "Size" && r[2] === "0 bytes in the file, 8 in memory"));
+});
+
+const formats = ["exe", "elf", "macho", "wasm"];
+const shop = (format) => data("four-formats", `shop.${format}`);
+/** What a link's question is answered with. */
+const followed = (file, link) => shown(h.asked(file, link).args);
+
+test("one symbol: what is known of it, each part of that leading on", () => {
+  for (const format of formats) {
+    const file = shop(format);
+    const answer = followed(file, { about: "run" });
+    const known = titled(answer, "What is known");
+    const fact = (what) => known.rows.find((r) => r.what === what);
+    assert.strictEqual(fact("Name").value, "run(int)", format);
+    assert.match(fact("Address").value, /^0x/);
+    const section = fact("Section");
+    assert.deepStrictEqual(section.link, { part: section.value, kind: "section" });
+    // The object it is from: what it holds has the symbol, whose size agrees.
+    const object = followed(file, fact("Object").link);
+    const mine = titled(object, "Symbols").rows.find((r) => r.name === "run(int)");
+    assert.strictEqual(`${mine.vm} bytes`, fact("Size").value, format);
+    assert.strictEqual(mine.address, fact("Address").value, format);
+    // What is inlined into it, and each of that one's copies.
+    const inlined = titled(answer, "Inlined into it");
+    const clamp = inlined.rows.find((r) => r.name === "shop::clamp");
+    const copies = followed(file, link(inlined, clamp, "Function"));
+    const each = titled(copies, "Each copy");
+    assert.strictEqual(each.rows.length, copies.summary[0].value, format);
+    assert.strictEqual(each.rows.filter((r) => r.function === "run(int)").reduce((n, r) => n + r.bytes, 0), clamp.size, format);
+  }
+});
+
+test("why a name is no symbol's, and what it could be", () => {
+  for (const format of formats) {
+    const several = followed(shop(format), { about: "largest" });
+    assert.match(several.notes[0], /^Not one symbol's name/, format);
+    const which = titled(several, "Which it could be");
+    assert.strictEqual(which.rows.length, 2);
+    assert.deepStrictEqual(link(which, which.rows[0], "Name"), { about: which.rows[0].name });
+    const type = followed(shop(format), { about: "Order" });
+    const known = titled(type, "What is known");
+    assert.deepStrictEqual(link(known, known.rows[0], "Value"), { type: "shop::Order" });
+    const nothing = followed(shop(format), { about: "nonesuch" });
+    assert.deepStrictEqual(nothing.tables, [], format);
+    assert.ok(nothing.notes.some((n) => /^Not known: /.test(n)), format);
+  }
+});
+
+test("a section, and the objects it is made of", () => {
+  for (const [format, name] of [["exe", ".text"], ["elf", ".text"], ["macho", "__TEXT,__text"], ["wasm", "Code"]]) {
+    const answer = followed(shop(format), { part: name, kind: "section" });
+    const objects = titled(answer, "Objects");
+    assert.strictEqual(objects.rows.length, 2, format);
+    const object = followed(shop(format), link(objects, objects.rows[0], "Name"));
+    assert.strictEqual(titled(object, "Built with").rows.length, 1, format);
+    assert.ok(titled(object, "Sections it is in").rows.some((s) => s.name === name), format);
+    assert.ok(object.summary.every((s) => s.value !== undefined && !/NaN/.test(String(s.value))));
+  }
+});
+
+test("every inlined function, each leading to its copies", () => {
+  const answer = shown(["inlines", "-n", "0", shop("elf")]);
+  const all = titled(answer, "Inlined functions");
+  assert.strictEqual(all.rows.length, answer.summary[0].value);
+  assert.deepStrictEqual(link(all, all.rows[0], "Function"), { inlinee: all.rows[0].name });
+});
+
+test("the build changes, and what each would remove", () => {
+  for (const format of formats) {
+    const answer = followed(shop(format), { changes: true });
+    const what = titled(answer, "What they would remove or shrink");
+    const all = titled(answer, "Changes").rows;
+    assert.strictEqual(what.rows.length, all.reduce((n, r) => n + r.exampleCount, 0), format);
+    const unused = what.rows.find((r) => r.name === "shop::describe(int, int)");
+    assert.deepStrictEqual(link(what, unused, "Name"), { about: unused.name }, format);
+  }
+});
+
+test("findings compared: a class's leads to its layout, a template's to its instances", () => {
+  const image = (build) => data("sizebench", "bin", `SizeBenchV2.AnalysisEngine.Tests.CppTestCases${build}.dll`);
+  const answer = shown(["findings", "-n", "0", image("After"), "--", image("Before")]);
+  const first = (title) => link(titled(answer, title), titled(answer, title).rows[0], "Name");
+  assert.deepStrictEqual(first("Duplicate data"), { name: "duplicatedPointArray", base: false });
+  assert.deepStrictEqual(first("Wasteful virtuals"), { type: "std::exception" });
+  assert.deepStrictEqual(first("Template families"), { template: "std::vector<>::_Reallocate", base: true });
+  assert.strictEqual(titled(answer, "Duplicate data").rows[0].change, -24);
+});
+
+test("what a recommendation's examples name", () => {
+  const of = (kind, name) => exampleLinks(kind, name).map((p) => p.link || p.text);
+  assert.deepStrictEqual(of("identical-data", "a::x = b::y"), [{ about: "a::x" }, " = ", { about: "b::y" }]);
+  assert.deepStrictEqual(of("icf", "f(int) (3 copies)"), [{ about: "f(int)" }, " (3 copies)"]);
+  assert.deepStrictEqual(of("inlining", "f (4 copies, 318 bytes; 214 as calls and a copy)"), [{ inlinee: "f" }, " (4 copies, 318 bytes; 214 as calls and a copy)"]);
+  assert.deepStrictEqual(of("inlining", "<inlinee 0x80000007> (4 copies, 8 bytes)"), ["<inlinee 0x80000007>", " (4 copies, 8 bytes)"]);
+  assert.deepStrictEqual(of("gc", "[pdata] f()"), ["[pdata] f()"]);
+  assert.deepStrictEqual(of("strip", ".debug_info"), [".debug_info"]);
+});
+
+test("a link's question, of what it can be asked of", () => {
+  assert.strictEqual(h.asked("a", { part: ".text", kind: "constructor" }), null);
+  assert.strictEqual(h.asked("a", { about: 5 }), null);
+  assert.strictEqual(h.asked("a", {}), null);
+  assert.ok(h.follows(["about", "-n", "0", "a", "f"], ["part", "-n", "0", "a", "x.obj"]));
+  assert.ok(!h.follows(["about", "-n", "0", "a", "f"], ["generics", "a"]));
 });
 
 const shops = ["shop-x86_64-windows.exe", "shop-x86_64-linux", "shop-wasm.wasm", "shop-arm64-macos"];

@@ -95,8 +95,10 @@ fn inlined_into_and_inlined_everywhere() {
     // Inlined into DllMain, with no copy of its own.
     let gone = about(&image, "forceInlinedFunction");
     assert_eq!(gone["found"], false);
+    assert_eq!(gone["why"], "inlined");
     assert_eq!(gone["inlinedCopies"]["copies"], 1);
-    let into = gone["inlinedCopies"]["into"][0].as_str().unwrap();
+    let into = gone["inlinedCopies"]["functions"][0]["function"].as_str();
+    let into = into.unwrap();
     assert!(into.starts_with("DllMain("), "{into}");
     // And DllMain says so.
     let host = about(&image, into);
@@ -135,13 +137,121 @@ fn a_class_s_view_and_what_it_lacks() {
     let typo = about(&image, "std::exception::wha");
     assert_eq!(typo["found"], false);
     assert!(
-        typo["similar"]
+        typo["matches"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|s| s == "std::exception::what() const"),
+            .any(|m| m["name"] == "std::exception::what() const"),
         "{typo}"
     );
+    assert_eq!(typo["why"], "unrecorded");
+}
+
+/// Why a name typed isn't a symbol's, in every format: only what is known
+/// is said, and what isn't is said not to be.
+#[test]
+fn why_a_name_is_not_there() {
+    for format in FORMATS {
+        let image = testdata(&format!("four-formats/shop.{format}"));
+        let found = |name: &str| about(&image, name);
+        let names = |v: &Value| -> Vec<(String, String)> {
+            let text = |m: &Value| m.as_str().unwrap().to_string();
+            let all = v["matches"].as_array().unwrap();
+            all.iter()
+                .map(|m| (text(&m["what"]), text(&m["name"])))
+                .collect()
+        };
+
+        // Several: none is guessed, and all are named.
+        let several = found("largest");
+        assert_eq!(several["found"], false);
+        assert_eq!(several["why"], "ambiguous", "{format}");
+        assert_eq!(several["matchCount"], 2);
+        let of = |ty: &str| {
+            let name = format!("shop::largest<{ty}>(const {ty}*, int)");
+            ("function".to_string(), name)
+        };
+        assert_eq!(names(&several), [of("double"), of("int")], "{format}");
+        assert!(
+            text(&image, "largest")
+                .starts_with("largest\nNot one symbol's name: the name could be any of several")
+        );
+
+        // Only inlined copies: where each is, and its bytes.
+        let clamp = found("clamp");
+        assert_eq!(clamp["why"], "inlined", "{format}");
+        let copies = &clamp["inlinedCopies"];
+        assert_eq!(copies["inlinee"], "shop::clamp");
+        assert_eq!(
+            (&copies["copies"], &copies["functionCount"]),
+            (&4.into(), &3.into())
+        );
+        let sum = |list: &str| -> u64 {
+            let all = copies[list].as_array().unwrap();
+            all.iter().map(|c| c["bytes"].as_u64().unwrap()).sum()
+        };
+        assert_eq!(copies["sites"].as_array().unwrap().len(), 4);
+        assert_eq!(Some(sum("sites")), copies["bytes"].as_u64());
+        assert_eq!(sum("sites"), sum("functions"));
+
+        // A type; a function a class declares, which needs no code.
+        let order = found("Order");
+        assert_eq!(
+            (&order["why"], &order["typeName"]),
+            (&"type".into(), &"shop::Order".into())
+        );
+        let area = found("Shape::area");
+        assert_eq!(area["why"], "declared", "{format}");
+        assert_eq!(area["memberOf"], "shop::Shape");
+        assert_eq!(
+            area["declared"][0], "pure virtual, introduced here",
+            "{format}"
+        );
+        assert_eq!(area["notRecorded"].as_array().unwrap().len(), 0);
+
+        // Nothing: the names like it, and what can't be known.
+        let part = found("scrat");
+        assert_eq!(part["why"], "unrecorded");
+        assert_eq!(
+            names(&part),
+            [("data".into(), "shop::scratch".into())],
+            "{format}"
+        );
+        assert!(!part["notRecorded"].as_array().unwrap().is_empty());
+
+        // The function itself, not the thunk made for it; and by its
+        // mangled name.
+        assert_eq!(found("discount")["name"], "shop::Circle::discount() const");
+        let mangled = match format {
+            "exe" => "?total@shop@@YAHAEBUOrder@1@@Z",
+            "macho" => "__ZN4shop5totalERKNS_5OrderE",
+            _ => "_ZN4shop5totalERKNS_5OrderE",
+        };
+        let total = found(mangled);
+        assert_eq!(total["found"], true, "{format}: {total}");
+        assert_eq!(total["name"], "shop::total(const shop::Order&)");
+    }
+    // What wasm-ld dropped, its DWARF still describes.
+    let module = testdata("four-formats/shop.wasm");
+    let dropped = about(&module, "atexit");
+    assert_eq!(dropped["why"], "discarded");
+    assert!(
+        dropped["notRecorded"][0]
+            .as_str()
+            .unwrap()
+            .contains("--gc-sections")
+    );
+}
+
+/// What another library has: a name the image imports.
+#[test]
+fn a_name_another_library_has() {
+    let image = testdata("sizebench/bin/SizeBenchV2.AnalysisEngine.Tests.CppTestCasesBefore.dll");
+    let elsewhere = about(&image, "GetCurrentProcessId");
+    println!("{elsewhere}");
+    assert_eq!(elsewhere["why"], "elsewhere", "{elsewhere}");
+    let reason = elsewhere["reason"].as_str().unwrap();
+    assert!(reason.starts_with("imported from KERNEL32.dll"), "{reason}");
 }
 
 /// A name in the two builds of testdata/four-formats, as text and as JSON.

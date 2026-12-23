@@ -57,9 +57,32 @@ pub(crate) fn scan(
                     _ => false,
                 }
             };
+            // (`call` of the next instruction, `pop r`; or of `mov r, [esp]`
+            // and `ret`.)
+            let literal = memory.literal;
+            let pc_base = |target: u64, next: u64, code: &[u8]| {
+                let general = |n: u8| Register::new(RegisterClass::Gpr32, n);
+                if target == next {
+                    let &first = code.first()?;
+                    return (0x58..0x60)
+                        .contains(&first)
+                        .then(|| (general(first - 0x58), true));
+                }
+                let [0x8B, modrm, 0x24, 0xC3, ..] = literal(target)?.to_le_bytes() else {
+                    return None;
+                };
+                (modrm & 0xC7 == 0x04).then(|| (general(modrm >> 3), false))
+            };
             let o = Options {
+                pc_base: if wide { None } else { Some(&pc_base) },
                 image_base: image_base.filter(|_| wide),
-                absolute: (wide && !mode.position_independent).then_some(bias),
+                absolute: (if wide {
+                    !mode.position_independent
+                } else {
+                    mode.x86_absolute
+                })
+                .then_some(bias),
+                immediate: Some(&x86_immediate),
                 ..options(mask, memory, &clobbered, &[], &[], &[], &[])
             };
             sweep(&isa, code, address, &o, out, parts);
@@ -163,7 +186,30 @@ fn options<'a, R>(
         bases,
         image_base: None,
         absolute: None,
+        immediate: None,
+        pc_base: None,
         got: memory.got,
         literal: memory.literal,
     }
+}
+
+/// The 32-bit constant an x86 instruction pushes, stores (`mov [m], imm32`),
+/// or compares with. (One moved into a register is the register's value.)
+fn x86_immediate(instruction: &[u8]) -> Option<u64> {
+    let (rest, last) = instruction.split_last_chunk::<4>()?;
+    // (A segment's prefix, or REX's.)
+    let rest = match rest {
+        [
+            0x26 | 0x2E | 0x36 | 0x3E | 0x40..=0x4F | 0x64 | 0x65,
+            rest @ ..,
+        ] if rest.len() > 1 => rest,
+        rest => rest,
+    };
+    let constant = match *rest {
+        [0x68 | 0x3D] => true,
+        [0xC7, modrm, ..] => modrm & 0x38 == 0 && modrm < 0xC0,
+        [0x81, modrm, ..] => modrm & 0x38 == 0x38,
+        _ => false,
+    };
+    constant.then(|| u64::from(u32::from_le_bytes(*last)))
 }

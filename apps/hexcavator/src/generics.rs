@@ -39,13 +39,19 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
     };
     let found = generics::compute(&Session::new(slice), &request)?;
     let copies = args.has("copies");
+    crate::out::note(found.note.as_deref());
     crate::out::answer(args, found, |found| shown(found, limit, copies))
 }
 
 fn shown(found: &Response, limit: usize, copies: bool) -> String {
     let mut out = String::new();
     if !found.rust {
-        return "no Rust in it\n".to_string();
+        return if found.note.is_some() {
+            "nothing in it shows that it has any Rust\n"
+        } else {
+            "no Rust in it\n"
+        }
+        .to_string();
     }
     let _ = writeln!(
         out,

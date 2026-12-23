@@ -216,7 +216,15 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
         };
         sources::maps(&image, inputs, sources)
     } else if sources.iter().any(|s| s.needs_debug_info()) {
-        let opened = Opened::open_with(path, debug, slice)?;
+        // (Symbols can be had without; what they came from can't.)
+        let symbols = sources
+            .iter()
+            .all(|s| s.is_symbols() || !s.needs_debug_info());
+        let opened = if symbols {
+            Opened::open_or_infer(path, debug, slice)?
+        } else {
+            Opened::open_with(path, debug, slice)?
+        };
         let program = opened.program()?;
         let model = program.model()?;
         let of_crates = sources.iter().any(|s| s.is_crates());
@@ -239,7 +247,8 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
             lines: lines.as_ref(),
             crates: crates.as_ref(),
         };
-        let maps = sources::maps(&image, inputs, sources);
+        let mut maps = sources::maps(&image, inputs, sources);
+        maps.inferred = opened.missing_debug().is_some();
         // (Freeing the program's symbols and types takes longer than
         // building the maps from them did.)
         crate::dispose(lines);

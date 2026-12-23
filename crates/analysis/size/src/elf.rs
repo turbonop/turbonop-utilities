@@ -179,7 +179,20 @@ fn symbol_name(
     if sym.name.is_empty() {
         return format!("[Anonymous symbol #{}]", sym.index);
     }
-    let raw = String::from_utf8_lossy(sym.name);
+    shown_name(sym.name, source, crates, address, demangler, buf)
+}
+
+/// The name of what is at `address` (if that is known) as `source` shows
+/// it: demangled or not, or its crate.
+pub(crate) fn shown_name(
+    raw: &[u8],
+    source: Source,
+    crates: &Crates,
+    address: Option<u64>,
+    demangler: &mut Demangler,
+    buf: &mut String,
+) -> String {
+    let raw = String::from_utf8_lossy(raw);
     buf.clear();
     let ok = match source {
         Source::Symbols => demangler.demangle_short_into(&raw, buf),
@@ -217,6 +230,8 @@ struct Builder<'d> {
     ar_ranges: Vec<(u64, u64, &'static str)>,
     object: bool,
     labels: Labels,
+    /// See [`Maps::inferred`].
+    inferred: bool,
 }
 
 impl Builder<'_> {
@@ -386,6 +401,16 @@ impl Builder<'_> {
         }
     }
 
+    /// Whether it is a linked image without a symbol table.
+    fn stripped(&self) -> bool {
+        !self.object
+            && !self
+                .units
+                .iter()
+                .flat_map(|u| u.elf().sections())
+                .any(|s| s.kind == SectionType::SYMTAB)
+    }
+
     /// `source` names symbols: short (`symbols`), as mangled, or in full.
     fn symbols_into(
         &mut self,
@@ -419,6 +444,15 @@ impl Builder<'_> {
                     let l = self.labels.intern(&name);
                     map.add_vm(sym.value, sym.value.saturating_add(sym.size), l, base);
                 }
+            }
+            return;
+        }
+        // Stripped, with none: what the image still shows.
+        if self.stripped() {
+            for (start, end, name) in crate::inferred::labels(self.data, source, crates) {
+                self.inferred = true;
+                let l = self.labels.intern(&name);
+                map.add_vm(start, end, l, base);
             }
             return;
         }
@@ -703,7 +737,11 @@ pub fn function<'d>(
     names.dedup_by_key(|n| n.0);
     let (sym, shown) = match found {
         Some(f) => f,
-        None => alone.take().map_err(|e| e.describe("function"))?,
+        None => match alone.take() {
+            Ok(f) => f,
+            Err(e) if e.count == 0 => return crate::inferred::function(data, name),
+            Err(e) => return Err(e.describe("function")),
+        },
     };
     let sec = sections
         .get(sym.shndx as usize)
@@ -844,6 +882,7 @@ pub fn maps_with_debug(
         ar_ranges,
         object,
         labels: Labels::default(),
+        inferred: false,
     };
 
     // The base map: the segments source, then the catch-all.
@@ -967,6 +1006,7 @@ pub fn maps_with_debug(
         out.push((source, map));
     }
     Ok(Maps {
+        inferred: b.inferred,
         labels: b.labels,
         base,
         sources: out,

@@ -562,41 +562,26 @@ impl<'data> DwarfInfo<'data> {
         if parsed.macho().is_none() {
             return Err(Error::new(ErrorKind::BadMagic, 0, "Mach-O (a debug map)"));
         }
-        Ok(Self::none(image, &parsed))
-    }
-
-    /// The debug information of a linked ELF, Mach-O, or WebAssembly image
-    /// that has none (of a universal file, the image `slice` chooses): what
-    /// is said of it is then its symbol table's.
-    ///
-    /// # Errors
-    ///
-    /// If `data` isn't such an image.
-    pub fn of_none(data: &'data [u8], slice: turbonop_macho::SliceChoice) -> Result<Self> {
-        let image = AnyImage::parse_with(data, slice)?;
-        if image.coff().is_some() || matches!(image.kind(), FileType::Object) {
-            return Err(Error::new(
-                ErrorKind::BadMagic,
-                0,
-                "a linked ELF, Mach-O, or WebAssembly image",
-            ));
-        }
-        Ok(Self::none(data, &image))
-    }
-
-    /// None, of `image`.
-    fn none(data: &'data [u8], image: &AnyImage<'data>) -> Self {
-        let ids = image
+        let ids = parsed
             .debug_ids()
             .into_iter()
-            .filter(|id| matches!(id, DebugId::BuildId(_) | DebugId::Uuid(_)))
+            .filter(|id| matches!(id, DebugId::Uuid(_)))
             .collect();
+        Ok(Self {
+            ids,
+            ..Self::none(&parsed)
+        })
+    }
+
+    /// No debug information, of an image that has none: no units, so no
+    /// symbols, types, or lines.
+    pub fn none(image: &AnyImage<'data>) -> Self {
         Self {
-            data,
+            data: image.data(),
             endian: image.endian(),
             arch: image.arch(),
             linked: true,
-            ids,
+            ids: Vec::new(),
             ranges_left: AtomicU64::new(ranges_budget(0, &[])),
             sections: Vec::new(),
             index: OnceCell::new(),
@@ -605,6 +590,12 @@ impl<'data> DwarfInfo<'data> {
             splits: Vec::new(),
             rebase: None,
         }
+    }
+
+    /// Whether there is no DWARF in it at all ([`DwarfInfo::none`], or a
+    /// debug map none of whose objects had any).
+    pub fn is_none(&self) -> bool {
+        self.sections.is_empty() && self.splits.is_empty()
     }
 
     /// Adds an object file of the image's debug map, whose functions and

@@ -149,9 +149,10 @@ fn without_its_objects_an_image_has_no_debug_information() {
         .output()
         .unwrap();
     let _ = std::fs::remove_dir_all(&tmp);
-    assert!(!out.status.success());
+    // (Its symbols are what its symbol table says.)
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("no matching debug information"), "{err}");
+    assert!(out.status.success(), "{err}");
+    assert!(err.contains("no debug information found"), "{err}");
 }
 
 /// The size report's libraries are the debug map's archives (as it names

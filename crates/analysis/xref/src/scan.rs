@@ -172,6 +172,127 @@ pub fn scan_with(
     }
 }
 
+/// The 16 bits an A32 `movw` or `movt` holds (`imm4:imm12`).
+fn movw(w: u32) -> u32 {
+    w >> 4 & 0xF000 | w & 0xFFF
+}
+
+/// [`scan_with`], for 32-bit ARM's A32 code (that reads it as T32): `big`
+/// says whether its instructions, and its literals, are big-endian.
+pub fn scan_a32(code: &[u8], address: u64, bias: u64, big: (bool, bool), out: &mut Vec<CodeRef>) {
+    a32(code, address, bias, big, out);
+}
+
+/// 32-bit ARM's A32 code (see [`crate::Builder::a32`]): its branches, its
+/// literals, and the addresses it makes of them (`big`: whether its
+/// instructions are big-endian, and its literals). `bias` is taken from the absolute ones.
+pub(crate) fn a32(code: &[u8], address: u64, bias: u64, big: (bool, bool), out: &mut Vec<CodeRef>) {
+    let literal = |at: u64| {
+        let i = usize::try_from(at.checked_sub(address)?).ok()?;
+        let b: [u8; 4] = code.get(i..i.checked_add(4)?)?.try_into().ok()?;
+        Some(if big.1 {
+            u32::from_be_bytes(b)
+        } else {
+            u32::from_le_bytes(b)
+        })
+    };
+    // Each register's low half, from a MOVW not yet completed; and the
+    // constant in it, which position-independent code adds the PC to.
+    let mut low = [None::<u32>; 16];
+    let mut held = [None::<u32>; 16];
+    // Where the code's literals start: not code.
+    let mut pool = u64::MAX;
+    for (i, b) in code.as_chunks::<4>().0.iter().enumerate() {
+        let w = if big.0 {
+            u32::from_be_bytes(*b)
+        } else {
+            u32::from_le_bytes(*b)
+        };
+        let from = address.wrapping_add(4 * i as u64);
+        if from >= pool {
+            break;
+        }
+        // (The PC reads as two instructions on.)
+        let pc = from.wrapping_add(8);
+        let mut push = |to: u64, via: Via| {
+            out.push(CodeRef {
+                from,
+                to: to & 0xFFFF_FFFF,
+                via,
+            });
+        };
+        let conditional = w >> 28 != 15;
+        let branch = i64::from((w << 8).cast_signed() >> 6);
+        match w >> 25 & 7 {
+            0b101 => {
+                // B, BL; BLX, to T32 code, whose address has a halfword bit.
+                let (half, via) = match (conditional, w >> 24 & 1 != 0) {
+                    (false, h) => (if h { 2 } else { 0 }, Via::Call),
+                    (true, true) => (0, Via::Call),
+                    (true, false) => (0, Via::Jump),
+                };
+                push(pc.wrapping_add_signed(branch).wrapping_add(half), via);
+                continue;
+            }
+            // (Coprocessors', and block transfers.)
+            0b100 | 0b110 | 0b111 => continue,
+            _ if !conditional => continue,
+            _ => {}
+        }
+        let field = |at: u32| (w >> at & 15) as usize;
+        let (rn, rd, rm) = (field(16), field(12), field(0));
+        let add = w >> 23 & 1 != 0;
+        let relative = |by: u32| {
+            if add {
+                pc.wrapping_add(u64::from(by))
+            } else {
+                pc.wrapping_sub(u64::from(by))
+            }
+        };
+        let mut constant = None;
+        let mut half = None;
+        if w & 0x0F7F_0000 == 0x051F_0000 {
+            // LDR (literal).
+            let at = relative(w & 0xFFF);
+            pool = pool.min(at);
+            push(at, Via::Address);
+            constant = literal(at);
+            if let Some(v) = constant {
+                push(u64::from(v & !1).wrapping_sub(bias), Via::AddressOf);
+            }
+        } else if w & 0x0F7F_0FF0 == 0x071F_0000 {
+            // LDR rd, [pc, rm].
+            if let Some(v) = held[rm] {
+                push(relative(v), Via::Address);
+            }
+        } else if w & 0x0FE0_0FF0 == 0x0080_0000 && (rn == 15) != (rm == 15) {
+            // ADD rd, pc, rm (or the other way round).
+            if let Some(v) = held[if rn == 15 { rm } else { rn }] {
+                push(pc.wrapping_add(u64::from(v)), Via::AddressOf);
+            }
+        } else if w & 0x0FEF_0000 == 0x028F_0000 || w & 0x0FEF_0000 == 0x024F_0000 {
+            // ADR: ADD or SUB rd, pc, #imm.
+            push(
+                relative(turbonop_arm32::format::a32_expand_imm(w & 0xFFF)),
+                Via::AddressOf,
+            );
+        } else if w & 0x0FF0_0000 == 0x0300_0000 {
+            // MOVW.
+            half = Some(movw(w));
+        } else if w & 0x0FF0_0000 == 0x0340_0000 {
+            // MOVT.
+            if let Some(lo) = low[rd] {
+                let v = movw(w) << 16 | lo;
+                push(u64::from(v & !1).wrapping_sub(bias), Via::AddressOf);
+                constant = Some(v);
+            }
+        }
+        // (Stores, and comparisons, write no register there: forgetting
+        // what it held is safe.)
+        (low[rd], held[rd]) = (half, constant);
+    }
+}
+
 /// 32-bit ARM's Thumb-2 code (see the module's documentation); `bias`
 /// is taken from the absolute addresses it builds.
 fn thumb(code: &[u8], address: u64, bias: u64, out: &mut Vec<CodeRef>) {

@@ -16,10 +16,14 @@ class implements, in order. Given text, only the tables whose names hold
 it. A class with several bases has a table for each that has virtual
 functions of its own.
 
-With MSVC's, slots are read from the image's base relocations, so a table
-needs only its public symbol (a stripped PDB's): its length is then
-inferred, as the slots that follow it holding addresses in code, up to the
-next table. With RTTI (/GR), the slot before each table points to its
+With no symbol to name it (in a stripped image), a table is found and
+named by its class's type information, if it was compiled with any
+(-frtti; MSVC's /GR), and its length is inferred.
+
+MSVC's slots are read from the image's base relocations, so a table needs
+only its public symbol (a stripped PDB's): its length is then inferred, as
+the slots that follow it holding addresses in code, up to the next
+table. With RTTI (/GR), the slot before each table points to its
 class's locator, which names it: a table with no symbol (a lambda's
 std::function's, which a stripped PDB leaves out) is found and named by its
 RTTI (shown as such), and the table before it ends there. Without RTTI, an
@@ -45,6 +49,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         text,
     };
     let found = vtables::compute(&Session::new(slice), &request)?;
+    crate::out::note(found.note.as_deref());
     let all = args.has("all");
     crate::out::answer(args, found, |found| {
         let mut out = String::new();

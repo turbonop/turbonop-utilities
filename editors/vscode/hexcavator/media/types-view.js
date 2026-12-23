@@ -188,7 +188,7 @@
         el("span", { class: "chip" }, el("b", {}, "Types "), state.types.toLocaleString()),
         el("span", { class: "chip", title: "Bytes their padding wastes, per instance" }, el("b", {}, "Padding "), formatSize(state.waste))
       ),
-      el("div", { class: "actions" }, vscode ? el("button", { class: "icon", title: "Run hexcavator again", onclick: () => post({ command: "refresh" }) }, "⟳") : null)
+      el("div", { class: "actions" }, vscode ? el("button", { class: "icon", title: "Run hexcavator again", "aria-label": "Run hexcavator again", onclick: () => post({ command: "refresh" }) }, "⟳") : null)
     );
   }
 
@@ -213,11 +213,13 @@
       {
         class: "toggle" + (state.regex ? " on" : ""),
         title: "Use a regular expression",
+        "aria-label": "Use a regular expression",
         "aria-pressed": String(state.regex),
         onclick: (e) => {
           state.regex = !state.regex;
           e.currentTarget.classList.toggle("on", state.regex);
-          $("search").placeholder = state.regex ? "Filter by a regular expression…" : "Filter by name…";
+          e.currentTarget.setAttribute("aria-pressed", String(state.regex));
+          (/** @type {HTMLInputElement} */ ($("search"))).placeholder = state.regex ? "Filter by a regular expression…" : "Filter by name…";
           save();
           setFilter(state.query, true);
         },

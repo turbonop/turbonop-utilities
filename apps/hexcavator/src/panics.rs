@@ -33,13 +33,19 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         debug: args.debug(),
     };
     let found = panics::compute(&Session::new(slice), &request)?;
+    crate::out::note(found.note.as_deref());
     crate::out::answer(args, found, |found| shown(found, limit))
 }
 
 fn shown(found: &Response, limit: usize) -> String {
     let mut out = String::new();
     if !found.rust {
-        return "no Rust in it\n".to_string();
+        return if found.note.is_some() {
+            "nothing in it shows that it has any Rust\n"
+        } else {
+            "no Rust in it\n"
+        }
+        .to_string();
     }
     let _ = writeln!(out, "{} bytes are there only for panics:", found.size);
     let _ = writeln!(out, "  {:>8}  {:>6}", "bytes", "count");

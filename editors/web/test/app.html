@@ -84,6 +84,18 @@
       return t && /call/.test(t) ? t : null;
     }, 60000);
     out.disasm = code.slice(0, 300);
+    // A callee's link: followed in the same tab, and back.
+    const said = () => (view() && view().contentDocument && view().contentDocument.body ? view().contentDocument : null);
+    const link = await until("a call", () => said() && said().querySelector("a.callee"));
+    const callee = link.textContent;
+    const tabsThen = tabs().length;
+    link.click();
+    const back = await until("the way back", () => said() && said().querySelector("#history:not([hidden]) .back:not(:disabled)"));
+    await until("the callee's code", () => said() && said().getElementById("header").textContent.includes(callee), 60000);
+    out.followed = { callee, tab: tabs()[tabs().length - 1], back: back.textContent, added: tabs().length - tabsThen };
+    said().querySelector("#history .back").click();
+    const forward = await until("the way forward", () => said() && said().querySelector("#history:not([hidden]) .forward:not(:disabled)"));
+    out.followed.forward = forward.textContent;
     out.tabs = tabs();
     out.status = d().getElementById("status").textContent.trim();
     out.toasts = [...d().querySelectorAll(".toast")].map((t) => t.textContent);

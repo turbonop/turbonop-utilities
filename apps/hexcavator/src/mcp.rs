@@ -31,7 +31,7 @@ what the bytes of a binary are, and why they are there.";
 /// The protocol versions this server speaks, newest first.
 const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "Hexcavator reports what the bytes of an executable, library, or object are, and why they're there: PE (Windows), ELF (Linux), Mach-O (macOS, iOS), and WebAssembly alike, with their debug information (a PDB, or DWARF: in the image, a separate debug file, or a dSYM), which is found from the image if it can be (else give it with `debug`). Start with `info` or `size` on the file (`sources`: sections; then symbols, compileunits, libraries, or several, separated by commas, for a breakdown). Use `symbols` to find the largest or a named symbol, `about` for all that is known of one, `why` for why it is there, `at` for what is at an address, `findings` for what wastes space and how to fix it, and `recommend` for build changes that would make it smaller. Give `base` to `size`, `findings`, or `types` to compare with another build, or use `diff`. For crash reports and stack traces, `symbolize` gives each address's function, source line, and inlined functions, or annotates a log's text. Sizes are in bytes. Answers are text; give `json` for structured ones, which are longer. Lists are cut at `limit` (20, mostly; 0: all) and say how many more there are; `symbols` gives them all unless its query has a limit (`sort by file desc limit 20`), and finds a name by `name~'text'`.";
+const INSTRUCTIONS: &str = "Hexcavator reports what the bytes of an executable, library, or object are, and why they're there: PE (Windows), ELF (Linux), Mach-O (macOS, iOS), and WebAssembly alike, with their debug information (a PDB, or DWARF: in the image, a separate debug file, or a dSYM), which is found from the image if it can be (else give it with `debug`). Start with `info` or `size` on the file (`sources`: sections; then symbols, compileunits, libraries, or several, separated by commas, for a breakdown). Use `symbols` to find the largest or a named symbol, `about` for all that is known of one, `why` for why it is there, `at` for what is at an address, `findings` for what wastes space and how to fix it, and `recommend` for build changes that would make it smaller. Give `base` to `size`, `findings`, `types`, or `about` to compare with another build, or use `diff`. For crash reports and stack traces, `symbolize` gives each address's function, source line, and inlined functions, or annotates a log's text. Sizes are in bytes. Answers are text; give `json` for structured ones, which are longer. Lists are cut at `limit` (20, mostly; 0: all) and say how many more there are; `symbols` gives them all unless its query has a limit (`sort by file desc limit 20`), and finds a name by `name~'text'`.";
 
 /// A JSON-RPC error.
 fn error(id: Value, code: i64, message: &str) -> Value {
@@ -71,11 +71,12 @@ fn listed() -> Value {
 
 /// What the tool `c` answers `arguments` with.
 fn call(c: &Command, arguments: &Map<String, Value>, slice: SliceChoice) -> Value {
+    let json = arguments.get("json") == Some(&Value::Bool(true));
     // (A bug in one tool fails its call, not the session.)
     let ran = std::panic::catch_unwind(|| out::capture(|| c.answer(arguments, slice)));
     let (text, failed) = match ran {
         Err(_) => ("internal error (a bug: please report it)".to_string(), true),
-        Ok((outcome, written)) => said(outcome, &written),
+        Ok((outcome, written)) => said(outcome, &written, json),
     };
     let (text, failed) = within_bounds(text, failed, arguments);
     let mut result = json!({
@@ -128,8 +129,8 @@ fn within_bounds(mut text: String, failed: bool, arguments: &Map<String, Value>)
     (text, failed)
 }
 
-/// What a command that ended with `outcome` said, and whether it failed.
-fn said(outcome: Outcome, written: &out::Captured) -> (String, bool) {
+/// What a command that ended with `outcome` said (as JSON, if `json`), and whether it failed.
+fn said(outcome: Outcome, written: &out::Captured, json: bool) -> (String, bool) {
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let (output, errors) = (text(&written.stdout), text(&written.stderr));
     match outcome {
@@ -139,7 +140,9 @@ fn said(outcome: Outcome, written: &out::Captured) -> (String, bool) {
         Ok(code) if code == ExitCode::from(FAILED) || code == ExitCode::from(MISUSED) => {
             (output + errors.trim_end(), true)
         }
-        // (An answer, whatever it is.)
+        // (An answer, whatever it is; first what is to be said of it, which
+        // has no place beside JSON.)
+        Ok(_) if !json => (errors + &output, false),
         Ok(_) => (output, false),
     }
 }

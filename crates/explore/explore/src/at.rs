@@ -41,6 +41,10 @@ pub struct Response {
     pub sources: Vec<(Source, Range)>,
     /// Every name of the symbol there.
     pub symbols: Vec<Name>,
+    /// That no debug information was found, and what the answer rests on
+    /// instead, if so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// What a source says is at an address.
@@ -174,6 +178,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         offset: offset.map(Address),
         sources,
         symbols: names,
+        note: maps.inferred.then(|| turbonop_program::inferred_note(path)),
     })
 }
 

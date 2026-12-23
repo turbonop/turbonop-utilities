@@ -1241,18 +1241,24 @@ dependencies = [
 name = "turbonop-explore"
 version = "0.0.7"
 dependencies = [
+ "regex",
  "serde",
  "serde_json",
+ "turbonop-core",
  "turbonop-debuginfo",
  "turbonop-demangle",
  "turbonop-global-alloc",
  "turbonop-hash",
  "turbonop-image",
+ "turbonop-isa-code",
  "turbonop-macho",
  "turbonop-mmap",
+ "turbonop-par",
+ "turbonop-pdb",
  "turbonop-program",
  "turbonop-query",
  "turbonop-size",
+ "turbonop-xref",
 ]
 
 [[package]]
@@ -1865,6 +1871,7 @@ dependencies = [
  "turbonop-debuginfo",
  "turbonop-demangle",
  "turbonop-global-alloc",
+ "turbonop-hash",
  "turbonop-image",
  "turbonop-linkmap",
  "turbonop-macho",
@@ -2165,6 +2172,7 @@ dependencies = [
  "turbonop-arm64",
  "turbonop-core",
  "turbonop-global-alloc",
+ "turbonop-hash",
  "turbonop-isa",
  "turbonop-isa-any",
  "turbonop-isa-code",

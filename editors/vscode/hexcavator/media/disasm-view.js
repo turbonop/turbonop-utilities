@@ -77,7 +77,8 @@
           {
             class: "callee",
             href: "#",
-            title: `Disassemble ${ops}`,
+            title: `Disassemble ${ops} (Ctrl+click: in a page of its own); right-click for more`,
+            "data-vscode-context": hexcSymbolContext(state.message.file, ops, "code"),
             onclick: (e) => {
               e.preventDefault();
               post({ command: "disassemble", name: ops });
@@ -150,11 +151,11 @@
       return;
     }
     state.flash = b;
-    let target = document.querySelector(`[data-block="${b}"]`);
+    let target = /** @type {HTMLElement} */ (document.querySelector(`[data-block="${b}"]`));
     if (target) {
       target.scrollIntoView({ block: state.mode === "graph" ? "center" : "start", inline: "center", behavior: "smooth" });
     } else {
-      target = drawBlock(b);
+      target = /** @type {HTMLElement} */ (drawBlock(b));
     }
     if (target) {
       target.classList.remove("flash");
@@ -565,7 +566,7 @@
 
   function fit() {
     const wrap = document.querySelector(".gwrap");
-    const c = document.querySelector(".gcanvas");
+    const c = /** @type {HTMLElement} */ (document.querySelector(".gcanvas"));
     if (!wrap || !c) {
       return;
     }
@@ -592,9 +593,9 @@
       el(
         "div",
         { class: "actions" },
-        vscode ? el("button", { class: "icon", title: "Open this listing as a text document", onclick: () => post({ command: "openText", mode: state.mode }) }, "Open as Text") : null,
-        vscode ? el("button", { class: "icon", title: "Copy the listing", onclick: () => post({ command: "copy", text: plainText() }) }, "Copy") : null,
-        vscode ? el("button", { class: "icon", title: "Run hexcavator again", onclick: () => post({ command: "refresh" }) }, "⟳") : null
+        vscode ? el("button", { class: "icon", title: "Open this listing as a text document", "aria-label": "Open this listing as a text document", onclick: () => post({ command: "openText", mode: state.mode }) }, "Open as Text") : null,
+        vscode ? el("button", { class: "icon", title: "Copy the listing", "aria-label": "Copy the listing", onclick: () => post({ command: "copy", text: plainText() }) }, "Copy") : null,
+        vscode ? el("button", { class: "icon", title: "Run hexcavator again", "aria-label": "Run hexcavator again", onclick: () => post({ command: "refresh" }) }, "⟳") : null
       )
     );
   }
@@ -632,10 +633,10 @@
         ? el(
             "span",
             { class: "zoom" },
-            el("button", { class: "icon", title: "Zoom out", onclick: () => setZoom(state.zoom / 1.2) }, "−"),
+            el("button", { class: "icon", title: "Zoom out", "aria-label": "Zoom out", onclick: () => setZoom(state.zoom / 1.2) }, "−"),
             el("span", { id: "zoompct", class: "muted" }, Math.round(state.zoom * 100) + "%"),
-            el("button", { class: "icon", title: "Zoom in", onclick: () => setZoom(state.zoom * 1.2) }, "+"),
-            el("button", { class: "icon", title: "Fit the graph in the view", onclick: fit }, "Fit")
+            el("button", { class: "icon", title: "Zoom in", "aria-label": "Zoom in", onclick: () => setZoom(state.zoom * 1.2) }, "+"),
+            el("button", { class: "icon", title: "Fit the graph in the view", "aria-label": "Fit the graph in the view", onclick: fit }, "Fit")
           )
         : null;
     const legend =

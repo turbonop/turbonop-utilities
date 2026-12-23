@@ -41,6 +41,9 @@ pub struct Response {
     pub columns: Vec<String>,
     /// The rows: a value for each column.
     pub rows: Vec<Vec<Value<'static>>>,
+    /// That no debug information was found, and what the answer rests on
+    /// instead, if so.
+    pub note: Option<String>,
 }
 
 /// (Each row by its columns' names.)
@@ -71,9 +74,12 @@ impl Serialize for Response {
                 row.end()
             }
         }
-        let mut map = serializer.serialize_map(Some(2))?;
+        let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("matched", &self.matched)?;
         map.serialize_entry("rows", &Rows(self))?;
+        if let Some(note) = &self.note {
+            map.serialize_entry("note", note)?;
+        }
         map.end()
     }
 }
@@ -83,7 +89,7 @@ impl Serialize for Response {
 /// # Errors
 ///
 /// [`Error::Request`], for a query that isn't one (known before the image
-/// is read); an image that can't be read, or has no debug information.
+/// is read); an image that can't be read.
 pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
     let query = request.query.unwrap_or("sort by file desc");
     let parsed = turbonop_query::parse(query, &COLUMNS).map_err(|e| {
@@ -97,7 +103,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         };
         Error::Request(format!("{e}\n  {query}\n  {at}^{named}"))
     })?;
-    let opened = session.open(request.image, request.debug)?;
+    let opened = session.open_or_infer(request.image, request.debug)?;
     let program = opened.program()?;
     // (The compilands and lines are read while the symbols are built.)
     let (modules, lines, built) = std::thread::scope(|scope| {
@@ -122,10 +128,12 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let table = SymbolTable::new(&model, &symbols, &modules).with_lines(&lines);
     let out = turbonop_query::run(&parsed, &table).map_err(|e| Error::Request(e.message))?;
     turbonop_program::dispose(table);
+    let note = crate::session::note(&opened);
     turbonop_program::dispose((model, symbols, modules, lines, opened));
     Ok(Response {
         matched: out.matched,
         columns: out.columns,
         rows: out.rows,
+        note,
     })
 }

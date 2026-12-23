@@ -100,6 +100,8 @@ class Sidebar {
   constructor(context, deps) {
     this.context = context;
     this.deps = deps;
+    /** @type {(title: string, args: string[]) => any} Shows a command's text (register gives it). */
+    this.showOutput = undefined;
     this.changed = new vscode.EventEmitter();
     this.onDidChangeTreeData = this.changed.event;
     this.entries = (context.workspaceState.get(STORE) || []).filter((e) => e && typeof e.file === "string");
@@ -516,6 +518,7 @@ const PICKS = 200;
  * first `n` (each with its `name`), and how many there are. The title says
  * how many are listed of how many, and the last item lists more. A name
  * typed that nothing matches is taken as given if `asTyped`.
+ * @param {{ title: string, placeholder: string, search: Function, asTyped?: boolean }} what
  */
 function searchPick({ title, placeholder, search, asTyped }) {
   const qp = vscode.window.createQuickPick();
@@ -593,7 +596,7 @@ function searchPick({ title, placeholder, search, asTyped }) {
       timer = setTimeout(run, 120);
     });
     qp.onDidAccept(() => {
-      const picked = qp.selectedItems[0];
+      const picked = /** @type {any} */ (qp.selectedItems[0]);
       // Entered before its matches came: the first of them, when they do.
       if (listed !== qp.value) {
         accept = true;
@@ -651,16 +654,7 @@ async function askName(sidebar, entry, what) {
             const items = (out.list || []).map(([name, , size, waste]) => ({ label: name, description: `${h.formatSize(size)}${waste ? ` · ${h.formatSize(waste)} padding` : ""}`, name }));
             return { items, matched: out.matched };
           }
-        : async (typed, n) => {
-            const out = await ask(h.symbolsArgs(entry.file, what === "function", typed, n));
-            const items = (out.rows || []).map((r) => ({
-              label: r.name,
-              description: `${h.formatSize(r.file)} ${r.kind}`,
-              detail: r.source ? `${h.baseName(r.source)}:${r.line}` : r.compiland ? h.baseName(r.compiland) : undefined,
-              name: r.name,
-            }));
-            return { items, matched: out.matched };
-          },
+        : async (typed, n) => symbolPicks(await ask(h.symbolsArgs(entry.file, what === "function", typed, n))),
   });
 }
 
@@ -727,6 +721,51 @@ async function aboutSymbol(sidebar, node) {
   if (name && name.trim()) {
     await vscode.commands.executeCommand("hexcavator.row.about", { file: entry.file, name: name.trim() });
   }
+}
+
+/**
+ * Go to Symbol or Address: a symbol found by what is typed, among all of
+ * them, or the one at an address typed; opened as what it is, code or data.
+ */
+async function goTo(sidebar, node) {
+  const entry = await askBinary(sidebar, node, "Go to a symbol or address of…");
+  if (!entry) {
+    return;
+  }
+  const ask = async (args) => h.parsed(await sidebar.deps.runHexc(args));
+  const name = await searchPick({
+    title: `Go to a symbol or address in ${h.baseName(entry.file)}`,
+    placeholder: "Part of a name, source file, or object; or an address (0x140001000)",
+    search: async (typed, n) => {
+      const address = h.typedAddress(typed);
+      if (address) {
+        try {
+          const items = h.atPicks(await ask(h.atArgs(entry.file, address)));
+          return { items, matched: items.length };
+        } catch (e) {
+          // (Nothing is there: digits may be a name's.)
+          if (/^0x/i.test(address)) {
+            throw e;
+          }
+        }
+      }
+      return symbolPicks(await ask(h.symbolsArgs(entry.file, false, typed, n)));
+    },
+  });
+  if (name) {
+    await sidebar.deps.inspect(entry.file, name);
+  }
+}
+
+/** Symbols found (symbolsArgs' answer), to pick from. */
+function symbolPicks(out) {
+  const items = (out.rows || []).map((r) => ({
+    label: r.name,
+    description: `${h.formatSize(r.file)} ${r.kind}`,
+    detail: r.source ? `${h.baseName(r.source)}:${r.line}` : r.compiland ? h.baseName(r.compiland) : undefined,
+    name: r.name,
+  }));
+  return { items, matched: out.matched };
 }
 
 // --------------------------------------------------------------- commands
@@ -949,6 +988,7 @@ function register(context, deps) {
     cmd("hexcavator.runTool", (node) => node && runTool(sidebar, provider, node)),
     cmd("hexcavator.query", (node) => querySymbols(sidebar, provider, node)),
     cmd("hexcavator.about", (node) => aboutSymbol(sidebar, node)),
+    cmd("hexcavator.goTo", (node) => goTo(sidebar, node)),
     cmd("hexcavator.copyCommand", async (node) => {
       const line = node && sidebar.commandFor(node);
       if (line) {

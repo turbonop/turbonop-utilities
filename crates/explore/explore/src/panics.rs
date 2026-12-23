@@ -27,6 +27,10 @@ pub struct Request<'a> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Response {
+    /// What is to be said of the answer: that there was no debug
+    /// information.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// Whether there is any Rust in the program.
     pub rust: bool,
     /// All of it.
@@ -141,10 +145,11 @@ pub struct Only {
 /// An image that can't be read, has neither debug information nor a symbol
 /// table, or whose references aren't read.
 pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
-    let opened = session.open_or_bare(request.image, request.debug)?;
+    let opened = session.open_or_infer(request.image, request.debug)?;
     let program = opened.program()?;
     let rust = Rust::read(&program);
     let mut out = Response {
+        note: crate::session::note(&opened),
         rust: rust.crates.is_rust(),
         size: 0,
         functions: Count::default(),

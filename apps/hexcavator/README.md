@@ -107,6 +107,7 @@ hexcavator size -c project.bloaty app                           # bloaty config 
 hexcavator size --list-sources                                  # sections, segments, groups, symbols, compileunits, ...
 hexcavator findings app.exe                                     # what wastes space (duplicate data, template bloat, wasteful virtuals), with advice
 hexcavator about app.exe "Widget::paint"                        # everything about one function or datum, or why it isn't there
+hexcavator about new.exe "Widget::paint" -- old.exe             # it before and after: size, place, source, and its code's or bytes' differences
 hexcavator size --map app.map app.exe                           # no PDB? the linker's map attributes symbols to objects and libraries
 hexcavator linkerlog link.log --image app.exe                   # the largest library members, and why each was linked
 hexcavator linkerlog link.log --why gshandler.obj               # why one was (from `link ... /VERBOSE > link.log`, or lld's --why-extract)
@@ -128,7 +129,11 @@ identical code folding merged with it; the functions inlined into it;
 what its class says of it (virtual, pure, static); and what PGO's training
 counted of it (whether PGO optimized it, for speed or size, how often it
 ran). A name the image doesn't have is explained: inlined wherever it is
-called (its copies, and where), or declared but never kept.
+called (its copies, and where), or declared but never kept. With a base
+image after `--`, it is compared: what of its size, place, and source
+changed, and its code line by line with addresses left out (code that only
+moved, or that refers to what did, is the same), or a datum's bytes and
+pointers.
 
 #### Where `size -d` differs from bloaty
 
@@ -280,8 +285,10 @@ image's resources. `tools/resources` builds the test's images.
 hexcavator types app.exe                         # classes, structures, and unions by the bytes their padding wastes
 hexcavator types --layout Widget app.exe         # one type: bases, vfptr, vbptr, members (bitfields by bit), holes
 hexcavator types new.exe -- old.exe              # the types whose layout changed between builds
+hexcavator types --layout Widget new.exe -- old.exe  # one type's parts: added, removed, moved, resized, of another type
 hexcavator types --code app.exe                  # types by the code and data they own: member functions, statics, vtables, RTTI
 hexcavator types --code --templates app.exe      # a template's instantiations together
+hexcavator types --templates app.exe             # function templates: size, instances, distinct ones, and what folding the identical would save
 hexcavator types --code --layout Widget app.exe  # one type's functions and data, and what it declares that has no code here
 ```
 
@@ -448,6 +455,10 @@ reference patterns found by checking the rest against clang's object files'
 relocations (MSVC's tables by image offset, scaled and with the base added
 after, and across forward jumps) are in `crates/analysis/xref/src/scan.rs`.
 
+What is unreachable can't be known of an object, a file of debug
+information, or an image with no entry point or exports: that is said, and
+nothing is claimed.
+
 `hexcavator mcp` serves the same analysis to LLM agents over the Model Context
 Protocol (stdio). Each command that reads a file is a tool of the same name
 (`size`, `symbols`, `about`, `dump_pdb`, ...), and takes the command's
@@ -458,6 +469,16 @@ example, for Claude Code:
 ```
 claude mcp add hexcavator -- C:\path\to\hexcavator.exe mcp
 ```
+
+### Stripped images
+
+Without debug information or symbols, an image's functions are found from
+its unwind data, exports, pointers, and calls (a WebAssembly module's, from
+its function section), in every format. `symbols`, `about`, `disasm`,
+`refs`, `why`, `init`, `vtables`, and `size -d symbols` work on them, and say once
+that there was no debug information. A function no export names is called
+by where it is (`sub_1400012a0`, `func[3]`), its kind `inferred`.
+`vtables` finds and names tables by their classes' type information.
 
 ## License
 

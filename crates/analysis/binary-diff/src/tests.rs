@@ -56,6 +56,38 @@ fn parts_count_past_their_limit() {
     assert_eq!(j["parts"][0]["differences"], 6);
 }
 
+/// A part that couldn't be compared isn't said to be the same, nor are the
+/// two files, unless every byte is.
+#[test]
+fn not_compared_is_not_the_same() {
+    let o = Options {
+        a: "a".into(),
+        b: "b".into(),
+        debug: [None, None],
+        map: [None, None],
+        rows: 2,
+        only: None,
+        equivalent: false,
+    };
+    let mut names = Part::new("functions", "Functions", 2);
+    names.not_compared = Some("no names".into());
+    let mut r = Report {
+        kind: "image",
+        parts: vec![names],
+    };
+    assert!(!r.identical());
+    let text = r.text(&o);
+    assert!(
+        text.contains("Functions: not compared: no names") && !text.contains("the same"),
+        "{text}"
+    );
+    assert_eq!(r.json(&o)["parts"][0]["notCompared"], "no names");
+    r.parts.push(Part::new("bytes", "Bytes", 2));
+    assert!(r.identical());
+    r.parts[1].add("0x0");
+    assert!(!r.identical());
+}
+
 #[test]
 fn multisets_and_order() {
     let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();

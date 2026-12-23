@@ -192,9 +192,9 @@
               " Stripped"
             )
           : null,
-        vscode ? el("button", { class: "icon", title: "Compare with another build…", onclick: () => post({ command: "compare" }) }, "⇄ Compare") : null,
-        vscode ? el("button", { class: "icon", title: "Run hexcavator again", onclick: () => post({ command: "refresh" }) }, "⟳") : null,
-        vscode ? el("button", { class: "icon", title: "Export the report", onclick: () => post({ command: "export" }) }, "⤓") : null
+        vscode ? el("button", { class: "icon", title: "Compare with another build…", "aria-label": "Compare with another build…", onclick: () => post({ command: "compare" }) }, "⇄ Compare") : null,
+        vscode ? el("button", { class: "icon", title: "Run hexcavator again", "aria-label": "Run hexcavator again", onclick: () => post({ command: "refresh" }) }, "⟳") : null,
+        vscode ? el("button", { class: "icon", title: "Export the report", "aria-label": "Export the report", onclick: () => post({ command: "export" }) }, "⤓") : null
       )
     );
   }
@@ -249,6 +249,7 @@
       {
         class: "toggle" + (state.regex ? " on" : ""),
         title: "Use a regular expression",
+        "aria-label": "Use a regular expression",
         "aria-pressed": String(state.regex),
         onclick: () => {
           state.regex = !state.regex;
@@ -272,7 +273,7 @@
     );
     // (Typing goes on where it was.)
     if (state.typing) {
-      const box = $("search");
+      const box = /** @type {HTMLInputElement} */ ($("search"));
       box.focus();
       box.setSelectionRange(box.value.length, box.value.length);
     }
@@ -406,7 +407,7 @@
       const id = state.focusChip;
       state.focusChip = null;
       requestAnimationFrame(() => {
-        const c = document.querySelector(`.gchip[data-id="${id}"]`);
+        const c = /** @type {HTMLElement} */ (document.querySelector(`.gchip[data-id="${id}"]`));
         if (c) {
           c.focus();
         }
@@ -1063,7 +1064,7 @@
       el(
         "div",
         { class: "tablebar" },
-        el("span", {}, `${rows.length.toLocaleString()} rows` + (state.filtered ? " match" : "")),
+        el("span", {}, `${rows.length.toLocaleString()} ${rows.length === 1 ? "row" : "rows"}` + (state.filtered ? " match" : "")),
         el("span", { class: "spacer" }),
         vscode
           ? el(
@@ -1390,7 +1391,7 @@
       `${d.count} variables copied into several compilands. A file-scope static or non-extern const in a header gets a copy in every compiland that includes it: make it inline constexpr, or extern with one definition.`,
       `${formatSize(d.wasted_file)} wasted`,
       ["Wasted", "Size", "Copies", "Variable"],
-      d.items.map((i) => [size(Math.max(i.wasted_file, i.wasted_vm)), size(Math.max(i.file_size, i.vm_size)), i.copies, i.name])
+      d.items.map((i) => [size(Math.max(i.wasted_file, i.wasted_vm)), size(Math.max(i.file_size, i.vm_size)), i.copies, hexcSymbolCell(file, i.name, "data")])
     );
     const comToggle = v.com_count
       ? el(
@@ -1438,7 +1439,9 @@
           size(x.unwind + x.handlers),
           size(x.unwind),
           size(x.handlers),
-          x.needless ? { text: `${x.name} (cleanups nothing can throw through)`, sort: x.name } : x.name,
+          x.needless
+            ? { text: `${x.name} (cleanups nothing can throw through)`, sort: x.name, node: () => el("span", {}, hexcSymbolLink(file, x.name, "code"), " (cleanups nothing can throw through)") }
+            : hexcSymbolCell(file, x.name, "code"),
         ]),
         3
       );

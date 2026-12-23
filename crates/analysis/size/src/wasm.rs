@@ -217,6 +217,7 @@ pub fn maps_with_source_map(
     base.file.compress();
 
     let mut out = Vec::new();
+    let mut inferred = false;
     for &source in sources {
         let mut map = DualMap::default();
         match source {
@@ -275,6 +276,11 @@ pub fn maps_with_source_map(
                 let (mut func_names, mut seg_names) = (HashMap::default(), HashMap::default());
                 for n in &funcs {
                     func_names.entry(n.index).or_insert(n.name);
+                }
+                // (Without names: its exports'.)
+                if funcs.is_empty() {
+                    inferred = !m.is_object();
+                    func_names = exported_names(&m);
                 }
                 for n in &segs {
                     seg_names.entry(n.index).or_insert(n.name);
@@ -392,12 +398,27 @@ pub fn maps_with_source_map(
         out.push((source, map));
     }
     Ok(Maps {
+        inferred,
         labels,
         base,
         sources: out,
         file_size: len,
         absorb_padding: true,
     })
+}
+
+/// The names a module exports its functions by, by index: what names them
+/// in one stripped of its `name` section.
+fn exported_names<'d>(m: &Module<'d>) -> HashMap<u32, &'d [u8]> {
+    let mut out: HashMap<u32, &'d [u8]> = HashMap::default();
+    // (`externkind`'s function.)
+    const EXPORT_FUNCTION: u8 = 0;
+    for e in m.exports() {
+        if e.kind == EXPORT_FUNCTION {
+            out.entry(e.index).or_insert(e.name);
+        }
+    }
+    out
 }
 
 /// `-disassemble` for a module: the function named `function` (its name
@@ -425,8 +446,16 @@ pub fn listing(data: &[u8], function: &str) -> std::result::Result<String, Strin
         }
     };
     // Every function's name (demangled), by index.
+    let mut raw_names = HashMap::default();
+    for n in &funcs {
+        raw_names.entry(n.index).or_insert(n.name);
+    }
     let mut names: Vec<(u32, String)> =
         funcs.iter().map(|n| (n.index, demangled(n.name))).collect();
+    if funcs.is_empty() {
+        raw_names = exported_names(&m);
+        names = raw_names.iter().map(|(&i, n)| (i, demangled(n))).collect();
+    }
     names.sort_by_key(|n| n.0);
     let name_of = |index: u32| {
         names
@@ -438,10 +467,6 @@ pub fn listing(data: &[u8], function: &str) -> std::result::Result<String, Strin
     // As the name section has it, demangled short or in full (as for ELF
     // symbols), or by its index; else the one function whose name is it
     // with parameters (as for PE images).
-    let mut raw_names = HashMap::default();
-    for n in &funcs {
-        raw_names.entry(n.index).or_insert(n.name);
-    }
     let exact = pieces.iter().find(|p| {
         raw_names.get(&p.index).is_some_and(|n| {
             crate::elf::names_symbol(&mut demangler, &String::from_utf8_lossy(n), function)

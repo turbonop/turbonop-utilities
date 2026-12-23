@@ -86,7 +86,8 @@
       main.replaceChildren(el("p", { class: "none" }, "No relocations: the loader patches nothing."));
       return;
     }
-    const rows = (list) => (list || []).map((x) => [size(x.bytes), count(x.count), x.name]);
+    const rows = (list, name = (n) => n) => (list || []).map((x) => [size(x.bytes), count(x.count), name(x.name)]);
+    const symbol = (name) => hexcSymbolCell(file, name);
     const from =
       r.symbolsFrom === "debug" ? "the debug information's symbols (and the symbol table's, where it has none)" : "the image's symbol table (no debug information was found)";
     main.replaceChildren(
@@ -101,14 +102,14 @@
       ),
       card("By type", "Each kind of relocation: relative ones move with the image; the rest are resolved by a symbol's name.", null, ["Size", "Count", "Type"], rows(r.types), 2, true),
       card("By section", "The section each patches: those pages are written as the image loads, and so aren't shared with other processes.", null, ["Size", "Count", "Section"], rows(r.sections), 2, true),
-      card("By what each patches", `The data (or code) each is in, from ${from}: tables of pointers and vtables, mostly.`, null, ["Size", "Count", "Symbol"], rows(r.symbols), 2, true),
-      card("By what each points to", "The symbol each binds, or where its target is: strings, functions, vtables.", null, ["Size", "Count", "Target"], rows(r.targets), 2, false),
+      card("By what each patches", `The data (or code) each is in, from ${from}: tables of pointers and vtables, mostly.`, null, ["Size", "Count", "Symbol"], rows(r.symbols, symbol), 2, true),
+      card("By what each points to", "The symbol each binds, or where its target is: strings, functions, vtables.", null, ["Size", "Count", "Target"], rows(r.targets, symbol), 2, false),
       card(
         "Pointer tables",
         `Data holding pointers that 32-bit offsets (from the table, or into one blob of strings) could replace: each pointer costs its relocation${r.word > 4 ? ", and 4 bytes more than an offset" : ""}.`,
         formatSize((r.pointerTables || []).reduce((n, t) => n + t.relocationBytes + t.narrowerBytes, 0)),
         ["Saving", "Pointers", "Table"],
-        (r.pointerTables || []).map((t) => [size(t.relocationBytes + t.narrowerBytes), count(t.pointers), t.name]),
+        (r.pointerTables || []).map((t) => [size(t.relocationBytes + t.narrowerBytes), count(t.pointers), symbol(t.name)]),
         2,
         false
       )

@@ -355,7 +355,7 @@ pub struct TemplateFamily {
 
 /// The share of bytes of `a` and `b` that are equal at equal offsets, of
 /// the longer one's length.
-fn similarity(a: &[u8], b: &[u8]) -> f32 {
+pub fn similarity(a: &[u8], b: &[u8]) -> f32 {
     let longer = a.len().max(b.len());
     if longer == 0 {
         return 1.0;
@@ -384,14 +384,10 @@ pub fn template_family(name: &str) -> Option<String> {
         match c {
             '<' if operator_before => {
                 // `operator<`, `operator<<`, `operator<=`, `operator<=>`.
-                out.push('<');
-                while let Some(&(_, n)) = chars.peek() {
-                    if matches!(n, '<' | '=' | '>') {
-                        out.push(n);
-                        chars.next();
-                    } else {
-                        break;
-                    }
+                let operator = less_than_operator(&name[i..]);
+                out.push_str(operator);
+                for _ in 1..operator.len() {
+                    chars.next();
                 }
             }
             '>' if operator_before => out.push('>'),
@@ -416,6 +412,20 @@ pub fn template_family(name: &str) -> Option<String> {
         }
     }
     (out.len() < name.len()).then_some(out)
+}
+
+/// The operator that `text` begins with, one with a `<` first: what
+/// follows can be its template arguments (`<<<char>` is `<<` of `char`,
+/// and `<<char>` is `<`).
+fn less_than_operator(text: &str) -> &'static str {
+    let is = |operator: &&&str| text.starts_with(**operator);
+    if let Some(operator) = ["<=>", "<=", "<<="].iter().find(is) {
+        return operator;
+    }
+    match text.strip_prefix("<<") {
+        Some(after) if after.is_empty() || after.starts_with([' ', '<', ':', '(', '[']) => "<<",
+        _ => "<",
+    }
 }
 
 /// A function name without its parameter list (and the qualifiers after
@@ -800,6 +810,16 @@ mod tests {
             template_family("std::basic_ostream<char>::operator<<(int)").as_deref(),
             Some("std::basic_ostream<>::operator<<")
         );
+        // (Their own arguments, too, however little is between.)
+        for (name, family) in [
+            ("operator<<<char>(int)", "operator<<<>"),
+            ("operator<< <char>(int)", "operator<< <>"),
+            ("operator<<char>(char)", "operator<<>"),
+            ("operator<=><int>(int)", "operator<=><>"),
+            ("operator><int>(int)", "operator><>"),
+        ] {
+            assert_eq!(template_family(name).as_deref(), Some(family), "{name}");
+        }
         assert_eq!(
             template_family("S<int>::operator->()").as_deref(),
             Some("S<>::operator->")

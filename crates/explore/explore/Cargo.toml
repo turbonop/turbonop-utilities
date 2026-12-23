@@ -9,16 +9,22 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+regex.workspace = true
 serde.workspace = true
+turbonop-core.workspace = true
 turbonop-debuginfo.workspace = true
 turbonop-demangle.workspace = true
 turbonop-hash.workspace = true
 turbonop-image.workspace = true
+turbonop-isa-code.workspace = true
 turbonop-macho.workspace = true
 turbonop-mmap.workspace = true
+turbonop-par.workspace = true
+turbonop-pdb.workspace = true
 turbonop-program.workspace = true
 turbonop-query.workspace = true
 turbonop-size.workspace = true
+turbonop-xref.workspace = true
 
 [lints]
 workspace = true

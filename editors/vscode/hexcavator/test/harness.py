@@ -22,11 +22,14 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(HERE))))
 MEDIA = os.path.join(os.path.dirname(HERE), "media")
 EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 
-# A dark theme's variables, as VS Code gives a webview.
-THEME = """
-:root {
+# A theme's variables, as VS Code gives a webview, and its body's class (a
+# page's colors differ by it): dark, or what HARNESS_THEME names.
+FONTS = """
   --vscode-font-family: "Segoe UI", system-ui, sans-serif;
   --vscode-font-size: 13px;
+"""
+THEMES = {
+    "dark": """
   --vscode-foreground: #cccccc;
   --vscode-descriptionForeground: #9d9d9d;
   --vscode-editor-background: #1f1f1f;
@@ -35,8 +38,59 @@ THEME = """
   --vscode-textLink-foreground: #4daafc;
   --vscode-focusBorder: #0078d4;
   --vscode-list-activeSelectionBackground: #04395e;
+""",
+    "light": """
+  --vscode-foreground: #3b3b3b;
+  --vscode-descriptionForeground: #3b3b3b;
+  --vscode-editor-background: #ffffff;
+  --vscode-sideBar-background: #f8f8f8;
+  --vscode-panel-border: #e5e5e5;
+  --vscode-textLink-foreground: #005fb8;
+  --vscode-focusBorder: #005fb8;
+  --vscode-list-activeSelectionBackground: #e8e8e8;
+  --vscode-list-activeSelectionForeground: #000000;
+  --vscode-list-hoverBackground: #f2f2f2;
+  --vscode-input-background: #ffffff;
+  --vscode-input-foreground: #3b3b3b;
+  --vscode-input-border: #cecece;
+  --vscode-button-background: #005fb8;
+  --vscode-button-foreground: #ffffff;
+  --vscode-button-secondaryBackground: #e5e5e5;
+  --vscode-button-secondaryForeground: #3b3b3b;
+  --vscode-button-secondaryHoverBackground: #cccccc;
+  --vscode-editorWidget-background: #f8f8f8;
+  --vscode-editorWidget-border: #e5e5e5;
+  --vscode-editorHoverWidget-background: #f8f8f8;
+  --vscode-badge-background: #cccccc;
+  --vscode-badge-foreground: #3b3b3b;
+  --vscode-errorForeground: #f85149;
+""",
+    # (High Contrast: no selection or hover background is given, but borders.)
+    "high-contrast": """
+  --vscode-foreground: #ffffff;
+  --vscode-descriptionForeground: rgba(255, 255, 255, 0.7);
+  --vscode-editor-background: #000000;
+  --vscode-sideBar-background: #000000;
+  --vscode-panel-border: #6fc3df;
+  --vscode-contrastBorder: #6fc3df;
+  --vscode-contrastActiveBorder: #f38518;
+  --vscode-textLink-foreground: #21a6ff;
+  --vscode-focusBorder: #f38518;
+  --vscode-list-hoverBackground: rgba(255, 255, 255, 0.1);
+  --vscode-input-background: #000000;
+  --vscode-input-foreground: #ffffff;
+  --vscode-input-border: #6fc3df;
+  --vscode-button-foreground: #ffffff;
+  --vscode-button-border: #6fc3df;
+  --vscode-button-secondaryForeground: #ffffff;
+  --vscode-editorWidget-background: #0c141f;
+  --vscode-editorWidget-border: #6fc3df;
+  --vscode-badge-background: #000000;
+  --vscode-badge-foreground: #ffffff;
+""",
 }
-"""
+THEME_NAME = os.environ.get("HARNESS_THEME", "dark")
+THEME = ":root {" + FONTS + THEMES[THEME_NAME] + "}\n"
 
 
 # VS Code's webview API, recording what the view posts (shown in
@@ -57,21 +111,21 @@ window.acquireVsCodeApi = function () {
 """
 
 
-# The pages' Content-Security-Policy, as extension.js gives them it (each
-# page has its own copy: all the same, but that the Resources page may show
-# data: images). Here the scripts and styles are in the page, by nonce, where
-# the extension's are files; what is refused is otherwise the same: a
-# style="" attribute set from a script, an inline handler, eval.
+# The pages' Content-Security-Policy, as pages.js gives them it (the
+# Resources page may show data: images too). Here the scripts and styles are
+# in the page, by nonce, where the extension's are files; what is refused is
+# otherwise the same: a style="" attribute set from a script, an inline
+# handler, eval.
 NONCE = "harness"
 
 
 def policy(images=False):
-    with open(os.path.join(os.path.dirname(HERE), "extension.js"), encoding="utf-8") as f:
+    with open(os.path.join(os.path.dirname(HERE), "pages.js"), encoding="utf-8") as f:
         given = re.findall(r'http-equiv="Content-Security-Policy" content="(.*)">', f.read())
-    extra = """${images ? " img-src data:;" : ""}"""
-    plain = {g.replace(extra, "").replace("panel.webview", "webview") for g in given}
-    assert len(plain) == 1 and any(extra in g for g in given), f"the pages' policies: {given}"
-    p = plain.pop()
+    assert len(given) == 1, f"the pages' policies: {given}"
+    extra = """${k.images ? " img-src data:;" : ""}"""
+    assert extra in given[0], given
+    p = given[0].replace(extra, "")
     for ours, name in [("${webview.cspSource}", f"'nonce-{NONCE}'"), ("${nonce}", NONCE)]:
         assert ours in p, p
         p = p.replace(ours, name)
@@ -103,11 +157,12 @@ def page(message, then="", vscode=False):
         with open(os.path.join(MEDIA, name), encoding="utf-8") as f:
             return f.read()
 
-    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("view.css")}{read("loading.css")}{read("list.css")}</style></head><body>
+    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("view.css")}{read("loading.css")}{read("list.css")}</style></head><body class="vscode-{THEME_NAME}">
 <header id="header"></header><div id="toolbar"></div>
 <div id="main"><div id="map"></div><div id="tip"></div></div>
 <div id="legend"></div><div id="details"></div><pre id="posted"></pre>
 <script nonce="{NONCE}">{VSCODE_STUB if vscode else ""}</script>
+<script nonce="{NONCE}">{read("page.js")}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
 <script nonce="{NONCE}">{read("treemap.js")}</script>
 <script nonce="{NONCE}">{read("disasm.js")}</script>
@@ -129,9 +184,10 @@ def disasm_page(message, then="", vscode=False, state=None):
         stub = (stub or "window.acquireVsCodeApi = function () { return { postMessage: function () {}, setState: function () {}, getState: function () { return null; } }; };").replace(
             "getState: function () { return null; }", "getState: function () { return %s; }" % json.dumps(state)
         )
-    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("disasm-view.css")}{read("loading.css")}{read("list.css")}</style></head><body>
+    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("disasm-view.css")}{read("loading.css")}{read("list.css")}</style></head><body class="vscode-{THEME_NAME}">
 <header id="header"></header><div id="toolbar"></div><div id="body"></div><pre id="posted"></pre>
 <script nonce="{NONCE}">{stub}</script>
+<script nonce="{NONCE}">{read("page.js")}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
 <script nonce="{NONCE}">{read("graph.js")}</script>
 <script nonce="{NONCE}">{read("disasm.js")}</script>
@@ -150,9 +206,10 @@ def data_page(message, then="", state=None):
     stub = VSCODE_STUB
     if state is not None:
         stub = stub.replace("getState: function () { return null; }", "getState: function () { return %s; }" % json.dumps(state))
-    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("disasm-view.css")}{read("data-view.css")}{read("loading.css")}{read("list.css")}</style></head><body>
+    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("disasm-view.css")}{read("data-view.css")}{read("loading.css")}{read("list.css")}</style></head><body class="vscode-{THEME_NAME}">
 <header id="header"></header><div id="toolbar"></div><div id="body"></div><pre id="posted"></pre>
 <script nonce="{NONCE}">{stub}</script>
+<script nonce="{NONCE}">{read("page.js")}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
 <script nonce="{NONCE}">{read("list.js")}</script>
 <script nonce="{NONCE}">{read("data-view.js")}</script>
@@ -166,9 +223,10 @@ def table_page(message, then=""):
         with open(os.path.join(MEDIA, name), encoding="utf-8") as f:
             return f.read()
 
-    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("disasm-view.css")}{read("table-view.css")}{read("loading.css")}{read("list.css")}</style></head><body>
+    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("disasm-view.css")}{read("table-view.css")}{read("loading.css")}{read("list.css")}</style></head><body class="vscode-{THEME_NAME}">
 <header id="header"></header><div id="toolbar"></div><div id="body"></div><pre id="posted"></pre>
 <script nonce="{NONCE}">{VSCODE_STUB}</script>
+<script nonce="{NONCE}">{read("page.js")}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
 <script nonce="{NONCE}">{read("list.js")}</script>
 <script nonce="{NONCE}">{read("table.js")}</script>
@@ -218,6 +276,44 @@ def hexcavator(*args):
     out = subprocess.run(list(args), capture_output=True, text=True)
     assert out.returncode <= 1, (args, out.stderr)
     return json.loads(out.stdout)
+
+
+def contrast(a, b):
+    """The contrast of two colors (`rgb(r, g, b)`), as WCAG reckons it."""
+    def luminance(c):
+        parts = [int(float(x)) / 255 for x in re.findall(r"[\d.]+", c)[:3]]
+        r, g, b = [x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in parts]
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    x, y = sorted([luminance(a), luminance(b)])
+    return (y + 0.05) / (x + 0.05)
+
+
+# Every element's text color, with what it is, for legibility_checks.
+COLORS_OF = """
+var found = {};
+document.querySelectorAll('#body *').forEach(function (e) {
+  if (!Array.from(e.childNodes).some(function (n) { return n.nodeType === 3 && n.textContent.trim(); })) return;
+  found[e.tagName + '.' + e.className] = getComputedStyle(e).color;
+});
+document.getElementById('posted').textContent = JSON.stringify(found);
+"""
+
+
+def legibility_checks(what, page_with):
+    """A page (`page_with(script)`) is legible in every theme: each kind of
+    text (a register, a label, a value) against its background."""
+    global THEME, THEME_NAME
+    was = (THEME, THEME_NAME)
+    backgrounds = {"dark": "rgb(31, 31, 31)", "light": "rgb(255, 255, 255)", "high-contrast": "rgb(0, 0, 0)"}
+    for THEME_NAME, background in backgrounds.items():
+        THEME = ":root {" + FONTS + THEMES[THEME_NAME] + "}\n"
+        dom = render(None, html_page=page_with(COLORS_OF))
+        found = json.loads(html.unescape(re.search(r'<pre id="posted">([^<]*)</pre>', dom).group(1)))
+        assert found, what
+        faint = {k: c for k, c in found.items() if contrast(c, background) < 3}
+        assert not faint, f"{what}, {THEME_NAME}: too faint: {faint}"
+    THEME, THEME_NAME = was
 
 
 def policy_checks():
@@ -518,9 +614,10 @@ window.__answers = {json.dumps(pages or {})};
     getState: function () {{ return null; }}, setState: function () {{}} }}; }};
 }})();
 """
-    return f"""{head(images="resources-view.js" in script)}<style nonce="{NONCE}">{THEME}{read("view.css")}{read("loading.css")}{read("list.css")}</style></head><body class="treemode">
+    return f"""{head(images="resources-view.js" in script)}<style nonce="{NONCE}">{THEME}{read("view.css")}{read("loading.css")}{read("list.css")}</style></head><body class="treemode vscode-{THEME_NAME}">
 <header id="header"></header><div id="toolbar"></div><div id="main"></div><pre id="posted"></pre>
 <script nonce="{NONCE}">{VSCODE_STUB}{answers}</script>
+<script nonce="{NONCE}">{read("page.js")}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
 <script nonce="{NONCE}">{read("list.js")}</script>
 {"".join(f"<script nonce='{NONCE}'>{read(s)}</script>" for s in ([script] if isinstance(script, str) else script))}
@@ -833,9 +930,10 @@ window.__answers = {json.dumps(answers)};
     getState: function () {{ return null; }}, setState: function () {{}} }}; }};
 }})();
 """
-    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("view.css")}{read("loading.css")}{read("list.css")}</style></head><body class="treemode">
+    return f"""{head()}<style nonce="{NONCE}">{THEME}{read("view.css")}{read("loading.css")}{read("list.css")}</style></head><body class="treemode vscode-{THEME_NAME}">
 <header id="header"></header><div id="toolbar"></div><div id="main"></div><pre id="posted"></pre>
 <script nonce="{NONCE}">{VSCODE_STUB}{stub}</script>
+<script nonce="{NONCE}">{read("page.js")}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
 <script nonce="{NONCE}">{read("list.js")}</script>
 <script nonce="{NONCE}">{read("init-view.js")}</script>
@@ -1119,6 +1217,15 @@ def relocations_checks(exe, shot):
     report = hexcavator(exe, "relocations", "-json", "-n", "0", image)
     message = {"kind": "relocations", "file": image, "report": report}
     dom = render(None, shot=shot("relocations"), html_page=types_page(message, script=["table.js", "relocations-view.js"]))
+    # A symbol's name is a link to it, with a symbol's context menu; what is
+    # none ("[PE Directory] Load Config") is as it was.
+    names = [x["name"] for x in report["symbols"]]
+    links = [html.unescape(m) for m in re.findall(r'<a href="#" class="sym"[^>]*>([^<]*)</a>', dom)]
+    assert set(n for n in names if n[0] not in "([") <= set(links), f"symbols linked: {names} {links}"
+    assert not [l for l in links if l[0] in "(["], links
+    clicked = render(None, html_page=types_page(message, "document.querySelector('a.sym').dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));", script=["table.js", "relocations-view.js"]))
+    posted = json.loads(html.unescape(re.search(r'<pre id="posted">([^<]*)</pre>', clicked).group(1)))
+    assert posted[-1] == {"command": "inspect", "name": links[0], "aside": True}, posted
     for want in ["Relocations", "Tables", ".rela.dyn", "By type", "R_X86_64_RELATIVE", "By section", ".data.rel.ro", "By what each patches", "color_names", "vtable for Shape", "Pointer tables"]:
         assert want in dom, f"the Relocations page lacks {want!r}"
     assert dom.count("<details") >= 6, "the Relocations page's cards"
@@ -1227,6 +1334,7 @@ def data_checks(exe, shot):
     message = {"kind": "data", "file": image, "data": data}
     # Open everything: each member's row, and the bytes.
     dom = render(None, shot=shot("data"), html_page=data_page(message, "document.querySelector('.tablebar a').click();"))
+    legibility_checks("data", lambda script: data_page(message, "document.querySelector('.tablebar a').click();" + script))
     assert 'class="vtree"' in dom, "the typed tree"
     for name in ["padded", "bits", "color", "ratio", "text", "numbers", "either"]:
         assert f'<span class="label" title="{name}">{name}</span>' in dom, name
@@ -1308,6 +1416,7 @@ def disasm_checks(exe, shot):
     assert dom.count('class="bfoot"') == len(blocks), "where each goes"
     assert f'<span class="bname">{labels[0]}:</span>' in dom, "block labels"
     # Clicking a label scrolls to its block (and flashes it).
+    legibility_checks("disassembly", lambda script: disasm_page(message, script, vscode=True, state={"mode": "blocks"}))
     dom = render(None, html_page=disasm_page(message, "document.querySelector('a.lbl').click();", vscode=True, state={"mode": "blocks"}))
     assert "flash" in dom, "a label goes to its block"
     # Clicking a callee asks the extension to disassemble it.

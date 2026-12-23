@@ -63,6 +63,22 @@ fn cancelled() {
         text: None,
     };
     assert!(futures::compute(&session, &request).is_err_and(cancelled));
+    let request = types::Request {
+        image: &image,
+        debug: None,
+        question: types::Question::List { limit: 1 },
+    };
+    assert!(types::compute(&session, &request).is_err_and(cancelled));
+    let request = symbol_diff::Request {
+        image: &image,
+        debug: None,
+        name: "main",
+        base: types::Base {
+            image: &image,
+            debug: None,
+        },
+    };
+    assert!(symbol_diff::compute(&session, &request).is_err_and(cancelled));
 }
 
 #[test]
@@ -252,4 +268,35 @@ fn futures_and_what_they_hold() {
         let blocks = futures::compute(&session, &request).unwrap().futures;
         assert_eq!(blocks.len(), 1, "{shop}");
     }
+}
+
+/// A question of a program's types, answered of the image and of its PDB
+/// alone; one no type answers to; and one that isn't one.
+#[test]
+fn types_by_name() {
+    let session = Session::default();
+    let ask = |file: &str, name: &str| {
+        let request = types::Request {
+            image: &testdata(file),
+            debug: None,
+            question: types::Question::Layout {
+                of: types::Which::Name(name),
+                owned: true,
+            },
+        };
+        types::compute(&session, &request)
+    };
+    for (file, owns) in [("types/types.exe", true), ("types/types.pdb", false)] {
+        let types::Response::Layout(l) = ask(file, "^Padd").unwrap() else {
+            panic!("another answer");
+        };
+        assert_eq!(
+            (l.name.as_str(), l.size, l.waste, l.owns.is_some()),
+            ("Padded", 12, 6, owns)
+        );
+    }
+    let e = ask("types/types.exe", "Nope").unwrap_err();
+    assert!(matches!(e, Error::NotFound(_)), "{e:?}");
+    let e = ask("types/types.exe", "(").unwrap_err();
+    assert!(matches!(e, Error::Request(_)), "{e:?}");
 }

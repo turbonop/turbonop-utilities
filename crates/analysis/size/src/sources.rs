@@ -302,6 +302,9 @@ pub struct Maps {
     /// range before them, as bloaty does (ELF, Mach-O, WebAssembly; not PE
     /// and COFF, whose reports follow SizeBench, which counts padding apart).
     pub absorb_padding: bool,
+    /// Whether symbols are labeled by what the image shows without a symbol
+    /// table or debug information ([`crate::inferred`]).
+    pub inferred: bool,
 }
 
 impl Maps {
@@ -976,6 +979,7 @@ pub fn maps(image: &AnyImage<'_>, inputs: Inputs<'_>, sources: &[Source]) -> Map
         sources: out,
         file_size: image.data().len() as u64,
         absorb_padding: false,
+        inferred: false,
     }
 }
 

@@ -92,6 +92,10 @@ pub struct Mode {
     /// it is then a number, never an address (x86-64's: other instruction
     /// sets' constants are told apart otherwise).
     pub position_independent: bool,
+    /// Whether 32-bit x86 code's constants may be addresses: where no
+    /// relocations say which are (an ELF program linked at its address; a
+    /// PE image linked `/FIXED`).
+    pub x86_absolute: bool,
 }
 
 impl Mode {
@@ -102,6 +106,7 @@ impl Mode {
             mips_flags: None,
             mips_gp: None,
             position_independent: false,
+            x86_absolute: false,
         }
     }
 }

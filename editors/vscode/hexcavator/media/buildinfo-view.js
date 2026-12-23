@@ -118,7 +118,7 @@
       return;
     }
     const r = state.report;
-    page.append(security(r), signatures(state.signature), mismatches(r), toolchain(r), objects(r));
+    page.append(security(r), signatures(state.signature), mismatches(r), toolchain(r), objects());
     for (const d of page.querySelectorAll("details.card")) {
       if (closed.has(d.id)) {
         d.open = false;
@@ -131,12 +131,12 @@
 
   /** Draws the Objects section again, alone (the page stays where it is). */
   function renderObjects() {
-    const old = $("objects");
+    const old = /** @type {HTMLDetailsElement} */ ($("objects"));
     if (!old) {
       render();
       return;
     }
-    const card = objects(state.report);
+    const card = objects();
     card.open = old.open;
     old.replaceWith(card);
     state.list.paint();
@@ -160,7 +160,7 @@
     $("header").replaceChildren(
       el("div", { class: "title" }, el("span", { class: "name" }, base(state.file) || "Build Information"), el("span", { class: "path", title: state.file || "" }, state.file || "")),
       el("div", { class: "chips" }, chips),
-      el("div", { class: "actions" }, vscode ? el("button", { class: "icon", title: "Run hexcavator again", onclick: () => post({ command: "refresh" }) }, "⟳") : null)
+      el("div", { class: "actions" }, vscode ? el("button", { class: "icon", title: "Run hexcavator again", "aria-label": "Run hexcavator again", onclick: () => post({ command: "refresh" }) }, "⟳") : null)
     );
   }
 
@@ -645,6 +645,7 @@
       {
         class: "toggle" + (state.regex ? " on" : ""),
         title: "Use a regular expression",
+        "aria-label": "Use a regular expression",
         "aria-pressed": String(state.regex),
         onclick: () => {
           state.regex = !state.regex;

@@ -126,7 +126,7 @@ function sortableTable(columns, rows, options) {
   const tbody = document.createElement("tbody");
   const cellNode = (cell) => {
     if (cell && typeof cell === "object" && !(cell instanceof Node)) {
-      return cell.node || document.createTextNode(isEmpty(cell.text) ? "" : String(cell.text));
+      return (typeof cell.node === "function" ? cell.node() : cell.node) || document.createTextNode(isEmpty(cell.text) ? "" : String(cell.text));
     }
     return cell instanceof Node ? cell : document.createTextNode(isEmpty(cell) ? "" : String(cell));
   };
@@ -382,5 +382,5 @@ function tablesOf(json) {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { sortKey, naturalKey, sortRows, heading, cellText, tablesOf, SIZE_KEY };
+  module.exports = { sortKey, naturalKey, sortRows, sortableTable, heading, cellText, tablesOf, SIZE_KEY };
 }

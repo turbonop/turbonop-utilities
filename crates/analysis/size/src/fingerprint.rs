@@ -455,6 +455,10 @@ pub fn near_identical(
 /// the linker could have folded but didn't), largest saving first: each
 /// group's nodes, and the bytes folding it would save (all but one copy).
 pub fn identical(x: &Xref, classes: &[u64]) -> Vec<(Vec<u32>, u64)> {
+    // (Functions with no code here to compare aren't alike.)
+    if x.unknown == Some(crate::xref::Unknown::NoCode) {
+        return Vec::new();
+    }
     let mut code: Vec<u32> = x
         .ids()
         .filter(|&n| {

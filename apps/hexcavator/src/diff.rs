@@ -15,9 +15,10 @@ What differs between two images, or two PDBs (by their contents: given an
 image and a PDB, each is compared with its kind). For images of any format:
 the bytes that differ and what holds them, then each structure (every
 format's, then those only its own has), then the functions and data by
-name, what they refer to compared by what it is, not by where. For PDBs:
-what they say, not their bytes (types compared as graphs, so that
-renumbered records are the same; symbols without their offsets).
+name, what they refer to compared by what it is, not by where. Images'
+DWARF, in them or in files apart from them, and PDBs: what they say, not
+their bytes (types compared as graphs, so that renumbered records or units
+in another order are the same; symbols without their offsets).
 
 Or one thing of theirs: where the bytes went (--sizes), the functions
 (--functions), the types (--types), or what wastes space (--findings).
@@ -33,7 +34,8 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
          libraries, imports, exports, initializers, functions, data; all but WebAssembly's: \
          relocations, exceptions, tls; ELF's and Mach-O's: segments; PE's: directories, \
          loadconfig, resources, debug, coffgroups, rich; ELF's: dynamic, versions, notes; \
-         Mach-O's: loadcommands, signature; WebAssembly's: memories, tables, globals, custom. \
+         Mach-O's: loadcommands, signature; WebAssembly's: memories, tables, globals, custom; \
+         those with DWARF: modules (its units), types, symbols, lines. \
          PDBs': info, types, ids, modules, contributions, sectionmap, symbols, lines, globals, \
          publics, names, debug",
     ),

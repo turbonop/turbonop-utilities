@@ -7,13 +7,13 @@ use super::{Options, Report, compare};
 
 const FORMATS: [&str; 4] = ["exe", "elf", "macho", "wasm"];
 
-fn testdata(rel: &str) -> PathBuf {
+pub(super) fn testdata(rel: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../testdata")
         .join(rel)
 }
 
-fn options(a: &Path, b: &Path) -> Options {
+pub(super) fn options(a: &Path, b: &Path) -> Options {
     Options {
         a: a.into(),
         b: b.into(),
@@ -25,12 +25,12 @@ fn options(a: &Path, b: &Path) -> Options {
     }
 }
 
-fn diff(o: &Options) -> Result<Report, String> {
+pub(super) fn diff(o: &Options) -> Result<Report, String> {
     compare(o, turbonop_macho::SliceChoice::default())
 }
 
 /// The lines of part `key`, and those of its summary.
-fn lines<'r>(r: &'r Report, key: &str) -> Vec<&'r str> {
+pub(super) fn lines<'r>(r: &'r Report, key: &str) -> Vec<&'r str> {
     let p = r
         .parts
         .iter()
@@ -46,10 +46,10 @@ fn lines<'r>(r: &'r Report, key: &str) -> Vec<&'r str> {
 }
 
 /// A file of a test's, removed with it.
-struct Copy(PathBuf);
+pub(super) struct Copy(pub(super) PathBuf);
 
 impl Copy {
-    fn new(name: &str, data: &[u8]) -> Copy {
+    pub(super) fn new(name: &str, data: &[u8]) -> Copy {
         let path = std::env::temp_dir().join(format!("binary-diff-{}-{name}", std::process::id()));
         std::fs::write(&path, data).unwrap();
         Copy(path)

@@ -165,6 +165,11 @@ leave this list when they ship.
     by the function each is for, OMAP, the section headers), but the
     exception, fixup, token/RID, xdata, and pdata streams, and
     `/LinkInfo`, only as bytes.
+  - DWARF: macros aren't compared (the output says so), nor source files'
+    MD5 sums, nor the indexes (`.debug_names`, `.debug_aranges`,
+    `.debug_pubnames`, Apple's tables). Where only
+    one image names what is at an address, how many weren't compared is
+    said, not which.
   - link.exe's own PDBs differ from one `/Brepro` link of the same inputs
     to the next (same GUID): which module's copy of a type
     `LF_UDT_MOD_SRC_LINE` names, and which copy of a type S_UDT names. A

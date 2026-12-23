@@ -1,6 +1,6 @@
 [package]
 name = "turbonop-binary-diff"
-description = "What differs between two images, or two PDBs, and why: structures, functions and data compared by name (references resolved to what they name), PDBs by what they say"
+description = "What differs between two images, or two PDBs, and why: structures, functions and data compared by name (references resolved to what they name), PDBs and DWARF by what they say"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

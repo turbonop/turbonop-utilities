@@ -44,6 +44,14 @@
 //! differently are compared: what is only layout is left out, and nothing
 //! is guessed (no renames, no places taken as the same by their contents).
 //!
+//! # DWARF
+//!
+//! What it says, as a PDB's: units, types by what they are made of,
+//! functions and variables, and lines (`dwarf`), wherever it is and in
+//! whichever version, so that neither a renumbering nor another order of
+//! units is a difference. Parts of an image's comparison, named as a PDB's
+//! are.
+//!
 //! # PDBs
 //!
 //! Whether they say the same, not whether their bytes are: types and ids

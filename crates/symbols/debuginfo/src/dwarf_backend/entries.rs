@@ -41,9 +41,11 @@ impl DwarfInfo<'_> {
             .collect()
     }
 
-    /// A unit, its bases set, and its abbreviations.
+    /// A unit, its bases set, its location lists there to be read, and its
+    /// abbreviations.
     pub fn open_unit(&self, number: UnitNumber) -> Option<(Unit<'_>, &Abbrevs)> {
-        self.unit(self.index().units.get(number)?)
+        let unit = self.index().units.get(number)?;
+        self.unit_with(unit, &[Kind::Loc, Kind::Loclists])
     }
 
     /// The entry at `offset` of `u`'s section.

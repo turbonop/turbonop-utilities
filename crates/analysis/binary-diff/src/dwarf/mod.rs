@@ -20,6 +20,7 @@
 
 mod details;
 mod entries;
+mod kinds;
 mod lines;
 #[cfg(test)]
 mod tests;
@@ -131,7 +132,7 @@ fn records(open: &Open<'_, '_, '_, '_>, discarded: &AtomicU64) -> Vec<Record> {
                 Kind::Function
             }
             DW_TAG_VARIABLE | DW_TAG_CONSTANT | DW_TAG_MEMBER => Kind::Variable,
-            t if entries::is_type(t) => Kind::Type,
+            t if kinds::is_type(t) => Kind::Type,
             _ => Kind::Other,
         };
         let key = open.identity(i);

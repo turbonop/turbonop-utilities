@@ -2,46 +2,49 @@
 //! functions inlined into it, and by the source files (and lines) it came
 //! from, from its debug information (a PDB, or DWARF).
 
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 
 use serde_json::{Value, json};
 use turbonop_debuginfo::{DebugInfo, InlineSite, SourceLines, exclusive_sizes_by_index};
 use turbonop_size::symbols::{Symbol, SymbolKind};
 
-pub const INLINES_USAGE: &str = "\
-usage: hexcavator inlines [options] <image>
-
-The functions inlined into an image's code (from its PDB or DWARF), by the bytes
-their inlined copies take: each with how many copies there are and how
+pub(crate) const INLINES_ABOUT: &str = "\
+The functions inlined into an image's code (from its PDB or DWARF), by the
+bytes their inlined copies take: each with how many copies there are and how
 many functions they are in. A copy's bytes are its own code, not that of
 functions inlined into it, and a function folded with others (identical
-code folding) counts once.
+code folding) counts once.";
 
-options:
-  -debug <path>     its debug information: a PDB, or a file with its DWARF
-                    (or -debug; default: its own, or the one it names)
-  -inlinee <name>   one inlined function's copies, by the function each is in
-                    (its name, or a regular expression that matches just one)
-  -n <n>            rows to list (default 20; 0: all)
-  -json             as JSON";
+pub(crate) const INLINES_OPTIONS: &[OptionSpec] = &[
+    options::DEBUG,
+    options::value(
+        &["of"],
+        "<name>",
+        "one inlined function's copies, by the function each is in (its name, or a regular expression that matches just one)",
+    ),
+    options::LIMIT,
+    options::JSON,
+];
 
-pub const SOURCEFILES_USAGE: &str = "\
-usage: hexcavator sourcefiles [options] <image>
-
+pub(crate) const SOURCEFILES_ABOUT: &str = "\
 An image's code by the source files it came from (from its debug
-information's line tables: a PDB's, or DWARF's): headers too, for the functions defined in them that weren't
-inlined (inlined code counts where it was inlined).
+information's line tables: a PDB's, or DWARF's): headers too, for the
+functions defined in them that weren't inlined (inlined code counts where
+it was inlined).";
 
-options:
-  -debug <path>   its debug information: a PDB, or a file with its DWARF
-                  (or -debug; default: its own, or the one it names)
-  -file <name>    one file's code, by line (its path, or a regular expression
-                  that matches just one)
-  -n <n>          rows to list (default 20; 0: all)
-  -json           as JSON";
+pub(crate) const SOURCEFILES_OPTIONS: &[OptionSpec] = &[
+    options::DEBUG,
+    options::value(
+        &["file"],
+        "<name>",
+        "one file's code, by line (its path, or a regular expression that matches just one)",
+    ),
+    options::LIMIT,
+    options::JSON,
+];
 
 struct Options {
     image: PathBuf,
@@ -51,83 +54,29 @@ struct Options {
     json: bool,
 }
 
-fn parse(args: &[String], one: &str) -> Result<Options, String> {
-    let mut o = Options {
-        image: PathBuf::new(),
-        pdb: None,
-        one: None,
-        rows: 20,
-        json: false,
-    };
-    let mut image = None;
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        let mut value = |name: &str| {
-            it.next()
-                .cloned()
-                .ok_or_else(|| format!("-{name} needs a value"))
-        };
-        match a.strip_prefix('-').or_else(|| a.strip_prefix('/')) {
-            Some("pdb" | "debug") => o.pdb = Some(value("pdb")?.into()),
-            Some(x) if !one.is_empty() && x == one => o.one = Some(value(one)?),
-            Some("n") => {
-                o.rows = value("n")?
-                    .parse()
-                    .map_err(|_| "-n needs a number".to_string())?;
-            }
-            Some("json") => o.json = true,
-            Some(other) if !other.is_empty() && image.is_none() && !Path::new(a).exists() => {
-                return Err(format!("unknown option '{other}'"));
-            }
-            _ if image.is_none() => image = Some(PathBuf::from(a)),
-            _ => return Err(format!("unexpected argument '{a}'")),
-        }
-    }
-    o.image = image.ok_or("no image given")?;
-    Ok(o)
-}
-
+/// Runs `f`, `one` the option that asks for one row's details.
 fn run(
-    args: &[String],
-    command: &str,
-    usage: &str,
+    args: &Arguments,
     one: &str,
     f: fn(&Options, turbonop_macho::SliceChoice) -> Result<String, String>,
     slice: turbonop_macho::SliceChoice,
-) -> ExitCode {
-    if args.is_empty() {
-        ereport!("{usage}");
-        return ExitCode::from(2);
-    }
-    let o = match parse(args, one) {
-        Ok(o) => o,
-        Err(e) => {
-            crate::commands::misused(command, &e);
-            return ExitCode::from(2);
-        }
+) -> Outcome {
+    let o = Options {
+        image: args.one("image")?.into(),
+        pdb: args.path("debug"),
+        one: args.text(one),
+        rows: args.limit()?,
+        json: args.has("json"),
     };
-    match f(&o, slice) {
-        Ok(text) => crate::out::print(text.as_bytes()),
-        Err(e) => {
-            ereport!("hexcavator {command}: {e}");
-            ExitCode::FAILURE
-        }
-    }
+    Ok(crate::out::print(f(&o, slice)?.as_bytes()))
 }
 
-pub fn run_inlines(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    run(args, "inlines", INLINES_USAGE, "inlinee", inlines, slice)
+pub(crate) fn run_inlines(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    run(args, "of", inlines, slice)
 }
 
-pub fn run_sourcefiles(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    run(
-        args,
-        "sourcefiles",
-        SOURCEFILES_USAGE,
-        "file",
-        sourcefiles,
-        slice,
-    )
+pub(crate) fn run_sourcefiles(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    run(args, "file", sourcefiles, slice)
 }
 
 /// Runs `f` with the debug information of the image at `path` (and its
@@ -307,7 +256,7 @@ fn inlines(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, St
                 if take(rows.len()) < rows.len() {
                     let _ = writeln!(
                         out,
-                        "  ({} more; -n 0 lists all)",
+                        "  ({} more; --limit 0 lists all)",
                         rows.len() - take(rows.len())
                     );
                 }
@@ -346,7 +295,7 @@ fn inlines(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, St
             if take(all.len()) < all.len() {
                 let _ = writeln!(
                     out,
-                    "  ({} more; -n 0 lists all)",
+                    "  ({} more; --limit 0 lists all)",
                     all.len() - take(all.len())
                 );
             }
@@ -419,7 +368,7 @@ fn sourcefiles(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String
                 if take(rows.len()) < rows.len() {
                     let _ = writeln!(
                         out,
-                        "  ({} more; -n 0 lists all)",
+                        "  ({} more; --limit 0 lists all)",
                         rows.len() - take(rows.len())
                     );
                 }
@@ -463,7 +412,7 @@ fn sourcefiles(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String
             if take(rows.len()) < rows.len() {
                 let _ = writeln!(
                     out,
-                    "  ({} more; -n 0 lists all)",
+                    "  ({} more; --limit 0 lists all)",
                     rows.len() - take(rows.len())
                 );
             }
@@ -473,28 +422,16 @@ fn sourcefiles(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String
     )
 }
 
-pub const ANNOTATIONS_USAGE: &str = "\
-usage: hexcavator annotations [options] <image>
-
+pub(crate) const ANNOTATIONS_ABOUT: &str = "\
 The annotations in a PE image's PDB: strings its code attached to an
 address (MSVC's __annotation intrinsic), with the source file and line
 there, and whether they are in an inlined copy of a function (or annotate
-a call to one). They take no space in the image.
+a call to one). They take no space in the image.";
 
-options:
-  -debug <path> its debug information: a PDB, or a file with its DWARF
-                (or -debug; default: its own, or the one it names)
-  -json         as JSON";
+pub(crate) const ANNOTATIONS_OPTIONS: &[OptionSpec] = &[options::DEBUG, options::JSON];
 
-pub fn run_annotations(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    run(
-        args,
-        "annotations",
-        ANNOTATIONS_USAGE,
-        "",
-        annotations,
-        slice,
-    )
+pub(crate) fn run_annotations(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    run(args, "", annotations, slice)
 }
 
 fn annotations(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {

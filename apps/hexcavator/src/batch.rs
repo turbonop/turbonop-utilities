@@ -2,6 +2,7 @@
 //! WebAssembly), one JSON line each, for tracking sizes across a product's
 //! binaries and builds.
 
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -9,9 +10,7 @@ use turbonop_image::ImageView;
 
 use serde_json::{Value, json};
 
-pub const USAGE: &str = "\
-usage: hexcavator batch [options] <file or directory>...
-
+pub(crate) const ABOUT: &str = "\
 A summary of each image (an executable or shared library: PE, ELF, Mach-O,
 or WebAssembly) given, or found in the directories given (by what the files
 are, not their names), with its debug information: one JSON object per
@@ -19,36 +18,27 @@ line, with its path, its debug information's, its sections' sizes, its
 largest libraries and compilands, and its findings' totals (wasted bytes of
 duplicated data, and template families' bytes). An image that can't be read
 gets a line with its error, and the rest go on. Images are read in
-parallel; the lines are in the images' order.
+parallel; the lines are in the images' order.";
 
-options:
-  -r          look in directories' subdirectories too
-  -top <n>    libraries and compilands per image (default 20; 0: all)
-  -findings   include the findings' totals (slower: reads every symbol)";
+pub(crate) const OPTIONS: &[OptionSpec] = &[
+    options::flag(&["recurse", "r"], "look in directories' subdirectories too"),
+    options::value(
+        &["limit"],
+        "<n>",
+        "libraries and compilands per image (default 20; 0: all)",
+    ),
+    options::flag(
+        &["findings"],
+        "include the findings' totals (slower: reads every symbol)",
+    ),
+];
 
-pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    let mut recurse = false;
-    let mut findings = false;
-    let mut top = 20usize;
-    let mut inputs = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "-r" | "/r" => recurse = true,
-            "-findings" | "/findings" => findings = true,
-            "-top" | "/top" => match it.next().and_then(|n| n.parse().ok()) {
-                Some(n) => top = n,
-                None => return usage("-top needs a number"),
-            },
-            s if s.starts_with('-') && !Path::new(s).exists() => {
-                return usage(&format!("unknown option '{s}'"));
-            }
-            s => inputs.push(PathBuf::from(s)),
-        }
+pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    let (recurse, findings, top) = (args.has("recurse"), args.has("findings"), args.limit()?);
+    if args.rest.is_empty() {
+        return Err(options::misused("no files or directories given"));
     }
-    if inputs.is_empty() {
-        return usage("no files or directories given");
-    }
+    let inputs: Vec<PathBuf> = args.rest.iter().map(PathBuf::from).collect();
     let mut images = Vec::new();
     for input in &inputs {
         if input.is_dir() {
@@ -70,22 +60,17 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
             }
         };
         if let Err(e) = writeln!(out, "{line}") {
-            return lost(&e);
+            return Ok(lost(&e));
         }
     }
     if let Err(e) = out.flush() {
-        return lost(&e);
+        return Ok(lost(&e));
     }
-    if failed {
-        ExitCode::FAILURE
+    Ok(if failed {
+        ExitCode::from(options::FAILED)
     } else {
         ExitCode::SUCCESS
-    }
-}
-
-fn usage(message: &str) -> ExitCode {
-    crate::commands::misused("batch", message);
-    ExitCode::from(2)
+    })
 }
 
 /// Each image's summary, in order, read in parallel (each thread taking

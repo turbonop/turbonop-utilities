@@ -213,8 +213,9 @@ fn pe_images() {
     std::fs::create_dir_all(&dir).unwrap();
     let saved = dir.join("icon.ico");
     let out = ok(&[
-        "-save",
+        "-show",
         "GROUP_ICON/#1/1033",
+        "-save",
         saved.to_str().unwrap(),
         &exe(),
     ]);
@@ -237,7 +238,13 @@ fn pe_images() {
     assert_eq!(u32::from_le_bytes(bmp[10..14].try_into().unwrap()), 54);
     // Raw data as stored.
     let saved = dir.join("blob.bin");
-    ok(&["-save", "RCDATA/BLOB/1033", saved.to_str().unwrap(), &exe()]);
+    ok(&[
+        "-show",
+        "RCDATA/BLOB/1033",
+        "-save",
+        saved.to_str().unwrap(),
+        &exe(),
+    ]);
     assert_eq!(std::fs::read(&saved).unwrap(), [1, 2, 3, 4, 0xFE, 0xFF]);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -374,7 +381,7 @@ fn wasm_and_ne() {
             .starts_with("language: Rust; processed-by: rustc ")
     );
     assert!(items.iter().any(|i| i["id"] == "target_features"));
-    // (Debug information isn't listed: hexcavator dwarf shows it.)
+    // (Debug information isn't listed: hexcavator dump dwarf shows it.)
     assert!(
         !items
             .iter()
@@ -402,7 +409,7 @@ fn nothing_and_bad_arguments() {
         &[][..],
         &["-nonesuch", "x"],
         &["-show"],
-        &["-save", "x"],
+        &["-save", "x", "y"],
         &["a", "b"],
     ] {
         let (code, _, err) = hexcavator(args);
@@ -410,16 +417,16 @@ fn nothing_and_bad_arguments() {
         assert!(err.contains("usage: hexcavator resources"), "{err}");
     }
     let (code, _, err) = hexcavator(&["-show", "NOPE/#1/1033", &exe()]);
-    assert_eq!(code, 1);
+    assert_eq!(code, 3);
     assert!(
         err.contains("resources.exe has no resource 'NOPE/#1/1033'"),
         "{err}"
     );
     let (code, _, _) = hexcavator(&["no-such-file.exe"]);
-    assert_eq!(code, 1);
+    assert_eq!(code, 3);
     let readme = testdata("resources/../../README.md");
     let (code, _, err) = hexcavator(&[readme.to_str().unwrap()]);
-    assert_eq!(code, 1);
+    assert_eq!(code, 3);
     assert!(
         err.contains("not a PE, Mach-O, ELF, WebAssembly, or NE image"),
         "{err}"

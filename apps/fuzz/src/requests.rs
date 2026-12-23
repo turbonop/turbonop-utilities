@@ -65,7 +65,12 @@ const FILES: &[(&str, &[u8])] = &[
         "records.lib",
         include_bytes!("../../../testdata/ltcg-il/records.lib"),
     ),
+    (
+        "root.cer",
+        include_bytes!("../../../testdata/signature/test-root.cer"),
+    ),
     ("link.log", LINK_LOG),
+    ("budget.json", BUDGET),
 ];
 
 /// A linker's log (`/VERBOSE`), of a few lines.
@@ -77,6 +82,12 @@ Searching libraries\r\n    Searching C:\\lib\\libcmt.lib:\r\n\
 Finished searching libraries\r\nFinished pass 1\r\n\
    Discarded \"int __cdecl unused(int)\" (?unused@@YAHH@Z) from shop.obj\r\n\
 Finished pass 2\r\n";
+
+/// Rules for `hexcavator budget`: one met, one not.
+const BUDGET: &[u8] = br#"{"rules": [
+    {"name": "image", "max_file": "1 MiB"},
+    {"source": "sections", "match": "^\\.text$", "max_vm": 16}
+]}"#;
 
 /// The most lines of an input that are sent.
 const MOST_LINES: usize = 64;
@@ -182,6 +193,11 @@ fn unchanged(directory: &Path) {
     assert_eq!(there, FILES.len(), "a request wrote a file");
 }
 
+/// The lines of the input `data` that are sent, naming the fixtures in `s`.
+pub fn sent(data: &[u8], s: &Scratch) -> Vec<Vec<u8>> {
+    confined_lines(data, &directory(s))
+}
+
 /// The lines of `data` to send: those with something in them, the marks in
 /// them replaced by the fixtures' paths in `directory`, and without those
 /// that name anything else.
@@ -244,14 +260,26 @@ pub fn is_confined(request: &Value, directory: &Path) -> bool {
     let is = |v: &Value, what: &str| v.as_str() == Some(what);
     let args = request["args"].as_array().map_or(&[][..], Vec::as_slice);
     if args.first().is_some_and(|c| is(c, "deps")) {
-        let mut roots = args
-            .windows(2)
-            .filter(|w| is(&w[0], "-sysroot") || is(&w[0], "/sysroot"))
-            .peekable();
-        return roots.peek().is_some() && roots.all(|w| is(&w[1], &directory));
+        // (As an option takes its value: first, so that it is one.)
+        return args.get(1).is_some_and(|a| is(a, "--sysroot"))
+            && args.get(2).is_some_and(|a| is(a, &directory))
+            && !args[3..]
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|a| option(a).is_some_and(|(name, _)| name == "sysroot"));
     }
     let call = &request["params"];
     !is(&call["name"], "dependencies") || is(&call["arguments"]["sysroot"], &directory)
+}
+
+/// The name of the option the argument `s` could be, and its value if it
+/// has one with it (`--option=value`).
+fn option(s: &str) -> Option<(&str, Option<&str>)> {
+    let name = s.strip_prefix("--").or_else(|| s.strip_prefix('-'))?;
+    Some(match name.split_once('=') {
+        Some((name, value)) => (name, Some(value)),
+        None => (name, None),
+    })
 }
 
 /// Every string in `v`.
@@ -268,7 +296,7 @@ fn gather<'v>(v: &'v Value, out: &mut Vec<&'v str>) {
 /// what follows each `=` and `:` in it (`--option=path`, `/option:path`).
 fn names_nothing_else(s: &str, directory: &str) -> bool {
     // The one option that writes.
-    if matches!(s, "-save" | "/save") {
+    if option(s).is_some_and(|(name, _)| name == "save") {
         return false;
     }
     let is_ours = |s: &str| {
@@ -321,7 +349,7 @@ fn is_elsewhere(path: &str) -> bool {
 
 /// A `serve` request.
 fn command(args: &[&str]) -> Vec<u8> {
-    let is_json = args.contains(&"-json");
+    let is_json = args.contains(&"--json");
     json!({"id": 1, "args": args, "json": is_json})
         .to_string()
         .into_bytes()
@@ -331,24 +359,26 @@ fn command(args: &[&str]) -> Vec<u8> {
 /// (`<image>`), of the command `of`.
 fn argument(what: &str, of: &str) -> &'static str {
     match what {
-        "image" | "file" | "a" | "image or debug file" | "file or directory" | "files or dirs" => {
-            match of {
-                "ltcg" => "@records.obj",
-                "resources" => "@resources.exe",
-                "dwarf" => "@shop.elf",
-                _ => "@shop.exe",
-            }
-        }
-        "b" | "base image" | "base image or debug file" => "@base.exe",
+        "image" | "file" | "new" | "files or dirs" => match of {
+            "dump ltcg" => "@records.obj",
+            "resources" => "@resources.exe",
+            "dump dwarf" => "@shop.elf",
+            "dump pdb" => "@shop.pdb",
+            _ => "@shop.exe",
+        },
+        "base" | "old" => "@base.exe",
         "path" => "@shop.pdb",
         "dir" => "@files",
-        "log" | "base log" => "@link.log",
+        "log" | "old log" => "@link.log",
+        "budget" => "@budget.json",
         "name" | "function" | "symbol" => "run",
         "query" => "kind=function sort by file desc limit 5",
+        "address" | "addr" if of == "dump pdb" => "0x1000",
         "address" | "addr" => "0x140001000",
         "sec:off" => "1:0",
         "sources" => "sections,symbols",
-        "size" | "bytes" => "4k",
+        "size" => "4k",
+        "cert" => "@root.cer",
         "id" => "VERSION/#1/1033",
         "regex" | "text" => "shop",
         "member" => "purevirt.obj",
@@ -361,8 +391,12 @@ fn argument(what: &str, of: &str) -> &'static str {
     }
 }
 
-/// The parameters in `usage` (`[options] <image> [<name>]`), as arguments.
+/// The parameters in `usage` (`[options] <image> [<name>]`), as arguments:
+/// each `<...>`.
 fn arguments(usage: &str, of: &str) -> Vec<&'static str> {
+    if usage == "<id>=<path>" {
+        return vec!["shop.wasm.map=@shop.pdb"];
+    }
     usage
         .split('<')
         .skip(1)
@@ -380,55 +414,92 @@ pub fn serve_seeds() -> Vec<Vec<u8>> {
         b"{\"id\": \"a\", \"args\": [\"size\", 5]}\nnot JSON\n\n{\"args\": []}".to_vec(),
     ];
     for name in hexcavator::command_names() {
-        let help = messages(&hexcavator::serve_in_process(&command(&["help", name])));
+        // (Of one word, or two: `dump pdb`.)
+        let words: Vec<&str> = name.split(' ').collect();
+        let ask = [&["help"], &words[..]].concat();
+        let help = messages(&hexcavator::serve_in_process(&command(&ask)));
         let help = help[0]["stdout"].as_str().unwrap_or_default().to_string();
         let mut lines = help.lines();
         let usage = lines.next().unwrap_or_default();
-        let usage = usage.split(" [-- ").next().unwrap_or_default();
-        let given = arguments(usage, name);
+        let (usage, base) = usage.split_once(" [-- ").unwrap_or((usage, ""));
+        let (given, base) = (arguments(usage, name), arguments(base, name));
         let mut add = |options: &[&str], after: &[&str]| {
-            let mut args = vec![name];
+            let mut args = words.clone();
             if name == "deps" {
-                args.extend(["-sysroot", "@files"]);
+                args.extend(["--sysroot", "@files"]);
             }
             args.extend(options);
             args.extend(&given);
             args.extend(after);
             out.push(command(&args));
         };
+        // (As its options are: refused, they would run nothing.)
+        let has = |option: &str| help.contains(&format!("\n  --{option}"));
         add(&[], &[]);
-        add(&["-json"], &[]);
-        add(&["-json", "-n", "0"], &[]);
+        if has("json ") {
+            add(&["--json"], &[]);
+        }
+        if has("json ") && has("limit") {
+            add(&["--json", "--limit", "0"], &[]);
+        }
+        if !base.is_empty() {
+            let after = [&["--"], &base[..]].concat();
+            add(&[], &after);
+            if has("json ") {
+                add(&["--json"], &after);
+            }
+        }
+        let mut in_options = false;
         for line in lines {
-            // (`  -option <what>   what it does`)
-            let Some(option) = line.strip_prefix("  -").filter(|o| !o.starts_with('-')) else {
-                if line.starts_with("  -- ") {
-                    add(&[], &["--", argument("base image", name)]);
-                }
+            if line.starts_with("options") {
+                in_options = true;
+            }
+            // (`  --option, -o <what>   what it does`; `dump`'s, `  /option`.)
+            let Some(option) = line
+                .strip_prefix("  ")
+                .filter(|o| in_options && o.starts_with(['-', '/']))
+                .and_then(|o| o.split("  ").next())
+            else {
                 continue;
             };
-            let option = option.split("  ").next().unwrap_or(option);
-            for one in option.split(", ") {
-                let (flag, value) = one.split_once(' ').unwrap_or((one, ""));
-                let flag = format!("-{}", flag.trim_start_matches('-'));
-                let mut options = vec![flag.as_str()];
-                options.extend(arguments(value, name));
+            let (names, value) = option.split_at(option.find(" <").unwrap_or(option.len()));
+            let value = arguments(value.trim_start(), name);
+            // (Given instead of the addresses: below.)
+            if (name, names) == ("symbolize", "--input") {
+                continue;
+            }
+            for flag in names.split(", ") {
+                // What it goes with: its own, or as JSON.
+                let with = match (name, flag) {
+                    ("resources", "--save") => &["--show", "VERSION/#1/1033"][..],
+                    ("diff", "--by") => &["--sizes"],
+                    ("types", "--templates") => &["--code"],
+                    ("init", "--calls" | "--callees") => &["--json"],
+                    _ => &[],
+                };
+                let mut options = with.to_vec();
+                options.push(flag);
+                options.extend(&value);
                 add(&options, &[]);
-                options.push("-json");
-                add(&options, &[]);
+                if has("json ") && !options.contains(&"--json") {
+                    options.push("--json");
+                    add(&options, &[]);
+                }
             }
         }
     }
+    // Text to find addresses in, rather than addresses.
+    out.push(command(&["symbolize", "--input", "@link.log", "@shop.exe"]));
     // The other formats, by what reads each.
     for file in ["@shop.elf", "@shop.macho", "@shop.wasm", "@records.lib"] {
-        for name in ["info", "size", "dump", "checksec", "resources", "recommend"] {
-            out.push(command(&[name, "-json", file]));
+        for name in ["info", "size", "dump", "security", "resources", "recommend"] {
+            out.push(command(&[name, "--json", file]));
         }
     }
     out.push(command(&[
         "size",
-        "-json",
-        "-debug",
+        "--json",
+        "--debug",
         "@shop.macho.dwarf",
         "@shop.macho",
     ]));

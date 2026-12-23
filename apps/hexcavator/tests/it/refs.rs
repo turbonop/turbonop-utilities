@@ -1,4 +1,4 @@
-//! `hexcavator xref` end to end, over the cross-reference test program
+//! `hexcavator refs` and `hexcavator why` end to end, over the cross-reference test program
 //! (tools/xref: virtual functions reached through their classes'
 //! constructors, a static initializer, a table of function pointers, an
 //! export, and code the linker kept that nothing reaches), built for x64
@@ -15,9 +15,10 @@ fn fixture(arch: &str) -> PathBuf {
 
 fn hexcavator(args: &[&str], image: &Path) -> (bool, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
-        .arg("xref")
-        .args(args)
+        // (The command, the image, and what is asked of it.)
+        .arg(args[0])
         .arg(image)
+        .args(&args[1..])
         .output()
         .unwrap();
     (
@@ -68,7 +69,7 @@ fn unreachable() {
         ),
         ("arm64", &["[packedUnwindData-pdata] dead_entry(int)"][..]),
     ] {
-        let out = ok(&["-unreachable", "-n", "0"], &fixture(arch));
+        let out = ok(&["refs", "-unreachable", "-n", "0"], &fixture(arch));
         let mut names: Vec<&str> = out
             .lines()
             .skip(1)
@@ -94,7 +95,7 @@ fn unreachable() {
 /// own data) that those refer to.
 #[test]
 fn kept() {
-    let out = ok(&["-n", "0"], &fixture("x64"));
+    let out = ok(&["refs", "-n", "0"], &fixture("x64"));
     assert_eq!(
         out.lines().skip(1).collect::<Vec<_>>(),
         [
@@ -124,18 +125,18 @@ fn kept() {
             "           4  __scrt_debugger_hook_flag  [not a COMDAT, utility_desktop.obj]",
         ]
     );
-    let out = ok(&["-why", "dead_helper"], &fixture("arm64"));
+    let out = ok(&["why", "dead_helper"], &fixture("arm64"));
     assert!(
         out.contains("  the linker kept it with its section of dead.obj, which is not a COMDAT and has something used in it (compile with /Gy to let /OPT:REF drop it alone)\n"),
         "{out}"
     );
-    let out = ok(&["-why", "Ghost::`vftable'"], &fixture("arm64"));
+    let out = ok(&["why", "Ghost::`vftable'"], &fixture("arm64"));
     assert!(
         out.contains("  the linker kept it because Ghost::Ghost() refers to it"),
         "{out}"
     );
     let v: serde_json::Value =
-        serde_json::from_str(&ok(&["-json", "-n", "1"], &fixture("x64"))).unwrap();
+        serde_json::from_str(&ok(&["refs", "-json", "-n", "1"], &fixture("x64"))).unwrap();
     assert_eq!(v["kept"]["codeNotComdat"], 106);
     assert_eq!(v["kept"]["referencedByThose"], 190);
     assert_eq!(
@@ -154,7 +155,7 @@ fn kept() {
 fn why() {
     for arch in ["x64", "arm64"] {
         let image = fixture(arch);
-        let why = |name: &str| ok(&["-why", name], &image);
+        let why = |name: &str| ok(&["why", name], &image);
         // A virtual function: through the constructor and the vtable.
         let out = why("Square::area() const");
         let lines: Vec<&str> = out.lines().collect();
@@ -215,7 +216,7 @@ fn why() {
 
 #[test]
 fn refs() {
-    let out = ok(&["-refs", "Ghost::`vftable'"], &fixture("x64"));
+    let out = ok(&["refs", "Ghost::`vftable'"], &fixture("x64"));
     assert_eq!(
         out,
         "Ghost::`vftable' (24 bytes, unreachable)\n\
@@ -232,23 +233,24 @@ fn refs() {
 #[test]
 fn json() {
     let image = fixture("arm64");
-    let v: serde_json::Value = serde_json::from_str(&ok(&["-json", "-n", "3"], &image)).unwrap();
+    let v: serde_json::Value =
+        serde_json::from_str(&ok(&["refs", "-json", "-n", "3"], &image)).unwrap();
     assert_eq!(v["unreachableCount"], 15);
     assert_eq!(v["unreachable"].as_array().unwrap().len(), 3);
     assert_eq!(v["unreachable"][0]["name"], "dead_entry(int)");
     assert_eq!(v["unreachable"][0]["code"], true);
     let v: serde_json::Value =
-        serde_json::from_str(&ok(&["-json", "-why", "op_add"], &image)).unwrap();
+        serde_json::from_str(&ok(&["why", "-json", "op_add"], &image)).unwrap();
     assert_eq!(v["reached"], true);
     assert_eq!(v["root"]["reason"], "the entry point");
     let chain = v["chain"].as_array().unwrap();
     assert_eq!(chain.last().unwrap()["edge"], "points to");
     assert_eq!(chain.last().unwrap()["name"], "op_add(int)");
     let v: serde_json::Value =
-        serde_json::from_str(&ok(&["-json", "-why", "dead_helper"], &image)).unwrap();
+        serde_json::from_str(&ok(&["why", "-json", "dead_helper"], &image)).unwrap();
     assert_eq!(v["reached"], false);
     let v: serde_json::Value =
-        serde_json::from_str(&ok(&["-json", "-refs", "inner"], &image)).unwrap();
+        serde_json::from_str(&ok(&["refs", "-json", "inner"], &image)).unwrap();
     assert_eq!(v["referrers"][0]["name"], "outer(int)");
     assert_eq!(v["referrers"][0]["edge"], "calls");
 }
@@ -256,7 +258,7 @@ fn json() {
 #[test]
 fn summary_and_errors() {
     let image = fixture("x64");
-    let out = ok(&["-n", "2"], &image);
+    let out = ok(&["refs", "-n", "2"], &image);
     let lines: Vec<&str> = out.lines().collect();
     assert!(lines[0].ends_with(" roots"), "{out}");
     assert!(lines[1].starts_with("18 unreachable ("), "{out}");
@@ -266,22 +268,24 @@ fn summary_and_errors() {
     );
     assert!(lines[9].starts_with("  (16 more"), "{out}");
 
-    let (good, _, stderr) = hexcavator(&["-why", "nope"], &image);
+    let (good, _, stderr) = hexcavator(&["why", "nope"], &image);
     assert!(
         !good && stderr.contains("no function or data named 'nope'"),
         "{stderr}"
     );
-    let (good, _, stderr) = hexcavator(&["-bogus"], &image);
+    let (good, _, stderr) = hexcavator(&["refs", "-bogus"], &image);
     assert!(
-        !good && stderr.contains("unknown option 'bogus'"),
+        !good && stderr.contains("unknown option '-bogus'"),
         "{stderr}"
     );
-    let (good, _, stderr) = hexcavator(&["-n", "x"], &image);
-    assert!(!good && stderr.contains("-n needs a number"), "{stderr}");
-    // -why takes the image as its name, leaving none.
-    let (good, _, stderr) = hexcavator(&["-why"], &image);
-    assert!(!good && stderr.contains("no image given"), "{stderr}");
-    let (good, _, stderr) = hexcavator(&["a.exe"], &image);
+    let (good, _, stderr) = hexcavator(&["refs", "-n", "x"], &image);
+    assert!(
+        !good && stderr.contains("--limit needs a number"),
+        "{stderr}"
+    );
+    let (good, _, stderr) = hexcavator(&["why"], &image);
+    assert!(!good && stderr.contains("no name given"), "{stderr}");
+    let (good, _, stderr) = hexcavator(&["refs", "a.exe", "b.exe"], &image);
     assert!(!good && stderr.contains("unexpected argument"), "{stderr}");
 }
 
@@ -291,9 +295,10 @@ fn summary_and_errors() {
 fn sizebench_dlls() {
     let dll = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../testdata/sizebench/bin/CppTestCases_BasicDiffObjectsAfter.dll");
-    let out = ok(&["-why", "DllMain"], &dll);
+    let out = ok(&["why", "DllMain"], &dll);
     assert!(out.contains("(the entry point)"), "{out}");
-    let v: serde_json::Value = serde_json::from_str(&ok(&["-json", "-n", "0"], &dll)).unwrap();
+    let v: serde_json::Value =
+        serde_json::from_str(&ok(&["refs", "-json", "-n", "0"], &dll)).unwrap();
     assert!(v["nodes"].as_u64().unwrap() > 100);
 }
 
@@ -304,20 +309,20 @@ fn vtables() {
     for arch in ["x64", "arm64"] {
         let image = fixture(arch);
         assert_eq!(
-            ok(&["-vtables"], &image),
+            ok(&["refs", "-vtables"], &image),
             "9 vtables; 1 that no code refers to (8 bytes), largest first:\n\
              \x20        8  Tag::`vftable'\n\
              \x20             tag points to it\n",
             "{arch}"
         );
         assert!(
-            ok(&["-why", "Tag::label"], &image).ends_with(
+            ok(&["why", "Tag::label"], &image).ends_with(
                 "    refers to named\n    points to tag\n    points to Tag::`vftable'\n    points to Tag::label() const\n"
             ),
             "{arch}"
         );
         let v: serde_json::Value =
-            serde_json::from_str(&ok(&["-vtables", "-json"], &image)).unwrap();
+            serde_json::from_str(&ok(&["refs", "-vtables", "-json"], &image)).unwrap();
         assert_eq!(v["vtables"], 9);
         assert_eq!(v["list"][0]["referrers"][0]["name"], "tag");
         assert_eq!(v["list"][0]["reached"], true);
@@ -329,13 +334,13 @@ fn vtables() {
 #[test]
 fn identical() {
     for arch in ["x64", "arm64"] {
-        let out = ok(&["-identical"], &fixture(arch));
+        let out = ok(&["refs", "-identical"], &fixture(arch));
         assert!(
             out.starts_with("0 groups of identical functions"),
             "{arch}: {out}"
         );
         let v: serde_json::Value =
-            serde_json::from_str(&ok(&["-identical", "-json"], &fixture(arch))).unwrap();
+            serde_json::from_str(&ok(&["refs", "-identical", "-json"], &fixture(arch))).unwrap();
         assert_eq!(v["groups"], 0);
     }
 }
@@ -348,16 +353,16 @@ fn compare_builds() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/xref");
     let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
         .args([
-            "xref".as_ref(),
+            "diff".as_ref(),
+            "--functions".as_ref(),
+            dir.join("xref-x64.exe").as_os_str(),
             dir.join("xref-x64-renamed.exe").as_os_str(),
-            "--".as_ref(),
         ])
-        .arg(dir.join("xref-x64.exe"))
         .output()
         .unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(
-        out.status.success(),
+        out.status.code() == Some(1),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
@@ -374,14 +379,15 @@ fn compare_builds() {
     let image = fixture("arm64");
     let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
         .args([
-            "xref".as_ref(),
-            "-json".as_ref(),
+            "diff".as_ref(),
+            "--functions".as_ref(),
+            "--json".as_ref(),
             image.as_os_str(),
-            "--".as_ref(),
             image.as_os_str(),
         ])
         .output()
         .unwrap();
+    assert_eq!(out.status.code(), Some(0));
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(v["unchanged"].as_u64().unwrap() > 50, "{v}");
     for k in ["changedCount", "renamedCount", "addedCount", "removedCount"] {
@@ -392,10 +398,9 @@ fn compare_builds() {
     // came in.
     let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/sizebench/bin");
     let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
-        .args(["xref", "-n", "0"])
-        .arg(bin.join("CppTestCases_BasicDiffObjectsAfter.dll"))
-        .arg("--")
+        .args(["diff", "--functions", "-n", "0"])
         .arg(bin.join("CppTestCases_BasicDiffObjectsBefore.dll"))
+        .arg(bin.join("CppTestCases_BasicDiffObjectsAfter.dll"))
         .output()
         .unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
@@ -411,9 +416,11 @@ fn compare_builds() {
         "{text}"
     );
     assert!(!text.contains("Removed,"), "{text}");
-    // Options go before the base image.
-    let (good, _, stderr) = hexcavator(&["--", "a.exe", "-n"], &image);
-    assert!(!good && stderr.contains("unexpected argument"), "{stderr}");
+    // One view at a time, of two files.
+    let (good, _, stderr) = hexcavator(&["diff", "--types", "--functions", "a.exe"], &image);
+    assert!(!good && stderr.contains("give one"), "{stderr}");
+    let (good, _, stderr) = hexcavator(&["diff", "--functions"], &image);
+    assert!(!good && stderr.contains("two files"), "{stderr}");
 }
 
 /// Rust trait objects' vtables have no symbols: the unlabeled data they
@@ -423,7 +430,7 @@ fn compare_builds() {
 fn unlabeled_vtables() {
     let dll = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../testdata/sizebench/bin/sizebenchv2_analysisengine_tests_rust.dll");
-    let out = ok(&["-why", "rustc_demangle::demangle()"], &dll);
+    let out = ok(&["why", "rustc_demangle::demangle()"], &dll);
     assert!(
         out.contains("(exported as exported_function_to_root_code)"),
         "{out}"
@@ -436,7 +443,7 @@ fn unlabeled_vtables() {
         ),
         "{out}"
     );
-    let out = ok(&["-unreachable", "-n", "0"], &dll);
+    let out = ok(&["refs", "-unreachable", "-n", "0"], &dll);
     assert_eq!(
         out,
         "Unreachable, largest first (and why the linker kept it):\n           4  _fltused  [not a COMDAT, fltused.obj]\n           4  __scrt_native_dllmain_reason  [not a COMDAT, utility.obj]\n"
@@ -496,7 +503,7 @@ fn elf(name: &str) -> PathBuf {
 /// a shared object whose exports are its roots.
 #[test]
 fn elf_images() {
-    let (ok, out, err) = hexcavator(&["-json"], &elf("dwarf5-x86_64-linux-gnu"));
+    let (ok, out, err) = hexcavator(&["refs", "-json"], &elf("dwarf5-x86_64-linux-gnu"));
     assert!(ok, "{err}");
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     let unreached: Vec<&str> = v["unreachable"]
@@ -510,18 +517,18 @@ fn elf_images() {
         ["second_table", "second_sum(int)", "second_len()"]
     );
     // Each in its compile unit, in ELF's terms.
-    let (ok, out, _) = hexcavator(&[], &elf("dwarf5-x86_64-linux-gnu"));
+    let (ok, out, _) = hexcavator(&["refs"], &elf("dwarf5-x86_64-linux-gnu"));
     assert!(ok);
     assert!(out.contains("[maybe its own section, second.c]"), "{out}");
     assert!(!out.contains("COMDAT"), "{out}");
-    let (ok, out, _) = hexcavator(&["-why", "second_sum"], &elf("dwarf5-x86_64-linux-gnu"));
+    let (ok, out, _) = hexcavator(&["why", "second_sum"], &elf("dwarf5-x86_64-linux-gnu"));
     assert!(ok);
     assert!(out.contains("--gc-sections"), "{out}");
     // A shared object: every function is exported, so reached.
-    let (ok, out, err) = hexcavator(&[], &elf("program.so"));
+    let (ok, out, err) = hexcavator(&["refs"], &elf("program.so"));
     assert!(ok, "{err}");
     assert!(out.contains("0 unreachable"), "{out}");
-    let (ok, out, _) = hexcavator(&["-why", "compute"], &elf("program.so"));
+    let (ok, out, _) = hexcavator(&["why", "compute"], &elf("program.so"));
     assert!(ok);
     assert!(out.contains("exported as compute"), "{out}");
 }
@@ -535,20 +542,17 @@ fn macho_images() {
     let macho = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/macho");
     let dwarf = macho.join("program-arm64.dwarf");
     let image = macho.join("program-arm64");
-    let (ok, out, err) = hexcavator(&["-pdb", dwarf.to_str().unwrap()], &image);
+    let (ok, out, err) = hexcavator(&["refs", "-pdb", dwarf.to_str().unwrap()], &image);
     assert!(ok, "{err}");
     // second_sum, exported but uncalled; and the program's stand-in for
     // dyld's __tlv_bootstrap, which its thread-local variable's descriptor
     // names in a way not seen here (a real program imports it).
     assert!(out.contains("2 unreachable"), "{out}");
     assert!(out.contains("second_sum(int)"), "{out}");
-    let (ok, out, _) = hexcavator(&["-pdb", dwarf.to_str().unwrap(), "-why", "start"], &image);
+    let (ok, out, _) = hexcavator(&["why", "-pdb", dwarf.to_str().unwrap(), "start"], &image);
     assert!(ok);
     assert!(out.contains("the entry point"), "{out}");
-    let (ok, out, _) = hexcavator(
-        &["-pdb", dwarf.to_str().unwrap(), "-why", "compute"],
-        &image,
-    );
+    let (ok, out, _) = hexcavator(&["why", "-pdb", dwarf.to_str().unwrap(), "compute"], &image);
     assert!(ok);
     assert!(out.contains("start()  (the entry point)"), "{out}");
 }
@@ -573,7 +577,7 @@ fn recommend_without_debug_information() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(
         lines[0],
-        "No debug information: only what the image's structure shows (give it with -debug for the rest).",
+        "No debug information: only what the image's structure shows (give it with --debug for the rest).",
         "{text}"
     );
     assert_eq!(
@@ -1275,7 +1279,7 @@ fn kept_whatever_reaches_it() {
         ("keep-macho", "class_method", "Objective-C class"),
         ("keep-elf", "hooked", "__start_my_hooks"),
     ] {
-        let (ok, out, err) = hexcavator(&["-why", name], &linkopts.join(image));
+        let (ok, out, err) = hexcavator(&["why", name], &linkopts.join(image));
         assert!(ok, "{image} {name}: {err}");
         assert!(!out.contains("no root reaches it"), "{image} {name}: {out}");
         assert!(out.contains(why), "{image} {name}: {out}");
@@ -1326,18 +1330,18 @@ fn arm32_references() {
             ("counter", "refers to counter"),
             ("greeting", "refers to greeting"),
         ] {
-            let out = ok(&["-why", name], &path);
+            let out = ok(&["why", name], &path);
             assert!(!out.contains("no root reaches it"), "{image} {name}: {out}");
             assert!(out.contains(via), "{image} {name}: {out}");
         }
-        let out = ok(&["-unreachable"], &path);
+        let out = ok(&["refs", "-unreachable"], &path);
         assert!(out.contains("unused(int)"), "{image}: {out}");
         assert!(
             !out.contains("greeting") && !out.contains("counter"),
             "{image}: {out}"
         );
         // Its fingerprints: two functions of identical code.
-        let out = ok(&["-identical"], &path);
+        let out = ok(&["refs", "-identical"], &path);
         assert!(
             out.starts_with("1 groups")
                 && out.contains("same_a(int)")
@@ -1391,12 +1395,12 @@ fn arm32_exception_tables() {
 #[test]
 fn pointers_without_relocations() {
     let image = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/pe-exports/fixed.exe");
-    let out = ok(&["-why", "two"], &image);
+    let out = ok(&["why", "two"], &image);
     assert!(
         out.contains("points to table") && out.contains("points to two(int)"),
         "{out}"
     );
-    let out = ok(&["-unreachable"], &image);
+    let out = ok(&["refs", "-unreachable"], &image);
     assert!(
         !out.contains("two(int)") && !out.contains("one(int)"),
         "{out}"
@@ -1409,7 +1413,7 @@ fn pointers_without_relocations() {
 #[test]
 fn exception_data_attached() {
     let image = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/linkopts/eh");
-    let out = ok(&["-unreachable"], &image);
+    let out = ok(&["refs", "-unreachable"], &image);
     assert!(!out.contains("DW.ref.__gxx_personality_v0"), "{out}");
 }
 
@@ -1554,14 +1558,14 @@ fn riscv_and_loongarch_graph_is_x86_64s() {
         let mut lines: Vec<String> = ["compute", "_start"]
             .iter()
             .flat_map(|f| {
-                ok(&["-refs", f], &elf(t))
+                ok(&["refs", f], &elf(t))
                     .lines()
                     .skip(1)
                     .map(str::to_string)
                     .collect::<Vec<_>>()
             })
             .collect();
-        lines.push(ok(&[], &elf(t)).lines().next().unwrap().to_string());
+        lines.push(ok(&["refs"], &elf(t)).lines().next().unwrap().to_string());
         lines
     };
     let want = graph("x86_64");
@@ -1605,7 +1609,7 @@ fn riscv_and_loongarch_identical_functions() {
             .join(name)
     };
     let groups = |name: &str| -> Vec<String> {
-        ok(&["-identical"], &linkopts(name))
+        ok(&["refs", "-identical"], &linkopts(name))
             .lines()
             .filter(|l| l.starts_with("              "))
             .map(|l| l.trim().to_string())
@@ -1641,7 +1645,7 @@ fn arm64e_graph_is_arm64s() {
     let graph = |arch: &str| -> Vec<String> {
         ["compute", "start"]
             .iter()
-            .map(|f| ok(&["-refs", f], &macho.join(format!("program-{arch}"))))
+            .map(|f| ok(&["refs", f], &macho.join(format!("program-{arch}"))))
             .collect()
     };
     let (e, plain) = (graph("arm64e"), graph("arm64"));

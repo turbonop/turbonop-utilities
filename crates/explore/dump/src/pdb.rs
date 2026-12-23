@@ -688,7 +688,7 @@ fn pdb_of(
     let (found, pdb) = turbonop_program::find_debug(path, &image, debug, slice)?;
     if Pdb::parse(&pdb).is_err() {
         return Err(format!(
-            "{}: its debug information ({}) isn't a PDB (hexcavator dwarf reads DWARF)",
+            "{}: its debug information ({}) isn't a PDB (hexcavator dump dwarf reads DWARF)",
             show(path),
             show(&found)
         ));

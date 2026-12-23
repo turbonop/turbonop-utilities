@@ -857,7 +857,7 @@ fn list(items: &[String]) -> String {
     let mut s = items[..items.len().min(SHOWN)].join(", ");
     if items.len() > SHOWN {
         s.push_str(&format!(
-            ", and {} more (-json lists all)",
+            ", and {} more (--json lists all)",
             items.len() - SHOWN
         ));
     }

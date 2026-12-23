@@ -1,5 +1,6 @@
 //! `hexcavator info`: what a file is, and what it holds.
 
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -9,15 +10,15 @@ use turbonop_mmap::Mmap;
 
 use crate::{detect, out, size};
 
-pub const USAGE: &str = "\
-usage: hexcavator info [options] <file>...
-
+pub(crate) const ABOUT: &str = "\
 What each file is, and what it holds: its format and architecture, and, as
 its kind has them, its tools, certificates, libraries, build ID, symbols,
-and debug information.
+and debug information.";
 
-options:
-  -json   as JSON, with the commands that can read each";
+pub(crate) const OPTIONS: &[OptionSpec] = &[options::flag(
+    &["json"],
+    "as JSON, with the commands that can read each",
+)];
 
 /// What `hexcavator info` adds for a PE image: whether it is managed, the tools
 /// its Rich header names, its certificates, overlay, and bound imports.
@@ -169,7 +170,7 @@ fn ltcg_details(o: &turbonop_coff_object::ltcg::LtcgObject<'_>) -> Vec<String> {
     if let Some(c) = o.compiler() {
         out.push(format!("back end: {}", String::from_utf8_lossy(c)));
     }
-    out.push("dump it with `hexcavator ltcg`".into());
+    out.push("dump it with `hexcavator dump ltcg`".into());
     out
 }
 
@@ -922,19 +923,16 @@ fn tools_for(
     t
 }
 
-pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    let json = args.iter().any(|a| a == "-json" || a == "/json");
-    let paths: Vec<&String> = args
-        .iter()
-        .filter(|a| *a != "-json" && *a != "/json")
-        .collect();
+pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    let (json, paths) = (args.has("json"), &args.rest);
     if paths.is_empty() {
-        ereport!("{USAGE}");
-        return ExitCode::from(2);
+        return Err(options::misused("no file given"));
     }
     if json {
         let all: Vec<serde_json::Value> = paths.iter().map(|p| info_json(p, slice)).collect();
-        return out::print(format!("{}\n", serde_json::Value::Array(all)).as_bytes());
+        return Ok(out::print(
+            format!("{}\n", serde_json::Value::Array(all)).as_bytes(),
+        ));
     }
     let mut status = ExitCode::SUCCESS;
     for path in paths {
@@ -1012,14 +1010,14 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
                     }
                 }
                 if !out::printed(out.as_bytes()) {
-                    status = ExitCode::FAILURE;
+                    status = ExitCode::from(options::FAILED);
                 }
             }
             Err(err) => {
                 ereport!("hexcavator: {path}: {err}");
-                status = ExitCode::FAILURE;
+                status = ExitCode::from(options::FAILED);
             }
         }
     }
-    status
+    Ok(status)
 }

@@ -2,12 +2,15 @@
 //! [`turbonop_dump::image`]).
 
 use std::io::{self, Write as _};
-use std::process::ExitCode;
 
 use turbonop_dump::image::Options;
 
-pub const USAGE: &str = "\
-usage: hexcavator dump [options] <file>...
+use crate::options::{self, Arguments, Outcome};
+
+pub(crate) const ABOUT: &str = "\
+A file's headers, tables, and code. PE images, objects, and libraries as
+dumpbin shows them, others as llvm-readobj does, with their options. A PDB
+is dumped as `hexcavator dump pdb` does.
 
 options (dumpbin-style; write as /name, -name, or --name):
   /all          everything below
@@ -31,11 +34,13 @@ llvm-readobj shows them, with its options' names: --file-headers,
 --sections, --program-headers, --dynamic-table, --relocations, --symbols,
 --dyn-symbols, --notes, --needed-libs, --macho-segment, --macho-dysymtab,
 --macho-version-min. /headers gives the file header, sections, and
-segments; /relocations, the relocations; /symbols, the symbols; /imports or /exports, the
-dynamic symbols and needed libraries; /all, everything; and nothing, the
-file header and sections. A Mach-O file's fixups (rebases and binds, and
-arm64e's signed pointers' keys and discriminators) are listed as
-llvm-objdump's --macho --dyld-info lists them, with --dyld-info.";
+segments; /relocations, the relocations; /symbols, the symbols; /imports or
+/exports, the dynamic symbols and needed libraries; /all, everything; and
+nothing, the file header and sections. A Mach-O file's fixups (rebases and
+binds, and arm64e's signed pointers' keys and discriminators) are listed as
+llvm-objdump's --macho --dyld-info lists them, with --dyld-info.
+
+More is in `hexcavator help dump pdb`, `dump dwarf`, and `dump ltcg`.";
 
 /// Options that may be written with a leading `/` as well as `-`/`--`.
 const OPTIONS: &[&str] = &[
@@ -55,7 +60,7 @@ const OPTIONS: &[&str] = &[
     "unwindinfo",
 ];
 
-pub fn run(args: &[String]) -> ExitCode {
+pub(crate) fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> Outcome {
     let mut options = Options::default();
     let mut paths = Vec::new();
     for arg in args {
@@ -89,14 +94,23 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     }
     if paths.is_empty() {
-        ereport!("{USAGE}");
-        return ExitCode::from(2);
+        return Err(options::misused("no file given"));
+    }
+    // A PDB is neither tool's to dump.
+    if let [path] = paths[..]
+        && args.len() == 1
+        && turbonop_mmap::Mmap::open(path).is_ok_and(|data| turbonop_pdb::check(&data).is_ok())
+    {
+        let args = Arguments::parse(args, crate::pdb::OPTIONS, false)?;
+        return crate::pdb::run(&args, slice);
     }
 
     let mut out = io::BufWriter::new(crate::out::stdout());
     let mut note = |message: &str| ereport!("hexcavator: {message}");
     let dumped = turbonop_dump::image::dump(&mut out, &options, &paths, &mut note);
-    crate::out::finished(dumped.and_then(|ok| out.flush().map(|()| ok)))
+    Ok(crate::out::finished(
+        dumped.and_then(|ok| out.flush().map(|()| ok)),
+    ))
 }
 
 /// The option name in `arg`, if it is an option.

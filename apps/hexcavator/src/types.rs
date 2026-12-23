@@ -2,10 +2,10 @@
 //! (from its debug information: a PDB, or DWARF), and the bytes their
 //! padding wastes.
 
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -14,41 +14,69 @@ use turbonop_debuginfo::{DebugInfo, TypeSpelling};
 use turbonop_image::AnyImage;
 use turbonop_mmap::Mmap;
 
-pub const USAGE: &str = "\
-usage: hexcavator types [options] <image or debug file> [-- <base image or debug file>]
-
+pub(crate) const ABOUT: &str = "\
 The classes, structures, and unions of a program (from its PDB or DWARF),
 by the bytes their padding wastes; or one type's layout: each base, vfptr,
 vbptr, member (bitfields by bit), and hole; a Rust enum's variants (from
-DWARF), each with the discriminants it is live for and its members. With a base: the types whose
-layout changed, and those added or removed.
+DWARF), each with the discriminants it is live for and its members. With a
+base: the types whose layout changed, and those added or removed.";
 
-options:
-  -debug <path>    the image's debug information: its PDB, or a file with
-                   its DWARF (default: the one it names, or its own)
-  -layout <name>   one type's layout (its name, or a regular expression that
-                   matches just one)
-  -ty <n>          one type's layout, by its reference (a layout's parts
-                   give their types' as `expand`, with -json)
-  -definition <name>  where one type is defined: its source file and line
-                   (with -json: its name, file, and line)
-  -refs <name>     what refers to one type: the types it is a base or a
-                   member of, and the variables and functions whose types
-                   name it
-  -code            the types by the code and data they own: their member
-                   functions (and the lambdas in them), static members,
-                   vtables, and RTTI, largest first (an image's: its
-                   symbols); with -layout, a type's, symbol by symbol, and
-                   the methods it declares that have no code here
-  -templates       with -code: a template's instantiations together
-  -n <n>           rows to list (default 20; 0: all)
-  -json            as JSON
-  -filter <text>   with -json: the types whose name or mangled name has it
-                   (any case; -regex: a regular expression), a page of them:
-  -sort <by>       name (the default), mangled, size, waste, or code (an
-                   image's: what it owns); -desc for the largest (or
-                   last) first
-  -from <n>        the first row (with -n, how many)";
+pub(crate) const OPTIONS: &[OptionSpec] = &[
+    options::DEBUG,
+    options::value(
+        &["layout"],
+        "<name>",
+        "one type's layout (its name, or a regular expression that matches just one)",
+    ),
+    options::value(
+        &["ty"],
+        "<n>",
+        "one type's layout, by its reference (a layout's parts give their types' as `expand`, \
+         with --json)",
+    ),
+    options::value(
+        &["definition"],
+        "<name>",
+        "where one type is defined: its source file and line (with --json: its name, file, \
+         and line)",
+    ),
+    options::value(
+        &["refs"],
+        "<name>",
+        "what refers to one type: the types it is a base or a member of, and the variables \
+         and functions whose types name it",
+    ),
+    options::flag(
+        &["code"],
+        "the types by the code and data they own: their member functions (and the lambdas in \
+         them), static members, vtables, and RTTI, largest first (an image's: its symbols); \
+         with --layout, a type's, symbol by symbol, and the methods it declares that have no \
+         code here",
+    ),
+    options::flag(
+        &["templates"],
+        "with --code: a template's instantiations together",
+    ),
+    options::LIMIT,
+    options::JSON,
+    options::value(
+        &["filter"],
+        "<text>",
+        "with --json: the types whose name or mangled name has it (any case)",
+    ),
+    options::value(
+        &["sort"],
+        "<by>",
+        "with --json: by name (the default), mangled, size, waste, or code (an image's: what each owns)",
+    ),
+    options::value(
+        &["from"],
+        "<n>",
+        "with --json: the first row (with --limit, how many)",
+    ),
+    options::flag(&["regex"], "--filter is a regular expression"),
+    options::flag(&["desc"], "--sort with the largest (or last) first"),
+];
 
 struct Options {
     input: PathBuf,
@@ -74,99 +102,26 @@ struct Options {
     templates: bool,
 }
 
-fn parse(args: &[String]) -> Result<Options, String> {
-    let mut o = Options {
-        input: PathBuf::new(),
-        pdb: None,
-        base: None,
-        layout: None,
-        ty: None,
-        refs: None,
-        definition: None,
-        filter: None,
-        regex: false,
-        sort: None,
-        desc: false,
-        from: 0,
-        rows: 20,
-        json: false,
-        code: false,
-        templates: false,
+pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    let o = Options {
+        input: args.one("image or debug file")?.into(),
+        pdb: args.path("debug"),
+        base: args.one_base()?,
+        layout: args.text("layout"),
+        ty: args.number("ty")?,
+        refs: args.text("refs"),
+        definition: args.text("definition"),
+        filter: args.text("filter"),
+        regex: args.has("regex"),
+        sort: args.text("sort"),
+        desc: args.has("desc"),
+        from: args.number("from")?.unwrap_or(0),
+        rows: args.limit()?,
+        json: args.has("json"),
+        code: args.has("code"),
+        templates: args.has("templates"),
     };
-    let mut input = None;
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--" {
-            o.base = Some(it.next().ok_or("-- needs a base")?.into());
-            if let Some(extra) = it.next() {
-                return Err(format!("unexpected argument '{extra}'"));
-            }
-            break;
-        }
-        let mut value = |name: &str| {
-            it.next()
-                .cloned()
-                .ok_or_else(|| format!("-{name} needs a value"))
-        };
-        match a.strip_prefix('-').or_else(|| a.strip_prefix('/')) {
-            Some("pdb" | "debug") => o.pdb = Some(value("pdb")?.into()),
-            Some("layout") => o.layout = Some(value("layout")?),
-            Some("refs") => o.refs = Some(value("refs")?),
-            Some("definition") => o.definition = Some(value("definition")?),
-            Some("filter") => o.filter = Some(value("filter")?),
-            Some("regex") => o.regex = true,
-            Some("sort") => o.sort = Some(value("sort")?),
-            Some("desc") => o.desc = true,
-            Some("from") => {
-                o.from = value("from")?
-                    .parse()
-                    .map_err(|_| "-from needs a number".to_string())?;
-            }
-            Some("ty") => {
-                o.ty = Some(
-                    value("ty")?
-                        .parse()
-                        .map_err(|_| "-ty needs a number".to_string())?,
-                );
-            }
-            Some("n") => {
-                o.rows = value("n")?
-                    .parse()
-                    .map_err(|_| "-n needs a number".to_string())?;
-            }
-            Some("json") => o.json = true,
-            Some("code") => o.code = true,
-            Some("templates") => o.templates = true,
-            Some(other) if !other.is_empty() && input.is_none() && !Path::new(a).exists() => {
-                return Err(format!("unknown option '{other}'"));
-            }
-            _ if input.is_none() => input = Some(PathBuf::from(a)),
-            _ => return Err(format!("unexpected argument '{a}'")),
-        }
-    }
-    o.input = input.ok_or("no image or PDB given")?;
-    Ok(o)
-}
-
-pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    if args.is_empty() {
-        ereport!("{USAGE}");
-        return ExitCode::from(2);
-    }
-    let o = match parse(args) {
-        Ok(o) => o,
-        Err(e) => {
-            crate::commands::misused("types", &e);
-            return ExitCode::from(2);
-        }
-    };
-    match report(&o, slice) {
-        Ok(text) => crate::out::print(text.as_bytes()),
-        Err(e) => {
-            ereport!("hexcavator types: {e}");
-            ExitCode::FAILURE
-        }
-    }
+    Ok(crate::out::print(report(&o, slice)?.as_bytes()))
 }
 
 /// Runs `f` with the debug information of `path` (an image, or a PDB or
@@ -400,7 +355,7 @@ fn page(
             let re = regex::RegexBuilder::new(f)
                 .case_insensitive(true)
                 .build()
-                .map_err(|e| format!("-filter: {e}"))?;
+                .map_err(|e| format!("--filter: {e}"))?;
             order
                 .filter(|&i| {
                     re.is_match(&all[i].name)
@@ -667,7 +622,11 @@ fn code_list(cat: &Catalog, code: &TypeCode, o: &Options) -> String {
         );
     }
     if shown < rows.len() {
-        let _ = writeln!(out, "({} more: -n 0 lists them all)", rows.len() - shown);
+        let _ = writeln!(
+            out,
+            "({} more: --limit 0 lists them all)",
+            rows.len() - shown
+        );
     }
     out
 }
@@ -746,7 +705,7 @@ fn owned_text(owned: Option<&OwnedType>, absent: &[String], rows: usize) -> Stri
     if shown < o.members.len() {
         let _ = writeln!(
             out,
-            "({} more: -n 0 lists them all)",
+            "({} more: --limit 0 lists them all)",
             o.members.len() - shown
         );
     }
@@ -822,7 +781,7 @@ fn list(all: &[Layout], rows: usize, json_out: bool) -> String {
         let _ = writeln!(out, "  {:>8}  {:>8}  {}", l.size, l.waste(), l.name);
     }
     if shown < all.len() {
-        let _ = writeln!(out, "  ({} more; -n 0 lists all)", all.len() - shown);
+        let _ = writeln!(out, "  ({} more; --limit 0 lists all)", all.len() - shown);
     }
     if incomplete > 0 {
         let _ = writeln!(
@@ -1283,7 +1242,7 @@ fn diff(old: &[Layout], new: &[Layout], rows: usize, json_out: bool) -> String {
     let left_out = |out: &mut String, count: usize| {
         let shown = take(count);
         if shown < count {
-            let _ = writeln!(out, "  ({} more; -n 0 lists all)", count - shown);
+            let _ = writeln!(out, "  ({} more; --limit 0 lists all)", count - shown);
         }
     };
     let mut out = String::new();

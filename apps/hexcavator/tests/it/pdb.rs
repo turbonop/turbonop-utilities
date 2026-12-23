@@ -1,4 +1,4 @@
-//! Compares `hexcavator pdb -diaformat` with Microsoft's DIA SDK (via
+//! Compares `hexcavator dump pdb --diaformat` with Microsoft's DIA SDK (via
 //! tools/diadump): modules, publics, functions, global data, UDTs, and line
 //! records must match exactly.
 //!
@@ -19,7 +19,7 @@ fn root() -> PathBuf {
 
 fn hexc_lines(pdb: &Path) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
-        .args(["pdb", "-diaformat"])
+        .args(["dump", "pdb", "-diaformat"])
         .arg(pdb)
         .output()
         .unwrap();
@@ -67,14 +67,14 @@ fn pdb_matches_snapshot() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
-/// `hexcavator pdb` of an image: its PDB, found as every command finds it; and
-/// `-lookup <address>`, an address relative to the image (as `hexcavator dwarf
+/// `hexcavator dump pdb` of an image: its PDB, found as every command finds it; and
+/// `-lookup <address>`, an address relative to the image (as `hexcavator dump dwarf
 /// -lookup` takes one), and `-addr`'s `section:offset` alike.
 #[test]
 fn of_an_image_and_by_address() {
     let run = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
-            .arg("pdb")
+            .args(["dump", "pdb"])
             .args(args)
             .output()
             .unwrap();
@@ -106,9 +106,9 @@ fn of_an_image_and_by_address() {
     assert_eq!(code, Some(2), "{err}");
     let elf = root().join("testdata/linkopts/funcs-plain");
     let (code, _, err) = run(&[elf.to_str().unwrap()]);
-    assert_eq!(code, Some(1));
+    assert_eq!(code, Some(3));
     assert!(
-        err.contains("isn't a PDB (hexcavator dwarf reads DWARF)"),
+        err.contains("isn't a PDB (hexcavator dump dwarf reads DWARF)"),
         "{err}"
     );
 }
@@ -121,7 +121,7 @@ fn sizes_account_for_every_block() {
     let pdb = root().join("crates/symbols/pdb/tests/data/test-x64.pdb");
     let run = |opt: &str| {
         let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
-            .args(["pdb", opt])
+            .args(["dump", "pdb", opt])
             .arg(&pdb)
             .output()
             .unwrap();

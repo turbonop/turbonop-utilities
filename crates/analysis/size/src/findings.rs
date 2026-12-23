@@ -754,7 +754,7 @@ mod tests {
             (text, j["changes"].as_array().unwrap().len())
         };
         let (text, listed) = compared(3);
-        assert!(text.contains("  (7 more; -top 0 lists all)\n"), "{text}");
+        assert!(text.contains("  (7 more; --limit 0 lists all)\n"), "{text}");
         assert_eq!(listed, 3);
         let (text, listed) = compared(0);
         assert!(!text.contains("more"), "{text}");
@@ -1000,7 +1000,7 @@ mod tests {
 fn left_out(text: &mut String, count: usize, limit: usize) {
     use std::fmt::Write as _;
     if count > limit {
-        let _ = writeln!(text, "  ({} more; -top 0 lists all)", count - limit);
+        let _ = writeln!(text, "  ({} more; --limit 0 lists all)", count - limit);
     }
 }
 

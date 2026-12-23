@@ -1,134 +1,108 @@
-//! `hexcavator xref`: what refers to what in an image, and why each function and
+//! `hexcavator refs` and `hexcavator why`: what refers to what in an image, and why each function and
 //! datum is in it.
 
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
 use turbonop_size::fingerprint::Fingerprints;
 use turbonop_size::xref::{Kept, Xref};
 
-pub const USAGE: &str = "\
-usage: hexcavator xref [options] <image> [-- <base image>]
+pub(crate) const ABOUT: &str = "\
+What refers to a function or datum of an image (PE, ELF, Mach-O,
+WebAssembly), and what it refers to: calls, branches, addresses its code
+uses, pointers in data, exception data; from its code, relocations, and
+debug information (a PDB, or DWARF).
 
-What each function and datum of an image (PE, ELF, Mach-O, WebAssembly)
-refers to (calls, branches, addresses its code uses, pointers in data,
-exception data), from its code, relocations, and debug information (a PDB,
-or DWARF); and why each is there: the chain of references from
-a root (the entry point, an export, a loader directory, a static
-initializer). Without -why, -refs, -unreachable, -vtables, -identical, or
-a base image: a summary.
+Without a name, a summary: how much there is, and what no root reaches (a
+root: the entry point, an export, a loader directory, a static
+initializer).
 
-options:
-  -debug <path>    its debug information: a PDB, or a file with its DWARF
-                   (or -debug; default: its own, or the one it names)
-  -why <name>      the chain from a root to the function or datum, or that
-                   none reaches it
-  -refs <name>     what refers to it, and what it refers to
-  -unreachable     what no root reaches, largest first
-  -vtables         the vtables no code refers to (no constructor or destructor
-                   stores them), largest first, with what does
-  -identical       functions the linker could have folded (/OPT:ICF) but
-                   didn't: COMDATs with the same code that refer to the same
-                   things (by fingerprint), by saving
-  -- <base image>  the functions compared with a base build's: by name the
-                   same or changed, then by fingerprint renamed (the same
-                   code, another name), and the rest added or removed
-  -base-debug <path>  the base image's debug information (or -base-pdb)
-  -n <n>           rows to list (default 20; 0: all)
-  -json            as JSON
-names are as the PDB gives them (`Square::area() const`), or without the
-parameters if just one function has the name.";
+A name is as the debug information gives it (`Square::area() const`), or
+shorter if just one answers to it: without its parameters, its scope, or its
+template arguments.";
+
+pub(crate) const OPTIONS: &[OptionSpec] = &[
+    options::DEBUG,
+    options::flag(&["unreachable"], "what no root reaches, largest first"),
+    options::flag(
+        &["vtables"],
+        "the vtables no code refers to (no constructor or destructor stores \
+         them), largest first, with what does",
+    ),
+    options::flag(
+        &["identical"],
+        "functions the linker could have folded (/OPT:ICF, --icf) but \
+         didn't: with the same code, that refers to the same things, by saving",
+    ),
+    options::LIMIT,
+    options::JSON,
+];
+
+pub(crate) const WHY_ABOUT: &str = "\
+Why a function or datum is in an image (PE, ELF, Mach-O, WebAssembly): the
+chain of references to it from a root (the entry point, an export, a loader
+directory, a static initializer); or, if none reaches it, why the linker
+kept it.
+
+A name is as the debug information gives it, or shorter if just one answers
+to it (see `hexcavator help refs`).";
+
+pub(crate) const WHY_OPTIONS: &[OptionSpec] = &[options::DEBUG, options::JSON];
 
 struct Options {
     image: PathBuf,
     pdb: Option<PathBuf>,
-    why: Option<String>,
-    refs: Option<String>,
+    name: Option<String>,
     unreachable: bool,
     vtables: bool,
     identical: bool,
-    base: Option<PathBuf>,
-    base_pdb: Option<PathBuf>,
     rows: usize,
     json: bool,
 }
 
-fn parse(args: &[String]) -> Result<Options, String> {
-    let mut o = Options {
-        image: PathBuf::new(),
-        pdb: None,
-        why: None,
-        refs: None,
-        unreachable: false,
-        vtables: false,
-        identical: false,
-        base: None,
-        base_pdb: None,
-        rows: 20,
-        json: false,
+pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    let (image, name) = args.image_and("a name")?;
+    let o = Options {
+        image,
+        pdb: args.path("debug"),
+        name: name.map(str::to_string),
+        unreachable: args.has("unreachable"),
+        vtables: args.has("vtables"),
+        identical: args.has("identical"),
+        rows: args.limit()?,
+        json: args.has("json"),
     };
-    let mut image = None;
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--" {
-            o.base = Some(it.next().ok_or("-- needs a base image")?.into());
-            if let Some(extra) = it.next() {
-                return Err(format!("unexpected argument '{extra}'"));
-            }
-            break;
-        }
-        let mut value = |name: &str| {
-            it.next()
-                .cloned()
-                .ok_or_else(|| format!("-{name} needs a value"))
-        };
-        match a.strip_prefix('-').or_else(|| a.strip_prefix('/')) {
-            Some("pdb" | "debug") => o.pdb = Some(value("pdb")?.into()),
-            Some("why") => o.why = Some(value("why")?),
-            Some("refs") => o.refs = Some(value("refs")?),
-            Some("unreachable") => o.unreachable = true,
-            Some("vtables") => o.vtables = true,
-            Some("identical") => o.identical = true,
-            Some("base-pdb" | "base-debug") => o.base_pdb = Some(value("base-debug")?.into()),
-            Some("n") => {
-                o.rows = value("n")?
-                    .parse()
-                    .map_err(|_| "-n needs a number".to_string())?;
-            }
-            Some("json") => o.json = true,
-            Some(other) if !other.is_empty() && image.is_none() && !Path::new(a).exists() => {
-                return Err(format!("unknown option '{other}'"));
-            }
-            _ if image.is_none() => image = Some(PathBuf::from(a)),
-            _ => return Err(format!("unexpected argument '{a}'")),
-        }
-    }
-    o.image = image.ok_or("no image given")?;
-    Ok(o)
+    Ok(crate::out::print(report(&o, slice)?.as_bytes()))
 }
 
-pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    if args.is_empty() {
-        ereport!("{USAGE}");
-        return ExitCode::from(2);
-    }
-    let o = match parse(args) {
-        Ok(o) => o,
-        Err(e) => {
-            crate::commands::misused("xref", &e);
-            return ExitCode::from(2);
-        }
+pub(crate) fn run_why(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    let (image, name) = args.image_with("name")?;
+    let (x, _) = build(&image, args.path("debug").as_deref(), None, slice)?;
+    let n = lookup(&x, name)?;
+    let text = if args.has("json") {
+        pretty(&why_json(&x, n))
+    } else {
+        why_text(&x, n)
     };
-    match report(&o, slice) {
-        Ok(text) => crate::out::print(text.as_bytes()),
-        Err(e) => {
-            ereport!("hexcavator xref: {e}");
-            ExitCode::FAILURE
-        }
-    }
+    Ok(crate::out::print(text.as_bytes()))
+}
+
+/// The functions of two builds compared, as text or JSON: by name the same
+/// or changed, then by fingerprint renamed, and the rest added or removed.
+pub(crate) fn compare_builds(
+    [old, new]: [&Path; 2],
+    [old_debug, new_debug]: [Option<&Path>; 2],
+    rows: usize,
+    json: bool,
+    slice: turbonop_macho::SliceChoice,
+) -> Result<String, String> {
+    let mode = Some(turbonop_size::fingerprint::Mode::Same);
+    let (x, classes) = build(new, new_debug, mode, slice)?;
+    let (old, old_classes) = build(old, old_debug, mode, slice)?;
+    Ok(compare(&old, &old_classes, &x, &classes, rows, json))
 }
 
 /// The graph of the image at `path`, and its nodes' fingerprints in
@@ -171,34 +145,17 @@ pub(crate) fn lookup(x: &Xref, name: &str) -> Result<u32, String> {
 }
 
 fn report(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
-    use turbonop_size::fingerprint::Mode;
-    let mode = if o.base.is_some() {
-        Some(Mode::Same)
-    } else if o.identical {
-        Some(Mode::Foldable)
-    } else {
-        None
-    };
+    let mode = o
+        .identical
+        .then_some(turbonop_size::fingerprint::Mode::Foldable);
     let (x, classes) = build(&o.image, o.pdb.as_deref(), mode, slice)?;
-    if let Some(base) = &o.base {
-        let (old, old_classes) = build(base, o.base_pdb.as_deref(), mode, slice)?;
-        return Ok(compare(&old, &old_classes, &x, &classes, o.rows, o.json));
-    }
     if o.identical {
         return Ok(identical(&x, &classes.classes, o.rows, o.json));
-    }
-    if let Some(name) = &o.why {
-        let n = lookup(&x, name)?;
-        return Ok(if o.json {
-            pretty(&why_json(&x, n))
-        } else {
-            why_text(&x, n)
-        });
     }
     if o.vtables {
         return Ok(vtables(&x, o.rows, o.json));
     }
-    if let Some(name) = &o.refs {
+    if let Some(name) = &o.name {
         let n = lookup(&x, name)?;
         return Ok(if o.json {
             pretty(&refs_json(&x, n))
@@ -243,7 +200,11 @@ fn report(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, Str
             );
         }
         if rows < unreached.len() {
-            let _ = writeln!(out, "  ({} more; -n 0 lists all)", unreached.len() - rows);
+            let _ = writeln!(
+                out,
+                "  ({} more; --limit 0 lists all)",
+                unreached.len() - rows
+            );
         }
     }
     Ok(out)
@@ -284,7 +245,11 @@ fn identical(x: &Xref, classes: &[u64], rows: usize, json: bool) -> String {
         }
     }
     if shown < groups.len() {
-        let _ = writeln!(out, "  ({} more; -n 0 lists all)", groups.len() - shown);
+        let _ = writeln!(
+            out,
+            "  ({} more; --limit 0 lists all)",
+            groups.len() - shown
+        );
     }
     out
 }
@@ -329,7 +294,7 @@ fn compare(
     );
     let more = |out: &mut String, shown: usize, all: usize| {
         if shown < all {
-            let _ = writeln!(out, "  ({} more; -n 0 lists all)", all - shown);
+            let _ = writeln!(out, "  ({} more; --limit 0 lists all)", all - shown);
         }
     };
     if !renamed.is_empty() {
@@ -446,7 +411,7 @@ fn vtables(x: &Xref, rows: usize, json: bool) -> String {
         }
     }
     if shown < lone.len() {
-        let _ = writeln!(out, "  ({} more; -n 0 lists all)", lone.len() - shown);
+        let _ = writeln!(out, "  ({} more; --limit 0 lists all)", lone.len() - shown);
     }
     out
 }

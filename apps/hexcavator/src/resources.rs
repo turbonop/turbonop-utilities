@@ -6,9 +6,9 @@
 //! WebAssembly module's producers and custom sections; a 16-bit (NE)
 //! image's resources.
 
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 
 use serde_json::{Value, json};
 use turbonop_core::leb128;
@@ -17,9 +17,7 @@ use turbonop_mmap::Mmap;
 use turbonop_pe_image::resources::{ResourceName, ResourceTarget};
 use turbonop_pe_image::{resource_data as rd, resource_data::MenuItem, resource_data::NameOrId};
 
-pub const USAGE: &str = "\
-usage: hexcavator resources [options] <image>
-
+pub(crate) const ABOUT: &str = "\
 What a binary holds besides its code, and what it says of itself:
 
   PE: its resources (version information, manifests, string and message
@@ -31,17 +29,30 @@ What a binary holds besides its code, and what it says of itself:
   WebAssembly: its producers, target features, and custom sections.
   16-bit (NE): its resources.
 
-Without options, a list: each with its size and what it says, in a line.
+Without options, a list: each with its size and what it says, in a line.";
 
-options:
-  -show <id>       one of them, decoded in full (its id, as listed:
-                   VERSION/#1/1033, Info.plist, ...)
-  -all             all of them, decoded in full
-  -save <id> <file>  write one out: an icon or cursor group as an .ico or
-                   .cur file, a bitmap as a .bmp file, the rest as stored
-  -n <bytes>       the most bytes to show of what isn't decoded (default 4096;
-                   64 KB as JSON; 0: all)
-  -json            as JSON (with -show: a group's file, a bitmap, as base64)";
+pub(crate) const OPTIONS: &[OptionSpec] = &[
+    options::value(
+        &["show"],
+        "<id>",
+        "one of them, decoded in full (its id, as listed: VERSION/#1/1033, Info.plist, ...)",
+    ),
+    options::flag(&["all"], "all of them, decoded in full"),
+    options::value(
+        &["save"],
+        "<file>",
+        "with --show: write it to the file instead: an icon or cursor group as an .ico or .cur file, a bitmap as a .bmp file, the rest as stored",
+    ),
+    options::value(
+        &["limit", "n"],
+        "<bytes>",
+        "the most bytes to show of what isn't decoded (default 4096; 64 KB as JSON; 0: all)",
+    ),
+    options::flag(
+        &["json"],
+        "as JSON (with --show: a group's file, a bitmap, as base64)",
+    ),
+];
 
 struct Options {
     image: Option<String>,
@@ -60,67 +71,32 @@ impl Options {
     }
 }
 
-fn parse(args: &[String]) -> Result<Options, String> {
-    let mut o = Options {
-        image: None,
-        show: None,
-        save: None,
-        json: false,
-        all: false,
-        most: None,
+/// What `args` ask for.
+fn asked(args: &Arguments) -> Result<Options, options::Failure> {
+    let show = args.text("show");
+    let save = match (args.path("save"), &show) {
+        (None, _) => None,
+        (Some(file), Some(id)) => Some((id.clone(), file)),
+        (Some(_), None) => return Err(options::misused("--save needs --show <id>")),
     };
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "-show" | "/show" => o.show = Some(it.next().ok_or("-show needs an id")?.clone()),
-            "-save" | "/save" => {
-                let id = it.next().ok_or("-save needs an id and a file")?.clone();
-                let file = it.next().ok_or("-save needs an id and a file")?;
-                o.save = Some((id, PathBuf::from(file)));
-            }
-            "-json" | "/json" => o.json = true,
-            "-all" | "/all" => o.all = true,
-            "-n" | "/n" => {
-                let n = it.next().ok_or("-n needs a number of bytes")?;
-                let n: usize = n
-                    .parse()
-                    .map_err(|_| format!("-n: a number of bytes (0: all), not '{n}'"))?;
-                o.most = Some(if n == 0 { usize::MAX } else { n });
-            }
-            s if s.starts_with('-') => return Err(format!("unknown option '{s}'")),
-            s if o.image.is_none() => o.image = Some(s.to_string()),
-            _ => return Err("give one image".into()),
-        }
-    }
-    if o.image.is_none() {
-        return Err("no image given".into());
-    }
-    Ok(o)
+    Ok(Options {
+        image: Some(args.one("image")?.to_string()),
+        show,
+        save,
+        json: args.has("json"),
+        all: args.has("all"),
+        most: match args.has("limit") {
+            true => Some(args.limit()?),
+            false => None,
+        },
+    })
 }
 
-pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    let o = match parse(args) {
-        Ok(o) => o,
-        Err(e) => {
-            crate::commands::misused("resources", &e);
-            return ExitCode::from(2);
-        }
-    };
+pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    let o = asked(args)?;
     let path = o.image.clone().unwrap_or_default();
-    let map = match Mmap::open(&path) {
-        Ok(m) => m,
-        Err(e) => {
-            ereport!("hexcavator resources: {path}: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let Items { items, cut } = match items(&map, slice) {
-        Ok(i) => i,
-        Err(e) => {
-            ereport!("hexcavator resources: {path}: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let map = Mmap::open(&path).map_err(|e| format!("{path}: {e}"))?;
+    let Items { items, cut } = items(&map, slice).map_err(|e| format!("{path}: {e}"))?;
     let file = Path::new(&path)
         .file_name()
         .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
@@ -134,27 +110,12 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
             })
     };
     let text = if let Some((id, out)) = &o.save {
-        let item = match found(id) {
-            Ok(i) => i,
-            Err(e) => {
-                ereport!("hexcavator resources: {e}");
-                return ExitCode::FAILURE;
-            }
-        };
+        let item = found(id)?;
         let bytes = saved(item, &items);
-        if let Err(e) = std::fs::write(out, &bytes) {
-            ereport!("hexcavator resources: {}: {e}", out.display());
-            return ExitCode::FAILURE;
-        }
+        std::fs::write(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
         format!("{}: {} bytes to {}\n", item.id, bytes.len(), out.display())
     } else if let Some(id) = &o.show {
-        let item = match found(id) {
-            Ok(i) => i,
-            Err(e) => {
-                ereport!("hexcavator resources: {e}");
-                return ExitCode::FAILURE;
-            }
-        };
+        let item = found(id)?;
         let detail = detail(item, &items, o.most());
         if o.json {
             format!(
@@ -201,7 +162,7 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     } else {
         list_text(&file, &items, cut)
     };
-    crate::out::print(text.as_bytes())
+    Ok(crate::out::print(text.as_bytes()))
 }
 
 /// How an item is shown.
@@ -809,7 +770,7 @@ fn wasm_items<'d>(m: &turbonop_wasm::Module<'d>) -> Vec<Item<'d>> {
             || name == "linking"
             || name.starts_with("reloc.")
         {
-            // (Shown elsewhere: hexcavator dwarf, hexcavator dump.)
+            // (Shown elsewhere: hexcavator dump dwarf, hexcavator dump.)
             continue;
         } else if looks_like_text(bytes) {
             item.view = View::Text;
@@ -1451,7 +1412,7 @@ fn detail(item: &Item<'_>, items: &[Item<'_>], most: usize) -> Value {
                 .into();
         }
         View::Hex => {
-            // (`size` says how many there are; -n 0 gives all.)
+            // (`size` says how many there are; --limit 0 gives all.)
             v["hex"] = base64(&data[..data.len().min(most)]).into();
             v["truncated"] = (data.len() > most).into();
         }
@@ -1585,14 +1546,14 @@ fn detail_text(item: &Item<'_>, v: &Value, most: usize) -> String {
             }
             let _ = writeln!(
                 out,
-                "\n(hexcavator resources -save {} <file.ico> writes it out)",
+                "\n(hexcavator resources --show {} --save <file.ico> writes it out)",
                 item.id
             );
         }
         View::Image { .. } | View::Bitmap => {
             let _ = writeln!(
                 out,
-                "{}\n(hexcavator resources -save {} <file> writes it out)",
+                "{}\n(hexcavator resources --show {} --save <file> writes it out)",
                 s(&v["summary"]),
                 item.id
             );
@@ -1620,7 +1581,7 @@ fn detail_text(item: &Item<'_>, v: &Value, most: usize) -> String {
             }
             if item.data.len() > most {
                 let more = item.data.len() - most;
-                let _ = writeln!(out, "… ({more} bytes more; -n 0 shows all)");
+                let _ = writeln!(out, "… ({more} bytes more; --limit 0 shows all)");
             }
         }
     }
@@ -1717,7 +1678,7 @@ mod tests {
         );
         let text = detail_text(&item, &some, 16);
         assert!(
-            text.contains("… (9984 bytes more; -n 0 shows all)"),
+            text.contains("… (9984 bytes more; --limit 0 shows all)"),
             "{text}"
         );
         assert!(!detail_text(&item, &all, usize::MAX).contains("more"));

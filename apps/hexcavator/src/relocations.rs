@@ -1,9 +1,9 @@
 //! `hexcavator relocations`: what the loader patches when it loads an image,
 //! and what that costs (see `turbonop_size::relocations`).
 
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use turbonop_image::ImageView;
 
 use serde_json::{Value, json};
@@ -11,72 +11,40 @@ use turbonop_size::relocations::{
     Relocations, image_symbols, merge_symbols, pointer_tables, relocations,
 };
 
-pub const USAGE: &str = "\
-usage: hexcavator relocations [options] <image>
-
+pub(crate) const ABOUT: &str = "\
 What the loader patches when it loads an image (ELF's dynamic relocations,
 packed RELR ones too; PE's base relocations; Mach-O's rebases and binds),
 and what each costs: its share of the table it's in. By table, by type,
 by the section and the data each patches (the data from the debug
 information's symbols, or else the image's own symbol table), and by
-what each points to.
+what each points to.";
 
-options:
-  -debug <path> its debug information: a PDB, or a file with its DWARF
-                (or -debug; default: its own, or the one it names)
-  -n <n>        rows of each list (default 20; 0: all)
-  -list         every relocation: where, its type, and what it points to
-  -json         as JSON";
+pub(crate) const OPTIONS: &[OptionSpec] = &[
+    options::DEBUG,
+    options::flag(
+        &["list"],
+        "every relocation: where, its type, and what it points to",
+    ),
+    options::LIMIT,
+    options::JSON,
+];
 
 struct Args {
-    image: Option<PathBuf>,
     pdb: Option<PathBuf>,
     rows: usize,
     list: bool,
     json: bool,
 }
 
-pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    let mut a = Args {
-        image: None,
-        pdb: None,
-        rows: 20,
-        list: false,
-        json: false,
+pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    let image = PathBuf::from(args.one("image")?);
+    let a = Args {
+        pdb: args.path("debug"),
+        rows: args.limit()?,
+        list: args.has("list"),
+        json: args.has("json"),
     };
-    let mut it = args.iter();
-    while let Some(arg) = it.next() {
-        match arg.as_str() {
-            "-pdb" | "/pdb" | "-debug" | "/debug" => match it.next() {
-                Some(p) => a.pdb = Some(PathBuf::from(p)),
-                None => return usage("-pdb needs a path"),
-            },
-            "-n" | "/n" => match it.next().and_then(|n| n.parse::<usize>().ok()) {
-                Some(0) => a.rows = usize::MAX,
-                Some(n) => a.rows = n,
-                None => return usage("-n needs a number"),
-            },
-            "-list" | "/list" => a.list = true,
-            "-json" | "/json" => a.json = true,
-            s if a.image.is_none() => a.image = Some(PathBuf::from(s)),
-            s => return usage(&format!("unexpected argument '{s}'")),
-        }
-    }
-    let Some(image) = a.image.clone() else {
-        return usage("no image given");
-    };
-    match report(&image, &a, slice) {
-        Ok(text) => crate::out::print(text.as_bytes()),
-        Err(e) => {
-            ereport!("hexcavator relocations: {e}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-fn usage(message: &str) -> ExitCode {
-    crate::commands::misused("relocations", message);
-    ExitCode::from(2)
+    Ok(crate::out::print(report(&image, &a, slice)?.as_bytes()))
 }
 
 /// An image's relocations, summarized.
@@ -308,7 +276,11 @@ fn as_text(s: &Summary, rows: usize, list: bool) -> String {
             let _ = writeln!(out, "  {b:>12.0}  {n:>9}  {name}");
         }
         if rows_of.len() > rows {
-            let _ = writeln!(out, "  ({} more; -n 0 lists all)", rows_of.len() - rows);
+            let _ = writeln!(
+                out,
+                "  ({} more; --limit 0 lists all)",
+                rows_of.len() - rows
+            );
         }
     }
     if list {

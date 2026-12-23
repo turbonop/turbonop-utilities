@@ -90,7 +90,7 @@ Each tool is released on its own, with tags named for it
 | `crates/analysis/fingerprint` (`turbonop-fingerprint`) | Fingerprints of functions and data that don't depend on where they are: instructions with addresses masked, then what they refer to, refined until stable (as linkers fold identical code), so builds compare and unfolded duplicates show |
 | `crates/analysis/program` (`turbonop-program`) | Loading a program once: an image, its debug information, its model and symbols, for every analysis and front end |
 | `crates/analysis/raise` (`turbonop-raise`) | Raising binaries into a module, where every address is a reference (sections of code and data, symbols bound to labels, COMDAT groups), and lowering it back: COFF objects (x64, x86, ARM64), byte for byte, through checked-in relocation maps (see [docs/raising.md](docs/raising.md)) |
-| `crates/analysis/query` (`turbonop-query`) | A small query language over tables of an image's facts: filters, grouping with counts and summed sizes, sorting, limits; shared by `hexcavator query` and the MCP server |
+| `crates/analysis/query` (`turbonop-query`) | A small query language over tables of an image's facts: filters, grouping with counts and summed sizes, sorting, limits; shared by `hexcavator symbols` and the MCP server |
 | `crates/analysis/size` (`turbonop-size`) | Size attribution: which sections, COFF groups, libraries, compilands, and symbols account for each byte (a SizeBench replacement), and bloaty-style reports by data source for images, objects, and libraries |
 | `crates/analysis/deps` (`turbonop-deps`) | What an executable or library loads: its libraries, found as each platform's loader would find them (PE, ELF, Mach-O), and the imports they lack |
 | `crates/analysis/xref` (`turbonop-xref`) | Cross-references: a graph of what each function and datum refers to (calls, branches, addresses code uses, pointers in data), found by disassembly, and why each is reachable from the image's roots |
@@ -223,7 +223,7 @@ test.
 
 ### turbonop-size testing
 
-`hexcavator size -sizebench <image>` prints the analysis in the form
+`hexcavator size --sizebench <image>` prints the analysis in the form
 `tools/sizebench-oracle` prints SizeBench's. `testdata/sizebench` holds
 SizeBench's own test binaries (x86, x64, ARM32; MSVC, clang-cl/lld-link,
 Rust, Zig, Fortran) and SizeBench's analysis of each; `cargo test` checks

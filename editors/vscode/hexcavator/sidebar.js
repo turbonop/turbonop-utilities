@@ -248,10 +248,10 @@ class Sidebar {
   }
 
   /** The source file and line of the symbol `name`, if the debug information has them. */
-  /** Where function `name` is defined (hexcavator size -definition): its file and line, or null. */
+  /** Where function `name` is defined (hexcavator disasm --definition): its file and line, or null. */
   async sourceOf(entry, name) {
     try {
-      return await this.once(entry, "source:" + name, ["size", "-definition", name, "-json", entry.file], (out) => {
+      return await this.once(entry, "source:" + name, ["disasm", "-definition", "-json", entry.file, name], (out) => {
         const r = h.parsed(out);
         return r && r.file ? { file: r.file, line: r.line || 1 } : null;
       });
@@ -324,7 +324,7 @@ class Sidebar {
 
   resultChildren(entry, result) {
     if (result.kind === "why") {
-      return this.once(entry, "why:" + result.name, ["xref", "-why", result.name, "-json", entry.file], h.parsed).then(
+      return this.once(entry, "why:" + result.name, ["why", "-json", entry.file, result.name], h.parsed).then(
         (why) =>
           h.whyRows(why).map((r) => (r.name ? { type: "symbol", entry, name: r.name, label: r.label, description: r.description, icon: r.icon } : { type: "info", ...r })),
         (e) => [failure(e)]
@@ -334,7 +334,7 @@ class Sidebar {
   }
 
   refsOf(entry, name) {
-    return this.once(entry, "refs:" + name, ["xref", "-refs", name, "-json", entry.file], h.parsed).then(
+    return this.once(entry, "refs:" + name, ["refs", "-json", entry.file, name], h.parsed).then(
       (r) => {
         const groups = [];
         const head = { type: "info", label: r.reached ? "Reached from a root" : "Nothing reaches it", description: `${h.formatSize(r.size)}${r.code ? " of code" : ""}`, icon: r.reached ? "pass" : "circle-slash" };
@@ -446,7 +446,7 @@ class Sidebar {
       case "symbols":
         return commandLine(["size", "-d", "symbols", "-n", "0", e.file, ...(e.base ? ["--", e.base] : [])]);
       case "buildinfo":
-        return commandLine(["checksec", "-audit", e.file]);
+        return commandLine(["security", "-audit", e.file]);
       case "resources":
         return commandLine(["resources", e.file]);
       case "relocations":
@@ -458,13 +458,13 @@ class Sidebar {
       case "sizeDiff":
         return commandLine(["size", "-d", "sections,compileunits,symbols", e.file, "--", e.base]);
       case "findings":
-        return commandLine(["size", "-findings", e.file]);
+        return commandLine(["findings", e.file]);
       case "why":
-        return commandLine(["xref", "-why", ask, e.file]);
+        return commandLine(["why", e.file, ask]);
       case "refs":
-        return commandLine(["xref", "-refs", ask, e.file]);
+        return commandLine(["refs", e.file, ask]);
       case "disassemble":
-        return commandLine(["size", "-disassemble", ask, e.file]);
+        return commandLine(["disasm", e.file, ask]);
       default: {
         const args = t.ask ? h.argsWith(t, e, ask) : t.args;
         return args ? commandLine(args) : null;
@@ -785,7 +785,7 @@ async function runTool(sidebar, provider, node) {
       // A query opens its table, its query to edit there.
       if (tool.id === "query" && sidebar.deps.openTable) {
         const last = sidebar.context.workspaceState.get("hexcavator.lastQuery") || "kind=function sort by file desc";
-        return sidebar.deps.openTable(h.titleOf(tool, entry), ["query", entry.file, last], { file: entry.file, query: last });
+        return sidebar.deps.openTable(h.titleOf(tool, entry), ["symbols", entry.file, last], { file: entry.file, query: last });
       }
       let answer;
       if (tool.ask) {
@@ -966,7 +966,7 @@ function register(context, deps) {
         {
           report: ["size", "-d", "sections,compileunits,symbols", node.entry.file],
           sizeDiff: ["size", "-d", "sections,compileunits,symbols", node.entry.file, "--", node.entry.base],
-          findings: ["size", "-findings", node.entry.file],
+          findings: ["findings", node.entry.file],
         }[t.id];
       if (!args) {
         vscode.window.showInformationMessage(`"${t.label}" asks for a name: copy its command line instead.`);

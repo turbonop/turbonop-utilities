@@ -332,10 +332,10 @@ fn bad_arguments() {
         assert!(err.contains("usage: hexcavator deps"), "{err}");
     }
     let (code, _, err) = hexcavator(&["no-such-file.exe"]);
-    assert_eq!(code, 1, "{err}");
+    assert_eq!(code, 3, "{err}");
     let readme = testdata("macho/sysroot/README");
     let (code, _, err) = hexcavator(&[readme.to_str().unwrap()]);
-    assert_eq!(code, 1);
+    assert_eq!(code, 3);
     assert!(
         err.contains("not a PE, ELF, Mach-O, or WebAssembly image"),
         "{err}"

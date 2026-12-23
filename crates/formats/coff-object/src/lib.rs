@@ -58,7 +58,7 @@
 //!   in moduledef's `tests/lib_exe.rs` and archive's `tests/write.rs`
 //!   (`import_objects_of_every_kind`) (CI).
 //! - `dumpbin` and `lib.exe` on LTCG objects: hexcavator's
-//!   `tests/it/ltcg.rs` (CI) checks `hexcavator ltcg` against dumpbin's
+//!   `tests/it/ltcg.rs` (CI) checks `hexcavator dump ltcg` against dumpbin's
 //!   headers (`dump_headers_as_dumpbin`) and `lib.exe`'s index
 //!   (`public_definitions_hold_libs_index`).
 //! - The reader in place, [`ObjectFile`]: `tests/object_file.rs` (CI,

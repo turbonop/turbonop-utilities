@@ -1,15 +1,13 @@
 //! `hexcavator linkerlog`: what a link's `/VERBOSE` output says, and why each
 //! library member is in the image.
 
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 
 use turbonop_linkerlog::{LinkerLog, parse};
 
-pub const USAGE: &str = "\
-usage: hexcavator linkerlog [options] <log> [-- <base log>]
-
+pub(crate) const ABOUT: &str = "\
 Reads what a linker says about a link: which library members were linked
 and why, what was discarded, and what was folded. The MSVC linker's
 /VERBOSE output (link ... /VERBOSE > log), or the Unix linkers': lld's
@@ -18,18 +16,30 @@ and why, what was discarded, and what was folded. The MSVC linker's
 -why_live; GNU ld's map (-Map) and --print-gc-sections. (Several of them
 in one file, a linker's output and error together, are read together.)
 
-options:
-  -why <member>   why a member (lib(member), or just member.obj) was linked:
-                  the symbol it was loaded for, and who referenced it, back
-                  to an input on the command line
-  -image <image>  rank the image's library members by size (using its debug
-                  information), each with why it was linked
-  -debug <path>   the image's debug information (default: the one found
-                  from the image); -pdb is another name for it
-  -top <n>        how many to list (default 20; 0: all)
-  -json           as JSON
-  -- <base log>   what changed from a base build's log: the members linked
-                  now and not then (with why), and those no longer linked";
+With a base build's log after `--`: what changed, the members linked now and
+not then (with why), and those no longer linked.";
+
+pub(crate) const OPTIONS: &[OptionSpec] = &[
+    options::value(
+        &["why"],
+        "<member>",
+        "why a member (lib(member), or just member.obj) was linked: the symbol it was loaded \
+         for, and who referenced it, back to an input on the command line",
+    ),
+    options::value(
+        &["image"],
+        "<image>",
+        "rank the image's library members by size (using its debug information), each with \
+         why it was linked",
+    ),
+    options::value(
+        &["debug", "pdb"],
+        "<path>",
+        "the image's debug information (default: found from the image)",
+    ),
+    options::LIMIT,
+    options::JSON,
+];
 
 pub(crate) struct Options {
     pub log: PathBuf,
@@ -41,70 +51,17 @@ pub(crate) struct Options {
     pub json: bool,
 }
 
-fn parse_args(args: &[String]) -> Result<Options, String> {
-    let mut log = None;
-    let mut why = None;
-    let mut image = None;
-    let mut pdb = None;
-    let mut top = 20usize;
-    let mut json = false;
-    let mut base = None;
-    let mut i = 0;
-    while i < args.len() {
-        let arg = &args[i];
-        if arg == "--" {
-            base = Some(PathBuf::from(args.get(i + 1).ok_or("-- needs a base log")?));
-            if i + 2 < args.len() {
-                return Err("one base log at a time".into());
-            }
-            break;
-        }
-        let option = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-'));
-        let mut value = |what: &str| {
-            i += 1;
-            args.get(i).cloned().ok_or(format!("-{what} needs a value"))
-        };
-        match option {
-            Some("why") => why = Some(value("why")?),
-            Some("image") => image = Some(PathBuf::from(value("image")?)),
-            Some("pdb" | "debug") => pdb = Some(PathBuf::from(value("debug")?)),
-            Some("top") => {
-                let n = value("top")?;
-                top = n.parse().map_err(|_| format!("-top: not a number: {n}"))?;
-            }
-            Some("json") => json = true,
-            Some(other) => return Err(format!("unknown option '{other}'")),
-            None if log.is_none() => log = Some(PathBuf::from(arg)),
-            None => return Err("one log at a time".into()),
-        }
-        i += 1;
-    }
-    Ok(Options {
-        log: log.ok_or("no log given")?,
-        base,
-        why,
-        image,
-        pdb,
-        top: if top == 0 { usize::MAX } else { top },
-        json,
-    })
-}
-
-pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    let options = match parse_args(args) {
-        Ok(o) => o,
-        Err(e) => {
-            crate::commands::misused("linkerlog", &e);
-            return ExitCode::from(2);
-        }
+pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    let o = Options {
+        log: args.one("log")?.into(),
+        base: args.one_base()?,
+        why: args.text("why"),
+        image: args.path("image"),
+        pdb: args.path("debug"),
+        top: args.limit()?,
+        json: args.has("json"),
     };
-    match report(&options, slice) {
-        Ok(text) => crate::out::print(text.as_bytes()),
-        Err(e) => {
-            ereport!("hexcavator linkerlog: {e}");
-            ExitCode::FAILURE
-        }
-    }
+    Ok(crate::out::print(report(&o, slice)?.as_bytes()))
 }
 
 /// Reads a log as text (UTF-8, or the linker's code page, lossily).
@@ -271,7 +228,7 @@ fn diff(log: &LinkerLog, base: &LinkerLog, options: &Options) -> String {
 /// Says how many of `count` items a list of the first `top` leaves out.
 fn left_out(out: &mut String, count: usize, top: usize) {
     if count > top {
-        let _ = writeln!(out, "  ... and {} more (-top 0 lists all)", count - top);
+        let _ = writeln!(out, "  ... and {} more (--limit 0 lists all)", count - top);
     }
 }
 
@@ -546,30 +503,6 @@ fn largest_members(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn options() {
-        let args = |v: &[&str]| {
-            v.iter()
-                .map(std::string::ToString::to_string)
-                .collect::<Vec<_>>()
-        };
-        let o = parse_args(&args(&["log.txt", "-why", "x.obj", "-json"])).unwrap();
-        assert_eq!(o.log, PathBuf::from("log.txt"));
-        assert_eq!(o.why.as_deref(), Some("x.obj"));
-        assert!(o.json);
-        let o = parse_args(&args(&["-image", "a.exe", "-top", "0", "log"])).unwrap();
-        assert_eq!(o.image, Some(PathBuf::from("a.exe")));
-        assert_eq!(o.top, usize::MAX);
-        assert!(parse_args(&args(&[])).is_err());
-        assert!(parse_args(&args(&["a", "b"])).is_err());
-        assert!(parse_args(&args(&["-why"])).is_err());
-        assert!(parse_args(&args(&["-bogus", "a"])).is_err());
-        let o = parse_args(&args(&["new.log", "--", "old.log"])).unwrap();
-        assert_eq!(o.base, Some(PathBuf::from("old.log")));
-        assert!(parse_args(&args(&["new.log", "--"])).is_err());
-        assert!(parse_args(&args(&["new.log", "--", "a", "b"])).is_err());
-    }
 
     #[test]
     fn diffs() {

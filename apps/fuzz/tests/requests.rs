@@ -19,12 +19,18 @@ fn parsed(seeds: &[Vec<u8>]) -> Vec<Value> {
 #[test]
 fn every_command_and_tool_is_asked() {
     let seeds = serve_seeds();
-    let asked: BTreeSet<String> = parsed(&seeds)
+    let asked: Vec<Vec<String>> = parsed(&seeds)
         .iter()
-        .filter_map(|v| Some(v["args"][0].as_str()?.to_string()))
+        .filter_map(|v| serde_json::from_value(v["args"].clone()).ok())
         .collect();
     for name in hexcavator::command_names() {
-        assert!(asked.contains(name), "{name}");
+        let words: Vec<&str> = name.split(' ').collect();
+        assert!(
+            asked
+                .iter()
+                .any(|a| a.len() >= words.len() && a.iter().zip(&words).all(|(a, w)| a == w)),
+            "{name}"
+        );
     }
     // (With their options: this many at least, by the commands' help.)
     assert!(seeds.len() > 200, "{}", seeds.len());
@@ -44,12 +50,41 @@ fn every_command_is_run_by_a_target() {
     // (Those that read no file.)
     let without = ["serve", "mcp", "help", "version", "licenses"];
     for name in hexcavator::command_names().filter(|n| !without.contains(n)) {
+        let name = name.replace(' ', "\", \"");
         let runs = source.contains(&format!("hexcavator(&[\"{name}\""))
             || source.contains(&format!("hexcavator(&[\n        \"{name}\""))
             || source.contains(&format!("hexcavator(&[\r\n        \"{name}\""))
-            || source.contains(&format!("run(\"{name}\""));
+            || source.contains(&format!("run(\"{name}\""))
+            || source.contains(&format!("vec![\"{name}\""));
         assert!(runs, "no target runs `hexcavator {name}`");
     }
+}
+
+/// The seeds are command lines their commands take: one that is refused
+/// (an option renamed, say) seeds nothing.
+#[test]
+fn seeds_are_used_as_their_commands_say() {
+    let directory =
+        std::env::temp_dir().join(format!("turbonop-fuzz-seeds-{}", std::process::id()));
+    let scratch = turbonop_fuzz::Scratch {
+        dir: directory.clone(),
+    };
+    let mut refused = Vec::new();
+    // (The first two are requests that aren't.)
+    for seed in serve_seeds().into_iter().skip(2) {
+        for line in turbonop_fuzz::requests::sent(&seed, &scratch) {
+            let answer = hexcavator::serve_in_process(&line);
+            let answer: Value = serde_json::from_slice(&answer).expect("an answer");
+            if answer["code"] == 2 {
+                let why = answer["stderr"].as_str().unwrap_or_default();
+                let why = why.lines().next().unwrap_or_default();
+                let args = String::from_utf8_lossy(&seed);
+                refused.push(format!("{args}: {why}"));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&directory);
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
 }
 
 #[test]
@@ -69,8 +104,20 @@ fn requests_name_fixtures_or_nothing() {
     assert!(refused(&["size", "//server/share/app.exe"]));
     assert!(refused(&["size", "con"]));
     assert!(refused(&["size", "a/NUL.txt"]));
-    assert!(refused(&["resources", "-save", "x", "new.bin"]));
+    for save in ["-save", "--save", "--save=new.bin"] {
+        assert!(refused(&["resources", "--show", "x", save, "new.bin"]));
+    }
     assert!(refused(&["deps", "nonesuch.exe"]));
+    let root = directory.to_string_lossy().replace('\\', "/");
+    assert!(!refused(&["deps", "--sysroot", &root, "nonesuch.exe"]));
+    assert!(refused(&[
+        "deps",
+        "--sysroot",
+        &root,
+        "--sysroot=",
+        "nonesuch.exe"
+    ]));
+    assert!(refused(&["deps", "-L", "--sysroot", &root, "nonesuch.exe"]));
     assert!(!refused(&["size", "-json", "nonesuch.exe", "std::vector"]));
     let tool = json!({"params": {"name": "symbols", "arguments": {"path": there}}});
     assert!(!is_confined(&tool, &directory));

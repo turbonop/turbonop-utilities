@@ -340,7 +340,7 @@ Nothing here comes from Microsoft's source code or internal documents.
   - It puts a proxy in front of every interface pointer passed in
     either direction. All proxies share one table of generic
     forwarding thunks.
-  - It names each call from the `hexcavator vtables -json` output of
+  - It names each call from the `hexcavator vtables --json` output of
     both binaries.
   - It shows the arguments: strings, GUIDs, link data's bytes, and
     symbol handles by name.

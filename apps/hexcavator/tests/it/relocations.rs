@@ -77,7 +77,7 @@ fn text_and_json() {
     assert!(list.iter().any(|r| r["to"] == "Shape::area() const"));
     // -n: rows of each list.
     let (_, out, _) = hexcavator(&["relocations", "-n", "1"], &lib);
-    assert!(out.contains("(1 more; -n 0 lists all)"), "{out}");
+    assert!(out.contains("(1 more; --limit 0 lists all)"), "{out}");
 }
 
 #[test]

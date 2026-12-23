@@ -1,6 +1,7 @@
 //! `hexcavator deps`: what an executable or library loads, found as its loader
 //! would find it (see `turbonop_deps`), and what's missing.
 
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -8,14 +9,11 @@ use std::process::ExitCode;
 use serde_json::{Value, json};
 use turbonop_deps::{DepKind, Graph, ImportStatus, Options, Severity, Status};
 
-pub const USAGE: &str = "\
-usage: hexcavator deps [options] <image>
-
+pub(crate) const ABOUT: &str = "\
 What an executable or library (PE, ELF, Mach-O, WebAssembly) loads, as a
-tree: each
-library it names, where its platform's loader would find it, what that
-loads, and what's missing (libraries, and the symbols imported from them).
-Nothing is loaded or run: files are read.
+tree: each library it names, where its platform's loader would find it,
+what that loads, and what's missing (libraries, and the symbols imported
+from them). Nothing is loaded or run: files are read.
 
   PE: known DLLs, the application's directory, the system directory
       (System32; SysWOW64 or SysArm32 for 32-bit images), System, the
@@ -28,25 +26,39 @@ Nothing is loaded or run: files are read.
       libraries in the dyld shared cache.
   WebAssembly: its imports' modules, its host's (its runtime's, or
       JavaScript's) unless a module of the name is beside it or in the -L
-      directories; dylink.0's needed libraries, there too.
+      directories; dylink.0's needed libraries, there too.";
 
-options:
-  -sysroot <dir>   the system: a Windows directory (PE), or the root of a
-                   Linux or macOS file system (default: this host's, for
-                   its own format)
-  -L <dir>         another directory to search (any number)
-  -apiset <file>   the API set schema (apisetschema.dll; default: the
-                   system's)
-  -imports         list each library's imported symbols (missing ones
-                   marked)
-  -depth <n>       how deep the tree goes (default: all)
-  -apisets         list each API set (default: those of one host together)
-  -problems        only what's missing
-  -system          read what system libraries load too (and report their
-                   problems; default: they're leaves, checked only for
-                   what they export)
-  -nosymbols       don't check imports against exports
-  -json            the graph as JSON";
+pub(crate) const OPTIONS: &[OptionSpec] = &[
+    options::value(
+        &["sysroot"],
+        "<dir>",
+        "the system: a Windows directory (PE), or the root of a Linux or macOS file system \
+         (default: this host's, for its own format)",
+    ),
+    options::value(&["L"], "<dir>", "another directory to search (any number)"),
+    options::value(
+        &["apiset"],
+        "<file>",
+        "the API set schema (apisetschema.dll; default: the system's)",
+    ),
+    options::flag(
+        &["imports"],
+        "list each library's imported symbols (missing ones marked)",
+    ),
+    options::value(&["depth"], "<n>", "how deep the tree goes (default: all)"),
+    options::flag(
+        &["apisets"],
+        "list each API set (default: those of one host together)",
+    ),
+    options::flag(&["problems"], "only what's missing"),
+    options::flag(
+        &["system"],
+        "read what system libraries load too (and report their problems; default: they're \
+         leaves, checked only for what they export)",
+    ),
+    options::flag(&["nosymbols"], "don't check imports against exports"),
+    options::flag(&["json"], "the graph as JSON"),
+];
 
 struct Args {
     image: Option<String>,
@@ -58,59 +70,27 @@ struct Args {
     json: bool,
 }
 
-fn parse(args: &[String]) -> Result<Args, String> {
-    let mut a = Args {
-        image: None,
-        options: Options::default(),
-        imports: false,
-        depth: usize::MAX,
-        apisets: false,
-        problems: false,
-        json: false,
+pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    let a = Args {
+        image: Some(args.one("image")?.to_string()),
+        options: Options {
+            sysroot: args.path("sysroot"),
+            dirs: args.values("L").map(PathBuf::from).collect(),
+            apiset: args.path("apiset"),
+            symbols: !args.has("nosymbols"),
+            system: args.has("system"),
+            slice,
+            ..Options::default()
+        },
+        imports: args.has("imports"),
+        depth: args.number("depth")?.unwrap_or(usize::MAX),
+        apisets: args.has("apisets"),
+        problems: args.has("problems"),
+        json: args.has("json"),
     };
-    let mut it = args.iter();
-    while let Some(arg) = it.next() {
-        let mut value = |what: &str| it.next().cloned().ok_or(format!("{arg} needs {what}"));
-        match arg.as_str() {
-            "-sysroot" | "/sysroot" => {
-                a.options.sysroot = Some(PathBuf::from(value("a directory")?));
-            }
-            "-L" | "/L" => a.options.dirs.push(PathBuf::from(value("a directory")?)),
-            "-apiset" | "/apiset" => a.options.apiset = Some(PathBuf::from(value("a file")?)),
-            "-depth" | "/depth" => {
-                a.depth = value("a number")?
-                    .parse()
-                    .map_err(|_| "-depth needs a number".to_string())?;
-            }
-            "-imports" | "/imports" => a.imports = true,
-            "-apisets" | "/apisets" => a.apisets = true,
-            "-problems" | "/problems" => a.problems = true,
-            "-nosymbols" | "/nosymbols" => a.options.symbols = false,
-            "-system" | "/system" => a.options.system = true,
-            "-json" | "/json" => a.json = true,
-            s if s.starts_with('-') => return Err(format!("unknown option '{s}'")),
-            s if a.image.is_none() => a.image = Some(s.to_string()),
-            _ => return Err("give one image".into()),
-        }
-    }
-    Ok(a)
-}
-
-pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    let mut a = match parse(args) {
-        Ok(a) if a.image.is_some() => a,
-        Ok(_) => return usage("no image given"),
-        Err(e) => return usage(&e),
-    };
-    a.options.slice = slice;
     let image = a.image.as_deref().unwrap_or_default();
-    let graph = match turbonop_deps::analyze(std::path::Path::new(image), &a.options) {
-        Ok(g) => g,
-        Err(e) => {
-            ereport!("hexcavator deps: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let graph = turbonop_deps::analyze(std::path::Path::new(image), &a.options)
+        .map_err(|e| options::Failure::Failed(e.clone()))?;
     let text = if a.json {
         format!(
             "{}\n",
@@ -120,17 +100,12 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
         as_text(&graph, &a)
     };
     let printed = crate::out::print(text.as_bytes());
-    // (Missing what loading needs: a failure, as a check would want.)
+    // (Whether it has all it needs to load: no.)
     if graph.problems.iter().any(|p| p.severity == Severity::Error) && printed == ExitCode::SUCCESS
     {
-        return ExitCode::FAILURE;
+        return Ok(ExitCode::from(options::NO));
     }
-    printed
-}
-
-fn usage(message: &str) -> ExitCode {
-    crate::commands::misused("deps", message);
-    ExitCode::from(2)
+    Ok(printed)
 }
 
 /// A path as its platform writes it: `\` for Windows images, `/` for the
@@ -160,7 +135,7 @@ fn where_is(status: &Status, pe: bool) -> String {
             known: true,
         } => "API set, NO HOST on this system".into(),
         Status::ApiSet { .. } => {
-            "API set (no schema to resolve it: give -sysroot or -apiset)".into()
+            "API set (no schema to resolve it: give --sysroot or --apiset)".into()
         }
         Status::SharedCache => "(in the dyld shared cache)".into(),
         Status::Unsearched => "(a system library: not searched)".into(),
@@ -255,7 +230,7 @@ fn list_dirs(tried: &[PathBuf], pe: bool) -> String {
     dirs.truncate(SHOWN);
     let mut s = dirs.join(", ");
     if more > 0 {
-        s.push_str(&format!(", and {more} more (-json lists all)"));
+        s.push_str(&format!(", and {more} more (--json lists all)"));
     }
     s
 }

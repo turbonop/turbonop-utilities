@@ -288,10 +288,10 @@ fn bad_arguments() {
     }
     let image = testdata("init.exe");
     let (code, _, err) = hexcavator(&["-json", "-callees", "999999", image.to_str().unwrap()]);
-    assert_eq!(code, 1);
+    assert_eq!(code, 3);
     assert!(err.contains("no node 999999"), "{err}");
     let (code, _, err) = hexcavator(&["no-such-file.exe"]);
-    assert_eq!(code, 1, "{err}");
+    assert_eq!(code, 3, "{err}");
 }
 
 /// A damaged image whose data sections claim far more than the file holds

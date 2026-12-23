@@ -11,7 +11,6 @@ fn bin(name: &str) -> PathBuf {
 
 fn hexcavator(args: &[&std::ffi::OsStr]) -> (bool, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
-        .arg("size")
         .args(args)
         .output()
         .unwrap();
@@ -25,7 +24,8 @@ fn hexcavator(args: &[&std::ffi::OsStr]) -> (bool, String, String) {
 #[test]
 fn sizebench_mode_matches_the_oracle() {
     let image = bin("SizeBenchV2.AnalysisEngine.Tests.CppDll.dll");
-    let (ok, stdout, stderr) = hexcavator(&[image.as_os_str(), "-sizebench".as_ref()]);
+    let (ok, stdout, stderr) =
+        hexcavator(&["size".as_ref(), image.as_os_str(), "-sizebench".as_ref()]);
     assert!(ok, "{stderr}");
     let oracle = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -43,7 +43,12 @@ fn sizebench_mode_matches_the_oracle() {
 #[test]
 fn table_mode() {
     let image = bin("PEParser.Tests.Dllx64.dll");
-    let (ok, stdout, stderr) = hexcavator(&[image.as_os_str(), "-top".as_ref(), "3".as_ref()]);
+    let (ok, stdout, stderr) = hexcavator(&[
+        "size".as_ref(),
+        image.as_os_str(),
+        "-limit".as_ref(),
+        "3".as_ref(),
+    ]);
     assert!(ok, "{stderr}");
     assert!(stdout.contains("(x64)"));
     assert!(stdout.contains("PEParser.Tests.Dllx64.pdb"));
@@ -60,8 +65,8 @@ fn table_mode() {
     assert!(stdout.contains("\n  [base relocations] "));
     // Totals and the top 3 libraries and compilands.
     assert!(stdout.contains("Total                                   950,272        949,902"));
-    assert!(stdout.contains("Libraries: 9 (by file size, top 3; -top 0 lists all)"));
-    assert!(stdout.contains("Compilands: 38 (by file size, top 3; -top 0 lists all)"));
+    assert!(stdout.contains("Libraries: 9 (by file size, top 3; --limit 0 lists all)"));
+    assert!(stdout.contains("Compilands: 38 (by file size, top 3; --limit 0 lists all)"));
     let libraries = stdout
         .split("Libraries:")
         .nth(1)
@@ -77,7 +82,12 @@ fn table_mode() {
 fn explicit_pdb() {
     let image = bin("PEParser.Tests.Dllx64.dll");
     let pdb = bin("PEParser.Tests.Dllx64.pdb");
-    let (ok, stdout, stderr) = hexcavator(&[image.as_os_str(), "-pdb".as_ref(), pdb.as_os_str()]);
+    let (ok, stdout, stderr) = hexcavator(&[
+        "size".as_ref(),
+        image.as_os_str(),
+        "-pdb".as_ref(),
+        pdb.as_os_str(),
+    ]);
     assert!(ok, "{stderr}");
     assert!(stdout.contains("PEParser.Tests.Dllx64.pdb"));
 }
@@ -87,17 +97,26 @@ fn errors() {
     // Another binary's PDB.
     let image = bin("PEParser.Tests.Dllx64.dll");
     let other = bin("PEParser.Tests.Dllx86.pdb");
-    let (ok, _, stderr) = hexcavator(&[image.as_os_str(), "-pdb".as_ref(), other.as_os_str()]);
+    let (ok, _, stderr) = hexcavator(&[
+        "size".as_ref(),
+        image.as_os_str(),
+        "-pdb".as_ref(),
+        other.as_os_str(),
+    ]);
     assert!(!ok);
     assert!(stderr.contains("does not match"), "{stderr}");
 
     // Managed code, and a /DEBUG:FASTLINK PDB.
-    let (ok, _, stderr) =
-        hexcavator(&[bin("SizeBenchV2.AnalysisEngine.Tests.Dllx64Managed.dll").as_os_str()]);
+    let (ok, _, stderr) = hexcavator(&[
+        "size".as_ref(),
+        bin("SizeBenchV2.AnalysisEngine.Tests.Dllx64Managed.dll").as_os_str(),
+    ]);
     assert!(!ok);
     assert!(stderr.contains("managed code"), "{stderr}");
-    let (ok, _, stderr) =
-        hexcavator(&[bin("SizeBenchV2.AnalysisEngine.Tests.Dllx64MinimalPDB.dll").as_os_str()]);
+    let (ok, _, stderr) = hexcavator(&[
+        "size".as_ref(),
+        bin("SizeBenchV2.AnalysisEngine.Tests.Dllx64MinimalPDB.dll").as_os_str(),
+    ]);
     assert!(!ok);
     assert!(stderr.contains("FASTLINK"), "{stderr}");
 
@@ -108,7 +127,7 @@ fn errors() {
     std::fs::copy(&image, &lonely).unwrap();
     // (Reported by its sections, as any image without debug information
     // is, with a note saying why.)
-    let (ok, stdout, stderr) = hexcavator(&[lonely.as_os_str()]);
+    let (ok, stdout, stderr) = hexcavator(&["size".as_ref(), lonely.as_os_str()]);
     std::fs::remove_dir_all(&dir).ok();
     assert!(ok, "{stderr}");
     assert!(stdout.contains("FILE SIZE"), "{stdout}");
@@ -116,11 +135,11 @@ fn errors() {
 
     // Not an image; no such file; bad usage.
     let pdb = bin("PEParser.Tests.Dllx64.pdb");
-    let (ok, _, stderr) = hexcavator(&[pdb.as_os_str()]);
+    let (ok, _, stderr) = hexcavator(&["size".as_ref(), pdb.as_os_str()]);
     assert!(!ok && !stderr.is_empty());
-    let (ok, _, _) = hexcavator(&["no-such-file.dll".as_ref()]);
+    let (ok, _, _) = hexcavator(&["size".as_ref(), "no-such-file.dll".as_ref()]);
     assert!(!ok);
-    let (ok, _, stderr) = hexcavator(&[]);
+    let (ok, _, stderr) = hexcavator(&["size".as_ref()]);
     assert!(!ok && stderr.contains("usage"));
 }
 
@@ -143,6 +162,7 @@ fn bloaty_mode_labels_every_byte() {
         "libraries,groups",
     ] {
         let (ok, stdout, stderr) = hexcavator(&[
+            "size".as_ref(),
             image.as_os_str(),
             "-d".as_ref(),
             sources.as_ref(),
@@ -155,7 +175,12 @@ fn bloaty_mode_labels_every_byte() {
         assert_eq!(header, format!("{sources},vmsize,filesize"));
         assert_eq!(csv_file_total(&stdout), len, "{sources}");
     }
-    let (ok, stdout, stderr) = hexcavator(&[image.as_os_str(), "-d".as_ref(), "sections".as_ref()]);
+    let (ok, stdout, stderr) = hexcavator(&[
+        "size".as_ref(),
+        image.as_os_str(),
+        "-d".as_ref(),
+        "sections".as_ref(),
+    ]);
     assert!(ok, "{stderr}");
     assert!(stdout.starts_with("    FILE SIZE        VM SIZE    \n"));
     assert!(stdout.contains("    .rsrc\n"));
@@ -163,6 +188,7 @@ fn bloaty_mode_labels_every_byte() {
     assert!(stdout.trim_end().ends_with("TOTAL"));
     // JSON.
     let (ok, stdout, _) = hexcavator(&[
+        "size".as_ref(),
         image.as_os_str(),
         "-d".as_ref(),
         "sections".as_ref(),
@@ -182,14 +208,20 @@ fn bloaty_diffs() {
     let a = bin("PEParser.Tests.Dllx64.dll");
     let b = bin("PEParser.Tests.Dllx86.dll");
     // An image against itself: nothing but the total.
-    let (ok, stdout, stderr) = hexcavator(&[a.as_os_str(), "--".as_ref(), a.as_os_str()]);
+    let (ok, stdout, stderr) =
+        hexcavator(&["size".as_ref(), a.as_os_str(), "--".as_ref(), a.as_os_str()]);
     assert!(ok, "{stderr}");
     let rows: Vec<&str> = stdout.lines().skip(2).collect();
     assert_eq!(rows.len(), 1, "{stdout}");
     assert!(rows[0].ends_with("TOTAL"));
     // Against another: the sizes are the differences.
-    let (ok, stdout, stderr) =
-        hexcavator(&[a.as_os_str(), "-csv".as_ref(), "--".as_ref(), b.as_os_str()]);
+    let (ok, stdout, stderr) = hexcavator(&[
+        "size".as_ref(),
+        a.as_os_str(),
+        "-csv".as_ref(),
+        "--".as_ref(),
+        b.as_os_str(),
+    ]);
     assert!(ok, "{stderr}");
     let la = std::fs::metadata(&a).unwrap().len() as i64;
     let lb = std::fs::metadata(&b).unwrap().len() as i64;
@@ -204,10 +236,15 @@ fn bloaty_diffs() {
 #[test]
 fn bloaty_mode_errors() {
     let image = bin("PEParser.Tests.Dllx64.dll");
-    let (ok, _, stderr) = hexcavator(&[image.as_os_str(), "-d".as_ref(), "nope".as_ref()]);
+    let (ok, _, stderr) = hexcavator(&[
+        "size".as_ref(),
+        image.as_os_str(),
+        "-d".as_ref(),
+        "nope".as_ref(),
+    ]);
     assert!(!ok);
     assert!(stderr.contains("unknown data source 'nope'"), "{stderr}");
-    let (ok, stdout, _) = hexcavator(&["-list-sources".as_ref()]);
+    let (ok, stdout, _) = hexcavator(&["size".as_ref(), "-list-sources".as_ref()]);
     assert!(ok);
     assert!(stdout.contains("compileunits"));
 }
@@ -229,7 +266,7 @@ fn objects_and_libraries() {
         let path = coff(name);
         let len = std::fs::metadata(&path).unwrap().len() as i64;
         // The default report is by sections.
-        let (ok, stdout, stderr) = hexcavator(&[path.as_os_str()]);
+        let (ok, stdout, stderr) = hexcavator(&["size".as_ref(), path.as_os_str()]);
         assert!(ok, "{name}: {stderr}");
         assert!(stdout.trim_end().ends_with("TOTAL"), "{name}: {stdout}");
         for sources in [
@@ -240,6 +277,7 @@ fn objects_and_libraries() {
             "libraries,inputfiles",
         ] {
             let (ok, stdout, stderr) = hexcavator(&[
+                "size".as_ref(),
                 path.as_os_str(),
                 "-d".as_ref(),
                 sources.as_ref(),
@@ -252,6 +290,7 @@ fn objects_and_libraries() {
         }
     }
     let (_, stdout, _) = hexcavator(&[
+        "size".as_ref(),
         coff("objects.obj").as_os_str(),
         "-d".as_ref(),
         "symbols".as_ref(),
@@ -266,6 +305,7 @@ fn objects_and_libraries() {
         "{stdout}"
     );
     let (_, stdout, _) = hexcavator(&[
+        "size".as_ref(),
         coff("objects.lib").as_os_str(),
         "-d".as_ref(),
         "armembers".as_ref(),
@@ -276,6 +316,7 @@ fn objects_and_libraries() {
     );
     assert!(stdout.contains("[AR Symbol Table]"), "{stdout}");
     let (_, stdout, _) = hexcavator(&[
+        "size".as_ref(),
         coff("imports.lib").as_os_str(),
         "-d".as_ref(),
         "symbols".as_ref(),
@@ -285,7 +326,12 @@ fn objects_and_libraries() {
     assert!(stdout.contains("[import] ByName (example.dll)"), "{stdout}");
     // A library diffed against itself is empty.
     let lib = coff("objects.lib");
-    let (ok, stdout, stderr) = hexcavator(&[lib.as_os_str(), "--".as_ref(), lib.as_os_str()]);
+    let (ok, stdout, stderr) = hexcavator(&[
+        "size".as_ref(),
+        lib.as_os_str(),
+        "--".as_ref(),
+        lib.as_os_str(),
+    ]);
     assert!(ok, "{stderr}");
     assert_eq!(stdout.lines().count(), 3, "{stdout}");
 }
@@ -306,6 +352,7 @@ fn bloaty_options() {
         elf("program-aarch64-linux-gnu.o"),
     );
     let (ok, out, err) = hexcavator(&[
+        "size".as_ref(),
         "-d".as_ref(),
         "inputfiles".as_ref(),
         "-csv".as_ref(),
@@ -323,6 +370,7 @@ fn bloaty_options() {
     assert_eq!(total, size(&a) + size(&b));
     // Several against several.
     let (ok, out, err) = hexcavator(&[
+        "size".as_ref(),
         "-d".as_ref(),
         "inputfiles".as_ref(),
         a.as_os_str(),
@@ -336,6 +384,7 @@ fn bloaty_options() {
     // Demangling: none gives the mangled names, full the parameters.
     let names = elf("names.o");
     let (_, raw, _) = hexcavator(&[
+        "size".as_ref(),
         "-d".as_ref(),
         "symbols".as_ref(),
         "-C".as_ref(),
@@ -346,6 +395,7 @@ fn bloaty_options() {
     ]);
     assert!(raw.contains("_Z"), "{raw}");
     let (_, full, _) = hexcavator(&[
+        "size".as_ref(),
         "-d".as_ref(),
         "symbols".as_ref(),
         "--demangle=full".as_ref(),
@@ -354,17 +404,21 @@ fn bloaty_options() {
         names.as_os_str(),
     ]);
     assert!(full.contains("use_points(int)"), "{full}");
-    let (ok, _, err) = hexcavator(&["-C".as_ref(), "sideways".as_ref(), names.as_os_str()]);
+    let (ok, _, err) = hexcavator(&[
+        "size".as_ref(),
+        "-C".as_ref(),
+        "sideways".as_ref(),
+        names.as_os_str(),
+    ]);
     assert!(!ok && err.contains("none, short, or full"), "{err}");
     // -w changes nothing (labels are never cut).
-    let (_, wide, _) = hexcavator(&["-w".as_ref(), a.as_os_str()]);
-    let (_, plain, _) = hexcavator(&[a.as_os_str()]);
+    let (_, wide, _) = hexcavator(&["size".as_ref(), "-w".as_ref(), a.as_os_str()]);
+    let (_, plain, _) = hexcavator(&["size".as_ref(), a.as_os_str()]);
     assert_eq!(wide, plain);
-    let (ok, out, _) = hexcavator(&["--version".as_ref()]);
-    assert!(ok && out.starts_with("hexcavator "), "{out}");
     // What each source says about an address, and the maps.
     let exe = elf("program-x86_64-linux-gnu");
     let (ok, out, err) = hexcavator(&[
+        "size".as_ref(),
         "-d".as_ref(),
         "sections".as_ref(),
         "--debug-fileoff=0".as_ref(),
@@ -373,10 +427,14 @@ fn bloaty_options() {
     assert!(ok, "{err}");
     assert!(out.starts_with("file offset 0x0:\n  [base]  "), "{out}");
     assert!(out.contains("\n  sections       [0x0, "), "{out}");
-    let (ok, out, _) = hexcavator(&["--raw-map".as_ref(), exe.as_os_str()]);
+    let (ok, out, _) = hexcavator(&["size".as_ref(), "--raw-map".as_ref(), exe.as_os_str()]);
     assert!(ok && out.starts_with("[base] VM map:\n"), "{out}");
     assert!(out.contains("sections file map:\n"), "{out}");
-    let (ok, _, err) = hexcavator(&["--debug-vmaddr=zz".as_ref(), exe.as_os_str()]);
+    let (ok, _, err) = hexcavator(&[
+        "size".as_ref(),
+        "--debug-vmaddr=zz".as_ref(),
+        exe.as_os_str(),
+    ]);
     assert!(!ok && err.contains("not an address: zz"), "{err}");
 }
 
@@ -394,7 +452,7 @@ fn elf_files() {
         // The default report: an object's or archive's by sections; a
         // linked image's by sections, libraries, and compilands, as a PE
         // image's is.
-        let (ok, stdout, stderr) = hexcavator(&[path.as_os_str()]);
+        let (ok, stdout, stderr) = hexcavator(&["size".as_ref(), path.as_os_str()]);
         assert!(ok, "{name}: {stderr}");
         if name.ends_with(".o") || name.ends_with(".a") {
             assert!(stdout.contains("    .text\n"), "{name}: {stdout}");
@@ -409,6 +467,7 @@ fn elf_files() {
             "inputfiles",
         ] {
             let (ok, stdout, stderr) = hexcavator(&[
+                "size".as_ref(),
                 path.as_os_str(),
                 "-d".as_ref(),
                 sources.as_ref(),
@@ -421,18 +480,21 @@ fn elf_files() {
         }
     }
     let (_, stdout, _) = hexcavator(&[
+        "size".as_ref(),
         elf("program-x86_64-linux-gnu").as_os_str(),
         "-d".as_ref(),
         "segments".as_ref(),
     ]);
     assert!(stdout.contains("    LOAD #2 [RX]\n"), "{stdout}");
     let (_, stdout, _) = hexcavator(&[
+        "size".as_ref(),
         elf("program-x86_64-linux-gnu.o").as_os_str(),
         "-d".as_ref(),
         "segments".as_ref(),
     ]);
     assert!(stdout.contains("    Section [AX]\n"), "{stdout}");
     let (_, stdout, _) = hexcavator(&[
+        "size".as_ref(),
         elf("program.a").as_os_str(),
         "-d".as_ref(),
         "armembers".as_ref(),
@@ -443,6 +505,7 @@ fn elf_files() {
     );
     assert!(stdout.contains("    [AR Symbol Table]\n"), "{stdout}");
     let (_, stdout, _) = hexcavator(&[
+        "size".as_ref(),
         elf("unwind-x86_64-linux-gnu").as_os_str(),
         "-d".as_ref(),
         "symbols".as_ref(),
@@ -455,6 +518,7 @@ fn elf_files() {
     );
     // Diffs: one target against another.
     let (ok, stdout, stderr) = hexcavator(&[
+        "size".as_ref(),
         elf("program-x86_64-linux-gnu").as_os_str(),
         "-csv".as_ref(),
         "--".as_ref(),
@@ -493,7 +557,7 @@ fn macho_files() {
     ] {
         let path = macho(name);
         let len = std::fs::metadata(&path).unwrap().len() as i64;
-        let (ok, stdout, stderr) = hexcavator(&[path.as_os_str()]);
+        let (ok, stdout, stderr) = hexcavator(&["size".as_ref(), path.as_os_str()]);
         assert!(ok, "{name}: {stderr}");
         assert!(stdout.contains("__TEXT,__text"), "{name}: {stdout}");
         for sources in [
@@ -505,6 +569,7 @@ fn macho_files() {
             "armembers,sections",
         ] {
             let (ok, stdout, stderr) = hexcavator(&[
+                "size".as_ref(),
                 path.as_os_str(),
                 "-d".as_ref(),
                 sources.as_ref(),
@@ -518,6 +583,7 @@ fn macho_files() {
     }
     // A static library's members.
     let (_, stdout, _) = hexcavator(&[
+        "size".as_ref(),
         macho("libprogram-arm64.a").as_os_str(),
         "-d".as_ref(),
         "armembers".as_ref(),
@@ -537,6 +603,7 @@ fn macho_files() {
         );
     }
     let (_, stdout, _) = hexcavator(&[
+        "size".as_ref(),
         macho("program-universal").as_os_str(),
         "-d".as_ref(),
         "archs".as_ref(),
@@ -546,6 +613,7 @@ fn macho_files() {
         "{stdout}"
     );
     let (_, stdout, _) = hexcavator(&[
+        "size".as_ref(),
         macho("program-arm64").as_os_str(),
         "-d".as_ref(),
         "symbols".as_ref(),
@@ -561,7 +629,7 @@ fn macho_files() {
 #[test]
 fn findings() {
     let image = bin("CppTestCases_BasicDiffObjectsAfter.dll");
-    let (ok, stdout, stderr) = hexcavator(&[image.as_os_str(), "-findings".as_ref()]);
+    let (ok, stdout, stderr) = hexcavator(&["findings".as_ref(), image.as_os_str()]);
     assert!(ok, "{stderr}");
     assert!(
         stdout.starts_with("Duplicate data: 2 variables"),
@@ -574,7 +642,7 @@ fn findings() {
         "{stdout}"
     );
     let (ok, stdout, stderr) =
-        hexcavator(&[image.as_os_str(), "-findings".as_ref(), "-json".as_ref()]);
+        hexcavator(&["findings".as_ref(), image.as_os_str(), "-json".as_ref()]);
     assert!(ok, "{stderr}");
     let v = serde_json::from_str::<serde_json::Value>(&stdout).unwrap();
     let dups = v.get("duplicate_data").unwrap();
@@ -631,16 +699,18 @@ fn maps_instead_of_pdbs() {
     let map = dir.join("main.map");
     let len = std::fs::metadata(&image).unwrap().len() as i64;
     let (ok, stdout, stderr) = hexcavator(&[
+        "size".as_ref(),
         image.as_os_str(),
         "-map".as_ref(),
         map.as_os_str(),
-        "-top".as_ref(),
+        "-limit".as_ref(),
         "3".as_ref(),
     ]);
     assert!(ok, "{stderr}");
     assert!(stdout.contains("Map: "), "{stdout}");
     assert!(stdout.contains("libucrt.lib"), "{stdout}");
     let (ok, stdout, stderr) = hexcavator(&[
+        "size".as_ref(),
         image.as_os_str(),
         "-map".as_ref(),
         map.as_os_str(),
@@ -654,13 +724,18 @@ fn maps_instead_of_pdbs() {
     assert_eq!(csv_file_total(&stdout), len);
     assert!(stdout.contains("libucrt.lib,"), "{stdout}");
     let (ok, _, stderr) = hexcavator(&[
+        "findings".as_ref(),
         image.as_os_str(),
         "-map".as_ref(),
         map.as_os_str(),
-        "-findings".as_ref(),
     ]);
-    assert!(!ok && stderr.contains("needs the image's PDB"), "{stderr}");
-    let (ok, _, stderr) = hexcavator(&[image.as_os_str(), "-map".as_ref(), image.as_os_str()]);
+    assert!(!ok && stderr.contains("unknown option '-map'"), "{stderr}");
+    let (ok, _, stderr) = hexcavator(&[
+        "size".as_ref(),
+        image.as_os_str(),
+        "-map".as_ref(),
+        image.as_os_str(),
+    ]);
     assert!(!ok && stderr.contains("not a linker map"), "{stderr}");
 }
 
@@ -672,8 +747,12 @@ fn debug_files() {
     std::fs::create_dir_all(&dwarf_dir).unwrap();
     let image = dir.join("program-arm64");
     std::fs::copy(macho("program-arm64"), &image).unwrap();
-    let (ok, stdout, stderr) =
-        hexcavator(&[image.as_os_str(), "-d".as_ref(), "compileunits".as_ref()]);
+    let (ok, stdout, stderr) = hexcavator(&[
+        "size".as_ref(),
+        image.as_os_str(),
+        "-d".as_ref(),
+        "compileunits".as_ref(),
+    ]);
     assert!(ok, "{stderr}");
     assert!(!stdout.contains("program.c"), "{stdout}");
     std::fs::copy(
@@ -681,13 +760,18 @@ fn debug_files() {
         dwarf_dir.join("program-arm64"),
     )
     .unwrap();
-    let (ok, stdout, stderr) =
-        hexcavator(&[image.as_os_str(), "-d".as_ref(), "compileunits".as_ref()]);
+    let (ok, stdout, stderr) = hexcavator(&[
+        "size".as_ref(),
+        image.as_os_str(),
+        "-d".as_ref(),
+        "compileunits".as_ref(),
+    ]);
     assert!(ok, "{stderr}");
     assert!(stdout.contains("    program.c\n"), "{stdout}");
     std::fs::remove_dir_all(&dir).unwrap();
     // Or given.
     let (ok, stdout, _) = hexcavator(&[
+        "size".as_ref(),
         macho("program-x86_64").as_os_str(),
         "-d".as_ref(),
         "compileunits".as_ref(),
@@ -697,6 +781,7 @@ fn debug_files() {
     assert!(ok && stdout.contains("    program.c\n"), "{stdout}");
     // ELF: a stripped image and its debug file.
     let (ok, stdout, stderr) = hexcavator(&[
+        "size".as_ref(),
         elf("program-split").as_os_str(),
         "-d".as_ref(),
         "compileunits".as_ref(),
@@ -707,6 +792,7 @@ fn debug_files() {
     assert!(stdout.contains("    program.c\n"), "{stdout}");
     // One for another build is refused.
     let (ok, _, stderr) = hexcavator(&[
+        "size".as_ref(),
         elf("program-split").as_os_str(),
         "-d".as_ref(),
         "compileunits".as_ref(),
@@ -722,6 +808,7 @@ fn wasm_modules() {
     let len = std::fs::metadata(&path).unwrap().len() as i64;
     for sources in ["sections", "symbols", "archs", "fullsymbols,sections"] {
         let (ok, stdout, stderr) = hexcavator(&[
+            "size".as_ref(),
             path.as_os_str(),
             "-d".as_ref(),
             sources.as_ref(),
@@ -733,6 +820,7 @@ fn wasm_modules() {
         assert_eq!(csv_file_total(&stdout), len, "{sources}");
     }
     let (ok, stdout, _) = hexcavator(&[
+        "size".as_ref(),
         path.as_os_str(),
         "-d".as_ref(),
         "symbols".as_ref(),
@@ -745,6 +833,7 @@ fn wasm_modules() {
     );
     for sources in ["compileunits", "inlines", "compileunits,symbols"] {
         let (ok, stdout, stderr) = hexcavator(&[
+            "size".as_ref(),
             path.as_os_str(),
             "-d".as_ref(),
             sources.as_ref(),
@@ -764,7 +853,12 @@ fn wasm_source_maps() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/wasm");
     let module = dir.join("module.wasm");
     let run = |extra: &[&std::ffi::OsStr]| {
-        let mut args = vec![module.as_os_str(), "-d".as_ref(), "compileunits".as_ref()];
+        let mut args = vec![
+            "size".as_ref(),
+            module.as_os_str(),
+            "-d".as_ref(),
+            "compileunits".as_ref(),
+        ];
         args.extend_from_slice(extra);
         hexcavator(&args)
     };
@@ -784,7 +878,12 @@ fn wasm_source_maps() {
     let text = std::fs::read_to_string(dir.join("module.wasm.map")).unwrap();
     std::fs::write(&other, text.replace("math.c", "other.c")).unwrap();
     let by = |args: &[&std::ffi::OsStr]| {
-        let mut all = vec![copy.as_os_str(), "-d".as_ref(), "compileunits".as_ref()];
+        let mut all = vec![
+            "size".as_ref(),
+            copy.as_os_str(),
+            "-d".as_ref(),
+            "compileunits".as_ref(),
+        ];
         all.extend_from_slice(args);
         hexcavator(&all)
     };
@@ -823,8 +922,12 @@ fn wasm_source_maps() {
     let climbing = sub.join("module.wasm");
     std::fs::write(&climbing, &bytes).unwrap();
     std::fs::write(tmp.join("aaaaaaaa.map"), text).unwrap();
-    let (ok, stdout, stderr) =
-        hexcavator(&[climbing.as_os_str(), "-d".as_ref(), "compileunits".as_ref()]);
+    let (ok, stdout, stderr) = hexcavator(&[
+        "size".as_ref(),
+        climbing.as_os_str(),
+        "-d".as_ref(),
+        "compileunits".as_ref(),
+    ]);
     assert!(ok, "{stderr}");
     assert!(
         !stdout.contains(
@@ -840,6 +943,7 @@ fn wasm_source_maps() {
 fn source_filters_and_custom_sources() {
     let path = elf("dwarf5-x86_64-linux-gnu");
     let (ok, stdout, stderr) = hexcavator(&[
+        "size".as_ref(),
         path.as_os_str(),
         "-d".as_ref(),
         "symbols".as_ref(),
@@ -859,6 +963,7 @@ fn source_filters_and_custom_sources() {
         "{stdout}"
     );
     let (ok, _, stderr) = hexcavator(&[
+        "size".as_ref(),
         path.as_os_str(),
         "-d".as_ref(),
         "symbols".as_ref(),
@@ -877,6 +982,7 @@ fn source_filters_and_custom_sources() {
     .unwrap();
     let len = std::fs::metadata(&path).unwrap().len() as i64;
     let (ok, stdout, stderr) = hexcavator(&[
+        "size".as_ref(),
         "-c".as_ref(),
         config.as_os_str(),
         path.as_os_str(),
@@ -892,6 +998,7 @@ fn source_filters_and_custom_sources() {
     );
     assert_eq!(csv_file_total(&stdout), len);
     let (ok, _, stderr) = hexcavator(&[
+        "size".as_ref(),
         "-c".as_ref(),
         config.as_os_str(),
         path.as_os_str(),
@@ -917,7 +1024,7 @@ fn disassemble() {
         (elf("program-i386-linux-gnu"), "compute", "compute:"),
     ] {
         let (ok, stdout, stderr) =
-            hexcavator(&[file.as_os_str(), "-disassemble".as_ref(), name.as_ref()]);
+            hexcavator(&["disasm".as_ref(), file.as_os_str(), name.as_ref()]);
         assert!(ok, "{name}: {stderr}");
         assert!(stdout.starts_with(&format!("{header}\n")), "{stdout}");
         assert!(stdout.contains(">0"), "{stdout}");
@@ -928,15 +1035,15 @@ fn disassemble() {
     // A C++ function by its name without its parameters, though a lambda
     // inside it begins the same way.
     let (ok, stdout, stderr) = hexcavator(&[
+        "disasm".as_ref(),
         elf("names.o").as_os_str(),
-        "-disassemble".as_ref(),
         "use_points".as_ref(),
     ]);
     assert!(ok, "{stderr}");
     assert!(stdout.starts_with("use_points():\n"), "{stdout}");
     let (ok, _, stderr) = hexcavator(&[
+        "disasm".as_ref(),
         elf("refs-x86_64-linux-gnu").as_os_str(),
-        "-disassemble".as_ref(),
         "nope".as_ref(),
     ]);
     assert!(
@@ -944,8 +1051,8 @@ fn disassemble() {
         "{stderr}"
     );
     let (ok, _, stderr) = hexcavator(&[
+        "disasm".as_ref(),
         elf("program-armeb-linux-gnueabi").as_os_str(),
-        "-disassemble".as_ref(),
         "compute".as_ref(),
     ]);
     assert!(!ok && stderr.contains("no disassembler"), "{stderr}");
@@ -970,7 +1077,7 @@ fn disassemble() {
         }
         for name in ["compute", "_start"] {
             let (ok, stdout, stderr) =
-                hexcavator(&[file.as_os_str(), "-disassemble".as_ref(), name.as_ref()]);
+                hexcavator(&["disasm".as_ref(), file.as_os_str(), name.as_ref()]);
             assert!(ok, "{mode} {name}: {stderr}");
             let mut lines = 0;
             for line in stdout.lines().skip(1) {
@@ -1037,7 +1144,7 @@ fn disassemble() {
         }
         for name in ["compute", "_start"] {
             let (ok, stdout, stderr) =
-                hexcavator(&[file.as_os_str(), "-disassemble".as_ref(), name.as_ref()]);
+                hexcavator(&["disasm".as_ref(), file.as_os_str(), name.as_ref()]);
             assert!(ok, "{xlen} {name}: {stderr}");
             let mut lines = 0;
             // (PowerPC's zeros after a function's return, in its symbol:
@@ -1078,12 +1185,11 @@ fn disassemble() {
     }
     // A module without -d: its sections.
     let wasm = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/wasm/module.wasm");
-    let (ok, stdout, stderr) = hexcavator(&[wasm.as_os_str()]);
+    let (ok, stdout, stderr) = hexcavator(&["size".as_ref(), wasm.as_os_str()]);
     assert!(ok && stdout.contains("    Code\n"), "{stdout}{stderr}");
     // A module's function: offsets in the file (as llvm-objdump's), calls
     // named; one without a name is func[i], with its locals.
-    let (ok, stdout, stderr) =
-        hexcavator(&[wasm.as_os_str(), "-disassemble".as_ref(), "main".as_ref()]);
+    let (ok, stdout, stderr) = hexcavator(&["disasm".as_ref(), wasm.as_os_str(), "main".as_ref()]);
     assert!(ok, "{stderr}");
     assert_eq!(
         stdout,
@@ -1095,11 +1201,8 @@ fn disassemble() {
          \x20              8e  call 0 <log>\n\
          \x20              90  end\n"
     );
-    let (ok, stdout, stderr) = hexcavator(&[
-        wasm.as_os_str(),
-        "-disassemble".as_ref(),
-        "func[3]".as_ref(),
-    ]);
+    let (ok, stdout, stderr) =
+        hexcavator(&["disasm".as_ref(), wasm.as_os_str(), "func[3]".as_ref()]);
     assert!(ok, "{stderr}");
     assert!(
         stdout.starts_with("func[3]:\n               92  (local i32 i32)\n"),
@@ -1110,17 +1213,17 @@ fn disassemble() {
     let dll = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../testdata/sizebench/bin/CppTestCases_BasicDiffObjectsAfter.dll");
     let (ok, stdout, stderr) =
-        hexcavator(&[dll.as_os_str(), "-disassemble".as_ref(), "DllMain".as_ref()]);
+        hexcavator(&["disasm".as_ref(), dll.as_os_str(), "DllMain".as_ref()]);
     assert!(ok, "{stderr}");
     assert!(stdout.starts_with("DllMain("), "{stdout}");
     assert!(stdout.lines().count() > 3, "{stdout}");
     assert!(stdout.contains("ret"), "{stdout}");
-    let (ok, _, stderr) = hexcavator(&[dll.as_os_str(), "-disassemble".as_ref(), "nope".as_ref()]);
+    let (ok, _, stderr) = hexcavator(&["disasm".as_ref(), dll.as_os_str(), "nope".as_ref()]);
     assert!(
         !ok && stderr.contains("no function named 'nope'"),
         "{stderr}"
     );
-    let (ok, _, stderr) = hexcavator(&[wasm.as_os_str(), "-disassemble".as_ref(), "nope".as_ref()]);
+    let (ok, _, stderr) = hexcavator(&["disasm".as_ref(), wasm.as_os_str(), "nope".as_ref()]);
     assert!(
         !ok && stderr.contains("no function named 'nope'"),
         "{stderr}"
@@ -1135,10 +1238,10 @@ fn disassemble_blocks_and_json() {
     let name = "__scrt_common_main_seh()";
     let run = |extra: &str| {
         let (ok, stdout, stderr) = hexcavator(&[
+            "disasm".as_ref(),
             exe.as_os_str(),
-            "-disassemble".as_ref(),
-            name.as_ref(),
             extra.as_ref(),
+            name.as_ref(),
         ]);
         assert!(ok, "{stderr}");
         stdout
@@ -1230,10 +1333,10 @@ fn disassemble_blocks_and_json() {
 fn disassemble_variables() {
     let exe = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/types/types.exe");
     let (ok, stdout, stderr) = hexcavator(&[
+        "disasm".as_ref(),
         exe.as_os_str(),
-        "-disassemble".as_ref(),
-        "use(Padded*, Bits*, Derived*, WithEmpty*, Diamond*, Either*, Grows*)".as_ref(),
         "-json".as_ref(),
+        "use(Padded*, Bits*, Derived*, WithEmpty*, Diamond*, Either*, Grows*)".as_ref(),
     ]);
     assert!(ok, "{stderr}");
     let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
@@ -1271,10 +1374,10 @@ fn disassemble_variables() {
     // No variables for code without debug information about them.
     let wasm = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/wasm/module.wasm");
     let (ok, stdout, _) = hexcavator(&[
+        "disasm".as_ref(),
         wasm.as_os_str(),
-        "-disassemble".as_ref(),
-        "main".as_ref(),
         "-json".as_ref(),
+        "main".as_ref(),
     ]);
     assert!(ok);
     let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
@@ -1372,7 +1475,7 @@ fn cache_option_needs_a_path() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("--cache"));
 }
 
-/// -budget: limits on sizes and on growth from a base; exits 1, listing
+/// `budget`: limits on sizes and on growth from a base; exits 1, listing
 /// what exceeds them, when anything does.
 #[test]
 fn size_budgets() {
@@ -1384,7 +1487,7 @@ fn size_budgets() {
     let check = |rules: &str, extra: &[&std::ffi::OsStr]| {
         let path = dir.join("budget.json");
         std::fs::write(&path, rules).unwrap();
-        let mut args = vec![image.as_os_str(), "-budget".as_ref(), path.as_os_str()];
+        let mut args = vec!["budget".as_ref(), path.as_os_str(), image.as_os_str()];
         args.extend_from_slice(extra);
         hexcavator(&args)
     };
@@ -1402,10 +1505,7 @@ fn size_budgets() {
         ),
         &[],
     );
-    assert!(
-        !ok && stderr.contains("size budget exceeded (2 limits)"),
-        "{stderr}"
-    );
+    assert!(!ok && stderr.is_empty(), "{stderr}");
     assert!(stdout.contains("FAIL  image: file"), "{stdout}");
     assert!(stdout.contains(": .text: vm 178 > 100"), "{stdout}");
     assert!(
@@ -1462,7 +1562,8 @@ fn testdata(path: &str) -> PathBuf {
 #[test]
 fn sizebench_and_findings_on_every_format() {
     let elf = testdata("elf/dwarf5-x86_64-linux-gnu");
-    let (ok, stdout, stderr) = hexcavator(&[elf.as_os_str(), "-sizebench".as_ref()]);
+    let (ok, stdout, stderr) =
+        hexcavator(&["size".as_ref(), elf.as_os_str(), "-sizebench".as_ref()]);
     assert!(ok, "{stderr}");
     assert!(
         // (Its code and its data: 165 bytes of .text, 20 of .data and
@@ -1474,24 +1575,24 @@ fn sizebench_and_findings_on_every_format() {
     let macho = testdata("macho/program-arm64");
     let dwarf = testdata("macho/program-arm64.dwarf");
     let (ok, stdout, stderr) = hexcavator(&[
+        "findings".as_ref(),
         macho.as_os_str(),
-        "-findings".as_ref(),
-        "-debug-file".as_ref(),
+        "--debug".as_ref(),
         dwarf.as_os_str(),
     ]);
     assert!(ok, "{stderr}");
     assert!(stdout.starts_with("Duplicate data:"), "{stdout}");
     // Without them, ELF's default report is a PE image's: sections,
     // libraries, and compilands.
-    let (ok, stdout, _) = hexcavator(&[elf.as_os_str()]);
+    let (ok, stdout, _) = hexcavator(&["size".as_ref(), elf.as_os_str()]);
     assert!(ok && stdout.contains("Compilands: 2"), "{stdout}");
     assert!(stdout.contains("bytes in sections"), "{stdout}");
     // Objects have no debug information to read that way.
     let obj = coff("objects-big.obj");
-    let (ok, _, stderr) = hexcavator(&[obj.as_os_str(), "-sizebench".as_ref()]);
+    let (ok, _, stderr) = hexcavator(&["size".as_ref(), obj.as_os_str(), "-sizebench".as_ref()]);
     assert!(!ok);
     assert!(
-        stderr.contains("read linked images, not objects or libraries"),
+        stderr.contains("reads linked images, not objects or libraries"),
         "{stderr}"
     );
 }
@@ -1500,7 +1601,7 @@ fn sizebench_and_findings_on_every_format() {
 #[test]
 fn a_table_sums_to_every_rollup() {
     let image = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/xref/xref-x64.exe");
-    let (ok, out, err) = hexcavator(&[image.as_os_str(), "-table".as_ref()]);
+    let (ok, out, err) = hexcavator(&["size".as_ref(), image.as_os_str(), "-table".as_ref()]);
     assert!(ok, "{err}");
     let t: serde_json::Value = serde_json::from_str(&out).unwrap();
     let columns: Vec<&str> = t["columns"]
@@ -1517,6 +1618,7 @@ fn a_table_sums_to_every_rollup() {
         .collect();
     for source in ["sections", "groups", "compileunits", "libraries"] {
         let (ok, out, err) = hexcavator(&[
+            "size".as_ref(),
             image.as_os_str(),
             "-d".as_ref(),
             format!("{source},symbols").as_ref(),
@@ -1558,6 +1660,7 @@ fn source_files_and_definitions() {
     // sourcefiles` counts it.
     let image = testdata("xref/xref-x64.exe").into_os_string();
     let (ok, out, err) = hexcavator(&[
+        "size".as_ref(),
         "-d".as_ref(),
         "sourcefiles".as_ref(),
         "-n".as_ref(),
@@ -1592,6 +1695,7 @@ fn source_files_and_definitions() {
     assert!(main.contains(&format!(",{want},")), "{main} vs {want}");
     // As a table, with symbols: what the Symbols page groups by Source.
     let (ok, out, err) = hexcavator(&[
+        "size".as_ref(),
         "-table".as_ref(),
         "-d".as_ref(),
         "sourcefiles,symbols".as_ref(),
@@ -1610,16 +1714,22 @@ fn source_files_and_definitions() {
         ("macho/oso/oso-arm64", "_compute", "program.c:17"),
     ] {
         let (ok, out, err) = hexcavator(&[
+            "disasm".as_ref(),
+            testdata(image).as_os_str(),
             "-definition".as_ref(),
             name.as_ref(),
-            testdata(image).as_os_str(),
         ]);
         assert!(
             ok && out.trim_end().ends_with(want),
             "{image} {name}: {out}{err}"
         );
     }
-    let (ok, _, err) = hexcavator(&["-definition".as_ref(), "no_such_function".as_ref(), &image]);
+    let (ok, _, err) = hexcavator(&[
+        "disasm".as_ref(),
+        &image,
+        "-definition".as_ref(),
+        "no_such_function".as_ref(),
+    ]);
     assert!(!ok && err.contains("no function"), "{err}");
 }
 
@@ -1628,6 +1738,7 @@ fn diff_of_two_builds() {
     // testdata/diff (tools/diff): a function and a datum added, removed,
     // and changed between v1 and v2; the rest the same.
     let (ok, out, err) = hexcavator(&[
+        "size".as_ref(),
         "-d".as_ref(),
         "symbols".as_ref(),
         "-n".as_ref(),
@@ -1661,10 +1772,10 @@ fn diff_of_two_builds() {
     // added, one removed.
     let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
         .args([
-            "xref".as_ref(),
-            testdata("diff/diff-v2.exe").as_os_str(),
-            "--".as_ref(),
+            "diff".as_ref(),
+            "--functions".as_ref(),
             testdata("diff/diff-v1.exe").as_os_str(),
+            testdata("diff/diff-v2.exe").as_os_str(),
         ])
         .output()
         .unwrap();
@@ -1680,6 +1791,7 @@ fn a_diffs_table_sums_to_its_report() {
     // hexcavator size -table new -- old: each row's change and base sizes, every
     // set of labels either build has; summed by symbol, the diff report's.
     let (ok, out, err) = hexcavator(&[
+        "size".as_ref(),
         "-table".as_ref(),
         testdata("diff/diff-v2.exe").as_os_str(),
         "--".as_ref(),
@@ -1711,6 +1823,7 @@ fn a_diffs_table_sums_to_its_report() {
         e.1 += r[n - 2].as_i64().unwrap();
     }
     let (ok, out, err) = hexcavator(&[
+        "size".as_ref(),
         "-d".as_ref(),
         "symbols".as_ref(),
         "-n".as_ref(),
@@ -1740,7 +1853,7 @@ fn findings_of_elf_and_mach_o() {
     // (Their headers once read as COFF objects', which findings refused.)
     for image in ["types/types-x86_64-linux-gnu", "macho/oso/oso-arm64"] {
         let (ok, out, err) = hexcavator(&[
-            "-findings".as_ref(),
+            "findings".as_ref(),
             "-json".as_ref(),
             testdata(image).as_os_str(),
         ]);
@@ -1773,7 +1886,7 @@ fn rows_of(args: &[&std::ffi::OsStr]) -> std::collections::BTreeMap<String, (i64
 #[test]
 fn stripped() {
     let s = |p: &PathBuf, d: &str, stripped: bool| {
-        let mut args = vec![p.as_os_str(), "-d".as_ref(), d.as_ref()];
+        let mut args = vec!["size".as_ref(), p.as_os_str(), "-d".as_ref(), d.as_ref()];
         if stripped {
             args.push("-stripped".as_ref());
         }
@@ -1869,6 +1982,7 @@ fn stripped() {
 
     // A diff of two stripped builds, and the -table.
     let (ok, stdout, stderr) = hexcavator(&[
+        "size".as_ref(),
         image.as_os_str(),
         "-stripped".as_ref(),
         "--".as_ref(),
@@ -1876,6 +1990,7 @@ fn stripped() {
     ]);
     assert!(ok && stdout.contains("TOTAL"), "{stderr}");
     let (ok, stdout, stderr) = hexcavator(&[
+        "size".as_ref(),
         elf("program-x86_64-linux-gnu").as_os_str(),
         "-stripped".as_ref(),
         "-table".as_ref(),
@@ -1930,10 +2045,10 @@ fn disassembly_with_debug_information_of_every_format() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/linkopts");
     for image in ["funcs-plain", "macho-plain"] {
         let (ok, stdout, stderr) = hexcavator(&[
+            "disasm".as_ref(),
             dir.join(image).as_os_str(),
-            "-disassemble".as_ref(),
-            "add_a".as_ref(),
             "-json".as_ref(),
+            "add_a".as_ref(),
         ]);
         assert!(ok, "{image}: {stderr}");
         let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
@@ -1967,6 +2082,7 @@ fn wasm_compile_units_from_dwarf() {
         ("inlines", "startup.c:13"),
     ] {
         let (ok, stdout, stderr) = hexcavator(&[
+            "size".as_ref(),
             module.as_os_str(),
             "-d".as_ref(),
             source.as_ref(),
@@ -1991,7 +2107,7 @@ fn wasm_data_module() -> PathBuf {
 #[test]
 fn wasm_data() {
     let image = wasm_data_module();
-    let (ok, out, err) = hexcavator(&[image.as_os_str()]);
+    let (ok, out, err) = hexcavator(&["size".as_ref(), image.as_os_str()]);
     assert!(ok, "{err}");
     for section in ["Code", ".rodata", ".data"] {
         assert!(
@@ -2003,11 +2119,17 @@ fn wasm_data() {
         out.contains("Attributed to compilands: 294 of 296 bytes"),
         "{out}"
     );
-    let (ok, out, err) = hexcavator(&[image.as_os_str(), "-d".as_ref(), "compileunits".as_ref()]);
+    let (ok, out, err) = hexcavator(&[
+        "size".as_ref(),
+        image.as_os_str(),
+        "-d".as_ref(),
+        "compileunits".as_ref(),
+    ]);
     assert!(ok, "{err}");
     assert!(!out.contains("[section Data]"), "{out}");
     let map = image.with_extension("wasm.map");
     let (ok, out, err) = hexcavator(&[
+        "size".as_ref(),
         image.as_os_str(),
         "-map".as_ref(),
         map.as_os_str(),
@@ -2030,7 +2152,7 @@ fn arm64e_named_so() {
     let macho = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/macho");
     for (name, arch) in [("program-arm64e", "(arm64e)"), ("program-arm64", "(arm64)")] {
         let p = macho.join(name);
-        let (ok, out, err) = hexcavator(&[p.as_os_str()]);
+        let (ok, out, err) = hexcavator(&["size".as_ref(), p.as_os_str()]);
         assert!(ok, "{err}");
         assert!(out.lines().next().unwrap().ends_with(arch), "{out}");
     }
@@ -2044,12 +2166,12 @@ fn two_functions_compared() {
     let a = "std::vector<wchar_t,std::allocator<wchar_t> >::_Reallocate(unsigned int64)";
     let b = "std::vector<int,std::allocator<int> >::_Reallocate(unsigned int64)";
     let (ok, out, err) = hexcavator(&[
-        "-disassemble".as_ref(),
-        a.as_ref(),
+        "disasm".as_ref(),
         "-compare".as_ref(),
         b.as_ref(),
         "-json".as_ref(),
         image.as_os_str(),
+        a.as_ref(),
     ]);
     assert!(ok, "{err}");
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
@@ -2068,16 +2190,16 @@ fn two_functions_compared() {
     );
     // A function and itself: the same.
     let (ok, out, _) = hexcavator(&[
-        "-disassemble".as_ref(),
-        a.as_ref(),
+        "disasm".as_ref(),
         "-compare".as_ref(),
         a.as_ref(),
         image.as_os_str(),
+        a.as_ref(),
     ]);
     assert!(ok);
     assert!(out.contains("100% of their lines alike"), "{out}");
     // The findings name each template family's functions, to compare.
-    let (ok, out, err) = hexcavator(&["-findings".as_ref(), "-json".as_ref(), image.as_os_str()]);
+    let (ok, out, err) = hexcavator(&["findings".as_ref(), "-json".as_ref(), image.as_os_str()]);
     assert!(ok, "{err}");
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     let family = v["template_families"]["items"]
@@ -2105,6 +2227,7 @@ fn ltcg_objects_and_libraries() {
     let csv = |file: &str, sources: &str| {
         let path = dir.join(file);
         let (ok, stdout, stderr) = hexcavator(&[
+            "size".as_ref(),
             path.as_os_str(),
             "-d".as_ref(),
             sources.as_ref(),
@@ -2168,17 +2291,18 @@ fn ltcg_objects_and_libraries() {
 fn managed_images() {
     let image = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/clr/Sample.dll");
     let run = |args: &[&str]| {
+        // (The command, the image, and what is asked of it.)
         let mut all: Vec<&std::ffi::OsStr> = args.iter().map(std::convert::AsRef::as_ref).collect();
-        all.push(image.as_os_str());
+        all.insert(1, image.as_os_str());
         let (ok, out, err) = hexcavator(&all);
         assert!(ok, "{args:?}: {err}");
         out
     };
-    let units = run(&["-d", "compileunits", "-n", "0", "-csv"]);
+    let units = run(&["size", "-d", "compileunits", "-n", "0", "-csv"]);
     assert!(units.contains("Sample.Circle,"), "{units}");
     assert!(units.contains("[CLR heap: #Strings],"), "{units}");
     assert_eq!(csv_file_total(&units), 18432);
-    let namespaces = run(&["-d", "crates", "-n", "0", "-csv"]);
+    let namespaces = run(&["size", "-d", "crates", "-n", "0", "-csv"]);
     assert!(
         namespaces.lines().any(|l| l.starts_with("Sample,")),
         "{namespaces}"
@@ -2187,15 +2311,15 @@ fn managed_images() {
         namespaces.contains("[global namespace],") || namespaces.contains("<Module>"),
         "{namespaces}"
     );
-    let symbols = run(&["-d", "symbols", "-n", "0", "-csv"]);
+    let symbols = run(&["size", "-d", "symbols", "-n", "0", "-csv"]);
     assert!(
         symbols.contains("\"Sample.Code::Switch(int32)\"")
             || symbols.contains("Sample.Code::Switch(int32),"),
         "{symbols}"
     );
     assert_eq!(csv_file_total(&symbols), 18432);
-    let json = run(&["-d", "symbols", "-json"]);
+    let json = run(&["size", "-d", "symbols", "-json"]);
     assert!(json.contains("Sample.Circle"), "{json}");
-    let il = run(&["-disassemble", "Sample.Code::Switch(int32)"]);
+    let il = run(&["disasm", "Sample.Code::Switch(int32)"]);
     assert!(il.contains(": switch (IL_"), "{il}");
 }

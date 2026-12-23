@@ -35,35 +35,35 @@ const SHOP: &str = "four-formats/shop.exe";
 fn text_says_how_many_more() {
     for (args, more) in [
         (
-            &["recommend", "-n", "2", "four-formats/shop.elf"][..],
-            "(6 more; -n 0 lists all)",
+            &["recommend", "--limit", "2", "four-formats/shop.elf"][..],
+            "(6 more; --limit 0 lists all)",
         ),
         (
-            &["linkerlog", "-top", "1", "linkerlog/verbose.txt"],
-            "... and 4 more (-top 0 lists all)",
+            &["linkerlog", "--limit", "1", "linkerlog/verbose.txt"],
+            "... and 4 more (--limit 0 lists all)",
         ),
         (
-            &["linkerlog", "-top", "1", "linkmap/elf.log"],
-            "... and 1 more (-top 0 lists all)",
+            &["linkerlog", "--limit", "1", "linkmap/elf.log"],
+            "... and 1 more (--limit 0 lists all)",
         ),
         (
-            &["types", "-n", "1", "types/types.exe", "--", SHOP],
-            "(5 more; -n 0 lists all)",
+            &["types", "--limit", "1", "types/types.exe", "--", SHOP],
+            "(5 more; --limit 0 lists all)",
         ),
         (
-            &["data", "-n", "2", SHOP, "shop::scratch"],
-            "… 4094 more (-n 0 shows all)",
+            &["data", "--limit", "2", SHOP, "shop::scratch"],
+            "… 4094 more (--limit 0 shows all)",
         ),
         (
             &[
                 "resources",
-                "-n",
+                "--limit",
                 "1",
-                "-show",
+                "--show",
                 "DATA/CUSTOM/1033",
                 "resources/resources.exe",
             ],
-            "bytes more; -n 0 shows all)",
+            "bytes more; --limit 0 shows all)",
         ),
         (
             &[
@@ -71,27 +71,33 @@ fn text_says_how_many_more() {
                 "sizebench/bin/CppTestCases_BasicDiffObjectsBefore.dll",
                 "xit",
             ],
-            "; and 2 more (hexcavator query finds them, by name)",
+            "; and 2 more (hexcavator symbols finds them, by name)",
         ),
     ] {
         let out = hexcavator(args);
         assert!(out.contains(more), "{args:?}: {out}");
         // Asked for all of it, nothing is left out.
-        let whole: Vec<&str> = match args.iter().position(|a| *a == "-n" || *a == "-top") {
+        let whole: Vec<&str> = match args.iter().position(|a| *a == "--limit") {
             Some(at) => [&args[..=at], &["0"], &args[at + 2..]].concat(),
             None => continue,
         };
         let out = hexcavator(&whole);
         assert!(!out.contains(" 0 lists all"), "{whole:?}: {out}");
-        assert!(!out.contains("-n 0 shows all"), "{whole:?}: {out}");
+        assert!(!out.contains("--limit 0 shows all"), "{whole:?}: {out}");
     }
 }
 
 #[test]
 fn json_is_whole_or_counts() {
     // Every example, unless fewer are asked for.
-    let whole = json(&["recommend", "-json", "four-formats/shop.elf"]);
-    let some = json(&["recommend", "-json", "-n", "2", "four-formats/shop.elf"]);
+    let whole = json(&["recommend", "--json", "four-formats/shop.elf"]);
+    let some = json(&[
+        "recommend",
+        "--json",
+        "--limit",
+        "2",
+        "four-formats/shop.elf",
+    ]);
     let example = |v: &Value| {
         let r = v["recommendations"]
             .as_array()
@@ -106,21 +112,21 @@ fn json_is_whole_or_counts() {
 
     // A datum's elements.
     let elements = |args: &[&str]| {
-        let v = json(&[&["data", "-json"], args, &[SHOP, "shop::scratch"]].concat());
+        let v = json(&[&["data", "--json"], args, &[SHOP, "shop::scratch"]].concat());
         let elided = v["value"]["elided"].as_u64().unwrap_or(0);
         (length(&v["value"]["children"]), elided)
     };
     assert_eq!(elements(&[]), (256, 3840));
-    assert_eq!(elements(&["-n", "0"]), (4096, 0));
+    assert_eq!(elements(&["--limit", "0"]), (4096, 0));
 
     // A resource's bytes.
     let custom = |n: &str| {
         json(&[
             "resources",
-            "-json",
-            "-n",
+            "--json",
+            "--limit",
             n,
-            "-show",
+            "--show",
             "DATA/CUSTOM/1033",
             "resources/resources.exe",
         ])
@@ -128,7 +134,7 @@ fn json_is_whole_or_counts() {
     assert_eq!(custom("1")["truncated"], true);
     assert_eq!(custom("0")["truncated"], false);
 
-    let v = json(&["batch", "-top", "1", SHOP]);
+    let v = json(&["batch", "--limit", "1", SHOP]);
     assert_eq!(
         (length(&v["libraries"]), &v["libraryCount"]),
         (1, &3.into())
@@ -138,7 +144,7 @@ fn json_is_whole_or_counts() {
         (1, &3.into())
     );
 
-    let v = json(&["relocations", "-json", "-n", "1", "xref/xref-x64.exe"]);
+    let v = json(&["relocations", "--json", "--limit", "1", "xref/xref-x64.exe"]);
     for (list, count) in [
         ("types", "typeCount"),
         ("sections", "sectionCount"),
@@ -153,20 +159,20 @@ fn json_is_whole_or_counts() {
 
     let v = json(&[
         "sourcefiles",
-        "-json",
-        "-n",
+        "--json",
+        "--limit",
         "1",
-        "-file",
+        "--file",
         "R:\\shop.cpp",
         SHOP,
     ]);
     assert_eq!((length(&v["lines"]), &v["lineCount"]), (1, &31.into()));
     let v = json(&[
         "inlines",
-        "-json",
-        "-n",
+        "--json",
+        "--limit",
         "1",
-        "-inlinee",
+        "--of",
         "__get_entropy",
         "types/types.exe",
     ]);

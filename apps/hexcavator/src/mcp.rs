@@ -30,9 +30,7 @@ use turbonop_size::rollup::{self, Domain, Report, Rollup, SortBy};
 use turbonop_size::sources::{Maps, Source};
 use turbonop_size::symbols::Symbol;
 
-pub const USAGE: &str = "\
-usage: hexcavator mcp
-
+pub(crate) const ABOUT: &str = "\
 Serves the Model Context Protocol on stdin and stdout (JSON-RPC 2.0, one
 message per line), with tools that report what the bytes of an executable,
 library, or object (PE, ELF, Mach-O, WebAssembly) are, and why: size_report,
@@ -362,7 +360,7 @@ impl Server {
                 object([
                     ("name", Value::from(s.name.as_str())),
                     ("kind", Value::from(s.kind.sizebench_name())),
-                    // (Relative to the image's start, as hexcavator query's rva.)
+                    // (Relative to the image's start, as hexcavator symbols's rva.)
                     ("rva", Value::from(format!("0x{:x}", s.addr))),
                     ("section", Value::from(section_of(s.addr))),
                     ("file_size", Value::from(s.size.file)),
@@ -401,8 +399,8 @@ impl Server {
         let loaded = self.loaded_from(args, slice)?;
         let program = loaded.program(slice).map_err(|e| format!("why: {e}"))?;
         let x = program.references().map_err(|e| format!("why: {e}"))?;
-        let n = crate::xref::lookup(x, &name)?;
-        Ok((crate::xref::why_text(x, n), crate::xref::why_json(x, n)))
+        let n = crate::refs::lookup(x, &name)?;
+        Ok((crate::refs::why_text(x, n), crate::refs::why_json(x, n)))
     }
 
     fn recommend(&self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
@@ -475,13 +473,13 @@ impl Server {
                     out.columns
                         .iter()
                         .zip(r)
-                        .map(|(c, v)| (c.clone(), crate::query::value_json(v)))
+                        .map(|(c, v)| (c.clone(), crate::symbols::value_json(v)))
                         .collect(),
                 )
             })
             .collect();
         Ok((
-            crate::query::table_text(&out),
+            crate::symbols::table_text(&out),
             object([
                 ("matched", Value::from(out.matched)),
                 ("rows", Value::Array(rows)),
@@ -1376,21 +1374,16 @@ pub fn serve(
     Ok(())
 }
 
-pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    if !args.is_empty() {
-        ereport!("{USAGE}");
-        return ExitCode::from(2);
-    }
+pub(crate) fn run(
+    args: &crate::options::Arguments,
+    slice: turbonop_macho::SliceChoice,
+) -> crate::options::Outcome {
+    args.none()?;
     turbonop_program::cache::keep_in_memory(true);
     let stdin = io::stdin().lock();
     let stdout = io::stdout().lock();
-    match serve(stdin, stdout, slice) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            ereport!("hexcavator mcp: {e}");
-            ExitCode::FAILURE
-        }
-    }
+    serve(stdin, stdout, slice).map_err(|e| e.to_string())?;
+    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(test)]

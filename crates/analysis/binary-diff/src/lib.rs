@@ -55,7 +55,7 @@ impl Options {
         for p in self.only.iter().flatten() {
             if !known.contains(&p.as_str()) {
                 return Err(format!(
-                    "-only: no part '{p}' (the parts are {})",
+                    "--only: no part '{p}' (the parts are {})",
                     known.join(", ")
                 ));
             }
@@ -172,7 +172,7 @@ impl Report {
             if p.differences > p.lines.len() {
                 let _ = writeln!(
                     s,
-                    "  ... and {} more (-n 0 lists all)",
+                    "  ... and {} more (--limit 0 lists all)",
                     p.differences - p.lines.len()
                 );
             }

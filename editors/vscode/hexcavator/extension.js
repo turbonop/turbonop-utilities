@@ -141,13 +141,13 @@ class HexcServer {
       return; // Cancelled.
     }
     this.pending.delete(v.id);
-    log(`#${v.id} ${v.code === 0 ? "done" : `failed (${v.error || v.code})`} in ${Date.now() - waiting.started} ms, ${(v.stdout || "").length} bytes`);
+    log(`#${v.id} ${v.code <= 1 ? "done" : `failed (${v.error || v.code})`} in ${Date.now() - waiting.started} ms, ${(v.stdout || "").length} bytes`);
     this.onChange();
     if (v.error !== undefined) {
       waiting.reject(new Error(v.error));
-    } else if (v.code !== 0) {
-      // (Its output too: some commands answer and say no, as `signature`
-      // does of a file that isn't signed.)
+    } else if (v.code !== 0 && !(v.code === 1 && (v.json !== undefined || v.stdout))) {
+      // (1 is an answer, no: two files that differ, a file that isn't
+      // signed, a library that's missing. More is a failure.)
       waiting.reject(Object.assign(new Error((v.stderr || "").trim() || `hexcavator exited with ${v.code}`), { code: v.code, stdout: v.stdout }));
     } else {
       // (A `-json` command's output, as a value: see run.)
@@ -614,7 +614,7 @@ async function findings(context, uri) {
       undefined,
       context.subscriptions
     );
-    const out = await paneRun(panel.webview, `Examining ${name}…`, ["size", "-findings", "-com", "-json", "-top", "0", file]);
+    const out = await paneRun(panel.webview, `Examining ${name}…`, ["findings", "-com", "-json", "-n", "0", file]);
     panel.webview.postMessage(Object.assign({ kind: "findings", file, findings: lib.parsed(out) }, await recs));
   } catch (e) {
     if (e.cancelled) {
@@ -682,7 +682,7 @@ async function compareInstances(file, names) {
 }
 
 /**
- * Disassembly documents (`hexcavator-disasm:` URIs): `hexcavator size -disassemble`'s
+ * Disassembly documents (`hexcavator-disasm:` URIs): `hexcavator disasm`'s
  * listing of one function, read-only, highlighted by the extension's
  * grammar. Opening one again shows it again (VS Code keeps the document).
  */
@@ -698,7 +698,7 @@ class DisassemblyProvider {
       return "(no function named)";
     }
     try {
-      const args = ["size", "-disassemble", target.name, target.file];
+      const args = ["disasm", target.file, target.name];
       if (target.style === "blocks") {
         args.push("-blocks");
       }
@@ -720,7 +720,7 @@ async function symbolKind(file, name, hint) {
     return hint === "data" ? "data" : "code";
   }
   try {
-    const out = await runHexc(["query", file, `${lib.nameIs(name)} select name, kind limit 5`, "-json"]);
+    const out = await runHexc(["symbols", file, `${lib.nameIs(name)} select name, kind limit 5`, "-json"]);
     const kinds = (lib.parsed(out).rows || []).map((r) => r.kind);
     if (kinds.some((k) => /function|thunk|block/.test(k))) {
       return "code";
@@ -1043,7 +1043,7 @@ async function openDisassembly(file, name) {
   let shown = false;
   const load = async () => {
     try {
-      const out = await paneRun(panel.webview, `Disassembling ${short}…`, ["size", "-disassemble", name, "-json", file]);
+      const out = await paneRun(panel.webview, `Disassembling ${short}…`, ["disasm", "-json", file, name]);
       const listing = lib.parsed(out);
       const sources = await readSources(listing.files);
       panel.webview.postMessage({ kind: "disasm", file, listing, sources, mode: mode() });
@@ -1262,7 +1262,7 @@ const buildPanels = new Map();
 /**
  * Opens (or shows) the Build Information page of the binary at `file`:
  * its security options, the build options its objects differ in, and each
- * object's command line (hexcavator checksec -audit -json).
+ * object's command line (hexcavator security --audit -json).
  */
 function openBuildInfo(context, file) {
   const existing = buildPanels.get(file);
@@ -1279,18 +1279,9 @@ function openBuildInfo(context, file) {
       // How it was built, and its signatures (verified by hexcavator), at once.
       const signature = runHexc(["signature", "-json", file]).then(
         (out) => lib.parsed(out),
-        (e) => {
-          // (Unsigned or not verified: hexcavator says so in its output, and
-          // exits 1.)
-          if (e.stdout) {
-            try {
-              return JSON.parse(e.stdout);
-            } catch {}
-          }
-          return { error: e.message };
-        }
+        (e) => ({ error: e.message })
       );
-      const out = await paneRun(panel.webview, `Reading how ${name} was built…`, ["checksec", "-audit", "-json", file]);
+      const out = await paneRun(panel.webview, `Reading how ${name} was built…`, ["security", "-audit", "-json", file]);
       panel.webview.postMessage({ kind: "build", file, report: lib.parsed(out), signature: await signature });
     } catch (e) {
       if (!e.cancelled) {
@@ -1344,17 +1335,7 @@ function openDeps(context, file) {
   const load = async (system) => {
     const args = ["deps", "-json", ...(system ? ["-system"] : []), file];
     try {
-      let out;
-      try {
-        out = await paneRun(panel.webview, `Finding what ${name} loads…`, args);
-      } catch (e) {
-        // (Something missing: hexcavator says so, and exits 1, with the graph.)
-        if (e.code === 1 && e.stdout) {
-          out = e.stdout;
-        } else {
-          throw e;
-        }
-      }
+      const out = await paneRun(panel.webview, `Finding what ${name} loads…`, args);
       panel.webview.postMessage({ kind: "deps", file, graph: lib.parsed(out) });
     } catch (e) {
       if (!e.cancelled) {
@@ -1555,7 +1536,7 @@ function openResources(context, file) {
           break;
         }
         try {
-          await runHexc(["resources", "-save", m.id, target.fsPath, file]);
+          await runHexc(["resources", "-show", m.id, "-save", target.fsPath, file]);
           vscode.window.setStatusBarMessage(`Saved ${m.id} to ${path.basename(target.fsPath)}`, 3000);
         } catch (e) {
           vscode.window.showErrorMessage(`hexcavator: ${e.message}`);
@@ -1647,11 +1628,11 @@ function activate(context) {
     vscode.commands.registerCommand("hexcavator.row.viewData", row((ctx) => openData(ctx.file, ctx.name))),
     // (Why it is there, and what refers to it and what it refers to: a
     // page each.)
-    vscode.commands.registerCommand("hexcavator.row.why", row((ctx) => openTable(`Why is ${ctx.name} here?`, ["xref", "-why", ctx.name, ctx.file], { file: ctx.file }))),
+    vscode.commands.registerCommand("hexcavator.row.why", row((ctx) => openTable(`Why is ${ctx.name} here?`, ["why", ctx.file, ctx.name], { file: ctx.file }))),
     // Everything known about one symbol (hexcavator about), or why it isn't
     // there. (The sidebar's symbols ask with their file and name too.)
     vscode.commands.registerCommand("hexcavator.row.about", row((ctx) => openTable(`About ${ctx.name}`, ["about", ctx.file, ctx.name], { file: ctx.file }))),
-    vscode.commands.registerCommand("hexcavator.row.refs", row((ctx) => openTable(`References: ${ctx.name}`, ["xref", "-refs", ctx.name, ctx.file], { file: ctx.file }))),
+    vscode.commands.registerCommand("hexcavator.row.refs", row((ctx) => openTable(`References: ${ctx.name}`, ["refs", ctx.file, ctx.name], { file: ctx.file }))),
     vscode.commands.registerCommand("hexcavator.type.layout", row((ctx) => typeLayout(ctx.file, ctx.name))),
     vscode.commands.registerCommand("hexcavator.type.refs", row((ctx) => typeReferences(ctx.file, ctx.name))),
     vscode.commands.registerCommand("hexcavator.type.definition", row((ctx) => typeDefinition(ctx.file, ctx.name))),

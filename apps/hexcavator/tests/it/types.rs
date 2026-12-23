@@ -146,10 +146,10 @@ fn errors() {
     let exe = fixture("types.exe");
     let exe = exe.to_str().unwrap();
     let (code, _, err) = hexcavator(&["-layout", "Nope", exe]);
-    assert_eq!(code, 1);
+    assert_eq!(code, 3);
     assert!(err.contains("no type named 'Nope'"), "{err}");
     let (code, _, err) = hexcavator(&["-layout", "^(Padded|Bits)$", exe]);
-    assert_eq!(code, 1);
+    assert_eq!(code, 3);
     assert!(
         err.contains("matches 2 types (Bits, Padded); give one exactly")
             || err.contains("matches 2 types"),
@@ -157,11 +157,11 @@ fn errors() {
     );
     let (code, _, err) = hexcavator(&["-bogus", exe]);
     assert_eq!(code, 2);
-    assert!(err.contains("unknown option 'bogus'"), "{err}");
+    assert!(err.contains("unknown option '-bogus'"), "{err}");
     // An image with no debug information to be found.
     let elf = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/elf/program-stripped");
     let (code, _, err) = hexcavator(&[elf.to_str().unwrap()]);
-    assert_eq!(code, 1);
+    assert_eq!(code, 3);
     assert!(err.contains("no matching debug information found"), "{err}");
 }
 

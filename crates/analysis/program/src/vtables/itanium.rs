@@ -15,8 +15,13 @@
 //! null (a pure virtual function nothing defines, in a static program)
 //! before the first function can't be told from an offset, and isn't
 //! listed.
+//!
+//! A table no symbol names (a stripped image's) is found by its class's
+//! type information, which holds the class's name: see [`unnamed`].
 
 use turbonop_core::Endian;
+use turbonop_demangle::itanium::Demangler;
+use turbonop_hash::{Map, Set};
 use turbonop_image::PointerSlot;
 use turbonop_size::symbols::Symbol;
 
@@ -109,8 +114,61 @@ impl Words<'_> {
             // (Linked at a fixed address: every pointer is in place.)
             return Some(Word::Code(a));
         }
-        let shift = 64 - 8 * u32::from(self.width.min(8));
-        Some(Word::Value((raw << shift).cast_signed() >> shift))
+        Some(Word::Value(self.signed(raw)))
+    }
+
+    /// A word's number, of its width.
+    fn signed(&self, raw: u64) -> i64 {
+        let shift = 64 - 8 * u32::from(self.width.clamp(1, 8));
+        (raw << shift).cast_signed() >> shift
+    }
+
+    /// The address of data the word at `at` holds: a WebAssembly module's,
+    /// of its linear memory.
+    fn data_address(&self, at: u64, sections: &[(String, Span)]) -> Option<u64> {
+        match self.word(at, sections)? {
+            Word::Address(a) if a != 0 => Some(a),
+            // (A module's function pointers and addresses look alike.)
+            Word::Code(_) | Word::Value(_) if self.wasm => {
+                let raw = self.number(at, u64::from(self.width))?;
+                turbonop_image::WASM_MEMORY
+                    .checked_add(raw)
+                    .filter(|_| raw != 0)
+            }
+            Word::Value(v) if self.slots.is_empty() => {
+                let a = self.number(at, u64::from(self.width))?;
+                section_of(sections, a).filter(|_| v != 0).map(|_| a)
+            }
+            _ => None,
+        }
+    }
+
+    /// The mangled name of the class whose type information is at `rtti`
+    /// (`N4shop5ShapeE`), if one is: the address of its own class's table,
+    /// then its name's.
+    fn class_name(&self, rtti: u64, sections: &[(String, Span)]) -> Option<String> {
+        let own = self.word(rtti, sections)?;
+        if !matches!(own, Word::Import(_)) && self.data_address(rtti, sections).is_none() {
+            return None;
+        }
+        // (Apple's sets the top bit of the address of one that isn't unique,
+        // to be compared by its text.)
+        let at = self.data_address(rtti.checked_add(u64::from(self.width))?, sections)?;
+        let at = if self.width == 8 { at & !(1 << 63) } else { at };
+        let mut name = String::new();
+        for i in 0..MAX_NAME {
+            let b = *(self.bytes)(at.checked_add(i)?, 1)?.first()?;
+            match b {
+                0 => break,
+                // (One to compare by its address, not its text.)
+                b'*' if i == 0 => {}
+                b if b.is_ascii_graphic() => name.push(char::from(b)),
+                _ => return None,
+            }
+        }
+        // (By its length; or nested, in a function, or in `std`.)
+        name.starts_with(|c: char| c.is_ascii_digit() || matches!(c, 'N' | 'S' | 'Z'))
+            .then_some(name)
     }
 }
 
@@ -185,13 +243,109 @@ pub(super) fn tables(
     out
 }
 
+/// The longest name of a class read.
+const MAX_NAME: u64 = 1 << 14;
+
+/// The class whose type information is at `rtti`, demangled, if one is.
+fn class_at(
+    rtti: u64,
+    sections: &[(String, Span)],
+    words: &Words<'_>,
+    demangler: &mut Demangler,
+) -> Option<String> {
+    let name = words.class_name(rtti, sections)?;
+    let mut out = String::new();
+    demangler
+        .demangle_into(&format!("_ZTS{name}"), &mut out)
+        .then_some(())?;
+    out.strip_prefix("typeinfo name for ").map(str::to_string)
+}
+
+/// The tables none of `named` is: each of `pointers` (its data's: where
+/// each is, and what it points to) to a class's type information, with the
+/// offset to the whole object before it and a function after it, is the
+/// start of one. (One of a class with no type information, `-fno-rtti`'s,
+/// nothing tells from any other data.)
+pub(super) fn unnamed(
+    pointers: &[(u64, u64)],
+    named: &[Vtable],
+    at: &At<'_>,
+    sections: &[(String, Span)],
+    words: &Words<'_>,
+) -> Vec<Vtable> {
+    /// The farthest a base is from the start of its object, about.
+    const FARTHEST: i64 = 1 << 24;
+    let width = u64::from(words.width);
+    let known: Set<u64> = named.iter().map(|t| t.rva).collect();
+    let mut demangler = Demangler::new();
+    let mut classes: Map<u64, Option<String>> = Map::default();
+    let function = |at: u64| match words.word(at, sections)? {
+        Word::Code(target) => Some((target, None)),
+        // (Of data's, a type information's own table is one.)
+        Word::Import(name) if !name.starts_with("vtable for ") => Some((0, Some(name))),
+        _ => None,
+    };
+    let mut out = Vec::new();
+    for &(slot, rtti) in pointers {
+        let (Some(start), Some(top)) = (slot.checked_add(width), slot.checked_sub(width)) else {
+            continue;
+        };
+        if known.contains(&start) || function(start).is_none() {
+            continue;
+        }
+        let offset = match words.word(top, sections) {
+            Some(Word::Value(v)) if v <= 0 && v > -FARTHEST && v % 4 == 0 => v.unsigned_abs(),
+            _ => continue,
+        };
+        let class = classes
+            .entry(rtti)
+            .or_insert_with(|| class_at(rtti, sections, words, &mut demangler));
+        let Some(class) = class.clone() else {
+            continue;
+        };
+        let mut slots = Vec::new();
+        let mut here = start;
+        while let Some((target, import)) = function(here) {
+            let (names, own) = match import {
+                Some(name) => (vec![name], 0),
+                None => at.names(target, &class),
+            };
+            slots.push(Slot {
+                offset: here - start,
+                target,
+                names,
+                own,
+            });
+            let Some(next) = here.checked_add(width) else {
+                break;
+            };
+            here = next;
+        }
+        out.push(Vtable {
+            name: format!("vtable for {class}"),
+            aliases: Vec::new(),
+            for_base: (offset > 0).then(|| {
+                base_at(rtti, offset, at, sections, words)
+                    .unwrap_or_else(|| format!("the base at +{offset:#x}"))
+            }),
+            class,
+            rva: start,
+            section: section_of(sections, start).map_or_else(String::new, |(n, _)| n.clone()),
+            sized: false,
+            by_rtti: true,
+            slots,
+        });
+    }
+    out
+}
+
 /// The most bases read of one class.
 const MAX_BASES: u64 = 4096;
 
 /// The base at `offset` in the class whose type information is at `rtti`:
 /// of its direct bases (`__vmi_class_type_info`'s), by its own type
-/// information's symbol. (A base's own base isn't found: a class's direct
-/// base is named only when it is exactly there.)
+/// information's symbol, or the name in it. (A base's own base isn't found:
+/// a class's direct base is named only when it is exactly there.)
 fn base_at(
     rtti: u64,
     offset: u64,
@@ -213,10 +367,9 @@ fn base_at(
         if flags & 1 != 0 || u64::try_from(flags >> 8) != Ok(offset) {
             return None;
         }
-        let Word::Address(base) = words.word(entry, sections)? else {
-            return None;
-        };
+        let base = words.data_address(entry, sections)?;
         at.symbols(base)
             .find_map(|s: &Symbol| s.name.strip_prefix("typeinfo for ").map(str::to_string))
+            .or_else(|| class_at(base, sections, words, &mut Demangler::new()))
     })
 }

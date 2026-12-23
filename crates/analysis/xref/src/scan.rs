@@ -177,6 +177,12 @@ fn movw(w: u32) -> u32 {
     w >> 4 & 0xF000 | w & 0xFFF
 }
 
+/// [`scan_with`], for 32-bit ARM's A32 code (that reads it as T32): `big`
+/// says whether its instructions, and its literals, are big-endian.
+pub fn scan_a32(code: &[u8], address: u64, bias: u64, big: (bool, bool), out: &mut Vec<CodeRef>) {
+    a32(code, address, bias, big, out);
+}
+
 /// 32-bit ARM's A32 code (see [`crate::Builder::a32`]): its branches, its
 /// literals, and the addresses it makes of them (`big`: whether its
 /// instructions are big-endian, and its literals). `bias` is taken from the absolute ones.

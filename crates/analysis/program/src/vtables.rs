@@ -170,6 +170,7 @@ impl<'a> At<'a> {
                     | SymbolKind::PrimaryBlock
                     | SymbolKind::Thunk
                     | SymbolKind::Public
+                    | SymbolKind::Inferred
             ) {
                 continue;
             }
@@ -474,8 +475,8 @@ impl Program<'_> {
     /// If the debug information is damaged.
     pub fn vtables(&self) -> Result<Vec<Vtable>, crate::Error> {
         let symbols = self.symbols()?;
-        let sections: Vec<(String, Span)> = self
-            .model()?
+        let model = self.model()?;
+        let sections: Vec<(String, Span)> = model
             .sections
             .iter()
             .map(|s| {
@@ -503,7 +504,34 @@ impl Program<'_> {
             thumb: arch == Arch::Arm,
             endian: self.image.endian(),
         };
-        Ok(find(symbols, &slots, &sections, &rtti, Some(&words)))
+        let mut out = find(symbols, &slots, &sections, &rtti, Some(&words));
+        // Those of the Itanium ABI that no symbol names. (Where its data's
+        // pointers are: as its relocations say, or, in one linked in place,
+        // as its words do.)
+        let words_at = |to: &dyn Fn(u64) -> Option<u64>| {
+            let sections = &model.sections;
+            turbonop_size::xref::data_words(&self.image, sections, u64::from(words.width), to)
+        };
+        let pointers = if words.wasm {
+            words_at(&|v| {
+                (v != 0)
+                    .then(|| turbonop_image::WASM_MEMORY.checked_add(v))
+                    .flatten()
+            })
+        } else if slots.is_empty() && self.image.elf().is_some() {
+            words_at(&Some)
+        } else {
+            slots
+                .iter()
+                .filter_map(|s| Some((s.address, s.target?)))
+                .collect()
+        };
+        let unnamed = itanium::unnamed(&pointers, &out, &At::new(symbols), &sections, &words);
+        if !unnamed.is_empty() {
+            out.extend(unnamed);
+            out.sort_by_key(|t| t.rva);
+        }
+        Ok(out)
     }
 }
 

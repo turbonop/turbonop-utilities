@@ -130,6 +130,9 @@ pub struct Xref {
     /// Why what is used can't be known from this file, if it can't: nothing
     /// in it is then known to be unused.
     pub unknown: Option<Unknown>,
+    /// Whether there was no debug information: its functions are those the
+    /// image shows, and why the linker kept one isn't known.
+    pub inferred: bool,
     /// Each node's input section, from the debug information's section
     /// contributions: the compiland (an index into `compilands`), and
     /// whether the section was a COMDAT (which `/OPT:REF` can drop alone).
@@ -333,7 +336,9 @@ pub fn pe(
     };
     let base = file.map_or(0, |f| f.optional_header().image_base().get());
     let words = if relocs.is_empty() {
-        data_words(image, model, pointer_size, |v| v.checked_sub(base))
+        data_words(image, &model.sections, pointer_size, |v| {
+            v.checked_sub(base)
+        })
     } else {
         Vec::new()
     };
@@ -1031,6 +1036,7 @@ fn finish(
         roots,
         reach,
         unknown: None,
+        inferred: debug.is_none(),
         contribution,
         compilands,
         libraries,
@@ -1103,7 +1109,7 @@ fn common(
     let slots = image.pointer_slots();
     let width = u64::from(arch.pointer_size().unwrap_or(8));
     let words = match in_place {
-        Some(target) if slots.is_empty() => data_words(image, model, width, target),
+        Some(target) if slots.is_empty() => data_words(image, &model.sections, width, target),
         _ => Vec::new(),
     };
     let filled = slots.iter().map(|s| s.address);
@@ -1276,14 +1282,16 @@ fn loader_roots(b: &Builder, image: &turbonop_image::AnyImage<'_>, roots: &mut V
 /// words that are addresses in its sections (as `target` gives a word's
 /// address in the image: less a PE image's preferred base, or in a module's
 /// linear memory). Each one's slot, and what it holds.
-fn data_words(
+pub fn data_words(
     image: &turbonop_image::AnyImage<'_>,
-    model: &Model,
+    sections: &[crate::Section],
     width: u64,
     target: impl Fn(u64) -> Option<u64>,
 ) -> Vec<(u64, u64)> {
-    let loaded: Vec<(u64, u64)> = model
-        .sections
+    if width == 0 {
+        return Vec::new();
+    }
+    let loaded: Vec<(u64, u64)> = sections
         .iter()
         .map(|s| {
             let size = s.size.vm.max(s.size.file);
@@ -1292,8 +1300,7 @@ fn data_words(
         .collect();
     let big = image.endian() == turbonop_core::Endian::Big;
     let mut out = Vec::new();
-    for s in model
-        .sections
+    for s in sections
         .iter()
         .filter(|s| !s.code() && s.size.file > 0)
         // (A GOT's entry is its code's reference: see [`got_entries`].)

@@ -33,6 +33,7 @@ mod serve;
 mod signature;
 mod size;
 mod snapshot;
+mod stripped;
 mod symbolize;
 mod targets;
 mod types;

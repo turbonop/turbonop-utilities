@@ -103,6 +103,7 @@ pub fn functions(
     match wanted {
         Wanted::All => {
             search.starts = recorded;
+            references.extend(pointers_in_place(image, sections));
             let mut ranges: Vec<(u64, u64)> = covered.to_vec();
             ranges.extend(search.starts.keys().map(|&s| (s, search.end_of(s))));
             references.extend(search.scan(&ranges));
@@ -119,6 +120,10 @@ pub fn functions(
         let found: Vec<u64> = references.iter().filter_map(|r| search.accept(r)).collect();
         let ranges: Vec<(u64, u64)> = found.iter().map(|&s| (s, search.end_of(s))).collect();
         references = search.scan(&ranges);
+        // (Then what nothing refers to: which may refer to more.)
+        if references.is_empty() && matches!(wanted, Wanted::All) {
+            references = search.unreferred();
+        }
     }
     let starts: Vec<u64> = search.starts.keys().copied().collect();
     let mut out: Vec<Function> = Vec::with_capacity(starts.len());
@@ -168,6 +173,34 @@ fn image_references(image: &AnyImage<'_>) -> Vec<Reference> {
         })
     }));
     out
+}
+
+/// The pointers in the data of an image linked at its address, which has no
+/// relocations to say where they are: the words that are addresses.
+fn pointers_in_place(image: &AnyImage<'_>, sections: &[Section]) -> Vec<Reference> {
+    let width = image.arch().pointer_size().map_or(0, u64::from);
+    // (A module's functions are all known.)
+    if image.wasm().is_some() || !image.pointer_slots().is_empty() {
+        return Vec::new();
+    }
+    let base = image
+        .pe()
+        .map_or(0, |p| p.optional_header().image_base().get());
+    let code = |at: u64| {
+        sections
+            .iter()
+            .any(|s| s.code() && at >= s.addr && at - s.addr < s.size.vm.max(s.size.file))
+    };
+    crate::xref::data_words(image, sections, width, |v| {
+        v.checked_sub(base).filter(|&at| code(at))
+    })
+    .into_iter()
+    .map(|(from, to)| Reference {
+        to,
+        how: How::Pointer,
+        from,
+    })
+    .collect()
 }
 
 /// The symbols of an image without debug information, as
@@ -290,6 +323,12 @@ struct Search<'a, 'd> {
     recorded: BTreeMap<u64, Start>,
     /// The code read, by start.
     scanned: BTreeMap<u64, u64>,
+    /// The jumps read: where each is, and where it goes.
+    jumps: Vec<(u64, u64)>,
+    /// Of 32-bit ARM's code, whether it is A32 (which its symbols said, but
+    /// for the entry point's), and whether its instructions and its
+    /// literals are big-endian.
+    a32: Option<(bool, bool)>,
 }
 
 /// The range of `ranges` (by address, apart) that `at` is in.
@@ -348,6 +387,8 @@ impl<'a, 'd> Search<'a, 'd> {
             starts: BTreeMap::new(),
             recorded: BTreeMap::new(),
             scanned: BTreeMap::new(),
+            jumps: Vec::new(),
+            a32: a32(image),
         }
     }
 
@@ -505,7 +546,10 @@ impl<'a, 'd> Search<'a, 'd> {
         }
         match self.arch {
             Arch::X64 | Arch::X86 => {
-                (at.is_multiple_of(16) || how == How::Pointer)
+                // (32-bit Windows' exception handling has tables of
+                // pointers into functions.)
+                let into = self.arch == Arch::X86 && self.image.pe().is_some();
+                (at.is_multiple_of(16) || how == How::Pointer && !into)
                     && at
                         .checked_sub(1)
                         .and_then(|b| self.image.bytes_at(b, 1))
@@ -513,6 +557,68 @@ impl<'a, 'd> Search<'a, 'd> {
             }
             _ => true,
         }
+    }
+
+    /// The functions nothing refers to, in the code taken to be the ends of
+    /// those found: each aligned place after padding and an instruction
+    /// that doesn't go on to it, that no jump before it goes past. (Only
+    /// x86's code is padded so that this tells.)
+    fn unreferred(&mut self) -> Vec<Reference> {
+        let mut out = Vec::new();
+        // (And where each section's code starts.)
+        for &(start, _) in &self.code {
+            if !self.starts.contains_key(&start)
+                && self
+                    .image
+                    .bytes_at(start, 4)
+                    .is_some_and(|b| b != [0; 4] && b != [0xCC; 4])
+            {
+                out.push(Reference {
+                    to: start,
+                    how: How::Pointer,
+                    from: u64::MAX,
+                });
+            }
+        }
+        if !matches!(self.arch, Arch::X64 | Arch::X86) {
+            return out;
+        }
+        self.jumps.sort_unstable();
+        for (&start, found) in &self.starts {
+            if found.end.is_some() {
+                continue;
+            }
+            let end = self.end_of(start);
+            let Some(code) = self.image.bytes_at(start, end.saturating_sub(start)) else {
+                continue;
+            };
+            let first = self.jumps.partition_point(|j| j.0 < start);
+            let mut jumps = self.jumps[first..].iter().take_while(|j| j.0 < end);
+            let mut next = jumps.next();
+            // The farthest a jump before here goes, within the function.
+            let mut farthest = start;
+            let aligned = start.saturating_add(1).next_multiple_of(16);
+            for at in (aligned..end).step_by(16) {
+                while let Some(&(_, to)) = next.filter(|j| j.0 < at) {
+                    if to < end {
+                        farthest = farthest.max(to);
+                    }
+                    next = jumps.next();
+                }
+                if farthest >= at {
+                    continue;
+                }
+                let (before, after) = code.split_at((at - start) as usize);
+                if ends_before_padding(before) && !matches!(after, [] | [0 | 0xCC, ..]) {
+                    out.push(Reference {
+                        to: at,
+                        how: How::Pointer,
+                        from: u64::MAX,
+                    });
+                }
+            }
+        }
+        out
     }
 
     /// The end of the function at `start`, `end`, less the padding before
@@ -531,26 +637,32 @@ impl<'a, 'd> Search<'a, 'd> {
         let mut len = code.len();
         match self.arch {
             Arch::X64 | Arch::X86 => {
-                // (Zeros are padding only by the paragraph: a few can be an
-                // instruction's.)
-                let zeros = code.iter().rev().take_while(|&&b| b == 0).count();
-                if zeros >= 16 {
-                    len = (len - zeros).next_multiple_of(16).min(len);
-                }
+                len = before_zeros(code);
                 while let Some(n) = x86_padding(&code[..len]).filter(|&n| n < len) {
                     len -= n;
                 }
             }
-            Arch::Arm64 => {
-                const NOP: [u8; 4] = 0xD503_201Fu32.to_le_bytes();
+            arch => {
+                // (The instruction that does nothing; or none at all.)
+                let nop: u32 = match arch {
+                    Arch::Arm64 => 0xD503_201F,
+                    Arch::LoongArch32 | Arch::LoongArch64 => 0x0340_0000,
+                    Arch::RiscV32 | Arch::RiscV64 => 0x0000_0013,
+                    Arch::PowerPc | Arch::PowerPc64 => 0x6000_0000,
+                    _ => 0,
+                };
+                let nop = if self.mode.big && arch != Arch::Arm64 {
+                    nop.to_be_bytes()
+                } else {
+                    nop.to_le_bytes()
+                };
                 while len > 4
                     && len % 4 == 0
-                    && (code[len - 4..len] == NOP || code[len - 4..len] == [0; 4])
+                    && (code[len - 4..len] == nop || code[len - 4..len] == [0; 4])
                 {
                     len -= 4;
                 }
             }
-            _ => {}
         }
         start + len as u64
     }
@@ -582,19 +694,24 @@ impl<'a, 'd> Search<'a, 'd> {
         }
         let this = &*self;
         let image_base = this.image.pe().map(|_| 0);
-        turbonop_par::map_balanced(&pieces, 16, |&(start, code)| {
+        let found = turbonop_par::map_balanced(&pieces, 16, |&(start, code)| {
             let mut refs: Vec<CodeRef> = Vec::new();
-            turbonop_xref::scan_with(
-                this.arch,
-                this.mode,
-                code,
-                start,
-                image_base,
-                this.bias,
-                &Memory::NONE,
-                &mut refs,
-            );
+            match this.a32 {
+                Some(big) => turbonop_xref::scan_a32(code, start, this.bias, big, &mut refs),
+                None => turbonop_xref::scan_with(
+                    this.arch,
+                    this.mode,
+                    code,
+                    start,
+                    image_base,
+                    this.bias,
+                    &Memory::NONE,
+                    &mut refs,
+                ),
+            }
             refs.iter()
+                // (A call of what follows it is how code finds where it is.)
+                .filter(|r| r.via != Via::Call || r.to <= r.from || r.to - r.from > 8)
                 .filter_map(|r| {
                     let how = match r.via {
                         Via::Call => How::Call,
@@ -610,11 +727,64 @@ impl<'a, 'd> Search<'a, 'd> {
                     })
                 })
                 .collect::<Vec<Reference>>()
-        })
-        .into_iter()
-        .flatten()
-        .collect()
+        });
+        let found: Vec<Reference> = found.into_iter().flatten().collect();
+        let jumps = found.iter().filter(|r| r.how == How::Jump);
+        self.jumps.extend(jumps.map(|r| (r.from, r.to)));
+        found
     }
+}
+
+/// How `image`'s code is read, if it is 32-bit ARM's A32: as its entry
+/// point is (see [`Search::a32`]).
+fn a32(image: &AnyImage<'_>) -> Option<(bool, bool)> {
+    const EF_ARM_BE8: u32 = 0x0080_0000;
+    let header = image.elf()?.header();
+    let a32 = image.arch() == Arch::Arm && header.entry != 0 && header.entry & 1 == 0;
+    let big = image.endian() == turbonop_core::Endian::Big;
+    a32.then_some((big && header.flags & EF_ARM_BE8 == 0, big))
+}
+
+/// How much of x86 code `code` is before the zeros it is padded with at the
+/// end. (A few can be an instruction's: the last of a call's or a jump's
+/// offset, or of what a return takes off the stack.)
+fn before_zeros(code: &[u8]) -> usize {
+    let zeros = code.iter().rev().take_while(|&&b| b == 0).count();
+    let len = code.len() - zeros;
+    if zeros < 4 {
+        return code.len();
+    }
+    let own = match &code[..len] {
+        [.., 0xE8 | 0xE9] => 4,
+        [.., 0xE8 | 0xE9, _] => 3,
+        [.., 0xE8 | 0xE9, _, _] => 2,
+        [.., 0xE8 | 0xE9, _, _, _] | [.., 0xC2, _] => 1,
+        _ => 0,
+    };
+    len + own
+}
+
+/// Whether x86 code `code` ends with padding after an instruction that
+/// doesn't go on to what follows: a return, a jump, or a trap (or
+/// anything, before an `int3`).
+fn ends_before_padding(mut code: &[u8]) -> bool {
+    let mut padded = false;
+    while let Some(n) = x86_padding(code) {
+        if code.last() == Some(&0xCC) {
+            return true;
+        }
+        padded = true;
+        code = &code[..code.len() - n];
+    }
+    padded
+        && matches!(
+            code,
+            [.., 0xC3]
+                | [.., 0xC2, _, _]
+                | [.., 0xEB, _]
+                | [.., 0xE9, _, _, _, _]
+                | [.., 0x0F, 0x0B]
+        )
 }
 
 /// How many bytes the padding instruction `code` ends with takes: `int3`,
@@ -663,6 +833,14 @@ fn tables(image: &AnyImage<'_>) -> Vec<(u64, Option<u64>)> {
             }
         } else {
             out.extend(starts.into_iter().map(|s| (s, None)));
+        }
+    }
+    if let Some(elf) = image.elf() {
+        let word = |at: u64| turbonop_core::u32_at(image.bytes_at(at, 4)?, 0, elf.endian());
+        for e in elf.sections().iter().filter_map(|s| elf.arm_exidx(s)) {
+            // (Entries alike and next to one another are one.)
+            let entries = (0..e.len()).filter_map(|i| e.entry(i, &word));
+            out.extend(entries.map(|e| (e.function & !1, None)));
         }
     }
     if let Some(m) = image.wasm() {

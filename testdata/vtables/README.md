@@ -5,7 +5,15 @@ x64 and ARM64, with RTTI (`/GR`): `vtables-<arch>.exe`, its full PDB
 (`vtables-<arch>.pdb`), and its stripped PDB (`vtables-<arch>-stripped.pdb`:
 public symbols only, as Microsoft's symbol server serves its own).
 
-What it holds, for `hexcavator vtables` (`apps/hexcavator/tests/it/vtables.rs`):
+`tools/vtables/build-itanium.cmd` builds `tools/vtables/itanium.cpp` with
+clang and lld for the C++ ABI every other platform has, with type
+information (`-frtti`), its symbols, and no debug information:
+`itanium.elf` (position-independent), `itanium-fixed.elf` (linked at its
+address, with no relocations), `itanium.macho`, and `itanium.wasm`.
+`apps/hexcavator/tests/it/stripped.rs` strips them, and finds the same
+tables.
+
+What the MSVC one holds, for `hexcavator vtables` (`apps/hexcavator/tests/it/vtables.rs`):
 
 - `Square` (one base) and `Badge` (two: a second table, `{for `Named'}`).
 - Three lambdas held by `std::function`, each in a

@@ -235,16 +235,19 @@ fn report(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, Str
     if rows > 0 {
         let _ = writeln!(
             out,
-            "Unreachable, largest first (and why the linker kept it):"
+            "Unreachable, largest first{}:",
+            if x.inferred {
+                " (by the references seen: a jump table's, say, may not be)"
+            } else {
+                " (and why the linker kept it)"
+            }
         );
         for &n in &unreached[..rows] {
-            let _ = writeln!(
-                out,
-                "  {:>10}  {}  [{}]",
-                x.size(n),
-                x.names[n as usize],
-                kept_short(&x, n)
-            );
+            let _ = write!(out, "  {:>10}  {}", x.size(n), x.names[n as usize]);
+            let _ = match x.inferred {
+                true => writeln!(out),
+                false => writeln!(out, "  [{}]", kept_short(&x, n)),
+            };
         }
         if rows < unreached.len() {
             let _ = writeln!(out, "  ({} more; -n 0 lists all)", unreached.len() - rows);
@@ -529,6 +532,9 @@ fn kept_long(x: &Xref, n: u32) -> String {
         Kept::Comdat => format!(
             "it is a COMDAT{obj}, which /OPT:REF drops when unreferenced: the link used /OPT:NOREF or /INCLUDE, or refers to it in a way not seen here"
         ),
+        Kept::Unknown if x.inferred => {
+            "without debug information, why the linker kept it isn't known".to_string()
+        }
         Kept::Unknown => "no section contribution covers it".to_string(),
     }
 }
@@ -568,6 +574,9 @@ fn summary_text(x: &Xref, unreached: &[u32]) -> String {
         "{} unreachable ({lost} of {total} bytes)",
         unreached.len(),
     );
+    if x.inferred {
+        return out;
+    }
     let k = kept_totals(x, unreached);
     let (code, data, comdat, unknown) = if x.linker == turbonop_size::xref::Linker::MachO {
         (

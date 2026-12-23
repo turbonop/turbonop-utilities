@@ -4,11 +4,11 @@ use serde::{Serialize, Serializer};
 use turbonop_image::{AnyImage, Arch, ImageView as _, SymbolKind as ImageSymbolKind};
 use turbonop_program::Program;
 use turbonop_program::data::AddressNames;
+use turbonop_references::fingerprint::{Fingerprints, Mode};
+use turbonop_references::xref::Xref;
 use turbonop_size::disasm::{self, Function, Labels};
-use turbonop_size::fingerprint::{Fingerprints, Mode};
 use turbonop_size::linediff::{self, Line};
 use turbonop_size::symbols::Symbol;
-use turbonop_size::xref::Xref;
 
 use crate::{Error, Session};
 

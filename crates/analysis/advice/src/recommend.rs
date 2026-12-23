@@ -5,12 +5,12 @@
 //!
 //! - Compile an object with `/Gy` (functions) or `/Gw` (data): what nothing
 //!   reaches in its sections that aren't COMDATs, and the COMDATs only they
-//!   refer to (see [`turbonop_size::xref::Kept`]). Objects from the toolset's own
+//!   refer to (see [`turbonop_references::xref::Kept`]). Objects from the toolset's own
 //!   libraries are left out: they can't be rebuilt.
 //! - Link with `/OPT:REF`: COMDATs nothing reaches, when the link didn't
 //!   drop them.
 //! - Link with `/OPT:ICF`: functions the linker could fold
-//!   ([`turbonop_size::fingerprint::Mode::Foldable`]), when the link didn't fold.
+//!   ([`turbonop_references::fingerprint::Mode::Foldable`]), when the link didn't fold.
 //! - Define a duplicated variable once: a file-scope variable (or a
 //!   `const` in a header) with the same bytes in several objects.
 //! - Keep one definition of read-only data defined twice, under two names
@@ -34,7 +34,7 @@
 //! recorded options are all at those levels.
 //!
 //! Where the debug information records how the objects were compiled
-//! ([`turbonop_size::compiled`]), an ELF object compiled without
+//! ([`turbonop_references::compiled`]), an ELF object compiled without
 //! `-ffunction-sections` (or `-fdata-sections`) has its code (or data) in
 //! one section the linker keeps whole: what nothing reaches in it is
 //! advice to compile it so, not to link differently, and its functions
@@ -46,8 +46,8 @@
 use crate::findings::DuplicateData;
 use turbonop_elf::SectionType;
 use turbonop_image::ImageView;
+use turbonop_references::xref::{Kept, Xref};
 use turbonop_size::toolchain::Toolchain;
-use turbonop_size::xref::{Kept, Xref};
 
 /// One recommendation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -144,7 +144,7 @@ impl Link {
     pub fn evidence(
         image: &turbonop_image::AnyImage<'_>,
         debug: &turbonop_debuginfo::DebugInfo<'_>,
-        compiled: &turbonop_size::compiled::Compiled,
+        compiled: &turbonop_references::compiled::Compiled,
     ) -> Link {
         let mut link = Link::judged();
         if let Ok(d) = debug.discarded_functions() {
@@ -381,7 +381,7 @@ pub(crate) fn system_library(library: &str) -> bool {
 pub const MIN_SAVING: u64 = 64;
 
 /// The recommendations for an image: from its graph `x`, the
-/// link's options (if known), the classes of [`turbonop_size::fingerprint::Mode::
+/// link's options (if known), the classes of [`turbonop_references::fingerprint::Mode::
 /// Foldable`] (if computed), its duplicated variables, and how its objects
 /// were compiled (where recorded). Largest saving first.
 pub fn recommend(
@@ -390,7 +390,7 @@ pub fn recommend(
     link: Option<Link>,
     foldable: Option<&[u64]>,
     duplicates: &[DuplicateData],
-    compiled: &turbonop_size::compiled::Compiled,
+    compiled: &turbonop_references::compiled::Compiled,
 ) -> Vec<Recommendation> {
     // Whether all of `nodes` are known to be of objects compiled with
     // their functions (or data) in sections of their own.
@@ -481,7 +481,7 @@ pub fn recommend(
         if !link.opt_icf
             && let Some(classes) = foldable
         {
-            let groups = turbonop_size::fingerprint::identical(x, classes);
+            let groups = turbonop_references::fingerprint::identical(x, classes);
             let saving: u64 = groups.iter().map(|g| g.1).sum();
             if saving > 0 {
                 let mut ex: Vec<(String, u64)> = groups
@@ -1124,13 +1124,13 @@ pub fn strings(
 }
 
 /// The recommendation exception handling makes
-/// ([`turbonop_size::exceptions::Exceptions::needless`]): functions with cleanups
+/// ([`turbonop_references::exceptions::Exceptions::needless`]): functions with cleanups
 /// (handlers' data, and the landing pads it describes) though nothing they
 /// call can throw, whose callees `noexcept` would let the compiler know.
 /// The saving counts the data, not the landing pads' code: at least it.
 pub fn noexcept(
     x: &Xref,
-    eh: &turbonop_size::exceptions::Exceptions,
+    eh: &turbonop_references::exceptions::Exceptions,
     toolchain: Toolchain,
     rust: bool,
 ) -> Option<Recommendation> {
@@ -1138,7 +1138,7 @@ pub fn noexcept(
     if rust {
         return None;
     }
-    let needless: Vec<&turbonop_size::exceptions::FunctionEh> =
+    let needless: Vec<&turbonop_references::exceptions::FunctionEh> =
         eh.needless.iter().map(|&i| &eh.functions[i]).collect();
     let saving: u64 = needless.iter().map(|f| f.handlers).sum();
     if saving < MIN_SAVING {
@@ -1197,7 +1197,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
 /// `symbols` are of one: some in `core`, `std`, or `alloc`):
 ///
 /// - `panic-abort`: `-C panic=abort`, which needs no unwinding: the
-///   functions' cleanups' tables ([`turbonop_size::exceptions`]), and the
+///   functions' cleanups' tables ([`turbonop_references::exceptions`]), and the
 ///   `panic_unwind` crate (at least: not the landing pads' code). Of a
 ///   program that aborts already (`panic_abort` is linked), `build-std`:
 ///   the cleanups left are the standard library's, which is compiled to
@@ -1211,7 +1211,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
 /// `m::impl$12::fmt`, which says nothing of the trait).
 pub fn rust(
     symbols: &[turbonop_size::symbols::Symbol],
-    eh: &turbonop_size::exceptions::Exceptions,
+    eh: &turbonop_references::exceptions::Exceptions,
     debug_impls: &turbonop_hash::Set<u64>,
 ) -> Vec<Recommendation> {
     use turbonop_size::sources::crate_of;
@@ -1232,7 +1232,7 @@ pub fn rust(
     }
     let mut out = Vec::new();
     // Unwinding: the cleanups' tables, and panic_unwind.
-    let cleanups: Vec<&turbonop_size::exceptions::FunctionEh> =
+    let cleanups: Vec<&turbonop_references::exceptions::FunctionEh> =
         eh.functions.iter().filter(|f| f.handlers > 0).collect();
     let unwinder: u64 = functions
         .iter()
@@ -1320,10 +1320,10 @@ fn is_debug_impl(demangler: &mut turbonop_demangle::Demangler, name: &[u8]) -> b
 }
 
 /// The recommendation near-identical functions make
-/// ([`turbonop_size::fingerprint::near_identical`]): sharing each family's code,
+/// ([`turbonop_references::fingerprint::near_identical`]): sharing each family's code,
 /// at most its saving (if at least [`MIN_SAVING`] in all).
 pub fn near_identical(
-    families: &[turbonop_size::fingerprint::NearFamily],
+    families: &[turbonop_references::fingerprint::NearFamily],
     rust: bool,
 ) -> Option<Recommendation> {
     let saving: u64 = families.iter().map(|f| f.saving).sum();
@@ -1521,7 +1521,7 @@ mod tests {
     /// panic_unwind), and -Zfmt-debug (its Debug implementations).
     #[test]
     fn rust_programs() {
-        use turbonop_size::exceptions::{Exceptions, FunctionEh};
+        use turbonop_references::exceptions::{Exceptions, FunctionEh};
         let syms = vec![
             symbol("core::panicking::panic", 40),
             symbol("std::rt::lang_start_internal", 300),
@@ -1612,7 +1612,7 @@ mod tests {
     /// noexcept (which Rust hasn't).
     #[test]
     fn rust_terms() {
-        use turbonop_size::fingerprint::NearFamily;
+        use turbonop_references::fingerprint::NearFamily;
         let fam = NearFamily {
             family: "Vec<>::grow".into(),
             members: vec![1, 2],

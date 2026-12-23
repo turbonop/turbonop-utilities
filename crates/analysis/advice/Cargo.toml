@@ -9,6 +9,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+turbonop-references.workspace = true
 turbonop-size.workspace = true
 turbonop-core.workspace = true
 turbonop-image.workspace = true

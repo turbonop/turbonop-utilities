@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use turbonop_program::{Opened, cache};
-use turbonop_size::fingerprint::Mode;
+use turbonop_references::fingerprint::Mode;
 
 fn bin(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

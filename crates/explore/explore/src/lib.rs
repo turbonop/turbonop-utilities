@@ -39,6 +39,7 @@ pub mod linkerlog;
 pub mod panics;
 pub mod recommend;
 pub mod relocations;
+pub mod resources;
 mod rust;
 pub mod security;
 mod session;

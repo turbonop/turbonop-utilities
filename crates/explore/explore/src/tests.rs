@@ -92,6 +92,11 @@ fn cancelled() {
         roots: &[],
     };
     assert!(signature::compute(&session, &request).is_err_and(cancelled));
+    let request = resources::Request {
+        image: &image,
+        question: resources::Question::List,
+    };
+    assert!(resources::compute(&session, &request).is_err_and(cancelled));
     let request = findings::Request::of(&image);
     assert!(findings::compute(&session, &request).is_err_and(cancelled));
     let request = budget::Request {

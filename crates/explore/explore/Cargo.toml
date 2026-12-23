@@ -24,6 +24,7 @@ turbonop-isa-code.workspace = true
 turbonop-linkerlog.workspace = true
 turbonop-macho.workspace = true
 turbonop-macho-image.workspace = true
+turbonop-metadata.workspace = true
 turbonop-mmap.workspace = true
 turbonop-par.workspace = true
 turbonop-pdb.workspace = true

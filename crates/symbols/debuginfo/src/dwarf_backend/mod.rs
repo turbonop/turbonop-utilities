@@ -1771,7 +1771,8 @@ impl<'data> DwarfInfo<'data> {
                         && let Some((addr, false)) = self.variable_address(w.unit, w.die)
                         && let Some(size) = self.type_size(self.declared_type(w.at))
                         && size > 0
-                        && let Some(name) = self.linkage_name(w.at)
+                        // (A string literal has none.)
+                        && let name = self.linkage_name(w.at).unwrap_or_default()
                         // (A class's vtable, described as one pointer in it.)
                         && !name.starts_with("_ZTV")
                     {

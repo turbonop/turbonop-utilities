@@ -37,8 +37,9 @@ const SKIP_DIRS: &[&str] = &[
 ];
 
 /// Others' files, as they published them (and what their tools say of
-/// them): SizeBench's test binaries hold its authors' build paths.
-const THIRD_PARTY: &[&str] = &["testdata/sizebench/"];
+/// them): SizeBench's test binaries hold its authors' build paths, and so do
+/// the fuzzer's findings that were mutated from them.
+const THIRD_PARTY: &[&str] = &["testdata/fuzz/", "testdata/sizebench/"];
 
 /// Every file of the repository, by its path relative to the root (with
 /// `/`).

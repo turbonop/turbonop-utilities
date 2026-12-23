@@ -1,17 +1,15 @@
 //! `hexcavator vtables`: an image's virtual function tables, each slot named
 //! by the function it points to (see `turbonop_program::vtables`).
 
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::process::ExitCode;
 use turbonop_image::ImageView;
 
 use serde_json::json;
 use turbonop_program::vtables::Vtable;
 
-pub const USAGE: &str = "\
-usage: hexcavator vtables [options] <image> [<text>]
-
+pub(crate) const ABOUT: &str = "\
 An image's virtual function tables (MSVC's `vftable's, and the `vtable
 for X' of the C++ ABI every other platform has), with each slot's offset,
 the address it holds, and the function there, by name: the interface a
@@ -19,23 +17,26 @@ class implements, in order. Given text, only the tables whose names hold
 it. A class with several bases has a table for each that has virtual
 functions of its own.
 
-With MSVC's, slots are read from the image's base relocations, so a table needs only
-its public symbol (a stripped PDB's): its length is then inferred, as
-the slots that follow it holding addresses in code, up to the next
-table. With RTTI (/GR), the slot before each table points to its
+With MSVC's, slots are read from the image's base relocations, so a table
+needs only its public symbol (a stripped PDB's): its length is then
+inferred, as the slots that follow it holding addresses in code, up to the
+next table. With RTTI (/GR), the slot before each table points to its
 class's locator, which names it: a table with no symbol (a lambda's
-std::function's, which a stripped PDB leaves out) is found and named by
-its RTTI (shown as such), and the table before it ends there. Without
-RTTI, an inferred length is at most the table's: a table with no symbol
-right after it reads as more of it. A slot whose function was folded
-with others (/OPT:ICF) names the table's class's names first; when more
-than one is left, it is one of them.
+std::function's, which a stripped PDB leaves out) is found and named by its
+RTTI (shown as such), and the table before it ends there. Without RTTI, an
+inferred length is at most the table's: a table with no symbol right after
+it reads as more of it. A slot whose function was folded with others
+(/OPT:ICF) names the table's class's names first; when more than one is
+left, it is one of them.";
 
-options:
-  -debug <path> its debug information: a PDB, or a file with its DWARF
-                (or -pdb; default: its own, or the one it names)
-  -all          every name at each slot's address, the other classes' too
-  -json         as JSON";
+pub(crate) const OPTIONS: &[OptionSpec] = &[
+    options::DEBUG,
+    options::flag(
+        &["all"],
+        "every name at each slot's address, the other classes' too",
+    ),
+    options::JSON,
+];
 
 struct Options {
     image: PathBuf,
@@ -45,52 +46,16 @@ struct Options {
     json: bool,
 }
 
-fn parse(args: &[String]) -> Result<Options, String> {
-    let mut pdb = None;
-    let mut all = false;
-    let mut json = false;
-    let mut positional = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.strip_prefix('-') {
-            Some("pdb" | "debug") => {
-                pdb = Some(PathBuf::from(it.next().ok_or("-debug needs a path")?));
-            }
-            Some("all") => all = true,
-            Some("json") => json = true,
-            Some(o) if !o.is_empty() => return Err(format!("unknown option -{o}")),
-            _ => positional.push(a.clone()),
-        }
-    }
-    let (image, filter) = match &positional[..] {
-        [image] => (image, None),
-        [image, text] => (image, Some(text.clone())),
-        _ => return Err("an image, and text to match, please".into()),
+pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    let (image, text) = args.image_and("text")?;
+    let o = Options {
+        image,
+        filter: text.map(str::to_string),
+        pdb: args.path("debug"),
+        all: args.has("all"),
+        json: args.has("json"),
     };
-    Ok(Options {
-        image: PathBuf::from(image),
-        filter,
-        pdb,
-        all,
-        json,
-    })
-}
-
-pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    let o = match parse(args) {
-        Ok(o) => o,
-        Err(e) => {
-            crate::commands::misused("vtables", &e);
-            return ExitCode::from(2);
-        }
-    };
-    match report(&o, slice) {
-        Ok(text) => crate::out::print(text.as_bytes()),
-        Err(e) => {
-            ereport!("hexcavator vtables: {e}");
-            ExitCode::FAILURE
-        }
-    }
+    Ok(crate::out::print(report(&o, slice)?.as_bytes()))
 }
 
 fn report(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {

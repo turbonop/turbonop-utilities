@@ -17,7 +17,7 @@ Binaries…** in the Command Palette and the pane's title bar, **Open in
 Hexcavator** in the Explorer's context menu, or any report opened
 elsewhere). The pane's **…** menu also has **Close All**, **Show hexcavator's
 Log**, and **Restart hexcavator**. Under each
-binary, as `hexcavator info -json` says it supports them (by its format and
+binary, as `hexcavator info --json` says it supports them (by its format and
 whether its debug information was found, not by its name: an ELF or
 Mach-O file with DWARF gets what a PE image with its PDB does):
 
@@ -54,7 +54,7 @@ Mach-O file with DWARF gets what a PE image with its PDB does):
   its name and in its hover card.
   Hover one for its `hexcavator` command line; right-click to copy it (quoted
   for the shell VS Code's terminal runs: PowerShell, cmd, or a POSIX one) or
-  run it in a terminal. Each opens as tables (from `-json`): its numbers as a
+  run it in a terminal. Each opens as tables (from `--json`): its numbers as a
   summary, each list sortable by any column, filterable, and copyable as
   CSV, with names that open their symbols (right-click for more) and
   source paths that open their files; **Open as Text** shows `hexcavator`'s own
@@ -103,7 +103,7 @@ same way.
 
 ## The Dependencies page
 
-What the binary loads (`hexcavator deps -json`): each library it names, where
+What the binary loads (`hexcavator deps --json`): each library it names, where
 its platform's loader would find it (a known DLL, the application's
 directory, `System32`, an API set's host, a side-by-side assembly in
 `WinSxS`; rpath, runpath, `ld.so.conf`; `@rpath`, `@loader_path`), what
@@ -115,13 +115,13 @@ one to see what's imported from it, the missing marked. **System
 libraries' own** reads what system libraries load too (by default they're
 leaves). **Explore it** adds a library to the sidebar, to look inside it.
 On Windows, the system searched is this machine's; for other platforms'
-binaries, give `hexcavator deps -sysroot` a copy of their system (or their
+binaries, give `hexcavator deps --sysroot` a copy of their system (or their
 system libraries are listed as not searched).
 
 ## The Initialization page
 
 What runs when the binary is loaded, before its `main` (or, a library,
-when it's loaded): `hexcavator init -json`. The phases in the order they run
+when it's loaded): `hexcavator init --json`. The phases in the order they run
 (TLS callbacks, the entry point, the CRT's lists of C initializers and
 global objects' constructors; `.preinit_array`, `DT_INIT`, `.ctors`,
 `.init_array`; `__mod_init_func`), each with its functions in order, and
@@ -138,7 +138,7 @@ resources -json`. On the left, each resource (a PE image's, by type, name,
 and language), or a Mach-O image's Info.plist, entitlements, and versions,
 or an ELF image's notes, or a WebAssembly module's custom sections, grouped,
 each with what it says in a line; a filter. On the right, the one selected,
-decoded (`-show`): version information as a table; a manifest, Info.plist,
+decoded (`--show`): version information as a table; a manifest, Info.plist,
 or HTML as text; string and message tables; a dialog drawn from its
 template, with its controls listed; a menu; accelerators; an icon or cursor
 group's images; a bitmap; anything else as bytes. **Save…** writes it out
@@ -148,7 +148,7 @@ as a `.bmp` file); **Copy** copies its text.
 ## The Build Information page
 
 How the binary was built, from its headers and debug information (`hexcavator
-checksec -audit -json`):
+security --audit --json`):
 
 - **Security Options**: each exploit mitigation (ASLR, DEP, CFG, CET,
   stack cookies, RELRO, PIE, pointer authentication, and so on), on, off,
@@ -201,9 +201,9 @@ sizes:
   stays in its section). Click one to group by it, or not; drag the ones on
   (or Alt+Left and Alt+Right) to order them, outermost first. With none,
   the symbols are a list. The grouping is remembered. (`hexcavator` sends every
-  symbol's labels once, `hexcavator size -table`; the page regroups them itself,
+  symbol's labels once, `hexcavator size --table`; the page regroups them itself,
   at once. The source files' are sent apart, when **Source** is on, being
-  costlier: `hexcavator size -table -d sourcefiles,...`.)
+  costlier: `hexcavator size --table -d sourcefiles,...`.)
 - **Filter** (`/`): as you type, the symbols whose name or mangled name has
   the text, and what they are in (opened), their sizes summed again; `.*`
   makes it a regular expression (one that doesn't compile is marked, and
@@ -217,7 +217,7 @@ sizes:
   -definition`), **Copy Name**. The button in the first column (or `D`) opens its code or
   its data.
 - **Stripped** (in the header, for ELF, Mach-O, and WebAssembly files): this
-  page's sizes as if the file were stripped (`hexcavator size -stripped`). The
+  page's sizes as if the file were stripped (`hexcavator size --stripped`). The
   file isn't changed, and its debug information and symbol tables still
   name everything, but their own bytes aren't counted. Each page has its
   own box, unchecked when it opens.
@@ -228,7 +228,7 @@ sizes:
   change (growth first; again, shrinkage first), or **Name**; the order is
   remembered. **Show** chips (**Added**, **Removed**, **Grew**, **Shrank**)
   keep only those symbols (with the filter), their groups summed again. The
-  grouping chips regroup a diff at once too (`hexcavator size -table new -- old`:
+  grouping chips regroup a diff at once too (`hexcavator size --table new -- old`:
   each set of labels either build has, with its change and its base's
   sizes). Right-click a function in both builds: **Compare Disassembly**
   opens its code in each side by side (VS Code's diff editor), without
@@ -255,7 +255,7 @@ right-click **View Layout**, for its layout; right-click **References** for
 the types it is a base or member of, and the variables and functions whose
 types name it; right-click **View Definition** for its source file, at the
 line that defines it (where the debug information records it: a PDB's
-`LF_UDT_SRC_LINE`, DWARF's declaration; `hexcavator types -definition`). A
+`LF_UDT_SRC_LINE`, DWARF's declaration; `hexcavator types --definition`). A
 layout lists, below its parts, the type's functions and data in the
 binary, and the methods it declares that have no code there (inlined
 wherever called, or never called and removed).

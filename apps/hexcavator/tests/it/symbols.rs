@@ -1,4 +1,4 @@
-//! `hexcavator query` end to end, over the cross-reference test program
+//! `hexcavator symbols` end to end, over the cross-reference test program
 //! (testdata/xref).
 
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ fn fixture() -> PathBuf {
 
 fn hexcavator(args: &[&str]) -> (i32, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
-        .arg("query")
+        .arg("symbols")
         .args(args)
         .output()
         .unwrap();
@@ -121,19 +121,20 @@ fn errors_and_help() {
     let (code, _, err) = hexcavator(&[image, "file>big"]);
     assert_eq!(code, 2);
     assert!(err.contains("\n  file>big\n       ^\n"), "{err}");
-    let (code, _, err) = hexcavator(&[image]);
-    assert_eq!(code, 2);
-    assert!(err.contains("no query given"), "{err}");
+    // Without a query: every symbol, the largest first.
+    let (code, out, _) = hexcavator(&[image]);
+    assert_eq!(code, 0);
+    assert_eq!(out, query("sort by file desc", &[]));
     let (code, _, err) = hexcavator(&[image, "kind=function", "extra"]);
     assert_eq!(code, 2);
-    assert!(err.contains("too many arguments"), "{err}");
+    assert!(err.contains("unexpected argument 'extra'"), "{err}");
     let (code, _, err) = hexcavator(&[image, "sort by nope"]);
     assert_eq!(code, 2);
     assert!(err.contains("can't sort by 'nope'"), "{err}");
     // A stripped image with no debug file to be found.
     let elf = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/elf/program-stripped");
     let (code, _, err) = hexcavator(&[elf.to_str().unwrap(), "kind=function"]);
-    assert_eq!(code, 1);
+    assert_eq!(code, 3);
     assert!(err.contains("no matching debug information found"), "{err}");
     let (code, out, _) = hexcavator(&["-columns"]);
     assert_eq!(code, 0);
@@ -191,7 +192,7 @@ fn elf_and_macho_with_dwarf() {
     // Not another image's.
     let other = data("macho/program-x86_64.dwarf");
     let (code, _, err) = hexcavator(&[&image, "kind=function", "-pdb", &other]);
-    assert_eq!(code, 1);
+    assert_eq!(code, 3);
     assert!(err.contains("does not match"), "{err}");
 }
 
@@ -247,7 +248,7 @@ fn wasm_data() {
         String::from_utf8(out.stdout).unwrap()
     };
     let rows: serde_json::Value =
-        serde_json::from_str(&run(&["query", "-json"], &["kind=data"])).unwrap();
+        serde_json::from_str(&run(&["symbols", "-json"], &["kind=data"])).unwrap();
     let row = |name: &str| {
         rows["rows"]
             .as_array()
@@ -370,7 +371,7 @@ fn object_symbols_laid_out() {
         String::from_utf8(out.stdout).unwrap()
     };
     let rows: serde_json::Value =
-        serde_json::from_str(&run(&["query", "-json", "kind=function or kind=data"])).unwrap();
+        serde_json::from_str(&run(&["symbols", "-json", "kind=function or kind=data"])).unwrap();
     let rows = rows["rows"].as_array().unwrap();
     let row = |name: &str| {
         rows.iter()
@@ -418,10 +419,10 @@ fn run_on(command: &str, path: &str, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-/// `hexcavator query -json <path> <q>`'s rows.
+/// `hexcavator symbols -json <path> <q>`'s rows.
 fn rows_of(path: &str, q: &str) -> Vec<serde_json::Value> {
     let rows: serde_json::Value =
-        serde_json::from_str(&run_on("query", path, &["-json", q])).unwrap();
+        serde_json::from_str(&run_on("symbols", path, &["-json", q])).unwrap();
     rows["rows"].as_array().unwrap().clone()
 }
 

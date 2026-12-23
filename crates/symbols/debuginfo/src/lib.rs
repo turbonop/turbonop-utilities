@@ -571,7 +571,8 @@ pub struct DataSymbol {
     pub addr: u64,
     /// Its type's size.
     pub size: u64,
-    /// Its symbol's name (mangled; a C variable's own).
+    /// Its symbol's name (mangled; a C variable's own); empty for what has
+    /// none, a string literal.
     pub name: String,
 }
 

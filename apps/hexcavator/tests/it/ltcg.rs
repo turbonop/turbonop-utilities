@@ -1,4 +1,4 @@
-//! `hexcavator ltcg` on LTCG (/GL) objects (testdata/coff: tools/coff/ltcg.cpp
+//! `hexcavator dump ltcg` on LTCG (/GL) objects (testdata/coff: tools/coff/ltcg.cpp
 //! and ltcg.c, see tools/coff/build.cmd), against what the tools show of
 //! them: dumpbin's header, lib.exe's symbol index, and the directives of
 //! the same source compiled without /GL.
@@ -25,9 +25,9 @@ fn hexcavator(args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-/// The symbols `hexcavator ltcg` lists: (kind, storage, size, name).
+/// The symbols `hexcavator dump ltcg` lists: (kind, storage, size, name).
 fn symbols(file: &str, option: &str) -> Vec<(String, String, String, String)> {
-    let text = hexcavator(&["ltcg", option, file]);
+    let text = hexcavator(&["dump", "ltcg", option, file]);
     let mut out = Vec::new();
     for line in text.lines() {
         let t: Vec<&str> = line.split_whitespace().collect();
@@ -164,7 +164,7 @@ fn kinds_storage_and_sizes() {
 /// itself, its libraries and exports, are the back end's).
 #[test]
 fn directives_are_the_sources() {
-    let text = hexcavator(&["ltcg", "-directives", "ltcg.obj"]);
+    let text = hexcavator(&["dump", "ltcg", "-directives", "ltcg.obj"]);
     let ours: Vec<String> = text
         .lines()
         .filter(|l| l.starts_with("    /"))
@@ -184,7 +184,7 @@ fn directives_are_the_sources() {
 
 #[test]
 fn sources_options_and_types() {
-    let text = hexcavator(&["ltcg", "-all", "ltcg.obj"]);
+    let text = hexcavator(&["dump", "ltcg", "-all", "ltcg.obj"]);
     assert!(
         text.contains("    R:\\tools\\coff\\ltcg.cpp\n      SHA-256 "),
         "{text}"
@@ -197,7 +197,7 @@ fn sources_options_and_types() {
     assert!(text.contains("LF_CLASS") || text.contains("LF_STRUCTURE Shape size 8\n"));
     assert!(text.contains("LF_BUILDINFO"));
     // A library of them: each member.
-    let lib = hexcavator(&["ltcg", "-headers", "ltcg.lib"]);
+    let lib = hexcavator(&["dump", "ltcg", "-headers", "ltcg.lib"]);
     assert!(lib.starts_with("LTCG object ltcg.lib(ltcg.obj)\n"), "{lib}");
     let info = hexcavator(&["info", "ltcg.obj"]);
     assert!(info.contains("Visual C++ LTCG object"), "{info}");
@@ -206,7 +206,7 @@ fn sources_options_and_types() {
 #[test]
 fn not_ltcg() {
     let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
-        .args(["ltcg", "objects.obj"])
+        .args(["dump", "ltcg", "objects.obj"])
         .current_dir(coff())
         .output()
         .unwrap();
@@ -219,7 +219,7 @@ fn not_ltcg() {
 /// its string literals' addresses; `helper` uses `hidden`.
 #[test]
 fn references() {
-    let text = hexcavator(&["ltcg", "-refs", "ltcg.obj"]);
+    let text = hexcavator(&["dump", "ltcg", "-refs", "ltcg.obj"]);
     let of = |function: &str| -> Vec<String> {
         let mut lines = text.lines().skip_while(|l| l.trim() != function).skip(1);
         let mut out = Vec::new();
@@ -259,7 +259,7 @@ fn references() {
 /// with what follows them.
 #[test]
 fn long_references() {
-    let text = hexcavator(&["ltcg", "-refs", "ltcg-refs.obj"]);
+    let text = hexcavator(&["dump", "ltcg", "-refs", "ltcg-refs.obj"]);
     let of = |function: &str| -> Vec<String> {
         text.lines()
             .skip_while(|l| l.trim() != function)
@@ -387,7 +387,7 @@ fn il_sections_walked_whole() {
 #[test]
 fn il_publics_are_libs_index() {
     for name in IL_OBJECTS {
-        let text = il_hexcavator(&["ltcg", "-publics", name]);
+        let text = il_hexcavator(&["dump", "ltcg", "-publics", name]);
         let ours: BTreeSet<String> = text
             .lines()
             .filter(|l| l.contains("  function  ") || l.contains("  data  "))
@@ -415,7 +415,7 @@ fn il_publics_are_libs_index() {
         assert!(theirs.len() > 5, "{name}");
         assert_eq!(ours, theirs, "{name}");
     }
-    let text = il_hexcavator(&["ltcg", "-symbols", "records.obj"]);
+    let text = il_hexcavator(&["dump", "ltcg", "-symbols", "records.obj"]);
     assert!(!text.contains("unused_"), "{text}");
 }
 
@@ -423,7 +423,7 @@ fn il_publics_are_libs_index() {
 /// attributes with what they apply to.
 #[test]
 fn il_records() {
-    let text = il_hexcavator(&["ltcg", "-records", "records.obj"]);
+    let text = il_hexcavator(&["dump", "ltcg", "-records", "records.obj"]);
     for want in [
         ".mine               flags 01  characteristics C0000040",
         ".CRT$XCU     DATA",
@@ -441,7 +441,7 @@ fn il_records() {
 /// A function's scopes and locals, and the variables' initializers.
 #[test]
 fn il_locals_and_initializers() {
-    let text = il_hexcavator(&["ltcg", "-locals", "records.obj"]);
+    let text = il_hexcavator(&["dump", "ltcg", "-locals", "records.obj"]);
     let at = text.find("?locals@@YAHHH@Z, IL at").unwrap();
     let f: Vec<&str> = text[at..]
         .lines()
@@ -459,7 +459,7 @@ fn il_locals_and_initializers() {
         assert!(f.contains(&want), "{want}: {f:#?}");
     }
     assert!(f.iter().any(|l| l.starts_with("local inner ")), "{f:#?}");
-    let text = il_hexcavator(&["ltcg", "-init", "records.obj"]);
+    let text = il_hexcavator(&["dump", "ltcg", "-init", "records.obj"]);
     for want in [
         "    ?counter@@3HA (4 bytes)\n      integer 4: 0x5\n",
         "    ?hidden@@3PAHA (160 bytes)\n      integer 4: 0x1\n      integer 4: 0x2\n      integer 4: 0x3\n      zeros 148\n",

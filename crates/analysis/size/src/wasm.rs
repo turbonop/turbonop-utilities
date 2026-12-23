@@ -161,6 +161,9 @@ fn data_symbols(m: &Module<'_>) -> Vec<(u64, u64, String)> {
         let mut segments = data_segments(m.data());
         segments.sort_unstable();
         for s in variables(m.data()) {
+            if s.name.is_empty() {
+                continue;
+            }
             let after = segments.partition_point(|&(address, _, _)| address <= s.addr);
             if let Some(&(address, size, offset)) =
                 after.checked_sub(1).and_then(|i| segments.get(i))

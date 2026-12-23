@@ -16,7 +16,7 @@ and where its bytes go.
   object's own CodeView, read as the PDB a linker would write of it.
 - **Every format alike:** each command and analysis reads PE, ELF,
   Mach-O, and WebAssembly images the same way, with whatever debug
-  information they have (`-debug <path>` gives it; `-pdb` is another name
+  information they have (`--debug <path>` gives it; `--pdb` is another name
   for it).
 - **Exploring:** headers and file-format dumps (as `dumpbin`,
   `llvm-readobj`, and `llvm-dwarfdump` show them), symbols, type layouts,
@@ -75,9 +75,9 @@ and its debug information on the page; nothing leaves your computer (see
 ## Using it
 
 `hexcavator help` lists the commands. `hexcavator info` identifies files, `hexcavator dump`,
-`hexcavator pdb`, and `hexcavator dwarf` show their contents, and the commands below
-analyze them. Most analyses take `-json` for scripts and CI, and the
-tabular ones `-csv` or `-tsv` too. `hexcavator ltcg` dumps Visual C++ LTCG
+`hexcavator dump pdb`, and `hexcavator dump dwarf` show their contents, and the commands below
+analyze them. Most analyses take `--json` for scripts and CI, and the
+tabular ones `--csv` or `--tsv` too. `hexcavator dump ltcg` dumps Visual C++ LTCG
 objects (`/GL`), and libraries of them: the compiler's intermediate
 language, undocumented, read as far as it is known (the back end and its
 command line, the source files and their checksums, the linker
@@ -86,37 +86,37 @@ directives, the functions and variables, and the CodeView types).
 ### Size analysis
 
 ```
-hexcavator size app.exe                          # sections (and COFF groups), libraries, compilands, by its debug information
-hexcavator size -d sections,symbols app.exe      # bloaty-style: every byte, by data sources, a level each
-hexcavator size -d compileunits -n 10 app.exe -- old\app.exe   # a diff against another build
-hexcavator size -d armembers,symbols foo.lib     # objects, import objects, and libraries need no PDB
-hexcavator size -d segments,symbols app.elf      # ELF executables, shared objects, objects, and .a archives too
-hexcavator size -d archs,segments App.app/App    # Mach-O and universal files too
-hexcavator size -d symbols app.wasm              # and WebAssembly modules
-hexcavator size -disassemble main app.wasm      # one function's code (PE, ELF, Mach-O, WebAssembly), calls named
-hexcavator size -disassemble "v<int>::push" -compare "v<char>::push" app.exe  # two functions' code, line by line: what tells them apart
-hexcavator size -d compileunits -debug-file app.debug app  # DWARF in a separate file (a dSYM next to a Mach-O image is found)
-hexcavator size -d compileunits,symbols app.elf  # ELF compile units from DWARF; symbols demangled (fullsymbols, rawsymbols)
-hexcavator size -d symbols -source-filter '^std::' app  # only labels a regular expression matches
-hexcavator size -stripped -d symbols app.elf     # as if stripped: DWARF and .symtab name things but aren't counted
-hexcavator size -c project.bloaty app             # bloaty config files: custom sources rewriting labels
-hexcavator size -list-sources                    # sections, segments, groups, symbols, compileunits, ...
-hexcavator size -findings app.exe                # what wastes space (duplicate data, template bloat, wasteful virtuals), with advice
-hexcavator about app.exe "Widget::paint"         # everything about one function or datum, or why it isn't there
-hexcavator size -map app.map app.exe             # no PDB? the linker's map attributes symbols to objects and libraries
-hexcavator linkerlog link.log -image app.exe     # the largest library members, and why each was linked
-hexcavator linkerlog link.log -why gshandler.obj # why one was (from `link ... /VERBOSE > link.log`, or lld's --why-extract)
-hexcavator linkerlog new.log -- old.log          # members linked now and not before, and why
+hexcavator size app.exe                                         # sections (and COFF groups), libraries, compilands, by its debug information
+hexcavator size -d sections,symbols app.exe                     # bloaty-style: every byte, by data sources, a level each
+hexcavator size -d compileunits -n 10 app.exe -- old\app.exe    # a diff against another build
+hexcavator size -d armembers,symbols foo.lib                    # objects, import objects, and libraries need no PDB
+hexcavator size -d segments,symbols app.elf                     # ELF executables, shared objects, objects, and .a archives too
+hexcavator size -d archs,segments App.app/App                   # Mach-O and universal files too
+hexcavator size -d symbols app.wasm                             # and WebAssembly modules
+hexcavator disasm app.wasm main                                 # one function's code (PE, ELF, Mach-O, WebAssembly), calls named
+hexcavator disasm app.exe "v<int>::push" --compare "v<char>::push" # two functions' code, line by line: what tells them apart
+hexcavator size -d compileunits --debug-file app.debug app      # DWARF in a separate file (a dSYM next to a Mach-O image is found)
+hexcavator size -d compileunits,symbols app.elf                 # ELF compile units from DWARF; symbols demangled (fullsymbols, rawsymbols)
+hexcavator size -d symbols --source-filter '^std::' app         # only labels a regular expression matches
+hexcavator size --stripped -d symbols app.elf                   # as if stripped: DWARF and .symtab name things but aren't counted
+hexcavator size -c project.bloaty app                           # bloaty config files: custom sources rewriting labels
+hexcavator size --list-sources                                  # sections, segments, groups, symbols, compileunits, ...
+hexcavator findings app.exe                                     # what wastes space (duplicate data, template bloat, wasteful virtuals), with advice
+hexcavator about app.exe "Widget::paint"                        # everything about one function or datum, or why it isn't there
+hexcavator size --map app.map app.exe                           # no PDB? the linker's map attributes symbols to objects and libraries
+hexcavator linkerlog link.log --image app.exe                   # the largest library members, and why each was linked
+hexcavator linkerlog link.log --why gshandler.obj               # why one was (from `link ... /VERBOSE > link.log`, or lld's --why-extract)
+hexcavator linkerlog new.log -- old.log                         # members linked now and not before, and why
 ```
 
-Reports print as bloaty prints them, or with `-csv`, `-tsv`, or `-json`.
+Reports print as bloaty prints them, or with `--csv`, `--tsv`, or `--json`.
 The default report says what each section and COFF group holds
 (`.text$mn` is ordinary code; `.CRT$XCU` the C++ dynamic initializers'
 pointers; `.text$zz` whole functions PGO's training never ran), as the
 JSON's rows do. A diff pairs objects and libraries a build has under
 another directory (another checkout or build machine) by file name.
-`-findings` leaves out COM classes' wasteful virtuals (interfaces other
-code calls through), unless `-com`.
+`hexcavator findings` leaves out COM classes' wasteful virtuals (interfaces other
+code calls through), unless `--com`.
 
 `hexcavator about` tells everything known about one function or datum:
 its section, COFF group, compiland, library, and source line; the names
@@ -129,26 +129,26 @@ called (its copies, and where), or declared but never kept.
 ### Queries
 
 ```
-hexcavator query app.exe "kind=function file>4k sort by file desc limit 20"
-hexcavator query app.exe "group by library"                       # count, file and memory bytes per library
-hexcavator query app.exe "name~'^std::' group by compiland limit 10"
-hexcavator query app.exe "static group by name sort by count desc" # file-scope variables copied into many objects
-hexcavator query -columns                                         # name, kind, file, vm, rva, section, group, compiland, library, folded, static, source, line
+hexcavator symbols app.exe "kind=function file>4k sort by file desc limit 20"
+hexcavator symbols app.exe "group by library"                   # count, file and memory bytes per library
+hexcavator symbols app.exe "name~'^std::' group by compiland limit 10"
+hexcavator symbols app.exe "static group by name sort by count desc" # file-scope variables copied into many objects
+hexcavator symbols --columns                                    # name, kind, file, vm, rva, section, group, compiland, library, folded, static, source, line
 ```
 
 A query is a filter (`column op value`, joined by `and` or a space, `or`,
 `not`, and parentheses; `~` is a regular expression; numbers take `k`, `M`,
 `G`), then any of `group by`, `sort by ... [desc]`, `select`, and `limit`.
-Output is a table, `-csv`, or `-json`; the MCP server's `query` tool takes
+Output is a table, `--csv`, or `--json`; the MCP server's `query` tool takes
 the same language.
 
 ### Dependencies
 
 ```
-hexcavator deps app.exe                          # what it loads, as a tree, and what's missing
-hexcavator deps -imports app.exe                 # each library's imported symbols, the missing marked
-hexcavator deps -problems app.exe                # only what's missing (exit 1 if it won't load)
-hexcavator deps -sysroot /mnt/linux-root prog    # another system's libraries (an ELF or Mach-O image on Windows)
+hexcavator deps app.exe                         # what it loads, as a tree, and what's missing
+hexcavator deps --imports app.exe               # each library's imported symbols, the missing marked
+hexcavator deps --problems app.exe              # only what's missing (exit 1 if it won't load)
+hexcavator deps --sysroot /mnt/linux-root prog  # another system's libraries (an ELF or Mach-O image on Windows)
 ```
 
 Like Dependency Walker, for PE, ELF, and Mach-O, from the files alone:
@@ -159,16 +159,16 @@ default directories; `@rpath`, `@loader_path`, `@executable_path`, the
 dyld shared cache), each library's architecture checked, and imports
 against exports (PE functions by name and ordinal, forwarders followed; ELF
 symbols with their versions; Mach-O binds, re-exports followed). System
-libraries are leaves unless `-system`. `tools/deps` builds the test's
+libraries are leaves unless `--system`. `tools/deps` builds the test's
 images, each platform's with a system of stand-ins.
 
 ### Two images, or two PDBs, compared
 
 ```
-hexcavator diff a.exe b.exe                      # every byte that differs and what holds it, then why: each structure, each function
-hexcavator diff -map a.map -map2 b.map a.exe b.exe   # names from the linkers' maps, when there are no PDBs
-hexcavator diff -only imports,functions a.dll b.dll  # only some parts
-hexcavator diff a.pdb b.pdb                      # whether they say the same (types compared as graphs, not by index)
+hexcavator diff a.exe b.exe                               # every byte that differs and what holds it, then why: each structure, each function
+hexcavator diff --base-map a.map --map b.map a.exe b.exe  # names from the linkers' maps, when there are no PDBs
+hexcavator diff --only imports,functions a.dll b.dll      # only some parts
+hexcavator diff a.pdb b.pdb                               # whether they say the same (types compared as graphs, not by index)
 ```
 
 For one linker's output against another's. Images: each range of
@@ -185,14 +185,14 @@ say, not their bytes: types and ids equal if their records are equal with
 each index replaced by what it names, modules, section contributions, the
 section map, each module's symbols (their offsets aside), lines,
 checksums, and inlinee lines, the globals, the publics, the string table.
-Exits 0 if they are the same, 1 if not; `-json` for scripts.
+Exits 0 if they are the same, 1 if not; `--json` for scripts.
 
 ### Signatures
 
 ```
-hexcavator signature app.exe                     # its company, product, and versions; Authenticode: signer, timestamp, chain, and whether it's unchanged and trusted
-hexcavator signature -json App.app/Contents/MacOS/App   # Apple code signing: each architecture's pages, cdhashes, requirements, Developer ID
-hexcavator signature -root my-ca.cer app.exe     # trust another root too (DER or PEM)
+hexcavator signature app.exe                            # its company, product, and versions; Authenticode: signer, timestamp, chain, and whether it's unchanged and trusted
+hexcavator signature --json App.app/Contents/MacOS/App  # Apple code signing: each architecture's pages, cdhashes, requirements, Developer ID
+hexcavator signature --root my-ca.cer app.exe           # trust another root too (DER or PEM)
 ```
 
 A Windows binary verifies on macOS or Linux, and a Mac binary on Windows:
@@ -217,11 +217,11 @@ the file's own, so those are skipped).
 ### Resources and metadata
 
 ```
-hexcavator resources app.exe                     # each resource (by type, name, language) and what it says, in a line
-hexcavator resources -show VERSION/#1/1033 app.exe   # one decoded: version information, a dialog's controls, a menu, strings, ...
-hexcavator resources -save GROUP_ICON/#1/1033 app.ico app.exe   # an icon group as an .ico file (a cursor's as .cur, a bitmap as .bmp)
-hexcavator resources -show Entitlements App.app/Contents/MacOS/App   # a Mach-O image's entitlements (or Info.plist, Versions)
-hexcavator resources -all -json libfoo.so        # everything, decoded, as JSON: an ELF image's notes and .comment
+hexcavator resources app.exe                                    # each resource (by type, name, language) and what it says, in a line
+hexcavator resources --show VERSION/#1/1033 app.exe             # one decoded: version information, a dialog's controls, a menu, strings, ...
+hexcavator resources --show GROUP_ICON/#1/1033 --save app.ico app.exe # an icon group as an .ico file (a cursor's as .cur, a bitmap as .bmp)
+hexcavator resources --show Entitlements App.app/Contents/MacOS/App # a Mach-O image's entitlements (or Info.plist, Versions)
+hexcavator resources --all --json libfoo.so                     # everything, decoded, as JSON: an ELF image's notes and .comment
 ```
 
 What a binary holds besides its code, and what it says of itself. A PE
@@ -241,11 +241,11 @@ image's resources. `tools/resources` builds the test's images.
 
 ```
 hexcavator types app.exe                         # classes, structures, and unions by the bytes their padding wastes
-hexcavator types -layout Widget app.exe          # one type: bases, vfptr, vbptr, members (bitfields by bit), holes
+hexcavator types --layout Widget app.exe         # one type: bases, vfptr, vbptr, members (bitfields by bit), holes
 hexcavator types new.exe -- old.exe              # the types whose layout changed between builds
-hexcavator types -code app.exe                   # types by the code and data they own: member functions, statics, vtables, RTTI
-hexcavator types -code -templates app.exe        # a template's instantiations together
-hexcavator types -code -layout Widget app.exe    # one type's functions and data, and what it declares that has no code here
+hexcavator types --code app.exe                  # types by the code and data they own: member functions, statics, vtables, RTTI
+hexcavator types --code --templates app.exe      # a template's instantiations together
+hexcavator types --code --layout Widget app.exe  # one type's functions and data, and what it declares that has no code here
 ```
 
 Layouts come from the PDB's type records (an image's, or a PDB given
@@ -260,8 +260,8 @@ bytes that no variant uses are padding.
 
 Rust's types are named as Rust names them, from a PDB too, where rustc
 spells them for a C++ debugger: `core::option::Option<&str>`, not
-`enum2$<core::option::Option<ref$<str$> > >`. `-layout`, `-refs`,
-`-definition`, and `-filter` take either spelling, for any format. A PDB
+`enum2$<core::option::Option<ref$<str$> > >`. `--layout`, `--refs`,
+`--definition`, and `--filter` take either spelling, for any format. A PDB
 doesn't say all that DWARF does: a `usize` is a `u64` there, a thin pointer
 (`&T`, `&mut T`, `*const T`, `*mut T`, or `Box<T>`) is `*T`, and a function
 pointer doesn't say that it is `unsafe` or `extern "C"`. Functions' names,
@@ -272,10 +272,10 @@ On clang's 1.45 GB PDB, 292,170 types are laid out in about 2.5 seconds.
 ### Inlining and source files
 
 ```
-hexcavator inlines app.exe                       # functions inlined into the code, by their copies' bytes
-hexcavator inlines -inlinee "Twine::Twine" app.exe   # one function's copies, by the function each is in
-hexcavator sourcefiles app.exe                   # the code by source file (headers too)
-hexcavator sourcefiles -file "DenseMap\.h$" app.exe  # one file's code, by line
+hexcavator inlines app.exe                            # functions inlined into the code, by their copies' bytes
+hexcavator inlines --of "Twine::Twine" app.exe        # one function's copies, by the function each is in
+hexcavator sourcefiles app.exe                        # the code by source file (headers too)
+hexcavator sourcefiles --file "DenseMap\.h$" app.exe  # one file's code, by line
 ```
 
 Inline sites come from the PDB's `S_INLINESITE` records and their binary
@@ -289,9 +289,9 @@ code counts where it was inlined. On clang: 4.3 million inline sites of
 ### What runs before main
 
 ```
-hexcavator init app.exe                          # what runs when it loads, before main, in order, with what each calls
-hexcavator init -depth 4 libfoo.so               # a library: what runs when it's loaded, callees four levels down
-hexcavator init -json app.exe                    # as JSON (hexcavator init -json -callees <node>: what a function calls)
+hexcavator init app.exe              # what runs when it loads, before main, in order, with what each calls
+hexcavator init --depth 4 libfoo.so  # a library: what runs when it's loaded, callees four levels down
+hexcavator init --json app.exe       # as JSON (hexcavator init --json --callees <node>: what a function calls)
 ```
 
 The phases in the order they run, from the image and its debug
@@ -307,10 +307,10 @@ calls them (a tail call marked). `tools/init` builds the test's images.
 ### Symbolizing addresses and crash logs
 
 ```
-hexcavator symbolize app.exe 0x140001043                   # function, file:line, and inlined functions, innermost first
-hexcavator symbolize app.exe@0x7ff6a1b20000 0x7ff6a1b21043 # an address as loaded at a base
-hexcavator symbolize libfoo.so libfoo.so+0x1a2b            # an offset from the image's start
-hexcavator symbolize app.exe@0x7ff6a1b20000 helper.dll@0x7ffb10c40000 < crash.txt   # a log, each address annotated
+hexcavator symbolize app.exe 0x140001043                        # function, file:line, and inlined functions, innermost first
+hexcavator symbolize app.exe@0x7ff6a1b20000 0x7ff6a1b21043      # an address as loaded at a base
+hexcavator symbolize libfoo.so libfoo.so+0x1a2b                 # an offset from the image's start
+hexcavator symbolize app.exe@0x7ff6a1b20000 helper.dll@0x7ffb10c40000 < crash.txt # a log, each address annotated
 ```
 
 A lookup reads only what holds the address: a PDB's module (by the section
@@ -329,15 +329,15 @@ take about 90 ms; 1,000 random addresses in .NET's `libcoreclr.so` about
 ### Annotations, batches, and findings compared
 
 ```
-hexcavator annotations app.exe                   # strings code attached to addresses (__annotation), with file:line
-hexcavator batch -r -findings C:\build\bin > sizes.jsonl   # one JSON line per image: sections, libraries, compilands, findings
-hexcavator size -findings new.exe -- old.exe     # each finding's change from a base build, item by item
+hexcavator annotations app.exe                             # strings code attached to addresses (__annotation), with file:line
+hexcavator batch -r --findings C:\build\bin > sizes.jsonl  # one JSON line per image: sections, libraries, compilands, findings
+hexcavator findings new.exe -- old.exe                     # each finding's change from a base build, item by item
 ```
 
 ### Recommendations
 
 ```
-hexcavator recommend app.exe          # build changes that would make the image smaller, each with its saving
+hexcavator recommend app.exe  # build changes that would make the image smaller, each with its saving
 ```
 
 Each recommendation is measured from the image and its debug information,
@@ -359,13 +359,13 @@ can't be rebuilt.
 ### Cross-references
 
 ```
-hexcavator xref app.exe                          # references, roots, and what no root reaches
-hexcavator xref -why "Square::area" app.exe      # the chain from a root: why a function or datum is in the image
-hexcavator xref -refs "Square::\`vftable'" app.exe  # what refers to it, and what it refers to
-hexcavator xref -unreachable -n 0 app.exe        # everything no root reaches, largest first
-hexcavator xref -vtables app.exe                 # vtables no constructor or destructor stores, and what refers to them
-hexcavator xref -identical app.exe               # functions /OPT:ICF could have folded but didn't
-hexcavator xref app.exe -- old\app.exe           # functions unchanged, changed, renamed (by fingerprint), added, removed
+hexcavator refs app.exe                          # references, roots, and what no root reaches
+hexcavator why app.exe "Square::area"            # the chain from a root: why a function or datum is in the image
+hexcavator refs app.exe "Square::\`vftable'"     # what refers to it, and what it refers to
+hexcavator refs --unreachable -n 0 app.exe       # everything no root reaches, largest first
+hexcavator refs --vtables app.exe                # vtables no constructor or destructor stores, and what refers to them
+hexcavator refs --identical app.exe              # functions /OPT:ICF could have folded but didn't
+hexcavator diff --functions old\app.exe app.exe  # functions unchanged, changed, renamed (by fingerprint), added, removed
 ```
 
 Fingerprints (`turbonop-fingerprint`) hash each function's instructions
@@ -375,14 +375,14 @@ references' hashes until the classes stop splitting, so two functions
 alike but for their callees differ unless the callees are alike, and
 recursion needs nothing special. Read-only data counts by its bytes,
 variables by name, and imports by the import table's `dll!function`.
-`-identical` counts only what the linker could fold (COMDAT code and
+`--identical` counts only what the linker could fold (COMDAT code and
 read-only COMDAT data by contents; anything else is only itself): none in
 the test program, which is linked with `/OPT:ICF`. Comparing builds pairs
 functions by name, then the rest by fingerprint (renamed); a function is
 unchanged if its code is and it refers to the same things, or their
 renamed pairs.
 
-`hexcavator xref` builds a graph of a PE image (x64, x86, ARM64) from its PDB's
+`hexcavator refs` builds a graph of a PE image (x64, x86, ARM64) from its PDB's
 symbols, its code (direct calls and branches, RIP-relative and
 image-relative operands, ARM64 `ADRP` pairs), its base relocations
 (pointers in data, such as vtable slots), and its exception data (a

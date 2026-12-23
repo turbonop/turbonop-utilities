@@ -1,4 +1,4 @@
-//! `hexcavator dwarf` against llvm-dwarfdump: `-info` on every fixture with
+//! `hexcavator dump dwarf` against llvm-dwarfdump: `-info` on every fixture with
 //! llvm-dwarfdump's output beside it (testdata/elf and testdata/types:
 //! C and C++, DWARF 4 and 5, x86-64 and big-endian AArch64) is the same,
 //! line for line. The one difference allowed: paths, which llvm-dwarfdump
@@ -77,7 +77,7 @@ fn info_is_llvm_dwarfdumps() {
     for f in fixtures {
         let path = root().join(f);
         let oracle = std::fs::read_to_string(format!("{}.dwarfdump.txt", path.display())).unwrap();
-        let (ok, ours, err) = hexcavator(&["dwarf", "-info", path.to_str().unwrap()]);
+        let (ok, ours, err) = hexcavator(&["dump", "dwarf", "-info", path.to_str().unwrap()]);
         assert!(ok, "{f}: {err}");
         let (want, got) = (lines(debug_info(&oracle)), lines(&ours));
         for (i, (w, g)) in want.iter().zip(&got).enumerate() {
@@ -91,53 +91,53 @@ fn info_is_llvm_dwarfdumps() {
 fn every_section_and_option() {
     let f = root().join("testdata/elf/dwarf5-x86_64-linux-gnu");
     let f = f.to_str().unwrap();
-    let (ok, out, err) = hexcavator(&["dwarf", f]);
+    let (ok, out, err) = hexcavator(&["dump", "dwarf", f]);
     assert!(ok, "{err}");
     assert!(
         out.contains("2 units:") && out.contains("program.c") && out.contains("second.c"),
         "{out}"
     );
-    let (ok, out, _) = hexcavator(&["dwarf", "-lines", f]);
+    let (ok, out, _) = hexcavator(&["dump", "dwarf", "-lines", f]);
     assert!(
         ok && out.contains("0x0000000000201210     15     23      0 is_stmt"),
         "{out}"
     );
-    let (ok, out, _) = hexcavator(&["dwarf", "-aranges", f]);
+    let (ok, out, _) = hexcavator(&["dump", "dwarf", "-aranges", f]);
     assert!(
         ok && out.contains("[0x0000000000201210, 0x0000000000201280)"),
         "{out}"
     );
-    let (ok, out, _) = hexcavator(&["dwarf", "-abbrev", f]);
+    let (ok, out, _) = hexcavator(&["dump", "dwarf", "-abbrev", f]);
     assert!(
         ok && out.contains("[1] DW_TAG_compile_unit\tDW_CHILDREN_yes"),
         "{out}"
     );
-    let (ok, out, _) = hexcavator(&["dwarf", "-str", f]);
+    let (ok, out, _) = hexcavator(&["dump", "dwarf", "-str", f]);
     assert!(ok && out.contains("\"counter\""), "{out}");
-    let (ok, out, _) = hexcavator(&["dwarf", "-find", "compute", f]);
+    let (ok, out, _) = hexcavator(&["dump", "dwarf", "-find", "compute", f]);
     assert!(
         ok && out.contains("DW_AT_name\t(\"compute\")") && !out.contains("optional_hook"),
         "{out}"
     );
-    let (ok, out, _) = hexcavator(&["dwarf", "-lookup", "0x201245", f]);
+    let (ok, out, _) = hexcavator(&["dump", "dwarf", "-lookup", "0x201245", f]);
     assert!(
         ok && out.contains("DW_TAG_inlined_subroutine helper") && out.contains("program.c:11:37"),
         "{out}"
     );
     let unwind = root().join("testdata/elf/unwind-x86_64-linux-gnu");
-    let (ok, out, _) = hexcavator(&["dwarf", "-frames", unwind.to_str().unwrap()]);
+    let (ok, out, _) = hexcavator(&["dump", "dwarf", "-frames", unwind.to_str().unwrap()]);
     assert!(ok && out.contains("CFA=RSP+8: RIP=[CFA-8]"), "{out}");
-    let (ok, out, _) = hexcavator(&["dwarf", "-all", f]);
+    let (ok, out, _) = hexcavator(&["dump", "dwarf", "-all", f]);
     assert!(ok && out.contains(".debug_info contents:") && out.contains(".debug_line contents:"));
     // A Mach-O image's DWARF, found beside it.
     let mach = root().join("testdata/macho/program-arm64");
-    let (ok, out, err) = hexcavator(&["dwarf", mach.to_str().unwrap()]);
+    let (ok, out, err) = hexcavator(&["dump", "dwarf", mach.to_str().unwrap()]);
     assert!(ok && out.contains("program-arm64.dwarf"), "{out}{err}");
     // Not DWARF.
     let pe = root().join("testdata/xref/xref-x64.exe");
-    let (ok, _, err) = hexcavator(&["dwarf", pe.to_str().unwrap()]);
+    let (ok, _, err) = hexcavator(&["dump", "dwarf", pe.to_str().unwrap()]);
     assert!(!ok && err.contains("PDB"), "{err}");
-    let (ok, _, _) = hexcavator(&["dwarf", "-nonsense", f]);
+    let (ok, _, _) = hexcavator(&["dump", "dwarf", "-nonsense", f]);
     assert!(!ok);
 }
 
@@ -162,7 +162,7 @@ fn damaged_inputs_end() {
     for d in cases {
         std::fs::write(&path, &d).unwrap();
         let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
-            .args(["dwarf", "-all", p])
+            .args(["dump", "dwarf", "-all", p])
             .output()
             .unwrap();
         // (Exit code 101 is a panic.)
@@ -195,9 +195,9 @@ fn wasm_dwarf_serves_the_other_commands() {
     assert!(ok, "{err}");
     assert!(out.contains("types;"), "{out}");
     // Cross-references: calls between functions, exports as roots.
-    let (ok, out, err) = hexcavator(&["xref", f]);
+    let (ok, out, err) = hexcavator(&["refs", f]);
     assert!(ok && out.contains("roots"), "{out}{err}");
-    let (ok, out, err) = hexcavator(&["xref", "-why", "sample::sum", f]);
+    let (ok, out, err) = hexcavator(&["why", f, "sample::sum"]);
     assert!(ok && out.contains("exported as sum"), "{out}{err}");
     // Recommendations: the custom sections it needn't ship, measured.
     let (ok, out, err) = hexcavator(&["recommend", f]);
@@ -228,7 +228,7 @@ fn objects_relocated() {
         "thumb-linux-gnueabihf",
     ] {
         let o = elf.join(format!("program-{arch}.o"));
-        let (ok, out, err) = hexcavator(&["dwarf", "-info", o.to_str().unwrap()]);
+        let (ok, out, err) = hexcavator(&["dump", "dwarf", "-info", o.to_str().unwrap()]);
         assert!(ok, "{arch}: {err}");
         for name in ["program.c", "helper", "compute"] {
             assert!(

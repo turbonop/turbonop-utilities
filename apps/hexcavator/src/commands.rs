@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use turbonop_macho::SliceChoice;
 
+use crate::options::{self, Arguments, Failure, OptionSpec, Outcome};
 use crate::out;
 
 /// What a command is for: the headings `hexcavator help` lists them under.
@@ -49,299 +50,422 @@ impl Group {
 
 /// A command.
 pub(crate) struct Command {
+    /// Its name: one word, or (`dump pdb`) two.
     name: &'static str,
-    /// Its other names.
-    aliases: &'static [&'static str],
     group: Group,
-    /// What it takes, in `help`'s list.
+    /// What it takes.
     arguments: &'static str,
     /// What it does, in `help`'s list: a line.
     summary: &'static str,
-    /// Its own help: `usage: ...`, what it does, its options.
-    usage: &'static str,
-    run: fn(&[String], SliceChoice) -> ExitCode,
+    /// What it does, in its own help.
+    about: &'static str,
+    options: &'static [OptionSpec],
+    /// Whether what follows `--` is a base to compare with.
+    compares: bool,
+    run: Run,
+}
+
+/// What runs a command.
+enum Run {
+    /// Given its arguments as its options read them.
+    Parsed(fn(&Arguments, SliceChoice) -> Outcome),
+    /// Given them as they are: it has another tool's options.
+    Raw(fn(&[String], SliceChoice) -> Outcome),
+}
+
+impl Command {
+    /// `usage: ...`: how it is used.
+    fn synopsis(&self) -> String {
+        format!("usage: hexcavator {} {}", self.name, self.arguments)
+            .trim_end()
+            .to_string()
+    }
+
+    /// Its own help.
+    fn usage(&self) -> String {
+        let mut out = format!("{}\n\n{}\n", self.synopsis(), self.about);
+        if !self.options.is_empty() {
+            let _ = write!(out, "\noptions:\n{}", options::describe(self.options));
+        }
+        out
+    }
+
+    /// Runs it, and says what went wrong, if anything did.
+    fn run(&self, args: &[String], slice: SliceChoice) -> ExitCode {
+        let outcome = match self.run {
+            Run::Parsed(run) => {
+                Arguments::parse(args, self.options, self.compares).and_then(|a| run(&a, slice))
+            }
+            Run::Raw(run) => run(args, slice),
+        };
+        let name = self.name;
+        let failure = match outcome {
+            Ok(code) => return code,
+            Err(failure) => failure,
+        };
+        match &failure {
+            Failure::Misused(message) => ereport!(
+                "hexcavator {name}: {message}\n\n{}\n\n`hexcavator help {name}` gives its options.",
+                self.synopsis()
+            ),
+            Failure::Failed(e) => ereport!("hexcavator {name}: {e}"),
+            Failure::Said => {}
+        }
+        failure.code()
+    }
 }
 
 /// Every command, in the order `help` lists them.
 static COMMANDS: &[Command] = &[
     Command {
         name: "info",
-        aliases: &[],
         group: Group::Look,
         arguments: "<file>...",
         summary: "what kind of file each is, and what it holds",
-        usage: crate::info::USAGE,
-        run: crate::info::run,
+        about: crate::info::ABOUT,
+        options: crate::info::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::info::run),
     },
     Command {
         name: "dump",
-        aliases: &[],
         group: Group::Look,
         arguments: "[options] <file>...",
-        summary: "its headers, tables, and code, as dumpbin or readelf show them",
-        usage: crate::dump::USAGE,
-        run: |args, _| crate::dump::run(args),
+        summary: "its headers, tables, and code, as dumpbin or readelf has them",
+        about: crate::dump::ABOUT,
+        options: &[],
+        compares: false,
+        run: Run::Raw(crate::dump::run),
     },
     Command {
-        name: "pdb",
-        aliases: &[],
+        name: "dump pdb",
         group: Group::Look,
         arguments: "[options] <file>",
         summary: "a PDB's contents, or those of an image's PDB",
-        usage: crate::pdb::USAGE,
-        run: crate::pdb::run,
+        about: crate::pdb::ABOUT,
+        options: crate::pdb::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::pdb::run),
     },
     Command {
-        name: "dwarf",
-        aliases: &[],
+        name: "dump dwarf",
         group: Group::Look,
         arguments: "[options] <file>",
         summary: "its DWARF, as llvm-dwarfdump shows it",
-        usage: crate::dwarf::USAGE,
-        run: crate::dwarf::run,
+        about: crate::dwarf::ABOUT,
+        options: crate::dwarf::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::dwarf::run),
     },
     Command {
-        name: "ltcg",
-        aliases: &[],
+        name: "dump ltcg",
         group: Group::Look,
         arguments: "[options] <file>...",
         summary: "Visual C++ LTCG (/GL) objects, and libraries of them",
-        usage: crate::ltcg::USAGE,
-        run: |args, _| crate::ltcg::run(args),
+        about: crate::ltcg::ABOUT,
+        options: crate::ltcg::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::ltcg::run),
     },
     Command {
         name: "resources",
-        aliases: &[],
         group: Group::Look,
         arguments: "[options] <image>",
         summary: "version, manifest, icons, dialogs, Info.plist, notes",
-        usage: crate::resources::USAGE,
-        run: crate::resources::run,
-    },
-    Command {
-        name: "size",
-        aliases: &[],
-        group: Group::Size,
-        arguments: "[options] <file>...",
-        summary: "by section, library, compiland, symbol, and more",
-        usage: crate::size::USAGE,
-        run: crate::size::run,
-    },
-    Command {
-        name: "inlines",
-        aliases: &[],
-        group: Group::Size,
-        arguments: "[options] <image>",
-        summary: "by the functions inlined into its code",
-        usage: crate::lines::INLINES_USAGE,
-        run: crate::lines::run_inlines,
-    },
-    Command {
-        name: "sourcefiles",
-        aliases: &[],
-        group: Group::Size,
-        arguments: "[options] <image>",
-        summary: "by source file, and line",
-        usage: crate::lines::SOURCEFILES_USAGE,
-        run: crate::lines::run_sourcefiles,
-    },
-    Command {
-        name: "recommend",
-        aliases: &[],
-        group: Group::Size,
-        arguments: "[options] <image>",
-        summary: "what would make it smaller, measured",
-        usage: crate::recommend::USAGE,
-        run: crate::recommend::run,
-    },
-    Command {
-        name: "query",
-        aliases: &[],
-        group: Group::Contents,
-        arguments: "<image> <query>",
-        summary: "its symbols, filtered, grouped, and sorted",
-        usage: crate::query::USAGE,
-        run: crate::query::run,
-    },
-    Command {
-        name: "about",
-        aliases: &[],
-        group: Group::Contents,
-        arguments: "<image> <name>",
-        summary: "everything known of a function or datum, or why it isn't there",
-        usage: crate::about::USAGE,
-        run: crate::about::run,
-    },
-    Command {
-        name: "xref",
-        aliases: &[],
-        group: Group::Contents,
-        arguments: "[options] <image>",
-        summary: "what refers to what, and why each function and datum is there",
-        usage: crate::xref::USAGE,
-        run: crate::xref::run,
-    },
-    Command {
-        name: "data",
-        aliases: &[],
-        group: Group::Contents,
-        arguments: "<image> <name>",
-        summary: "a datum's bytes, and its value read as its type",
-        usage: crate::data::USAGE,
-        run: crate::data::run,
-    },
-    Command {
-        name: "types",
-        aliases: &[],
-        group: Group::Contents,
-        arguments: "[options] <image>",
-        summary: "the layouts of its types, and their padding",
-        usage: crate::types::USAGE,
-        run: crate::types::run,
-    },
-    Command {
-        name: "vtables",
-        aliases: &[],
-        group: Group::Contents,
-        arguments: "[options] <image>",
-        summary: "its virtual function tables, each slot named",
-        usage: crate::vtables::USAGE,
-        run: crate::vtables::run,
-    },
-    Command {
-        name: "annotations",
-        aliases: &[],
-        group: Group::Contents,
-        arguments: "<image>",
-        summary: "the strings code attached to addresses (__annotation)",
-        usage: crate::lines::ANNOTATIONS_USAGE,
-        run: crate::lines::run_annotations,
-    },
-    Command {
-        name: "diff",
-        aliases: &[],
-        group: Group::Compare,
-        arguments: "[options] <a> <b>",
-        summary: "what differs between two images, or two PDBs, and why",
-        usage: crate::diff::USAGE,
-        run: crate::diff::run,
-    },
-    Command {
-        name: "deps",
-        aliases: &[],
-        group: Group::Load,
-        arguments: "[options] <image>",
-        summary: "what it loads, as its loader finds it, and what is missing",
-        usage: crate::deps::USAGE,
-        run: crate::deps::run,
-    },
-    Command {
-        name: "init",
-        aliases: &[],
-        group: Group::Load,
-        arguments: "[options] <image>",
-        summary: "what runs before main, or when a library loads",
-        usage: crate::init::USAGE,
-        run: crate::init::run,
-    },
-    Command {
-        name: "relocations",
-        aliases: &["relocs"],
-        group: Group::Load,
-        arguments: "[options] <image>",
-        summary: "what its loader patches, and what that costs",
-        usage: crate::relocations::USAGE,
-        run: crate::relocations::run,
-    },
-    Command {
-        name: "symbolize",
-        aliases: &[],
-        group: Group::Load,
-        arguments: "<image> [<address>...]",
-        summary: "the function and line at each address, or in a log",
-        usage: crate::symbolize::USAGE,
-        run: crate::symbolize::run,
-    },
-    Command {
-        name: "checksec",
-        aliases: &[],
-        group: Group::Build,
-        arguments: "[-audit] <image>",
-        summary: "its exploit mitigations; -audit: how each object was compiled",
-        usage: crate::checksec::USAGE,
-        run: crate::checksec::run,
+        about: crate::resources::ABOUT,
+        options: crate::resources::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::resources::run),
     },
     Command {
         name: "signature",
-        aliases: &[],
-        group: Group::Build,
-        arguments: "<image>",
+        group: Group::Look,
+        arguments: "[options] <image>",
         summary: "its code signatures (Authenticode, Apple), verified anywhere",
-        usage: crate::signature::USAGE,
-        run: |args, _| crate::signature::run(args),
+        about: crate::signature::ABOUT,
+        options: crate::signature::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::signature::run),
+    },
+    Command {
+        name: "size",
+        group: Group::Size,
+        arguments: "[options] <file>... [-- <base>...]",
+        summary: "by section, library, compiland, symbol, and more",
+        about: crate::size::ABOUT,
+        options: crate::size::OPTIONS,
+        compares: true,
+        run: Run::Parsed(crate::size::run),
+    },
+    Command {
+        name: "inlines",
+        group: Group::Size,
+        arguments: "[options] <image>",
+        summary: "by the functions inlined into its code",
+        about: crate::lines::INLINES_ABOUT,
+        options: crate::lines::INLINES_OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::lines::run_inlines),
+    },
+    Command {
+        name: "sourcefiles",
+        group: Group::Size,
+        arguments: "[options] <image>",
+        summary: "by source file, and line",
+        about: crate::lines::SOURCEFILES_ABOUT,
+        options: crate::lines::SOURCEFILES_OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::lines::run_sourcefiles),
+    },
+    Command {
+        name: "findings",
+        group: Group::Size,
+        arguments: "[options] <image> [-- <base>]",
+        summary: "what wastes space in it, with advice",
+        about: crate::findings::ABOUT,
+        options: crate::findings::OPTIONS,
+        compares: true,
+        run: Run::Parsed(crate::findings::run),
+    },
+    Command {
+        name: "recommend",
+        group: Group::Size,
+        arguments: "[options] <image>",
+        summary: "what would make it smaller, measured",
+        about: crate::recommend::ABOUT,
+        options: crate::recommend::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::recommend::run),
+    },
+    Command {
+        name: "budget",
+        group: Group::Size,
+        arguments: "<budget> <image> [-- <base>]",
+        summary: "whether it keeps to limits on its size, and its growth",
+        about: crate::budget::ABOUT,
+        options: crate::budget::OPTIONS,
+        compares: true,
+        run: Run::Parsed(crate::budget::run),
+    },
+    Command {
+        name: "symbols",
+        group: Group::Contents,
+        arguments: "<image> [<query>]",
+        summary: "its symbols, filtered, grouped, and sorted",
+        about: crate::symbols::ABOUT,
+        options: crate::symbols::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::symbols::run),
+    },
+    Command {
+        name: "about",
+        group: Group::Contents,
+        arguments: "<image> <name>",
+        summary: "everything known of a function or datum, or why it isn't there",
+        about: crate::about::ABOUT,
+        options: crate::about::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::about::run),
+    },
+    Command {
+        name: "disasm",
+        group: Group::Contents,
+        arguments: "<image> <function>",
+        summary: "a function's instructions, or two functions' compared",
+        about: crate::disasm::ABOUT,
+        options: crate::disasm::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::disasm::run),
+    },
+    Command {
+        name: "data",
+        group: Group::Contents,
+        arguments: "<image> <name>",
+        summary: "a datum's bytes, and its value read as its type",
+        about: crate::data::ABOUT,
+        options: crate::data::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::data::run),
+    },
+    Command {
+        name: "types",
+        group: Group::Contents,
+        arguments: "[options] <image> [-- <base>]",
+        summary: "the layouts of its types, and their padding",
+        about: crate::types::ABOUT,
+        options: crate::types::OPTIONS,
+        compares: true,
+        run: Run::Parsed(crate::types::run),
+    },
+    Command {
+        name: "vtables",
+        group: Group::Contents,
+        arguments: "[options] <image> [<text>]",
+        summary: "its virtual function tables, each slot named",
+        about: crate::vtables::ABOUT,
+        options: crate::vtables::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::vtables::run),
+    },
+    Command {
+        name: "why",
+        group: Group::Contents,
+        arguments: "<image> <name>",
+        summary: "why a function or datum is there: what keeps it",
+        about: crate::refs::WHY_ABOUT,
+        options: crate::refs::WHY_OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::refs::run_why),
+    },
+    Command {
+        name: "refs",
+        group: Group::Contents,
+        arguments: "<image> [<name>]",
+        summary: "what refers to what, and what nothing refers to",
+        about: crate::refs::ABOUT,
+        options: crate::refs::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::refs::run),
+    },
+    Command {
+        name: "annotations",
+        group: Group::Contents,
+        arguments: "<image>",
+        summary: "the strings code attached to addresses (__annotation)",
+        about: crate::lines::ANNOTATIONS_ABOUT,
+        options: crate::lines::ANNOTATIONS_OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::lines::run_annotations),
+    },
+    Command {
+        name: "diff",
+        group: Group::Compare,
+        arguments: "[options] <old> <new>",
+        summary: "what differs between two images, or two PDBs, and why",
+        about: crate::diff::ABOUT,
+        options: crate::diff::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::diff::run),
+    },
+    Command {
+        name: "deps",
+        group: Group::Load,
+        arguments: "[options] <image>",
+        summary: "what it loads, as its loader finds it, and what is missing",
+        about: crate::deps::ABOUT,
+        options: crate::deps::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::deps::run),
+    },
+    Command {
+        name: "init",
+        group: Group::Load,
+        arguments: "[options] <image>",
+        summary: "what runs before main, or when a library loads",
+        about: crate::init::ABOUT,
+        options: crate::init::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::init::run),
+    },
+    Command {
+        name: "relocations",
+        group: Group::Load,
+        arguments: "[options] <image>",
+        summary: "what its loader patches, and what that costs",
+        about: crate::relocations::ABOUT,
+        options: crate::relocations::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::relocations::run),
+    },
+    Command {
+        name: "symbolize",
+        group: Group::Load,
+        arguments: "<image> [<address>...]",
+        summary: "the function and line at each address, or in a log",
+        about: crate::symbolize::ABOUT,
+        options: crate::symbolize::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::symbolize::run),
+    },
+    Command {
+        name: "security",
+        group: Group::Build,
+        arguments: "[options] <image>",
+        summary: "its exploit mitigations; --audit: how each object was compiled",
+        about: crate::security::ABOUT,
+        options: crate::security::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::security::run),
     },
     Command {
         name: "linkerlog",
-        aliases: &[],
         group: Group::Build,
-        arguments: "[options] <log>",
+        arguments: "[options] <log> [-- <old log>]",
         summary: "why each library member was linked, from /VERBOSE",
-        usage: crate::linkerlog::USAGE,
-        run: crate::linkerlog::run,
+        about: crate::linkerlog::ABOUT,
+        options: crate::linkerlog::OPTIONS,
+        compares: true,
+        run: Run::Parsed(crate::linkerlog::run),
     },
     Command {
         name: "batch",
-        aliases: &[],
         group: Group::Build,
         arguments: "<files or dirs>...",
         summary: "a line of JSON for each image: sections, libraries, and more",
-        usage: crate::batch::USAGE,
-        run: crate::batch::run,
+        about: crate::batch::ABOUT,
+        options: crate::batch::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::batch::run),
     },
     Command {
         name: "serve",
-        aliases: &[],
         group: Group::Serve,
         arguments: "",
         summary: "commands for an editor, keeping what they read in memory",
-        usage: crate::serve::USAGE,
-        run: crate::serve::run,
+        about: crate::serve::ABOUT,
+        options: &[],
+        compares: false,
+        run: Run::Parsed(crate::serve::run),
     },
     Command {
         name: "mcp",
-        aliases: &[],
         group: Group::Serve,
         arguments: "",
         summary: "tools for AI agents (the Model Context Protocol, on stdio)",
-        usage: crate::mcp::USAGE,
-        run: crate::mcp::run,
+        about: crate::mcp::ABOUT,
+        options: &[],
+        compares: false,
+        run: Run::Parsed(crate::mcp::run),
     },
     Command {
         name: "help",
-        aliases: &["-h", "-help", "--help", "/?", "-?"],
         group: Group::Hexcavator,
         arguments: "[<command>]",
         summary: "this list, or a command's options",
-        usage: HELP_USAGE,
-        run: help,
+        about: HELP_ABOUT,
+        options: &[],
+        compares: false,
+        run: Run::Parsed(help),
     },
     Command {
         name: "version",
-        aliases: &["-V", "-version", "--version"],
         group: Group::Hexcavator,
         arguments: "",
         summary: "its version",
-        usage: VERSION_USAGE,
-        run: version,
+        about: VERSION_ABOUT,
+        options: &[],
+        compares: false,
+        run: Run::Parsed(version),
     },
     Command {
         name: "licenses",
-        aliases: &[],
         group: Group::Hexcavator,
         arguments: "",
         summary: "its license, and those of the code it includes",
-        usage: LICENSES_USAGE,
-        run: licenses,
+        about: LICENSES_ABOUT,
+        options: &[],
+        compares: false,
+        run: Run::Parsed(licenses),
     },
 ];
 
@@ -351,15 +475,19 @@ options:
   --cache <path>             keep an index of each image's symbols, so that the
                              next command on it needn't build them: in <path>
                              if it is a file, or in the directory <path> (as
-                             app.exe.<hash>.turbonop-index); '--cache .' keeps them
-                             in the current directory
+                             app.exe.<hash>.turbonop-index); '--cache .'
+                             keeps them in the current directory
   --arch <name>              the image of universal (fat) Mach-O files to read
                              (arm64, x86_64, ...; default: this machine's, else
                              the first)
 
+Exit status: 0, done; 1, the answer is no (two files that differ, a budget
+exceeded, a signature that doesn't verify); 2, a mistake in the command
+line; 3, it couldn't be done.
+
 Every command reads any format (PE, ELF, Mach-O, WebAssembly) with its
 debug information (a PDB, or DWARF: in the image, a separate debug file, a
-dSYM), which -debug <path> gives (-pdb is another name for it). Debug
+dSYM), which --debug <path> gives (--pdb is another name for it). Debug
 information is otherwise looked for beside the image, then in the symbol
 directories (TURBONOP_SYMBOL_PATH; _NT_SYMBOL_PATH's local directories and
 caches; debuginfod's cache), then on symbol servers, if given (nothing is
@@ -369,27 +497,22 @@ asked of a server otherwise; files are fetched with curl):
                              (TURBONOP_SYMBOL_SERVER: URLs separated by ';')
   --debuginfod <url>         a debuginfod server (TURBONOP_DEBUGINFOD: URLs
                              separated by spaces)
-  --symbol-cache <dir>       where to keep what is fetched (TURBONOP_SYMBOL_CACHE;
-                             else it is kept in memory only)
+  --symbol-cache <dir>       where to keep what is fetched
+                             (TURBONOP_SYMBOL_CACHE; else it is kept in memory
+                             only)
 
 A Mach-O image with no dSYM found has its DWARF read from the object files
 its debug map names (as the linker left them: relative to the image, or
 where the linker ran; archive members too).";
 
-const HELP_USAGE: &str = "\
-usage: hexcavator help [<command>]
-
+const HELP_ABOUT: &str = "\
 Lists the commands, or gives one's options (as `hexcavator <command> --help`
 does).";
 
-const VERSION_USAGE: &str = "\
-usage: hexcavator version
-
+const VERSION_ABOUT: &str = "\
 Shows Hexcavator's version.";
 
-const LICENSES_USAGE: &str = "\
-usage: hexcavator licenses
-
+const LICENSES_ABOUT: &str = "\
 Shows Hexcavator's license, and those of the code it includes.";
 
 /// `hexcavator help`: every command, by what it is for.
@@ -404,8 +527,7 @@ usage: hexcavator <command> [options] ...
     for group in Group::ALL {
         let _ = writeln!(out, "\n{}:", group.title());
         for c in COMMANDS.iter().filter(|c| c.group == group) {
-            let left = format!("{} {}", c.name, c.arguments);
-            let _ = writeln!(out, "  {:<32} {}", left.trim_end(), c.summary);
+            let _ = writeln!(out, "  {:<12} {}", c.name, c.summary);
         }
     }
     let _ = write!(
@@ -415,36 +537,57 @@ usage: hexcavator <command> [options] ...
     out
 }
 
-/// The command `name` names.
-fn find(name: &str) -> Option<&'static Command> {
+/// The command that `args` begin with the name of, and what follows it.
+fn find(args: &[String]) -> Option<(&'static Command, &[String])> {
+    let first = args.first()?;
+    // (As other programs have them.)
+    let first = match first.as_str() {
+        "-h" | "-help" | "--help" | "/?" | "-?" => "help",
+        "-V" | "-version" | "--version" => "version",
+        name => name,
+    };
+    let words = |c: &Command| match c.name.split_once(' ') {
+        Some((a, b)) => (a == first && args.get(1).is_some_and(|x| x == b)).then_some(2),
+        None => (c.name == first).then_some(1),
+    };
+    // (The longest name: `dump pdb` is not `dump` of a file named pdb.)
     COMMANDS
         .iter()
-        .find(|c| c.name == name || c.aliases.contains(&name))
+        .filter_map(|c| Some((words(c)?, c)))
+        .max_by_key(|&(n, _)| n)
+        .map(|(n, c)| (c, &args[n..]))
 }
 
-/// The command a mistyped `name` most likely meant: the one a few letters
-/// away, or the only one it begins.
-fn closest(name: &str) -> Option<&'static str> {
+/// Which of `names` a mistyped `name` most likely meant: the one a few
+/// letters away, or the only one it begins.
+pub(crate) fn nearest<'a>(
+    name: &str,
+    names: impl Iterator<Item = &'a str> + Clone,
+) -> Option<&'a str> {
     let name = name.to_ascii_lowercase();
-    let near = COMMANDS
-        .iter()
-        .flat_map(|c| std::iter::once(&c.name).chain(c.aliases))
-        .filter(|n| !n.starts_with(['-', '/']))
-        .map(|&n| (distance(&name, n), n))
+    let near = names
+        .clone()
+        .map(|n| (distance(&name, n), n))
         .min()
         // (Of a short name, one letter: `size` is not `site`'s only reading,
-        // but any two letters are anything's.)
-        .filter(|&(d, n)| d <= if n.len() < 6 { 1 } else { 2 });
+        // but any two letters are anything's; and nothing is a letter's.)
+        .filter(|&(d, n)| n.len() > 2 && d <= if n.len() < 6 { 1 } else { 2 });
     if let Some((_, n)) = near {
         return Some(n);
     }
-    let mut begun = COMMANDS
-        .iter()
-        .filter(|c| name.len() >= 2 && c.name.starts_with(&name));
+    let mut begun = names.filter(|n| name.len() >= 2 && n.starts_with(&name));
     match (begun.next(), begun.next()) {
-        (Some(c), None) => Some(c.name),
+        (Some(n), None) => Some(n),
         _ => None,
     }
+}
+
+/// The command a mistyped `name` most likely meant.
+fn closest(name: &str) -> Option<&'static str> {
+    nearest(
+        name,
+        COMMANDS.iter().map(|c| c.name).filter(|n| !n.contains(' ')),
+    )
 }
 
 /// How many letters added, dropped, changed, or swapped with the next make
@@ -476,18 +619,7 @@ fn unknown(name: &str) -> ExitCode {
     ereport!(
         "hexcavator: unknown command '{name}'{meant}\n\n`hexcavator help` lists the commands."
     );
-    ExitCode::from(2)
-}
-
-/// Says what was wrong with the arguments `command` was given, how it is
-/// used, and where its options are.
-pub(crate) fn misused(command: &str, message: &str) {
-    let usage = find(command).map_or("", |c| c.usage);
-    // (Its `usage:` lines, up to the first blank one.)
-    let usage = usage.split("\n\n").next().unwrap_or_default();
-    ereport!(
-        "hexcavator {command}: {message}\n\n{usage}\n\n`hexcavator help {command}` gives its options."
-    );
+    ExitCode::from(options::MISUSED)
 }
 
 /// Whether `args` ask for a command's help.
@@ -503,51 +635,50 @@ fn asks_for_help(args: &[String]) -> bool {
 /// Runs the command `args` names. `serving`: for a server, which doesn't
 /// run another.
 pub(crate) fn run(args: &[String], slice: SliceChoice, serving: bool) -> ExitCode {
-    let Some((name, rest)) = args.split_first() else {
+    let Some(name) = args.first() else {
         ereport!("{}", overview().trim_end());
-        return ExitCode::from(2);
+        return ExitCode::from(options::MISUSED);
     };
-    match find(name) {
-        Some(c) if serving && c.group == Group::Serve => unknown(name),
-        Some(c) if asks_for_help(rest) => out::print(format!("{}\n", c.usage).as_bytes()),
-        Some(c) => (c.run)(rest, slice),
+    match find(args) {
+        Some((c, _)) if serving && c.group == Group::Serve => unknown(name),
+        Some((c, rest)) if asks_for_help(rest) => out::print(c.usage().as_bytes()),
+        Some((c, rest)) => c.run(rest, slice),
         None => unknown(name),
     }
 }
 
 /// Whether `args` name a server.
 pub(crate) fn is_server(args: &[String]) -> bool {
-    args.first()
-        .and_then(|a| find(a))
-        .is_some_and(|c| c.group == Group::Serve)
+    find(args).is_some_and(|(c, _)| c.group == Group::Serve)
 }
 
-fn help(args: &[String], _: SliceChoice) -> ExitCode {
-    let Some(name) = args.first() else {
-        return out::print(overview().as_bytes());
+fn help(args: &Arguments, _: SliceChoice) -> Outcome {
+    let Some(name) = args.rest.first() else {
+        return Ok(out::print(overview().as_bytes()));
     };
-    match find(name) {
-        Some(c) => out::print(format!("{}\n", c.usage).as_bytes()),
+    Ok(match find(&args.rest) {
+        Some((c, [])) => out::print(c.usage().as_bytes()),
+        Some((_, [extra, ..])) => {
+            return Err(options::misused(format!("unexpected argument '{extra}'")));
+        }
         None => unknown(name),
-    }
+    })
 }
 
-fn version(_: &[String], _: SliceChoice) -> ExitCode {
-    out::print(format!("hexcavator {}\n", env!("CARGO_PKG_VERSION")).as_bytes())
+fn version(args: &Arguments, _: SliceChoice) -> Outcome {
+    args.none()?;
+    let text = format!("hexcavator {}\n", env!("CARGO_PKG_VERSION"));
+    Ok(out::print(text.as_bytes()))
 }
 
-fn licenses(_: &[String], _: SliceChoice) -> ExitCode {
+fn licenses(args: &Arguments, _: SliceChoice) -> Outcome {
+    args.none()?;
     // THIRD_PARTY_NOTICES.txt (generated by the licenses test from the
     // crates linked in), compressed by build.rs: 247 KB of license texts,
     // most of them alike, in 17 KB.
     let packed = include_bytes!(concat!(env!("OUT_DIR"), "/notices.deflate"));
-    match miniz_oxide::inflate::decompress_to_vec(packed) {
-        Ok(notices) => out::print(&notices),
-        Err(e) => {
-            ereport!("hexcavator licenses: {e:?}");
-            ExitCode::FAILURE
-        }
-    }
+    let notices = miniz_oxide::inflate::decompress_to_vec(packed).map_err(|e| format!("{e:?}"))?;
+    Ok(out::print(&notices))
 }
 
 #[cfg(test)]
@@ -568,12 +699,30 @@ mod tests {
     #[test]
     fn every_command_is_described_once() {
         for (i, c) in COMMANDS.iter().enumerate() {
-            let start = format!("usage: hexcavator {}", c.name);
-            assert!(c.usage.starts_with(&start), "{}: {}", c.name, c.usage);
             assert!(!c.summary.is_empty() && !c.summary.ends_with('.'));
-            for n in std::iter::once(&c.name).chain(c.aliases) {
-                let named = |d: &Command| d.name == *n || d.aliases.contains(n);
-                assert_eq!(COMMANDS.iter().position(named), Some(i), "{n}");
+            assert!(!c.about.is_empty() && !c.about.starts_with("usage:"));
+            assert_eq!(
+                COMMANDS.iter().position(|d| d.name == c.name),
+                Some(i),
+                "{}",
+                c.name
+            );
+            // An option is declared once, by names of its own.
+            let names: Vec<&str> = c.options.iter().flat_map(|o| o.names).copied().collect();
+            for (k, n) in names.iter().enumerate() {
+                assert!(!names[..k].contains(n), "{}: --{n}", c.name);
+            }
+            // Its options are described once (but `dump`'s, which are other
+            // tools'), and its help fits a terminal.
+            if matches!(c.run, Run::Parsed(_)) {
+                let listed = c.about.lines().any(|l| {
+                    let l = l.trim_start();
+                    l.starts_with("-debug ") || l.starts_with("-json ")
+                });
+                assert!(!listed, "{}", c.name);
+            }
+            for line in c.usage().lines() {
+                assert!(line.chars().count() <= 80, "{}: {line}", c.name);
             }
         }
         let overview = overview();
@@ -581,22 +730,21 @@ mod tests {
             assert_eq!(overview.matches(c.summary).count(), 1, "{}", c.name);
         }
         for line in overview.lines() {
-            assert!(line.len() <= 100, "{line}");
+            assert!(line.len() <= 80, "{line}");
         }
     }
 
     #[test]
     fn help_is_a_success_on_standard_output() {
         for c in COMMANDS {
-            for ask in [
-                &["help", c.name][..],
-                &[c.name, "--help"],
-                &[c.name, "-h"],
-                &[c.name, "nonesuch.exe", "/?"],
-            ] {
+            for ask in [&["help"][..], &["--help"], &["-h"], &["nonesuch.exe", "/?"]] {
+                let mut ask = ask.to_vec();
+                let at = usize::from(ask == ["help"]);
+                ask.splice(at..at, c.name.split(' '));
+                let ask = &ask[..];
                 let (code, out, err) = ran(ask);
                 assert_eq!(code, ExitCode::SUCCESS, "{ask:?}");
-                assert_eq!(out, format!("{}\n", c.usage), "{ask:?}");
+                assert_eq!(out, c.usage(), "{ask:?}");
                 assert_eq!(err, "", "{ask:?}");
             }
         }
@@ -611,7 +759,8 @@ mod tests {
             ("sizes", Some("size")),
             ("szie", Some("size")),
             ("simbolize", Some("symbolize")),
-            ("symb", Some("symbolize")),
+            ("symb", None),
+            ("linker", Some("linkerlog")),
             ("Diff", Some("diff")),
             ("relocation", Some("relocations")),
             ("nonesuch", None),

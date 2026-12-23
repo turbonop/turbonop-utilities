@@ -1,96 +1,85 @@
-//! `hexcavator dwarf`: a file's DWARF, as `llvm-dwarfdump` shows it (see
+//! `hexcavator dump dwarf`: a file's DWARF, as `llvm-dwarfdump` shows it (see
 //! [`turbonop_dump::dwarf`]).
 
-use std::process::ExitCode;
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 
 use turbonop_dump::dwarf::Options;
 
-pub const USAGE: &str = "\
-usage: hexcavator dwarf [options] <file>
-
+pub(crate) const ABOUT: &str = "\
 A file's DWARF, as llvm-dwarfdump shows it. The file: an ELF or Mach-O
 image or object with DWARF, a separate debug file (a dSYM's DWARF, a .debug
-file), or an image whose debug file is found as every command finds it.
+file), or an image whose debug file is found as every command finds it.";
 
-options:
-  -summary        the sections, their sizes, and each unit (default)
-  -info           each unit's DIEs and their attributes (llvm-dwarfdump
-                  --debug-info's layout)
-  -lines          each line table: its directories, files, and rows
-  -aranges        .debug_aranges
-  -abbrev         the abbreviation tables
-  -str            .debug_str's strings
-  -frames         .eh_frame and .debug_frame: CIEs, FDEs, and unwind rows
-  -find <name>    the DIEs named <name> (and their children)
-  -lookup <addr>  the unit, function, and line at an address
-  -all            everything above except -find and -lookup
-  -debug <path>   the debug file to read (default: the file's own DWARF, or
-                  the one it names)";
+pub(crate) const OPTIONS: &[OptionSpec] = &[
+    options::flag(
+        &["summary"],
+        "the sections, their sizes, and each unit (default)",
+    ),
+    options::flag(
+        &["info"],
+        "each unit's DIEs and their attributes (llvm-dwarfdump --debug-info's layout)",
+    ),
+    options::flag(
+        &["lines"],
+        "each line table: its directories, files, and rows",
+    ),
+    options::flag(&["aranges"], ".debug_aranges"),
+    options::flag(&["abbrev"], "the abbreviation tables"),
+    options::flag(&["str"], ".debug_str's strings"),
+    options::flag(
+        &["frames"],
+        ".eh_frame and .debug_frame: CIEs, FDEs, and unwind rows",
+    ),
+    options::value(
+        &["find"],
+        "<name>",
+        "the DIEs named <name> (and their children)",
+    ),
+    options::value(
+        &["lookup"],
+        "<addr>",
+        "the unit, function, and line at an address",
+    ),
+    options::flag(&["all"], "everything above except --find and --lookup"),
+    options::DEBUG,
+];
 
-fn parse(args: &[String]) -> Result<Options, String> {
-    let mut o = Options::default();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.strip_prefix('-').or_else(|| a.strip_prefix('/')) {
-            Some("summary") => o.summary = true,
-            Some("info") => o.info = true,
-            Some("lines") => o.lines = true,
-            Some("aranges") => o.aranges = true,
-            Some("abbrev") => o.abbrev = true,
-            Some("str") => o.str = true,
-            Some("frames") => o.frames = true,
-            Some("all") => {
-                o.summary = true;
-                o.info = true;
-                o.lines = true;
-                o.aranges = true;
-                o.abbrev = true;
-                o.str = true;
-                o.frames = true;
-            }
-            Some("find") => o.find = Some(it.next().ok_or("-find: expected a name")?.clone()),
-            Some("lookup") => {
-                let v = it.next().ok_or("-lookup: expected an address")?;
-                let t = v.trim_start_matches("0x").trim_start_matches("0X");
-                o.lookup = Some(
-                    u64::from_str_radix(t, 16)
-                        .map_err(|_| format!("-lookup: not an address: {v}"))?,
-                );
-            }
-            Some("debug" | "pdb") => {
-                o.debug = Some(it.next().ok_or("-debug: expected a path")?.clone());
-            }
-            Some(other) if !other.is_empty() && o.file.is_none() && !a.starts_with('-') => {
-                // (A path that starts with '/'.)
-                o.file = Some(a.clone());
-            }
-            Some(other) => return Err(format!("unknown option '-{other}'")),
-            None if o.file.is_none() => o.file = Some(a.clone()),
-            None => return Err(format!("unexpected argument '{a}'")),
-        }
-    }
-    if o.file.is_none() {
-        return Err("expected a file".into());
-    }
+pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    let all = args.has("all");
+    let mut o = Options {
+        file: Some(args.one("file")?.to_string()),
+        summary: all || args.has("summary"),
+        info: all || args.has("info"),
+        lines: all || args.has("lines"),
+        aranges: all || args.has("aranges"),
+        abbrev: all || args.has("abbrev"),
+        str: all || args.has("str"),
+        frames: all || args.has("frames"),
+        find: args.text("find"),
+        lookup: args
+            .value("lookup")
+            .map(|v| address(v).ok_or_else(|| misplaced("lookup", v)))
+            .transpose()?,
+        debug: args.text("debug"),
+    };
     let any = o.info || o.lines || o.aranges || o.abbrev || o.str || o.frames;
     if !any && o.find.is_none() && o.lookup.is_none() {
         o.summary = true;
     }
-    Ok(o)
+    let mut out = crate::out::stdout();
+    let dumped = turbonop_dump::dwarf::dump(&mut out, &o, slice);
+    Ok(crate::out::finished_with("dump dwarf", dumped))
 }
 
-pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    if args.is_empty() {
-        ereport!("{USAGE}");
-        return ExitCode::from(2);
-    }
-    let o = match parse(args) {
-        Ok(o) => o,
-        Err(e) => {
-            crate::commands::misused("dwarf", &e);
-            return ExitCode::from(2);
-        }
-    };
-    let mut out = crate::out::stdout();
-    crate::out::finished_with("dwarf", turbonop_dump::dwarf::dump(&mut out, &o, slice))
+/// An address, in hexadecimal (`0x` or not).
+pub(crate) fn address(v: &str) -> Option<u64> {
+    let digits = v.strip_prefix("0x").or_else(|| v.strip_prefix("0X"));
+    u64::from_str_radix(digits.unwrap_or(v), 16).ok()
+}
+
+/// What is said of an option whose value isn't an address.
+pub(crate) fn misplaced(option: &str, v: &str) -> options::Failure {
+    options::misused(format!(
+        "--{option} needs an address (hexadecimal), not '{v}'"
+    ))
 }

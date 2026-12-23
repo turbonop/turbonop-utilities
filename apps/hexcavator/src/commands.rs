@@ -415,6 +415,11 @@ usage: hexcavator <command> [options] ...
     out
 }
 
+/// Every command's name.
+pub(crate) fn names() -> impl Iterator<Item = &'static str> {
+    COMMANDS.iter().map(|c| c.name)
+}
+
 /// The command `name` names.
 fn find(name: &str) -> Option<&'static Command> {
     COMMANDS

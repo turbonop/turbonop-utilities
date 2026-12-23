@@ -15,6 +15,8 @@ pub mod link;
 
 mod models;
 
+pub mod requests;
+
 /// One target: what it reads, where its seeds come from, and how to run
 /// an input.
 pub struct Target {
@@ -246,6 +248,8 @@ fn pe(data: &[u8], s: &Scratch) {
     hexcavator(&["info", &f]);
     hexcavator(&["batch", &f]);
     hexcavator(&["checksec", "-json", &f]);
+    hexcavator(&["resources", "-all", &f]);
+    hexcavator(&["resources", "-all", "-json", &f]);
     hexcavator(&["signature", "-json", &f]);
     hexcavator(&["signature", &f]);
     hexcavator(&["deps", "-json", "-imports", &f]);
@@ -351,7 +355,10 @@ fn analyses(f: &str, debug: &[&str]) {
         run("annotations", json, &[]);
         run("inlines", json, &[]);
         run("sourcefiles", json, &[]);
+        run("types", json, &[]);
+        run("init", json, &[]);
         run("xref", json, &[]);
+        run("query", json, &["kind=function sort by file desc"]);
     }
     run("relocations", &["-list"], &[]);
     run("xref", &["-identical"], &[]);
@@ -2310,6 +2317,18 @@ pub const TARGETS: &[Target] = &[
         about: "a PDB, with its image whole: every analysis of a whole program",
         seeds: is_pdb_program,
         run: pdb_program,
+    },
+    Target {
+        name: "serve",
+        about: "hexcavator serve's requests: every command and option, answered once each",
+        seeds: is_never,
+        run: requests::serve,
+    },
+    Target {
+        name: "mcp",
+        about: "hexcavator mcp's messages: every tool and argument, answered once each",
+        seeds: is_never,
+        run: requests::mcp,
     },
     Target {
         name: "bitcode",

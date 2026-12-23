@@ -180,3 +180,36 @@ fn run_as(args: &[String], one_shot: bool) -> ExitCode {
 fn command(args: &[String], slice: SliceChoice) -> ExitCode {
     commands::run(args, slice, true)
 }
+
+/// Every command's name, in the order `hexcavator help` lists them (for the
+/// fuzzer, which asks each).
+pub fn command_names() -> impl Iterator<Item = &'static str> {
+    commands::names()
+}
+
+/// What `hexcavator serve` answers `requests` (lines of JSON) with, in a
+/// process that does other things too (the fuzzer). No symbol server is
+/// asked for anything.
+pub fn serve_in_process(requests: &[u8]) -> Vec<u8> {
+    prepare_to_serve();
+    let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    // (Neither reading memory nor writing to it fails.)
+    let _ = serve::serve(requests, &output, SliceChoice::default());
+    let mut output = output
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::mem::take(&mut *output)
+}
+
+/// [`serve_in_process`], for `hexcavator mcp`.
+pub fn mcp_in_process(requests: &[u8]) -> Vec<u8> {
+    prepare_to_serve();
+    let mut output = Vec::new();
+    let _ = mcp::serve(requests, &mut output, SliceChoice::default());
+    output
+}
+
+fn prepare_to_serve() {
+    turbonop_program::cache::keep_in_memory(true);
+    turbonop_program::server::set_servers(turbonop_program::server::Servers::default());
+}

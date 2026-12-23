@@ -62,3 +62,13 @@ fn what_a_function_can_follow() {
     assert!(!ends_before_padding(&[0x90]));
     assert!(!ends_before_padding(&[]));
 }
+
+/// Code at the top of the address space has no aligned place after it.
+#[test]
+fn aligned_places_end_with_the_address_space() {
+    let places = |start, end| super::aligned_after(start, end).collect::<Vec<_>>();
+    assert_eq!(places(0x1000, 0x1030), [0x1010, 0x1020]);
+    assert_eq!(places(0x100F, 0x1011), [0x1010]);
+    assert!(places(u64::MAX - 8, u64::MAX).is_empty());
+    assert!(places(u64::MAX, u64::MAX).is_empty());
+}

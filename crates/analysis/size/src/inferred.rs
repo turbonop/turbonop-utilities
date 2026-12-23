@@ -622,8 +622,7 @@ impl<'a, 'd> Search<'a, 'd> {
             let mut next = jumps.next();
             // The farthest a jump before here goes, within the function.
             let mut farthest = start;
-            let aligned = start.saturating_add(1).next_multiple_of(16);
-            for at in (aligned..end).step_by(16) {
+            for at in aligned_after(start, end) {
                 while let Some(&(_, to)) = next.filter(|j| j.0 < at) {
                     if to < end {
                         farthest = farthest.max(to);
@@ -674,7 +673,7 @@ impl<'a, 'd> Search<'a, 'd> {
         {
             return end;
         }
-        let Some(code) = self.image.bytes_at(start, end - start) else {
+        let Some(code) = self.image.bytes_at(start, end.saturating_sub(start)) else {
             return end;
         };
         let mut len = code.len();
@@ -895,6 +894,15 @@ fn tables(image: &AnyImage<'_>) -> Vec<(u64, Option<u64>)> {
         out.extend(bodies(m).map(|(start, end)| (start, Some(end))));
     }
     out
+}
+
+/// The multiples of 16 after `start` and before `end`. (None past the top
+/// of the address space.)
+fn aligned_after(start: u64, end: u64) -> impl Iterator<Item = u64> {
+    let first = start
+        .checked_add(1)
+        .and_then(|s| s.checked_next_multiple_of(16));
+    (first.unwrap_or(end)..end).step_by(16)
 }
 
 /// Where each of a module's own functions' code is, in order.

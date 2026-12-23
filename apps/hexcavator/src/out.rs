@@ -71,6 +71,13 @@ fn captured(data: &[u8], stderr: bool) -> bool {
     })
 }
 
+/// Says on standard error what is to be said of an answer, if anything is.
+pub fn note(note: Option<&str>) {
+    if let Some(note) = note {
+        stderr_line(&format!("hexcavator: {note}"));
+    }
+}
+
 /// The line after a list `shown` of whose `all` are listed: how many more
 /// there are, if there are.
 pub fn more(out: &mut String, shown: usize, all: usize) {
@@ -318,11 +325,11 @@ mod tests {
     #[test]
     fn controls_and_overrides_are_escaped() {
         let (out, carry) =
-            clean("a\u{1b}]52;c;x\u{7}b\r\n\tc\u{85}d\u{202e}e\u{2067}f é ✓".as_bytes());
+            clean("a\u{1b}]52;c;x\u{7}b\r\n\tc\u{85}d\u{202e}e\u{2067}f Ã© âœ“".as_bytes());
         assert!(carry.is_empty());
         assert_eq!(
             String::from_utf8(out).unwrap(),
-            "a\\u{1b}]52;c;x\\u{7}b\\u{d}\n\tc\\u{85}d\\u{202e}e\\u{2067}f é ✓"
+            "a\\u{1b}]52;c;x\\u{7}b\\u{d}\n\tc\\u{85}d\\u{202e}e\\u{2067}f Ã© âœ“"
         );
         // A sequence split across writes is kept for the next.
         let (out, carry) = clean(b"x\xE2\x80");

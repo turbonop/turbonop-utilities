@@ -113,7 +113,7 @@ fn build(
     mode: Option<turbonop_size::fingerprint::Mode>,
     slice: turbonop_macho::SliceChoice,
 ) -> Result<(Arc<Xref>, Arc<Fingerprints>), String> {
-    let opened = turbonop_program::Opened::open_with(path, pdb, slice)?;
+    let opened = crate::commands::open_or_infer(path, pdb, slice)?;
     let program = opened.program()?;
     let x = Arc::clone(program.references()?);
     let classes = match mode {
@@ -175,11 +175,15 @@ fn report(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, Str
             .map(|&n| node_json(&x, n))
             .collect();
         let mut v = summary_json(&x, &unreached);
-        v["unreachable"] = Value::from(list);
+        v["unreachable"] = match x.unknown {
+            Some(_) => Value::Null,
+            None => Value::from(list),
+        };
         return Ok(pretty(&v));
     }
     let mut out = String::new();
-    if !o.unreachable {
+    // (With -unreachable, still why there is no list.)
+    if !o.unreachable || x.unknown.is_some() {
         out.push_str(&summary_text(&x, &unreached));
         if rows > 0 {
             out.push('\n');
@@ -188,16 +192,19 @@ fn report(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, Str
     if rows > 0 {
         let _ = writeln!(
             out,
-            "Unreachable, largest first (and why the linker kept it):"
+            "Unreachable, largest first{}:",
+            if x.inferred {
+                " (by the references seen: a jump table's, say, may not be)"
+            } else {
+                " (and why the linker kept it)"
+            }
         );
         for &n in &unreached[..rows] {
-            let _ = writeln!(
-                out,
-                "  {:>10}  {}  [{}]",
-                x.size(n),
-                x.names[n as usize],
-                kept_short(&x, n)
-            );
+            let _ = write!(out, "  {:>10}  {}", x.size(n), x.names[n as usize]);
+            let _ = match x.inferred {
+                true => writeln!(out),
+                false => writeln!(out, "  [{}]", kept_short(&x, n)),
+            };
         }
         if rows < unreached.len() {
             let _ = writeln!(
@@ -369,7 +376,7 @@ fn vtables(x: &Xref, rows: usize, json: bool) -> String {
             .iter()
             .map(|&n| {
                 let mut v = node_json(x, n);
-                v["reached"] = Value::from(x.reach.is_reached(n));
+                v["reached"] = reached_json(x, n);
                 v["referrers"] = x
                     .graph
                     .referrers(n)
@@ -400,7 +407,7 @@ fn vtables(x: &Xref, rows: usize, json: bool) -> String {
             "  {:>8}  {}{}",
             x.size(n),
             x.names[n as usize],
-            if x.reach.is_reached(n) {
+            if x.reach.is_reached(n) || x.unknown.is_some() {
                 ""
             } else {
                 "  (unreachable)"
@@ -490,16 +497,16 @@ fn kept_long(x: &Xref, n: u32) -> String {
         Kept::Comdat => format!(
             "it is a COMDAT{obj}, which /OPT:REF drops when unreferenced: the link used /OPT:NOREF or /INCLUDE, or refers to it in a way not seen here"
         ),
+        Kept::Unknown if x.inferred => {
+            "without debug information, why the linker kept it isn't known".to_string()
+        }
         Kept::Unknown => "no section contribution covers it".to_string(),
     }
 }
 
 /// The unreached nodes, largest first (then by address).
 fn unreached(x: &Xref) -> Vec<u32> {
-    let mut v: Vec<u32> = x
-        .ids()
-        .filter(|&n| !x.reach.is_reached(n) && x.kinds[n as usize].is_some())
-        .collect();
+    let mut v = x.unreached();
     v.sort_by_key(|&n| (std::cmp::Reverse(x.size(n)), n));
     v
 }
@@ -518,15 +525,23 @@ fn summary_text(x: &Xref, unreached: &[u32]) -> String {
         .sum();
     let lost: u64 = unreached.iter().map(|&n| x.size(n)).sum();
     let mut out = format!(
-        "{} functions and data, {} references, {} roots\n\
-         {} unreachable ({} of {} bytes)\n",
+        "{} functions and data, {} references, {} roots\n",
         x.names.len(),
         x.graph.edge_count(),
         x.roots.len(),
-        unreached.len(),
-        lost,
-        total,
     );
+    if let Some(why) = x.unknown {
+        let _ = writeln!(out, "What is unreachable can't be known: {why}");
+        return out;
+    }
+    let _ = writeln!(
+        out,
+        "{} unreachable ({lost} of {total} bytes)",
+        unreached.len(),
+    );
+    if x.inferred {
+        return out;
+    }
     let k = kept_totals(x, unreached);
     let (code, data, comdat, unknown) = if x.linker == turbonop_size::xref::Linker::MachO {
         (
@@ -596,7 +611,7 @@ fn kept_totals(x: &Xref, unreached: &[u32]) -> KeptTotals {
 
 fn summary_json(x: &Xref, unreached: &[u32]) -> Value {
     let k = kept_totals(x, unreached);
-    json!({
+    let mut v = json!({
         "nodes": x.names.len(),
         "references": x.graph.edge_count(),
         "roots": x.roots.len(),
@@ -609,7 +624,15 @@ fn summary_json(x: &Xref, unreached: &[u32]) -> Value {
             "comdat": k.comdat,
             "unknown": k.unknown,
         },
-    })
+    });
+    // (The counts are then of nothing known, not of nothing unreachable.)
+    if let Some(why) = x.unknown {
+        v["unreachableUnknown"] = Value::from(why.to_string());
+        v["unreachableCount"] = Value::Null;
+        v["unreachableSize"] = Value::Null;
+        v["kept"] = Value::Null;
+    }
+    v
 }
 
 fn node_json(x: &Xref, n: u32) -> Value {
@@ -624,12 +647,24 @@ fn node_json(x: &Xref, n: u32) -> Value {
     })
 }
 
+/// Whether a root reaches `n`: null where not being reached says nothing.
+fn reached_json(x: &Xref, n: u32) -> Value {
+    match x.reach.is_reached(n) {
+        false if x.unknown.is_some() => Value::Null,
+        reached => Value::from(reached),
+    }
+}
+
 pub(crate) fn why_text(x: &Xref, n: u32) -> String {
     let mut out = String::new();
     let name = &x.names[n as usize];
     let Some((root, steps)) = x.reach.chain(n) else {
-        let _ = writeln!(out, "{name}: no root reaches it");
-        if x.kinds[n as usize].is_some() {
+        if let Some(why) = x.unknown {
+            let _ = writeln!(out, "{name}: what reaches it can't be known: {why}");
+        } else {
+            let _ = writeln!(out, "{name}: no root reaches it");
+        }
+        if x.unknown.is_none() && x.kinds[n as usize].is_some() {
             let _ = writeln!(out, "  {}", kept_long(x, n));
         }
         let referrers = x.graph.referrers(n);
@@ -669,7 +704,7 @@ pub(crate) fn why_json(x: &Xref, n: u32) -> Value {
                 .map(|&(e, to)| json!({"edge": e.verb(), "name": x.names[to as usize]}))
                 .collect();
         }
-        None => v["reached"] = Value::from(false),
+        None => v["reached"] = reached_json(x, n),
     }
     v
 }
@@ -681,7 +716,7 @@ fn refs_text(x: &Xref, n: u32) -> String {
         "{} ({} bytes{})",
         x.names[n as usize],
         x.size(n),
-        if x.reach.is_reached(n) {
+        if x.reach.is_reached(n) || x.unknown.is_some() {
             ""
         } else {
             ", unreachable"
@@ -700,7 +735,7 @@ fn refs_text(x: &Xref, n: u32) -> String {
 
 fn refs_json(x: &Xref, n: u32) -> Value {
     let mut v = node_json(x, n);
-    v["reached"] = Value::from(x.reach.is_reached(n));
+    v["reached"] = reached_json(x, n);
     let list = |edges: &[(u32, turbonop_xref::Edge)]| -> Value {
         edges
             .iter()

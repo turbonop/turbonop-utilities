@@ -11,6 +11,8 @@ use turbonop_image::{AnyImage, ImageView};
 pub struct Frame {
     /// The function's address.
     pub function: u64,
+    /// How long the function is.
+    pub length: u64,
     /// Its FDE's bytes (to the next entry).
     pub size: u64,
     /// Its LSDA's address, if it has one.
@@ -62,6 +64,7 @@ pub fn frames(image: &AnyImage<'_>) -> Vec<Frame> {
                 let end = entries.get(i + 1).map_or(data.len() as u64, offset);
                 out.push(Frame {
                     function: f.pc_begin,
+                    length: f.pc_range,
                     size: end.saturating_sub(f.offset),
                     lsda: f.lsda,
                     personality: personality(f.cie),

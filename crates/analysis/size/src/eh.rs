@@ -6,7 +6,7 @@
 //! shared by several functions (folded functions share their unwind data)
 //! is listed once, for the first function, in `.pdata` order.
 
-use turbonop_hash::Set as HashSet;
+use turbonop_hash::{Map as HashMap, Set as HashSet};
 
 use turbonop_coff::Machine;
 use turbonop_core::Rva;
@@ -56,6 +56,140 @@ impl Handler {
             "__GSHandlerCheck_SEH" | "__GSHandlerCheck_SEH_noexcept" => Handler::GsSeh,
             _ => Handler::Other,
         }
+    }
+}
+
+/// How many functions' data a handler is recognized by, at most.
+const SAMPLES: usize = 64;
+
+/// The handlers of an image with nothing to name them, by the data their
+/// functions have for them: what each is, if all of its data (of the first
+/// functions with it) reads as that handler's. One that checks a GS cookie
+/// before it calls another reads as the other.
+pub fn handlers_by_data(pe: &ImageFile<'_>) -> HashMap<u64, Handler> {
+    let arm32 = pe.machine() == Machine::ARMNT;
+    let mut data: HashMap<u64, Vec<u32>> = HashMap::default();
+    for e in pe.runtime_functions().filter(|e| e.in_exception_directory) {
+        let found = match e.function {
+            RuntimeFunction::X64 { unwind, .. } if unwind.get() & 1 == 0 => {
+                pe.x64_unwind_info(unwind).and_then(|info| {
+                    let data = info.handler_data()?;
+                    (info.chained().is_none()).then_some((info.handler()?.get(), data.get()))
+                })
+            }
+            RuntimeFunction::Arm { unwind, .. } if unwind & 3 == 0 && unwind != 0 => {
+                arm_xdata_extent(pe, Rva(unwind), arm32).and_then(|(size, handler)| {
+                    let handler = handler?.get();
+                    let handler = if arm32 { handler & !1 } else { handler };
+                    Some((handler, unwind.saturating_add(size)))
+                })
+            }
+            _ => None,
+        };
+        if let Some((handler, at)) = found {
+            let of = data.entry(u64::from(handler)).or_default();
+            if of.len() < SAMPLES {
+                of.push(at);
+            }
+        }
+    }
+    let shapes = Shapes::new(pe);
+    data.into_iter()
+        .filter_map(|(handler, data)| Some((handler, shapes.handler(&data)?)))
+        .collect()
+}
+
+/// Tells what handlers' data is by what it holds.
+struct Shapes<'a, 'data> {
+    pe: &'a ImageFile<'data>,
+    /// Where the image's code is.
+    code: Vec<(u32, u32)>,
+}
+
+impl<'a, 'data> Shapes<'a, 'data> {
+    fn new(pe: &'a ImageFile<'data>) -> Self {
+        let code = pe
+            .sections()
+            .iter()
+            .filter(|s| {
+                s.characteristics.get() & turbonop_coff::section_characteristics::MEM_EXECUTE != 0
+            })
+            .map(|s| {
+                let start = s.virtual_address.get();
+                (start, start.saturating_add(s.virtual_size.get()))
+            })
+            .collect();
+        Self { pe, code }
+    }
+
+    /// The handler all of `data` is for.
+    fn handler(&self, data: &[u32]) -> Option<Handler> {
+        if data.iter().all(|&at| self.is_cxx3(at)) {
+            Some(Handler::Cxx3)
+        } else if data.iter().all(|&at| self.is_scope_table(at)) {
+            Some(Handler::Seh)
+        } else if data.iter().all(|&at| self.is_cxx4(at)) {
+            Some(Handler::Cxx4)
+        } else {
+            None
+        }
+    }
+
+    fn is_code(&self, rva: u32) -> bool {
+        self.code.iter().any(|r| (r.0..r.1).contains(&rva))
+    }
+
+    fn is_cxx3(&self, at: u32) -> bool {
+        let info = self.pe.u32_at_rva(Rva(at));
+        info.is_some_and(|info| self.pe.func_info(Rva(info)).is_some())
+    }
+
+    fn is_scope_table(&self, at: u32) -> bool {
+        let scopes = self.pe.scope_table(Rva(at));
+        !scopes.is_empty()
+            && scopes.iter().all(|s| {
+                let (begin, end) = (s.begin.get(), s.end.get());
+                let (handler, target) = (s.handler.get(), s.jump_target.get());
+                begin <= end
+                    && self.is_code(begin)
+                    // (1: what `__except (1)` has for a filter.)
+                    && (handler == 1 || self.is_code(handler))
+                    && (target == 0 || self.is_code(target))
+            })
+    }
+
+    fn is_cxx4(&self, at: u32) -> bool {
+        let pe = self.pe;
+        let Some(info) = pe
+            .u32_at_rva(Rva(at))
+            .and_then(|info| pe.func_info4(Rva(info)))
+        else {
+            return false;
+        };
+        // (Every such function has states to leave, or blocks to try.)
+        let actions = info.unwind_map.map(|m| {
+            pe.unwind_map4(m).is_some_and(|m| {
+                let mut actions = m.entries.iter().filter_map(|e| e.action);
+                actions.all(|a| self.is_code(a.get()))
+            })
+        });
+        let catches = info.try_map.map(|m| {
+            pe.try_map4(m).is_some_and(|m| {
+                m.entries.iter().all(|block| {
+                    pe.handler_map4(block.handlers)
+                        .is_some_and(|h| h.entries.iter().all(|h| self.is_code(h.handler.get())))
+                })
+            })
+        });
+        let ip_map = if info.is_separated() {
+            pe.segment_map4(info.ip_map).is_some()
+        } else {
+            pe.ip_to_state4(info.ip_map).is_some()
+        };
+        ip_map
+            && actions != Some(false)
+            && catches != Some(false)
+            && (actions.is_some() || catches.is_some() || info.noexcept())
     }
 }
 
@@ -397,6 +531,14 @@ pub fn scan(pe: &ImageFile<'_>, handler: &dyn Fn(u64) -> Handler) -> Scanned {
 }
 
 impl Scanned {
+    /// Each symbol's address, and that of what it describes.
+    pub fn targets(&self) -> impl Iterator<Item = (u64, u64)> {
+        self.out
+            .iter()
+            .map(|s| s.addr)
+            .zip(self.targets.iter().copied())
+    }
+
     /// The symbols, each named by what `context` says is at its target
     /// (on every core), by address.
     pub fn named(mut self, context: &(impl Context + Sync)) -> Vec<Symbol> {

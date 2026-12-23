@@ -46,6 +46,16 @@ pub fn is_mangled(name: &str) -> bool {
         || b.starts_with(b"____Z")
 }
 
+/// Whether `name` is a mangled symbol's (`_Z...`), not the mangling of a
+/// bare type, as which many a C variable's name reads.
+fn is_symbol(name: &str) -> bool {
+    let symbol = name
+        .strip_prefix("__alloc_token_")
+        .and_then(|r| r.split_once('_'))
+        .map_or(name, |(_, r)| r);
+    symbol.starts_with("_Z") || symbol.starts_with("__Z") || symbol.starts_with("___Z")
+}
+
 impl Demangler {
     pub fn new() -> Self {
         Self::default()
@@ -116,14 +126,7 @@ impl Demangler {
         if crate::rust::demangle_into(name, out) || self.swift.demangle_into(name, out) {
             return true;
         }
-        let symbol = name
-            .strip_prefix("__alloc_token_")
-            .and_then(|r| r.split_once('_'))
-            .map_or(name, |(_, r)| r);
-        if !(symbol.starts_with("_Z") || symbol.starts_with("__Z") || symbol.starts_with("___Z")) {
-            return false;
-        }
-        self.demangle_into(name, out)
+        is_symbol(name) && self.demangle_into(name, out)
     }
 
     /// Demangles `name`, or returns `None` if it is not a mangled name.
@@ -172,8 +175,10 @@ impl Demangler {
 }
 
 impl Demangler {
-    /// Appends the short form of `name` to `out` (see [`demangle_short`]);
-    /// returns `false` if it is not a mangled name.
+    /// Appends the short form of the symbol name `name` to `out` (see
+    /// [`demangle_short`]); returns `false` if it is not a mangled symbol's
+    /// name (`VK4Bits` stays that, though it reads as a type's mangling:
+    /// see [`Demangler::demangle_symbol_into`]).
     pub fn demangle_short_into(&mut self, name: &str, out: &mut String) -> bool {
         if name.is_empty() {
             return false;
@@ -182,6 +187,9 @@ impl Demangler {
         // instantiations apart, which a size report wants.
         if crate::rust::demangle_into(name, out) || self.swift.demangle_short_into(name, out) {
             return true;
+        }
+        if !is_symbol(name) {
+            return false;
         }
         let Some(ast) = self.parse(name) else {
             return false;

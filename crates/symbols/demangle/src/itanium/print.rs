@@ -468,6 +468,10 @@ impl<'p, 'a> Printer<'p, 'a> {
             }
             Node::NameWithTemplateArgs { name, .. } => {
                 self.short(name);
+                // (`operator<< <>`, not `operator<<<>`.)
+                if self.out.last() == Some(&b'<') {
+                    self.push(b" ");
+                }
                 self.push(b"<>");
             }
             Node::NestedName { qual, name } => {

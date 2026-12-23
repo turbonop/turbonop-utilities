@@ -41,17 +41,17 @@ has another name); or a datum's bytes and pointers that differ.";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[options::DEBUG, options::BASE_DEBUG, options::JSON];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let (image, name) = args.image_with("name")?;
     if let Some(base) = args.one_base()? {
-        return difference::run(args, &image, name, &base, slice);
+        return difference::run(args, &image, name, &base, session);
     }
     let request = Request {
         image: &image,
         debug: args.debug(),
         name,
     };
-    let found = about::compute(&Session::new(slice), &request)?;
+    let found = about::compute(session, &request)?;
     crate::out::answer(args, found, text)
 }
 

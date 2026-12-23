@@ -50,7 +50,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     ),
 ];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let image = Path::new(args.one("image")?);
     let json = args.has("json");
     for name in ["calls", "callees"] {
@@ -68,12 +68,11 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
             (false, _) => Calls::Tree(depth),
         },
     };
-    let session = Session::new(slice);
     if let Some(node) = args.number("callees")? {
-        let found = init::callees(&session, &request, node)?;
+        let found = init::callees(session, &request, node)?;
         return crate::out::answer(args, found, |_| String::new());
     }
-    let found = init::compute(&session, &request)?;
+    let found = init::compute(session, &request)?;
     crate::out::note(found.note.as_deref());
     crate::out::answer(args, found, |found| {
         let name = image.file_name().unwrap_or(image.as_os_str());

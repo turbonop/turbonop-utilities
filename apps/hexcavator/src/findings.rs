@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use turbonop_explore::Session;
 use turbonop_size::findings;
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
@@ -26,7 +27,8 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::JSON,
 ];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
+    let slice = session.slice();
     let image = PathBuf::from(args.one("image")?);
     let (com, json, limit) = (args.has("com"), args.has("json"), args.limit()?);
     // (They take 0 for all.)

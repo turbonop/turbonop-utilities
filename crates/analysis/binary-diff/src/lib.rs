@@ -1,34 +1,88 @@
 //! What differs between two images, or two PDBs, and why (the engine of
-//! `hexcavator diff`): a linker's output against another's (turbonop-link's against
-//! link.exe's), down to the byte.
+//! `hexcavator diff`): a build against the one before it, or a linker's
+//! output against another's (turbonop-link's against link.exe's), down to
+//! the byte.
 //!
-//! For images: whether they are identical; each range of bytes that
-//! differs, attributed to what holds it (a header's field, a section
-//! table's entry, a data directory, a function or datum); then the
-//! structures compared one by one (headers, sections, imports, exports,
-//! base relocations, exception data, the load configuration, TLS,
-//! resources, the debug directory, the Rich header) and the functions and
-//! data by name: which are identical, which differ only where they refer
-//! to things that moved, which really differ, which are folded
-//! differently, which one image lacks. Of PE images, that is; those of
-//! other formats, by what every format has: bytes, sections, libraries,
-//! imports, exports, initializers, and functions and data by name.
+//! # Images
 //!
-//! For PDBs: whether they say the same, not whether their bytes are:
-//! types and ids compared as records whose indices name records (so a
-//! renumbering is no difference), modules, section contributions and the
-//! section map, each module's symbols (their offsets, which only say
-//! where they are, aside), lines, checksums, and inlinee lines, the
-//! globals, the publics, and the string table.
+//! One comparison, whatever the format. [`Report`] is a list of [`Part`]s;
+//! which an image has, and in what order, its format says
+//! (`tables::Tables::parts`). What every format has is compared once, over
+//! the views every format gives (`turbonop_image::ImageView`, and the names
+//! of `turbonop_program`):
+//!
+//! - `layout`: whether the images are identical; each range of bytes that
+//!   differs, attributed to what holds it (a header's field, a section
+//!   table's entry, a data directory, a function or datum); the headers,
+//!   sections, and segments, field by field.
+//! - `linkage`: the libraries, imports, exports, and the places the loader
+//!   writes addresses into.
+//! - `runtime`: unwind data, thread-local storage, initializers.
+//! - `contents`: the functions and data by name: which are identical, which
+//!   differ only where they refer to things that moved, which really
+//!   differ, which have another name, are folded differently, or are in one
+//!   image only.
+//!
+//! What a format's tables hold comes to these in one form (`tables`), from
+//! `pe`, `elf`, `macho`, and `wasm`, which add the parts only their format
+//! has (a load configuration, a dynamic table, load commands, globals...).
+//!
+//! An address is never compared as a number, but by what it is the address
+//! of: `side` holds one image and the names of its addresses (`names`), and
+//! says what a place is: a name both images have and how far into it, an
+//! import, a stub. Where neither image has a name for it (a string literal,
+//! a constant), `places` compares what is there. A function's code is
+//! compared by its instructions, what they refer to aside, and then
+//! reference by reference: `code` does so for x64 and ARM64, each access in
+//! full, and `masked` for every other instruction set, WebAssembly's among
+//! them; `fields` does what remains, bytes that aren't instructions.
+//! Where it can't be told whether two places are the same, the comparison
+//! says so ("where they refer to what only one image names"): it is neither
+//! counted as the same nor as a difference.
+//!
+//! With [`Options::equivalent`], two links of the same inputs laid out
+//! differently are compared: what is only layout is left out, and nothing
+//! is guessed (no renames, no places taken as the same by their contents).
+//!
+//! # DWARF
+//!
+//! What it says, as a PDB's: units, types by what they are made of,
+//! functions and variables, and lines (`dwarf`), wherever it is and in
+//! whichever version, so that neither a renumbering nor another order of
+//! units is a difference. Parts of an image's comparison, named as a PDB's
+//! are.
+//!
+//! # PDBs
+//!
+//! Whether they say the same, not whether their bytes are: types and ids
+//! compared as records whose indices name records (so a renumbering is no
+//! difference), modules, section contributions and the section map, each
+//! module's symbols (their offsets, which only say where they are, aside),
+//! lines, checksums, and inlinee lines, the globals, the publics, and the
+//! string table (`pdb`).
 
 #[cfg(test)]
 use turbonop_global_alloc as _;
 
 mod code;
-mod image;
-mod neutral;
+mod contents;
+mod dwarf;
+mod elf;
+mod fields;
+mod images;
+mod layout;
+mod linkage;
+mod load_config;
+mod macho;
+mod masked;
+mod names;
 mod pdb;
-mod symbols;
+mod pe;
+mod places;
+mod runtime;
+mod side;
+mod tables;
+mod wasm;
 
 use std::path::{Path, PathBuf};
 
@@ -259,10 +313,7 @@ pub fn compare(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<Report
     let b = open(&o.b)?;
     match (is_pdb(&a), is_pdb(&b)) {
         (true, true) => pdb::compare(&a, &b, o),
-        (false, false) if a.starts_with(b"MZ") && b.starts_with(b"MZ") => {
-            image::compare(&a, &b, o, slice)
-        }
-        (false, false) => neutral::compare(&a, &b, o, slice),
+        (false, false) => images::compare(o, slice),
         _ => Err("one is a PDB and the other isn't: compare like with like".into()),
     }
 }
@@ -272,3 +323,6 @@ mod tests;
 
 #[cfg(test)]
 mod equivalence_tests;
+
+#[cfg(test)]
+mod images_tests;

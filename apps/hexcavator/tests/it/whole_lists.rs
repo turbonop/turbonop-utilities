@@ -68,10 +68,12 @@ fn text_says_how_many_more() {
         (
             &[
                 "about",
+                "--limit",
+                "2",
                 "sizebench/bin/CppTestCases_BasicDiffObjectsBefore.dll",
                 "xit",
             ],
-            "; and 2 more (hexcavator symbols finds them, by name)",
+            "(16 more; --limit 0 lists all)",
         ),
     ] {
         let out = hexcavator(args);

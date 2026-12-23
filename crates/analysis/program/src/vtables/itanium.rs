@@ -63,7 +63,7 @@ pub(super) struct Words<'a> {
 
 /// A word of a table.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Word {
+pub(super) enum Word {
     /// The address of code.
     Code(u64),
     /// An import's address, by its name.
@@ -76,7 +76,7 @@ enum Word {
 
 impl Words<'_> {
     /// The unsigned number of `width` bytes at `at`.
-    fn number(&self, at: u64, width: u64) -> Option<u64> {
+    pub(super) fn number(&self, at: u64, width: u64) -> Option<u64> {
         let mut bytes = (self.bytes)(at, width)?;
         if self.endian == Endian::Little {
             bytes.reverse();
@@ -84,7 +84,7 @@ impl Words<'_> {
         Some(bytes.iter().fold(0, |v, &b| (v << 8) | u64::from(b)))
     }
 
-    fn word(&self, at: u64, sections: &[(String, Span)]) -> Option<Word> {
+    pub(super) fn word(&self, at: u64, sections: &[(String, Span)]) -> Option<Word> {
         let width = u64::from(self.width);
         if let Ok(i) = self.imports.binary_search_by_key(&at, |i| i.0) {
             return Some(Word::Import(self.imports[i].1.clone()));
@@ -231,6 +231,7 @@ pub(super) fn tables(
                 section: section.clone(),
                 sized: true,
                 by_rtti: false,
+                object: None,
                 slots: Vec::new(),
             }
         });
@@ -335,6 +336,7 @@ pub(super) fn unnamed(
             section: section_of(sections, start).map_or_else(String::new, |(n, _)| n.clone()),
             sized: false,
             by_rtti: true,
+            object: None,
             slots,
         });
     }

@@ -142,7 +142,7 @@ impl Omissions {
                 .is_some_and(|(a, b)| a.replace(", POGO", "") == b),
             "coffgroups" => line == "only a has them",
             "imports" => imported_only_in_b(line).is_some(),
-            "functions" => {
+            "functions" | "data" => {
                 line == "__volatile_metadata: only in a"
                     || (line.starts_with("folded in b only: __imp_")
                         && line.contains("_NULL_THUNK_DATA"))

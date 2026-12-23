@@ -15,10 +15,22 @@ the command line; 3, it couldn't be done).
 - Every command's options in `hexcavator help <command>`, a suggestion for one
   mistyped, and completions for bash, zsh, fish, and PowerShell.
 - `hexcavator at <image> <address>`: what is there.
+- `hexcavator about`, of a name that isn't there, says why: folded, inlined
+  everywhere (and where), discarded, only declared, or not known of; and what
+  the file doesn't record.
+- `hexcavator part`: one library, object, section, or COFF group, its symbols,
+  and what it was built with.
+- `hexcavator inlines --of <function>` lists each copy: where, and its bytes.
+- `hexcavator export`: all of a binary's tables as SQL for SQLite, or as an
+  Excel workbook; and `--xlsx` for every command that has `--json`.
+- `hexcavator serve` writes a file only for a request with `"writes": true`.
 - `hexcavator mcp` offers every command that answers a question to AI agents.
 
 ### In the editor
 
+- A WebAssembly function's code by block, by source line, and as a graph, its
+  locals named after the variables in them. Its addresses are offsets into the
+  code section, as every other page and command has them.
 - **Go to Symbol or Address…** (Ctrl+G in a page): any symbol, by part of its
   name, or the one at an address.
 - Links are followed in the same tab, with **Back** and **Forward**; Ctrl+click
@@ -33,6 +45,10 @@ the command line; 3, it couldn't be done).
 - **Before and After**: what differs of a symbol between two builds: its size
   and place, its code by line, a datum's bytes; from a diff's symbols (⇄), its
   tables, and the pages of the symbols opened from them.
+- A page for each section, COFF group, library, and object (▤).
+- Findings and recommendations link to the symbols, classes, and files they
+  name.
+- **Save as Excel…** on every table, and **Copy Link to This Page**.
 - **Function Templates**: what folding each one's identical instances would
   save, and which they are.
 - For a Rust program: **Generic Functions**, **Panics**, and **Futures**, by what
@@ -47,12 +63,14 @@ the command line; 3, it couldn't be done).
 
 - Everything on PE, ELF, Mach-O, and WebAssembly alike: virtual function
   tables, pointers, string literals, comparisons.
-- Rust: enums with their variants, from DWARF and PDBs, and types spelled as
-  Rust spells them.
+- Rust: enums with their variants, from DWARF and PDBs; types, functions, and
+  variables spelled as Rust spells them; and the vtables of trait objects.
 - .NET images by type, namespace, and member.
 
 ### Fixed
 
+- Zero-filled data (`.bss`) takes no bytes in the file, in ELF, Mach-O, and
+  WebAssembly as in PE.
 - Sizes agree with Bloaty's on the real programs compared, but where the
   README says why not.
 - `hexcavator diff` says which parts it couldn't compare, in place of calling

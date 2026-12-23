@@ -106,9 +106,11 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let opened = session.open_or_infer(request.image, request.debug)?;
     let program = opened.program()?;
     // (The compilands and lines are read while the symbols are built.)
+    let files = program.files();
     let (modules, lines, built) = std::thread::scope(|scope| {
         let modules = scope.spawn(|| program.debug.compilands());
-        let lines = scope.spawn(|| program.debug.source_lines());
+        let lines =
+            scope.spawn(|| turbonop_program::source_lines(&program.debug, &files, session.slice()));
         let built = program.symbols().map(|_| ());
         (
             modules.join().expect("compilands"),

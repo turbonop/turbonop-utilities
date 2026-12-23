@@ -6,9 +6,12 @@
 //! `shop::total(Order const&)`), and without its template arguments
 //! (`largest` for `shop::largest<int>(int const*, int)`). The first of
 //! these that anything answers to decides; if several do, none is
-//! guessed: the [`NotFound`] lists them.
+//! guessed: the [`NotFound`] lists them. A Rust name can be asked for as
+//! a PDB records it, too (`f<ref$<str$> >` for `f<&str>`).
 
 use std::fmt;
+
+use turbonop_hash::Set as HashSet;
 
 /// How closely a name answers to the one asked for (least: exactly).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -27,10 +30,12 @@ const LISTED: usize = 10;
 /// file's two symbol tables) is still one.
 pub struct Lookup<'n, T> {
     name: &'n str,
+    /// The same in Rust's spelling, if it is rustc's for debuggers.
+    respelled: Option<String>,
     rank: Rank,
     found: Vec<(u64, String, T)>,
-    /// How many addresses answered (`found` holds the first few).
-    count: usize,
+    /// The addresses that answered.
+    addresses: HashSet<u64>,
 }
 
 /// Why a name found nothing.
@@ -48,29 +53,33 @@ impl<'n, T> Lookup<'n, T> {
     pub fn new(name: &'n str) -> Self {
         Lookup {
             name,
+            respelled: turbonop_demangle::rust::debugger::type_name(name).filter(|n| n != name),
             rank: Rank::WithoutArguments,
             found: Vec::new(),
-            count: 0,
+            addresses: HashSet::default(),
         }
     }
 
     /// Offers the item at `address` named `shown`.
     pub fn offer(&mut self, address: u64, shown: &str, item: impl FnOnce() -> T) {
-        let Some(rank) = rank(self.name, shown).filter(|&r| r <= self.rank) else {
+        let respelled = || self.respelled.as_ref().and_then(|name| rank(name, shown));
+        let answers = rank(self.name, shown).or_else(respelled);
+        let Some(rank) = answers.filter(|&r| r <= self.rank) else {
             return;
         };
         if rank < self.rank {
             self.rank = rank;
             self.found.clear();
-            self.count = 0;
+            self.addresses.clear();
         }
-        if self.found.iter().any(|f| f.0 == address) {
-            return;
-        }
-        self.count += 1;
-        if self.found.len() < LISTED {
+        if self.addresses.insert(address) {
             self.found.push((address, shown.to_string(), item()));
         }
+    }
+
+    /// Every item that answers, in the order offered.
+    pub fn all(self) -> Vec<T> {
+        self.found.into_iter().map(|f| f.2).collect()
     }
 
     /// The one item that answers.
@@ -79,15 +88,17 @@ impl<'n, T> Lookup<'n, T> {
     ///
     /// If none does, or several do.
     pub fn take(mut self) -> Result<T, NotFound> {
-        if self.count == 1
+        let count = self.found.len();
+        if count == 1
             && let Some((_, _, item)) = self.found.pop()
         {
             return Ok(item);
         }
+        let listed = self.found.into_iter().take(LISTED);
         Err(NotFound {
             name: self.name.to_string(),
-            candidates: self.found.into_iter().map(|f| f.1).collect(),
-            count: self.count,
+            candidates: listed.map(|f| f.1).collect(),
+            count,
         })
     }
 }
@@ -122,6 +133,25 @@ impl fmt::Display for NotFound {
     }
 }
 
+/// How the names of what a compiler makes for something begin, demangled
+/// (Itanium's).
+const MADE_FOR: [&str; 14] = [
+    "vtable for ",
+    "VTT for ",
+    "construction vtable for ",
+    "typeinfo for ",
+    "typeinfo name for ",
+    "guard variable for ",
+    "reference temporary ",
+    "TLS init function for ",
+    "TLS wrapper function for ",
+    "non-virtual thunk to ",
+    "virtual thunk to ",
+    "covariant return thunk to ",
+    "transaction clone for ",
+    "non-transaction clone for ",
+];
+
 /// How `shown` answers to `name`, if it does.
 fn rank(name: &str, shown: &str) -> Option<Rank> {
     if name.is_empty() {
@@ -129,6 +159,14 @@ fn rank(name: &str, shown: &str) -> Option<Rank> {
     }
     if shown == name {
         return Some(Rank::Exact);
+    }
+    // (What a compiler makes for something is not that thing: `Shape` isn't
+    // `vtable for Shape`, nor `f` `non-virtual thunk to C::f()`.)
+    if MADE_FOR
+        .iter()
+        .any(|m| shown.starts_with(m) && !name.starts_with(m))
+    {
+        return None;
     }
     // (Each place it is in, by the least rank any gives it.)
     shown
@@ -232,6 +270,20 @@ mod tests {
         a.take().map_err(|e| e.candidates)
     }
 
+    /// A Rust name, as a PDB records it.
+    #[test]
+    fn as_rustc_spells_it() {
+        let offers = [
+            (1, "a::f<&str>(&str)"),
+            (2, "a::f<u8>(u8)"),
+            (3, "a::{impl#0}::g(u8)"),
+        ];
+        assert_eq!(find("a::f<ref$<str$> >", &offers), Ok(1));
+        assert_eq!(find("a::impl$0::g", &offers), Ok(3));
+        assert_eq!(find("impl$0::g", &offers), Ok(3));
+        assert_eq!(find("a::impl$1::g", &offers), Err(vec![]));
+    }
+
     #[test]
     fn by_name_without_parameters() {
         let lambda = (2, "f(int)::$_0::operator()(int) const");
@@ -273,6 +325,11 @@ mod tests {
             find("T", &[(1, "f<a::T>(a::T)"), (2, "g(a::T)")]),
             Err(vec![])
         );
+        // Not what is made for it.
+        let thunk = "non-virtual thunk to a::b::f()";
+        assert_eq!(find("f", &[(1, "a::b::f()"), (2, thunk)]), Ok(1));
+        assert_eq!(find("b", &[(1, "vtable for a::b")]), Err(vec![]));
+        assert_eq!(find("vtable for a::b", &[(1, "vtable for a::b")]), Ok(1));
         // In a template's scope.
         assert_eq!(find("push", &[(1, "vec<a::T>::push(a::T)")]), Ok(1));
     }

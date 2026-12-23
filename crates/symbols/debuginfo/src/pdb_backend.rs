@@ -1,7 +1,7 @@
 //! The PDB backend.
 
 mod rust_enums;
-mod rust_names;
+pub(crate) mod rust_names;
 
 use turbonop_hash::Map as HashMap;
 use turbonop_hash::Set as HashSet;
@@ -147,21 +147,28 @@ impl<'data> PdbInfo<'data> {
         let Ok(dbi) = self.pdb.dbi() else {
             return false;
         };
-        // (Its S_COMPILE3 is among a module's first symbols.)
-        let language = |m: &turbonop_pdb::Module<'_>| {
-            let data = self.pdb.msf().stream_range(m.stream()?, 0, 4096).ok()?;
-            let stream = turbonop_pdb::ModuleStream::new(data, m);
-            stream.symbols().take(8).find_map(|r| match r.parse() {
-                Ok(Symbol::Compile3 { flags, .. }) => Some(codeview_language(flags & 0xFF)),
-                _ => None,
-            })
-        };
         let modules = dbi.modules();
         modules.iter().any(|m| m.name.ends_with(b".rcgu.o"))
-            || modules
-                .iter()
-                .take(MOST)
-                .any(|m| language(m) == Some("Rust"))
+            || modules.iter().take(MOST).any(|m| self.is_rust_module(m))
+    }
+
+    /// See [`crate::DebugInfo::rust_compilands`].
+    pub fn rust_compilands(&self) -> Vec<bool> {
+        let Ok(dbi) = self.pdb.dbi() else {
+            return Vec::new();
+        };
+        turbonop_par::map_chunks(dbi.modules(), 64, |part| {
+            part.iter().map(|m| self.is_rust_module(m)).collect()
+        })
+    }
+
+    /// Whether rustc made `module`. (Only its first page is read, which
+    /// says so.)
+    fn is_rust_module(&self, module: &turbonop_pdb::Module<'_>) -> bool {
+        module
+            .stream()
+            .and_then(|s| self.pdb.msf().stream_range(s, 0, 4096).ok())
+            .is_some_and(|data| rust_names::is_rust(&turbonop_pdb::ModuleStream::new(data, module)))
     }
 
     pub fn contributions(&self) -> Result<Vec<Contribution>> {
@@ -233,15 +240,24 @@ impl<'data> PdbInfo<'data> {
 
     /// Every inline site of every module, with its code (from its binary
     /// annotations, relative to its outermost enclosing procedure). Modules
-    /// are decoded in parallel; each inlined function is named once.
-    pub fn inline_sites(&self) -> Result<crate::InlineSites> {
+    /// are decoded in parallel; each inlined function is named once. Or only
+    /// those of `compiland`'s functions.
+    pub fn inline_sites_in(&self, compiland: Option<u32>) -> Result<crate::InlineSites> {
         let dbi = self.pdb.dbi()?;
+        let one = compiland.and_then(|c| {
+            let modules = dbi.modules().iter();
+            modules
+                .into_iter()
+                .find(|m| u32::try_from(m.index).ok() == Some(c))
+        });
+        let modules = one.map_or(dbi.modules(), std::slice::from_ref);
         let sections = &self.sections;
         // Sites with their inlinees' places in their module's list of id
         // records for now: each module read and decoded on whichever
         // thread is free, while another reads and indexes the types and
         // ids that name them.
-        type ModuleSites = (Vec<crate::InlineSite>, Vec<u32>);
+        // (And whether the module is rustc's.)
+        type ModuleSites = (Vec<crate::InlineSite>, Vec<u32>, bool);
         let (indexed, sites) = turbonop_par::join(
             || -> Result<_> {
                 let types = self.pdb.types()?;
@@ -250,14 +266,16 @@ impl<'data> PdbInfo<'data> {
                 Ok((types, ids))
             },
             || -> Result<Vec<ModuleSites>> {
-                turbonop_par::map_balanced(dbi.modules(), 4, |module| {
+                turbonop_par::map_balanced(modules, 4, |module| {
                     let mut out = Vec::new();
+                    let mut rust = false;
                     if let Some(stream) = self.pdb.module_stream(module)? {
+                        rust = rust_names::is_rust(&stream);
                         let compiland = u32::try_from(module.index).unwrap_or(u32::MAX);
                         module_inline_sites(sections, compiland, stream.symbols(), &mut out);
                     }
                     let ids = numbered(&mut out);
-                    Ok::<_, Error>((out, ids))
+                    Ok::<_, Error>((out, ids, rust))
                 })
                 .into_iter()
                 .collect()
@@ -268,22 +286,28 @@ impl<'data> PdbInfo<'data> {
         // Each inlinee named once, on every core: the distinct ids in the
         // order first seen, then named.
         let mut seen: HashMap<u32, u32> = HashMap::default();
-        let mut distinct: Vec<u32> = Vec::new();
-        for &id in modules.iter().flat_map(|m| &m.1) {
+        let mut distinct: Vec<(u32, bool)> = Vec::new();
+        let all = modules
+            .iter()
+            .flat_map(|m| m.1.iter().map(move |&id| (id, m.2)));
+        for (id, rust) in all {
             seen.entry(id).or_insert_with(|| {
-                distinct.push(id);
+                distinct.push((id, rust));
                 u32::try_from(distinct.len() - 1).unwrap_or(u32::MAX)
             });
         }
         let named: Vec<(String, Option<u32>)> = turbonop_par::map_chunks(&distinct, 256, |part| {
             let formatter = TypeFormatter { types };
             part.iter()
-                .map(|&id| {
+                .map(|&(id, rust)| {
                     let found = inlinee(ids, &formatter, id);
                     let count = found
                         .as_ref()
                         .and_then(|(_, ty)| parameter_count(types, self::index(*ty)));
-                    let name = found.map_or_else(|| format!("<inlinee {id:#x}>"), |(n, _)| n);
+                    let name = found.map_or_else(
+                        || format!("<inlinee {id:#x}>"),
+                        |(n, _)| rust_names::spell(n, rust),
+                    );
                     (name, count)
                 })
                 .collect()
@@ -303,7 +327,7 @@ impl<'data> PdbInfo<'data> {
             })
             .collect();
         let mut sites = Vec::with_capacity(modules.iter().map(|m| m.0.len()).sum());
-        for (module, ids) in modules {
+        for (module, ids, _) in modules {
             let slots: Vec<Option<u32>> = ids
                 .iter()
                 .map(|id| slot.get(*seen.get(id)? as usize).copied())
@@ -321,7 +345,8 @@ impl<'data> PdbInfo<'data> {
         })
     }
 
-    /// Every module's annotations, by address.
+    /// The variables of the function at `addr` (see
+    /// [`crate::DebugInfo::variables`]).
     pub fn variables(
         &self,
         compiland: Option<u32>,
@@ -349,6 +374,7 @@ impl<'data> PdbInfo<'data> {
         Ok(None)
     }
 
+    /// Which kinds of thing its modules and type stream hold.
     pub fn recorded(&self) -> crate::Recorded {
         let types = self.pdb.types().is_ok_and(|t| !t.is_empty());
         let mut out = crate::Recorded {
@@ -366,6 +392,7 @@ impl<'data> PdbInfo<'data> {
         out
     }
 
+    /// Every module's annotations, by address.
     pub fn annotations(&self) -> Result<Vec<crate::Annotation>> {
         let dbi = self.pdb.dbi()?;
         let mut out = Vec::new();
@@ -415,7 +442,7 @@ impl<'data> PdbInfo<'data> {
         // code is an inlined copy's: it is inlined if its address is in one.
         if !out.is_empty() {
             let mut ranges: Vec<(u64, u64)> = self
-                .inline_sites()?
+                .inline_sites_in(None)?
                 .sites
                 .iter()
                 .flat_map(|s| s.ranges.iter().copied())
@@ -517,6 +544,9 @@ impl<'data> PdbInfo<'data> {
                         // Module indexes come from a 16-bit field.
                         let index = u32::try_from(module.index).unwrap_or(u32::MAX);
                         module_symbols(sections, index, stream.symbols(), &mut out);
+                        if rust_names::is_rust(&stream) {
+                            rust_names::spell_symbols(&mut out);
+                        }
                     }
                     Ok::<_, Error>(out)
                 });
@@ -540,7 +570,9 @@ impl<'data> PdbInfo<'data> {
                 for m in per_module {
                     out.extend(m?);
                 }
+                let modules = out.len();
                 out.extend(shared);
+                rust_names::spell_copies(&mut out, modules);
                 Ok(out)
             },
         );
@@ -554,13 +586,15 @@ impl<'data> PdbInfo<'data> {
             let ids = self.pdb.ids().ok();
             let mut names: HashMap<u64, Option<(String, TypeRef)>> = HashMap::default();
             for s in out.iter_mut().filter(|s| s.flags & INLINEE_PENDING != 0) {
-                s.flags &= !INLINEE_PENDING;
+                let rust = s.flags & RUST_PENDING != 0;
+                s.flags &= !(INLINEE_PENDING | RUST_PENDING);
                 let Some(f) = s.function.as_mut() else {
                     continue;
                 };
                 let id = f.ty.0;
                 let named = names.entry(id).or_insert_with(|| {
                     ids.and_then(|ids| inlinee(ids, &formatter, index(TypeRef(id)).0))
+                        .map(|(name, ty)| (rust_names::spell(name, rust), ty))
                 });
                 match named {
                     Some((name, ty)) => {
@@ -1931,6 +1965,8 @@ struct Proc<'a> {
 /// Set in a data symbol's flags while its enclosing function is an
 /// inlinee id still to be named (data symbols' flags are otherwise 0).
 const INLINEE_PENDING: u32 = 1 << 31;
+/// Set with it if the module is rustc's.
+const RUST_PENDING: u32 = 1 << 30;
 
 /// An inlined function's qualified name, from its id record.
 /// How many parameters a procedure type (`LF_PROCEDURE`, or

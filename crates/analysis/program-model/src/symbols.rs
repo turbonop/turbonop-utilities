@@ -284,8 +284,9 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Resu
         });
     // Functions are named with their signatures, which also tells
     // overloads apart. (On every core, each with its own cache.)
+    let namer = crate::names::Namer::of_every_language(debug);
     turbonop_par::for_each_chunk_mut(&mut shown, 2048, |part| {
-        let mut namer = crate::names::Namer::new(debug);
+        let mut namer = namer.fork();
         let mut demangler = turbonop_demangle::itanium::Demangler::new();
         for s in part {
             if s.kind == DebugKind::Function && s.name.starts_with("_Z") {
@@ -300,13 +301,14 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Resu
                     s.name = text;
                 }
             } else if matches!(s.kind, DebugKind::Function | DebugKind::SeparatedBlock) {
-                s.name = namer.function(&s.name, turbonop_debuginfo::TypeRef(s.type_index));
+                let ty = turbonop_debuginfo::TypeRef(s.type_index);
+                s.name = namer.function_of(s.compiland, &s.name, ty);
             } else if let (DebugKind::Data, Some(f)) = (s.kind, &s.function) {
                 // A function's static: `x (in static bool C::f())`.
                 s.name = format!(
                     "{} (in {})",
                     s.name,
-                    namer.qualified_function(&f.name, f.ty, &f.params)
+                    namer.qualified_function(s.compiland, &f.name, f.ty, &f.params)
                 );
             }
         }
@@ -879,13 +881,17 @@ pub fn string_literal_length(name: &str) -> Option<u64> {
     }
 }
 
-/// Whether `addr` is in memory-only (zero-fill) data, by the model's groups.
+/// Whether `addr` is in memory-only (zero-fill) data: by the model's group
+/// there, or, if it has none (only a PE image has them), its section.
 fn zero_fill_at(model: &Model, addr: u64) -> bool {
     let i = model.groups.partition_point(|g| g.addr <= addr);
-    i > 0 && {
-        let g = &model.groups[i - 1];
-        addr < g.addr.saturating_add(g.extent()) && g.zero_fill()
+    let group = i.checked_sub(1).map(|i| &model.groups[i]);
+    if let Some(g) = group.filter(|g| addr - g.addr < g.extent()) {
+        return g.zero_fill();
     }
+    let i = model.sections.partition_point(|s| s.addr <= addr);
+    let section = i.checked_sub(1).map(|i| &model.sections[i]);
+    section.is_some_and(|s| (s.size.file..s.size.vm).contains(&(addr - s.addr)))
 }
 
 /// The symbols from the debug information's `symbols`; `hidden` symbols
@@ -1455,6 +1461,14 @@ mod tests {
     fn zero_fill_data_has_no_file_size() {
         let out = run(&[sym(DebugKind::Data, 0x3010, Some(0x20), "buffer")], &[]);
         assert_eq!(out[0].size, Size::new(0, 0x20));
+        // (Without groups, by its section: a `.bss`.)
+        let model = Model {
+            groups: Vec::new(),
+            ..model()
+        };
+        assert!(zero_fill_at(&model, 0x3010));
+        assert!(!zero_fill_at(&model, 0x3100));
+        assert!(!zero_fill_at(&model, 0x1000));
     }
 
     #[test]

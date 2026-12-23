@@ -107,6 +107,64 @@ fn errors_and_mixed_kinds() {
     assert!(err.contains("like with like"), "{err}");
 }
 
+/// Every part of every format's is one `--only`'s help lists.
+#[test]
+fn the_parts_are_those_the_help_lists() {
+    let (_, help, _) = diff(&["--help".as_ref()]);
+    let words: Vec<&str> = help.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+    for file in [
+        "four-formats/shop.exe",
+        "four-formats/shop.pdb",
+        "four-formats/shop.elf",
+        "four-formats/shop.macho",
+        "four-formats/shop.wasm",
+        "mingw/program.exe",
+    ] {
+        let format = file;
+        let file = testdata(file);
+        let (code, _, err) = diff(&[
+            "--only".as_ref(),
+            "nothing".as_ref(),
+            file.as_os_str(),
+            file.as_os_str(),
+        ]);
+        assert_eq!(code, 3, "{err}");
+        let (_, parts) = err.split_once("(the parts are ").expect("the parts");
+        let (parts, _) = parts.split_once(')').unwrap();
+        for part in parts.split(", ") {
+            assert!(words.contains(&part), "{format}: {part}");
+        }
+    }
+}
+
+/// DWARF says what a PDB does, wherever it is: a program's own, and the
+/// file its debug information was moved to.
+#[test]
+fn dwarf_by_what_it_says() {
+    let old = testdata("four-formats/shop.elf");
+    let new = testdata("four-formats/shop-v2.elf");
+    let only: [&std::ffi::OsStr; 2] = ["--only".as_ref(), "types,symbols".as_ref()];
+    let (code, out, err) = diff(&[only[0], only[1], old.as_os_str(), new.as_os_str()]);
+    assert_eq!(code, 1, "{err}");
+    assert!(out.contains("Types (DWARF): the same"), "{out}");
+    assert!(
+        out.contains("Functions and variables (DWARF): 3 differences"),
+        "{out}"
+    );
+    assert!(
+        out.contains("shop::scratch: type char[4096] | char[8192]"),
+        "{out}"
+    );
+    let whole = testdata("elf/program-split");
+    let apart = testdata("elf/program-split.debug");
+    let (code, out, err) = diff(&[only[0], only[1], whole.as_os_str(), apart.as_os_str()]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.contains("Functions and variables (DWARF): the same"),
+        "{out}"
+    );
+}
+
 /// One thing that differs, as the command that shows it compares it.
 #[test]
 fn one_view() {
@@ -203,11 +261,16 @@ fn two_arm64_builds_by_their_instructions() {
     );
     let (code, out, err) = diff(&["-n".as_ref(), "0".as_ref(), a.as_os_str(), b.as_os_str()]);
     assert_eq!(code, 1, "{out}{err}");
-    let summary = out
+    // (Two functions, and two data.)
+    let summaries: Vec<&str> = out
         .lines()
-        .find(|l| l.contains("names in both"))
-        .unwrap_or_default();
-    assert!(summary.contains(" 4 differ;"), "{summary}");
+        .filter(|l| l.contains("names in both"))
+        .collect();
+    assert_eq!(summaries.len(), 2, "{out}");
+    assert!(
+        summaries.iter().all(|s| s.contains(" 2 differ;")),
+        "{summaries:?}"
+    );
     for changed in [
         "main(int, char**): contents differ",
         "g_lookup: size 0x80 | 0x180",

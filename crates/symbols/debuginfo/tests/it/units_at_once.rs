@@ -161,3 +161,39 @@ fn ranges_cut_short_are_the_same_ones() {
         assert_eq!(read(0), alone);
     }
 }
+
+/// One function's inline sites, read alone, are those that reading them all
+/// gives it: whichever compiland is said to have it, or none.
+#[test]
+fn one_functions_inline_sites() {
+    let root = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../testdata/four-formats"
+    );
+    for name in ["shop.pdb", "shop.elf", "shop.macho.dwarf", "shop.wasm"] {
+        let data = std::fs::read(format!("{root}/{name}")).unwrap();
+        let d = DebugInfo::parse(&data).unwrap();
+        // (The inlinees are numbered as they are met: compared by name.)
+        let shown = |found: &turbonop_debuginfo::InlineSites, function: u64| -> Vec<String> {
+            let of = found.sites.iter().filter(|s| s.function == function);
+            of.map(|s| {
+                let inlinee = &found.inlinees[s.inlinee as usize];
+                format!("{inlinee} {:x?} {} {}", s.ranges, s.compiland, s.depth)
+            })
+            .collect()
+        };
+        let all = d.inline_sites().unwrap();
+        let mut some = 0;
+        for s in &all.sites {
+            let expected = shown(&all, s.function);
+            for compiland in [Some(s.compiland), None] {
+                let one = d.inline_sites_of(compiland, s.function).unwrap();
+                assert_eq!(shown(&one, s.function), expected, "{name} {compiland:?}");
+                assert_eq!(one.sites.len(), expected.len(), "{name}: only its own");
+            }
+            some += 1;
+        }
+        assert!(some > 0, "{name}");
+        assert!(d.inline_sites_of(None, u64::MAX).unwrap().sites.is_empty());
+    }
+}

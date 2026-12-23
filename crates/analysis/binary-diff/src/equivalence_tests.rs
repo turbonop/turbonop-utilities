@@ -48,7 +48,7 @@ fn baseline() -> BTreeMap<&'static str, usize> {
         ("relocations", 2),
         ("loadconfig", 1),
         ("debug", 1),
-        ("functions", 1),
+        ("data", 1),
     ]
     .into_iter()
     .collect()
@@ -58,8 +58,8 @@ fn baseline() -> BTreeMap<&'static str, usize> {
 fn link_exes_incremental_image_is_equivalent_to_its_full_one() {
     let r = compare_to(&data("inc.exe"));
     assert_eq!(differences(&r), baseline(), "{}", r.text(&opts()));
-    let functions = r.parts.iter().find(|p| p.key == "functions").unwrap();
-    assert_eq!(functions.lines, ["__volatile_metadata: only in a"]);
+    let data = r.parts.iter().find(|p| p.key == "data").unwrap();
+    assert_eq!(data.lines, ["__volatile_metadata: only in a"]);
 }
 
 fn opts() -> Options {
@@ -77,7 +77,7 @@ fn opts() -> Options {
 /// The incremental image: its bytes, and what its PDB names.
 struct Inc {
     bytes: Vec<u8>,
-    names: symbols::Names,
+    names: names::Names,
     base: u64,
     sections: Vec<(u32, u32, u32)>,
 }
@@ -98,16 +98,14 @@ impl Inc {
                 )
             })
             .collect();
-        let spans: Vec<(u32, u32)> = sections.iter().map(|s| (s.0, s.1)).collect();
-        let names = symbols::load(
+        let spans: Vec<(u64, u64)> = sections.iter().map(|s| (s.0.into(), s.1.into())).collect();
+        let opened = turbonop_program::Opened::open_or_infer(
             &data("inc.exe"),
             Some(&data("inc.pdb")),
-            None,
-            base,
-            &spans,
             turbonop_macho::SliceChoice::default(),
         )
         .unwrap();
+        let names = names::of_program(&opened.program().unwrap(), false, &spans).unwrap();
         Inc {
             bytes,
             names,
@@ -124,7 +122,7 @@ impl Inc {
             .iter()
             .find(|n| n.name.starts_with(prefix))
             .unwrap_or_else(|| panic!("no name starting {prefix}"));
-        (n.rva, n.size)
+        (n.address.try_into().unwrap(), n.size.try_into().unwrap())
     }
 
     /// The file offset of `rva`.
@@ -263,11 +261,7 @@ fn a_changed_vtable_slot_is_caught() {
     // Derived's first slot (its destructor) made twin_a's address.
     let at = inc.at(vtable);
     inc.bytes[at..at + 8].copy_from_slice(&(inc.base + u64::from(twin_a)).to_le_bytes());
-    assert!(caught(
-        &inc.compare("vtable"),
-        "functions",
-        "Derived::`vftable'"
-    ));
+    assert!(caught(&inc.compare("vtable"), "data", "Derived::`vftable'"));
 }
 
 #[test]

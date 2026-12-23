@@ -260,7 +260,7 @@ fn elf(e: &Elf<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
         for (s, e) in without(&removed, &kept) {
             let e = e.min(names.size);
             if s < e {
-                out.push(clamped(offset, len, names.offset + s, e - s));
+                out.push(clamped(offset, len, names.offset.saturating_add(s), e - s));
             }
         }
     }

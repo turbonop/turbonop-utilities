@@ -366,6 +366,10 @@ class Visit {
           await openBeforeAfter(this.what.file, this.what.base, m.name, this.page, m.aside);
         }
         break;
+      case "ask":
+        // (`base`: of what only the other build has.)
+        await ask(m.base && this.what.base ? this.what.base : this.what.file, m, this.page, m.aside);
+        break;
       case "layout":
         // (A type's: in both builds, or in the one that has the page's.)
         if (isName(m.name) && this.what.file) {
@@ -483,10 +487,10 @@ function showStatus(report) {
 
 /**
  * hexcavator size's arguments for a report on `file` (against `base`), in
- * `format`: every row, grouped by `sources`.
+ * `format` (its option, or its options): every row, grouped by `sources`.
  */
 function sizeArgs(file, base, format, sources) {
-  const args = ["size", "-d", sources.join(","), "-n", "0", format, file];
+  const args = ["size", "-d", sources.join(","), "-n", "0", ...[format].flat(), file];
   if (base) {
     args.push("--", base);
   }
@@ -605,19 +609,32 @@ function openReport(file, base, at, sources) {
 }
 
 async function exportReport(file, base, view, stripped) {
-  const choice = await vscode.window.showQuickPick(
-    [
-      { label: "CSV", description: "hexcavator size -csv", flag: "-csv", ext: "csv" },
-      { label: "TSV", description: "hexcavator size -tsv", flag: "-tsv", ext: "tsv" },
-      { label: "JSON", description: "hexcavator size -json", flag: "-json", ext: "json" },
-    ],
-    { title: "Export the report as" }
-  );
-  if (!choice) {
-    return;
+  const size = (...format) => lib.withStripped(sizeArgs(file, base, format, view.sources), stripped);
+  const report = [
+    { label: "CSV", description: "hexcavator size -csv", args: () => size("-csv"), prints: true, ext: "csv" },
+    { label: "TSV", description: "hexcavator size -tsv", args: () => size("-tsv"), prints: true, ext: "tsv" },
+    { label: "JSON", description: "hexcavator size -json", args: () => size("-json"), prints: true, ext: "json" },
+    { label: "Excel workbook", description: "hexcavator size -xlsx", args: (target) => size("-xlsx", target), ext: "xlsx" },
+  ];
+  // (Of one build: its sections, objects, symbols, and inlined copies.)
+  const all = [
+    { label: "All tables, as an Excel workbook", description: "hexcavator export", args: (target) => ["export", "-o", target, "-format", "xlsx", file], ext: "xlsx", of: "tables" },
+    { label: "All tables, as SQL for SQLite", description: "hexcavator export", args: (target) => ["export", "-o", target, "-format", "sql", file], ext: "sql", of: "tables" },
+  ];
+  const choice = await vscode.window.showQuickPick(base ? report : [...report, ...all], { title: "Export the report as" });
+  if (choice) {
+    await saveAs(choice, `${file}.${choice.of || "size"}.${choice.ext}`);
   }
+}
+
+/**
+ * Saves a command's output in a file picked, `name` at first. `choice`: its
+ * `label` and `ext`, the command's arguments (`args(target)`), and whether it
+ * `prints` it (else it writes the file itself).
+ */
+async function saveAs(choice, name) {
   const target = await vscode.window.showSaveDialog({
-    defaultUri: vscode.Uri.file(`${file}.size.${choice.ext}`),
+    defaultUri: vscode.Uri.file(name),
     filters: { [choice.label]: [choice.ext] },
   });
   if (!target) {
@@ -625,10 +642,12 @@ async function exportReport(file, base, view, stripped) {
   }
   try {
     const out = await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: `hexcavator: exporting ${path.basename(file)}`, cancellable: true },
-      (_progress, cancel) => deps.runHexc(lib.withStripped(sizeArgs(file, base, choice.flag, view.sources), stripped), cancel, true)
+      { location: vscode.ProgressLocation.Notification, title: `hexcavator: exporting to ${path.basename(target.fsPath)}`, cancellable: true },
+      (_progress, cancel) => deps.runHexc(choice.args(target.fsPath), cancel, true, !choice.prints)
     );
-    await vscode.workspace.fs.writeFile(target, Buffer.from(out, "utf8"));
+    if (choice.prints) {
+      await vscode.workspace.fs.writeFile(target, Buffer.from(out, "utf8"));
+    }
     vscode.window.showInformationMessage(`Exported to ${target.fsPath}`);
   } catch (e) {
     if (!e.cancelled) {
@@ -673,12 +692,21 @@ function openTable(title, args, options) {
  */
 async function followTable(page, what, aside) {
   const now = page && page.now;
-  if (now && now.kind === "table" && lib.shapeOf(now.what.args) === lib.shapeOf(what.args) && !aside) {
+  if (now && now.kind === "table" && lib.follows(what.args, now.what.args) && !aside) {
     await page.go("table", what);
     return;
   }
-  const beside = page && !(now && (now.kind === "table" ? lib.shapeOf(now.what.args) === lib.shapeOf(what.args) : KINDS[now.kind].type === KINDS.code.type));
+  const beside = page && !(now && (now.kind === "table" ? lib.follows(what.args, now.what.args) : KINDS[now.kind].type === KINDS.code.type));
   await openPage("table", what, { column: beside ? vscode.ViewColumn.Beside : page && page.panel.viewColumn });
+}
+
+/** Opens what answers a link's question of `file` (lib.asked's), from `page`, if given. */
+async function ask(file, link, page, aside) {
+  const answer = isName(file) ? lib.asked(file, link) : null;
+  if (answer) {
+    // (What was asked, for a link to the page: see copyLink.)
+    await followTable(page, { ...answer, file, link: lib.askedOf(link) }, aside);
+  }
 }
 
 /** A type's layout in `base` and in `file`, member by member (from a link of `page`, if given). */
@@ -690,11 +718,11 @@ const openBeforeAfter = (file, base, name, page, aside) => followTable(page, { t
 
 function tablePage(visit) {
   const load = async () => {
-    const { title, args, file, base, query } = visit.what;
+    const { title, args, file, base, query, filter } = visit.what;
     // (`debug`: the rows' symbols open in the views that need debug
     // information.)
     const debug = lib.can(await sidebarModule.capsOf(file, deps.runHexc), "why");
-    const message = { kind: "table", title, file, base, debug, query, shape: lib.shapeOf(args), command: sidebarModule.commandLine(args) };
+    const message = { kind: "table", title, file, base, debug, query, filter, shape: lib.shapeOf(args), command: sidebarModule.commandLine(args) };
     await visit.show(
       async () => ({ ...message, json: await visit.run(`Running ${lib.commandLine("hexcavator", args)}…`, lib.jsonArgs(args)) }),
       (error) => ({ ...message, json: null, error })
@@ -714,6 +742,11 @@ function tablePage(visit) {
         }
       },
       openText: () => deps.sidebar().showOutput(visit.what.title, visit.what.args),
+      saveWorkbook: () => {
+        const { title, args, file } = visit.what;
+        const stem = title.replace(/[^\w.-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 80) || "hexcavator";
+        return saveAs({ label: "Excel workbook", ext: "xlsx", args: (target) => lib.withOptions(args, "-xlsx", target) }, path.join(file ? path.dirname(file) : "", `${stem}.xlsx`));
+      },
     },
   };
 }
@@ -1039,7 +1072,7 @@ function resourcesPage(visit) {
           return;
         }
         try {
-          await deps.runHexc(["resources", "-show", m.id, "-save", target.fsPath, file]);
+          await deps.runHexc(["resources", "-show", m.id, "-save", target.fsPath, file], undefined, false, true);
           vscode.window.setStatusBarMessage(`Saved ${m.id} to ${path.basename(target.fsPath)}`, 3000);
         } catch (e) {
           vscode.window.showErrorMessage(`hexcavator: ${e.message}`);
@@ -1047,6 +1080,36 @@ function resourcesPage(visit) {
       },
     },
   };
+}
+
+// -------------------------------------------------------------- links
+
+/** Copies a link to what the active page shows: it opens in VS Code, from anywhere. */
+async function copyLink() {
+  const now = activePage && activePage.now;
+  const link = now && lib.linkTo(now.kind, now.what);
+  if (!link) {
+    vscode.window.showInformationMessage(now ? "Hexcavator has no links to this page: Copy Command Line, in its pane, has what it shows." : "Open a page of Hexcavator's to copy a link to.");
+    return;
+  }
+  await vscode.env.clipboard.writeText(`${vscode.env.uriScheme}://${context.extension.id}${link}`);
+  vscode.window.setStatusBarMessage("Copied a link to this page", 2000);
+}
+
+/** Opens what a link leads to. (VS Code has asked whether to.) */
+async function openLink(uri) {
+  try {
+    const to = lib.linked(uri.path, uri.query);
+    if (to.link) {
+      await ask(to.file, to.link);
+    } else if (to.kind === "report") {
+      await openReport(to.what.file, to.what.base, undefined, to.what.sources);
+    } else {
+      await openPage(to.kind, to.what);
+    }
+  } catch (e) {
+    vscode.window.showErrorMessage(`Hexcavator: ${e.message}`);
+  }
 }
 
 // ---------------------------------------------------------- registered
@@ -1079,9 +1142,11 @@ function register(extension, given) {
       supportsMultipleEditorsPerDocument: true,
     }),
     ...[...new Set(Object.values(KINDS).map((k) => k.type))].map((type) => vscode.window.registerWebviewPanelSerializer(type, { deserializeWebviewPanel: restore })),
+    vscode.window.registerUriHandler({ handleUri: openLink }),
+    vscode.commands.registerCommand("hexcavator.copyLink", copyLink),
     vscode.commands.registerCommand("hexcavator.back", () => activePage && activePage.step(-1)),
     vscode.commands.registerCommand("hexcavator.forward", () => activePage && activePage.step(1))
   );
 }
 
-module.exports = { register, openPage, openReport, openTable, openLayout, openLayoutDiff, openBeforeAfter, openDisassembly, openData, inspectSymbol, sizeArgs, KINDS };
+module.exports = { register, ask, openPage, openReport, openTable, openLayout, openLayoutDiff, openBeforeAfter, openDisassembly, openData, inspectSymbol, sizeArgs, KINDS };

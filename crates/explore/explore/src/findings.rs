@@ -6,11 +6,12 @@
 //! case: an editor's page of them reads them so.)
 
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::{Serialize, Serializer};
 use turbonop_advice::cargo_profile;
 use turbonop_advice::findings::{self, Compared, DuplicateData, TemplateFamily, WastefulVirtual};
-use turbonop_program::Program;
+use turbonop_program::{Program, cache};
 use turbonop_program_model::Size;
 
 use crate::types::Base;
@@ -262,7 +263,8 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         }));
     };
     let base = session.open(base.image, base.debug)?;
-    let compared = findings::compare(&new, &find(session, &base.program()?)?, request.com);
+    let old = find(session, &base.program()?)?;
+    let compared = findings::compare(&new, &old, request.com);
     Ok(Response::Changes(Changes {
         duplicate_data: changed(compared.duplicates, request.limit),
         template_families: changed(compared.families, request.limit),
@@ -270,10 +272,15 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     }))
 }
 
-fn find(session: &Session, program: &Program<'_>) -> Result<findings::Findings, Error> {
+/// What was found of it: kept, or looked for.
+fn find(session: &Session, program: &Program<'_>) -> Result<Arc<findings::Findings>, Error> {
     let symbols = program.symbols()?;
     session.check()?;
-    let found = findings::find(&program.image, &program.debug, symbols);
+    let find = || {
+        let found = findings::find(&program.image, &program.debug, symbols);
+        Ok::<_, Error>(found)
+    };
+    let found = cache::remember(&program.files(), session.slice(), "findings", find)?;
     session.check()?;
     Ok(found)
 }

@@ -53,7 +53,7 @@ fn tools_for(facts: &Facts, stripped: bool) -> Vec<&'static str> {
     let image = facts.kind == Kind::Linked && facts.format != Format::Other;
     let debug = facts.has_debug();
     if image {
-        t.extend(["disassemble", "resources", "deps", "checksec"]);
+        t.extend(["disassemble", "part", "resources", "deps", "checksec"]);
         t.push("everythingDiff");
         if debug {
             t.push("audit");

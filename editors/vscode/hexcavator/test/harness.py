@@ -417,10 +417,10 @@ def main():
     dom = render({"kind": "report", "file": image, "report": report}, "document.querySelector('.gchip[data-id=\"compileunits\"]').click();", vscode=True)
     posted = re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S)
     assert posted and '"sources":["sections","compileunits","symbols"]' in html.unescape(posted.group(1)), "regroup"
-    # Not at a sections level, nor for a COFF object (not yet), nor outside
-    # VS Code.
-    dom = render({"kind": "report", "file": module, "report": wasm}, vscode=True)
-    assert 'class="act"' not in dom, "no buttons for sections"
+    # A section's opens its own page; an object's too. Not for a COFF object
+    # (not yet), nor outside VS Code.
+    dom = render({"kind": "report", "file": module, "report": wasm}, "document.querySelector('.act[aria-label$=\": Code\"]').click();", vscode=True)
+    assert posted_by(dom)[-1] == {"command": "ask", "part": "Code", "kind": "section"}, posted_by(dom)
     dom = render({"kind": "report", "file": "C:\\x\\a.obj", "report": wasm}, zoom_then_click, vscode=True)
     assert 'class="act"' not in dom, "no buttons for a COFF object"
     # The sunburst.
@@ -1486,6 +1486,41 @@ def shape_checks(exe, shot):
     dom = view("futures", futures, click("1 wait"))
     # What it holds, and the future that holds it.
     assert {r[6] for r in rows_of(dom)[1]} == {"shop::checkout::{async_fn#0}::{async_block_env#0}", "shop::checkout::{async_fn_env#0}"}, rows_of(dom)
+    # One symbol, and what each part of the answer leads to; the object it
+    # is from; an inlined function's copies.
+    image = data("four-formats", "shop.elf")
+    about = answer("about", "About run(int)", ["about", "-n", "0", image, "run"], image)
+    dom = view("about", about)
+    assert ["Name", "run(int)"] in rows_of(dom)[0], rows_of(dom)
+    dom = view("about", about, click(".text") + click("shop.cpp") + click("shop::clamp"))
+    assert posted_by(dom)[-3:] == [{"command": "ask", "part": ".text", "kind": "section"}, {"command": "ask", "part": "shop.cpp", "kind": "object"}, {"command": "ask", "inlinee": "shop::clamp"}], posted_by(dom)
+    part = answer("part", "Object: shop.cpp", ["part", "-n", "0", image, "shop.cpp"], image)
+    dom = view("object", part)
+    assert "<h2>Built with</h2>" in dom and any(r[4] == "run(int)" for r in rows_of(dom)[-1]), rows_of(dom)
+    copies = answer("copies", "Inlined: shop::clamp", ["inlines", "-n", "0", "-of", "shop::clamp", image], image)
+    dom = view("copies", copies)
+    assert len(rows_of(dom)[1]) == 4 and all(r[3].startswith("0x") for r in rows_of(dom)[1]), rows_of(dom)
+    # A findings diff: a class leads to its layout, being no symbol.
+    new, old = data("sizebench", "bin", "SizeBenchV2.AnalysisEngine.Tests.CppTestCasesAfter.dll"), data("sizebench", "bin", "SizeBenchV2.AnalysisEngine.Tests.CppTestCasesBefore.dll")
+    compared = answer("findingsDiff", "Findings Compared", ["findings", "-n", "0", new, "--", old], new, old)
+    dom = view("findings-compared", compared)
+    dom = view("findings-compared", compared, "document.querySelectorAll('td a').forEach(function (a) { a.click(); });")
+    for link in [{"command": "layout", "name": "std::exception"}, {"command": "ask", "template": "std::vector<>::_Reallocate", "base": True}, {"command": "inspect", "name": "duplicatedPointArray"}]:
+        assert link in posted_by(dom), f"{link}: {posted_by(dom)}"
+    # The findings: each class, function, template, and variable a link.
+    image = old
+    message = {"kind": "findings", "file": image, "findings": hexcavator(exe, "findings", "-com", "-json", "-n", "0", image), "recommendations": hexcavator(exe, "recommend", "-json", image)}
+    dom = render(message, "setTimeout(function () { document.querySelectorAll('details').forEach(function (d) { d.open = true; }); document.querySelectorAll('td a').forEach(function (a) { a.click(); }); }, 200);", vscode=True, shot=shot("findings-links"))
+    sent = posted_by(dom)
+    for link in [
+        {"command": "layout", "name": "Base1_Derived1"},
+        {"command": "ask", "about": "Base1_Derived1::VirtualFunctionWithNoOverrides(int)"},
+        {"command": "ask", "copiesOf": "duplicatedPointArray"},
+        {"command": "ask", "template": "std::vector<>::_Reallocate"},
+        {"command": "ask", "about": "asmVeryLongBasicBlock()"},
+        {"command": "ask", "changes": True},
+    ]:
+        assert link in sent, f"{link}: {sent}"
     # Templates: by what folding would save; one selected, its instances
     # alone, each a link to its code.
     image = data("generics", "generics-x86_64-windows.dll")
@@ -1621,10 +1656,20 @@ def disasm_checks(exe, shot):
     assert "Variables (7)" in dom, "the list"
     dom = render(None, html_page=disasm_page(vmessage, vscode=True, state={"mode": "raw", "vars": False}))
     assert 'class="vars"' not in dom, "off"
-    # A module's code is text only.
-    wasm = hexcavator(exe, "disasm", "-json", os.path.join(repo, "testdata", "wasm", "module.wasm"), "main")
-    dom = render(None, html_page=disasm_page({"kind": "disasm", "file": "module.wasm", "listing": wasm, "sources": []}, vscode=True, state={"mode": "graph"}))
-    assert 'class="code text"' in dom and "i32.const" in dom, "text-only listing"
+    # A WebAssembly module's: its blocks, its locals named, its callees links.
+    module = lambda *a: hexcavator(exe, "disasm", "-json", os.path.join(repo, "testdata", *a[:-1]), a[-1])
+    wasm = module("four-formats", "shop.wasm", "shop::total")
+    dom = render(None, shot=shot("disasm-wasm"), html_page=disasm_page({"kind": "disasm", "file": "shop.wasm", "listing": wasm, "sources": []}, vscode=True, state={"mode": "graph"}))
+    assert dom.count('class="gnode') == len(wasm["blocks"]) > 4, "a node per block"
+    assert "local 2 = n" in dom, "a local's variable"
+    wasm = module("wasm", "module.wasm", "main")
+    dom = render(None, html_page=disasm_page({"kind": "disasm", "file": "module.wasm", "listing": wasm, "sources": []}, "document.querySelector('a.callee').click();", vscode=True, state={"mode": "raw"}))
+    posted = re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S)
+    assert posted and '"name":"add"' in html.unescape(posted.group(1)), "a WebAssembly callee's code"
+    # .NET's code is text only.
+    cil = {"name": "Main", "isa": "cil", "text": "Main:\n  ldc.i4.0\n  ret\n"}
+    dom = render(None, html_page=disasm_page({"kind": "disasm", "file": "app.dll", "listing": cil, "sources": []}, vscode=True, state={"mode": "graph"}))
+    assert 'class="code text"' in dom and "ldc.i4.0" in dom, "text-only listing"
     # A long function (120,000 instructions, 20,000 blocks), in each listing:
     # the lines in view drawn; its last label gone to, its last line found
     # and copied. In a short one, and a graph, find works too.

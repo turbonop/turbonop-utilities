@@ -111,7 +111,10 @@ pub use view::{
     CodeId, Export, ExportTarget, ImageView, InitializerList, Library, LibraryKind, Mapping,
     Segment, UnwindKind, UnwindTable, Visit, When,
 };
-pub use wasm::{WASM_MEMORY, WasmModule};
+pub use wasm::{
+    WASM_MEMORY, WasmModule, function_addresses as wasm_function_addresses,
+    function_range as wasm_function_range,
+};
 
 /// The container format of a file. (Exhaustive: a new format is a compile
 /// error where formats are matched.)

@@ -306,3 +306,63 @@ fn functions_have_lines() {
         assert!(matches!(line, Some("25" | "26")), "{format}: {out}");
     }
 }
+
+/// A function's instructions, in blocks, with the source lines and
+/// variables its debug information gives them; and at the address that the
+/// other commands say.
+#[test]
+fn code_has_blocks_lines_and_variables() {
+    for format in FORMATS {
+        let out = ok(&["disasm", "--json", "@", "shop::total"], format);
+        let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let list = |key: &str| {
+            json[key]
+                .as_array()
+                .unwrap_or_else(|| panic!("{format}: {out}"))
+        };
+        let count: u64 = list("blocks")
+            .iter()
+            .map(|b| b["count"].as_u64().unwrap())
+            .sum();
+        assert_eq!(count, list("lines").len() as u64, "{format}");
+        assert!(list("blocks").len() > 2, "{format}: {out}");
+        // The loop: a branch to a block that comes before.
+        let back = |(k, b): (usize, &serde_json::Value)| {
+            let successors = b["successors"].as_array().unwrap();
+            successors
+                .iter()
+                .any(|s| s["block"].as_u64().unwrap() <= k as u64)
+        };
+        assert!(
+            list("blocks").iter().enumerate().any(back),
+            "{format}: {out}"
+        );
+        // Its own lines, and those of `clamp`, inlined (another file's).
+        let file = list("files")
+            .iter()
+            .position(|f| f.as_str().unwrap().ends_with("shop.cpp"))
+            .unwrap() as u64;
+        let own: Vec<u64> = list("lines")
+            .iter()
+            .filter(|l| l["source"][0].as_u64() == Some(file))
+            .map(|l| l["source"][1].as_u64().unwrap())
+            .collect();
+        assert!(own.len() > 10, "{format}: {own:?}");
+        assert!(
+            own.iter().all(|n| (25..=31).contains(n)),
+            "{format}: {own:?}"
+        );
+        let order = list("variables")
+            .iter()
+            .find(|v| v["name"] == "order")
+            .unwrap_or_else(|| panic!("{format}: {out}"));
+        assert_eq!(order["param"], true, "{format}");
+        assert!(
+            order["ranges"][0]["register"].is_string(),
+            "{format}: {order}"
+        );
+        // (Its address, as `at` takes it.)
+        let at = ok(&["at", "@", json["address"].as_str().unwrap()], format);
+        assert!(at.contains("shop::total"), "{format}: {at}");
+    }
+}

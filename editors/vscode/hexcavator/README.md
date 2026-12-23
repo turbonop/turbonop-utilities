@@ -64,7 +64,7 @@ Mach-O file with DWARF gets what a PE image with its PDB does):
   summary, each list sortable by any column, filterable, and copyable as
   CSV, with names that open their symbols (right-click for more) and
   source paths that open their files; **Open as Text** shows `hexcavator`'s own
-  output.
+  output, and **Save as Excel…** saves all of it as a workbook.
 - The answers asked for (why a symbol is there, what refers to it) follow,
   each reference opening into its own, until closed.
 
@@ -93,6 +93,12 @@ A symbol's name in its page is a link: followed in place, with **Back** and
 Ctrl+click, in a page of its own. Right-click one for the rest. A page reads its
 binary again when it is rebuilt (once it is in view), and comes back after
 VS Code reloads.
+
+**Copy Link to This Page** (Command Palette) copies a link that opens the
+page again, from a document or a chat; so can a build make one:
+`vscode://turbonop.hexcavator-vscode/open?file=<path>&page=report`, or
+`&about=<symbol>` in place of the page. (The path is a whole one, of this
+machine; `&`, `%`, and `#` in a value are encoded twice.)
 
 **Query Symbols…** and **About a Symbol…** (a name typed: all that is known
 of it, or, if the binary doesn't have it, why not) are also in a binary's
@@ -277,8 +283,11 @@ sizes:
   opens its code in each side by side (VS Code's diff editor), without
   addresses (which move between builds: branches are labeled, calls and
   data named), so that only what changed differs. **Refresh**
-  (⟳) runs hexcavator again; **Export** (⤓) saves the report as CSV, TSV, or
-  JSON.
+  (⟳) runs hexcavator again; **Export** (⤓) saves the report as CSV, TSV,
+  JSON, or an Excel workbook; or all of the binary's tables (its sections,
+  objects, symbols, and inlined copies) as a workbook, or as SQL for SQLite.
+  A section, COFF group, library, or object has a page of its own (▤, or D):
+  its symbols, what it is made of, and what it was built with.
 
 **Open With… → Hexcavator Size** on a binary opens it too. The status bar shows the
 active page's totals. The views take their colors from the editor's theme.

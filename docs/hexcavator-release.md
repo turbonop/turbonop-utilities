@@ -62,7 +62,7 @@ subject, not into one large core crate, which would only move the lump.
 | `turbonop-references` | `crates/analysis` | the cross-reference graph of a program, its fingerprints, exceptions, startup (done) |
 | `turbonop-program` | `crates/analysis` (there already) | files opened with their debug information, the session, its caches |
 | `turbonop-dump` | `crates/explore` (done) | `dump`, `dwarf`, `pdb`, `ltcg`: 11,300 lines, 39% of the app |
-| `turbonop-explore` | `crates/explore` | a typed request and response for each command (so far `about`, `annotations`, `at`, `batch`, `budget`, `data`, `deps`, `disasm`, `findings`, `futures`, `generics`, `init`, `inlines`, `linkerlog`, `panics`, `recommend`, `references` (`refs`, `why`, and `diff --functions`), `relocations`, `resources`, `security`, `signature`, `size`, `sourcefiles`, `symbols`, `types`, `vtables`, and `symbol_diff` (`about` with a base)) |
+| `turbonop-explore` | `crates/explore` | a typed request and response for each command (so far `about`, `annotations`, `at`, `batch`, `budget`, `data`, `deps`, `disasm`, `export`, `findings`, `futures`, `generics`, `init`, `inlines`, `linkerlog`, `panics`, `part`, `recommend`, `references` (`refs`, `why`, and `diff --functions`), `relocations`, `resources`, `security`, `signature`, `size`, `sourcefiles`, `symbols`, `types`, `vtables`, and `symbol_diff` (`about` with a base)) |
 
 `crates/explore` is a new layer, above the analyses and below the apps, a
 peer of `crates/debugger` (`apps/hexcavator/tests/it/layers.rs` enforces
@@ -94,7 +94,7 @@ MCP server's schemas, and the editor's list of tools.
 | --- | --- |
 | Look | `info`, `dump` (with `dwarf`, `pdb`, `ltcg`), `resources`, `signature` |
 | Size | `size` (with `inlines`, `sourcefiles`), `findings` (with `recommend`), `budget` |
-| Code and data | `symbols` (was `query`), `about`, `disasm`, `data`, `types`, `vtables`, `why`, `refs` |
+| Code and data | `symbols` (was `query`), `about`, `disasm`, `data`, `types`, `vtables`, `why`, `refs`, `part`, `export` |
 | Compare | `diff`: sizes, symbols, functions, types, findings, bytes |
 | Load | `deps`, `init`, `relocations`, `symbolize` |
 | Build | `security` (was `checksec`), `linkerlog`, `batch` |
@@ -111,21 +111,25 @@ are.
 
 ## 3. Parity
 
-- **SizeBench**: "why can't I find this symbol?" by a typed name; one
-  inlinee's call sites; findings that link to what they name; symbols'
-  addresses; a library's and an object's own pages; Excel, SQLite, and links
-  to a page.
+- **SizeBench**: done are "why can't I find this symbol?" by a typed name
+  (`about`), one inlinee's call sites (`inlines --of`), findings that link to
+  what they name, a library's and an object's own pages (`part`), Excel
+  (`--xlsx`, `export`), SQLite (`export`: SQL text, which needs no writer of
+  its file format), and links to a page. Left: symbols' addresses as a column
+  of the Symbols page; `part` of two builds compared; a page for one
+  object's share of one section; links to the pages of tools that ask nothing
+  by name.
 - **Bloaty**: custom data sources, source filters, and hierarchical
   profiles in the UI; every remaining difference shown to be the more
   accurate number, or removed (the rule below); WebAssembly at least as
   fast.
 - **Four formats**: stripped images analyzed by their unwind data, exports,
   and function tables; libraries named on ELF, Mach-O, and WebAssembly;
-  WebAssembly's disassembly with source lines and a graph; sources
-  described in every format's terms; findings' goldens from DWARF.
-- **Rust**: one spelling of a type in every format (Rust's), and either
-  accepted in a search; enums by variant, tag, and niche; trait objects'
-  vtables; `cargo hexcavator`.
+  sources described in every format's terms; findings' goldens from DWARF.
+- **Rust**: one spelling of a type and of a symbol in every format (Rust's),
+  and either accepted for a name; enums by variant, tag, and niche; trait
+  objects' vtables; `cargo hexcavator` (all done; the last to be part of
+  the release workflow).
 
 ### One analysis for every format
 
@@ -139,11 +143,9 @@ it:
    `annotations`, `linker_info`, `discarded_functions`, `data_symbols`), and
    `recorded` says what a file's holds at all (a stripped PDB, or DWARF of
    line tables alone, has no types); the commands and pages say which it is.
-2. **One comparison engine.** `turbonop-binary-diff` compares PE images in
-   2,200 lines and every other format in 440. What every format has is
-   compared once, as closely as PE's is now; a format adds only its own
-   tables. Debug information is compared by what it says, DWARF's as PDBs'
-   is.
+2. **One comparison engine.** Done: `turbonop-binary-diff` compares what
+   every format has once, as closely as it did PE's, and a format adds only
+   its own tables; DWARF is compared by what it says, as PDBs are.
 3. **`size`'s sources, once.** ELF's, Mach-O's, and WebAssembly's are three
    files (2,850 lines) that each follow bloaty's own reader, and PE's a
    fourth. One set of sources over the common views, each format giving only
@@ -258,14 +260,17 @@ couldn't look at, and doesn't call it missing.
 
 ## Performance
 
-Measured on 2026-12-22 on clang.exe (269 MB, a 1.3 GB PDB): `serve` builds
-the reference graph again for each question about references (3.4 to
-3.7 s); the Symbols page's table takes 10 s cold, 3.7 s warm, and is
-107 MB of JSON. The same program's DWARF was commonly 5 to 10 times slower
-to read than its PDB: its reader had one thread. At most 3.9 of 8 cores
-are busy, and memory peaks at 4.2 GB.
+Measured on 2026-12-23 on clang.exe (175 MB, a 1.1 GB PDB), `serve` asked
+each question three times: most answers after the first take 0.1 to 0.3 s,
+from what is kept of the program. What doesn't: `about` (3 s: most likely
+every class, read to find one), `inlines` (4 s: every site's own bytes worked out again),
+`recommend` (7 s), `disasm` (1 to 1.5 s: its variables' types, most
+likely the PDB's type stream read again, as no file is held open between
+questions), and all the
+symbols as JSON (6 s, 447 MB).
 
-- The session's caches; the index on disk, by default.
+- What those work out, kept (`findings`, source lines, and inline sites are);
+  the index on disk, by default.
 - [x] DWARF's units read on every core; only the sections asked for inflated.
 - The UI sent the rows it draws, and searched by the server.
 - A nightly benchmark on a fixed PDB, ELF, Mach-O, and WebAssembly image.
@@ -282,4 +287,5 @@ are busy, and memory peaks at 4.2 GB.
   the parity work.
 - Files over 1,000 lines and functions over 150 split as they are touched.
 - Negative tests for signatures; the extension tested in VS Code itself.
-- CI: the oldest Rust we say we support, `cargo-deny`, Miri (rustdoc: done).
+- CI: `cargo-deny`, Miri, rustdoc, and the oldest Rust we say we support
+  (done).

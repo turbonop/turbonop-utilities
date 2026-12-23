@@ -40,24 +40,31 @@ use crate::manifest::{self, Assembly, Manifest, Redirect};
 use crate::search::{Arch, Reject, directory_of, is_relative_name};
 use crate::{Ctx, DepKind, Found, Import, ImportStatus, Loaded, Resolved, Status, Wanted};
 
-/// Known DLLs (`HKLM\SYSTEM\CurrentControlSet\Control\Session
-/// Manager\KnownDLLs`, Windows 11, with ntdll and kernelbase, which are
-/// always the system's): the system's copies are loaded whatever else is
-/// found, the application's directory notwithstanding.
+/// Known DLLs: the system's copies are loaded whatever else is found, the
+/// application's directory notwithstanding. They are those Windows 11's
+/// `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\KnownDLLs` names,
+/// and those that come with them (what they import, comctl32, crypt32,
+/// ucrtbase, and wintrust among them), which that list doesn't have, but its
+/// object directory `\KnownDlls` does.
 const KNOWN_DLLS: &[&str] = &[
     "advapi32.dll",
+    "bcryptprimitives.dll",
     "clbcatq.dll",
     "combase.dll",
+    "comctl32.dll",
     "comdlg32.dll",
     "coml2.dll",
+    "crypt32.dll",
     "difxapi.dll",
     "gdi32.dll",
+    "gdi32full.dll",
     "gdiplus.dll",
     "imagehlp.dll",
     "imm32.dll",
     "kernel32.dll",
     "kernelbase.dll",
     "msctf.dll",
+    "msvcp_win.dll",
     "msvcrt.dll",
     "normaliz.dll",
     "nsi.dll",
@@ -71,7 +78,10 @@ const KNOWN_DLLS: &[&str] = &[
     "shcore.dll",
     "shell32.dll",
     "shlwapi.dll",
+    "ucrtbase.dll",
     "user32.dll",
+    "win32u.dll",
+    "wintrust.dll",
     "wldap32.dll",
     "wow64.dll",
     "wow64base.dll",

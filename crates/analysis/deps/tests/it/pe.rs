@@ -232,7 +232,7 @@ fn loaded_already() {
 #[test]
 fn api_sets() {
     let t = tree();
-    let name = "api-ms-win-test-l1-1-0.dll";
+    let name = API_SET;
     t.put("api.exe", &["app/main.exe"])
         .put("who.dll", &["app/apihost.dll", &format!("app/{name}")]);
     let g = analyze(&t, "app/main.exe");
@@ -244,22 +244,13 @@ fn api_sets() {
     let g = analyze(&t, "app/main.exe");
     assert_eq!(t.place(loads(&g, 0, name)), "win/System32/apihost.dll");
 
-    let patched = |fixture: &str, to: &str| {
-        let mut data = t.fixture(fixture);
-        let at = data
-            .windows(name.len())
-            .position(|w| w == name.as_bytes())
-            .unwrap();
-        data[at..at + to.len()].copy_from_slice(to.as_bytes());
-        data
-    };
     // (A set, of no host.)
     let without = "ext-ms-win-test-l1-1-0.dll";
     for (fixture, severity) in [
         ("api.exe", Severity::Error),
         ("api-delay.exe", Severity::Warning),
     ] {
-        t.write("app/main.exe", &patched(fixture, without));
+        t.write("app/main.exe", &patched(&t, fixture, without));
         t.put("who.dll", &[&format!("app/{without}")]);
         let g = analyze(&t, "app/main.exe");
         assert_eq!(
@@ -273,10 +264,46 @@ fn api_sets() {
     }
     // (None the schema has.)
     let other = "api-ms-win-none-l1-1-0.dll";
-    t.write("app/main.exe", &patched("api.exe", other));
+    t.write("app/main.exe", &patched(&t, "api.exe", other));
     t.put("who.dll", &[&format!("app/{other}")]);
     let g = analyze(&t, "app/main.exe");
     assert_eq!(t.place(loads(&g, 0, other)), format!("app/{other}"));
+}
+
+/// The API set some fixtures import.
+const API_SET: &str = "api-ms-win-test-l1-1-0.dll";
+
+/// A fixture that imports an API set, importing `to` in its place.
+fn patched(t: &Tree, fixture: &str, to: &str) -> Vec<u8> {
+    let mut data = t.fixture(fixture);
+    let at = data
+        .windows(API_SET.len())
+        .position(|w| w == API_SET.as_bytes())
+        .unwrap();
+    let mut name = to.as_bytes().to_vec();
+    name.resize(API_SET.len(), 0);
+    data[at..at + name.len()].copy_from_slice(&name);
+    data
+}
+
+/// A known DLL is the system's, though there is one beside the program:
+/// those the registry's list names, and those that come with them.
+#[test]
+fn known_dlls() {
+    let t = tree();
+    for (name, known) in [
+        ("ole32.dll", true),
+        ("wintrust.dll", true),
+        ("crypt32.dll", true),
+        ("ucrtbase.dll", true),
+        ("version.dll", false),
+    ] {
+        t.write("app/main.exe", &patched(&t, "api.exe", name));
+        let places = [format!("app/{name}"), format!("win/System32/{name}")];
+        t.put("who.dll", &[&places[0], &places[1]]);
+        let g = analyze(&t, "app/main.exe");
+        assert_eq!(t.place(loads(&g, 0, name)), places[usize::from(known)]);
+    }
 }
 
 /// Which of an image's manifests counts.

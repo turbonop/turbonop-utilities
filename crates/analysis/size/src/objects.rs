@@ -621,6 +621,7 @@ pub fn maps(data: &[u8], file_name: &str, sources: &[Source]) -> Result<Maps> {
         sources: out,
         file_size: data.len() as u64,
         absorb_padding: false,
+        starts: Default::default(),
     })
 }
 

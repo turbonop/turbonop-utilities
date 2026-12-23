@@ -659,7 +659,7 @@ fn units_read_at_once_are_charged_in_order() {
     for name in ["dwarf4-x86_64-linux-gnu", "dwarf5-x86_64-linux-gnu"] {
         let data = fixture(name);
         let elf = Elf::parse(&data).unwrap();
-        let mut sections = crate::decompress::elf_dwarf_sections(&elf, Some(0));
+        let mut sections = turbonop_debuginfo::decompress::elf_dwarf_sections(&elf, Some(0));
         let mut len = 0;
         for (section, contents, at) in &mut sections {
             if *section == b"info" {

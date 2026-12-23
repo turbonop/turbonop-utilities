@@ -10,7 +10,6 @@ const {
   sunburst,
   arcPath,
   sortBy,
-  formatSize,
   formatBytes,
   percent,
   rowValue,
@@ -85,15 +84,6 @@ test("many items stay within bounds", () => {
     area += r.w * r.h;
   }
   assert.ok(Math.abs(area - 480000) < 1e-3);
-});
-
-test("sizes print in 1024-based units", () => {
-  assert.strictEqual(formatSize(0), "0 B");
-  assert.strictEqual(formatSize(1023), "1023 B");
-  assert.strictEqual(formatSize(1536), "1.50 KiB");
-  assert.strictEqual(formatSize(10.5 * 1024), "10.5 KiB");
-  assert.strictEqual(formatSize(105 * 1024 * 1024), "105 MiB");
-  assert.strictEqual(formatSize(-2048), "-2.00 KiB");
 });
 
 test("rows by domain and path", () => {

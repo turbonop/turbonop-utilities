@@ -393,8 +393,8 @@ pub fn infer<'data>(
 }
 
 /// The image `data` raised from `inference` (tier B or C): as tier A, from
-/// the inferred records, each not certain marked
-/// [`Certainty::Inferred`]; a code piece that doesn't raise as code is
+/// the inferred records, each not certain (its [`Confidence`]) marked as
+/// inferred; a code piece that doesn't raise as code is
 /// kept as data.
 ///
 /// # Errors

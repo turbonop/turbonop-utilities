@@ -199,19 +199,6 @@ function naturalText(text) {
   return typeof naturalKey === "function" ? naturalKey(text) : String(text).toLowerCase();
 }
 
-/** A size as bloaty prints it: 1024-based units, about three digits. */
-function formatSize(n) {
-  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-  let v = Math.abs(n);
-  let u = 0;
-  while (v >= 1024 && u < units.length - 1) {
-    v /= 1024;
-    u++;
-  }
-  const digits = u === 0 || v >= 100 ? 0 : v >= 10 ? 1 : 2;
-  return (n < 0 ? "-" : "") + v.toFixed(digits) + " " + units[u];
-}
-
 /** A byte count with thousands separators: 1,234,567. */
 function formatBytes(n) {
   return (n < 0 ? "-" : "") + Math.abs(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
@@ -301,7 +288,6 @@ if (typeof module !== "undefined") {
     sunburst,
     arcPath,
     sortBy,
-    formatSize,
     formatBytes,
     percent,
     rowValue,

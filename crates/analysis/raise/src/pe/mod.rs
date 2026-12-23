@@ -3,7 +3,7 @@
 //! lowered back. x64 and ARM64 (with its range-extension thunks, dropped
 //! at raise and made again at lowering).
 //!
-//! - [`Debug`]: what raising reads from the PDB: the FIXUP stream's
+//! - [`struct@Debug`]: what raising reads from the PDB: the FIXUP stream's
 //!   records, the section contributions and their modules, and the
 //!   publics, procedures, and data symbols ([`Debug::read`]).
 //! - [`raise`]: each section contribution a piece (a module

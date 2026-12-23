@@ -51,7 +51,7 @@ fn fold(a: u64, b: u64) -> u64 {
     lo ^ hi
 }
 
-/// Builds [`Hash`]ers keyed by the process's seed.
+/// Builds [`struct@Hash`]ers keyed by the process's seed.
 #[derive(Clone, Copy, Debug)]
 pub struct State {
     seed: [u64; 2],

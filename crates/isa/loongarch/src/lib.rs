@@ -6,7 +6,7 @@
 //! `tables.rs`, and `turbonop-tablegen`, which decodes by them).
 //!
 //! [`decode`] finds the instruction a 32-bit word is, as LLVM does; LA64's
-//! own instructions (`ld.d`, `add.d`, ...) only with [`Features::la64`]
+//! own instructions (`ld.d`, `add.d`, ...) only with [`Features::standard`]
 //! (LLVM decodes the others' with none of their features on).
 //! [`format`] writes it as LLVM's disassembler does (aliases: `nop`,
 //! `move`, `ret`, `jr`, `bltz`, ...). Neither panics.

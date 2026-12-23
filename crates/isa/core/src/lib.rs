@@ -70,8 +70,8 @@
 //! what numbers name as instructions become machine instructions; a [`Resolver`]
 //! gives references' values as machine instructions become instructions, and what
 //! it can't is a [`Fixup`]. [`Numeric`] does both with addresses as
-//! numbers. With `testing` on, [`testing`] checks an instruction set's
-//! round trips.
+//! numbers. With the feature `testing` on, the module `testing` checks an
+//! instruction set's round trips.
 //!
 //! # Context
 //!

@@ -23,7 +23,7 @@
 //! one of them is left, the slot is one of them, and which one the image
 //! doesn't say.
 
-use turbonop_size::symbols::{Symbol, SymbolKind};
+use turbonop_program_model::symbols::{Symbol, SymbolKind};
 
 use turbonop_image::{AnyImage, Arch, ImageView, PointerSlot};
 
@@ -510,7 +510,12 @@ impl Program<'_> {
         // as its words do.)
         let words_at = |to: &dyn Fn(u64) -> Option<u64>| {
             let sections = &model.sections;
-            turbonop_size::xref::data_words(&self.image, sections, u64::from(words.width), to)
+            turbonop_program_model::data::data_words(
+                &self.image,
+                sections,
+                u64::from(words.width),
+                to,
+            )
         };
         let pointers = if words.wasm {
             words_at(&|v| {
@@ -538,7 +543,7 @@ impl Program<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use turbonop_size::Size;
+    use turbonop_program_model::Size;
 
     fn sym(addr: u64, size: u64, kind: SymbolKind, name: &str, folded: bool) -> Symbol {
         Symbol {

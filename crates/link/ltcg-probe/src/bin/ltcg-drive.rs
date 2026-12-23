@@ -3,7 +3,9 @@
 //! and writes the code it generates as an ordinary COFF object, for any
 //! linker to link:
 //!
-//!   ltcg-drive <c2.dll> <out.obj> [-root <name>]... [-arg <switch>]... <in.obj>...
+//! ```text
+//! ltcg-drive <c2.dll> <out.obj> [-root <name>]... [-arg <switch>]... <in.obj>...
+//! ```
 //!
 //! The roots are the IL definitions something outside the IL refers to
 //! (`main` by default: the C runtime's startup code calls it); the

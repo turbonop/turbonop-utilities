@@ -12,7 +12,8 @@ use std::time::Instant;
 
 use turbonop_debuginfo::DebugInfo;
 use turbonop_image::AnyImage;
-use turbonop_size::{pe, report};
+use turbonop_program_model::pe;
+use turbonop_size::report;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

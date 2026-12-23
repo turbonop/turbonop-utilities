@@ -475,7 +475,7 @@ pub fn listing(data: &[u8], function: &str) -> std::result::Result<String, Strin
     let piece = match exact {
         Some(p) => p,
         None => {
-            let mut alone = crate::lookup::Lookup::new(function);
+            let mut alone = turbonop_program_model::lookup::Lookup::new(function);
             for p in &pieces {
                 if let Some(n) = name_of(p.index) {
                     alone.offer(u64::from(p.index), n, || p);

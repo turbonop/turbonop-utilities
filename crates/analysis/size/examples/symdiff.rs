@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use turbonop_debuginfo::DebugInfo;
 use turbonop_image::AnyImage;
-use turbonop_size::{pe, symbols};
+use turbonop_program_model::{pe, symbols};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

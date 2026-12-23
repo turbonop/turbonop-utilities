@@ -14,10 +14,10 @@ use turbonop_pe_image::ImageFile;
 use turbonop_pe_image::directory;
 use turbonop_pe_image::exception::RuntimeFunction;
 
-use crate::Model;
 use crate::crates::Crates;
 use crate::rangemap::{DualMap, Entry, Label, Labels, RangeMap};
-use crate::symbols::Symbol;
+use turbonop_program_model::Model;
+use turbonop_program_model::symbols::Symbol;
 
 /// A data source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -303,7 +303,7 @@ pub struct Maps {
     /// and COFF, whose reports follow SizeBench, which counts padding apart).
     pub absorb_padding: bool,
     /// Whether symbols are labeled by what the image shows without a symbol
-    /// table or debug information ([`crate::inferred`]).
+    /// table or debug information ([`turbonop_program_model::inferred`]).
     pub inferred: bool,
 }
 
@@ -540,9 +540,9 @@ fn pe_references(
     map: &mut DualMap,
     base: &DualMap,
 ) {
-    use crate::disasm::Arch;
-    use crate::symbols::SymbolKind;
     use turbonop_coff::Machine;
+    use turbonop_listing::disasm::Arch;
+    use turbonop_program_model::symbols::SymbolKind;
     let arch = match pe.machine() {
         Machine::AMD64 => Arch::X64,
         Machine::ARM64 => Arch::Arm64,
@@ -579,7 +579,7 @@ fn pe_references(
         .min(functions.len().max(1));
     let chunk = functions.len().div_ceil(threads).max(1);
     // The objects' contributions (sorted by start: the model's are).
-    let pieces: Vec<&crate::Piece> = model
+    let pieces: Vec<&turbonop_program_model::Piece> = model
         .map(|m| m.pieces.iter().filter(|p| p.range.len > 0).collect())
         .unwrap_or_default();
     let compiland = |at: u64| {
@@ -590,7 +590,7 @@ fn pe_references(
     let labeled = &map.vm;
     // (See `disasm::code_mode`.)
     let position_independent = pe.optional_header().image_base().get() > u64::from(u32::MAX);
-    let refs: Vec<crate::disasm::Reference> = std::thread::scope(|scope| {
+    let refs: Vec<turbonop_listing::disasm::Reference> = std::thread::scope(|scope| {
         let handles: Vec<_> = functions
             .chunks(chunk)
             .map(|part| {
@@ -598,7 +598,7 @@ fn pe_references(
                     let mut out = Vec::new();
                     for &(at, code) in part {
                         // (Addresses are RVAs: the image starts at 0.)
-                        crate::disasm::references_in_image(
+                        turbonop_listing::disasm::references_in_image(
                             arch,
                             position_independent,
                             code,
@@ -628,7 +628,7 @@ fn pe_references(
         .iter()
         .map(|p| (p.range.addr, p.range.end()))
         .collect();
-    crate::disasm::charge(map, base, &refs, &loaded, &bounds);
+    crate::charging::charge(map, base, &refs, &loaded, &bounds);
 }
 
 /// The base's ranges as [`fill`] labels them, but for the objects'
@@ -868,7 +868,8 @@ pub fn maps(image: &AnyImage<'_>, inputs: Inputs<'_>, sources: &[Source]) -> Map
                     let i = model.pieces.partition_point(|p| p.range.addr <= at);
                     let p = model.pieces.get(i.checked_sub(1)?)?;
                     let p = (at < p.range.end()).then_some(p)?;
-                    crate::clr::namespace_of(model, p.compiland).map(str::to_string)
+                    turbonop_program_model::clr::namespace_of(model, p.compiland)
+                        .map(str::to_string)
                 };
                 let ls = if source.is_crates() {
                     // (Unwind data is its function's, wherever it is.)

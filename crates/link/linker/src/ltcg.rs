@@ -9,7 +9,7 @@
 //!    references and directives takes its place while symbols are resolved,
 //!    so that the libraries load as they will.
 //! 2. Once the libraries are searched, the back end generates code for the
-//!    program from three lists of its handles ([`lists`]): the IL
+//!    program from three lists of its handles (`lists`): the IL
 //!    definitions something outside the IL refers to (the roots), the IL's
 //!    references that are imports called directly, and (with `/OPT:REF`)
 //!    the IL's COMDATs and data nothing reaches.

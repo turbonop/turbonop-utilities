@@ -186,7 +186,7 @@ pub struct Module<'a> {
     /// Whether the name was in quotes (closed ones).
     pub quoted: bool,
     /// `BASE=`, `WINDOWAPI`, and `WINDOWCOMPAT`, in order (each is a
-    /// directive of the export file's: see [`ModuleDefinition::directives`]).
+    /// directive of the export file's: see [`ModuleDefinition::statements`]).
     pub options: Vec<ModuleOption>,
     /// Its line (from 1).
     pub line: usize,

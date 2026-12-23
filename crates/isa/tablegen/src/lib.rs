@@ -10,7 +10,7 @@
 //! [`decode`] finds an encoding's instruction as LLVM's disassembler does:
 //! the candidates its key bits select, in their decoder tables' order and
 //! the most specific first, the first whose fixed bits match, whose
-//! features are on, and whose operands decode. [`write`] writes an
+//! features are on, and whose operands decode. [`write()`] writes an
 //! instruction's syntax, or an alias's that applies, each operand as the
 //! target says. Neither panics.
 //!

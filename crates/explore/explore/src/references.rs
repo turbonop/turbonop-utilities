@@ -6,8 +6,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde::Serialize;
-use turbonop_size::fingerprint::{self, Fingerprints, Mode};
-use turbonop_size::xref::{Kept, Linker, Unknown, Xref};
+use turbonop_references::fingerprint::{self, Fingerprints, Mode};
+use turbonop_references::xref::{Kept, Linker, Unknown, Xref};
 
 use crate::{Address, Error, Session};
 
@@ -350,10 +350,15 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let mode = matches!(request.question, Question::Identical { .. }).then_some(Mode::Foldable);
     let graph = Graph::read(session, request.image, request.debug, mode)?;
     let x = &*graph.references;
+    // (A name that isn't there may be one the image doesn't say.)
+    let named = |name| match (node_named(x, name), &graph.note) {
+        (Err(Error::NotFound(why)), Some(note)) => Err(Error::NotFound(format!("{why} ({note})"))),
+        (found, _) => found,
+    };
     let found = match request.question {
         Question::Summary { limit } => Found::Summary(summary(x, limit)),
-        Question::Of(name) => Found::Of(references(x, node_named(x, name)?)),
-        Question::Why(name) => Found::Why(why(x, node_named(x, name)?)),
+        Question::Of(name) => Found::Of(references(x, named(name)?)),
+        Question::Why(name) => Found::Why(why(x, named(name)?)),
         Question::Vtables { limit } => Found::Vtables(vtables(x, limit)),
         Question::Identical { limit } => {
             Found::Identical(identical(x, &graph.fingerprints.classes, limit))
@@ -452,13 +457,13 @@ impl Graph {
     }
 }
 
-/// The node `name` names (see `turbonop_size::lookup`).
+/// The node `name` names (see `turbonop_program_model::lookup`).
 fn node_named(x: &Xref, name: &str) -> Result<u32, Error> {
     let found = x.find(name);
     if let Some(&n) = found.first() {
         return Ok(n);
     }
-    let mut alone = turbonop_size::lookup::Lookup::new(name);
+    let mut alone = turbonop_program_model::lookup::Lookup::new(name);
     for i in x.ids() {
         alone.offer(
             x.graph.nodes()[i as usize].start,

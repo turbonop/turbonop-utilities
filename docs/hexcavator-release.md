@@ -57,9 +57,9 @@ subject, not into one large core crate, which would only move the lump.
 | `turbonop-hardening` | `crates/analysis` | `security`, and the audit of compilers' options (done) |
 | `turbonop-metadata` | `crates/analysis` | what `info` says of a file, and `resources` (done) |
 | `turbonop-advice` | `crates/analysis` | findings, recommendations, budgets, inlining's cost (done) |
-| `turbonop-program-model` | `crates/analysis` | sections, groups, compilands, symbols (from `turbonop-size`) |
-| `turbonop-listing` | `crates/analysis` | disassembly listings and their comparison (from `turbonop-size`) |
-| `turbonop-references` | `crates/analysis` | the cross-reference graph of a program, its fingerprints, exceptions, startup (from `turbonop-size`) |
+| `turbonop-program-model` | `crates/analysis` | sections, groups, compilands, symbols (from `turbonop-size`) (done) |
+| `turbonop-listing` | `crates/analysis` | disassembly listings and their comparison (from `turbonop-size`) (done) |
+| `turbonop-references` | `crates/analysis` | the cross-reference graph of a program, its fingerprints, exceptions, startup (done) |
 | `turbonop-program` | `crates/analysis` (there already) | files opened with their debug information, the session, its caches |
 | `turbonop-dump` | `crates/explore` (done) | `dump`, `dwarf`, `pdb`, `ltcg`: 11,300 lines, 39% of the app |
 | `turbonop-explore` | `crates/explore` | a typed request and response for each command (so far `about`, `annotations`, `at`, `batch`, `budget`, `data`, `deps`, `disasm`, `findings`, `futures`, `generics`, `init`, `inlines`, `linkerlog`, `panics`, `recommend`, `references` (`refs`, `why`, and `diff --functions`), `relocations`, `resources`, `security`, `signature`, `size`, `sourcefiles`, `symbols`, `types`, `vtables`, and `symbol_diff` (`about` with a base)) |
@@ -140,7 +140,9 @@ are.
 - [x] What only the command line did: a type's layout and a symbol before
   and after, templates by what folding would save, and a Rust program's
   generic functions, panics, and futures.
-- Shared helpers and one client of `serve`.
+- [x] Shared helpers and one client of `serve`: `lib/line-server.js`, the same
+  file in the Dump Analyzer and Procupine extensions; what the pages draw
+  and format with, in `media/page.js` and `media/format.js`.
 
 ## Performance
 
@@ -159,7 +161,7 @@ are busy, and memory peaks at 4.2 GB.
 ## Code and tests
 
 - `Result<_, String>` replaced by typed errors.
-- One symbol-server client, one CRC-32, one parser of addresses.
+- One symbol-server client (one CRC-32, one parser of addresses: done).
 - Files over 1,000 lines and functions over 150 split as they are touched.
 - Negative tests for signatures; the extension tested in VS Code itself.
-- CI: the oldest Rust we say we support, `cargo-deny`, Miri, rustdoc.
+- CI: the oldest Rust we say we support, `cargo-deny`, Miri (rustdoc: done).

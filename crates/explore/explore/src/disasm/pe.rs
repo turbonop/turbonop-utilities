@@ -2,9 +2,9 @@
 
 use turbonop_coff::Machine;
 use turbonop_image::{AnyImage, ImageView as _};
-use turbonop_size::disasm::{Arch, Function, Labels};
-use turbonop_size::lookup::Lookup;
-use turbonop_size::symbols::{Symbol, SymbolKind};
+use turbonop_listing::disasm::{Arch, Function, Labels};
+use turbonop_program_model::lookup::Lookup;
+use turbonop_program_model::symbols::{Symbol, SymbolKind};
 
 use super::{Disassembly, Request, add_sources, decoded, of_file};
 use crate::{Error, Session};

@@ -35,7 +35,7 @@
 //!
 //! Types, ids, names, and the other named streams are kept as they are,
 //! copied block for block. The file is made again whole
-//! ([`msf::compact`](crate::msf::compact)): no dead blocks, its streams
+//! ([`msf::compact`](fn@crate::msf::compact)): no dead blocks, its streams
 //! in their old order. A PDB that describes its image through OMAP (its
 //! sections' original headers, `OMAP_TO_SRC`), or that holds the image's
 //! `.pdata` or `.xdata` as debug streams, is refused: the rewritten PDB is

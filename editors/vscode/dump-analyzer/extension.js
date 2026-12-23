@@ -6,83 +6,10 @@
 const vscode = require("vscode");
 const path = require("path");
 const fs = require("fs");
-const { spawn } = require("child_process");
 const { DumpSession } = require("./lib/session");
+const { Server } = require("./lib/server.js");
 
 const DUMPS = { "Crash dumps": ["dmp", "mdmp", "core"], "All files": ["*"] };
-
-/** `dump-analyzer serve`: requests as JSON lines, answered as they finish. */
-class Server {
-  constructor(exe, args) {
-    this.exe = exe;
-    this.args = args;
-    this.proc = null;
-    this.pending = new Map();
-    this.next = 1;
-    this.buffer = "";
-  }
-
-  start() {
-    if (this.proc) {
-      return;
-    }
-    this.proc = spawn(this.exe, this.args, { stdio: ["pipe", "pipe", "pipe"] });
-    this.proc.stdout.setEncoding("utf8");
-    this.proc.stdout.on("data", (chunk) => {
-      this.buffer += chunk;
-      let nl;
-      while ((nl = this.buffer.indexOf("\n")) >= 0) {
-        const line = this.buffer.slice(0, nl);
-        this.buffer = this.buffer.slice(nl + 1);
-        if (!line.trim()) {
-          continue;
-        }
-        let answer;
-        try {
-          answer = JSON.parse(line);
-        } catch {
-          continue;
-        }
-        const p = this.pending.get(answer.id);
-        if (p) {
-          this.pending.delete(answer.id);
-          if (answer.error) {
-            p.reject(new Error(answer.error));
-          } else {
-            p.resolve(answer.json);
-          }
-        }
-      }
-    });
-    const gone = (e) => {
-      for (const p of this.pending.values()) {
-        p.reject(e);
-      }
-      this.pending.clear();
-      this.proc = null;
-    };
-    this.proc.on("error", (e) =>
-      gone(new Error(e.code === "ENOENT" ? `dump-analyzer was not found ("${this.exe}"); set dumpAnalyzer.path` : e.message)),
-    );
-    this.proc.on("exit", () => gone(new Error("dump-analyzer exited")));
-  }
-
-  request(args) {
-    this.start();
-    const id = this.next++;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.proc.stdin.write(JSON.stringify({ id, args }) + "\n");
-    });
-  }
-
-  dispose() {
-    if (this.proc) {
-      this.proc.kill();
-      this.proc = null;
-    }
-  }
-}
 
 /** The program to run: the setting's, the one shipped in bin/, or the
  * PATH's. */

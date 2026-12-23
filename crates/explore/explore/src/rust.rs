@@ -4,10 +4,10 @@
 use turbonop_hash::Map as HashMap;
 use turbonop_image::{ImageView, SectionFlags};
 use turbonop_program::Program;
+use turbonop_program_model::symbols::{Symbol, SymbolKind};
 use turbonop_size::crates::{Crates, Origin, Owner};
 use turbonop_size::rust_names;
 use turbonop_size::sources::Source;
-use turbonop_size::symbols::{Symbol, SymbolKind};
 
 /// A Rust program's crates, and its symbols' mangled names.
 pub(crate) struct Rust {

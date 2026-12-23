@@ -25,10 +25,10 @@ use turbonop_hash::Set as HashSet;
 use turbonop_image::{AnyImage, ImageView};
 
 use crate::recommend::{MIN_SAVING, Recommendation, system_library};
+use turbonop_program_model::symbols::{Symbol, SymbolKind};
+use turbonop_program_model::toolchain::Toolchain;
+use turbonop_references::xref::Xref;
 use turbonop_size::crates::{Crates, Origin};
-use turbonop_size::symbols::{Symbol, SymbolKind};
-use turbonop_size::toolchain::Toolchain;
-use turbonop_size::xref::Xref;
 
 /// `panic`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

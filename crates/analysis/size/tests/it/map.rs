@@ -2,8 +2,9 @@
 //! (`testdata/linkerlog`, built by `tools/linkerlog/build.cmd`).
 
 use turbonop_image::{AnyImage, ImageView};
+use turbonop_program_model::map;
+use turbonop_size::rollup::Rollup;
 use turbonop_size::sources::{self, Inputs, Source};
-use turbonop_size::{map, rollup::Rollup};
 
 fn testdata(name: &str) -> Vec<u8> {
     let p = format!(
@@ -28,7 +29,7 @@ fn model_from_a_map() {
     }
     // Every piece lies in its group.
     for p in &model.pieces {
-        if p.group != turbonop_size::NO_GROUP {
+        if p.group != turbonop_program_model::NO_GROUP {
             let g = &model.groups[p.group as usize];
             assert!(
                 p.range.addr >= g.addr && p.range.end() <= g.addr + g.extent(),
@@ -43,7 +44,10 @@ fn model_from_a_map() {
     assert!(model.compilands.iter().any(|c| c.name == "main.obj"));
     // Symbols: functions and data, sized to the next, within their groups.
     let main = symbols.iter().find(|s| s.name == "main").unwrap();
-    assert_eq!(main.kind, turbonop_size::symbols::SymbolKind::Function);
+    assert_eq!(
+        main.kind,
+        turbonop_program_model::symbols::SymbolKind::Function
+    );
     assert!(main.size.file > 0);
     assert!(symbols.windows(2).all(|w| w[0].addr < w[1].addr));
     assert!(

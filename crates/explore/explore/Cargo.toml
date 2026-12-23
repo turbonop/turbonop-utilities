@@ -9,6 +9,8 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+turbonop-listing.workspace = true
+turbonop-program-model.workspace = true
 regex.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true
@@ -33,6 +35,7 @@ turbonop-program.workspace = true
 turbonop-query.workspace = true
 turbonop-advice.workspace = true
 turbonop-signature.workspace = true
+turbonop-references.workspace = true
 turbonop-size.workspace = true
 turbonop-xref.workspace = true
 

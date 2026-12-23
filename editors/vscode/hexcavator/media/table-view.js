@@ -12,40 +12,6 @@
   const $ = (id) => document.getElementById(id);
   const state = { message: null, filter: "" };
 
-  function el(tag, attrs, ...children) {
-    const e = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs || {})) {
-      if (v === undefined || v === null || v === false) {
-        continue;
-      }
-      if (k === "class") {
-        e.className = v;
-      } else if (k.startsWith("on")) {
-        e.addEventListener(k.slice(2), v);
-      } else {
-        e.setAttribute(k, v === true ? "" : v);
-      }
-    }
-    for (const c of children.flat(Infinity)) {
-      if (c !== undefined && c !== null && c !== false) {
-        e.append(c instanceof Node ? c : document.createTextNode(String(c)));
-      }
-    }
-    return e;
-  }
-
-  function formatSize(n) {
-    const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let v = Math.abs(n);
-    let u = 0;
-    while (v >= 1024 && u < units.length - 1) {
-      v /= 1024;
-      u++;
-    }
-    const digits = u === 0 || v >= 100 ? 0 : v >= 10 ? 1 : 2;
-    return (n < 0 ? "-" : "") + v.toFixed(digits) + " " + units[u];
-  }
-
   // Columns whose values name a symbol (to open), or a source file.
   const NAME_KEYS = ["name", "new", "old", "class", "family", "function"];
   const PATH_KEYS = ["file", "source"];
@@ -138,7 +104,7 @@
             post({ command: "openSource", file: v, line });
           },
         },
-        v.replace(/^.*[\\/]/, "")
+        baseName(v)
       );
       return { text: v, node: link, sort: v, title: v };
     }
@@ -147,7 +113,7 @@
       return { text, sort: parseInt(text, 16), cls: "hex" };
     }
     if (isPath(v)) {
-      return { text: v.replace(/^.*[\\/]/, ""), sort: v, title: v };
+      return { text: baseName(v), sort: v, title: v };
     }
     return { text, sort: text };
   }
@@ -205,12 +171,7 @@
   }
 
   function csv(columns, rows) {
-    const q = (s) => (/[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s);
-    const lines = [columns.map((c) => q(c.label)).join(",")];
-    for (const r of rows) {
-      lines.push(columns.map((c) => q(textOf(r, c))).join(","));
-    }
-    return lines.join("\n") + "\n";
+    return csvText([columns.map((c) => c.label), ...rows.map((r) => columns.map((c) => textOf(r, c)))]);
   }
 
   function render() {
@@ -219,7 +180,7 @@
       return;
     }
     $("header").replaceChildren(
-      el("div", { class: "title" }, el("span", { class: "name" }, m.title), el("span", { class: "path", title: m.base ? `${m.file}\nvs ${m.base}` : m.file }, String(m.file || "").replace(/^.*[\\/]/, "") + (m.base ? ` vs ${m.base.replace(/^.*[\\/]/, "")}` : ""))),
+      el("div", { class: "title" }, el("span", { class: "name" }, m.title), el("span", { class: "path", title: m.base ? `${m.file}\nvs ${m.base}` : m.file }, baseName(m.file) + (m.base ? ` vs ${baseName(m.base)}` : ""))),
       el(
         "div",
         { class: "actions" },

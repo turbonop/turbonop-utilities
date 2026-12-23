@@ -1,14 +1,14 @@
 //! What a Rust program's panics cost it, and whose they are (see
-//! [`turbonop_size::panics`] for what is counted, and how it is proved).
+//! [`turbonop_references::panics`] for what is counted, and how it is proved).
 
 use std::path::Path;
 
 use serde::Serialize;
 use turbonop_hash::{Map as HashMap, Set as HashSet};
 use turbonop_image::ImageView;
+use turbonop_program_model::symbols::Symbol;
 use turbonop_size::crates::Origin;
 use turbonop_size::rust_names;
-use turbonop_size::symbols::Symbol;
 
 use crate::rust::{self, Rust};
 use crate::{Address, Error, Session};
@@ -197,7 +197,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         None => rust_names::without_parameters(&xref.names[n as usize]).to_string(),
     };
     let crate_of = |n: u32| function(n).map_or(rust::UNKNOWN, |f| f.1.as_str());
-    let found = turbonop_size::panics::find(
+    let found = turbonop_references::panics::find(
         &program.image,
         xref,
         |n| function(n).is_some_and(|f| f.2 == Origin::Std && f.0.starts_with("core::panicking::")),

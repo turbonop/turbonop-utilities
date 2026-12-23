@@ -146,8 +146,8 @@ pub(super) fn names_type(hay: &str, needle: &str) -> bool {
 /// A function's name without its scopes and parameters (`f` of
 /// `ns::C::f(int) const`).
 pub(super) fn short_name(name: &str) -> &str {
-    let unqualified = turbonop_size::templates::strip_parameters(name);
-    match turbonop_size::members::scopes(name).first() {
+    let unqualified = turbonop_program_model::templates::strip_parameters(name);
+    match turbonop_program_model::members::scopes(name).first() {
         Some(scope) => unqualified
             .strip_prefix(*scope)
             .and_then(|r| r.strip_prefix("::"))

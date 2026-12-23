@@ -35,29 +35,6 @@
   }
   const save = () => vscode && vscode.setState({ selected: state.selected, closed: [...state.closed] });
 
-  function el(tag, attrs, ...children) {
-    const e = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs || {})) {
-      if (v === undefined || v === null || v === false) {
-        continue;
-      }
-      if (k === "class") {
-        e.className = v;
-      } else if (k.startsWith("on")) {
-        e.addEventListener(k.slice(2), v);
-      } else {
-        e.setAttribute(k, v === true ? "" : v);
-      }
-    }
-    for (const c of children.flat()) {
-      if (c !== undefined && c !== null && c !== false) {
-        e.append(c instanceof Node ? c : document.createTextNode(String(c)));
-      }
-    }
-    return e;
-  }
-
-  const plural = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many || one + "s"}`;
   const size = (n) => (n < 1024 ? `${n} B` : n < 1 << 20 ? `${(n / 1024).toFixed(1)} KB` : `${(n / (1 << 20)).toFixed(1)} MB`);
 
   function render() {

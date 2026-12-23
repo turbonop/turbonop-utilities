@@ -130,8 +130,8 @@ pub fn assembly(
         .collect();
     names.sort();
     names.dedup();
-    let listing = turbonop_size::disasm::decode(
-        &turbonop_size::disasm::Function {
+    let listing = turbonop_listing::disasm::decode(
+        &turbonop_listing::disasm::Function {
             name: name.clone(),
             isa: arch,
             thumb: false,
@@ -143,7 +143,7 @@ pub fn assembly(
             big_endian: false,
             mips_flags: 0,
         },
-        turbonop_size::disasm::Labels::Blocks,
+        turbonop_listing::disasm::Labels::Blocks,
     );
     let Counted {
         own,
@@ -277,7 +277,7 @@ pub fn assembly(
 /// with what they call (`under`); and the source line (`sources`, by
 /// line) of its first instruction that has one.
 pub fn loops(
-    listing: &turbonop_size::disasm::Listing,
+    listing: &turbonop_listing::disasm::Listing,
     own: &[u64],
     under: &[u64],
     sources: &[Option<(usize, u32)>],

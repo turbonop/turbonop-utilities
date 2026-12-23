@@ -1725,6 +1725,10 @@ same but for the PDB's GUID, age, and name.
     returns, and at the coverage runtime. The finding and its sequence are
     kept privately on the laptop. (The link-relink findings of the same
     runs were a damaged state believed: fixed in #398.)
+  - turbonop-fuzz's `link-relink-605b340b5fe38306.bin` (a finding fixed
+    before): "the link panicked" once, in CI on windows-11-arm on
+    2026-12-22, with nothing of the linker changed. It passes elsewhere:
+    a race, or Arm's.
 - **Under the linker, found by the tidies (2026-12-15), left as they were:**
   - Quadratic on crafted input, no panic: coff-object's `Globals::scan`
     when the `.cil$gl` walk fails (a head tried at every byte, each to the

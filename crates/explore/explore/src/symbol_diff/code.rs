@@ -2,13 +2,13 @@
 
 use serde::{Serialize, Serializer};
 use turbonop_image::{AnyImage, Arch, ImageView as _, SymbolKind as ImageSymbolKind};
+use turbonop_listing::disasm::{self, Function, Labels};
+use turbonop_listing::linediff::{self, Line};
 use turbonop_program::Program;
 use turbonop_program::data::AddressNames;
-use turbonop_size::disasm::{self, Function, Labels};
-use turbonop_size::fingerprint::{Fingerprints, Mode};
-use turbonop_size::linediff::{self, Line};
-use turbonop_size::symbols::Symbol;
-use turbonop_size::xref::Xref;
+use turbonop_program_model::symbols::Symbol;
+use turbonop_references::fingerprint::{Fingerprints, Mode};
+use turbonop_references::xref::Xref;
 
 use crate::{Error, Session};
 
@@ -207,8 +207,9 @@ fn addresses(program: &Program<'_>, x: &Xref, s: &Symbol) -> Vec<(u64, u64)> {
 fn unnamed(program: &Program<'_>, x: &Xref, blocks: &[&Symbol]) -> Result<usize, Error> {
     let sections = &program.model()?.sections;
     let mapped = |at: u64| {
-        let within =
-            |s: &turbonop_size::Section| at >= s.addr && at - s.addr < s.size.vm.max(s.size.file);
+        let within = |s: &turbonop_program_model::Section| {
+            at >= s.addr && at - s.addr < s.size.vm.max(s.size.file)
+        };
         sections.iter().any(within)
     };
     let mut places: Vec<u64> = blocks
@@ -241,8 +242,8 @@ fn listing(
         let name = name.unwrap_or_else(|| blocks[0].name.clone());
         return whole(turbonop_size::wasm::listing(data, &name));
     }
-    if turbonop_size::clr::is_managed(data) {
-        return whole(turbonop_size::clr::listing(data, &blocks[0].name));
+    if turbonop_program_model::clr::is_managed(data) {
+        return whole(turbonop_program_model::clr::listing(data, &blocks[0].name));
     }
     if !turbonop_isa_code::decodes(x.arch) {
         return Ok(Err(format!("no disassembler for {}", x.arch.name())));

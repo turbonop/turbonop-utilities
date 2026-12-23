@@ -55,7 +55,7 @@ fn build(
         } else {
             s.data.clone()
         };
-        let crc = crc32(&s.data);
+        let crc = checksum(&s.data);
         let flags = s.flags
             | if s.descriptor.is_some() {
                 flags::DATA_DESCRIPTOR
@@ -357,7 +357,7 @@ fn names_and_attributes() {
     let mut unicode = spec("", b"");
     unicode.name = b"x?.txt".to_vec();
     let mut f = vec![1];
-    f.extend_from_slice(&crc32(b"x?.txt").to_le_bytes());
+    f.extend_from_slice(&checksum(b"x?.txt").to_le_bytes());
     f.extend_from_slice("x\u{3bb}.txt".as_bytes());
     unicode.extra = [
         &extra::UNICODE_PATH.to_le_bytes()[..],

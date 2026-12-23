@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use turbonop_explore::Session;
 use turbonop_explore::recommend::{self, Request, Response};
-use turbonop_size::toolchain::Toolchain;
+use turbonop_program_model::toolchain::Toolchain;
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
 

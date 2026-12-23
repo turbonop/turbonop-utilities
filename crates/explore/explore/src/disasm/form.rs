@@ -4,8 +4,8 @@ use std::fmt::LowerHex;
 
 use serde::{Serialize, Serializer};
 use turbonop_debuginfo::layout::FlatField;
+use turbonop_listing::disasm::{Edge, Flow};
 use turbonop_program::variables::{Location, Variable, Where};
-use turbonop_size::disasm::{Edge, Flow};
 
 use super::Code;
 use crate::Address;

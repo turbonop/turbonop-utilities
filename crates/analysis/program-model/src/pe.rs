@@ -653,6 +653,34 @@ pub fn model(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
     Ok(build(&extract(image, debug)?))
 }
 
+/// The name of an `IMAGE_DEBUG_TYPE_*` value, if known.
+pub fn debug_type_name(kind: u32) -> Option<&'static str> {
+    Some(match kind {
+        0 => "Unknown",
+        1 => "COFF",
+        2 => "CodeView",
+        3 => "FPO",
+        4 => "Misc",
+        5 => "Exception",
+        6 => "Fixup",
+        7 => "OmapToSrc",
+        8 => "OmapFromSrc",
+        9 => "Borland",
+        10 => "Reserved10",
+        11 => "Clsid",
+        12 => "VCFeature",
+        13 => "POGO",
+        14 => "ILTCG",
+        15 => "MPX",
+        16 => "Repro",
+        17 => "EmbeddedPortablePDB",
+        18 => "SPGO",
+        19 => "PDBChecksum",
+        20 => "ExtendedDllCharacteristics",
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

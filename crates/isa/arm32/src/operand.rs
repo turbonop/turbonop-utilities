@@ -247,9 +247,9 @@ pub enum Layout {
     /// BLX (T32, to A32): S:I1:I2:imm10H:imm10L, in words, from the PC
     /// aligned to a word.
     T32BranchExchange,
-    /// B<c>.W (T32): S:J2:J1:imm6:imm11, in halfwords (21 bits).
+    /// `B<c>.W` (T32): S:J2:J1:imm6:imm11, in halfwords (21 bits).
     T32ConditionalBranch,
-    /// B<c> (T16): imm8, in halfwords.
+    /// `B<c>` (T16): imm8, in halfwords.
     T16ConditionalBranch,
     /// B (T16): imm11, in halfwords.
     T16Branch,

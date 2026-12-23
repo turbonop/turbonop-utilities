@@ -45,39 +45,6 @@
   }
   const save = () => vscode && vscode.setState({ regex: state.regex, showMangled: state.showMangled, sort: state.sort });
 
-  function el(tag, attrs, ...children) {
-    const e = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs || {})) {
-      if (v === undefined || v === null || v === false) {
-        continue;
-      }
-      if (k === "class") {
-        e.className = v;
-      } else if (k.startsWith("on")) {
-        e.addEventListener(k.slice(2), v);
-      } else {
-        e.setAttribute(k, v === true ? "" : v);
-      }
-    }
-    for (const c of children.flat()) {
-      if (c !== undefined && c !== null && c !== false) {
-        e.append(c instanceof Node ? c : document.createTextNode(String(c)));
-      }
-    }
-    return e;
-  }
-
-  function formatSize(n) {
-    const units = ["B", "KiB", "MiB", "GiB"];
-    let v = Math.abs(n);
-    let u = 0;
-    while (v >= 1024 && u < units.length - 1) {
-      v /= 1024;
-      u++;
-    }
-    return (n < 0 ? "-" : "") + v.toFixed(u === 0 || v >= 100 ? 0 : v >= 10 ? 1 : 2) + " " + units[u];
-  }
-
   /** Forgets the rows (a new filter or order), and asks for those in view. */
   function restart() {
     state.generation++;
@@ -179,7 +146,7 @@
   }
 
   function renderHeader() {
-    const name = (state.file || "").split(/[\\/]/).pop();
+    const name = baseName(state.file);
     $("header").replaceChildren(
       el("div", { class: "title" }, el("span", { class: "name" }, name), el("span", { class: "path", title: state.file }, state.file || "")),
       el(
@@ -253,18 +220,16 @@
     const old = main.querySelector(".treewrap");
     const top = old ? old.scrollTop : 0;
     const head = (key, label, cls) =>
-      el(
-        "th",
-        {
-          class: (cls || "") + " sortable" + (state.sort.key === key ? " sorted" : ""),
-          onclick: () => {
-            state.sort = { key, desc: state.sort.key === key ? !state.sort.desc : key === "size" || key === "waste" || key === "code" };
-            save();
-            restart();
-          },
-        },
+      sortHeading(
+        state.sort,
+        key,
         label,
-        state.sort.key === key ? (state.sort.desc ? " ▾" : " ▴") : ""
+        () => {
+          state.sort = { key, desc: state.sort.key === key ? !state.sort.desc : key === "size" || key === "waste" || key === "code" };
+          save();
+          restart();
+        },
+        { class: cls }
       );
     const table = el(
       "table",

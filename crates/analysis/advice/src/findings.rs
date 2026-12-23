@@ -19,9 +19,9 @@ use turbonop_hash::Map as HashMap;
 
 use turbonop_image::{AnyImage, ImageView};
 
-use turbonop_size::Size;
-use turbonop_size::symbols::{Symbol, SymbolKind};
-use turbonop_size::templates::template_family;
+use turbonop_program_model::Size;
+use turbonop_program_model::symbols::{Symbol, SymbolKind};
+use turbonop_program_model::templates::template_family;
 
 /// One duplicated variable.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -190,7 +190,7 @@ impl WastefulVirtual {
 /// the size of a pointer.
 pub fn wasteful_virtuals(
     classes: &[turbonop_debuginfo::Class],
-    namer: &mut turbonop_size::names::Namer<'_, '_>,
+    namer: &mut turbonop_program_model::names::Namer<'_, '_>,
     word: u64,
 ) -> Vec<WastefulVirtual> {
     use turbonop_debuginfo::MethodKind;
@@ -474,7 +474,7 @@ pub fn find(
     // (Three analyses, independent: at once.)
     let virtuals = || match debug.classes() {
         Ok(classes) => {
-            let mut namer = turbonop_size::names::Namer::new(debug);
+            let mut namer = turbonop_program_model::names::Namer::new(debug);
             wasteful_virtuals(&classes, &mut namer, word)
         }
         Err(_) => Vec::new(),
@@ -698,7 +698,7 @@ mod tests {
         ))
         .unwrap();
         let debug = turbonop_debuginfo::DebugInfo::parse(&pdb).unwrap();
-        let mut namer = turbonop_size::names::Namer::new(&debug);
+        let mut namer = turbonop_program_model::names::Namer::new(&debug);
         // Every class declares f, which a base (by the cycle) declares
         // too, so nothing is reported; the walks must end.
         assert!(wasteful_virtuals(&classes, &mut namer, 8).is_empty());
@@ -738,7 +738,7 @@ mod tests {
         ))
         .unwrap();
         let debug = turbonop_debuginfo::DebugInfo::parse(&pdb).unwrap();
-        let mut namer = turbonop_size::names::Namer::new(&debug);
+        let mut namer = turbonop_program_model::names::Namer::new(&debug);
         let found = wasteful_virtuals(&classes, &mut namer, 8);
         let com: BTreeMap<&str, bool> = found.iter().map(|w| (w.class.as_str(), w.com)).collect();
         assert_eq!(com.get("IUnknown"), Some(&true));

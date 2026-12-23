@@ -9,10 +9,10 @@ use turbonop_debuginfo::{DebugInfo, MethodKind};
 use turbonop_image::ImageView as _;
 use turbonop_macho::SliceChoice;
 use turbonop_program::Program;
-use turbonop_size::Model;
-use turbonop_size::lookup::{Lookup, NotFound};
-use turbonop_size::symbols::{Symbol, SymbolKind};
-use turbonop_size::templates::strip_parameters;
+use turbonop_program_model::Model;
+use turbonop_program_model::lookup::{Lookup, NotFound};
+use turbonop_program_model::symbols::{Symbol, SymbolKind};
+use turbonop_program_model::templates::strip_parameters;
 
 use crate::symbol_diff::SourceLine;
 use crate::{Address, Error, Session};
@@ -226,7 +226,7 @@ fn present(
     let size = found
         .iter()
         .filter(|s| !s.folded)
-        .fold(turbonop_size::Size::default(), |a, s| a + s.size);
+        .fold(turbonop_program_model::Size::default(), |a, s| a + s.size);
     let blocks = found
         .iter()
         .filter_map(|s| {
@@ -422,7 +422,7 @@ fn similar<'s>(symbols: &'s [Symbol], name: &str) -> Vec<&'s str> {
     let mut out = matching(bare(name));
     if out.is_empty() {
         let unqualified = bare(name);
-        let last = turbonop_size::members::scopes(name)
+        let last = turbonop_program_model::members::scopes(name)
             .first()
             .and_then(|s| unqualified.strip_prefix(*s))
             .map_or(unqualified, |r| r.trim_start_matches(':'));
@@ -449,7 +449,7 @@ pub fn is_code(kind: SymbolKind) -> bool {
 }
 
 /// The symbols named `name` (or, if none is, those of the one name that
-/// answers to it: see `turbonop_size::lookup`): its main symbol first.
+/// answers to it: see `turbonop_program_model::lookup`): its main symbol first.
 ///
 /// # Errors
 ///
@@ -594,12 +594,17 @@ pub fn method_of(debug: &DebugInfo<'_>, name: &str) -> Option<(String, Vec<Metho
     let classes = debug.classes().ok()?;
     let by_name: HashMap<String, &turbonop_debuginfo::Class> = classes
         .iter()
-        .map(|c| (turbonop_size::members::normalize(c.recorded_name()), c))
+        .map(|c| {
+            (
+                turbonop_program_model::members::normalize(c.recorded_name()),
+                c,
+            )
+        })
         .collect();
-    let scopes = turbonop_size::members::scopes(name);
+    let scopes = turbonop_program_model::members::scopes(name);
     let class = scopes
         .iter()
-        .find_map(|s| by_name.get(&turbonop_size::members::normalize(s)))?;
+        .find_map(|s| by_name.get(&turbonop_program_model::members::normalize(s)))?;
     let unqualified = strip_parameters(name).trim();
     let short = scopes
         .first()

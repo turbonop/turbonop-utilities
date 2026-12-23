@@ -26,30 +26,6 @@
     list: null,
   };
 
-  function el(tag, attrs, ...children) {
-    const e = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs || {})) {
-      if (v === undefined || v === null || v === false) {
-        continue;
-      }
-      if (k === "class") {
-        e.className = v;
-      } else if (k.startsWith("on")) {
-        e.addEventListener(k.slice(2), v);
-      } else {
-        e.setAttribute(k, v === true ? "" : v);
-      }
-    }
-    for (const c of children.flat()) {
-      if (c !== undefined && c !== null && c !== false) {
-        e.append(c instanceof Node ? c : document.createTextNode(String(c)));
-      }
-    }
-    return e;
-  }
-
-  const base = (p) => (p || "").split(/[\\/]/).pop();
-
   /** A function's rows: it, then (open) what it calls, and so on. */
   function rows() {
     const out = [];
@@ -95,13 +71,13 @@
     const d = state.data;
     const functions = d.phases.reduce((n, p) => n + p.entries.length, 0);
     $("header").replaceChildren(
-      el("div", { class: "title" }, el("span", { class: "name" }, base(state.file)), el("span", { class: "path", title: state.file }, state.file)),
+      el("div", { class: "title" }, el("span", { class: "name" }, baseName(state.file)), el("span", { class: "path", title: state.file }, state.file)),
       el(
         "div",
         { class: "chips" },
         el("span", { class: "chip" }, d.library ? "a library: what runs when it's loaded" : "what runs before main"),
-        el("span", { class: "chip" }, `${d.phases.length} phase${d.phases.length === 1 ? "" : "s"}`),
-        el("span", { class: "chip" }, `${functions} function${functions === 1 ? "" : "s"} called`)
+        el("span", { class: "chip" }, plural(d.phases.length, "phase")),
+        el("span", { class: "chip" }, `${plural(functions, "function")} called`)
       )
     );
     $("toolbar").replaceChildren(
@@ -151,13 +127,13 @@
       );
     }
     if (r.loading) {
-      return el("tr", {}, el("td", { class: "tname muted" }, el("span", { class: "indent" }, indent(r.depth)), "…"), el("td"));
+      return el("tr", {}, el("td", { class: "tname muted" }, el("span", { class: "indent" }, guides(r.depth)), "…"), el("td"));
     }
     const f = r.f;
     const twisty = r.expandable
       ? el("span", { class: "twisty", role: "button", "aria-label": r.open ? "Collapse" : "Expand", onclick: (e) => { e.stopPropagation(); toggle(r); } }, r.open ? "▾" : "▸")
       : el("span", { class: "twisty leaf" });
-    const place = f.file ? `${base(f.file)}${f.line ? ":" + f.line : ""}` : "";
+    const place = f.file ? `${baseName(f.file)}${f.line ? ":" + f.line : ""}` : "";
     return el(
       "tr",
       {
@@ -176,7 +152,7 @@
       el(
         "td",
         { class: "tname", title: f.name },
-        el("span", { class: "indent" }, indent(r.depth)),
+        el("span", { class: "indent" }, guides(r.depth)),
         twisty,
         r.number ? el("span", { class: "muted" }, `${r.number}  `) : null,
         r.depth > 1 ? el("span", { class: "muted" }, f.jump ? "jumps to " : "calls ") : null,
@@ -200,14 +176,6 @@
       drawing = false;
       renderTree();
     }, 16);
-  }
-
-  function indent(depth) {
-    const out = [];
-    for (let i = 0; i < depth; i++) {
-      out.push(el("span", { class: "guide none" }));
-    }
-    return out;
   }
 
   window.addEventListener("message", (e) => {

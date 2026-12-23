@@ -2,7 +2,7 @@
 
 use serde_json::json;
 use stackrabbit::assembly::{loops, system_root};
-use turbonop_size::disasm::{Function, Labels, decode};
+use turbonop_listing::disasm::{Function, Labels, decode};
 
 #[test]
 fn a_loop_is_its_blocks_from_its_head_to_the_branch_back() {

@@ -420,3 +420,26 @@ fn rust_is_not_denied() {
         assert!(!out.stderr.is_empty(), "{command}: no note");
     }
 }
+
+/// A name that isn't found may be one a stripped image doesn't say: the
+/// error says it has no debug information.
+#[test]
+fn a_name_not_found_says_there_is_no_debug_information() {
+    let dir = Stripped::new("name");
+    let image = dir.image("rust/shop-x86_64-linux");
+    for command in ["refs", "why"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
+            .arg(command)
+            .arg(&image)
+            .arg("nonesuch")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(3), "{command}: {out:?}");
+        assert!(text.contains("named 'nonesuch'"), "{command}: {text}");
+        assert!(
+            text.contains("no debug information found"),
+            "{command}: {text}"
+        );
+    }
+}

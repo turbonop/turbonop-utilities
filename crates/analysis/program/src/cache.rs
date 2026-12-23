@@ -19,8 +19,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use turbonop_macho::SliceChoice;
 
-use turbonop_size::index::{Key, decode, encode};
-use turbonop_size::symbols::Symbol;
+use turbonop_program_model::index::{Key, decode, encode};
+use turbonop_program_model::symbols::Symbol;
 
 /// Where index files go, if anywhere.
 static FILE: RwLock<Option<PathBuf>> = RwLock::new(None);

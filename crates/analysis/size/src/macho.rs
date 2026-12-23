@@ -16,7 +16,7 @@
 //! - `symbols`, `compileunits`, and `inlines` then charge data no symbol
 //!   covers (string literals in `__cstring`, constants, jump tables) to
 //!   whoever has the code that refers to it, found by disassembling each
-//!   code symbol's extent (x86-64 and ARM64; see [`crate::disasm`]), as
+//!   code symbol's extent (x86-64 and ARM64; see [`turbonop_listing::disasm`]), as
 //!   bloaty does for ELF only.
 //! - Every source falls back to `[__TEXT,__text]`, `[__TEXT]`, and
 //!   `[Unmapped]`.
@@ -363,7 +363,7 @@ impl Builder<'_> {
                         map.add_vm(img.addr(s.n_value), img.addr(end), l, base);
                     }
                 } else {
-                    for (start, end, name) in crate::inferred::labels(m.data(), source, crates) {
+                    for (start, end, name) in crate::stripped::labels(m.data(), source, crates) {
                         self.inferred = true;
                         let l = self.labels.intern(&name);
                         map.add_vm(img.addr(start), img.addr(end), l, base);
@@ -435,7 +435,10 @@ impl Builder<'_> {
             }
             let m = &img.m;
             let arch = m.header().cputype.arch();
-            if !matches!(arch, crate::disasm::Arch::X64 | crate::disasm::Arch::Arm64) {
+            if !matches!(
+                arch,
+                turbonop_listing::disasm::Arch::X64 | turbonop_listing::disasm::Arch::Arm64
+            ) {
                 continue;
             }
             let sections = m.sections();
@@ -466,7 +469,7 @@ impl Builder<'_> {
                 if let Some(bytes) = m.data().get(start..stop) {
                     // (Mach-O code is position-independent: see
                     // `disasm::code_mode`.)
-                    crate::disasm::references(arch, true, bytes, sym.n_value, &mut refs);
+                    turbonop_listing::disasm::references(arch, true, bytes, sym.n_value, &mut refs);
                 }
             }
             let loaded: Vec<(u64, u64)> = sections
@@ -475,14 +478,14 @@ impl Builder<'_> {
                 .collect();
             let named = if lines {
                 let symbols = extents(m);
-                crate::disasm::leave_out(
+                crate::charging::leave_out(
                     &mut refs,
                     symbols.iter().map(|(sym, end)| (sym.n_value, *end)),
                 )
             } else {
                 Vec::new()
             };
-            crate::disasm::charge(map, base, &refs, &loaded, &named);
+            crate::charging::charge(map, base, &refs, &loaded, &named);
         }
     }
 
@@ -600,7 +603,7 @@ fn dwarf_input<'d>(img: &Image<'d>, debug: Option<&'d [u8]>) -> DwarfInput<'d> {
     for s in dwarf_image.sections() {
         let start = s.offset as usize;
         let Some((name, gnu)) =
-            crate::decompress::debug_name(s.sectname, b"__debug_", b"__zdebug_")
+            turbonop_debuginfo::decompress::debug_name(s.sectname, b"__debug_", b"__zdebug_")
         else {
             continue;
         };
@@ -612,7 +615,7 @@ fn dwarf_input<'d>(img: &Image<'d>, debug: Option<&'d [u8]>) -> DwarfInput<'d> {
         };
         if gnu {
             // Compressed: not the file's bytes to charge.
-            if let Some(d) = crate::decompress::gnu_zdebug(bytes) {
+            if let Some(d) = turbonop_debuginfo::decompress::gnu_zdebug(bytes) {
                 input.sections.push((name, d.into(), None));
             }
         } else {
@@ -731,8 +734,8 @@ fn range(map: &mut DualMap, vm: u64, vm_size: u64, file: u64, file_size: u64, l:
 pub fn function<'d>(
     data: &'d [u8],
     name: &str,
-) -> std::result::Result<crate::disasm::Function<'d>, String> {
-    use crate::disasm::Arch;
+) -> std::result::Result<turbonop_listing::disasm::Function<'d>, String> {
+    use turbonop_listing::disasm::Arch;
     let image = match fat_archs(data) {
         Some(archs) => archs
             .iter()
@@ -758,7 +761,7 @@ pub fn function<'d>(
     let mut demangler = Demangler::new();
     let mut names = Vec::new();
     let mut found = None;
-    let mut alone = crate::lookup::Lookup::new(name);
+    let mut alone = turbonop_program_model::lookup::Lookup::new(name);
     let mut short = String::new();
     for (s, end) in extents(&image) {
         let raw = String::from_utf8_lossy(s.name);
@@ -791,7 +794,7 @@ pub fn function<'d>(
     names.dedup_by_key(|n| n.0);
     // (A stripped image's symbols don't say where the next function is.)
     if stripped(&image) {
-        return crate::inferred::function(image.data(), name);
+        return crate::stripped::function(image.data(), name);
     }
     let (s, end, shown) = match found {
         Some(f) => f,
@@ -808,8 +811,8 @@ pub fn function<'d>(
         .and_then(|(a, b)| image.data().get(a..b))
         .ok_or_else(|| format!("{shown}: outside the file"))?;
     // (N_ARM_THUMB_DEF: a Thumb function.)
-    let thumb = isa == crate::disasm::Arch::Arm && s.n_desc & 0x0008 != 0;
-    Ok(crate::disasm::Function {
+    let thumb = isa == turbonop_listing::disasm::Arch::Arm && s.n_desc & 0x0008 != 0;
+    Ok(turbonop_listing::disasm::Function {
         name: shown,
         isa,
         thumb,

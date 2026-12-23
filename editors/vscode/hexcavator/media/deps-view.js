@@ -32,29 +32,6 @@
   }
   const save = () => vscode && vscode.setState({ system: state.system });
 
-  function el(tag, attrs, ...children) {
-    const e = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs || {})) {
-      if (v === undefined || v === null || v === false) {
-        continue;
-      }
-      if (k === "class") {
-        e.className = v;
-      } else if (k.startsWith("on")) {
-        e.addEventListener(k.slice(2), v);
-      } else {
-        e.setAttribute(k, v === true ? "" : v);
-      }
-    }
-    for (const c of children.flat()) {
-      if (c !== undefined && c !== null && c !== false) {
-        e.append(c instanceof Node ? c : document.createTextNode(String(c)));
-      }
-    }
-    return e;
-  }
-
-  const base = (p) => (p || "").split(/[\\/]/).pop();
   const isApiSet = (name) => /^(api|ext)-/i.test(name);
   const KIND = {
     "delay-load": "delay-load",
@@ -103,7 +80,7 @@
     const first = new Map();
     const q = state.query.toLowerCase();
     // (A filter shows every row whose name matches, and the rows above it.)
-    const matches = (d) => !q || d.name.toLowerCase().includes(q) || base(g.modules[d.module].path || "").toLowerCase().includes(q);
+    const matches = (d) => !q || d.name.toLowerCase().includes(q) || baseName(g.modules[d.module].path || "").toLowerCase().includes(q);
     const walk = (m, depth, prefix) => {
       const mod = g.modules[m];
       const kept = [];
@@ -147,8 +124,8 @@
         { class: "chips" },
         el("span", { class: "chip" }, el("b", {}, `${root.format || ""} ${root.arch || ""}`)),
         el("span", { class: "chip" }, `${g.modules.length - 1} libraries`),
-        el("span", { class: "chip" + (errors ? " grows" : "") }, `${errors} error${errors === 1 ? "" : "s"}`),
-        el("span", { class: "chip" + (warnings ? " grows" : "") }, `${warnings} warning${warnings === 1 ? "" : "s"}`),
+        el("span", { class: "chip" + (errors ? " grows" : "") }, plural(errors, "error")),
+        el("span", { class: "chip" + (warnings ? " grows" : "") }, plural(warnings, "warning")),
         el("span", { class: "chip", title: "where system libraries are looked for" }, "System root: " + (g.sysroot || "none"))
       )
     );
@@ -307,7 +284,7 @@
       el(
         "td",
         { class: "tname" },
-        el("span", { class: "indent" }, indent(r.depth)),
+        el("span", { class: "indent" }, guides(r.depth)),
         twisty,
         el("span", { class: "label" }, nameOf(r)),
         KIND[r.d.kind] ? el("span", { class: "muted" }, `  [${KIND[r.d.kind]}]`) : null,
@@ -371,14 +348,6 @@
       unresolved.length ? el("div", {}, el("b", {}, "Used, and defined by nothing loaded:"), el("ul", {}, unresolved)) : null,
     ];
     box.replaceChildren(...parts.filter((p) => p));
-  }
-
-  function indent(depth) {
-    const out = [];
-    for (let i = 0; i < depth; i++) {
-      out.push(el("span", { class: "guide none" }));
-    }
-    return out;
   }
 
   window.addEventListener("message", (e) => {

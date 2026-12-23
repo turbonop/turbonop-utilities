@@ -3,10 +3,7 @@
 // like. No `vscode` dependency, so it is tested under Node.
 "use strict";
 
-/** The last part of a path (either separator). */
-function baseName(file) {
-  return String(file || "").replace(/^.*[\\/]/, "");
-}
+const { baseName } = require("../media/format.js");
 
 /**
  * The binary in an Apple bundle (a folder): a dSYM's DWARF file

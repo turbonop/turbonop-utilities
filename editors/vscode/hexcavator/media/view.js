@@ -72,44 +72,6 @@
   const save = () =>
     vscode && vscode.setState({ domain: state.domain, mode: state.mode, regex: state.regex, showMangled: state.showMangled, sort: state.sort });
 
-  function el(tag, attrs, ...children) {
-    const e = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs || {})) {
-      if (v === undefined || v === null || v === false) {
-        continue;
-      }
-      if (k === "class") {
-        e.className = v;
-      } else if (k.startsWith("on")) {
-        e.addEventListener(k.slice(2), v);
-      } else {
-        e.setAttribute(k, v === true ? "" : v);
-      }
-    }
-    for (const c of children.flat()) {
-      if (c !== undefined && c !== null && c !== false) {
-        e.append(c instanceof Node ? c : document.createTextNode(String(c)));
-      }
-    }
-    return e;
-  }
-
-  const svgNS = "http://www.w3.org/2000/svg";
-  function svg(tag, attrs, ...children) {
-    const e = document.createElementNS(svgNS, tag);
-    for (const [k, v] of Object.entries(attrs || {})) {
-      if (k.startsWith("on")) {
-        e.addEventListener(k.slice(2), v);
-      } else {
-        e.setAttribute(k, v);
-      }
-    }
-    for (const c of children) {
-      e.append(c instanceof Node ? c : document.createTextNode(String(c)));
-    }
-    return e;
-  }
-
   const report = () => state.message.report;
   const isDiff = () => !!report().diff;
   // (Before the report is drawn: the message's.)
@@ -155,7 +117,6 @@
   function renderHeader() {
     const m = state.message;
     const head = $("header");
-    const name = (p) => (p || "").split(/[\\/]/).pop();
     const t = total();
     const chips = [
       el("span", { class: "chip" + (isDiff() ? diffClass(t.file) : "") }, el("b", {}, "File "), shown(t.file)),
@@ -171,8 +132,8 @@
       el(
         "div",
         { class: "title" },
-        el("span", { class: "name" }, name(m.file)),
-        m.base ? el("span", { class: "vs" }, " vs ", el("span", { class: "name" }, name(m.base))) : null,
+        el("span", { class: "name" }, baseName(m.file)),
+        m.base ? el("span", { class: "vs" }, " vs ", el("span", { class: "name" }, baseName(m.base))) : null,
         el("span", { class: "path", title: m.file }, m.file || "")
       ),
       el("div", { class: "chips" }, chips),
@@ -703,19 +664,19 @@
     const cx = w / 2;
     const cy = h / 2;
     const maxAbs = Math.max(1, ...arcs.map((a) => Math.abs(signed(a.row))));
-    const root = svg("svg", { width: w, height: h, class: "sun", role: "tree" });
-    const center = svg("circle", { cx, cy, r: hole - 2, class: "center", onclick: () => state.path.length && go(state.path.slice(0, -1)) });
+    const root = svgEl("svg", { width: w, height: h, class: "sun", role: "tree" });
+    const center = svgEl("circle", { cx, cy, r: hole - 2, class: "center", onclick: () => state.path.length && go(state.path.slice(0, -1)) });
     root.append(center);
     const cur = current();
     root.append(
-      svg("text", { x: cx, y: cy - 4, class: "ctitle", "text-anchor": "middle" }, cur.name.length > 18 ? cur.name.slice(0, 17) + "…" : cur.name),
-      svg("text", { x: cx, y: cy + 14, class: "csize", "text-anchor": "middle" }, shown(signed(cur)))
+      svgEl("text", { x: cx, y: cy - 4, class: "ctitle", "text-anchor": "middle" }, cur.name.length > 18 ? cur.name.slice(0, 17) + "…" : cur.name),
+      svgEl("text", { x: cx, y: cy + 14, class: "csize", "text-anchor": "middle" }, shown(signed(cur)))
     );
     const top = state.path[0];
     for (const a of arcs) {
       const path = [...state.path, ...a.path];
       const fill = isDiff() ? diffColor(signed(a.row), maxAbs) : colorFor(a.row.name, state.path.length + a.depth, top ?? a.path[0]);
-      const p = svg("path", {
+      const p = svgEl("path", {
         d: arcPath(cx, cy, hole + a.depth * ring, hole + (a.depth + 1) * ring - 1, a.start, a.end),
         fill,
         class: "arc" + (a.row.children ? " zoomable" : ""),
@@ -1029,20 +990,16 @@
     // that descending is growth first and ascending shrinkage first); a
     // click again reverses it.
     const head = (key, label, cls, about) =>
-      el(
-        "th",
-        {
-          class: (cls || "") + " sortable" + (state.sort.key === key ? " sorted" : ""),
-          title: about,
-          "aria-sort": state.sort.key === key ? (state.sort.desc ? "descending" : "ascending") : undefined,
-          onclick: () => {
-            state.sort = { key, desc: state.sort.key === key ? !state.sort.desc : key !== "name" };
-            save();
-            renderTree();
-          },
-        },
+      sortHeading(
+        state.sort,
+        key,
         label,
-        state.sort.key === key ? (state.sort.desc ? " ▾" : " ▴") : ""
+        () => {
+          state.sort = { key, desc: state.sort.key === key ? !state.sort.desc : key !== "name" };
+          save();
+          renderTree();
+        },
+        { class: cls, title: about }
       );
     const change = isDiff() ? " (its change: ▾ growth first, ▴ shrinkage first)" : "";
     const table = el(
@@ -1072,7 +1029,7 @@
       el(
         "div",
         { class: "tablebar" },
-        el("span", {}, `${rows.length.toLocaleString()} ${rows.length === 1 ? "row" : "rows"}` + (state.filtered ? " match" : "")),
+        el("span", {}, plural(rows.length, "row") + (state.filtered ? " match" : "")),
         el("span", { class: "spacer" }),
         vscode
           ? el(
@@ -1227,18 +1184,16 @@
     const kids = sortedChildren(row);
     const whole = value(row);
     const head = (key, label, cls) =>
-      el(
-        "th",
-        {
-          class: (cls || "") + " sortable" + (state.sort.key === key ? " sorted" : ""),
-          onclick: () => {
-            state.sort = { key, desc: state.sort.key === key ? !state.sort.desc : key !== "name" };
-            save();
-            renderTable();
-          },
-        },
+      sortHeading(
+        state.sort,
+        key,
         label,
-        state.sort.key === key ? (state.sort.desc ? " ▾" : " ▴") : ""
+        () => {
+          state.sort = { key, desc: state.sort.key === key ? !state.sort.desc : key !== "name" };
+          save();
+          renderTable();
+        },
+        { class: cls }
       );
     const draw = (c) => {
       const share = whole ? (100 * value(c)) / whole : 0;
@@ -1272,7 +1227,7 @@
       el(
         "div",
         { class: "tablebar" },
-        el("span", {}, `${kids.length.toLocaleString()} row${kids.length === 1 ? "" : "s"}`),
+        el("span", {}, plural(kids.length, "row")),
         el("span", { class: "spacer" }),
         vscode ? el("a", { href: "#", onclick: (e) => { e.preventDefault(); post({ command: "copy", text: markdown(row, kids) }); } }, "Copy as Markdown") : null
       ),
@@ -1340,7 +1295,7 @@
     };
     const wasted = f.duplicate_data.wasted_file + virtuals.wasted + ((recs && recs.saving) || 0);
     $("header").replaceChildren(
-      el("div", { class: "title" }, el("span", { class: "name" }, file.split(/[\\/]/).pop()), el("span", { class: "path", title: file }, file)),
+      el("div", { class: "title" }, el("span", { class: "name" }, baseName(file)), el("span", { class: "path", title: file }, file)),
       el("div", { class: "chips" }, el("span", { class: "chip" + (wasted ? " grows" : "") }, el("b", {}, "Recoverable "), formatSize(wasted)))
     );
     $("toolbar").replaceChildren(el("span", { class: "here" }, "Size Reduction Opportunities"), el("span", { class: "level" }, "what could be smaller, how, and by how much"));

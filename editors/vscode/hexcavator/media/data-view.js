@@ -16,28 +16,6 @@
   }
   const save = () => vscode && vscode.setState({ mode: state.mode, unit: state.unit });
 
-  function el(tag, attrs, ...children) {
-    const e = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs || {})) {
-      if (v === undefined || v === null || v === false) {
-        continue;
-      }
-      if (k === "class") {
-        e.className = v;
-      } else if (k.startsWith("on")) {
-        e.addEventListener(k.slice(2), v);
-      } else {
-        e.setAttribute(k, v === true ? "" : v);
-      }
-    }
-    for (const c of children.flat(Infinity)) {
-      if (c !== undefined && c !== null && c !== false) {
-        e.append(c instanceof Node ? c : document.createTextNode(String(c)));
-      }
-    }
-    return e;
-  }
-
   const data = () => state.message.data;
   /** Its bytes (kept, for the message they came in). */
   let read = { of: null, bytes: null };
@@ -407,7 +385,7 @@
     const d = data();
     leafCache = null;
     $("header").replaceChildren(
-      el("div", { class: "title" }, el("span", { class: "name", title: d.name }, d.name), el("span", { class: "path", title: m.file }, String(m.file).replace(/^.*[\\/]/, ""))),
+      el("div", { class: "title" }, el("span", { class: "name", title: d.name }, d.name), el("span", { class: "path", title: m.file }, baseName(m.file))),
       el("div", { class: "facts muted" }, [d.section, `${d.size} bytes`, d.fileSize < d.size ? `${d.fileSize} in the file` : null, d.address, d.value ? d.value.type : d.kind].filter(Boolean).join(" · ")),
       el(
         "div",

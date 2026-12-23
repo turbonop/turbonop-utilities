@@ -124,3 +124,80 @@
   });
   draw();
 })();
+
+// ------------------------------------------- what the pages draw with
+
+/** Gives element `e` its attributes: "on..." a listener, and any other as text. */
+function setAttribute(e, name, value) {
+  if (name.startsWith("on")) {
+    e.addEventListener(name.slice(2), value);
+  } else {
+    e.setAttribute(name, value === true ? "" : value);
+  }
+}
+
+/** Puts `children` (nodes, or text; lists of them; null and false for none) in `e`. */
+function appendAll(e, children) {
+  for (const c of children.flat(Infinity)) {
+    if (c !== undefined && c !== null && c !== false) {
+      e.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    }
+  }
+  return e;
+}
+
+/**
+ * An element: `attrs` its attributes ("class", "on..." listeners, `style`
+ * an object; undefined, null, and false leave one out), and its children
+ * (see appendAll).
+ */
+function el(tag, attrs, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === undefined || v === null || v === false) {
+      continue;
+    }
+    if (k === "class") {
+      e.className = v;
+    } else if (k === "style") {
+      // (By the DOM: the page's policy refuses a style attribute.)
+      Object.assign(e.style, v);
+    } else {
+      setAttribute(e, k, v);
+    }
+  }
+  return appendAll(e, children);
+}
+
+/** An SVG element, as `el` makes HTML's. */
+function svgEl(tag, attrs, ...children) {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    setAttribute(e, k, v);
+  }
+  return appendAll(e, children);
+}
+
+/** A tree row's indentation, `depth` deep. */
+function guides(depth) {
+  return Array.from({ length: depth }, () => el("span", { class: "guide none" }));
+}
+
+/**
+ * The heading of a column that sorts: `sort` ({ key, desc }) is the order
+ * now, `onclick` changes it, and `more` has its class and title, if any.
+ */
+function sortHeading(sort, key, label, onclick, more) {
+  const by = sort.key === key;
+  return el(
+    "th",
+    {
+      class: ((more && more.class) || "") + " sortable" + (by ? " sorted" : ""),
+      title: more && more.title,
+      "aria-sort": by ? (sort.desc ? "descending" : "ascending") : undefined,
+      onclick,
+    },
+    label,
+    by ? (sort.desc ? " ▾" : " ▴") : ""
+  );
+}

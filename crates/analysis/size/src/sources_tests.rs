@@ -118,8 +118,8 @@ fn sources_fall_back_to_the_base() {
     let image = AnyImage::parse(&data).unwrap();
     let symbols = [Symbol {
         addr: u64::from(SECTION_RVA) + 0x10,
-        size: crate::Size::new(0x10, 0x10),
-        kind: crate::symbols::SymbolKind::Function,
+        size: turbonop_program_model::Size::new(0x10, 0x10),
+        kind: turbonop_program_model::symbols::SymbolKind::Function,
         folded: false,
         name: "f".into(),
         compiland: None,
@@ -202,8 +202,8 @@ fn data_the_code_refers_to_is_the_functions() {
     let image = AnyImage::parse(&data).unwrap();
     let symbols = [Symbol {
         addr: u64::from(SECTION_RVA),
-        size: crate::Size::new(0x18, 0x18),
-        kind: crate::symbols::SymbolKind::Function,
+        size: turbonop_program_model::Size::new(0x18, 0x18),
+        kind: turbonop_program_model::symbols::SymbolKind::Function,
         folded: false,
         name: "f".into(),
         compiland: None,
@@ -243,43 +243,43 @@ fn referenced_data_stays_in_its_objects_contribution() {
     let at = u64::from(SECTION_RVA);
     let symbols = [Symbol {
         addr: at,
-        size: crate::Size::new(0x10, 0x10),
-        kind: crate::symbols::SymbolKind::Function,
+        size: turbonop_program_model::Size::new(0x10, 0x10),
+        kind: turbonop_program_model::symbols::SymbolKind::Function,
         folded: false,
         name: "f".into(),
         compiland: None,
         file_static: false,
     }];
-    let piece = |start: u64, end: u64, compiland: u32| crate::Piece {
-        range: crate::Range {
+    let piece = |start: u64, end: u64, compiland: u32| turbonop_program_model::Piece {
+        range: turbonop_program_model::Range {
             addr: at + start,
             len: end - start,
             zero_fill: false,
         },
         compiland,
         section: 0,
-        group: crate::NO_GROUP,
+        group: turbonop_program_model::NO_GROUP,
     };
     let model = Model {
-        sections: vec![crate::Section {
+        sections: vec![turbonop_program_model::Section {
             name: ".data".into(),
             addr: at,
-            size: crate::Size::new(0x200, 0x200),
+            size: turbonop_program_model::Size::new(0x200, 0x200),
             vm_padding: 0,
             characteristics: 0,
             flags: turbonop_image::SectionFlags(
                 turbonop_image::SectionFlags::READ | turbonop_image::SectionFlags::DATA,
             ),
         }],
-        libraries: vec![crate::Library {
+        libraries: vec![turbonop_program_model::Library {
             name: String::new(),
         }],
         compilands: vec![
-            crate::Compiland {
+            turbonop_program_model::Compiland {
                 name: r"C:\o\a.obj".into(),
                 library: 0,
             },
-            crate::Compiland {
+            turbonop_program_model::Compiland {
                 name: "/t/b-0123.b.4567-cgu.0.rcgu.o".into(),
                 library: 0,
             },

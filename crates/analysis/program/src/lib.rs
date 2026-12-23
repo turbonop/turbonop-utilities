@@ -41,10 +41,10 @@ use turbonop_debuginfo::DebugInfo;
 use turbonop_image::{AnyImage, ImageView};
 use turbonop_macho::SliceChoice;
 use turbonop_mmap::Mmap;
+use turbonop_program_model::symbols::{self, Symbol};
+use turbonop_program_model::{Model, model};
 use turbonop_references::fingerprint::{self, Fingerprints};
 use turbonop_references::xref::{self, Xref};
-use turbonop_size::symbols::{self, Symbol};
-use turbonop_size::{Model, model};
 
 /// The debug information for the image at `image_path`: `given`, if one
 /// is; else the image itself, if it has DWARF of its own; else the first
@@ -486,7 +486,7 @@ impl Opened {
     /// is opened too: its symbols are then those the image itself has (its
     /// symbol table's, its exports), and the functions its unwind data,
     /// calls, and pointers show, named by their addresses
-    /// ([`turbonop_size::inferred`]). [`Opened::missing_debug`] says so.
+    /// ([`turbonop_program_model::inferred`]). [`Opened::missing_debug`] says so.
     ///
     /// # Errors
     ///

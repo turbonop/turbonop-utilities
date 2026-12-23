@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use turbonop_debuginfo::DebugInfo;
 use turbonop_image::AnyImage;
-use turbonop_size::pe::{self, Unsupported};
+use turbonop_program_model::pe::{self, Unsupported};
 use turbonop_size::report;
 
 fn root() -> String {

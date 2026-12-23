@@ -346,31 +346,7 @@ impl Builder<'_, '_> {
 
 /// The name SizeBench gives a debug directory entry type.
 pub fn debug_type_name(kind: u32) -> String {
-    let name = match kind {
-        0 => "Unknown",
-        1 => "COFF",
-        2 => "CodeView",
-        3 => "FPO",
-        4 => "Misc",
-        5 => "Exception",
-        6 => "Fixup",
-        7 => "OmapToSrc",
-        8 => "OmapFromSrc",
-        9 => "Borland",
-        10 => "Reserved10",
-        11 => "Clsid",
-        12 => "VCFeature",
-        13 => "POGO",
-        14 => "ILTCG",
-        15 => "MPX",
-        16 => "Repro",
-        17 => "EmbeddedPortablePDB",
-        18 => "SPGO",
-        19 => "PDBChecksum",
-        20 => "ExtendedDllCharacteristics",
-        _ => return kind.to_string(),
-    };
-    name.to_string()
+    crate::pe::debug_type_name(kind).map_or_else(|| kind.to_string(), str::to_string)
 }
 
 /// The symbols for `pe`'s imports, directories, debug data, and guard

@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde::Serialize;
 use turbonop_linkerlog::LinkerLog;
-use turbonop_size::Size;
+use turbonop_program_model::Size;
 
 use crate::{Error, Session};
 

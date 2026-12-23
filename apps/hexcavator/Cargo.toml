@@ -31,6 +31,8 @@ pkg-url = "{ repo }/releases/download/hexcavator-v{ version }/hexcavator-aarch64
 
 
 [dependencies]
+turbonop-listing.workspace = true
+turbonop-program-model.workspace = true
 turbonop-global-alloc.workspace = true
 turbonop-binary-diff.workspace = true
 regex.workspace = true

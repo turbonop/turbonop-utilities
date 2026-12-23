@@ -19,12 +19,12 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
+turbonop-listing.workspace = true
 turbonop-global-alloc.workspace = true
 turbonop-isa-code.workspace = true
 turbonop-core.workspace = true
 turbonop-image.workspace = true
 turbonop-par.workspace = true
-turbonop-size.workspace = true
 turbonop-mmap.workspace = true
 turbonop-etl.workspace = true
 turbonop-etw.workspace = true

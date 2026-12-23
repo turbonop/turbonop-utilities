@@ -57,8 +57,8 @@ subject, not into one large core crate, which would only move the lump.
 | `turbonop-hardening` | `crates/analysis` | `security`, and the audit of compilers' options (done) |
 | `turbonop-metadata` | `crates/analysis` | what `info` says of a file, and `resources` (done) |
 | `turbonop-advice` | `crates/analysis` | findings, recommendations, budgets, inlining's cost (done) |
-| `turbonop-program-model` | `crates/analysis` | sections, groups, compilands, symbols (from `turbonop-size`) |
-| `turbonop-listing` | `crates/analysis` | disassembly listings and their comparison (from `turbonop-size`) |
+| `turbonop-program-model` | `crates/analysis` | sections, groups, compilands, symbols (from `turbonop-size`) (done) |
+| `turbonop-listing` | `crates/analysis` | disassembly listings and their comparison (from `turbonop-size`) (done) |
 | `turbonop-references` | `crates/analysis` | the cross-reference graph of a program, its fingerprints, exceptions, startup (done) |
 | `turbonop-program` | `crates/analysis` (there already) | files opened with their debug information, the session, its caches |
 | `turbonop-dump` | `crates/explore` (done) | `dump`, `dwarf`, `pdb`, `ltcg`: 11,300 lines, 39% of the app |

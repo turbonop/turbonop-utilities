@@ -11,8 +11,8 @@ use turbonop_image::{AnyImage, ImageView};
 use turbonop_xref::Arch;
 
 use crate::xref::Xref;
-use turbonop_size::Model;
-use turbonop_size::symbols::SymbolKind;
+use turbonop_program_model::Model;
+use turbonop_program_model::symbols::SymbolKind;
 
 /// How many rounds of refinement at most (each splits classes until none
 /// do; a chain of references this long is far past what images have).
@@ -86,7 +86,7 @@ fn lsda_functions(image: &AnyImage<'_>) -> rustc_hash::FxHashSet<u64> {
     if image.elf().is_none() {
         return rustc_hash::FxHashSet::default();
     }
-    turbonop_size::frames::frames(image)
+    turbonop_program_model::frames::frames(image)
         .into_iter()
         .filter(|f| f.lsda.is_some())
         .map(|f| f.function)
@@ -403,7 +403,7 @@ pub fn near_identical(
     // Each template's instantiation: its template's name, and its shape.
     let candidates: Vec<Option<(String, u64)>> =
         turbonop_par::map_balanced(&functions, BATCH, |&n| {
-            let family = turbonop_size::templates::template_family(&x.names[n as usize])?;
+            let family = turbonop_program_model::templates::template_family(&x.names[n as usize])?;
             let node = x.graph.nodes()[n as usize];
             let code = bytes(node.start, node.end);
             // (Code not all in the file: no shape.)
@@ -615,8 +615,8 @@ mod tests {
             let (image_data, debug_data) = (read(image), read(debug));
             let parsed = AnyImage::parse(&image_data).unwrap();
             let debug = turbonop_debuginfo::DebugInfo::parse(&debug_data).unwrap();
-            let model = turbonop_size::model::model(&parsed, &debug).unwrap();
-            let symbols = turbonop_size::symbols::build(&parsed, &debug, &model).unwrap();
+            let model = turbonop_program_model::model::model(&parsed, &debug).unwrap();
+            let symbols = turbonop_program_model::symbols::build(&parsed, &debug, &model).unwrap();
             let x = crate::xref::build(&parsed, &debug, &model, &symbols).unwrap();
             let slots = imports(&parsed);
             let (every, _) = items(&parsed, &model, &x, Mode::Foldable, &slots, false);

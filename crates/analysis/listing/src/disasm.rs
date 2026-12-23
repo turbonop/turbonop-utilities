@@ -14,84 +14,7 @@
 //! Decoding stops at the first invalid instruction, as bloaty's does
 //! (data in a function's range, such as a literal pool, can follow).
 
-use crate::rangemap::{DualMap, Label};
 use turbonop_image::ImageView;
-
-/// Charges what `refs` refer to, where `map` labels nothing yet, to whoever
-/// `map` gives the referring instruction: each referenced address to the
-/// first reference to it (in `refs`' order), up to the next referenced
-/// address, the next labeled range, or the end of the `loaded` range
-/// (`[start, end)`, a section) it is in, whichever is first. Addresses in
-/// no loaded range are skipped.
-///
-/// `pieces` (sorted by start, `[start, end)`; may be empty) are what the
-/// debug information says each object contributed: a reference never
-/// charges past the end of the piece it is in, nor into the next piece
-/// (another object's data is not its referrer's, nor its neighbor's).
-pub fn charge(
-    map: &mut DualMap,
-    base: &DualMap,
-    refs: &[Reference],
-    loaded: &[(u64, u64)],
-    pieces: &[(u64, u64)],
-) {
-    let mut wanted: Vec<(u64, Label)> = refs
-        .iter()
-        .filter(|r| map.vm.get(r.to).is_none())
-        .filter_map(|r| Some((r.to, map.vm.get(r.from)?.label)))
-        .collect();
-    // Stable: the first reference to an address stays first.
-    wanted.sort_by_key(|w| w.0);
-    wanted.dedup_by_key(|w| w.0);
-    for (i, &(to, label)) in wanted.iter().enumerate() {
-        let Some(&(_, mut end)) = loaded.iter().find(|(s, e)| to >= *s && to < *e) else {
-            continue;
-        };
-        if let Some(next) = wanted.get(i + 1) {
-            end = end.min(next.0);
-        }
-        // The piece it is in ends it, or else the next piece's start.
-        let p = pieces.partition_point(|&(s, _)| s <= to);
-        if let Some(&(_, e)) = p.checked_sub(1).and_then(|p| pieces.get(p))
-            && to < e
-        {
-            end = end.min(e);
-        }
-        if let Some(&(s, _)) = pieces.get(p) {
-            end = end.min(s);
-        }
-        if let Some(e) = map.vm.overlapping(to, end).next() {
-            end = end.min(e.start);
-        }
-        map.add_vm(to, end, label, base);
-    }
-}
-
-/// Takes the references into `ranges` (`[start, end)`, in any order) out of
-/// `refs`, and gives the ranges as [`charge`]'s `pieces`, so that nothing
-/// referred to before one runs on into it.
-pub fn leave_out(
-    refs: &mut Vec<Reference>,
-    ranges: impl Iterator<Item = (u64, u64)>,
-) -> Vec<(u64, u64)> {
-    let mut sorted: Vec<(u64, u64)> = ranges.filter(|(start, end)| start < end).collect();
-    sorted.sort_unstable();
-    let mut merged: Vec<(u64, u64)> = Vec::new();
-    for (start, end) in sorted {
-        match merged.last_mut() {
-            Some(last) if start < last.1 => last.1 = last.1.max(end),
-            _ => merged.push((start, end)),
-        }
-    }
-    refs.retain(|r| {
-        let after = merged.partition_point(|&(start, _)| start <= r.to);
-        after
-            .checked_sub(1)
-            .and_then(|i| merged.get(i))
-            .is_none_or(|&(_, end)| r.to >= end)
-    });
-    merged
-}
 
 /// The instruction sets (x86, x64, and ARM64 are decoded; others show as
 /// bytes).
@@ -759,20 +682,6 @@ mod tests {
     }
 
     #[test]
-    fn references_into_ranges_are_left_out() {
-        let mut refs: Vec<Reference> = [0x0F, 0x10, 0x17, 0x18, 0x1F, 0x20, 0x30]
-            .iter()
-            .map(|&to| Reference { from: 0, to })
-            .collect();
-        // In any order, overlapping, touching, and empty.
-        let ranges = [(0x18, 0x20), (0x30, 0x30), (0x10, 0x18), (0x12, 0x14)];
-        let left_out = leave_out(&mut refs, ranges.into_iter());
-        assert_eq!(left_out, [(0x10, 0x18), (0x18, 0x20)]);
-        let to: Vec<u64> = refs.iter().map(|r| r.to).collect();
-        assert_eq!(to, [0x0F, 0x20, 0x30]);
-    }
-
-    #[test]
     fn x86_64_rip_relative() {
         let code = [
             0x48, 0x8D, 0x05, 0x10, 0x00, 0x00, 0x00, // lea rax, [rip + 0x10]
@@ -1027,97 +936,5 @@ mod tests {
             ),
             []
         );
-    }
-}
-
-/// Parsing llvm-objdump's disassembly, the oracle for [`references`].
-#[cfg(test)]
-pub(crate) mod oracle {
-    use turbonop_hash::Map as HashMap;
-
-    /// Each function's references, as llvm-objdump's disassembly gives them:
-    /// on x86-64 the `# 0x...` target of each RIP-relative operand; on ARM64
-    /// `adr`, and `adrp` pages completed by the `add` or `[reg, #imm]` that
-    /// uses the register (until something else writes it).
-    pub(crate) fn objdump_references(text: &str) -> Vec<(String, Vec<u64>)> {
-        let hex = |s: &str| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok();
-        let mut out: Vec<(String, Vec<u64>)> = Vec::new();
-        let mut pages: HashMap<String, u64> = HashMap::default();
-        for line in text.lines() {
-            if let Some(name) = line.strip_suffix(">:").and_then(|l| l.split_once(" <")) {
-                out.push((name.1.to_string(), Vec::new()));
-                pages.clear();
-                continue;
-            }
-            // `  2011a0:      \tleaq ...` (ELF), `1000003c0:     \tpushq ...`
-            // (Mach-O): an address, a colon, spaces, a tab.
-            let Some((addr, inst)) = line.split_once(':') else {
-                continue;
-            };
-            if !addr.trim().bytes().all(|b| b.is_ascii_hexdigit())
-                || !inst.trim_start_matches(' ').starts_with('\t')
-            {
-                continue;
-            }
-            let inst = inst.trim_start();
-            let Some(refs) = out.last_mut().map(|f| &mut f.1) else {
-                continue;
-            };
-            let inst = inst
-                .split(" //")
-                .next()
-                .unwrap()
-                .split(" ; ")
-                .next()
-                .unwrap();
-            if let Some((_, target)) = inst.split_once("# 0x") {
-                // x86-64 (only RIP-relative operands get a target comment here).
-                if inst.contains("(%rip)") {
-                    refs.push(hex(target.split_whitespace().next().unwrap()).unwrap());
-                }
-                continue;
-            }
-            let (mnemonic, ops) = inst.split_once('\t').unwrap_or((inst, ""));
-            let ops: Vec<&str> = ops.split(", ").collect();
-            let reg = |s: &str| s.trim_start_matches('[').replace('w', "x");
-            match mnemonic {
-                "adrp" => {
-                    pages.insert(reg(ops[0]), hex(ops[1].split(' ').next().unwrap()).unwrap());
-                    continue;
-                }
-                "adr" => refs.push(hex(ops[1].split(' ').next().unwrap()).unwrap()),
-                "add" if ops.len() == 3 && ops[2].starts_with("#0x") => {
-                    if let Some(p) = pages.get(&reg(ops[1])) {
-                        refs.push(p + hex(&ops[2][1..]).unwrap());
-                    }
-                }
-                _ => {
-                    let i = ops.iter().position(|o| o.starts_with('['));
-                    if let Some(i) = i
-                        && ops.len() == i + 2
-                        && ops[i + 1].starts_with("#0x")
-                        && ops[i + 1].ends_with(']')
-                        && let Some(p) = pages.get(&reg(ops[i]))
-                    {
-                        refs.push(
-                            p + hex(ops[i + 1].trim_end_matches(']').trim_start_matches('#'))
-                                .unwrap(),
-                        );
-                    } else if let Some(i) = i
-                        && ops.len() == i + 1
-                        && ops[i].ends_with(']')
-                        && let Some(p) = pages.get(&reg(ops[i].trim_end_matches(']')))
-                    {
-                        // `[x8]`: no offset.
-                        refs.push(*p);
-                    }
-                }
-            }
-            // The destination is no longer a page (stores write no register).
-            if !mnemonic.starts_with("st") && !ops.is_empty() {
-                pages.remove(&reg(ops[0]));
-            }
-        }
-        out
     }
 }

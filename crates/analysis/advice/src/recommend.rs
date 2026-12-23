@@ -46,8 +46,8 @@
 use crate::findings::DuplicateData;
 use turbonop_elf::SectionType;
 use turbonop_image::ImageView;
+use turbonop_program_model::toolchain::Toolchain;
 use turbonop_references::xref::{Kept, Xref};
-use turbonop_size::toolchain::Toolchain;
 
 /// One recommendation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -577,7 +577,7 @@ pub fn identical_data(
     duplicates: &[DuplicateData],
 ) -> Option<Recommendation> {
     use turbonop_image::SectionFlags;
-    use turbonop_size::symbols::SymbolKind;
+    use turbonop_program_model::symbols::SymbolKind;
     // (A WebAssembly module's memory is all writable: its read-only data
     // is in the segments wasm-ld names so.)
     let wasm = image.wasm().is_some();
@@ -1173,7 +1173,7 @@ pub fn noexcept(
 /// among them (`core::panicking`, `rust_begin_unwind`,
 /// `rust_eh_personality`, `__rust_alloc`, `std::rt::lang_start`). (Not
 /// merely `std::`, which is C++'s too.)
-pub fn is_rust(symbols: &[turbonop_size::symbols::Symbol]) -> bool {
+pub fn is_rust(symbols: &[turbonop_program_model::symbols::Symbol]) -> bool {
     symbols.iter().any(|s| {
         let n = s.name.as_str();
         n.starts_with("core::panicking::")
@@ -1210,13 +1210,13 @@ fn count(n: usize, one: &str, many: &str) -> String {
 /// publics, as CodeView names a trait method by its impl block's number,
 /// `m::impl$12::fmt`, which says nothing of the trait).
 pub fn rust(
-    symbols: &[turbonop_size::symbols::Symbol],
+    symbols: &[turbonop_program_model::symbols::Symbol],
     eh: &turbonop_references::exceptions::Exceptions,
     debug_impls: &turbonop_hash::Set<u64>,
 ) -> Vec<Recommendation> {
+    use turbonop_program_model::symbols::SymbolKind;
     use turbonop_size::sources::crate_of;
-    use turbonop_size::symbols::SymbolKind;
-    let functions: Vec<&turbonop_size::symbols::Symbol> = symbols
+    let functions: Vec<&turbonop_program_model::symbols::Symbol> = symbols
         .iter()
         .filter(|s| {
             matches!(
@@ -1225,8 +1225,9 @@ pub fn rust(
             )
         })
         .collect();
-    let crate_is =
-        |s: &turbonop_size::symbols::Symbol, c: &str| crate_of(&s.name).as_deref() == Some(c);
+    let crate_is = |s: &turbonop_program_model::symbols::Symbol, c: &str| {
+        crate_of(&s.name).as_deref() == Some(c)
+    };
     if !is_rust(symbols) {
         return Vec::new();
     }
@@ -1264,7 +1265,7 @@ pub fn rust(
         });
     }
     // Debug formatting.
-    let debug: Vec<&&turbonop_size::symbols::Symbol> = functions
+    let debug: Vec<&&turbonop_program_model::symbols::Symbol> = functions
         .iter()
         .filter(|s| s.name.contains(" as core::fmt::Debug>::fmt") || debug_impls.contains(&s.addr))
         .collect();
@@ -1502,14 +1503,14 @@ mod tests {
         }
     }
 
-    fn symbol(name: &str, size: u64) -> turbonop_size::symbols::Symbol {
-        turbonop_size::symbols::Symbol {
+    fn symbol(name: &str, size: u64) -> turbonop_program_model::symbols::Symbol {
+        turbonop_program_model::symbols::Symbol {
             addr: 0,
-            size: turbonop_size::Size {
+            size: turbonop_program_model::Size {
                 file: size,
                 vm: size,
             },
-            kind: turbonop_size::symbols::SymbolKind::Function,
+            kind: turbonop_program_model::symbols::SymbolKind::Function,
             folded: false,
             name: name.into(),
             compiland: None,

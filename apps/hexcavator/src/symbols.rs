@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 
 use turbonop_explore::Session;
 use turbonop_explore::symbols::{self, Request, Response};
+use turbonop_program_model::table::COLUMNS;
 use turbonop_query::Value;
-use turbonop_size::table::COLUMNS;
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
 

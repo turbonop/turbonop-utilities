@@ -10,11 +10,11 @@ use std::path::Path;
 use serde::{Serialize, Serializer};
 use turbonop_debuginfo::{DebugInfo, SymbolKind, TypeRef};
 use turbonop_image::ImageView as _;
+use turbonop_listing::disasm::{self, Arch, Function, Labels, Listing};
+use turbonop_listing::linediff::{self, Line};
 use turbonop_mmap::Mmap;
 use turbonop_program::Program;
 use turbonop_program::variables::Variable;
-use turbonop_size::disasm::{self, Arch, Function, Labels, Listing};
-use turbonop_size::linediff::{self, Line};
 
 use crate::{Error, Session};
 
@@ -228,7 +228,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
 /// What is to be said, if the image's functions are what it shows without
 /// debug information. (A managed one's metadata names its own.)
 fn note(session: &Session, request: &Request<'_>) -> Option<String> {
-    if Mmap::open(request.image).is_ok_and(|d| turbonop_size::clr::is_managed(&d)) {
+    if Mmap::open(request.image).is_ok_and(|d| turbonop_program_model::clr::is_managed(&d)) {
         return None;
     }
     // (What can't be opened as a program, an archive, was read without.)
@@ -412,8 +412,8 @@ fn disassembly_of(session: &Session, request: &Request<'_>) -> Result<Disassembl
     if turbonop_size::wasm::is_wasm_input(&data) {
         return structured("wasm", turbonop_size::wasm::listing(&data, function));
     }
-    if turbonop_size::clr::is_managed(&data) {
-        return structured("cil", turbonop_size::clr::listing(&data, function));
+    if turbonop_program_model::clr::is_managed(&data) {
+        return structured("cil", turbonop_program_model::clr::listing(&data, function));
     }
     if data.starts_with(b"MZ") {
         return pe::disassembly(session, request, &data, labels, sources);

@@ -8,10 +8,10 @@ use std::sync::Arc;
 use turbonop_image::AnyImage;
 use turbonop_macho::SliceChoice;
 use turbonop_mmap::Mmap;
-use turbonop_size::Model;
+use turbonop_program_model::Model;
+use turbonop_program_model::symbols::Symbol;
 use turbonop_size::crates::Crates;
 use turbonop_size::sources::{self, Maps, Source};
-use turbonop_size::symbols::Symbol;
 
 use crate::{Error, Opened, cache, find_debug};
 
@@ -194,8 +194,9 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
     let image = AnyImage::parse_with(&image_map, slice).map_err(Error::format(path))?;
     // A managed (.NET) image without a map: its model and symbols from its
     // CLI metadata (types as compilands, namespaces as libraries).
-    if map.is_none() && turbonop_size::clr::is_managed(&image_map) {
-        let (model, syms) = turbonop_size::clr::model(&image).map_err(Error::format(path))?;
+    if map.is_none() && turbonop_program_model::clr::is_managed(&image_map) {
+        let (model, syms) =
+            turbonop_program_model::clr::model(&image).map_err(Error::format(path))?;
         let inputs = sources::Inputs {
             model: Some(&model),
             symbols: Some(&syms),
@@ -379,5 +380,5 @@ pub fn model_of_map(image: &AnyImage<'_>, map_path: &Path) -> Result<(Model, Vec
             "not a linker map (no COFF groups)",
         ));
     }
-    turbonop_size::map::model(image, &map).map_err(Error::format(map_path))
+    turbonop_program_model::map::model(image, &map).map_err(Error::format(map_path))
 }

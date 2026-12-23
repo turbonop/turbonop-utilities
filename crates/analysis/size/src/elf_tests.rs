@@ -857,7 +857,7 @@ fn compressed_debug_sections() {
     for v in ["zlib", "zstd", "zdebug"] {
         let data = fixture(&format!("dwarf5-x86_64-linux-gnu.{v}"));
         let elf = Elf::parse(&data).unwrap();
-        let input = crate::decompress::elf_dwarf_sections(&elf, Some(0));
+        let input = turbonop_debuginfo::decompress::elf_dwarf_sections(&elf, Some(0));
         assert!(
             input.iter().all(|(_, _, at)| at.is_none()),
             "{v}: compressed bytes aren't the file's"
@@ -881,7 +881,7 @@ fn referenced_data_goes_to_the_first_referrer() {
         let name = format!("refs-{t}-linux-gnu");
         let data = fixture(&name);
         let listing = String::from_utf8(fixture(&format!("{name}.objdump.txt"))).unwrap();
-        let oracle = crate::disasm::oracle::objdump_references(&listing);
+        let oracle = crate::oracle::objdump_references(&listing);
         let elf = Elf::parse(&data).unwrap();
         let sections = elf.sections();
         let symtab = sections
@@ -890,9 +890,9 @@ fn referenced_data_goes_to_the_first_referrer() {
             .unwrap();
         let syms = elf.symbols_in(symtab);
         let arch = if t == "x86_64" {
-            crate::disasm::Arch::X64
+            turbonop_listing::disasm::Arch::X64
         } else {
-            crate::disasm::Arch::Arm64
+            turbonop_listing::disasm::Arch::Arm64
         };
         let covered = |a: u64| {
             syms.iter()
@@ -910,7 +910,7 @@ fn referenced_data_goes_to_the_first_referrer() {
             let at = (s.value - sec.addr) as usize;
             let code = &elf.section_data(sec)[at..at + s.size as usize];
             let mut ours = Vec::new();
-            crate::disasm::references(arch, false, code, s.value, &mut ours);
+            turbonop_listing::disasm::references(arch, false, code, s.value, &mut ours);
             let ours: Vec<u64> = ours.iter().map(|r| r.to).collect();
             assert_eq!(&ours, want, "{name} {fname}");
             for &a in want {

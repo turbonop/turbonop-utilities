@@ -8,7 +8,7 @@ use serde::Serialize;
 use turbonop_advice::findings::WastefulVirtual;
 use turbonop_image::{AnyImage, FileType, ImageView as _};
 use turbonop_mmap::Mmap;
-use turbonop_size::Size;
+use turbonop_program_model::Size;
 
 use crate::size::{Named, named};
 use crate::{Error, Session};

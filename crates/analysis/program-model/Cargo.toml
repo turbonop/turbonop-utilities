@@ -1,0 +1,39 @@
+[package]
+name = "turbonop-program-model"
+description = "The model of a program that analyses share: its sections, groups, libraries, compilands, and symbols, from its debug information, a linker's map, or the image alone"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+turbonop-listing.workspace = true
+turbonop-isa.workspace = true
+turbonop-core.workspace = true
+turbonop-linkmap.workspace = true
+turbonop-image.workspace = true
+turbonop-debuginfo.workspace = true
+turbonop-cil = { workspace = true, features = ["metadata"] }
+turbonop-clr.workspace = true
+turbonop-coff.workspace = true
+turbonop-pe-image.workspace = true
+turbonop-dwarf.workspace = true
+turbonop-macho.workspace = true
+turbonop-wasm.workspace = true
+turbonop-demangle.workspace = true
+turbonop-par.workspace = true
+turbonop-hash.workspace = true
+turbonop-xref.workspace = true
+turbonop-isa-code.workspace = true
+turbonop-query.workspace = true
+miniz_oxide.workspace = true
+serde.workspace = true
+rustc-hash.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+turbonop-global-alloc.workspace = true

@@ -23,7 +23,7 @@ use turbonop_core::Endian;
 use turbonop_demangle::itanium::Demangler;
 use turbonop_hash::{Map, Set};
 use turbonop_image::PointerSlot;
-use turbonop_size::symbols::Symbol;
+use turbonop_program_model::symbols::Symbol;
 
 use super::{At, Slot, Span, TableAt, Vtable, in_code, section_of};
 

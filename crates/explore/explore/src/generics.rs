@@ -6,8 +6,8 @@ use std::path::Path;
 use serde::Serialize;
 use turbonop_hash::{Map as HashMap, Set as HashSet};
 use turbonop_image::ImageView;
+use turbonop_program_model::symbols::{Symbol, SymbolKind};
 use turbonop_size::rust_names::{self, Generic};
-use turbonop_size::symbols::{Symbol, SymbolKind};
 
 use crate::rust::{self, Rust};
 use crate::{Address, Error, Session};

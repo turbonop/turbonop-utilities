@@ -7,7 +7,8 @@ use serde::Serialize;
 use turbonop_image::{AnyImage, FileType, Format, ImageView as _};
 use turbonop_mmap::Mmap;
 use turbonop_program::maps::{Files, model_of_map};
-use turbonop_size::{Model, NO_GROUP, Size, describe};
+use turbonop_program_model::{Model, NO_GROUP, Size};
+use turbonop_size::describe;
 
 use crate::{Error, Session};
 
@@ -249,7 +250,7 @@ fn sections(model: &Model, format: Format) -> Vec<SectionSize> {
 /// Each of `totals` with its name, the largest first by `rank` (of equals,
 /// by its size in the file, then in memory).
 pub(crate) fn named<'m>(
-    totals: impl IntoIterator<Item = (u32, turbonop_size::Totals)>,
+    totals: impl IntoIterator<Item = (u32, turbonop_program_model::Totals)>,
     rank: impl Fn(Size) -> u64,
     name: impl Fn(u32) -> Option<&'m str>,
 ) -> Vec<Named> {

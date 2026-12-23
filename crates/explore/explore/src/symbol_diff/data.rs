@@ -3,7 +3,7 @@
 use serde::Serialize;
 use turbonop_image::ImageView as _;
 use turbonop_program::Program;
-use turbonop_size::symbols::Symbol;
+use turbonop_program_model::symbols::Symbol;
 
 use crate::Error;
 

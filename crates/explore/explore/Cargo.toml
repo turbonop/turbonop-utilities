@@ -9,6 +9,8 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+turbonop-listing.workspace = true
+turbonop-program-model.workspace = true
 regex.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true

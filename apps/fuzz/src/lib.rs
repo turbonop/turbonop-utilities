@@ -1775,7 +1775,7 @@ fn tablegen_encode(data: &[u8], _: &Scratch) {
 
 fn query(data: &[u8], _: &Scratch) {
     let text = String::from_utf8_lossy(data);
-    let _ = turbonop_query::parse(&text, &turbonop_size::table::COLUMNS);
+    let _ = turbonop_query::parse(&text, &turbonop_program_model::table::COLUMNS);
 }
 
 fn sourcemap(data: &[u8], _: &Scratch) {

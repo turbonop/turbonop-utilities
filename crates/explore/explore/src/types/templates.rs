@@ -7,9 +7,9 @@ use serde::Serialize;
 use turbonop_advice::findings::similarity;
 use turbonop_image::{AnyImage, ImageView, SymbolKind as ImageSymbolKind};
 use turbonop_program::Program;
+use turbonop_program_model::symbols::SymbolKind;
+use turbonop_program_model::templates::{strip_parameters, template_family};
 use turbonop_references::fingerprint::Mode;
-use turbonop_size::symbols::SymbolKind;
-use turbonop_size::templates::{strip_parameters, template_family};
 
 use super::list::total;
 use crate::{Address, Error, Session};

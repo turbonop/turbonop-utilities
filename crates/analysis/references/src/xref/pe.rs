@@ -82,7 +82,7 @@ pub fn pe(
     b.absolute_bias(base);
     b.mode(turbonop_isa_code::Mode {
         x86_absolute: relocs.is_empty(),
-        ..turbonop_size::disasm::code_mode(image)
+        ..turbonop_listing::disasm::code_mode(image)
     });
     let bytes = |start: u64, end: u64| -> &[u8] { file_bytes(image, start, end - start) };
     jumps(&mut b, model, arch, &bytes);
@@ -360,8 +360,8 @@ pub fn pe(
         }
     }
 
-    if turbonop_size::toolchain::Toolchain::of(image, Some(debug))
-        == turbonop_size::toolchain::Toolchain::Msvc
+    if turbonop_program_model::toolchain::Toolchain::of(image, Some(debug))
+        == turbonop_program_model::toolchain::Toolchain::Msvc
     {
         return finish(b, &infos, roots, debug, arch, Linker::Msvc, |c| {
             c.characteristics & LNK_COMDAT != 0

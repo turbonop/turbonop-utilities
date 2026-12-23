@@ -52,7 +52,7 @@ pub struct Resolved {
     /// The generated object's sections whose address is taken
     /// ([`GeneratedCode::address_taken`](super::code_generation::GeneratedCode::address_taken)).
     pub ltcg_address_taken: List<SectionId, bool>,
-    /// Each library's path, by its index (see [`File::library`]).
+    /// Each library's path, by its index (see [`super::file::File::library`]).
     pub library_paths: Vec<PathBuf>,
     /// Each library's names whose lookups loaded its members (their
     /// globals), with the members (their headers' offsets), by its index.

@@ -145,12 +145,10 @@ pub fn fits(library: Machine, input: Machine) -> bool {
 }
 
 /// The library's machine, as the inputs are checked against it: for
-/// `lib.exe`, each object on the command line in order ([`lib_object`]),
-/// then each library member ([`lib_member`]); for `llvm-lib`, every input
-/// and member in order ([`llvm`]).
+/// `lib.exe`, each object on the command line in order ([`lib_object`]);
+/// for `llvm-lib`, every input and member in order ([`llvm`]).
 ///
 /// [`lib_object`]: MachineCheck::lib_object
-/// [`lib_member`]: MachineCheck::lib_member
 /// [`llvm`]: MachineCheck::llvm
 pub struct MachineCheck {
     /// The machine, once known.

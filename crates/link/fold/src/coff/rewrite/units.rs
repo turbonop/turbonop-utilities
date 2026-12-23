@@ -14,12 +14,12 @@
 //!   (`--sections`, [`Sections`]); a member with a section of any other
 //!   name passes through whole.
 //!
-//! Side tables' entries count as references too ([`tables`](super::tables)
+//! Side tables' entries count as references too ([`super::tables`]
 //! says how); a member with one turbonop-lib can't read folds nothing.
 //!
 //! Under `--locals=copy` and `merge` ([`Mode::copy_locals`]), a unit that
 //! reaches internal-linkage symbols outside it can fold too, with copies of
-//! what it reaches: [`locals`](super::locals) says which, and its identity
+//! what it reaches: [`super::locals`] says which, and its identity
 //! is then of its code with what it reaches, by content.
 
 use turbonop_coff::section_characteristics as scn;
@@ -106,7 +106,7 @@ pub struct UnitBytes {
 #[derive(Clone, Debug, Default)]
 pub struct LocalUnit {
     /// Its code with the internal-linkage things it reaches by content
-    /// (see [`locals`](super::locals)): equal for copies that are the same
+    /// (see [`super::locals`]): equal for copies that are the same
     /// but for which translation unit's locals they name. The same as
     /// `code` for a unit that reaches none.
     pub structural: u128,

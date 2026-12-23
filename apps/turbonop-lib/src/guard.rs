@@ -69,7 +69,7 @@ fn one_line(text: &str) -> String {
 }
 
 /// `f`'s result, or, if it panicked (on this thread or a worker
-/// `turbonop_par` started for it), "panic: <message> at <file>:<line>".
+/// `turbonop_par` started for it), `panic: <message> at <file>:<line>`.
 /// (A panic on a thread started otherwise and resumed here is named by
 /// its message alone.)
 pub fn catch<R>(f: impl FnOnce() -> R) -> Result<R, String> {

@@ -27,7 +27,7 @@
 //! choice is lazy (a set's gain is computed again only when it reaches the
 //! top). Sets whose groups, once given, save less than `--min-saving` by
 //! the estimate are dropped and the choice made again without them; the
-//! accounting of [`cost`](super::cost) still decides, exactly, which of the
+//! accounting of [`super::cost`] still decides, exactly, which of the
 //! members chosen are made.
 //!
 //! Only groups whose copies are the same code (not `--fold=select-any`'s

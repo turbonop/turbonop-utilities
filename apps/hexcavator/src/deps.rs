@@ -228,48 +228,6 @@ fn is_pe(g: &Graph) -> bool {
     g.modules.first().and_then(|m| m.format) == Some(turbonop_image::Format::Pe)
 }
 
-/// Whether it loads, in a line.
-fn conclusion(found: &Response) -> String {
-    let g = &found.graph;
-    let errors = g
-        .problems
-        .iter()
-        .filter(|p| p.severity == Severity::Error)
-        .count();
-    let what = if g.process.program {
-        "The program"
-    } else {
-        "The library"
-    };
-    match found.outcome() {
-        deps::Outcome::Loads => {
-            format!("{what} loads: everything it starts with was found.")
-        }
-        deps::Outcome::Fails => format!(
-            "{what} doesn't load: {}.",
-            if errors == 1 {
-                "1 error, below".to_string()
-            } else {
-                format!("{errors} errors, below")
-            }
-        ),
-        deps::Outcome::Unknown => format!(
-            "Whether it loads can't be told: nothing is known to be missing, but {} weren't \
-             looked for.",
-            match g
-                .process
-                .startup
-                .iter()
-                .filter(|&&m| g.modules[m].status.is_untold())
-                .count()
-            {
-                1 => "1 module's files".to_string(),
-                n => format!("{n} modules"),
-            }
-        ),
-    }
-}
-
 /// What the process gets and needs, a line each; with `all`, the modules
 /// too.
 fn process(g: &Graph, all: bool, out: &mut String) {
@@ -319,17 +277,17 @@ fn as_text(found: &Response, a: &Shown) -> String {
     let g = &found.graph;
     let mut out = String::new();
     if a.protections {
-        let _ = writeln!(out, "{}", conclusion(found).replace(", below", ""));
+        let _ = writeln!(out, "{}", found.conclusion());
         process(g, true, &mut out);
         return out;
     }
     if a.modules {
-        let _ = writeln!(out, "{}", conclusion(found).replace(", below", ""));
+        let _ = writeln!(out, "{}", found.conclusion());
         modules(g, &mut out);
         return out;
     }
     if !a.problems {
-        let _ = writeln!(out, "{}", conclusion(found));
+        let _ = writeln!(out, "{}", found.conclusion());
         process(g, false, &mut out);
         out.push('\n');
         let root = &g.modules[0];

@@ -165,7 +165,7 @@ fn text() {
     ]);
     assert_eq!(code, 1);
     let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines[0], "The program doesn't load: 2 errors, below.");
+    assert_eq!(lines[0], "The program doesn't load: 2 errors.");
     assert_eq!(lines[1], "Its process:");
     let root = lines.iter().position(|l| l.is_empty()).unwrap() + 1;
     assert!(lines[root].starts_with("app.exe  PE x64  "), "{out}");

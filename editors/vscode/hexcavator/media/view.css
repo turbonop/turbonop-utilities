@@ -1485,6 +1485,55 @@ table.init td.tname {
   color: var(--vscode-errorForeground);
 }
 
+/* Whether it loads, and what its process gets, in short. */
+.conclusion {
+  flex: none;
+  font-weight: 600;
+  margin: 4px 0 2px;
+}
+
+.conclusion.fails {
+  color: var(--vscode-errorForeground);
+}
+
+.conclusion.unknown {
+  color: var(--vscode-editorWarning-foreground);
+}
+
+.inshort {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  margin: 0 0 6px;
+}
+
+.gets.no {
+  color: var(--vscode-errorForeground);
+}
+
+.gets.inPart,
+.gets.unknown {
+  color: var(--vscode-editorWarning-foreground);
+}
+
+.process {
+  padding: 0 4px 12px;
+}
+
+.process section {
+  margin: 0 0 10px;
+}
+
+.process ul {
+  margin: 2px 0;
+  padding-left: 22px;
+}
+
+.process .later {
+  padding-left: 22px;
+}
+
 .note {
   margin: 0 0 6px;
 }
@@ -1537,6 +1586,14 @@ table.deps td.tname {
   overflow: auto;
   border-top: 1px solid var(--vscode-panel-border);
   padding: 6px 4px 4px;
+}
+
+/* What's imported, beside what's exported. */
+#depdetails .beside {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0 16px;
+  margin-top: 6px;
 }
 
 #depdetails:empty {

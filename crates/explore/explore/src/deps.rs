@@ -85,6 +85,39 @@ impl Response {
             Outcome::Loads
         }
     }
+
+    /// Whether it loads, in a sentence.
+    pub fn conclusion(&self) -> String {
+        let g = &self.graph;
+        let what = if g.process.program {
+            "The program"
+        } else {
+            "The library"
+        };
+        match self.outcome() {
+            Outcome::Loads => format!("{what} loads: everything it starts with was found."),
+            Outcome::Fails => {
+                let errors = g.problems.iter();
+                let errors = errors.filter(|p| p.severity == Severity::Error).count();
+                let plural = if errors == 1 { "" } else { "s" };
+                format!("{what} doesn't load: {errors} error{plural}.")
+            }
+            Outcome::Unknown => {
+                let startup = g.process.startup.iter();
+                let modules = match startup
+                    .filter(|&&m| g.modules[m].status.is_untold())
+                    .count()
+                {
+                    1 => "1 module wasn't".to_string(),
+                    n => format!("{n} modules weren't"),
+                };
+                format!(
+                    "Whether it loads can't be told: nothing is known to be missing, but \
+                     {modules} looked for."
+                )
+            }
+        }
+    }
 }
 
 /// Whether a program loads, by what is here.
@@ -209,6 +242,7 @@ impl Serialize for Response {
         GraphForm {
             root: 0,
             outcome: self.outcome().name(),
+            conclusion: self.conclusion(),
             sysroot: g.sysroot.as_deref().map(text),
             modules: g
                 .modules
@@ -244,6 +278,8 @@ impl Serialize for Response {
 struct GraphForm<'g> {
     root: usize,
     outcome: &'static str,
+    /// The outcome, in a sentence.
+    conclusion: String,
     sysroot: Option<String>,
     modules: Vec<ModuleForm<'g>>,
     /// The modules that load each other round.

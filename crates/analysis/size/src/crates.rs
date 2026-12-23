@@ -899,6 +899,11 @@ impl Crates {
         self.all.get(self.unit_at(address)?.of? as usize)
     }
 
+    /// The crate with the stable ID `id`.
+    pub fn by_id(&self, id: u64) -> Option<&Crate> {
+        self.all.get(*self.by_id.get(&id)? as usize)
+    }
+
     /// Whose the symbol `name` (as shown: demangled) is, at `address` if it
     /// is known; `raw`: its name as mangled, if that is known. `None` for
     /// what isn't a symbol's name (`[section .rodata]`).

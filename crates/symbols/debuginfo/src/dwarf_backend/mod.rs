@@ -562,15 +562,39 @@ impl<'data> DwarfInfo<'data> {
         if parsed.macho().is_none() {
             return Err(Error::new(ErrorKind::BadMagic, 0, "Mach-O (a debug map)"));
         }
-        let ids = parsed
+        Ok(Self::none(image, &parsed))
+    }
+
+    /// The debug information of a linked ELF, Mach-O, or WebAssembly image
+    /// that has none (of a universal file, the image `slice` chooses): what
+    /// is said of it is then its symbol table's.
+    ///
+    /// # Errors
+    ///
+    /// If `data` isn't such an image.
+    pub fn of_none(data: &'data [u8], slice: turbonop_macho::SliceChoice) -> Result<Self> {
+        let image = AnyImage::parse_with(data, slice)?;
+        if image.coff().is_some() || matches!(image.kind(), FileType::Object) {
+            return Err(Error::new(
+                ErrorKind::BadMagic,
+                0,
+                "a linked ELF, Mach-O, or WebAssembly image",
+            ));
+        }
+        Ok(Self::none(data, &image))
+    }
+
+    /// None, of `image`.
+    fn none(data: &'data [u8], image: &AnyImage<'data>) -> Self {
+        let ids = image
             .debug_ids()
             .into_iter()
-            .filter(|id| matches!(id, DebugId::Uuid(_)))
+            .filter(|id| matches!(id, DebugId::BuildId(_) | DebugId::Uuid(_)))
             .collect();
-        Ok(Self {
-            data: image,
-            endian: parsed.endian(),
-            arch: parsed.arch(),
+        Self {
+            data,
+            endian: image.endian(),
+            arch: image.arch(),
             linked: true,
             ids,
             ranges_left: AtomicU64::new(ranges_budget(0, &[])),
@@ -580,7 +604,7 @@ impl<'data> DwarfInfo<'data> {
             functions: OnceCell::new(),
             splits: Vec::new(),
             rebase: None,
-        })
+        }
     }
 
     /// Adds an object file of the image's debug map, whose functions and

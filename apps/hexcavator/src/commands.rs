@@ -286,6 +286,23 @@ static COMMANDS: &[Command] = &[
         run: Run::Parsed(crate::size::run),
     },
     Command {
+        name: "generics",
+        group: Group::Size,
+        operands: &[
+            IMAGE,
+            operand(
+                "text",
+                "only the functions whose names (or crates') have it",
+            )
+            .optional(),
+        ],
+        summary: "by a Rust program's generic functions, and who used them",
+        about: crate::generics::ABOUT,
+        options: crate::generics::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::generics::run),
+    },
+    Command {
         name: "inlines",
         group: Group::Size,
         operands: &[IMAGE],

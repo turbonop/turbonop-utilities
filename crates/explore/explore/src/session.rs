@@ -58,6 +58,13 @@ impl Session {
         self.check()?;
         Ok(Opened::open_with(path, debug, self.slice)?)
     }
+
+    /// [`Session::open`], or, without debug information, the image with
+    /// its symbol table alone.
+    pub(crate) fn open_or_bare(&self, path: &Path, debug: Option<&Path>) -> Result<Opened, Error> {
+        self.check()?;
+        Ok(Opened::open_or_bare(path, debug, self.slice)?)
+    }
 }
 
 /// Cancels a [`Session`]: its question ends at the next step of its work

@@ -445,6 +445,8 @@ pub struct Opened {
     objects: Vec<MapObject>,
     /// A universal file's image: the one chosen.
     slice: SliceChoice,
+    /// Whether it has no debug information, only its symbol table.
+    bare: bool,
 }
 
 impl Opened {
@@ -468,6 +470,50 @@ impl Opened {
     pub fn open_with(path: &Path, debug: Option<&Path>, slice: SliceChoice) -> Result<Self, Error> {
         let data = Mmap::open(path).map_err(Error::io(path))?;
         Self::open_mapped_with(path, data, debug, slice)
+    }
+
+    /// [`Opened::open_with`], or, for an ELF, Mach-O, or WebAssembly image
+    /// no debug information is found for (and none is given), the image
+    /// with its symbol table alone (see [`Opened::is_bare`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Opened::open`], if the image has no symbols either.
+    pub fn open_or_bare(
+        path: &Path,
+        debug: Option<&Path>,
+        slice: SliceChoice,
+    ) -> Result<Self, Error> {
+        let found = Self::open_with(path, debug, slice);
+        let Err(Error::NoDebug { .. }) = found else {
+            return found;
+        };
+        let bare = || {
+            let data = Mmap::open(path).ok()?;
+            let image = AnyImage::parse_with(&data, slice).ok()?;
+            if debug.is_some() || image.symbols().is_empty() {
+                return None;
+            }
+            turbonop_debuginfo::dwarf_backend::DwarfInfo::of_none(&data, slice).ok()?;
+            drop(image);
+            Some(Self {
+                path: path.to_path_buf(),
+                data,
+                debug_path: path.to_path_buf(),
+                debug: DebugFile::Mapped(Mmap::open(path).ok()?),
+                splits: Vec::new(),
+                objects: Vec::new(),
+                slice,
+                bare: true,
+            })
+        };
+        bare().map_or(found, Ok)
+    }
+
+    /// Whether there is no debug information, only the image's symbol table
+    /// (see [`Opened::open_or_bare`]).
+    pub fn is_bare(&self) -> bool {
+        self.bare
     }
 
     /// [`Opened::open`], of an image already read: `data`, from `path` (a
@@ -514,6 +560,7 @@ impl Opened {
                     splits: Vec::new(),
                     objects,
                     slice,
+                    bare: false,
                 });
             }
             Err(e) => return Err(e),
@@ -530,6 +577,7 @@ impl Opened {
             splits,
             objects: Vec::new(),
             slice,
+            bare: false,
         })
     }
 
@@ -602,6 +650,11 @@ impl Opened {
     }
 
     fn debug_info_of(&self, image: &AnyImage<'_>) -> Result<DebugInfo<'_>, Error> {
+        if self.bare {
+            return turbonop_debuginfo::dwarf_backend::DwarfInfo::of_none(&self.data, self.slice)
+                .map(|d| DebugInfo::Dwarf(Box::new(d)))
+                .map_err(Error::format(&self.path));
+        }
         let mut debug = if self.objects.is_empty() {
             self.debug
                 .parse(self.slice)

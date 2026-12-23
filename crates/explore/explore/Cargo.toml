@@ -11,6 +11,8 @@ repository.workspace = true
 [dependencies]
 serde.workspace = true
 turbonop-debuginfo.workspace = true
+turbonop-demangle.workspace = true
+turbonop-hash.workspace = true
 turbonop-image.workspace = true
 turbonop-macho.workspace = true
 turbonop-mmap.workspace = true

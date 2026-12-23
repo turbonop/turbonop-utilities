@@ -365,6 +365,7 @@ fn analyses(f: &str, debug: &[&str], s: &Scratch) {
         run("recommend", json, &[]);
         run("relocations", json, &[]);
         run("vtables", json, &[]);
+        run("generics", json, &[]);
         run("annotations", json, &[]);
         run("inlines", json, &[]);
         run("sourcefiles", json, &[]);

@@ -38,6 +38,7 @@ pub mod exceptions;
 pub mod exports;
 pub mod findings;
 pub mod fingerprint;
+pub mod rust_names;
 
 pub mod frames;
 pub mod index;

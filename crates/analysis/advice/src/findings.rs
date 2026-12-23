@@ -557,7 +557,7 @@ pub fn find(
 ) -> Findings {
     let word = u64::from(image.arch().pointer_size().unwrap_or(8));
     // (Three analyses, independent: at once.)
-    let virtuals = || match debug.classes() {
+    let virtuals = || match debug.program_classes() {
         Ok(classes) => {
             let mut namer = turbonop_program_model::names::Namer::new(debug);
             wasteful_virtuals(&classes, &mut namer, word)

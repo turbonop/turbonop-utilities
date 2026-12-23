@@ -4,6 +4,8 @@
 //! Typedefs are looked through (as PDB type references have no typedefs
 //! in them): a typedef's shape and size are its type's.
 
+use std::collections::HashMap;
+
 use turbonop_dwarf::consts::*;
 use turbonop_dwarf::{Die, Unit};
 
@@ -305,6 +307,58 @@ impl DwarfInfo<'_> {
             super::Walk::Into
         });
         Ok(units.into_iter().flatten().collect())
+    }
+
+    /// Each class once, for each unit has its own copy of a class it uses
+    /// (see [`crate::DebugInfo::program_classes`]): those of one name, size,
+    /// and shape are one, but for those in an unnamed namespace, which are
+    /// their units' own. A base that its unit only declares is the
+    /// definition another has.
+    pub fn program_classes(&self) -> Result<Vec<Class>, turbonop_core::Error> {
+        let mut classes = self.classes()?;
+        let (kept, one): (Vec<bool>, HashMap<TypeRef, TypeRef>) = {
+            let mut first: HashMap<(&str, Option<u64>, usize, usize), TypeRef> = HashMap::new();
+            let mut kept = Vec::with_capacity(classes.len());
+            let mut one = HashMap::new();
+            for class in &classes {
+                let own = class.name.contains("(anonymous ");
+                let virtuals = class.methods.iter().filter(|m| m.kind.is_virtual()).count();
+                let key = (
+                    class.name.as_str(),
+                    self.type_size(class.ty),
+                    class.bases.len(),
+                    virtuals,
+                );
+                let which = if own {
+                    class.ty
+                } else {
+                    *first.entry(key).or_insert(class.ty)
+                };
+                kept.push(which == class.ty);
+                one.insert(class.ty, which);
+            }
+            (kept, one)
+        };
+        let mut keep = kept.iter();
+        classes.retain(|_| keep.next().is_some_and(|k| *k));
+        // The definition of a name, if just one class has it.
+        let mut named: HashMap<String, Option<TypeRef>> = HashMap::new();
+        for class in &classes {
+            named
+                .entry(class.name.clone())
+                .and_modify(|t| *t = None)
+                .or_insert(Some(class.ty));
+        }
+        for class in &mut classes {
+            for base in &mut class.bases {
+                if let Some(definition) = one.get(base) {
+                    *base = *definition;
+                } else if let Some(Some(definition)) = named.get(&self.qualified_name(*base)) {
+                    *base = *definition;
+                }
+            }
+        }
+        Ok(classes)
     }
 
     /// Whether a member function is static: it has no `this`.

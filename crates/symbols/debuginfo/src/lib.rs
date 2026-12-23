@@ -1563,11 +1563,24 @@ impl<'data> DebugInfo<'data> {
         false
     }
 
-    /// Every class definition, with its direct bases and its methods.
+    /// Every class definition, with its direct bases and its methods, as
+    /// the debug information has them (see
+    /// [`DebugInfo::program_classes`] for each just once).
     pub fn classes(&self) -> Result<Vec<Class>> {
         match self {
             DebugInfo::Pdb(p) => p.classes(),
             DebugInfo::Dwarf(d) => d.classes(),
+        }
+    }
+
+    /// Every class definition of the program, each once, with its direct
+    /// bases and its methods. (A PDB has one of each already; in DWARF each
+    /// unit has its own copies, and may only declare a base that another
+    /// defines.)
+    pub fn program_classes(&self) -> Result<Vec<Class>> {
+        match self {
+            DebugInfo::Pdb(p) => p.classes(),
+            DebugInfo::Dwarf(d) => d.program_classes(),
         }
     }
 

@@ -271,6 +271,121 @@ fn two_builds() {
     }
 }
 
+/// What the findings of `waste` are, worked out from its source (waste.h,
+/// count.cpp, and print.cpp in tools/four-formats), as JSON.
+fn waste(command: &str, format: &str) -> serde_json::Value {
+    let file = fixture("waste", format);
+    serde_json::from_str(&ok(&[command, "-json", &file], format)).unwrap()
+}
+
+/// Of data: `primes` is each file's own copy, and constant; `visits` is
+/// too, but written, so each copy is needed.
+#[test]
+fn duplicate_data_from_the_source() {
+    for format in FORMATS {
+        let found = &waste("findings", format)["duplicate_data"];
+        assert_eq!(found["known"], true, "{format}");
+        assert_eq!(found["count"], 1, "{format}: {found}");
+        assert_eq!(found["wasted_file"], 128, "{format}");
+        let primes = &found["items"][0];
+        assert_eq!(primes["name"], "waste::primes", "{format}");
+        assert_eq!(primes["copies"], 2, "{format}");
+        assert_eq!(primes["file_size"], 32 * 4, "{format}");
+        let mut units: Vec<&str> = primes["compilands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["compiland"].as_str().unwrap())
+            .collect();
+        units.sort_unstable();
+        for (unit, source) in units.iter().zip(["count", "print"]) {
+            assert!(unit.contains(source), "{format}: {units:?}");
+        }
+    }
+}
+
+/// Of classes: `skip` is overridden by none, and `put`, which is pure, by
+/// one. That `enter` and `leave` are each overridden only the two files
+/// together show; and both have a class `Quiet` in an unnamed namespace,
+/// which are two. A slot is a pointer in the class's table and in each of
+/// those of the classes derived from it.
+#[test]
+fn wasteful_virtuals_from_the_source() {
+    for format in FORMATS {
+        let pointer = if format == "wasm" { 4 } else { 8 };
+        let found = &waste("findings", format)["wasteful_virtuals"];
+        assert_eq!(found["known"], true, "{format}");
+        assert_eq!(found["count"], 2, "{format}: {found}");
+        let visitor = &found["items"][0];
+        assert_eq!(visitor["class"], "waste::Visitor", "{format}");
+        // (Counter, Printer, and two Quiets.)
+        assert_eq!(visitor["per_slot"], (1 + 4) * pointer, "{format}");
+        assert_eq!(visitor["never_overridden"][0], "skip(int) const");
+        assert_eq!(visitor["wasted"], 5 * pointer, "{format}: {visitor}");
+        let sink = &found["items"][1];
+        assert_eq!(sink["class"], "waste::Sink", "{format}");
+        assert_eq!(sink["per_slot"], (1 + 1) * pointer, "{format}");
+        assert_eq!(sink["pure_with_one_override"][0], "put(int)");
+        assert_eq!(sink["wasted"], 2 * pointer, "{format}: {sink}");
+    }
+    // In `shop`, one file has Priced whole and the other only declares it.
+    // Of its functions, Circle (the one class derived from it) overrides
+    // the pure one, and none the other.
+    for format in FORMATS {
+        let pointer = if format == "wasm" { 4 } else { 8 };
+        let json = ok(&["findings", "-json", "@"], format);
+        let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let found = &json["wasteful_virtuals"];
+        assert_eq!(found["count"], 1, "{format}: {found}");
+        let priced = &found["items"][0];
+        assert_eq!(priced["class"], "shop::Priced", "{format}");
+        assert_eq!(priced["pure_with_one_override"][0], "discount() const");
+        assert_eq!(priced["never_overridden"][0], "price() const");
+        assert_eq!(priced["wasted"], 2 * 2 * pointer, "{format}: {priced}");
+    }
+}
+
+/// Of templates: `matches` of int, unsigned, and an enumeration, whose code
+/// is the same.
+#[test]
+fn template_families_from_the_source() {
+    for format in FORMATS {
+        let found = &waste("findings", format)["template_families"];
+        assert_eq!(found["count"], 1, "{format}: {found}");
+        let matches = &found["items"][0];
+        assert_eq!(matches["family"], "waste::matches<>", "{format}");
+        assert_eq!(matches["instances"], 3, "{format}");
+        assert_eq!(matches["similarity"], 1.0, "{format}");
+        assert_eq!(
+            matches["file_size"].as_u64().unwrap(),
+            matches["largest_size"].as_u64().unwrap() * 3,
+            "{format}"
+        );
+    }
+}
+
+/// What could be folded, but isn't: the three `matches`; `Counter::enter`
+/// and `Console::put`, which add to the member after their tables; and
+/// `ints` and `unsigneds`, of the same bytes (24 of 4 each).
+#[test]
+fn what_could_be_folded_from_the_source() {
+    for format in FORMATS {
+        let file = fixture("waste", format);
+        let out = ok(&["recommend", &file], format);
+        for expected in [
+            "2 groups of identical functions aren't folded",
+            "waste::matches<int>(const int*, int) (3 copies)",
+            "waste::Counter::enter(int) (2 copies)",
+            "ints (in int waste::count(int n)) = unsigneds (in int waste::count(int n))",
+            "waste::primes (2 copies)",
+        ] {
+            assert!(out.contains(expected), "{format} lacks {expected}:\n{out}");
+        }
+        let line = out.lines().find(|l| l.contains("ints (in")).unwrap();
+        assert!(line.trim_start().starts_with("96 "), "{format}: {line}");
+    }
+}
+
 /// Commands that have less to say of some formats still say it.
 #[test]
 fn every_command_reads_every_format() {

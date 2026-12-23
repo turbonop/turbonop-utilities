@@ -349,7 +349,7 @@ fn damaged_dwarf_does_not_panic() {
                 return;
             };
             let _ = (d.compilands(), d.contributions(), d.source_lines());
-            let _ = (d.inline_sites(), d.classes());
+            let _ = (d.inline_sites(), d.classes(), d.program_classes());
             if let Ok(symbols) = d.symbols() {
                 for s in symbols.iter().take(64) {
                     let _ = d.type_shape(TypeRef(s.type_index));

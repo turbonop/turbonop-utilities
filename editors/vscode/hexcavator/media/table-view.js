@@ -169,9 +169,9 @@
       el(
         "div",
         { class: "actions" },
-        vscode ? el("button", { class: "icon", title: "This command's output as text", onclick: () => post({ command: "openText" }) }, "Open as Text") : null,
-        vscode ? el("button", { class: "icon", title: "Copy the command line", onclick: () => post({ command: "copy", text: m.command, what: "the command line" }) }, "Copy Command") : null,
-        vscode ? el("button", { class: "icon", title: "Run hexcavator again", onclick: () => post({ command: "refresh" }) }, "⟳") : null
+        vscode ? el("button", { class: "icon", title: "This command's output as text", "aria-label": "This command's output as text", onclick: () => post({ command: "openText" }) }, "Open as Text") : null,
+        vscode ? el("button", { class: "icon", title: "Copy the command line", "aria-label": "Copy the command line", onclick: () => post({ command: "copy", text: m.command, what: "the command line" }) }, "Copy Command") : null,
+        vscode ? el("button", { class: "icon", title: "Run hexcavator again", "aria-label": "Run hexcavator again", onclick: () => post({ command: "refresh" }) }, "⟳") : null
       )
     );
     const query =
@@ -244,7 +244,7 @@
       const count = el("span", { class: "muted", role: "status" });
       const none = el("p", { class: "note" }, t.rows.length ? "No rows match the filter." : "None.");
       const changed = (n) => {
-        count.textContent = n === null ? `… of ${total} rows` : n === t.rows.length ? `${total} rows` : `${n.toLocaleString()} of ${total} rows`;
+        count.textContent = (n === null ? "… of " : n === t.rows.length ? "" : `${n.toLocaleString()} of `) + `${total} ${t.rows.length === 1 ? "row" : "rows"}`;
         none.hidden = n !== 0;
       };
       const first = t.columns.findIndex((c) => c.size);

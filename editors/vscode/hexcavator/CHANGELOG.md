@@ -1,0 +1,52 @@
+# Changelog
+
+Hexcavator's extension, and the `hexcavator` it runs.
+
+## Unreleased
+
+### The command line, regrouped
+
+This release changes `hexcavator`'s command line. Scripts written for 0.0.11 need
+a look at `hexcavator help`: the commands are fewer and grouped by what they are
+about, options have one spelling (`--long`, some with a short form), and an exit
+status means the same everywhere (0, done; 1, the answer is no; 2, a mistake in
+the command line; 3, it couldn't be done).
+
+- Every command's options in `hexcavator help <command>`, a suggestion for one
+  mistyped, and completions for bash, zsh, fish, and PowerShell.
+- `hexcavator at <image> <address>`: what is there.
+- `hexcavator mcp` offers every command that answers a question to AI agents.
+
+### In the editor
+
+- **Go to Symbol or Address…** (Ctrl+G in a page): any symbol, by part of its
+  name, or the one at an address.
+- Links are followed in the same tab, with **Back** and **Forward**; Ctrl+click
+  opens another.
+- Pages read a rebuilt binary again, and come back after VS Code reloads.
+- No list is cut short: any length scrolls, sorts, filters, and is searched
+  whole (Ctrl+F).
+- **Everything Compared** for two builds, beside the size, function, finding,
+  and type comparisons there were.
+- Light and high-contrast themes: code and values legible in each.
+
+### What it reads
+
+- Everything on PE, ELF, Mach-O, and WebAssembly alike: virtual function
+  tables, pointers, string literals, comparisons.
+- Rust: enums with their variants, from DWARF and PDBs, and types spelled as
+  Rust spells them.
+- .NET images by type, namespace, and member.
+
+### Fixed
+
+- Sizes agree with Bloaty's on the real programs compared, but where the
+  README says why not.
+- `hexcavator diff` says which parts it couldn't compare, in place of calling
+  them the same.
+- Many crashes on damaged files, found by fuzzing.
+
+## 0.0.11
+
+The releases up to this one are described at
+https://github.com/turbonop/turbonop-utilities/releases.

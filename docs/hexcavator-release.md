@@ -139,8 +139,8 @@ are.
 - [x] A link on every symbol's name; every diff the command line makes.
 - [x] Pages read again after a rebuild, and restored after a reload
   (`pages.js`: what every page does, once).
-- The keyboard, screen readers, light and high-contrast themes.
-- A walkthrough, screenshots, a changelog.
+- [x] The keyboard, screen readers, light and high-contrast themes.
+- [x] A walkthrough, screenshots, a changelog.
 - JavaScript type-checked; shared helpers and one client of `serve`.
 
 ## Performance

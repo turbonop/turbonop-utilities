@@ -105,7 +105,7 @@ tr.k-vbptr > td .label {
 
 .val.k-char,
 .val.k-array {
-  color: #ce9178;
+  color: var(--string);
 }
 
 .val.k-pointer,

@@ -33,10 +33,14 @@ pub struct Response {
 }
 
 impl Response {
-    /// Whether it is signed, and no signature of it fails. (A warning, of
-    /// an unknown root or ad hoc signing say, isn't a failure.)
+    /// Whether it is signed, and each signature of it holds: none fails,
+    /// or couldn't be checked. (A warning, of an unknown root or ad hoc
+    /// signing say, isn't a failure.)
     pub fn verified(&self) -> bool {
-        self.report.signed() && self.statuses().all(|s| s != Status::Fail)
+        self.report.signed()
+            && self
+                .statuses()
+                .all(|s| matches!(s, Status::Pass | Status::Warn))
     }
 
     fn statuses(&self) -> impl Iterator<Item = Status> {

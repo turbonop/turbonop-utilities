@@ -306,6 +306,7 @@ symbols as JSON (6 s, 447 MB).
   Stackrabbit's `serve` stays binary, and shares only MCP's part. After
   the parity work.
 - Files over 1,000 lines and functions over 150 split as they are touched.
-- Negative tests for signatures; the extension tested in VS Code itself.
+- Negative tests for signatures (done); the extension tested in VS Code
+  itself.
 - CI: `cargo-deny`, Miri, rustdoc, and the oldest Rust we say we support
   (done).

@@ -422,19 +422,6 @@ def main():
     # (not yet), nor outside VS Code.
     dom = render({"kind": "report", "file": module, "report": wasm}, "document.querySelector('.act[aria-label$=\": Code\"]').click();", vscode=True)
     assert posted_by(dom)[-1] == {"command": "ask", "part": "Code", "kind": "section"}, posted_by(dom)
-    # Nested in another, it is what of the one is in the other; of two builds,
-    # both.
-    elf, newer = (os.path.join(REPO, "testdata", "four-formats", n) for n in ("shop.elf", "shop-v2.elf"))
-    open_part = "Array.from(document.querySelectorAll('.tablebar a')).find(function (a) { return a.textContent === 'Expand all'; }).click(); document.querySelector('.act[aria-label$=\": %s\"]').click();"
-    for levels, name, ask in [
-        ("sections,compileunits,symbols", "shop.cpp", {"part": "shop.cpp", "kind": "object", "withinKind": "section"}),
-        ("compileunits,sections,symbols", ".text", {"kind": "object", "within": ".text", "withinKind": "section"}),
-    ]:
-        for base in [None, elf]:
-            table = hexcavator(exe, "size", "-table", "-d", levels, *([newer, "--", base] if base else [elf]))
-            dom = render({"kind": "report", "file": newer if base else elf, "base": base, "table": table, "levels": levels.split(",")}, open_part % name, vscode=True)
-            sent = posted_by(dom)[-1]
-            assert sent["command"] == "ask" and ask.items() <= sent.items() and sent.get("both", False) == bool(base) and sent["within"].startswith(".") and sent["part"], sent
     dom = render({"kind": "report", "file": "C:\\x\\a.obj", "report": wasm}, zoom_then_click, vscode=True)
     assert 'class="act"' not in dom, "no buttons for a COFF object"
     # The sunburst.
@@ -608,6 +595,7 @@ def main():
     long_symbols_checks(shot)
     diff_checks(exe, shot)
     sources_checks(exe, shot)
+    share_checks(exe, shot)
     print(f"ok: {outer} sections in the treemap; zoom, search, disassembly actions, sunburst, tree, diff, and findings ({rows} rows) render; disassembly: {modes}")
 
 
@@ -722,6 +710,22 @@ def sources_checks(exe, shot):
     names = {n["name"]: n["addresses"] for n in where["names"]}
     seen = [a for _, a in cells if a]
     assert len(seen) > 5 and seen == sorted(seen, key=lambda a: int(a, 16)) and all(names[html.unescape(n)][0] == a for n, a in cells if a), cells[:5]
+
+
+def share_checks(exe, shot):
+    """What a part nested in another opens in the Symbols page: what of the one
+    is in the other; of two builds, both."""
+    elf, newer = (os.path.join(REPO, "testdata", "four-formats", n) for n in ("shop.elf", "shop-v2.elf"))
+    open_part = "Array.from(document.querySelectorAll('.tablebar a')).find(function (a) { return a.textContent === 'Expand all'; }).click(); document.querySelector('.act[aria-label$=\": %s\"]').click();"
+    for levels, name, ask in [
+        ("sections,compileunits,symbols", "shop.cpp", {"part": "shop.cpp", "kind": "object", "withinKind": "section"}),
+        ("compileunits,sections,symbols", ".text", {"kind": "object", "within": ".text", "withinKind": "section"}),
+    ]:
+        for base in [None, elf]:
+            table = hexcavator(exe, "size", "-table", "-d", levels, *([newer, "--", base] if base else [elf]))
+            dom = render({"kind": "report", "file": newer if base else elf, "base": base, "table": table, "levels": levels.split(",")}, open_part % name, vscode=True)
+            sent = posted_by(dom)[-1]
+            assert sent["command"] == "ask" and ask.items() <= sent.items() and sent.get("both", False) == bool(base) and sent["within"].startswith(".") and sent["part"], sent
 
 
 def size_text(n):

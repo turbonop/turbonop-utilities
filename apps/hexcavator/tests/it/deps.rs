@@ -19,13 +19,13 @@ use std::process::Command;
 
 use serde_json::Value;
 
-fn testdata(rel: &str) -> PathBuf {
+pub(crate) fn testdata(rel: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../testdata/deps")
         .join(rel)
 }
 
-fn hexcavator(args: &[&str]) -> (i32, String, String) {
+pub(crate) fn hexcavator(args: &[&str]) -> (i32, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
         .arg("deps")
         .args(args)
@@ -39,7 +39,7 @@ fn hexcavator(args: &[&str]) -> (i32, String, String) {
 }
 
 /// The graph (with -json) of `image` with the system root `sysroot`.
-fn graph(image: &str, sysroot: &str, more: &[&str]) -> Value {
+pub(crate) fn graph(image: &str, sysroot: &str, more: &[&str]) -> Value {
     let image = testdata(image);
     let sysroot = testdata(sysroot);
     let mut args = vec!["-json", "-sysroot", sysroot.to_str().unwrap()];
@@ -50,12 +50,12 @@ fn graph(image: &str, sysroot: &str, more: &[&str]) -> Value {
 }
 
 /// A module's index.
-fn id(v: &Value) -> usize {
+pub(crate) fn id(v: &Value) -> usize {
     usize::try_from(v.as_u64().unwrap()).unwrap()
 }
 
 /// The module `from` loads by `name` (case aside).
-fn dep<'g>(g: &'g Value, from: usize, name: &str) -> (&'g Value, &'g Value) {
+pub(crate) fn dep<'g>(g: &'g Value, from: usize, name: &str) -> (&'g Value, &'g Value) {
     let d = g["modules"][from]["deps"]
         .as_array()
         .unwrap()
@@ -67,7 +67,7 @@ fn dep<'g>(g: &'g Value, from: usize, name: &str) -> (&'g Value, &'g Value) {
 }
 
 /// Where a module was found (its path's last two components, with /).
-fn place(m: &Value) -> String {
+pub(crate) fn place(m: &Value) -> String {
     let p = m["path"].as_str().unwrap_or("").replace('\\', "/");
     let parts: Vec<&str> = p.rsplitn(3, '/').collect();
     format!("{}/{}", parts.get(1).unwrap_or(&""), parts[0])
@@ -152,7 +152,7 @@ fn pe() {
     assert!(g["problems"].as_array().unwrap().is_empty());
 }
 
-/// The text form: the tree, then the problems; exit 1 when something the
+/// The text form: whether it loads, the tree, then the problems; exit 1 when something the
 /// program needs is missing.
 #[test]
 fn text() {
@@ -165,7 +165,10 @@ fn text() {
     ]);
     assert_eq!(code, 1);
     let lines: Vec<&str> = out.lines().collect();
-    assert!(lines[0].starts_with("app.exe  PE x64  "), "{out}");
+    assert_eq!(lines[0], "The program doesn't load: 2 errors.");
+    assert_eq!(lines[1], "Its process:");
+    let root = lines.iter().position(|l| l.is_empty()).unwrap() + 1;
+    assert!(lines[root].starts_with("app.exe  PE x64  "), "{out}");
     assert!(out.contains("\n  helper.dll  "), "{out}");
     assert!(out.contains("\n    gone.dll  NOT FOUND\n"), "{out}");
     assert!(
@@ -228,7 +231,8 @@ fn elf() {
         (place(libc).as_str(), libc["how"].as_str()),
         ("x86_64-linux-gnu/libc.so.6", Some("default directory"))
     );
-    // Symbols: one at a version libc doesn't have; one nothing defines.
+    // A version libc doesn't have (its symbols aren't listed again); a
+    // symbol nothing defines.
     let unresolved = |m: &Value| -> Vec<String> {
         m["unresolved"]
             .as_array()
@@ -243,7 +247,11 @@ fn elf() {
             })
             .collect()
     };
-    assert_eq!(unresolved(&g["modules"][0]), ["vers_fn@GLIBC_2.99"]);
+    assert!(unresolved(&g["modules"][0]).is_empty());
+    assert_eq!(
+        g["problems"][0]["message"],
+        "app-ok needs version GLIBC_2.99 of libc.so.6, which libc.so.6 doesn't define"
+    );
     assert_eq!(unresolved(&g["modules"][ai]), ["nowhere@"]);
     // Another architecture's library: found, and refused (and so symbols
     // aren't checked).
@@ -251,11 +259,12 @@ fn elf() {
     let (_, wrong) = dep(&g, 0, "libwrong.so");
     assert_eq!(wrong["status"], "wrongArch");
     assert_eq!(wrong["detail"]["arch"], "arm64");
+    let notes = g["notes"].as_array().unwrap();
     assert!(
-        g["notes"][0]
-            .as_str()
-            .unwrap()
-            .contains("symbols weren't checked")
+        notes
+            .iter()
+            .any(|n| n.as_str().unwrap().contains("symbols weren't checked")),
+        "{notes:?}"
     );
 }
 
@@ -414,4 +423,148 @@ fn wasm() {
     let (_, m) = dep(&g, 0, "env");
     assert_eq!(m["status"], "found", "{m}");
     assert!(m["path"].as_str().unwrap().ends_with("env.wasm"));
+}
+
+/// `--modules`: each module once, those needed most first, with what its
+/// file says of it, for each format; what its format doesn't record isn't
+/// there, and the text says what isn't recorded.
+#[test]
+fn modules() {
+    let named = |g: &Value, name: &str| -> Value {
+        let modules = g["modules"].as_array().unwrap();
+        let of_name: Vec<&Value> = modules.iter().filter(|m| m["name"] == name).collect();
+        assert_eq!(of_name.len(), 1, "{name}: once");
+        of_name[0].clone()
+    };
+    let g = graph("pe/app/app.exe", "pe/windows", &["-modules"]);
+    let helper = named(&g, "helper.dll");
+    let f = &helper["facts"];
+    let size = std::fs::metadata(testdata("pe/app/helper.dll"))
+        .unwrap()
+        .len();
+    assert_eq!(f["fileSize"], size);
+    assert_eq!(f["reproducible"], true, "{f}");
+    assert_eq!(f["linked"], Value::Null, "{f}");
+    assert_eq!(f["checksum"]["recorded"], "0x0", "{f}");
+    assert_eq!(f["preferredBase"], "0x180000000", "{f}");
+    assert_eq!(helper["need"], "required");
+    assert_eq!(named(&g, "missing.dll")["need"], "later");
+    assert_eq!(named(&g, "missing.dll")["facts"], Value::Null);
+    // Not asked for, they aren't read.
+    let g = graph("pe/app/app.exe", "pe/windows", &[]);
+    assert_eq!(named(&g, "helper.dll")["facts"], Value::Null);
+    let g = graph("macho/app/main", "macho/sysroot", &["-modules"]);
+    let f = &named(&g, "liba.dylib")["facts"];
+    assert_eq!(f["ownName"], "@rpath/liba.dylib");
+    assert_eq!(f["checksum"], Value::Null);
+    let weak = g["modules"].as_array().unwrap().iter();
+    let weak = weak
+        .filter(|m| m["name"].as_str().unwrap().contains("libweak"))
+        .map(|m| m["need"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(weak, ["optional"]);
+    let g = graph("elf/app/app-ok", "elf/sysroot", &["-modules"]);
+    let f = &named(&g, "libopt.so")["facts"];
+    assert_eq!(f["checksum"], Value::Null);
+    assert_eq!(f["symbols"][0], "symbol table");
+    let wasm = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/wasm/module.wasm");
+    let (code, out, _) = hexcavator(&["-modules", wasm.to_str().unwrap()]);
+    assert_eq!(code, 0);
+    assert!(
+        out.starts_with("The module loads if its host gives it what it imports from env.\n"),
+        "{out}"
+    );
+    assert!(out.contains("symbols: name section"), "{out}");
+
+    let sysroot = testdata("pe/windows");
+    let (code, out, _) = hexcavator(&[
+        "-modules",
+        "-sysroot",
+        sysroot.to_str().unwrap(),
+        testdata("pe/app/app.exe").to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1);
+    let at = |text: &str| out.find(text).unwrap_or_else(|| panic!("{text}: {out}"));
+    assert!(at("  error: gone.dll") < at("\nThe file:\n  app.exe  "));
+    assert!(at("\nThe file:") < at("\nNeeded to load:"));
+    assert!(at("\nNeeded to load:") < at("\nLoaded when first used:\n  missing.dll  NOT FOUND"));
+    assert!(out.contains("no checksum recorded"), "{out}");
+}
+
+/// `--exports`: all a library exports, and which modules use each, for each
+/// format that has libraries; a library that isn't loaded is an error.
+#[test]
+fn exports() {
+    let used = |image: &str, sysroot: &str, library: &str| -> Vec<(String, Vec<String>)> {
+        let found = graph(image, sysroot, &["-exports", library]);
+        let exports = found["exports"].as_array().unwrap().iter();
+        exports
+            .map(|e| {
+                let name = match e["name"].as_str() {
+                    Some(name) => name.to_string(),
+                    None => format!("#{}", e["ordinal"]),
+                };
+                let by = e["usedBy"].as_array().unwrap().iter();
+                let by = by.map(|m| m.as_str().unwrap().to_string()).collect();
+                (name, by)
+            })
+            .collect()
+    };
+    let of = |list: &[(String, Vec<String>)], name: &str| -> Vec<String> {
+        let found = list.iter().find(|(n, _)| n == name);
+        found
+            .unwrap_or_else(|| panic!("{name}: {list:?}"))
+            .1
+            .clone()
+    };
+    let list = used("pe/app/app.exe", "pe/windows", "helper.dll");
+    assert_eq!(of(&list, "#5"), ["app.exe"]);
+    assert_eq!(of(&list, "helper_add"), ["app.exe"]);
+    let list = used("pe/app/app.exe", "pe/windows", "kernel32.dll");
+    assert!(list.iter().any(|(_, by)| by.is_empty()), "{list:?}");
+    let list = used("elf/app/app-ok", "elf/sysroot", "liba.so");
+    assert_eq!(of(&list, "a_fn"), ["app-ok"]);
+    let list = used("macho/app/main", "macho/sysroot", "liba.dylib");
+    assert_eq!(of(&list, "_a_fn"), ["main"]);
+    // As text: the used first, then the others.
+    let sysroot = testdata("pe/windows");
+    let app = testdata("pe/app/app.exe");
+    let ask = |library: &str| {
+        hexcavator(&[
+            "-exports",
+            library,
+            "-sysroot",
+            sysroot.to_str().unwrap(),
+            app.to_str().unwrap(),
+        ])
+    };
+    let (code, out, _) = ask("kernel32.dll");
+    assert_eq!(code, 0);
+    let (first, rest) = (out.find("\nUsed:\n"), out.find("\nNot used ("));
+    assert!(first.is_some() && first < rest, "{out}");
+    let (code, out, err) = ask("nosuch.dll");
+    assert_eq!((code, out.as_str()), (3, ""), "{err}");
+    assert!(err.contains("it loads no nosuch.dll"), "{err}");
+}
+
+/// A library opened by itself: what its program has is counted once the
+/// program is given, and until then it isn't said that it can't load.
+#[test]
+fn program() {
+    let (sysroot, library) = (testdata("elf/sysroot"), testdata("elf/app/libb/libb.so"));
+    let program = testdata("elf/app/app-ok");
+    let (sysroot, library) = (sysroot.to_str().unwrap(), library.to_str().unwrap());
+    let (code, out, _) = hexcavator(&["-sysroot", sysroot, library]);
+    assert_eq!(code, 1);
+    assert!(
+        out.starts_with(
+            "By what is known without its program (--program), the library doesn't load: 1 error."
+        ),
+        "{out}"
+    );
+    let program = program.to_str().unwrap();
+    let (code, out, _) = hexcavator(&["-sysroot", sysroot, "-program", program, library]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.starts_with("The library loads"), "{out}");
+    assert!(out.contains("libinh.so  (rpath)"), "{out}");
 }

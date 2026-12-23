@@ -94,6 +94,7 @@ const SHORT = 200;
  *   text(row, c)  its text, whole (to copy and find); else its cell's
  *   onrow(tr, row)  may decorate each row
  *   open(row)     Enter, or a double click
+ *   select(row)   the cursor came to a row
  *   filter(row)   whether to show a row
  *   changed(n)    how many rows it shows now (null: it is still looking)
  *
@@ -232,6 +233,7 @@ function sortableTable(columns, rows, options) {
     keep: (i) => shown[i],
     whole: !long,
     open: o.open ? (i) => o.open(rows[shown[i]]) : undefined,
+    select: o.select ? (i) => o.select(rows[shown[i]]) : undefined,
   });
   table.list = list;
   table.filter = (f) => {

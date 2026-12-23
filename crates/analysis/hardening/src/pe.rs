@@ -17,17 +17,16 @@ pub(super) fn pe_checks(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<Check> {
         .data_directory(turbonop_pe_image::directory::BASERELOC)
         .is_some_and(|d| d.size.get() != 0);
     let dynamic = dll & dc::DYNAMIC_BASE != 0;
-    out.push(
-        match (dynamic, file & fc::RELOCS_STRIPPED != 0 || !relocs) {
-            (true, false) => c("ASLR", State::On, "/DYNAMICBASE, with base relocations"),
-            (true, true) => c(
-                "ASLR",
-                State::Partial,
-                "/DYNAMICBASE, but no base relocations: loaded at its preferred base",
-            ),
-            (false, _) => c("ASLR", State::Off, "no /DYNAMICBASE"),
-        },
-    );
+    out.push(match (dynamic, file & fc::RELOCS_STRIPPED != 0) {
+        (true, false) if relocs => c("ASLR", State::On, "/DYNAMICBASE, with base relocations"),
+        (true, false) => c("ASLR", State::On, "/DYNAMICBASE, with nothing to relocate"),
+        (true, true) => c(
+            "ASLR",
+            State::Partial,
+            "/DYNAMICBASE, but its base relocations were stripped: loaded at its preferred base",
+        ),
+        (false, _) => c("ASLR", State::Off, "no /DYNAMICBASE"),
+    });
     out.push(if is64 {
         c(
             "High-entropy ASLR",

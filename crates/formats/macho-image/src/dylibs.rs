@@ -131,18 +131,30 @@ impl<'d> ImageFile<'d> {
     /// `LC_REEXPORT_DYLIB`, `LC_LAZY_LOAD_DYLIB`, and `LC_LOAD_UPWARD_DYLIB`,
     /// in order (a bind's library ordinal is its index here, from 1).
     pub fn dylibs(&self) -> Vec<Dylib<'d>> {
+        self.dylib_commands(|cmd| {
+            matches!(
+                cmd,
+                LoadCommandType::LOAD_DYLIB
+                    | LoadCommandType::LOAD_WEAK_DYLIB
+                    | LoadCommandType::REEXPORT_DYLIB
+                    | LoadCommandType::LAZY_LOAD_DYLIB
+                    | LoadCommandType::LOAD_UPWARD_DYLIB
+            )
+        })
+    }
+
+    /// What a library says of itself (`LC_ID_DYLIB`): its install name and
+    /// versions.
+    pub fn own_dylib(&self) -> Option<Dylib<'d>> {
+        self.dylib_commands(|cmd| cmd == LoadCommandType::ID_DYLIB)
+            .into_iter()
+            .next()
+    }
+
+    fn dylib_commands(&self, which: impl Fn(LoadCommandType) -> bool) -> Vec<Dylib<'d>> {
         self.load_commands()
             .iter()
-            .filter(|lc| {
-                matches!(
-                    lc.cmd,
-                    LoadCommandType::LOAD_DYLIB
-                        | LoadCommandType::LOAD_WEAK_DYLIB
-                        | LoadCommandType::REEXPORT_DYLIB
-                        | LoadCommandType::LAZY_LOAD_DYLIB
-                        | LoadCommandType::LOAD_UPWARD_DYLIB
-                )
-            })
+            .filter(|lc| which(lc.cmd))
             .map(|lc| Dylib {
                 cmd: lc.cmd,
                 name: self.macho.command_string(lc, 8).unwrap_or_default(),

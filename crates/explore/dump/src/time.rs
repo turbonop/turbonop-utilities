@@ -20,6 +20,15 @@ pub fn asctime_utc(secs: u64) -> String {
     format!("{weekday} {month} {day:2} {hour:02}:{minute:02}:{second:02} {year}")
 }
 
+/// Formats `secs` since 1970-01-01 UTC as ISO 8601 does, a space between:
+/// `2026-11-06 22:03:56`.
+pub fn iso_utc(secs: u64) -> String {
+    let rem = secs % 86_400;
+    let (hour, minute, second) = (rem / 3600, rem / 60 % 60, rem % 60);
+    let (year, month, day) = civil_from_days(secs / 86_400);
+    format!("{year}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
+}
+
 /// Converts days since 1970-01-01 to a (year, month, day) proleptic
 /// Gregorian date. (Howard Hinnant's `civil_from_days`, for non-negative
 /// inputs.)
@@ -47,5 +56,6 @@ mod tests {
         assert_eq!(asctime_utc(0x7FFF_FFFF), "Tue Jan 19 03:14:07 2038");
         assert_eq!(asctime_utc(951_782_400), "Tue Feb 29 00:00:00 2000");
         assert_eq!(asctime_utc(0xFFFF_FFFF), "Sun Feb  7 06:28:15 2106");
+        assert_eq!(iso_utc(0x6000_0000), "2021-01-14 08:25:36");
     }
 }

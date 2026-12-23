@@ -14,6 +14,7 @@ serde.workspace = true
 turbonop-debuginfo.workspace = true
 turbonop-demangle.workspace = true
 turbonop-image.workspace = true
+turbonop-isa-code.workspace = true
 turbonop-macho.workspace = true
 turbonop-mmap.workspace = true
 turbonop-par.workspace = true
@@ -21,6 +22,7 @@ turbonop-pdb.workspace = true
 turbonop-program.workspace = true
 turbonop-query.workspace = true
 turbonop-size.workspace = true
+turbonop-xref.workspace = true
 
 [lints]
 workspace = true

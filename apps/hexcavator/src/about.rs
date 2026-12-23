@@ -5,12 +5,15 @@
 //! static), and what PGO's training counted of it; or, if it isn't in the
 //! image, why: inlined wherever it is called, or never kept.
 
+mod difference;
+
 use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use turbonop_debuginfo::{DebugInfo, MethodKind};
+use turbonop_explore::about::{self as facts, Absence, InlinedCopies, is_code, method_of};
 use turbonop_image::ImageView as _;
 use turbonop_size::Model;
 use turbonop_size::symbols::{Symbol, SymbolKind};
@@ -34,9 +37,14 @@ and its debug information (a PDB, or DWARF):
 A function or datum the image doesn't have is explained: inlined
 wherever it is called (its copies, and where), or declared but never
 kept (nothing referred to it, and the linker removed it: /OPT:REF,
---gc-sections, -dead_strip; or no code of it was ever compiled in).";
+--gc-sections, -dead_strip; or no code of it was ever compiled in).
 
-pub(crate) const OPTIONS: &[OptionSpec] = &[options::DEBUG, options::JSON];
+With a base: it before and after: its size, address, section, group,
+compiland, library, and source line, each if it isn't what it was; its
+code's lines that differ, addresses left out (else what it refers to that
+has another name); or a datum's bytes and pointers that differ.";
+
+pub(crate) const OPTIONS: &[OptionSpec] = &[options::DEBUG, options::BASE_DEBUG, options::JSON];
 
 struct Options {
     image: PathBuf,
@@ -47,6 +55,9 @@ struct Options {
 
 pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
     let (image, name) = args.image_with("name")?;
+    if let Some(base) = args.one_base()? {
+        return difference::run(args, &image, name, &base, slice);
+    }
     let o = Options {
         image,
         pdb: args.path("debug"),
@@ -56,93 +67,21 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
     Ok(crate::out::print(about(&o, slice)?.as_bytes()))
 }
 
-/// Whether symbols of `kind` are code.
-fn is_code(kind: SymbolKind) -> bool {
-    matches!(
-        kind,
-        SymbolKind::Function
-            | SymbolKind::PrimaryBlock
-            | SymbolKind::SeparatedBlock
-            | SymbolKind::Thunk
-    )
-}
-
 /// `name` without its parameters.
 fn bare(name: &str) -> &str {
     turbonop_size::findings::strip_parameters(name).trim()
 }
 
-/// The symbols named `name` (or, if none is, those of the one name that
-/// answers to it: see `turbonop_size::lookup`): its main symbol first.
-fn find<'s>(symbols: &'s [Symbol], name: &str) -> Vec<&'s Symbol> {
-    let mut found: Vec<&Symbol> = symbols.iter().filter(|s| s.name == name).collect();
-    if found.is_empty() {
-        // (By name, not address: a name can have several symbols, a
-        // function's blocks or a static's copies.)
-        let mut ids: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
-        let mut one = turbonop_size::lookup::Lookup::new(name);
-        for s in symbols {
-            let next = ids.len() as u64;
-            let id = *ids.entry(&s.name).or_insert(next);
-            one.offer(id, &s.name, || s.name.as_str());
-        }
-        if let Ok(one) = one.take() {
-            found = symbols.iter().filter(|s| s.name == one).collect();
-        }
-    }
-    // The main symbol (not a separated block, not folded) first.
-    found.sort_by_key(|s| (s.kind == SymbolKind::SeparatedBlock, s.folded, s.addr));
-    found
-}
-
-/// Where `addr` is: its section, COFF group, compiland, and library.
+/// Where `addr` is, as JSON.
 fn placement(model: &Model, addr: u64) -> Value {
-    let i = model.pieces.partition_point(|p| p.range.addr <= addr);
-    let piece = i
-        .checked_sub(1)
-        .map(|j| &model.pieces[j])
-        .filter(|p| addr < p.range.addr.saturating_add(p.range.len.max(1)));
-    let section = model
-        .sections
-        .iter()
-        .rfind(|s| s.addr <= addr && addr < s.addr.saturating_add(s.size.vm.max(s.size.file)));
-    let group = piece
-        .and_then(|p| model.groups.get(p.group as usize))
-        .or_else(|| {
-            model.groups.iter().rfind(|g| {
-                g.addr <= addr && addr < g.addr.saturating_add(g.size.vm.max(g.size.file))
-            })
-        });
-    let compiland = piece.and_then(|p| model.compilands.get(p.compiland as usize));
-    // (An object linked by itself is its own library: not said twice.)
-    let library = compiland
-        .and_then(|c| model.libraries.get(c.library as usize))
-        .filter(|l| compiland.is_none_or(|c| c.name != l.name));
+    let p = facts::placement(model, addr);
     json!({
-        "section": section.map(|s| s.name.as_str()),
-        "group": group.map(|g| g.name.as_str()),
-        "group_description": group.and_then(|g| turbonop_size::describe::group(&g.name)),
-        "compiland": compiland.map(|c| c.name.as_str()).filter(|n| !n.is_empty()),
-        "library": library.map(|l| l.name.as_str()).filter(|n| !n.is_empty()),
+        "section": p.section,
+        "group": p.group,
+        "group_description": p.group_description,
+        "compiland": p.compiland,
+        "library": p.library,
     })
-}
-
-/// The source line the code at `addr` starts at, by the line tables.
-fn source_line(
-    debug: &DebugInfo<'_>,
-    files: &[&std::path::Path],
-    addr: u64,
-    slice: turbonop_macho::SliceChoice,
-) -> Option<(String, u32)> {
-    let lines =
-        turbonop_program::cache::remember(files, slice, "source lines", || debug.source_lines())
-            .ok()?;
-    let i = lines.spans.partition_point(|s| s.addr <= addr);
-    let span = i
-        .checked_sub(1)
-        .map(|j| &lines.spans[j])
-        .filter(|s| addr < s.addr.saturating_add(s.size.max(1)))?;
-    Some((lines.files.get(span.file as usize)?.clone(), span.line))
 }
 
 /// The functions inlined into the function at `addr` (its inline sites,
@@ -176,62 +115,6 @@ fn inlined_into(debug: &DebugInfo<'_>, addr: u64) -> Vec<(String, usize, u64, u3
         .collect();
     out.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
     out
-}
-
-/// The copies of `name` inlined into other functions: how many, the
-/// functions they are in (by address), and their bytes (their own).
-fn inlined_copies(debug: &DebugInfo<'_>, name: &str) -> Option<(usize, Vec<u64>, u64)> {
-    let all = debug.inline_sites().ok()?;
-    let wanted: Vec<u32> = all
-        .inlinees
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| n.as_str() == name || bare(n) == name)
-        .filter_map(|(i, _)| u32::try_from(i).ok())
-        .collect();
-    if wanted.is_empty() {
-        return None;
-    }
-    let own = turbonop_debuginfo::exclusive_sizes_by_index(&all.sites);
-    let mut copies = 0;
-    let mut size = 0;
-    let mut functions = std::collections::BTreeSet::new();
-    for (s, own) in all.sites.iter().zip(own) {
-        if wanted.contains(&s.inlinee) {
-            copies += 1;
-            size += own.unwrap_or(0);
-            functions.insert(s.function);
-        }
-    }
-    (copies > 0).then_some((copies, functions.into_iter().collect(), size))
-}
-
-/// What the class of `name` (a member function) says of it: the class,
-/// and how it is declared, if one class declares it.
-fn method_of(debug: &DebugInfo<'_>, name: &str) -> Option<(String, Vec<MethodKind>)> {
-    let classes = debug.classes().ok()?;
-    let by_name: std::collections::HashMap<String, &turbonop_debuginfo::Class> = classes
-        .iter()
-        .map(|c| (turbonop_size::members::normalize(c.recorded_name()), c))
-        .collect();
-    let scopes = turbonop_size::members::scopes(name);
-    let class = scopes
-        .iter()
-        .find_map(|s| by_name.get(&turbonop_size::members::normalize(s)))?;
-    let unqualified = bare(name);
-    let short = scopes
-        .first()
-        .and_then(|s| unqualified.strip_prefix(*s))
-        .and_then(|r| r.strip_prefix("::"))
-        .unwrap_or(unqualified);
-    let mut kinds: Vec<MethodKind> = class
-        .methods
-        .iter()
-        .filter(|m| m.name == short)
-        .map(|m| m.kind)
-        .collect();
-    kinds.dedup();
-    Some((class.name.clone(), kinds))
 }
 
 fn kind_words(kind: MethodKind) -> &'static str {
@@ -303,7 +186,7 @@ pub(crate) fn report(
     let debug = &program.debug;
     let mut files = vec![opened.path(), opened.debug_path()];
     files.extend(opened.split_paths());
-    let found = find(symbols, name);
+    let found = facts::find(symbols, name).unwrap_or_default();
     let v = match found.first() {
         Some(&main) => present(&found, main, &program, symbols, model, &files, slice),
         None => missing(name, symbols, debug),
@@ -368,7 +251,7 @@ fn present(
             })
         })
         .collect();
-    let source = source_line(debug, files, main.addr, slice);
+    let source = facts::source_line(debug, files, main.addr, slice);
     let inlined: Vec<Value> = if code {
         inlined_into(debug, main.addr)
             .into_iter()
@@ -425,21 +308,11 @@ const SIMILAR_SHOWN: usize = 8;
 
 /// Why a name the image doesn't have isn't there.
 fn missing(name: &str, symbols: &[Symbol], debug: &DebugInfo<'_>) -> Value {
-    let inlined = inlined_copies(debug, name);
-    let method = method_of(debug, name).filter(|(_, kinds)| !kinds.is_empty());
-    let plural =
-        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
-    let reason = if let Some((copies, functions, size)) = &inlined {
-        format!(
-            "inlined wherever it is called: {}, in {}, {size} bytes in all; no copy of its own",
-            plural(*copies, "inlined copy", "inlined copies"),
-            plural(functions.len(), "function", "functions")
-        )
-    } else if method.is_some() {
-        "declared, with no code in the image: nothing called it, so the linker removed it (/OPT:REF, --gc-sections, -dead_strip), or no code of it was ever compiled in".to_string()
-    } else {
-        "neither it nor a declaration of it is in the debug information: never compiled in, or removed by the linker as nothing referred to it (/OPT:REF and /Gw, --gc-sections, -dead_strip)".to_string()
-    };
+    let Absence {
+        reason,
+        inlined,
+        method,
+    } = facts::absence(debug, name);
     // (Names like it only where nothing explains it.)
     let explained = inlined.is_some() || method.is_some();
     let similar = if explained {
@@ -455,7 +328,12 @@ fn missing(name: &str, symbols: &[Symbol], debug: &DebugInfo<'_>) -> Value {
         "similarCount": similar.len(),
         "similar": &similar[..similar.len().min(SIMILAR_SHOWN)],
     });
-    if let Some((copies, functions, size)) = inlined {
+    if let Some(InlinedCopies {
+        copies,
+        functions,
+        size,
+    }) = inlined
+    {
         // The functions its copies are in, by name.
         let mut into: Vec<&str> = functions
             .iter()

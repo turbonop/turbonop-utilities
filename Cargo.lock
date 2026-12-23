@@ -1248,6 +1248,7 @@ dependencies = [
  "turbonop-demangle",
  "turbonop-global-alloc",
  "turbonop-image",
+ "turbonop-isa-code",
  "turbonop-macho",
  "turbonop-mmap",
  "turbonop-par",
@@ -1255,6 +1256,7 @@ dependencies = [
  "turbonop-program",
  "turbonop-query",
  "turbonop-size",
+ "turbonop-xref",
 ]
 
 [[package]]

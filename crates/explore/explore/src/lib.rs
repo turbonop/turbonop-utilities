@@ -23,10 +23,12 @@
 #[cfg(test)]
 use turbonop_global_alloc as _;
 
+pub mod about;
 pub mod at;
 pub mod data;
 mod error;
 mod session;
+pub mod symbol_diff;
 pub mod symbols;
 pub mod types;
 pub mod vtables;

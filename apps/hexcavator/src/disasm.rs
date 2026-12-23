@@ -254,7 +254,33 @@ fn compare_functions(
     Ok(out)
 }
 
+/// A function's listing, by its name as [`listing_of`] finds it; else as
+/// the debug information has it (an ELF symbol table's `total(Order
+/// const&)` is DWARF's `total(const Order&)`).
 fn disassemble(
+    path: &Path,
+    function: &str,
+    pdb: Option<&Path>,
+    style: Style,
+    slice: turbonop_macho::SliceChoice,
+) -> Result<String, String> {
+    let why = match listing_of(path, function, pdb, style, slice) {
+        Ok(text) => return Ok(text),
+        Err(why) => why,
+    };
+    let raw = || -> Option<String> {
+        let opened = turbonop_program::Opened::open_with(path, pdb, slice).ok()?;
+        let program = opened.program().ok()?;
+        let found = turbonop_explore::about::find(program.symbols().ok()?, function).ok()?;
+        turbonop_explore::symbol_diff::raw_name(&program.image, found.first()?.addr)
+    };
+    match raw() {
+        Some(raw) => listing_of(path, &raw, pdb, style, slice).map_err(|_| why),
+        None => Err(why),
+    }
+}
+
+fn listing_of(
     path: &Path,
     function: &str,
     pdb: Option<&Path>,

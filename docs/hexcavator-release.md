@@ -62,7 +62,7 @@ subject, not into one large core crate, which would only move the lump.
 | `turbonop-references` | `crates/analysis` | the cross-reference graph of a program, its fingerprints, exceptions, startup (from `turbonop-size`) |
 | `turbonop-program` | `crates/analysis` (there already) | files opened with their debug information, the session, its caches |
 | `turbonop-dump` | `crates/explore` (done) | `dump`, `dwarf`, `pdb`, `ltcg`: 11,300 lines, 39% of the app |
-| `turbonop-explore` | `crates/explore` | a typed request and response for each command (so far `at`, `data`, `symbols`, `types`, `vtables`) |
+| `turbonop-explore` | `crates/explore` | a typed request and response for each command (so far `at`, `data`, `symbols`, `types`, `vtables`, and `about` with a base) |
 
 `crates/explore` is a new layer, above the analyses and below the apps, a
 peer of `crates/debugger` (`apps/hexcavator/tests/it/layers.rs` enforces
@@ -111,9 +111,9 @@ are.
 
 ## 3. Parity
 
-- **SizeBench**: a symbol before and after; findings', functions', and a
-  type layout's diffs in the UI, and templates' foldability; "why can't I
-  find this symbol?" by a typed name; one inlinee's call sites; findings
+- **SizeBench**: in the UI, the diffs of findings, functions, a type's
+  layout, and a symbol, and templates' foldability; "why can't I find this
+  symbol?" by a typed name; one inlinee's call sites; findings
   that link to what they name; symbols' addresses; a library's and an
   object's own pages; Excel, SQLite, and links to a page.
 - **Bloaty**: custom data sources, source filters, and hierarchical

@@ -51,6 +51,16 @@ fn cancelled() {
         question: types::Question::List { limit: 1 },
     };
     assert!(types::compute(&session, &request).is_err_and(cancelled));
+    let request = symbol_diff::Request {
+        image: &image,
+        debug: None,
+        name: "main",
+        base: types::Base {
+            image: &image,
+            debug: None,
+        },
+    };
+    assert!(symbol_diff::compute(&session, &request).is_err_and(cancelled));
 }
 
 #[test]

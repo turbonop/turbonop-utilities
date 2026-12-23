@@ -1389,7 +1389,7 @@
       `${d.count} variables copied into several compilands. A file-scope static or non-extern const in a header gets a copy in every compiland that includes it: make it inline constexpr, or extern with one definition.`,
       `${formatSize(d.wasted_file)} wasted`,
       ["Wasted", "Size", "Copies", "Variable"],
-      d.items.map((i) => [size(Math.max(i.wasted_file, i.wasted_vm)), size(Math.max(i.file_size, i.vm_size)), i.copies, i.name])
+      d.items.map((i) => [size(Math.max(i.wasted_file, i.wasted_vm)), size(Math.max(i.file_size, i.vm_size)), i.copies, hexcSymbolCell(file, i.name, "data")])
     );
     const comToggle = v.com_count
       ? el(
@@ -1437,7 +1437,9 @@
           size(x.unwind + x.handlers),
           size(x.unwind),
           size(x.handlers),
-          x.needless ? { text: `${x.name} (cleanups nothing can throw through)`, sort: x.name } : x.name,
+          x.needless
+            ? { text: `${x.name} (cleanups nothing can throw through)`, sort: x.name, node: () => el("span", {}, hexcSymbolLink(file, x.name, "code"), " (cleanups nothing can throw through)") }
+            : hexcSymbolCell(file, x.name, "code"),
         ]),
         3
       );

@@ -705,3 +705,227 @@ fn type_definitions() {
         }
     }
 }
+
+/// The builds of tools/types/layouts.rs.
+const LAYOUTS: [&str; 4] = [
+    "x86_64-windows.dll",
+    "x86_64-linux",
+    "arm64-macos.o",
+    "wasm.wasm",
+];
+
+/// `types <args> <new> -- <old>`, of [`LAYOUTS`]' builds for `target`.
+fn layouts_compared(target: &str, args: &[&str]) -> String {
+    let new = fixture(&format!("../layouts/layouts-v2-{target}"));
+    let old = fixture(&format!("../layouts/layouts-{target}"));
+    let files = [new.to_str().unwrap(), "--", old.to_str().unwrap()];
+    let (code, out, err) = hexcavator(&[args, &files].concat());
+    assert_eq!(code, 0, "{target} {args:?}: {err}");
+    out
+}
+
+/// The types that changed: the same in every format. (A PDB's list doesn't
+/// name members' types, and its Rust types' unique names change with their
+/// members: a type was missed, and two were others.)
+#[test]
+fn diff_in_every_format() {
+    for target in LAYOUTS {
+        assert_eq!(
+            layouts_compared(target, &[]),
+            "Types: 4 changed layout, 1 added, 1 removed\n\
+             \n\
+             Changed (size, and wasted bytes), largest change first:\n\
+             \x20       -8  layouts::Data (56 -> 48 bytes; wasted 2 -> 0)\n\
+             \x20       -8  layouts::Everything (32 -> 24 bytes; wasted 5 -> 3)\n\
+             \x20       -8  layouts::Inner (16 -> 8 bytes; wasted 7 -> 0)\n\
+             \x20       +0  layouts::Retyped (4 -> 4 bytes; wasted 0 -> 0)\n\
+             \n\
+             Added:\n\
+             \x20        4  layouts::New\n\
+             \n\
+             Removed:\n\
+             \x20        2  layouts::Old\n",
+            "{target}"
+        );
+    }
+}
+
+/// One type's layout compared, part by part: the same in every format.
+#[test]
+fn layout_diff() {
+    for target in LAYOUTS {
+        assert_eq!(
+            layouts_compared(target, &["-layout", "Everything"]),
+            "\
+layouts::Everything (32 -> 24 bytes, -8; wasted 5 -> 3)
+    before   after     size  part
+         0       0        4  first           u32
+  ~      4       4        4  ratio           u32 -> f32      another type
+  -      8                1  gone            u8              removed
+  -      9                1  [padding]                       removed
+  ~     10       8   2 -> 4  count           u16 -> u32      moved, resized, another type
+  -     12                4  [padding]                       removed
+  ~     16      12  16 -> 8  inner           layouts::Inner  moved, resized, its type's layout changed
+  +             20        1  new             u8              added
+  +             21        3  [tail padding]                  added
+",
+            "{target}"
+        );
+        // What a member is made of changed, and nothing else.
+        assert_eq!(
+            layouts_compared(target, &["-layout", "Holder"]),
+            "\
+layouts::Holder (8 bytes; 0 wasted)
+    before   after  size  part
+  ~      0       0     8  first  [layouts::Retyped; 2]  its type's layout changed
+",
+            "{target}"
+        );
+        assert_eq!(
+            layouts_compared(target, &["-layout", "Same"]),
+            "\
+layouts::Same (8 bytes; 3 wasted): not changed
+    before   after  size  part
+         0       0     1  a          u8
+         1       1     3  [padding]
+         4       4     4  b          u32
+",
+            "{target}"
+        );
+        // In one build only.
+        for (name, first) in [
+            ("Old", "layouts::Old (2 bytes; 0 wasted): removed\n"),
+            ("New", "layouts::New (4 bytes; 1 wasted): added\n"),
+        ] {
+            let out = layouts_compared(target, &["-layout", name]);
+            assert!(out.starts_with(first), "{target}: {out}");
+        }
+        let v: serde_json::Value = serde_json::from_str(&layouts_compared(
+            target,
+            &["-json", "-layout", "Everything"],
+        ))
+        .unwrap();
+        assert_eq!(
+            (&v["before"]["size"], &v["after"]["size"]),
+            (&32.into(), &24.into())
+        );
+        assert_eq!(v["changed"], true);
+        let parts = v["parts"].as_array().unwrap();
+        let changes: Vec<_> = parts.iter().map(|p| &p["changes"]).collect();
+        assert_eq!(
+            serde_json::json!(changes),
+            serde_json::json!([
+                [],
+                ["retyped"],
+                ["removed"],
+                ["removed"],
+                ["moved", "resized", "retyped"],
+                ["removed"],
+                ["moved", "resized", "typeChanged"],
+                ["added"],
+                ["added"],
+            ])
+        );
+        assert_eq!(parts[2]["before"]["name"], "gone");
+        assert!(parts[2]["after"].is_null());
+    }
+}
+
+/// C++'s and Rust's: holes by what they follow, tables' pointers, bases,
+/// and variants, whose discriminants are part of them.
+#[test]
+fn layout_diff_of_every_part() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
+    let compared = |name: &str, new: &str, old: &str| {
+        let (new, old) = (root.join(new), root.join(old));
+        let args = [
+            "-layout",
+            name,
+            new.to_str().unwrap(),
+            "--",
+            old.to_str().unwrap(),
+        ];
+        let (code, out, err) = hexcavator(&args);
+        assert_eq!(code, 0, "{err}");
+        out
+    };
+    for (new, old) in [
+        ("types/types-v2.exe", "types/types.exe"),
+        (
+            "types/types-x86_64-linux-gnu-v2",
+            "types/types-x86_64-linux-gnu",
+        ),
+        // (A PDB has other keys than DWARF, and the same names.)
+        ("types/types-x86_64-linux-gnu-v2", "types/types.exe"),
+    ] {
+        assert_eq!(
+            compared("Padded", new, old),
+            "\
+Padded (12 -> 8 bytes, -4; wasted 6 -> 2)
+    before   after    size  part
+  ~      4       0       4  b               int   moved
+  ~      0       4       1  a               char  moved
+  -      1               3  [padding]             removed
+  ~      8       5       1  c               char  moved
+  ~      9       6  3 -> 2  [tail padding]        moved, resized
+"
+        );
+    }
+    // 32-bit pointers, for 64-bit ones: a build of WebAssembly, and ELF's.
+    let (wasm, elf) = ("four-formats/shop.wasm", "four-formats/shop.elf");
+    assert_eq!(
+        compared("Shape", wasm, elf),
+        "\
+shop::Shape (16 -> 8 bytes, -8; wasted 4 -> 0)
+    before   after    size  part
+  ~      0       0  8 -> 4  [vfptr]                      resized
+  ~      8       4       4  color           shop::Color  moved
+  -     12               4  [tail padding]               removed
+"
+    );
+    assert_eq!(
+        compared("Square", wasm, elf),
+        "\
+shop::Square (16 -> 12 bytes, -4; 0 wasted)
+    before   after     size  part
+  ~      0       0  16 -> 8  [base]  shop::Shape  resized, its type's layout changed
+  ~     12       8        4  side    int          moved
+"
+    );
+    assert_eq!(
+        compared("Message", "rust/enums-wasm.wasm", "rust/enums-arm64-macos.o"),
+        "\
+enums::Message (24 -> 12 bytes, -12; 0 wasted)
+    before   after      size  part
+  ~      0       0    8 -> 4  [discriminant]  u64 -> u32             resized, another type
+  ~ variant Quit: discriminant 0x80000000  (was discriminant 0x8000000000000000)
+    variant Text: otherwise
+  ~      0       0  24 -> 12  __0             alloc::string::String  resized, its type's layout changed
+  ~ variant Move: discriminant 0x80000002  (was discriminant 0x8000000000000002)
+  ~      8       4         4  x               i32                    moved
+  ~     12       8         4  y               i32                    moved
+"
+    );
+}
+
+/// What asks of one build doesn't take two; and a type neither has.
+#[test]
+fn layout_diff_errors() {
+    let exe = fixture("types.exe");
+    let exe = exe.to_str().unwrap();
+    for option in [&["-code"][..], &["-refs", "Base"], &["-definition", "Base"]] {
+        let (code, _, err) = hexcavator(&[option, &[exe, "--", exe]].concat());
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("doesn't go with a base image"), "{err}");
+    }
+    let (code, _, err) = hexcavator(&["-layout", "Nope", exe, "--", exe]);
+    assert_eq!(code, 3);
+    assert!(
+        err.contains("no type named 'Nope' in either build"),
+        "{err}"
+    );
+    // The base's debug information, given (it was ignored).
+    let (code, _, err) = hexcavator(&["-base-debug", "nonesuch.pdb", exe, "--", exe]);
+    assert_eq!(code, 3);
+    assert!(err.contains("nonesuch.pdb"), "{err}");
+}

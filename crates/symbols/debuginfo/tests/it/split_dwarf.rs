@@ -268,7 +268,9 @@ fn split_type_units_read_as_unsplit_ones() {
             d.dwarf_mut().unwrap().add_split(&file).unwrap();
             assert_eq!(classes(&d), want_classes, "{split}");
             let layouts = d.layouts().unwrap();
-            let diff = turbonop_debuginfo::layout::compare(&want_layouts, &layouts);
+            let diff = turbonop_debuginfo::layout::compare(&want_layouts, &layouts, |o, n| {
+                o.is_like(n, true)
+            });
             assert!(
                 diff.changed.is_empty() && diff.added.is_empty() && diff.removed.is_empty(),
                 "{split}: {diff:?}"

@@ -136,7 +136,7 @@ impl Layout {
 }
 
 impl Part {
-    fn of(debug: &DebugInfo<'_>, p: &layout::Part) -> Self {
+    pub(super) fn of(debug: &DebugInfo<'_>, p: &layout::Part) -> Self {
         let typed = matches!(
             p.kind,
             PartKind::Base | PartKind::VirtualBase | PartKind::Member

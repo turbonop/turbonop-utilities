@@ -267,6 +267,36 @@ impl Layout {
         }
     }
 
+    /// Whether `other` is laid out as this is: the same parts (and
+    /// variants) in the same places; and if `typed`, of the same types.
+    /// (Not by their type references, which are each file's own. Layouts
+    /// may not name their parts' types: see [`DebugInfo::layouts`].)
+    pub fn is_like(&self, other: &Layout, typed: bool) -> bool {
+        let same_parts = |a: &[Part], b: &[Part]| {
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(x, y)| {
+                    (x.offset, x.size, x.bits, x.kind, &x.name)
+                        == (y.offset, y.size, y.bits, y.kind, &y.name)
+                        && (!typed || x.type_name == y.type_name)
+                })
+        };
+        let same_variants = |a: &VariantPart, b: &VariantPart| {
+            same_parts(a.discriminant.as_slice(), b.discriminant.as_slice())
+                && a.variants.len() == b.variants.len()
+                && a.variants.iter().zip(&b.variants).all(|(x, y)| {
+                    x.name == y.name && x.selector == y.selector && same_parts(&x.parts, &y.parts)
+                })
+        };
+        (self.size, self.union) == (other.size, other.union)
+            && same_parts(&self.parts, &other.parts)
+            && self.variant_parts.len() == other.variant_parts.len()
+            && self
+                .variant_parts
+                .iter()
+                .zip(&other.variant_parts)
+                .all(|(x, y)| same_variants(x, y))
+    }
+
     /// This layout (as [`fill`] made it, from the parts always there) with
     /// `variant_parts`: what a discriminant or any variant's part covers is
     /// padding no more.
@@ -518,7 +548,7 @@ pub fn pointer_target(debug: &DebugInfo<'_>, ty: TypeRef) -> Option<TypeRef> {
     None
 }
 
-/// Two builds' layouts compared, by key: those whose layout changed
+/// Two builds' layouts compared, by key (or name: see [`compare`]): those whose layout changed
 /// (largest change in size first), and those added and removed.
 #[derive(Clone, Debug, Default)]
 pub struct LayoutDiff<'a> {
@@ -530,10 +560,17 @@ pub struct LayoutDiff<'a> {
     pub removed: Vec<&'a Layout>,
 }
 
-/// Compares two builds' layouts. Anonymous types (see [`is_anonymous`])
-/// can't be told apart across builds, and are left out. Parts are compared
-/// but for their type references, which are each file's own.
-pub fn compare<'a>(old: &'a [Layout], new: &'a [Layout]) -> LayoutDiff<'a> {
+/// Compares two builds' layouts, `same` saying which pairs didn't change
+/// (as [`Layout::is_like`] does). Anonymous types (see [`is_anonymous`])
+/// can't be told apart across builds, and are left out. A type whose key no
+/// layout of the other build has is that build's of its name, if each has
+/// one such: a key can hold what isn't the type's name (rustc's in a PDB, a
+/// hash of its members; one in an anonymous namespace, its file's).
+pub fn compare<'a>(
+    old: &'a [Layout],
+    new: &'a [Layout],
+    same: impl Fn(&Layout, &Layout) -> bool + Sync,
+) -> LayoutDiff<'a> {
     use turbonop_hash::Map as HashMap;
     let named = |l: &&Layout| !is_anonymous(&l.name);
     let by_key = |v: &'a [Layout]| -> HashMap<&'a str, &'a Layout> {
@@ -543,34 +580,40 @@ pub fn compare<'a>(old: &'a [Layout], new: &'a [Layout]) -> LayoutDiff<'a> {
             .collect()
     };
     let (olds, news) = (by_key(old), by_key(new));
-    let same_parts = |a: &[Part], b: &[Part]| {
-        a.len() == b.len()
-            && a.iter().zip(b).all(|(x, y)| {
-                (x.offset, x.size, x.bits, x.kind, &x.name, &x.type_name)
-                    == (y.offset, y.size, y.bits, y.kind, &y.name, &y.type_name)
-            })
-    };
-    let same_variants = |a: &VariantPart, b: &VariantPart| {
-        same_parts(a.discriminant.as_slice(), b.discriminant.as_slice())
-            && a.variants.len() == b.variants.len()
-            && a.variants.iter().zip(&b.variants).all(|(x, y)| {
-                x.name == y.name && x.selector == y.selector && same_parts(&x.parts, &y.parts)
-            })
-    };
-    let same = |a: &Layout, b: &Layout| {
-        a.size == b.size
-            && same_parts(&a.parts, &b.parts)
-            && a.variant_parts.len() == b.variant_parts.len()
-            && a.variant_parts
-                .iter()
-                .zip(&b.variant_parts)
-                .all(|(x, y)| same_variants(x, y))
-    };
-    let mut changed: Vec<(&Layout, &Layout)> = new
+    let mut pairs: Vec<(&Layout, &Layout)> = new
         .iter()
         .filter(named)
         .filter_map(|n| olds.get(n.key.as_str()).map(|o| (*o, n)))
-        .filter(|(o, n)| !same(o, n))
+        .collect();
+    let mut added: Vec<&Layout> = new
+        .iter()
+        .filter(named)
+        .filter(|n| !olds.contains_key(n.key.as_str()))
+        .collect();
+    let mut removed: Vec<&Layout> = old
+        .iter()
+        .filter(named)
+        .filter(|o| !news.contains_key(o.key.as_str()))
+        .collect();
+    let by_name = |all: &[&'a Layout]| {
+        let mut one: HashMap<&'a str, Option<&'a Layout>> = HashMap::default();
+        for &l in all {
+            one.entry(l.name.as_str())
+                .and_modify(|l| *l = None)
+                .or_insert(Some(l));
+        }
+        one
+    };
+    let (gone, come) = (by_name(&removed), by_name(&added));
+    let pair = |name: &str| Some((*gone.get(name)?)?).zip(*come.get(name)?);
+    pairs.extend(added.iter().filter_map(|n| pair(&n.name)));
+    added.retain(|n| pair(&n.name).is_none());
+    removed.retain(|o| pair(&o.name).is_none());
+    let kept = turbonop_par::map(&pairs, 256, |(o, n)| same(o, n));
+    let mut changed: Vec<(&Layout, &Layout)> = pairs
+        .into_iter()
+        .zip(kept)
+        .filter_map(|(pair, same)| (!same).then_some(pair))
         .collect();
     changed.sort_by(|a, b| {
         let d = |(o, n): &(&Layout, &Layout)| i128::from(n.size) - i128::from(o.size);
@@ -578,16 +621,6 @@ pub fn compare<'a>(old: &'a [Layout], new: &'a [Layout]) -> LayoutDiff<'a> {
             .cmp(&d(a).abs())
             .then_with(|| a.1.name.cmp(&b.1.name))
     });
-    let added = new
-        .iter()
-        .filter(named)
-        .filter(|n| !olds.contains_key(n.key.as_str()))
-        .collect();
-    let removed = old
-        .iter()
-        .filter(named)
-        .filter(|o| !news.contains_key(o.key.as_str()))
-        .collect();
     LayoutDiff {
         changed,
         added,
@@ -804,7 +837,9 @@ mod tests {
         };
         let old = [l("A", 4), l("B", 8), l("Gone", 1), l("<unnamed-tag>", 4)];
         let new = [l("A", 4), l("B", 16), l("New", 2), l("<unnamed-tag>", 8)];
-        let d = compare(&old, &new);
+        let like = |o: &Layout, n: &Layout| o.is_like(n, true);
+        let changed = |old: &[Layout], new: &[Layout]| compare(old, new, like).changed.len();
+        let d = compare(&old, &new, like);
         // (The same but for a discriminant's value: changed.)
         let with = |value| {
             let part = VariantPart {
@@ -814,8 +849,33 @@ mod tests {
             };
             [l("E", 4).with_variant_parts(vec![part])]
         };
-        assert_eq!(compare(&with(1), &with(1)).changed.len(), 0);
-        assert_eq!(compare(&with(1), &with(2)).changed.len(), 1);
+        assert_eq!(changed(&with(1), &with(1)), 0);
+        assert_eq!(changed(&with(1), &with(2)), 1);
+        // (Another key, and the same name: the same type, if just one has it.)
+        let keyed = |key: &str, size| {
+            let mut l = l("K", size);
+            l.key = key.into();
+            l
+        };
+        let renamed = [keyed("2", 8)];
+        let before = [keyed("1", 4)];
+        let one = compare(&before, &renamed, like);
+        assert_eq!((one.changed.len(), one.added.len()), (1, 0));
+        let old = [keyed("1", 4), keyed("3", 4)];
+        let two = compare(&old, &renamed, like);
+        assert_eq!(
+            (two.changed.len(), two.added.len(), two.removed.len()),
+            (0, 1, 2)
+        );
+        // (So a union that was a structure, and a member of another type, if
+        // types are looked at.)
+        let mut other = l("E", 4);
+        other.union = true;
+        assert_eq!(changed(&[l("E", 4)], &[other]), 1);
+        let mut other = l("E", 4);
+        other.parts[0].type_name = "float".into();
+        assert!(l("E", 4).is_like(&other, false));
+        assert_eq!(changed(&[l("E", 4)], &[other]), 1);
         assert_eq!(d.changed.len(), 1);
         assert_eq!((d.changed[0].0.size, d.changed[0].1.size), (8, 16));
         assert_eq!(

@@ -280,6 +280,7 @@ image's resources. `tools/resources` builds the test's images.
 hexcavator types app.exe                         # classes, structures, and unions by the bytes their padding wastes
 hexcavator types --layout Widget app.exe         # one type: bases, vfptr, vbptr, members (bitfields by bit), holes
 hexcavator types new.exe -- old.exe              # the types whose layout changed between builds
+hexcavator types --layout Widget new.exe -- old.exe  # one type's parts: added, removed, moved, resized, of another type
 hexcavator types --code app.exe                  # types by the code and data they own: member functions, statics, vtables, RTTI
 hexcavator types --code --templates app.exe      # a template's instantiations together
 hexcavator types --code --layout Widget app.exe  # one type's functions and data, and what it declares that has no code here

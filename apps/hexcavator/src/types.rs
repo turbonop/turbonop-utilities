@@ -7,18 +7,22 @@ use std::path::Path;
 
 use turbonop_explore::Session;
 use turbonop_explore::types::{
-    self, ByCode, Diff, Layout, List, Owned, PageRequest, Part, PartKind, Question, References,
-    Request, Response, Sort, When, Which,
+    self, Base, ByCode, Diff, Layout, List, Owned, PageRequest, Part, PartKind, Question,
+    References, Request, Response, Sort, When, Which,
 };
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
+
+mod layout_diff;
 
 pub(crate) const ABOUT: &str = "\
 The classes, structures, and unions of a program (from its PDB or DWARF),
 by the bytes their padding wastes; or one type's layout: each base, vfptr,
 vbptr, member (bitfields by bit), and hole; a Rust enum's variants (from
 DWARF), each with the discriminants it is live for and its members. With a
-base: the types whose layout changed, and those added or removed.";
+base: the types whose layout changed, and those added or removed; or, of
+one type's layout, what became of each part: added, removed, moved,
+resized, or of another type.";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
@@ -26,7 +30,8 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::value(
         &["layout"],
         "<name>",
-        "one type's layout (its name, or a regular expression that matches just one)",
+        "one type's layout (its name, or a regular expression that matches just one); with a \
+         base, how it changed, part by part",
     ),
     options::value(
         &["ty"],
@@ -107,6 +112,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         Response::References(found) => references(found),
         Response::Code(found) => by_code(found, args.has("templates")),
         Response::Diff(found) => diff(found),
+        Response::LayoutDiff(found) => layout_diff::text(found),
     })
 }
 
@@ -122,11 +128,21 @@ fn question<'a>(
     };
     let first = args.number("from")?.unwrap_or(0);
     let paged = args.has("filter") || args.has("sort") || first > 0;
-    Ok(if let Some(base) = base {
-        Question::Diff {
-            base,
-            base_debug: args.value("base-debug").map(Path::new),
-            limit,
+    Ok(if let Some(image) = base {
+        // (What asks one build only.)
+        let alone = ["ty", "definition", "refs", "code", "filter", "sort", "from"];
+        if let Some(option) = alone.into_iter().find(|o| args.has(o)) {
+            return Err(options::misused(format!(
+                "--{option} doesn't go with a base image"
+            )));
+        }
+        let base = Base {
+            image,
+            debug: args.value("base-debug").map(Path::new),
+        };
+        match args.value("layout") {
+            Some(name) => Question::LayoutDiff { name, base },
+            None => Question::Diff { base, limit },
         }
     } else if let Some(name) = args.value("refs") {
         Question::References(name)

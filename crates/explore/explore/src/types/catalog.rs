@@ -59,13 +59,20 @@ impl Catalog {
 
     /// The type `name` names (see [`super::Which::Name`]).
     pub(super) fn find(&self, name: &str) -> Result<&Layout, Error> {
+        self.look_for(name)?
+            .ok_or_else(|| Error::NotFound(format!("no type named '{name}'")))
+    }
+
+    /// [`Catalog::find`]: `None`, if there is no such type (an error, if
+    /// there are several).
+    pub(super) fn look_for(&self, name: &str) -> Result<Option<&Layout>, Error> {
         let exactly = |name: &str| {
             self.iter()
                 .find(|l| l.name == name || l.recorded.as_deref() == Some(name))
         };
         let respelled = || turbonop_demangle::rust::debugger::type_name(name);
         if let Some(l) = exactly(name).or_else(|| exactly(&respelled()?)) {
-            return Ok(l);
+            return Ok(Some(l));
         }
         let re = regex::Regex::new(name).map_err(|e| {
             Error::Request(format!(
@@ -79,8 +86,8 @@ impl Catalog {
             })
             .collect();
         match found.as_slice() {
-            [one] => Ok(one),
-            [] => Err(Error::NotFound(format!("no type named '{name}'"))),
+            [one] => Ok(Some(one)),
+            [] => Ok(None),
             many => Err(Error::NotFound(format!(
                 "'{name}' matches {} types ({}{}); give one exactly",
                 many.len(),

@@ -6,6 +6,7 @@
 mod catalog;
 mod diff;
 mod layout;
+mod layout_diff;
 mod list;
 mod names;
 mod owned;
@@ -13,6 +14,9 @@ mod references;
 
 pub use diff::{Changed, Diff, TypeSize};
 pub use layout::{Layout, Part, Variant, VariantPart, When};
+pub use layout_diff::{
+    Change, LayoutDiff, Outline, PartDiff, VariantDiff, VariantPartDiff, VariantState,
+};
 pub use list::{ByCode, List, Listed, Page, PageRequest, Row, Sort, TypeCode};
 pub use owned::{Owned, OwnedSymbol};
 pub use references::{Holder, HolderKind, Named, References};
@@ -56,6 +60,13 @@ pub enum Question<'a> {
         /// Whether to say what it owns, too (its code, and its data).
         owned: bool,
     },
+    /// How one's layout differs from what it was in another build.
+    LayoutDiff {
+        /// Which (as [`Which::Name`]).
+        name: &'a str,
+        /// The build before.
+        base: Base<'a>,
+    },
     /// Where one is defined (its name, as [`Which::Name`]).
     Definition(&'a str),
     /// What refers to one (its name, as [`Which::Name`]).
@@ -71,12 +82,19 @@ pub enum Question<'a> {
     /// added and removed.
     Diff {
         /// The build before.
-        base: &'a Path,
-        /// Its debug information, if it isn't to be found.
-        base_debug: Option<&'a Path>,
+        base: Base<'a>,
         /// See above: of the changed, the added, and the removed each.
         limit: usize,
     },
+}
+
+/// The build that another is compared with.
+#[derive(Clone, Copy, Debug)]
+pub struct Base<'a> {
+    /// The image; or a PDB, or a file of DWARF.
+    pub image: &'a Path,
+    /// Its debug information, if it isn't to be found.
+    pub debug: Option<&'a Path>,
 }
 
 /// One type.
@@ -100,6 +118,8 @@ pub enum Response {
     Page(Page),
     /// To [`Question::Layout`].
     Layout(Layout),
+    /// To [`Question::LayoutDiff`].
+    LayoutDiff(LayoutDiff),
     /// To [`Question::Definition`].
     Definition(Definition),
     /// To [`Question::References`].
@@ -164,13 +184,19 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
                 templates,
                 limit,
             )),
-            Question::Diff {
-                base,
-                base_debug,
-                limit,
-            } => with_catalog(session, base, base_debug, |_, old, _| {
-                Ok(Response::Diff(diff::diff(old, all, limit)))
-            })?,
+            Question::Diff { base, limit } => {
+                with_catalog(session, base.image, base.debug, |old_debug, old, _| {
+                    let (old, new) = ((old_debug, old), (debug, all));
+                    Ok(Response::Diff(diff::diff(old, new, limit)))
+                })?
+            }
+            Question::LayoutDiff { name, base } => {
+                with_catalog(session, base.image, base.debug, |old_debug, old, _| {
+                    let (old, new) = ((old_debug, old), (debug, all));
+                    let found = layout_diff::layout_diff(name, old, new)?;
+                    Ok(Response::LayoutDiff(found))
+                })?
+            }
         })
     })
 }

@@ -1,7 +1,10 @@
 //! Two builds' types compared.
 
 use serde::Serialize;
+use turbonop_debuginfo::DebugInfo;
 use turbonop_debuginfo::layout::{Layout, compare};
+
+use super::catalog::Catalog;
 
 /// How a build's types differ from another's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -43,8 +46,22 @@ pub struct TypeSize {
 }
 
 /// What of `old` changed in `new`.
-pub(super) fn diff(old: &[Layout], new: &[Layout], limit: usize) -> Diff {
-    let d = compare(old, new);
+pub(super) fn diff(
+    (old_debug, old): (&DebugInfo<'_>, &Catalog),
+    (new_debug, new): (&DebugInfo<'_>, &Catalog),
+    limit: usize,
+) -> Diff {
+    // (PDB layouts' parts are named only in a type's own layout: read for
+    // the types that are otherwise the same.)
+    let pdb = |d: &DebugInfo<'_>| matches!(d, DebugInfo::Pdb(_));
+    let named = !pdb(old_debug) && !pdb(new_debug);
+    let d = compare(old, new, |o, n| {
+        o.is_like(n, named)
+            && (named || {
+                let (o, n) = (old_debug.layout(o.ty), new_debug.layout(n.ty));
+                o.zip(n).is_some_and(|(o, n)| o.is_like(&n, true))
+            })
+    });
     let sized = |all: &[&Layout]| {
         let one = |l: &&Layout| TypeSize {
             name: l.name.clone(),

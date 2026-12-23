@@ -1363,9 +1363,21 @@ impl<'data> DebugInfo<'data> {
     /// Every inline site, with its code.
     pub fn inline_sites(&self) -> Result<InlineSites> {
         match self {
-            DebugInfo::Pdb(p) => p.inline_sites(),
-            DebugInfo::Dwarf(d) => d.inline_sites(),
+            DebugInfo::Pdb(p) => p.inline_sites_in(None),
+            DebugInfo::Dwarf(d) => d.inline_sites_in(None, None),
         }
+    }
+
+    /// The inline sites of the function at `function` alone (as
+    /// [`DebugInfo::inline_sites`] has them): only `compiland`, whose it is,
+    /// is read, if it is given.
+    pub fn inline_sites_of(&self, compiland: Option<u32>, function: u64) -> Result<InlineSites> {
+        let mut found = match self {
+            DebugInfo::Pdb(p) => p.inline_sites_in(compiland),
+            DebugInfo::Dwarf(d) => d.inline_sites_in(compiland, Some(function)),
+        }?;
+        found.sites.retain(|s| s.function == function);
+        Ok(found)
     }
 
     /// A finder of the frames at addresses: the function, and the

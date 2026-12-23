@@ -290,11 +290,7 @@ fn definition(session: &Session, request: &Request<'_>) -> Result<Definition, Er
     }
     let address = address.ok_or_else(|| Error::NotFound(format!("no function '{name}'")))?;
     session.check()?;
-    let files = [path];
-    let lines = turbonop_program::cache::remember(&files, session.slice(), "source lines", || {
-        program.debug.source_lines()
-    })
-    .map_err(|e| Error::NotFound(e.to_string()))?;
+    let lines = program.source_lines()?;
     let i = lines.spans.partition_point(|s| s.addr <= address);
     let span = i
         .checked_sub(1)
@@ -504,12 +500,7 @@ fn add_sources(
         return Ok(());
     };
     let base = program.image.image_base();
-    let lines = program.debug.source_lines().map_err(|error| {
-        Error::Program(turbonop_program::Error::Format {
-            path: program.debug_path.to_path_buf(),
-            error,
-        })
-    })?;
+    let lines = program.source_lines()?;
     let mut sources = Sources::default();
     let mut indexes: HashMap<u32, usize> = HashMap::new();
     let mut place = |address: u64| -> Option<(usize, u32)> {

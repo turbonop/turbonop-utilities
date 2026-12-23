@@ -60,10 +60,13 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         .is_empty()
         .then(|| unrecorded(&opened, recorded, "annotations"))
         .flatten();
-    let lines = program
-        .debug
-        .source_lines()
-        .map_err(Error::unread(&opened))?;
+    if list.is_empty() {
+        return Ok(Response {
+            annotations: Vec::new(),
+            note,
+        });
+    }
+    let lines = program.source_lines()?;
     // The source line at an address: the span holding it.
     let line_at = |addr: u64| {
         let i = lines.spans.partition_point(|s| s.addr <= addr);

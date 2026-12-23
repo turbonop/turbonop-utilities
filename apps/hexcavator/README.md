@@ -107,6 +107,7 @@ hexcavator size -c project.bloaty app                           # bloaty config 
 hexcavator size --list-sources                                  # sections, segments, groups, symbols, compileunits, ...
 hexcavator findings app.exe                                     # what wastes space (duplicate data, template bloat, wasteful virtuals), with advice
 hexcavator about app.exe "Widget::paint"                        # everything about one function or datum, or why it isn't there
+hexcavator part app.exe widget.obj                              # one object, library, section, or COFF group: what it holds, its symbols, and what it was built with
 hexcavator about new.exe "Widget::paint" -- old.exe             # it before and after: size, place, source, and its code's or bytes' differences
 hexcavator size --map app.map app.exe                           # no PDB? the linker's map attributes symbols to objects and libraries
 hexcavator linkerlog link.log --image app.exe                   # the largest library members, and why each was linked
@@ -183,6 +184,23 @@ A query is a filter (`column op value`, joined by `and` or a space, `or`,
 `G`), then any of `group by`, `sort by ... [desc]`, `select`, and `limit`.
 Output is a table, `--csv`, or `--json`; the MCP server's `query` tool takes
 the same language.
+
+### Tables for a database, or a spreadsheet
+
+```
+hexcavator export app.exe -o app.sql     # its sections, libraries, objects, symbols, and inlined copies, for SQLite
+sqlite3 app.db ".read app.sql"
+sqlite3 app.db "select library, count(*), sum(file) from symbols group by 1 order by 3 desc limit 20"
+hexcavator export app.exe -o app.xlsx    # the same as an Excel workbook, a sheet for each table
+hexcavator findings --xlsx f.xlsx app.exe # any command that has --json: its whole answer as a workbook
+```
+
+The SQL is text that `sqlite3` (or any program with SQLite in it) reads: one
+transaction, which replaces the tables of those names in the database. The
+tables are `image`, `sections`, `coff_groups` (a PE image's), `libraries`,
+`objects` (with their compilers and languages), `symbols`, and
+`inline_sites` (with debug information). Every row is written; a workbook's
+table longer than a sheet (1,048,576 rows) goes on in another.
 
 ### Dependencies
 
@@ -328,6 +346,7 @@ On clang's 1.45 GB PDB, 292,170 types are laid out in about 2.5 seconds.
 ```
 hexcavator inlines app.exe                            # functions inlined into the code, by their copies' bytes
 hexcavator inlines --of "Twine::Twine" app.exe        # one function's copies, by the function each is in
+hexcavator inlines --of "Twine::Twine" --limit 0 app.exe  # every copy of it: where it is, through what, and its bytes
 hexcavator sourcefiles app.exe                        # the code by source file (headers too)
 hexcavator sourcefiles --file "DenseMap\.h$" app.exe  # one file's code, by line
 ```

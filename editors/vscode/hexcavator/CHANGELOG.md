@@ -15,6 +15,15 @@ the command line; 3, it couldn't be done).
 - Every command's options in `hexcavator help <command>`, a suggestion for one
   mistyped, and completions for bash, zsh, fish, and PowerShell.
 - `hexcavator at <image> <address>`: what is there.
+- `hexcavator about`, of a name that isn't there, says why: folded, inlined
+  everywhere (and where), discarded, only declared, or not known of; and what
+  the file doesn't record.
+- `hexcavator part`: one library, object, section, or COFF group, its symbols,
+  and what it was built with.
+- `hexcavator inlines --of <function>` lists each copy: where, and its bytes.
+- `hexcavator export`: all of a binary's tables as SQL for SQLite, or as an
+  Excel workbook; and `--xlsx` for every command that has `--json`.
+- `hexcavator serve` writes a file only for a request with `"writes": true`.
 - `hexcavator mcp` offers every command that answers a question to AI agents.
 
 ### In the editor
@@ -36,6 +45,10 @@ the command line; 3, it couldn't be done).
 - **Before and After**: what differs of a symbol between two builds: its size
   and place, its code by line, a datum's bytes; from a diff's symbols (⇄), its
   tables, and the pages of the symbols opened from them.
+- A page for each section, COFF group, library, and object (▤).
+- Findings and recommendations link to the symbols, classes, and files they
+  name.
+- **Save as Excel…** on every table, and **Copy Link to This Page**.
 - **Function Templates**: what folding each one's identical instances would
   save, and which they are.
 - For a Rust program: **Generic Functions**, **Panics**, and **Futures**, by what
@@ -52,6 +65,8 @@ the command line; 3, it couldn't be done).
 
 ### Fixed
 
+- Zero-filled data (`.bss`) takes no bytes in the file, in ELF, Mach-O, and
+  WebAssembly as in PE.
 - Sizes agree with Bloaty's on the real programs compared, but where the
   README says why not.
 - `hexcavator diff` says which parts it couldn't compare, in place of calling

@@ -139,6 +139,45 @@ pub(super) fn with_catalog<R>(
     f(&debug, &catalog, &Code::new(None, vec![path]))
 }
 
+/// The names of `program`'s types that `name` could be (see
+/// [`turbonop_program_model::lookup`]).
+pub(crate) fn answering(
+    session: &Session,
+    program: &turbonop_program::Program<'_>,
+    name: &str,
+) -> Result<Vec<String>, Error> {
+    let catalog = catalog_of(session, &program.debug, &program.files())?;
+    let mut lookup = turbonop_program_model::lookup::Lookup::new(name);
+    for (i, l) in catalog.iter().enumerate() {
+        for spelled in [Some(l.name.as_str()), l.recorded.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            lookup.offer(i as u64, spelled, || l.name.clone());
+        }
+    }
+    let mut found = lookup.all();
+    found.sort_unstable();
+    found.dedup();
+    Ok(found)
+}
+
+/// The names of `program`'s types that have `text` in them (any case), if
+/// it is long enough to mean anything.
+pub(crate) fn containing(
+    session: &Session,
+    program: &turbonop_program::Program<'_>,
+    text: &str,
+) -> Result<Vec<String>, Error> {
+    if text.len() < 3 {
+        return Ok(Vec::new());
+    }
+    let text = text.to_lowercase();
+    let catalog = catalog_of(session, &program.debug, &program.files())?;
+    let has = |l: &&Layout| l.name.to_lowercase().contains(&text);
+    Ok(catalog.iter().filter(has).map(|l| l.name.clone()).collect())
+}
+
 /// The types of `debug`, read from `files` (the image first, then its debug
 /// files). They are kept (`hexcavator serve` keeps them for the next
 /// question) until the files change.

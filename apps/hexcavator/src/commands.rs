@@ -69,6 +69,16 @@ pub(crate) struct Command {
     run: Run,
 }
 
+/// Who runs a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Caller {
+    /// Whoever typed it.
+    CommandLine,
+    /// A server, which runs no other; and whether its request may write a
+    /// file.
+    Server { writes: bool },
+}
+
 /// What runs a command.
 enum Run {
     /// Given its arguments as its options read them.
@@ -96,10 +106,49 @@ impl Command {
     /// Its own help.
     fn usage(&self) -> String {
         let mut out = format!("{}\n\n{}\n", self.synopsis(), self.about);
-        if !self.options.is_empty() {
-            let _ = write!(out, "\noptions:\n{}", options::describe(self.options));
+        let options = self.options();
+        if !options.is_empty() {
+            let _ = write!(out, "\noptions:\n{}", options::describe(&options));
         }
         out
+    }
+
+    /// Its options: those it lists, and what whatever answers in JSON takes.
+    fn options(&self) -> Vec<OptionSpec> {
+        let mut out = self.options.to_vec();
+        if let Some(i) = out.iter().position(|o| o.names[0] == "json") {
+            out.insert(i + 1, options::XLSX);
+        }
+        out
+    }
+
+    /// Runs it with `args`, by `run`: as a workbook, if one is asked for.
+    fn parsed(
+        &self,
+        run: fn(&Arguments, &Session) -> Outcome,
+        args: Arguments,
+        session: &Session,
+        caller: Caller,
+    ) -> Outcome {
+        let writes = |o: &&OptionSpec| o.writes && args.has(o.names[0]);
+        if caller == (Caller::Server { writes: false })
+            && let Some(o) = self.options().iter().find(writes)
+        {
+            return Err(Failure::Failed(format!(
+                "{} writes a file, which the request doesn't allow (\"writes\": true)",
+                o.typed()
+            )));
+        }
+        let Some(path) = args.path("xlsx") else {
+            return run(&args, session);
+        };
+        let lists = self.options.iter().any(|o| o.names[0] == "limit");
+        let args = match lists && !args.has("limit") {
+            true => args.with("limit", "0"),
+            false => args,
+        };
+        let args = args.with("json", "");
+        crate::export::as_workbook(&path, || run(&args, session))
     }
 
     pub(crate) fn name(&self) -> &'static str {
@@ -109,7 +158,8 @@ impl Command {
     /// Whether it answers questions about files: not a server, nor about
     /// hexcavator itself.
     pub(crate) fn reads_files(&self) -> bool {
-        !matches!(self.group, Group::Serve | Group::Hexcavator)
+        // (Nor is a whole image's contents an answer.)
+        !matches!(self.group, Group::Serve | Group::Hexcavator) && self.name != "export"
     }
 
     /// What it does, for a program that would run it.
@@ -157,11 +207,10 @@ impl Command {
     }
 
     /// Runs it, and says what went wrong, if anything did.
-    fn run(&self, args: &[String], session: &Session) -> ExitCode {
+    fn run(&self, args: &[String], session: &Session, caller: Caller) -> ExitCode {
         let outcome = match self.run {
-            Run::Parsed(run) => {
-                Arguments::parse(args, self.options, self.compares).and_then(|a| run(&a, session))
-            }
+            Run::Parsed(run) => Arguments::parse(args, &self.options(), self.compares)
+                .and_then(|a| self.parsed(run, a, session, caller)),
             Run::Raw(run) => run(args, session),
         };
         let name = self.name;
@@ -389,6 +438,16 @@ static COMMANDS: &[Command] = &[
         run: Run::Parsed(crate::symbols::run),
     },
     Command {
+        name: "export",
+        group: Group::Contents,
+        operands: &[IMAGE],
+        summary: "all of it as tables, for SQLite or Excel",
+        about: crate::export::ABOUT,
+        options: crate::export::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::export::run),
+    },
+    Command {
         name: "about",
         group: Group::Contents,
         operands: &[IMAGE, NAME],
@@ -397,6 +456,19 @@ static COMMANDS: &[Command] = &[
         options: crate::about::OPTIONS,
         compares: true,
         run: Run::Parsed(crate::about::run),
+    },
+    Command {
+        name: "part",
+        group: Group::Contents,
+        operands: &[
+            IMAGE,
+            operand("name", "a library, object, section, or COFF group"),
+        ],
+        summary: "one library, object, or section: its symbols, and its build",
+        about: crate::part::ABOUT,
+        options: crate::part::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::part::run),
     },
     Command {
         name: "at",
@@ -812,17 +884,16 @@ fn asks_for_help(args: &[String]) -> bool {
     })
 }
 
-/// Runs the command `args` names. `serving`: for a server, which doesn't
-/// run another.
-pub(crate) fn run(args: &[String], session: &Session, serving: bool) -> ExitCode {
+/// Runs the command `args` names, for `caller`.
+pub(crate) fn run(args: &[String], session: &Session, caller: Caller) -> ExitCode {
     let Some(name) = args.first() else {
         ereport!("{}", overview().trim_end());
         return ExitCode::from(options::MISUSED);
     };
     match find(args) {
-        Some((c, _)) if serving && c.group == Group::Serve => unknown(name),
+        Some((c, _)) if caller != Caller::CommandLine && c.group == Group::Serve => unknown(name),
         Some((c, rest)) if asks_for_help(rest) => out::print(c.usage().as_bytes()),
-        Some((c, rest)) => c.run(rest, session),
+        Some((c, rest)) => c.run(rest, session, caller),
         None => unknown(name),
     }
 }
@@ -871,7 +942,7 @@ mod tests {
 
     /// What a command prints, and its code.
     fn ran(a: &[&str]) -> (ExitCode, String, String) {
-        let (code, out) = out::capture(|| run(&args(a), &Session::default(), false));
+        let (code, out) = out::capture(|| run(&args(a), &Session::default(), Caller::CommandLine));
         let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
         (code, text(out.stdout), text(out.stderr))
     }
@@ -969,10 +1040,36 @@ mod tests {
         assert!(err.lines().count() <= 8, "{err}");
     }
 
+    /// A name in a file that looks like an option writes nothing.
+    #[test]
+    fn a_server_writes_only_if_asked_to() {
+        for line in [
+            &["about", "nonesuch.exe", "--xlsx=written"][..],
+            &["export", "nonesuch.exe", "-o", "written"],
+            &[
+                "resources",
+                "nonesuch.exe",
+                "-show",
+                "1",
+                "-save",
+                "written",
+            ],
+        ] {
+            let ran = |writes| {
+                let server = Caller::Server { writes };
+                let (_, out) = out::capture(|| run(&args(line), &Session::default(), server));
+                String::from_utf8(out.stderr).unwrap()
+            };
+            assert!(ran(false).contains("doesn't allow"), "{line:?}");
+            assert!(!ran(true).contains("doesn't allow"), "{line:?}");
+        }
+    }
+
     #[test]
     fn a_server_runs_no_server() {
         for name in ["serve", "mcp"] {
-            let (code, _) = out::capture(|| run(&args(&[name]), &Session::default(), true));
+            let server = Caller::Server { writes: true };
+            let (code, _) = out::capture(|| run(&args(&[name]), &Session::default(), server));
             assert_eq!(code, ExitCode::from(2));
             assert!(is_server(&args(&[name])));
         }

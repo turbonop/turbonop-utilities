@@ -36,6 +36,7 @@ interface HTMLTableElement {
 declare const baseName: typeof import("../../media/format.js").baseName;
 declare const csvText: typeof import("../../media/format.js").csvText;
 declare const formatSize: typeof import("../../media/format.js").formatSize;
+declare const exampleLinks: typeof import("../../media/format.js").exampleLinks;
 declare const plural: typeof import("../../media/format.js").plural;
 
 declare const Extent: typeof import("../../media/list.js").Extent;

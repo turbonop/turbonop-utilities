@@ -14,6 +14,7 @@ use std::str::FromStr;
 use serde_json::{Map, Value, json};
 
 /// An option.
+#[derive(Clone, Copy)]
 pub(crate) struct OptionSpec {
     /// Its name, then its other names.
     pub(crate) names: &'static [&'static str],
@@ -190,6 +191,11 @@ pub(crate) const LIMIT: OptionSpec = value(
     "how many to list (default 20; 0: all)",
 );
 pub(crate) const JSON: OptionSpec = flag(&["json"], "as JSON");
+/// What every command that has [`JSON`] takes too.
+pub(crate) const XLSX: OptionSpec = output(
+    &["xlsx"],
+    "write it all to a file as an Excel workbook, a sheet for each list",
+);
 
 /// Why a command didn't do what it was asked.
 #[derive(Debug, PartialEq, Eq)]
@@ -396,6 +402,13 @@ impl Arguments {
     /// The option's value, as text of one's own.
     pub(crate) fn text(&self, name: &str) -> Option<String> {
         self.value(name).map(str::to_string)
+    }
+
+    /// These, with the option `name` (its first name) as if given `value`
+    /// too.
+    pub(crate) fn with(mut self, name: &'static str, value: &str) -> Arguments {
+        self.options.push((name, value.to_string()));
+        self
     }
 
     /// The debug information given ([`DEBUG`]).

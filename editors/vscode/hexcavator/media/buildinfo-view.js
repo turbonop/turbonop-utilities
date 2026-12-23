@@ -160,7 +160,7 @@
     $("header").replaceChildren(
       el("div", { class: "title" }, el("span", { class: "name" }, base(state.file) || "Build Information"), el("span", { class: "path", title: state.file || "" }, state.file || "")),
       el("div", { class: "chips" }, chips),
-      el("div", { class: "actions" }, vscode ? el("button", { class: "icon", title: "Run hexcavator again", onclick: () => post({ command: "refresh" }) }, "⟳") : null)
+      el("div", { class: "actions" }, vscode ? el("button", { class: "icon", title: "Run hexcavator again", "aria-label": "Run hexcavator again", onclick: () => post({ command: "refresh" }) }, "⟳") : null)
     );
   }
 
@@ -645,6 +645,7 @@
       {
         class: "toggle" + (state.regex ? " on" : ""),
         title: "Use a regular expression",
+        "aria-label": "Use a regular expression",
         "aria-pressed": String(state.regex),
         onclick: () => {
           state.regex = !state.regex;

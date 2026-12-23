@@ -878,6 +878,94 @@
         "view": "hexcavator.binaries",
         "contents": "Explore an executable, object, library, or WebAssembly module with its debug information: its headers, symbols, types, sources, data, and disassembly, why each function is there, and where its bytes go.\n[Open Binary…](command:hexcavator.open)\n[Diff Binaries…](command:hexcavator.openDiff)\nOr right-click a binary in the Explorer. Everything here runs [hexcavator](command:workbench.action.openSettings?%5B%22hexcavator.path%22%5D), whose command lines each tool shows."
       }
+    ],
+    "walkthroughs": [
+      {
+        "id": "start",
+        "title": "Get Started with Hexcavator",
+        "description": "See what is in a program, where its bytes go, and why each function is there.",
+        "steps": [
+          {
+            "id": "open",
+            "title": "Open a binary",
+            "description": "An executable, library, object, or WebAssembly module: PE, ELF, or Mach-O, for any machine. Its debug information (a PDB, or DWARF) is found beside it, and says the most.\n[Open Binary…](command:hexcavator.open)\nOr right-click one in the Explorer. It is listed in the Hexcavator view, with all that can be asked of it.",
+            "media": {
+              "image": {
+                "dark": "media/walkthrough/treemap-dark.png",
+                "light": "media/walkthrough/treemap-light.png",
+                "hc": "media/walkthrough/treemap-high-contrast.png",
+                "hcLight": "media/walkthrough/treemap-light.png"
+              },
+              "altText": "A treemap of a program's sections, and in each its symbols, by size"
+            },
+            "completionEvents": [
+              "onCommand:hexcavator.open"
+            ]
+          },
+          {
+            "id": "symbols",
+            "title": "See where the bytes go",
+            "description": "The binary's **Symbols** page draws it as a treemap, a sunburst, or a tree. The chips above group it: by section, library, object, source file, namespace, and more. Click a box to go in, Backspace to come out.",
+            "media": {
+              "image": {
+                "dark": "media/walkthrough/treemap-dark.png",
+                "light": "media/walkthrough/treemap-light.png",
+                "hc": "media/walkthrough/treemap-high-contrast.png",
+                "hcLight": "media/walkthrough/treemap-light.png"
+              },
+              "altText": "A treemap of a program's sections, and in each its symbols, by size"
+            }
+          },
+          {
+            "id": "goto",
+            "title": "Go to a function, a variable, or an address",
+            "description": "Part of a name is enough. A function shows its code, as a listing or a graph, with its source; a variable shows its bytes and what they mean. Names in it are links.\n[Go to Symbol or Address…](command:hexcavator.goTo)\nCtrl+G does the same in any of Hexcavator's pages.",
+            "media": {
+              "image": {
+                "dark": "media/walkthrough/code-dark.png",
+                "light": "media/walkthrough/code-light.png",
+                "hc": "media/walkthrough/code-high-contrast.png",
+                "hcLight": "media/walkthrough/code-light.png"
+              },
+              "altText": "A function's code as a graph of its basic blocks"
+            },
+            "completionEvents": [
+              "onCommand:hexcavator.goTo"
+            ]
+          },
+          {
+            "id": "why",
+            "title": "Ask why something is there",
+            "description": "Right-click a symbol: **Why Is This Here?** follows the references that keep it, from the entry point or an export. **Unreachable Code and Data**, in the binary's list, is what nothing keeps.",
+            "media": {
+              "image": {
+                "dark": "media/walkthrough/unreachable-dark.png",
+                "light": "media/walkthrough/unreachable-light.png",
+                "hc": "media/walkthrough/unreachable-high-contrast.png",
+                "hcLight": "media/walkthrough/unreachable-light.png"
+              },
+              "altText": "A table of the functions and data nothing refers to, with their sizes"
+            }
+          },
+          {
+            "id": "compare",
+            "title": "Compare two builds",
+            "description": "What grew, what shrank, and what was added or removed; then functions, types, and everything else that differs.\n[Diff Binaries…](command:hexcavator.openDiff)",
+            "media": {
+              "image": {
+                "dark": "media/walkthrough/treemap-dark.png",
+                "light": "media/walkthrough/treemap-light.png",
+                "hc": "media/walkthrough/treemap-high-contrast.png",
+                "hcLight": "media/walkthrough/treemap-light.png"
+              },
+              "altText": "A treemap of a program's sections, and in each its symbols, by size"
+            },
+            "completionEvents": [
+              "onCommand:hexcavator.openDiff"
+            ]
+          }
+        ]
+      }
     ]
   }
 }

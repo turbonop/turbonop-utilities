@@ -191,9 +191,9 @@
               " Stripped"
             )
           : null,
-        vscode ? el("button", { class: "icon", title: "Compare with another build…", onclick: () => post({ command: "compare" }) }, "⇄ Compare") : null,
-        vscode ? el("button", { class: "icon", title: "Run hexcavator again", onclick: () => post({ command: "refresh" }) }, "⟳") : null,
-        vscode ? el("button", { class: "icon", title: "Export the report", onclick: () => post({ command: "export" }) }, "⤓") : null
+        vscode ? el("button", { class: "icon", title: "Compare with another build…", "aria-label": "Compare with another build…", onclick: () => post({ command: "compare" }) }, "⇄ Compare") : null,
+        vscode ? el("button", { class: "icon", title: "Run hexcavator again", "aria-label": "Run hexcavator again", onclick: () => post({ command: "refresh" }) }, "⟳") : null,
+        vscode ? el("button", { class: "icon", title: "Export the report", "aria-label": "Export the report", onclick: () => post({ command: "export" }) }, "⤓") : null
       )
     );
   }
@@ -248,6 +248,7 @@
       {
         class: "toggle" + (state.regex ? " on" : ""),
         title: "Use a regular expression",
+        "aria-label": "Use a regular expression",
         "aria-pressed": String(state.regex),
         onclick: () => {
           state.regex = !state.regex;
@@ -1062,7 +1063,7 @@
       el(
         "div",
         { class: "tablebar" },
-        el("span", {}, `${rows.length.toLocaleString()} rows` + (state.filtered ? " match" : "")),
+        el("span", {}, `${rows.length.toLocaleString()} ${rows.length === 1 ? "row" : "rows"}` + (state.filtered ? " match" : "")),
         el("span", { class: "spacer" }),
         vscode
           ? el(

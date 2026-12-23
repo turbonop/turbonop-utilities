@@ -81,7 +81,7 @@ pub struct Settings {
 }
 
 /// A setting as a program shows it, for a report.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Shown {
     /// Its name in a Cargo profile.
     pub setting: &'static str,

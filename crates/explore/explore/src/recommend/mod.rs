@@ -1,0 +1,250 @@
+//! Changes to a build that would make an image smaller, each with the
+//! bytes it would save (see [`turbonop_size::recommend`]).
+
+mod gather;
+mod importers;
+
+use std::path::{Path, PathBuf};
+
+use serde::{Serialize, Serializer};
+use turbonop_image::AnyImage;
+use turbonop_mmap::Mmap;
+use turbonop_size::cargo_profile::{Settings, Shown};
+use turbonop_size::recommend::{Link, Toolchain};
+use turbonop_size::xref::Unknown;
+
+use crate::{Error, Session};
+use gather::Gathered;
+use importers::Files;
+
+/// Which image, and what is known of it.
+#[derive(Clone, Copy, Debug)]
+pub struct Request<'a> {
+    /// The image.
+    pub image: &'a Path,
+    /// Its debug information, if it isn't to be found.
+    pub debug: Option<&'a Path>,
+    /// Executables and libraries that load it, or directories of them
+    /// (searched, with their subdirectories, for those that do): what they
+    /// import of its exports is kept.
+    pub importers: &'a [PathBuf],
+    /// The most examples to give of each recommendation, and functions of
+    /// what exception handling costs.
+    pub limit: usize,
+}
+
+impl<'a> Request<'a> {
+    /// What would make `image` smaller, with every example.
+    pub fn of(image: &'a Path) -> Self {
+        Self {
+            image,
+            debug: None,
+            importers: &[],
+            limit: usize::MAX,
+        }
+    }
+}
+
+/// The recommendations for an image, with what they were judged by.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Response {
+    /// Whose terms they are in.
+    pub toolchain: Toolchain,
+    /// The link's options, if its debug information records them.
+    pub link: Option<Link>,
+    /// What the link did: its options, or else as the image shows it
+    /// ([`Link::evidence`]); `None` without debug information, or when the
+    /// image can't show it (see `unsectioned`).
+    pub judged: Option<Link>,
+    /// Whether every object whose options are recorded was compiled without
+    /// `-ffunction-sections` (on ELF): the link could neither collect nor
+    /// fold functions, whatever its options.
+    pub unsectioned: bool,
+    /// Whether there was debug information (else only what the image's
+    /// structure shows).
+    pub debug: bool,
+    /// A Rust program's Cargo profile, as the image shows it.
+    pub cargo_profile: Option<CargoProfile>,
+    /// How many importers of the image were read, if any were given.
+    pub importers: Option<usize>,
+    /// Whether there were more files to look for importers in than are
+    /// looked at.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub importers_cut: bool,
+    /// What exception handling costs, if there is debug information and it
+    /// costs anything.
+    pub exceptions: Option<Exceptions>,
+    /// What they would save in all.
+    pub saving: u64,
+    /// The recommendations, largest saving first.
+    pub recommendations: Vec<Recommendation>,
+    /// Why what is unreachable can't be known, if it can't: then no saving
+    /// from dropping it is among the recommendations.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "unknown_as_text"
+    )]
+    pub unreachable_unknown: Option<Unknown>,
+}
+
+/// The Cargo profile a Rust program was built with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CargoProfile {
+    /// The settings it shows.
+    pub settings: Vec<Shown>,
+    /// Those it doesn't.
+    pub not_shown: Vec<&'static str>,
+}
+
+/// One recommendation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Recommendation {
+    /// What kind it is (see [`turbonop_size::recommend::Recommendation`]).
+    pub kind: &'static str,
+    /// What to do.
+    pub advice: String,
+    /// The bytes it would save (in memory; at least).
+    pub saving: u64,
+    /// How many examples there are (the request limits those given).
+    pub example_count: usize,
+    /// What it would remove or shrink, largest first.
+    pub examples: Vec<Example>,
+}
+
+/// What a recommendation would remove or shrink.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Example {
+    /// Its name.
+    pub name: String,
+    /// Its size.
+    pub size: u64,
+}
+
+/// What exception handling costs an image.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Exceptions {
+    /// The functions' unwind information, in bytes.
+    pub unwind: u64,
+    /// Their handlers' data.
+    pub handlers: u64,
+    /// How many functions have any (the request limits those given).
+    pub function_count: usize,
+    /// Each, the most costly first.
+    pub functions: Vec<ExceptionCost>,
+}
+
+/// What exception handling costs a function.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ExceptionCost {
+    /// The function.
+    pub name: String,
+    /// Its unwind information, in bytes.
+    pub unwind: u64,
+    /// Its handlers' data.
+    pub handlers: u64,
+    /// Whether it has cleanups that nothing it calls can throw through.
+    pub needless: bool,
+}
+
+#[expect(
+    clippy::ref_option,
+    reason = "serde gives a member's serializer a reference to it"
+)]
+fn unknown_as_text<S: Serializer>(
+    unknown: &Option<Unknown>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match unknown {
+        Some(why) => serializer.collect_str(why),
+        None => serializer.serialize_none(),
+    }
+}
+
+/// Finds what would make `request`'s image smaller: without debug
+/// information (none given, and none found), what its structure shows.
+///
+/// # Errors
+///
+/// An image, its debug information, or an importer that can't be read.
+pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
+    session.check()?;
+    let files = match request.importers {
+        [] => None,
+        paths => Some(Files::at(session, paths)?),
+    };
+    let finish = |mut gathered: Gathered, image: &AnyImage<'_>| -> Result<Response, Error> {
+        session.check()?;
+        importers::with_exports(&mut gathered, image, request.image, files.as_ref());
+        session.check()?;
+        gather::with_libraries(&mut gathered, image, request.image, session.slice());
+        let cut = files.as_ref().is_some_and(|f| f.cut);
+        Ok(response(gathered, cut, request.limit))
+    };
+    let opened = match session.open(request.image, request.debug) {
+        Ok(opened) => opened,
+        Err(Error::Program(turbonop_program::Error::NoDebug { .. })) if request.debug.is_none() => {
+            let path = request.image;
+            let map = Mmap::open(path).map_err(turbonop_program::Error::io(path))?;
+            let image = AnyImage::parse_with(&map, session.slice())
+                .map_err(turbonop_program::Error::format(path))?;
+            return finish(gather::structural_only(&image), &image);
+        }
+        Err(e) => return Err(e),
+    };
+    let program = opened.program()?;
+    let gathered = gather::recommendations(session, &program)?;
+    let found = finish(gathered, &program.image);
+    // (Freeing a big program's analyses takes seconds.)
+    turbonop_program::dispose(program);
+    turbonop_program::dispose(opened);
+    found
+}
+
+/// What was gathered, as it is answered: the largest saving first, with
+/// `limit` examples of each.
+fn response(gathered: Gathered, importers_cut: bool, limit: usize) -> Response {
+    let mut recommendations = gathered.recommendations;
+    recommendations.sort_by_key(|r| std::cmp::Reverse(r.saving));
+    Response {
+        toolchain: gathered.toolchain,
+        link: gathered.link,
+        judged: gathered.judged,
+        unsectioned: gathered.unsectioned,
+        debug: gathered.debug,
+        cargo_profile: gathered.profile.as_ref().map(cargo_profile),
+        importers: gathered.importers,
+        importers_cut,
+        exceptions: gathered.exceptions.map(|mut e| {
+            e.functions.truncate(limit);
+            e
+        }),
+        saving: recommendations.iter().map(|r| r.saving).sum(),
+        recommendations: recommendations
+            .into_iter()
+            .map(|r| Recommendation {
+                kind: r.kind,
+                advice: r.advice,
+                saving: r.saving,
+                example_count: r.examples.len(),
+                examples: r
+                    .examples
+                    .into_iter()
+                    .take(limit)
+                    .map(|(name, size)| Example { name, size })
+                    .collect(),
+            })
+            .collect(),
+        unreachable_unknown: gathered.unknown,
+    }
+}
+
+fn cargo_profile(settings: &Settings) -> CargoProfile {
+    CargoProfile {
+        settings: settings.shown(),
+        not_shown: settings.unsaid(),
+    }
+}

@@ -844,7 +844,7 @@ pub(crate) fn sweep<I: Assignments>(
                 clobber_next = true;
             }
             // (A call just past itself, over a literal: on, after it.)
-            resume = flow.direct_target().filter(|&t| t > pc && t <= pc + 16);
+            resume = flow.direct_target().filter(|&t| t > pc && t - pc <= 16);
         }
     }
     for s in 0..count {

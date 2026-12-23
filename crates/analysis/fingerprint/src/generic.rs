@@ -101,7 +101,7 @@ impl<N: Resolve> Visit for Code<'_, N> {
             absolute,
             resolve,
         } = self;
-        let end = start + code.len() as u64;
+        let end = start.saturating_add(code.len() as u64);
         let mut item = Item::default();
         let mut h = crate::hasher(b'c');
         // What an address the code uses is: a place in the function, or a
@@ -129,7 +129,7 @@ impl<N: Resolve> Visit for Code<'_, N> {
         let (mut r, mut a) = (0, 0);
         let mut at = 0usize;
         while at < code.len() {
-            let pc = start + at as u64;
+            let pc = start.saturating_add(at as u64);
             let Ok(i) = isa.decode(&cx, &code[at..], pc) else {
                 // (What isn't code: a literal pool, as it is.)
                 h.write_u8(0xFF);

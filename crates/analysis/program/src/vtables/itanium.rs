@@ -131,7 +131,9 @@ pub(super) fn tables(
     let mut current: Option<Vtable> = None;
     let mut rtti = None;
     for i in 0..count {
-        let here = t.addr + i * width;
+        let Some(here) = t.addr.checked_add(i * width) else {
+            break;
+        };
         // (A hostile image's symbol can claim any size: the bytes end it.)
         let Some(word) = words.word(here, sections) else {
             break;

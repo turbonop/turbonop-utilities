@@ -1,0 +1,43 @@
+//! Why a question has no answer.
+
+use std::fmt;
+
+/// Why a question has no answer.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {
+    /// The request can't be answered of any program (a query that isn't
+    /// one, say): what is wrong with it.
+    Request(String),
+    /// The program couldn't be read, or lacks what the answer needs.
+    Program(turbonop_program::Error),
+    /// The program has nothing the request asks for: that, as text.
+    NotFound(String),
+    /// The session was cancelled.
+    Cancelled,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Request(why) | Error::NotFound(why) => f.write_str(why),
+            Error::Program(e) => e.fmt(f),
+            Error::Cancelled => f.write_str("cancelled"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Program(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<turbonop_program::Error> for Error {
+    fn from(e: turbonop_program::Error) -> Self {
+        Error::Program(e)
+    }
+}

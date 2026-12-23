@@ -3,13 +3,13 @@
 //! the symbol it points into), and the slots the image's base relocations
 //! say hold addresses.
 
-use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::fmt::Write as _;
-use std::path::PathBuf;
 
-use serde_json::{Value as Json, json};
-use turbonop_debuginfo::value::{self, Value};
-use turbonop_program::data::AddressNames;
+use turbonop_debuginfo::value::ValueKind;
+use turbonop_explore::Session;
+use turbonop_explore::data::{self, Request, Response, Value};
+
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 
 pub(crate) const ABOUT: &str = "\
 A datum of an image (a variable, a string, a table): its bytes, and its
@@ -29,26 +29,10 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::JSON,
 ];
 
-/// How much of a datum to read, at most.
-const DEFAULT_MAX: u64 = 1 << 20;
-
-/// How many elements of an array to show, at most.
-const DEFAULT_ELEMENTS: usize = 256;
-
-struct Options {
-    image: PathBuf,
-    name: String,
-    pdb: Option<PathBuf>,
-    max: u64,
-    /// The most elements of an array: `None` for all.
-    elements: Option<usize>,
-    json: bool,
-}
-
 pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
     let (image, name) = args.image_with("name")?;
     let max = match args.value("max") {
-        None => DEFAULT_MAX,
+        None => data::DEFAULT_MOST_BYTES,
         Some(v) => match turbonop_size::rollup::Threshold::parse(v) {
             Some(turbonop_size::rollup::Threshold::Bytes(b)) if b > 0 => b as u64,
             _ => {
@@ -58,57 +42,27 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
             }
         },
     };
-    let o = Options {
-        image,
-        name: name.to_string(),
-        pdb: args.path("debug"),
-        max,
-        elements: match args.number("limit")? {
-            None => Some(DEFAULT_ELEMENTS),
-            Some(0) => None,
-            some => some,
-        },
-        json: args.has("json"),
+    let elements = match args.number("limit")? {
+        None => Some(data::DEFAULT_ELEMENTS),
+        Some(0) => None,
+        some => some,
     };
-    Ok(crate::out::print(report(&o, slice)?.as_bytes()))
+    let request = Request {
+        image: &image,
+        debug: args.debug(),
+        name,
+        most_bytes: max,
+        elements,
+    };
+    let datum = data::compute(&Session::new(slice), &request)?;
+    crate::out::answer(args, datum, text)
 }
 
-fn report(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
-    let opened = turbonop_program::Opened::open_with(&o.image, o.pdb.as_deref(), slice)?;
-    let program = opened.program()?;
-    let d = program.datum(&o.name, o.max, o.elements)?;
-    let names = program.address_names()?;
-    let read = d.bytes.len() as u64;
-    if o.json {
-        let mut j = json!({
-            "name": d.name,
-            "kind": format!("{:?}", d.kind).to_lowercase(),
-            "rva": format!("{:#x}", d.rva),
-            "address": format!("{:#x}", d.address),
-            "section": d.section,
-            "size": d.size,
-            "fileSize": d.file_size,
-            "read": read,
-            "bytes": d.bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(),
-            "pointers": d.pointers.iter().map(|p| json!({
-                "offset": p.offset,
-                "size": p.size,
-                "target": format!("{:#x}", p.target),
-                "name": p.name,
-            })).collect::<Vec<_>>(),
-            "value": Json::Null,
-        });
-        if let Some(v) = &d.value {
-            j["value"] = value_json(v, &names);
-        }
-        let mut s = serde_json::to_string_pretty(&j).unwrap_or_default();
-        s.push('\n');
-        return Ok(s);
-    }
+fn text(d: &Response) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{}  ({} bytes{} at {:#x}, {})",
+        "{}  ({} bytes{} at {}, {})",
         d.name,
         d.size,
         if d.file_size < d.size {
@@ -122,61 +76,37 @@ fn report(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, Str
     match &d.value {
         Some(v) => {
             out.push('\n');
-            value_text(v, &names, 0, &mut out);
+            value_text(v, 0, &mut out);
         }
         None => out.push_str("(no type: its bytes only)\n"),
     }
     out.push('\n');
-    hex_text(&d.bytes, d.address, &mut out);
+    hex_text(&d.bytes, d.address.0, &mut out);
     if !d.pointers.is_empty() {
         let _ = writeln!(out, "\npointers (base relocations):");
         for p in &d.pointers {
             let _ = writeln!(
                 out,
-                "  +{:<6x} {:#x}  {}",
+                "  +{:<6x} {}  {}",
                 p.offset,
                 p.target,
                 p.name.as_deref().unwrap_or("")
             );
         }
     }
-    if read < d.size {
+    if d.read < d.size {
         let _ = writeln!(
             out,
-            "\n(the first {read} of {} bytes; --max reads more)",
-            d.size
+            "\n(the first {} of {} bytes; --max reads more)",
+            d.read, d.size
         );
     }
-    Ok(out)
+    out
 }
 
-fn value_json(v: &Value, names: &AddressNames) -> Json {
-    let mut j = json!({
-        "name": v.name,
-        "type": v.type_name,
-        "kind": v.kind.label(),
-        "offset": v.offset,
-        "size": v.size,
-        "text": v.text,
-    });
-    if let Some((pos, len)) = v.bits {
-        j["bits"] = json!([pos, len]);
-    }
-    if let Some(p) = v.pointer {
-        j["target"] = Json::from(names.name(p));
-    }
-    if !v.children.is_empty() {
-        j["children"] = Json::Array(v.children.iter().map(|c| value_json(c, names)).collect());
-    }
-    if v.elided > 0 {
-        j["elided"] = Json::from(v.elided);
-    }
-    j
-}
-
-fn value_text(v: &Value, names: &AddressNames, depth: usize, out: &mut String) {
+fn value_text(v: &Value, depth: usize, out: &mut String) {
     let indent = "  ".repeat(depth);
-    let label = if v.kind == value::ValueKind::Padding {
+    let label = if v.kind == ValueKind::Padding {
         "(padding)".to_string()
     } else if v.name.is_empty() {
         v.type_name.clone()
@@ -184,9 +114,7 @@ fn value_text(v: &Value, names: &AddressNames, depth: usize, out: &mut String) {
         v.name.clone()
     };
     let mut text = v.text.clone();
-    if let Some(p) = v.pointer
-        && let Some(n) = names.name(p)
-    {
+    if let Some(n) = &v.target {
         text = format!("{text} {n}");
     }
     let bits = v.bits.map_or(String::new(), |(p, l)| format!(":{l}@{p}"));
@@ -206,7 +134,7 @@ fn value_text(v: &Value, names: &AddressNames, depth: usize, out: &mut String) {
         }
     );
     for c in &v.children {
-        value_text(c, names, depth + 1, out);
+        value_text(c, depth + 1, out);
     }
     if v.elided > 0 {
         let _ = writeln!(

@@ -1180,20 +1180,26 @@ fn names<'data>(
     // Each IAT slot's name.
     let mut slots: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
     // (PE32's entries, x86's, are 4 bytes; PE32+'s 8.)
-    let size = if machine == Machine::I386 { 4 } else { 8 };
+    let size: u32 = if machine == Machine::I386 { 4 } else { 8 };
     for (lookup, iat) in import_tables(file) {
         let mut i = 0u32;
-        while let Ok(b) = file.bytes_at_rva(Rva(lookup + size * i), size) {
+        // (To the top of the address space, at most.)
+        while let Some(offset) = size.checked_mul(i)
+            && let (Some(entry), Some(slot)) = (lookup.checked_add(offset), iat.checked_add(offset))
+            && let Ok(b) = file.bytes_at_rva(Rva(entry), size)
+        {
             let v = b.iter().rev().fold(0u64, |v, &x| v << 8 | u64::from(x));
             if v == 0 || i > 1 << 20 {
                 break;
             }
             if v >> (8 * size - 1) == 0
-                && let Ok(name) = file.bytes_at_rva(Rva(u32::try_from(v).unwrap_or(0) + 2), 1)
+                // (Past the hint.)
+                && let Some(at) = u32::try_from(v).ok().and_then(|v| v.checked_add(2))
+                && let Ok(name) = file.bytes_at_rva(Rva(at), 1)
                 && name.len() == 1
-                && let Some(name) = c_string(file, u32::try_from(v).unwrap_or(0) + 2)
+                && let Some(name) = c_string(file, at)
             {
-                slots.insert(iat + size * i, name);
+                slots.insert(slot, name);
             }
             i += 1;
         }

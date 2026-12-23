@@ -212,9 +212,9 @@ impl Budget {
                     };
                     if r.sum {
                         let add = |m: &BTreeMap<String, (i64, i64)>| {
-                            labels.iter().fold((0, 0), |(f, v), l| {
+                            labels.iter().fold((0i64, 0i64), |(f, v), l| {
                                 let (a, b) = get(m, l);
-                                (f + a, v + b)
+                                (f.saturating_add(a), v.saturating_add(b))
                             })
                         };
                         measured.push((None, add(cur), add(old)));
@@ -229,8 +229,12 @@ impl Budget {
                 for (limit, measure, actual) in [
                     (r.max_file, "file", file),
                     (r.max_vm, "vm", vm),
-                    (r.max_growth_file, "file growth", file - old_file),
-                    (r.max_growth_vm, "vm growth", vm - old_vm),
+                    (
+                        r.max_growth_file,
+                        "file growth",
+                        file.saturating_sub(old_file),
+                    ),
+                    (r.max_growth_vm, "vm growth", vm.saturating_sub(old_vm)),
                 ] {
                     if let Some(Bytes(limit)) = limit
                         && actual > limit

@@ -134,6 +134,7 @@ turbonop-query = { path = "crates/analysis/query" }
 turbonop-flow = { path = "crates/analysis/flow" }
 turbonop-program = { path = "crates/analysis/program" }
 turbonop-dump = { path = "crates/explore/dump" }
+turbonop-explore = { path = "crates/explore/explore" }
 turbonop-raise = { path = "crates/analysis/raise" }
 turbonop-etl = { path = "crates/formats/etl" }
 turbonop-etw = { path = "crates/trace/etw" }

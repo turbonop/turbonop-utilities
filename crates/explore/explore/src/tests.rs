@@ -1,6 +1,10 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use turbonop_program::maps::Files;
+use turbonop_size::rollup::Options;
+use turbonop_size::sources::Source;
+
 use super::*;
 
 fn testdata(name: &str) -> PathBuf {
@@ -40,6 +44,35 @@ fn cancelled() {
     let image = testdata("lines/lines.exe");
     let cancelled = |e: Error| matches!(e, Error::Cancelled);
     assert!(symbols::compute(&session, &symbols::Request::of(&image)).is_err_and(cancelled));
+    let files = Files::of(&image);
+    let images = size::Images {
+        image: files,
+        base: None,
+        more: &[],
+        more_bases: &[],
+        source_maps: &[],
+        stripped: false,
+    };
+    let request = batch::Request {
+        paths: std::slice::from_ref(&image),
+        recurse: false,
+        limit: 1,
+        findings: false,
+    };
+    assert!(batch::compute(&session, &request).is_err_and(cancelled));
+    assert!(size::overview(&session, &files).is_err_and(cancelled));
+    assert!(size::sizebench(&session, &files).is_err_and(cancelled));
+    assert!(size::table(&session, &images, &[]).is_err_and(cancelled));
+    assert!(size::mangled_names(&session, &images).is_err_and(cancelled));
+    let sources = [Source::Sections.into()];
+    assert!(size::maps(&session, &images, &sources).is_err_and(cancelled));
+    let request = size::ReportRequest {
+        images,
+        sources: &sources,
+        filter: None,
+        rows: Options::default(),
+    };
+    assert!(size::report(&session, &request).is_err_and(cancelled));
     let request = vtables::Request {
         image: &image,
         debug: None,
@@ -63,6 +96,32 @@ fn cancelled() {
         text: None,
     };
     assert!(futures::compute(&session, &request).is_err_and(cancelled));
+    let request = about::Request {
+        image: &image,
+        debug: None,
+        name: "main",
+    };
+    assert!(about::compute(&session, &request).is_err_and(cancelled));
+    let request = references::Request {
+        image: &image,
+        debug: None,
+        question: references::Question::Why("main"),
+    };
+    assert!(references::compute(&session, &request).is_err_and(cancelled));
+    let request = disasm::Request {
+        image: &image,
+        debug: None,
+        function: "main",
+        question: disasm::Question::Definition,
+    };
+    assert!(disasm::compute(&session, &request).is_err_and(cancelled));
+    let request = deps::Request::of(&image);
+    assert!(deps::compute(&session, &request).is_err_and(cancelled));
+    let request = linkerlog::Request {
+        log: &image,
+        question: linkerlog::Question::Summary,
+    };
+    assert!(linkerlog::compute(&session, &request).is_err_and(cancelled));
     let request = types::Request {
         image: &image,
         debug: None,
@@ -475,4 +534,58 @@ fn a_root_is_trusted_for_one_answer() {
     };
     let e = signature::compute(&session, &request).unwrap_err();
     assert!(matches!(e, Error::Request(_)), "{e:?}");
+}
+
+/// An overview's parts sum to its sections; a table's rows to its total.
+#[test]
+fn sizes_add_up() {
+    let session = Session::default();
+    let image = testdata("lines/lines.exe");
+    let files = Files::of(&image);
+    let found = size::overview(&session, &files).unwrap().unwrap();
+    assert!(matches!(found.debug, size::DebugSource::Pdb(_)));
+    let sections = found.sections.iter().map(|s| s.size.file).sum::<u64>();
+    assert_eq!(found.total.file, sections);
+    assert!(found.attributed.of_groups && found.attributed.size.file <= found.attributed.of.file);
+    for all in [&found.libraries, &found.compilands] {
+        assert!(!all.is_empty());
+        assert!(all.is_sorted_by(|a, b| a.size.file >= b.size.file));
+    }
+    // An object has none: only its data sources.
+    let object = testdata("bitcode/embed-coff.obj");
+    assert!(
+        size::overview(&session, &Files::of(&object))
+            .unwrap()
+            .is_none()
+    );
+
+    let images = size::Images {
+        image: files,
+        base: Some(files),
+        more: &[],
+        more_bases: &[],
+        source_maps: &[],
+        stripped: false,
+    };
+    // A custom source's labels and name are the table's too.
+    let config = "custom_data_source: { name: \"kind\" base_data_source: \"sections\" \
+                  rewrite: { pattern: \"^\\\\.text\" replacement: \"code\" } }";
+    let mut config = turbonop_size::custom::parse_config(config).unwrap();
+    let custom = config.custom_sources.remove(0);
+    let sources = [size::DataSource {
+        name: custom.name.clone(),
+        source: custom.base,
+        custom: Some(custom),
+    }];
+    let table = size::table(&session, &images, &sources).unwrap().answer;
+    assert_eq!(table.columns, ["kind"]);
+    assert!(table.strings.iter().any(|s| s == "code"));
+    assert!(!table.strings.iter().any(|s| s == ".text"));
+    // Compared with itself, nothing changed, and all of it is listed.
+    assert_eq!((table.total.file, table.total.vm), (0, 0));
+    let len = std::fs::metadata(&image).unwrap().len();
+    assert_eq!(u64::try_from(table.total.old_file), Ok(len));
+    let v = serde_json::to_value(&table).unwrap();
+    assert_eq!(v["old_file"], len);
+    assert_eq!(v["rows"][0].as_array().unwrap().len(), 5);
 }

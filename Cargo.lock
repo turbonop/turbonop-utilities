@@ -358,9 +358,7 @@ dependencies = [
  "serde",
  "serde_json",
  "turbonop-binary-diff",
- "turbonop-coff",
  "turbonop-coff-object",
- "turbonop-core",
  "turbonop-debuginfo",
  "turbonop-demangle",
  "turbonop-deps",
@@ -377,7 +375,6 @@ dependencies = [
  "turbonop-query",
  "turbonop-signature",
  "turbonop-size",
- "turbonop-xref",
 ]
 
 [[package]]
@@ -1236,6 +1233,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
+ "turbonop-coff",
  "turbonop-core",
  "turbonop-debuginfo",
  "turbonop-demangle",

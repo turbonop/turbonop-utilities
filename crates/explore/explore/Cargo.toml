@@ -12,6 +12,7 @@ repository.workspace = true
 regex.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true
+turbonop-coff.workspace = true
 turbonop-core.workspace = true
 turbonop-debuginfo.workspace = true
 turbonop-demangle.workspace = true

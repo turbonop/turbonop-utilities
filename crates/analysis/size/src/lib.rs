@@ -85,7 +85,7 @@ use turbonop_image::Arch;
 pub use range::Range;
 
 /// A size in the file and in memory.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
 pub struct Size {
     /// Bytes in the file.
     pub file: u64,

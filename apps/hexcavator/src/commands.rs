@@ -802,38 +802,6 @@ fn unknown(name: &str) -> ExitCode {
     ExitCode::from(options::MISUSED)
 }
 
-/// The program at `path` with its debug information, or, if none is found
-/// for it, as its image shows it: said on standard error, once.
-pub(crate) fn open_or_infer(
-    path: &std::path::Path,
-    debug: Option<&std::path::Path>,
-    slice: turbonop_macho::SliceChoice,
-) -> Result<turbonop_program::Opened, String> {
-    let opened = turbonop_program::Opened::open_or_infer(path, debug, slice)?;
-    if opened.missing_debug().is_some() {
-        ereport!("hexcavator: {}", turbonop_program::inferred_note(path));
-    }
-    Ok(opened)
-}
-
-/// [`turbonop_program::maps::maps_of`]; for an image without debug
-/// information, whose symbols are inferred, that is said on standard error.
-pub(crate) fn maps_of(
-    files: &turbonop_program::maps::Files<'_>,
-    sources: &[turbonop_size::sources::Source],
-    stripped: bool,
-    slice: turbonop_macho::SliceChoice,
-) -> Result<std::sync::Arc<turbonop_size::sources::Maps>, turbonop_program::Error> {
-    let maps = turbonop_program::maps::maps_of(files, sources, stripped, slice)?;
-    if maps.inferred {
-        ereport!(
-            "hexcavator: {}",
-            turbonop_program::inferred_note(files.image)
-        );
-    }
-    Ok(maps)
-}
-
 /// Whether `args` ask for a command's help.
 fn asks_for_help(args: &[String]) -> bool {
     args.iter().take_while(|a| *a != "--").any(|a| {

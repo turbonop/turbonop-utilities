@@ -635,14 +635,15 @@ def sources_checks(exe, shot):
     assert f">{len(rows):,} rows<" in dom, f"{len(rows)} rows: " + re.search(r'<div class="tablebar"><span>([^<]*)', dom).group(1)
     chips = re.findall(r'class="gchip on"[^>]*data-id="([^"]*)"[^>]*>([^<]*)<', dom)
     assert chips == [("kind", "1 kind"), ("compileunits", "2 Object"), ("symbols", "3 Symbol"), ("sections", "4 Section")], chips
-    # A symbol opens though there are levels in it.
-    assert re.search(r'aria-level="3" aria-expanded="[^>]*>\s*<td class="acts"><button class="act"', dom) or '"symbolKind":"any"' in html.unescape(dom), "symbols open"
     # The treemap, as deep.
     to_map = "document.querySelectorAll('.segmented')[1].firstChild.click(); "
     dom = show(to_map, name="sources-map")
     assert dom.count('class="box') > 20, "boxes"
     # The text filter: of the symbols' names, or another level's, with all that is in a match.
     typed = "var l = document.getElementById('filterlevel'); l.value = %s; l.dispatchEvent(new Event('change')); var s = document.getElementById('search'); s.value = %s; s.dispatchEvent(new Event('input'));"
+    # A symbol opens though there are levels in it.
+    dom = show(typed % ("'symbols'", "'price_table'") + " setTimeout(function () { " + expand + "var b = document.querySelector('.act[aria-label$=\" shop::price_table\"]'); if (b) b.click(); }, 500);")
+    assert posted_by(dom)[-1:] and posted_by(dom)[-1]["command"] == "inspect" and posted_by(dom)[-1]["name"] == "shop::price_table", posted_by(dom)
     dom = show(typed % ("'kind'", "'names (sym)'"))
     symtab = next(c for c in want["children"] if c["name"] == "names (sym)")
     shown = re.search(r"<b>File </b>([^<]*)<", dom).group(1)

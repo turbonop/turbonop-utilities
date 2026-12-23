@@ -43,7 +43,7 @@ pub struct Listed {
 
 /// The sum. (Sizes that a damaged file gives can be past what a number
 /// holds.)
-fn total(sizes: impl Iterator<Item = u64>) -> u64 {
+pub(super) fn total(sizes: impl Iterator<Item = u64>) -> u64 {
     sizes.fold(0, u64::saturating_add)
 }
 

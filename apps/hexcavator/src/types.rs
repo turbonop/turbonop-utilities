@@ -14,6 +14,7 @@ use turbonop_explore::types::{
 use crate::options::{self, Arguments, OptionSpec, Outcome};
 
 mod layout_diff;
+mod templates;
 
 pub(crate) const ABOUT: &str = "\
 The classes, structures, and unions of a program (from its PDB or DWARF),
@@ -22,7 +23,8 @@ vbptr, member (bitfields by bit), and hole; a Rust enum's variants (from
 DWARF), each with the discriminants it is live for and its members. With a
 base: the types whose layout changed, and those added or removed; or, of
 one type's layout, what became of each part: added, removed, moved,
-resized, or of another type.";
+resized, or of another type. Or the function templates, by what folding
+their identical instances would save.";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
@@ -60,14 +62,18 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     ),
     options::flag(
         &["templates"],
-        "with --code: a template's instantiations together",
+        "the function templates (and generic functions) with several instances: their size, how \
+         many have code of their own, how many are distinct, and what folding the identical \
+         ones would save, most first; with --filter, each one's instances, too; with --code: \
+         the types by the code they own, a template's instantiations together",
     ),
     options::LIMIT,
     options::JSON,
     options::value(
         &["filter"],
         "<text>",
-        "with --json: the types whose name or mangled name has it (any case)",
+        "with --json: the types whose name or mangled name has it (any case); with \
+         --templates: the templates whose name does",
     ),
     options::value(
         &["sort"],
@@ -95,7 +101,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
     // (Lists are compact: a large program has hundreds of thousands.)
     let compact = matches!(
         response,
-        Response::List(_) | Response::Page(_) | Response::Code(_)
+        Response::List(_) | Response::Page(_) | Response::Code(_) | Response::Templates(_)
     );
     crate::out::answer_as(args, response, compact, |response| match response {
         Response::List(found) => list(found),
@@ -111,6 +117,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         Response::Definition(d) => format!("{}:{}\n", d.file, d.line),
         Response::References(found) => references(found),
         Response::Code(found) => by_code(found, args.has("templates")),
+        Response::Templates(found) => templates::text(found, args.has("filter")),
         Response::Diff(found) => diff(found),
         Response::LayoutDiff(found) => layout_diff::text(found),
     })
@@ -130,7 +137,16 @@ fn question<'a>(
     let paged = args.has("filter") || args.has("sort") || first > 0;
     Ok(if let Some(image) = base {
         // (What asks one build only.)
-        let alone = ["ty", "definition", "refs", "code", "filter", "sort", "from"];
+        let alone = [
+            "ty",
+            "definition",
+            "refs",
+            "code",
+            "templates",
+            "filter",
+            "sort",
+            "from",
+        ];
         if let Some(option) = alone.into_iter().find(|o| args.has(o)) {
             return Err(options::misused(format!(
                 "--{option} doesn't go with a base image"
@@ -156,6 +172,11 @@ fn question<'a>(
     } else if args.has("code") {
         Question::Code {
             templates: args.has("templates"),
+            limit,
+        }
+    } else if args.has("templates") {
+        Question::Templates {
+            filter: args.value("filter"),
             limit,
         }
     } else if args.has("json") && paged {

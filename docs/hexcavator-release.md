@@ -111,12 +111,11 @@ are.
 
 ## 3. Parity
 
-- **SizeBench**: a type layout's diff, member by member; template
-  foldability (wasted size, unique and total counts); a symbol before and
-  after; findings' and functions' diffs in the UI; "why can't I find this
-  symbol?" by a typed name; one inlinee's call sites; findings that link
-  to what they name; symbols' addresses; a library's and an object's own
-  pages; Excel, SQLite, and links to a page.
+- **SizeBench**: a symbol before and after; findings', functions', and a
+  type layout's diffs in the UI, and templates' foldability; "why can't I
+  find this symbol?" by a typed name; one inlinee's call sites; findings
+  that link to what they name; symbols' addresses; a library's and an
+  object's own pages; Excel, SQLite, and links to a page.
 - **Bloaty**: custom data sources, source filters, and hierarchical
   profiles in the UI; every remaining difference classified; WebAssembly
   at least as fast.

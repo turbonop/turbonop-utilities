@@ -1,7 +1,7 @@
 //! The classes, structures, and unions of a program (from its PDB, or its
 //! DWARF): their layouts and the bytes their padding wastes, where they are
-//! defined, what refers to them, the code and data each owns, and how two
-//! builds' differ.
+//! defined, what refers to them, the code and data each owns, how two
+//! builds' differ, and what function templates' instances take.
 
 mod catalog;
 mod diff;
@@ -11,6 +11,7 @@ mod list;
 mod names;
 mod owned;
 mod references;
+mod templates;
 
 pub use diff::{Changed, Diff, TypeSize};
 pub use layout::{Layout, Part, Variant, VariantPart, When};
@@ -20,12 +21,14 @@ pub use layout_diff::{
 pub use list::{ByCode, List, Listed, Page, PageRequest, Row, Sort, TypeCode};
 pub use owned::{Owned, OwnedSymbol};
 pub use references::{Holder, HolderKind, Named, References};
+pub use templates::{Body, Copy, Template, Templates};
 pub use turbonop_debuginfo::layout::PartKind;
 
 use std::path::Path;
 
 use serde::Serialize;
 use turbonop_debuginfo::{DebugInfo, TypeRef};
+use turbonop_mmap::Mmap;
 
 use crate::{Error, Session};
 use catalog::{Catalog, with_catalog};
@@ -78,6 +81,14 @@ pub enum Question<'a> {
         /// See above.
         limit: usize,
     },
+    /// The function templates, by what folding their identical instances
+    /// would save.
+    Templates {
+        /// Only those whose name has this (any case).
+        filter: Option<&'a str>,
+        /// See above.
+        limit: usize,
+    },
     /// Those whose layout isn't what it was in another build, and those
     /// added and removed.
     Diff {
@@ -126,6 +137,8 @@ pub enum Response {
     References(References),
     /// To [`Question::Code`].
     Code(ByCode),
+    /// To [`Question::Templates`].
+    Templates(Templates),
     /// To [`Question::Diff`].
     Diff(Diff),
 }
@@ -154,6 +167,16 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         debug,
         question,
     } = *request;
+    // (Of the image's functions: no type is read.)
+    if let Question::Templates { filter, limit } = question {
+        let pdb = Mmap::open(image).is_ok_and(|data| turbonop_pdb::check(&data).is_ok());
+        if pdb {
+            return Err(templates::no_code());
+        }
+        let opened = session.open(image, debug)?;
+        let program = opened.program()?;
+        return templates::templates(session, &program, filter, limit).map(Response::Templates);
+    }
     with_catalog(session, image, debug, |debug, all, code| {
         Ok(match question {
             Question::List { limit } => Response::List(list::list(all, limit)),
@@ -184,6 +207,10 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
                 templates,
                 limit,
             )),
+            // (Above.)
+            Question::Templates { .. } => {
+                return Err(Error::NotFound("no templates here".into()));
+            }
             Question::Diff { base, limit } => {
                 with_catalog(session, base.image, base.debug, |old_debug, old, _| {
                     let (old, new) = ((old_debug, old), (debug, all));

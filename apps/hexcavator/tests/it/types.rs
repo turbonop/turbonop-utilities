@@ -929,3 +929,75 @@ fn layout_diff_errors() {
     assert_eq!(code, 3);
     assert!(err.contains("nonesuch.pdb"), "{err}");
 }
+
+/// The generic functions of `testdata/generics`: three of `fill`'s four
+/// instances are identical, and `weigh`'s two differ in a constant.
+#[test]
+fn templates() {
+    let file = |name: &str| {
+        let path = fixture(&format!("../generics/generics-{name}"));
+        path.to_str().unwrap().to_string()
+    };
+    let asked = |name: &str, options: &[&str]| {
+        let file = file(name);
+        let (code, out, err) = hexcavator(&[&["--templates"], options, &[&file]].concat());
+        assert_eq!(code, 0, "{name}: {err}");
+        out
+    };
+    for (name, each) in [
+        ("x86_64-windows.dll", 50),
+        ("x86_64-linux", 50),
+        ("arm64-macos.dylib", 72),
+        ("wasm.wasm", 119),
+    ] {
+        let v: serde_json::Value = serde_json::from_str(&asked(name, &["--json"])).unwrap();
+        assert_eq!(v["schemaVersion"], 1);
+        assert_eq!(
+            (&v["templates"], &v["saving"]),
+            (&2.into(), &(each * 2).into())
+        );
+        let (fill, weigh) = (&v["list"][0], &v["list"][1]);
+        assert_eq!(fill["name"], "generics::fill<>");
+        assert_eq!(weigh["name"], "generics::weigh<>");
+        for (t, of) in [(fill, [4, 4, 2, each * 2]), (weigh, [2, 2, 2, 0])] {
+            let found = ["instances", "copies", "distinct", "saving"].map(|k| t[k].clone());
+            assert_eq!(found, of.map(serde_json::Value::from), "{name}");
+        }
+        let body = &fill["bodies"][0];
+        assert_eq!(body["size"], each);
+        assert_eq!(body["copies"].as_array().unwrap().len(), 3);
+        // (`once` has one instance.)
+        assert!(!asked(name, &[]).contains("once"));
+    }
+    // The linker's folding left two copies; the image's symbol table still
+    // names the four instances (its DWARF doesn't).
+    let out = asked("x86_64-linux-folded", &["--filter", "FILL"]);
+    assert!(
+        out.contains("       0        101         4        2        2     0%  generics::fill<>\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("  generics::fill::<u32>  (folded into it)\n"),
+        "{out}"
+    );
+    assert!(!out.contains("weigh"), "{out}");
+    // No more are listed than asked for, and it is said.
+    let out = asked("x86_64-linux", &["--limit", "1"]);
+    assert!(out.contains("(1 more; --limit 0 lists all)"), "{out}");
+    // Debug information alone has no code to say so much of (all of it was
+    // taken to be identical).
+    for alone in [
+        file("x86_64-windows.pdb"),
+        fixture("../four-formats/shop.macho.dwarf")
+            .to_str()
+            .unwrap()
+            .to_string(),
+    ] {
+        let (code, _, err) = hexcavator(&["--templates", &alone]);
+        assert_eq!(code, 3, "{err}");
+        assert!(err.contains("needs the image"), "{err}");
+    }
+    let dll = file("x86_64-windows.dll");
+    let (code, _, _) = hexcavator(&["--templates", &dll, "--", &dll]);
+    assert_eq!(code, 2);
+}

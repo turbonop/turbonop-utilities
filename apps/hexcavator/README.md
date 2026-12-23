@@ -283,6 +283,7 @@ hexcavator types new.exe -- old.exe              # the types whose layout change
 hexcavator types --layout Widget new.exe -- old.exe  # one type's parts: added, removed, moved, resized, of another type
 hexcavator types --code app.exe                  # types by the code and data they own: member functions, statics, vtables, RTTI
 hexcavator types --code --templates app.exe      # a template's instantiations together
+hexcavator types --templates app.exe             # function templates: size, instances, distinct ones, and what folding the identical would save
 hexcavator types --code --layout Widget app.exe  # one type's functions and data, and what it declares that has no code here
 ```
 

@@ -650,6 +650,70 @@ fn compile_units_have_all_their_strings() {
     }
 }
 
+/// Units read on every core are charged in their order, as on one thread:
+/// a program's units many times over (each has the bytes the ones before
+/// left), some of them damaged.
+#[test]
+fn units_read_at_once_are_charged_in_order() {
+    use crate::dwarf_units::{DwarfInput, compile_units, inlines, source_files};
+    for name in ["dwarf4-x86_64-linux-gnu", "dwarf5-x86_64-linux-gnu"] {
+        let data = fixture(name);
+        let elf = Elf::parse(&data).unwrap();
+        let mut sections = crate::decompress::elf_dwarf_sections(&elf, Some(0));
+        let mut len = 0;
+        for (section, contents, at) in &mut sections {
+            if *section == b"info" {
+                let one = contents.to_vec();
+                let mut info = one.repeat(300);
+                for copy in (1..300).step_by(3) {
+                    let i = 4 + copy * 7919 % (one.len() - 4);
+                    info[copy * one.len() + i] ^= 1 << (copy % 8);
+                }
+                *contents = info.into();
+            }
+            *at = Some(len);
+            len += contents.len() as u64;
+        }
+        let input = DwarfInput {
+            endian: elf.endian(),
+            sections,
+            code_at: None,
+            data_at: Vec::new(),
+        };
+        let read = |limit| {
+            turbonop_par::set_limit(limit);
+            let mut out = Vec::new();
+            for source in 0..3 {
+                let mut labels = crate::rangemap::Labels::default();
+                let (mut map, mut base) = (DualMap::default(), DualMap::default());
+                let whole = labels.intern("file");
+                base.file.add(0, len, whole);
+                base.vm.add(0, 1 << 32, whole);
+                let sizes = HashMap::default();
+                match source {
+                    0 => compile_units(&input, &sizes, len, &mut labels, &mut map, &base),
+                    1 => inlines(&input, &mut labels, &mut map, &base),
+                    _ => source_files(&input, &mut labels, &mut map, &base),
+                }
+                for m in [&map.file, &map.vm] {
+                    // (The labels by number too: interned in one order.)
+                    out.extend(
+                        m.iter()
+                            .map(|e| (e.start, e.end, e.label, labels.name(e.label).to_string())),
+                    );
+                }
+            }
+            turbonop_par::set_limit(0);
+            out
+        };
+        let alone = read(1);
+        assert!(alone.len() > 20, "{}", alone.len());
+        for _ in 0..3 {
+            assert_eq!(read(0), alone);
+        }
+    }
+}
+
 /// Split DWARF: a skeleton unit has no name of its own, and goes by its
 /// `.dwo` file's.
 #[test]

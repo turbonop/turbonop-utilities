@@ -96,7 +96,10 @@ several are open.
 A diff has its **Symbols** page (the change: below), **Sections
 Compared**, **Functions Compared** (changed, renamed, added, and removed),
 **Findings Compared** (what each build's gained and lost), its **Types**
-(the types whose layout changed, and those added or removed), and
+(the types whose layout changed, and those added or removed; select one for
+its **Layout Before and After**: each base, member, and hole, by whether it
+was added, removed, moved, resized, or given another type, with the types
+whose own layout changed a link to theirs), and
 **Everything Compared** (what differs, part by part: bytes, headers,
 sections, imports, exports, resources, and functions).
 

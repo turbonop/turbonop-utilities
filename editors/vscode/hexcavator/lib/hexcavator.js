@@ -399,6 +399,20 @@ function jsonArgs(args) {
   return args.includes("-json") ? args.slice() : [...args.slice(0, name), "-json", ...args.slice(name)];
 }
 
+/**
+ * How the table page shows the answer of a command (its `args`): one of
+ * media/shapes.js's, or undefined for a plain table of its JSON.
+ */
+function shapeOf(args) {
+  const compared = args.lastIndexOf("--") === args.length - 2;
+  switch (args[0]) {
+    case "types":
+      return compared ? (args.includes("-layout") ? "layoutDiff" : "typesDiff") : undefined;
+    default:
+      return undefined;
+  }
+}
+
 /** The arguments of a tool that asks for something, once it is given. */
 function argsWith(tool, entry, answer) {
   switch (tool.id) {
@@ -765,6 +779,7 @@ module.exports = {
   samePath,
   isTable,
   jsonArgs,
+  shapeOf,
   functionsByLine,
   formatSize,
   formatBytes,

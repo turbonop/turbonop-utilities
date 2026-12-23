@@ -54,7 +54,53 @@
   /** Whether a comparison's row, or a name in it (its old one), is the base build's. */
   const isBase = (table, key) => !!state.message.base && (table.title === "Removed" || key === "old");
 
+  /** What a cell says, whole: to filter by, find, and copy. */
+  const textOf = (row, col) => (col.text ? col.text(row) : cellText(row[col.key]));
+
+  /** Shows the rows with `text` only (a link's: a function's copies, say). */
+  function filterBy(text) {
+    const box = /** @type {HTMLInputElement} */ ($("filter"));
+    box.value = state.filter = text;
+    filters.forEach((f) => f());
+    box.focus();
+  }
+
+  /**
+   * What a link of shapes.js's says it does, and does.
+   * @returns {[string, () => void]}
+   */
+  function follow(link, table) {
+    const base = !!state.message.base && (link.base || !!table.base);
+    if (link.name !== undefined) {
+      return [`Open ${link.name} (code or data)${base ? " in the base build" : ""}; right-click for more`, () => post({ command: "inspect", name: link.name, base: base || undefined })];
+    }
+    if (link.type !== undefined) {
+      return [state.message.base ? `The layout of ${link.type}, before and after` : `The layout of ${link.type}`, () => post({ command: "layout", name: link.type })];
+    }
+    if (link.filter !== undefined) {
+      return [`Show only the rows with ${link.filter}`, () => filterBy(link.filter)];
+    }
+    return [`Open ${link.file}:${link.line}`, () => post({ command: "openSource", file: link.file, line: link.line })];
+  }
+
+  /** A cell of a table that says what its columns are (shapes.js). */
+  function shapedCell(row, col, table) {
+    const v = row[col.key];
+    const bytes = col.size && typeof v === "number";
+    const text = bytes ? (col.signed && v > 0 ? "+" : "") + formatSize(v) : typeof v === "number" && !col.text ? v.toLocaleString() : textOf(row, col);
+    const link = text && vscode && col.link && col.link(row);
+    let node;
+    if (link && (link.name === undefined || state.message.debug)) {
+      const [title, go] = follow(link, table);
+      node = el("a", { href: "#", class: link.name !== undefined || link.type !== undefined ? "sym" : null, title, onclick: (e) => { e.preventDefault(); go(); } }, text);
+    }
+    return { text, node, sort: v, title: bytes ? `${v.toLocaleString()} bytes` : undefined, cls: col.mono ? "mono" : undefined };
+  }
+
   function cell(row, col, table) {
+    if (table.shaped) {
+      return shapedCell(row, col, table);
+    }
     const v = row[col.key];
     const m = state.message;
     if (col.size && typeof v === "number") {
@@ -109,13 +155,18 @@
   /** What VS Code's context menu needs for a row: its symbol, if any. */
   function rowContext(row, table) {
     const m = state.message;
-    const name = NAME_KEYS.map((k) => row[k]).find((v) => typeof v === "string" && v);
+    const type = table.type && table.type(row);
+    if (type) {
+      return JSON.stringify({ webviewSection: "type", file: table.base ? m.base : m.file, name: type, canCompare: !!m.base, newFile: m.file, base: m.base, preventDefaultContextMenuItems: true });
+    }
+    const links = table.shaped ? table.columns.map((c) => c.link && c.link(row)).filter((l) => l && l.name !== undefined) : [];
+    const name = table.shaped ? links.map((l) => l.name)[0] : NAME_KEYS.map((k) => row[k]).find((v) => typeof v === "string" && v);
     return JSON.stringify({
       webviewSection: m.debug && name ? "symbol" : "row",
       symbolKind: "any",
       canQuery: !!m.debug,
       canData: !!m.debug,
-      file: isBase(table) ? m.base : m.file,
+      file: isBase(table) || (links.length && links[0].base && m.base) ? m.base : m.file,
       name: name || "",
       preventDefaultContextMenuItems: true,
     });
@@ -143,7 +194,7 @@
     return (row) => {
       let text = table.texts.get(row);
       if (text === undefined) {
-        text = table.columns.map((c) => cellText(row[c.key])).join("\n").toLowerCase();
+        text = table.columns.map((c) => textOf(row, c)).join("\n").toLowerCase();
         table.texts.set(row, text);
       }
       return text.includes(f);
@@ -154,7 +205,7 @@
     const q = (s) => (/[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s);
     const lines = [columns.map((c) => q(c.label)).join(",")];
     for (const r of rows) {
-      lines.push(columns.map((c) => q(cellText(r[c.key]))).join(","));
+      lines.push(columns.map((c) => q(textOf(r, c))).join(","));
     }
     return lines.join("\n") + "\n";
   }
@@ -165,7 +216,7 @@
       return;
     }
     $("header").replaceChildren(
-      el("div", { class: "title" }, el("span", { class: "name" }, m.title), el("span", { class: "path", title: m.file }, String(m.file || "").replace(/^.*[\\/]/, ""))),
+      el("div", { class: "title" }, el("span", { class: "name" }, m.title), el("span", { class: "path", title: m.base ? `${m.file}\nvs ${m.base}` : m.file }, String(m.file || "").replace(/^.*[\\/]/, "") + (m.base ? ` vs ${m.base.replace(/^.*[\\/]/, "")}` : ""))),
       el(
         "div",
         { class: "actions" },
@@ -227,7 +278,9 @@
       body.append(el("pre", { class: "note error" }, m.error));
       return;
     }
-    const { summary, tables } = tablesOf(m.json);
+    const shape = m.shape && SHAPES[m.shape];
+    const { summary, tables, notes } = shape ? shape(m.json) : { ...tablesOf(m.json), notes: [] };
+    tables.forEach((t) => (t.shaped = !!shape));
     if (summary.length) {
       body.append(
         el(
@@ -239,10 +292,13 @@
         )
       );
     }
+    for (const n of notes) {
+      body.append(el("p", { class: "about" }, n));
+    }
     for (const t of tables) {
       const total = t.rows.length.toLocaleString();
       const count = el("span", { class: "muted", role: "status" });
-      const none = el("p", { class: "note" }, t.rows.length ? "No rows match the filter." : "None.");
+      const none = el("p", { class: "note" }, t.rows.length ? "No rows match the filter." : t.empty || "None.");
       const changed = (n) => {
         count.textContent = (n === null ? "… of " : n === t.rows.length ? "" : `${n.toLocaleString()} of `) + `${total} ${t.rows.length === 1 ? "row" : "rows"}`;
         none.hidden = n !== 0;
@@ -251,16 +307,24 @@
       let table = null;
       if (t.rows.length) {
         table = sortableTable(
-          t.columns.map((c) => ({ label: c.label, numeric: c.numeric })),
+          t.columns.map((c) => ({ label: c.label, numeric: c.numeric, title: c.title })),
           t.rows,
           {
             cell: (r, c) => cell(r, t.columns[c], t),
             key: (r, c) => sortOf(r[t.columns[c].key]),
-            text: (r, c) => cellText(r[t.columns[c].key]),
-            sort: first >= 0 ? { col: first, desc: true } : undefined,
+            text: (r, c) => textOf(r, t.columns[c]),
+            sort: first >= 0 && !t.unsorted ? { col: first, desc: true } : undefined,
             filter: matcher(t, state.filter),
             changed,
-            onrow: (tr, row) => tr.setAttribute("data-vscode-context", rowContext(row, t)),
+            onrow: (tr, row) => {
+              tr.setAttribute("data-vscode-context", rowContext(row, t));
+              const mark = t.mark && t.mark(row);
+              if (mark) {
+                tr.classList.add(mark);
+                tr.cells[0].title = mark;
+                tr.cells[0].setAttribute("aria-label", mark);
+              }
+            },
           }
         );
         filters.push(() => table.filter(matcher(t, state.filter)));
@@ -284,7 +348,7 @@
         )
       );
     }
-    if (!tables.length && !summary.length) {
+    if (!tables.length && !summary.length && !notes.length) {
       body.append(el("pre", { class: "code text" }, JSON.stringify(m.json, null, 2)));
     }
   }

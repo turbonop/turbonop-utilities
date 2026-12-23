@@ -28,6 +28,8 @@ the command line; 3, it couldn't be done).
   whole (Ctrl+F).
 - **Everything Compared** for two builds, beside the size, function, finding,
   and type comparisons there were.
+- **Layout Before and After**: select a type of two builds' types compared, and
+  see what became of each of its members and holes.
 - Light and high-contrast themes: code and values legible in each.
 
 ### What it reads

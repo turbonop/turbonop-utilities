@@ -53,7 +53,7 @@ const KINDS = {
     open: reportPage,
   }),
   findings: mapped("hexcFindings", { title: ({ file }) => `Size Reduction: ${path.basename(file)}`, open: findingsPage }),
-  table: symbolic("hexcTable", ["table-view.css"], ["list.js", "table.js", "table-view.js"], { title: ({ title }) => title, open: tablePage }),
+  table: symbolic("hexcTable", ["table-view.css"], ["list.js", "table.js", "shapes.js", "table-view.js"], { title: ({ title }) => title, open: tablePage }),
   code: symbolic("hexcSymbol", [], ["graph.js", "disasm.js", "list.js", "disasm-view.js"], { title: ({ name }) => `⟨/⟩ ${shortened(name)}`, open: codePage }),
   data: symbolic("hexcSymbol", ["data-view.css"], ["list.js", "data-view.js"], { title: ({ name }) => `▦ ${shortened(name)}`, open: dataPage }),
   types: plain("hexcTypes", ["list.js", "types-view.js"], { title: ({ file }) => `Types: ${path.basename(file)}`, open: typesPage }),
@@ -354,6 +354,12 @@ class Visit {
           await follow(this.page, m.command === "inspect" ? await symbolKind(file, m.name, m.hint) : "code", { file, name: m.name }, m.aside);
         }
         break;
+      case "layout":
+        // (A type's: in both builds, or in the one that has the page's.)
+        if (isName(m.name) && this.what.file) {
+          await (this.what.base ? openLayoutDiff(this.what.file, this.what.base, m.name, this.page, m.aside) : openLayout(this.what.file, m.name));
+        }
+        break;
       case "openSource":
         if (isName(m.file)) {
           await openSource(m.file, m.line, this.what.file);
@@ -648,13 +654,32 @@ function openTable(title, args, options) {
   return openPage("table", { title, args, file: file || "", ...(base ? { base } : {}), ...(query === undefined ? {} : { query }) });
 }
 
+/**
+ * Opens a table a link of `page` leads to: in place, if that shows the same
+ * of something else (a type's layout, from another's), unless `aside`;
+ * beside what lists it, or, of a symbol's page, among its tabs.
+ */
+async function followTable(page, what, aside) {
+  const now = page && page.now;
+  if (now && now.kind === "table" && lib.shapeOf(now.what.args) === lib.shapeOf(what.args) && !aside) {
+    await page.go("table", what);
+    return;
+  }
+  const beside = page && !(now && (now.kind === "table" ? lib.shapeOf(now.what.args) === lib.shapeOf(what.args) : KINDS[now.kind].type === KINDS.code.type));
+  await openPage("table", what, { column: beside ? vscode.ViewColumn.Beside : page && page.panel.viewColumn });
+}
+
+/** A type's layout in `base` and in `file`, member by member (from a link of `page`, if given). */
+const openLayoutDiff = (file, base, name, page, aside) =>
+  followTable(page, { title: `Layout Before and After: ${name}`, args: ["types", "-layout", name, file, "--", base], file, base }, aside);
+
 function tablePage(visit) {
   const load = async () => {
     const { title, args, file, base, query } = visit.what;
     // (`debug`: the rows' symbols open in the views that need debug
     // information.)
     const debug = lib.can(await sidebarModule.capsOf(file, deps.runHexc), "why");
-    const message = { kind: "table", title, file, base, debug, query, command: sidebarModule.commandLine(args) };
+    const message = { kind: "table", title, file, base, debug, query, shape: lib.shapeOf(args), command: sidebarModule.commandLine(args) };
     await visit.show(
       async () => ({ ...message, json: await visit.run(`Running ${lib.commandLine("hexcavator", args)}…`, lib.jsonArgs(args)) }),
       (error) => ({ ...message, json: null, error })
@@ -1030,4 +1055,4 @@ function register(extension, given) {
   );
 }
 
-module.exports = { register, openPage, openReport, openTable, openLayout, openDisassembly, openData, inspectSymbol, sizeArgs, KINDS };
+module.exports = { register, openPage, openReport, openTable, openLayout, openLayoutDiff, openDisassembly, openData, inspectSymbol, sizeArgs, KINDS };

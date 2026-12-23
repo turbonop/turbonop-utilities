@@ -436,6 +436,8 @@ function activate(context) {
     vscode.commands.registerCommand("hexcavator.row.about", row((ctx) => pages.openTable(`About ${ctx.name}`, ["about", ctx.file, ctx.name], { file: ctx.file }))),
     vscode.commands.registerCommand("hexcavator.row.refs", row((ctx) => pages.openTable(`References: ${ctx.name}`, ["refs", ctx.file, ctx.name], { file: ctx.file }))),
     vscode.commands.registerCommand("hexcavator.type.layout", row((ctx) => pages.openLayout(ctx.file, ctx.name))),
+    // (In both builds of a comparison; `file` is the one that has the row's.)
+    vscode.commands.registerCommand("hexcavator.type.layoutDiff", row((ctx) => typeof ctx.base === "string" && pages.openLayoutDiff(ctx.newFile || ctx.file, ctx.base, ctx.name))),
     vscode.commands.registerCommand("hexcavator.type.refs", row((ctx) => typeReferences(ctx.file, ctx.name))),
     vscode.commands.registerCommand("hexcavator.type.definition", row((ctx) => typeDefinition(ctx.file, ctx.name))),
     vscode.commands.registerCommand("hexcavator.row.goToSource", row((ctx) => vscode.commands.executeCommand("hexcavator.symbol.goToSource", symbolNode(ctx)))),

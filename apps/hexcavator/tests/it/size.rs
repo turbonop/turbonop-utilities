@@ -40,6 +40,31 @@ fn sizebench_mode_matches_the_oracle() {
     assert_eq!(actual, expected);
 }
 
+/// Without --by, what isn't text is by sections (it was the overview's
+/// text), and so is what a filter leaves.
+#[test]
+fn structured_without_sources() {
+    let image = bin("PEParser.Tests.Dllx64.dll");
+    let run = |options: &[&str]| {
+        let mut args = vec!["size".as_ref(), image.as_os_str()];
+        args.extend(options.iter().map(std::ffi::OsStr::new));
+        let (ok, stdout, stderr) = hexcavator(&args);
+        assert!(ok, "{stderr}");
+        stdout
+    };
+    let json: serde_json::Value = serde_json::from_str(&run(&["--json"])).unwrap();
+    assert_eq!(json["sources"], serde_json::json!(["sections"]));
+    for options in [
+        &["--json"][..],
+        &["--csv"],
+        &["--tsv"],
+        &["--source-filter", "text"],
+    ] {
+        let by = [options, &["--by", "sections"]].concat();
+        assert_eq!(run(options), run(&by), "{options:?}");
+    }
+}
+
 #[test]
 fn table_mode() {
     let image = bin("PEParser.Tests.Dllx64.dll");

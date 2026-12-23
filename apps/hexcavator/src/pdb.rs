@@ -36,18 +36,21 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         &["find"],
         "<name>",
         "look up a global, public, and type by name",
-    ),
+    )
+    .repeated(),
     options::value(
         &["addr"],
         "<sec:off>",
         "the public symbol and source line at an address",
-    ),
+    )
+    .repeated(),
     options::value(
         &["lookup"],
         "<address>",
         "the same, at an address relative to the image (an RVA, hexadecimal), as \
          `hexcavator dump dwarf --lookup` takes one",
-    ),
+    )
+    .repeated(),
     options::flag(
         &["all"],
         "everything above except --find, --addr, and --lookup",

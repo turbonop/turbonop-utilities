@@ -15,9 +15,9 @@ leave this list when they ship.
     between, is taken to be the other's end; so is any that nothing refers
     to where code isn't padded with what tells it apart (all but x86, if
     no unwind data covers it).
-  - x64 Windows' termination handlers with no unwind data (`f$dtor$0`) are
-    found only through their function's exception data, which isn't read
-    for them.
+  - x64 Windows' termination handlers with no unwind data (`f$dtor$0`)
+    aren't found: only their function's exception data names them (it is
+    read, but not to find functions).
   - Virtual function tables without type information (`-fno-rtti`, `/GR-`)
     aren't told from other pointers.
   - 32-bit ARM code is read as the entry point's instruction set: a

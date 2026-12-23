@@ -6,8 +6,10 @@ use std::process::ExitCode;
 use turbonop_size::rollup::Rollup;
 use turbonop_size::sources::Source;
 
+use crate::commands::maps_of;
 use crate::options::{self, Arguments, OptionSpec, Outcome};
-use crate::size::{Options, asked, maps_of, source_map_option};
+use crate::size::{Options, asked};
+use turbonop_program::maps::{Files, source_map_for};
 
 pub(crate) const ABOUT: &str = "\
 Holds an image to a size budget: a file of JSON rules, limits on sizes (of
@@ -100,7 +102,17 @@ fn check(
         } else {
             list.clone()
         };
-        let maps = maps_of(image, pdb, map, debug, &sources, options.stripped, slice)?;
+        let maps = maps_of(
+            &Files {
+                image,
+                debug: pdb,
+                map,
+                debug_file: debug,
+            },
+            &sources,
+            options.stripped,
+            slice,
+        )?;
         let whole = Rollup::of_sources(&maps, &[0]);
         let mut t = Totals {
             file: whole.file,
@@ -125,7 +137,7 @@ fn check(
         options
             .debug_file
             .clone()
-            .or_else(|| source_map_option(&options.image, &options.source_maps))
+            .or_else(|| source_map_for(&options.image, &options.source_maps))
             .as_deref(),
     )?;
     let base = match &options.base {
@@ -136,7 +148,7 @@ fn check(
             options
                 .base_debug_file
                 .clone()
-                .or_else(|| source_map_option(b, &options.source_maps))
+                .or_else(|| source_map_for(b, &options.source_maps))
                 .as_deref(),
         )?),
         None => None,

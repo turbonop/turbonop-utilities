@@ -29,8 +29,7 @@ fn tables(image: &str, filter: &str) -> Vec<Value> {
     let exe = fixture(image);
     let (code, out, err) = hexcavator(&["-json", exe.to_str().unwrap(), filter]);
     assert_eq!(code, 0, "{err}");
-    serde_json::from_str::<Value>(&out)
-        .unwrap()
+    serde_json::from_str::<Value>(&out).unwrap()["tables"]
         .as_array()
         .unwrap()
         .clone()
@@ -131,8 +130,7 @@ fn vtables_program(arch: &str, stripped: bool) -> Vec<Value> {
         exe.to_str().unwrap(),
     ]);
     assert_eq!(code, 0, "{err}");
-    serde_json::from_str::<Value>(&out)
-        .unwrap()
+    serde_json::from_str::<Value>(&out).unwrap()["tables"]
         .as_array()
         .unwrap()
         .clone()
@@ -158,14 +156,14 @@ fn tables_found_and_bounded_by_their_rtti() {
                 .collect()
         };
         assert_eq!(at(&full), at(&stripped), "{arch}");
-        assert!(full.iter().all(|t| t["by_rtti"] == false), "{arch}");
+        assert!(full.iter().all(|t| t["byRtti"] == false), "{arch}");
         let lambdas: Vec<&Value> = stripped
             .iter()
             .filter(|t| t["name"].as_str().unwrap().contains("<lambda_"))
             .collect();
         assert_eq!(lambdas.len(), 3, "{arch}");
         for t in &lambdas {
-            assert_eq!(t["by_rtti"], true, "{arch}");
+            assert_eq!(t["byRtti"], true, "{arch}");
             assert_eq!(t["sized"], false, "{arch}");
             assert!(
                 t["class"]

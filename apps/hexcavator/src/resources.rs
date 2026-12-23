@@ -36,9 +36,8 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         "one of them, decoded in full (its id, as listed: VERSION/#1/1033, Info.plist, ...)",
     ),
     options::flag(&["all"], "all of them, decoded in full"),
-    options::value(
+    options::output(
         &["save"],
-        "<file>",
         "with --show: write it to the file instead: an icon or cursor group as an .ico or .cur file, a bitmap as a .bmp file, the rest as stored",
     ),
     options::value(

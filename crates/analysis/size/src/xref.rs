@@ -426,6 +426,39 @@ pub fn pe(
     }
     word_edges(&mut b, &infos, &words);
 
+    // Without debug information: what a function runs on into, and what
+    // data no name tells the use of (a throw's copy constructors) holds by
+    // image-relative address.
+    let mut held: Vec<u32> = Vec::new();
+    if debug.is_none() {
+        if arch == Arch::Arm64 {
+            runs_on(&mut b, &bytes);
+        }
+        if pointer_size == 8 {
+            let pdata = file
+                .and_then(|f| f.data_directory(directory::EXCEPTION))
+                .map_or(0..0, |d| {
+                    let start = u64::from(d.virtual_address.get());
+                    start..start + u64::from(d.size.get())
+                });
+            for (slot, to) in data_words(image, &model.sections, 4, Some) {
+                let known = pdata.contains(&slot)
+                    || b.node_at(slot).is_some_and(|n| {
+                        let info = &infos[n as usize];
+                        info.kind.is_some_and(|k| is_rva_table(k, &info.name))
+                    });
+                if !known
+                    && let Some(n) = b.node_starting_at(to)
+                    && b.nodes()[n as usize].code
+                {
+                    held.push(n);
+                }
+            }
+            held.sort_unstable();
+            held.dedup();
+        }
+    }
+
     // Exception data: functions own their .pdata entries, which own their
     // unwind data.
     for e in file.into_iter().flat_map(ImageFile::runtime_functions) {
@@ -573,6 +606,10 @@ pub fn pe(
             }
         }
     }
+    roots.extend(held.into_iter().map(|n| {
+        let why = "data with no name to tell its use holds its address";
+        (n, Root::Kept(why.to_string()))
+    }));
     roots.extend(
         delay_data
             .into_iter()
@@ -610,6 +647,35 @@ pub fn pe(
         compiled.data_sections(c) != Some(false)
     });
     Ok(x)
+}
+
+/// ARM64 code that runs on into the code right after it: a function whose
+/// unwind data is in pieces, each found as a function where none is named.
+/// (Code that ends in a call which doesn't return reads as this too: what
+/// follows it isn't called unreachable for it.)
+fn runs_on<'d>(b: &mut Builder, bytes: &dyn Fn(u64, u64) -> &'d [u8]) {
+    let mut on: Vec<(u64, u64)> = Vec::new();
+    for pair in b.nodes().windows(2) {
+        let (from, to) = (pair[0], pair[1]);
+        if !from.code || !to.code || from.end != to.start || from.end - from.start < 4 {
+            continue;
+        }
+        let Ok(last) = <[u8; 4]>::try_from(bytes(from.end - 4, from.end)) else {
+            continue;
+        };
+        let last = u32::from_le_bytes(last);
+        let ends = last >> 26 == 0b00_0101 // b
+            || last >> 25 == 0b110_1011 && last >> 21 & 0b11 != 1 // br, ret (not blr)
+            || last >> 21 == 0b110_1010_0001 // brk
+            || last == 0xD503_201F // nop: padding
+            || last >> 16 == 0; // udf, zeros: padding
+        if !ends {
+            on.push((from.end - 4, to.start));
+        }
+    }
+    for (at, to) in on {
+        b.edge_at(at, to, Edge::Jump);
+    }
 }
 
 /// What the graph says of each node, while it is built.

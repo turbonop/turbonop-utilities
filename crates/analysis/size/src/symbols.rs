@@ -328,6 +328,13 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Resu
     let image_pe = image
         .pe()
         .filter(|_| image.kind() != turbonop_image::FileType::Object);
+    if let Some(pe) = image_pe
+        && debug.is_none()
+    {
+        for (addr, h) in crate::eh::handlers_by_data(pe) {
+            handlers.entry(addr).or_insert(h);
+        }
+    }
     let scan = || {
         image_pe.map(|pe| {
             crate::eh::scan(pe, &|addr| {
@@ -437,6 +444,13 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Resu
         symbols: &canonical,
         handlers,
     };
+    // (Of an image with no debug information: the functions they are of are
+    // found last, and name them then.)
+    let described: HashMap<u64, u64> = scanned
+        .as_ref()
+        .filter(|_| debug.is_none())
+        .map(|s| s.targets().collect())
+        .unwrap_or_default();
     let eh_symbols = scanned.map(|s| s.named(&context)).unwrap_or_default();
     let pe_symbols = crate::pe_symbols::symbols(pe);
     let rsrc_symbols = crate::rsrc::symbols(pe);
@@ -468,6 +482,7 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Resu
     // name what the DWARF doesn't, as a PDB's publics would.)
     if debug.is_none() {
         out = undescribed(image, model, out);
+        name_exception_data(&mut out, &described);
     } else if debug.pdb().is_none() {
         out = with_image_symbols(image, model, out, Sizes::Measured);
     }
@@ -711,6 +726,27 @@ fn size_vtables(image: &AnyImage<'_>, symbols: &mut [DebugSymbol]) {
             }
         }
         s.size = (words > 2).then_some(words * width);
+    }
+}
+
+/// Names the exception data among `symbols` for the functions now found that
+/// it describes: `described` has each one's, by its address.
+fn name_exception_data(symbols: &mut [Symbol], described: &HashMap<u64, u64>) {
+    let functions: HashMap<u64, String> = symbols
+        .iter()
+        .filter(|s| !s.folded && matches!(s.kind, SymbolKind::Inferred | SymbolKind::Public))
+        .map(|s| (s.addr, s.name.clone()))
+        .collect();
+    for s in symbols {
+        let target = s
+            .kind
+            .prefix()
+            .and_then(|p| Some((p, described.get(&s.addr)?)));
+        if let Some((prefix, target)) = target
+            && let Some(name) = functions.get(target)
+        {
+            s.name = format!("{prefix} {name}");
+        }
     }
 }
 

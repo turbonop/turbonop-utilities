@@ -43,7 +43,8 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         &["importers"],
         "<path>",
         "an executable or library that loads it, or a directory of them (searched, with its subdirectories, for those that do): what they import of its exports is kept (more than once for more)",
-    ),
+    )
+    .repeated(),
     options::value(
         &["limit", "n"],
         "<n>",

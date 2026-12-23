@@ -62,7 +62,7 @@ subject, not into one large core crate, which would only move the lump.
 | `turbonop-references` | `crates/analysis` | the cross-reference graph of a program, its fingerprints, exceptions, startup (from `turbonop-size`) |
 | `turbonop-program` | `crates/analysis` (there already) | files opened with their debug information, the session, its caches |
 | `turbonop-dump` | `crates/explore` (done) | `dump`, `dwarf`, `pdb`, `ltcg`: 11,300 lines, 39% of the app |
-| `turbonop-explore` | `crates/explore` | a typed request and response for each command |
+| `turbonop-explore` | `crates/explore` | a typed request and response for each command (so far `at`, `data`, `symbols`, `vtables`) |
 
 `crates/explore` is a new layer, above the analyses and below the apps, a
 peer of `crates/debugger` (`apps/hexcavator/tests/it/layers.rs` enforces
@@ -81,7 +81,9 @@ bounded by bytes. A file that changed is read again; none is held open
 between requests.
 
 Responses are typed (`Serialize`), with one style of names and a
-`schemaVersion`. A request can be cancelled.
+`schemaVersion`. A request can be cancelled. (`turbonop-explore` has the
+session, which is what a question is asked in; the caches are the process's
+still, and `serve` cancels nothing yet.)
 
 ### The command line
 
@@ -103,7 +105,9 @@ The same options everywhere (`--json`, `--csv`, `--limit`, `--sort`,
 dumpbin's by `dump`. Exit codes: 0, done; 1, the answer is no (a budget
 exceeded, two files that differ); 2, a usage error; 3, a failure.
 
-Done, but for schemas from the table, which come with the session.
+Done, but for the editor's list. The MCP server's tools are the commands,
+their schemas from the table; its responses are typed when the session's
+are.
 
 ## 3. Parity
 

@@ -17,7 +17,8 @@ fn testdata(rel: &str) -> PathBuf {
         .join(rel)
 }
 
-/// Sends `requests` (with ids 1, 2, ...) after initializing; returns the
+/// Sends `requests` (with ids 1, 2, ..., for JSON unless they say)
+/// after initializing; returns the
 /// responses by id.
 fn session(requests: &[(&str, Value)]) -> Vec<Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
@@ -32,13 +33,17 @@ fn session(requests: &[(&str, Value)]) -> Vec<Value> {
     input.push_str(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
     input.push('\n');
     for (i, (tool, args)) in requests.iter().enumerate() {
+        let mut args = args.clone();
+        if args.get("json").is_none() {
+            args["json"] = Value::from(true);
+        }
         let call = object([
             ("jsonrpc", Value::from("2.0")),
             ("id", Value::from(i as u64 + 1)),
             ("method", Value::from("tools/call")),
             (
                 "params",
-                object([("name", Value::from(*tool)), ("arguments", args.clone())]),
+                object([("name", Value::from(*tool)), ("arguments", args)]),
             ),
         ]);
         input.push_str(&call.to_string());
@@ -78,39 +83,41 @@ fn image_session() {
     let path = || Value::from(dll.to_string_lossy().into_owned());
     let len = std::fs::metadata(&dll).unwrap().len() as i64;
     let r = session(&[
-        ("size_report", object([("path", path())])),
+        ("size", object([("file", path())])),
         (
-            "size_report",
+            "size",
             object([
-                ("path", path()),
-                ("sources", Value::from(vec!["sections", "compileunits"])),
-                ("rows", Value::from(3u32)),
+                ("file", path()),
+                ("by", Value::from(vec!["sections", "compileunits"])),
+                ("limit", Value::from(3u32)),
             ]),
         ),
         (
             "symbols",
-            object([("path", path()), ("limit", Value::from(5u32))]),
+            object([
+                ("image", path()),
+                ("query", Value::from("sort by file desc limit 5")),
+            ]),
         ),
         (
             "symbols",
             object([
-                ("path", path()),
-                ("query", Value::from("dllmain")),
-                ("kind", Value::from("function")),
+                ("image", path()),
+                ("query", Value::from("name~'(?i)dllmain' kind=function")),
             ]),
         ),
         (
-            "lookup",
-            object([("path", path()), ("address", Value::from("0x1000"))]),
+            "at",
+            object([("image", path()), ("address", Value::from("0x1000"))]),
         ),
         (
-            "lookup",
-            object([("path", path()), ("address", Value::from("0xFFFFFFF"))]),
+            "at",
+            object([("image", path()), ("address", Value::from("0xFFFFFFF"))]),
         ),
         (
-            "size_report",
+            "size",
             object([
-                ("path", path()),
+                ("file", path()),
                 (
                     "base",
                     Value::from(
@@ -140,17 +147,17 @@ fn image_session() {
     assert!(sections.len() <= 4);
     assert!(sections.iter().any(|s| s.get("children").is_some()));
     // The largest symbols, largest first.
-    let symbols = result(&r[2]).get("symbols").unwrap().as_array().unwrap();
+    let symbols = result(&r[2]).get("rows").unwrap().as_array().unwrap();
     assert_eq!(symbols.len(), 5);
     let sizes: Vec<u64> = symbols
         .iter()
-        .map(|s| s.get("file_size").unwrap().as_u64().unwrap())
+        .map(|s| s.get("file").unwrap().as_u64().unwrap())
         .collect();
     assert!(sizes.windows(2).all(|w| w[0] >= w[1]), "{sizes:?}");
     // A name search.
     let found = result(&r[3]);
     assert!(found.get("matched").unwrap().as_u64().unwrap() >= 1);
-    let first = &found.get("symbols").unwrap().as_array().unwrap()[0];
+    let first = &found.get("rows").unwrap().as_array().unwrap()[0];
     assert!(
         first
             .get("name")
@@ -187,22 +194,23 @@ fn library_session() {
     let path = || Value::from(lib.to_string_lossy().into_owned());
     let r = session(&[
         (
-            "size_report",
+            "size",
+            object([("file", path()), ("by", Value::from("armembers,symbols"))]),
+        ),
+        (
+            "size",
             object([
-                ("path", path()),
-                ("sources", Value::from("armembers,symbols")),
+                ("file", path()),
+                ("by", Value::from("symbols")),
+                ("source-filter", Value::from("use_statics")),
             ]),
         ),
         (
-            "symbols",
-            object([("path", path()), ("query", Value::from("use_statics"))]),
-        ),
-        (
-            "lookup",
+            "at",
             object([
-                ("path", path()),
+                ("image", path()),
                 ("address", Value::from(8u32)),
-                ("domain", Value::from("file")),
+                ("file", Value::from(true)),
             ]),
         ),
     ]);
@@ -221,7 +229,8 @@ fn library_session() {
         members.contains(&"objects.obj") && members.contains(&"objects-big.obj"),
         "{members:?}"
     );
-    assert!(result(&r[1]).get("matched").unwrap().as_u64().unwrap() >= 1);
+    let named = &result(&r[1])["total"]["children"];
+    assert!(!named.as_array().unwrap().is_empty(), "{named}");
     let at = result(&r[2]);
     assert_eq!(
         at.get("sources")
@@ -241,17 +250,17 @@ fn elf_session() {
     let path = || Value::from(exe.to_string_lossy().into_owned());
     let r = session(&[
         (
-            "size_report",
-            object([("path", path()), ("sources", Value::from("segments"))]),
+            "size",
+            object([("file", path()), ("by", Value::from("segments"))]),
         ),
         (
             "symbols",
-            object([("path", path()), ("query", Value::from("comp"))]),
+            object([("image", path()), ("query", Value::from("name~'comp'"))]),
         ),
         // `_start`'s address, from the fixture's symbol table.
         (
-            "lookup",
-            object([("path", path()), ("address", Value::from("0x201350"))]),
+            "at",
+            object([("image", path()), ("address", Value::from("0x201350"))]),
         ),
     ]);
     let report = result(&r[0]);
@@ -288,17 +297,21 @@ fn elf_session() {
 #[test]
 fn findings_session() {
     let dll = testdata("sizebench/bin/CppTestCases_BasicDiffObjectsAfter.dll");
-    let r = session(&[(
-        "findings",
-        object([("path", Value::from(dll.to_string_lossy().into_owned()))]),
-    )]);
+    let path = || Value::from(dll.to_string_lossy().into_owned());
+    let r = session(&[
+        ("findings", object([("image", path())])),
+        (
+            "findings",
+            object([("image", path()), ("json", Value::from(false))]),
+        ),
+    ]);
     let f = result(&r[0]);
     let dups = f.get("duplicate_data").unwrap();
     assert_eq!(dups.get("count").unwrap().as_i64(), Some(2));
     assert!(f.get("template_families").is_some());
     let virtuals = f.get("wasteful_virtuals").unwrap();
     assert_eq!(virtuals.get("count").unwrap().as_i64(), Some(6));
-    let text = r[0]
+    let text = r[1]
         .get("result")
         .unwrap()
         .get("content")
@@ -312,17 +325,17 @@ fn findings_session() {
     assert!(text.contains("inline constexpr"), "{text}");
 }
 
-/// The query tool: the query language over an image's symbols; a bad query
+/// The symbols tool's query language; a bad query
 /// is an error result, not a failed session.
 #[test]
-fn query_tool() {
+fn symbols_queries() {
     let exe = testdata("xref/xref-x64.exe");
     let path = || Value::from(exe.to_string_lossy().into_owned());
     let r = session(&[
         (
-            "query",
+            "symbols",
             object([
-                ("path", path()),
+                ("image", path()),
                 (
                     "query",
                     Value::from(r"name~'^(inner|outer)\(' select name sort by name"),
@@ -330,15 +343,15 @@ fn query_tool() {
             ]),
         ),
         (
-            "query",
+            "symbols",
             object([
-                ("path", path()),
+                ("image", path()),
                 ("query", Value::from("kind=function group by kind")),
             ]),
         ),
         (
-            "query",
-            object([("path", path()), ("query", Value::from("size>1"))]),
+            "symbols",
+            object([("image", path()), ("query", Value::from("size>1"))]),
         ),
     ]);
     let v = result(&r[0]);
@@ -354,20 +367,23 @@ fn query_tool() {
     assert!(e.to_string().contains("no column 'size'"), "{e}");
 }
 
-/// The resources tool: the list, and one decoded (without its bytes).
+/// The resources tool: the list, and one decoded.
 #[test]
 fn resources_tool() {
     let exe = testdata("resources/resources.exe");
     let path = || Value::from(exe.to_string_lossy().into_owned());
     let r = session(&[
-        ("resources", object([("path", path())])),
+        ("resources", object([("image", path())])),
         (
             "resources",
-            object([("path", path()), ("id", Value::from("GROUP_ICON/#1/1033"))]),
+            object([
+                ("image", path()),
+                ("show", Value::from("GROUP_ICON/#1/1033")),
+            ]),
         ),
         (
             "resources",
-            object([("path", path()), ("id", Value::from("NOPE"))]),
+            object([("image", path()), ("show", Value::from("NOPE"))]),
         ),
     ]);
     let v = result(&r[0]);
@@ -380,7 +396,6 @@ fn resources_tool() {
     );
     let v = result(&r[1]);
     assert_eq!(v["images"].as_array().unwrap().len(), 2);
-    assert!(v.get("file").is_none());
     let e = r[2].get("result").unwrap();
     assert_eq!(e["isError"], true, "{e}");
     assert!(e.to_string().contains("has no resource 'NOPE'"), "{e}");
@@ -394,16 +409,16 @@ fn why_and_recommend_tools() {
     let r = session(&[
         (
             "why",
-            object([("path", path()), ("name", Value::from("Square::area"))]),
+            object([("image", path()), ("name", Value::from("Square::area"))]),
         ),
         (
             "why",
-            object([("path", path()), ("name", Value::from("dead_helper"))]),
+            object([("image", path()), ("name", Value::from("dead_helper"))]),
         ),
-        ("recommend", object([("path", path())])),
+        ("recommend", object([("image", path())])),
         (
             "why",
-            object([("path", path()), ("name", Value::from("nope"))]),
+            object([("image", path()), ("name", Value::from("nope"))]),
         ),
     ]);
     let v = result(&r[0]);
@@ -437,23 +452,23 @@ fn why_and_recommend_tools_beyond_pe() {
         (
             "why",
             object([
-                ("path", p("linkopts/funcs-plain")),
+                ("image", p("linkopts/funcs-plain")),
                 ("name", Value::from("unused1")),
             ]),
         ),
-        ("recommend", object([("path", p("linkopts/funcs-plain"))])),
+        ("recommend", object([("image", p("linkopts/funcs-plain"))])),
         (
             "why",
             object([
-                ("path", p("linkopts/macho-plain")),
+                ("image", p("linkopts/macho-plain")),
                 ("name", Value::from("add_a")),
             ]),
         ),
-        ("recommend", object([("path", p("linkopts/macho-ld-O1"))])),
-        ("recommend", object([("path", p("elf/relr-rela.so"))])),
+        ("recommend", object([("image", p("linkopts/macho-ld-O1"))])),
+        ("recommend", object([("image", p("elf/relr-rela.so"))])),
         (
             "why",
-            object([("path", p("elf/relr-rela.so")), ("name", Value::from("x"))]),
+            object([("image", p("elf/relr-rela.so")), ("name", Value::from("x"))]),
         ),
     ]);
     let v = result(&r[0]);
@@ -489,7 +504,7 @@ fn why_and_recommend_tools_beyond_pe() {
     );
 }
 
-/// query, findings, symbols, and lookup beyond PE: an ELF and a Mach-O
+/// symbols, findings, and at beyond PE: an ELF and a Mach-O
 /// image with their DWARF, read as a PE image with its PDB is.
 #[test]
 fn every_tool_beyond_pe() {
@@ -497,19 +512,18 @@ fn every_tool_beyond_pe() {
     for image in ["linkopts/funcs-plain", "linkopts/macho-plain"] {
         let r = session(&[
             (
-                "query",
+                "symbols",
                 object([
-                    ("path", p(image)),
+                    ("image", p(image)),
                     ("query", Value::from("name~'unused1' select name, kind")),
                 ]),
             ),
-            ("findings", object([("path", p(image))])),
+            ("findings", object([("image", p(image))])),
             (
                 "symbols",
                 object([
-                    ("path", p(image)),
-                    ("query", Value::from("unused1")),
-                    ("kind", Value::from("function")),
+                    ("image", p(image)),
+                    ("query", Value::from("name~'unused1'")),
                 ]),
             ),
         ]);
@@ -520,16 +534,12 @@ fn every_tool_beyond_pe() {
         assert!(v.get("duplicate_data").is_some(), "{image}: {v}");
         let v = result(&r[2]);
         assert_eq!(v["matched"], 1, "{image}: {v}");
-        let s = &v["symbols"][0];
-        assert!(
-            s["kind"].as_str().unwrap().contains("Function"),
-            "{image}: {v}"
-        );
-        let address = s["rva"].as_str().unwrap().to_string();
+        // (A number, which `at` takes as one.)
+        let address = v["rows"][0]["rva"].as_u64().unwrap();
         // What's at the function: its section, symbol, and compile unit.
         let r = session(&[(
-            "lookup",
-            object([("path", p(image)), ("address", Value::from(address))]),
+            "at",
+            object([("image", p(image)), ("address", Value::from(address))]),
         )]);
         let v = result(&r[0]);
         let sources = &v["sources"];
@@ -558,32 +568,27 @@ fn symbolize_session() {
         (
             "symbolize",
             object([
-                ("path", Value::from(exe.clone())),
-                (
-                    "addresses",
-                    Value::from(vec!["0x140001043", "lines+0x1062"]),
-                ),
+                ("image", Value::from(exe.clone())),
+                ("address", Value::from(vec!["0x140001043", "lines+0x1062"])),
             ]),
         ),
         (
             "symbolize",
             object([
-                ("path", Value::from(exe.clone())),
+                ("image", Value::from(exe.clone())),
                 ("text", Value::from("crashed at 0x140001062\n")),
+                ("json", Value::from(false)),
             ]),
         ),
-        (
-            "symbolize",
-            object([("addresses", Value::from(vec!["0x1"]))]),
-        ),
+        ("symbolize", object([("address", Value::from(vec!["0x1"]))])),
     ]);
-    let a = result(&r[0]).get("addresses").unwrap().as_array().unwrap();
+    let a = result(&r[0])["result"].as_array().unwrap();
     assert_eq!(a.len(), 2);
     assert_eq!(a[0]["frames"][0]["function"], "square");
     assert_eq!(a[0]["frames"][2]["function"], "third");
     assert_eq!(a[1]["frames"][0]["function"], "main");
     assert_eq!(
-        result(&r[1]).get("text").unwrap(),
+        r[1]["result"]["content"][0]["text"],
         "crashed at 0x140001062 [main+0x2 (R:\\tools\\lines\\lines.cpp:13)]\n"
     );
     let failed = r[2].get("result").unwrap();
@@ -603,11 +608,11 @@ fn recommend_with_importers() {
         (
             "recommend",
             object([
-                ("path", p("linkopts/libexp.so")),
+                ("image", p("linkopts/libexp.so")),
                 ("importers", Value::from(vec![p("linkopts/exp-main")])),
             ]),
         ),
-        ("recommend", object([("path", p("linkopts/libexp.so"))])),
+        ("recommend", object([("image", p("linkopts/libexp.so"))])),
     ]);
     let v = result(&r[0]);
     assert_eq!(v["importers"], 1, "{v}");
@@ -655,12 +660,16 @@ fn a_rebuilt_binary_is_read_again() {
     let mut ask = |tool: &str| {
         let image = dir.join("app.dll").to_string_lossy().into_owned();
         let pdb = dir.join("app.pdb").to_string_lossy().into_owned();
+        let mut arguments = match tool {
+            "symbols" => serde_json::json!({"image": image}),
+            "size" => serde_json::json!({"file": image, "by": "symbols", "limit": 0}),
+            _ => serde_json::json!({"image": image, "name": "DllMain"}),
+        };
+        arguments["debug"] = pdb.into();
+        arguments["json"] = true.into();
         let call = serde_json::json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": tool, "arguments": {
-                "path": image, "debug": pdb, "limit": 100_000, "name": "DllMain",
-                "sources": ["symbols"], "rows": 0,
-            }},
+            "params": {"name": tool, "arguments": arguments},
         });
         writeln!(input, "{call}").unwrap();
         let mut line = String::new();
@@ -668,7 +677,7 @@ fn a_rebuilt_binary_is_read_again() {
         let r: Value = serde_json::from_str(&line).unwrap();
         result(&r).clone()
     };
-    let tools = ["symbols", "size_report", "why"];
+    let tools = ["symbols", "size", "why"];
     put("Before");
     let before = tools.map(&mut ask);
     assert_eq!(tools.map(&mut ask), before);

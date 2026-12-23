@@ -7,9 +7,11 @@
 //! that compares, or else more arguments.
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
+
+use serde_json::{Map, Value, json};
 
 /// An option.
 pub(crate) struct OptionSpec {
@@ -18,13 +20,46 @@ pub(crate) struct OptionSpec {
     /// What it takes, as help shows it (`<path>`), or nothing (a flag).
     pub(crate) value: &'static str,
     pub(crate) help: &'static str,
+    /// Whether it names a file to write.
+    pub(crate) writes: bool,
+    /// Whether it can be given more than once, each value counting.
+    pub(crate) repeats: bool,
 }
 
 impl OptionSpec {
+    /// The same, that can be given more than once.
+    pub(crate) const fn repeated(self) -> OptionSpec {
+        OptionSpec {
+            repeats: true,
+            ..self
+        }
+    }
+
+    /// Whether its value is an address, or an offset: hexadecimal, as text.
+    fn is_address(&self) -> bool {
+        matches!(self.value, "<address>" | "<addr>" | "<offset>")
+    }
+
     /// Its first name, as it is typed.
     pub(crate) fn typed(&self) -> String {
         let name = self.names[0];
         format!("{}{name}", if name.len() == 1 { "-" } else { "--" })
+    }
+
+    /// Its value, as JSON Schema.
+    pub(crate) fn schema(&self) -> Value {
+        let inner = self.value.trim_matches(['<', '>']);
+        match inner {
+            "" => schema("boolean", self.help),
+            "n" => schema("integer", self.help),
+            _ if inner.contains('|') => {
+                let mut v = schema("string", self.help);
+                v["enum"] = inner.split('|').collect();
+                v
+            }
+            _ if self.repeats => strings(self.help),
+            _ => schema("string", self.help),
+        }
     }
 }
 
@@ -34,6 +69,8 @@ pub(crate) const fn flag(names: &'static [&'static str], help: &'static str) -> 
         names,
         value: "",
         help,
+        writes: false,
+        repeats: false,
     }
 }
 
@@ -43,7 +80,96 @@ pub(crate) const fn value(
     value: &'static str,
     help: &'static str,
 ) -> OptionSpec {
-    OptionSpec { names, value, help }
+    OptionSpec {
+        names,
+        value,
+        help,
+        writes: false,
+        repeats: false,
+    }
+}
+
+/// An option that names a file to write.
+pub(crate) const fn output(names: &'static [&'static str], help: &'static str) -> OptionSpec {
+    OptionSpec {
+        names,
+        value: "<file>",
+        help,
+        writes: true,
+        repeats: false,
+    }
+}
+
+/// What a command takes that isn't an option.
+#[derive(Clone, Copy)]
+pub(crate) struct Operand {
+    /// Its name, as usage shows it (`<image>`).
+    pub(crate) name: &'static str,
+    pub(crate) help: &'static str,
+    /// Whether there must be one.
+    pub(crate) required: bool,
+    /// Whether there can be several.
+    pub(crate) several: bool,
+}
+
+/// One that there must be one of.
+pub(crate) const fn operand(name: &'static str, help: &'static str) -> Operand {
+    Operand {
+        name,
+        help,
+        required: true,
+        several: false,
+    }
+}
+
+impl Operand {
+    pub(crate) const fn optional(self) -> Operand {
+        Operand {
+            required: false,
+            ..self
+        }
+    }
+
+    pub(crate) const fn many(self) -> Operand {
+        Operand {
+            several: true,
+            ..self
+        }
+    }
+
+    pub(crate) fn schema(&self) -> Value {
+        if self.several {
+            strings(self.help)
+        } else {
+            schema("string", self.help)
+        }
+    }
+}
+
+impl std::fmt::Display for Operand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = self.name;
+        let more = if self.several { "..." } else { "" };
+        if self.required {
+            write!(f, "<{name}>{more}")
+        } else {
+            write!(f, "[<{name}>{more}]")
+        }
+    }
+}
+
+/// JSON Schema for a value of this type.
+pub(crate) fn schema(kind: &str, description: &str) -> Value {
+    json!({ "type": kind, "description": description })
+}
+
+/// JSON Schema for one or more strings.
+pub(crate) fn strings(description: &str) -> Value {
+    json!({
+        "type": ["array", "string"],
+        "items": { "type": "string" },
+        "description": description,
+    })
 }
 
 /// What every command that lists or reports takes, spelled alike.
@@ -93,6 +219,15 @@ pub(crate) const NO: u8 = 1;
 pub(crate) const MISUSED: u8 = 2;
 /// It couldn't be done.
 pub(crate) const FAILED: u8 = 3;
+
+impl From<turbonop_explore::Error> for Failure {
+    fn from(e: turbonop_explore::Error) -> Failure {
+        match e {
+            turbonop_explore::Error::Request(why) => Failure::Misused(why),
+            e => Failure::Failed(e.to_string()),
+        }
+    }
+}
 
 impl From<String> for Failure {
     fn from(e: String) -> Self {
@@ -183,6 +318,63 @@ impl Arguments {
         Ok(out)
     }
 
+    /// Reads `given`, values by the names of what a command takes.
+    pub(crate) fn named(
+        given: &Map<String, Value>,
+        operands: &[Operand],
+        options: &[OptionSpec],
+        compares: bool,
+    ) -> Result<Arguments, Failure> {
+        let mut out = Arguments::default();
+        let mut by_operand: Vec<Vec<String>> = vec![Vec::new(); operands.len()];
+        for (name, value) in given {
+            let known = |n: &str| options.iter().find(|o| !o.writes && o.names.contains(&n));
+            if let Some(i) = operands.iter().position(|o| o.name == name) {
+                by_operand[i] = texts(name, value, name == "address")?;
+                if by_operand[i].len() > 1 && !operands[i].several {
+                    return Err(misused(format!("`{name}` is one, not several")));
+                }
+            } else if compares && name == "base" {
+                out.base = texts(name, value, false)?;
+            } else if let Some(o) = known(name) {
+                match value {
+                    Value::Bool(false) | Value::Null => {}
+                    Value::Bool(true) if o.value.is_empty() => {
+                        out.options.push((o.names[0], String::new()));
+                    }
+                    Value::Bool(true) => {
+                        return Err(misused(format!("`{name}` needs {}", o.value)));
+                    }
+                    _ if o.value.is_empty() => {
+                        return Err(misused(format!("`{name}` is true or false")));
+                    }
+                    _ => {
+                        let values = texts(name, value, o.is_address())?;
+                        if values.len() > 1 && !o.repeats {
+                            return Err(misused(format!("`{name}` is one, not several")));
+                        }
+                        out.options
+                            .extend(values.into_iter().map(|v| (o.names[0], v)));
+                    }
+                }
+            } else {
+                let names = operands.iter().map(|o| o.name);
+                let options = options.iter().filter(|o| !o.writes);
+                let names = names.chain(options.flat_map(|o| o.names).copied());
+                let meant = crate::commands::nearest(name, names);
+                let meant = meant.map_or_else(String::new, |n| format!(" (did you mean '{n}'?)"));
+                return Err(misused(format!("no argument is named '{name}'{meant}")));
+            }
+        }
+        for (o, values) in operands.iter().zip(by_operand) {
+            if o.required && values.is_empty() {
+                return Err(misused(format!("`{}` is needed: {}", o.name, o.help)));
+            }
+            out.rest.extend(values);
+        }
+        Ok(out)
+    }
+
     /// Whether the option `name` was given.
     pub(crate) fn has(&self, name: &str) -> bool {
         self.options.iter().any(|o| o.0 == name)
@@ -204,6 +396,11 @@ impl Arguments {
     /// The option's value, as text of one's own.
     pub(crate) fn text(&self, name: &str) -> Option<String> {
         self.value(name).map(str::to_string)
+    }
+
+    /// The debug information given ([`DEBUG`]).
+    pub(crate) fn debug(&self) -> Option<&Path> {
+        self.value("debug").map(Path::new)
     }
 
     /// The option's value, as a path.
@@ -284,6 +481,24 @@ impl Arguments {
             [one] => Ok(Some(one.into())),
             [_, extra, ..] => Err(misused(format!("unexpected argument '{extra}'"))),
         }
+    }
+}
+
+/// The strings `value` has: it, or each of a list's. A number is as it would
+/// be typed: an address (`hexadecimal`), with its 0x.
+fn texts(name: &str, value: &Value, hexadecimal: bool) -> Result<Vec<String>, Failure> {
+    let one = |v: &Value| match v {
+        Value::String(s) => Ok(s.clone()),
+        Value::Number(n) => Ok(match n.as_u64() {
+            Some(n) if hexadecimal => format!("{n:#x}"),
+            _ => n.to_string(),
+        }),
+        _ => Err(misused(format!("`{name}` must be a string, or several"))),
+    };
+    match value {
+        Value::Null => Ok(Vec::new()),
+        Value::Array(all) => all.iter().map(one).collect(),
+        v => Ok(vec![one(v)?]),
     }
 }
 
@@ -405,6 +620,70 @@ mod tests {
             parse(&["x"], false).unwrap().image_with("name"),
             Err(misused("no name given (after the image)"))
         );
+    }
+
+    /// Arguments by name, as a program gives them.
+    #[test]
+    fn named_arguments() {
+        const OPERANDS: &[Operand] = &[
+            operand("image", "an image"),
+            operand("address", "an address").optional().many(),
+        ];
+        const NAMED: &[OptionSpec] = &[
+            DEBUG,
+            JSON,
+            value(&["root"], "<cert>", "a root").repeated(),
+            value(&["lookup"], "<address>", "an address"),
+            output(&["save"], "a file"),
+        ];
+        let named = |v: Value| {
+            let given = v.as_object().unwrap();
+            Arguments::named(given, OPERANDS, NAMED, true).map_err(|e| match e {
+                Failure::Misused(m) => m,
+                e => panic!("{e:?}"),
+            })
+        };
+        // (A number is the number it is, where digits would be hexadecimal.)
+        let a = named(json!({
+            "address": ["10", 4096], "image": "-x.exe", "json": true, "debug": null,
+            "root": ["a", "b"], "base": "y", "lookup": 32,
+        }));
+        let a = a.unwrap();
+        assert_eq!(a.rest, ["-x.exe", "10", "0x1000"]);
+        assert_eq!(a.base, ["y"]);
+        assert!(a.has("json") && !a.has("debug"));
+        assert_eq!(a.values("root").collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(a.value("lookup"), Some("0x20"));
+        assert!(
+            !named(json!({"image": "x", "json": false}))
+                .unwrap()
+                .has("json")
+        );
+        for (given, says) in [
+            (json!({}), "`image` is needed: an image"),
+            (json!({"image": []}), "`image` is needed: an image"),
+            (json!({"image": ["a", "b"]}), "`image` is one, not several"),
+            (json!({"image": {}}), "`image` must be a string, or several"),
+            (
+                json!({"image": "x", "debug": ["a", "b"]}),
+                "`debug` is one, not several",
+            ),
+            (json!({"image": "x", "debug": true}), "`debug` needs <path>"),
+            (
+                json!({"image": "x", "json": "yes"}),
+                "`json` is true or false",
+            ),
+            (
+                json!({"image": "x", "jsn": true}),
+                "no argument is named 'jsn' (did you mean 'json'?)",
+            ),
+            (
+                json!({"image": "x", "save": "f"}),
+                "no argument is named 'save'",
+            ),
+        ] {
+            assert_eq!(named(given).unwrap_err(), says);
+        }
     }
 
     #[test]

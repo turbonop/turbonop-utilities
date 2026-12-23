@@ -43,6 +43,13 @@ pub enum Error {
         /// none).
         tried: Vec<String>,
     },
+    /// A file given as a linker's map or a source map isn't one.
+    NotAMap {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        why: String,
+    },
     /// What refers to what couldn't be found.
     References {
         /// The image.
@@ -72,7 +79,9 @@ impl fmt::Display for Error {
             Error::Io { path, error } => write!(f, "{}: {error}", path.display()),
             Error::Format { path, error } => write!(f, "{}: {error}", path.display()),
             Error::Unsupported { path, why } => write!(f, "{}: {why}", path.display()),
-            Error::References { path, why } => write!(f, "{}: {why}", path.display()),
+            Error::References { path, why } | Error::NotAMap { path, why } => {
+                write!(f, "{}: {why}", path.display())
+            }
             Error::NoDebug { path, what, tried } if tried.is_empty() => write!(
                 f,
                 "{}: the image has no debug information and names no {what}; give one with --debug",
@@ -112,6 +121,13 @@ impl From<Error> for String {
 }
 
 impl Error {
+    pub(crate) fn not_a_map(path: &std::path::Path, why: impl Into<String>) -> Error {
+        Error::NotAMap {
+            path: path.to_path_buf(),
+            why: why.into(),
+        }
+    }
+
     pub(crate) fn io(path: &std::path::Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
         move |error| Error::Io {
             path: path.to_path_buf(),

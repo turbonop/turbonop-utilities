@@ -8,7 +8,9 @@ use std::process::ExitCode;
 
 use turbonop_macho::SliceChoice;
 
-use crate::options::{self, Arguments, Failure, OptionSpec, Outcome};
+use serde_json::{Map, Value};
+
+use crate::options::{self, Arguments, Failure, Operand, OptionSpec, Outcome, operand};
 use crate::out;
 
 /// What a command is for: the headings `hexcavator help` lists them under.
@@ -55,8 +57,8 @@ pub(crate) struct Command {
     /// Its name: one word, or (`dump pdb`) two.
     name: &'static str,
     group: Group,
-    /// What it takes.
-    arguments: &'static str,
+    /// What it takes, besides its options.
+    operands: &'static [Operand],
     /// What it does, in `help`'s list: a line.
     summary: &'static str,
     /// What it does, in its own help.
@@ -78,9 +80,17 @@ enum Run {
 impl Command {
     /// `usage: ...`: how it is used.
     fn synopsis(&self) -> String {
-        format!("usage: hexcavator {} {}", self.name, self.arguments)
-            .trim_end()
-            .to_string()
+        let mut out = format!("usage: hexcavator {}", self.name);
+        if !self.options.is_empty() || matches!(self.run, Run::Raw(_)) {
+            out.push_str(" [options]");
+        }
+        for o in self.operands {
+            let _ = write!(out, " {o}");
+        }
+        if self.compares {
+            out.push_str(" [-- <base>]");
+        }
+        out
     }
 
     /// Its own help.
@@ -90,6 +100,60 @@ impl Command {
             let _ = write!(out, "\noptions:\n{}", options::describe(self.options));
         }
         out
+    }
+
+    pub(crate) fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// Whether it answers questions about files: not a server, nor about
+    /// hexcavator itself.
+    pub(crate) fn reads_files(&self) -> bool {
+        !matches!(self.group, Group::Serve | Group::Hexcavator)
+    }
+
+    /// What it does, for a program that would run it.
+    pub(crate) fn description(&self) -> String {
+        format!("{}.\n\n{}", capitalized(self.summary), self.about)
+    }
+
+    /// What it takes, by name, as JSON Schema's properties; and which of
+    /// them it needs. (Not what would write a file.)
+    pub(crate) fn schema(&self) -> (Map<String, Value>, Vec<&'static str>) {
+        let mut properties = Map::new();
+        for o in self.operands {
+            properties.insert(o.name.into(), o.schema());
+        }
+        if self.compares {
+            let base = "another build of it, to compare it with";
+            properties.insert("base".into(), options::schema("string", base));
+        }
+        if matches!(self.run, Run::Raw(_)) {
+            let options = "its options, each as it is typed (above)";
+            properties.insert("options".into(), options::strings(options));
+        }
+        for o in self.options.iter().filter(|o| !o.writes) {
+            properties.insert(o.names[0].into(), o.schema());
+        }
+        let required = self.operands.iter().filter(|o| o.required);
+        (properties, required.map(|o| o.name).collect())
+    }
+
+    /// Runs it with `arguments`, by name (see [`Command::schema`]).
+    pub(crate) fn answer(&self, arguments: &Map<String, Value>, slice: SliceChoice) -> Outcome {
+        match self.run {
+            Run::Parsed(run) => {
+                let args = Arguments::named(arguments, self.operands, self.options, self.compares)?;
+                run(&args, slice)
+            }
+            Run::Raw(run) => {
+                let raw = [options::flag(&["options"], "")];
+                let args = Arguments::named(arguments, self.operands, &raw, false)?;
+                let mut all: Vec<String> = args.values("options").map(str::to_string).collect();
+                all.extend(args.rest);
+                run(&all, slice)
+            }
+        }
     }
 
     /// Runs it, and says what went wrong, if anything did.
@@ -117,12 +181,34 @@ impl Command {
     }
 }
 
+/// `text`, its first letter a capital.
+fn capitalized(text: &str) -> String {
+    let mut letters = text.chars();
+    let first = letters.next().map(|c| c.to_uppercase().to_string());
+    first.unwrap_or_default() + letters.as_str()
+}
+
+/// What most commands read.
+const IMAGE: Operand = operand(
+    "image",
+    "the path of an executable or shared library (PE, ELF, Mach-O, WebAssembly)",
+);
+const FILE: Operand = operand(
+    "file",
+    "the path of an executable, shared library, object, or static library",
+);
+const IMAGE_AT: Operand = operand(
+    "image",
+    "the path of an executable or shared library; path@base, if it was loaded at base",
+);
+const NAME: Operand = operand("name", "a function's or variable's name");
+
 /// Every command, in the order `help` lists them.
 static COMMANDS: &[Command] = &[
     Command {
         name: "info",
         group: Group::Look,
-        arguments: "<file>...",
+        operands: &[FILE.many()],
         summary: "what kind of file each is, and what it holds",
         about: crate::info::ABOUT,
         options: crate::info::OPTIONS,
@@ -132,7 +218,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "dump",
         group: Group::Look,
-        arguments: "[options] <file>...",
+        operands: &[FILE.many()],
         summary: "its headers, tables, and code, as dumpbin or readelf has them",
         about: crate::dump::ABOUT,
         options: &[],
@@ -142,7 +228,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "dump pdb",
         group: Group::Look,
-        arguments: "[options] <file>",
+        operands: &[FILE],
         summary: "a PDB's contents, or those of an image's PDB",
         about: crate::pdb::ABOUT,
         options: crate::pdb::OPTIONS,
@@ -152,7 +238,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "dump dwarf",
         group: Group::Look,
-        arguments: "[options] <file>",
+        operands: &[FILE],
         summary: "its DWARF, as llvm-dwarfdump shows it",
         about: crate::dwarf::ABOUT,
         options: crate::dwarf::OPTIONS,
@@ -162,7 +248,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "dump ltcg",
         group: Group::Look,
-        arguments: "[options] <file>...",
+        operands: &[FILE.many()],
         summary: "Visual C++ LTCG (/GL) objects, and libraries of them",
         about: crate::ltcg::ABOUT,
         options: crate::ltcg::OPTIONS,
@@ -172,7 +258,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "resources",
         group: Group::Look,
-        arguments: "[options] <image>",
+        operands: &[IMAGE],
         summary: "version, manifest, icons, dialogs, Info.plist, notes",
         about: crate::resources::ABOUT,
         options: crate::resources::OPTIONS,
@@ -182,7 +268,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "signature",
         group: Group::Look,
-        arguments: "[options] <image>",
+        operands: &[IMAGE],
         summary: "its code signatures (Authenticode, Apple), verified anywhere",
         about: crate::signature::ABOUT,
         options: crate::signature::OPTIONS,
@@ -192,7 +278,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "size",
         group: Group::Size,
-        arguments: "[options] <file>... [-- <base>...]",
+        operands: &[FILE.many()],
         summary: "by section, library, compiland, symbol, and more",
         about: crate::size::ABOUT,
         options: crate::size::OPTIONS,
@@ -202,7 +288,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "inlines",
         group: Group::Size,
-        arguments: "[options] <image>",
+        operands: &[IMAGE],
         summary: "by the functions inlined into its code",
         about: crate::lines::INLINES_ABOUT,
         options: crate::lines::INLINES_OPTIONS,
@@ -212,7 +298,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "sourcefiles",
         group: Group::Size,
-        arguments: "[options] <image>",
+        operands: &[IMAGE],
         summary: "by source file, and line",
         about: crate::lines::SOURCEFILES_ABOUT,
         options: crate::lines::SOURCEFILES_OPTIONS,
@@ -222,7 +308,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "findings",
         group: Group::Size,
-        arguments: "[options] <image> [-- <base>]",
+        operands: &[IMAGE],
         summary: "what wastes space in it, with advice",
         about: crate::findings::ABOUT,
         options: crate::findings::OPTIONS,
@@ -232,7 +318,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "recommend",
         group: Group::Size,
-        arguments: "[options] <image>",
+        operands: &[IMAGE],
         summary: "what would make it smaller, measured",
         about: crate::recommend::ABOUT,
         options: crate::recommend::OPTIONS,
@@ -242,7 +328,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "budget",
         group: Group::Size,
-        arguments: "<budget> <image> [-- <base>]",
+        operands: &[operand("budget", "the limits (JSON: see above)"), IMAGE],
         summary: "whether it keeps to limits on its size, and its growth",
         about: crate::budget::ABOUT,
         options: crate::budget::OPTIONS,
@@ -252,7 +338,10 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "symbols",
         group: Group::Contents,
-        arguments: "<image> [<query>]",
+        operands: &[
+            IMAGE,
+            operand("query", "which symbols, and what of them (above)").optional(),
+        ],
         summary: "its symbols, filtered, grouped, and sorted",
         about: crate::symbols::ABOUT,
         options: crate::symbols::OPTIONS,
@@ -262,7 +351,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "about",
         group: Group::Contents,
-        arguments: "<image> <name>",
+        operands: &[IMAGE, NAME],
         summary: "everything known of a function or datum, or why it isn't there",
         about: crate::about::ABOUT,
         options: crate::about::OPTIONS,
@@ -270,9 +359,25 @@ static COMMANDS: &[Command] = &[
         run: Run::Parsed(crate::about::run),
     },
     Command {
+        name: "at",
+        group: Group::Contents,
+        operands: &[
+            IMAGE,
+            operand(
+                "address",
+                "a hexadecimal address, or (with --file) an offset",
+            ),
+        ],
+        summary: "what is at an address, or at an offset in the file",
+        about: crate::at::ABOUT,
+        options: crate::at::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::at::run),
+    },
+    Command {
         name: "disasm",
         group: Group::Contents,
-        arguments: "<image> <function>",
+        operands: &[IMAGE, operand("function", "the function's name")],
         summary: "a function's instructions, or two functions' compared",
         about: crate::disasm::ABOUT,
         options: crate::disasm::OPTIONS,
@@ -282,7 +387,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "data",
         group: Group::Contents,
-        arguments: "<image> <name>",
+        operands: &[IMAGE, NAME],
         summary: "a datum's bytes, and its value read as its type",
         about: crate::data::ABOUT,
         options: crate::data::OPTIONS,
@@ -292,7 +397,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "types",
         group: Group::Contents,
-        arguments: "[options] <image> [-- <base>]",
+        operands: &[IMAGE],
         summary: "the layouts of its types, and their padding",
         about: crate::types::ABOUT,
         options: crate::types::OPTIONS,
@@ -302,7 +407,10 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "vtables",
         group: Group::Contents,
-        arguments: "[options] <image> [<text>]",
+        operands: &[
+            IMAGE,
+            operand("text", "only the classes whose names have it").optional(),
+        ],
         summary: "its virtual function tables, each slot named",
         about: crate::vtables::ABOUT,
         options: crate::vtables::OPTIONS,
@@ -312,7 +420,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "why",
         group: Group::Contents,
-        arguments: "<image> <name>",
+        operands: &[IMAGE, NAME],
         summary: "why a function or datum is there: what keeps it",
         about: crate::refs::WHY_ABOUT,
         options: crate::refs::WHY_OPTIONS,
@@ -322,7 +430,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "refs",
         group: Group::Contents,
-        arguments: "<image> [<name>]",
+        operands: &[IMAGE, NAME.optional()],
         summary: "what refers to what, and what nothing refers to",
         about: crate::refs::ABOUT,
         options: crate::refs::OPTIONS,
@@ -332,7 +440,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "annotations",
         group: Group::Contents,
-        arguments: "<image>",
+        operands: &[IMAGE],
         summary: "the strings code attached to addresses (__annotation)",
         about: crate::lines::ANNOTATIONS_ABOUT,
         options: crate::lines::ANNOTATIONS_OPTIONS,
@@ -342,7 +450,10 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "diff",
         group: Group::Compare,
-        arguments: "[options] <old> <new>",
+        operands: &[
+            operand("old", "the file before"),
+            operand("new", "the file after"),
+        ],
         summary: "what differs between two images, or two PDBs, and why",
         about: crate::diff::ABOUT,
         options: crate::diff::OPTIONS,
@@ -352,7 +463,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "deps",
         group: Group::Load,
-        arguments: "[options] <image>",
+        operands: &[IMAGE],
         summary: "what it loads, as its loader finds it, and what is missing",
         about: crate::deps::ABOUT,
         options: crate::deps::OPTIONS,
@@ -362,7 +473,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "init",
         group: Group::Load,
-        arguments: "[options] <image>",
+        operands: &[IMAGE],
         summary: "what runs before main, or when a library loads",
         about: crate::init::ABOUT,
         options: crate::init::OPTIONS,
@@ -372,7 +483,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "relocations",
         group: Group::Load,
-        arguments: "[options] <image>",
+        operands: &[IMAGE],
         summary: "what its loader patches, and what that costs",
         about: crate::relocations::ABOUT,
         options: crate::relocations::OPTIONS,
@@ -382,7 +493,15 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "symbolize",
         group: Group::Load,
-        arguments: "<image> [<address>...]",
+        operands: &[
+            IMAGE_AT.many(),
+            operand(
+                "address",
+                "an address: a hexadecimal number, or name+0x<offset>",
+            )
+            .optional()
+            .many(),
+        ],
         summary: "the function and line at each address, or in a log",
         about: crate::symbolize::ABOUT,
         options: crate::symbolize::OPTIONS,
@@ -392,7 +511,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "security",
         group: Group::Build,
-        arguments: "[options] <image>",
+        operands: &[IMAGE],
         summary: "its exploit mitigations; --audit: how each object was compiled",
         about: crate::security::ABOUT,
         options: crate::security::OPTIONS,
@@ -402,7 +521,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "linkerlog",
         group: Group::Build,
-        arguments: "[options] <log> [-- <old log>]",
+        operands: &[operand("log", "the linker's log")],
         summary: "why each library member was linked, from /VERBOSE",
         about: crate::linkerlog::ABOUT,
         options: crate::linkerlog::OPTIONS,
@@ -412,7 +531,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "batch",
         group: Group::Build,
-        arguments: "<files or dirs>...",
+        operands: &[operand("path", "a file, or a directory of them").many()],
         summary: "a line of JSON for each image: sections, libraries, and more",
         about: crate::batch::ABOUT,
         options: crate::batch::OPTIONS,
@@ -422,7 +541,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "serve",
         group: Group::Serve,
-        arguments: "",
+        operands: &[],
         summary: "commands for an editor, keeping what they read in memory",
         about: crate::serve::ABOUT,
         options: &[],
@@ -432,7 +551,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "mcp",
         group: Group::Serve,
-        arguments: "",
+        operands: &[],
         summary: "tools for AI agents (the Model Context Protocol, on stdio)",
         about: crate::mcp::ABOUT,
         options: &[],
@@ -442,7 +561,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "help",
         group: Group::Hexcavator,
-        arguments: "[<command>]",
+        operands: &[operand("command", "a command's name").optional()],
         summary: "this list, or a command's options",
         about: HELP_ABOUT,
         options: &[],
@@ -452,7 +571,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "completions",
         group: Group::Hexcavator,
-        arguments: "<shell>",
+        operands: &[operand("shell", "bash, zsh, fish, or powershell")],
         summary: "a script for a shell to complete commands and options",
         about: completions::ABOUT,
         options: &[],
@@ -462,7 +581,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "version",
         group: Group::Hexcavator,
-        arguments: "",
+        operands: &[],
         summary: "its version",
         about: VERSION_ABOUT,
         options: &[],
@@ -472,7 +591,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "licenses",
         group: Group::Hexcavator,
-        arguments: "",
+        operands: &[],
         summary: "its license, and those of the code it includes",
         about: LICENSES_ABOUT,
         options: &[],
@@ -552,6 +671,10 @@ usage: hexcavator <command> [options] ...
 /// Every command's name.
 pub(crate) fn names() -> impl Iterator<Item = &'static str> {
     COMMANDS.iter().map(|c| c.name)
+}
+
+pub(crate) fn all() -> impl Iterator<Item = &'static Command> {
+    COMMANDS.iter()
 }
 
 /// The command that `args` begin with the name of, and what follows it.
@@ -651,6 +774,24 @@ pub(crate) fn open_or_infer(
         ereport!("hexcavator: {}", turbonop_program::inferred_note(path));
     }
     Ok(opened)
+}
+
+/// [`turbonop_program::maps::maps_of`]; for an image without debug
+/// information, whose symbols are inferred, that is said on standard error.
+pub(crate) fn maps_of(
+    files: &turbonop_program::maps::Files<'_>,
+    sources: &[turbonop_size::sources::Source],
+    stripped: bool,
+    slice: turbonop_macho::SliceChoice,
+) -> Result<std::sync::Arc<turbonop_size::sources::Maps>, turbonop_program::Error> {
+    let maps = turbonop_program::maps::maps_of(files, sources, stripped, slice)?;
+    if maps.inferred {
+        ereport!(
+            "hexcavator: {}",
+            turbonop_program::inferred_note(files.image)
+        );
+    }
+    Ok(maps)
 }
 
 /// Whether `args` ask for a command's help.

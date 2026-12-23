@@ -269,7 +269,7 @@ pub fn is_confined(request: &Value, directory: &Path) -> bool {
                 .any(|a| option(a).is_some_and(|(name, _)| name == "sysroot"));
     }
     let call = &request["params"];
-    !is(&call["name"], "dependencies") || is(&call["arguments"]["sysroot"], &directory)
+    !is(&call["name"], "deps") || is(&call["arguments"]["sysroot"], &directory)
 }
 
 /// The name of the option the argument `s` could be, and its value if it
@@ -359,7 +359,8 @@ fn command(args: &[&str]) -> Vec<u8> {
 /// (`<image>`), of the command `of`.
 fn argument(what: &str, of: &str) -> &'static str {
     match what {
-        "image" | "file" | "new" | "files or dirs" => match of {
+        "path" if of == "batch" => "@files",
+        "image" | "file" | "new" => match of {
             "dump ltcg" => "@records.obj",
             "resources" => "@resources.exe",
             "dump dwarf" => "@shop.elf",
@@ -369,7 +370,7 @@ fn argument(what: &str, of: &str) -> &'static str {
         "base" | "old" => "@base.exe",
         "path" => "@shop.pdb",
         "dir" => "@files",
-        "log" | "old log" => "@link.log",
+        "log" => "@link.log",
         "budget" => "@budget.json",
         "name" | "function" | "symbol" => "run",
         "query" => "kind=function sort by file desc limit 5",
@@ -466,7 +467,7 @@ pub fn serve_seeds() -> Vec<Vec<u8>> {
             let (names, value) = option.split_at(option.find(" <").unwrap_or(option.len()));
             let value = arguments(value.trim_start(), name);
             // (Given instead of the addresses: below.)
-            if (name, names) == ("symbolize", "--input") {
+            if name == "symbolize" && ["--input", "--text"].contains(&names) {
                 continue;
             }
             for flag in names.split(", ") {
@@ -491,6 +492,12 @@ pub fn serve_seeds() -> Vec<Vec<u8>> {
     }
     // Text to find addresses in, rather than addresses.
     out.push(command(&["symbolize", "--input", "@link.log", "@shop.exe"]));
+    out.push(command(&[
+        "symbolize",
+        "--text",
+        "at 0x140001010",
+        "@shop.exe",
+    ]));
     // The other formats, by what reads each.
     for file in ["@shop.elf", "@shop.macho", "@shop.wasm", "@records.lib"] {
         for name in ["info", "size", "dump", "security", "resources", "recommend"] {
@@ -515,28 +522,37 @@ fn call(tool: &str, arguments: &Value) -> Vec<u8> {
         .into_bytes()
 }
 
-/// A value for the property `name` of a tool's arguments, by its `schema`.
-fn property(name: &str, schema: &Value) -> Value {
-    match (schema["type"].as_str(), name) {
-        (Some("integer" | "number"), _) => json!(3),
-        (Some("boolean"), _) => json!(true),
-        (Some("array"), "addresses") => json!(["0x140001000", "0x140001010"]),
-        (Some("array"), "sources") => json!(["sections", "symbols"]),
-        (Some("array"), _) => json!(["@shop.exe"]),
-        (_, "path") => json!("@shop.exe"),
-        (_, "base") => json!("@base.exe"),
-        (_, "debug") => json!("@shop.pdb"),
-        (_, "base_debug") => json!("@base.pdb"),
-        (_, "sysroot") => json!("@files"),
-        (_, "log") => json!("@link.log"),
-        (_, "why") => json!("purevirt.obj"),
-        (_, "name") => json!("run"),
-        (_, "query") => json!("limit 3"),
-        (_, "address") => json!("0x1000"),
-        (_, "text") => json!("crashed at 0x140001010 in shop.exe"),
-        (_, "id") => json!("VERSION/#1/1033"),
-        _ => json!("both"),
+/// A value for the property `name` of the tool `of`'s arguments, by its
+/// `schema`.
+fn property(name: &str, of: &str, schema: &Value) -> Value {
+    if let Some(all) = schema["enum"].as_array() {
+        return all[0].clone();
     }
+    match schema["type"].as_str() {
+        Some("integer") => return json!(3),
+        Some("boolean") => return json!(true),
+        _ => {}
+    }
+    json!(match name {
+        "base-debug" => "@base.pdb",
+        "debug" | "map" | "base-map" | "debug-file" | "base-debug-file" => "@shop.pdb",
+        "source-map" => "shop.wasm.map=@shop.pdb",
+        "sysroot" | "L" => "@files",
+        "importers" | "path" => "@shop.exe",
+        "input" => "@link.log",
+        "text" if of == "symbolize" => "crashed at 0x140001010 in shop.exe",
+        "root" => "@root.cer",
+        "show" => "VERSION/#1/1033",
+        "why" => "purevirt.obj",
+        "by" => "sections,symbols",
+        "min" => "4k",
+        "find" => "run",
+        "lookup" | "debug-vmaddr" | "debug-fileoff" => return json!([4096, "0x1000"]),
+        "addr" => "1:0",
+        "options" => return json!(["--summary", "--headers"]),
+        // (Its operands, as the command line's.)
+        _ => argument(name, &of.replace('_', " ")),
+    })
 }
 
 /// Seeds for [`mcp`]: every tool `tools/list` gives, with what it needs,
@@ -563,19 +579,13 @@ pub fn mcp_seeds() -> Vec<Vec<u8>> {
         let Some(properties) = schema["properties"].as_object() else {
             continue;
         };
-        let of = |p: &str| match (name, p) {
-            ("resources", "path") => json!("@resources.exe"),
-            _ => property(p, &properties[p]),
-        };
+        let of = |p: &str| property(p, name, &properties[p]);
         let mut needed = serde_json::Map::new();
         for p in schema["required"].as_array().into_iter().flatten() {
             let p = p.as_str().unwrap_or_default();
             needed.insert(p.to_string(), of(p));
         }
-        if properties.contains_key("path") {
-            needed.insert("path".into(), of("path"));
-        }
-        if name == "dependencies" {
+        if name == "deps" {
             needed.insert("sysroot".into(), of("sysroot"));
         }
         out.push(call(name, &Value::Object(needed.clone())));

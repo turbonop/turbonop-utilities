@@ -1,14 +1,14 @@
 //! `hexcavator symbols`: an image's symbols, filtered, grouped, and sorted (see
 //! `turbonop_query` for the language).
 
-use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::fmt::Write as _;
-use std::path::Path;
 
-use serde_json::json;
-use turbonop_query::{Output, Value};
-use turbonop_size::table::{COLUMNS, SymbolTable};
-use turbonop_size::{Model, symbols};
+use turbonop_explore::Session;
+use turbonop_explore::symbols::{self, Request, Response};
+use turbonop_query::Value;
+use turbonop_size::table::COLUMNS;
+
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 
 pub(crate) const ABOUT: &str = "\
 An image's symbols (from its PDB or DWARF), as a table to filter, group,
@@ -40,65 +40,22 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         return Ok(crate::out::print(out.as_bytes()));
     }
     let (image, query) = args.image_and("a query")?;
-    // (No query: every symbol, largest first.)
-    let query = query.unwrap_or("sort by file desc");
-    let parsed = turbonop_query::parse(query, &COLUMNS)
-        .map_err(|e| options::misused(format!("{e}\n  {query}\n  {}^", " ".repeat(e.at))))?;
-    let (model, syms, modules, lines) = load(&image, args.path("debug").as_deref(), slice)?;
-    let table = SymbolTable::new(&model, &syms, &modules).with_lines(&lines);
-    let out = turbonop_query::run(&parsed, &table).map_err(|e| options::misused(e.message))?;
-    let text = if args.has("csv") {
-        csv(&out)
-    } else if args.has("json") {
-        json_text(&out)
-    } else {
-        table_text(&out)
+    let request = Request {
+        image: &image,
+        debug: args.debug(),
+        query,
     };
-    let code = crate::out::print(text.as_bytes());
-    crate::out::dispose((out, table));
-    crate::out::dispose((model, syms, modules, lines));
-    Ok(code)
-}
-
-/// What [`load`] reads: the model, symbols, compilands, and source lines.
-type Loaded = (
-    std::sync::Arc<Model>,
-    std::sync::Arc<Vec<symbols::Symbol>>,
-    Vec<turbonop_debuginfo::Compiland>,
-    turbonop_debuginfo::SourceLines,
-);
-
-/// The model and symbols of the image at `path`.
-pub(crate) fn load(
-    path: &Path,
-    pdb: Option<&Path>,
-    slice: turbonop_macho::SliceChoice,
-) -> Result<Loaded, String> {
-    let opened = crate::commands::open_or_infer(path, pdb, slice)?;
-    let program = opened.program()?;
-    let show = opened.debug_path().display();
-    // (The compilands and lines are read while the symbols are built.)
-    let (modules, lines, built) = std::thread::scope(|scope| {
-        let modules = scope.spawn(|| program.debug.compilands());
-        let lines = scope.spawn(|| program.debug.source_lines());
-        let built = program.symbols().map(|_| ());
-        (
-            modules.join().expect("compilands"),
-            lines.join().expect("source lines"),
-            built,
-        )
-    });
-    built?;
-    let modules = modules.map_err(|e| format!("{show}: {e}"))?;
-    let lines = lines.map_err(|e| format!("{show}: {e}"))?;
-    let (model, syms) = program.into_built()?;
-    crate::out::dispose(opened);
-    Ok((model, syms, modules, lines))
+    let found = symbols::compute(&Session::new(slice), &request)?;
+    crate::out::note(found.note.as_deref());
+    if args.has("csv") {
+        return Ok(crate::out::print(csv(&found).as_bytes()));
+    }
+    crate::out::answer(args, found, table_text)
 }
 
 /// As an aligned table: numbers right, the rest left, then how many rows
 /// matched.
-pub(crate) fn table_text(out: &Output) -> String {
+fn table_text(out: &Response) -> String {
     let cells: Vec<Vec<String>> = out
         .rows
         .iter()
@@ -148,7 +105,7 @@ pub(crate) fn table_text(out: &Output) -> String {
     text
 }
 
-fn csv(out: &Output) -> String {
+fn csv(out: &Response) -> String {
     let field = |s: &str| {
         if s.contains([',', '"', '\n']) {
             format!("\"{}\"", s.replace('"', "\"\""))
@@ -170,32 +127,4 @@ fn csv(out: &Output) -> String {
         text.push('\n');
     }
     text
-}
-
-fn json_text(out: &Output) -> String {
-    let rows: Vec<serde_json::Value> = out
-        .rows
-        .iter()
-        .map(|r| {
-            let mut o = serde_json::Map::new();
-            for (c, v) in out.columns.iter().zip(r) {
-                o.insert(c.clone(), value_json(v));
-            }
-            serde_json::Value::Object(o)
-        })
-        .collect();
-    let mut s = serde_json::to_string_pretty(&json!({"matched": out.matched, "rows": rows}))
-        .unwrap_or_default();
-    s.push('\n');
-    s
-}
-
-/// A value as JSON.
-pub(crate) fn value_json(v: &Value<'_>) -> serde_json::Value {
-    match v {
-        Value::Int(n) => json!(n),
-        Value::Str(s) => json!(s),
-        Value::Bool(b) => json!(b),
-        Value::Null => serde_json::Value::Null,
-    }
 }

@@ -304,6 +304,44 @@ fn every_command_explores_it() {
     }
 }
 
+/// What nothing reaches in a stripped image is what nothing reaches in it
+/// with its debug information: not the handlers and cleanups only exception
+/// tables name, the copy constructors throws do, or code whose unwind data
+/// is in pieces.
+#[test]
+fn only_what_nothing_reaches_is_unreachable() {
+    let dir = Stripped::new("refs");
+    let unreachable = |path: &Path| -> Vec<(String, u64)> {
+        let args = ["refs", "--json", "--limit", "0", path.to_str().unwrap()];
+        let v: Value = serde_json::from_str(&run(&args).0).unwrap();
+        let mut all: Vec<(String, u64)> = v["unreachable"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| n["code"] == true)
+            .map(|n| {
+                let rva = n["rva"].as_str().unwrap().to_string();
+                (rva, n["size"].as_u64().unwrap())
+            })
+            .collect();
+        all.sort();
+        all
+    };
+    for (name, dead) in [
+        ("sizebench/bin/sizebenchv2_analysisengine_tests_rust.dll", 0),
+        ("vtables/vtables-x64.exe", 0),
+        ("xref/xref-x64.exe", 3),
+        ("xref/xref-arm64.exe", 3),
+    ] {
+        let found = unreachable(&dir.image(name));
+        let known = unreachable(&testdata(name));
+        assert_eq!(found.len(), dead, "{name}: {found:?}");
+        for f in &found {
+            assert!(known.contains(f), "{name}: {f:?} not in {known:?}");
+        }
+    }
+}
+
 /// A class's tables are found by its type information, in the images whose
 /// symbols are gone: the same tables, of the same functions.
 #[test]
@@ -313,7 +351,7 @@ fn vtables_by_their_type_information() {
     let tables = |path: &Path| -> Vec<Value> {
         let (out, _) = run(&["vtables", "--json", path.to_str().unwrap(), "demo::"]);
         let v: Value = serde_json::from_str(&out).unwrap();
-        v.as_array().unwrap().clone()
+        v["tables"].as_array().unwrap().clone()
     };
     let what = |t: &Value| {
         let slots = t["slots"].as_array().unwrap();
@@ -347,7 +385,7 @@ fn vtables_by_their_type_information() {
             "{name}"
         );
         let second = &found[2];
-        assert_eq!(second["by_rtti"], true, "{name}");
+        assert_eq!(second["byRtti"], true, "{name}");
         assert!(
             second.to_string().contains("demo::Named"),
             "{name}: {second}"

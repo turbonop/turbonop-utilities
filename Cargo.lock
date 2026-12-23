@@ -367,6 +367,7 @@ dependencies = [
  "turbonop-deps",
  "turbonop-dump",
  "turbonop-elf",
+ "turbonop-explore",
  "turbonop-global-alloc",
  "turbonop-hardening",
  "turbonop-hash",
@@ -1237,6 +1238,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-explore"
+version = "0.0.7"
+dependencies = [
+ "serde",
+ "serde_json",
+ "turbonop-debuginfo",
+ "turbonop-global-alloc",
+ "turbonop-image",
+ "turbonop-macho",
+ "turbonop-mmap",
+ "turbonop-program",
+ "turbonop-query",
+ "turbonop-size",
+]
+
+[[package]]
 name = "turbonop-fingerprint"
 version = "0.0.7"
 dependencies = [
@@ -1848,12 +1865,14 @@ dependencies = [
  "turbonop-global-alloc",
  "turbonop-hash",
  "turbonop-image",
+ "turbonop-linkmap",
  "turbonop-macho",
  "turbonop-macho-image",
  "turbonop-mmap",
  "turbonop-par",
  "turbonop-pdb",
  "turbonop-size",
+ "turbonop-wasm",
 ]
 
 [[package]]

@@ -8,6 +8,7 @@ use turbonop_global_alloc as _;
 #[macro_use]
 mod out;
 mod about;
+mod at;
 mod batch;
 mod budget;
 mod commands;

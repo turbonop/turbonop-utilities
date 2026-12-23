@@ -3,6 +3,7 @@
 //! bloaty-style report by any data sources, optionally as a diff against a
 //! base image.
 
+use crate::commands::maps_of;
 use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -10,10 +11,11 @@ use std::process::ExitCode;
 
 use turbonop_image::{AnyImage, ImageView};
 use turbonop_mmap::Mmap;
+use turbonop_program::maps::{Files, model_of_map, source_map_for};
 use turbonop_size::custom::{Config, CustomSource};
 use turbonop_size::rollup::{self, Domain, Report, Rollup, SortBy};
-use turbonop_size::sources::{self, Source};
-use turbonop_size::{Model, NO_GROUP, Size, report, symbols};
+use turbonop_size::sources::Source;
+use turbonop_size::{Model, NO_GROUP, Size, report};
 
 pub(crate) const ABOUT: &str = "\
 Attributes an image's bytes (PE, ELF, Mach-O, or WebAssembly) to sections
@@ -34,7 +36,8 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         "<sources>",
         "the data sources to report by, comma-separated, a level each: sections, \
          segments, groups, symbols, compileunits, libraries, inputfiles, ... (--list-sources lists them)",
-    ),
+    )
+    .repeated(),
     options::flag(&["list-sources"], "list the data sources"),
     options::value(
         &["limit", "n", "top"],
@@ -86,7 +89,8 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         "<id>=<path>",
         "the source map of the module whose sourceMappingURL or path (as \
          given) is <id>",
-    ),
+    )
+    .repeated(),
     options::BASE_DEBUG,
     options::value(&["base-map"], "<path>", "the base image's map"),
     options::value(
@@ -128,12 +132,14 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         &["debug-vmaddr"],
         "<address>",
         "what each source says about an address (any number)",
-    ),
+    )
+    .repeated(),
     options::value(
         &["debug-fileoff"],
         "<offset>",
         "what each source says about a file offset (any number)",
-    ),
+    )
+    .repeated(),
     options::flag(
         &["raw-map", "v", "vv", "vvv"],
         "dump the maps after the report",
@@ -334,9 +340,11 @@ fn choices(args: &Arguments, images: &[String], config: &Config) -> Result<Optio
         source_names.push(name.clone());
     }
     // A diff is by data sources (sections, unless given); so are several
-    // images.
+    // images, and what isn't text: the overview is only that.
     let debugging = !debug_vm.is_empty() || !debug_file_offsets.is_empty() || raw_map;
-    if (base.is_some() || several || debugging) && sources.is_empty() {
+    let structured = ["json", "csv", "tsv"].iter().any(|f| args.has(f));
+    let overview = !structured && source_filter.is_none();
+    if (base.is_some() || several || debugging || !overview) && !sizebench && sources.is_empty() {
         sources.push(Source::Sections);
         source_names.push("sections".into());
         customs.push(None);
@@ -417,7 +425,17 @@ fn size_table(options: &Options, slice: turbonop_macho::SliceChoice) -> Result<S
                    map: Option<&Path>,
                    debug: Option<&Path>|
      -> Result<Rows, String> {
-        let maps = maps_of(path, pdb, map, debug, &sources, options.stripped, slice)?;
+        let maps = maps_of(
+            &Files {
+                image: path,
+                debug: pdb,
+                map,
+                debug_file: debug,
+            },
+            &sources,
+            options.stripped,
+            slice,
+        )?;
         Ok(turbonop_size::rollup::table(&maps)
             .into_iter()
             .map(|(labels, f, v)| {
@@ -596,10 +614,12 @@ fn mangled_names(options: &Options, slice: turbonop_macho::SliceChoice) -> Resul
         }
     } else {
         let maps = maps_of(
-            path,
-            None,
-            None,
-            options.debug_file.as_deref(),
+            &Files {
+                image: path,
+                debug: None,
+                map: None,
+                debug_file: options.debug_file.as_deref(),
+            },
             &[Source::Symbols, Source::RawSymbols],
             false,
             slice,
@@ -644,22 +664,6 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
 
 /// The rollup of one image by `sources`, loading its PDB if a source
 /// needs it.
-/// The size model and symbols from a linker map.
-fn map_model(
-    image: &AnyImage<'_>,
-    map_path: &Path,
-) -> Result<(Model, Vec<turbonop_size::symbols::Symbol>), String> {
-    let text = std::fs::read(map_path).map_err(|e| format!("{}: {e}", map_path.display()))?;
-    let map = turbonop_linkmap::parse(&String::from_utf8_lossy(&text));
-    if map.groups.is_empty() {
-        return Err(format!(
-            "{}: not a linker map (no COFF groups)",
-            map_path.display()
-        ));
-    }
-    turbonop_size::map::model(image, &map).map_err(|e| format!("{}: {e}", map_path.display()))
-}
-
 fn rollup_of(
     path: &Path,
     pdb: Option<&Path>,
@@ -669,10 +673,12 @@ fn rollup_of(
     slice: turbonop_macho::SliceChoice,
 ) -> Result<Rollup, String> {
     let maps = maps_of(
-        path,
-        pdb,
-        map,
-        debug_file,
+        &Files {
+            image: path,
+            debug: pdb,
+            map,
+            debug_file,
+        },
         &options.sources,
         options.stripped,
         slice,
@@ -714,305 +720,6 @@ fn customized(
     std::sync::Arc::new(maps)
 }
 
-/// The maps of `sources` for the image at `path` (with the files given
-/// for it), as if stripped if `stripped`: kept in memory, if what is built
-/// is (`hexcavator serve`), until the files change. (A PDB found, not given, is
-/// the image's: the image changes when it is relinked.)
-pub(crate) fn maps_of(
-    path: &Path,
-    pdb: Option<&Path>,
-    map: Option<&Path>,
-    debug_file: Option<&Path>,
-    sources: &[Source],
-    stripped: bool,
-    slice: turbonop_macho::SliceChoice,
-) -> Result<std::sync::Arc<turbonop_size::sources::Maps>, String> {
-    let mut files = vec![path];
-    files.extend(pdb);
-    files.extend(map);
-    files.extend(debug_file);
-    let what = format!(
-        "size maps {sources:?} pdb={} map={} debug={}",
-        pdb.is_some(),
-        map.is_some(),
-        debug_file.is_some()
-    );
-    if stripped {
-        // (The whole file's maps, kept too, less what a strip removes.)
-        return turbonop_program::cache::remember(
-            &files,
-            slice,
-            &format!("{what} stripped"),
-            || {
-                let whole = maps_of(path, pdb, map, debug_file, sources, false, slice)?;
-                let data = Mmap::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-                let mut maps = std::sync::Arc::unwrap_or_clone(whole);
-                maps.strip(&turbonop_size::strip::ranges(&data));
-                Ok(maps)
-            },
-        );
-    }
-    turbonop_program::cache::remember(&files, slice, &what, || {
-        // (Crates are full symbols, relabeled.)
-        let built = turbonop_size::sources::built_as(sources);
-        let mut maps = build_maps(path, pdb, map, debug_file, &built, slice)?;
-        if maps.inferred {
-            ereport!("hexcavator: {}", turbonop_program::inferred_note(path));
-        }
-        turbonop_size::sources::label_crates(&mut maps, sources);
-        Ok(maps)
-    })
-}
-
-fn build_maps(
-    path: &Path,
-    pdb: Option<&Path>,
-    map: Option<&Path>,
-    debug_file: Option<&Path>,
-    sources: &[Source],
-    slice: turbonop_macho::SliceChoice,
-) -> Result<turbonop_size::sources::Maps, String> {
-    let show = |p: &Path| p.display().to_string();
-    let image_map = Mmap::open(path).map_err(|e| format!("{}: {e}", show(path)))?;
-    // (-pdb and -debug name an ELF, Mach-O, or WebAssembly file's DWARF
-    // too, as -debug-file does.)
-    let debug_file = debug_file.or(pdb);
-    // The input as given, as bloaty names it (inputfiles, and armembers
-    // outside an archive).
-    let file_name = show(path);
-    // WebAssembly modules: bloaty's sources for them.
-    if turbonop_size::wasm::is_wasm_input(&image_map) {
-        let source_map = if sources
-            .iter()
-            .any(|s| matches!(s, Source::CompileUnits | Source::Inlines))
-        {
-            wasm_source_map(path, &image_map, debug_file)?
-        } else {
-            None
-        };
-        let mut maps = turbonop_size::wasm::maps_with_source_map(
-            &image_map,
-            &file_name,
-            sources,
-            source_map.as_ref(),
-        )
-        .map_err(|e| format!("{}: {e}", show(path)))?;
-        unix_map(&mut maps, map)?;
-        return Ok(maps);
-    }
-    // Mach-O and universal files: bloaty's Mach-O sources.
-    if turbonop_size::macho::is_macho_input(&image_map) {
-        let debug = match debug_file {
-            Some(_) => debug_map(debug_file)?,
-            None => found_debug(path, &image_map, slice),
-        };
-        let mut maps = turbonop_size::macho::maps_with_debug(
-            &image_map,
-            &file_name,
-            sources,
-            debug.as_deref(),
-        )
-        .map_err(|e| format!("{}: {e}", show(path)))?;
-        // (Without a linker's map, a debug map's archives are the
-        // libraries.)
-        if map.is_none()
-            && sources.contains(&Source::Libraries)
-            && let Ok(opened) = turbonop_program::Opened::open_with(path, debug_file, slice)
-            && opened.is_debug_map()
-            && let Ok(program) = opened.program()
-            && let Ok(model) = program.model()
-        {
-            sources::apply_libraries(&mut maps, model);
-        }
-        unix_map(&mut maps, map)?;
-        return Ok(maps);
-    }
-    // ELF files and archives of them: bloaty's ELF sources.
-    if turbonop_size::elf::is_elf_input(&image_map) {
-        let debug = match debug_file {
-            Some(_) => debug_map(debug_file)?,
-            None => found_debug(path, &image_map, slice),
-        };
-        let mut maps =
-            turbonop_size::elf::maps_with_debug(&image_map, &file_name, sources, debug.as_deref())
-                .map_err(|e| format!("{}: {e}", show(path)))?;
-        unix_map(&mut maps, map)?;
-        return Ok(maps);
-    }
-    // Objects, import objects, and libraries have no PDB to read.
-    if turbonop_size::objects::is_input(&image_map) {
-        let maps = turbonop_size::objects::maps(&image_map, &file_name, sources)
-            .map_err(|e| format!("{}: {e}", show(path)))?;
-        return Ok(maps);
-    }
-    let image =
-        AnyImage::parse_with(&image_map, slice).map_err(|e| format!("{}: {e}", show(path)))?;
-    // A managed (.NET) image without a map: its model and symbols from its
-    // CLI metadata (types as compilands, namespaces as libraries).
-    if map.is_none() && turbonop_size::clr::is_managed(&image_map) {
-        let (model, syms) =
-            turbonop_size::clr::model(&image).map_err(|e| format!("{}: {e}", show(path)))?;
-        let inputs = sources::Inputs {
-            model: Some(&model),
-            symbols: Some(&syms),
-            file_name: &file_name,
-            lines: None,
-        };
-        return Ok(sources::maps(&image, inputs, sources));
-    }
-    let maps = if let Some(map) = map {
-        let (model, syms) = map_model(&image, map)?;
-        let inputs = sources::Inputs {
-            model: Some(&model),
-            symbols: Some(&syms),
-            file_name: &file_name,
-            lines: None,
-        };
-        sources::maps(&image, inputs, sources)
-    } else if sources.iter().any(|s| s.needs_debug_info()) {
-        // (Symbols can be had without; what they came from can't.)
-        let symbols = sources
-            .iter()
-            .all(|s| s.is_symbols() || !s.needs_debug_info());
-        let opened = if symbols {
-            crate::commands::open_or_infer(path, pdb, slice)?
-        } else {
-            turbonop_program::Opened::open_with(path, pdb, slice)?
-        };
-        let program = opened.program()?;
-        let model = program.model()?;
-        let syms: &[symbols::Symbol] = if sources.iter().any(|s| s.is_symbols()) {
-            program.symbols()?
-        } else {
-            &[]
-        };
-        // The line tables, for the source files (absent: none labeled).
-        let lines = if sources.contains(&Source::SourceFiles) {
-            program.debug.source_lines().ok()
-        } else {
-            None
-        };
-        let inputs = sources::Inputs {
-            model: Some(model),
-            symbols: Some(syms),
-            file_name: &file_name,
-            lines: lines.as_ref(),
-        };
-        let maps = sources::maps(&image, inputs, sources);
-        // (Freeing the program's symbols and types takes longer than
-        // building the maps from them did.)
-        crate::out::dispose(lines);
-        crate::out::dispose(program);
-        crate::out::dispose(opened);
-        maps
-    } else {
-        let inputs = sources::Inputs {
-            model: None,
-            symbols: None,
-            file_name: &file_name,
-            lines: None,
-        };
-        sources::maps(&image, inputs, sources)
-    };
-    Ok(maps)
-}
-
-/// A WebAssembly module's source map: the one at `explicit`, or else the
-/// one its `sourceMappingURL` names, if that is a file beside the module.
-pub(crate) fn wasm_source_map(
-    module_path: &Path,
-    module: &[u8],
-    explicit: Option<&Path>,
-) -> Result<Option<turbonop_size::sourcemap::SourceMap>, String> {
-    let path = match explicit {
-        Some(p) => p.to_path_buf(),
-        None => {
-            let Some(url) = turbonop_wasm::Module::parse(module)
-                .ok()
-                .and_then(|m| m.source_mapping_url())
-            else {
-                return Ok(None);
-            };
-            let url = String::from_utf8_lossy(url);
-            let url = url.strip_prefix("file://").unwrap_or(&url);
-            if url.contains("://") {
-                return Ok(None);
-            }
-            // (Named by the module: only beside it, or below; -source-map
-            // gives any other.)
-            let named = Path::new(url);
-            if named.components().any(|c| {
-                !matches!(
-                    c,
-                    std::path::Component::Normal(_) | std::path::Component::CurDir
-                )
-            }) {
-                return Ok(None);
-            }
-            let p = module_path.parent().unwrap_or(Path::new("")).join(url);
-            // (Named by the module: a share or device isn't asked about.)
-            if !turbonop_mmap::is_local_path(&p) || !p.is_file() {
-                return Ok(None);
-            }
-            p
-        }
-    };
-    let text = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    turbonop_size::sourcemap::parse(&text)
-        .map(Some)
-        .map_err(|e| format!("{}: {e}", path.display()))
-}
-
-/// The `-source-map` file for `image`: the one whose ID is the image's path
-/// as given, or its sourceMappingURL.
-pub(crate) fn source_map_option(image: &Path, maps: &[(String, PathBuf)]) -> Option<PathBuf> {
-    if maps.is_empty() {
-        return None;
-    }
-    let given = image.to_string_lossy();
-    if let Some((_, p)) = maps.iter().find(|(id, _)| *id == given) {
-        return Some(p.clone());
-    }
-    let data = Mmap::open(image).ok()?;
-    let module = turbonop_wasm::Module::parse(&data).ok()?;
-    let url = String::from_utf8_lossy(module.source_mapping_url()?).into_owned();
-    maps.iter()
-        .find(|(id, _)| *id == url)
-        .map(|(_, p)| p.clone())
-}
-
-/// The debug file at `path`, mapped.
-fn debug_map(path: Option<&Path>) -> Result<Option<Mmap>, String> {
-    path.map(|p| Mmap::open(p).map_err(|e| format!("{}: {e}", p.display())))
-        .transpose()
-}
-
-/// With a Unix linker's map (`-map`: lld's, GNU ld's, gold's, mold's,
-/// ld64's), `maps`'
-/// `compileunits` and `libraries` from it (see `turbonop_size::unixmap`).
-fn unix_map(maps: &mut turbonop_size::sources::Maps, map: Option<&Path>) -> Result<(), String> {
-    let Some(path) = map else { return Ok(()) };
-    let text = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let link = turbonop_linkmap::unix::parse(&String::from_utf8_lossy(&text)).ok_or_else(|| {
-        format!(
-            "{}: not a linker map (lld's, GNU ld's, gold's, mold's, or ld64's)",
-            path.display()
-        )
-    })?;
-    turbonop_size::unixmap::apply(maps, &link);
-    Ok(())
-}
-
-/// The separate debug file of the ELF or Mach-O image at `path`, found
-/// as every command finds it (see `turbonop_program::find_debug`): none
-/// if the image has its own DWARF, or none is found (its symbol table
-/// then serves).
-fn found_debug(path: &Path, data: &[u8], slice: turbonop_macho::SliceChoice) -> Option<Mmap> {
-    let image = AnyImage::parse_with(data, slice).ok()?;
-    let (found, map) = turbonop_program::find_debug(path, &image, None, slice).ok()?;
-    (found != path).then_some(map)
-}
-
 /// The format of the image at `path` (none for an archive, a universal
 /// Mach-O file, or what isn't an image).
 fn image_format(path: &Path, slice: turbonop_macho::SliceChoice) -> Option<turbonop_image::Format> {
@@ -1028,7 +735,7 @@ fn bloaty(
     let debug_file = options
         .debug_file
         .clone()
-        .or_else(|| source_map_option(&options.image, &options.source_maps));
+        .or_else(|| source_map_for(&options.image, &options.source_maps));
     let mut rollup = rollup_of(
         &options.image,
         options.pdb.as_deref(),
@@ -1050,7 +757,7 @@ fn bloaty(
                 options
                     .base_debug_file
                     .clone()
-                    .or_else(|| source_map_option(b, &options.source_maps))
+                    .or_else(|| source_map_for(b, &options.source_maps))
                     .as_deref(),
                 options,
                 slice,
@@ -1066,10 +773,12 @@ fn bloaty(
     // maps themselves (of the first image).
     if !options.debug_vm.is_empty() || !options.debug_file_offsets.is_empty() || options.raw_map {
         let maps = maps_of(
-            &options.image,
-            options.pdb.as_deref(),
-            options.map.as_deref(),
-            debug_file.as_deref(),
+            &Files {
+                image: &options.image,
+                debug: options.pdb.as_deref(),
+                map: options.map.as_deref(),
+                debug_file: debug_file.as_deref(),
+            },
             &options.sources,
             options.stripped,
             slice,
@@ -1178,12 +887,14 @@ fn add_image(
     options: &Options,
     slice: turbonop_macho::SliceChoice,
 ) -> Result<(), String> {
-    let debug = source_map_option(path, &options.source_maps);
+    let debug = source_map_for(path, &options.source_maps);
     let maps = maps_of(
-        path,
-        None,
-        None,
-        debug.as_deref(),
+        &Files {
+            image: path,
+            debug: None,
+            map: None,
+            debug_file: debug.as_deref(),
+        },
         &options.sources,
         options.stripped,
         slice,
@@ -1251,7 +962,7 @@ fn analyze(options: &Options, slice: turbonop_macho::SliceChoice) -> Result<(), 
     let image =
         AnyImage::parse_with(&image_map, slice).map_err(|e| format!("{}: {e}", show(path)))?;
     if let Some(map_path) = &options.map {
-        let (model, _) = map_model(&image, map_path)?;
+        let (model, _) = model_of_map(&image, map_path)?;
         let mut out = io::BufWriter::new(crate::out::stdout());
         let result = if options.sizebench {
             report::sizebench_lines(&model)

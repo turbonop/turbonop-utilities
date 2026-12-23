@@ -344,6 +344,7 @@ calls them (a tail call marked). `tools/init` builds the test's images.
 ### Symbolizing addresses and crash logs
 
 ```
+hexcavator at app.exe 0x140001043                               # its section, symbol, object, and library, and where each begins and ends
 hexcavator symbolize app.exe 0x140001043                        # function, file:line, and inlined functions, innermost first
 hexcavator symbolize app.exe@0x7ff6a1b20000 0x7ff6a1b21043      # an address as loaded at a base
 hexcavator symbolize libfoo.so libfoo.so+0x1a2b                 # an offset from the image's start
@@ -451,6 +452,17 @@ What is unreachable can't be known of an object, a file of debug
 information, or an image with no entry point or exports: that is said, and
 nothing is claimed.
 
+`hexcavator mcp` serves the same analysis to LLM agents over the Model Context
+Protocol (stdio). Each command that reads a file is a tool of the same name
+(`size`, `symbols`, `about`, `dump_pdb`, ...), and takes the command's
+arguments and options by theirs; `json` asks for structured answers. The
+first question about an image reads its PDB, and later ones reuse it. For
+example, for Claude Code:
+
+```
+claude mcp add hexcavator -- C:\path\to\hexcavator.exe mcp
+```
+
 ### Stripped images
 
 Without debug information or symbols, an image's functions are found from
@@ -460,16 +472,6 @@ its function section), in every format. `symbols`, `about`, `disasm`,
 that there was no debug information. A function no export names is called
 by where it is (`sub_1400012a0`, `func[3]`), its kind `inferred`.
 `vtables` finds and names tables by their classes' type information.
-
-`hexcavator mcp` serves the same analysis to LLM agents over the Model Context
-Protocol (stdio), with tools `size_report`, `symbols`, `findings`, `about`, `why`, `recommend`,
-`linker_log`, `query`, and `lookup`; the
-first question about an image reads its PDB, and later ones reuse it. For
-example, for Claude Code:
-
-```
-claude mcp add hexcavator -- C:\path\to\hexcavator.exe mcp
-```
 
 ## License
 

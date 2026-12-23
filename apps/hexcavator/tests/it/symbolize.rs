@@ -399,6 +399,28 @@ fn served() {
         answers[1]["stderr"]
             .as_str()
             .unwrap()
-            .contains("no addresses or --input")
+            .contains("no addresses, --input, or --text")
     );
+}
+
+/// `--text`: as `--input`, of the text itself.
+#[test]
+fn text_given() {
+    let exe = testdata("lines/lines.exe");
+    let run = |options: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
+            .arg("symbolize")
+            .args(options)
+            .arg(&exe)
+            .output()
+            .unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+    };
+    let (code, text) = run(&["--text", "crashed at 0x140001062"]);
+    assert_eq!(code, Some(0));
+    assert!(
+        text.starts_with("crashed at 0x140001062 [main+0x2 "),
+        "{text}"
+    );
+    assert_eq!(run(&["--text", "x", "--input", "y"]).0, Some(2));
 }

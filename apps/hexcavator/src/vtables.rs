@@ -1,13 +1,12 @@
 //! `hexcavator vtables`: an image's virtual function tables, each slot named
 //! by the function it points to (see `turbonop_program::vtables`).
 
-use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::fmt::Write as _;
-use std::path::PathBuf;
-use turbonop_image::ImageView;
 
-use serde_json::json;
-use turbonop_program::vtables::Vtable;
+use turbonop_explore::Session;
+use turbonop_explore::vtables::{self, Request, Table};
+
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 
 pub(crate) const ABOUT: &str = "\
 An image's virtual function tables (MSVC's `vftable's, and the `vtable
@@ -42,72 +41,27 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::JSON,
 ];
 
-struct Options {
-    image: PathBuf,
-    filter: Option<String>,
-    pdb: Option<PathBuf>,
-    all: bool,
-    json: bool,
-}
-
 pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
     let (image, text) = args.image_and("text")?;
-    let o = Options {
-        image,
-        filter: text.map(str::to_string),
-        pdb: args.path("debug"),
-        all: args.has("all"),
-        json: args.has("json"),
+    let request = Request {
+        image: &image,
+        debug: args.debug(),
+        text,
     };
-    Ok(crate::out::print(report(&o, slice)?.as_bytes()))
+    let found = vtables::compute(&Session::new(slice), &request)?;
+    crate::out::note(found.note.as_deref());
+    let all = args.has("all");
+    crate::out::answer(args, found, |found| {
+        let mut out = String::new();
+        for t in &found.tables {
+            table(&mut out, t, all);
+        }
+        let _ = writeln!(out, "({} tables)", found.tables.len());
+        out
+    })
 }
 
-fn report(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
-    let opened = crate::commands::open_or_infer(&o.image, o.pdb.as_deref(), slice)?;
-    let program = opened.program()?;
-    let mut tables = program.vtables()?;
-    if let Some(f) = &o.filter {
-        tables.retain(|t| {
-            t.name.contains(f.as_str()) || t.aliases.iter().any(|a| a.contains(f.as_str()))
-        });
-    }
-    let shown = |rva: u64| program.image.shown_address(rva);
-    if o.json {
-        let j: Vec<_> = tables
-            .iter()
-            .map(|t| {
-                json!({
-                    "name": t.name,
-                    "aliases": t.aliases,
-                    "class": t.class,
-                    "for": t.for_base,
-                    "rva": format!("{:#x}", t.rva),
-                    "address": format!("{:#x}", shown(t.rva)),
-                    "section": t.section,
-                    "sized": t.sized,
-                    "by_rtti": t.by_rtti,
-                    "slots": t.slots.iter().enumerate().map(|(i, s)| json!({
-                        "index": i,
-                        "offset": s.offset,
-                        "target": format!("{:#x}", shown(s.target)),
-                        "name": s.name(),
-                        "names": s.names,
-                        "own": s.own,
-                    })).collect::<Vec<_>>(),
-                })
-            })
-            .collect();
-        return Ok(format!("{:#}\n", json!(j)));
-    }
-    let mut out = String::new();
-    for t in &tables {
-        text(&mut out, t, o.all, &shown);
-    }
-    let _ = writeln!(out, "({} tables)", tables.len());
-    Ok(out)
-}
-
-fn text(out: &mut String, t: &Vtable, all: bool, shown: &dyn Fn(u64) -> u64) {
+fn table(out: &mut String, t: &Table, all: bool) {
     let length = if t.sized {
         ""
     } else {
@@ -122,9 +76,9 @@ fn text(out: &mut String, t: &Vtable, all: bool, shown: &dyn Fn(u64) -> u64) {
     };
     let _ = writeln!(
         out,
-        "{}{base}  ({:#x}, {}, {} slots{length}{rtti})",
+        "{}{base}  ({}, {}, {} slots{length}{rtti})",
         t.name,
-        shown(t.rva),
+        t.address,
         t.section,
         t.slots.len()
     );
@@ -133,11 +87,9 @@ fn text(out: &mut String, t: &Vtable, all: bool, shown: &dyn Fn(u64) -> u64) {
     }
     for (i, s) in t.slots.iter().enumerate() {
         // (An import's address is the loader's to find.)
-        let target = if s.target == 0 {
-            "(imported)".to_string()
-        } else {
-            format!("{:#x}", shown(s.target))
-        };
+        let target = s
+            .target
+            .map_or_else(|| "(imported)".to_string(), |t| t.to_string());
         let head = format!("  {i:>3}  +{:<5x} {target}", s.offset);
         let shown_names: &[String] = if all || s.own == 0 {
             &s.names

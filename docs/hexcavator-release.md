@@ -170,6 +170,54 @@ included:
   file's size;
 - if ours can't be shown to be better, we give the number they do.
 
+### Dependencies, as Dependency Walker shows them
+
+What [Dependency Walker](https://www.dependencywalker.com/) does, done
+thoroughly, for PE, ELF, and Mach-O, and for WebAssembly where it applies.
+Its website and documentation may be read; it may not be downloaded, run,
+or reverse engineered. After parity with Bloaty and SizeBench.
+
+`deps` (`turbonop-deps`, and the extension's Dependencies page) has the
+core: implicit, delay-loaded, and forwarded dependencies, found as each
+platform's loader finds them, and imports checked against exports. What's
+left:
+
+1. **The search, shown to be the loader's.** Each platform's rules checked
+   against its documentation and against what the real loader does with
+   programs of our own, one for each rule. To look at first in PE's:
+   - the known DLLs are a list in our source, not this system's;
+   - a manifest beside the program, `.local` redirection, and publisher
+     policy aren't read (the highest version is taken for the policy's),
+     and an assembly's directory is matched by part of its name;
+   - a DLL opened by itself takes its own directory for the application's:
+     the program that loads it should be sayable;
+   - a file for another architecture is passed over and the search goes on:
+     whether the loader does so;
+   - an API set the schema lacks and one without a host are told apart.
+   ELF's and Mach-O's, the same: preloaded libraries, `ld.so.cache` and
+   hardware-specific directories, musl's rules beside glibc's, dyld's
+   environment, and the shared cache's own exports.
+2. **What it says of each module**: version, link time, checksum recorded
+   and real, subsystem, preferred base, size, symbols; and circular
+   forwarding, which is an error, apart from circular dependencies, which
+   aren't.
+3. **Its views**: the tree with each repeated module leading to where it is
+   expanded; every module once, by its strongest kind of dependency; the
+   parent's imports beside the module's exports, unused ones told apart; the
+   log of what's wrong. No list cut short.
+4. **The search order given by the user**, saved and loaded; the graph saved
+   and opened on another machine, compared with another's, and as text and
+   CSV.
+5. **Dynamic dependencies.** From the file alone, names that code gives
+   `LoadLibrary`, `GetProcAddress`, `dlopen`, and `dlsym`, said to be
+   possible, not certain. Then by running the program, only when asked to:
+   what it loads, who asked, failed loads and lookups, and initializers that
+   fail, with the crates Procupine, the debugger, and Stackrabbit have.
+
+A system's libraries can be followed only where they are: on that system,
+or in a copy of its files (`--sysroot`). Elsewhere `deps` says what it
+couldn't look at, and doesn't call it missing.
+
 ## 4. The extension and the web version
 
 - **No list is ever truncated**, however large. Lists are virtualized, and

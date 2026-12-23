@@ -8,11 +8,13 @@
 //! directory, or the root of a Unix file system; by default this host's,
 //! for its own format) and directories given:
 //!
-//! - PE: known DLLs, then the application's directory, the system
-//!   directory (`System32`, or `SysWOW64`/`SysArm32` for 32-bit images),
-//!   `System`, the Windows directory, then the directories given; API sets
-//!   by the API set schema; side-by-side assemblies its manifest names, in
-//!   `WinSxS`; forwarded exports followed.
+//! - PE: API sets by the API set schema; the files of the side-by-side
+//!   assemblies its manifest names (in `WinSxS`, or beside it); known DLLs;
+//!   `<program>.local`; the program's directory, the system directory
+//!   (`System32`, or `SysWOW64`/`SysArm32` for 32-bit images), `System`, the
+//!   Windows directory, then the directories given, and `PATH`'s on
+//!   Windows; or those a module's `/DEPENDENTLOADFLAG` names; forwarded
+//!   exports followed.
 //! - ELF: as the program's C library looks (glibc, musl): `DT_RPATH` (the
 //!   loading object's, then its loaders'), the directories given (as
 //!   `LD_LIBRARY_PATH`), `DT_RUNPATH`, `ld.so.cache`, then the directories
@@ -35,6 +37,7 @@
 #[cfg(test)]
 use turbonop_global_alloc as _;
 
+mod assemblies;
 mod elf;
 mod macho;
 mod manifest;
@@ -58,8 +61,11 @@ pub struct Options {
     /// `None`: this host's, for its own format, and none for the others
     /// (their system libraries aren't searched).
     pub sysroot: Option<PathBuf>,
-    /// More directories to search: for PE, after the system's (as `PATH`
-    /// is); for ELF, as `LD_LIBRARY_PATH` is; for Mach-O, after all else.
+    /// The program that loads the image, where that is a library: whose
+    /// directory and manifest (PE), or run paths (Mach-O), count.
+    pub program: Option<PathBuf>,
+    /// More directories to search: for PE, after the system's (as the
+    /// current directory and `PATH` are); for ELF, as `LD_LIBRARY_PATH` is; for Mach-O, after all else.
     pub dirs: Vec<PathBuf>,
     /// The processor level (`x86-64-v3`) whose `glibc-hwcaps` directories
     /// are searched; `None`: the machine's baseline, which has none.
@@ -84,6 +90,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             sysroot: None,
+            program: None,
             dirs: Vec::new(),
             cpu: None,
             apiset: None,
@@ -111,10 +118,16 @@ pub enum Found {
     SystemDir,
     /// `System`, or the Windows directory.
     WindowsDir,
-    /// A side-by-side assembly's directory (`WinSxS`).
+    /// A side-by-side assembly's directory (in `WinSxS`, or its own).
     Assembly,
+    /// `<program>.local`.
+    Local,
+    /// The loading DLL's own directory (as its `/DEPENDENTLOADFLAG` says).
+    LoaderDir,
     /// A directory given.
     SearchDir,
+    /// A directory `PATH` names.
+    PathDir,
     /// `DT_RPATH`, or a Mach-O run path.
     Rpath,
     /// `DT_RUNPATH`.
@@ -155,7 +168,10 @@ impl Found {
             Found::SystemDir => "system directory",
             Found::WindowsDir => "Windows directory",
             Found::Assembly => "side-by-side assembly",
+            Found::Local => "the program's .local directory",
+            Found::LoaderDir => "the loading DLL's directory",
             Found::SearchDir => "directory given",
+            Found::PathDir => "PATH",
             Found::Rpath => "rpath",
             Found::Runpath => "runpath",
             Found::Cache => "ld.so.cache",
@@ -189,9 +205,10 @@ pub enum Status {
     /// A system library, not searched for: no system root for its format
     /// on this host (see [`Options::sysroot`]).
     Unsearched,
-    /// A side-by-side assembly a manifest names: its directory in
-    /// `WinSxS`, if found.
-    Assembly { dir: Option<PathBuf> },
+    /// A side-by-side assembly a manifest names, found: its directory.
+    Assembly { dir: PathBuf },
+    /// Which it is can't be told, and why.
+    Unknown { why: String },
     /// A WebAssembly import's module that its host provides (its runtime,
     /// or JavaScript: `env`, `wasi_snapshot_preview1`), not a file.
     Host,
@@ -206,6 +223,15 @@ impl Status {
                 | Status::WrongArch { .. }
                 | Status::Unreadable { .. }
                 | Status::ApiSetHostMissing { .. }
+        )
+    }
+
+    /// Whether nothing says if the process has it: it wasn't looked for, or
+    /// can't be told.
+    pub fn is_untold(&self) -> bool {
+        matches!(
+            self,
+            Status::Unsearched | Status::Unknown { .. } | Status::ApiSet { known: false, .. }
         )
     }
 
@@ -231,6 +257,8 @@ pub enum DepKind {
     ApiSetHost,
     /// A side-by-side assembly.
     Assembly,
+    /// One its manifest says is optional.
+    OptionalAssembly,
     /// `DT_NEEDED`.
     Needed,
     /// The ELF interpreter (`PT_INTERP`).
@@ -266,6 +294,7 @@ impl DepKind {
             DepKind::Forwarder => "forwarder",
             DepKind::ApiSetHost => "api-set-host",
             DepKind::Assembly => "assembly",
+            DepKind::OptionalAssembly => "optional-assembly",
             DepKind::Needed => "needed",
             DepKind::Interpreter => "interpreter",
             DepKind::Preload => "preload",
@@ -286,6 +315,7 @@ impl DepKind {
         matches!(
             self,
             DepKind::DelayLoad
+                | DepKind::OptionalAssembly
                 | DepKind::WeakDylib
                 | DepKind::LazyDylib
                 | DepKind::Preload
@@ -314,12 +344,21 @@ pub enum ImportStatus {
     Missing,
     /// Exported as a forwarder, to this (`DLL.Name`), which isn't there.
     Broken(String),
+    /// Exported as a forwarder, to this (`DLL.Name`), which leads back to
+    /// itself (Windows' loader refuses it).
+    Circular(String),
+    /// Exported as a forwarder, to this (`DLL.Name`), which wasn't checked.
+    Unfollowed(String),
 }
 
 impl ImportStatus {
-    /// Whether the import isn't there (missing, or a broken forwarder).
+    /// Whether the import isn't there (missing, or a forwarder that comes to
+    /// nothing).
     pub fn is_missing(&self) -> bool {
-        matches!(self, ImportStatus::Missing | ImportStatus::Broken(_))
+        matches!(
+            self,
+            ImportStatus::Missing | ImportStatus::Broken(_) | ImportStatus::Circular(_)
+        )
     }
 }
 
@@ -339,10 +378,16 @@ pub struct Import {
 impl Import {
     /// Its name, or `#ordinal` (and, a broken forwarder, where to).
     pub fn label(&self) -> String {
-        if let ImportStatus::Broken(to) = &self.status {
-            return format!("{} (forwarded to {to})", self.plain());
+        match &self.status {
+            ImportStatus::Broken(to) => format!("{} (forwarded to {to})", self.plain()),
+            ImportStatus::Circular(to) => {
+                format!(
+                    "{} (forwarded to {to}, and so back to itself)",
+                    self.plain()
+                )
+            }
+            _ => self.plain(),
         }
-        self.plain()
     }
 
     fn plain(&self) -> String {
@@ -526,6 +571,8 @@ pub(crate) enum Resolved {
         how: Found,
         loaded: Loaded,
     },
+    /// One of the graph's.
+    Module(usize),
     Other(Status),
 }
 
@@ -586,11 +633,7 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
         })?;
     let (format, arch, range) = (identified.format, identified.arch, identified.range);
     let loaded = Loaded::new(map, range, format, arch.clone());
-    let root_dir = root
-        .parent()
-        .map(Path::to_path_buf)
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| PathBuf::from("."));
+    let root_dir = search::directory_of(options.program.as_deref().unwrap_or(root));
     let sysroot = options
         .sysroot
         .clone()
@@ -613,7 +656,7 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
         elf: elf::State::default(),
     };
     if format == Format::Pe {
-        ctx.pe = pe::State::new(&ctx);
+        ctx.pe = pe::State::new(&mut ctx, root);
     }
     let name = root.file_name().map_or_else(
         || root.display().to_string(),
@@ -708,10 +751,13 @@ impl Ctx<'_> {
             Format::Wasm => wasm::resolve(self, loader, name, kind),
             Format::Coff => Resolved::Other(Status::Missing { tried: Vec::new() }),
         };
+        if let Resolved::Module(m) = resolved {
+            return (m, false);
+        }
         // The same file (or the same unfound name) is one module.
         let key = match &resolved {
             Resolved::File { path, .. } => Some(self.path_key(path)),
-            Resolved::Other(_) => None,
+            Resolved::Module(_) | Resolved::Other(_) => None,
         };
         let name_key = self.name_key(name);
         if let Some(k) = &key
@@ -793,6 +839,8 @@ impl Ctx<'_> {
                 self.by_name.insert(self.name_key(&name), i);
                 (status, None)
             }
+            // (Not one to add: a module already.)
+            Resolved::Module(m) => return m,
         };
         let (format, arch) = match &loaded {
             Some(l) => (Some(self.format), l.arch.as_ref().map(|a| a.name.clone())),
@@ -800,7 +848,7 @@ impl Ctx<'_> {
         };
         // (A found module is named by its file.)
         let name = match &status {
-            Status::Found { path, how, .. } if *how != Found::Assembly => path
+            Status::Found { path, .. } => path
                 .file_name()
                 .map_or(name.clone(), |n| n.to_string_lossy().into_owned()),
             _ => name,
@@ -812,6 +860,11 @@ impl Ctx<'_> {
             Status::SharedCache | Status::Host => true,
             _ => false,
         };
+        if self.format == Format::Pe
+            && matches!(&status, Status::Found { how, .. } if *how != Found::Assembly)
+        {
+            pe::loaded(self, i, &name);
+        }
         self.graph.modules.push(Module {
             name,
             status,
@@ -848,6 +901,9 @@ impl Ctx<'_> {
                     Severity::Error
                 };
                 let what = match &t.status {
+                    Status::Missing { tried } if tried.is_empty() && self.format == Format::Pe => {
+                        "not looked for: a path, where a name should be".to_string()
+                    }
                     Status::Missing { .. } => "not found".to_string(),
                     Status::ApiSetHostMissing { host, .. } => {
                         format!("an API set whose host, {host}, isn't on this system")
@@ -859,7 +915,7 @@ impl Ctx<'_> {
                         known: true,
                     } => {
                         problems.push(Problem {
-                            severity: Severity::Warning,
+                            severity,
                             module: i,
                             message: format!(
                                 "{} imports API set {}, which has no host here",
@@ -916,6 +972,7 @@ impl Ctx<'_> {
                             | DepKind::Forwarder
                             | DepKind::ApiSetHost
                             | DepKind::Assembly
+                            | DepKind::OptionalAssembly
                             | DepKind::Needed
                             | DepKind::Interpreter
                             | DepKind::Dylib

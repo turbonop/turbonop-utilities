@@ -17,6 +17,8 @@ pub struct Request<'a> {
     /// The system it is loaded on: a Windows directory, or the root of a
     /// Linux or macOS file system (`None`: this host's, for its own format).
     pub sysroot: Option<&'a Path>,
+    /// The program that loads it, where the image is a library.
+    pub program: Option<&'a Path>,
     /// Other directories to search.
     pub directories: Vec<PathBuf>,
     /// The processor's level (`x86-64-v3`), for glibc's libraries of a level
@@ -36,6 +38,7 @@ impl<'a> Request<'a> {
         Self {
             image,
             sysroot: None,
+            program: None,
             directories: Vec::new(),
             cpu: None,
             api_sets: None,
@@ -70,7 +73,7 @@ impl Response {
             .process
             .startup
             .iter()
-            .any(|&m| g.modules[m].status == Status::Unsearched)
+            .any(|&m| g.modules[m].status.is_untold())
         {
             Outcome::Unknown
         } else {
@@ -110,6 +113,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     session.check()?;
     let options = Options {
         sysroot: request.sysroot.map(Path::to_path_buf),
+        program: request.program.map(Path::to_path_buf),
         dirs: request.directories.clone(),
         cpu: request.cpu.map(str::to_string),
         apiset: request.api_sets.map(Path::to_path_buf),
@@ -364,7 +368,8 @@ fn module((id, m): (usize, &turbonop_deps::Module)) -> ModuleForm<'_> {
             let detail = Detail::HostMissing { host, tried };
             ("apiSetHostMissing", None, None, Some(detail))
         }
-        Status::Assembly { dir } => ("assembly", dir.as_deref().map(text), None, None),
+        Status::Assembly { dir } => ("assembly", Some(text(dir)), None, None),
+        Status::Unknown { why } => ("unknown", None, None, Some(Detail::Unreadable { why })),
     };
     ModuleForm {
         id,
@@ -418,9 +423,14 @@ fn import(i: &Import) -> ImportForm<'_> {
             ImportStatus::Forwarded(_) => "forwarded",
             ImportStatus::Missing => "missing",
             ImportStatus::Broken(_) => "brokenForwarder",
+            ImportStatus::Circular(_) => "circularForwarder",
+            ImportStatus::Unfollowed(_) => "uncheckedForwarder",
         },
         forwarded_to: match &i.status {
-            ImportStatus::Forwarded(to) | ImportStatus::Broken(to) => Some(to),
+            ImportStatus::Forwarded(to)
+            | ImportStatus::Broken(to)
+            | ImportStatus::Circular(to)
+            | ImportStatus::Unfollowed(to) => Some(to),
             _ => None,
         },
     }

@@ -200,7 +200,7 @@ pub(crate) fn judge(ctx: &mut Ctx<'_>) {
             ctx.loaded.get(m).is_none_or(Option::is_none)
                 && !matches!(
                     ctx.graph.modules[m].status,
-                    Status::Assembly { .. } | Status::Host
+                    Status::Assembly { .. } | Status::Host | Status::ApiSet { known: true, .. }
                 )
         })
         .collect();

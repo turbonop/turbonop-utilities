@@ -268,10 +268,7 @@ mod tests {
         let ranges: Vec<_> = m.redirects.iter().map(|r| r.from).collect();
         assert_eq!(
             ranges,
-            [
-                ([9, 0, 0, 0], [9, 0, 2, 5]),
-                ([9, 0, 2, 9], [9, 0, 2, 9])
-            ]
+            [([9, 0, 0, 0], [9, 0, 2, 5]), ([9, 0, 2, 9], [9, 0, 2, 9])]
         );
         assert_eq!(m.redirects[0].assembly.name, "Asm");
         assert_eq!(m.redirects[0].to, "9.0.3.0");

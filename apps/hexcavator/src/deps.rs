@@ -47,6 +47,11 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         "the system: a Windows directory (PE), or the root of a Linux or macOS file system \
          (default: this host's, for its own format)",
     ),
+    options::value(
+        &["program"],
+        "<file>",
+        "the program that loads the library given: its directory, manifest, and run paths count",
+    ),
     options::value(&["L"], "<dir>", "another directory to search (any number)").repeated(),
     options::value(
         &["cpu"],
@@ -94,6 +99,7 @@ struct Shown {
 
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let (sysroot, api_sets) = (args.path("sysroot"), args.path("apiset"));
+    let program = args.path("program");
     let cpu = args.value("cpu");
     if let Some(level) = cpu.filter(|c| !turbonop_deps::is_processor_level(c)) {
         return Err(options::misused(format!(
@@ -106,6 +112,7 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let request = Request {
         image: Path::new(args.one("image")?),
         sysroot: sysroot.as_deref(),
+        program: program.as_deref(),
         directories: args.values("L").map(PathBuf::from).collect(),
         cpu,
         api_sets: api_sets.as_deref(),
@@ -160,8 +167,8 @@ fn where_is(status: &Status, pe: bool) -> String {
         Status::SharedCache => "(in the dyld shared cache)".into(),
         Status::Unsearched => "(a system library: not searched)".into(),
         Status::Host => "(the host's: its runtime, or JavaScript)".into(),
-        Status::Assembly { dir: Some(d) } => format!("{}  (side-by-side assembly)", display(d)),
-        Status::Assembly { dir: None } => "(side-by-side assembly, not found)".into(),
+        Status::Assembly { dir } => format!("{}  (side-by-side assembly)", display(dir)),
+        Status::Unknown { why } => format!("CAN'T BE TOLD: {why}"),
     }
 }
 
@@ -180,6 +187,7 @@ fn tag(kind: DepKind) -> &'static str {
         DepKind::LazyDylib => "  [lazy]",
         DepKind::UpwardDylib => "  [upward]",
         DepKind::Assembly => "  [assembly]",
+        DepKind::OptionalAssembly => "  [optional assembly]",
         // (How most are loaded: unmarked.)
         DepKind::Import | DepKind::ApiSetHost | DepKind::Needed | DepKind::Dylib => "",
     }
@@ -222,7 +230,7 @@ fn conclusion(found: &Response) -> String {
                 .process
                 .startup
                 .iter()
-                .filter(|&&m| g.modules[m].status == Status::Unsearched)
+                .filter(|&&m| g.modules[m].status.is_untold())
                 .count()
             {
                 1 => "1 module's files".to_string(),
@@ -430,6 +438,10 @@ fn imports(a: &Shown, pad: &str, d: &turbonop_deps::Dep, out: &mut String) {
             ImportStatus::Missing => "  MISSING".to_string(),
             ImportStatus::Forwarded(to) => format!("  -> {to}"),
             ImportStatus::Broken(to) => format!("  MISSING (forwarded to {to}, which isn't there)"),
+            ImportStatus::Circular(to) => {
+                format!("  MISSING (forwarded to {to}, and so back to itself)")
+            }
+            ImportStatus::Unfollowed(to) => format!("  -> {to} (not checked)"),
             _ => String::new(),
         };
         let _ = writeln!(out, "{pad}    {}{mark}", i.label());

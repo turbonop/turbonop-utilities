@@ -249,9 +249,19 @@ impl Search {
     /// The path of `name` in `dir`: as named, or (for PE, whose names are
     /// any case) the entry whose name it is, case aside.
     pub fn in_dir(&mut self, dir: &Path, name: &str) -> PathBuf {
+        // (A PE name may be of a directory of `dir`'s: `x\\y.dll`.)
+        let name = &if self.format == Format::Pe && !cfg!(windows) {
+            name.replace('\\', "/")
+        } else {
+            name.to_string()
+        };
         let exact = dir.join(name);
         if self.format != Format::Pe || cfg!(windows) || exact.exists() {
             return exact;
+        }
+        if let Some((parent, last)) = name.rsplit_once('/') {
+            let parent = self.in_dir(dir, parent);
+            return self.in_dir(&parent, last);
         }
         let listing = self.listings.entry(dir.to_path_buf()).or_insert_with(|| {
             let mut out = HashMap::new();
@@ -397,10 +407,22 @@ pub(crate) fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-/// Whether `name` is a plain file name (no directories, drive, or stream:
-/// what a PE import names).
-pub(crate) fn is_plain_name(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':', '\0'])
+/// Whether `name` is a file's in a directory searched, or of one below it
+/// (`x\\y.dll`): no path from a root, a drive, a server, or out of the
+/// directory, and no stream. (What a PE import names.)
+pub(crate) fn is_relative_name(name: &str) -> bool {
+    !name.contains([':', '\0'])
+        && name
+            .split(['/', '\\'])
+            .all(|part| !matches!(part, "" | "." | ".."))
+}
+
+/// The directory `path` is in.
+pub(crate) fn directory_of(path: &Path) -> PathBuf {
+    path.parent()
+        .map(Path::to_path_buf)
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 #[cfg(test)]
@@ -421,22 +443,24 @@ mod tests {
     }
 
     #[test]
-    fn plain_names() {
-        for good in ["kernel32.dll", "a b.dll", "x"] {
-            assert!(is_plain_name(good), "{good}");
+    fn relative_names() {
+        for good in ["kernel32.dll", "a b.dll", "x", "a/b.dll", "a\\b.dll", "x."] {
+            assert!(is_relative_name(good), "{good}");
         }
         for bad in [
             "",
             ".",
             "..",
-            "a/b.dll",
+            "a//b.dll",
+            "/b.dll",
+            "a\\..\\b.dll",
             "..\\x.dll",
             "\\\\server\\x.dll",
             "C:x.dll",
             "a\0b",
             "x.dll:stream",
         ] {
-            assert!(!is_plain_name(bad), "{bad:?}");
+            assert!(!is_relative_name(bad), "{bad:?}");
         }
     }
 }

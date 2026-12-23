@@ -36,6 +36,8 @@ pub(crate) struct Store {
 pub(crate) struct Found {
     pub directory: PathBuf,
     pub files: HashMap<String, PathBuf>,
+    /// The assemblies it depends on itself.
+    pub dependencies: Vec<Assembly>,
 }
 
 /// What became of an assembly looked for.
@@ -78,10 +80,7 @@ impl Store {
         name: &str,
         token: &str,
     ) -> impl Iterator<Item = (&'s str, Version, &'s str)> {
-        let prefix = format!(
-            "{arch}_{}_{token}_",
-            shortened(&name.to_ascii_lowercase())
-        );
+        let prefix = format!("{arch}_{}_{token}_", shortened(&name.to_ascii_lowercase()));
         names.iter().filter_map(move |n| {
             let mut rest = n.strip_prefix(&prefix)?.split('_');
             let version = manifest::version(rest.next()?)?;
@@ -128,12 +127,12 @@ impl Store {
             return Lookup::Missing;
         };
         let directory = self.root.join(name);
-        let named = read(&self.root.join("Manifests").join(format!("{name}.manifest")))
-            .map(|m| m.files)
-            .filter(|f| !f.is_empty());
-        // (A manifest that can't be read, the system's own being compressed:
-        // the files that are there.)
-        let files = named.unwrap_or_else(|| {
+        if let Some(m) = read(&self.root.join("Manifests").join(format!("{name}.manifest"))) {
+            return Lookup::Found(found(directory, m));
+        }
+        // (A manifest that can't be read, as most of the system's own are
+        // compressed: the files that are there.)
+        let files = {
             std::fs::read_dir(&directory)
                 .map(|entries| {
                     entries
@@ -143,8 +142,14 @@ impl Store {
                         .collect()
                 })
                 .unwrap_or_default()
-        });
-        Lookup::Found(found(directory, files))
+        };
+        Lookup::Found(found(
+            directory,
+            Manifest {
+                files,
+                ..Manifest::default()
+            },
+        ))
     }
 }
 
@@ -162,9 +167,11 @@ fn shortened(name: &str) -> String {
     format!("{first}..{last}")
 }
 
-fn found(directory: PathBuf, files: Vec<String>) -> Found {
+fn found(directory: PathBuf, manifest: Manifest) -> Found {
     Found {
-        files: files
+        dependencies: manifest.dependencies,
+        files: manifest
+            .files
             .into_iter()
             // (A name, not a path out of the assembly.)
             .filter(|f| crate::search::is_relative_name(f))
@@ -230,21 +237,8 @@ pub(crate) fn find(
         None | Some(Lookup::Missing) => {}
         Some(other) => return other,
     }
-    // Private: Name.dll or Name.manifest, in the language's directory, the
-    // image's, or one of the assembly's name.
-    if !crate::search::is_relative_name(&wanted.name) {
-        return Lookup::Missing;
-    }
-    let name = &wanted.name;
-    let mut directories = Vec::new();
-    if !matches!(wanted.language.as_str(), "" | "*" | "neutral")
-        && crate::search::is_relative_name(&wanted.language)
-    {
-        let own = directory.join(&wanted.language);
-        directories.extend([own.clone(), own.join(name)]);
-    }
-    directories.extend([directory.to_path_buf(), directory.join(name)]);
-    for d in directories {
+    for d in private(&wanted, directory) {
+        let name = &wanted.name;
         let candidates = [
             embedded(&d.join(format!("{name}.dll"))),
             read(&d.join(format!("{name}.manifest"))),
@@ -256,11 +250,43 @@ pub(crate) fn find(
                     && i.token == wanted.token
             });
             if same {
-                return Lookup::Found(found(d, m.files));
+                return Lookup::Found(found(d, m));
             }
         }
     }
     Lookup::Missing
+}
+
+/// The directories an assembly private to an image in `directory` may be
+/// in: the language's, the image's, or one of the assembly's name there.
+fn private(wanted: &Assembly, directory: &Path) -> Vec<PathBuf> {
+    let name = &wanted.name;
+    let mut directories = Vec::new();
+    if !crate::search::is_relative_name(name) {
+        return directories;
+    }
+    if !matches!(wanted.language.as_str(), "" | "*" | "neutral")
+        && crate::search::is_relative_name(&wanted.language)
+    {
+        let own = directory.join(&wanted.language);
+        directories.extend([own.clone(), own.join(name)]);
+    }
+    directories.extend([directory.to_path_buf(), directory.join(name)]);
+    directories
+}
+
+/// Where an assembly `wanted` was looked for, and isn't.
+pub(crate) fn places(store: Option<&Store>, wanted: &Assembly, directory: &Path) -> Vec<PathBuf> {
+    let file = format!("{}.manifest", wanted.name);
+    store
+        .map(|s| s.root.join("Manifests").join(&file))
+        .into_iter()
+        .chain(
+            private(wanted, directory)
+                .into_iter()
+                .map(|d| d.join(&file)),
+        )
+        .collect()
 }
 
 /// The manifest in the DLL at `path`, if it has one.

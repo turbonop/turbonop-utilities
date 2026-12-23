@@ -379,7 +379,7 @@ impl State {
 
 /// The machine the system in `windows` runs on: its ntdll.dll's.
 fn system_machine(windows: &Path) -> Option<Machine> {
-    let map = turbonop_mmap::Mmap::open_named(&windows.join("System32").join("ntdll.dll")).ok()?;
+    let map = turbonop_mmap::Mmap::open_named(windows.join("System32").join("ntdll.dll")).ok()?;
     Some(ImageFile::parse(&map).ok()?.machine())
 }
 

@@ -226,23 +226,7 @@ fn executable_stack(j: &mut Judge<'_, '_>, seen: &Seen) {
         j.names(reasons.iter().filter(|r| r.prevents).map(|r| r.module))
     };
     let known = matches!(seen.library, CLibrary::Glibc(_) | CLibrary::Musl);
-    let (verdict, why) = if !seen.program {
-        if prevented {
-            (
-                Verdict::No,
-                format!(
-                    "a program that loads this library at startup gets an executable stack, \
-                     for {}",
-                    because(j, &reasons)
-                ),
-            )
-        } else {
-            (
-                Verdict::Allowed,
-                "its program decides, and that program's other libraries".into(),
-            )
-        }
-    } else {
+    let (verdict, why) = if seen.program {
         match root.executable_stack {
             Some(true) => {
                 reasons.insert(0, prevents(0, ASKS));
@@ -311,6 +295,20 @@ fn executable_stack(j: &mut Judge<'_, '_>, seen: &Seen) {
                 ),
             },
         }
+    } else if prevented {
+        (
+            Verdict::No,
+            format!(
+                "a program that loads this library at startup gets an executable stack, \
+                 for {}",
+                because(j, &reasons)
+            ),
+        )
+    } else {
+        (
+            Verdict::Allowed,
+            "its program decides, and that program's other libraries".into(),
+        )
     };
     let later = match (seen.library, seen.glibc_since(41)) {
         (CLibrary::Musl, _) => Some("musl loads such a library, and the stack stays as it is"),

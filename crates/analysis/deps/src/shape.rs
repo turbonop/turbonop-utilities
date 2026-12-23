@@ -31,12 +31,15 @@ impl Need {
     }
 }
 
+/// Whether a dependency of a kind is followed.
+type Follows = fn(DepKind) -> bool;
+
 impl Graph {
     /// How much the image needs each module.
     pub fn needs(&self) -> Vec<Need> {
         let mut out = vec![Need::Later; self.modules.len()];
         // (The least first: what is needed more overwrites it.)
-        let ways: [(Need, fn(DepKind) -> bool); 2] = [
+        let ways: [(Need, Follows); 2] = [
             (Need::Optional, |k| !k.later()),
             (Need::Required, |k| !k.later() && !k.optional()),
         ];

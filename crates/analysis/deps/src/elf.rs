@@ -689,7 +689,7 @@ fn strings_of_directories(data: &[u8], rules: Rules) -> Option<Vec<String>> {
     let is_dir = |s: &[u8]| {
         s.starts_with(b"/")
             && s.windows(3).any(|w| w == b"lib")
-            && s.iter().all(|c| c.is_ascii_graphic())
+            && s.iter().all(u8::is_ascii_graphic)
     };
     let text = |s: &[u8]| String::from_utf8_lossy(s).into_owned();
     match rules {

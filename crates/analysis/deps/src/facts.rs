@@ -85,12 +85,11 @@ pub(crate) fn read(data: &[u8]) -> Option<Facts> {
             .and_then(|v| v.fixed)
             .map(|f| dotted(f.file_version));
         let stamp = pe.file_header().time_date_stamp.get();
-        out.built = Some(if pe.is_reproducible() {
-            Built::Reproducible(stamp)
-        } else {
-            Built::At(stamp)
-        })
-        .filter(|_| stamp != 0);
+        out.built = match stamp {
+            0 => None,
+            _ if pe.is_reproducible() => Some(Built::Reproducible(stamp)),
+            _ => Some(Built::At(stamp)),
+        };
         let (at, _) = pe.checksum_and_directory_offsets(0);
         out.checksum = usize::try_from(at).ok().map(|at| Checksum {
             recorded: header.check_sum(),

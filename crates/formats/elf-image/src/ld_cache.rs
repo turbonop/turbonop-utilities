@@ -183,8 +183,7 @@ mod tests {
     fn a_cache() {
         let data = cache();
         let found = libraries(&data).unwrap();
-        let shown: Vec<(&[u8], u32, Option<&[u8]>)> =
-            found.iter().map(|l| (l.path, l.kind, l.level)).collect();
+        let shown: Vec<_> = found.iter().map(|l| (l.path, l.kind, l.level)).collect();
         assert_eq!(
             shown,
             vec![

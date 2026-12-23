@@ -20,12 +20,14 @@
 //!   ARM64) is disassembled for the data it refers to (see
 //!   [`turbonop_listing::disasm`]), and data no symbol covers is charged to the first
 //!   function that refers to it: a string literal, to the function that
-//!   prints it. `compileunits` and `inlines` charge it, and the tables, to
-//!   the unit or line of the referring code.
+//!   prints it. `compileunits` charges it, and the tables, to the unit of
+//!   the referring code, but for data another object may define (see
+//!   [`crate::charging`]); `inlines` charges it to the line, and no tables.
 //! - Every source but `segments` falls back to `[section x]`, the headers,
 //!   `[LOAD #i [RWX]]`, and `[Unmapped]`; `segments` skips the first two.
 //!
-//! Where bloaty is wrong we are not (see `baseline-divergence`): unnamed
+//! Where bloaty is wrong we are not (tools/bloaty/README.md has the evidence
+//! for each kind of difference): unnamed
 //! sections are skipped rather than ending the section walk; the first
 //! entry of a relocation table is charged like the others; `SHT_REL`
 //! tables are charged too, not only `SHT_RELA`; an object's `.eh_frame`,
@@ -34,27 +36,29 @@
 //! referenced address, symbol, or section end, whichever is first (bloaty's
 //! "unknown size" runs to whatever range happens to be added next), and
 //! only data no symbol has is charged; ARM64 code is searched for
-//! references too; objects, whose code is unrelocated, are not; and
-//! `inlines` charges the tables, and referenced data without a symbol, to
-//! lines (bloaty means to, but labels every section before its tables pass,
-//! which then finds nothing to charge).
+//! references too; objects, whose code is unrelocated, are not; a
+//! thread-local variable is charged its initial value (bloaty takes its
+//! offset in the storage for an address); and a vtable is the unit's that
+//! defines it, not one's that uses it.
 //!
 //! As bloaty does, a fallback range of at most 16 bytes right after a
-//! labeled one is counted as its padding when rolling up (see
+//! labeled one is counted as its padding when rolling up, but not where a
+//! section starts (see
 //! [`crate::rangemap::RangeMap::with_padding_absorbed`]).
 
 use turbonop_archive::{Archive, MemberKind};
 use turbonop_core::{Error, ErrorKind, Result};
 use turbonop_demangle::itanium::Demangler;
-use turbonop_elf::{Elf, Section};
+use turbonop_elf::{Elf, Section, Symbol};
 use turbonop_elf::{
-    FileType, Machine, SectionType, SegmentType, SymbolType, section_flags, section_index,
-    segment_flags,
+    FileType, Machine, SectionType, SegmentType, SymbolBinding, SymbolType, SymbolVisibility,
+    section_flags, section_index, segment_flags,
 };
 use turbonop_elf_image::ImageFile;
 
+use crate::charging::{LeaveOut, Named};
 use crate::crates::Crates;
-use crate::rangemap::{DualMap, Label, Labels};
+use crate::rangemap::{DualMap, Label, Labels, Starts};
 use crate::sources::{Maps, Source, UNMAPPED};
 
 pub const ELF_HEADER: &str = "[ELF Header]";
@@ -113,6 +117,24 @@ impl<'d> Unit<'d> {
         (self.offset + start, self.offset + end)
     }
 
+    /// Where an image's thread-local variables' initial values are: their
+    /// address and size in the file.
+    fn thread_storage(&self) -> Option<(u64, u64)> {
+        let segments = self.image()?.segments();
+        let storage = segments.iter().find(|p| p.kind == SegmentType::TLS)?;
+        Some((storage.vaddr, storage.filesz))
+    }
+
+    /// Where one of its symbols is in the maps (see [`symbol_address`]).
+    fn symbol_vm(&self, sym: &Symbol<'_>, object: bool) -> Option<u64> {
+        if object {
+            return to_vm(sym.value, self.index_base + u64::from(sym.shndx), true);
+        }
+        let thread_local = sym.kind == SymbolType::TLS;
+        let storage = thread_local.then(|| self.thread_storage()).flatten();
+        symbol_address(sym, storage)
+    }
+
     /// A section's file extent (none for `SHT_NOBITS`), clamped.
     fn section_file(&self, s: &Section<'_>) -> (u64, u64) {
         self.file_range(s.offset, s.file_size())
@@ -158,6 +180,22 @@ fn segment_label(index: usize, flags: u32, escaped: bool) -> String {
     if escaped { format!("[{s}]") } else { s }
 }
 
+/// Where a symbol of `elf` (a unit's, or its debug file's) is. A thread-local
+/// variable's value is not an address but an offset in the thread-local
+/// storage: it is where its initial value is, in `storage` (the unit's:
+/// address and size in the file), if it has one there (each thread's copy,
+/// and what starts as zeros, are no part of the image).
+fn symbol_address(sym: &Symbol<'_>, storage: Option<(u64, u64)>) -> Option<u64> {
+    if sym.kind != SymbolType::TLS {
+        return Some(sym.value);
+    }
+    let (start, size) = storage?;
+    if sym.value >= size {
+        return None;
+    }
+    start.checked_add(sym.value)
+}
+
 /// How `sections_into` names sections.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SectionsBy {
@@ -169,7 +207,7 @@ enum SectionsBy {
 
 /// A symbol's name as `source` shows it (demangled or not).
 fn symbol_name(
-    sym: &turbonop_elf::Symbol<'_>,
+    sym: &Symbol<'_>,
     source: Source,
     crates: &Crates,
     address: Option<u64>,
@@ -324,10 +362,9 @@ impl Builder<'_> {
 
     /// bloaty's `DisassembleFindReferences`: data that nothing in `map`
     /// labels yet, referred to by a function's code, to whoever has the
-    /// code (the function, its compile unit, or its line). Data that a
-    /// symbol names, a table say, is no line's: with `lines`, only the rest
-    /// (string literals) is charged.
-    fn references_into(&mut self, map: &mut DualMap, base: &DualMap, lines: bool) {
+    /// code (the function, its compile unit, or its line), but for what
+    /// `but` leaves out.
+    fn references_into(&mut self, map: &mut DualMap, base: &DualMap, but: LeaveOut) {
         if self.object {
             return;
         }
@@ -344,9 +381,11 @@ impl Builder<'_> {
             }
             let sections = u.elf().sections();
             let position_independent = u.elf().header().kind != FileType::Executable;
+            // (The linker's table of addresses is no line's.)
+            let theirs = |s: &Section<'_>| but == LeaveOut::Named && s.name.starts_with(b".got");
             let loaded: Vec<(u64, u64)> = sections
                 .iter()
-                .filter(|s| s.is_alloc() && !is_table(s))
+                .filter(|s| s.is_alloc() && !is_table(s) && !theirs(s))
                 .map(|s| (s.addr, s.addr.saturating_add(s.size)))
                 .collect();
             refs.clear();
@@ -380,27 +419,30 @@ impl Builder<'_> {
                     );
                 }
             }
-            let named = if lines {
-                crate::charging::leave_out(
-                    &mut refs,
-                    sections
-                        .iter()
-                        .filter(|s| s.kind == SectionType::SYMTAB)
-                        .flat_map(|table| u.elf().symbols_in(table))
-                        .filter(|sym| {
-                            sym.kind != SymbolType::SECTION
-                                && sym.shndx != section_index::UNDEF
-                                && sym.kind != SymbolType::TLS
-                                && sections
-                                    .get(sym.shndx as usize)
-                                    .is_some_and(Section::is_alloc)
-                        })
-                        .map(|sym| (sym.value, sym.value.saturating_add(sym.size))),
-                )
-            } else {
+            let pieces = if but == LeaveOut::Nothing {
                 Vec::new()
+            } else {
+                let names = names_of(u.elf(), u.thread_storage());
+                crate::charging::leave_out(&mut refs, but.ranges(&names))
             };
-            crate::charging::charge(map, base, &refs, &loaded, &named);
+            crate::charging::charge(map, base, &refs, &loaded, &pieces);
+        }
+    }
+
+    /// Vtables, to the compile unit that defines them.
+    fn vtables_into(&self, map: &mut DualMap, base: &DualMap) {
+        for u in &self.units {
+            if u.image().is_some() {
+                let names = names_of(u.elf(), u.thread_storage());
+                crate::charging::vtables(
+                    map,
+                    base,
+                    u.elf().data(),
+                    u.elf().class() == turbonop_elf::Class::Elf64,
+                    &names,
+                    0,
+                );
+            }
         }
     }
 
@@ -428,7 +470,10 @@ impl Builder<'_> {
         // A linked image's separate debug file (or MiniDebugInfo) has the
         // symbol table bloaty reads (a stripped image has none): its
         // symbols' addresses are the image's.
-        if let Some(d) = debug.filter(|_| !self.object) {
+        if let Some(d) = debug
+            && !self.object
+            && let Some(image) = self.units.first()
+        {
             let sections = d.sections();
             for table in sections.iter().filter(|s| s.kind == SectionType::SYMTAB) {
                 for sym in d.symbols_in(table).iter().skip(1) {
@@ -442,10 +487,12 @@ impl Builder<'_> {
                     {
                         continue;
                     }
-                    let at = Some(sym.value);
-                    let name = symbol_name(sym, source, crates, at, &mut demangler, &mut buf);
+                    let Some(at) = image.symbol_vm(sym, false) else {
+                        continue;
+                    };
+                    let name = symbol_name(sym, source, crates, Some(at), &mut demangler, &mut buf);
                     let l = self.labels.intern(&name);
-                    map.add_vm(sym.value, sym.value.saturating_add(sym.size), l, base);
+                    map.add_vm(at, at.saturating_add(sym.size), l, base);
                 }
             }
             return;
@@ -482,9 +529,7 @@ impl Builder<'_> {
                         map.add_file(fs, fe, l, base);
                         continue;
                     }
-                    if let Some(vm) =
-                        to_vm(sym.value, u.index_base + u64::from(sym.shndx), self.object)
-                    {
+                    if let Some(vm) = u.symbol_vm(sym, self.object) {
                         map.add_vm(vm, vm.saturating_add(sym.size), l, base);
                     }
                 }
@@ -523,7 +568,7 @@ impl Builder<'_> {
                             {
                                 continue;
                             }
-                            let vm = to_vm(sym.value, u.index_base + u64::from(sym.shndx), object);
+                            let vm = u.symbol_vm(sym, object);
                             if !sym.name.is_empty()
                                 && let Some(t) = strings
                             {
@@ -558,6 +603,37 @@ impl Builder<'_> {
     }
 }
 
+/// What the symbol table of `elf` names in memory. `storage`: see
+/// [`Unit::thread_storage`].
+fn names_of<'d>(elf: &Elf<'d>, storage: Option<(u64, u64)>) -> Vec<Named<'d>> {
+    let sections = elf.sections();
+    sections
+        .iter()
+        .filter(|s| s.kind == SectionType::SYMTAB)
+        .flat_map(|table| elf.symbols_in(table))
+        .filter(|sym| {
+            sym.kind != SymbolType::SECTION
+                && sym.shndx != section_index::UNDEF
+                && sections
+                    .get(sym.shndx as usize)
+                    .is_some_and(Section::is_alloc)
+        })
+        .filter_map(|sym| Some((symbol_address(&sym, storage)?, sym)))
+        .map(|(start, sym)| Named {
+            start,
+            end: start.saturating_add(sym.size),
+            name: sym.name,
+            // (The linker makes a hidden symbol local, but it was one every
+            // object could refer to.)
+            strong: match sym.bind {
+                SymbolBinding::GLOBAL => true,
+                SymbolBinding::LOCAL => sym.visibility != SymbolVisibility::DEFAULT,
+                _ => false,
+            },
+        })
+        .collect()
+}
+
 /// Whether `s` is a table for the loader or the unwinder, each of whose
 /// entries is some symbol's (see `tables_into`) or no one's: not data of
 /// whoever takes its address (the C runtime registers all of `.eh_frame`;
@@ -581,42 +657,41 @@ fn add_file(map: &mut DualMap, start: u64, end: u64, label: Label, base: Option<
     }
 }
 
+/// Where a linked file's first section in memory is
+/// ([`crate::dwarf_units::DwarfInput::first_section`]).
+fn first_section(elf: &Elf<'_>) -> u64 {
+    if elf.header().kind == FileType::Relocatable {
+        return 0;
+    }
+    let placed = elf.sections().iter().filter(|s| s.is_alloc());
+    placed.map(|s| s.addr).min().unwrap_or(0)
+}
+
 /// `compileunits` from an ELF file's own DWARF.
-/// `in_input`: whether `elf` is (part of) the input, whose DWARF bytes
-/// are then charged too, or a separate debug file.
+/// `in_input`: where in the input `elf` is, whose DWARF bytes are then
+/// charged too; none for a separate debug file. `storage`: the image's
+/// [`Unit::thread_storage`].
 fn elf_compile_units(
     elf: &Elf<'_>,
-    file_offset: u64,
+    in_input: Option<u64>,
     file_len: u64,
     labels: &mut Labels,
     map: &mut DualMap,
     base: &DualMap,
-    in_input: bool,
+    storage: Option<(u64, u64)>,
 ) {
     // Compressed sections' contents are not the file's bytes to charge.
     let input = crate::dwarf_units::DwarfInput {
         endian: elf.endian(),
-        sections: turbonop_debuginfo::decompress::elf_dwarf_sections(
-            elf,
-            in_input.then_some(file_offset),
-        ),
+        sections: turbonop_debuginfo::decompress::elf_dwarf_sections(elf, in_input),
         code_at: None,
+        moved: 0,
+        first_section: first_section(elf),
+        thread_storage: storage.map(|s| s.0),
         data_at: Vec::new(),
     };
     // Symbol sizes, by start address, for variables' locations.
-    let mut sizes = turbonop_hash::Map::default();
-    for table in elf
-        .sections()
-        .iter()
-        .filter(|t| t.kind == SectionType::SYMTAB)
-    {
-        for sym in elf.symbols_in(table) {
-            if sym.kind != SymbolType::SECTION && sym.shndx != section_index::UNDEF && sym.size > 0
-            {
-                sizes.entry(sym.value).or_insert(sym.size);
-            }
-        }
-    }
+    let sizes = crate::charging::sizes(&names_of(elf, storage));
     crate::dwarf_units::compile_units(&input, &sizes, file_len, labels, map, base);
 }
 
@@ -632,6 +707,9 @@ fn elf_inlines(
         endian: elf.endian(),
         sections: turbonop_debuginfo::decompress::elf_dwarf_sections(elf, None),
         code_at: None,
+        moved: 0,
+        first_section: first_section(elf),
+        thread_storage: None,
         data_at: Vec::new(),
     };
     if with_line {
@@ -907,10 +985,18 @@ pub fn maps_with_debug(
     base.vm.compress();
     base.file.compress();
 
+    let mut sections = DualMap::default();
+    b.sections_into(&mut sections, SectionsBy::Name);
+    let starts = Starts::of(&sections, |_| true, []);
+
     let mut out = Vec::new();
     for &source in sources {
         let mut map = DualMap::default();
-        b.ar_into(&mut map, Some(&base));
+        // An archive's own structures are its architecture's and the input
+        // file's too.
+        if !matches!(source, Source::Archs | Source::InputFiles) {
+            b.ar_into(&mut map, Some(&base));
+        }
         match source {
             Source::Segments => {
                 if object {
@@ -940,7 +1026,7 @@ pub fn maps_with_debug(
             | Source::Crates
             | Source::CrateOrigins => {
                 b.symbols_into(&mut map, &base, source, debug.as_ref(), crates);
-                b.references_into(&mut map, &base, false);
+                b.references_into(&mut map, &base, LeaveOut::Nothing);
                 b.tables_into(&mut map, &base);
                 b.catch_all(&mut map, &base, false);
             }
@@ -963,26 +1049,27 @@ pub fn maps_with_debug(
                     if let Some(d) = &debug {
                         elf_compile_units(
                             d,
-                            0,
+                            None,
                             data.len() as u64,
                             &mut b.labels,
                             &mut map,
                             &base,
-                            false,
+                            b.units.first().and_then(Unit::thread_storage),
                         );
                     }
                     for u in &b.units {
                         elf_compile_units(
                             u.elf(),
-                            u.offset,
+                            Some(u.offset),
                             data.len() as u64,
                             &mut b.labels,
                             &mut map,
                             &base,
-                            true,
+                            u.thread_storage(),
                         );
                     }
-                    b.references_into(&mut map, &base, false);
+                    b.references_into(&mut map, &base, LeaveOut::Strong);
+                    b.vtables_into(&mut map, &base);
                     b.tables_into(&mut map, &base);
                 }
                 b.catch_all(&mut map, &base, false);
@@ -998,8 +1085,12 @@ pub fn maps_with_debug(
                             }
                         }
                     }
-                    b.references_into(&mut map, &base, true);
-                    b.tables_into(&mut map, &base);
+                    b.references_into(&mut map, &base, LeaveOut::Named);
+                    // (A symbol's entry, or an unwind entry, describes a
+                    // function: no line of it, but all of one file.)
+                    if !with_line {
+                        b.tables_into(&mut map, &base);
+                    }
                 }
                 b.catch_all(&mut map, &base, false);
             }
@@ -1019,6 +1110,7 @@ pub fn maps_with_debug(
         sources: out,
         file_size: data.len() as u64,
         absorb_padding: true,
+        starts,
     })
 }
 

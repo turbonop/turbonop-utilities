@@ -460,8 +460,6 @@ impl RangeMap {
         }
     }
 
-    /// Merges touching entries with the same label (and, if they have
-    /// one, a contiguous translation).
     /// bloaty's padding rule (`RangeMap::Compress`): a range of at most 16
     /// bytes with a fallback label (`[section .text]`, `[Unmapped]`: one
     /// that `is_fallback` says starts with `[`) right after a range with
@@ -469,9 +467,15 @@ impl RangeMap {
     /// it. bloaty adds a range a piece at a time, one per range of the base
     /// map it covers, so ranges are cut at `base`'s boundaries first. For
     /// rolling up only: translations are not kept.
+    ///
+    /// Unlike bloaty's, a range that begins at one of `starts` (in order:
+    /// where sections, or a module's functions, begin) is no padding of what
+    /// lies before it: it is the first bytes of something else, a table's
+    /// header say.
     pub fn with_padding_absorbed(
         &self,
         base: &RangeMap,
+        starts: &[u64],
         is_fallback: impl Fn(Label) -> bool,
     ) -> RangeMap {
         let mut out = RangeMap::new();
@@ -499,7 +503,10 @@ impl RangeMap {
                 if let Some((_, lv)) = &mut last
                     && lv.end == s
                     && (lv.label == v.label
-                        || (!is_fallback(lv.label) && is_fallback(v.label) && e - s <= 16))
+                        || (!is_fallback(lv.label)
+                            && is_fallback(v.label)
+                            && e - s <= 16
+                            && starts.binary_search(&s).is_err()))
                 {
                     lv.end = e;
                     lv.other = None;
@@ -517,6 +524,8 @@ impl RangeMap {
         out
     }
 
+    /// Merges touching entries with the same label (and, if they have
+    /// one, a contiguous translation).
     pub fn compress(&mut self) {
         // (In order: a map built from them in bulk, not entry by entry.)
         let mut out: Vec<(u64, Value)> = Vec::with_capacity(self.map.len());
@@ -596,6 +605,36 @@ impl DualMap {
             s.spawn(|| v.fill_from_entries(vm.iter().copied(), vm.len(), |l| l));
             f.fill_from_entries(file.iter().copied(), file.len(), |l| l);
         });
+    }
+}
+
+/// Where things that padding doesn't run on into begin (see
+/// [`RangeMap::with_padding_absorbed`]), in each domain, in order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Starts {
+    pub vm: Vec<u64>,
+    pub file: Vec<u64>,
+}
+
+impl Starts {
+    /// The starts of `sections`' ranges that `is_section` accepts the
+    /// labels of, and the file offsets `more`.
+    pub fn of(
+        sections: &DualMap,
+        is_section: impl Fn(Label) -> bool,
+        more: impl IntoIterator<Item = u64>,
+    ) -> Self {
+        let starts = |map: &RangeMap| -> Vec<u64> {
+            map.iter()
+                .filter(|e| is_section(e.label))
+                .map(|e| e.start)
+                .collect()
+        };
+        let (vm, mut file) = (starts(&sections.vm), starts(&sections.file));
+        file.extend(more);
+        file.sort_unstable();
+        file.dedup();
+        Self { vm, file }
     }
 }
 
@@ -832,6 +871,45 @@ mod tests {
                 (20, 30, 1, Some(200)),
                 (30, 50, 1, None),
                 (50, 60, 2, None)
+            ]
+        );
+    }
+
+    /// Short fallback ranges are padding of the range before them, but not
+    /// where something else starts.
+    #[test]
+    fn padding_ends_where_something_starts() {
+        let fallback = |l: Label| l >= 100;
+        let mut base = RangeMap::new();
+        base.add(0, 100, 0);
+        let mut m = RangeMap::new();
+        m.add(0, 10, 1);
+        m.add(10, 20, 100);
+        m.add(20, 30, 2);
+        m.add(30, 34, 100);
+        // (A gap before a section, then the section's first bytes.)
+        m.add(34, 44, 101);
+        m.add(44, 64, 3);
+        m.add(64, 81, 100);
+        let absorbed = |starts: &[u64]| -> Vec<(u64, u64, Label)> {
+            m.with_padding_absorbed(&base, starts, fallback)
+                .iter()
+                .map(|e| (e.start, e.end, e.label))
+                .collect()
+        };
+        assert_eq!(
+            absorbed(&[]),
+            [(0, 20, 1), (20, 44, 2), (44, 64, 3), (64, 81, 100)]
+        );
+        assert_eq!(
+            absorbed(&[10, 34]),
+            [
+                (0, 10, 1),
+                (10, 20, 100),
+                (20, 34, 2),
+                (34, 44, 101),
+                (44, 64, 3),
+                (64, 81, 100)
             ]
         );
     }

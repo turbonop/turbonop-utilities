@@ -120,9 +120,9 @@ are.
   (`part ... --in`).
 - **Bloaty**: done are custom data sources (a configuration file's, or defined
   in the page), source filters, several files, and any data sources nested to
-  any depth, in the Symbols page. Left: every remaining difference shown to be the more
-  accurate number, or removed (the rule below); WebAssembly at least as
-  fast.
+  any depth, in the Symbols page. Left: WebAssembly at least as fast. (Every
+  difference on the fixtures is shown to be the more accurate number, or
+  removed: tools/bloaty/README.md; `bytes.py` there fails on a new kind.)
 - **Four formats**: stripped images analyzed by their unwind data, exports,
   and function tables; libraries named on ELF, Mach-O, and WebAssembly;
   sources described in every format's terms; findings' goldens from DWARF.

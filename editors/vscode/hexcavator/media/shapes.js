@@ -656,7 +656,7 @@ function partDiff(json) {
     const zero = { file: 0, vm: 0, copies: 0 };
     const rows = all.map((c) => {
       const [was, is] = [c.before || zero, c.after || zero];
-      return { mark: c.state, name: c.name, was: c.was || "", kind: c.kind || "", file: is.file - was.file, fileBefore: was.file, fileAfter: is.file, vm: is.vm - was.vm, vmBefore: was.vm, vmAfter: is.vm, copies: is.copies - was.copies, copiesText: fromTo(was.copies, is.copies) };
+      return { mark: c.state, name: c.name, was: c.was || "", kind: c.kind || "", file: is.file - was.file, fileBefore: was.file, fileAfter: is.file, vm: is.vm - was.vm, vmBefore: was.vm, vmAfter: is.vm, copies: c.before && c.after ? is.copies - was.copies : 0, copiesText: fromTo(was.copies, is.copies) };
     });
     tables.push({
       title: `${title} that differ (${found.same.toLocaleString()} have the same size)`,

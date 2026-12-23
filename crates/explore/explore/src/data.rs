@@ -104,12 +104,18 @@ pub struct Value {
     pub elided: u64,
 }
 
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde passes it so")]
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes it so; on 64-bit targets it is no lint"
+)]
 fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde passes it so")]
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes it so; on 64-bit targets it is no lint"
+)]
 fn kind<S: Serializer>(kind: &ValueKind, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(kind.label())
 }

@@ -475,7 +475,6 @@ pub fn serve_seeds() -> Vec<Vec<u8>> {
                 let with = match (name, flag) {
                     ("resources", "--save") => &["--show", "VERSION/#1/1033"][..],
                     ("diff", "--by") => &["--sizes"],
-                    ("types", "--templates") => &["--code"],
                     ("init", "--calls" | "--callees") => &["--json"],
                     _ => &[],
                 };

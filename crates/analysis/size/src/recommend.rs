@@ -258,22 +258,38 @@ impl Link {
             // symbol of it, as it keeps none of what it collects.)
             link.opt_icf = d.shared || !d.called.is_empty();
             if let Some(defined) = defined_functions(image, debug) {
-                for name in d.dropped.iter().filter(|n| !d.called.contains(n)) {
-                    if defined.contains(name.as_bytes()) {
-                        link.opt_icf = true;
-                    } else {
-                        link.opt_ref = true;
-                    }
-                }
+                link.judge_dropped(&d, &defined);
             }
         }
         if image.macho().is_some() {
             link.opt_icf |= macho_folded(image);
-            if Toolchain::of(image, Some(debug)) == Toolchain::AppleLd && !compiled.unoptimized() {
+            // (rustc's objects don't say, nor how clang was given to link.)
+            if Toolchain::of(image, Some(debug)) == Toolchain::AppleLd
+                && !compiled.unoptimized()
+                && !compiled.only_rust()
+            {
                 link.opt_icf = true;
             }
         }
         link
+    }
+
+    /// Whether it folded or collected the functions it dropped, by the names
+    /// its symbol table has (`defined`; see [`Link::evidence`]).
+    fn judge_dropped(
+        &mut self,
+        d: &turbonop_debuginfo::DiscardedFunctions,
+        defined: &rustc_hash::FxHashSet<Vec<u8>>,
+    ) {
+        for name in d.dropped.iter().filter(|n| !d.called.contains(n)) {
+            if !defined.contains(name.as_bytes()) {
+                self.opt_ref = true;
+            } else if !turbonop_demangle::rust::is_rust(name) {
+                // (rustc merges a unit's identical functions itself, leaving
+                // their names: no sign of the linker's doing so.)
+                self.opt_icf = true;
+            }
+        }
     }
 
     /// The options `command` (the linker's arguments) gives, with the
@@ -394,7 +410,7 @@ fn split_args(command: &str) -> Vec<String> {
 /// compiler-rt) and C++ library (libstdc++, libc++), Apple's SDK, and
 /// Rust's standard library, by their libraries' names or their sources'
 /// paths (as DWARF names them).
-fn system_library(library: &str) -> bool {
+pub(crate) fn system_library(library: &str) -> bool {
     let lower = library.to_ascii_lowercase().replace('\\', "/");
     let file = lower.rsplit('/').next().unwrap_or(&lower);
     // (A library member, `libc.a(printf.o)`: the library's.)
@@ -1282,7 +1298,10 @@ fn count(n: usize, one: &str, many: &str) -> String {
 ///
 /// - `panic-abort`: `-C panic=abort`, which needs no unwinding: the
 ///   functions' cleanups' tables ([`crate::exceptions`]), and the
-///   `panic_unwind` crate (at least: not the landing pads' code).
+///   `panic_unwind` crate (at least: not the landing pads' code). Of a
+///   program that aborts already (`panic_abort` is linked), `build-std`:
+///   the cleanups left are the standard library's, which is compiled to
+///   unwind unless it is built with the program.
 /// - `fmt-debug`: `-Zfmt-debug=none` (nightly), which makes `Debug`
 ///   output nothing: the `<T as core::fmt::Debug>::fmt` implementations.
 ///
@@ -1320,7 +1339,18 @@ pub fn rust(
         .map(|s| s.size.vm)
         .sum();
     let saving = cleanups.iter().map(|f| f.handlers).sum::<u64>() + unwinder;
-    if saving >= MIN_SAVING && !cleanups.is_empty() {
+    let aborts = unwinder == 0 && functions.iter().any(|s| crate_is(s, "panic_abort"));
+    if saving >= MIN_SAVING && !cleanups.is_empty() && aborts {
+        out.push(Recommendation {
+            kind: "build-std",
+            advice: format!(
+                "build the standard library with the program (-Z build-std=std,panic_abort, nightly): it aborts on a panic, but {} cleanups for unwinding (landing pads, and their tables), as the library that comes with Rust has them",
+                count(cleanups.len(), "a function carries", "functions carry"),
+            ),
+            saving,
+            examples: Vec::new(),
+        });
+    } else if saving >= MIN_SAVING && !cleanups.is_empty() {
         out.push(Recommendation {
             kind: "panic-abort",
             advice: format!(
@@ -1640,6 +1670,13 @@ mod tests {
             )
             .is_empty()
         );
+        // One that aborts already: what is left is the library's.
+        let mut aborting = syms.clone();
+        aborting[2] = symbol("panic_abort::__rust_start_panic", 200);
+        let mut long = eh.clone();
+        long.functions[0].handlers = 300;
+        let r = rust(&aborting, &long, &turbonop_hash::Set::default());
+        assert_eq!((r[0].kind, r[0].saving), ("build-std", 300));
         // Nothing unwinding: no panic-abort.
         let none = Exceptions::default();
         assert_eq!(
@@ -1649,6 +1686,25 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["fmt-debug"]
         );
+    }
+
+    /// A dropped function whose name is still there was folded, but for
+    /// Rust's, which the compiler may have merged.
+    #[test]
+    fn folded_or_merged() {
+        let judged = |dropped: &str, defined: &str| {
+            let mut link = Link::judged();
+            let d = turbonop_debuginfo::DiscardedFunctions {
+                dropped: vec![dropped.into()],
+                ..Default::default()
+            };
+            link.judge_dropped(&d, &std::iter::once(defined.into()).collect());
+            (link.opt_ref, link.opt_icf)
+        };
+        assert_eq!(judged("_Z1fv", "_Z1fv"), (false, true));
+        assert_eq!(judged("_Z1fv", "_Z1gv"), (true, false));
+        let merged = "_RNvXss_NtCs1kUfppBMPy7_4core3fmtuNtB5_5Debug3fmt";
+        assert_eq!(judged(merged, merged), (false, false));
     }
 
     /// Advice in Rust's terms: #[inline(never)], generics, LTO; and no

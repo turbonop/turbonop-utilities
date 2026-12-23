@@ -286,6 +286,46 @@ static COMMANDS: &[Command] = &[
         run: Run::Parsed(crate::size::run),
     },
     Command {
+        name: "generics",
+        group: Group::Size,
+        operands: &[
+            IMAGE,
+            operand(
+                "text",
+                "only the functions whose names (or crates') have it",
+            )
+            .optional(),
+        ],
+        summary: "by a Rust program's generic functions, and who used them",
+        about: crate::generics::ABOUT,
+        options: crate::generics::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::generics::run),
+    },
+    Command {
+        name: "panics",
+        group: Group::Size,
+        operands: &[IMAGE],
+        summary: "by what a Rust program's panics cost it, and whose they are",
+        about: crate::panics::ABOUT,
+        options: crate::panics::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::panics::run),
+    },
+    Command {
+        name: "futures",
+        group: Group::Size,
+        operands: &[
+            IMAGE,
+            operand("text", "only the futures whose names have it").optional(),
+        ],
+        summary: "by the sizes of a Rust program's async functions' futures",
+        about: crate::futures::ABOUT,
+        options: crate::futures::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::futures::run),
+    },
+    Command {
         name: "inlines",
         group: Group::Size,
         operands: &[IMAGE],
@@ -355,7 +395,7 @@ static COMMANDS: &[Command] = &[
         summary: "everything known of a function or datum, or why it isn't there",
         about: crate::about::ABOUT,
         options: crate::about::OPTIONS,
-        compares: false,
+        compares: true,
         run: Run::Parsed(crate::about::run),
     },
     Command {

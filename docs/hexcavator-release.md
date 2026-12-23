@@ -62,7 +62,7 @@ subject, not into one large core crate, which would only move the lump.
 | `turbonop-references` | `crates/analysis` | the cross-reference graph of a program, its fingerprints, exceptions, startup (from `turbonop-size`) |
 | `turbonop-program` | `crates/analysis` (there already) | files opened with their debug information, the session, its caches |
 | `turbonop-dump` | `crates/explore` (done) | `dump`, `dwarf`, `pdb`, `ltcg`: 11,300 lines, 39% of the app |
-| `turbonop-explore` | `crates/explore` | a typed request and response for each command (so far `annotations`, `at`, `data`, `init`, `inlines`, `relocations`, `sourcefiles`, `symbols`, `vtables`) |
+| `turbonop-explore` | `crates/explore` | a typed request and response for each command (so far `annotations`, `at`, `data`, `deps`, `futures`, `generics`, `init`, `inlines`, `linkerlog`, `panics`, `relocations`, `sourcefiles`, `symbols`, `types`, `vtables`, and `about` with a base) |
 
 `crates/explore` is a new layer, above the analyses and below the apps, a
 peer of `crates/debugger` (`apps/hexcavator/tests/it/layers.rs` enforces
@@ -111,12 +111,11 @@ are.
 
 ## 3. Parity
 
-- **SizeBench**: a type layout's diff, member by member; template
-  foldability (wasted size, unique and total counts); a symbol before and
-  after; findings' and functions' diffs in the UI; "why can't I find this
-  symbol?" by a typed name; one inlinee's call sites; findings that link
-  to what they name; symbols' addresses; a library's and an object's own
-  pages; Excel, SQLite, and links to a page.
+- **SizeBench**: in the UI, the diffs of findings, functions, a type's
+  layout, and a symbol, and templates' foldability; "why can't I find this
+  symbol?" by a typed name; one inlinee's call sites; findings
+  that link to what they name; symbols' addresses; a library's and an
+  object's own pages; Excel, SQLite, and links to a page.
 - **Bloaty**: custom data sources, source filters, and hierarchical
   profiles in the UI; every remaining difference classified; WebAssembly
   at least as fast.
@@ -126,10 +125,7 @@ are.
   described in every format's terms; findings' goldens from DWARF.
 - **Rust**: one spelling of a type in every format (Rust's), and either
   accepted in a search; enums by variant, tag, and niche; trait objects'
-  vtables; generics by what they cost and which crate caused them; crates
-  with versions, and std, dependencies, and the program's own apart; what
-  panics cost; advice in Rust's terms only; the build's settings judged;
-  `cargo hexcavator`; async state machines' sizes.
+  vtables; `cargo hexcavator`.
 
 ## 4. The extension and the web version
 

@@ -401,3 +401,22 @@ fn vtables_by_their_type_information() {
         }
     }
 }
+
+/// What a stripped Rust program doesn't show isn't denied: with no names,
+/// nothing says that there is no Rust in it.
+#[test]
+fn rust_is_not_denied() {
+    let dir = Stripped::new("rust");
+    let image = dir.image("rust/shop-x86_64-linux");
+    for command in ["generics", "panics"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
+            .arg(command)
+            .arg(&image)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{command}: {out:?}");
+        assert!(!text.contains("no Rust in it"), "{command}: {text}");
+        assert!(!out.stderr.is_empty(), "{command}: no note");
+    }
+}

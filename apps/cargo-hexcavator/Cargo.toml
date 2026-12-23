@@ -1,0 +1,21 @@
+[package]
+name = "cargo-hexcavator"
+description = "cargo hexcavator: builds a Rust program and asks hexcavator about it: where its bytes go, its generic functions, panics, futures, types, and the rest"
+version = "0.0.11"
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0 AND Apache-2.0 WITH LLVM-exception"
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "cargo-hexcavator"
+path = "src/main.rs"
+
+[dependencies]
+hexcavator = { path = "../hexcavator" }
+turbonop-global-alloc.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

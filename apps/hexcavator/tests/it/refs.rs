@@ -437,9 +437,9 @@ fn unlabeled_vtables() {
     );
     assert!(
         out.contains(
-            "    calls std::sys_common::backtrace::_print_fmt::closure$1()\n\
+            "    calls std::sys_common::backtrace::_print_fmt::{closure#1}()\n\
              \x20   refers to [unnamed data in .rdata at 0x1c6f0]\n\
-             \x20   points to std::sys_common::backtrace::_print_fmt::closure$1::closure$0()\n"
+             \x20   points to std::sys_common::backtrace::_print_fmt::{closure#1}::{closure#0}()\n"
         ),
         "{out}"
     );

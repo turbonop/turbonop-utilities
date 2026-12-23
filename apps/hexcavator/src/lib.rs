@@ -195,6 +195,23 @@ pub fn command_names() -> impl Iterator<Item = &'static str> {
     commands::names()
 }
 
+/// Where a command takes the program it reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgramPlace {
+    /// Right after its name, of so many words.
+    First(usize),
+    /// After what else it is given.
+    Last,
+}
+
+/// Where the command that `args` begin with takes the program it reads
+/// (within: `None` if it needs none, as `help`); `None` if no command
+/// is named so, or it reads something else (for `cargo hexcavator`, which
+/// puts there the program it built).
+pub fn program_place(args: &[String]) -> Option<Option<ProgramPlace>> {
+    commands::program_place(args)
+}
+
 /// What `hexcavator serve` answers `requests` (lines of JSON) with, in a
 /// process that does other things too (the fuzzer). No symbol server is
 /// asked for anything.

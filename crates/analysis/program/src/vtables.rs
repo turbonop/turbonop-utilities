@@ -568,9 +568,9 @@ impl Program<'_> {
                 &self.image,
                 &model.sections,
                 u64::from(words.width),
-                &|v| {
+                |v| {
                     let i = words.functions.binary_search_by_key(&v, |f| f.0).ok()?;
-                    Some(words.functions[i].1).filter(|_| v != 0)
+                    (v != 0).then(|| words.functions[i].1)
                 },
             );
             &functions

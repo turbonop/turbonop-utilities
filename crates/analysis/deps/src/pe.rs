@@ -263,7 +263,14 @@ impl State {
             let root = ctx.sysroot.as_ref()?;
             Some(root.join("System32").join("apisetschema.dll"))
         });
-        s.apiset = schema.and_then(|p| read_schema(&p));
+        s.apiset = schema.and_then(|p| ApiSetSchema::parse(&schema_section(&p)?));
+        if let (Some(schema), None, Some(root)) = (&mut s.apiset, &ctx.options.apiset, &ctx.sysroot)
+        {
+            for path in schema_extensions(&root.join("System32")) {
+                let sets = schema_section(&path).and_then(|d| ApiSetSchema::parse_extension(&d));
+                schema.extend(sets.unwrap_or_default());
+            }
+        }
         if let (Some(windows), Some(image)) = (
             &ctx.sysroot,
             ctx.search.arch.as_ref().and_then(Arch::pe_machine),
@@ -413,14 +420,52 @@ fn runs(machine: Machine, image: Machine) -> Option<bool> {
     }
 }
 
-/// The API set schema in the `.apiset` section of the DLL at `path`.
-fn read_schema(path: &Path) -> Option<ApiSetSchema> {
+/// The most extensions of the API set schema read.
+const MAX_EXTENSIONS: usize = 256;
+
+/// The files in `system` that extend the API set schema, for the optional
+/// parts of Windows installed: `<GUID>_<name>.dll`. (The registry lists
+/// those that count, `Session Manager\ApiSetSchemaExtensions`; a copy of a
+/// system's files doesn't have that, so all there are taken to.)
+fn schema_extensions(system: &Path) -> Vec<PathBuf> {
+    let is_one = |name: &str| {
+        let Some((guid, rest)) = name.split_at_checked(36) else {
+            return false;
+        };
+        let hyphens = [8, 13, 18, 23];
+        rest.starts_with('_')
+            && rest.to_ascii_lowercase().ends_with(".dll")
+            && guid.bytes().enumerate().all(|(i, b)| {
+                if hyphens.contains(&i) {
+                    b == b'-'
+                } else {
+                    b.is_ascii_hexdigit()
+                }
+            })
+    };
+    let Ok(entries) = std::fs::read_dir(system) else {
+        return Vec::new();
+    };
+    let mut out: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(is_one))
+        .take(MAX_EXTENSIONS)
+        .map(|e| e.path())
+        .collect();
+    out.sort();
+    out
+}
+
+/// The contents of the `.apiset` section of the DLL at `path`: an API set
+/// schema, or an extension of it.
+fn schema_section(path: &Path) -> Option<Vec<u8>> {
     let map = turbonop_mmap::Mmap::open_named(path).ok()?;
     let pe = ImageFile::parse(&map).ok()?;
     let section = pe.sections().iter().find(|s| s.raw_name() == b".apiset")?;
     let start = usize::try_from(section.pointer_to_raw_data.get()).ok()?;
     let len = usize::try_from(section.size_of_raw_data.get()).ok()?;
-    ApiSetSchema::parse(map.get(start..start.checked_add(len)?.min(map.len()))?)
+    let data = map.get(start..start.checked_add(len)?.min(map.len()))?;
+    Some(data.to_vec())
 }
 
 fn lossy(b: &[u8]) -> String {

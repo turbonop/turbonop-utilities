@@ -93,7 +93,7 @@ fn tests_read_nothing_outside_the_repository() {
     .unwrap();
     // The dependency test's Windows directory of stand-ins
     // (testdata/deps/pe/windows) has a System32 and a SysWOW64 of its own:
-    // its tests name those, and give hexcavator that directory, never the
+    // its tests name those (as deps's own do), and give that directory, never the
     // system's.
     let stand_ins = Regex::new(r"System32|SysWOW64").unwrap();
     let mut found = Vec::new();
@@ -104,7 +104,9 @@ fn tests_read_nothing_outside_the_repository() {
         let text = std::fs::read_to_string(&path).unwrap();
         for (n, line) in text.lines().enumerate() {
             if let Some(m) = outside.find(line) {
-                if rel == "apps/hexcavator/tests/it/deps.rs" && stand_ins.is_match(m.as_str()) {
+                let of_stand_ins = rel == "apps/hexcavator/tests/it/deps.rs"
+                    || rel.starts_with("crates/analysis/deps/tests/");
+                if of_stand_ins && stand_ins.is_match(m.as_str()) {
                     continue;
                 }
                 found.push(format!("{rel}:{}: {}", n + 1, m.as_str()));

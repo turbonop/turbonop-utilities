@@ -262,6 +262,52 @@ fn api_sets() {
         );
         assert_eq!(g.problems[0].severity, severity, "{fixture}");
     }
+    // (A part of Windows installed since gives the set a host.)
+    let host = "apihost.dll";
+    let mut extension = t.fixture(SCHEMA);
+    let at = turbonop_pe_image::ImageFile::parse(&extension)
+        .unwrap()
+        .sections()
+        .iter()
+        .find(|s| s.raw_name() == b".apiset")
+        .unwrap()
+        .pointer_to_raw_data
+        .get();
+    let at = usize::try_from(at).unwrap();
+    let set = without.strip_suffix(".dll").unwrap();
+    let words = [
+        0x2_0007,
+        0,
+        0,
+        20,
+        1 << 16,
+        56,
+        40,
+        1 << 16 | set.len(),
+        0,
+        0x1000,
+        56 + set.len(),
+        0,
+        host.len(),
+        0,
+    ];
+    let mut data: Vec<u8> = words
+        .iter()
+        .flat_map(|w| u32::try_from(*w).unwrap().to_le_bytes())
+        .collect();
+    data.extend(set.as_bytes());
+    data.extend(host.encode_utf16().flat_map(u16::to_le_bytes));
+    extension[at..at + data.len()].copy_from_slice(&data);
+    t.write(
+        "win/System32/01234567-89ab-cdef-0123-456789abcdef_Test.dll",
+        &extension,
+    );
+    t.write("app/main.exe", &patched(&t, "api.exe", without));
+    let g = analyze(&t, "app/main.exe");
+    assert_eq!(
+        t.place(loads(&g, 0, without)),
+        format!("win/System32/{host}")
+    );
     // (None the schema has.)
     let other = "api-ms-win-none-l1-1-0.dll";
     t.write("app/main.exe", &patched(&t, "api.exe", other));

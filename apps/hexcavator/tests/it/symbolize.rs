@@ -353,7 +353,7 @@ fn bad_arguments() {
     assert_eq!(code, 3, "{err}");
     // An image name not given: said, and the rest answered.
     let (code, out, err) = hexcavator(&[exe, "other.dll+0x10", "0x140001062"]);
-    assert_eq!(code, 1);
+    assert_eq!(code, 3);
     assert!(err.contains("no image named 'other.dll'"), "{err}");
     assert!(out.starts_with("0x140001062  main+0x2"), "{out}");
     // Addresses past anything (and past 64 bits): nothing there.

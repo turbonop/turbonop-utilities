@@ -1817,6 +1817,7 @@ dependencies = [
 name = "turbonop-program"
 version = "0.0.7"
 dependencies = [
+ "regex",
  "rustc-hash",
  "turbonop-archive",
  "turbonop-codeview",

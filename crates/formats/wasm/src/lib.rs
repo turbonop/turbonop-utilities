@@ -241,6 +241,19 @@ pub struct Global {
     pub init: Init,
 }
 
+/// How large a memory (in pages) or a table (in entries) starts, and may
+/// grow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Its flags: 1 if it has a maximum, 2 if it is shared, 4 if its
+    /// addresses are 64 bits.
+    pub flags: u8,
+    /// What it starts as.
+    pub minimum: u64,
+    /// The most it grows to, if it says.
+    pub maximum: Option<u64>,
+}
+
 /// A data segment's offset and contents' size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DataSegment {
@@ -693,6 +706,62 @@ impl<'d> Module<'d> {
                 break;
             };
             out.push(ty);
+        }
+        out
+    }
+
+    /// The function section: the type index of each function the module
+    /// defines, in order (the first's index follows the imported ones').
+    pub fn function_type_indices(&self) -> Vec<u32> {
+        let mut out = Vec::new();
+        let Some(s) = self.section(SECTION_FUNCTION) else {
+            return out;
+        };
+        let mut r = self.contents(s);
+        let Some(count) = r.u32() else { return out };
+        for _ in 0..count {
+            let Some(ty) = r.u32() else { break };
+            out.push(ty);
+        }
+        out
+    }
+
+    /// The limits of each memory the module defines, in order.
+    pub fn memories(&self) -> Vec<Limits> {
+        self.limited(SECTION_MEMORY)
+    }
+
+    /// The limits of each table the module defines, in order: to the first
+    /// whose type this doesn't read.
+    pub fn tables(&self) -> Vec<Limits> {
+        self.limited(SECTION_TABLE)
+    }
+
+    /// The entries of the table or the memory section.
+    fn limited(&self, id: u8) -> Vec<Limits> {
+        let mut out = Vec::new();
+        let Some(s) = self.section(id) else {
+            return out;
+        };
+        let mut r = self.contents(s);
+        let Some(count) = r.u32() else { return out };
+        for _ in 0..count {
+            if id == SECTION_TABLE && !ref_type(&mut r) {
+                break;
+            }
+            let Some(flags) = r.u8() else { break };
+            let Some(minimum) = r.uleb() else { break };
+            let maximum = if flags & 1 != 0 {
+                let Some(most) = r.uleb() else { break };
+                Some(most)
+            } else {
+                None
+            };
+            out.push(Limits {
+                flags,
+                minimum,
+                maximum,
+            });
         }
         out
     }

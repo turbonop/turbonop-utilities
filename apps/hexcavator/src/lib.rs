@@ -18,6 +18,7 @@ mod diff;
 mod disasm;
 mod dump;
 mod dwarf;
+mod export;
 mod findings;
 mod futures;
 mod generics;
@@ -29,6 +30,7 @@ mod ltcg;
 mod mcp;
 mod options;
 mod panics;
+mod part;
 mod pdb;
 mod recommend;
 mod refs;
@@ -180,19 +182,40 @@ fn run_as(args: &[String], one_shot: bool) -> ExitCode {
     if one_shot && !commands::is_server(&args) {
         out::one_shot();
     }
-    commands::run(&args, &Session::new(global.slice), false)
+    commands::run(
+        &args,
+        &Session::new(global.slice),
+        commands::Caller::CommandLine,
+    )
 }
 
 /// Runs the command `args` names, for a server: one of those that answer
-/// once.
-fn command(args: &[String], session: &Session) -> ExitCode {
-    commands::run(args, session, true)
+/// once. `writes`: whether it may write a file.
+fn command(args: &[String], session: &Session, writes: bool) -> ExitCode {
+    commands::run(args, session, commands::Caller::Server { writes })
 }
 
 /// Every command's name, in the order `hexcavator help` lists them (for the
 /// fuzzer, which asks each).
 pub fn command_names() -> impl Iterator<Item = &'static str> {
     commands::names()
+}
+
+/// Where a command takes the program it reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgramPlace {
+    /// Right after its name, of so many words.
+    First(usize),
+    /// After what else it is given.
+    Last,
+}
+
+/// Where the command that `args` begin with takes the program it reads
+/// (within: `None` if it needs none, as `help`); `None` if no command
+/// is named so, or it reads something else (for `cargo hexcavator`, which
+/// puts there the program it built).
+pub fn program_place(args: &[String]) -> Option<Option<ProgramPlace>> {
+    commands::program_place(args)
 }
 
 /// What `hexcavator serve` answers `requests` (lines of JSON) with, in a

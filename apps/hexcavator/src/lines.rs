@@ -23,7 +23,7 @@ pub(crate) const INLINES_OPTIONS: &[OptionSpec] = &[
     options::value(
         &["of"],
         "<name>",
-        "one inlined function's copies, by the function each is in (its name, or a regular expression that matches just one)",
+        "one inlined function's copies: the functions they are in, and each copy, where it is and its bytes (its name, or a regular expression that matches just one)",
     ),
     options::LIMIT,
     options::JSON,
@@ -74,8 +74,10 @@ fn copies_text(found: &inlines::Copies) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{}: {} bytes inlined into {} function{}, most first:",
+        "{}: {} cop{}, {} bytes, inlined into {} function{}, most first:",
         found.inlinee,
+        found.copies,
+        if found.copies == 1 { "y" } else { "ies" },
         found.bytes,
         found.function_count,
         if found.function_count == 1 { "" } else { "s" }
@@ -85,6 +87,28 @@ fn copies_text(found: &inlines::Copies) -> String {
         let _ = writeln!(out, "  {:>8}  {:>6}  {}", f.bytes, f.copies, f.function);
     }
     more(&mut out, found.functions.len(), found.function_count);
+    let _ = writeln!(
+        out,
+        "\nEach copy: its own bytes, and with what is inlined into it:"
+    );
+    let _ = writeln!(
+        out,
+        "  {:>8}  {:>8}  {:<18}  function",
+        "bytes", "whole", "address"
+    );
+    for s in &found.sites {
+        let address = s.address.map(|a| a.to_string()).unwrap_or_default();
+        let through = match &s.through {
+            Some(name) => format!("  (in {name}, inlined there)"),
+            None => String::new(),
+        };
+        let _ = writeln!(
+            out,
+            "  {:>8}  {:>8}  {address:<18}  {}{through}",
+            s.bytes, s.whole, s.function
+        );
+    }
+    more(&mut out, found.sites.len(), found.copies);
     out
 }
 

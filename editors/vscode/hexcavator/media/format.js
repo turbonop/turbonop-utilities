@@ -32,6 +32,41 @@ function csvText(rows) {
   return rows.map((r) => r.map(quoted).join(",") + "\n").join("");
 }
 
+/** How a recommendation's examples name what they are of, by its kind; the rest name no symbol. */
+const EXAMPLES = {
+  // A symbol's name, as it is.
+  "function-sections": /^(.+)$/s,
+  "data-sections": /^(.+)$/s,
+  gc: /^(.+)$/s,
+  noexcept: /^(.+)$/s,
+  "vague-linkage": /^(.+)$/s,
+  bsymbolic: /^(.+)$/s,
+  visibility: /^(.+)$/s,
+  // The first of several folded together: "f (3 copies)".
+  icf: /^(.+)( \(\d+ copies\))$/s,
+  // An inlined function: "f (4 copies, 318 bytes; ...)".
+  inlining: /^(.+)( \(\d+ copies, .*\))$/s,
+};
+
+/**
+ * What a recommendation's (hexcavator recommend) example is made of: parts
+ * of its text, each with where it leads (as lib/hexcavator.js's asked takes
+ * it), if it names something.
+ */
+function exampleLinks(kind, name) {
+  const symbol = (text) => (/^[[<(]/.test(text) ? { text } : { text, link: { about: text } });
+  if (kind === "identical-data") {
+    // (Several of the same bytes: "a = b".)
+    return name.split(" = ").flatMap((text, i) => (i ? [{ text: " = " }, symbol(text)] : [symbol(text)]));
+  }
+  const m = Object.prototype.hasOwnProperty.call(EXAMPLES, kind) && EXAMPLES[kind].exec(name);
+  if (!m) {
+    return [{ text: name }];
+  }
+  const is = kind === "inlining" && !/^</.test(m[1]) ? { text: m[1], link: { inlinee: m[1] } } : symbol(m[1]);
+  return m[2] ? [is, { text: m[2] }] : [is];
+}
+
 if (typeof module !== "undefined") {
-  module.exports = { baseName, formatSize, plural, csvText };
+  module.exports = { baseName, formatSize, plural, csvText, exampleLinks };
 }

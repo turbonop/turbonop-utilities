@@ -26,6 +26,10 @@ pub fn template_family(name: &str) -> Option<String> {
                 out.push_str("->");
                 chars.next();
             }
+            // (Rust's `fn(u8) -> u8`: it closes nothing.)
+            '-' if depth > 0 && name[i..].starts_with("->") => {
+                chars.next();
+            }
             '<' => {
                 if depth == 0 {
                     out.push('<');
@@ -124,6 +128,10 @@ mod tests {
             Some("twice<>")
         );
         assert_eq!(template_family("f(int)"), None);
+        assert_eq!(
+            template_family("a::map<fn(u8) -> u8, &str>::{closure#0}(u8)").as_deref(),
+            Some("a::map<>::{closure#0}")
+        );
         assert_eq!(
             template_family("C<int>::operator<(const C<int>&) const").as_deref(),
             Some("C<>::operator<")

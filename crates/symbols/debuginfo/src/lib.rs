@@ -1495,6 +1495,15 @@ impl<'data> DebugInfo<'data> {
         }
     }
 
+    /// Whether each compiland is rustc's, by its number (one past the end
+    /// isn't).
+    pub fn rust_compilands(&self) -> Vec<bool> {
+        match self {
+            DebugInfo::Pdb(p) => p.rust_compilands(),
+            DebugInfo::Dwarf(d) => d.rust_compilands(),
+        }
+    }
+
     /// What the linker did to functions, where the debug information
     /// shows it (`None` for a PDB, which describes only what was kept).
     pub fn discarded_functions(&self) -> Result<Option<DiscardedFunctions>> {

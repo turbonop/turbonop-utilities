@@ -6,7 +6,11 @@
 //   text(row)   what the cell says, if not the value it sorts by
 //   link(row)   where it leads: { name, base } a symbol (`base`: in the base
 //               build), { type, base } a type, { filter } the page's rows
-//               with that text, or { file, line } a source line
+//               with that text, { file, line } a source line, { about }
+//               all that is known of a symbol, { inlinee } an inlined
+//               function's copies, { template, base } a function template's
+//               instances, or { part, kind } a section, group, object, or
+//               library
 //   mono        shown as code, its spaces kept
 //
 // and a table `mark(row)`, which says what became of a row in a comparison
@@ -370,6 +374,218 @@ function aboutDiff(json) {
   return { summary, notes, tables };
 }
 
+const MATCHES = { function: "function", data: "data", inlined: "inlined function", discarded: "dropped by the linker", type: "type" };
+
+/** Where a name leads, by what it is. */
+function leads(what, name) {
+  switch (what) {
+    case "function":
+    case "data":
+      return isOfSymbol(name) ? { about: name } : null;
+    case "inlined":
+      return { inlinee: name };
+    case "type":
+      return { type: name };
+    default:
+      return null;
+  }
+}
+
+/** A function's copies in others, each function's together, then each. */
+function copyTables(copies) {
+  const into = textColumn("function", "Function", { link: (r) => (isOfSymbol(r.function) ? { name: r.function } : null) });
+  return [
+    {
+      title: "Functions it is inlined into",
+      empty: "It is inlined into none.",
+      columns: [sizeColumn("bytes", "Size", { title: "Its copies' own bytes there" }), numberColumn("copies", "Copies"), into],
+      rows: copies.functions || [],
+    },
+    {
+      title: "Each copy",
+      columns: [
+        sizeColumn("bytes", "Size", { title: "Its own bytes" }),
+        sizeColumn("whole", "With what is in it", { title: "Its bytes, and those of what is inlined into it" }),
+        numberColumn("ranges", "Pieces", { title: "In how many places its code is" }),
+        textColumn("address", "Address", { mono: true }),
+        into,
+        textColumn("through", "Inlined through", { title: "The inlined function that this copy is directly in, if any", link: (r) => (r.through ? { inlinee: r.through } : null) }),
+      ],
+      rows: copies.sites || [],
+    },
+  ];
+}
+
+/** The functions inlined into an image's code (hexcavator inlines). */
+function inlines(json) {
+  return {
+    summary: [
+      { label: "Functions", value: json.inlinees },
+      { label: "Copies", value: json.sites },
+      { label: "Size", value: json.bytes, size: true },
+    ],
+    notes: json.note ? [json.note] : ["A copy's size is its own code's, not that of what is inlined into it. Select a function to see where each copy is."],
+    tables: [
+      {
+        title: "Inlined functions",
+        empty: "Nothing is recorded as inlined.",
+        columns: [sizeColumn("bytes", "Size"), numberColumn("copies", "Copies"), numberColumn("functions", "Functions", { title: "How many functions they are in" }), textColumn("name", "Function", { link: (r) => ({ inlinee: r.name }) })],
+        rows: json.list || [],
+      },
+    ],
+  };
+}
+
+/** One inlined function's copies (hexcavator inlines --of). */
+function copies(json) {
+  return {
+    summary: [
+      { label: "Copies", value: json.copies },
+      { label: "In functions", value: json.functionCount },
+      { label: "Size", value: json.bytes, size: true },
+    ],
+    notes: [],
+    tables: copyTables(json),
+  };
+}
+
+/** Everything known of one symbol, or why it isn't there (hexcavator about). */
+function about(json) {
+  const notes = json.note ? [json.note] : [];
+  const facts = [];
+  const add = (what, value, link) => value && facts.push({ what, value, link: link || null });
+  /** @type {any[]} */
+  const tables = [{ title: "What is known", columns: [textColumn("what", "Property"), textColumn("value", "Value", { link: (r) => r.link })], rows: facts, unsorted: true }];
+  if (!json.found) {
+    const reason = json.reason || "";
+    notes.push(`${json.why === "ambiguous" ? "Not one symbol's name" : "Not in the binary"}: ${reason}.`, ...(json.notRecorded || []).map((n) => `Not known: ${n}.`));
+    add("Type", json.typeName, { type: json.typeName });
+  } else {
+    const p = json.placement || {};
+    const size = json.file === json.vm ? formatBytes(json.vm) : `${formatBytes(json.file)} in the file, ${json.vm.toLocaleString()} in memory`;
+    add("Name", json.name, isOfSymbol(json.name) ? { name: json.name } : null);
+    add("Kind", json.kind);
+    add("Size", size);
+    add("Address", json.address);
+    add("Section", p.section, { part: p.section, kind: "section" });
+    add("COFF group", p.group && p.groupDescription ? `${p.group} (${p.groupDescription})` : p.group, { part: p.group, kind: "group" });
+    add("Object", p.compiland, { part: p.compiland, kind: "object" });
+    add("Library", p.library, { part: p.library, kind: "library" });
+    add("Source", json.source && `${json.source.file}:${json.source.line}`, json.source);
+    add("Folded into", json.foldedInto, { about: json.foldedInto });
+  }
+  add("Class", json.memberOf, { type: json.memberOf });
+  add("Declared", (json.declared || []).join("; "));
+  const pgo = json.pgo;
+  if (pgo) {
+    const counts = pgo.invocations === null || pgo.invocations === undefined ? "" : `; called ${plural(pgo.invocations, "time")} in training`;
+    add("PGO", `${pgo.optimized ? "optimized with its profile" : pgo.countsValid ? "seen in training, not optimized with its profile" : "none"}${counts}; compiled for ${pgo.optimizedForSpeed ? "speed" : "size"}`);
+  }
+  if (!facts.length) {
+    tables.pop();
+  }
+  if ((json.matches || []).length) {
+    tables.push({
+      title: json.why === "ambiguous" ? "Which it could be" : "Names like it",
+      columns: [textColumn("what", "Kind", { text: (r) => MATCHES[r.what] || r.what }), textColumn("name", "Name", { link: (r) => leads(r.what, r.name) }), textColumn("address", "Address", { mono: true })],
+      rows: json.matches,
+      unsorted: true,
+    });
+  }
+  if ((json.folded || []).length) {
+    tables.push({ title: "Folded into it", columns: [textColumn("name", "Name", { link: (r) => leads("function", r.name) })], rows: json.folded.map((name) => ({ name })) });
+  }
+  if ((json.blocks || []).length > 1) {
+    tables.push({
+      title: "Its code's blocks",
+      columns: [textColumn("block", "Block"), sizeColumn("file", "Size"), textColumn("address", "Address", { mono: true }), textColumn("group", "COFF group", { link: (r) => (r.group ? { part: r.group, kind: "group" } : null) })],
+      rows: json.blocks.map((b) => ({ ...b, group: (b.placement || {}).group || "" })),
+      unsorted: true,
+    });
+  }
+  if ((json.inlined || []).length) {
+    tables.push({
+      title: "Inlined into it",
+      columns: [
+        sizeColumn("size", "Size"),
+        numberColumn("copies", "Copies"),
+        numberColumn("depth", "Depth", { title: "How many inlined functions the outermost copy is in (0: directly in this one)" }),
+        textColumn("name", "Function", { link: (r) => ({ inlinee: r.name }) }),
+      ],
+      rows: json.inlined,
+    });
+  }
+  if (json.inlinedCopies) {
+    tables.push(...copyTables(json.inlinedCopies));
+  }
+  return { summary: [], notes, tables };
+}
+
+/** One library, object, section, or COFF group (hexcavator part). */
+function part(json) {
+  const isFile = json.kind === "object" || json.kind === "library";
+  const share = (n, of) => (of ? `${((100 * n) / of).toFixed(1)}%` : "none");
+  const summary = [
+    { label: "File", value: json.size.file, size: true },
+    { label: "Memory", value: json.size.vm, size: true },
+    { label: "Of the binary's sections", value: share(json.size.vm, json.of.vm) },
+    ...(isFile ? [] : [{ label: "Known to be some object's", value: share(json.attributed.vm, json.size.vm) }]),
+    { label: "Has a symbol", value: share(json.named, json.size.vm) },
+  ];
+  const kinds = { section: "section", group: "COFF group", object: "object", library: "library" };
+  const notes = [json.note, isFile ? "" : `At ${json.address}${json.description ? `: ${json.description}` : ""}.`].filter(Boolean);
+  const sizes = [sizeColumn("file", "File"), sizeColumn("vm", "Memory")];
+  const named = (title, kind, rows) => ({
+    title,
+    columns: [...sizes, textColumn("name", "Name", { link: (r) => ({ part: r.name, kind }) }), ...(rows.some((r) => r.description) ? [textColumn("description", "What it holds")] : [])],
+    rows: rows.map((r) => ({ ...r, ...r.size })),
+  });
+  const tables = [];
+  const list = (title, kind, rows) => (rows || []).length && tables.push(named(title, kind, rows));
+  if ((json.also || []).length) {
+    tables.push({ title: "Of the same name", columns: [textColumn("kind", "Kind", { text: (r) => kinds[r.kind], link: (r) => ({ part: json.name, kind: r.kind }) })], rows: json.also.map((kind) => ({ kind })) });
+  }
+  list("Sections it is in", "section", json.sections);
+  list("COFF groups", "group", json.groups);
+  list(json.kind === "object" ? "Its library" : "Libraries", "library", json.libraries);
+  list("Objects", "object", json.objects);
+  if (isFile) {
+    const whole = json.kind === "object";
+    tables.push({
+      title: "Built with",
+      empty: "How it was built isn't recorded.",
+      columns: [
+        ...(whole ? [] : [numberColumn("objects", "Objects", { title: "Linked: some may have left no bytes in the binary" })]),
+        textColumn("compiler", "Compiler", { text: (r) => r.compiler || "(not recorded)" }),
+        textColumn("language", "Language", { text: (r) => r.language || "(not recorded)" }),
+        ...(whole
+          ? [
+              textColumn("source", "Source", { link: (r) => (r.source ? { file: r.source, line: 1 } : null) }),
+              textColumn("directory", "Directory"),
+              textColumn("arguments", "Command line", { mono: true, text: (r) => (r.arguments ? r.arguments.join(" ") : "(not recorded)") }),
+            ]
+          : []),
+      ],
+      rows: json.builds || [],
+      unsorted: true,
+    });
+  }
+  tables.push({
+    title: "Symbols",
+    empty: "No symbol is known to be there.",
+    columns: [
+      ...sizes,
+      textColumn("address", "Address", { mono: true }),
+      textColumn("kind", "Kind"),
+      textColumn("name", "Name", { link: (r) => (isOfSymbol(r.name) ? { name: r.name } : null) }),
+      textColumn("folded", "Folding", { text: (r) => (r.folded ? "folded into another" : "") }),
+      ...(json.kind === "object" ? [] : [textColumn("object", "Object", { link: (r) => (r.object ? { part: r.object, kind: "object" } : null) })]),
+    ],
+    rows: json.symbols || [],
+  });
+  return { summary, notes, tables };
+}
+
 /** What a Rust command's answer says of itself: `note`, and that there is no Rust. */
 const rustNotes = (json) => [json.note, json.rust === false ? "There is no Rust in it, as far as its symbols and debug information say." : ""].filter(Boolean);
 
@@ -545,8 +761,63 @@ function futures(json) {
   };
 }
 
+/** The build changes that would save space, and what each would remove or shrink (hexcavator recommend). */
+function recommend(json) {
+  const all = json.recommendations || [];
+  const change = { mono: false, link: (r) => ({ filter: r.advice }) };
+  return {
+    summary: [{ label: "Saving", value: json.saving, size: true }],
+    notes: [json.note, "Select a change to show only what it would remove or shrink."].filter(Boolean),
+    tables: [
+      {
+        title: "Changes",
+        empty: "Nothing to change was found.",
+        columns: [sizeColumn("saving", "Saving"), numberColumn("exampleCount", "Items"), textColumn("advice", "Change", change)],
+        rows: all,
+      },
+      {
+        title: "What they would remove or shrink",
+        columns: [sizeColumn("size", "Size"), textColumn("name", "Name", { link: (r) => exampleLinks(r.kind, r.name).map((p) => p.link).find(Boolean) || null }), textColumn("advice", "Change", change)],
+        rows: all.flatMap((r) => (r.examples || []).map((e) => ({ ...e, kind: r.kind, advice: r.advice }))),
+        unsorted: true,
+      },
+    ],
+  };
+}
+
+/** What each build's findings gained and lost (hexcavator findings <new> -- <old>). */
+function findingsDiff(json) {
+  const only = (r) => r.new === null || r.new === undefined;
+  const table = (title, of, found, link) => ({
+    title,
+    empty: "The same in both builds.",
+    columns: [
+      sizeColumn("change", "Change", { signed: true }),
+      sizeColumn("base", "Before"),
+      sizeColumn("new", "After"),
+      numberColumn("baseCount", `${of} before`),
+      numberColumn("newCount", `${of} after`),
+      textColumn("name", "Name", { link }),
+    ],
+    rows: ((found || {}).changes || []).map((r) => ({ ...r, change: (r.new || 0) - (r.base || 0) })),
+    // (The largest change first, as hexcavator gives them.)
+    unsorted: true,
+  });
+  const [data, templates, virtuals] = [json.duplicate_data, json.template_families, json.wasteful_virtuals];
+  const total = (label, found) => ({ label, value: found ? fromTo(formatSize(found.base || 0), formatSize(found.new || 0)) : "" });
+  return {
+    summary: [total("Duplicate data", data), total("Wasteful virtuals", virtuals), total("Template families", templates)],
+    notes: [],
+    tables: [
+      table("Duplicate data", "Copies", data, (r) => ({ name: r.name, base: only(r) })),
+      table("Wasteful virtuals", "Functions", virtuals, (r) => ({ type: r.name })),
+      table("Template families", "Instances", templates, (r) => ({ template: r.name, base: only(r) })),
+    ],
+  };
+}
+
 /** The answers with tables of their own, by what lib/hexcavator.js's shapeOf calls them. */
-const SHAPES = { typesDiff, layoutDiff, templates, aboutDiff, generics, panics, futures };
+const SHAPES = { typesDiff, layoutDiff, templates, about, aboutDiff, inlines, copies, part, recommend, findingsDiff, generics, panics, futures };
 
 if (typeof module !== "undefined") {
   module.exports = { SHAPES, laidOut };

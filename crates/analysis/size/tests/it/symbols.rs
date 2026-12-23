@@ -283,6 +283,26 @@ impl Context {
     }
 }
 
+/// A symbol's name, its function's in Rust's spelling and without its
+/// parameters.
+fn in_rust(name: &str) -> String {
+    let (kind, function) = match name.split_once("] ") {
+        Some((kind, function)) => (format!("{kind}] "), function),
+        None => (String::new(), name),
+    };
+    let function = turbonop_program_model::templates::strip_parameters(function);
+    // (SizeBench names an enumeration's method with its type twice:
+    // `enum a::E::a::E::f`.)
+    let function = function.strip_prefix("enum ").map_or(function, |f| {
+        let twice = |&(i, _): &(usize, &str)| f[i + 2..].starts_with(&f[..i + 2]);
+        f.match_indices("::")
+            .find(twice)
+            .map_or(f, |(i, _)| &f[i + 2..])
+    });
+    let spelled = turbonop_demangle::rust::debugger::type_name(function);
+    kind + &spelled.unwrap_or_else(|| function.to_string())
+}
+
 /// Compares the symbols of an image (with its PDB) with SizeBench's; with
 /// `names`, names too.
 fn compare_files(
@@ -301,11 +321,12 @@ fn compare_files(
 
     let text = std::fs::read_to_string(oracle).unwrap();
     let all: Vec<Line> = text.lines().filter_map(parse).collect();
-    let theirs: Vec<Line> = all
+    let rust = debug.has_rust();
+    let mut theirs: Vec<Line> = all
         .into_iter()
         .filter(|l| DEBUG_KINDS.contains(&l.kind.as_str()))
         .collect();
-    let ours: Vec<Line> = ours
+    let mut ours: Vec<Line> = ours
         .iter()
         .map(|s| Line {
             kind: s.kind.sizebench_name().to_string(),
@@ -316,6 +337,14 @@ fn compare_files(
             name: s.name.clone(),
         })
         .collect();
+
+    // (Rust's names, which we give in Rust's spelling: without their
+    // parameters, whose types both spell in their own ways.)
+    if rust {
+        for l in theirs.iter_mut().chain(&mut ours) {
+            l.name = in_rust(&l.name);
+        }
+    }
 
     // Multisets by key.
     let mut counts: BTreeMap<_, (Vec<&Line>, Vec<&Line>)> = BTreeMap::new();

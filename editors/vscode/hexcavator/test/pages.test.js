@@ -15,7 +15,7 @@ function event() {
   return { on: (f) => (all.push(f), { dispose() {} }), fire: (x) => Promise.all(all.map((f) => f(x))) };
 }
 
-const made = { panels: [], watchers: [], serializers: {}, context: {}, errors: [], commands: {} };
+const made = { copied: null, saveAs: null, wrote: [], uris: null, panels: [], watchers: [], serializers: {}, context: {}, errors: [], commands: {} };
 
 function panel(viewType, title, viewColumn) {
   const [message, state, dispose] = [event(), event(), event()];
@@ -60,7 +60,8 @@ class CancellationTokenSource {
 }
 
 const vscode = {
-  env: { shell: "bash" },
+  env: { shell: "bash", uriScheme: "vscode", clipboard: { writeText: async (t) => void (made.copied = t) } },
+  ProgressLocation: { Notification: 15 },
   CancellationTokenSource,
   RelativePattern: class {
     constructor(base, pattern) {
@@ -78,6 +79,9 @@ const vscode = {
     registerWebviewPanelSerializer: (type, s) => (made.serializers[type] = s),
     showErrorMessage: (m) => void made.errors.push(m),
     showInformationMessage: () => {},
+    showSaveDialog: async () => made.saveAs && { fsPath: made.saveAs },
+    withProgress: (_options, f) => f({}, undefined),
+    registerUriHandler: (h) => (made.uris = h),
     setStatusBarMessage: () => {},
   },
   workspace: {
@@ -111,10 +115,14 @@ const memento = () => {
   return { get: (k) => m.get(k), update: (k, v) => m.set(k, v) };
 };
 pages.register(
-  { subscriptions: [], extensionPath: root, globalState: memento(), workspaceState: memento() },
+  { subscriptions: [], extension: { id: "x.y" }, extensionPath: root, globalState: memento(), workspaceState: memento() },
   {
-    runHexc: async (args, token) => {
+    runHexc: async (args, token, _raw, writes) => {
       asked.push(args);
+      if (writes) {
+        made.wrote.push(args);
+        return "";
+      }
       const a = args[0] === "info" ? caps : answers[args[0]];
       const v = typeof a === "function" ? await a(args, token) : a;
       return typeof v === "string" ? v : JSON.stringify(v);
@@ -131,6 +139,8 @@ const usual = {
   disasm: (args) => ({ name: args[args.length - 1], files: [], lines: [] }),
   data: (args) => ({ name: args[args.length - 1] }),
   init: { phases: [] },
+  about: (args) => ({ name: args[args.length - 1] }),
+  part: (args) => ({ name: args[args.length - 1] }),
 };
 const last = () => made.panels[made.panels.length - 1];
 const tests = [];
@@ -355,6 +365,104 @@ test("a symbol of a comparison: its page leads to it before and after", async ()
   [old, about, code, list].forEach((x) => x.dispose());
 });
 
+test("a link's question is answered in place, among those it leads to", async () => {
+  const [file, base] = ["/b/a.exe", "/b/old.exe"];
+  await pages.ask(file, { about: "f" });
+  const p = last();
+  const count = made.panels.length;
+  await p.says({ command: "ask", part: "x.lib", kind: "library" });
+  assert.strictEqual(made.panels.length, count, "no page more");
+  assert.deepStrictEqual(asked[asked.length - 1], ["part", "-json", "-n", "0", "-kind", "library", file, "x.lib"]);
+  assert.strictEqual(p.title, "Library: x.lib");
+  await p.says({ command: "back" });
+  assert.strictEqual(p.title, "About f");
+  // Nothing is asked of what isn't a question.
+  const before = asked.length;
+  await p.says({ command: "ask", part: "x", kind: "constructor" });
+  await p.says({ command: "ask" });
+  assert.strictEqual(asked.length, before);
+  // What only the old build has is asked of it.
+  await pages.openTable("t", ["findings", file, "--", base], { file, base });
+  const diff = last();
+  await diff.says({ command: "ask", about: "gone", base: true });
+  assert.deepStrictEqual(asked[asked.length - 1], ["about", "-json", "-n", "0", base, "gone"]);
+  [last(), diff, p].forEach((x) => x.dispose());
+});
+
+test("a page's link opens it again", async () => {
+  // (What VS Code does with a URI: its query is decoded, once.)
+  const open = (link) => {
+    const u = new URL(link);
+    return made.uris.handleUri({ path: u.pathname, query: decodeURIComponent(u.search.slice(1)) });
+  };
+  const file = process.platform === "win32" ? "c:\\b\\a & 100% b.exe" : "/b/a & 100% b.exe";
+  for (const [show, title] of [
+    [() => pages.openDisassembly(file, "operator&=<int, '+'>#1"), "⟨/⟩ operator&=<int, '+'>#1"],
+    [() => pages.ask(file, { part: "d:\\x y.lib", kind: "library", aside: true }), "Library: x y.lib"],
+    [() => pages.openPage("init", { file }), "Initialization: a & 100% b.exe"],
+  ]) {
+    made.copied = null;
+    await show();
+    const what = last().remembers().page.visits;
+    await last().turn(true);
+    await made.commands["hexcavator.copyLink"]();
+    assert.match(made.copied, /^vscode:\/\/x\.y\/open\?/);
+    last().dispose();
+    const count = made.panels.length;
+    await open(made.copied);
+    assert.deepStrictEqual(made.errors, []);
+    assert.strictEqual(made.panels.length, count + 1);
+    assert.strictEqual(last().title, title);
+    assert.deepStrictEqual(last().remembers().page.visits, what);
+    last().dispose();
+  }
+  // Of what only its command says, there is no link.
+  await pages.openTable("t", ["findings", file], { file });
+  await last().turn(true);
+  made.copied = null;
+  await made.commands["hexcavator.copyLink"]();
+  assert.strictEqual(made.copied, null);
+  last().dispose();
+});
+
+test("a link that isn't one of ours opens nothing, and is told why", async () => {
+  const local = process.platform === "win32" ? "c:/a.exe" : "/a.exe";
+  const count = made.panels.length;
+  const before = asked.length;
+  for (const [path, query, why] of [
+    ["/run", `file=${local}`, /nothing Hexcavator has/],
+    ["/open", "page=init", /names no file/],
+    ["/open", "page=init&file=//server/share/a.exe", /isn't on this machine/],
+    ["/open", "page=init&file=\\\\server\\share\\a.exe", /isn't on this machine/],
+    ["/open", `page=init&file=${local}&base=//server/a.exe`, /isn't on this machine/],
+    ["/open", "page=init&file=a.exe", /isn't on this machine/],
+    ["/open", `file=${local}`, /what to open/],
+    ["/open", `file=${local}&page=table&args=x`, /doesn't have: table/],
+    ["/open", `file=${local}&page=constructor`, /doesn't have/],
+    ["/open", `file=${local}&page=code`, /needs a name/],
+    ["/open", `file=${local}&about=%`, /encoded/],
+  ]) {
+    made.errors.length = 0;
+    await made.uris.handleUri({ path, query });
+    assert.strictEqual(made.errors.length, 1, query);
+    assert.match(made.errors[0], why);
+  }
+  assert.strictEqual(made.panels.length, count);
+  assert.strictEqual(asked.length, before);
+});
+
+test("a table is saved as a workbook by its command, which may write", async () => {
+  const [file, base] = ["/b/a.exe", "/b/old.exe"];
+  await pages.openTable("t", ["types", "-layout", "T", file, "--", base], { file, base });
+  made.wrote.length = 0;
+  await last().says({ command: "saveWorkbook" });
+  assert.deepStrictEqual(made.wrote, [], "nowhere picked");
+  made.saveAs = "/b/out.xlsx";
+  await last().says({ command: "saveWorkbook" });
+  assert.deepStrictEqual(made.wrote, [["types", "-xlsx", "/b/out.xlsx", "-layout", "T", file, "--", base]]);
+  last().dispose();
+});
+
 test("every kind of page: its files, and VS Code activated to restore it", () => {
   const fs = require("fs");
   const pkg = require(path.join(root, "package.json"));
@@ -365,7 +473,8 @@ test("every kind of page: its files, and VS Code activated to restore it", () =>
     assert.ok(pkg.activationEvents.includes(`onWebviewPanel:${k.type}`), k.type);
     assert.ok(made.serializers[k.type], k.type);
   }
-  assert.strictEqual(pkg.activationEvents.length, Object.keys(made.serializers).length);
+  assert.ok(pkg.activationEvents.includes("onUri"));
+  assert.strictEqual(pkg.activationEvents.length, Object.keys(made.serializers).length + 1);
 });
 
 (async () => {

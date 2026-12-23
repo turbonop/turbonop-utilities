@@ -49,13 +49,17 @@ fn inlines() {
     );
     assert_eq!(
         ok("inlines", &["-of", "sum_of_squares"]),
-        "sum_of_squares: 0 bytes inlined into 1 function, most first:\n\
+        "sum_of_squares: 1 copy, 0 bytes, inlined into 1 function, most first:\n\
          \x20    bytes  copies  function\n\
-         \x20        0       1  third(int, int)\n"
+         \x20        0       1  third(int, int)\n\
+         \n\
+         Each copy: its own bytes, and with what is inlined into it:\n\
+         \x20    bytes     whole  address             function\n\
+         \x20        0        11  0x140001040         third(int, int)\n"
     );
     let out = ok("inlines", &["-of", "^square$"]);
     assert!(
-        out.starts_with("square: 14 bytes inlined into 2 functions, most first:\n"),
+        out.starts_with("square: 3 copies, 14 bytes, inlined into 2 functions, most first:\n"),
         "{out}"
     );
     assert!(out.contains("       2  third(int, int)\n"), "{out}");
@@ -69,6 +73,21 @@ fn inlines() {
     assert_eq!(v["bytes"], 14);
     assert_eq!(v["functions"][0]["function"], "third(int, int)");
     assert_eq!(v["functions"][0]["copies"], 2);
+    // (Two of them in the copy of sum_of_squares in third.)
+    let sites = v["sites"].as_array().unwrap();
+    let through: Vec<_> = sites
+        .iter()
+        .map(|s| (&s["function"], &s["through"], &s["bytes"]))
+        .collect();
+    let (third, sum) = ("third(int, int)".into(), "sum_of_squares".into());
+    assert_eq!(
+        through,
+        [
+            (&third, &sum, &8.into()),
+            (&"first(int)".into(), &serde_json::Value::Null, &3.into()),
+            (&third, &sum, &3.into())
+        ]
+    );
 }
 
 /// The header's code is its non-inlined template's; inlined code counts

@@ -13,6 +13,7 @@
   const state = { message: null, filter: "" };
 
   // Columns whose values name a symbol (to open), or a source file.
+  // (A class's leads to its layout, a template family's to its instances.)
   const NAME_KEYS = ["name", "new", "old", "class", "family", "function"];
   const PATH_KEYS = ["file", "source"];
   const isPath = (v) => typeof v === "string" && (/^[A-Za-z]:[\\/]/.test(v) || v.startsWith("/"));
@@ -46,6 +47,18 @@
     if (link.filter !== undefined) {
       return [`Show only the rows with ${link.filter}`, () => filterBy(link.filter)];
     }
+    if (link.about !== undefined) {
+      return [`All that is known of ${link.about}`, () => post({ command: "ask", about: link.about })];
+    }
+    if (link.inlinee !== undefined) {
+      return [`Where each copy of ${link.inlinee} is`, () => post({ command: "ask", inlinee: link.inlinee })];
+    }
+    if (link.template !== undefined) {
+      return [`The instances of ${link.template}`, () => post({ command: "ask", template: link.template, base: base || undefined })];
+    }
+    if (link.part !== undefined) {
+      return [`What ${link.part} holds`, () => post({ command: "ask", part: link.part, kind: link.kind })];
+    }
     return [`Open ${link.file}:${link.line}`, () => post({ command: "openSource", file: link.file, line: link.line })];
   }
 
@@ -77,19 +90,14 @@
     }
     const text = cellText(v);
     if (m.debug && NAME_KEYS.includes(col.key) && typeof v === "string" && v && !/^\[/.test(v)) {
-      const link = el(
-        "a",
-        {
-          href: "#",
-          class: "sym",
-          title: `Open ${v} (code or data); right-click for more`,
-          onclick: (e) => {
-            e.preventDefault();
-            post({ command: "inspect", name: v, base: isBase(table, col.key) || undefined });
-          },
-        },
-        v
-      );
+      // (A class, and a template, are no symbols: its layout, its instances.)
+      const [title, go] =
+        col.key === "class"
+          ? follow({ type: v }, table)
+          : col.key === "family"
+            ? [`The instances of ${v}`, () => post({ command: "ask", template: v })]
+            : [`Open ${v} (code or data); right-click for more`, () => post({ command: "inspect", name: v, base: isBase(table, col.key) || undefined })];
+      const link = el("a", { href: "#", class: "sym", title, onclick: (e) => { e.preventDefault(); go(); } }, v);
       return { text, node: link, sort: text };
     }
     if (PATH_KEYS.includes(col.key) && isPath(v)) {
@@ -126,7 +134,7 @@
       return JSON.stringify({ webviewSection: "type", file: table.base ? m.base : m.file, name: type, canCompare: !!m.base, newFile: m.file, base: m.base, preventDefaultContextMenuItems: true });
     }
     const links = table.shaped ? table.columns.map((c) => c.link && c.link(row)).filter((l) => l && l.name !== undefined) : [];
-    const name = table.shaped ? links.map((l) => l.name)[0] : NAME_KEYS.map((k) => row[k]).find((v) => typeof v === "string" && v);
+    const name = table.shaped ? links.map((l) => l.name)[0] : NAME_KEYS.filter((k) => k !== "class" && k !== "family").map((k) => row[k]).find((v) => typeof v === "string" && v);
     return JSON.stringify({
       webviewSection: m.debug && name ? "symbol" : "row",
       symbolKind: "any",
@@ -185,6 +193,7 @@
         "div",
         { class: "actions" },
         vscode ? el("button", { class: "icon", title: "This command's output as text", "aria-label": "This command's output as text", onclick: () => post({ command: "openText" }) }, "Open as Text") : null,
+        vscode ? el("button", { class: "icon", title: "Save all of it as an Excel workbook, a sheet for each table", "aria-label": "Save as an Excel workbook", onclick: () => post({ command: "saveWorkbook" }) }, "Save as Excel…") : null,
         vscode ? el("button", { class: "icon", title: "Copy the command line", "aria-label": "Copy the command line", onclick: () => post({ command: "copy", text: m.command, what: "the command line" }) }, "Copy Command") : null,
         vscode ? el("button", { class: "icon", title: "Run hexcavator again", "aria-label": "Run hexcavator again", onclick: () => post({ command: "refresh" }) }, "⟳") : null
       )
@@ -321,6 +330,10 @@
     const m = e.data;
     if (!m || m.kind !== "table") {
       return;
+    }
+    // (A link's, to the rows it is about: at first.)
+    if (!state.message && typeof m.filter === "string") {
+      state.filter = m.filter;
     }
     state.message = m;
     render();

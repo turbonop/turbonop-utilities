@@ -403,11 +403,16 @@ function isTable(tool) {
   return TABLE_TOOLS.includes(tool.id);
 }
 
-/** A command's arguments with -json (after its command's name). */
-function jsonArgs(args) {
+/** A command's arguments with these options too (after its command's name). */
+function withOptions(args, ...options) {
   // (A command's name is one word, or two: `dump pdb`.)
   const name = args[0] === "dump" && ["pdb", "dwarf", "ltcg"].includes(args[1]) ? 2 : 1;
-  return args.includes("-json") ? args.slice() : [...args.slice(0, name), "-json", ...args.slice(name)];
+  return [...args.slice(0, name), ...options, ...args.slice(name)];
+}
+
+/** A command's arguments with -json. */
+function jsonArgs(args) {
+  return args.includes("-json") ? args.slice() : withOptions(args, "-json");
 }
 
 /**
@@ -419,8 +424,14 @@ function shapeOf(args) {
   switch (args[0]) {
     case "types":
       return compared ? (args.includes("-layout") ? "layoutDiff" : "typesDiff") : args.includes("-templates") ? "templates" : undefined;
+    case "findings":
+      return compared ? "findingsDiff" : undefined;
     case "about":
-      return compared ? "aboutDiff" : undefined;
+      return compared ? "aboutDiff" : "about";
+    case "inlines":
+      return args.includes("-of") ? "copies" : "inlines";
+    case "part":
+    case "recommend":
     case "generics":
     case "panics":
     case "futures":
@@ -428,6 +439,122 @@ function shapeOf(args) {
     default:
       return undefined;
   }
+}
+
+/**
+ * The page that answers a link's question of `file`: { title, args }.
+ * `link`: { about }, all that is known of a symbol, or why it isn't there;
+ * { inlinee }, each copy of an inlined function; { part, kind }, a section,
+ * group, object, or library; { copiesOf }, every symbol of one name;
+ * { template }, a function template's instances; or { changes }, the build
+ * changes that would save space. (null: of none of these.)
+ */
+function asked(file, link) {
+  const is = (s) => typeof s === "string" && s !== "";
+  if (is(link.about)) {
+    return { title: `About ${link.about}`, args: ["about", "-n", "0", file, link.about] };
+  }
+  if (is(link.inlinee)) {
+    // (Its name as it is: the option takes a pattern too, if none is.)
+    return { title: `Inlined: ${link.inlinee}`, args: ["inlines", "-n", "0", "-of", link.inlinee, file] };
+  }
+  if (is(link.part) && Object.prototype.hasOwnProperty.call(PARTS, link.kind)) {
+    return { title: `${PARTS[link.kind]}: ${baseName(link.part)}`, args: ["part", "-n", "0", "-kind", link.kind, file, link.part] };
+  }
+  if (is(link.copiesOf)) {
+    return { title: `Copies of ${link.copiesOf}`, args: ["symbols", file, `${nameIs(link.copiesOf)} select name, kind, file, vm, rva, compiland, library`] };
+  }
+  if (is(link.template)) {
+    return { title: `Function Templates (${baseName(file)})`, args: ["types", "-templates", "-n", "0", file], filter: link.template };
+  }
+  if (link.changes) {
+    return { title: `Build Changes (${baseName(file)})`, args: ["recommend", "-n", "0", file] };
+  }
+  return null;
+}
+
+/** What a link asks (see asked), and no more of it; or null. */
+function askedOf(link) {
+  const kept = ["about", "inlinee", "part", "kind", "copiesOf", "template", "changes"].filter((k) => link && link[k]).map((k) => [k, link[k] === true ? true : String(link[k])]);
+  const only = Object.fromEntries(kept);
+  return asked("file", only) ? only : null;
+}
+
+/** The pages a link from outside can open, by their kinds: whether each is of a name. */
+const LINKED = { report: false, findings: false, code: true, data: true, types: false, layout: true, build: false, deps: false, init: false, relocations: false, resources: false };
+
+/**
+ * The path and query of a link (a vscode: URI) to what a page shows, or null
+ * if nothing but its command says what that is. Its values are encoded
+ * twice: VS Code decodes a URI's query before it is taken apart.
+ */
+function linkTo(kind, what) {
+  const twice = (s) => encodeURIComponent(encodeURIComponent(s));
+  const of = kind === "table" ? what.link : Object.prototype.hasOwnProperty.call(LINKED, kind) ? { page: kind, name: what.name, sources: what.sources } : null;
+  if (!of || !what.file) {
+    return null;
+  }
+  const all = Object.entries({ file: what.file, base: what.base, ...of }).filter(([, v]) => v);
+  return `/open?${all.map(([k, v]) => `${k}=${twice(v)}`).join("&")}`;
+}
+
+/** Whether `file` is a whole path of this machine's own (a server's name would be asked for it). */
+function isLocal(file, platform = process.platform) {
+  return platform === "win32" ? /^[a-z]:[\\/]/i.test(file) : /^\/(?!\/)/.test(file);
+}
+
+/**
+ * What a link (its `path` and `query`, decoded once) opens: { kind, what },
+ * a page; or { file, link }, a question's (asked). Throws what is wrong with it.
+ */
+function linked(path, query, platform = process.platform) {
+  if (path !== "/open") {
+    throw new Error(`a link to nothing Hexcavator has: ${path}`);
+  }
+  const given = {};
+  for (const part of query.split("&").filter(Boolean)) {
+    const at = part.indexOf("=");
+    try {
+      given[at < 0 ? part : part.slice(0, at)] = at < 0 ? "" : decodeURIComponent(part.slice(at + 1));
+    } catch {
+      throw new Error(`a link that isn't encoded as one: ${part}`);
+    }
+  }
+  const { file, base, page, name } = given;
+  if (!file) {
+    throw new Error("a link that names no file");
+  }
+  for (const f of [file, base].filter(Boolean)) {
+    if (!isLocal(f, platform)) {
+      throw new Error(`a link to a file that isn't on this machine by its whole path: ${f}`);
+    }
+  }
+  if (page === undefined) {
+    const link = askedOf(given);
+    if (!link) {
+      throw new Error("a link that doesn't say what to open");
+    }
+    return { file, link };
+  }
+  if (!Object.prototype.hasOwnProperty.call(LINKED, page)) {
+    throw new Error(`a link to a page Hexcavator doesn't have: ${page}`);
+  }
+  if (LINKED[page] && !name) {
+    throw new Error(`a link to a page (${page}) that needs a name`);
+  }
+  return { kind: page, what: { file, ...(LINKED[page] ? { name } : {}), ...(base ? { base } : {}), ...(page === "report" && given.sources ? { sources: true } : {}) } };
+}
+
+/** What `asked` can say of a part, by its kind. */
+const PARTS = { section: "Section", group: "COFF Group", object: "Object", library: "Library" };
+
+/** The shapes of what `asked` answers, whose links lead from one to another. */
+const ASKED = ["about", "copies", "part"];
+
+/** Whether what `args` ask replaces what `other` do on a page, when a link leads there. */
+function follows(args, other) {
+  const [a, b] = [shapeOf(args), shapeOf(other)];
+  return a === b || (ASKED.includes(a) && ASKED.includes(b));
 }
 
 /** The arguments of a tool that asks for something, once it is given. */
@@ -765,6 +892,11 @@ function parsed(out) {
 }
 
 module.exports = {
+  withOptions,
+  askedOf,
+  isLocal,
+  linkTo,
+  linked,
   parsed,
   hexcPath,
   serveLaunch,
@@ -796,6 +928,8 @@ module.exports = {
   samePath,
   isTable,
   jsonArgs,
+  asked,
+  follows,
   shapeOf,
   functionsByLine,
   formatSize,

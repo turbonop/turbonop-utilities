@@ -51,6 +51,18 @@ jobs:
       # (Every test binary at once: see apps/xtask.)
       - run: cargo xtask test
 
+  # The oldest Rust we say we support (rust-version in Cargo.toml: the two
+  # are to be raised together) builds everything.
+  oldest-rust:
+    runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: "1.95.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: grep -q '^rust-version = "1.95"' Cargo.toml
+      - run: rustup toolchain install ${{ env.RUSTUP_TOOLCHAIN }} --profile minimal
+      - run: cargo check --workspace
+
   # turbonop-lib's promise: with no options, the archive the tool it replaces
   # writes, byte for byte. `cargo xtask test` compares turbonop-lib's with the
   # committed archives on every runner (apps/turbonop-lib/src/defaults.rs);

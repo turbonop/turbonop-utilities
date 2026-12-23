@@ -87,6 +87,17 @@ directives, the functions and variables, and the CodeView types).
 PowerShell complete the commands and their options
 (`hexcavator help completions` says where each goes).
 
+In a cargo project, `cargo hexcavator` builds the program and asks
+hexcavator about it, with nothing to find or name: `cargo hexcavator size
+-d crates --release`, `cargo hexcavator symbols --bin server`. The options
+that say what to build (`--release`, `--bin`, `--features`, `--target`, and
+the like) are `cargo build`'s; the rest are hexcavator's. It is a program of
+its own:
+
+```
+cargo install --git https://github.com/turbonop/turbonop-utilities cargo-hexcavator
+```
+
 ### Size analysis
 
 ```
@@ -107,6 +118,7 @@ hexcavator size -c project.bloaty app                           # bloaty config 
 hexcavator size --list-sources                                  # sections, segments, groups, symbols, compileunits, ...
 hexcavator findings app.exe                                     # what wastes space (duplicate data, template bloat, wasteful virtuals), with advice
 hexcavator about app.exe "Widget::paint"                        # everything about one function or datum, or why it isn't there
+hexcavator part app.exe widget.obj                              # one object, library, section, or COFF group: what it holds, its symbols, and what it was built with
 hexcavator about new.exe "Widget::paint" -- old.exe             # it before and after: size, place, source, and its code's or bytes' differences
 hexcavator size --map app.map app.exe                           # no PDB? the linker's map attributes symbols to objects and libraries
 hexcavator linkerlog link.log --image app.exe                   # the largest library members, and why each was linked
@@ -184,6 +196,23 @@ A query is a filter (`column op value`, joined by `and` or a space, `or`,
 Output is a table, `--csv`, or `--json`; the MCP server's `query` tool takes
 the same language.
 
+### Tables for a database, or a spreadsheet
+
+```
+hexcavator export app.exe -o app.sql     # its sections, libraries, objects, symbols, and inlined copies, for SQLite
+sqlite3 app.db ".read app.sql"
+sqlite3 app.db "select library, count(*), sum(file) from symbols group by 1 order by 3 desc limit 20"
+hexcavator export app.exe -o app.xlsx    # the same as an Excel workbook, a sheet for each table
+hexcavator findings --xlsx f.xlsx app.exe # any command that has --json: its whole answer as a workbook
+```
+
+The SQL is text that `sqlite3` (or any program with SQLite in it) reads: one
+transaction, which replaces the tables of those names in the database. The
+tables are `image`, `sections`, `coff_groups` (a PE image's), `libraries`,
+`objects` (with their compilers and languages), `symbols`, and
+`inline_sites` (with debug information). Every row is written; a workbook's
+table longer than a sheet (1,048,576 rows) goes on in another.
+
 ### Dependencies
 
 ```
@@ -213,20 +242,30 @@ hexcavator diff --only imports,functions a.dll b.dll      # only some parts
 hexcavator diff a.pdb b.pdb                               # whether they say the same (types compared as graphs, not by index)
 ```
 
-For one linker's output against another's. Images: each range of
-differing bytes attributed to what holds it (a header's field, a section
-header's, a data directory, a function), then the headers, sections, data
-directories, imports, exports, base relocations, exception data, the load
-configuration and its guard tables, TLS, resources, the debug directory,
-the COFF groups (the POGO debug entry: how link.exe laid the image out,
-group by group; `hexcavator dump -coffgroups` lists them), and the Rich
-header compared, and the functions and data matched by name:
+For a build against the one before it, or one linker's output against
+another's. Images, of any format: each range of differing bytes attributed
+to what holds it (a header's field, a section header's, a data directory, a
+function), then the headers, sections, segments, libraries, imports,
+exports, relocations, unwind data, initializers, and TLS, and what only one
+format has: a PE image's data directories, load configuration and its guard
+tables, resources, debug directory, COFF groups (the POGO debug entry: how
+link.exe laid the image out, group by group; `hexcavator dump -coffgroups`
+lists them), and Rich header; ELF's dynamic table, symbol versions, and
+notes; Mach-O's load commands and code signature; WebAssembly's memories,
+tables, globals, and custom sections. The functions and data are matched by
+name:
 identical, different only where they refer to what moved, only in their
 padding, folded differently, or different (from where). PDBs: what they
 say, not their bytes: types and ids equal if their records are equal with
 each index replaced by what it names, modules, section contributions, the
 section map, each module's symbols (their offsets aside), lines,
 checksums, and inlinee lines, the globals, the publics, the string table.
+DWARF is compared so too, from ELF, Mach-O, WebAssembly, and MinGW's PE
+images, whether it is in the image, a file apart from it, `.dwo`s or a
+`.dwp`, or a debug map's objects: units, types by what they are made of,
+functions and variables with what is in them and where each is, and lines.
+DWARF 4 and 5, compressed or not, with units in any order, are the same if
+they say the same.
 Exits 0 if they are the same, 1 if not; `--json` for scripts.
 
 ### Signatures
@@ -308,8 +347,15 @@ spells them for a C++ debugger: `core::option::Option<&str>`, not
 `--definition`, and `--filter` take either spelling, for any format. A PDB
 doesn't say all that DWARF does: a `usize` is a `u64` there, a thin pointer
 (`&T`, `&mut T`, `*const T`, `*mut T`, or `Box<T>`) is `*T`, and a function
-pointer doesn't say that it is `unsafe` or `extern "C"`. Functions' names,
-with their parameters' types, are as the PDB spells them.
+pointer doesn't say that it is `unsafe` or `extern "C"`. Functions and
+variables are named so, too (`shop::find<&str>(&str, u32)`), in every command;
+where one is asked for by name, either spelling does.
+
+`vtables` lists the tables of Rust's trait objects beside C++ classes': each
+one's type and trait, the size and alignment of its objects, what drops one,
+and the methods in order. Full debug information (`debuginfo = 2`) names them;
+without it, or in a stripped program that kept its symbols, they are found by
+what is in them, which doesn't say the trait.
 
 On clang's 1.45 GB PDB, 292,170 types are laid out in about 2.5 seconds.
 
@@ -318,6 +364,7 @@ On clang's 1.45 GB PDB, 292,170 types are laid out in about 2.5 seconds.
 ```
 hexcavator inlines app.exe                            # functions inlined into the code, by their copies' bytes
 hexcavator inlines --of "Twine::Twine" app.exe        # one function's copies, by the function each is in
+hexcavator inlines --of "Twine::Twine" --limit 0 app.exe  # every copy of it: where it is, through what, and its bytes
 hexcavator sourcefiles app.exe                        # the code by source file (headers too)
 hexcavator sourcefiles --file "DenseMap\.h$" app.exe  # one file's code, by line
 ```

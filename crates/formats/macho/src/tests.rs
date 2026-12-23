@@ -344,3 +344,10 @@ fn relocation_entries() {
         (0x8000_0010, 7, 2, true, 2)
     );
 }
+
+#[test]
+fn load_commands_named() {
+    assert_eq!(LoadCommandType::SEGMENT_64.name(), Some("LC_SEGMENT_64"));
+    assert_eq!(LoadCommandType::MAIN.name(), Some("LC_MAIN"));
+    assert_eq!(LoadCommandType(0x7FFF_0000).name(), None);
+}

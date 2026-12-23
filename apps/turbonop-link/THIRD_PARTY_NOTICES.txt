@@ -3455,16 +3455,13 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ============================================================================
-ruzstd 0.8.2 (MIT)
+ruzstd 0.9.1 (MIT)
 ============================================================================
 
---- ruzstd.txt ---
-The ruzstd package (MIT) includes no license text; this is the MIT License,
-with its author as its Cargo.toml names him.
-
+--- LICENSE ---
 MIT License
 
-Copyright (c) Moritz Borcherding
+Copyright (c) 2019 Moritz Borcherding
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

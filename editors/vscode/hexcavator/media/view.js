@@ -751,21 +751,38 @@
   /** Whether a row is a symbol of two builds compared: it before and after is what opens. */
   const isCompared = (row, path) => !!vscode && isDiff() && !row.children && isSymbolName(row.name) && isSymbolLevel(report().sources, path.length - 1);
 
-  /** Opens a row's symbol: its code or its data; or, of a diff's, what differs of it. */
+  /** Opens a row's symbol: its code or its data; or, of a diff's, what differs of it; or the part it is. */
   function openRow(row, path) {
     if (isCompared(row, path)) {
       post({ command: "beforeAfter", name: row.name });
       return;
     }
     const kind = openKind(row, path);
+    const part = partKind(row, path);
     if (kind) {
       post({ command: "inspect", name: row.name, hint: kind });
+    } else if (part) {
+      post({ command: "ask", part: row.name, kind: part });
     }
   }
 
-  /** The button that opens a row's symbol (in its own column). */
+  /** What the rows of a source are, to `ask` about: a section, group, object, or library. */
+  const PART_KINDS = { sections: "section", groups: "group", compileunits: "object", libraries: "library" };
+
+  /** What part of the binary a row is, if it is one with a page of its own ("[...]" isn't). */
+  function partKind(row, path) {
+    const source = (report().sources || [])[path.length - 1];
+    return vscode && !isDiff() && can("part") && isSymbolName(row.name) && !/^\[/.test(row.name) ? PART_KINDS[source] || null : null;
+  }
+
+  /** The button that opens a row's symbol (in its own column), or the page of the part it is. */
   function openButton(row, path) {
     const kind = isCompared(row, path) ? "compared" : openKind(row, path);
+    const part = kind ? null : partKind(row, path);
+    if (part) {
+      const about = { section: "What this section holds", group: "What this group holds", object: "This object's symbols, and how it was built", library: "This library's objects and symbols" }[part];
+      return el("button", { class: "act", title: `${about} (D)`, "aria-label": `${about}: ${row.name}`, onclick: (e) => { e.stopPropagation(); openRow(row, path); } }, "▤");
+    }
     if (!kind) {
       return null;
     }
@@ -1272,6 +1289,12 @@
 
   // -------------------------------------------------------------- findings
 
+  /** A link to the page that answers `question` (lib/hexcavator.js's asked). */
+  const asks = (question, text, title) =>
+    vscode
+      ? el("a", { href: "#", class: "sym", title: title || (question.inlinee ? "Where each copy of it is" : "All that is known of it"), onclick: (e) => { e.preventDefault(); e.stopPropagation(); post({ command: "ask", ...question }); } }, text)
+      : text;
+
   function renderFindings() {
     const f = state.message.findings;
     const file = state.message.file || "";
@@ -1336,13 +1359,20 @@
         `Changes to how it's built that would make it smaller, each measured on this build: the saving is the bytes it would no longer hold.${linked.length ? ` (Linked with ${linked.join(", ")}.)` : ""}`,
         `save ${formatSize(recs.saving || 0)}`,
         ["Saving", "Change", "For example"],
-        (recs.recommendations || []).map((r) => [
-          size(r.saving),
-          r.advice,
-          (r.examples || [])
-            .map((e) => `${e.name} (${formatSize(e.size)})`)
-            .join("; "),
-        ]),
+        (recs.recommendations || []).map((r) => {
+          const examples = r.examples || [];
+          const text = examples.map((e) => `${e.name} (${formatSize(e.size)})`).join("; ");
+          // (The largest few here; all of them on a page of their own.)
+          const first = examples.slice(0, 5);
+          const node = () =>
+            el(
+              "span",
+              {},
+              first.map((e, i) => [i ? "; " : "", exampleLinks(r.kind, e.name).map((p) => (p.link ? asks(p.link, p.text) : p.text)), ` (${formatSize(e.size)})`]),
+              examples.length > first.length ? [" ", asks({ changes: true }, `and ${(examples.length - first.length).toLocaleString()} more…`, "All that each change would remove or shrink")] : null
+            );
+          return [size(r.saving), r.advice, { text, sort: text, node }];
+        }),
         1
       );
     } else if (state.message.recommendationsError) {
@@ -1354,7 +1384,12 @@
       `${d.count} variables copied into several compilands. A file-scope static or non-extern const in a header gets a copy in every compiland that includes it: make it inline constexpr, or extern with one definition.`,
       `${formatSize(d.wasted_file)} wasted`,
       ["Wasted", "Size", "Copies", "Variable"],
-      d.items.map((i) => [size(Math.max(i.wasted_file, i.wasted_vm)), size(Math.max(i.file_size, i.vm_size)), i.copies, hexcSymbolCell(file, i.name, "data")])
+      d.items.map((i) => [
+        size(Math.max(i.wasted_file, i.wasted_vm)),
+        size(Math.max(i.file_size, i.vm_size)),
+        { text: String(i.copies), sort: i.copies, node: () => asks({ copiesOf: i.name }, String(i.copies), "Each copy, and the object it is in") },
+        hexcSymbolCell(file, i.name, "data"),
+      ])
     );
     const comToggle = v.com_count
       ? el(
@@ -1377,11 +1412,14 @@
       [`${virtuals.count} classes with virtual functions that needn't be virtual: each costs a vtable slot in every class that derives from it. `, comToggle],
       `${formatSize(virtuals.wasted)} of vtable slots`,
       ["Wasted", "Per slot", "Class and functions"],
-      virtuals.items.map((i) => [
-        size(i.wasted),
-        size(i.per_slot),
-        `${i.class}${i.com ? " (COM)" : ""}: ${[...i.pure_with_one_override.map((n) => n + " (pure, one override)"), ...i.never_overridden.map((n) => n + " (never overridden)")].join("; ")}`,
-      ]),
+      virtuals.items.map((i) => {
+        const functions = [...i.pure_with_one_override.map((n) => [n, "pure, one override"]), ...i.never_overridden.map((n) => [n, "never overridden"])];
+        const com = i.com ? " (COM)" : "";
+        const text = `${i.class}${com}: ${functions.map(([n, why]) => `${n} (${why})`).join("; ")}`;
+        const layout = () => (vscode ? el("a", { href: "#", class: "sym", title: `The layout of ${i.class}`, onclick: (e) => { e.preventDefault(); post({ command: "layout", name: i.class }); } }, i.class) : i.class);
+        const node = () => el("span", {}, layout(), `${com}: `, functions.map(([n, why], k) => [k ? "; " : "", asks({ about: `${i.class}::${n}` }, n), ` (${why})`]));
+        return [size(i.wasted), size(i.per_slot), { text, sort: text, node }];
+      }),
       2,
       !!state.virtualsOpen
     );
@@ -1419,19 +1457,19 @@
         size(Math.max(i.file_size, i.vm_size)),
         i.instances,
         i.similarity == null ? { text: "-", sort: "" } : { text: Math.round(i.similarity * 100) + "%", sort: i.similarity },
-        // Two instances' code side by side: what tells them apart.
+        // Its instances; and two of them side by side: what tells them apart.
         (i.functions || []).length >= 2
           ? {
               text: i.family,
               node: el(
                 "span",
                 {},
-                i.family,
+                asks({ template: i.family }, i.family, "Its instances"),
                 " ",
                 el("a", { href: "#", title: "Compare two instances' code, side by side", onclick: (e) => { e.preventDefault(); post({ command: "compareInstances", names: i.functions }); } }, "compare…")
               ),
             }
-          : i.family,
+          : { text: i.family, node: () => asks({ template: i.family }, i.family, "Its instances") },
       ])
     );
   }

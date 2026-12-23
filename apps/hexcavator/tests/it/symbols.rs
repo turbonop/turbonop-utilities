@@ -322,7 +322,7 @@ fn wasm_data_placed_by_code() {
         (
             "data-shared.wasm",
             "scratch",
-            "scratch  (64 bytes at 0x100c0, .bss)",
+            "scratch  (64 bytes, 0 in the file at 0x100c0, .bss)",
             "[15] = 0",
         ),
         (
@@ -340,7 +340,7 @@ fn wasm_data_placed_by_code() {
         (
             "data-pic.wasm",
             "scratch",
-            "scratch  (64 bytes at 0xc0, .bss)",
+            "scratch  (64 bytes, 0 in the file at 0xc0, .bss)",
             "[15] = 0",
         ),
     ] {
@@ -579,7 +579,7 @@ fn wasm_bss_from_debug_information() {
     assert_eq!(scratch["section"], ".bss");
     let text = run_on("data", "wasm/data.wasm", &["scratch"]);
     assert!(
-        text.starts_with("scratch  (64 bytes at 0x100c0, .bss)"),
+        text.starts_with("scratch  (64 bytes, 0 in the file at 0x100c0, .bss)"),
         "{text}"
     );
     assert!(text.contains("[15] = 0  (int)"), "{text}");

@@ -6,10 +6,18 @@
 //! pointer to one is `R (*function)(args)*`). Its qualified-name prefix is
 //! the debug information's, so the name is the recorded name plus the
 //! signature.
+//!
+//! What rustc compiled is named as Rust spells it, in every format:
+//! `shop::find(&str, u32)` ([`Namer::function_of`]). Its recorded name has
+//! its type in it already.
+
+use std::sync::Arc;
 
 use turbonop_hash::Map as HashMap;
 
-use turbonop_debuginfo::{BasicType, DebugInfo, PointerKind, Qualifiers, TypeRef, TypeShape};
+use turbonop_debuginfo::{
+    BasicType, DebugInfo, PointerKind, Qualifiers, TypeRef, TypeShape, TypeSpelling,
+};
 
 /// Bounds the nesting of type references followed (types are untrusted).
 const MAX_DEPTH: u32 = 64;
@@ -28,6 +36,10 @@ pub struct Namer<'d, 'data> {
     debug: &'d DebugInfo<'data>,
     cache: HashMap<TypeRef, String>,
     signatures: HashMap<TypeRef, Signature>,
+    /// The same of Rust's functions.
+    rust: HashMap<TypeRef, String>,
+    /// Which compilands are rustc's, by number.
+    rust_compilands: Arc<Vec<bool>>,
 }
 
 impl<'d, 'data> Namer<'d, 'data> {
@@ -36,13 +48,59 @@ impl<'d, 'data> Namer<'d, 'data> {
             debug,
             cache: HashMap::default(),
             signatures: HashMap::default(),
+            rust: HashMap::default(),
+            rust_compilands: Arc::default(),
+        }
+    }
+
+    /// A namer that spells the functions of rustc's compilands as Rust does
+    /// (see [`Self::function_of`]).
+    pub fn of_every_language(debug: &'d DebugInfo<'data>) -> Self {
+        Self {
+            rust_compilands: Arc::new(debug.rust_compilands()),
+            ..Self::new(debug)
         }
     }
 
     /// A namer of the same debug information, with caches of its own (for
     /// another thread).
     pub fn fork(&self) -> Namer<'d, 'data> {
-        Namer::new(self.debug)
+        Namer {
+            rust_compilands: Arc::clone(&self.rust_compilands),
+            ..Namer::new(self.debug)
+        }
+    }
+
+    /// The function `name` of type `ty` in `compiland`, with its argument
+    /// types, in the spelling of its language.
+    pub fn function_of(&mut self, compiland: Option<u32>, name: &str, ty: TypeRef) -> String {
+        if self.is_rust(compiland) {
+            format!("{name}{}", self.rust_signature(ty))
+        } else {
+            self.function(name, ty)
+        }
+    }
+
+    /// Whether `compiland` is rustc's.
+    fn is_rust(&self, compiland: Option<u32>) -> bool {
+        compiland
+            .and_then(|c| self.rust_compilands.get(usize::try_from(c).ok()?))
+            .is_some_and(|&rust| rust)
+    }
+
+    /// `(argument types)` of function type `ty`, in Rust's spelling.
+    fn rust_signature(&mut self, ty: TypeRef) -> &str {
+        let debug = self.debug;
+        self.rust.entry(ty).or_insert_with(|| {
+            let TypeShape::Function { args, .. } = debug.type_shape(ty) else {
+                return "()".into();
+            };
+            let args: Vec<String> = args
+                .iter()
+                .map(|&a| debug.type_name_as(a, TypeSpelling::Rust))
+                .collect();
+            format!("({})", args.join(", "))
+        })
     }
 
     /// `name` with the argument types and qualifiers of function type
@@ -81,13 +139,17 @@ impl<'d, 'data> Namer<'d, 'data> {
     /// `[static ]Ret Class::name(Type arg, ...) const`, where an argument
     /// is named if the parameter at its position (of `params`) has its
     /// type. (SizeBench also writes `virtual`, `override`, and `final`;
-    /// these are not, yet.)
+    /// these are not, yet.) One of rustc's: as [`Self::function_of`].
     pub fn qualified_function(
         &mut self,
+        compiland: Option<u32>,
         name: &str,
         ty: TypeRef,
         params: &[(String, TypeRef)],
     ) -> String {
+        if self.is_rust(compiland) {
+            return self.function_of(compiland, name, ty);
+        }
         let TypeShape::Function {
             ret,
             args,

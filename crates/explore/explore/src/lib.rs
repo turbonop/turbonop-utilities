@@ -28,6 +28,7 @@ pub mod data;
 mod error;
 mod session;
 pub mod symbols;
+pub mod types;
 pub mod vtables;
 
 pub use error::Error;

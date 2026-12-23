@@ -78,9 +78,25 @@ pub fn answer<T: serde::Serialize>(
     response: T,
     text: impl FnOnce(&T) -> String,
 ) -> crate::options::Outcome {
+    answer_as(args, response, false, text)
+}
+
+/// [`answer`], its JSON on one line if `compact`: what is long, and for
+/// programs only.
+pub fn answer_as<T: serde::Serialize>(
+    args: &crate::options::Arguments,
+    response: T,
+    compact: bool,
+    text: impl FnOnce(&T) -> String,
+) -> crate::options::Outcome {
     let code = if args.has("json") {
         let answer = turbonop_explore::Answer::new(response);
-        let mut out = serde_json::to_vec_pretty(&answer).map_err(|e| e.to_string())?;
+        let mut out = if compact {
+            serde_json::to_vec(&answer)
+        } else {
+            serde_json::to_vec_pretty(&answer)
+        }
+        .map_err(|e| e.to_string())?;
         out.push(b'\n');
         dispose(answer);
         print(&out)

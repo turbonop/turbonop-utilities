@@ -551,7 +551,11 @@ pub fn maps(data: &[u8], file_name: &str, sources: &[Source]) -> Result<Maps> {
                 }
                 fill(&mut b.labels, &mut map, &b.base);
             }
-            Source::Symbols | Source::RawSymbols | Source::FullSymbols | Source::Crates => {
+            Source::Symbols
+            | Source::RawSymbols
+            | Source::FullSymbols
+            | Source::Crates
+            | Source::CrateOrigins => {
                 for (u, addrs) in units.iter().zip(&addrs) {
                     if let Some(i) = u.import {
                         let name = format!(
@@ -600,6 +604,9 @@ pub fn maps(data: &[u8], file_name: &str, sources: &[Source]) -> Result<Maps> {
                         }
                     }
                 }
+                if source.is_crates() {
+                    by_crate(&mut map, &mut b.labels, source);
+                }
                 fill(&mut b.labels, &mut map, &b.base);
             }
         }
@@ -608,13 +615,32 @@ pub fn maps(data: &[u8], file_name: &str, sources: &[Source]) -> Result<Maps> {
         out.push((source, map));
     }
     Ok(Maps {
-        crate_hints: Default::default(),
         labels: b.labels,
         base: b.base,
         sources: out,
         file_size: data.len() as u64,
         absorb_padding: false,
     })
+}
+
+/// `map`, its symbols' labels made their crates', as their names say.
+fn by_crate(map: &mut DualMap, labels: &mut Labels, source: Source) {
+    let crates = crate::crates::Crates::default();
+    let mut to: turbonop_hash::Map<Label, Label> = turbonop_hash::Map::default();
+    let mut relabel = |l: Label| -> Label {
+        *to.entry(l).or_insert_with(|| {
+            let raw = labels.name(l).to_string();
+            let mut name = String::new();
+            let rust = turbonop_demangle::rust::demangle_into(&raw, &mut name);
+            let name = if rust { &name } else { &raw };
+            match crates.label(source, name, rust.then_some(&raw), None) {
+                Some(c) => labels.intern(&c),
+                None => l,
+            }
+        })
+    };
+    map.vm.relabel(&mut relabel);
+    map.file.relabel(&mut relabel);
 }
 
 fn unit<'d>(data: &'d [u8], offset: u64, member: String) -> Unit<'d> {

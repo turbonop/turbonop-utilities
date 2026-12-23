@@ -12,8 +12,10 @@
 use turbonop_image::{AnyImage, ImageView};
 use turbonop_pe_image::ImageFile;
 use turbonop_pe_image::directory;
+use turbonop_pe_image::exception::RuntimeFunction;
 
 use crate::Model;
+use crate::crates::Crates;
 use crate::rangemap::{DualMap, Entry, Label, Labels, RangeMap};
 use crate::symbols::Symbol;
 
@@ -53,10 +55,12 @@ pub enum Source {
     /// The architecture of each image (of a universal Mach-O file, one
     /// per slice).
     Archs,
-    /// Rust crates: each symbol by the crate its name is in (C++'s by
-    /// their top-level namespace); built as `fullsymbols`, relabeled
-    /// ([`label_crates`]).
+    /// Rust crates, with their versions: each symbol by the crate it is of
+    /// (C++'s by their top-level namespace); see [`crate::crates`].
     Crates,
+    /// Where each symbol's crate came from: the standard library, a
+    /// registry or repository, or the program's own sources.
+    CrateOrigins,
 }
 
 impl Source {
@@ -75,6 +79,7 @@ impl Source {
         Source::SourceFiles,
         Source::Archs,
         Source::Crates,
+        Source::CrateOrigins,
     ];
 
     pub fn name(self) -> &'static str {
@@ -93,6 +98,7 @@ impl Source {
             Source::Inlines => "inlines",
             Source::SourceFiles => "sourcefiles",
             Source::Crates => "crates",
+            Source::CrateOrigins => "crateorigins",
         }
     }
 
@@ -116,7 +122,10 @@ impl Source {
                 "source files: code by the file its line tables name (PDB or DWARF)"
             }
             Source::Crates => {
-                "Rust crates: symbols by the crate their names are in (C++: top-level namespaces)"
+                "Rust crates, with their versions: symbols by crate (C++: by top-level namespace)"
+            }
+            Source::CrateOrigins => {
+                "Rust crates by origin: std, dependencies, or the program's own"
             }
         }
     }
@@ -138,6 +147,7 @@ impl Source {
             "inlines" => Source::Inlines,
             "sourcefiles" | "sources" => Source::SourceFiles,
             "crates" | "namespaces" => Source::Crates,
+            "crateorigins" => Source::CrateOrigins,
             _ => return None,
         })
     }
@@ -150,6 +160,11 @@ impl Source {
         )
     }
 
+    /// Whether this is one of the crate sources.
+    pub fn is_crates(self) -> bool {
+        matches!(self, Source::Crates | Source::CrateOrigins)
+    }
+
     /// Whether the source needs the debug information.
     pub fn needs_debug_info(self) -> bool {
         matches!(
@@ -159,6 +174,7 @@ impl Source {
                 | Source::RawSymbols
                 | Source::FullSymbols
                 | Source::Crates
+                | Source::CrateOrigins
                 | Source::CompileUnits
                 | Source::ArMembers
                 | Source::Libraries
@@ -167,57 +183,12 @@ impl Source {
     }
 }
 
-/// The sources to build for `sources`: `crates` as `fullsymbols` (see
-/// [`label_crates`]).
-pub fn built_as(sources: &[Source]) -> Vec<Source> {
-    sources
-        .iter()
-        .map(|&s| {
-            if s == Source::Crates {
-                Source::FullSymbols
-            } else {
-                s
-            }
-        })
-        .collect()
-}
-
-/// Maps built for [`built_as`]`(sources)`, with each `crates` source's map
-/// (built as `fullsymbols`) relabeled by [`crate_of`] its symbols' names.
-pub fn label_crates(maps: &mut Maps, sources: &[Source]) {
-    for (i, &want) in sources.iter().enumerate() {
-        if want != Source::Crates {
-            continue;
-        }
-        let Some((source, map)) = maps.sources.get_mut(i) else {
-            continue;
-        };
-        *source = Source::Crates;
-        let mut to: turbonop_hash::Map<Label, Label> = turbonop_hash::Map::default();
-        let labels = &mut maps.labels;
-        let hints = &maps.crate_hints;
-        let mut relabel = |l: Label| -> Label {
-            if let Some(&t) = to.get(&l) {
-                return t;
-            }
-            let hinted = hints.get(&l).cloned();
-            let t = match hinted.or_else(|| crate_of(labels.name(l))) {
-                Some(c) => labels.intern(&c),
-                None => l,
-            };
-            to.insert(l, t);
-            t
-        };
-        map.vm.relabel(&mut relabel);
-        map.file.relabel(&mut relabel);
-    }
-}
-
 /// The crate a (demangled) symbol's name is in: a Rust path's first
 /// component (`core::fmt::write`: `core`), of an impl's type
 /// (`<alloc::vec::Vec<T> as core::ops::Drop>::drop`: `alloc`) or, its type
-/// a generic or a primitive's, of its trait (`<&T as core::fmt::Debug>::fmt`:
-/// `core`); a C++ name's top-level namespace (`std::vector<int>::size()`:
+/// a generic, a primitive's, or the standard library's, of its trait
+/// (`<&T as core::fmt::Debug>::fmt`: `core`; `<alloc::string::String as
+/// app::Named>::name`: `app`, which alone may write it); a C++ name's top-level namespace (`std::vector<int>::size()`:
 /// `std`), or `[global]` for one in none. `None` for what isn't a symbol's
 /// name (a label in brackets: `[section .rodata]`).
 pub fn crate_of(name: &str) -> Option<String> {
@@ -254,34 +225,13 @@ pub fn crate_of(name: &str) -> Option<String> {
     if let Some(inner) = name.strip_prefix('<') {
         // `<Type as Trait>::f`, or `<Type>::f`: the type's crate, else the
         // trait's.
-        let mut depth = 0usize;
-        let mut split = None;
-        let mut close = None;
-        for (i, c) in inner.char_indices() {
-            match c {
-                '<' => depth += 1,
-                '>' if depth == 0 => {
-                    close = Some(i);
-                    break;
-                }
-                '>' => depth -= 1,
-                ' ' if depth == 0 && inner[i..].starts_with(" as ") && split.is_none() => {
-                    split = Some(i);
-                }
-                _ => {}
-            }
-        }
-        let close = close.unwrap_or(inner.len());
-        let ty = &inner[..split.unwrap_or(close)];
-        if let Some(c) = first(ty) {
-            return Some(c);
-        }
-        if let Some(sp) = split
-            && let Some(c) = first(&inner[sp + 4..close])
-        {
-            return Some(c);
-        }
-        return Some("[global]".to_string());
+        let (ty, of) = qualified(inner);
+        let of = of.and_then(first);
+        return Some(match (first(ty), of) {
+            (Some(t), Some(of)) if is_std(&t) && !is_std(&of) => of,
+            (Some(c), _) | (None, Some(c)) => c,
+            (None, None) => "[global]".to_string(),
+        });
     }
     if name.starts_with("(anonymous namespace)::") || name.starts_with("`anonymous namespace'::") {
         return Some("(anonymous namespace)".to_string());
@@ -289,6 +239,45 @@ pub fn crate_of(name: &str) -> Option<String> {
     // (Before the parameters: `f(std::string)` is global.)
     let head = name.split('(').next().unwrap_or(name);
     Some(first(head).unwrap_or_else(|| "[global]".to_string()))
+}
+
+/// Whether a crate named so is the standard library's.
+fn is_std(name: &str) -> bool {
+    matches!(name, "core" | "alloc" | "std")
+}
+
+/// The parts of `Type as Trait>...`: its type and its trait, if it has one.
+fn qualified(inner: &str) -> (&str, Option<&str>) {
+    let mut depth = 0usize;
+    let mut split = None;
+    let mut close = inner.len();
+    let mut before = ' ';
+    for (i, c) in inner.char_indices() {
+        match c {
+            '<' => depth += 1,
+            // (Not `->`'s.)
+            '>' if before == '-' => {}
+            '>' if depth == 0 => {
+                close = i;
+                break;
+            }
+            '>' => depth -= 1,
+            ' ' if depth == 0 && inner[i..].starts_with(" as ") && split.is_none() => {
+                split = Some(i);
+            }
+            _ => {}
+        }
+        before = c;
+    }
+    match split {
+        Some(at) => (&inner[..at], inner.get(at + 4..close)),
+        None => (&inner[..close], None),
+    }
+}
+
+/// The trait of `<Type as Trait>::f`.
+pub(crate) fn qualified_trait(name: &str) -> Option<&str> {
+    qualified(name.strip_prefix('<')?).1
 }
 
 /// Labels of the base map for what isn't a section.
@@ -309,10 +298,6 @@ pub struct Maps {
     pub sources: Vec<(Source, DualMap)>,
     /// The file's size, all of which the maps label.
     pub file_size: u64,
-    /// The crates of symbols whose names don't say (LLVM's anonymous
-    /// constants, `anon.<hash>.<n>.llvm.<hash>`), by their labels: their
-    /// objects' (for the `crates` source; see [`label_crates`]).
-    pub crate_hints: turbonop_hash::Map<Label, String>,
     /// Whether rolling up counts short fallback ranges as padding of the
     /// range before them, as bloaty does (ELF, Mach-O, WebAssembly; not PE
     /// and COFF, whose reports follow SizeBench, which counts padding apart).
@@ -374,6 +359,9 @@ pub struct Inputs<'a> {
     pub file_name: &'a str,
     /// The line tables (for `sourcefiles`).
     pub lines: Option<&'a turbonop_debuginfo::SourceLines>,
+    /// The program's crates (for `crates` and `crateorigins`; without them,
+    /// symbols are told by their names alone).
+    pub crates: Option<&'a Crates>,
 }
 
 /// The base map of a PE image.
@@ -645,7 +633,13 @@ fn pe_references(
 /// object's crate), `[.data of foo.obj]` (another's file name), not the
 /// section's; in memory and in the file (each disjoint, in order), for
 /// [`DualMap::fill_from_entries`] (what no symbol nor reference has).
-fn object_overlay(model: &Model, labels: &mut Labels, base: &DualMap) -> (Vec<Entry>, Vec<Entry>) {
+/// `named`: another label for an object's piece at an address.
+fn object_overlay(
+    model: &Model,
+    labels: &mut Labels,
+    base: &DualMap,
+    named: &(dyn Fn(&str, u64) -> Option<String> + Sync),
+) -> (Vec<Entry>, Vec<Entry>) {
     let mut cache: turbonop_hash::Map<(u32, u32), Label> = turbonop_hash::Map::default();
     let mut pieces: Vec<Entry> = Vec::with_capacity(model.pieces.len());
     let mut done = 0u64;
@@ -662,7 +656,9 @@ fn object_overlay(model: &Model, labels: &mut Labels, base: &DualMap) -> (Vec<En
         }
         done = end;
         let label = *cache.entry((p.section, p.compiland)).or_insert_with(|| {
-            let name = format!("[{} of {}]", section.name, object_name(&compiland.name));
+            let object = object_name(&compiland.name);
+            let name = named(object, p.range.addr)
+                .unwrap_or_else(|| format!("[{} of {object}]", section.name));
             labels.intern(&name)
         });
         pieces.push(Entry {
@@ -760,40 +756,6 @@ fn overlay(
     (out, placed)
 }
 
-/// The crates of `kept`'s anonymous constants (`names`, labeled `ls`),
-/// into `hints`: each its compiland's object's (the symbol's, or the
-/// contribution's at its address), if a Rust object's.
-fn anonymous_crates(
-    model: &Model,
-    kept: &[&Symbol],
-    names: &[&str],
-    ls: &[Label],
-    hints: &mut turbonop_hash::Map<Label, String>,
-) {
-    let compiland_at = |at: u64| {
-        let i = model.pieces.partition_point(|p| p.range.addr <= at);
-        let p = model.pieces.get(i.checked_sub(1)?)?;
-        (at < p.range.end()).then_some(p.compiland)
-    };
-    for ((s, name), &l) in kept.iter().zip(names).zip(ls) {
-        if !name.starts_with("anon.") {
-            continue;
-        }
-        let Some(c) = s
-            .compiland
-            .or_else(|| compiland_at(s.addr))
-            .and_then(|c| model.compilands.get(c as usize))
-        else {
-            continue;
-        };
-        let object = object_name(&c.name);
-        // (A Rust object's crate: other objects' names have a dot.)
-        if !object.is_empty() && !object.contains('.') {
-            hints.insert(l, object.to_string());
-        }
-    }
-}
-
 /// What an MSVC name of a Rust type wraps (`enum2$<alloc::X>::f` and
 /// `ref$<alloc::X>`: `alloc::X...`), if it is one: an identifier and `$<`.
 fn msvc_wrapped(name: &str) -> Option<&str> {
@@ -823,7 +785,8 @@ pub fn maps(image: &AnyImage<'_>, inputs: Inputs<'_>, sources: &[Source]) -> Map
     };
     let base = pe_base(pe, &mut labels);
     let mut out = Vec::new();
-    let mut crate_hints = turbonop_hash::Map::default();
+    let unread = Crates::default();
+    let crates = inputs.crates.unwrap_or(&unread);
     for &source in sources {
         let mut map = DualMap::default();
         match source {
@@ -865,7 +828,11 @@ pub fn maps(image: &AnyImage<'_>, inputs: Inputs<'_>, sources: &[Source]) -> Map
                 }
                 fill(&mut labels, &mut map, &base);
             }
-            Source::Symbols | Source::RawSymbols | Source::FullSymbols | Source::Crates => {
+            Source::Symbols
+            | Source::RawSymbols
+            | Source::FullSymbols
+            | Source::Crates
+            | Source::CrateOrigins => {
                 pe_header_symbols(pe, &mut labels, &mut map, &base);
                 let kept: Vec<_> = inputs
                     .symbols
@@ -887,35 +854,62 @@ pub fn maps(image: &AnyImage<'_>, inputs: Inputs<'_>, sources: &[Source]) -> Map
                             .unwrap_or(&s.name)
                     })
                     .collect();
-                let ls = labels.intern_many(&names);
                 // (A managed image's symbols are IL and metadata: its
                 // crates are its namespaces, and it has no native code to
                 // read for references.)
                 let managed = pe
                     .data_directory(directory::COM_DESCRIPTOR)
                     .is_some_and(|d| d.virtual_address.get() != 0 && d.size.get() != 0);
-                if let Some(model) = inputs.model {
-                    anonymous_crates(model, &kept, &names, &ls, &mut crate_hints);
-                    if managed {
-                        for (s, &l) in kept.iter().zip(&ls) {
-                            let i = model.pieces.partition_point(|p| p.range.addr <= s.addr);
-                            if let Some(ns) = i
-                                .checked_sub(1)
-                                .and_then(|i| model.pieces.get(i))
-                                .filter(|p| s.addr < p.range.end())
-                                .and_then(|p| crate::clr::namespace_of(model, p.compiland))
-                            {
-                                crate_hints.insert(l, ns.to_string());
-                            }
+                let namespace = |at: u64| {
+                    let model = inputs.model.filter(|_| managed)?;
+                    let i = model.pieces.partition_point(|p| p.range.addr <= at);
+                    let p = model.pieces.get(i.checked_sub(1)?)?;
+                    let p = (at < p.range.end()).then_some(p)?;
+                    crate::clr::namespace_of(model, p.compiland).map(str::to_string)
+                };
+                let ls = if source.is_crates() {
+                    // (Unwind data is its function's, wherever it is.)
+                    let mut functions = turbonop_hash::Map::default();
+                    for e in pe.runtime_functions() {
+                        let function = u64::from(e.function.begin().0);
+                        functions.entry(u64::from(e.rva.0)).or_insert(function);
+                        if let RuntimeFunction::X64 { unwind, .. } = e.function {
+                            functions.entry(u64::from(unwind.0)).or_insert(function);
                         }
                     }
-                }
+                    let of = |(s, name): (&&Symbol, &&str)| {
+                        let at = functions.get(&s.addr).copied().unwrap_or(s.addr);
+                        namespace(s.addr)
+                            .filter(|_| source == Source::Crates)
+                            .or_else(|| crates.label(source, name, None, Some(at)))
+                            .unwrap_or_else(|| (*name).to_string())
+                    };
+                    let whose: Vec<String> = kept.iter().zip(&names).map(of).collect();
+                    let whose: Vec<&str> = whose.iter().map(String::as_str).collect();
+                    labels.intern_many(&whose)
+                } else {
+                    labels.intern_many(&names)
+                };
+                // An object's piece: its crate's; or, unread, a Rust
+                // object's by its name (another object's has a dot).
+                let named = |object: &str, at: u64| {
+                    if !source.is_crates() {
+                        return None;
+                    }
+                    crates.unit_label(source, at).or_else(|| {
+                        (source == Source::Crates
+                            && !crates.is_rust()
+                            && !object.is_empty()
+                            && !object.contains(['.', ' ', '[', ']']))
+                        .then(|| object.to_string())
+                    })
+                };
                 // The objects' pieces, laid out while the code is read for
                 // references (which they don't depend on).
                 let objects = std::thread::scope(|scope| {
                     let objects = inputs
                         .model
-                        .map(|m| scope.spawn(|| object_overlay(m, &mut labels, &base)));
+                        .map(|m| scope.spawn(|| object_overlay(m, &mut labels, &base, &named)));
                     for (s, l) in kept.iter().zip(ls) {
                         let size = s.size.vm.max(s.size.file);
                         map.add_vm(s.addr, s.addr.saturating_add(size), l, &base);
@@ -978,7 +972,6 @@ pub fn maps(image: &AnyImage<'_>, inputs: Inputs<'_>, sources: &[Source]) -> Map
     }
     Maps {
         labels,
-        crate_hints,
         base,
         sources: out,
         file_size: image.data().len() as u64,

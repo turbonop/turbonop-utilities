@@ -47,6 +47,7 @@ use turbonop_demangle::itanium::Demangler;
 use turbonop_macho::{LoadCommandType, section_flags, vm_protection};
 use turbonop_macho::{MachO, fat_archs, fat_header_size, is_fat};
 
+use crate::crates::Crates;
 use crate::dwarf_units::DwarfInput;
 use crate::elf::{AR_HEADERS, AR_SYMBOLS};
 use crate::rangemap::{DualMap, Label, Labels};
@@ -325,8 +326,10 @@ impl Builder<'_> {
     }
 
     /// bloaty's `ParseSymbols`, names as `source` asks.
-    fn symbols_into(&mut self, map: &mut DualMap, base: &DualMap, source: Source) {
+    fn symbols_into(&mut self, map: &mut DualMap, base: &DualMap, source: Source, crates: &Crates) {
         let mut demangler = Demangler::new();
+        // (The crates are one image's, at its addresses.)
+        let alone = self.images.len() == 1 && !self.archive;
         let mut buf = String::new();
         for img in &self.images {
             let m = &img.m;
@@ -341,13 +344,17 @@ impl Builder<'_> {
                 buf.clear();
                 let ok = match source {
                     Source::Symbols => demangler.demangle_short_into(&raw, &mut buf),
-                    Source::FullSymbols | Source::Crates => {
+                    Source::FullSymbols | Source::Crates | Source::CrateOrigins => {
                         demangler.demangle_symbol_into(&raw, &mut buf)
                     }
                     _ => false,
                 };
-                let name = if ok { buf.clone() } else { raw.into_owned() };
-                let l = self.labels.intern(&name);
+                let name: &str = if ok { &buf } else { &raw };
+                let whose = source
+                    .is_crates()
+                    .then(|| crates.label(source, name, Some(&raw), alone.then_some(s.n_value)))
+                    .flatten();
+                let l = self.labels.intern(whose.as_deref().unwrap_or(name));
                 map.add_vm(img.addr(s.n_value), img.addr(end), l, base);
                 // The entry and its name go to whoever has the address.
                 if let Some(e) = map.vm.get(img.addr(s.n_value)) {
@@ -754,7 +761,7 @@ pub fn function<'d>(
 
 /// Builds the maps of a Mach-O or universal file for `sources`.
 pub fn maps(data: &[u8], file_name: &str, sources: &[Source]) -> Result<Maps> {
-    maps_with_debug(data, file_name, sources, None)
+    maps_with_debug(data, file_name, sources, None, &Crates::default())
 }
 
 /// [`maps`], with the DWARF of a separate debug file (a dSYM's) for
@@ -764,6 +771,7 @@ pub fn maps_with_debug(
     file_name: &str,
     sources: &[Source],
     debug: Option<&[u8]>,
+    crates: &Crates,
 ) -> Result<Maps> {
     let mut b = Builder {
         images: Vec::new(),
@@ -817,9 +825,13 @@ pub fn maps_with_debug(
         match source {
             Source::Segments => b.commands_into(&mut map, By::Segments, Some(&base)),
             Source::Sections => b.commands_into(&mut map, By::Sections, Some(&base)),
-            Source::Symbols | Source::RawSymbols | Source::FullSymbols | Source::Crates => {
+            Source::Symbols
+            | Source::RawSymbols
+            | Source::FullSymbols
+            | Source::Crates
+            | Source::CrateOrigins => {
                 b.commands_into(&mut map, By::HeadersOnly, Some(&base));
-                b.symbols_into(&mut map, &base, source);
+                b.symbols_into(&mut map, &base, source, crates);
                 b.references_into(&mut map, &base, false);
             }
             Source::ArMembers => {
@@ -896,7 +908,6 @@ pub fn maps_with_debug(
         out.push((source, map));
     }
     Ok(Maps {
-        crate_hints: Default::default(),
         labels: b.labels,
         base,
         sources: out,

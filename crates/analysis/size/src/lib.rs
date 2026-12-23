@@ -29,6 +29,7 @@ pub mod describe;
 /// (Moved to the debug information crate, which reads DWARF too.)
 pub use turbonop_debuginfo::decompress;
 pub mod compiled;
+pub mod crates;
 pub mod disasm;
 pub mod dwarf_units;
 pub mod eh;

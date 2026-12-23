@@ -694,7 +694,14 @@ fn compile_units_from_a_debug_file() {
     let debug = fixture("program-split.debug");
     let elf = Elf::parse(&debug).unwrap();
     assert!(Elf::parse(&data).unwrap().symbols().is_empty(), "stripped");
-    let maps = maps_with_debug(&data, "s", &[Source::CompileUnits], Some(&debug)).unwrap();
+    let maps = maps_with_debug(
+        &data,
+        "s",
+        &[Source::CompileUnits],
+        Some(&debug),
+        &Crates::default(),
+    )
+    .unwrap();
     for sym in ["compute", "_start", "buffer"] {
         let s = elf
             .symbols()
@@ -706,10 +713,28 @@ fn compile_units_from_a_debug_file() {
     }
     let (_, file) = totals(&maps, 0);
     assert_eq!(file.values().sum::<u64>(), data.len() as u64);
-    assert!(maps_with_debug(&data, "s", &[Source::CompileUnits], Some(b"junk")).is_err());
+    assert!(
+        maps_with_debug(
+            &data,
+            "s",
+            &[Source::CompileUnits],
+            Some(b"junk"),
+            &Crates::default()
+        )
+        .is_err()
+    );
     // A debug file of another build is refused.
     let other = fixture("program-aarch64-linux-gnu");
-    assert!(maps_with_debug(&data, "s", &[Source::CompileUnits], Some(&other)).is_err());
+    assert!(
+        maps_with_debug(
+            &data,
+            "s",
+            &[Source::CompileUnits],
+            Some(&other),
+            &Crates::default()
+        )
+        .is_err()
+    );
 }
 
 /// A stripped image's symbols, from its separate debug file or its
@@ -725,7 +750,8 @@ fn symbols_from_a_debug_file_or_mini_debug_info() {
     let split = fixture("program-split");
     let debug = fixture("program-split.debug");
     for (data, debug) in [(&mini, None), (&split, Some(&debug[..]))] {
-        let maps = maps_with_debug(data, "s", &[Source::Symbols], debug).unwrap();
+        let maps =
+            maps_with_debug(data, "s", &[Source::Symbols], debug, &Crates::default()).unwrap();
         for sym in ["compute", "_start", "buffer"] {
             let s = elf
                 .symbols()
@@ -740,7 +766,7 @@ fn symbols_from_a_debug_file_or_mini_debug_info() {
     let mut bad = mini.clone();
     let at = bad.len() / 2;
     bad[at] ^= 0xFF;
-    let _ = maps_with_debug(&bad, "s", &[Source::Symbols], None);
+    let _ = maps_with_debug(&bad, "s", &[Source::Symbols], None, &Crates::default());
 }
 
 /// `inlines`: code is labeled `file:line`, and the spans cover exactly

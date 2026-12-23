@@ -372,7 +372,14 @@ fn compile_units_from_debug_files() {
         let data = fixture(&format!("program-{arch}"));
         let dwarf = fixture(&format!("program-{arch}.dwarf"));
         let m = MachO::parse(&data).unwrap();
-        let maps = maps_with_debug(&data, "p", &[Source::CompileUnits], Some(&dwarf)).unwrap();
+        let maps = maps_with_debug(
+            &data,
+            "p",
+            &[Source::CompileUnits],
+            Some(&dwarf),
+            &Crates::default(),
+        )
+        .unwrap();
         for (sym, unit) in [
             ("_compute", "program.c"),
             ("_start", "program.c"),
@@ -393,7 +400,14 @@ fn compile_units_from_debug_files() {
         let (_, file) = totals(&maps, 0);
         assert_eq!(file.values().sum::<u64>(), data.len() as u64);
         // Without the debug file: only the fallbacks.
-        let plain = maps_with_debug(&data, "p", &[Source::CompileUnits], None).unwrap();
+        let plain = maps_with_debug(
+            &data,
+            "p",
+            &[Source::CompileUnits],
+            None,
+            &Crates::default(),
+        )
+        .unwrap();
         assert!(totals(&plain, 0).0.keys().all(|k| k.starts_with('[')));
         // Another image's debug information is not used.
         let other = fixture(if arch == "arm64" {
@@ -401,7 +415,14 @@ fn compile_units_from_debug_files() {
         } else {
             "program-arm64.dwarf"
         });
-        let wrong = maps_with_debug(&data, "p", &[Source::CompileUnits], Some(&other)).unwrap();
+        let wrong = maps_with_debug(
+            &data,
+            "p",
+            &[Source::CompileUnits],
+            Some(&other),
+            &Crates::default(),
+        )
+        .unwrap();
         assert!(
             totals(&wrong, 0).0.keys().all(|k| k.starts_with('[')),
             "{arch}"
@@ -411,7 +432,14 @@ fn compile_units_from_debug_files() {
     // debug file... or the one thin file that matches.
     let fat = fixture("program-universal");
     let dwarf = fixture("program-arm64.dwarf");
-    let maps = maps_with_debug(&fat, "u", &[Source::CompileUnits], Some(&dwarf)).unwrap();
+    let maps = maps_with_debug(
+        &fat,
+        "u",
+        &[Source::CompileUnits],
+        Some(&dwarf),
+        &Crates::default(),
+    )
+    .unwrap();
     assert!(totals(&maps, 0).0.contains_key("program.c"));
     // An object's own DWARF: its code and its debug sections, to the unit.
     let data = fixture("program-x86_64.o");
@@ -452,7 +480,14 @@ fn compile_units_have_their_symbols_entries() {
     for at in places {
         dwarf[at..at + 8].fill(0);
     }
-    let maps = maps_with_debug(&data, "s", &[Source::CompileUnits], Some(&dwarf)).unwrap();
+    let maps = maps_with_debug(
+        &data,
+        "s",
+        &[Source::CompileUnits],
+        Some(&dwarf),
+        &Crates::default(),
+    )
+    .unwrap();
     let map = &maps.sources[0].1;
     let table = m.symtab().unwrap();
     let of_prices = map.vm.get(prices).map(|e| maps.labels.name(e.label));
@@ -477,7 +512,14 @@ fn named_data_is_no_lines() {
     let data = fixture("../four-formats/shop.macho");
     let dwarf = fixture("../four-formats/shop.macho.dwarf");
     let m = MachO::parse(&data).unwrap();
-    let maps = maps_with_debug(&data, "s", &[Source::Inlines], Some(&dwarf)).unwrap();
+    let maps = maps_with_debug(
+        &data,
+        "s",
+        &[Source::Inlines],
+        Some(&dwarf),
+        &Crates::default(),
+    )
+    .unwrap();
     let map = &maps.sources[0].1;
     let owner = |address: u64| map.vm.get(address).map(|e| maps.labels.name(e.label));
     let of = |name: &[u8]| {

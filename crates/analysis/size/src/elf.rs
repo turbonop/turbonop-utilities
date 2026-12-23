@@ -53,6 +53,7 @@ use turbonop_elf::{
 };
 use turbonop_elf_image::ImageFile;
 
+use crate::crates::Crates;
 use crate::rangemap::{DualMap, Label, Labels};
 use crate::sources::{Maps, Source, UNMAPPED};
 
@@ -170,6 +171,8 @@ enum SectionsBy {
 fn symbol_name(
     sym: &turbonop_elf::Symbol<'_>,
     source: Source,
+    crates: &Crates,
+    address: Option<u64>,
     demangler: &mut Demangler,
     buf: &mut String,
 ) -> String {
@@ -180,10 +183,17 @@ fn symbol_name(
     buf.clear();
     let ok = match source {
         Source::Symbols => demangler.demangle_short_into(&raw, buf),
-        Source::FullSymbols | Source::Crates => demangler.demangle_symbol_into(&raw, buf),
+        Source::FullSymbols | Source::Crates | Source::CrateOrigins => {
+            demangler.demangle_symbol_into(&raw, buf)
+        }
         _ => false,
     };
-    if ok { buf.clone() } else { raw.into_owned() }
+    let name: &str = if ok { buf } else { &raw };
+    source
+        .is_crates()
+        .then(|| crates.label(source, name, Some(&raw), address))
+        .flatten()
+        .unwrap_or_else(|| name.to_string())
 }
 
 /// The largest MiniDebugInfo (`.gnu_debugdata`) read: a symbol table.
@@ -383,6 +393,7 @@ impl Builder<'_> {
         base: &DualMap,
         source: Source,
         debug: Option<&Elf<'_>>,
+        crates: &Crates,
     ) {
         let mut demangler = Demangler::new();
         let mut buf = String::new();
@@ -403,7 +414,8 @@ impl Builder<'_> {
                     {
                         continue;
                     }
-                    let name = symbol_name(sym, source, &mut demangler, &mut buf);
+                    let at = Some(sym.value);
+                    let name = symbol_name(sym, source, crates, at, &mut demangler, &mut buf);
                     let l = self.labels.intern(&name);
                     map.add_vm(sym.value, sym.value.saturating_add(sym.size), l, base);
                 }
@@ -420,7 +432,8 @@ impl Builder<'_> {
                     {
                         continue;
                     }
-                    let name = symbol_name(sym, source, &mut demangler, &mut buf);
+                    let at = (!self.object).then_some(sym.value);
+                    let name = symbol_name(sym, source, crates, at, &mut demangler, &mut buf);
                     let l = self.labels.intern(&name);
                     if sym.shndx < section_index::LORESERVE
                         && let Some(s) = sections.get(sym.shndx as usize)
@@ -743,16 +756,18 @@ pub(crate) fn is_mapping_symbol(name: &[u8]) -> bool {
 
 /// Builds the maps of an ELF file, or an archive of them, for `sources`.
 pub fn maps(data: &[u8], file_name: &str, sources: &[Source]) -> Result<Maps> {
-    maps_with_debug(data, file_name, sources, None)
+    maps_with_debug(data, file_name, sources, None, &Crates::default())
 }
 
 /// [`maps`], with a separate debug file (an ELF file with the DWARF a
-/// stripped image lacks) for `compileunits`.
+/// stripped image lacks) for `compileunits`, and the image's crates for
+/// `crates`.
 pub fn maps_with_debug(
     data: &[u8],
     file_name: &str,
     sources: &[Source],
     debug: Option<&[u8]>,
+    crates: &Crates,
 ) -> Result<Maps> {
     // Without a debug file, the image's MiniDebugInfo, if it has one.
     let mini = if debug.is_none() {
@@ -873,8 +888,12 @@ pub fn maps_with_debug(
                 }
                 b.catch_all(&mut map, &base, false);
             }
-            Source::Symbols | Source::RawSymbols | Source::FullSymbols | Source::Crates => {
-                b.symbols_into(&mut map, &base, source, debug.as_ref());
+            Source::Symbols
+            | Source::RawSymbols
+            | Source::FullSymbols
+            | Source::Crates
+            | Source::CrateOrigins => {
+                b.symbols_into(&mut map, &base, source, debug.as_ref(), crates);
                 b.references_into(&mut map, &base, false);
                 b.tables_into(&mut map, &base);
                 b.catch_all(&mut map, &base, false);
@@ -948,7 +967,6 @@ pub fn maps_with_debug(
         out.push((source, map));
     }
     Ok(Maps {
-        crate_hints: Default::default(),
         labels: b.labels,
         base,
         sources: out,

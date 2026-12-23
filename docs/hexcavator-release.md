@@ -126,8 +126,7 @@ are.
   described in every format's terms; findings' goldens from DWARF.
 - **Rust**: one spelling of a type in every format (Rust's), and either
   accepted in a search; enums by variant, tag, and niche; trait objects'
-  vtables; generics by what they cost and which crate caused them; crates
-  with versions, and std, dependencies, and the program's own apart; what
+  vtables; generics by what they cost and which crate caused them; what
   panics cost; advice in Rust's terms only; the build's settings judged;
   `cargo hexcavator`; async state machines' sizes.
 

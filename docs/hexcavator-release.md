@@ -128,9 +128,7 @@ are.
   saying what isn't known (done); findings' goldens from DWARF, worked out
   from their source (done: `tools/four-formats/waste.h`); libraries named on
   ELF, Mach-O, and WebAssembly; sources described in every format's terms.
-  Left of stripped images: `recommend` without debug information folds and
-  collects nothing, though the reference graph is there to ask; `data` takes
-  no address.
+  Left of stripped images: `data` takes no address.
 - **Rust**: one spelling of a type and of a symbol in every format (Rust's),
   and either accepted for a name; enums by variant, tag, and niche; trait
   objects' vtables; `cargo hexcavator` (all done; the last to be part of

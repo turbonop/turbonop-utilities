@@ -498,15 +498,20 @@ pub fn recommend(
                     kind: "icf",
                     advice: format!(
                         "{}: {} groups of identical functions aren't folded",
-                        icf(
-                            toolchain,
-                            sectioned(
-                                &groups
-                                    .iter()
-                                    .flat_map(|g| g.0.iter().copied())
-                                    .collect::<Vec<_>>()
+                        // (Whether they were COMDATs, only a PDB says.)
+                        if x.inferred && toolchain == Toolchain::Msvc {
+                            "link with /OPT:ICF (compiling with /Gy)"
+                        } else {
+                            icf(
+                                toolchain,
+                                sectioned(
+                                    &groups
+                                        .iter()
+                                        .flat_map(|g| g.0.iter().copied())
+                                        .collect::<Vec<_>>(),
+                                ),
                             )
-                        ),
+                        },
                         groups.len()
                     ),
                     saving,

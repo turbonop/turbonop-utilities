@@ -781,3 +781,22 @@ fn a_nameless_function_before_and_after() {
         assert!(removed > 0, "{name}: {text}");
     }
 }
+
+/// Functions of the same code are told without a name: `waste` has three
+/// copies of a template's, and two of another (waste.h).
+#[test]
+fn identical_functions_are_told_by_their_code() {
+    let dir = Stripped::new("fold");
+    for format in ["exe", "elf", "macho", "wasm"] {
+        let path = dir.image(&format!("four-formats/waste.{format}"));
+        let (text, err) = run(&["recommend", path.to_str().unwrap()]);
+        assert!(
+            text.contains("2 groups of identical functions aren't folded"),
+            "{format}: {text}{err}"
+        );
+        for copies in ["(3 copies)", "(2 copies)"] {
+            assert!(text.contains(copies), "{format}: {text}");
+        }
+        assert!(text.contains("No debug information: only"), "{format}");
+    }
+}

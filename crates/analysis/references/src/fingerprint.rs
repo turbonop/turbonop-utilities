@@ -46,7 +46,8 @@ pub enum Mode {
     /// function with an LSDA (its exception table, which the linker
     /// doesn't compare), one in `.init` or `.fini` or a section named as a
     /// C identifier (which `__start_`/`__stop_` symbols enumerate), nor
-    /// two in different output sections.
+    /// two in different output sections. (Without debug information, which
+    /// were COMDATs isn't known: any function could have been one.)
     Foldable,
 }
 
@@ -241,7 +242,13 @@ fn items(
     // [`Mode::Foldable`].
     let folds = |n: u32, section: Option<usize>| {
         let node = graph.nodes()[n as usize];
-        matches!(x.contribution[n as usize], Some((_, true)))
+        // (Without debug information, whether its section was its own isn't
+        // known: a function's could have been.)
+        let alone = match x.contribution[n as usize] {
+            Some((_, comdat)) => comdat,
+            None => x.inferred && node.code,
+        };
+        alone
             && !(elf
                 && (node.code && lsda.contains(&node.start)
                     || section.is_none_or(|i| elf_unfoldable(&model.sections[i].name))))

@@ -36,8 +36,10 @@ pub struct Dynamic {
 /// locate are read on demand.
 #[derive(Clone, Debug)]
 pub struct ImageFile<'data> {
-    elf: Elf<'data>,
+    pub(crate) elf: Elf<'data>,
     segments: Vec<Segment>,
+    /// See [`ImageFile::sections_inferred`].
+    pub(crate) inferred: bool,
 }
 
 impl<'data> ImageFile<'data> {
@@ -57,7 +59,11 @@ impl<'data> ImageFile<'data> {
             ));
         }
         let segments = read_segments(&elf);
-        Ok(Self { elf, segments })
+        Ok(Self {
+            elf,
+            segments,
+            inferred: false,
+        })
     }
 
     /// The image `elf` is, or, if it is a relocatable object, `elf` back:
@@ -82,7 +88,11 @@ impl<'data> ImageFile<'data> {
             return Err(elf);
         }
         let segments = read_segments(&elf);
-        Ok(Self { elf, segments })
+        Ok(Self {
+            elf,
+            segments,
+            inferred: false,
+        })
     }
 
     /// What it shares with every ELF file: its header, sections, symbols,

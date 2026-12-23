@@ -102,7 +102,7 @@ pub(crate) fn function<'d>(
         name: shown,
         isa: arch,
         // (No symbol says which instruction set: the first instruction's.)
-        thumb: arch == Arch::Arm && image.entry().is_some_and(|e| e & 1 == 1),
+        thumb: image.is_thumb(),
         data: None,
         address: start,
         code,

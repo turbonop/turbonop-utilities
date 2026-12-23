@@ -46,14 +46,15 @@ fn duplicate_data_matches_sizebench() {
         let mut ours: Vec<String> = findings::duplicate_data(&image, &debug, &syms)
             .into_iter()
             .filter_map(|mut d| {
-                d.copies.retain(|c| contributing.contains(&c.1));
+                d.copies
+                    .retain(|c| c.1.is_some_and(|m| contributing.contains(&m)));
                 (d.copies.len() > 1).then_some(d)
             })
             .map(|d| {
                 let mut compilands: Vec<&str> = d
                     .copies
                     .iter()
-                    .map(|c| modules[c.1 as usize].name.as_str())
+                    .map(|c| modules[c.1.unwrap() as usize].name.as_str())
                     .collect();
                 compilands.sort_unstable();
                 format!(

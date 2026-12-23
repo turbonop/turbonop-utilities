@@ -494,6 +494,10 @@ pub struct FunctionDiff {
 /// the same code first), then the rest by fingerprint class (renamed: the
 /// same code under another name); unchanged where the code and what it
 /// refers to (by identity, or a renamed pair) are the same.
+///
+/// A function found without a symbol is called by its address, which isn't
+/// a name and says nothing of which one it is in another build: it is
+/// paired only by its code, and is then unchanged, not renamed.
 pub fn compare(
     old: &Xref,
     old_fp: &Fingerprints,
@@ -522,7 +526,11 @@ pub fn compare_nodes(
     // Pair them: by name (several of one name: the same class first), then
     // the rest by class (renamed: the same code under another name).
     let mut by_name: std::collections::HashMap<&str, Vec<u32>> = std::collections::HashMap::new();
-    for &n in &olds {
+    let nameless = |x: &Xref, n: u32| match x.kinds[n as usize] {
+        Some(kind) => kind == SymbolKind::Inferred,
+        None => x.names[n as usize].starts_with("[unnamed data"),
+    };
+    for &n in olds.iter().filter(|&&n| !nameless(old, n)) {
         by_name
             .entry(old.names[n as usize].as_str())
             .or_default()
@@ -533,7 +541,7 @@ pub fn compare_nodes(
     for &n in &news {
         let cands = by_name
             .get_mut(new.names[n as usize].as_str())
-            .filter(|c| !c.is_empty());
+            .filter(|c| !c.is_empty() && !nameless(new, n));
         let Some(cands) = cands else {
             unmatched.push(n);
             continue;
@@ -551,6 +559,11 @@ pub fn compare_nodes(
         by_class.entry(old_classes[o as usize]).or_default().push(o);
     }
     let (mut renamed, mut added) = (Vec::new(), Vec::new());
+    // (In the order they are in, so that of several alike each goes with
+    // its own.)
+    for list in by_class.values_mut() {
+        list.reverse();
+    }
     for n in unmatched {
         match by_class
             .get_mut(&new_classes[n as usize])
@@ -573,12 +586,20 @@ pub fn compare_nodes(
             && a.refs.len() == b.refs.len()
             && a.refs.iter().zip(&b.refs).all(|(&x, &y)| {
                 paired.get(&x) == Some(&y)
-                    || old_fp.identities[x as usize] == new_fp.identities[y as usize]
+                    || if nameless(old, x) && nameless(new, y) {
+                        old_classes[x as usize] == new_classes[y as usize]
+                    } else {
+                        old_fp.identities[x as usize] == new_fp.identities[y as usize]
+                    }
             })
     };
     type Pairs = Vec<(u32, u32)>;
     let (same, mut changed): (Pairs, Pairs) =
         named_pairs.into_iter().partition(|&(o, n)| same_code(o, n));
+    // (With no name in one of them, it hasn't another.)
+    let all = renamed.len();
+    renamed.retain(|&(o, n)| !nameless(old, o) && !nameless(new, n));
+    let nameless_pairs = all - renamed.len();
     let mut removed: Vec<u32> = olds
         .iter()
         .copied()
@@ -589,7 +610,7 @@ pub fn compare_nodes(
     added.sort_by_key(|&n| (std::cmp::Reverse(new.size(n)), n));
     removed.sort_by_key(|&o| (std::cmp::Reverse(old.size(o)), o));
     FunctionDiff {
-        unchanged: same.len(),
+        unchanged: same.len() + nameless_pairs,
         changed,
         renamed,
         added,

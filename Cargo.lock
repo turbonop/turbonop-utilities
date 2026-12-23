@@ -1279,6 +1279,7 @@ dependencies = [
 name = "turbonop-explore"
 version = "0.0.7"
 dependencies = [
+ "memchr",
  "regex",
  "rustc-hash",
  "serde",

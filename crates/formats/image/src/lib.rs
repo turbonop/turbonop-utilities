@@ -264,6 +264,34 @@ macro_rules! dispatch {
 }
 
 impl<'data> AnyImage<'data> {
+    /// Whether 32-bit ARM code that no symbol says the encoding of is taken
+    /// to be Thumb's (T32), not A32: Windows's always is; an ELF image's is
+    /// if its entry point is, or, with none (a library), if most of the
+    /// functions it exports are.
+    pub fn is_thumb(&self) -> bool {
+        if self.arch() != Arch::Arm {
+            return false;
+        }
+        let Some(elf) = self.elf() else {
+            return self.coff().is_some();
+        };
+        match elf.header().entry {
+            0 => {
+                let mut thumb = [0usize; 2];
+                let tables = elf.sections().iter();
+                for table in tables.filter(|s| s.kind == turbonop_elf::SectionType::DYNSYM) {
+                    for s in elf.symbols_in(table) {
+                        if s.kind == turbonop_elf::SymbolType::FUNC && s.value != 0 {
+                            thumb[usize::from(s.value & 1 != 0)] += 1;
+                        }
+                    }
+                }
+                thumb[1] > thumb[0]
+            }
+            entry => entry & 1 != 0,
+        }
+    }
+
     /// Parses `data`, detecting its format (a universal file's image: the
     /// host's architecture's, else the first).
     pub fn parse(data: &'data [u8]) -> Result<Self> {
@@ -281,7 +309,9 @@ impl<'data> AnyImage<'data> {
             return Ok(if elf.is_object() {
                 AnyImage::ElfObject(ElfObject::new(turbonop_elf_object::ObjectFile::new(elf)?))
             } else {
-                AnyImage::Elf(ElfImage::new(turbonop_elf_image::ImageFile::new(elf)?))
+                // (Without section headers, those its segments show.)
+                let file = turbonop_elf_image::ImageFile::new(elf)?.with_sections_inferred();
+                AnyImage::Elf(ElfImage::new(file))
             });
         }
         if turbonop_macho::is_macho(data) {

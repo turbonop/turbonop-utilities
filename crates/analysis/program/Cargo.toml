@@ -19,6 +19,7 @@ turbonop-macho.workspace = true
 turbonop-macho-image.workspace = true
 turbonop-archive.workspace = true
 turbonop-debuginfo.workspace = true
+turbonop-references.workspace = true
 turbonop-size.workspace = true
 turbonop-core.workspace = true
 turbonop-pdb.workspace = true

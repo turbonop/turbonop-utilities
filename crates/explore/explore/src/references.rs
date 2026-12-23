@@ -6,8 +6,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde::Serialize;
-use turbonop_size::fingerprint::{self, Fingerprints, Mode};
-use turbonop_size::xref::{Kept, Linker, Unknown, Xref};
+use turbonop_references::fingerprint::{self, Fingerprints, Mode};
+use turbonop_references::xref::{Kept, Linker, Unknown, Xref};
 
 use crate::{Address, Error, Session};
 
@@ -350,10 +350,15 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let mode = matches!(request.question, Question::Identical { .. }).then_some(Mode::Foldable);
     let graph = Graph::read(session, request.image, request.debug, mode)?;
     let x = &*graph.references;
+    // (A name that isn't there may be one the image doesn't say.)
+    let named = |name| match (node_named(x, name), &graph.note) {
+        (Err(Error::NotFound(why)), Some(note)) => Err(Error::NotFound(format!("{why} ({note})"))),
+        (found, _) => found,
+    };
     let found = match request.question {
         Question::Summary { limit } => Found::Summary(summary(x, limit)),
-        Question::Of(name) => Found::Of(references(x, node_named(x, name)?)),
-        Question::Why(name) => Found::Why(why(x, node_named(x, name)?)),
+        Question::Of(name) => Found::Of(references(x, named(name)?)),
+        Question::Why(name) => Found::Why(why(x, named(name)?)),
         Question::Vtables { limit } => Found::Vtables(vtables(x, limit)),
         Question::Identical { limit } => {
             Found::Identical(identical(x, &graph.fingerprints.classes, limit))

@@ -22,9 +22,9 @@
 use turbonop_image::{AnyImage, ImageView};
 use turbonop_xref::Edge;
 
-use crate::Model;
 use crate::xref::Xref;
 use turbonop_elf::{DynamicTag, FileType, Machine, SegmentType};
+use turbonop_size::Model;
 
 /// A phase of loading: what runs, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,7 +158,7 @@ fn pe_startup(
         });
     }
     // The CRT's lists, as it calls them: runtime checks', C, then C++.
-    let mut groups: Vec<&crate::Group> = model
+    let mut groups: Vec<&turbonop_size::Group> = model
         .groups
         .iter()
         .filter(|g| {

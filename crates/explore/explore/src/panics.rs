@@ -1,5 +1,5 @@
 //! What a Rust program's panics cost it, and whose they are (see
-//! [`turbonop_size::panics`] for what is counted, and how it is proved).
+//! [`turbonop_references::panics`] for what is counted, and how it is proved).
 
 use std::path::Path;
 
@@ -197,7 +197,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         None => rust_names::without_parameters(&xref.names[n as usize]).to_string(),
     };
     let crate_of = |n: u32| function(n).map_or(rust::UNKNOWN, |f| f.1.as_str());
-    let found = turbonop_size::panics::find(
+    let found = turbonop_references::panics::find(
         &program.image,
         xref,
         |n| function(n).is_some_and(|f| f.2 == Origin::Std && f.0.starts_with("core::panicking::")),

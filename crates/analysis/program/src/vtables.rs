@@ -510,7 +510,7 @@ impl Program<'_> {
         // as its words do.)
         let words_at = |to: &dyn Fn(u64) -> Option<u64>| {
             let sections = &model.sections;
-            turbonop_size::xref::data_words(&self.image, sections, u64::from(words.width), to)
+            turbonop_size::data::data_words(&self.image, sections, u64::from(words.width), to)
         };
         let pointers = if words.wasm {
             words_at(&|v| {

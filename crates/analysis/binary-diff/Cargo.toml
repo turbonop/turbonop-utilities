@@ -22,6 +22,7 @@ turbonop-par.workspace = true
 turbonop-pdb.workspace = true
 turbonop-pe-image.workspace = true
 turbonop-program.workspace = true
+turbonop-references.workspace = true
 turbonop-size.workspace = true
 turbonop-x86.workspace = true
 turbonop-xref.workspace = true

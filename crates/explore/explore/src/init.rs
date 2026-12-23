@@ -1,5 +1,5 @@
 //! What runs when an image is loaded, before its `main` (see
-//! [`turbonop_size::startup`]), with what each function calls.
+//! [`turbonop_references::startup`]), with what each function calls.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -7,8 +7,8 @@ use std::path::Path;
 use serde::Serialize;
 use turbonop_image::{AnyImage, ImageView};
 use turbonop_program::Program;
-use turbonop_size::startup;
-use turbonop_size::xref::Xref;
+use turbonop_references::startup;
+use turbonop_references::xref::Xref;
 use turbonop_xref::Edge;
 
 use crate::{Address, Error, Session};

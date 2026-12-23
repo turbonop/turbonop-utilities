@@ -374,6 +374,7 @@ dependencies = [
  "turbonop-pe-image",
  "turbonop-program",
  "turbonop-query",
+ "turbonop-references",
  "turbonop-signature",
  "turbonop-size",
 ]
@@ -901,6 +902,7 @@ dependencies = [
  "turbonop-macho-image",
  "turbonop-par",
  "turbonop-pe-image",
+ "turbonop-references",
  "turbonop-size",
  "turbonop-wasm",
  "turbonop-xref",
@@ -965,6 +967,7 @@ dependencies = [
  "turbonop-pdb",
  "turbonop-pe-image",
  "turbonop-program",
+ "turbonop-references",
  "turbonop-size",
  "turbonop-x86",
  "turbonop-xref",
@@ -1280,6 +1283,7 @@ dependencies = [
  "turbonop-pdb",
  "turbonop-program",
  "turbonop-query",
+ "turbonop-references",
  "turbonop-signature",
  "turbonop-size",
  "turbonop-xref",
@@ -1904,6 +1908,7 @@ dependencies = [
  "turbonop-mmap",
  "turbonop-par",
  "turbonop-pdb",
+ "turbonop-references",
  "turbonop-size",
  "turbonop-wasm",
 ]
@@ -1939,6 +1944,32 @@ dependencies = [
  "turbonop-symbolize",
  "turbonop-verify",
  "turbonop-x86",
+]
+
+[[package]]
+name = "turbonop-references"
+version = "0.0.7"
+dependencies = [
+ "rustc-hash",
+ "turbonop-coff",
+ "turbonop-core",
+ "turbonop-debuginfo",
+ "turbonop-elf",
+ "turbonop-fingerprint",
+ "turbonop-flow",
+ "turbonop-global-alloc",
+ "turbonop-hash",
+ "turbonop-image",
+ "turbonop-isa-code",
+ "turbonop-macho",
+ "turbonop-macho-image",
+ "turbonop-par",
+ "turbonop-pe-image",
+ "turbonop-size",
+ "turbonop-wasm",
+ "turbonop-wasm-isa",
+ "turbonop-x86",
+ "turbonop-xref",
 ]
 
 [[package]]
@@ -2010,7 +2041,6 @@ dependencies = [
  "turbonop-dwarf",
  "turbonop-elf",
  "turbonop-elf-image",
- "turbonop-fingerprint",
  "turbonop-flow",
  "turbonop-global-alloc",
  "turbonop-hash",

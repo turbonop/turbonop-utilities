@@ -7,7 +7,7 @@ use serde::Serialize;
 use turbonop_advice::findings::similarity;
 use turbonop_image::{AnyImage, ImageView, SymbolKind as ImageSymbolKind};
 use turbonop_program::Program;
-use turbonop_size::fingerprint::Mode;
+use turbonop_references::fingerprint::Mode;
 use turbonop_size::symbols::SymbolKind;
 use turbonop_size::templates::{strip_parameters, template_family};
 

@@ -4,6 +4,7 @@
 "use strict";
 
 const { baseName } = require("../media/format.js");
+const { GIVEN } = require("./report.js");
 
 /**
  * The binary in an Apple bundle (a folder): a dSYM's DWARF file
@@ -431,6 +432,7 @@ function shapeOf(args) {
     case "inlines":
       return args.includes("-of") ? "copies" : "inlines";
     case "part":
+      return compared ? "partDiff" : "part";
     case "recommend":
     case "generics":
     case "panics":
@@ -445,12 +447,22 @@ function shapeOf(args) {
  * The page that answers a link's question of `file`: { title, args }.
  * `link`: { about }, all that is known of a symbol, or why it isn't there;
  * { inlinee }, each copy of an inlined function; { part, kind }, a section,
- * group, object, or library; { copiesOf }, every symbol of one name;
- * { template }, a function template's instances; or { changes }, the build
- * changes that would save space. (null: of none of these.)
+ * group, object, or library, or ({ within, withinKind }) an object's or
+ * library's share of a section or group; { copiesOf }, every symbol of one
+ * name; { template }, a function template's instances; { changes }, the build
+ * changes that would save space; { why } a symbol is there, { refs }, what
+ * refers to it, or { typeRefs }, to a type. (null: of none of these.)
+ * `base`: another build, whose symbol, part, or { layoutOf } a type is
+ * compared with this one's; the answer has it too, then.
  */
-function asked(file, link) {
+function asked(file, link, base) {
   const is = (s) => typeof s === "string" && s !== "";
+  if (is(base) && is(link.about)) {
+    return { title: `Before and After: ${link.about}`, args: ["about", file, link.about, "--", base], base };
+  }
+  if (is(base) && is(link.layoutOf)) {
+    return { title: `Layout Before and After: ${link.layoutOf}`, args: ["types", "-layout", link.layoutOf, file, "--", base], base };
+  }
   if (is(link.about)) {
     return { title: `About ${link.about}`, args: ["about", "-n", "0", file, link.about] };
   }
@@ -459,7 +471,19 @@ function asked(file, link) {
     return { title: `Inlined: ${link.inlinee}`, args: ["inlines", "-n", "0", "-of", link.inlinee, file] };
   }
   if (is(link.part) && Object.prototype.hasOwnProperty.call(PARTS, link.kind)) {
-    return { title: `${PARTS[link.kind]}: ${baseName(link.part)}`, args: ["part", "-n", "0", "-kind", link.kind, file, link.part] };
+    const share = is(link.within) ? ["-in", link.within, ...(PLACES.includes(link.withinKind) ? ["-in-kind", link.withinKind] : [])] : [];
+    const title = `${PARTS[link.kind]}: ${baseName(link.part)}${share.length ? ` in ${link.within}` : ""}`;
+    const args = ["part", "-n", "0", "-kind", link.kind, ...share, file, link.part];
+    return is(base) ? { title: `Before and After: ${title}`, args: [...args, "--", base], base } : { title, args };
+  }
+  if (is(link.why)) {
+    return { title: `Why is ${link.why} here?`, args: ["why", file, link.why] };
+  }
+  if (is(link.refs)) {
+    return { title: `References: ${link.refs}`, args: ["refs", file, link.refs] };
+  }
+  if (is(link.typeRefs)) {
+    return { title: `References: ${link.typeRefs} (${baseName(file)})`, args: ["types", "-refs", link.typeRefs, file] };
   }
   if (is(link.copiesOf)) {
     return { title: `Copies of ${link.copiesOf}`, args: ["symbols", file, `${nameIs(link.copiesOf)} select name, kind, file, vm, rva, compiland, library`] };
@@ -474,14 +498,28 @@ function asked(file, link) {
 }
 
 /** What a link asks (see asked), and no more of it; or null. */
-function askedOf(link) {
-  const kept = ["about", "inlinee", "part", "kind", "copiesOf", "template", "changes"].filter((k) => link && link[k]).map((k) => [k, link[k] === true ? true : String(link[k])]);
+function askedOf(link, base) {
+  const kept = ["about", "layoutOf", "inlinee", "part", "kind", "within", "withinKind", "copiesOf", "template", "changes", "why", "refs", "typeRefs"].filter((k) => link && link[k]).map((k) => [k, link[k] === true ? true : String(link[k])]);
   const only = Object.fromEntries(kept);
-  return asked("file", only) ? only : null;
+  return asked("file", only, base) ? only : null;
 }
 
 /** The pages a link from outside can open, by their kinds: whether each is of a name. */
 const LINKED = { report: false, findings: false, code: true, data: true, types: false, layout: true, build: false, deps: false, init: false, relocations: false, resources: false };
+
+/** The table a tool that asks for nothing shows of `entry` (its `id`), as pages.js's openTable takes it; or null. */
+function tableOf(entry, id) {
+  // (Whether the file has any is for hexcavator to say.)
+  const all = { format: "other", tools: TABLE_TOOLS };
+  const tool = toolsFor(entry, all, all).flatMap((g) => g.tools).find((t) => t.id === id && t.run === "text" && !t.ask && isTable(t));
+  return tool ? { title: titleOf(tool, entry), args: tool.args, file: entry.file, base: entry.base, tool: id } : null;
+}
+
+/** A query's table: likewise. (null: one that would be taken for an option.) */
+const queryOf = (file, query) => (/^\s*-/.test(query) ? null : { title: titleOf({ label: "Query Symbols…" }, { file }), args: ["symbols", file, query], file, query });
+
+/** What a page's link says more than once: its files. */
+const LISTED = ["more", "moreBases"];
 
 /**
  * The path and query of a link (a vscode: URI) to what a page shows, or null
@@ -490,11 +528,13 @@ const LINKED = { report: false, findings: false, code: true, data: true, types: 
  */
 function linkTo(kind, what) {
   const twice = (s) => encodeURIComponent(encodeURIComponent(s));
-  const of = kind === "table" ? what.link : Object.prototype.hasOwnProperty.call(LINKED, kind) ? { page: kind, name: what.name, sources: what.sources } : null;
+  const table = () => what.link || (what.tool ? { tool: what.tool } : what.query && queryOf(what.file, what.query) ? { query: what.query } : null);
+  const page = () => ({ page: kind, name: what.name, sources: what.sources, more: what.more, moreBases: what.moreBases, ...what.given });
+  const of = kind === "table" ? table() : Object.prototype.hasOwnProperty.call(LINKED, kind) ? page() : null;
   if (!of || !what.file) {
     return null;
   }
-  const all = Object.entries({ file: what.file, base: what.base, ...of }).filter(([, v]) => v);
+  const all = Object.entries({ file: what.file, base: what.base, ...of }).flatMap(([k, v]) => (Array.isArray(v) ? v : [v]).filter(Boolean).map((one) => [k, one]));
   return `/open?${all.map(([k, v]) => `${k}=${twice(v)}`).join("&")}`;
 }
 
@@ -505,7 +545,9 @@ function isLocal(file, platform = process.platform) {
 
 /**
  * What a link (its `path` and `query`, decoded once) opens: { kind, what },
- * a page; or { file, link }, a question's (asked). Throws what is wrong with it.
+ * a page; { table }, a tool's or a query's (its arguments made here: a link
+ * has none); or { file, base, link }, a question's (asked). Throws what is
+ * wrong with it.
  */
 function linked(path, query, platform = process.platform) {
   if (path !== "/open") {
@@ -515,7 +557,8 @@ function linked(path, query, platform = process.platform) {
   for (const part of query.split("&").filter(Boolean)) {
     const at = part.indexOf("=");
     try {
-      given[at < 0 ? part : part.slice(0, at)] = at < 0 ? "" : decodeURIComponent(part.slice(at + 1));
+      const [key, value] = at < 0 ? [part, ""] : [part.slice(0, at), decodeURIComponent(part.slice(at + 1))];
+      given[key] = LISTED.includes(key) ? [...(given[key] || []), value] : value;
     } catch {
       throw new Error(`a link that isn't encoded as one: ${part}`);
     }
@@ -524,17 +567,22 @@ function linked(path, query, platform = process.platform) {
   if (!file) {
     throw new Error("a link that names no file");
   }
-  for (const f of [file, base].filter(Boolean)) {
+  const files = page === "report" ? { ...Object.fromEntries(LISTED.map((k) => [k, given[k]])), given: Object.fromEntries(Object.keys(GIVEN).map((k) => [k, given[k]])) } : {};
+  for (const f of [file, base, ...LISTED.flatMap((k) => files[k] || []), ...Object.values(files.given || {})].filter(Boolean)) {
     if (!isLocal(f, platform)) {
       throw new Error(`a link to a file that isn't on this machine by its whole path: ${f}`);
     }
   }
   if (page === undefined) {
-    const link = askedOf(given);
+    const table = given.tool ? tableOf({ file, base }, given.tool) : given.query ? queryOf(file, given.query) : null;
+    if (table) {
+      return { table };
+    }
+    const link = askedOf(given, base);
     if (!link) {
       throw new Error("a link that doesn't say what to open");
     }
-    return { file, link };
+    return { file, ...(base ? { base } : {}), link };
   }
   if (!Object.prototype.hasOwnProperty.call(LINKED, page)) {
     throw new Error(`a link to a page Hexcavator doesn't have: ${page}`);
@@ -542,14 +590,16 @@ function linked(path, query, platform = process.platform) {
   if (LINKED[page] && !name) {
     throw new Error(`a link to a page (${page}) that needs a name`);
   }
-  return { kind: page, what: { file, ...(LINKED[page] ? { name } : {}), ...(base ? { base } : {}), ...(page === "report" && given.sources ? { sources: true } : {}) } };
+  return { kind: page, what: { file, ...(LINKED[page] ? { name } : {}), ...(base ? { base } : {}), ...(page === "report" && given.sources ? { sources: true } : {}), ...files } };
 }
 
 /** What `asked` can say of a part, by its kind. */
 const PARTS = { section: "Section", group: "COFF Group", object: "Object", library: "Library" };
+/** Those an object or library has a share of. */
+const PLACES = ["section", "group"];
 
 /** The shapes of what `asked` answers, whose links lead from one to another. */
-const ASKED = ["about", "copies", "part"];
+const ASKED = ["about", "aboutDiff", "copies", "part", "partDiff"];
 
 /** Whether what `args` ask replaces what `other` do on a page, when a link leads there. */
 function follows(args, other) {
@@ -894,6 +944,8 @@ function parsed(out) {
 module.exports = {
   withOptions,
   askedOf,
+  tableOf,
+  queryOf,
   isLocal,
   linkTo,
   linked,

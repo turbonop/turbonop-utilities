@@ -841,7 +841,7 @@ async function runTool(sidebar, provider, node) {
       }
       const args = tool.ask ? h.argsWith(tool, entry, answer) : tool.args;
       if (h.isTable(tool) && sidebar.deps.openTable) {
-        return sidebar.deps.openTable(h.titleOf(tool, entry, answer), args, { file: entry.file, base: entry.base });
+        return sidebar.deps.openTable(h.titleOf(tool, entry, answer), args, { file: entry.file, base: entry.base, tool: tool.ask ? undefined : tool.id });
       }
       return openOutput(provider, h.titleOf(tool, entry, answer), args);
     }

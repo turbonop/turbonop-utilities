@@ -1,10 +1,13 @@
 //! `hexcavator part`: one library, object, section, or COFF group of an
-//! image: its size, what it holds, its symbols, and what it was built with.
+//! image: its size, what it holds, its symbols, and what it was built with;
+//! or its share of one section; or it in two builds.
+
+mod difference;
 
 use std::fmt::Write as _;
 
 use turbonop_explore::Session;
-use turbonop_explore::part::{self, Build, Kind, Place, Request, Response};
+use turbonop_explore::part::{self, Build, Kind, Place, Request, Response, Within};
 use turbonop_explore::size::Named;
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
@@ -25,15 +28,36 @@ that only its name has:
   source file and command line, as far as they are recorded. (A library's
   objects that were linked, but of which no bytes are left, count too.)
 
+With --in, only an object's or library's share of one section or COFF
+group: how much of either that is, and its symbols there.
+
 A symbol folded into another (identical code folding) is listed with no
-size: its bytes are the other's.";
+size: its bytes are the other's.
+
+With a base: it before and after: its size, and which of its symbols,
+objects, libraries, sections, and groups were added or removed, or have
+another size (those of one name are counted together); and what it was
+built with, where that differs. An object or library is the one of the same
+name, or of the same file's name, wherever its file was. What has the same
+size may still differ: `about` compares one symbol's code.";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
+    options::BASE_DEBUG,
     options::value(
         &["kind"],
         "<section|group|object|library>",
         "what it is, if several have the name (default: the first of these that has it)",
+    ),
+    options::value(
+        &["in"],
+        "<section|group>",
+        "only an object's or library's share of the section or COFF group of this name",
+    ),
+    options::value(
+        &["in-kind"],
+        "<section|group>",
+        "which --in names, if both have the name (default: the section)",
     ),
     options::LIMIT,
     options::JSON,
@@ -41,27 +65,62 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
 
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let (image, name) = args.image_with("name")?;
-    let kind = match args.value("kind") {
-        None => None,
-        Some(given) => Some(
-            Kind::ALL
-                .into_iter()
-                .find(|k| k.name() == given)
-                .ok_or_else(|| {
-                    options::Failure::Misused(format!(
-                        "--kind {given}: not section, group, object, or library"
-                    ))
-                })?,
-        ),
-    };
+    let kind = kind_of(
+        args,
+        "kind",
+        &Kind::ALL,
+        "section, group, object, or library",
+    )?;
+    let places = [Kind::Section, Kind::Group];
+    let within_kind = kind_of(args, "in-kind", &places, "section or group")?;
+    let within = args.value("in").map(|name| Within {
+        name,
+        kind: within_kind,
+    });
+    if within_kind.is_some() && within.is_none() {
+        return Err(options::Failure::Misused(
+            "--in-kind says what --in names, which isn't given".into(),
+        ));
+    }
     let request = Request {
         image: &image,
         debug: args.debug(),
         name,
         kind,
+        within,
         limit: args.limit()?,
     };
+    if let Some(base) = args.one_base()? {
+        return difference::run(args, &request, &base, session);
+    }
     answer(args, part::compute(session, &request)?, text)
+}
+
+/// The kind `option` gives, one of `kinds` (`listed`).
+fn kind_of(
+    args: &Arguments,
+    option: &str,
+    kinds: &[Kind],
+    listed: &str,
+) -> Result<Option<Kind>, options::Failure> {
+    let Some(given) = args.value(option) else {
+        return Ok(None);
+    };
+    let found = kinds.iter().find(|k| k.name() == given);
+    found
+        .copied()
+        .map(Some)
+        .ok_or_else(|| options::Failure::Misused(format!("--{option} {given}: not {listed}")))
+}
+
+/// What a part is, with an article.
+fn a_kind(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Section => "a section",
+        Kind::Group => "a COFF group",
+        Kind::Object => "an object",
+        Kind::Library => "a library",
+    }
 }
 
 fn text(p: &Response) -> String {
@@ -70,15 +129,20 @@ fn text(p: &Response) -> String {
     if let Some(note) = &p.note {
         let _ = writeln!(out, "({note})");
     }
-    let what = match p.kind {
-        Kind::Section => "A section",
-        Kind::Group => "A COFF group",
-        Kind::Object => "An object",
-        Kind::Library => "A library",
+    let what = match (p.kind, &p.within) {
+        (Kind::Section, _) => "A section",
+        (Kind::Group, _) => "A COFF group",
+        (Kind::Object, None) => "An object",
+        (Kind::Object, Some(_)) => "An object's share",
+        (Kind::Library, None) => "A library",
+        (Kind::Library, Some(_)) => "A library's share",
     };
+    let of = (p.within.as_ref())
+        .map(|w| format!(" of {}, {}", w.name, a_kind(w.kind)))
+        .unwrap_or_default();
     let at = p.address.map(|a| format!(" at {a}")).unwrap_or_default();
     let holds = p.description.map(|d| format!(": {d}")).unwrap_or_default();
-    let _ = writeln!(out, "{what}{at}{holds}");
+    let _ = writeln!(out, "{what}{of}{at}{holds}");
     let _ = writeln!(
         out,
         "{} bytes in the file, {} in memory ({} of the sections' {})",
@@ -87,6 +151,18 @@ fn text(p: &Response) -> String {
         percent(p.size.vm, p.of.vm),
         p.of.vm
     );
+    if let Some(w) = &p.within {
+        let _ = writeln!(
+            out,
+            "{} of the {}'s {}, and {} of the {}'s {}",
+            percent(p.size.vm, w.size.vm),
+            w.kind.name(),
+            w.size.vm,
+            percent(p.size.vm, w.part.vm),
+            p.kind.name(),
+            w.part.vm
+        );
+    }
     if matches!(p.kind, Kind::Section | Kind::Group) {
         let _ = writeln!(
             out,
@@ -102,7 +178,9 @@ fn text(p: &Response) -> String {
             kind.name()
         );
     }
-    places(&mut out, "Sections it is in", &p.sections);
+    if p.within.is_none() {
+        places(&mut out, "Sections it is in", &p.sections);
+    }
     places(&mut out, "COFF groups", &p.groups);
     let (libraries, objects) = match p.kind {
         Kind::Object => ("Its library", ""),

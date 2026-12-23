@@ -422,6 +422,19 @@ def main():
     # (not yet), nor outside VS Code.
     dom = render({"kind": "report", "file": module, "report": wasm}, "document.querySelector('.act[aria-label$=\": Code\"]').click();", vscode=True)
     assert posted_by(dom)[-1] == {"command": "ask", "part": "Code", "kind": "section"}, posted_by(dom)
+    # Nested in another, it is what of the one is in the other; of two builds,
+    # both.
+    elf, newer = (os.path.join(REPO, "testdata", "four-formats", n) for n in ("shop.elf", "shop-v2.elf"))
+    open_part = "Array.from(document.querySelectorAll('.tablebar a')).find(function (a) { return a.textContent === 'Expand all'; }).click(); document.querySelector('.act[aria-label$=\": %s\"]').click();"
+    for levels, name, ask in [
+        ("sections,compileunits,symbols", "shop.cpp", {"part": "shop.cpp", "kind": "object", "withinKind": "section"}),
+        ("compileunits,sections,symbols", ".text", {"kind": "object", "within": ".text", "withinKind": "section"}),
+    ]:
+        for base in [None, elf]:
+            table = hexcavator(exe, "size", "-table", "-d", levels, *([newer, "--", base] if base else [elf]))
+            dom = render({"kind": "report", "file": newer if base else elf, "base": base, "table": table, "levels": levels.split(",")}, open_part % name, vscode=True)
+            sent = posted_by(dom)[-1]
+            assert sent["command"] == "ask" and ask.items() <= sent.items() and sent.get("both", False) == bool(base) and sent["within"].startswith(".") and sent["part"], sent
     dom = render({"kind": "report", "file": "C:\\x\\a.obj", "report": wasm}, zoom_then_click, vscode=True)
     assert 'class="act"' not in dom, "no buttons for a COFF object"
     # The sunburst.
@@ -1574,6 +1587,18 @@ def shape_checks(exe, shot):
     part = answer("part", "Object: shop.cpp", ["part", "-n", "0", image, "shop.cpp"], image)
     dom = view("object", part)
     assert "<h2>Built with</h2>" in dom and any(r[4] == "run(int)" for r in rows_of(dom)[-1]), rows_of(dom)
+    # Its share of a section, from its page; and what it is a share of.
+    dom = view("object", part, click("its symbols there"))
+    assert posted_by(dom)[-1] == {"command": "ask", "part": "shop.cpp", "kind": "object", "within": ".rodata", "withinKind": "section"}, posted_by(dom)
+    share = answer("part", "Object: shop.cpp in .text", ["part", "-n", "0", "-kind", "object", "-in", ".text", image, "shop.cpp"], image)
+    dom = view("object-share", share)
+    assert [r[3:5] for r in rows_of(dom)[0]] == [["section", ".text"], ["object", "shop.cpp"]] and len(rows_of(dom)) == 2, rows_of(dom)
+    # A part of two builds: what differs of it, each before and after.
+    newer = data("four-formats", "shop-v2.elf")
+    compared = answer("partDiff", "Before and After: Object: shop.cpp", ["part", "-n", "0", newer, "shop.cpp", "--", image], newer, image)
+    dom = view("part-compared", compared, click("shop::refund(int)") + click(".text"))
+    assert posted_by(dom)[-2:] == [{"command": "ask", "about": "shop::refund(int)", "both": True}, {"command": "ask", "part": ".text", "kind": "section", "both": True}], posted_by(dom)
+    assert [r[0] for r in rows_of(dom)[-1]].count("+") == 1 and "shop::refund(int)" in [c["name"] for c in menus(dom)], rows_of(dom)
     copies = answer("copies", "Inlined: shop::clamp", ["inlines", "-n", "0", "-of", "shop::clamp", image], image)
     dom = view("copies", copies)
     assert len(rows_of(dom)[1]) == 4 and all(r[3].startswith("0x") for r in rows_of(dom)[1]), rows_of(dom)

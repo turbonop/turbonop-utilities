@@ -8,6 +8,8 @@ const path = require("path");
 const Module = require("module");
 
 const root = path.join(__dirname, "..");
+const h = require("../lib/hexcavator.js");
+const reports = require("../lib/report.js");
 
 /** An event: `on(f)`, `fire(x)`. */
 function event() {
@@ -399,10 +401,27 @@ test("a page's link opens it again", async () => {
     return made.uris.handleUri({ path: u.pathname, query: decodeURIComponent(u.search.slice(1)) });
   };
   const file = process.platform === "win32" ? "c:\\b\\a & 100% b.exe" : "/b/a & 100% b.exe";
+  const base = file.replace("a &", "old &");
+  const tool = (id, more) => {
+    const has = { format: "pe", tools: ["unreachable", "typesDiff"] };
+    const t = h.toolsFor({ file, ...more }, has, has).flatMap((g) => g.tools).find((x) => x.id === id);
+    return pages.openTable(h.titleOf(t, { file, ...more }), t.args, { file, ...more, tool: id });
+  };
+  const q = "kind=data and name~'^a & b' limit 5";
+  const { title: queried, args } = h.queryOf(file, q);
   for (const [show, title] of [
     [() => pages.openDisassembly(file, "operator&=<int, '+'>#1"), "⟨/⟩ operator&=<int, '+'>#1"],
     [() => pages.ask(file, { part: "d:\\x y.lib", kind: "library", aside: true }), "Library: x y.lib"],
     [() => pages.openPage("init", { file }), "Initialization: a & 100% b.exe"],
+    [() => pages.ask(file, { part: "x.obj", kind: "object", within: ".text", withinKind: "section" }), "Object: x.obj in .text"],
+    [() => pages.ask(file, { part: "x.obj", kind: "object" }, undefined, false, base), "Before and After: Object: x.obj"],
+    [() => pages.openBeforeAfter(file, base, "f"), "Before and After: f"],
+    [() => pages.openLayoutDiff(file, base, "T"), "Layout Before and After: T"],
+    [() => pages.ask(file, { why: "f" }), "Why is f here?"],
+    // (Those that ask nothing by name.)
+    [() => tool("unreachable"), "Unreachable Code and Data (a & 100% b.exe)"],
+    [() => tool("typesDiff", { base }), "Type Layouts Compared (a & 100% b.exe vs old & 100% b.exe)"],
+    [() => pages.openTable(queried, args, { file, query: q }), "Query Symbols (a & 100% b.exe)"],
   ]) {
     made.copied = null;
     await show();
@@ -428,6 +447,14 @@ test("a page's link opens it again", async () => {
   last().dispose();
 });
 
+test("a report's link has all its files", () => {
+  const p = process.platform === "win32" ? "c:/" : "/";
+  const what = { file: `${p}a.exe`, base: `${p}b.exe`, more: [`${p}c&d.exe`, `${p}e.exe`], moreBases: [`${p}f.exe`], given: { "debug-file": `${p}a.debug` } };
+  const [path, query] = h.linkTo("report", what).split("?");
+  const to = h.linked(path, decodeURIComponent(query));
+  assert.deepStrictEqual([to.kind, reports.report(to.what)], ["report", what]);
+});
+
 test("a link that isn't one of ours opens nothing, and is told why", async () => {
   const local = process.platform === "win32" ? "c:/a.exe" : "/a.exe";
   const count = made.panels.length;
@@ -444,6 +471,13 @@ test("a link that isn't one of ours opens nothing, and is told why", async () =>
     ["/open", `file=${local}&page=constructor`, /doesn't have/],
     ["/open", `file=${local}&page=code`, /needs a name/],
     ["/open", `file=${local}&about=%`, /encoded/],
+    ["/open", `file=${local}&page=report&more=//server/a.exe`, /isn't on this machine/],
+    ["/open", `file=${local}&page=report&more=${local}&more=//server/a.exe`, /isn't on this machine/],
+    ["/open", `file=${local}&page=report&debug=//server/a.pdb`, /isn't on this machine/],
+    ["/open", `file=${local}&tool=constructor`, /what to open/],
+    ["/open", `file=${local}&tool=query`, /what to open/],
+    ["/open", `file=${local}&query=--debug=x`, /what to open/],
+    ["/open", `file=${local}&args=x&layoutOf=T`, /what to open/],
   ]) {
     made.errors.length = 0;
     await made.uris.handleUri({ path, query });

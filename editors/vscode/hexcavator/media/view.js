@@ -862,6 +862,23 @@
   /** Whether a row is a symbol of two builds compared: it before and after is what opens. */
   const isCompared = (row, path) => !!vscode && isDiff() && !summed() && isSymbolName(row.name) && isSymbolLevel(report().sources, path.length - 1);
 
+  /**
+   * What a row that is a part of the binary asks: that part, or, nested in a
+   * section or group (or an object's or library's sections), its share.
+   */
+  function partQuestion(row, path, kind) {
+    const isPlace = (k) => k === "section" || k === "group";
+    const above = path.slice(0, -1).map((name, i) => ({ name, kind: PART_KINDS[report().sources[i]] })).reverse();
+    const other = above.find((a) => a.kind && isPlace(a.kind) !== isPlace(kind) && isSymbolName(a.name) && !/^\[/.test(a.name));
+    const both = isDiff() || undefined;
+    if (!other) {
+      return { part: row.name, kind, both };
+    }
+    return isPlace(kind)
+      ? { part: other.name, kind: other.kind, within: row.name, withinKind: kind, both }
+      : { part: row.name, kind, within: other.name, withinKind: other.kind, both };
+  }
+
   /** Opens a row's symbol: its code or its data; or, of a diff's, what differs of it; or the part it is. */
   function openRow(row, path) {
     if (isCompared(row, path)) {
@@ -873,7 +890,7 @@
     if (kind) {
       post({ command: "inspect", name: row.name, hint: kind });
     } else if (part) {
-      post({ command: "ask", part: row.name, kind: part });
+      post({ command: "ask", ...partQuestion(row, path, part) });
     }
   }
 
@@ -883,7 +900,7 @@
   /** What part of the binary a row is, if it is one with a page of its own ("[...]" isn't). */
   function partKind(row, path) {
     const source = (report().sources || [])[path.length - 1];
-    return vscode && !isDiff() && !summed() && can("part") && isSymbolName(row.name) && !/^\[/.test(row.name) ? PART_KINDS[source] || null : null;
+    return vscode && !summed() && can("part") && isSymbolName(row.name) && !/^\[/.test(row.name) ? PART_KINDS[source] || null : null;
   }
 
   /** The button that opens a row's symbol (in its own column), or the page of the part it is. */
@@ -891,7 +908,9 @@
     const kind = isCompared(row, path) ? "compared" : openKind(row, path);
     const part = kind ? null : partKind(row, path);
     if (part) {
-      const about = { section: "What this section holds", group: "What this group holds", object: "This object's symbols, and how it was built", library: "This library's objects and symbols" }[part];
+      const question = partQuestion(row, path, part);
+      const whole = { section: "What this section holds", group: "What this group holds", object: "This object's symbols, and how it was built", library: "This library's objects and symbols" }[part];
+      const about = (question.within ? `Only what of ${question.part} is in ${question.within}` : whole) + (question.both ? ", before and after" : "");
       return el("button", { class: "act", title: `${about} (D)`, "aria-label": `${about}: ${row.name}`, onclick: (e) => { e.stopPropagation(); openRow(row, path); } }, "▤");
     }
     if (!kind) {

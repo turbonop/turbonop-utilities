@@ -375,8 +375,8 @@ class Visit {
         }
         break;
       case "ask":
-        // (`base`: of what only the other build has.)
-        await ask(m.base && this.what.base ? this.what.base : this.what.file, m, this.page, m.aside);
+        // (`base`: of what only the other build has; `both`: compared.)
+        await ask(m.base && this.what.base ? this.what.base : this.what.file, m, this.page, m.aside, m.both ? this.what.base : undefined);
         break;
       case "layout":
         // (A type's: in both builds, or in the one that has the page's.)
@@ -566,11 +566,12 @@ function findingsPage(visit) {
 /**
  * A tool's output (hexcavator `args` with -json) as tables. `options.file` is
  * the binary (for opening symbols), `options.base` that it is compared with
- * (for those only it has); `options.query`, a query to edit.
+ * (for those only it has); `options.query`, a query to edit;
+ * `options.tool`, the sidebar's tool it is, for a link to it.
  */
 function openTable(title, args, options) {
-  const { file, base, query } = options || {};
-  return openPage("table", { title, args, file: file || "", ...(base ? { base } : {}), ...(query === undefined ? {} : { query }) });
+  const { file, base, query, tool } = options || {};
+  return openPage("table", { title, args, file: file || "", ...(base ? { base } : {}), ...(query === undefined ? {} : { query }), ...(tool ? { tool } : {}) });
 }
 
 /**
@@ -588,21 +589,20 @@ async function followTable(page, what, aside) {
   await openPage("table", what, { column: beside ? vscode.ViewColumn.Beside : page && page.panel.viewColumn });
 }
 
-/** Opens what answers a link's question of `file` (lib.asked's), from `page`, if given. */
-async function ask(file, link, page, aside) {
-  const answer = isName(file) ? lib.asked(file, link) : null;
+/** Opens what answers a link's question of `file` (lib.asked's), or of it and `base` compared; from `page`, if given. */
+async function ask(file, link, page, aside, base) {
+  const answer = isName(file) ? lib.asked(file, link, base) : null;
   if (answer) {
     // (What was asked, for a link to the page: see copyLink.)
-    await followTable(page, { ...answer, file, link: lib.askedOf(link) }, aside);
+    await followTable(page, { ...answer, file, link: lib.askedOf(link, base) }, aside);
   }
 }
 
 /** A type's layout in `base` and in `file`, member by member (from a link of `page`, if given). */
-const openLayoutDiff = (file, base, name, page, aside) =>
-  followTable(page, { title: `Layout Before and After: ${name}`, args: ["types", "-layout", name, file, "--", base], file, base }, aside);
+const openLayoutDiff = (file, base, name, page, aside) => ask(file, { layoutOf: name }, page, aside, base);
 
 /** A symbol in `base` and in `file`: what differs of it, its code or bytes too. */
-const openBeforeAfter = (file, base, name, page, aside) => followTable(page, { title: `Before and After: ${name}`, args: ["about", file, name, "--", base], file, base }, aside);
+const openBeforeAfter = (file, base, name, page, aside) => ask(file, { about: name }, page, aside, base);
 
 function tablePage(visit) {
   const load = async () => {
@@ -974,8 +974,10 @@ async function copyLink() {
 async function openLink(uri) {
   try {
     const to = lib.linked(uri.path, uri.query);
-    if (to.link) {
-      await ask(to.file, to.link);
+    if ("table" in to) {
+      await openTable(to.table.title, to.table.args, to.table);
+    } else if ("link" in to) {
+      await ask(to.file, to.link, undefined, false, to.base);
     } else if (to.kind === "report") {
       await showReport(to.what);
     } else {

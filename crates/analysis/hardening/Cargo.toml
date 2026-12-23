@@ -1,0 +1,31 @@
+[package]
+name = "turbonop-hardening"
+description = "The exploit mitigations an executable was built with (PE, ELF, Mach-O, WebAssembly), and the compilers and options its objects were"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+turbonop-codeview.workspace = true
+turbonop-coff.workspace = true
+turbonop-core.workspace = true
+turbonop-debuginfo.workspace = true
+turbonop-elf.workspace = true
+turbonop-elf-image.workspace = true
+turbonop-image.workspace = true
+turbonop-macho.workspace = true
+turbonop-macho-image.workspace = true
+turbonop-metadata.workspace = true
+turbonop-pdb.workspace = true
+turbonop-pe-image.workspace = true
+turbonop-program.workspace = true
+turbonop-wasm.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+turbonop-global-alloc.workspace = true

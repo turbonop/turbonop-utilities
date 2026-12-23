@@ -48,14 +48,14 @@ release, and nothing is published to crates.io until we decide to.
 
 ### Crates
 
-The app is 28,800 lines. It keeps the command table, the parsing of
+The app was 28,800 lines. It keeps the command table, the parsing of
 arguments, the rendering of text, and the two servers. The rest moves by
 subject, not into one large core crate, which would only move the lump.
 
 | Crate | Where | What |
 | --- | --- | --- |
-| `turbonop-hardening` | `crates/analysis` | `checksec`, and the audit of compilers' options |
-| `turbonop-metadata` | `crates/analysis` | what `info` says of a file (done), and `resources` |
+| `turbonop-hardening` | `crates/analysis` | `security`, and the audit of compilers' options (done) |
+| `turbonop-metadata` | `crates/analysis` | what `info` says of a file, and `resources` (done) |
 | `turbonop-advice` | `crates/analysis` | findings, recommendations, budgets, inlining's cost (from the app and `turbonop-size`) |
 | `turbonop-program-model` | `crates/analysis` | sections, groups, compilands, symbols (from `turbonop-size`) |
 | `turbonop-listing` | `crates/analysis` | disassembly listings and their comparison (from `turbonop-size`) |

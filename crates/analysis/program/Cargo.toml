@@ -21,6 +21,7 @@ turbonop-size.workspace = true
 turbonop-core.workspace = true
 turbonop-pdb.workspace = true
 turbonop-par.workspace = true
+regex.workspace = true
 rustc-hash.workspace = true
 
 [lints]

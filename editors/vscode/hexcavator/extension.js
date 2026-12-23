@@ -135,7 +135,7 @@ class HexcServer {
     }
     const waiting = this.pending.get(v.id);
     if (!waiting) {
-      if (v.error !== undefined) {
+      if (v.error !== undefined && (v.id === undefined || v.id === null)) {
         log(`hexcavator serve: ${v.error}`); // (Of no request it could name.)
       }
       return; // Cancelled.
@@ -170,16 +170,20 @@ class HexcServer {
       }
     }
     const id = this.next++;
+    const child = this.child;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject, args, started: Date.now(), child: this.child });
       log(`#${id} ${lib.commandLine("hexcavator", args)}`);
       this.onChange();
       if (cancel) {
-        // The command runs on (what it builds is kept for the next); its
-        // answer is dropped.
+        // The command ends at its next step (what it has built is kept for
+        // the next); its answer is dropped.
         cancel.onCancellationRequested(() => {
           if (this.pending.delete(id)) {
             log(`#${id} cancelled`);
+            if (child === this.child) {
+              child.stdin.write(JSON.stringify({ cancel: id }) + "\n");
+            }
             this.onChange();
             reject(Object.assign(new Error("Cancelled"), { cancelled: true }));
           }

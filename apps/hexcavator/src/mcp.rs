@@ -16,7 +16,8 @@ use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 
 use serde_json::{Map, Value, json};
-use turbonop_macho::SliceChoice;
+
+use turbonop_explore::Session;
 
 use crate::commands::{self, Command};
 use crate::options::{Arguments, FAILED, Failure, MISUSED, Outcome};
@@ -70,10 +71,10 @@ fn listed() -> Value {
 }
 
 /// What the tool `c` answers `arguments` with.
-fn call(c: &Command, arguments: &Map<String, Value>, slice: SliceChoice) -> Value {
+fn call(c: &Command, arguments: &Map<String, Value>, session: &Session) -> Value {
     let json = arguments.get("json") == Some(&Value::Bool(true));
     // (A bug in one tool fails its call, not the session.)
-    let ran = std::panic::catch_unwind(|| out::capture(|| c.answer(arguments, slice)));
+    let ran = std::panic::catch_unwind(|| out::capture(|| c.answer(arguments, session)));
     let (text, failed) = match ran {
         Err(_) => ("internal error (a bug: please report it)".to_string(), true),
         Ok((outcome, written)) => said(outcome, &written, json),
@@ -148,7 +149,7 @@ fn said(outcome: Outcome, written: &out::Captured, json: bool) -> (String, bool)
 }
 
 /// The response to one message, if it needs one.
-fn handle(message: &Value, slice: SliceChoice) -> Option<Value> {
+fn handle(message: &Value, session: &Session) -> Option<Value> {
     if !message.is_object() {
         // (A batch too: only the protocol's version of 2025-03-26 has
         // them.)
@@ -188,8 +189,8 @@ fn handle(message: &Value, slice: SliceChoice) -> Option<Value> {
                 return Some(error(id, -32602, &format!("unknown tool '{name}'")));
             };
             match &params["arguments"] {
-                Value::Object(arguments) => call(c, arguments, slice),
-                Value::Null => call(c, &Map::new(), slice),
+                Value::Object(arguments) => call(c, arguments, session),
+                Value::Null => call(c, &Map::new(), session),
                 _ => return Some(error(id, -32602, "`arguments` must be an object")),
             }
         }
@@ -199,15 +200,11 @@ fn handle(message: &Value, slice: SliceChoice) -> Option<Value> {
 }
 
 /// Serves `input` until it ends, writing responses to `output`.
-pub fn serve(
-    mut input: impl BufRead,
-    mut output: impl Write,
-    slice: SliceChoice,
-) -> io::Result<()> {
+pub fn serve(mut input: impl BufRead, mut output: impl Write, session: &Session) -> io::Result<()> {
     let mut line = Vec::new();
     while crate::serve::next_line(&mut input, &mut line)? {
         let response = match serde_json::from_slice::<Value>(&line) {
-            Ok(message) => handle(&message, slice),
+            Ok(message) => handle(&message, session),
             Err(e) => Some(error(Value::Null, -32700, &format!("parse error: {e}"))),
         };
         if let Some(r) = response {
@@ -218,12 +215,12 @@ pub fn serve(
     Ok(())
 }
 
-pub(crate) fn run(args: &Arguments, slice: SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     args.none()?;
     turbonop_program::cache::keep_in_memory(true);
     let stdin = io::stdin().lock();
     let stdout = io::stdout().lock();
-    serve(stdin, stdout, slice).map_err(|e| e.to_string())?;
+    serve(stdin, stdout, session).map_err(|e| e.to_string())?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -233,7 +230,7 @@ mod tests {
 
     fn exchange(input: &[u8]) -> Vec<Value> {
         let mut out = Vec::new();
-        serve(input, &mut out, SliceChoice::Host).unwrap();
+        serve(input, &mut out, &Session::default()).unwrap();
         String::from_utf8(out)
             .unwrap()
             .lines()

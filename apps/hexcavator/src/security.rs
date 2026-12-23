@@ -13,6 +13,8 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use turbonop_explore::Session;
+
 use serde_json::{Value as Json, json};
 use turbonop_hardening::builds::{self, Build, severity, spread};
 use turbonop_hardening::{Check, toolchain};
@@ -51,7 +53,8 @@ struct Options {
     files: Vec<String>,
 }
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
+    let slice = session.slice();
     let o = Options {
         audit: args.has("audit"),
         json: args.has("json"),

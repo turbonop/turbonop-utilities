@@ -10,6 +10,8 @@ use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use turbonop_explore::Session;
+
 use serde_json::{Value, json};
 use turbonop_metadata::resources::{Item, Resources, View, language, single_image, text_of};
 use turbonop_mmap::Mmap;
@@ -89,7 +91,8 @@ fn asked(args: &Arguments) -> Result<Options, options::Failure> {
     })
 }
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
+    let slice = session.slice();
     let o = asked(args)?;
     let path = o.image.clone().unwrap_or_default();
     let map = Mmap::open(&path).map_err(|e| format!("{path}: {e}"))?;

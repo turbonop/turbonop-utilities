@@ -6,6 +6,8 @@ use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::fmt::Write as _;
 use std::process::ExitCode;
 
+use turbonop_explore::Session;
+
 use serde_json::{Value as Json, json};
 use turbonop_mmap::Mmap;
 use turbonop_signature::{
@@ -36,7 +38,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::JSON,
 ];
 
-pub(crate) fn run(args: &Arguments, _: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, _: &Session) -> Outcome {
     for p in args.values("root") {
         std::fs::read(p)
             .map_err(|e| e.to_string())

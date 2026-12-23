@@ -29,7 +29,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::JSON,
 ];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let (image, text) = args.image_and("text")?;
     let limit = args.limit()?;
     let request = Request {
@@ -37,7 +37,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         debug: args.debug(),
         text,
     };
-    let found = generics::compute(&Session::new(slice), &request)?;
+    let found = generics::compute(session, &request)?;
     let copies = args.has("copies");
     crate::out::note(found.note.as_deref());
     crate::out::answer(args, found, |found| shown(found, limit, copies))

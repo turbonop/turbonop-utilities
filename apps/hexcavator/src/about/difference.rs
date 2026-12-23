@@ -17,7 +17,7 @@ pub(super) fn run(
     image: &Path,
     name: &str,
     base: &Path,
-    slice: turbonop_macho::SliceChoice,
+    session: &Session,
 ) -> Outcome {
     let request = Request {
         image,
@@ -28,7 +28,7 @@ pub(super) fn run(
             debug: args.value("base-debug").map(Path::new),
         },
     };
-    let response = symbol_diff::compute(&Session::new(slice), &request)?;
+    let response = symbol_diff::compute(session, &request)?;
     crate::out::answer(args, response, text)
 }
 

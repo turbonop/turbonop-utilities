@@ -6,7 +6,7 @@
 
 use std::fmt::Write as _;
 
-use turbonop_macho::SliceChoice;
+use turbonop_explore::Session;
 
 use super::{COMMANDS, Command};
 use crate::options::{self, Arguments, OptionSpec, Outcome, value};
@@ -326,7 +326,7 @@ static SHELLS: &[(&str, Script)] = &[
     ("powershell", powershell),
 ];
 
-pub(super) fn run(args: &Arguments, _: SliceChoice) -> Outcome {
+pub(super) fn run(args: &Arguments, _: &Session) -> Outcome {
     let shell = args.one("shell")?;
     let Some((_, script)) = SHELLS.iter().find(|(name, _)| *name == shell) else {
         return Err(options::misused(format!(

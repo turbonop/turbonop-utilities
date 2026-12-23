@@ -33,7 +33,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     ),
 ];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     if args.rest.is_empty() {
         return Err(options::misused("no files or directories given"));
     }
@@ -44,7 +44,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         limit: args.limit()?,
         findings: args.has("findings"),
     };
-    let images = batch::compute(&Session::new(slice), &request)?;
+    let images = batch::compute(session, &request)?;
     let mut text = Vec::new();
     for image in &images {
         serde_json::to_writer(&mut text, image).map_err(|e| e.to_string())?;

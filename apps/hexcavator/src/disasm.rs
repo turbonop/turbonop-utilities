@@ -42,7 +42,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     ),
 ];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let (image, function) = args.image_with("function")?;
     let json = args.has("json");
     let question = if args.has("definition") {
@@ -65,7 +65,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         function,
         question,
     };
-    let found = disasm::compute(&Session::new(slice), &request)?;
+    let found = disasm::compute(session, &request)?;
     crate::out::note(found.note.as_deref());
     crate::out::answer(args, found, text)
 }

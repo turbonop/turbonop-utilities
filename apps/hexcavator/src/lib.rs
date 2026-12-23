@@ -46,6 +46,7 @@ mod vtables;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use turbonop_explore::Session;
 use turbonop_macho::SliceChoice;
 
 /// hexcavator's own options, wherever they are among a command's.
@@ -179,13 +180,13 @@ fn run_as(args: &[String], one_shot: bool) -> ExitCode {
     if one_shot && !commands::is_server(&args) {
         out::one_shot();
     }
-    commands::run(&args, global.slice, false)
+    commands::run(&args, &Session::new(global.slice), false)
 }
 
 /// Runs the command `args` names, for a server: one of those that answer
 /// once.
-fn command(args: &[String], slice: SliceChoice) -> ExitCode {
-    commands::run(args, slice, true)
+fn command(args: &[String], session: &Session) -> ExitCode {
+    commands::run(args, session, true)
 }
 
 /// Every command's name, in the order `hexcavator help` lists them (for the
@@ -212,7 +213,7 @@ pub fn serve_in_process(requests: &[u8]) -> Vec<u8> {
 pub fn mcp_in_process(requests: &[u8]) -> Vec<u8> {
     prepare_to_serve();
     let mut output = Vec::new();
-    let _ = mcp::serve(requests, &mut output, SliceChoice::default());
+    let _ = mcp::serve(requests, &mut output, &Session::default());
     output
 }
 

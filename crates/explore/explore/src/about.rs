@@ -5,6 +5,7 @@ mod absence;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::Serialize;
 use turbonop_debuginfo::{DebugInfo, InlineSites, MethodKind};
@@ -169,8 +170,8 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         Some(&main) => {
             let source = source_line(&program.debug, &files, main.addr, session.slice());
             let sites = match is_code(main.kind) {
-                true => program.debug.inline_sites().unwrap_or_default(),
-                false => InlineSites::default(),
+                true => program.inline_sites().unwrap_or_default(),
+                false => Arc::default(),
             };
             let mut r = present(&found, main, &program, symbols, model, &sites);
             if let Some(s) = &mut r.symbol {
@@ -486,9 +487,7 @@ pub fn source_line(
     addr: u64,
     slice: SliceChoice,
 ) -> Option<(String, u32)> {
-    let lines =
-        turbonop_program::cache::remember(files, slice, "source lines", || debug.source_lines())
-            .ok()?;
+    let lines = turbonop_program::source_lines(debug, files, slice).ok()?;
     let i = lines.spans.partition_point(|s| s.addr <= addr);
     let span = i
         .checked_sub(1)

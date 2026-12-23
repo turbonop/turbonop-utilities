@@ -116,7 +116,7 @@ pub(crate) fn explain(
         return Ok((absent, None));
     }
     session.check()?;
-    let sites = debug.inline_sites().unwrap_or_default();
+    let sites = program.inline_sites().unwrap_or_default();
     let inlined = inlines::named(&sites, name);
     if inlined.len() > 1 {
         let reason = format!(

@@ -131,13 +131,13 @@ pub fn write<W: Write + Seek>(
     let symbols = program.symbols()?;
     session.check()?;
     let unread = Error::unread(&opened);
-    let modules = program.debug.compilands().map_err(&unread)?;
-    let lines = program.debug.source_lines().map_err(&unread)?;
+    let modules = program.debug.compilands().map_err(unread)?;
+    let lines = program.source_lines()?;
     // (Where nothing records what was inlined there is no such table, rather
     // than an empty one.)
     let records = opened.missing_debug().is_none() && program.debug.recorded().functions;
     let inlined = match records {
-        true => Some(program.debug.inline_sites().map_err(&unread)?),
+        true => Some(program.inline_sites()?),
         false => None,
     };
     session.check()?;

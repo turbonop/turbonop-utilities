@@ -116,7 +116,22 @@ pub fn functions(
     // What is found refers to more. (`looked`: how many functions there were
     // when what nothing refers to was last looked for.)
     let mut looked = None;
+    // 32-bit Windows' exception handling has tables of pointers into
+    // functions: which those are shows once the code is read.
+    let mut pointers: Vec<Reference> = Vec::new();
+    if image.arch() == Arch::X86 && image.pe().is_some() {
+        pointers.extend(references.extract_if(.., |r| r.how == How::Pointer));
+    }
     loop {
+        if references.is_empty() && !pointers.is_empty() {
+            // (Aligned ones first: functions', whose code the others may be
+            // in.)
+            references.extend(pointers.extract_if(.., |r| r.to.is_multiple_of(16)));
+            if references.is_empty() {
+                references = std::mem::take(&mut pointers);
+            }
+            references.retain(|r| !search.jumped_over(r.to));
+        }
         if references.is_empty() && matches!(wanted, Wanted::All) {
             // (Then what nothing refers to: which may refer to more.)
             if looked != Some(search.starts.len()) {
@@ -554,10 +569,7 @@ impl<'a, 'd> Search<'a, 'd> {
         }
         match self.arch {
             Arch::X64 | Arch::X86 => {
-                // (32-bit Windows' exception handling has tables of
-                // pointers into functions.)
-                let into = self.arch == Arch::X86 && self.image.pe().is_some();
-                (at.is_multiple_of(16) || how == How::Pointer && !into)
+                (at.is_multiple_of(16) || how == How::Pointer)
                     && at
                         .checked_sub(1)
                         .and_then(|b| self.image.bytes_at(b, 1))
@@ -633,6 +645,20 @@ impl<'a, 'd> Search<'a, 'd> {
             }
         }
         out
+    }
+
+    /// Whether the function found that `at` is in goes on past it: a jump
+    /// before it does (as over an exception handler).
+    fn jumped_over(&self, at: u64) -> bool {
+        let Some((&start, _)) = self.starts.range(..at).next_back() else {
+            return false;
+        };
+        let end = self.end_of(start);
+        at < end
+            && self
+                .jumps
+                .iter()
+                .any(|&(from, to)| from >= start && from < at && to > at && to < end)
     }
 
     /// The end of the function at `start`, `end`, less the padding before

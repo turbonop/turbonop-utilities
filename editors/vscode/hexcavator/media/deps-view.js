@@ -335,7 +335,7 @@
       { label: "Preferred base", of: (m) => hex(facts(m).preferredBase) },
       { label: "File size", numeric: true, of: (m) => (m.facts ? { text: facts(m).fileSize.toLocaleString(), sort: facts(m).fileSize } : "") },
       { label: "In memory", numeric: true, of: (m) => (m.facts && facts(m).imageSize != null ? { text: facts(m).imageSize.toLocaleString(), sort: facts(m).imageSize } : "") },
-      { label: "Exports", numeric: true, of: (m) => (m.path ? { text: m.exports.toLocaleString(), sort: m.exports } : "") },
+      { label: "Exports", numeric: true, of: (m) => (m.status === "found" ? { text: m.exports.toLocaleString(), sort: m.exports } : "") },
       { label: "Symbols", title: "Where its symbols are, if its file has or names any", of: (m) => (m.facts ? facts(m).symbols.join(", ") || "none but its exports" : "") },
       { label: "Own name", title: "What it calls itself, if not its file's name", of: (m) => (facts(m).ownName && facts(m).ownName !== m.name ? facts(m).ownName : "") },
       { label: "Where", of: (m) => (m.path ? { text: where(m).text, cls: where(m).bad ? "bad" : "" } : "") },

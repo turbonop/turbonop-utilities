@@ -190,15 +190,26 @@ the same language.
 hexcavator deps app.exe                         # what it loads, as a tree, and what's missing
 hexcavator deps --imports app.exe               # each library's imported symbols, the missing marked
 hexcavator deps --problems app.exe              # only what's missing (exit 1 if it won't load)
+hexcavator deps --protections app.exe           # what its process gets and needs, and which modules prevent it
+hexcavator deps --modules app.exe               # each module once, with its version, link time, checksum, sizes...
+hexcavator deps --exports helper.dll app.exe    # what a library exports, and which modules use each
+hexcavator deps --program app.exe plugin.dll    # a library, as that program loads it
 hexcavator deps --sysroot /mnt/linux-root prog  # another system's libraries (an ELF or Mach-O image on Windows)
 ```
 
-Like Dependency Walker, for PE, ELF, and Mach-O, from the files alone:
-each platform's loader search (known DLLs, the application's directory,
-`System32` or `SysWOW64`, API sets by the system's API set schema,
-side-by-side assemblies in `WinSxS`; rpath, runpath, `ld.so.conf`, the
-default directories; `@rpath`, `@loader_path`, `@executable_path`, the
-dyld shared cache), each library's architecture checked, and imports
+Like Dependency Walker, for PE, ELF, and Mach-O, from the files alone.
+First, whether it loads; then what its process gets by the marks of every
+module it starts with: one library can turn shadow stacks off for all of
+them, or make their stack executable, or need a newer processor or system.
+What can't be told from the files is said not to be known.
+
+The tree is by each platform's loader's search (known DLLs, the
+application's directory, `System32` or `SysWOW64`, API sets by the system's
+API set schema, side-by-side assemblies by the manifests that name them,
+`.local`, `/DEPENDENTLOADFLAG`; rpath, runpath, `ld.so.cache`, `ld.so.conf`,
+glibc-hwcaps, preloaded libraries and filters, the default directories,
+glibc's and musl's; `@rpath`, `@loader_path`, `@executable_path`, the dyld
+shared cache), each library's architecture checked, and imports
 against exports (PE functions by name and ordinal, forwarders followed; ELF
 symbols with their versions; Mach-O binds, re-exports followed). System
 libraries are leaves unless `--system`. `tools/deps` builds the test's

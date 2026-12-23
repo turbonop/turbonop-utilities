@@ -37,6 +37,10 @@ the command line; 3, it couldn't be done).
   save, and which they are.
 - For a Rust program: **Generic Functions**, **Panics**, and **Futures**, by what
   each costs.
+- **Dependencies**: whether the binary loads, first; every library once, with
+  its version, link time, checksum, and sizes; what a library exports beside
+  what is imported from it; and what the process gets by all its modules'
+  marks (shadow stacks, and the rest), with the ones that prevent it.
 - Light and high-contrast themes: code and values legible in each.
 
 ### What it reads

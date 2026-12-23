@@ -90,11 +90,14 @@ pub(super) fn code_size(open: &Open<'_, '_, '_, '_>, functions: impl Iterator<It
         .fold(0, |n, r| n.saturating_add(r.1))
 }
 
+/// An attribute, its value's number, and its text.
+type Fact = (u16, u64, String);
+
 /// What an entry says, as text: each entry in it, by where it is and what
 /// it is called, and what each of its attributes says.
 #[derive(Default)]
 struct Facts {
-    all: Vec<(String, Vec<(u16, u64, String)>)>,
+    all: Vec<(String, Vec<Fact>)>,
     path: Vec<usize>,
     names: Vec<String>,
 }
@@ -126,8 +129,9 @@ impl Listener for Facts {
 /// What `x` says and `y` doesn't, and the other way.
 fn told_apart(x: &Facts, y: &Facts) -> Vec<String> {
     // (Entries of one name, by which of them.)
-    type Said<'f> = &'f [(u16, u64, String)];
-    fn by_name(f: &Facts) -> (Vec<(&str, usize)>, BTreeMap<(&str, usize), Said<'_>>) {
+    type Said<'f> = &'f [Fact];
+    type Which<'f> = (&'f str, usize);
+    fn by_name(f: &Facts) -> (Vec<Which<'_>>, BTreeMap<Which<'_>, Said<'_>>) {
         let mut count: BTreeMap<&str, usize> = BTreeMap::new();
         let mut order = Vec::new();
         let mut map = BTreeMap::new();
@@ -448,13 +452,15 @@ fn moved_lines(a: &Teller<'_, '_, '_, '_>, c: &Compared, p: &mut Part) {
     }
 }
 
+/// That `n` units of the image `side` aren't here.
+pub(super) fn missing(n: usize, side: &str) -> String {
+    format!("{n} units of {side} whose entries are in .dwo files that weren't found")
+}
+
 /// Says what of `r`, the image `side`, wasn't compared, or not wholly.
 fn unread(r: &Read<'_, '_, '_>, side: &str, key: &str, p: &mut Part) {
     if r.missing > 0 {
-        p.note(format!(
-            "not compared: {} units of {side} whose entries are in .dwo files that weren't found",
-            r.missing
-        ));
+        p.note(format!("not compared: {}", missing(r.missing, side)));
     }
     if r.reader.was_cut() {
         p.note(format!(

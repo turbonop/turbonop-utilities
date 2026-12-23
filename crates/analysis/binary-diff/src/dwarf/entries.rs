@@ -4,10 +4,10 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::hash::{BuildHasher, Hasher};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 
 use turbonop_debuginfo::TypeRef;
-use turbonop_debuginfo::dwarf_backend::{DwarfInfo, UnitNumber};
+use turbonop_debuginfo::dwarf_backend::{CodeRanges, DwarfInfo, UnitNumber};
 use turbonop_dwarf::consts::*;
 use turbonop_dwarf::ops::{self, Operand};
 use turbonop_dwarf::{Abbrevs, Attr, Unit, Value, spelling};
@@ -51,7 +51,7 @@ pub(super) struct Reader<'s, 'p, 'd> {
     pub elsewhere: turbonop_hash::Map<u64, u64>,
     /// How many more entries of location lists, and rows of line tables,
     /// are read: a damaged file can name one long list from every entry.
-    left: AtomicU64,
+    left: AtomicI64,
     /// Whether something was too long, or too tangled, to be read whole.
     cut: AtomicBool,
     /// Each split unit's skeleton.
@@ -78,10 +78,9 @@ impl<'s, 'p, 'd> Reader<'s, 'p, 'd> {
             info,
             side,
             elsewhere: turbonop_hash::Map::default(),
-            left: AtomicU64::new(
-                size.saturating_add(side.data.len() as u64)
-                    .saturating_mul(4)
-                    .saturating_add(1 << 20),
+            left: AtomicI64::new(
+                (size.saturating_add(side.data.len() as u64).min(1 << 48) * 4 + (1 << 20))
+                    .cast_signed(),
             ),
             cut: AtomicBool::new(false),
             skeletons,
@@ -96,17 +95,12 @@ impl<'s, 'p, 'd> Reader<'s, 'p, 'd> {
 
     /// Whether `n` more entries of lists may be read.
     pub fn take(&self, n: usize) -> bool {
-        let n = n as u64;
-        let had = self
-            .left
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |l| {
-                Some(l.saturating_sub(n))
-            })
-            .unwrap_or(0);
-        if had == 0 {
+        let n = i64::try_from(n).unwrap_or(i64::MAX);
+        let left = self.left.fetch_sub(n, Ordering::Relaxed) > 0;
+        if !left {
             self.cut();
         }
-        had != 0
+        left
     }
 
     /// Whether a linkage name is a Rust one, and its hash, alike in both
@@ -234,6 +228,9 @@ impl Listener for Digest {
         self.position.write_u64(value);
     }
 }
+
+/// An expression, and the addresses it is for (none: all).
+type Located<'r> = (Option<(u64, u64)>, &'r [u8]);
 
 /// Code an entry's addresses are told from: its function's, as its unit
 /// says it.
@@ -401,7 +398,7 @@ impl<'r, 's, 'p, 'd> Open<'r, 's, 'p, 'd> {
     }
 
     /// An entry's code: as the image has it, and as its unit says it.
-    pub fn code(&self, i: u32) -> (Vec<(u64, u64)>, Vec<(u64, u64)>) {
+    pub fn code(&self, i: u32) -> (CodeRanges, CodeRanges) {
         self.unit
             .entry(self.abbrevs, self.nodes[i as usize].offset)
             .map(|d| self.reader.info.code(&self.unit, &d))
@@ -744,8 +741,7 @@ impl<'r, 's, 'p, 'd> Open<'r, 's, 'p, 'd> {
 
     /// The expressions `a` gives, each with the addresses it is for (none:
     /// all), if it gives any.
-    #[expect(clippy::type_complexity)]
-    fn location(&self, a: &Attr<'r>) -> Option<Vec<(Option<(u64, u64)>, &'r [u8])>> {
+    fn location(&self, a: &Attr<'r>) -> Option<Vec<Located<'r>>> {
         match a.value {
             Value::Block(b) if a.form == DW_FORM_EXPRLOC || is_location(a.name) => {
                 return Some(vec![(None, b)]);
@@ -784,7 +780,7 @@ impl<'r, 's, 'p, 'd> Open<'r, 's, 'p, 'd> {
     fn says_location(
         &self,
         name: u16,
-        list: &[(Option<(u64, u64)>, &'r [u8])],
+        list: &[Located<'r>],
         frame: Frame<'_>,
         to: &mut dyn Listener,
     ) {

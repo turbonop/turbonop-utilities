@@ -204,11 +204,10 @@ fn dwarf_that_isnt_there_is_not_the_same() {
     let alone = Copy::new("without-dwo", &std::fs::read(&split).unwrap());
     let r = dwarf(&split, &alone.0);
     let symbols = r.parts.iter().find(|p| p.key == "symbols").unwrap();
+    let why = symbols.not_compared.as_deref().unwrap_or_default();
     assert!(
-        (symbols.summary.iter())
-            .any(|l| l.contains("units of b whose entries are in .dwo files that weren't found")),
-        "{:?}",
-        symbols.summary
+        why.contains("units of b whose entries are in .dwo files that weren't found"),
+        "{why}"
     );
 }
 
@@ -231,7 +230,7 @@ fn what_dwarf_does_not_record_is_not_the_same() {
     let r = dwarf(&new.0, &new.0);
     assert_eq!(
         said(&r, "lines").as_deref(),
-        Some("neither's DWARF records any")
+        Some("a's DWARF records none; b's DWARF records none")
     );
 }
 

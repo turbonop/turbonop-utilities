@@ -11,6 +11,9 @@ use super::{DwarfInfo, Kind, TypeRef, locate, to_ref};
 /// Which unit: where it is among [`DwarfInfo::units`].
 pub type UnitNumber = usize;
 
+/// Code, as (address, size).
+pub type CodeRanges = Vec<(u64, u64)>;
+
 /// A unit, and what goes with it.
 #[derive(Clone, Copy, Debug)]
 pub struct UnitSummary {
@@ -68,7 +71,7 @@ impl DwarfInfo<'_> {
     /// `u` says it (the same, but for a PE image's DWARF, whose addresses
     /// are virtual, and a debug map's object's). None of the first if the
     /// linker discarded it.
-    pub fn code(&self, u: &Unit<'_>, d: &Die<'_>) -> (Vec<(u64, u64)>, Vec<(u64, u64)>) {
+    pub fn code(&self, u: &Unit<'_>, d: &Die<'_>) -> (CodeRanges, CodeRanges) {
         let said = self.ranges_said(u, d);
         (self.ranges_in_image(u, said.clone()), said)
     }

@@ -39,7 +39,7 @@ use turbonop_dwarf::{Abbrevs, Attr, Die, Sections, Unit, UnitSection, Value, lin
 use turbonop_image::{AnyImage, DebugId, FileType, ImageView};
 
 pub use debugmap::AddrMap;
-pub use entries::{UnitNumber, UnitSummary};
+pub use entries::{CodeRanges, UnitNumber, UnitSummary};
 use sections::{Contents, DebugSections, Kind};
 use units::{Parents, Threads, balanced};
 

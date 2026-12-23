@@ -29,7 +29,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use turbonop_debuginfo::TypeRef;
-use turbonop_debuginfo::dwarf_backend::{DwarfInfo, UnitSummary};
+use turbonop_debuginfo::dwarf_backend::{CodeRanges, DwarfInfo, UnitSummary};
 use turbonop_dwarf::consts::*;
 
 use crate::side::Side;
@@ -112,7 +112,7 @@ fn records(open: &Open<'_, '_, '_, '_>, discarded: &AtomicU64) -> Vec<Record> {
     let mut out = Vec::new();
     let is_type_unit = matches!(open.unit.unit_type, DW_UT_TYPE | DW_UT_SPLIT_TYPE);
     let skeleton = is_skeleton(open);
-    let mut functions: Vec<(u32, u64, Vec<(u64, u64)>)> = Vec::new();
+    let mut functions: Vec<(u32, u64, CodeRanges)> = Vec::new();
     for i in open.compared() {
         let tag = open.tag(i);
         let attrs = open.attrs(i);
@@ -343,10 +343,16 @@ impl<'s, 'p, 'd> Read<'s, 'p, 'd> {
 }
 
 impl Read<'_, '_, '_> {
-    /// Whether the DWARF doesn't record what part `key` compares (line
-    /// tables alone have no types): that there is none says nothing of the
-    /// program then.
-    fn lacks(&self, key: &str) -> bool {
+    /// Why there is nothing of what part `key` compares, if that says
+    /// nothing of the program, the image `side`: its DWARF doesn't record
+    /// it (line tables alone have no types), or is in files not found.
+    fn lacks(&self, key: &str, side: &str) -> Option<String> {
+        if self.records.iter().any(|r| r.kind.part() == key) {
+            return None;
+        }
+        if self.missing > 0 {
+            return Some(details::missing(self.missing, side));
+        }
         let recorded = self.reader.info.recorded();
         let recorded = match key {
             "types" => recorded.types,
@@ -354,7 +360,7 @@ impl Read<'_, '_, '_> {
             "lines" => recorded.lines,
             _ => true,
         };
-        !recorded && !self.records.iter().any(|r| r.kind.part() == key)
+        (!recorded).then(|| format!("{side}'s DWARF records none"))
     }
 }
 
@@ -510,14 +516,15 @@ pub(crate) fn compare(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options) -> Vec<Pa
         .into_iter()
         .map(|key| {
             let mut p = Part::new(key, title(key), o.rows);
-            match (ra.lacks(key), rb.lacks(key)) {
-                (true, true) => p.not_compared = Some("neither's DWARF records any".into()),
-                (true, false) => p.not_compared = Some("a's DWARF records none".into()),
-                (false, true) => p.not_compared = Some("b's DWARF records none".into()),
-                (false, false) => {
-                    let c = joined(&ra.records, &rb.records, |k| k.part() == key);
-                    details::report(&ra, &rb, &c, key, &mut p, o);
-                }
+            let lacking: Vec<String> = [ra.lacks(key, "a"), rb.lacks(key, "b")]
+                .into_iter()
+                .flatten()
+                .collect();
+            if lacking.is_empty() {
+                let c = joined(&ra.records, &rb.records, |k| k.part() == key);
+                details::report(&ra, &rb, &c, key, &mut p, o);
+            } else {
+                p.not_compared = Some(lacking.join("; "));
             }
             p
         })

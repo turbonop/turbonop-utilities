@@ -1,33 +1,14 @@
-// The client of `hexcavator serve` (extension.js's HexcServer) against
+// The client of `hexcavator serve` (lib/server.js) against
 // stand-in servers, small Node scripts: what can't be answered fails, and
 // is logged; nothing waits forever. `node test/server.test.js`.
 "use strict";
 
 const assert = require("assert");
 const path = require("path");
-const Module = require("module");
+const { HexcServer } = require(path.join(__dirname, "..", "lib", "server.js"));
 
 const logged = [];
-const disposable = { dispose() {} };
-const vscode = {
-  StatusBarAlignment: { Left: 1, Right: 2 },
-  window: { createOutputChannel: () => ({ appendLine: (t) => logged.push(t), dispose() {} }) },
-};
-const resolve = Module._resolveFilename;
-Module._resolveFilename = function (request, ...rest) {
-  return request === "vscode" ? "vscode" : resolve.call(this, request, ...rest);
-};
-/** Any other part of `vscode`: callable, and with any property. */
-const any = () => new Proxy(function () {}, { get: (_, p) => (p === "then" || typeof p === "symbol" ? undefined : any()), apply: () => disposable, construct: () => any() });
-const part = (o) => new Proxy(o, { get: (t, p) => (p in t ? t[p] : any()) });
-vscode.window = part(vscode.window);
-vscode.workspace = part({ getConfiguration: () => ({ get: (_k, d) => d }) });
-require.cache.vscode = { id: "vscode", filename: "vscode", loaded: true, exports: part(vscode) };
-
-const root = path.join(__dirname, "..");
-const extension = require(path.join(root, "extension.js"));
-const memento = { get: () => undefined, update() {} };
-extension.activate({ subscriptions: [], extensionPath: root, workspaceState: memento, globalState: memento });
+const log = (text) => logged.push(text);
 
 const tests = [];
 const test = (name, fn) => tests.push([name, fn]);
@@ -38,7 +19,7 @@ function serverOf(body) {
     const say = (l) => process.stdout.write(l + "\\n");
     const answer = ${body};
     require("readline").createInterface({ input: process.stdin }).on("line", (l) => answer(JSON.parse(l), say));`;
-  return new extension.HexcServer(process.execPath, { args: ["-e", script], env: {} });
+  return new HexcServer(process.execPath, { args: ["-e", script], env: {} }, log);
 }
 
 /** `promise`'s outcome; fails if it has none in ten seconds. */
@@ -56,7 +37,7 @@ test("requests are answered, in any order", async () => {
   const s = serverOf(`(q, say) => q.id === 2 && [2, 1].forEach((id) => say(JSON.stringify({ id, code: 0, stdout: "out" + id })))`);
   const [a, b] = await Promise.all([settled(s.run(["a"])), settled(s.run(["b"]))]);
   assert.deepStrictEqual([a.value, b.value], ["out1", "out2"]);
-  s.kill();
+  s.restart();
 });
 
 test("exit status 1 is an answer, no; more is a failure", async () => {
@@ -71,7 +52,7 @@ test("exit status 1 is an answer, no; more is a failure", async () => {
   assert.deepStrictEqual([a.value, b.value], ["they differ", { same: false }]);
   assert.match(c.error.message, /said nothing/);
   assert.match(d.error.message, /no such file/);
-  s.kill();
+  s.restart();
 });
 
 test("an answer that can't be read fails the request it names, and no other", async () => {
@@ -81,7 +62,7 @@ test("an answer that can't be read fails the request it names, and no other", as
   assert.strictEqual(b.value, "fine");
   assert.strictEqual(s.pending.size, 0);
   assert.ok(logged.some((l) => l.includes("could not be read") && l.includes("cut sh")), "logged");
-  s.kill();
+  s.restart();
 });
 
 test("a line that names no request fails those waiting", async () => {
@@ -91,7 +72,7 @@ test("a line that names no request fails those waiting", async () => {
     const both = await Promise.all([settled(s.run(["a"])), settled(s.run(["b"]))]);
     both.forEach((r) => assert.match(r.error.message, /could not be read/, line));
     assert.ok(logged.some((l) => l.includes(line)), "logged");
-    s.kill();
+    s.restart();
   }
 });
 
@@ -99,7 +80,7 @@ test("a line for a request already answered fails no other", async () => {
   const s = serverOf(`(q, say) => q.id === 2 && (say('{"id":99,"code"'), say('{"id":1,"code":0,"stdout":"1"}'), say('{"id":2,"code":0,"stdout":"2"}'))`);
   const both = await Promise.all([settled(s.run(["a"])), settled(s.run(["b"]))]);
   assert.deepStrictEqual(both.map((r) => r.value), ["1", "2"]);
-  s.kill();
+  s.restart();
 });
 
 test("a server that ends fails what it leaves, and the next request starts another", async () => {
@@ -108,7 +89,7 @@ test("a server that ends fails what it leaves, and the next request starts anoth
   assert.match(dead.error.message, /exited \(3\)/);
   assert.ok(dead.error.unavailable, "the program failed, not the command");
   assert.strictEqual((await settled(s.run(["again"]))).value, "up");
-  s.kill();
+  s.restart();
 });
 
 test("a server stopped with a request unanswered fails it", async () => {
@@ -116,6 +97,16 @@ test("a server stopped with a request unanswered fails it", async () => {
   const waiting = s.run(["a"]);
   s.stop();
   assert.ok((await settled(waiting)).error);
+});
+
+test("a restart fails what was running, and a stopped server finishes first", async () => {
+  const s = serverOf(`(q, say) => q.args[0] === "slow" || setTimeout(() => say(JSON.stringify({ id: q.id, code: 0, stdout: "x".repeat(3000000) })), 100)`);
+  const slow = settled(s.run(["slow"]));
+  s.restart();
+  assert.match((await slow).error.message, /restarted/);
+  const last = settled(s.run(["quick"]));
+  s.stop();
+  assert.strictEqual((await last).value.length, 3000000);
 });
 
 test("a cancelled request is over at once, and the server is told", async () => {
@@ -128,12 +119,12 @@ test("a cancelled request is over at once, and the server is told", async () => 
   cancel();
   assert.ok((await cancelled).error.cancelled);
   assert.strictEqual((await other).value, "told of 1");
-  s.kill();
+  s.restart();
   cancel(); // (Too late: nothing is left to tell.)
 });
 
 test("no such program", async () => {
-  const s = new extension.HexcServer(path.join(__dirname, "no-such-hexcavator"));
+  const s = new HexcServer(path.join(__dirname, "no-such-hexcavator"));
   const r = await settled(s.run(["info"]));
   assert.match(r.error.message, /not found/);
   assert.ok(r.error.unavailable);
@@ -150,7 +141,6 @@ test("no such program", async () => {
       console.log(`FAIL ${name}\n${e.stack}`);
     }
   }
-  extension.deactivate();
   console.log(failed ? `${failed} failed` : "all passed");
   process.exit(failed ? 1 : 0);
 })();

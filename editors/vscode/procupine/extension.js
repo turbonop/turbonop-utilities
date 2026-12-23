@@ -35,7 +35,6 @@ function ensureServer() {
     return server;
   }
   const exe = procupinePath(String(config().get("path") || "").trim());
-  log(`starting ${exe} serve`);
   server = new Server(exe, {
     onEvent: (event) => {
       if (event.event === "sample") {
@@ -45,7 +44,6 @@ function ensureServer() {
       }
     },
     onExit: (why) => {
-      log(why.message);
       columns = null;
       if (panel) {
         post({ type: "message", text: `${why.message}. Close and reopen the panel to start it again.` });

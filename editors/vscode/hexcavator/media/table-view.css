@@ -95,7 +95,7 @@ table.rows td {
   text-align: left;
   padding: 3px 8px;
   border-bottom: 1px solid var(--border);
-  vertical-align: top;
+  vertical-align: baseline;
 }
 
 table.rows th {

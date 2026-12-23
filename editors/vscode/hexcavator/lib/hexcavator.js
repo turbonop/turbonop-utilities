@@ -285,6 +285,19 @@ function toolsFor(entry, caps, baseCaps) {
       ),
     },
     {
+      // (Of a program hexcavator says has Rust in it.)
+      label: "Rust",
+      icon: "package",
+      tools: keep(
+        [
+          t("generics", "Generic Functions (Rust)", "symbol-class", "a Rust program's generic functions by what all their copies take, and the crates that caused them", { run: "text", args: ["generics", "-n", "0", file] }),
+          t("panics", "Panics (Rust)", "warning", "what a Rust program's panics cost it: the code and data there only for them, by crate and by function", { run: "text", args: ["panics", "-n", "0", file] }),
+          t("futures", "Futures (Rust)", "watch", "the futures of a Rust program's async functions, by size, and what each holds over its waits", { run: "text", args: ["futures", "-n", "0", file] }),
+        ],
+        has
+      ),
+    },
+    {
       label: "Inside",
       icon: "search",
       tools: keep(
@@ -386,7 +399,7 @@ function sidebarFor(entry, caps) {
 }
 
 /** Tools whose output (with -json) shows as tables. */
-const TABLE_TOOLS = ["xref", "unreachable", "vtables", "identical", "query", "types", "templates", "layout", "inlines", "sourcefiles", "annotations", "functionsDiff", "findingsDiff", "typesDiff"];
+const TABLE_TOOLS = ["xref", "unreachable", "vtables", "identical", "query", "types", "templates", "layout", "inlines", "sourcefiles", "annotations", "functionsDiff", "findingsDiff", "typesDiff", "generics", "panics", "futures"];
 
 /** Whether a tool's output shows as tables (else as text). */
 function isTable(tool) {
@@ -411,6 +424,10 @@ function shapeOf(args) {
       return compared ? (args.includes("-layout") ? "layoutDiff" : "typesDiff") : args.includes("-templates") ? "templates" : undefined;
     case "about":
       return compared ? "aboutDiff" : undefined;
+    case "generics":
+    case "panics":
+    case "futures":
+      return args[0];
     default:
       return undefined;
   }

@@ -38,6 +38,7 @@ test("the commands with tables of their own", () => {
   assert.strictEqual(h.shapeOf(["types", "-n", "0", "a", "--", "b"]), "typesDiff");
   assert.strictEqual(h.shapeOf(["types", "-layout", "T", "a", "--", "b"]), "layoutDiff");
   assert.strictEqual(h.shapeOf(["types", "-templates", "-n", "0", "a"]), "templates");
+  assert.deepStrictEqual(["generics", "panics", "futures"].map((c) => h.shapeOf([c, "-n", "0", "a"])), ["generics", "panics", "futures"]);
   assert.strictEqual(h.shapeOf(["about", "a", "f", "--", "b"]), "aboutDiff");
   assert.strictEqual(h.shapeOf(["about", "a", "--"]), undefined, "a symbol of that name");
   for (const plain of [["types", "-n", "0", "a"], ["refs", "a"], ["types", "-refs", "T", "a"], ["findings", "-n", "0", "a", "--", "b"]]) {
@@ -158,6 +159,63 @@ test("a symbol before and after: a datum's bytes and pointers, and names", () =>
   assert.strictEqual(link(refers, refers.rows[0], "After"), null, "no symbol's name");
   assert.ok(answer.notes.some((n) => /refers to 2 places/.test(n)) && answer.notes.some((n) => /1 differ/.test(n)), answer.notes.join(" "));
   assert.ok(texts(titled(answer, "Before and after")).some((r) => r[1] === "Size" && r[2] === "0 bytes in the file, 8 in memory"));
+});
+
+const shops = ["shop-x86_64-windows.exe", "shop-x86_64-linux", "shop-wasm.wasm", "shop-arm64-macos"];
+
+test("Rust's generic functions, with every copy", () => {
+  for (const f of shops) {
+    const answer = shown(["generics", "-n", "0", data("rust", f)]);
+    const functions = titled(answer, "Generic functions");
+    const copies = titled(answer, "Copies");
+    assert.ok(functions.rows.length >= 3, f);
+    for (const g of functions.rows) {
+      const mine = copies.rows.filter((c) => c.function === g.name && c.crate === g.crate);
+      assert.strictEqual(mine.length, g.copies, `${f}: ${g.name}`);
+      assert.strictEqual(mine.reduce((n, c) => n + c.size, 0), g.size, `${f}: ${g.name}`);
+    }
+    assert.ok(titled(answer, "Crates that caused them").rows.some((c) => c.crate === "shop"), f);
+  }
+  const windows = titled(shown(["generics", "-n", "0", data("rust", shops[0])]), "Generic functions");
+  assert.deepStrictEqual(texts(windows)[1], ["235", "2", "2", "0", "224", "money::largest<_>", "money 0.2.0", "pricing (1 copy, 224 bytes); shop (1 copy, 11 bytes)"]);
+  assert.deepStrictEqual(link(windows, windows.rows[1], "Function"), { filter: "money::largest<_>" });
+});
+
+test("what Rust's panics cost", () => {
+  for (const f of shops) {
+    const answer = shown(["panics", "-n", "0", data("rust", f)]);
+    const [size] = answer.summary;
+    const parts = titled(answer, "What is there only for panics");
+    assert.strictEqual(parts.rows.reduce((n, r) => n + r.size, 0), size.value, f);
+    const callers = titled(answer, "Functions that can panic");
+    assert.ok(callers.rows.length > 0 && callers.rows.every((r) => link(callers, r, "Function").name === r.name), f);
+    assert.ok(titled(answer, "By crate").rows.some((c) => c.crate === "shop" && c.calls > 0), f);
+    assert.ok(titled(answer, "Functions only panics need").rows.length > 0, f);
+  }
+});
+
+test("Rust's futures, and what each holds over its waits", () => {
+  for (const f of shops.slice(0, 3)) {
+    const answer = shown(["futures", "-n", "0", data("rust", f)]);
+    const all = titled(answer, "Futures");
+    const checkout = all.rows.find((r) => /^shop::checkout::\{async_fn_env#0\}$/.test(r.name));
+    assert.ok(checkout && checkout.waits === 2, f);
+    assert.deepStrictEqual(link(all, checkout, "Future"), { type: checkout.name });
+    const held = titled(answer, "What each holds");
+    const awaited = held.rows.find((r) => r.future === checkout.name && r.state === "wait 0" && r.name === "__awaitee");
+    assert.strictEqual(awaited.type, "shop::fetch::{async_fn_env#0}", f);
+    assert.deepStrictEqual(link(held, awaited, "Type"), { type: awaited.type });
+    const plain = held.rows.find((r) => r.name === "items");
+    assert.strictEqual(link(held, plain, "Type"), null);
+    assert.ok(held.rows.every((r) => !/end/.test(r.state)), "not what it leaves behind");
+  }
+});
+
+test("a program without Rust: said so", () => {
+  for (const command of ["generics", "panics", "futures"]) {
+    const answer = shown([command, "-n", "0", data("xref", "xref-x64.exe")]);
+    assert.match(answer.notes[0], /no Rust/, command);
+  }
 });
 
 test("the type that has a layout, of an array's or a const one's", () => {

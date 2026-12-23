@@ -1407,6 +1407,26 @@ def shape_checks(exe, shot):
     dom = render(None, shot=shot("disasm-of-two-builds"), html_page=disasm_page(dict(code, base=old), press, vscode=True))
     assert posted_by(dom)[-1] == {"command": "beforeAfter", "name": name}, posted_by(dom)
     assert "Before and After" not in without_scripts(render(None, html_page=disasm_page(code, vscode=True))), "one build alone"
+    # Rust's: its generic functions (one selected, its copies alone), its
+    # panics, and its futures (each a link to its layout).
+    image = data("rust", "shop-x86_64-windows.exe")
+    generics = answer("generics", "Generic Functions (Rust)", ["generics", "-n", "0", image], image)
+    dom = view("generics", generics)
+    assert rows_of(dom)[0][0][5] == "shop::run<_>" and len(rows_of(dom)[2]) == 6, rows_of(dom)
+    dom = view("generics", generics, click("sorting::sort<_>"))
+    assert [r[1][:13] for r in rows_of(dom)[2]] == ["sorting::sort"] * 2, rows_of(dom)
+    panics = answer("panics", "Panics (Rust)", ["panics", "-n", "0", image], image)
+    dom = view("panics", panics)
+    assert len(rows_of(dom)) == 5 and rows_of(dom)[0][0][2] == "Functions that do nothing but panic", rows_of(dom)
+    assert {"core::panicking::panic_bounds_check", "shop::start"} <= {c["name"] for c in menus(dom)}, "their menus"
+    futures = answer("futures", "Futures (Rust)", ["futures", "-n", "0", image], image)
+    dom = view("futures", futures)
+    assert [r[3] for r in rows_of(dom)[0]][:2] == ["shop::checkout::{async_fn_env#0}", "shop::fetch::{async_fn_env#0}"], rows_of(dom)
+    dom = view("futures", futures, click("shop::fetch::{async_fn_env#0}"))
+    assert posted_by(dom)[-1] == {"command": "layout", "name": "shop::fetch::{async_fn_env#0}"}, posted_by(dom)
+    dom = view("futures", futures, click("1 wait"))
+    # What it holds, and the future that holds it.
+    assert {r[6] for r in rows_of(dom)[1]} == {"shop::checkout::{async_fn#0}::{async_block_env#0}", "shop::checkout::{async_fn_env#0}"}, rows_of(dom)
     # Templates: by what folding would save; one selected, its instances
     # alone, each a link to its code.
     image = data("generics", "generics-x86_64-windows.dll")

@@ -28,11 +28,13 @@ const textColumn = (key, label, more) => ({ key, label, numeric: false, size: fa
 /** What was and what is, in one: the value once, if it is the same. */
 const fromTo = (before, after) => (before === after ? String(after) : `${before} → ${after}`);
 
+const formatBytes = (n) => count(n, "byte", "bytes");
+
 const count = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
 /** What a comparison's mark is, as a column: a sign, and what it means. */
 const SIGNS = { added: "+", removed: "−", changed: "~" };
-const markColumn = textColumn("mark", "", { text: (r) => SIGNS[r.mark] || "", mono: true });
+const markColumn = textColumn("mark", "", { title: "What became of each: added (+), removed (−), or changed (~)", text: (r) => SIGNS[r.mark] || "", mono: true });
 
 /** Two builds' types compared (hexcavator types <new> -- <old>). */
 function typesDiff(json) {
@@ -210,7 +212,7 @@ function templates(json) {
       { label: "Size", value: json.size, size: true },
       { label: "Folding would save", value: json.saving, size: true },
     ],
-    notes: ["Instances with the same code, that refers to the same things, could share one copy (/OPT:ICF, --icf). Select a template to see only its instances."],
+    notes: ["Instances with the same code, that refers to the same things, could share one copy (/OPT:ICF, --icf). Select a template to show only the rows that name it: its instances."],
     tables: [
       {
         title: "Templates",
@@ -307,7 +309,7 @@ function aboutDiff(json) {
   }
   const summary = before && after && before.vm !== after.vm ? [{ label: "Size", value: `${before.vm.toLocaleString()} → ${after.vm.toLocaleString()} B (${after.vm > before.vm ? "+" : "−"}${Math.abs(after.vm - before.vm).toLocaleString()})` }] : [];
   /** @type {any[]} */
-  const tables = [{ title: before && after ? "Before and after" : "What it is", columns: [markColumn, textColumn("what", ""), ...sides], rows, mark: (r) => r.mark, unsorted: true }];
+  const tables = [{ title: before && after ? "Before and after" : "What it is", columns: [markColumn, textColumn("what", "Property"), ...sides], rows, mark: (r) => r.mark, unsorted: true }];
   const code = json.code;
   if (code) {
     const listing = code.listing;
@@ -370,8 +372,183 @@ function aboutDiff(json) {
   return { summary, notes, tables };
 }
 
+/** What a Rust command's answer says of itself: `note`, and that there is no Rust. */
+const rustNotes = (json) => [json.note, json.rust === false ? "There is no Rust in it, as far as its symbols and debug information say." : ""].filter(Boolean);
+
+/** A Rust program's generic functions, by what all their copies take (hexcavator generics). */
+function generics(json) {
+  const functions = json.functions || [];
+  const by = (list) => (list || []).map((c) => `${c.crate} (${count(c.copies, "copy", "copies")}, ${formatBytes(c.size)})`).join("; ");
+  const copies = functions.flatMap((f) => (f.list || []).map((c) => ({ ...c, by: c.by || "", function: f.name, crate: f.crate })));
+  const notes = [...rustNotes(json)];
+  if (functions.length) {
+    notes.push("Each generic function, with all its copies. Select one to show only the rows with its name, its copies among them.");
+  }
+  if (functions.some((f) => !f.certain)) {
+    notes.push("Those marked ~ have only a name in common: the older mangling has no type arguments, and two versions of a crate can have one name.");
+  }
+  if (json.unsaid && json.unsaid.functions) {
+    notes.push(`${count(json.unsaid.functions, "more function", "more functions")} (${formatBytes(json.unsaid.size)}) may be generic, for all their names say: of an impl used with one type. They aren't listed.`);
+  }
+  return {
+    summary: [
+      { label: "Generic functions", value: functions.length },
+      { label: "Copies", value: json.copies },
+      { label: "Size", value: json.size, size: true },
+      { label: "Of all functions", value: json.codeSize, size: true },
+    ],
+    notes,
+    tables: [
+      {
+        title: "Generic functions",
+        empty: "It has no generic functions.",
+        columns: [
+          sizeColumn("size", "Size", { title: "Of all its copies" }),
+          numberColumn("copies", "Copies"),
+          numberColumn("instantiations", "Different", { title: "How many of its copies differ in their arguments: the rest are the same one, compiled in more than one crate" }),
+          numberColumn("folded", "Folded", { title: "How many more the linker folded into others with the same code" }),
+          sizeColumn("largest", "Largest", { title: "Its largest copy" }),
+          textColumn("name", "Function", { mono: true, text: (f) => (f.certain ? "" : "~") + f.name, link: (f) => ({ filter: f.name }) }),
+          textColumn("crate", "Crate"),
+          textColumn("by", "Compiled for", { title: "The crates that caused it to be compiled", text: (f) => by(f.by) }),
+        ],
+        rows: functions,
+      },
+      {
+        title: "Crates that caused them",
+        columns: [sizeColumn("size", "Size"), numberColumn("copies", "Copies"), textColumn("crate", "Crate", { link: (c) => ({ filter: c.crate }) })],
+        rows: json.crates || [],
+      },
+      {
+        title: "Copies",
+        columns: [
+          sizeColumn("size", "Size"),
+          textColumn("name", "Copy", { link: (c) => (isOfSymbol(c.name) ? { name: c.name } : null) }),
+          textColumn("address", "Address", { mono: true }),
+          textColumn("by", "Compiled for"),
+          textColumn("function", "Function", { mono: true }),
+          textColumn("crate", "Crate"),
+        ],
+        rows: copies,
+      },
+    ],
+  };
+}
+
+/** What a Rust program's panics cost it (hexcavator panics). */
+function panics(json) {
+  const all = [
+    ["Functions that do nothing but panic", json.functions],
+    [`Other functions' code on the way to one (${count(json.calls || 0, "call", "calls")})`, json.code],
+    ["More functions that nothing else reaches", json.reachedFunctions],
+    ["Data that nothing else reaches (at most)", json.reachedData],
+  ].filter(([, c]) => c);
+  const notes = [...rustNotes(json)];
+  if (json.locations && json.locations.count) {
+    notes.push(
+      `The panics are given ${count(json.locations.count, "source location", "source locations")} (${formatBytes(json.locations.size)}), in ${count(json.distinctFiles, "file", "files")} (${formatBytes(json.files.size)}, in ${count(json.files.count, "copy", "copies")} of their names).`
+    );
+  }
+  const symbol = textColumn("name", "Function", { link: (r) => (isOfSymbol(r.name) ? { name: r.name } : null) });
+  const calls = numberColumn("calls", "Calls", { title: "Calls of what only panics" });
+  const address = textColumn("address", "Address", { mono: true });
+  const crate = textColumn("crate", "Crate");
+  return {
+    summary: [{ label: "There only for panics", value: json.size, size: true }],
+    notes,
+    tables: [
+      { title: "What is there only for panics", columns: [sizeColumn("size", "Size"), numberColumn("count", "Count"), textColumn("what", "What")], rows: all.map(([what, c]) => ({ what, ...c })), unsorted: true },
+      {
+        title: "By crate",
+        columns: [
+          sizeColumn("size", "Code", { title: "Code on the way to a panic" }),
+          calls,
+          numberColumn("functions", "Functions", { title: "Functions with such code" }),
+          numberColumn("locations", "Locations", { title: "Source locations its panics are given" }),
+          textColumn("crate", "Crate", { link: (c) => ({ filter: c.crate }) }),
+        ],
+        rows: (json.crates || []).map((c) => ({ crate: c.crate, calls: c.calls, size: c.code.size, functions: c.code.count, locations: c.locations.count })),
+      },
+      { title: "By what is called", columns: [calls, symbol], rows: json.kinds || [] },
+      {
+        title: "Functions that can panic",
+        columns: [sizeColumn("code", "Code for it", { title: "Its code on the way to a panic" }), calls, sizeColumn("size", "Of its size"), symbol, address, crate],
+        rows: json.callers || [],
+      },
+      { title: "Functions only panics need", columns: [sizeColumn("size", "Size"), symbol, address, crate], rows: json.only || [] },
+    ],
+  };
+}
+
+const FUTURES_OF = { function: "async fn", block: "async block", closure: "async closure" };
+
+/** A Rust program's futures, and what each holds over its waits (hexcavator futures). */
+function futures(json) {
+  const all = json.futures || [];
+  const known = new Set(all.map((f) => f.name));
+  const isWait = (s) => typeof s.at === "object" && s.at !== null;
+  const when = (s) => (isWait(s) ? `wait ${s.at.wait}` : s.at === "start" ? "at its start" : s.at === "end" ? `at its end (${s.name})` : s.name);
+  const held = [];
+  for (const f of all) {
+    // (What it holds once finished is only what the compiler left there.)
+    for (const s of f.states.filter((x) => x.at !== "end")) {
+      const row = { future: f.name, state: when(s), stateSize: s.size };
+      if (!s.holds.length) {
+        held.push({ ...row, name: "(nothing)", type: "", offset: null, size: 0 });
+      }
+      for (const h of s.holds) {
+        held.push({ ...row, name: h.name, type: h.type, offset: h.offset, size: h.size });
+      }
+    }
+  }
+  const notes = [...rustNotes(json)];
+  if (all.length) {
+    notes.push("A future is as large as the wait that keeps the most. __awaitee is the future waited for, held whole (Box::pin holds a pointer). Select a future's waits to show only the rows that name it: what it holds, and what holds it.");
+  }
+  return {
+    summary: [
+      { label: "Futures", value: all.length },
+      { label: "Largest", value: all.reduce((n, f) => Math.max(n, f.size), 0), size: true },
+    ],
+    notes,
+    tables: [
+      {
+        title: "Futures",
+        empty: "It has no futures: no async functions or blocks.",
+        columns: [
+          sizeColumn("size", "Size"),
+          numberColumn("waits", "Waits", { text: (f) => count(f.waits, "wait", "waits"), link: (f) => ({ filter: f.name }) }),
+          sizeColumn("padding", "Padding", { title: "The bytes no state uses" }),
+          textColumn("name", "Future", { link: (f) => ({ type: f.name }) }),
+          textColumn("kind", "Of", { text: (f) => FUTURES_OF[f.kind] || f.kind }),
+          textColumn("crate", "Crate"),
+          textColumn("file", "Source", { text: (f) => (f.file ? `${f.file}:${f.line || 1}` : ""), link: (f) => (f.file ? { file: f.file, line: f.line || 1 } : null) }),
+        ],
+        rows: all.map((f) => ({ ...f, waits: f.states.filter(isWait).length })),
+        type: (f) => f.name,
+      },
+      {
+        title: "What each holds",
+        columns: [
+          textColumn("state", "When"),
+          sizeColumn("stateSize", "In all", { title: "The bytes it has something in then" }),
+          sizeColumn("size", "Size"),
+          numberColumn("offset", "Offset"),
+          textColumn("name", "Variable", { mono: true }),
+          textColumn("type", "Type", { mono: true, link: (h) => (known.has(h.type) ? { type: h.type } : null) }),
+          textColumn("future", "Future", { link: (h) => ({ type: h.future }) }),
+        ],
+        rows: held,
+        type: (h) => (known.has(h.type) ? h.type : h.future),
+        // (By future and wait, as hexcavator gives them.)
+        unsorted: true,
+      },
+    ],
+  };
+}
+
 /** The answers with tables of their own, by what lib/hexcavator.js's shapeOf calls them. */
-const SHAPES = { typesDiff, layoutDiff, templates, aboutDiff };
+const SHAPES = { typesDiff, layoutDiff, templates, aboutDiff, generics, panics, futures };
 
 if (typeof module !== "undefined") {
   module.exports = { SHAPES, laidOut };

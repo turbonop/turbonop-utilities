@@ -137,6 +137,9 @@ are.
 - [x] The keyboard, screen readers, light and high-contrast themes.
 - [x] A walkthrough, screenshots, a changelog.
 - [x] JavaScript type-checked.
+- [x] What only the command line did: a type's layout and a symbol before
+  and after, templates by what folding would save, and a Rust program's
+  generic functions, panics, and futures.
 - Shared helpers and one client of `serve`.
 
 ## Performance

@@ -108,6 +108,16 @@ test("tools: as hexcavator says the file supports them, whatever its name", () =
   assert.ok(h.can(elf, "why") && !h.can(elf, "annotations") && !h.can(null, "why"));
 });
 
+test("tools: Rust's, of a program that has any, as tables", () => {
+  const rust = (caps) => h.sidebarFor({ file: "a.exe" }, caps).misc.filter((t) => ["generics", "panics", "futures"].includes(t.id));
+  assert.deepStrictEqual(rust(IMAGE), []);
+  const all = rust({ ...IMAGE, tools: [...IMAGE.tools, "generics", "panics", "futures"] });
+  assert.deepStrictEqual(all.map((t) => t.args), [["generics", "-n", "0", "a.exe"], ["panics", "-n", "0", "a.exe"], ["futures", "-n", "0", "a.exe"]]);
+  assert.ok(all.every((t) => h.isTable(t) && h.shapeOf(t.args) === t.id));
+  // Without debug information, its futures' types aren't known.
+  assert.deepStrictEqual(rust({ format: "macho", tools: ["generics", "panics"] }).map((t) => t.id), ["generics", "panics"]);
+});
+
 test("tools that ask", () => {
   const tools = h.toolsFor({ file: "a.exe" }, IMAGE).flatMap((g) => g.tools);
   const tool = (id) => tools.find((t) => t.id === id);

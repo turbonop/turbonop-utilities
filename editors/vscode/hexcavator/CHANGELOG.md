@@ -35,6 +35,8 @@ the command line; 3, it couldn't be done).
   tables, and the pages of the symbols opened from them.
 - **Function Templates**: what folding each one's identical instances would
   save, and which they are.
+- For a Rust program: **Generic Functions**, **Panics**, and **Futures**, by what
+  each costs.
 - Light and high-contrast themes: code and values legible in each.
 
 ### What it reads

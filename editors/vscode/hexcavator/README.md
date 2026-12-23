@@ -40,7 +40,11 @@ Mach-O file with DWARF gets what a PE image with its PDB does):
 - **Miscellaneous Queries**: the rest: unreachable code and data,
   unreferenced vtables, identical functions, **Function Templates** (those
   with several instances: what folding the identical ones would save, and
-  each instance; select a template for its own), inlined functions, and **Query
+  each instance; select a template for its own), inlined functions, a Rust
+  program's **Generic Functions** (what all the copies of each take, and which
+  crates caused them), **Panics** (the code and data there only for them, by
+  crate and function), and **Futures** (of its async functions, by size, and
+  what each holds over its waits), and **Query
   Symbols…** (filter, group, and sort them: `name~'^std::' group by
   compiland`; the query is edited above its answer).
   (`hexcavator annotations` lists the strings MSVC's `__annotation` attaches to

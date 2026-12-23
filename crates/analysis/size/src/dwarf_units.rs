@@ -19,7 +19,7 @@
 //! strings a unit's own name uses are charged to it (bloaty charges them
 //! to an empty name); and strings include their terminating NUL.
 
-use turbonop_hash::Map as HashMap;
+use turbonop_hash::{Map as HashMap, Set};
 
 use turbonop_dwarf::consts::*;
 use turbonop_dwarf::{
@@ -51,56 +51,178 @@ struct Offsets {
     pubtypes: Option<u64>,
 }
 
+/// Bytes a unit is charged: of the file, or of memory (start, end).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Charge {
+    File(u64, u64),
+    Memory(u64, u64),
+}
+
+/// Gathers what one unit is charged, in order, each charge once (its first:
+/// the unit has the bytes then).
 struct Charger<'m> {
-    map: &'m mut DualMap,
-    base: &'m DualMap,
     file_len: u64,
     /// See [`DwarfInput::code_at`].
     code_at: Option<u64>,
     /// See [`DwarfInput::data_at`].
     data_at: &'m [(u64, u64, u64)],
+    charges: Vec<Charge>,
+    seen: Set<Charge>,
 }
 
-impl Charger<'_> {
+impl<'m> Charger<'m> {
+    fn new(input: &'m DwarfInput<'_>, file_len: u64) -> Self {
+        Self {
+            file_len,
+            code_at: input.code_at,
+            data_at: &input.data_at,
+            charges: Vec::new(),
+            seen: Set::default(),
+        }
+    }
+
+    fn charge(&mut self, c: Charge) {
+        if self.seen.insert(c) {
+            self.charges.push(c);
+        }
+    }
+
     /// `len` bytes at `at` of a section that starts at `base` of the
     /// input (`None`: the section is not in the input, but in a separate
     /// debug file).
-    fn file(&mut self, base: Option<u64>, at: u64, len: u64, l: Label) {
+    fn file(&mut self, base: Option<u64>, at: u64, len: u64) {
         let Some(at) = base.and_then(|b| b.checked_add(at)) else {
             return;
         };
         let end = at.saturating_add(len).min(self.file_len);
         if at < end {
-            self.map.add_file(at, end, l, self.base);
+            self.charge(Charge::File(at, end));
         }
     }
 
-    fn vm(&mut self, at: u64, len: u64, l: Label) {
+    fn vm(&mut self, at: u64, len: u64) {
         if len == 0 {
             return;
         }
         // (A WebAssembly module's code: in its file, at its code section.)
         if let Some(code) = self.code_at {
-            self.file(Some(code), at, len, l);
+            self.file(Some(code), at, len);
             return;
         }
-        self.map.add_vm(at, at.saturating_add(len), l, self.base);
+        self.charge(Charge::Memory(at, at.saturating_add(len)));
     }
 
     /// A variable's `len` bytes at `at` (a WebAssembly module's: in its
     /// linear memory, in the file where its data segment is).
-    fn data(&mut self, at: u64, len: u64, l: Label) {
+    fn data(&mut self, at: u64, len: u64) {
         if self.code_at.is_none() {
-            return self.vm(at, len, l);
+            return self.vm(at, len);
         }
         if let Some(&(addr, _, offset)) = self
             .data_at
             .iter()
             .find(|&&(addr, size, _)| at >= addr && at - addr < size)
         {
-            self.file(Some(offset), at - addr, len, l);
+            self.file(Some(offset), at - addr, len);
         }
     }
+
+    /// Charges what was gathered to `l`, and lets it go.
+    fn charge_to(&mut self, l: Label, map: &mut DualMap, base: &DualMap) {
+        charge_all(&self.charges, l, map, base);
+        self.charges.clear();
+        self.seen.clear();
+    }
+}
+
+/// Labels the bytes `charges` says `l`, where they have no label yet.
+fn charge_all(charges: &[Charge], l: Label, map: &mut DualMap, base: &DualMap) {
+    for &c in charges {
+        match c {
+            Charge::File(start, end) => map.add_file(start, end, l, base),
+            Charge::Memory(start, end) => map.add_vm(start, end, l, base),
+        };
+    }
+}
+
+/// The most bytes of units (or line programs) read at once, before what was
+/// read is charged and let go: what bounds the charges held.
+const READ_AT_ONCE: u64 = 16 << 20;
+
+/// `items` in runs, in order, each of at most [`READ_AT_ONCE`] bytes by
+/// `bytes` (or of one item).
+fn runs<T>(items: &[T], bytes: impl Fn(&T) -> u64) -> Vec<&[T]> {
+    let mut out = Vec::new();
+    let (mut start, mut held) = (0, 0u64);
+    for (i, item) in items.iter().enumerate() {
+        let n = bytes(item);
+        if i > start && held.saturating_add(n) > READ_AT_ONCE {
+            out.push(&items[start..i]);
+            (start, held) = (i, 0);
+        }
+        held = held.saturating_add(n);
+    }
+    if start < items.len() {
+        out.push(&items[start..]);
+    }
+    out
+}
+
+/// How many units are held at once (each is some hundreds of bytes, and a
+/// damaged file can have one in every eleven of its own).
+const UNITS_AT_ONCE: usize = 1 << 14;
+
+/// The units of `sections`, in order, in runs of [`UNITS_AT_ONCE`].
+fn unit_runs<'d>(s: Sections<'d>, sections: &[UnitSection]) -> impl Iterator<Item = Vec<Unit<'d>>> {
+    let mut units = sections
+        .iter()
+        .flat_map(move |&section| Unit::iter(s, section, 0));
+    std::iter::from_fn(move || {
+        let run: Vec<Unit<'d>> = units.by_ref().take(UNITS_AT_ONCE).collect();
+        (!run.is_empty()).then_some(run)
+    })
+}
+
+/// The abbreviation tables the units of `sections` name, by offset, each
+/// read once, on every core (a damaged one left out).
+fn abbrev_tables(s: &Sections<'_>, sections: &[UnitSection]) -> HashMap<u64, Abbrevs> {
+    let mut wanted: Vec<u64> = sections
+        .iter()
+        .flat_map(|&section| Unit::iter(*s, section, 0))
+        .map(|u| u.abbrev_offset)
+        .collect();
+    wanted.sort_unstable();
+    wanted.dedup();
+    let tables =
+        turbonop_par::map_balanced(&wanted, 64, |&at| Abbrevs::parse(s.abbrev, at, s.endian));
+    let tables = wanted.into_iter().zip(tables);
+    tables.filter_map(|(at, t)| Some((at, t?))).collect()
+}
+
+/// A unit, its bases set, and what its own DIE says.
+struct Root<'d> {
+    unit: Unit<'d>,
+    /// Its name, if it has one.
+    name: String,
+    /// Where its line program is (`DW_AT_stmt_list`), and that attribute's
+    /// form.
+    line: Option<(u64, u16)>,
+}
+
+/// `unit`'s [`Root`].
+fn root<'d>(mut unit: Unit<'d>, tables: &HashMap<u64, Abbrevs>) -> Option<Root<'d>> {
+    let abbrevs = tables.get(&unit.abbrev_offset)?;
+    let mut dies = unit.dies();
+    let top = dies.next(abbrevs)?;
+    let mut attrs = Vec::new();
+    dies.attrs(&unit, top, &mut attrs)?;
+    unit.set_bases(&attrs);
+    let line = attrs.iter().find(|a| a.name == DW_AT_STMT_LIST);
+    Some(Root {
+        name: name_of(&unit, &attrs).unwrap_or_default(),
+        line: line.and_then(|a| Some((unit.uint(&a.value)?, a.form))),
+        unit,
+    })
 }
 
 /// A DWARF section: its name without the `.debug_`/`__debug_` prefix, its
@@ -166,31 +288,33 @@ pub fn compile_units(
     if s.info.is_empty() {
         return;
     }
-    let mut c = Charger {
-        map,
-        base,
-        file_len,
-        code_at: input.code_at,
-        data_at: &input.data_at,
-    };
-    // Each abbreviation table, parsed once (a unit's is read for its name,
-    // then for its DIEs).
-    let abbrev_tables: std::cell::RefCell<HashMap<u64, std::rc::Rc<Abbrevs>>> = Default::default();
-    let abbrevs_at = |offset: u64| -> Option<std::rc::Rc<Abbrevs>> {
-        if let Some(a) = abbrev_tables.borrow().get(&offset) {
-            return Some(std::rc::Rc::clone(a));
+    let sections = [UnitSection::Info, UnitSection::Types];
+    let tables = abbrev_tables(&s, &sections);
+    let mut c = Charger::new(input, file_len);
+    // The tables only a damaged reference to a unit leads to, read once too.
+    let others: std::cell::RefCell<HashMap<u64, std::rc::Rc<Abbrevs>>> = Default::default();
+    let name_at = |u: &Unit<'_>| -> Option<String> {
+        if let Some(abbrevs) = tables.get(&u.abbrev_offset) {
+            return top_name(u, abbrevs);
         }
-        let a = std::rc::Rc::new(Abbrevs::parse(s.abbrev, offset, s.endian)?);
-        abbrev_tables
-            .borrow_mut()
-            .insert(offset, std::rc::Rc::clone(&a));
-        Some(a)
+        let known = others.borrow().get(&u.abbrev_offset).cloned();
+        let abbrevs = match known {
+            Some(a) => a,
+            None => {
+                let a = std::rc::Rc::new(Abbrevs::parse(s.abbrev, u.abbrev_offset, s.endian)?);
+                others
+                    .borrow_mut()
+                    .insert(u.abbrev_offset, std::rc::Rc::clone(&a));
+                a
+            }
+        };
+        top_name(u, &abbrevs)
     };
     let mut names: HashMap<u64, Label> = HashMap::default();
     let mut unit_name = |labels: &mut Labels, info_offset: u64| -> Label {
         *names.entry(info_offset).or_insert_with(|| {
             let name = Unit::at(s, info_offset)
-                .and_then(|u| top_name(&u, &abbrevs_at))
+                .and_then(|u| name_at(&u))
                 .unwrap_or_else(|| MISSING_FILENAME.into());
             labels.intern(&name)
         })
@@ -202,120 +326,52 @@ pub fn compile_units(
             && !(e.address_size == 4 && e.address == u64::from(u32::MAX))
             && e.address != u64::MAX;
         if valid {
-            c.vm(e.address, e.length, l);
+            c.vm(e.address, e.length);
         }
-        c.file(off.aranges, e.offset, e.size, l);
+        c.file(off.aranges, e.offset, e.size);
+        c.charge_to(l, map, base);
     }
     // The sets' headers and terminators, to the unit too (bloaty leaves
     // them unattributed).
     for set in name_sets(s.aranges, s.endian) {
         let l = unit_name(labels, set.info_offset);
-        c.file(off.aranges, set.offset, set.size, l);
+        c.file(off.aranges, set.offset, set.size);
+        c.charge_to(l, map, base);
     }
 
     let mut stmt_names: HashMap<u64, String> = HashMap::default();
-    let mut attrs: Vec<Attr<'_>> = Vec::new();
-    for (section, section_off) in [
-        (UnitSection::Info, off.info),
-        (UnitSection::Types, off.types),
-    ] {
-        for mut unit in Unit::iter(s, section, 0) {
-            let Some(abbrevs) = abbrevs_at(unit.abbrev_offset) else {
-                continue;
-            };
-            let mut dies = unit.dies();
-            let Some(top) = dies.next(&abbrevs) else {
-                continue;
-            };
-            if dies.attrs(&unit, top, &mut attrs).is_none() {
-                continue;
-            }
-            unit.set_bases(&attrs);
-            let mut name = name_of(&unit, &attrs).unwrap_or_default();
-            let stmt_list = attrs
-                .iter()
-                .find(|a| a.name == DW_AT_STMT_LIST && a.form == DW_FORM_SEC_OFFSET)
-                .and_then(|a| unit.uint(&a.value));
-            if let Some(sl) = stmt_list {
-                if name.is_empty() {
-                    name = stmt_names.get(&sl).cloned().unwrap_or_default();
+    for units in unit_runs(s, &sections) {
+        let roots = turbonop_par::map_balanced(&units, 64, |&u| root(u, &tables));
+        let mut named: Vec<Root<'_>> = Vec::new();
+        for mut root in roots.into_iter().flatten() {
+            if let Some((sl, DW_FORM_SEC_OFFSET)) = root.line {
+                if root.name.is_empty() {
+                    root.name = stmt_names.get(&sl).cloned().unwrap_or_default();
                 } else {
-                    stmt_names.insert(sl, name.clone());
+                    stmt_names.insert(sl, root.name.clone());
                 }
             }
-            if name.is_empty() {
-                continue;
+            if !root.name.is_empty() {
+                named.push(root);
             }
-            let l = labels.intern(&name);
-            c.file(section_off, unit.offset, unit.end - unit.offset, l);
-            charge_strings(&mut c, &unit, &attrs, &off, l);
-            add_die(&mut c, &unit, &attrs, sizes, &off, l);
-            if let Some(sl) = stmt_list
-                && let Some(len) = line_program_len(s.line, sl, s.endian)
-            {
-                c.file(off.line, sl, len, l);
-            }
-            c.file(off.abbrev, abbrevs.offset, abbrevs.len, l);
-            // DWARF 5's per-unit tables belong to the unit whole.
-            if unit.version >= 5 {
-                for (present, data, base, header, at) in [
-                    (
-                        !s.str_offsets.is_empty(),
-                        s.str_offsets,
-                        unit.str_offsets_base,
-                        4,
-                        off.str_offsets,
-                    ),
-                    (!s.addr.is_empty(), s.addr, unit.addr_base, 4, off.addr),
-                    (
-                        !s.rnglists.is_empty(),
-                        s.rnglists,
-                        unit.rnglists_base,
-                        8,
-                        off.rnglists,
-                    ),
-                    (
-                        !s.loclists.is_empty(),
-                        s.loclists,
-                        unit.loclists_base,
-                        8,
-                        off.loclists,
-                    ),
-                ] {
-                    if present
-                        && let Some((start, len)) = contribution(data, base, header, s.endian)
-                    {
-                        c.file(at, start, len, l);
+        }
+        // Each unit's charges gathered on every core, then charged in the
+        // units' order (the first to claim a byte keeps it).
+        let bytes = |r: &Root<'_>| r.unit.end.saturating_sub(r.unit.offset);
+        for run in runs(&named, bytes) {
+            let charges = turbonop_par::map_costed(
+                run.len(),
+                |i| bytes(&run[i]),
+                |i| {
+                    let mut c = Charger::new(input, file_len);
+                    if let Some(abbrevs) = tables.get(&run[i].unit.abbrev_offset) {
+                        charge_unit(&mut c, &run[i], abbrevs, sizes, &off);
                     }
-                }
-            }
-            while let Some(a) = dies.next(&abbrevs) {
-                if dies.attrs(&unit, a, &mut attrs).is_none() {
-                    break;
-                }
-                charge_strings(&mut c, &unit, &attrs, &off, l);
-                let low = attrs
-                    .iter()
-                    .find(|x| x.name == DW_AT_LOW_PC)
-                    .and_then(|x| unit.uint(&x.value));
-                let declaration = attrs
-                    .iter()
-                    .find(|x| x.name == DW_AT_DECLARATION)
-                    .and_then(|x| unit.uint(&x.value))
-                    .is_some_and(|v| v != 0);
-                if low.is_some_and(|lo| !unit.is_valid_address(lo)) || declaration {
-                    // Discarded code, or a declaration: skip what it holds,
-                    // but for the strings.
-                    let strings = |held: &[Attr<'_>]| charge_strings(&mut c, &unit, held, &off, l);
-                    if dies
-                        .skip_children_with(&unit, &abbrevs, a, strings)
-                        .is_none()
-                    {
-                        break;
-                    }
-                } else {
-                    add_die(&mut c, &unit, &attrs, sizes, &off, l);
-                }
+                    c.charges
+                },
+            );
+            for (root, charges) in run.iter().zip(charges) {
+                charge_all(&charges, labels.intern(&root.name), map, base);
             }
         }
     }
@@ -325,13 +381,102 @@ pub fn compile_units(
             let Some(u) = Unit::at(s, set.info_offset) else {
                 continue;
             };
-            let Some(name) = top_name(&u, &abbrevs_at) else {
+            let Some(name) = name_at(&u) else {
                 continue;
             };
             let l = labels.intern(&name);
-            c.file(at, set.offset, set.size, l);
+            c.file(at, set.offset, set.size);
+            c.charge_to(l, map, base);
         }
     }
+}
+
+/// What the unit `root` is charged: its own bytes, and what its DIEs
+/// locate and use (`abbrevs`: its abbreviations). `None` if its own DIE
+/// can't be read.
+fn charge_unit(
+    c: &mut Charger<'_>,
+    root: &Root<'_>,
+    abbrevs: &Abbrevs,
+    sizes: &HashMap<u64, u64>,
+    off: &Offsets,
+) -> Option<()> {
+    let unit = &root.unit;
+    let s = unit.sections();
+    let mut attrs: Vec<Attr<'_>> = Vec::new();
+    let mut dies = unit.dies();
+    let top = dies.next(abbrevs)?;
+    dies.attrs(unit, top, &mut attrs)?;
+    let section = match unit.section {
+        UnitSection::Info => off.info,
+        UnitSection::Types => off.types,
+    };
+    c.file(section, unit.offset, unit.end - unit.offset);
+    charge_strings(c, unit, &attrs, off);
+    add_die(c, unit, &attrs, sizes, off);
+    if let Some((sl, DW_FORM_SEC_OFFSET)) = root.line
+        && let Some(len) = line_program_len(s.line, sl, s.endian)
+    {
+        c.file(off.line, sl, len);
+    }
+    c.file(off.abbrev, abbrevs.offset, abbrevs.len);
+    // DWARF 5's per-unit tables belong to the unit whole.
+    if unit.version >= 5 {
+        for (present, data, base, header, at) in [
+            (
+                !s.str_offsets.is_empty(),
+                s.str_offsets,
+                unit.str_offsets_base,
+                4,
+                off.str_offsets,
+            ),
+            (!s.addr.is_empty(), s.addr, unit.addr_base, 4, off.addr),
+            (
+                !s.rnglists.is_empty(),
+                s.rnglists,
+                unit.rnglists_base,
+                8,
+                off.rnglists,
+            ),
+            (
+                !s.loclists.is_empty(),
+                s.loclists,
+                unit.loclists_base,
+                8,
+                off.loclists,
+            ),
+        ] {
+            if present && let Some((start, len)) = contribution(data, base, header, s.endian) {
+                c.file(at, start, len);
+            }
+        }
+    }
+    while let Some(a) = dies.next(abbrevs) {
+        if dies.attrs(unit, a, &mut attrs).is_none() {
+            break;
+        }
+        charge_strings(c, unit, &attrs, off);
+        let low = attrs
+            .iter()
+            .find(|x| x.name == DW_AT_LOW_PC)
+            .and_then(|x| unit.uint(&x.value));
+        let declaration = attrs
+            .iter()
+            .find(|x| x.name == DW_AT_DECLARATION)
+            .and_then(|x| unit.uint(&x.value))
+            .is_some_and(|v| v != 0);
+        if low.is_some_and(|lo| !unit.is_valid_address(lo)) || declaration {
+            // Discarded code, or a declaration: skip what it holds,
+            // but for the strings.
+            let strings = |held: &[Attr<'_>]| charge_strings(c, unit, held, off);
+            if dies.skip_children_with(unit, abbrevs, a, strings).is_none() {
+                break;
+            }
+        } else {
+            add_die(c, unit, &attrs, sizes, off);
+        }
+    }
+    Some(())
 }
 
 /// bloaty's `inlines`: each unit's line table as spans of code, each
@@ -364,77 +509,103 @@ fn line_spans(
     for (name, data, _) in &input.sections {
         s.set(name, data);
     }
-    let mut attrs = Vec::new();
-    for mut unit in Unit::iter(s, UnitSection::Info, 0) {
-        let Some(abbrevs) = Abbrevs::parse(s.abbrev, unit.abbrev_offset, s.endian) else {
-            continue;
-        };
-        let mut dies = unit.dies();
-        let Some(top) = dies.next(&abbrevs) else {
-            continue;
-        };
-        if dies.attrs(&unit, top, &mut attrs).is_none() {
-            continue;
-        }
-        unit.set_bases(&attrs);
-        let Some(sl) = attrs
-            .iter()
-            .find(|a| a.name == DW_AT_STMT_LIST)
-            .and_then(|a| unit.uint(&a.value))
-        else {
-            continue;
-        };
-        let Some(program) = turbonop_dwarf::line_program(&s, sl, unit.address_size) else {
-            continue;
-        };
-        let mut start: Option<u64> = None;
-        let mut last = String::new();
-        for row in program.rows.iter().filter(|r| !r.discarded) {
-            let name = if row.end_sequence {
-                last.clone()
-            } else if with_line {
-                format!(
-                    "{}:{}",
-                    program.file_name(row.file).unwrap_or_default(),
-                    row.line
-                )
-            } else {
-                program.file_name(row.file).unwrap_or_default()
-            };
-            match start {
-                None => start = Some(row.address),
-                Some(s) if row.end_sequence || (!last.is_empty() && name != last) => {
-                    if row.address > s {
-                        let l = labels.intern(&last);
-                        // (A WebAssembly module's code: in its file.)
-                        match input.code_at {
-                            Some(code) => {
-                                map.add_file(code + s, code + row.address, l, base);
-                            }
-                            None => {
-                                map.add_vm(s, row.address, l, base);
-                            }
-                        }
-                    }
-                    start = (!row.end_sequence).then_some(row.address);
+    let sections = [UnitSection::Info];
+    let tables = abbrev_tables(&s, &sections);
+    for units in unit_runs(s, &sections) {
+        // Each unit's line program, and its size.
+        let programs = turbonop_par::map_balanced(&units, 64, |&u| {
+            let root = root(u, &tables)?;
+            let (at, _) = root.line?;
+            let len = line_program_len(s.line, at, s.endian).unwrap_or(0);
+            Some((at, u.address_size, len))
+        });
+        let programs: Vec<(u64, u8, u64)> = programs.into_iter().flatten().collect();
+        for run in runs(&programs, |p| p.2) {
+            let spans = turbonop_par::map_costed(
+                run.len(),
+                |i| run[i].2,
+                |i| program_spans(&s, run[i].0, run[i].1, with_line),
+            );
+            for spans in spans {
+                for (start, end, name) in spans.spans {
+                    let l = labels.intern(&spans.names[name]);
+                    // (A WebAssembly module's code: in its file.)
+                    match input.code_at {
+                        Some(code) => map.add_file(
+                            code.saturating_add(start),
+                            code.saturating_add(end),
+                            l,
+                            base,
+                        ),
+                        None => map.add_vm(start, end, l, base),
+                    };
                 }
-                Some(_) => {}
             }
-            last = name;
         }
     }
 }
 
-/// A unit's name, as [`name_of`] gives it (its abbreviations from `abbrevs_at`, by their
-/// offset).
-fn top_name(
-    u: &Unit<'_>,
-    abbrevs_at: &dyn Fn(u64) -> Option<std::rc::Rc<Abbrevs>>,
-) -> Option<String> {
-    let abbrevs = abbrevs_at(u.abbrev_offset)?;
+/// A line program's spans of code (start, end), each with the place in
+/// `names` of its label.
+struct Spans {
+    names: Vec<String>,
+    spans: Vec<(u64, u64, usize)>,
+}
+
+/// The spans of the line program at `at` (of a unit of `address_size`).
+fn program_spans(s: &Sections<'_>, at: u64, address_size: u8, with_line: bool) -> Spans {
+    // (The label before the first row's: none, the empty one.)
+    let mut out = Spans {
+        names: vec![String::new()],
+        spans: Vec::new(),
+    };
+    let Some(program) = turbonop_dwarf::line_program(s, at, address_size) else {
+        return out;
+    };
+    // Labels by their text, and by the rows' file and line (each made once).
+    let mut by_name: HashMap<String, usize> = HashMap::default();
+    by_name.insert(String::new(), 0);
+    let mut by_row: HashMap<(u64, u64), usize> = HashMap::default();
+    let mut start: Option<u64> = None;
+    let mut last = 0;
+    for row in program.rows.iter().filter(|r| !r.discarded) {
+        let name = if row.end_sequence {
+            last
+        } else {
+            let line = if with_line { row.line } else { 0 };
+            *by_row.entry((row.file, line)).or_insert_with(|| {
+                let mut name = program.file_name(row.file).unwrap_or_default();
+                if with_line {
+                    name = format!("{name}:{line}");
+                }
+                *by_name.entry(name).or_insert_with_key(|name| {
+                    out.names.push(name.clone());
+                    out.names.len() - 1
+                })
+            })
+        };
+        // (No label yet, or an empty one: a file without a name.)
+        let labeled = !out.names[last].is_empty();
+        match start {
+            None => start = Some(row.address),
+            Some(s) if row.end_sequence || (labeled && name != last) => {
+                if row.address > s {
+                    out.spans.push((s, row.address, last));
+                }
+                start = (!row.end_sequence).then_some(row.address);
+            }
+            Some(_) => {}
+        }
+        last = name;
+    }
+    out
+}
+
+/// A unit's name, as [`name_of`] gives it.
+fn top_name(u: &Unit<'_>, abbrevs: &Abbrevs) -> Option<String> {
     let mut u = *u;
     let mut dies = u.dies();
-    let a = dies.next(&abbrevs)?;
+    let a = dies.next(abbrevs)?;
     let mut attrs = Vec::new();
     dies.attrs(&u, a, &mut attrs)?;
     u.set_bases(&attrs);
@@ -455,13 +626,7 @@ fn name_of(u: &Unit<'_>, attrs: &[Attr<'_>]) -> Option<String> {
 }
 
 /// The strings a DIE's attributes use, charged to the unit.
-fn charge_strings(
-    c: &mut Charger<'_>,
-    unit: &Unit<'_>,
-    attrs: &[Attr<'_>],
-    off: &Offsets,
-    l: Label,
-) {
+fn charge_strings(c: &mut Charger<'_>, unit: &Unit<'_>, attrs: &[Attr<'_>], off: &Offsets) {
     for a in attrs {
         if let Some(r) = unit.string(&a.value)
             && let Some((sec, at)) = r.at
@@ -470,7 +635,7 @@ fn charge_strings(
                 StrSection::Str => off.str,
                 StrSection::LineStr => off.line_str,
             };
-            c.file(base, at, r.bytes.len() as u64 + 1, l);
+            c.file(base, at, r.bytes.len() as u64 + 1);
         }
     }
 }
@@ -482,7 +647,6 @@ fn add_die(
     attrs: &[Attr<'_>],
     sizes: &HashMap<u64, u64>,
     off: &Offsets,
-    l: Label,
 ) {
     let get = |n: u16| attrs.iter().find(|a| a.name == n);
     let low = get(DW_AT_LOW_PC).and_then(|a| unit.uint(&a.value));
@@ -496,20 +660,20 @@ fn add_die(
             _ => unit.uint(&hi.value),
         };
         if let Some(size) = size {
-            c.vm(lo, size, l);
+            c.vm(lo, size);
         }
     }
     if let Some(loc) = get(DW_AT_LOCATION) {
         if let Some(addr) = unit.location_address(&loc.value) {
             if let Some(&size) = sizes.get(&addr) {
-                c.data(addr, size, l);
+                c.data(addr, size);
             }
         } else if unit.version < 5
             && matches!(loc.form, DW_FORM_SEC_OFFSET | DW_FORM_DATA4 | DW_FORM_DATA8)
             && let Some(o) = unit.uint(&loc.value)
             && let Some(len) = unit.location_list_len(o)
         {
-            c.file(off.loc, o, len, l);
+            c.file(off.loc, o, len);
         }
     }
     let ranges = get(DW_AT_RANGES).or_else(|| {
@@ -529,16 +693,16 @@ fn add_die(
             && let Some((list, len)) = unit.rnglist(o)
         {
             for (a, n) in list {
-                c.vm(a, n, l);
+                c.vm(a, n);
             }
-            c.file(off.rnglists, o, len, l);
+            c.file(off.rnglists, o, len);
         }
     } else if let Some(o) = unit.uint(&r.value)
         && let Some((list, len)) = unit.range_list(o, unit.low_pc)
     {
         for (a, n) in list {
-            c.vm(a, n, l);
+            c.vm(a, n);
         }
-        c.file(off.ranges, o, len, l);
+        c.file(off.ranges, o, len);
     }
 }

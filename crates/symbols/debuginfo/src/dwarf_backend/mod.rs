@@ -21,7 +21,9 @@
 mod debugmap;
 pub(crate) mod frames;
 mod layouts;
+mod sections;
 mod types;
+mod units;
 mod vars;
 
 use std::borrow::Cow;
@@ -36,6 +38,8 @@ use turbonop_dwarf::{Abbrevs, Attr, Die, Sections, Unit, UnitSection, Value, lin
 use turbonop_image::{AnyImage, DebugId, FileType, ImageView};
 
 pub use debugmap::AddrMap;
+use sections::{Contents, DebugSections, Kind};
+use units::{Parents, Threads, balanced};
 
 use crate::{
     Compiland, Contribution, DataSymbol, EnclosingFunction, InlineSite, InlineSites, LineSpan,
@@ -60,6 +64,13 @@ const MAX_NAME: usize = 4096;
 /// How many references (specifications, abstract origins, typedefs,
 /// qualifiers) are followed in a chain.
 const MAX_CHAIN: usize = 64;
+
+/// About what reading a unit's own DIE costs, as bytes of units read whole.
+const ROOT_COST: u64 = 64;
+/// How many units are indexed at once (each is some hundreds of bytes
+/// until it is, and a damaged file can have one in every eleven of its
+/// own).
+const UNITS_AT_ONCE: usize = 1 << 14;
 
 /// A unit, as indexed: where it is, and its bases.
 #[derive(Clone, Copy, Debug)]
@@ -109,11 +120,11 @@ pub struct DwarfInfo<'data> {
     linked: bool,
     /// The file's own identities (build ID, UUID).
     ids: Vec<DebugId<'data>>,
-    sections: Vec<(&'data [u8], Cow<'data, [u8]>)>,
+    sections: DebugSections<'data>,
     index: OnceCell<Index>,
     /// For qualified names: each DIE's enclosing scope, for DIEs in
     /// namespaces, classes, and the like.
-    parents: OnceCell<HashMap<u64, u64>>,
+    parents: OnceCell<Parents>,
     functions: OnceCell<HashMap<u64, Vec<TypeRef>>>,
     /// The split files added (file 1 is the first).
     splits: Vec<Split<'data>>,
@@ -133,11 +144,9 @@ const RANGES_PER_BYTE: u64 = 4;
 
 /// The ranges budget for a file of `len` bytes with these sections (some
 /// perhaps decompressed).
-fn ranges_budget(len: usize, sections: &[(&[u8], Cow<'_, [u8]>)]) -> u64 {
-    let bytes = sections
-        .iter()
-        .fold(len as u64, |n, (_, d)| n.saturating_add(d.len() as u64));
-    bytes
+fn ranges_budget(len: usize, sections: &DebugSections<'_>) -> u64 {
+    (len as u64)
+        .saturating_add(sections.die_bytes())
         .saturating_mul(RANGES_PER_BYTE)
         .saturating_add(1 << 20)
 }
@@ -145,7 +154,7 @@ fn ranges_budget(len: usize, sections: &[(&[u8], Cow<'_, [u8]>)]) -> u64 {
 /// A split file: a `.dwo`'s sections (names without their `.dwo`), or a
 /// `.dwp`'s and its units' contributions to them.
 struct Split<'data> {
-    sections: Vec<(&'data [u8], Cow<'data, [u8]>)>,
+    sections: DebugSections<'data>,
     /// A package's units, by section and start (`None` for a `.dwo`).
     rows: Option<Vec<Row>>,
     /// For an object file of a debug map (not split DWARF: whole units of
@@ -336,13 +345,36 @@ fn package_rows(d: &[u8], endian: Endian) -> Option<Vec<Row>> {
     Some(rows)
 }
 
-/// The debug sections of `image`: names without their prefixes, contents
-/// decompressed.
-fn debug_sections<'d>(image: &AnyImage<'d>) -> Vec<(&'d [u8], Cow<'d, [u8]>)> {
+/// The debug sections of `image`: names without their prefixes (a split
+/// file's `.dwo` stripped too, if `split`).
+fn debug_sections<'d>(image: &AnyImage<'d>, split: bool) -> DebugSections<'d> {
+    let mut sections = named_sections(image);
+    if split {
+        for (name, _) in &mut sections {
+            *name = name.strip_suffix(b".dwo").unwrap_or(name);
+        }
+    }
+    DebugSections::new(sections)
+}
+
+fn named_sections<'d>(image: &AnyImage<'d>) -> Vec<(&'d [u8], Contents<'d>)> {
+    use crate::decompress::{Compressed, ElfSection};
     if let Some(elf) = image.elf() {
-        return crate::decompress::elf_dwarf_sections(elf, None)
-            .into_iter()
-            .map(|(n, d, _)| (n, d))
+        // (An object's are relocated, which takes their contents.)
+        if elf.is_object() {
+            return crate::decompress::elf_dwarf_sections(elf, None)
+                .into_iter()
+                .map(|(n, d, _)| (n, Contents::Plain(d)))
+                .collect();
+        }
+        return crate::decompress::elf_sections_as_they_are(elf)
+            .map(|(_, name, contents)| {
+                let contents = match contents {
+                    ElfSection::Plain(d) => Contents::Plain(Cow::Borrowed(d)),
+                    ElfSection::Compressed(c) => Contents::compressed(c),
+                };
+                (name, contents)
+            })
             .collect();
     }
     let mut out = Vec::new();
@@ -357,13 +389,13 @@ fn debug_sections<'d>(image: &AnyImage<'d>) -> Vec<(&'d [u8], Cow<'d, [u8]>)> {
         let Some(bytes) = image.section_data(s) else {
             continue;
         };
-        let mut data = if gnu {
-            match crate::decompress::gnu_zdebug(bytes) {
-                Some(d) => Cow::Owned(d),
+        let compressed = if gnu {
+            match Compressed::gnu(bytes) {
+                Some(c) => Some(c),
                 None => continue,
             }
         } else {
-            Cow::Borrowed(bytes)
+            None
         };
         // A COFF object's (MinGW's): with its relocations applied, as a
         // linker would.
@@ -373,14 +405,18 @@ fn debug_sections<'d>(image: &AnyImage<'d>) -> Vec<(&'d [u8], Cow<'d, [u8]>)> {
                 .get(s.index)
                 .is_some_and(|h| h.number_of_relocations.get() > 0)
         {
-            crate::decompress::coff_relocate(
-                o.file(),
-                o.section_addresses(),
-                s.index,
-                data.to_mut(),
-            );
+            let data = match compressed {
+                Some(c) => c.inflate(),
+                None => Some(bytes.to_vec()),
+            };
+            let Some(mut data) = data else { continue };
+            crate::decompress::coff_relocate(o.file(), o.section_addresses(), s.index, &mut data);
+            out.push((name, Contents::Plain(Cow::Owned(data))));
+            continue;
         }
-        out.push((name, data));
+        let contents =
+            compressed.map_or(Contents::Plain(Cow::Borrowed(bytes)), Contents::compressed);
+        out.push((name, contents));
     }
     out
 }
@@ -413,8 +449,8 @@ impl<'data> DwarfInfo<'data> {
     /// [`DwarfInfo::parse`], of a universal file the image `slice` chooses.
     pub fn parse_with(data: &'data [u8], slice: turbonop_macho::SliceChoice) -> Result<Self> {
         let image = AnyImage::parse_with(data, slice)?;
-        let sections = debug_sections(&image);
-        if !sections.iter().any(|(n, _)| *n == b"info") {
+        let sections = debug_sections(&image, false);
+        if sections.get(Kind::Info).is_none() {
             return Err(Error::new(ErrorKind::BadMagic, 0, "DWARF (no .debug_info)"));
         }
         // (A PE image's, MinGW's: its CodeView record's GUID and age, which
@@ -453,42 +489,22 @@ impl<'data> DwarfInfo<'data> {
 
     /// The split files this file's skeleton units name, in order.
     pub fn split_files(&self) -> Vec<SplitFile> {
-        let s = self.sections();
-        let mut out: Vec<SplitFile> = Vec::new();
-        let mut attrs = Vec::new();
-        for mut u in Unit::iter(s, UnitSection::Info, 0) {
-            let Some(abbrevs) = Abbrevs::parse(s.abbrev, u.abbrev_offset, s.endian) else {
-                continue;
-            };
-            let mut r = u.dies();
-            let Some(a) = r.next(&abbrevs) else { continue };
-            if r.attrs(&u, a, &mut attrs).is_none() {
-                continue;
+        let read = |m: &UnitMeta| {
+            if m.file != 0 || m.section != UnitSection::Info {
+                return None;
             }
-            u.set_bases(&attrs);
-            let string = |name: u16| {
-                let a = attrs.iter().find(|a| a.name == name)?;
-                let s = u.string(&a.value)?;
-                Some(String::from_utf8_lossy(s.bytes).into_owned())
-            };
-            let Some(name) = string(DW_AT_DWO_NAME).or_else(|| string(DW_AT_GNU_DWO_NAME)) else {
-                continue;
-            };
-            let Some(dwo_id) = u.dwo_id.or_else(|| {
-                attrs
-                    .iter()
-                    .find(|a| a.name == DW_AT_GNU_DWO_ID)
-                    .and_then(|a| u.uint(&a.value))
-            }) else {
-                continue;
-            };
-            out.push(SplitFile {
+            let (u, a) = self.unit(m)?;
+            let d = u.entry(a, u.dies)?;
+            let name = Self::string(&u, &d, DW_AT_DWO_NAME)
+                .or_else(|| Self::string(&u, &d, DW_AT_GNU_DWO_NAME))?;
+            Some(SplitFile {
                 name,
-                comp_dir: string(DW_AT_COMP_DIR).unwrap_or_default(),
-                dwo_id,
-            });
-        }
-        out
+                comp_dir: Self::string(&u, &d, DW_AT_COMP_DIR).unwrap_or_default(),
+                dwo_id: u.dwo_id.or_else(|| Self::uint(&u, &d, DW_AT_GNU_DWO_ID))?,
+            })
+        };
+        // (By the index, which what reads the units after needs too.)
+        self.index().units.iter().filter_map(read).collect()
     }
 
     /// Adds a split file: a `.dwo`, or a `.dwp` package of them. Its
@@ -501,13 +517,8 @@ impl<'data> DwarfInfo<'data> {
     /// is damaged, or there are too many split files.
     pub fn add_split(&mut self, data: &'data [u8]) -> Result<()> {
         let image = AnyImage::parse(data)?;
-        let mut sections = debug_sections(&image);
-        for (name, _) in &mut sections {
-            if let Some(n) = name.strip_suffix(b".dwo") {
-                *name = n;
-            }
-        }
-        if !sections.iter().any(|(n, _)| *n == b"info") {
+        let sections = debug_sections(&image, true);
+        if sections.get(Kind::Info).is_none() {
             return Err(Error::new(
                 ErrorKind::BadMagic,
                 0,
@@ -515,8 +526,8 @@ impl<'data> DwarfInfo<'data> {
             ));
         }
         let mut rows: Option<Vec<Row>> = None;
-        for index in [&b"cu_index"[..], b"tu_index"] {
-            if let Some((_, d)) = sections.iter().find(|(n, _)| *n == index) {
+        for index in [Kind::CuIndex, Kind::TuIndex] {
+            if let Some(d) = sections.get(index) {
                 let r = package_rows(d, image.endian()).ok_or_else(|| {
                     Error::new(ErrorKind::Malformed, 0, "split DWARF package index")
                 })?;
@@ -582,8 +593,8 @@ impl<'data> DwarfInfo<'data> {
             arch: image.arch(),
             linked: true,
             ids: Vec::new(),
-            ranges_left: AtomicU64::new(ranges_budget(0, &[])),
-            sections: Vec::new(),
+            ranges_left: AtomicU64::new(ranges_budget(0, &DebugSections::default())),
+            sections: DebugSections::default(),
             index: OnceCell::new(),
             parents: OnceCell::new(),
             functions: OnceCell::new(),
@@ -618,8 +629,8 @@ impl<'data> DwarfInfo<'data> {
         let Some(object) = image.macho() else {
             return Err(Error::new(ErrorKind::BadMagic, 0, "Mach-O object file"));
         };
-        let sections = debug_sections(&image);
-        if !sections.iter().any(|(n, _)| *n == b"info") {
+        let sections = debug_sections(&image, false);
+        if sections.get(Kind::Info).is_none() {
             return Err(Error::new(
                 ErrorKind::BadMagic,
                 0,
@@ -726,30 +737,24 @@ impl<'data> DwarfInfo<'data> {
         self.arch
     }
 
-    /// The sections, for the DWARF reader.
+    /// The sections, for the DWARF reader, every compressed one inflated.
     pub fn sections(&self) -> Sections<'_> {
-        let mut s = Sections::new(self.endian);
-        for (name, data) in &self.sections {
-            s.set(name, data);
-        }
-        s
+        self.sections.whole(self.endian)
     }
 
-    /// The sections of `file` (0: this one): a split file's, with this
-    /// one's addresses and (GNU's DWARF 4) range lists, which its units
-    /// use.
-    fn sections_of(&self, file: u32) -> Sections<'_> {
-        let main = self.sections();
+    /// The sections of `file` (0: this one) that DIEs are read with, and
+    /// those of `more` (others may be empty: compressed ones nothing asked
+    /// for): a split file's, with this one's addresses and (GNU's DWARF 4)
+    /// range lists, which its units use.
+    fn sections_of(&self, file: u32, more: &[Kind]) -> Sections<'_> {
+        let main = self.sections.reader(self.endian, more);
         let Some(split) = file
             .checked_sub(1)
             .and_then(|i| self.splits.get(usize::try_from(i).ok()?))
         else {
             return main;
         };
-        let mut s = Sections::new(self.endian);
-        for (name, data) in &split.sections {
-            s.set(name, data);
-        }
+        let mut s = split.sections.reader(self.endian, more);
         // (An object file's units are whole: its own.)
         if split.map.is_none() {
             s.addr = main.addr;
@@ -789,128 +794,141 @@ impl<'data> DwarfInfo<'data> {
         let mut index = Index::default();
         let mut compilands = 0u32;
         let mut skeletons: HashMap<u64, Skeleton> = HashMap::default();
-        let mut attrs = Vec::new();
         for (file, split) in (0u32..).zip(std::iter::once(None).chain(self.splits.iter().map(Some)))
         {
-            let s = self.sections_of(file);
+            let s = self.sections_of(file, &[]);
             let rows = split.and_then(|p| p.rows.as_deref());
             // (A debug map's object file is whole units, not split ones.)
             let split = split.filter(|p| p.map.is_none());
             for section in [UnitSection::Info, UnitSection::Types] {
-                for mut u in Unit::iter(s, section, 0) {
-                    if u.end > MAX_OFFSET {
+                let mut rest = Unit::iter(s, section, 0).take_while(|u| u.end <= MAX_OFFSET);
+                loop {
+                    let run: Vec<Unit<'_>> = rest.by_ref().take(UNITS_AT_ONCE).collect();
+                    if run.is_empty() {
                         break;
                     }
-                    u.source = file;
-                    // A package's unit: where its contributions are.
-                    let row = match rows {
-                        None => Row::default(),
-                        Some(rows) => {
-                            let key = (section == UnitSection::Types, u.offset);
-                            let i = rows.partition_point(|r| (r.types, r.start) <= key);
-                            match i.checked_sub(1).map(|i| rows[i]) {
-                                Some(r) if r.types == key.0 && u.offset < r.end => r,
-                                _ => continue,
+                    let mut units = Vec::with_capacity(run.len());
+                    for mut u in run {
+                        u.source = file;
+                        // A package's unit: where its contributions are.
+                        let row = match rows {
+                            None => Row::default(),
+                            Some(rows) => {
+                                let key = (section == UnitSection::Types, u.offset);
+                                let i = rows.partition_point(|r| (r.types, r.start) <= key);
+                                match i.checked_sub(1).map(|i| rows[i]) {
+                                    Some(r) if r.types == key.0 && u.offset < r.end => r,
+                                    _ => continue,
+                                }
                             }
-                        }
-                    };
-                    let Some(abbrev_offset) = u.abbrev_offset.checked_add(row.abbrev) else {
-                        continue;
-                    };
-                    u.abbrev_offset = abbrev_offset;
-                    let abbrevs = match index.abbrevs.entry((file, abbrev_offset)) {
-                        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                        std::collections::hash_map::Entry::Vacant(e) => {
-                            let Some(a) = Abbrevs::parse(s.abbrev, abbrev_offset, s.endian) else {
-                                continue;
-                            };
-                            e.insert(a)
-                        }
-                    };
-                    let mut r = u.dies();
-                    let Some(a) = r.next(abbrevs) else { continue };
-                    let tag = a.tag;
-                    if r.attrs(&u, a, &mut attrs).is_none() {
-                        continue;
-                    }
-                    u.set_bases(&attrs);
-                    let attr = |name: u16| {
-                        attrs
-                            .iter()
-                            .find(|a| a.name == name)
-                            .and_then(|a| u.uint(&a.value))
-                    };
-                    let rust = attr(DW_AT_LANGUAGE) == Some(u64::from(DW_LANG_RUST));
-                    let dwo_id = u.dwo_id.or_else(|| attr(DW_AT_GNU_DWO_ID));
-                    let ranges_base = attr(DW_AT_GNU_RANGES_BASE).unwrap_or(0);
-                    if split.is_some() {
-                        // Split units' bases are of their contributions
-                        // (past DWARF 5's list headers).
-                        u.split = true;
-                        u.str_offsets_base = u.str_offsets_base.saturating_add(row.str_offsets);
-                        if u.version >= 5 {
-                            let header = if u.dwarf64 { 20 } else { 12 };
-                            u.loclists_base = row.loc.saturating_add(header);
-                            u.rnglists_base = row.rnglists.saturating_add(header);
-                        } else {
-                            u.loclists_base = row.loc;
-                        }
-                    }
-                    let is_type = u.unit_type == DW_UT_TYPE || u.unit_type == DW_UT_SPLIT_TYPE;
-                    if let Some((sig, at)) = u.type_signature() {
-                        index
-                            .signatures
-                            .entry(sig)
-                            .or_insert_with(|| to_ref(file, section, at));
-                    }
-                    let is_compile = !is_type
-                        && matches!(
-                            tag,
-                            DW_TAG_COMPILE_UNIT | DW_TAG_PARTIAL_UNIT | DW_TAG_SKELETON_UNIT
-                        );
-                    let compiland = if split.is_none() {
-                        is_compile.then(|| {
-                            compilands += 1;
-                            compilands - 1
-                        })
-                    } else if is_compile {
-                        // A split unit: its skeleton's compiland, with its
-                        // addresses (and no other split unit's).
-                        let Some(k) = dwo_id.and_then(|id| skeletons.remove(&id)) else {
+                        };
+                        let Some(abbrev_offset) = u.abbrev_offset.checked_add(row.abbrev) else {
                             continue;
                         };
-                        u.addr_base = k.addr_base;
-                        u.low_pc = k.low_pc;
-                        if u.version < 5 {
-                            u.rnglists_base = k.ranges_base;
+                        u.abbrev_offset = abbrev_offset;
+                        units.push((u, row));
+                    }
+                    self.read_abbrevs(&s, file, &units, &mut index.abbrevs);
+                    // Each unit's own DIE.
+                    let abbrevs = &index.abbrevs;
+                    let roots = balanced(
+                        Threads::Own,
+                        units.len(),
+                        |_| ROOT_COST,
+                        |i| {
+                            let (mut u, _) = units[i];
+                            let abbrevs = abbrevs.get(&(file, u.abbrev_offset))?;
+                            let mut r = u.dies();
+                            let a = r.next(abbrevs)?;
+                            let mut attrs = Vec::new();
+                            r.attrs(&u, a, &mut attrs)?;
+                            u.set_bases(&attrs);
+                            Some((u, a.tag, attrs))
+                        },
+                    );
+                    for ((_, row), root) in units.iter().zip(roots) {
+                        let Some((mut u, tag, attrs)) = root else {
+                            continue;
+                        };
+                        let abbrev_offset = u.abbrev_offset;
+                        let attr = |name: u16| {
+                            attrs
+                                .iter()
+                                .find(|a| a.name == name)
+                                .and_then(|a| u.uint(&a.value))
+                        };
+                        let rust = attr(DW_AT_LANGUAGE) == Some(u64::from(DW_LANG_RUST));
+                        let dwo_id = u.dwo_id.or_else(|| attr(DW_AT_GNU_DWO_ID));
+                        let ranges_base = attr(DW_AT_GNU_RANGES_BASE).unwrap_or(0);
+                        if split.is_some() {
+                            // Split units' bases are of their contributions
+                            // (past DWARF 5's list headers).
+                            u.split = true;
+                            u.str_offsets_base = u.str_offsets_base.saturating_add(row.str_offsets);
+                            if u.version >= 5 {
+                                let header = if u.dwarf64 { 20 } else { 12 };
+                                u.loclists_base = row.loc.saturating_add(header);
+                                u.rnglists_base = row.rnglists.saturating_add(header);
+                            } else {
+                                u.loclists_base = row.loc;
+                            }
                         }
-                        Some(k.compiland)
-                    } else {
-                        None
-                    };
-                    if let (None, Some(c), Some(id)) = (split, compiland, dwo_id) {
-                        skeletons.entry(id).or_insert(Skeleton {
+                        let is_type = u.unit_type == DW_UT_TYPE || u.unit_type == DW_UT_SPLIT_TYPE;
+                        if let Some((sig, at)) = u.type_signature() {
+                            index
+                                .signatures
+                                .entry(sig)
+                                .or_insert_with(|| to_ref(file, section, at));
+                        }
+                        let is_compile = !is_type
+                            && matches!(
+                                tag,
+                                DW_TAG_COMPILE_UNIT | DW_TAG_PARTIAL_UNIT | DW_TAG_SKELETON_UNIT
+                            );
+                        let compiland = if split.is_none() {
+                            is_compile.then(|| {
+                                compilands += 1;
+                                compilands - 1
+                            })
+                        } else if is_compile {
+                            // A split unit: its skeleton's compiland, with its
+                            // addresses (and no other split unit's).
+                            let Some(k) = dwo_id.and_then(|id| skeletons.remove(&id)) else {
+                                continue;
+                            };
+                            u.addr_base = k.addr_base;
+                            u.low_pc = k.low_pc;
+                            if u.version < 5 {
+                                u.rnglists_base = k.ranges_base;
+                            }
+                            Some(k.compiland)
+                        } else {
+                            None
+                        };
+                        if let (None, Some(c), Some(id)) = (split, compiland, dwo_id) {
+                            skeletons.entry(id).or_insert(Skeleton {
+                                addr_base: u.addr_base,
+                                low_pc: u.low_pc,
+                                ranges_base,
+                                compiland: c,
+                            });
+                        }
+                        index.units.push(UnitMeta {
+                            file,
+                            section,
+                            offset: u.offset,
+                            end: u.end,
+                            abbrev_offset,
+                            split: u.split,
                             addr_base: u.addr_base,
+                            str_offsets_base: u.str_offsets_base,
+                            rnglists_base: u.rnglists_base,
+                            loclists_base: u.loclists_base,
                             low_pc: u.low_pc,
-                            ranges_base,
-                            compiland: c,
+                            compiland,
+                            rust,
                         });
                     }
-                    index.units.push(UnitMeta {
-                        file,
-                        section,
-                        offset: u.offset,
-                        end: u.end,
-                        abbrev_offset,
-                        split: u.split,
-                        addr_base: u.addr_base,
-                        str_offsets_base: u.str_offsets_base,
-                        rnglists_base: u.rnglists_base,
-                        loclists_base: u.loclists_base,
-                        low_pc: u.low_pc,
-                        compiland,
-                        rust,
-                    });
                 }
             }
         }
@@ -932,6 +950,40 @@ impl<'data> DwarfInfo<'data> {
         index
     }
 
+    /// The abbreviation tables `units` (of `file`, whose sections are `s`)
+    /// name, each read once, on every core, into `known`; a damaged one is
+    /// left out.
+    fn read_abbrevs(
+        &self,
+        s: &Sections<'_>,
+        file: u32,
+        units: &[(Unit<'_>, Row)],
+        known: &mut HashMap<(u32, u64), Abbrevs>,
+    ) {
+        let mut wanted: Vec<u64> = units
+            .iter()
+            .map(|(u, _)| u.abbrev_offset)
+            .filter(|&at| !known.contains_key(&(file, at)))
+            .collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        // (A table's length isn't known until it is read: as if each ended
+        // where the next starts.)
+        let end = s.abbrev.len() as u64;
+        let cost = |i: usize| {
+            let next = wanted.get(i + 1).copied().unwrap_or(end);
+            next.min(end).saturating_sub(wanted[i])
+        };
+        let tables = balanced(Threads::Own, wanted.len(), cost, |i| {
+            Abbrevs::parse(s.abbrev, wanted[i], s.endian)
+        });
+        for (&at, table) in wanted.iter().zip(tables) {
+            if let Some(table) = table {
+                known.insert((file, at), table);
+            }
+        }
+    }
+
     /// A unit's abbreviations.
     fn abbrevs_of(&self, u: &Unit<'_>) -> Option<&Abbrevs> {
         self.index().abbrevs.get(&(u.source, u.abbrev_offset))
@@ -939,11 +991,18 @@ impl<'data> DwarfInfo<'data> {
 
     /// The index entry of the unit holding the DIE `r` names.
     fn meta_of(&self, r: TypeRef) -> Option<&UnitMeta> {
+        self.index().units.get(self.unit_index_of(r)?)
+    }
+
+    /// The number, in the index, of the unit holding the DIE `r` names.
+    fn unit_index_of(&self, r: TypeRef) -> Option<usize> {
         let (file, section, offset) = locate(r)?;
         let units = &self.index().units;
-        let i = units.partition_point(|m| (m.file, m.section, m.offset) <= (file, section, offset));
-        let m = units.get(i.checked_sub(1)?)?;
-        (m.file == file && m.section == section && offset < m.end).then_some(m)
+        let i = units
+            .partition_point(|m| (m.file, m.section, m.offset) <= (file, section, offset))
+            .checked_sub(1)?;
+        let m = units.get(i)?;
+        (m.file == file && m.section == section && offset < m.end).then_some(i)
     }
 
     /// The functions (subprogram DIEs with code), by their first
@@ -951,21 +1010,29 @@ impl<'data> DwarfInfo<'data> {
     fn functions(&self) -> &HashMap<u64, Vec<TypeRef>> {
         self.functions.get_or_init(|| {
             let mut out: HashMap<u64, Vec<TypeRef>> = HashMap::default();
-            self.walk(|w| {
+            let units = self.walk(Threads::Own, |out: &mut Vec<(u64, TypeRef)>, w| {
                 if w.die.tag == DW_TAG_SUBPROGRAM
                     && let Some(&(low, _)) = self.ranges(w.unit, w.die).first()
                 {
-                    out.entry(low).or_default().push(w.at);
+                    out.push((low, w.at));
                 }
                 Walk::Into
             });
+            for (low, at) in units.into_iter().flatten() {
+                out.entry(low).or_default().push(at);
+            }
             out
         })
     }
 
     /// A unit, its bases set, and its abbreviations.
     fn unit(&self, m: &UnitMeta) -> Option<(Unit<'_>, &Abbrevs)> {
-        let mut u = Unit::iter(self.sections_of(m.file), m.section, m.offset).next()?;
+        self.unit_with(m, &[])
+    }
+
+    /// [`DwarfInfo::unit`], with the sections of `more` too.
+    fn unit_with(&self, m: &UnitMeta, more: &[Kind]) -> Option<(Unit<'_>, &Abbrevs)> {
+        let mut u = Unit::iter(self.sections_of(m.file, more), m.section, m.offset).next()?;
         u.source = m.file;
         u.split = m.split;
         u.abbrev_offset = m.abbrev_offset;
@@ -1042,7 +1109,7 @@ impl<'data> DwarfInfo<'data> {
             ) {
                 let root = u.entry(a, u.dies)?;
                 let offset = Self::uint(&u, &root, DW_AT_STMT_LIST)?;
-                let s = self.sections_of(u.source);
+                let s = self.sections_of(u.source, &[Kind::Line]);
                 let program = self.line_program(&s, offset, u.address_size)?;
                 let comp_dir = Self::string(&u, &root, DW_AT_COMP_DIR).unwrap_or_default();
                 let path = program.path(file, comp_dir.as_bytes())?;
@@ -1082,39 +1149,31 @@ impl<'data> DwarfInfo<'data> {
 
     /// The enclosing scope of every DIE in a namespace, class, structure,
     /// union, or enumeration.
-    fn parents(&self) -> &HashMap<u64, u64> {
-        self.parents.get_or_init(|| {
-            let mut out = HashMap::default();
-            self.walk(|w| {
-                if let Some(p) = w.stack.last()
-                    && is_scope(p.tag)
-                {
-                    out.insert(w.at.0, p.at.0);
-                }
-                Walk::Into
-            });
-            out
-        })
+    fn parents(&self) -> &Parents {
+        self.parents.get_or_init(|| Parents::read(self))
     }
 
     /// The qualified name of the DIE `r` names (that of what it defines or
     /// is a copy of): its scopes' names and its own, joined by `::`.
     pub fn qualified_name(&self, r: TypeRef) -> String {
         let (decl, name) = self.origin(r);
-        self.qualified_in(decl, name, self.parents())
+        let parents = self.parents();
+        self.qualified_in(decl, name, |at| {
+            parents.get(self.unit_index_of(TypeRef(at))?, at)
+        })
     }
 
     /// The qualified name of the DIE `decl` (named `name`, if it is), by
-    /// the enclosing scopes `parents` gives.
+    /// the enclosing scopes `parent` gives.
     fn qualified_in(
         &self,
         decl: TypeRef,
         name: Option<String>,
-        parents: &HashMap<u64, u64>,
+        parent: impl Fn(u64) -> Option<u64>,
     ) -> String {
         let mut parts = vec![name.unwrap_or_else(|| self.anonymous(decl))];
         let mut at = decl.0;
-        while let Some(&p) = parents.get(&at) {
+        while let Some(p) = parent(at) {
             if parts.len() >= MAX_SCOPES || p == at {
                 break;
             }
@@ -1153,16 +1212,8 @@ impl<'data> DwarfInfo<'data> {
         .to_string()
     }
 
-    /// Every DIE of every unit, depth first, with the DIEs enclosing it;
-    /// `f` says whether to read a DIE's children.
-    fn walk(&self, mut f: impl FnMut(&Walked<'_, '_>) -> Walk) {
-        let index = self.index();
-        for m in index.order.iter().map(|&i| &index.units[i]) {
-            self.walk_unit(m, &mut f);
-        }
-    }
-
-    /// [`DwarfInfo::walk`], of one unit.
+    /// Every DIE of a unit, depth first, with the DIEs enclosing it; `f`
+    /// says whether to read a DIE's children.
     fn walk_unit(&self, m: &UnitMeta, f: &mut impl FnMut(&Walked<'_, '_>) -> Walk) {
         let Some((u, abbrevs)) = self.unit(m) else {
             return;
@@ -1251,17 +1302,30 @@ impl<'data> DwarfInfo<'data> {
                 }),
             };
             if let Some((list, _)) = list {
-                let left = self.ranges_left.load(Ordering::Relaxed);
                 let n = list.len() as u64;
+                let left = self.take_ranges(n);
                 let take = usize::try_from(n.min(left.max(1))).unwrap_or(usize::MAX);
                 out.extend(list.into_iter().take(take));
-                self.ranges_left
-                    .store(left.saturating_sub(n), Ordering::Relaxed);
             }
         }
         let mut out = self.image_ranges(u.source, out);
         out.retain(|&(at, size)| size > 0 && (!self.linked || u.is_valid_address(at)));
         out
+    }
+
+    /// Takes `n` ranges of those left to give; how many were left before.
+    /// (At once: units are read on several threads.)
+    fn take_ranges(&self, n: u64) -> u64 {
+        let mut left = self.ranges_left.load(Ordering::Relaxed);
+        while let Err(now) = self.ranges_left.compare_exchange_weak(
+            left,
+            left.saturating_sub(n),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            left = now;
+        }
+        left
     }
 
     /// The code of a unit's functions (subprograms).
@@ -1464,7 +1528,7 @@ impl<'data> DwarfInfo<'data> {
         }
         // Units without ranges: the address ranges table's.
         if out.is_empty() {
-            let s = self.sections();
+            let s = self.sections_of(0, &[Kind::Aranges]);
             let by_offset: HashMap<u64, u32> = self
                 .index()
                 .units
@@ -1524,31 +1588,51 @@ impl<'data> DwarfInfo<'data> {
         let mut files: Vec<String> = Vec::new();
         let mut by_name: HashMap<String, u32> = HashMap::default();
         let mut spans = Vec::new();
-        for m in &self.index().units {
+        // Each unit's lines, their files numbered as the unit meets them,
+        // on every core; then the files' numbers among all units'. (By the
+        // units as the index has them, not as they are walked.)
+        let read = self.each_unit(|m| {
             // (A split unit's lines are its skeleton's.)
-            let Some(compiland) = m.compiland.filter(|_| !m.split) else {
-                continue;
-            };
-            let Some(lines) = self.unit_lines(m) else {
-                continue;
-            };
+            let compiland = m.compiland.filter(|_| !m.split)?;
+            let lines = self.unit_lines(m)?;
+            let mut names: Vec<String> = Vec::new();
             let mut local: HashMap<u64, u32> = HashMap::default();
-            for &(addr, size, index, line) in &lines.rows {
-                let file = *local.entry(index).or_insert_with(|| {
-                    let name = lines.path(index).unwrap_or_default();
-                    *by_name.entry(name.clone()).or_insert_with(|| {
-                        files.push(name);
+            let spans: Vec<LineSpan> = lines
+                .rows
+                .iter()
+                .map(|&(addr, size, index, line)| {
+                    let file = *local.entry(index).or_insert_with(|| {
+                        names.push(lines.path(index).unwrap_or_default());
+                        u32::try_from(names.len() - 1).unwrap_or(u32::MAX)
+                    });
+                    LineSpan {
+                        addr,
+                        size,
+                        file,
+                        line,
+                        compiland,
+                    }
+                })
+                .collect();
+            Some((names, spans))
+        });
+        for (names, mut unit) in read.into_iter().flatten() {
+            let numbers: Vec<u32> = names
+                .into_iter()
+                .map(|name| {
+                    *by_name.entry(name).or_insert_with_key(|name| {
+                        files.push(name.clone());
                         u32::try_from(files.len() - 1).unwrap_or(u32::MAX)
                     })
-                });
-                spans.push(LineSpan {
-                    addr,
-                    size,
-                    file,
-                    line,
-                    compiland,
-                });
+                })
+                .collect();
+            for l in &mut unit {
+                l.file = usize::try_from(l.file)
+                    .ok()
+                    .and_then(|i| numbers.get(i).copied())
+                    .unwrap_or(u32::MAX);
             }
+            spans.append(&mut unit);
         }
         spans.sort_unstable_by_key(|l| (l.addr, l.size));
         Ok(SourceLines { files, spans })
@@ -1560,7 +1644,7 @@ impl<'data> DwarfInfo<'data> {
         let (u, a) = self.unit(m)?;
         let d = u.entry(a, u.dies)?;
         let offset = Self::uint(&u, &d, DW_AT_STMT_LIST)?;
-        let s = self.sections_of(m.file);
+        let s = self.sections_of(m.file, &[Kind::Line]);
         let map = self.object_map(m.file);
         let mut moved = Vec::new();
         // An object's rows run on over the padding between its
@@ -1629,8 +1713,7 @@ impl<'data> DwarfInfo<'data> {
 
     /// The functions, blocks, and variables (see [`crate::DebugInfo::symbols`]).
     pub fn symbols(&self) -> Result<Vec<Symbol>> {
-        let mut out = Vec::new();
-        self.walk(|w| {
+        let units = self.walk(Threads::Pool, |out: &mut Vec<Symbol>, w| {
             let d = w.die;
             let u = w.unit;
             let compiland = w.meta.compiland;
@@ -1757,7 +1840,10 @@ impl<'data> DwarfInfo<'data> {
             }
             Walk::Into
         });
-        out.sort_by(|a, b| (a.addr, a.kind, &a.name).cmp(&(b.addr, b.kind, &b.name)));
+        let mut out: Vec<Symbol> = units.into_iter().flatten().collect();
+        turbonop_par::sort_by(&mut out, |a, b| {
+            (a.addr, a.kind, &a.name).cmp(&(b.addr, b.kind, &b.name))
+        });
         out.dedup_by(|a, b| a.addr == b.addr && a.kind == b.kind && a.name == b.name);
         Ok(out)
     }
@@ -1783,33 +1869,20 @@ impl<'data> DwarfInfo<'data> {
 
     /// The variables (see [`crate::DebugInfo::data_symbols`]).
     pub fn data_symbols(&self) -> Vec<DataSymbol> {
-        let index = self.index();
-        // (Each unit apart, on every core: nothing here needs another's.)
-        let units = turbonop_par::map_costed(
-            index.order.len(),
-            |i| {
-                let m = &index.units[index.order[i]];
-                m.end - m.offset
-            },
-            |i| {
-                let mut out = Vec::new();
-                self.walk_unit(&index.units[index.order[i]], &mut |w| {
-                    if w.die.tag == DW_TAG_VARIABLE
-                        && let Some((addr, false)) = self.variable_address(w.unit, w.die)
-                        && let Some(size) = self.type_size(self.declared_type(w.at))
-                        && size > 0
-                        // (A string literal has none.)
-                        && let name = self.linkage_name(w.at).unwrap_or_default()
-                        // (A class's vtable, described as one pointer in it.)
-                        && !name.starts_with("_ZTV")
-                    {
-                        out.push(DataSymbol { addr, size, name });
-                    }
-                    Walk::Into
-                });
-                out
-            },
-        );
+        let units = self.walk(Threads::Pool, |out: &mut Vec<DataSymbol>, w| {
+            if w.die.tag == DW_TAG_VARIABLE
+                && let Some((addr, false)) = self.variable_address(w.unit, w.die)
+                && let Some(size) = self.type_size(self.declared_type(w.at))
+                && size > 0
+                // (A string literal has none.)
+                && let name = self.linkage_name(w.at).unwrap_or_default()
+                // (A class's vtable, described as one pointer in it.)
+                && !name.starts_with("_ZTV")
+            {
+                out.push(DataSymbol { addr, size, name });
+            }
+            Walk::Into
+        });
         let mut out: Vec<DataSymbol> = units.into_iter().flatten().collect();
         out.sort_by(|a, b| {
             (a.addr, std::cmp::Reverse(a.size), &a.name).cmp(&(
@@ -1836,12 +1909,14 @@ impl<'data> DwarfInfo<'data> {
         }
         // Kept: each function's qualified name, and (address, compiland,
         // name) of each; dropped: its qualified and its symbol's name.
-        let mut kept_names = turbonop_hash::Set::default();
-        let mut kept = Vec::new();
-        let mut dropped = Vec::new();
-        // What kept code calls (its call sites' origins).
-        let mut called = Vec::new();
-        self.walk(|w| {
+        // What kept code calls: its call sites' origins.
+        #[derive(Default)]
+        struct Found {
+            kept: Vec<(u64, Option<u32>, String)>,
+            dropped: Vec<(String, Option<String>)>,
+            called: turbonop_hash::Set<TypeRef>,
+        }
+        let units = self.walk(Threads::Pool, |found: &mut Found, w| {
             let d = w.die;
             if matches!(d.tag, DW_TAG_CALL_SITE | DW_TAG_GNU_CALL_SITE) {
                 let in_kept = w
@@ -1856,7 +1931,7 @@ impl<'data> DwarfInfo<'data> {
                         .or_else(|| d.attr(DW_AT_ABSTRACT_ORIGIN))
                         .and_then(|a| self.reference(w.unit, a))
                 {
-                    called.push(r);
+                    found.called.insert(r);
                 }
                 return Walk::Over;
             }
@@ -1868,20 +1943,29 @@ impl<'data> DwarfInfo<'data> {
             }
             let name = self.qualified_name(w.at);
             match self.ranges(w.unit, d).first() {
-                Some(&(at, _)) => {
-                    kept.push((at, w.meta.compiland, name.clone()));
-                    kept_names.insert(name);
-                }
-                None => dropped.push((name, self.linkage_name(w.at))),
+                Some(&(at, _)) => found.kept.push((at, w.meta.compiland, name)),
+                None => found.dropped.push((name, self.linkage_name(w.at))),
             }
             Walk::Into
         });
-        dropped.retain(|(n, _)| !n.is_empty() && !kept_names.contains(n));
+        let mut kept = Vec::new();
+        let mut dropped = Vec::new();
+        let mut called = turbonop_hash::Set::default();
+        for mut unit in units {
+            kept.append(&mut unit.kept);
+            dropped.append(&mut unit.dropped);
+            called.extend(unit.called);
+        }
+        let kept_names: turbonop_hash::Set<&str> = kept.iter().map(|k| k.2.as_str()).collect();
+        dropped.retain(|(n, _)| !n.is_empty() && !kept_names.contains(n.as_str()));
         // A dropped function kept code calls wasn't collected (nothing
         // refers to what is): it was folded into another, whose code its
         // calls reach (mold, which keeps no symbol of it).
+        let called: Vec<TypeRef> = called.into_iter().collect();
         let called: turbonop_hash::Set<String> =
-            called.into_iter().map(|r| self.qualified_name(r)).collect();
+            turbonop_par::map(&called, 1024, |&r| self.qualified_name(r))
+                .into_iter()
+                .collect();
         out.called = dropped
             .iter()
             .filter(|(n, _)| called.contains(n))
@@ -1938,11 +2022,11 @@ impl<'data> DwarfInfo<'data> {
         &self,
         wanted: &turbonop_hash::Set<(u64, u32)>,
     ) -> Result<HashMap<(u64, u32), crate::VariableDefinition>> {
-        let mut out = HashMap::default();
         if wanted.is_empty() {
-            return Ok(out);
+            return Ok(HashMap::default());
         }
-        self.walk(|w| {
+        type Found = Vec<((u64, u32), crate::VariableDefinition)>;
+        let units = self.walk(Threads::Pool, |out: &mut Found, w| {
             let (u, d) = (w.unit, w.die);
             let Some(compiland) = w.meta.compiland else {
                 return Walk::Into;
@@ -1960,17 +2044,18 @@ impl<'data> DwarfInfo<'data> {
                 return Walk::Into;
             };
             if wanted.contains(&(addr, compiland)) {
-                out.insert(
+                out.push((
                     (addr, compiland),
                     crate::VariableDefinition {
                         declared: self.type_definition(w.at),
                         constant: self.constant(self.declared_type(w.at)),
                     },
-                );
+                ));
             }
             Walk::Into
         });
-        Ok(out)
+        // (Of several at one address, the last.)
+        Ok(units.into_iter().flatten().collect())
     }
 
     /// Whether `ty` is `const` (through typedefs and qualifiers; an array
@@ -2048,48 +2133,71 @@ impl<'data> DwarfInfo<'data> {
 
     /// Every inline site (see [`crate::DebugInfo::inline_sites`]).
     pub fn inline_sites(&self) -> Result<InlineSites> {
-        let mut inlinees: Vec<String> = Vec::new();
-        let mut params: Vec<Option<u32>> = Vec::new();
-        let mut by_origin: HashMap<u64, u32> = HashMap::default();
-        let mut sites = Vec::new();
-        self.walk(|w| {
+        // Each unit's sites, by their functions' DIEs (each reference to one
+        // followed once); then the functions, numbered as they are met, and
+        // each named once.
+        #[derive(Default)]
+        struct Found {
+            sites: Vec<(TypeRef, InlineSite)>,
+            origins: HashMap<TypeRef, TypeRef>,
+        }
+        let units = self.walk(Threads::Pool, |found: &mut Found, w| {
             let d = w.die;
-            if d.tag == DW_TAG_INLINED_SUBROUTINE {
-                {
-                    let ranges = self.ranges(w.unit, d);
-                    let function = w
-                        .stack
-                        .iter()
-                        .find(|f| f.tag == DW_TAG_SUBPROGRAM)
-                        .and_then(|f| f.low_pc);
-                    let (Some(function), Some(compiland)) = (function, w.meta.compiland) else {
-                        return Walk::Into;
-                    };
-                    if ranges.is_empty() {
-                        return Walk::Into;
-                    }
-                    let (origin, _) = self.origin(w.at);
-                    let inlinee = *by_origin.entry(origin.0).or_insert_with(|| {
-                        inlinees.push(self.qualified_name(origin));
-                        params.push(self.parameter_count(origin));
-                        u32::try_from(inlinees.len() - 1).unwrap_or(u32::MAX)
-                    });
-                    let depth = w
-                        .stack
-                        .iter()
-                        .filter(|f| f.tag == DW_TAG_INLINED_SUBROUTINE)
-                        .count();
-                    sites.push(InlineSite {
-                        inlinee,
-                        function,
-                        ranges,
-                        compiland,
-                        depth: u32::try_from(depth).unwrap_or(u32::MAX),
-                    });
-                }
+            if d.tag != DW_TAG_INLINED_SUBROUTINE {
+                return Walk::Into;
             }
+            let ranges = self.ranges(w.unit, d);
+            let function = w
+                .stack
+                .iter()
+                .find(|f| f.tag == DW_TAG_SUBPROGRAM)
+                .and_then(|f| f.low_pc);
+            let (Some(function), Some(compiland)) = (function, w.meta.compiland) else {
+                return Walk::Into;
+            };
+            if ranges.is_empty() {
+                return Walk::Into;
+            }
+            let depth = w
+                .stack
+                .iter()
+                .filter(|f| f.tag == DW_TAG_INLINED_SUBROUTINE)
+                .count();
+            let of = d
+                .attr(DW_AT_SPECIFICATION)
+                .or_else(|| d.attr(DW_AT_ABSTRACT_ORIGIN))
+                .and_then(|a| self.reference(w.unit, a))
+                .unwrap_or(w.at);
+            let origin = *(found.origins)
+                .entry(of)
+                .or_insert_with(|| self.origin(of).0);
+            found.sites.push((
+                origin,
+                InlineSite {
+                    inlinee: 0,
+                    function,
+                    ranges,
+                    compiland,
+                    depth: u32::try_from(depth).unwrap_or(u32::MAX),
+                },
+            ));
             Walk::Into
         });
+        let mut origins: Vec<TypeRef> = Vec::new();
+        let mut by_origin: HashMap<u64, u32> = HashMap::default();
+        let mut sites = Vec::with_capacity(units.iter().map(|u| u.sites.len()).sum());
+        for (origin, mut site) in units.into_iter().flat_map(|u| u.sites) {
+            site.inlinee = *by_origin.entry(origin.0).or_insert_with(|| {
+                origins.push(origin);
+                u32::try_from(origins.len() - 1).unwrap_or(u32::MAX)
+            });
+            sites.push(site);
+        }
+        let (inlinees, params) = turbonop_par::map(&origins, 256, |&origin| {
+            (self.qualified_name(origin), self.parameter_count(origin))
+        })
+        .into_iter()
+        .unzip();
         Ok(InlineSites {
             inlinees,
             params,

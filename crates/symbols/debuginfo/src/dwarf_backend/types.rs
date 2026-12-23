@@ -257,8 +257,7 @@ impl DwarfInfo<'_> {
 
     /// The class definitions (see [`crate::DebugInfo::classes`]).
     pub fn classes(&self) -> Result<Vec<Class>, turbonop_core::Error> {
-        let mut out = Vec::new();
-        self.walk(|w| {
+        let units = self.walk(super::Threads::Pool, |out: &mut Vec<Class>, w| {
             let d = w.die;
             if !matches!(
                 d.tag,
@@ -305,7 +304,7 @@ impl DwarfInfo<'_> {
             out.push(class);
             super::Walk::Into
         });
-        Ok(out)
+        Ok(units.into_iter().flatten().collect())
     }
 
     /// Whether a member function is static: it has no `this`.

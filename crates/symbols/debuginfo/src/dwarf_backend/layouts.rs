@@ -26,7 +26,7 @@ use turbonop_core::Endian;
 use turbonop_dwarf::consts::*;
 use turbonop_dwarf::{Abbrevs, Die, Unit, Value};
 
-use super::{DwarfInfo, VOID, Walk, to_ref};
+use super::{DwarfInfo, Threads, VOID, Walk, to_ref};
 use crate::layout::{
     DiscriminantRange, Layout, Part, PartKind, Selector, Variant, VariantPart, fill,
 };
@@ -39,6 +39,8 @@ const MAX_NAME_LEN: usize = 4096;
 const MAX_BASE_DEPTH: u32 = 64;
 /// How deep variants' own variants are read.
 const MAX_VARIANT_DEPTH: u32 = 8;
+/// How many definitions are laid out before the same types' are let go.
+const LAID_OUT_AT_ONCE: usize = 1 << 15;
 
 impl DwarfInfo<'_> {
     /// Whose spelling `ty` is named in: its unit's.
@@ -659,16 +661,21 @@ impl DwarfInfo<'_> {
     /// layout; not the structures that are only a variant's members (see
     /// [`VariantPart`]).
     pub fn layouts(&self) -> Result<Vec<Layout>, turbonop_core::Error> {
-        let mut defs = Vec::new();
-        // The types of variants' members, by the type the variants are of.
-        let mut variants = HashSet::default();
-        self.walk(|w| {
+        /// What each unit has: the definitions (each with the DIE it is
+        /// in), and the types of variants' members, by the type the
+        /// variants are of.
+        #[derive(Default)]
+        struct Found {
+            defs: Vec<(Option<TypeRef>, TypeRef)>,
+            variants: Vec<(TypeRef, TypeRef)>,
+        }
+        let units = self.walk(Threads::Pool, |found: &mut Found, w| {
             let d = w.die;
             if d.tag == DW_TAG_MEMBER
                 && let [.., of, part, variant] = w.stack
                 && (part.tag, variant.tag) == (DW_TAG_VARIANT_PART, DW_TAG_VARIANT)
             {
-                variants.insert((of.at, self.type_of(w.unit, d)));
+                found.variants.push((of.at, self.type_of(w.unit, d)));
             }
             if matches!(
                 d.tag,
@@ -679,23 +686,34 @@ impl DwarfInfo<'_> {
             ) && !d.flag(DW_AT_DECLARATION)
                 && d.attr(DW_AT_BYTE_SIZE).is_some()
             {
-                defs.push((w.stack.last().map(|s| s.at), w.at));
+                found.defs.push((w.stack.last().map(|s| s.at), w.at));
             }
             Walk::Into
         });
+        let mut defs = Vec::new();
+        let mut variants = HashSet::default();
+        for mut unit in units {
+            defs.append(&mut unit.defs);
+            variants.extend(unit.variants);
+        }
         let mut seen = HashSet::default();
         let mut out = Vec::new();
-        for (within, at) in defs {
-            if let Some(of) = within
-                && variants.contains(&(of, at))
-                && self.type_size(of) == self.type_size(at)
-            {
-                continue;
-            }
-            if let Some(l) = self.layout(at)
-                && seen.insert(l.key.clone())
-            {
-                out.push(l);
+        // (A type is defined in each unit that uses it: a part's are laid
+        // out at once, and only the first of each kept, before the next's.)
+        for part in defs.chunks(LAID_OUT_AT_ONCE) {
+            let laid = turbonop_par::map_balanced(part, 64, |&(within, at)| {
+                if let Some(of) = within
+                    && variants.contains(&(of, at))
+                    && self.type_size(of) == self.type_size(at)
+                {
+                    return None;
+                }
+                self.layout(at)
+            });
+            for l in laid.into_iter().flatten() {
+                if seen.insert(l.key.clone()) {
+                    out.push(l);
+                }
             }
         }
         Ok(out)

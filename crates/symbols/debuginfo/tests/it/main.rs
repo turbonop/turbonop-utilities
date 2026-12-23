@@ -11,6 +11,7 @@ mod options;
 mod pdb;
 mod rust_enums;
 mod split_dwarf;
+mod units_at_once;
 mod values;
 mod values_golden;
 mod variants;

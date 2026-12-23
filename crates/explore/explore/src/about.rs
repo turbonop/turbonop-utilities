@@ -1,11 +1,13 @@
 //! What is known of one symbol: which a name means, where it is, and why a
 //! name the image doesn't have isn't there.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+mod absence;
+
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use serde::Serialize;
-use turbonop_debuginfo::{DebugInfo, MethodKind};
+use turbonop_debuginfo::{DebugInfo, InlineSites, MethodKind};
 use turbonop_image::ImageView as _;
 use turbonop_macho::SliceChoice;
 use turbonop_program::Program;
@@ -14,6 +16,10 @@ use turbonop_program_model::lookup::{Lookup, NotFound};
 use turbonop_program_model::symbols::{Symbol, SymbolKind};
 use turbonop_program_model::templates::strip_parameters;
 
+pub(crate) use absence::explain;
+pub use absence::{Absent, Match, What, Why};
+
+use crate::inlines::{self, Copies};
 use crate::symbol_diff::SourceLine;
 use crate::{Address, Error, Session};
 
@@ -26,6 +32,9 @@ pub struct Request<'a> {
     pub debug: Option<&'a Path>,
     /// The symbol's name; or shorter, if just one's answers to it.
     pub name: &'a str,
+    /// How many names to give, at most, of those that one the image doesn't
+    /// have could be, and of the copies of an inlined function.
+    pub limit: usize,
 }
 
 /// What is known of a function or datum.
@@ -80,6 +89,9 @@ pub struct Present {
     pub blocks: Vec<Block>,
     /// The functions inlined into it.
     pub inlined: Vec<InlinedFunction>,
+    /// Its copies inlined into other functions, besides its own code.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inlined_copies: Option<Copies>,
     /// What PGO's training counted of it (a PDB's).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pgo: Option<Pgo>,
@@ -132,39 +144,6 @@ pub struct Pgo {
     pub live_instructions: Option<u32>,
 }
 
-/// A function or datum the image doesn't have.
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Absent {
-    /// Why, as text.
-    pub reason: String,
-    /// How many names are like it (looked for only if nothing else explains
-    /// it).
-    pub similar_count: usize,
-    /// The first few of them: a hint.
-    pub similar: Vec<String>,
-    /// Its copies inlined into other functions.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub inlined_copies: Option<InlinedInto>,
-}
-
-/// The copies of a function inlined into others, and which those are.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InlinedInto {
-    /// How many copies.
-    pub copies: usize,
-    /// In how many functions.
-    pub functions: usize,
-    /// Their bytes.
-    pub size: u64,
-    /// Those functions' names.
-    pub into: Vec<String>,
-}
-
-/// How many names like one not found are given.
-const SIMILAR_SHOWN: usize = 8;
-
 /// Finds what is known of `request`'s function or datum.
 ///
 /// # Errors
@@ -180,29 +159,90 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     session.check()?;
     let mut files = vec![opened.path(), opened.debug_path()];
     files.extend(opened.split_paths());
-    let found = find(symbols, request.name).unwrap_or_default();
+    // (By its mangled name, too.)
+    let found = find(symbols, request.name)
+        .ok()
+        .or_else(|| find(symbols, &demangled(request.name)?).ok())
+        .or_else(|| listed(&program, symbols, request.name));
+    let found = found.unwrap_or_default();
     let mut response = match found.first() {
         Some(&main) => {
             let source = source_line(&program.debug, &files, main.addr, session.slice());
-            let mut r = present(&found, main, &program, symbols, model);
+            let sites = match is_code(main.kind) {
+                true => program.debug.inline_sites().unwrap_or_default(),
+                false => InlineSites::default(),
+            };
+            let mut r = present(&found, main, &program, symbols, model, &sites);
             if let Some(s) = &mut r.symbol {
                 s.source = source.map(|(file, line)| SourceLine { file, line });
+                if let [name] = inlines::named(&sites, &main.name).as_slice() {
+                    let copies = inlines::copies_of(&program, symbols, &sites, name, request.limit);
+                    s.inlined_copies = Some(copies);
+                }
             }
             r
         }
-        None => absent(request.name, symbols, &program.debug),
+        None => {
+            let name = demangled(request.name);
+            let name = name.as_deref().unwrap_or(request.name);
+            let (absent, method) = explain(session, &program, name, request.limit)?;
+            let (member_of, declared) = declaration(method, &program.debug);
+            Response {
+                note: None,
+                name: name.to_string(),
+                found: false,
+                symbol: None,
+                absent: Some(absent),
+                member_of,
+                declared,
+            }
+        }
     };
     response.note = crate::session::note(&opened);
     Ok(response)
 }
 
-/// What is known of a symbol the image has (but its source line).
+/// What `name` is mangled from, if it is a mangled name.
+fn demangled(name: &str) -> Option<String> {
+    let mut demangler = turbonop_demangle::Demangler::new();
+    // (Mach-O's, with one underscore more.)
+    let demangle = |n: &str, d: &mut turbonop_demangle::Demangler| {
+        d.demangle(n, turbonop_demangle::msvc::flags::NO_PTR64)
+    };
+    demangle(name, &mut demangler)
+        .or_else(|| demangle(name.strip_prefix('_')?, &mut demangler))
+        .filter(|n| !n.is_empty() && n != name)
+}
+
+/// The symbols of the function or datum the image's own table of symbols
+/// (or a PDB's public ones) calls `name`, or what that demangles to (as
+/// wasm-ld's `name` section has them): debug information spells some names
+/// otherwise than demanglers do.
+fn listed<'s>(program: &Program<'_>, symbols: &'s [Symbol], name: &str) -> Option<Vec<&'s Symbol>> {
+    let demangled = demangled(name);
+    let called =
+        |n: &[u8]| n == name.as_bytes() || demangled.as_ref().is_some_and(|d| n == d.as_bytes());
+    let public = program.debug.publics_matching(called);
+    let address = public.first().map(|p| p.0).or_else(|| {
+        let own = program.image.symbols();
+        own.iter().find(|s| called(s.name)).map(|s| s.address)
+    })?;
+    let shown = symbols
+        .iter()
+        .filter(|s| s.addr == address)
+        .min_by_key(|s| (s.folded, s.kind == SymbolKind::Public))?;
+    find(symbols, &shown.name).ok()
+}
+
+/// What is known of a symbol the image has (but its source line, and the
+/// copies of it inlined into others).
 fn present(
     found: &[&Symbol],
     main: &Symbol,
     program: &Program<'_>,
     symbols: &[Symbol],
     model: &Model,
+    sites: &InlineSites,
 ) -> Response {
     let debug = &program.debug;
     let shown = |address: u64| Address(program.image.shown_address(address));
@@ -260,7 +300,7 @@ fn present(
             instructions: f.pgo.map(|p| p.instructions),
             live_instructions: f.pgo.map(|p| p.live_instructions),
         });
-    let (member_of, declared) = declaration(method);
+    let (member_of, declared) = declaration(method, debug);
     Response {
         note: None,
         name: main.name.clone(),
@@ -276,11 +316,8 @@ fn present(
             folded_into,
             folded,
             blocks,
-            inlined: if code {
-                inlined_into(debug, main.addr)
-            } else {
-                Vec::new()
-            },
+            inlined: inlined_into(sites, main.addr),
+            inlined_copies: None,
             pgo,
         }),
         absent: None,
@@ -292,79 +329,18 @@ fn present(
 /// The class that declares a function, and how, in words.
 fn declaration(
     method: Option<(String, Vec<MethodKind>)>,
+    debug: &DebugInfo<'_>,
 ) -> (Option<String>, Option<Vec<&'static str>>) {
+    let words = |kind| kind_words(kind, debug.pdb().is_some());
     method
-        .map(|(class, kinds)| (class, kinds.into_iter().map(kind_words).collect()))
+        .map(|(class, kinds)| (class, kinds.into_iter().map(words).collect()))
         .unzip()
-}
-
-/// Why a name the image doesn't have isn't there.
-fn absent(name: &str, symbols: &[Symbol], debug: &DebugInfo<'_>) -> Response {
-    let Absence {
-        reason,
-        inlined,
-        method,
-    } = absence(debug, name);
-    // (Names like it only where nothing explains it.)
-    let similar = if inlined.is_some() || method.is_some() {
-        Vec::new()
-    } else {
-        similar(symbols, name)
-    };
-    let inlined_copies = inlined.map(|inlined| {
-        // The functions its copies are in, by name.
-        let mut into: Vec<&str> = inlined
-            .functions
-            .iter()
-            .filter_map(|&a| {
-                symbols
-                    .iter()
-                    .find(|s| s.addr == a && !s.folded && is_code(s.kind))
-                    .map(|s| s.name.as_str())
-            })
-            .collect();
-        into.sort_unstable();
-        into.dedup();
-        InlinedInto {
-            copies: inlined.copies,
-            functions: inlined.functions.len(),
-            size: inlined.size,
-            into: into.into_iter().map(ToString::to_string).collect(),
-        }
-    });
-    let (member_of, declared) = declaration(method);
-    Response {
-        note: None,
-        name: name.to_string(),
-        found: false,
-        symbol: None,
-        absent: Some(Absent {
-            reason,
-            similar_count: similar.len(),
-            similar: similar
-                .into_iter()
-                .take(SIMILAR_SHOWN)
-                .map(ToString::to_string)
-                .collect(),
-            inlined_copies,
-        }),
-        member_of,
-        declared,
-    }
-}
-
-/// `name` without its parameters.
-fn bare(name: &str) -> &str {
-    strip_parameters(name).trim()
 }
 
 /// The functions inlined into the function at `addr` (its inline sites,
 /// at any depth), by inlinee: copies, bytes of their own (not those of
 /// functions inlined into them), and the depth of the shallowest.
-fn inlined_into(debug: &DebugInfo<'_>, addr: u64) -> Vec<InlinedFunction> {
-    let Ok(all) = debug.inline_sites() else {
-        return Vec::new();
-    };
+fn inlined_into(all: &InlineSites, addr: u64) -> Vec<InlinedFunction> {
     let sites: Vec<turbonop_debuginfo::InlineSite> = all
         .sites
         .iter()
@@ -393,8 +369,12 @@ fn inlined_into(debug: &DebugInfo<'_>, addr: u64) -> Vec<InlinedFunction> {
     out
 }
 
-fn kind_words(kind: MethodKind) -> &'static str {
+/// `kind` in words. `overriding`: whether the debug information says that a
+/// function overrides another (a PDB does; DWARF, only that it is virtual).
+fn kind_words(kind: MethodKind, overriding: bool) -> &'static str {
     match kind {
+        MethodKind::Virtual if !overriding => "virtual",
+        MethodKind::PureVirtual if !overriding => "pure virtual",
         MethodKind::Plain => "not virtual",
         MethodKind::Virtual => "virtual, overriding a base's",
         MethodKind::IntroVirtual => "virtual, introduced here",
@@ -404,36 +384,6 @@ fn kind_words(kind: MethodKind) -> &'static str {
         MethodKind::Friend => "a friend",
         _ => "declared",
     }
-}
-
-/// The names that have `name` in them (any case), for a name not found.
-fn similar<'s>(symbols: &'s [Symbol], name: &str) -> Vec<&'s str> {
-    let matching = |needle: &str| -> Vec<&'s str> {
-        let needle = needle.to_lowercase();
-        symbols
-            .iter()
-            .filter(|s| !s.folded && (is_code(s.kind) || s.kind == SymbolKind::Data))
-            .filter(|s| s.name.to_lowercase().contains(&needle))
-            .map(|s| s.name.as_str())
-            .collect()
-    };
-    // The whole name, else its last part (`_Emplace_reallocate` of a
-    // template's member, its arguments spelled otherwise).
-    let mut out = matching(bare(name));
-    if out.is_empty() {
-        let unqualified = bare(name);
-        let last = turbonop_program_model::members::scopes(name)
-            .first()
-            .and_then(|s| unqualified.strip_prefix(*s))
-            .map_or(unqualified, |r| r.trim_start_matches(':'));
-        let last = last.split('<').next().unwrap_or(last);
-        if last.len() >= 3 {
-            out = matching(last);
-        }
-    }
-    out.sort_unstable();
-    out.dedup();
-    out
 }
 
 /// Whether symbols of `kind` are code.
@@ -543,51 +493,6 @@ pub fn source_line(
     Some((lines.files.get(span.file as usize)?.clone(), span.line))
 }
 
-/// The copies of a function inlined into others.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InlinedCopies {
-    /// How many.
-    pub copies: usize,
-    /// The functions they are in, by address.
-    pub functions: Vec<u64>,
-    /// Their bytes (their own, not those of what is inlined into them).
-    pub size: u64,
-}
-
-/// The copies of `name` inlined into other functions, if there are any.
-fn inlined_copies(debug: &DebugInfo<'_>, name: &str) -> Option<InlinedCopies> {
-    let all = debug.inline_sites().ok()?;
-    // (With its parameters or not, on either side: not all debug
-    // information has an inlined function's.)
-    let bare = strip_parameters(name).trim();
-    let wanted: Vec<u32> = all
-        .inlinees
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| *n == name || *n == bare || strip_parameters(n).trim() == name)
-        .filter_map(|(i, _)| u32::try_from(i).ok())
-        .collect();
-    if wanted.is_empty() {
-        return None;
-    }
-    let own = turbonop_debuginfo::exclusive_sizes_by_index(&all.sites);
-    let mut copies = 0;
-    let mut size = 0u64;
-    let mut functions = BTreeSet::new();
-    for (s, own) in all.sites.iter().zip(own) {
-        if wanted.contains(&s.inlinee) {
-            copies += 1;
-            size = size.saturating_add(own.unwrap_or(0));
-            functions.insert(s.function);
-        }
-    }
-    (copies > 0).then(|| InlinedCopies {
-        copies,
-        functions: functions.into_iter().collect(),
-        size,
-    })
-}
-
 /// What the class of `name` (a member function) says of it: the class,
 /// and how it is declared, if one class declares it.
 pub fn method_of(debug: &DebugInfo<'_>, name: &str) -> Option<(String, Vec<MethodKind>)> {
@@ -615,50 +520,13 @@ pub fn method_of(debug: &DebugInfo<'_>, name: &str) -> Option<(String, Vec<Metho
         .methods
         .iter()
         .filter(|m| m.name == short)
-        .map(|m| m.kind)
+        .map(|m| match m.kind {
+            // (With no base's to override: DWARF doesn't say so itself.)
+            MethodKind::Virtual if class.bases.is_empty() => MethodKind::IntroVirtual,
+            MethodKind::PureVirtual if class.bases.is_empty() => MethodKind::PureIntroVirtual,
+            kind => kind,
+        })
         .collect();
     kinds.dedup();
     Some((class.name.clone(), kinds))
-}
-
-/// Why a name the image doesn't have isn't there.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Absence {
-    /// That, as text.
-    pub reason: String,
-    /// Its copies inlined into other functions.
-    pub inlined: Option<InlinedCopies>,
-    /// The class that declares it, and how.
-    pub method: Option<(String, Vec<MethodKind>)>,
-}
-
-/// Why `name`, which no symbol has, isn't in the image.
-pub fn absence(debug: &DebugInfo<'_>, name: &str) -> Absence {
-    let inlined = inlined_copies(debug, name);
-    let method = method_of(debug, name).filter(|(_, kinds)| !kinds.is_empty());
-    let plural =
-        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
-    let reason = if let Some(InlinedCopies {
-        copies,
-        functions,
-        size,
-    }) = &inlined
-    {
-        format!(
-            "inlined wherever it is called: {}, in {}, {size} bytes in all; no copy of its own",
-            plural(*copies, "inlined copy", "inlined copies"),
-            plural(functions.len(), "function", "functions")
-        )
-    } else if method.is_some() {
-        "declared, with no code in the image: nothing called it, so the linker removed it (/OPT:REF, --gc-sections, -dead_strip), or no code of it was ever compiled in".to_string()
-    } else if debug.is_none() {
-        "no symbol or export has that name, and without debug information nothing says whether it was compiled in under it".to_string()
-    } else {
-        "neither it nor a declaration of it is in the debug information: never compiled in, or removed by the linker as nothing referred to it (/OPT:REF and /Gw, --gc-sections, -dead_strip)".to_string()
-    };
-    Absence {
-        reason,
-        inlined,
-        method,
-    }
 }

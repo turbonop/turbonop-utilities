@@ -100,6 +100,7 @@ fn cancelled() {
         image: &image,
         debug: None,
         name: "main",
+        limit: 0,
     };
     assert!(about::compute(&session, &request).is_err_and(cancelled));
     let request = references::Request {

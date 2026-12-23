@@ -231,7 +231,8 @@ fn elf() {
         (place(libc).as_str(), libc["how"].as_str()),
         ("x86_64-linux-gnu/libc.so.6", Some("default directory"))
     );
-    // Symbols: one at a version libc doesn't have; one nothing defines.
+    // A version libc doesn't have (its symbols aren't listed again); a
+    // symbol nothing defines.
     let unresolved = |m: &Value| -> Vec<String> {
         m["unresolved"]
             .as_array()
@@ -246,7 +247,11 @@ fn elf() {
             })
             .collect()
     };
-    assert_eq!(unresolved(&g["modules"][0]), ["vers_fn@GLIBC_2.99"]);
+    assert!(unresolved(&g["modules"][0]).is_empty());
+    assert_eq!(
+        g["problems"][0]["message"],
+        "app-ok needs version GLIBC_2.99 of libc.so.6, which libc.so.6 doesn't define"
+    );
     assert_eq!(unresolved(&g["modules"][ai]), ["nowhere@"]);
     // Another architecture's library: found, and refused (and so symbols
     // aren't checked).
@@ -254,11 +259,12 @@ fn elf() {
     let (_, wrong) = dep(&g, 0, "libwrong.so");
     assert_eq!(wrong["status"], "wrongArch");
     assert_eq!(wrong["detail"]["arch"], "arm64");
+    let notes = g["notes"].as_array().unwrap();
     assert!(
-        g["notes"][0]
-            .as_str()
-            .unwrap()
-            .contains("symbols weren't checked")
+        notes
+            .iter()
+            .any(|n| n.as_str().unwrap().contains("symbols weren't checked")),
+        "{notes:?}"
     );
 }
 

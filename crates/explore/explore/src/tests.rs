@@ -79,6 +79,8 @@ fn cancelled() {
         },
     };
     assert!(symbol_diff::compute(&session, &request).is_err_and(cancelled));
+    let request = recommend::Request::of(&image);
+    assert!(recommend::compute(&session, &request).is_err_and(cancelled));
 }
 
 #[test]
@@ -299,4 +301,45 @@ fn types_by_name() {
     assert!(matches!(e, Error::NotFound(_)), "{e:?}");
     let e = ask("types/types.exe", "(").unwrap_err();
     assert!(matches!(e, Error::Request(_)), "{e:?}");
+}
+
+/// An importer that can't be read is an error: what it imports would
+/// otherwise be said to be imported by nothing.
+#[test]
+fn an_importer_that_is_missing() {
+    let session = Session::default();
+    let image = testdata("linkopts/libexp.so");
+    let of = |importer: &str| {
+        let importers = [testdata(importer)];
+        let request = recommend::Request {
+            importers: &importers,
+            ..recommend::Request::of(&image)
+        };
+        recommend::compute(&session, &request)
+    };
+    let found = of("linkopts/exp-main").unwrap();
+    assert_eq!((found.importers, found.importers_cut), (Some(1), false));
+    let e = of("linkopts/nonesuch").unwrap_err();
+    assert!(matches!(e, Error::Program(_)), "{e:?}");
+}
+
+/// The limit is of each recommendation's examples: how many there are is
+/// still said, and what they save.
+#[test]
+fn a_recommendation_with_some_of_its_examples() {
+    let session = Session::default();
+    let image = testdata("linkopts/libexp.so");
+    let all = recommend::compute(&session, &recommend::Request::of(&image)).unwrap();
+    let request = recommend::Request {
+        limit: 1,
+        ..recommend::Request::of(&image)
+    };
+    let some = recommend::compute(&session, &request).unwrap();
+    assert_eq!(all.saving, some.saving);
+    assert!(all.recommendations.iter().any(|r| r.example_count > 1));
+    for (all, some) in all.recommendations.iter().zip(&some.recommendations) {
+        assert_eq!(all.examples.len(), all.example_count);
+        assert_eq!(some.example_count, all.example_count);
+        assert_eq!(some.examples.len(), some.example_count.min(1));
+    }
 }

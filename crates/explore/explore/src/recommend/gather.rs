@@ -1,0 +1,310 @@
+//! A program's recommendations, gathered from every analysis that makes
+//! some.
+
+use std::path::Path;
+
+use turbonop_deps::DepKind;
+use turbonop_image::{AnyImage, ImageView};
+use turbonop_par::join;
+use turbonop_program::Program;
+use turbonop_size::cargo_profile::{Settings, is_rust_program};
+use turbonop_size::findings;
+use turbonop_size::recommend::{Link, Recommendation, Toolchain, recommend};
+use turbonop_size::xref::Unknown;
+
+use super::{ExceptionCost, Exceptions};
+use crate::{Error, Session};
+
+/// What is gathered for a [`Response`](super::Response), whose members of
+/// these names say what they are. The recommendations are in no order.
+pub(super) struct Gathered {
+    pub recommendations: Vec<Recommendation>,
+    pub toolchain: Toolchain,
+    pub link: Option<Link>,
+    pub judged: Option<Link>,
+    pub unsectioned: bool,
+    /// Why what is unreachable can't be known, if it can't.
+    pub unknown: Option<Unknown>,
+    pub debug: bool,
+    /// A Rust program's Cargo profile.
+    pub profile: Option<Settings>,
+    pub importers: Option<usize>,
+    pub exceptions: Option<Exceptions>,
+}
+
+impl Gathered {
+    /// Adds `more`, in Rust's terms if it is a Rust program.
+    pub(super) fn add(&mut self, more: Vec<Recommendation>) {
+        self.recommendations.extend(match &self.profile {
+            Some(p) => p.in_rusts_terms(more, self.toolchain),
+            None => more,
+        });
+    }
+}
+
+/// What an image's strings recommend (`turbonop_size::recommend::strings`),
+/// a string in `symbols` (data, by start) being in named data unless the
+/// symbol is a string literal's (a PDB's `` `string' ``).
+fn string_recommendations(
+    image: &AnyImage<'_>,
+    toolchain: Toolchain,
+    symbols: &[(u64, u64, String)],
+    rust: bool,
+) -> Vec<Recommendation> {
+    let named = |at: u64| {
+        turbonop_size::relocations::containing(symbols, at).is_some_and(|i| {
+            let n = symbols[i].2.as_str();
+            n != "`string'" && !n.starts_with(".L") && n != "(anonymous)"
+        })
+    };
+    turbonop_size::recommend::strings(image, toolchain, &named, rust)
+}
+
+/// The recommendations for an image without debug information: what its
+/// structure shows ([`turbonop_size::recommend::structural`]).
+pub(super) fn structural_only(image: &AnyImage<'_>) -> Gathered {
+    let mut recs = turbonop_size::recommend::structural(image);
+    let profile = Settings::of_symbols(image);
+    let toolchain = Toolchain::of(image, None);
+    let own =
+        crate::relocations::demangled(turbonop_size::relocations::image_symbols(image), image);
+    recs.extend(string_recommendations(
+        image,
+        toolchain,
+        &own,
+        profile.is_some(),
+    ));
+    if let Some(p) = &profile {
+        recs = p.in_rusts_terms(recs, toolchain);
+        recs.extend(Settings::strip(image));
+    }
+    Gathered {
+        recommendations: recs,
+        toolchain,
+        link: None,
+        judged: None,
+        unsectioned: false,
+        unknown: None,
+        debug: false,
+        profile,
+        importers: None,
+        exceptions: None,
+    }
+}
+
+/// The recommendations for `program`, by its debug information.
+pub(super) fn recommendations(session: &Session, program: &Program<'_>) -> Result<Gathered, Error> {
+    let (image, debug) = (&program.image, &program.debug);
+    let model = program.model()?;
+    session.check()?;
+    let syms = program.symbols()?;
+    session.check()?;
+    let x = program.references()?;
+    session.check()?;
+    let toolchain = Toolchain::of(image, Some(debug));
+    // (A Rust program's advice is in Rust's terms.)
+    let rust = is_rust_program(debug, syms);
+    let profile = rust.then(|| Settings::read(image, debug, syms, x));
+    let link = debug
+        .linker_info()
+        .ok()
+        .and_then(|i| i.command_line().map(Link::from_command_line));
+    let compiled = turbonop_size::compiled::Compiled::of(debug);
+    // (Objects compiled without -ffunction-sections leave nothing to judge
+    // an ELF link's options by.)
+    let unsectioned = link.is_none() && image.elf().is_some() && compiled.no_function_sections();
+    let mut judged = link.unwrap_or_else(|| Link::evidence(image, debug, &compiled));
+    // wasm-ld collects unreferenced functions and data unless given
+    // --no-gc-sections: a module that keeps none it could have dropped was
+    // linked so.
+    if link.is_none() && image.wasm().is_some() {
+        judged.opt_ref = !x
+            .unreached()
+            .into_iter()
+            .any(|n| matches!(x.kept(n), turbonop_size::xref::Kept::Comdat));
+    }
+    // The analyses below are independent: each runs on its own thread
+    // (and most across cores themselves). Their advice is gathered in
+    // the same order as ever.
+    let fingerprints = || {
+        let folds = turbonop_size::fingerprint::foldable(image, model, x);
+        // Templates' instantiations alike but for constants, sizes, callees.
+        let near = turbonop_size::fingerprint::near_identical(image, model, x, &folds);
+        (folds.classes, near)
+    };
+    // Functions inlined where calls would cost less.
+    let inlined = || -> Option<Recommendation> {
+        let defined = || -> rustc_hash::FxHashSet<&str> {
+            syms.iter()
+                .filter(|s| matches!(s.kind, turbonop_size::symbols::SymbolKind::Function))
+                .map(|s| findings::strip_parameters(&s.name))
+                .collect()
+        };
+        let (defined, sites) = join(defined, || debug.inline_sites());
+        let sites = sites.ok()?;
+        let weighed = turbonop_size::inlining::weigh(sites, image.arch(), &|n| defined.contains(n));
+        turbonop_size::recommend::inlining(&weighed, toolchain, image.arch(), rust)
+    };
+    let pointers_and_strings = || {
+        // Pointer-heavy data, whose pointers each cost a relocation.
+        let mut data: Vec<(u64, u64, String)> = syms
+            .iter()
+            .filter(|s| {
+                s.size.vm > 0 && !matches!(s.kind, turbonop_size::symbols::SymbolKind::Function)
+            })
+            .map(|s| (s.addr, s.addr.saturating_add(s.size.vm), s.name.clone()))
+            .collect();
+        data.sort_by_key(|s| s.0);
+        // (The image's own symbols where the debug information has none.)
+        let data = turbonop_size::relocations::merge_symbols(
+            turbonop_size::relocations::merge_symbols(
+                data,
+                crate::relocations::debug_file_symbols(debug, session.slice()),
+            ),
+            crate::relocations::demangled(turbonop_size::relocations::image_symbols(image), image),
+        );
+        let relocs = turbonop_size::relocations::relocations(image);
+        let pointers = turbonop_size::recommend::pointer_tables(&relocs, &data, toolchain);
+        // The build's paths, and string literals with copies.
+        let strings = string_recommendations(image, toolchain, &data, rust);
+        (pointers, strings)
+    };
+    // Exception handling: cleanups nothing can throw through.
+    let exceptions = || turbonop_size::exceptions::exceptions(image, x, syms);
+    let (((classes, near), duplicates), ((inlined, (pointers, strings)), eh)) = join(
+        || {
+            join(fingerprints, || {
+                findings::duplicate_data(image, debug, syms)
+            })
+        },
+        || join(|| join(inlined, pointers_and_strings), exceptions),
+    );
+    session.check()?;
+    // Identical functions matter only if the link didn't fold them.
+    let foldable = (!judged.opt_icf).then_some(&classes[..]);
+    let mut recs = recommend(x, toolchain, Some(judged), foldable, &duplicates, &compiled);
+    recs.extend(turbonop_size::recommend::identical_data(
+        image,
+        x,
+        &duplicates,
+    ));
+    recs.extend(inlined);
+    recs.extend(pointers);
+    recs.extend(strings);
+    recs.extend(turbonop_size::recommend::noexcept(x, &eh, toolchain, rust));
+    // Rust's panics and Debug formatting.
+    // (A Rust program's: its PDB's publics name its Debug implementations.)
+    let debug_impls = if turbonop_size::recommend::is_rust(syms) {
+        turbonop_size::recommend::debug_impls(debug)
+    } else {
+        turbonop_hash::Set::default()
+    };
+    recs.extend(turbonop_size::recommend::rust(syms, &eh, &debug_impls));
+    let needless: rustc_hash::FxHashSet<usize> = eh.needless.iter().copied().collect();
+    let (unwind, handlers) = eh.totals();
+    let exceptions = (unwind + handlers > 0).then(|| Exceptions {
+        unwind,
+        handlers,
+        function_count: eh.functions.len(),
+        functions: eh
+            .functions
+            .iter()
+            .enumerate()
+            .map(|(i, f)| ExceptionCost {
+                name: x.names[f.node as usize].clone(),
+                unwind: f.unwind,
+                handlers: f.handlers,
+                needless: needless.contains(&i),
+            })
+            .collect(),
+    });
+    recs.extend(turbonop_size::recommend::near_identical(&near, rust));
+    // And what the image's structure says.
+    recs.extend(turbonop_size::recommend::structural(image));
+    if let Some(p) = &profile {
+        recs = p.in_rusts_terms(recs, toolchain);
+        recs.extend(Settings::strip(image));
+    }
+    Ok(Gathered {
+        recommendations: recs,
+        toolchain,
+        link,
+        judged: (!unsectioned && x.unknown.is_none()).then_some(judged),
+        unsectioned,
+        unknown: x.unknown,
+        debug: true,
+        profile,
+        importers: None,
+        exceptions,
+    })
+}
+
+/// Adds the libraries the image at `path` is linked with that nothing of
+/// it uses ([`turbonop_size::recommend::unused_libraries`]), as its
+/// loader finds them ([`turbonop_deps`]): an ELF image's `DT_NEEDED`
+/// libraries, found, that define none of its undefined symbols; a Mach-O
+/// image's dylibs (not re-exported or upward ones) none of its binds name,
+/// unless it binds any by flat namespace (which any library could
+/// satisfy).
+pub(super) fn with_libraries(
+    gathered: &mut Gathered,
+    image: &AnyImage<'_>,
+    path: &Path,
+    slice: turbonop_macho::SliceChoice,
+) {
+    if gathered.toolchain.as_needed_option().is_none()
+        || (image.elf().is_none() && image.macho().is_none())
+    {
+        return;
+    }
+    let options = turbonop_deps::Options {
+        max_modules: 256,
+        slice,
+        ..turbonop_deps::Options::default()
+    };
+    let Ok(graph) = turbonop_deps::analyze(path, &options) else {
+        return;
+    };
+    let Some(root) = graph.modules.first() else {
+        return;
+    };
+    let mut unused: Vec<(String, u64)> = Vec::new();
+    if let Some(elf) = image.elf() {
+        // (Each `DT_NEEDED` entry, and its name in `.dynstr`.)
+        let entry = if elf.class() == turbonop_elf::Class::Elf64 {
+            16
+        } else {
+            8
+        };
+        for d in &root.deps {
+            let found = graph
+                .modules
+                .get(d.module)
+                .is_some_and(|m| m.status.path().is_some());
+            if d.kind == DepKind::Needed && found && d.imports.is_empty() {
+                unused.push((d.name.clone(), entry + d.name.len() as u64 + 1));
+            }
+        }
+    } else if image.macho().is_some() && root.unresolved.is_empty() {
+        let dylibs = image
+            .macho_image()
+            .map(turbonop_macho_image::ImageFile::dylibs)
+            .unwrap_or_default();
+        for d in &root.deps {
+            let kind = matches!(
+                d.kind,
+                DepKind::Dylib | DepKind::WeakDylib | DepKind::LazyDylib
+            );
+            if kind && d.imports.is_empty() {
+                let size = dylibs
+                    .iter()
+                    .find(|l| l.name == d.name.as_bytes())
+                    .map_or(0, |l| u64::from(l.size));
+                unused.push((d.name.clone(), size));
+            }
+        }
+    }
+    if let Some(rec) = turbonop_size::recommend::unused_libraries(gathered.toolchain, &unused) {
+        gathered.add(vec![rec]);
+    }
+}

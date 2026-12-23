@@ -601,6 +601,11 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
         .flatten()
         .find_map(|c| c.files.get(&lower).cloned());
     if let Some(path) = redirected {
+        // (Its name is the manifest's, in any case.)
+        let path = match (path.parent(), path.file_name().and_then(|n| n.to_str())) {
+            (Some(directory), Some(file)) => ctx.search.in_dir(directory, file),
+            _ => path,
+        };
         return look(ctx, vec![(path, Found::Assembly)], true);
     }
     // One of that name loaded already.

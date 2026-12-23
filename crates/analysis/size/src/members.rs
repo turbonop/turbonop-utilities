@@ -157,7 +157,7 @@ fn owner(name: &str, types: &HashMap<String, u32>) -> Option<u32> {
         Some((_, f)) if name.ends_with(')') => {
             // The function's name, then a scope of its own.
             let f = f.strip_suffix(')').unwrap_or(f);
-            return std::iter::once(crate::findings::strip_parameters(f))
+            return std::iter::once(crate::templates::strip_parameters(f))
                 .chain(scopes(f))
                 .map(|s| s.rsplit_once(' ').map_or(s, |(_, n)| n))
                 .find_map(|s| types.get(&normalize(s)).copied());

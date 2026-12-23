@@ -178,7 +178,7 @@ fn elf_relocations(
 }
 
 /// The relative relocation type of `machine` (those it is counted for).
-pub(crate) fn relative_type(machine: Machine) -> Option<u32> {
+pub fn relative_type(machine: Machine) -> Option<u32> {
     use turbonop_elf::relocation::*;
     Some(match machine {
         Machine::X86_64 => x86_64::R_X86_64_RELATIVE,

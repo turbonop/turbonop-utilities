@@ -33,7 +33,7 @@ fn estimates_match_the_linkers() {
             0x1000
         };
         let estimate =
-            turbonop_size::recommend::chained_fixups_size(m.segments(), &m.fixups(), page);
+            turbonop_advice::recommend::chained_fixups_size(m.segments(), &m.fixups(), page);
         let chained = macho(&format!("{name}.dylib"));
         let c = turbonop_macho::MachO::parse(&chained).unwrap();
         let lc = c

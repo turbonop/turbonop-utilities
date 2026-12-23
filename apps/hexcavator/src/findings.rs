@@ -2,8 +2,8 @@
 
 use std::path::PathBuf;
 
+use turbonop_advice::findings;
 use turbonop_explore::Session;
-use turbonop_size::findings;
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
 

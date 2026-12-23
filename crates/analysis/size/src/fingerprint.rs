@@ -403,7 +403,7 @@ pub fn near_identical(
     // Each template's instantiation: its template's name, and its shape.
     let candidates: Vec<Option<(String, u64)>> =
         turbonop_par::map_balanced(&functions, BATCH, |&n| {
-            let family = crate::findings::template_family(&x.names[n as usize])?;
+            let family = crate::templates::template_family(&x.names[n as usize])?;
             let node = x.graph.nodes()[n as usize];
             let code = bytes(node.start, node.end);
             // (Code not all in the file: no shape.)

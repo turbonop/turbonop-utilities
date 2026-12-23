@@ -630,7 +630,7 @@ pub fn pe(
         }
     }
 
-    if crate::recommend::Toolchain::of(image, Some(debug)) == crate::recommend::Toolchain::Msvc {
+    if crate::toolchain::Toolchain::of(image, Some(debug)) == crate::toolchain::Toolchain::Msvc {
         return finish(b, &infos, roots, debug, arch, Linker::Msvc, |c| {
             c.characteristics & LNK_COMDAT != 0
         });

@@ -358,6 +358,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
+ "turbonop-advice",
  "turbonop-binary-diff",
  "turbonop-coff",
  "turbonop-coff-object",
@@ -892,6 +893,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-advice"
+version = "0.0.7"
+dependencies = [
+ "regex",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "turbonop-core",
+ "turbonop-debuginfo",
+ "turbonop-demangle",
+ "turbonop-elf",
+ "turbonop-elf-image",
+ "turbonop-global-alloc",
+ "turbonop-hash",
+ "turbonop-image",
+ "turbonop-macho",
+ "turbonop-macho-image",
+ "turbonop-par",
+ "turbonop-pe-image",
+ "turbonop-size",
+ "turbonop-wasm",
+ "turbonop-xref",
+]
+
+[[package]]
 name = "turbonop-alloc"
 version = "0.0.7"
 dependencies = [
@@ -1244,6 +1270,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
+ "turbonop-advice",
  "turbonop-coff",
  "turbonop-core",
  "turbonop-debuginfo",

@@ -56,7 +56,7 @@ subject, not into one large core crate, which would only move the lump.
 | --- | --- | --- |
 | `turbonop-hardening` | `crates/analysis` | `security`, and the audit of compilers' options (done) |
 | `turbonop-metadata` | `crates/analysis` | what `info` says of a file, and `resources` (done) |
-| `turbonop-advice` | `crates/analysis` | findings, recommendations, budgets, inlining's cost (from the app and `turbonop-size`) |
+| `turbonop-advice` | `crates/analysis` | findings, recommendations, budgets, inlining's cost (done) |
 | `turbonop-program-model` | `crates/analysis` | sections, groups, compilands, symbols (from `turbonop-size`) |
 | `turbonop-listing` | `crates/analysis` | disassembly listings and their comparison (from `turbonop-size`) |
 | `turbonop-references` | `crates/analysis` | the cross-reference graph of a program, its fingerprints, exceptions, startup (from `turbonop-size`) |
@@ -82,8 +82,8 @@ between requests.
 
 Responses are typed (`Serialize`), with one style of names and a
 `schemaVersion`. A request can be cancelled. (`turbonop-explore` has the
-session, which is what a question is asked in; the caches are the process's
-still, and `serve` cancels nothing yet.)
+session, which is what a question is asked in, and `serve` cancels by it;
+the caches are the process's still.)
 
 ### The command line
 

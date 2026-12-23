@@ -55,6 +55,7 @@ turbonop-wasm.workspace = true
 turbonop-elf.workspace = true
 rustc-hash.workspace = true
 miniz_oxide.workspace = true
+turbonop-advice.workspace = true
 turbonop-size.workspace = true
 turbonop-linkmap.workspace = true
 turbonop-xref.workspace = true

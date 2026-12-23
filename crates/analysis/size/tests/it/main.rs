@@ -3,9 +3,6 @@
 
 use turbonop_global_alloc as _;
 
-mod chained;
-mod exports;
-mod findings;
 mod map;
 mod relocations;
 mod sizebench;

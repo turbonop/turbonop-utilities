@@ -22,8 +22,6 @@
 #[cfg(test)]
 use turbonop_global_alloc as _;
 
-pub mod budget;
-pub mod cargo_profile;
 pub mod clr;
 pub mod custom;
 pub mod describe;
@@ -36,8 +34,6 @@ pub mod dwarf_units;
 pub mod eh;
 pub mod elf;
 pub mod exceptions;
-pub mod exports;
-pub mod findings;
 pub mod fingerprint;
 pub mod panics;
 pub mod rust_names;
@@ -45,7 +41,6 @@ pub mod rust_names;
 pub mod frames;
 pub mod index;
 pub mod inferred;
-pub mod inlining;
 pub mod lcid;
 pub mod linediff;
 pub mod lookup;
@@ -59,7 +54,6 @@ pub mod pe;
 pub mod pe_symbols;
 pub mod range;
 pub mod rangemap;
-pub mod recommend;
 pub mod relocations;
 pub mod report;
 pub mod rollup;
@@ -67,12 +61,13 @@ pub mod rsrc;
 pub mod sourcemap;
 pub mod sources;
 pub mod startup;
-pub mod strings;
 pub mod strip;
 pub mod symbols;
 pub mod table;
+pub mod templates;
 #[cfg(test)]
 mod testimage;
+pub mod toolchain;
 pub mod unixmap;
 pub mod wasm;
 mod wasm_fingerprint;

@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::Serialize;
+use turbonop_advice::findings::WastefulVirtual;
 use turbonop_image::{AnyImage, FileType, ImageView as _};
 use turbonop_mmap::Mmap;
 use turbonop_size::Size;
-use turbonop_size::findings::WastefulVirtual;
 
 use crate::size::{Named, named};
 use crate::{Error, Session};
@@ -209,7 +209,7 @@ fn summary(session: &Session, path: &Path, request: &Request<'_>) -> Result<Summ
     let findings = if request.findings {
         let symbols = program.symbols()?;
         session.check()?;
-        let found = turbonop_size::findings::find(&program.image, &program.debug, symbols);
+        let found = turbonop_advice::findings::find(&program.image, &program.debug, symbols);
         Some(Findings {
             duplicate_data: found.duplicates.iter().map(|d| d.wasted().file).sum(),
             template_families: found.families.iter().map(|t| t.size.file).sum(),

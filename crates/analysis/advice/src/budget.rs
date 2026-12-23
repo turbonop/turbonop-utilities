@@ -27,8 +27,8 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::rollup::Rollup;
-use crate::sources::Maps;
+use turbonop_size::rollup::Rollup;
+use turbonop_size::sources::Maps;
 
 /// A budget: its rules, all of which must hold.
 #[derive(Clone, Debug, Deserialize)]

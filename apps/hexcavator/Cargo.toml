@@ -56,7 +56,6 @@ turbonop-elf.workspace = true
 rustc-hash.workspace = true
 miniz_oxide.workspace = true
 turbonop-size.workspace = true
-turbonop-linkerlog.workspace = true
 turbonop-linkmap.workspace = true
 turbonop-xref.workspace = true
 turbonop-query.workspace = true

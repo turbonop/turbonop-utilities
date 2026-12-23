@@ -150,6 +150,6 @@ fn largest_members_of_an_elf_image() {
     let members = json["members"].as_array().unwrap();
     assert_eq!(members.len(), 1, "{json}");
     assert_eq!(members[0]["member"], "lib.a(used.o)");
-    assert!(members[0]["vm_size"].as_u64().unwrap() > 0, "{json}");
+    assert!(members[0]["vmSize"].as_u64().unwrap() > 0, "{json}");
     assert_eq!(members[0]["why"][0]["symbol"], "used_helper", "{json}");
 }

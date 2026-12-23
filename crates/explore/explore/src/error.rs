@@ -11,6 +11,8 @@ pub enum Error {
     Request(String),
     /// The program couldn't be read, or lacks what the answer needs.
     Program(turbonop_program::Error),
+    /// The program's dependencies couldn't be looked for.
+    Dependencies(turbonop_deps::Error),
     /// The program has nothing the request asks for: that, as text.
     NotFound(String),
     /// The session was cancelled.
@@ -22,6 +24,7 @@ impl fmt::Display for Error {
         match self {
             Error::Request(why) | Error::NotFound(why) => f.write_str(why),
             Error::Program(e) => e.fmt(f),
+            Error::Dependencies(e) => e.fmt(f),
             Error::Cancelled => f.write_str("cancelled"),
         }
     }
@@ -31,6 +34,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Error::Program(e) => Some(e),
+            Error::Dependencies(e) => Some(e),
             _ => None,
         }
     }
@@ -39,6 +43,12 @@ impl std::error::Error for Error {
 impl From<turbonop_program::Error> for Error {
     fn from(e: turbonop_program::Error) -> Self {
         Error::Program(e)
+    }
+}
+
+impl From<turbonop_deps::Error> for Error {
+    fn from(e: turbonop_deps::Error) -> Self {
+        Error::Dependencies(e)
     }
 }
 

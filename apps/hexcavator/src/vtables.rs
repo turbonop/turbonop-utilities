@@ -16,6 +16,12 @@ class implements, in order. Given text, only the tables whose names hold
 it. A class with several bases has a table for each that has virtual
 functions of its own.
 
+A Rust type's table for a trait (`<T as Trait>::{vtable}') says its objects'
+size and alignment, and has what drops one, then the trait's methods, those
+of the traits above it among them. Full debug information (debuginfo=2)
+names it; without, it is found by what is in it, which doesn't say the
+trait (`<T as _>::{vtable}').
+
 With no symbol to name it (in a stripped image), a table is found and
 named by its class's type information, if it was compiled with any
 (-frtti; MSVC's /GR), and its length is inferred.
@@ -62,21 +68,25 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
 }
 
 fn table(out: &mut String, t: &Table, all: bool) {
-    let length = if t.sized {
-        ""
-    } else {
-        ", length inferred: at most"
+    let length = match (t.sized, t.object) {
+        (true, _) => "",
+        (false, None) => ", length inferred: at most",
+        (false, Some(_)) => ", found by what is in it: at least",
     };
     let rtti = if t.by_rtti { ", named by its RTTI" } else { "" };
+    let object = t.object.map_or_else(String::new, |o| {
+        let drops = if o.drops { "" } else { ", nothing to drop" };
+        format!(", of {} bytes aligned to {}{drops}", o.size, o.align)
+    });
     // (MSVC's name says which base; one of an Itanium class's tables has
     // the name of all of them.)
     let base = match &t.for_base {
-        Some(b) if !t.name.contains("{for ") => format!(" for {b}"),
+        Some(b) if t.object.is_none() && !t.name.contains("{for ") => format!(" for {b}"),
         _ => String::new(),
     };
     let _ = writeln!(
         out,
-        "{}{base}  ({}, {}, {} slots{length}{rtti})",
+        "{}{base}  ({}, {}, {} slots{length}{rtti}{object})",
         t.name,
         t.address,
         t.section,
@@ -87,9 +97,12 @@ fn table(out: &mut String, t: &Table, all: bool) {
     }
     for (i, s) in t.slots.iter().enumerate() {
         // (An import's address is the loader's to find.)
-        let target = s
-            .target
-            .map_or_else(|| "(imported)".to_string(), |t| t.to_string());
+        let none = if s.names.is_empty() {
+            "(empty)"
+        } else {
+            "(imported)"
+        };
+        let target = s.target.map_or_else(|| none.to_string(), |t| t.to_string());
         let head = format!("  {i:>3}  +{:<5x} {target}", s.offset);
         let shown_names: &[String] = if all || s.own == 0 {
             &s.names
@@ -97,6 +110,9 @@ fn table(out: &mut String, t: &Table, all: bool) {
             &s.names[..s.own]
         };
         match shown_names {
+            [] if s.target.is_none() => {
+                let _ = writeln!(out, "{head}");
+            }
             [] => {
                 let _ = writeln!(out, "{head}  (no name)");
             }

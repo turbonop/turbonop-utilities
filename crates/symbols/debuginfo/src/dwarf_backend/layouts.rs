@@ -61,6 +61,21 @@ impl DwarfInfo<'_> {
         }
     }
 
+    /// See [`crate::DebugInfo::rust_compilands`].
+    pub fn rust_compilands(&self) -> Vec<bool> {
+        let mut out = Vec::new();
+        for m in self.index().units.iter().filter(|m| m.rust) {
+            let Some(at) = m.compiland.and_then(|c| usize::try_from(c).ok()) else {
+                continue;
+            };
+            if out.len() <= at {
+                out.resize(at + 1, false);
+            }
+            out[at] = true;
+        }
+        out
+    }
+
     /// The type's name: C++, or in a Rust unit, Rust.
     pub fn type_name(&self, ty: TypeRef) -> String {
         let mut out = String::new();

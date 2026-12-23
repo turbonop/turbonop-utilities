@@ -40,7 +40,8 @@ pub struct Table {
     pub aliases: Vec<String>,
     /// The class whose table it is.
     pub class: String,
-    /// For a class with more than one table: the base this one is for.
+    /// For a class with more than one table: the base this one is for. For
+    /// a Rust type: the trait, if its name says.
     #[serde(rename = "for")]
     pub for_base: Option<String>,
     /// Its address, relative to the image's start.
@@ -54,8 +55,22 @@ pub struct Table {
     pub sized: bool,
     /// Whether it was found, and named, by its RTTI (no symbol names it).
     pub by_rtti: bool,
+    /// What a Rust trait object's table says of the object.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub object: Option<Object>,
     /// Its slots, in order.
     pub slots: Vec<Slot>,
+}
+
+/// What the table of a Rust trait object says of the object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Object {
+    /// Its size.
+    pub size: u64,
+    /// Its alignment.
+    pub align: u64,
+    /// Whether there is anything to drop (which the first slot then does).
+    pub drops: bool,
 }
 
 /// One slot of a table.
@@ -66,7 +81,8 @@ pub struct Slot {
     /// From the start of the table.
     pub offset: u64,
     /// The address it holds, at the image's preferred base; none for an
-    /// import, whose address the loader finds.
+    /// import, whose address the loader finds, and (with no names) for a
+    /// method that a Rust object can't have.
     pub target: Option<Address>,
     /// The one name the slot certainly has, if the image says.
     pub name: Option<String>,
@@ -111,6 +127,11 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             section: t.section,
             sized: t.sized,
             by_rtti: t.by_rtti,
+            object: t.object.map(|o| Object {
+                size: o.size,
+                align: o.align,
+                drops: o.drops,
+            }),
             slots: t.slots.into_iter().enumerate().map(slot).collect(),
         })
         .collect();

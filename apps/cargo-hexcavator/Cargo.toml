@@ -4,7 +4,7 @@ description = "cargo hexcavator: builds a Rust program and asks hexcavator about
 version = "0.0.11"
 edition.workspace = true
 rust-version.workspace = true
-license = "Apache-2.0 AND Apache-2.0 WITH LLVM-exception"
+license.workspace = true
 authors.workspace = true
 repository.workspace = true
 

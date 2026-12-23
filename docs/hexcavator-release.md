@@ -128,7 +128,8 @@ are.
   sources described in every format's terms; findings' goldens from DWARF.
 - **Rust**: one spelling of a type and of a symbol in every format (Rust's),
   and either accepted for a name; enums by variant, tag, and niche; trait
-  objects' vtables (all done); `cargo hexcavator`.
+  objects' vtables; `cargo hexcavator` (all done; the last to be part of
+  the release workflow).
 
 ### One analysis for every format
 
@@ -308,5 +309,5 @@ symbols as JSON (6 s, 447 MB).
   the parity work.
 - Files over 1,000 lines and functions over 150 split as they are touched.
 - Negative tests for signatures; the extension tested in VS Code itself.
-- CI: `cargo-deny`, Miri (rustdoc, and the oldest Rust we say we support:
-  done).
+- CI: `cargo-deny`, Miri, rustdoc, and the oldest Rust we say we support
+  (done).

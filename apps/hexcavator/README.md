@@ -87,6 +87,17 @@ directives, the functions and variables, and the CodeView types).
 PowerShell complete the commands and their options
 (`hexcavator help completions` says where each goes).
 
+In a cargo project, `cargo hexcavator` builds the program and asks
+hexcavator about it, with nothing to find or name: `cargo hexcavator size
+-d crates --release`, `cargo hexcavator symbols --bin server`. The options
+that say what to build (`--release`, `--bin`, `--features`, `--target`, and
+the like) are `cargo build`'s; the rest are hexcavator's. It is a program of
+its own:
+
+```
+cargo install --git https://github.com/turbonop/turbonop-utilities cargo-hexcavator
+```
+
 ### Size analysis
 
 ```

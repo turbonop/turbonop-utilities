@@ -185,7 +185,6 @@ left:
 1. **The search, shown to be the loader's.** Each platform's rules checked
    against its documentation and against what the real loader does with
    programs of our own, one for each rule. To look at first in PE's:
-   - the known DLLs are a list in our source, not this system's;
    - a manifest beside the program, `.local` redirection, and publisher
      policy aren't read (the highest version is taken for the policy's),
      and an assembly's directory is matched by part of its name;
@@ -194,21 +193,61 @@ left:
    - a file for another architecture is passed over and the search goes on:
      whether the loader does so;
    - an API set the schema lacks and one without a host are told apart.
-   ELF's and Mach-O's, the same: preloaded libraries, `ld.so.cache` and
-   hardware-specific directories, musl's rules beside glibc's, dyld's
-   environment, and the shared cache's own exports.
-2. **What it says of each module**: version, link time, checksum recorded
+   (The known DLLs stay a list in our source for now.)
+2. **What a loader puts between a name and a file**, on every platform, read
+   from the system the program is for (this one, or `--sysroot`'s), never
+   from a table of ours:
+   - Windows: API sets, by the system's own schema (done, from its
+     `apisetschema.dll`: to test on several versions of Windows, with hosts
+     that depend on the importer); side-by-side assemblies; the system
+     directory for each architecture, ARM64EC's and ARM64X's among them.
+   - Linux: `ld.so.cache` and `ld.so.conf`; hardware-specific directories;
+     preloaded and audit libraries; filters (`DT_FILTER`, `DT_AUXILIARY`);
+     symbol versions; musl's rules beside glibc's.
+   - macOS: the dyld shared cache, its libraries' names and exports;
+     re-exported and upward libraries; frameworks' versions; Mac Catalyst's
+     own copies of the system's; dyld's environment.
+3. **What every module must have for the process to have it.** Some
+   protections, and some reasons not to load at all, depend on every library
+   loaded at startup, so one can turn them off for all. For each: whether the
+   process gets it, which modules prevent it, what loads them, and what
+   happens when a library without it is loaded later. Research first, for
+   each platform; known so far, each to be confirmed:
+   - Linux, x86-64: shadow stacks (`SHSTK`) need every library marked in its
+     GNU property note; one loaded later without the mark fails to load, or
+     turns them off, as glibc's tunable says. Branch tracking (`IBT`); the
+     instruction set level a library needs (`x86-64-v3`).
+   - Linux, ARM64: guarded control stacks (`GCS`) by every library's mark,
+     as glibc's tunable says; branch targets (`BTI`), perhaps module by
+     module. RISC-V's shadow stacks and landing pads.
+   - Linux, any: one library that wants an executable stack
+     (`PT_GNU_STACK`) gives it to the process, or, loaded later, fails to
+     load (glibc 2.41 on); static thread-local storage; the C library's
+     version and the kernel's; the floating-point ABI, where there are
+     several (MIPS, ARM).
+   - Windows: the program's `CETCOMPAT` turns shadow stacks on, but the
+     libraries' marks count too: by default a violation is fatal only in a
+     module that has the mark, and a process may refuse libraries without
+     it. Control Flow Guard and address randomization, likewise: what the
+     program decides, and what each library does.
+   - macOS: library validation, the hardened runtime, pointer
+     authentication (arm64e), and the oldest system each library runs on.
+
+   What a loader does is learned from its documentation, the ABIs'
+   specifications, and programs of our own run under it; never from glibc's
+   source, which is LGPL.
+4. **What it says of each module**: version, link time, checksum recorded
    and real, subsystem, preferred base, size, symbols; and circular
    forwarding, which is an error, apart from circular dependencies, which
    aren't.
-3. **Its views**: the tree with each repeated module leading to where it is
+5. **Its views**: the tree with each repeated module leading to where it is
    expanded; every module once, by its strongest kind of dependency; the
    parent's imports beside the module's exports, unused ones told apart; the
    log of what's wrong. No list cut short.
-4. **The search order given by the user**, saved and loaded; the graph saved
+6. **The search order given by the user**, saved and loaded; the graph saved
    and opened on another machine, compared with another's, and as text and
    CSV.
-5. **Dynamic dependencies.** From the file alone, names that code gives
+7. **Dynamic dependencies.** From the file alone, names that code gives
    `LoadLibrary`, `GetProcAddress`, `dlopen`, and `dlsym`, said to be
    possible, not certain. Then by running the program, only when asked to:
    what it loads, who asked, failed loads and lookups, and initializers that

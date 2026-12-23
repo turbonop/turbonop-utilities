@@ -14,40 +14,7 @@
 
   const state = { file: null, report: null };
 
-  function el(tag, attrs, ...children) {
-    const e = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs || {})) {
-      if (v === undefined || v === null || v === false) {
-        continue;
-      }
-      if (k === "class") {
-        e.className = v;
-      } else if (k.startsWith("on")) {
-        e.addEventListener(k.slice(2), v);
-      } else {
-        e.setAttribute(k, v === true ? "" : v);
-      }
-    }
-    for (const c of children.flat()) {
-      if (c !== undefined && c !== null && c !== false) {
-        e.append(c instanceof Node ? c : document.createTextNode(String(c)));
-      }
-    }
-    return e;
-  }
-
   // (Sizes as the report prints them.)
-  function formatSize(n) {
-    const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let v = Math.abs(n);
-    let u = 0;
-    while (v >= 1024 && u < units.length - 1) {
-      v /= 1024;
-      u++;
-    }
-    const digits = u === 0 || v >= 100 ? 0 : v >= 10 ? 1 : 2;
-    return (n < 0 ? "-" : "") + v.toFixed(digits) + " " + units[u];
-  }
   const size = (n) => ({ text: formatSize(n), sort: n, title: `${n} bytes` });
   const count = (n) => ({ text: n.toLocaleString(), sort: n });
 
@@ -68,7 +35,7 @@
     const r = state.report;
     const file = state.file || "";
     $("header").replaceChildren(
-      el("div", { class: "title" }, el("span", { class: "name" }, file.split(/[\\/]/).pop()), el("span", { class: "path", title: file }, file)),
+      el("div", { class: "title" }, el("span", { class: "name" }, baseName(file)), el("span", { class: "path", title: file }, file)),
       el(
         "div",
         { class: "chips" },

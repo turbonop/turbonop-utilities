@@ -56,37 +56,10 @@
   }
   const save = () => vscode && vscode.setState({ levels: state.levels, regex: state.regex, sort: state.sort });
 
-  function el(tag, attrs, ...children) {
-    const e = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs || {})) {
-      if (v === undefined || v === null || v === false) {
-        continue;
-      }
-      if (k === "class") {
-        e.className = v;
-      } else if (k.startsWith("on")) {
-        e.addEventListener(k.slice(2), v);
-      } else if (k === "style") {
-        // (By the DOM: the page's policy refuses a style attribute.)
-        Object.assign(e.style, v);
-      } else {
-        e.setAttribute(k, v === true ? "" : v);
-      }
-    }
-    for (const c of children.flat()) {
-      if (c !== undefined && c !== null && c !== false) {
-        e.append(c instanceof Node ? c : document.createTextNode(String(c)));
-      }
-    }
-    return e;
-  }
-
-  const base = (p) => (p || "").split(/[\\/]/).pop();
   const dir = (p) => {
     const k = Math.max((p || "").lastIndexOf("/"), (p || "").lastIndexOf("\\"));
     return k > 0 ? p.slice(0, k) : "";
   };
-  const plural = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many || one + "s"}`;
   // An object's key (its name, and its library's: objects of one name come
   // from many libraries).
   const keyOf = (object, library) => object + "\u0000" + (library === object ? "" : library || "");
@@ -158,7 +131,7 @@
       chips.push(el("span", { class: "chip" }, el("b", {}, "Libraries "), libs.size.toLocaleString()));
     }
     $("header").replaceChildren(
-      el("div", { class: "title" }, el("span", { class: "name" }, base(state.file) || "Build Information"), el("span", { class: "path", title: state.file || "" }, state.file || "")),
+      el("div", { class: "title" }, el("span", { class: "name" }, baseName(state.file) || "Build Information"), el("span", { class: "path", title: state.file || "" }, state.file || "")),
       el("div", { class: "chips" }, chips),
       el("div", { class: "actions" }, vscode ? el("button", { class: "icon", title: "Run hexcavator again", "aria-label": "Run hexcavator again", onclick: () => post({ command: "refresh" }) }, "⟳") : null)
     );
@@ -553,7 +526,7 @@
   function groupOf(level, b) {
     switch (level) {
       case "library":
-        return b.library ? [base(b.library), b.library] : ["(not from a library)", "Objects the linker was given directly"];
+        return b.library ? [baseName(b.library), b.library] : ["(not from a library)", "Objects the linker was given directly"];
       case "directory": {
         const d = dir(b.object);
         return [d || "(no directory)", d];
@@ -567,8 +540,8 @@
 
   const SORTS = {
     order: (b) => b.order,
-    object: (b) => base(b.object).toLowerCase(),
-    library: (b) => base(b.library).toLowerCase(),
+    object: (b) => baseName(b.object).toLowerCase(),
+    library: (b) => baseName(b.library).toLowerCase(),
     compiler: (b) => b.compiler,
     language: (b) => b.language,
     command: (b) => b.command,
@@ -693,23 +666,20 @@
 
   function table() {
     const head = (key, label, cls) =>
-      el(
-        "th",
-        {
-          class: (cls || "") + " sortable" + (state.sort.key === key ? " sorted" : ""),
-          title: key === "object" ? "Sort by name (click again to reverse; once more, the link order)" : undefined,
-          onclick: () => {
-            if (state.sort.key === key && state.sort.desc) {
-              state.sort = { key: "order", desc: false };
-            } else {
-              state.sort = { key, desc: state.sort.key === key };
-            }
-            save();
-            refreshTable();
-          },
-        },
+      sortHeading(
+        state.sort,
+        key,
         label,
-        state.sort.key === key ? (state.sort.desc ? " ▾" : " ▴") : ""
+        () => {
+          if (state.sort.key === key && state.sort.desc) {
+            state.sort = { key: "order", desc: false };
+          } else {
+            state.sort = { key, desc: state.sort.key === key };
+          }
+          save();
+          refreshTable();
+        },
+        { class: cls, title: key === "object" ? "Sort by name (click again to reverse; once more, the link order)" : undefined }
       );
     const t = el(
       "table",
@@ -772,8 +742,8 @@
     return el(
       "tr",
       { class: b.compiled ? "" : "notcompiled", "aria-level": String(r.depth + 1) },
-      el("td", { class: "tname", title: b.object }, indent(r.depth), el("span", { class: "twisty leaf" }), el("span", { class: "label" }, base(b.object) || "(unnamed)")),
-      el("td", { class: "lib", title: b.library || "" }, base(b.library)),
+      el("td", { class: "tname", title: b.object }, indent(r.depth), el("span", { class: "twisty leaf" }), el("span", { class: "label" }, baseName(b.object) || "(unnamed)")),
+      el("td", { class: "lib", title: b.library || "" }, baseName(b.library)),
       el("td", { class: "comp", title: b.compiler || "" }, b.compiler),
       el("td", {}, b.language),
       el("td", { class: "mono cmd", title: commandLine(b) }, b.command || (b.compiled ? "" : "(not compiled)"))
@@ -814,7 +784,7 @@
     return el(
       "div",
       { class: "objinfo" },
-      el("h3", {}, base(b.object) || "(unnamed)"),
+      el("h3", {}, baseName(b.object) || "(unnamed)"),
       fields([
         ["Object", b.object],
         ["Library", b.library],

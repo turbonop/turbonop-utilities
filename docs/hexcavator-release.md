@@ -140,7 +140,9 @@ are.
 - [x] What only the command line did: a type's layout and a symbol before
   and after, templates by what folding would save, and a Rust program's
   generic functions, panics, and futures.
-- Shared helpers and one client of `serve`.
+- [x] Shared helpers and one client of `serve`: `lib/line-server.js`, the same
+  file in the Dump Analyzer and Procupine extensions; what the pages draw
+  and format with, in `media/page.js` and `media/format.js`.
 
 ## Performance
 

@@ -28,9 +28,7 @@ const textColumn = (key, label, more) => ({ key, label, numeric: false, size: fa
 /** What was and what is, in one: the value once, if it is the same. */
 const fromTo = (before, after) => (before === after ? String(after) : `${before} → ${after}`);
 
-const formatBytes = (n) => count(n, "byte", "bytes");
-
-const count = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+const formatBytes = (n) => plural(n, "byte");
 
 /** What a comparison's mark is, as a column: a sign, and what it means. */
 const SIGNS = { added: "+", removed: "−", changed: "~" };
@@ -99,7 +97,7 @@ function layoutDiff(json) {
   // (A place sorts by its bits: a bitfield's, by its first.)
   const place = (p) => (p ? p.offset * 8 + (p.bit || 0) : null);
   const placeText = (p) => (p ? (p.bit !== null && p.bit !== undefined ? `${p.offset}.${p.bit}` : String(p.offset)) : "");
-  const extent = (p) => (p.bits !== null && p.bits !== undefined ? count(p.bits, "bit", "bits") : p.size.toLocaleString());
+  const extent = (p) => (p.bits !== null && p.bits !== undefined ? plural(p.bits, "bit") : p.size.toLocaleString());
   const add = (d, variant) => {
     const is = d.after || d.before;
     if (!is) {
@@ -197,7 +195,7 @@ function templates(json) {
             size: k ? 0 : b.size,
             rva: c.rva,
             name,
-            note: k ? "folded into the one above it" : b.copies.length > 1 ? `identical to ${count(b.copies.length - 1, "other", "others")}` : "",
+            note: k ? "folded into the one above it" : b.copies.length > 1 ? `identical to ${plural(b.copies.length - 1, "other")}` : "",
           });
         });
       }
@@ -267,7 +265,7 @@ function aboutDiff(json) {
   const { before, after } = json;
   const differs = json.differences || [];
   const [b, a] = [before || {}, after || {}];
-  const bytes = (s) => (s.file === undefined ? "" : s.file === s.vm ? count(s.vm, "byte", "bytes") : `${s.file.toLocaleString()} bytes in the file, ${s.vm.toLocaleString()} in memory`);
+  const bytes = (s) => (s.file === undefined ? "" : s.file === s.vm ? formatBytes(s.vm) : `${s.file.toLocaleString()} bytes in the file, ${s.vm.toLocaleString()} in memory`);
   const line = (s) => (s.source ? `${s.source.file}:${s.source.line}` : "");
   const symbol = (name, base) => (isOfSymbol(name) ? { name, base } : null);
   const placed = (s) => s.placement || {};
@@ -337,15 +335,15 @@ function aboutDiff(json) {
       });
     }
     if (code.unnamed) {
-      notes.push(`It refers to ${count(code.unnamed, "place", "places")} no symbol names (a jump table, say), whose contents aren't compared.`);
+      notes.push(`It refers to ${plural(code.unnamed, "place")} no symbol names (a jump table, say), whose contents aren't compared.`);
     }
   }
   const data = json.data;
   if (data) {
     if (data.differing) {
-      notes.push(`Of the first ${count(data.compared, "byte", "bytes")}, ${data.differing.toLocaleString()} differ.`);
+      notes.push(`Of the first ${formatBytes(data.compared)}, ${data.differing.toLocaleString()} differ.`);
     } else if (!data.pointers.length) {
-      notes.push(`The ${count(data.compared, "byte", "bytes")} that both have are the same.`);
+      notes.push(`The ${formatBytes(data.compared)} that both have are the same.`);
     }
     const offset = numberColumn("offset", "Offset", { text: (r) => `0x${r.offset.toString(16)}` });
     if (data.bytes.length) {
@@ -378,7 +376,7 @@ const rustNotes = (json) => [json.note, json.rust === false ? "There is no Rust 
 /** A Rust program's generic functions, by what all their copies take (hexcavator generics). */
 function generics(json) {
   const functions = json.functions || [];
-  const by = (list) => (list || []).map((c) => `${c.crate} (${count(c.copies, "copy", "copies")}, ${formatBytes(c.size)})`).join("; ");
+  const by = (list) => (list || []).map((c) => `${c.crate} (${plural(c.copies, "copy", "copies")}, ${formatBytes(c.size)})`).join("; ");
   const copies = functions.flatMap((f) => (f.list || []).map((c) => ({ ...c, by: c.by || "", function: f.name, crate: f.crate })));
   const notes = [...rustNotes(json)];
   if (functions.length) {
@@ -388,7 +386,7 @@ function generics(json) {
     notes.push("Those marked ~ have only a name in common: the older mangling has no type arguments, and two versions of a crate can have one name.");
   }
   if (json.unsaid && json.unsaid.functions) {
-    notes.push(`${count(json.unsaid.functions, "more function", "more functions")} (${formatBytes(json.unsaid.size)}) may be generic, for all their names say: of an impl used with one type. They aren't listed.`);
+    notes.push(`${plural(json.unsaid.functions, "more function")} (${formatBytes(json.unsaid.size)}) may be generic, for all their names say: of an impl used with one type. They aren't listed.`);
   }
   return {
     summary: [
@@ -439,14 +437,14 @@ function generics(json) {
 function panics(json) {
   const all = [
     ["Functions that do nothing but panic", json.functions],
-    [`Other functions' code on the way to one (${count(json.calls || 0, "call", "calls")})`, json.code],
+    [`Other functions' code on the way to one (${plural(json.calls || 0, "call")})`, json.code],
     ["More functions that nothing else reaches", json.reachedFunctions],
     ["Data that nothing else reaches (at most)", json.reachedData],
   ].filter(([, c]) => c);
   const notes = [...rustNotes(json)];
   if (json.locations && json.locations.count) {
     notes.push(
-      `The panics are given ${count(json.locations.count, "source location", "source locations")} (${formatBytes(json.locations.size)}), in ${count(json.distinctFiles, "file", "files")} (${formatBytes(json.files.size)}, in ${count(json.files.count, "copy", "copies")} of their names).`
+      `The panics are given ${plural(json.locations.count, "source location")} (${formatBytes(json.locations.size)}), in ${plural(json.distinctFiles, "file")} (${formatBytes(json.files.size)}, in ${plural(json.files.count, "copy", "copies")} of their names).`
     );
   }
   const symbol = textColumn("name", "Function", { link: (r) => (isOfSymbol(r.name) ? { name: r.name } : null) });
@@ -517,7 +515,7 @@ function futures(json) {
         empty: "It has no futures: no async functions or blocks.",
         columns: [
           sizeColumn("size", "Size"),
-          numberColumn("waits", "Waits", { text: (f) => count(f.waits, "wait", "waits"), link: (f) => ({ filter: f.name }) }),
+          numberColumn("waits", "Waits", { text: (f) => plural(f.waits, "wait"), link: (f) => ({ filter: f.name }) }),
           sizeColumn("padding", "Padding", { title: "The bytes no state uses" }),
           textColumn("name", "Future", { link: (f) => ({ type: f.name }) }),
           textColumn("kind", "Of", { text: (f) => FUTURES_OF[f.kind] || f.kind }),

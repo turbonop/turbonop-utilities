@@ -16,7 +16,7 @@ A function's disassembly (PE images with their PDBs, ELF and Mach-O: x86,
 x86-64, ARM32, ARM64, RISC-V; WebAssembly; .NET's CIL), its name as the debug
 information, symbol table, or name section has it, or shorter if just one
 answers to it. Labels are Bloaty's (0:, >0 ahead, <0 behind), unless by
-block.";
+block. A WebAssembly address is an offset into the code section, as in DWARF.";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::DEBUG,

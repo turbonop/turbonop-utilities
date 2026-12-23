@@ -203,7 +203,7 @@ fn module(path: String, base: u64, uuid: Option<[u8; 16]>, memory: &MachCoreMemo
             size = segments
                 .iter()
                 .filter(|s| s.vmaddr >= link)
-                .map(|s| s.vmaddr + s.vmsize - link)
+                .map(|s| s.vmaddr.saturating_add(s.vmsize) - link)
                 .max()
                 .unwrap_or(0);
         }

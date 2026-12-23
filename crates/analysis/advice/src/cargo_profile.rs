@@ -279,6 +279,7 @@ impl Settings {
         out.opt_level = debug
             .linker_info()
             .ok()
+            .flatten()
             .and_then(|i| i.command_line().and_then(opt_level));
         // Who checks for overflow.
         let nodes = x.graph.nodes();

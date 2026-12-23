@@ -98,7 +98,7 @@ pub(super) fn disassembly(
     };
     let mut found = decoded(&f, labels);
     if sources {
-        add_sources(&mut found, &program, &f, target.compiland)?;
+        add_sources(&mut found, &program, isa, target.compiland)?;
     }
     Ok(found)
 }

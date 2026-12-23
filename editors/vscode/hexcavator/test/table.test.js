@@ -54,6 +54,11 @@ const f = t.tablesOf(findings);
 assert.deepStrictEqual(f.tables.map((x) => x.title), ["Duplicate data › changes", "Wasteful virtuals › changes"]);
 assert.strictEqual(f.tables[1].rows.length, 0);
 assert.ok(f.summary.find((s) => s.label === "Duplicate data: base").size);
+// What is said of the whole answer is no figure in its summary.
+const unrecorded = t.tablesOf({ annotations: [], note: "It records no annotations." });
+assert.deepStrictEqual(unrecorded.notes, ["It records no annotations."]);
+assert.deepStrictEqual(unrecorded.summary, []);
+assert.deepStrictEqual(t.tablesOf({ notes: ["One.", "Two."] }).notes, ["One.", "Two."]);
 // A bare list; headings from camelCase and snake_case.
 assert.strictEqual(t.tablesOf([{ a: 1 }]).tables.length, 1);
 assert.strictEqual(t.heading("bitPadding"), "Bit padding");

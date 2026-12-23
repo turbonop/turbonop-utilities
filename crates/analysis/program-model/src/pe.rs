@@ -115,7 +115,10 @@ pub fn check(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> std::result::Result
     if !ids.is_empty() && !ids.iter().any(|id| debug.matches(id)) {
         return Err(Unsupported::PdbMismatch);
     }
-    if debug.linker_info().is_ok_and(|l| l.minimal) {
+    if debug
+        .linker_info()
+        .is_ok_and(|l| l.is_some_and(|l| l.minimal))
+    {
         return Err(Unsupported::MinimalPdb);
     }
     Ok(())
@@ -124,7 +127,7 @@ pub fn check(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> std::result::Result
 /// Reads the inputs for [`build`] from a PE image and its debug info.
 pub fn extract(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<PeInputs> {
     Ok(PeInputs {
-        groups: debug.groups()?,
+        groups: debug.groups()?.unwrap_or_default(),
         compilands: debug.compilands()?,
         contributions: debug.contributions()?,
         ..extract_image(image)?

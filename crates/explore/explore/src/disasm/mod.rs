@@ -90,19 +90,17 @@ pub struct Disassembly {
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]
 pub enum Body {
-    /// A structured one's (WebAssembly's, .NET's), as text: it has no blocks
-    /// to find.
+    /// .NET's, as text: its blocks aren't found.
     Text {
         /// The listing.
         text: String,
     },
-    /// A processor's.
+    /// A processor's, or WebAssembly's.
     Code(Code),
 }
 
 impl Disassembly {
-    /// They as text: a structured instruction set's, or as bloaty lists
-    /// them.
+    /// They as text, a processor's as bloaty lists them.
     pub fn text(&self) -> String {
         match &self.body {
             Body::Text { text } => text.clone(),
@@ -111,7 +109,7 @@ impl Disassembly {
     }
 }
 
-/// A function's instructions, of a processor. (It serializes as its lines,
+/// A function's instructions, in basic blocks. (It serializes as its lines,
 /// and its basic blocks and the edges between them.)
 #[derive(Clone, Debug)]
 pub struct Code {
@@ -292,11 +290,7 @@ fn definition(session: &Session, request: &Request<'_>) -> Result<Definition, Er
     }
     let address = address.ok_or_else(|| Error::NotFound(format!("no function '{name}'")))?;
     session.check()?;
-    let files = [path];
-    let lines = turbonop_program::cache::remember(&files, session.slice(), "source lines", || {
-        program.debug.source_lines()
-    })
-    .map_err(|e| Error::NotFound(e.to_string()))?;
+    let lines = program.source_lines()?;
     let i = lines.spans.partition_point(|s| s.addr <= address);
     let span = i
         .checked_sub(1)
@@ -410,7 +404,7 @@ fn disassembly_of(session: &Session, request: &Request<'_>) -> Result<Disassembl
         })
     };
     if turbonop_size::wasm::is_wasm_input(&data) {
-        return structured("wasm", turbonop_size::wasm::listing(&data, function));
+        return wasm(session, request, &data, labels, sources);
     }
     if turbonop_program_model::clr::is_managed(&data) {
         return structured("cil", turbonop_program_model::clr::listing(&data, function));
@@ -435,7 +429,42 @@ fn disassembly_of(session: &Session, request: &Request<'_>) -> Result<Disassembl
                 .find(|s| s.addr == f.address && !s.folded)
                 .and_then(|s| s.compiland)
         });
-        add_sources(&mut found, &program, &f, compiland)?;
+        add_sources(&mut found, &program, f.isa, compiland)?;
+    }
+    Ok(found)
+}
+
+/// A WebAssembly module's function.
+fn wasm(
+    session: &Session,
+    request: &Request<'_>,
+    data: &[u8],
+    labels: Labels,
+    sources: bool,
+) -> Result<Disassembly, Error> {
+    let path = request.image;
+    let f = turbonop_size::wasm::function(data, request.function).map_err(of_file(path))?;
+    let labels = match labels {
+        Labels::Bloaty => Labels::Structured,
+        other => other,
+    };
+    let listing = f.decode(labels).map_err(of_file(path))?;
+    let mut found = Disassembly {
+        name: listing.name.clone(),
+        isa: "wasm",
+        body: Body::Code(Code {
+            listing,
+            address: f.address,
+            size: f.body.len(),
+            sources: None,
+            variables: None,
+        }),
+    };
+    if sources
+        && let Ok(opened) = session.open(path, request.debug)
+        && let Ok(program) = opened.program()
+    {
+        add_sources(&mut found, &program, program.image.arch(), None)?;
     }
     Ok(found)
 }
@@ -464,19 +493,14 @@ fn decoded(f: &Function<'_>, labels: Labels) -> Disassembly {
 fn add_sources(
     found: &mut Disassembly,
     program: &Program<'_>,
-    f: &Function<'_>,
+    isa: Arch,
     compiland: Option<u32>,
 ) -> Result<(), Error> {
     let Body::Code(code) = &mut found.body else {
         return Ok(());
     };
     let base = program.image.image_base();
-    let lines = program.debug.source_lines().map_err(|error| {
-        Error::Program(turbonop_program::Error::Format {
-            path: program.debug_path.to_path_buf(),
-            error,
-        })
-    })?;
+    let lines = program.source_lines()?;
     let mut sources = Sources::default();
     let mut indexes: HashMap<u32, usize> = HashMap::new();
     let mut place = |address: u64| -> Option<(usize, u32)> {
@@ -486,7 +510,8 @@ fn add_sources(
             .partition_point(|s| s.addr <= rva)
             .checked_sub(1)?;
         let span = &lines.spans[i];
-        if rva - span.addr >= span.size.max(1) {
+        // (Line 0: code of no line, as DWARF has it.)
+        if span.line == 0 || rva - span.addr >= span.size.max(1) {
             return None;
         }
         let name = lines.files.get(span.file as usize)?;
@@ -508,7 +533,7 @@ fn add_sources(
         .collect();
     sources.lines = places;
     code.sources = Some(sources);
-    let at = f.address.wrapping_sub(base);
-    code.variables = Some(program.variables(compiland, at, f.isa));
+    let at = code.address.wrapping_sub(base);
+    code.variables = Some(program.variables(compiland, at, isa));
     Ok(())
 }

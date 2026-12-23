@@ -30,6 +30,7 @@
 
 use turbonop_hash::Map as HashMap;
 use turbonop_image::ImageView;
+use turbonop_listing::disasm;
 
 use turbonop_core::Result;
 use turbonop_debuginfo::DataSymbol;
@@ -129,6 +130,7 @@ fn variables(data: &[u8]) -> Vec<DataSymbol> {
     debug
         .data_symbols()
         .into_iter()
+        .flatten()
         .filter_map(|s| {
             Some(DataSymbol {
                 addr: s.addr.checked_sub(turbonop_image::WASM_MEMORY)?,
@@ -441,17 +443,56 @@ fn exported_names<'d>(m: &Module<'d>) -> HashMap<u32, &'d [u8]> {
     out
 }
 
-/// `-disassemble` for a module: the function named `function` (its name
-/// from the `name` section, demangled or not, or `func[i]` as the symbols
-/// source names one without), as a listing: each instruction's offset in
-/// the module and its text, indented by block, with calls annotated with
-/// their callees' names.
-/// How deep a listing indents nested blocks; deeper ones say their depth.
-const MAX_INDENT: usize = 32;
+/// A function of a module, to list.
+pub struct Function<'d> {
+    /// Its name, demangled.
+    pub name: String,
+    /// Its body: its locals, and its instructions.
+    pub body: &'d [u8],
+    /// The body's address: its offset into the code section, as in DWARF.
+    pub address: u64,
+    /// Every function's name, demangled, by its index.
+    names: Vec<(u32, String)>,
+    /// The address of each the module defines, by its index.
+    addresses: HashMap<u32, u64>,
+}
 
+impl Function<'_> {
+    /// Its instructions, with its callees' names.
+    ///
+    /// # Errors
+    ///
+    /// Locals that can't be read.
+    pub fn decode(&self, labels: disasm::Labels) -> std::result::Result<disasm::Listing, String> {
+        let name_of = |index: u32| {
+            let i = self.names.binary_search_by_key(&index, |n| n.0).ok()?;
+            let address = self.addresses.get(&index).copied();
+            Some((self.names[i].1.clone(), address))
+        };
+        turbonop_listing::wasm::decode(self.name.clone(), self.body, self.address, &name_of, labels)
+            .map_err(|e| format!("{}: locals: {e}", self.name))
+    }
+}
+
+/// The function `function` names of a module, as text, indented by block,
+/// with calls annotated with their callees' names.
+///
+/// # Errors
+///
+/// If no one function has the name, or it can't be read.
 pub fn listing(data: &[u8], function: &str) -> std::result::Result<String, String> {
-    use std::fmt::Write as _;
-    use turbonop_wasm_isa::code;
+    let found = self::function(data, function)?.decode(disasm::Labels::Structured)?;
+    Ok(disasm::text(&found))
+}
+
+/// The function `function` names of a module: its name from the `name`
+/// section, demangled or not, or `func[i]`, as the symbols source names one
+/// without.
+///
+/// # Errors
+///
+/// If no one function has the name.
+pub fn function<'d>(data: &'d [u8], function: &str) -> std::result::Result<Function<'d>, String> {
     let m = Module::parse(data).map_err(|e| e.to_string())?;
     let funcs = m.names(NAME_FUNCTION);
     let base = m.imported_functions();
@@ -504,78 +545,21 @@ pub fn listing(data: &[u8], function: &str) -> std::result::Result<String, Strin
             alone.take().map_err(|e| e.describe("function"))?
         }
     };
-    let (at, body) = m
-        .body(piece)
-        .ok_or_else(|| format!("{function}: body out of bounds"))?;
+    let (Some((_, body)), Some((address, _))) = (
+        m.body(piece),
+        turbonop_image::wasm_function_range(&m, piece),
+    ) else {
+        return Err(format!("{function}: body out of bounds"));
+    };
     let title = name_of(piece.index)
         .map_or_else(|| format!("func[{}]", piece.index - base), str::to_string);
-    let mut out = String::new();
-    let _ = writeln!(out, "{title}:");
-    let locals = code::locals(body).map_err(|e| format!("{title}: locals: {e}"))?;
-    if !locals.groups.is_empty() {
-        let mut s = String::from("(local");
-        for (n, t) in &locals.groups {
-            // (A group can claim billions of locals; show the count.)
-            if *n <= 8 {
-                for _ in 0..*n {
-                    let _ = write!(s, " {t}");
-                }
-            } else {
-                let _ = write!(s, " {t}*{n}");
-            }
-        }
-        s.push(')');
-        let _ = writeln!(out, " {at:>16x}  {s}");
-    }
-    let code_at = at + locals.code_start as u64;
-    let mut depth: i32 = 0;
-    for (off, inst) in code::instructions(&body[locals.code_start..]) {
-        let pc = code_at + off as u64;
-        let i = match inst {
-            Ok(i) => i,
-            Err(e) => {
-                let rest = &body[locals.code_start + off..];
-                let bytes: Vec<String> = rest.iter().take(32).map(|b| format!("{b:02x}")).collect();
-                let _ = writeln!(
-                    out,
-                    " {pc:>16x}  (not instructions: {}) {}{}",
-                    e.what,
-                    bytes.join(" "),
-                    match rest.len().saturating_sub(bytes.len()) {
-                        0 => String::new(),
-                        more => format!(" ... ({more} more bytes)"),
-                    }
-                );
-                break;
-            }
-        };
-        let change = code::nesting(i.opcode());
-        if change < 0 || code::is_continuation(i.opcode()) {
-            depth = (depth - 1).max(0);
-        }
-        let mut text = i.text(&body[locals.code_start + off..]).to_string();
-        // Calls (`call`, `return_call`) and `ref.func`: the callee's name.
-        let opcode = i.opcode();
-        if let (code::Imm::Index(f), (0, 0x10 | 0x12 | 0xD2)) =
-            (i.immediates(), (opcode.prefix(), opcode.code()))
-            && let Some(name) = name_of(f)
-        {
-            let _ = write!(text, " <{name}>");
-        }
-        // (Indented by nesting up to a point: blocks nested without end
-        // would make the listing grow as the square of the code.)
-        let depth_now = usize::try_from(depth).unwrap_or(0);
-        let indent = if depth_now <= MAX_INDENT {
-            "  ".repeat(depth_now)
-        } else {
-            format!("{}[depth {depth_now}] ", "  ".repeat(MAX_INDENT))
-        };
-        let _ = writeln!(out, " {pc:>16x}  {indent}{text}");
-        if change > 0 || code::is_continuation(i.opcode()) {
-            depth += 1;
-        }
-    }
-    Ok(out)
+    Ok(Function {
+        name: title,
+        body,
+        address,
+        names,
+        addresses: turbonop_image::wasm_function_addresses(&m).collect(),
+    })
 }
 
 #[cfg(test)]

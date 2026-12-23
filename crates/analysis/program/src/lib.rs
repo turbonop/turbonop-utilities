@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use error::Error;
-use turbonop_debuginfo::DebugInfo;
+use turbonop_debuginfo::{DebugInfo, InlineSites, SourceLines};
 use turbonop_image::{AnyImage, ImageView};
 use turbonop_macho::SliceChoice;
 use turbonop_mmap::Mmap;
@@ -45,6 +45,20 @@ use turbonop_program_model::symbols::{self, Symbol};
 use turbonop_program_model::{Model, model};
 use turbonop_references::fingerprint::{self, Fingerprints};
 use turbonop_references::xref::{self, Xref};
+
+/// The source lines `debug` gives the code of `files` (an image, then its
+/// debug files): kept (see [`cache`]), or read.
+///
+/// # Errors
+///
+/// If the debug information is damaged.
+pub fn source_lines(
+    debug: &DebugInfo<'_>,
+    files: &[&Path],
+    slice: SliceChoice,
+) -> Result<Arc<SourceLines>, turbonop_core::Error> {
+    cache::remember(files, slice, "source lines", || debug.source_lines())
+}
 
 /// The debug information for the image at `image_path`: `given`, if one
 /// is; else the image itself, if it has DWARF of its own; else the first
@@ -852,6 +866,28 @@ impl Program<'_> {
         };
         let x = cache::remember(&self.files(), self.slice, "references", build)?;
         Ok(self.references.get_or_init(|| x))
+    }
+
+    /// Where its code is from in the source: kept (see [`cache`]), or read.
+    ///
+    /// # Errors
+    ///
+    /// If the debug information is damaged.
+    pub fn source_lines(&self) -> Result<Arc<SourceLines>, Error> {
+        source_lines(&self.debug, &self.files(), self.slice).map_err(Error::format(self.debug_path))
+    }
+
+    /// Every copy of a function inlined into another: kept (see [`cache`]),
+    /// or read.
+    ///
+    /// # Errors
+    ///
+    /// If the debug information is damaged.
+    pub fn inline_sites(&self) -> Result<Arc<InlineSites>, Error> {
+        cache::remember(&self.files(), self.slice, "inline sites", || {
+            self.debug.inline_sites()
+        })
+        .map_err(Error::format(self.debug_path))
     }
 
     /// Which of its functions and data are alike, by `mode`: kept (see

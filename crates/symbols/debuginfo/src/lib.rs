@@ -576,6 +576,19 @@ pub struct DataSymbol {
     pub name: String,
 }
 
+/// Which kinds of thing a file's debug information records
+/// ([`DebugInfo::recorded`]): where one is `false`, an empty answer says
+/// nothing of the program.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Recorded {
+    /// Functions, and what was inlined into them.
+    pub functions: bool,
+    /// The source lines code came from.
+    pub lines: bool,
+    /// Types.
+    pub types: bool,
+}
+
 /// What a linker did to functions, as a linked file's DWARF shows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DiscardedFunctions {
@@ -1310,6 +1323,16 @@ impl<'data> DebugInfo<'data> {
         }
     }
 
+    /// What this debug information records at all. A file may hold less than
+    /// its format can: a PDB made with `/PDBSTRIPPED`, or DWARF of line
+    /// tables alone.
+    pub fn recorded(&self) -> Recorded {
+        match self {
+            DebugInfo::Pdb(p) => p.recorded(),
+            DebugInfo::Dwarf(d) => d.recorded(),
+        }
+    }
+
     /// The compilands, in the order the debug information lists them.
     pub fn compilands(&self) -> Result<Vec<Compiland>> {
         match self {
@@ -1340,9 +1363,21 @@ impl<'data> DebugInfo<'data> {
     /// Every inline site, with its code.
     pub fn inline_sites(&self) -> Result<InlineSites> {
         match self {
-            DebugInfo::Pdb(p) => p.inline_sites(),
-            DebugInfo::Dwarf(d) => d.inline_sites(),
+            DebugInfo::Pdb(p) => p.inline_sites_in(None),
+            DebugInfo::Dwarf(d) => d.inline_sites_in(None, None),
         }
+    }
+
+    /// The inline sites of the function at `function` alone (as
+    /// [`DebugInfo::inline_sites`] has them): only `compiland`, whose it is,
+    /// is read, if it is given.
+    pub fn inline_sites_of(&self, compiland: Option<u32>, function: u64) -> Result<InlineSites> {
+        let mut found = match self {
+            DebugInfo::Pdb(p) => p.inline_sites_in(compiland),
+            DebugInfo::Dwarf(d) => d.inline_sites_in(compiland, Some(function)),
+        }?;
+        found.sites.retain(|s| s.function == function);
+        Ok(found)
     }
 
     /// A finder of the frames at addresses: the function, and the
@@ -1394,19 +1429,21 @@ impl<'data> DebugInfo<'data> {
         }
     }
 
-    /// Every annotation, by address.
-    pub fn annotations(&self) -> Result<Vec<Annotation>> {
+    /// Every annotation, by address; `None` for DWARF, which doesn't record
+    /// them.
+    pub fn annotations(&self) -> Result<Option<Vec<Annotation>>> {
         match self {
-            DebugInfo::Pdb(p) => p.annotations(),
-            DebugInfo::Dwarf(_) => Ok(Vec::new()),
+            DebugInfo::Pdb(p) => p.annotations().map(Some),
+            DebugInfo::Dwarf(_) => Ok(None),
         }
     }
 
-    /// The groups, sorted by address.
-    pub fn groups(&self) -> Result<Vec<Group>> {
+    /// The groups, sorted by address; `None` for DWARF, which doesn't
+    /// record them.
+    pub fn groups(&self) -> Result<Option<Vec<Group>>> {
         match self {
-            DebugInfo::Pdb(p) => p.groups(),
-            DebugInfo::Dwarf(_) => Ok(Vec::new()),
+            DebugInfo::Pdb(p) => p.groups().map(Some),
+            DebugInfo::Dwarf(_) => Ok(None),
         }
     }
 
@@ -1427,11 +1464,12 @@ impl<'data> DebugInfo<'data> {
     /// (thread-local ones left out), sorted by address, the largest at an
     /// address first: what [`DebugInfo::symbols`] says of data, but by the
     /// symbols' names, and in a fraction of its time. For a file without a
-    /// symbol table of data (a WebAssembly module); empty for a PDB.
-    pub fn data_symbols(&self) -> Vec<DataSymbol> {
+    /// symbol table of data (a WebAssembly module); `None` for a PDB, not
+    /// read so.
+    pub fn data_symbols(&self) -> Option<Vec<DataSymbol>> {
         match self {
-            DebugInfo::Pdb(_) => Vec::new(),
-            DebugInfo::Dwarf(d) => d.data_symbols(),
+            DebugInfo::Pdb(_) => None,
+            DebugInfo::Dwarf(d) => Some(d.data_symbols()),
         }
     }
 
@@ -1458,11 +1496,11 @@ impl<'data> DebugInfo<'data> {
     }
 
     /// What the linker did to functions, where the debug information
-    /// shows it (DWARF's; a PDB's describes only what was kept).
-    pub fn discarded_functions(&self) -> Result<DiscardedFunctions> {
+    /// shows it (`None` for a PDB, which describes only what was kept).
+    pub fn discarded_functions(&self) -> Result<Option<DiscardedFunctions>> {
         match self {
-            DebugInfo::Pdb(_) => Ok(DiscardedFunctions::default()),
-            DebugInfo::Dwarf(d) => d.discarded_functions(),
+            DebugInfo::Pdb(_) => Ok(None),
+            DebugInfo::Dwarf(d) => d.discarded_functions().map(Some),
         }
     }
 
@@ -1614,11 +1652,12 @@ impl<'data> DebugInfo<'data> {
         }
     }
 
-    /// What the debug information records about the link.
-    pub fn linker_info(&self) -> Result<LinkerInfo> {
+    /// What the debug information records about the link; `None` for
+    /// DWARF, which records nothing of it.
+    pub fn linker_info(&self) -> Result<Option<LinkerInfo>> {
         match self {
-            DebugInfo::Pdb(p) => p.linker_info(),
-            DebugInfo::Dwarf(_) => Ok(LinkerInfo::default()),
+            DebugInfo::Pdb(p) => p.linker_info().map(Some),
+            DebugInfo::Dwarf(_) => Ok(None),
         }
     }
 

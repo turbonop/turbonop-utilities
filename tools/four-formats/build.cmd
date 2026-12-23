@@ -6,8 +6,11 @@ rem   shop.elf            ELF, x86-64, DWARF 5
 rem   shop.macho          Mach-O, arm64 (+ .dwarf, its debug information)
 rem   shop.wasm           WebAssembly, DWARF 5
 rem and shop-v2.* (-DV2), in which `refund` is new and `scratch` has grown,
-rem to compare with. shop.elf.map.txt and shop.macho.map.txt are the linkers'
-rem maps: which object each byte is from. LLVM_BIN names LLVM's bin directory.
+rem to compare with; and with less debug information (ELF, DWARF 5):
+rem   shop-lines.elf      its line tables, and functions inlined into others
+rem                       (-gline-tables-only)
+rem shop.elf.map.txt and shop.macho.map.txt are the linkers' maps: which object
+rem each byte is from. LLVM_BIN names LLVM's bin directory.
 setlocal
 rem (Run from R:, the repository mapped: see ..\neutral.cmd.)
 if /i not "%~d0"=="R:" (call "%~dp0..\neutral.cmd" "%~f0" & exit /b)
@@ -21,6 +24,7 @@ cd /d "%WORK%" || exit /b 1
 set CFLAGS=-O1 -g -std=c++17 -ffreestanding -fno-exceptions -fno-rtti -fno-stack-protector -fno-threadsafe-statics -fno-ident -ffile-prefix-map=%~dp0=
 call :build shop "" || exit /b 1
 call :build shop-v2 -DV2 || exit /b 1
+call :less shop-lines -gline-tables-only || exit /b 1
 exit /b 0
 
 :build
@@ -37,4 +41,12 @@ for %%f in (shop shapes) do (
 "%LLVM_BIN%\wasm-ld.exe" --export=start --entry=start %1-shop.wasm.o %1-shapes.wasm.o -o %1.wasm || exit /b 1
 for %%x in (exe pdb elf macho macho.dwarf wasm) do copy /y %1.%%x "%OUT%" >nul || exit /b 1
 if "%1"=="shop" for %%x in (elf macho) do copy /y %1.%%x.map.txt "%OUT%" >nul || exit /b 1
+exit /b 0
+
+:less
+for %%f in (shop shapes) do (
+  "%LLVM_BIN%\clang++.exe" --target=x86_64-linux-gnu -gdwarf-5 -fPIE %CFLAGS% -fdebug-compilation-dir=. %~2 -c "%~dp0%%f.cpp" -o %1-%%f.elf.o || exit /b 1
+)
+"%LLVM_BIN%\ld.lld.exe" -pie --no-dynamic-linker --build-id=sha1 -e start %1-shop.elf.o %1-shapes.elf.o -o %1.elf || exit /b 1
+copy /y %1.elf "%OUT%" >nul || exit /b 1
 exit /b 0

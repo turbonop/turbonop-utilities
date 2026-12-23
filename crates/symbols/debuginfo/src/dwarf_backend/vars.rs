@@ -80,6 +80,15 @@ fn places(u: &Unit<'_>, expr: &[u8], frame: FrameBase) -> Option<Vec<(u32, Place
                     FrameBase::Unknown => return None,
                 }
             }
+            // (As its value, the producer says; so is a register's.)
+            DW_OP_WASM_LOCATION => {
+                let kind = r.u8()?;
+                let index = if kind == 3 { r.uint(4)? } else { r.uleb()? };
+                if expr.get(r.pos) == Some(&DW_OP_STACK_VALUE) {
+                    r.u8()?;
+                }
+                Place::Register(turbonop_dwarf::registers::wasm(kind, index)?)
+            }
             DW_OP_PIECE => {
                 let size = u32::try_from(r.uleb()?).ok()?;
                 match current.take() {

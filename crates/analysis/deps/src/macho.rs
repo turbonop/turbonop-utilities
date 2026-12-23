@@ -236,10 +236,7 @@ fn expand(ctx: &Ctx<'_>, of: Option<&Path>, path: &str) -> Option<(PathBuf, Foun
         ));
     }
     if let Some(rest) = path.strip_prefix("@loader_path") {
-        return Some((
-            of?.join(rest.trim_start_matches('/')),
-            Found::LoaderPath,
-        ));
+        return Some((of?.join(rest.trim_start_matches('/')), Found::LoaderPath));
     }
     if path.starts_with('@') {
         return None;

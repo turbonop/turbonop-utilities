@@ -957,7 +957,11 @@ fn musl_places(ctx: &mut Ctx<'_>, m: usize) -> Vec<Place> {
     let objects: Vec<(Option<PathBuf>, Dynamic)> = loaders(ctx, m)
         .into_iter()
         .filter_map(|o| Some((origin(ctx, o), file(ctx, o)?.dynamic.clone())))
-        .chain(program.iter().map(|p| (p.origin.clone(), p.dynamic.clone())))
+        .chain(
+            program
+                .iter()
+                .map(|p| (p.origin.clone(), p.dynamic.clone())),
+        )
         .collect();
     ctx.elf.program = program;
     for (origin, d) in &objects {

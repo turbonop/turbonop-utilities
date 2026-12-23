@@ -20,6 +20,10 @@ Windows' own DLLs are stand-ins of the same names.
   (which no one has), and libraries of its team, of another, signed ad hoc,
   and not signed. The signatures' hashes are right; there is no
   certificate.
+- search/pe: a DLL, programs and DLLs that import it (by its name, an API
+  set's, delay-loaded, from an assembly, with /DEPENDENTLOADFLAG), and
+  forwarders of every kind. The tests put manifests beside them, and other
+  names of the same length in the file.
 - search/elf: a library, one that needs it, programs that need them by
   every kind of run path, filters, versions, packed relocations; a loader
   with its built-in directories, and musl's.
@@ -212,6 +216,7 @@ def relr_libc(x64):
 
 def pe(out, source, *link, flags=(), dll=False):
     obj = compile(source, "x86_64-pc-windows-msvc", *flags)
+    link = [f for f in link if f]
     os.makedirs(os.path.dirname(out), exist_ok=True)
     name = os.path.splitext(os.path.basename(out))[0]
     kind = ["/dll", "/noentry", f"/implib:{name}.lib"] if dll else ["/entry:start", "/subsystem:console"]
@@ -239,6 +244,75 @@ def process_pe():
     pe(f"{out}/main.exe", use.format("marked") + use.format("plain") + body.format("marked(1) + plain(2)") + LOAD_CONFIG,
        "/guard:cf", "/cetcompat", "marked.lib", "plain.lib", flags=["-Xclang", "-cfguard"])
     pe(f"{out}/unmarked.exe", use.format("marked") + body.format("marked(1)"), "marked.lib", "/highentropyva:no")
+
+
+def resource(manifest, name):
+    """A .res file: `manifest`, as RT_MANIFEST `name`."""
+    global _count
+    _count += 1
+    path = os.path.join(WORK, f"m{_count}.res")
+    data = manifest.encode()
+    head = struct.pack("<II4H", 0, 32, 0xFFFF, 0, 0xFFFF, 0) + bytes(16)
+    head += struct.pack("<II4H", len(data), 32, 0xFFFF, 24, 0xFFFF, name) + struct.pack("<IHHII", 0, 0x1030, 1033, 0, 0)
+    with open(path, "wb") as f:
+        f.write(head + data + bytes(-len(data) % 4))
+    return path
+
+
+def depends_on(name):
+    return ('<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0"><dependency><dependentAssembly>'
+            f'<assemblyIdentity type="win32" name="{name}" version="1.0.0.0" processorArchitecture="amd64"/>'
+            '</dependentAssembly></dependency></assembly>')
+
+
+# A load configuration for the linker to put /DEPENDENTLOADFLAG in.
+FLAGS_CONFIG = r"""
+__asm__(".section .rdata,\"dr\"\n.globl _load_config_used\n.p2align 3\n_load_config_used:\n"
+  ".long 0x130\n.space 0x12c\n.text\n");
+"""
+
+
+def search_pe():
+    out = fresh("search/pe")
+    pe(f"{out}/who.dll", "__declspec(dllexport) int who(void) { return 1; }", dll=True)
+    who = "__declspec(dllimport) int who(void);\n"
+    start = "int start(void) {{ return {0}; }}\n"
+    pe(f"{out}/plain.exe", who + start.format("who()"), "who.lib")
+    for name in (1, 2, 3):
+        pe(f"{out}/manifest{name}.exe", who + start.format("who()"), "who.lib", resource(depends_on("Asm"), name))
+    delay = "int __delayLoadHelper2(void) { return 0; }\n"
+    pe(f"{out}/delay.exe", who + delay + start.format("who()"), "who.lib", "/delayload:who.dll")
+    # DLLs between: one with a manifest, and some with load flags. (Each of
+    # one name: mid.dll.)
+    middle = who + "__declspec(dllexport) int mid(void) { return who(); }\n"
+    for name, link in {
+        "mid": [],
+        "mid-manifest1": [resource(depends_on("Asm"), 1)],
+        "mid-manifest2": [resource(depends_on("Asm"), 2)],
+        "mid-100": ["/dependentloadflag:0x100"],
+        "mid-200": ["/dependentloadflag:0x200"],
+        "mid-800": ["/dependentloadflag:0x800"],
+        "mid-1000": ["/dependentloadflag:0x1000"],
+    }.items():
+        os.makedirs(f"{WORK}/{name}")
+        pe(f"{WORK}/{name}/mid.dll", middle + (FLAGS_CONFIG if "0" in name else ""), "who.lib", *link, dll=True)
+        shutil.copy(f"{WORK}/{name}/mid.dll", f"{out}/{name}.dll")
+    pe(f"{out}/flags-800.exe", who + start.format("who()") + FLAGS_CONFIG, "who.lib", "/dependentloadflag:0x800")
+    mid = "__declspec(dllimport) int mid(void);\n"
+    pe(f"{out}/mid.exe", mid + start.format("mid()"), "mid.lib")
+    pe(f"{out}/mid-who.exe", mid + who + start.format("mid() + who()"), "mid.lib", "who.lib")
+    pe(f"{out}/who-mid.exe", mid + who + start.format("who() + mid()"), "who.lib", "mid.lib")
+    # An API set's name (tools/deps/schema.py's).
+    pe(f"{WORK}/api-ms-win-test-l1-1-0.dll", "__declspec(dllexport) int ApiFunc(void) { return 1; }", dll=True)
+    pe(f"{out}/api.exe", "__declspec(dllimport) int ApiFunc(void);\n" + start.format("ApiFunc()"),
+       "api-ms-win-test-l1-1-0.lib")
+    pe(f"{out}/api-delay.exe", "__declspec(dllimport) int ApiFunc(void);\n" + delay + start.format("ApiFunc()"),
+       "api-ms-win-test-l1-1-0.lib", "/delayload:api-ms-win-test-l1-1-0.dll")
+    # Forwarders: one there, one not, one to no DLL, one round to itself.
+    forwards = {"go": "who.who", "nogo": "who.nothere", "lost": "nodll.f", "round": "forward.back", "back": "forward.round"}
+    pe(f"{out}/forward.dll", "int none;", *[f"/export:{k}={v}" for k, v in forwards.items()], dll=True)
+    for name in ("go", "nogo", "lost", "round"):
+        pe(f"{out}/forward-{name}.exe", f"__declspec(dllimport) int {name}(void);\n" + start.format(f"{name}()"), "forward.lib")
 
 
 def blob(magic, data):
@@ -328,6 +402,7 @@ def main():
     process_pe()
     process_macho()
     search_elf()
+    search_pe()
 
 
 if __name__ == "__main__":

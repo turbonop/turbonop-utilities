@@ -22,12 +22,12 @@ use crate::manifest::{self, Assembly, Manifest, Redirect, Version};
 /// The most entries of a directory listed.
 const MAX_LISTED: usize = 1 << 20;
 
-/// `WinSxS`: its directories' names (lower case), and its policies'
-/// manifests'.
+/// `WinSxS`: the names (lower case) of the assemblies installed, and of
+/// their policies' manifests.
 #[derive(Default)]
 pub(crate) struct Store {
     root: PathBuf,
-    directories: Vec<String>,
+    installed: Vec<String>,
     policies: Vec<String>,
 }
 
@@ -53,22 +53,34 @@ impl Store {
     /// The Windows directory `windows`' store.
     pub fn read(windows: &Path) -> Self {
         let root = windows.join("WinSxS");
-        let list = |dir: &Path, keep: fn(&str) -> bool| -> Vec<String> {
+        let list = |dir: &Path| -> Vec<String> {
             std::fs::read_dir(dir)
                 .map(|entries| {
                     entries
                         .flatten()
                         .take(MAX_LISTED)
                         .map(|e| e.file_name().to_string_lossy().to_ascii_lowercase())
-                        .filter(|n| keep(n))
                         .collect()
                 })
                 .unwrap_or_default()
         };
+        // (Each has a manifest there; one without files, no directory.)
+        let mut installed = Vec::new();
+        let mut policies = Vec::new();
+        for name in list(&root.join("Manifests")) {
+            if name.contains("_policy.") {
+                policies.push(name);
+            } else if let Some(assembly) = name.strip_suffix(".manifest") {
+                installed.push(assembly.to_string());
+            }
+        }
+        if installed.is_empty() {
+            installed = list(&root);
+        }
         Self {
-            directories: list(&root, |_| true),
-            policies: list(&root.join("Manifests"), |n| n.contains("_policy.")),
             root,
+            installed,
+            policies,
         }
     }
 
@@ -100,7 +112,7 @@ impl Store {
             &wanted.token,
         )
         .max_by_key(|(_, v, _)| *v);
-        let installed: Vec<_> = Self::of(&self.directories, arch, &wanted.name, &wanted.token)
+        let installed: Vec<_> = Self::of(&self.installed, arch, &wanted.name, &wanted.token)
             .filter(|(_, _, language)| {
                 *language == "none"
                     || wanted.language == *language

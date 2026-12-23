@@ -177,6 +177,7 @@ fn tag(kind: DepKind) -> &'static str {
     match kind {
         DepKind::DelayLoad => "  [delay-load]",
         DepKind::Forwarder => "  [forwarder]",
+        DepKind::DelayForwarder => "  [forwarder, delay-loaded]",
         DepKind::Interpreter => "  [interpreter]",
         DepKind::Preload => "  [preloaded]",
         DepKind::Filter => "  [filter for]",

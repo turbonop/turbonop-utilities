@@ -133,7 +133,7 @@ struct Judge<'a, 'o> {
 
 /// The modules loaded with the image, breadth first, and those of them
 /// whose own weren't read.
-fn startup(graph: &Graph) -> Vec<usize> {
+pub(crate) fn startup(graph: &Graph) -> Vec<usize> {
     let mut seen = vec![false; graph.modules.len()];
     let mut out = Vec::new();
     let mut queue = VecDeque::from([0]);

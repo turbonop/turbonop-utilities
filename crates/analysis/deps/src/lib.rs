@@ -253,6 +253,8 @@ pub enum DepKind {
     DelayLoad,
     /// A forwarded PE export's target.
     Forwarder,
+    /// The same, where only a delay-loaded import comes to it.
+    DelayForwarder,
     /// An API set's host.
     ApiSetHost,
     /// A side-by-side assembly.
@@ -292,6 +294,7 @@ impl DepKind {
             DepKind::Import => "import",
             DepKind::DelayLoad => "delay-load",
             DepKind::Forwarder => "forwarder",
+            DepKind::DelayForwarder => "delay-forwarder",
             DepKind::ApiSetHost => "api-set-host",
             DepKind::Assembly => "assembly",
             DepKind::OptionalAssembly => "optional-assembly",
@@ -315,6 +318,7 @@ impl DepKind {
         matches!(
             self,
             DepKind::DelayLoad
+                | DepKind::DelayForwarder
                 | DepKind::OptionalAssembly
                 | DepKind::WeakDylib
                 | DepKind::LazyDylib
@@ -327,7 +331,10 @@ impl DepKind {
     /// Whether it is loaded only when first used, not when the program
     /// starts.
     pub fn later(self) -> bool {
-        matches!(self, DepKind::DelayLoad | DepKind::LazyDylib)
+        matches!(
+            self,
+            DepKind::DelayLoad | DepKind::DelayForwarder | DepKind::LazyDylib
+        )
     }
 }
 
@@ -904,6 +911,11 @@ impl Ctx<'_> {
     /// The problems: modules missing, imports missing.
     fn problems(&mut self) {
         let mut problems = Vec::new();
+        // (What only something loaded later needs doesn't stop the program.)
+        let mut starts = vec![false; self.graph.modules.len()];
+        for m in process::startup(&self.graph) {
+            starts[m] = true;
+        }
         let modules = &self.graph.modules;
         for (i, m) in modules.iter().enumerate() {
             // (An ELF system library's are read, and what one lacks stops the
@@ -913,7 +925,7 @@ impl Ctx<'_> {
             }
             for d in &m.deps {
                 let t = &modules[d.module];
-                let severity = if d.kind.optional() {
+                let severity = if d.kind.optional() || !starts[i] {
                     Severity::Warning
                 } else {
                     Severity::Error
@@ -988,6 +1000,7 @@ impl Ctx<'_> {
                             DepKind::LazyDylib => "lazily loaded by",
                             DepKind::Import
                             | DepKind::Forwarder
+                            | DepKind::DelayForwarder
                             | DepKind::ApiSetHost
                             | DepKind::Assembly
                             | DepKind::OptionalAssembly
@@ -1009,7 +1022,7 @@ impl Ctx<'_> {
                 .collect();
             if !missing.is_empty() {
                 // (A library's may come from the program that loads it.)
-                let severity = if i == 0 && !elf::is_executable(self, 0) {
+                let severity = if !starts[i] || (i == 0 && !elf::is_executable(self, 0)) {
                     Severity::Warning
                 } else {
                     Severity::Error

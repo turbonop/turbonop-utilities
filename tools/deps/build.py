@@ -300,6 +300,7 @@ def search_pe():
     pe(f"{out}/flags-800.exe", who + start.format("who()") + FLAGS_CONFIG, "who.lib", "/dependentloadflag:0x800")
     mid = "__declspec(dllimport) int mid(void);\n"
     pe(f"{out}/mid.exe", mid + start.format("mid()"), "mid.lib")
+    pe(f"{out}/delay-mid.exe", mid + delay + start.format("mid()"), "mid.lib", "/delayload:mid.dll")
     pe(f"{out}/mid-who.exe", mid + who + start.format("mid() + who()"), "mid.lib", "who.lib")
     pe(f"{out}/who-mid.exe", mid + who + start.format("who() + mid()"), "who.lib", "mid.lib")
     # An API set's name (tools/deps/schema.py's).
@@ -313,6 +314,8 @@ def search_pe():
     pe(f"{out}/forward.dll", "int none;", *[f"/export:{k}={v}" for k, v in forwards.items()], dll=True)
     for name in ("go", "nogo", "lost", "round"):
         pe(f"{out}/forward-{name}.exe", f"__declspec(dllimport) int {name}(void);\n" + start.format(f"{name}()"), "forward.lib")
+    pe(f"{out}/forward-delay.exe", "__declspec(dllimport) int lost(void);\n" + delay + start.format("lost()"), "forward.lib",
+       "/delayload:forward.dll")
 
 
 def blob(magic, data):

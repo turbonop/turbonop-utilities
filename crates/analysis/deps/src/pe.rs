@@ -9,7 +9,8 @@
 //!    system directory. A set without a host: the module doesn't load. A
 //!    name like a set's that the schema doesn't have is an ordinary one.
 //! 2. A file of a side-by-side assembly that the module's manifest names,
-//!    then the program's: from there, or not at all.
+//!    then the program's, then the system's own (for every program: Common
+//!    Controls 5 and GDI+): from there, or not at all.
 //! 3. A DLL of that name loaded already, wherever from.
 //! 4. A known DLL: the system directory's.
 //! 5. `<program>.local`, if there is such a directory, and the program has
@@ -116,6 +117,9 @@ pub(crate) struct State {
     redirects: Vec<Redirect>,
     /// What the program's manifest brings.
     program: Context,
+    /// What the system's own does, for every program: Common Controls 5 and
+    /// GDI+, in `WinSxS` (by the assembly it records for that).
+    system_default: Context,
     /// What each module's own does.
     contexts: HashMap<usize, Context>,
     /// The first module loaded of each file name (lower case), without
@@ -245,6 +249,21 @@ impl State {
         });
         s.apiset = schema.and_then(|p| read_schema(&p));
         s.read_program(ctx, program);
+        if ctx.sysroot.is_some() {
+            let default = Manifest {
+                dependencies: vec![Assembly {
+                    name: "Microsoft.Windows.SystemCompatible".into(),
+                    version: "6.0.0.0".into(),
+                    token: "6595b64144ccf1df".into(),
+                    ..Assembly::default()
+                }],
+                ..Manifest::default()
+            };
+            // (Not by the program's configuration.)
+            let redirects = std::mem::take(&mut s.redirects);
+            s.system_default = s.context(ctx, &default, Path::new(""));
+            s.redirects = redirects;
+        }
         s
     }
 
@@ -482,12 +501,16 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
     let file = file_name(name);
     let lower = file.replace('/', "\\").to_lowercase();
     // An assembly's file: that one, or none.
-    let own = ctx.pe.contexts.get(&loader).map(|c| &c.files);
-    let file_of = |files: &HashMap<String, PathBuf>| files.get(&lower).cloned();
-    if let Some(path) = own
-        .and_then(file_of)
-        .or_else(|| file_of(&ctx.pe.program.files))
-    {
+    let contexts = [
+        ctx.pe.contexts.get(&loader),
+        Some(&ctx.pe.program),
+        Some(&ctx.pe.system_default),
+    ];
+    let redirected = contexts
+        .into_iter()
+        .flatten()
+        .find_map(|c| c.files.get(&lower).cloned());
+    if let Some(path) = redirected {
         return look(ctx, vec![(path, Found::Assembly)], true);
     }
     // One of that name loaded already.
@@ -555,9 +578,7 @@ fn directories(ctx: &Ctx<'_>, loader: usize, kind: DepKind) -> (Vec<(PathBuf, Fo
             Found::AppDir
         },
     );
-    let flags = matches!(kind, DepKind::Import | DepKind::Forwarder)
-        .then(|| dependent_load_flags(ctx, loader))
-        .flatten();
+    let flags = dependent_load_flags(ctx, loader).filter(|_| kind != DepKind::DelayLoad);
     if let Some(flags) = flags {
         if flags & load_flags::DLL_LOAD_DIR != 0
             && let Some(path) = ctx.graph.modules[loader].status.path()
@@ -657,32 +678,65 @@ fn exports<'c>(ctx: &'c mut Ctx<'_>, m: usize) -> Option<&'c Exports> {
 }
 
 /// Checks every import against its DLL's exports, following forwarders
-/// (adding the DLLs they name, and what those load).
+/// (adding the DLLs they name, and what those load): first what the process
+/// starts with, then what only a delay-loaded import comes to.
 pub(crate) fn check(ctx: &mut Ctx<'_>) {
-    let mut m = 0;
-    while m < ctx.graph.modules.len() {
-        if ctx.loaded[m].is_some()
-            && m != 0
-            && !ctx.graph.modules[m].followed
-            && (ctx.options.system || !ctx.graph.modules[m].system)
+    let mut early = HashSet::new();
+    let mut late = HashSet::new();
+    loop {
+        // (Each may have added others.)
+        let next: Vec<usize> = crate::process::startup(&ctx.graph)
+            .into_iter()
+            .filter(|&m| early.insert(m))
+            .collect();
+        if next.is_empty() {
+            break;
+        }
+        for m in next {
+            check_module(ctx, m, |kind| !kind.later(), DepKind::Forwarder);
+        }
+    }
+    loop {
+        let next: Vec<usize> = (0..ctx.graph.modules.len())
+            .filter(|&m| late.insert(m))
+            .collect();
+        if next.is_empty() {
+            break;
+        }
+        for m in next {
+            let checked = early.contains(&m);
+            let these = |kind: DepKind| !checked || kind.later();
+            check_module(ctx, m, these, DepKind::DelayForwarder);
+        }
+    }
+}
+
+/// Checks what module `m` imports by the kinds `these`; the forwarders that
+/// follows are of the kind `forwarder`.
+fn check_module(ctx: &mut Ctx<'_>, m: usize, these: impl Fn(DepKind) -> bool, forwarder: DepKind) {
+    if ctx.loaded[m].is_some()
+        && m != 0
+        && !ctx.graph.modules[m].followed
+        && (ctx.options.system || !ctx.graph.modules[m].system)
+    {
+        // (A module a forwarder added: what it loads.)
+        expand(ctx, m);
+    }
+    for d in 0..ctx.graph.modules[m].deps.len() {
+        let dep = &mut ctx.graph.modules[m].deps[d];
+        let target = dep.module;
+        // (A forwarder's were when it was followed.)
+        if matches!(dep.kind, DepKind::Forwarder | DepKind::DelayForwarder)
+            || !these(dep.kind)
+            || ctx.loaded[target].is_none()
         {
-            // (A module a forwarder added: what it loads.)
-            expand(ctx, m);
+            continue;
         }
-        for d in 0..ctx.graph.modules[m].deps.len() {
-            let target = ctx.graph.modules[m].deps[d].module;
-            if ctx.loaded[target].is_none() {
-                continue;
-            }
-            let imports = std::mem::take(&mut ctx.graph.modules[m].deps[d].imports);
-            let mut checked = Vec::with_capacity(imports.len());
-            for mut i in imports {
-                i.status = lookup(ctx, target, &i);
-                checked.push(i);
-            }
-            ctx.graph.modules[m].deps[d].imports = checked;
+        let mut imports = std::mem::take(&mut dep.imports);
+        for i in &mut imports {
+            i.status = lookup(ctx, target, i, forwarder);
         }
-        m += 1;
+        ctx.graph.modules[m].deps[d].imports = imports;
     }
 }
 
@@ -701,8 +755,8 @@ fn expand(ctx: &mut Ctx<'_>, m: usize) {
 }
 
 /// Whether module `m` exports `import`, following forwarders (adding the
-/// DLLs they name to the graph).
-fn lookup(ctx: &mut Ctx<'_>, m: usize, import: &Import) -> ImportStatus {
+/// DLLs they name to the graph, by `kind`).
+fn lookup(ctx: &mut Ctx<'_>, m: usize, import: &Import, kind: DepKind) -> ImportStatus {
     // The forwarders followed: each one's module, its dependency on the
     // next one's, what it asks of that, and its text.
     let mut chain: Vec<(usize, usize, Import, String)> = Vec::new();
@@ -743,16 +797,16 @@ fn lookup(ctx: &mut Ctx<'_>, m: usize, import: &Import) -> ImportStatus {
             ..import.clone()
         };
         let dll = file_name(dll);
-        let known = ctx.graph.modules[at]
-            .deps
-            .iter()
-            .position(|d| d.kind == DepKind::Forwarder && d.name.eq_ignore_ascii_case(&dll));
+        let known = ctx.graph.modules[at].deps.iter().position(|d| {
+            matches!(d.kind, DepKind::Forwarder | DepKind::DelayForwarder)
+                && d.name.eq_ignore_ascii_case(&dll)
+        });
         let d = known.unwrap_or_else(|| {
-            let (module, _) = ctx.find(at, &dll, DepKind::Forwarder);
+            let (module, _) = ctx.find(at, &dll, kind);
             let deps = &mut ctx.graph.modules[at].deps;
             deps.push(crate::Dep {
                 name: dll,
-                kind: DepKind::Forwarder,
+                kind,
                 module,
                 imports: Vec::new(),
             });

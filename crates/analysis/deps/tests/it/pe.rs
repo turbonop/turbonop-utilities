@@ -564,3 +564,62 @@ fn no_system_root() {
     assert_eq!(loads(&g, 0, "who.dll").status, Status::Unsearched);
     assert!(g.problems.is_empty());
 }
+
+/// What only a delay-loaded DLL needs, or a forwarder it comes to, doesn't
+/// stop the program.
+#[test]
+fn delay_loaded() {
+    let t = tree();
+    t.put("delay-mid.exe", &["app/main.exe"])
+        .put("mid.dll", &["app/mid.dll"]);
+    let g = analyze(&t, "app/main.exe");
+    assert!(errors(&g).is_empty(), "{:?}", g.problems);
+    assert_eq!(g.problems.len(), 1);
+    assert_eq!(g.process.startup, [0]);
+    t.put("forward-delay.exe", &["app/main.exe"])
+        .put("forward.dll", &["app/forward.dll"]);
+    let g = analyze(&t, "app/main.exe");
+    assert!(errors(&g).is_empty(), "{:?}", g.problems);
+    let forward = g.modules[0].deps[0].module;
+    let d = &g.modules[forward].deps[0];
+    assert_eq!(
+        (d.name.as_str(), d.kind),
+        ("nodll.dll", DepKind::DelayForwarder)
+    );
+    assert_eq!(g.process.startup, [0]);
+}
+
+/// The assembly the system records for every program redirects a program's
+/// imports without its asking (Common Controls 5, GDI+), but after its own.
+#[test]
+fn the_systems_own_assemblies() {
+    let t = tree();
+    let token = "6595b64144ccf1df";
+    let installed = "win/WinSxS/amd64_asm_none_1.0.7.0_none_00";
+    let list = depends(" optional=\"yes\"", "Asm", "1.0.0.0").replace(
+        " processorArchitecture",
+        " publicKeyToken=\"none\" processorArchitecture",
+    );
+    t.put("plain.exe", &["app/main.exe"])
+        .put("who.dll", &["app/who.dll", &format!("{installed}/who.dll")])
+        .write(
+            "win/WinSxS/Manifests/amd64_asm_none_1.0.7.0_none_00.manifest",
+            asm().as_bytes(),
+        );
+    assert_eq!(who(&t), "app/who.dll");
+    t.write(
+        &format!("win/WinSxS/Manifests/amd64_microsoft.windows.systemcompatible_{token}_6.0.9.1_none_00.manifest"),
+        assembly(&list).as_bytes(),
+    );
+    assert_eq!(who(&t), format!("{installed}/who.dll"));
+    t.write(
+        "app/Mine/Mine.manifest",
+        asm().replace("Asm", "Mine").as_bytes(),
+    )
+    .put("who.dll", &["app/Mine/who.dll"])
+    .write(
+        "app/main.exe.manifest",
+        assembly(&depends("", "Mine", "1.0.0.0")).as_bytes(),
+    );
+    assert_eq!(who(&t), "app/Mine/who.dll");
+}

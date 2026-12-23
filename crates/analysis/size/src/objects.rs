@@ -47,6 +47,23 @@ pub const LTCG_HEADER: &str = "[LTCG Header]";
 /// `static`), whose IL the compiler keeps.
 pub const LTCG_UNREFERENCED: &str = "[IL of functions nothing refers to]";
 
+/// Whether `data` is a COFF object (a `/GL` one included), an import
+/// object, or an archive.
+#[must_use]
+pub fn is_input(data: &[u8]) -> bool {
+    // (A COFF object's header has no magic: an ELF, Mach-O, or WebAssembly
+    // file's start can read as one, and isn't.)
+    let other = crate::elf::is_elf_input(data)
+        || crate::macho::is_macho_input(data)
+        || crate::wasm::is_wasm_input(data);
+    turbonop_archive::Archive::is_archive(data)
+        || turbonop_coff_object::import_object::ImportObject::is_import_object(data)
+        || turbonop_coff_object::ltcg::LtcgObject::is_ltcg(data)
+        || (!other
+            && !data.starts_with(b"MZ")
+            && turbonop_coff_object::ObjectFile::parse(data).is_ok())
+}
+
 /// The image section an object section becomes: its name before `$`
 /// (debug information and a `/GL` object's IL, which become no image
 /// section, keep their names).

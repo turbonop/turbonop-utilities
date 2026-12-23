@@ -127,6 +127,8 @@ turbonop-pdb = { path = "crates/symbols/pdb" }
 turbonop-demangle = { path = "crates/symbols/demangle" }
 turbonop-xref = { path = "crates/analysis/xref" }
 turbonop-deps = { path = "crates/analysis/deps" }
+turbonop-hardening = { path = "crates/analysis/hardening" }
+turbonop-metadata = { path = "crates/analysis/metadata" }
 turbonop-fingerprint = { path = "crates/analysis/fingerprint" }
 turbonop-query = { path = "crates/analysis/query" }
 turbonop-flow = { path = "crates/analysis/flow" }

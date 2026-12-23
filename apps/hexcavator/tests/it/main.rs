@@ -4,6 +4,7 @@
 use turbonop_global_alloc as _;
 
 mod common;
+mod completions;
 
 mod about;
 mod batch;
@@ -39,3 +40,4 @@ mod symbols;
 mod targets;
 mod types;
 mod vtables;
+mod whole_lists;

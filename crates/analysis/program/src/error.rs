@@ -66,11 +66,6 @@ pub enum Error {
     },
 }
 
-/// The option that gives a command the debug information `what` names.
-fn option_for(what: &str) -> &'static str {
-    if what == "PDB" { "-pdb" } else { "-debug" }
-}
-
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -80,16 +75,14 @@ impl fmt::Display for Error {
             Error::References { path, why } => write!(f, "{}: {why}", path.display()),
             Error::NoDebug { path, what, tried } if tried.is_empty() => write!(
                 f,
-                "{}: the image has no debug information and names no {what}; give one with {}",
-                path.display(),
-                option_for(what)
+                "{}: the image has no debug information and names no {what}; give one with --debug",
+                path.display()
             ),
             Error::NoDebug { path, what, tried } => write!(
                 f,
-                "{}: no matching {what} found; tried {}; give one with {}",
+                "{}: no matching {what} found; tried {}; give one with --debug",
                 path.display(),
-                tried.join(", "),
-                option_for(what)
+                tried.join(", ")
             ),
             Error::NoDatum { path, why } => write!(f, "{}: {why}", path.display()),
             Error::IsCode { path, name } => write!(

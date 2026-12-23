@@ -38,9 +38,9 @@ release, and nothing is published to crates.io until we decide to.
   missing program reported, styles the page's CSP allows, a
   machine-scoped `hexcavator.path`, copied command lines safe to paste.
 - [x] A findings diff's totals follow `-com`, as its items do.
-- [ ] Fuzzing with overflow checks (release builds have none), and targets
+- [x] Fuzzing with overflow checks (release builds have none), and targets
   for the ten commands without one and `serve`'s and `mcp`'s requests.
-- [ ] One program built in all four formats, every command on each,
+- [x] One program built in all four formats, every command on each,
   compared; and symbols' sizes against Bloaty's on real programs, not
   only small fixtures.
 
@@ -48,14 +48,14 @@ release, and nothing is published to crates.io until we decide to.
 
 ### Crates
 
-The app is 28,800 lines. It keeps the command table, the parsing of
+The app was 28,800 lines. It keeps the command table, the parsing of
 arguments, the rendering of text, and the two servers. The rest moves by
 subject, not into one large core crate, which would only move the lump.
 
 | Crate | Where | What |
 | --- | --- | --- |
-| `turbonop-hardening` | `crates/analysis` | `checksec`, and the audit of compilers' options |
-| `turbonop-metadata` | `crates/analysis` | `resources`, and what `info` says of a file |
+| `turbonop-hardening` | `crates/analysis` | `security`, and the audit of compilers' options (done) |
+| `turbonop-metadata` | `crates/analysis` | what `info` says of a file, and `resources` (done) |
 | `turbonop-advice` | `crates/analysis` | findings, recommendations, budgets, inlining's cost (from the app and `turbonop-size`) |
 | `turbonop-program-model` | `crates/analysis` | sections, groups, compilands, symbols (from `turbonop-size`) |
 | `turbonop-listing` | `crates/analysis` | disassembly listings and their comparison (from `turbonop-size`) |
@@ -103,8 +103,7 @@ The same options everywhere (`--json`, `--csv`, `--limit`, `--sort`,
 dumpbin's by `dump`. Exit codes: 0, done; 1, the answer is no (a budget
 exceeded, two files that differ); 2, a usage error; 3, a failure.
 
-Done, but for shell completions and schemas from the table, which come with
-the session.
+Done, but for schemas from the table, which come with the session.
 
 ## 3. Parity
 

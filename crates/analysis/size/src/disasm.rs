@@ -67,6 +67,32 @@ pub fn charge(
     }
 }
 
+/// Takes the references into `ranges` (`[start, end)`, in any order) out of
+/// `refs`, and gives the ranges as [`charge`]'s `pieces`, so that nothing
+/// referred to before one runs on into it.
+pub fn leave_out(
+    refs: &mut Vec<Reference>,
+    ranges: impl Iterator<Item = (u64, u64)>,
+) -> Vec<(u64, u64)> {
+    let mut sorted: Vec<(u64, u64)> = ranges.filter(|(start, end)| start < end).collect();
+    sorted.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::new();
+    for (start, end) in sorted {
+        match merged.last_mut() {
+            Some(last) if start < last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    refs.retain(|r| {
+        let after = merged.partition_point(|&(start, _)| start <= r.to);
+        after
+            .checked_sub(1)
+            .and_then(|i| merged.get(i))
+            .is_none_or(|&(_, end)| r.to >= end)
+    });
+    merged
+}
+
 /// The instruction sets (x86, x64, and ARM64 are decoded; others show as
 /// bytes).
 pub use turbonop_core::Arch;
@@ -730,6 +756,20 @@ mod tests {
         let mut out = Vec::new();
         references(arch, false, code, at, &mut out);
         out.into_iter().map(|r| (r.from, r.to)).collect()
+    }
+
+    #[test]
+    fn references_into_ranges_are_left_out() {
+        let mut refs: Vec<Reference> = [0x0F, 0x10, 0x17, 0x18, 0x1F, 0x20, 0x30]
+            .iter()
+            .map(|&to| Reference { from: 0, to })
+            .collect();
+        // In any order, overlapping, touching, and empty.
+        let ranges = [(0x18, 0x20), (0x30, 0x30), (0x10, 0x18), (0x12, 0x14)];
+        let left_out = leave_out(&mut refs, ranges.into_iter());
+        assert_eq!(left_out, [(0x10, 0x18), (0x18, 0x20)]);
+        let to: Vec<u64> = refs.iter().map(|r| r.to).collect();
+        assert_eq!(to, [0x0F, 0x20, 0x30]);
     }
 
     #[test]

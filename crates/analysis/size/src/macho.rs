@@ -32,13 +32,13 @@
 //! `[Mach-O Headers]` (bloaty labels only its first 8 bytes); a symbol's
 //! extent stops at its section's end; an object's sections are named by
 //! their own segment names (bloaty gives `,__text`, from the objects'
-//! single unnamed segment); `armembers` gives the file's name (bloaty
-//! refuses the source); a symbol defined in a section at address 0 (the
+//! single unnamed segment), and so are its `segments`; the assembler's
+//! labels for sections (`ltmp0`) aren't symbols; `armembers` gives the
+//! file's name (bloaty refuses the source); a symbol defined in a section at address 0 (the
 //! first function of an object) is kept (bloaty drops every symbol at 0,
 //! meaning to drop undefined ones); where symbols share an address, a real
-//! name wins over an assembler-private label (`ltmp0`), which objects put
-//! first; and static libraries are read as
-//! Mach-O (bloaty reads them as ELF archives, every member `[AR Non-ELF
+//! name wins over an assembler-private label (`l_.str`); and static
+//! libraries are read as Mach-O (bloaty reads them as ELF archives, every member `[AR Non-ELF
 //! Member File]`).
 
 use turbonop_archive::{Archive, MemberKind};
@@ -53,6 +53,8 @@ use crate::rangemap::{DualMap, Label, Labels};
 use crate::sources::{Maps, Source, UNMAPPED};
 
 pub const MACHO_HEADERS: &str = "[Mach-O Headers]";
+/// The bytes between the sections of an object, whose segment has no name.
+pub const SECTION_ALIGNMENT: &str = "[Section Alignment]";
 pub const AR_NON_MACHO: &str = "[AR Non-Mach-O Member File]";
 
 /// Whether `data` is a Mach-O file, a static library whose first member
@@ -151,7 +153,18 @@ impl Builder<'_> {
                         LoadCommandType::SEGMENT | LoadCommandType::SEGMENT_64 => {
                             if let Some(seg) = segments.iter().find(|s| s.command == lc.index) {
                                 let unmapped = seg.maxprot == vm_protection::VM_PROT_NONE;
-                                if by == By::Segments {
+                                if by == By::Segments && seg.name.is_empty() {
+                                    // An object's one segment has no name:
+                                    // its sections' segments, as they will
+                                    // be linked.
+                                    for s in &seg.sections {
+                                        let name = String::from_utf8_lossy(s.segname);
+                                        let l = self.labels.intern(&name);
+                                        let (fs, fe) =
+                                            img.range(u64::from(s.offset), s.file_size());
+                                        range(map, img.addr(s.addr), s.size, fs, fe - fs, l);
+                                    }
+                                } else if by == By::Segments {
                                     let l = self.labels.intern(&String::from_utf8_lossy(seg.name));
                                     let (fs, fe) = img.range(seg.fileoff, seg.filesize);
                                     if unmapped {
@@ -299,7 +312,12 @@ impl Builder<'_> {
                     let (fs, fe) = img.range(u64::from(s.offset), s.file_size());
                     range(map, img.addr(s.addr), s.size, fs, fe - fs, l);
                 }
-                let l = self.labels.intern(&format!("[{segname}]"));
+                // (Between an object's sections: what aligns them.)
+                let l = self.labels.intern(&if segname.is_empty() {
+                    SECTION_ALIGNMENT.to_string()
+                } else {
+                    format!("[{segname}]")
+                });
                 let (fs, fe) = img.range(seg.fileoff, seg.filesize);
                 range(map, img.addr(seg.vmaddr), seg.vmsize, fs, fe - fs, l);
             }
@@ -325,6 +343,9 @@ impl Builder<'_> {
             if img.member.is_none() && stripped(m) {
                 if let Some(d) = debug.and_then(|d| debug_image(d, m, m.uuid())) {
                     for (s, end) in extents(&d) {
+                        if is_section_label(s.name) {
+                            continue;
+                        }
                         let name = crate::elf::shown_name(s.name, source, &mut demangler, &mut buf);
                         let l = self.labels.intern(&name);
                         map.add_vm(img.addr(s.n_value), img.addr(end), l, base);
@@ -340,11 +361,18 @@ impl Builder<'_> {
             }
             let Some(st) = m.symtab() else { continue };
             for (s, end) in extents(m) {
+                // (The assembler's label for a section's start names
+                // nothing: `ltmp14` would be a section of debug data.)
+                if is_section_label(s.name) {
+                    continue;
+                }
                 let raw = String::from_utf8_lossy(s.name);
                 buf.clear();
                 let ok = match source {
                     Source::Symbols => demangler.demangle_short_into(&raw, &mut buf),
-                    Source::FullSymbols | Source::Crates => demangler.demangle_into(&raw, &mut buf),
+                    Source::FullSymbols | Source::Crates => {
+                        demangler.demangle_symbol_into(&raw, &mut buf)
+                    }
                     _ => false,
                 };
                 let name = if ok { buf.clone() } else { raw.into_owned() };
@@ -370,8 +398,9 @@ impl Builder<'_> {
 impl Builder<'_> {
     /// Data that nothing in `map` labels yet, referred to by code, to
     /// whoever has the code. Archive members' code is unrelocated, so it is
-    /// not read.
-    fn references_into(&mut self, map: &mut DualMap, base: &DualMap) {
+    /// not read. Data that a symbol names is no line's: with `lines`, only
+    /// the rest is charged.
+    fn references_into(&mut self, map: &mut DualMap, base: &DualMap, lines: bool) {
         let mut refs = Vec::new();
         for img in &self.images {
             if img.member.is_some() {
@@ -417,13 +446,21 @@ impl Builder<'_> {
                 .iter()
                 .map(|s| (s.addr, s.addr.saturating_add(s.size)))
                 .collect();
-            crate::disasm::charge(map, base, &refs, &loaded, &[]);
+            let named = if lines {
+                let symbols = extents(m);
+                crate::disasm::leave_out(
+                    &mut refs,
+                    symbols.iter().map(|(sym, end)| (sym.n_value, *end)),
+                )
+            } else {
+                Vec::new()
+            };
+            crate::disasm::charge(map, base, &refs, &loaded, &named);
         }
     }
 
     /// `compileunits`: the DWARF of each image (its own `__DWARF`, or the
-    /// matching image of `debug`, a dSYM or other debug file), then the
-    /// symbol table entries, to the unit at their addresses.
+    /// matching image of `debug`, a dSYM or other debug file).
     fn compile_units_into(&mut self, map: &mut DualMap, base: &DualMap, debug: Option<&[u8]>) {
         for i in 0..self.images.len() {
             let img = &self.images[i];
@@ -440,7 +477,12 @@ impl Builder<'_> {
                 map,
                 base,
             );
-            // Symbol table entries and names, to whoever has the address.
+        }
+    }
+
+    /// Symbol table entries and names, to whoever has the address.
+    fn symbol_entries_into(&mut self, map: &mut DualMap, base: &DualMap) {
+        for img in &self.images {
             let m = &img.m;
             if let Some(st) = m.symtab() {
                 for s in m.symbols() {
@@ -627,6 +669,13 @@ fn extents<'d>(m: &MachO<'d>) -> Vec<(turbonop_macho::Nlist<'d>, u64)> {
     // so only ties are affected.
     out.sort_by_key(|(s, _)| matches!(s.name.first(), Some(b'l' | b'L')));
     out
+}
+
+/// Whether `name` is a label LLVM's assembler puts at a section's start:
+/// `ltmp` and a number.
+fn is_section_label(name: &[u8]) -> bool {
+    name.strip_prefix(b"ltmp")
+        .is_some_and(|n| !n.is_empty() && n.iter().all(u8::is_ascii_digit))
 }
 
 /// `__TEXT,__text`: the section's segment and name. An object's sections
@@ -816,7 +865,7 @@ pub fn maps_with_debug(
             Source::Symbols | Source::RawSymbols | Source::FullSymbols | Source::Crates => {
                 b.commands_into(&mut map, By::HeadersOnly, Some(&base));
                 b.symbols_into(&mut map, &base, source, debug);
-                b.references_into(&mut map, &base);
+                b.references_into(&mut map, &base, false);
             }
             Source::ArMembers => {
                 // Each member's bytes, and the memory of its sections.
@@ -829,6 +878,10 @@ pub fn maps_with_debug(
                     for s in img.m.sections() {
                         let (fs, fe) = img.range(u64::from(s.offset), s.file_size());
                         range(&mut map, img.addr(s.addr), s.size, fs, fe - fs, l);
+                    }
+                    for s in img.m.segments() {
+                        let (fs, fe) = img.range(s.fileoff, s.filesize);
+                        range(&mut map, img.addr(s.vmaddr), s.vmsize, fs, fe - fs, l);
                     }
                     let r = img.range(0, img.m.data().len() as u64);
                     add_file(&mut map, r, l, Some(&base));
@@ -852,7 +905,10 @@ pub fn maps_with_debug(
                 b.commands_into(&mut map, By::HeadersOnly, Some(&base));
                 if !b.archive {
                     b.compile_units_into(&mut map, &base, debug);
-                    b.references_into(&mut map, &base);
+                    b.references_into(&mut map, &base, false);
+                    // (Last, so that the data only references give a unit
+                    // brings its entries along.)
+                    b.symbol_entries_into(&mut map, &base);
                 }
             }
             Source::Inlines | Source::SourceFiles => {
@@ -871,7 +927,7 @@ pub fn maps_with_debug(
                             );
                         }
                     }
-                    b.references_into(&mut map, &base);
+                    b.references_into(&mut map, &base, true);
                 }
             }
             // PE notions.

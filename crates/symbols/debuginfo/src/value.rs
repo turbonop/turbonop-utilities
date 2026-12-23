@@ -1,14 +1,17 @@
 //! Values, whatever the debug format: an object's bytes read as its type,
 //! as a tree: a structure's bases and members (bitfields by their bits),
 //! an array's elements, a pointer's address, an enum's enumerator, a
-//! number. Bounded: so many elements per array, nodes in all, and levels
-//! of nesting, so that a large or hostile input gives a short answer, not
-//! a long one.
+//! number. Bounded: so many elements per array, characters per string,
+//! nodes in all, and levels of nesting ([`Limits`]), so that a large or
+//! hostile input gives a short answer, not a long one; what is left out is
+//! counted, and [`Limits::whole`] leaves out nothing of an honest object.
 //!
 //! Arrays of characters (of any width) and of single-byte integers read as
 //! strings. (PDB's explicit `__int8` arrays read so too: its basic types
 //! don't tell them from `signed char`.) A plain `char` reads as signed, as
 //! MSVC's and x86's ABIs have it.
+
+use std::fmt::Write as _;
 
 use crate::layout::{Part, PartKind};
 use crate::{BasicType, DebugInfo, PointerKind, TypeRef, TypeShape, TypeSpelling};
@@ -107,6 +110,8 @@ pub struct Value {
 pub struct Limits {
     /// Elements of an array.
     pub elements: usize,
+    /// Characters of a string.
+    pub characters: usize,
     /// Values in all.
     pub nodes: usize,
     /// Levels of nesting.
@@ -117,8 +122,23 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             elements: 256,
+            characters: 512,
             nodes: 20_000,
-            depth: 24,
+            depth: 48,
+        }
+    }
+}
+
+impl Limits {
+    /// Enough for the whole of an object of `size` bytes: every element and
+    /// character, and as many values as a type nested deeply gives so many
+    /// bytes. (A hostile type can lay any number over them.)
+    pub fn whole(size: usize) -> Self {
+        Self {
+            elements: usize::MAX,
+            characters: usize::MAX,
+            nodes: size.saturating_mul(4).saturating_add(1 << 20),
+            ..Self::default()
         }
     }
 }
@@ -131,19 +151,23 @@ pub fn read(debug: &DebugInfo<'_>, ty: TypeRef, bytes: &[u8], limits: Limits) ->
         bytes,
         limits,
         nodes: 0,
+        characters: bytes.len().saturating_mul(4).saturating_add(1 << 16),
         spelling: debug.type_spelling(ty),
     };
     r.value(ty, 0, String::new(), 0)
 }
 
-/// The most variant parts read of one type.
-const MAX_VARIANT_PARTS: usize = 8;
+/// The most variant parts read of one type: far more than any has.
+const MAX_VARIANT_PARTS: usize = 64;
 
 struct Values<'d, 'a, 'b> {
     debug: &'d DebugInfo<'a>,
     bytes: &'b [u8],
     limits: Limits,
     nodes: usize,
+    /// How many more characters are read, of all the strings: enough for
+    /// every one, unless a hostile type lays many over the same bytes.
+    characters: usize,
     /// Whose types those being read are named as: the structure's they are
     /// in.
     spelling: TypeSpelling,
@@ -262,7 +286,8 @@ impl Values<'_, '_, '_> {
         size: u64,
     ) -> Value {
         let text = match self.slice(offset, size.min(64)) {
-            Some(b) => hex_bytes(b) + if size > 64 { " …" } else { "" },
+            Some(b) if size > 64 => format!("{} … ({} more bytes)", hex_bytes(b), size - 64),
+            Some(b) => hex_bytes(b),
             None => "(beyond the data)".into(),
         };
         Self::leaf(name, type_name, kind, offset, size, text)
@@ -438,26 +463,7 @@ impl Values<'_, '_, '_> {
             ref s => is_char(s),
         };
         if chars && elem_size <= 4 {
-            let mut s = String::new();
-            for i in 0..count {
-                let Some(c) = self.uint(offset + i * elem_size, elem_size) else {
-                    break;
-                };
-                if c == 0 {
-                    break;
-                }
-                match char::from_u32(u32::try_from(c).unwrap_or(u32::MAX)) {
-                    Some(ch) if !ch.is_control() => s.push(ch),
-                    Some('\n') => s.push_str("\\n"),
-                    Some('\t') => s.push_str("\\t"),
-                    _ => s.push_str(&format!("\\x{c:02x}")),
-                }
-                if s.len() > 512 {
-                    s.push('…');
-                    break;
-                }
-            }
-            v.text = format!("\"{s}\"");
+            v.text = self.string(offset, elem_size, count);
         }
         let shown = count.min(self.limits.elements as u64);
         for i in 0..shown {
@@ -470,6 +476,44 @@ impl Values<'_, '_, '_> {
         }
         v.elided = count - shown;
         v
+    }
+
+    /// The string in the `count` characters of `width` bytes at `offset`,
+    /// up to its terminator, quoted; if it is longer than is shown, with
+    /// how many more characters there are.
+    fn string(&mut self, offset: u64, width: u64, count: u64) -> String {
+        let mut s = String::from("\"");
+        let (mut shown, mut more) = (0usize, 0u64);
+        for i in 0..count {
+            if self.characters == 0 {
+                // (Not looked at: any of them may be the terminator.)
+                let _ = write!(s, "\"… (up to {} more)", more + count - i);
+                return s;
+            }
+            self.characters -= 1;
+            let c = match self.uint(offset + i * width, width) {
+                None | Some(0) => break,
+                Some(c) => c,
+            };
+            if shown >= self.limits.characters {
+                more += 1;
+                continue;
+            }
+            shown += 1;
+            match char::from_u32(u32::try_from(c).unwrap_or(u32::MAX)) {
+                Some(ch) if !ch.is_control() => s.push(ch),
+                Some('\n') => s.push_str("\\n"),
+                Some('\t') => s.push_str("\\t"),
+                _ => {
+                    let _ = write!(s, "\\x{c:02x}");
+                }
+            }
+        }
+        s.push('"');
+        if more > 0 {
+            let _ = write!(s, "… ({more} more)");
+        }
+        s
     }
 
     fn enumeration(
@@ -554,6 +598,10 @@ impl Values<'_, '_, '_> {
                 let raw = self.raw(String::new(), String::new(), kind, offset, size);
                 v.text.push_str(&raw.text);
             }
+        }
+        if l.variant_parts.len() > MAX_VARIANT_PARTS {
+            let more = l.variant_parts.len() - MAX_VARIANT_PARTS;
+            let _ = write!(v.text, ", … ({more} more variant parts)");
         }
         if !l.variant_parts.is_empty() {
             parts.sort_by_key(|p| p.offset);

@@ -59,7 +59,8 @@ pub struct Recommendation {
     pub advice: String,
     /// The bytes it would save (in memory; at least).
     pub saving: u64,
-    /// The largest things it would remove, with their sizes.
+    /// What it would remove or shrink, with their sizes, largest first: all
+    /// of it (showing the first few is the report's business).
     pub examples: Vec<(String, u64)>,
 }
 
@@ -465,9 +466,6 @@ fn system_library(library: &str) -> bool {
         || lower.starts_with("csu/")
 }
 
-/// How many examples a recommendation lists.
-const EXAMPLES: usize = 5;
-
 /// The least a recommendation must save to be made: a change to a build
 /// for a few bytes isn't worth making.
 pub const MIN_SAVING: u64 = 64;
@@ -578,7 +576,6 @@ pub fn recommend(
             if saving > 0 {
                 let mut ex: Vec<(String, u64)> = groups
                     .iter()
-                    .take(EXAMPLES)
                     .map(|(g, s)| {
                         (
                             format!("{} ({} copies)", x.names[g[0] as usize], g.len()),
@@ -627,7 +624,7 @@ pub fn recommend(
                 dup.len()
             ),
             saving,
-            examples: dup.into_iter().take(EXAMPLES).collect(),
+            examples: dup,
         });
     }
     out.retain(|r| r.saving >= MIN_SAVING);
@@ -759,7 +756,7 @@ pub fn identical_data(
             if same.len() == 1 { "case" } else { "cases" },
         ),
         saving: same.iter().map(|s| s.1).sum(),
-        examples: same.into_iter().take(EXAMPLES).collect(),
+        examples: same,
     })
 }
 
@@ -773,20 +770,15 @@ fn owned_by_code(x: &Xref, n: u32, depth: u32) -> bool {
         })
 }
 
-/// The largest of `nodes`, with their sizes.
+/// `nodes` with their sizes, largest first.
 fn examples(x: &Xref, nodes: &[u32]) -> Vec<(String, u64)> {
     let order = |a: &u32, b: &u32| {
         x.size(*b)
             .cmp(&x.size(*a))
             .then_with(|| x.names[*a as usize].cmp(&x.names[*b as usize]))
     };
-    // (Of perhaps millions: the few apart from the rest, then in order.)
     let mut largest = nodes.to_vec();
-    if largest.len() > EXAMPLES {
-        largest.select_nth_unstable_by(EXAMPLES, order);
-        largest.truncate(EXAMPLES);
-    }
-    largest.sort_by(order);
+    largest.sort_unstable_by(order);
     largest
         .into_iter()
         .map(|n| (x.names[n as usize].clone(), x.size(n)))
@@ -836,7 +828,6 @@ pub fn unused_libraries(
     }
     let mut examples = libraries.to_vec();
     examples.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    examples.truncate(EXAMPLES);
     Some(Recommendation {
         kind: "unused-libraries",
         advice: if libraries.len() == 1 {
@@ -1020,7 +1011,6 @@ pub fn inlining(
         saving,
         examples: worth
             .iter()
-            .take(EXAMPLES)
             .map(|i| {
                 (
                     format!(
@@ -1117,7 +1107,6 @@ pub fn pointer_tables(
             saving,
             examples: these
                 .iter()
-                .take(EXAMPLES)
                 .map(|t| (format!("{} ({} pointers)", t.name, t.pointers), cost(t)))
                 .collect(),
         });
@@ -1175,7 +1164,6 @@ pub fn strings(
             saving,
             examples: roots
                 .iter()
-                .take(EXAMPLES)
                 .map(|r| (format!("{} ({} paths)", r.root, r.paths.len()), r.saving))
                 .collect(),
         });
@@ -1206,7 +1194,6 @@ pub fn strings(
             saving,
             examples: dups
                 .iter()
-                .take(EXAMPLES)
                 .map(|d| {
                     let mut t: String = d.text.chars().take(60).collect();
                     if t.len() < d.text.len() {
@@ -1246,7 +1233,6 @@ pub fn noexcept(
         .map(|f| (x.names[f.node as usize].clone(), f.handlers))
         .collect();
     examples.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    examples.truncate(EXAMPLES);
     Some(Recommendation {
         kind: "noexcept",
         advice: format!(
@@ -1356,7 +1342,6 @@ pub fn rust(
         let mut ex: Vec<(String, u64)> =
             debug.iter().map(|s| (s.name.clone(), s.size.vm)).collect();
         ex.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        ex.truncate(EXAMPLES);
         out.push(Recommendation {
             kind: "fmt-debug",
             advice: format!(
@@ -1430,7 +1415,6 @@ pub fn near_identical(
         saving,
         examples: families
             .iter()
-            .take(EXAMPLES)
             .map(|f| (format!("{} ({} versions)", f.family, f.versions), f.saving))
             .collect(),
     })

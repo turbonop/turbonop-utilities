@@ -15,6 +15,8 @@ pub mod link;
 
 mod models;
 
+pub mod requests;
+
 /// One target: what it reads, where its seeds come from, and how to run
 /// an input.
 pub struct Target {
@@ -47,9 +49,16 @@ impl Scratch {
 /// to the child's standard output, which the supervisor discards), but
 /// freeing what it is done with: a command left for the exit would keep
 /// the scratch file mapped, and the next input couldn't be written to it.
+/// (A command line that it refuses, a command renamed, say, would run
+/// nothing: that is a finding too, of the target's own.)
 fn hexcavator(args: &[&str]) {
     let args: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
-    let _ = hexcavator::run_in_process(&args);
+    let code = hexcavator::run_in_process(&args);
+    assert_ne!(
+        code,
+        std::process::ExitCode::from(2),
+        "not a command line hexcavator takes: {args:?}"
+    );
 }
 
 fn starts(data: &[u8], magic: &[u8]) -> bool {
@@ -246,6 +255,8 @@ fn pe(data: &[u8], s: &Scratch) {
     hexcavator(&["info", &f]);
     hexcavator(&["batch", &f]);
     hexcavator(&["security", "-json", &f]);
+    hexcavator(&["resources", "-all", &f]);
+    hexcavator(&["resources", "-all", "-json", &f]);
     hexcavator(&["signature", "-json", &f]);
     hexcavator(&["signature", &f]);
     hexcavator(&["deps", "-json", "-imports", &f]);
@@ -332,10 +343,16 @@ fn is_self_described(p: &Path, d: &[u8]) -> bool {
         && turbonop_debuginfo::DebugInfo::parse(d).is_ok()
 }
 
+/// Rules for `hexcavator budget`: of a size, and of growth.
+const BUDGET: &[u8] = br#"{"rules": [
+    {"source": "compileunits", "sum": true, "max_vm": "1 KiB"},
+    {"source": "symbols", "max_growth_file": 0}
+]}"#;
+
 /// The commands that analyze a whole program: the image at `f`, with the
 /// debug information `debug` gives (`-debug` and a path; or nothing, for
 /// its own).
-fn analyses(f: &str, debug: &[&str]) {
+fn analyses(f: &str, debug: &[&str], s: &Scratch) {
     let run = |command: &str, options: &[&str], after: &[&str]| {
         let mut args = vec![command];
         args.extend(debug);
@@ -353,8 +370,16 @@ fn analyses(f: &str, debug: &[&str]) {
         run("sourcefiles", json, &[]);
         run("refs", json, &[]);
         run("symbols", json, &[]);
+        run("symbols", json, &["kind=function sort by file desc"]);
+        run("types", json, &[]);
+        run("init", json, &[]);
         run("findings", json, &["--", f]);
     }
+    let budget = s.file("budget.json", BUDGET);
+    let mut limits = vec!["budget", &budget, f];
+    limits.extend(debug);
+    limits.extend(["--", f]);
+    hexcavator(&limits);
     run("relocations", &["-list"], &[]);
     run("refs", &["-identical"], &[]);
     run("refs", &["-vtables"], &[]);
@@ -374,7 +399,7 @@ fn analyses(f: &str, debug: &[&str]) {
 /// An ELF, Mach-O, or WebAssembly image, and its DWARF: every analysis.
 fn program(data: &[u8], s: &Scratch) {
     let f = s.file("input-program.bin", data);
-    analyses(&f, &[]);
+    analyses(&f, &[], s);
     hexcavator(&["diff", &f, &f]);
 }
 
@@ -398,7 +423,7 @@ fn pe_program(data: &[u8], s: &Scratch) {
     let f = s.file("input-program.dll", data);
     let whole = s.file("whole-program.dll", PE_PROGRAM.0);
     let pdb = s.file("whole-program.pdb", PE_PROGRAM.1);
-    analyses(&f, &["-debug", &pdb]);
+    analyses(&f, &["-debug", &pdb], s);
     hexcavator(&["diff", &whole, &f]);
 }
 
@@ -407,7 +432,7 @@ fn pdb_program(data: &[u8], s: &Scratch) {
     let f = s.file("whole-program.dll", PE_PROGRAM.0);
     let pdb = s.file("input-program.pdb", data);
     let whole = s.file("whole-program.pdb", PE_PROGRAM.1);
-    analyses(&f, &["-debug", &pdb]);
+    analyses(&f, &["-debug", &pdb], s);
     hexcavator(&["diff", &whole, &pdb]);
 }
 
@@ -2314,6 +2339,18 @@ pub const TARGETS: &[Target] = &[
         about: "a PDB, with its image whole: every analysis of a whole program",
         seeds: is_pdb_program,
         run: pdb_program,
+    },
+    Target {
+        name: "serve",
+        about: "hexcavator serve's requests: every command and option, answered once each",
+        seeds: is_never,
+        run: requests::serve,
+    },
+    Target {
+        name: "mcp",
+        about: "hexcavator mcp's messages: every tool and argument, answered once each",
+        seeds: is_never,
+        run: requests::mcp,
     },
     Target {
         name: "bitcode",

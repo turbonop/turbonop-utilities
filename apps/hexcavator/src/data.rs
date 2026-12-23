@@ -21,17 +21,27 @@ relocations, dynamic relocations, fixups).";
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
     options::value(&["max"], "<size>", "the most of it to read (default 1M)"),
+    options::value(
+        &["limit", "n"],
+        "<n>",
+        "the most elements to show of each array (default 256; 0: all, and all of each string, whose first 512 characters are shown otherwise)",
+    ),
     options::JSON,
 ];
 
 /// How much of a datum to read, at most.
 const DEFAULT_MAX: u64 = 1 << 20;
 
+/// How many elements of an array to show, at most.
+const DEFAULT_ELEMENTS: usize = 256;
+
 struct Options {
     image: PathBuf,
     name: String,
     pdb: Option<PathBuf>,
     max: u64,
+    /// The most elements of an array: `None` for all.
+    elements: Option<usize>,
     json: bool,
 }
 
@@ -53,6 +63,11 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         name: name.to_string(),
         pdb: args.path("debug"),
         max,
+        elements: match args.number("limit")? {
+            None => Some(DEFAULT_ELEMENTS),
+            Some(0) => None,
+            some => some,
+        },
         json: args.has("json"),
     };
     Ok(crate::out::print(report(&o, slice)?.as_bytes()))
@@ -61,7 +76,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
 fn report(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
     let opened = crate::commands::open_or_infer(&o.image, o.pdb.as_deref(), slice)?;
     let program = opened.program()?;
-    let d = program.datum(&o.name, o.max)?;
+    let d = program.datum(&o.name, o.max, o.elements)?;
     let names = program.address_names()?;
     let read = d.bytes.len() as u64;
     if o.json {
@@ -194,7 +209,11 @@ fn value_text(v: &Value, names: &AddressNames, depth: usize, out: &mut String) {
         value_text(c, names, depth + 1, out);
     }
     if v.elided > 0 {
-        let _ = writeln!(out, "{:>6}  {indent}  … {} more", "", v.elided);
+        let _ = writeln!(
+            out,
+            "{:>6}  {indent}  … {} more (--limit 0 shows all)",
+            "", v.elided
+        );
     }
 }
 

@@ -22,15 +22,17 @@
 //! {...}`, in place of `"stdout"`'s string, if it succeeded and its output
 //! is JSON: the editor parses the response once, rather than the response
 //! and then the string in it (megabytes of escaped quotes, twice).
-//! Requests run at once, each on its own thread, and are answered as they
-//! finish (in any order). What commands build from a program (its model
+//! Requests run at once, each on its own thread (so many at most: the next
+//! waits for one to finish), and are answered as they finish (in any
+//! order). Each gets one answer, whatever is in it: a line that isn't
+//! JSON, or isn't text, is answered with an error, and the next is read. What commands build from a program (its model
 //! and symbols) is kept in memory, so that the next command on it starts
 //! from there, until its files change (see `turbonop_program::cache`).
 //! At the end of input, the requests running finish and are answered.
 
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use serde_json::{Value, json};
 
@@ -49,6 +51,67 @@ value in the response, \"json\": {...}, in place of the string \"stdout\".";
 /// have (commands recurse into what files hold, within bounds).
 const STACK: usize = 8 << 20;
 
+/// The most requests run at once: more than an editor asks at a time, and
+/// few enough that a flood of them doesn't make as many threads, each
+/// building what it needs.
+const AT_ONCE: usize = 64;
+
+/// How many requests are running.
+#[derive(Default)]
+struct Running {
+    count: Mutex<usize>,
+    /// Told as each finishes.
+    finished: Condvar,
+}
+
+impl Running {
+    /// Waits until fewer than [`AT_ONCE`] are running, and counts one more:
+    /// until what this returns is dropped.
+    fn start(self: &Arc<Self>) -> Started {
+        let count = self.count.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut count = self
+            .finished
+            .wait_while(count, |n| *n >= AT_ONCE)
+            .unwrap_or_else(PoisonError::into_inner);
+        *count += 1;
+        Started(Arc::clone(self))
+    }
+
+    /// Waits until none is running.
+    fn wait(&self) {
+        let count = self.count.lock().unwrap_or_else(PoisonError::into_inner);
+        let _none = self
+            .finished
+            .wait_while(count, |n| *n > 0)
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
+/// A request that is running (see [`Running::start`]).
+struct Started(Arc<Running>);
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        *self.0.count.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        self.0.finished.notify_all();
+    }
+}
+
+/// Reads the next line of `input` that isn't blank into `line`: whether
+/// there was one. (As bytes: one that isn't text is a request answered with
+/// an error, not the end of the input.)
+pub(crate) fn next_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool> {
+    loop {
+        line.clear();
+        if input.read_until(b'\n', line)? == 0 {
+            return Ok(false);
+        }
+        if !line.trim_ascii().is_empty() {
+            return Ok(true);
+        }
+    }
+}
+
 pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
     args.none()?;
     turbonop_program::cache::keep_in_memory(true);
@@ -59,17 +122,14 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
 
 /// Answers the requests read from `input` on `output`, then waits for the
 /// last to be answered.
-fn serve<W: Write + Send + 'static>(
-    input: impl BufRead,
+pub(crate) fn serve<W: Write + Send + 'static>(
+    mut input: impl BufRead,
     output: &Arc<Mutex<W>>,
     slice: turbonop_macho::SliceChoice,
 ) -> io::Result<()> {
-    let mut running = Vec::new();
-    for line in input.lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
+    let running = Arc::<Running>::default();
+    let mut line = Vec::new();
+    while next_line(&mut input, &mut line)? {
         let (id, args, json) = match request(&line) {
             Ok(r) => r,
             Err((id, e)) => {
@@ -77,28 +137,30 @@ fn serve<W: Write + Send + 'static>(
                 continue;
             }
         };
-        let output = Arc::clone(output);
+        let started = running.start();
+        let to = Arc::clone(output);
+        let asked = id.clone();
         let spawned = std::thread::Builder::new()
             .name("hexcavator serve".into())
             .stack_size(STACK)
             .spawn(move || {
-                let _ = send_line(&output, answer(&id, &args, json, slice));
-            })?;
-        running.push(spawned);
-        // (Those that have finished needn't wait to be joined.)
-        running.retain(|t| !t.is_finished());
+                let _started = started;
+                let _ = send_line(&to, answer(&id, &args, json, slice));
+            });
+        if let Err(e) = spawned {
+            let e = format!("no thread to run it on: {e}");
+            send(output, &json!({ "id": asked, "error": e }))?;
+        }
     }
-    for t in running {
-        let _ = t.join();
-    }
+    running.wait();
     Ok(())
 }
 
 /// A request's id, arguments, and whether it asks for JSON output as a
 /// value; or its id (if it has one) and what is wrong with it.
-fn request(line: &str) -> Result<(Value, Vec<String>, bool), (Value, String)> {
+fn request(line: &[u8]) -> Result<(Value, Vec<String>, bool), (Value, String)> {
     let v: Value =
-        serde_json::from_str(line).map_err(|e| (Value::Null, format!("not JSON: {e}")))?;
+        serde_json::from_slice(line).map_err(|e| (Value::Null, format!("not JSON: {e}")))?;
     let id = v.get("id").cloned().unwrap_or(Value::Null);
     let args = v
         .get("args")
@@ -245,6 +307,31 @@ mod tests {
             assert!(v["error"].is_string(), "{v}");
             assert!(v.get("code").is_none());
         }
+    }
+
+    #[test]
+    fn a_line_that_is_not_text_does_not_end_the_session() {
+        let slice = turbonop_macho::SliceChoice::Host;
+        let mut input = b"{\"id\": \xFF}\n".to_vec();
+        input.extend_from_slice(b"{\"id\": 1, \"args\": [\"version\"]}\n");
+        let out = Arc::new(Mutex::new(Vec::new()));
+        serve(&input[..], &out, slice).unwrap();
+        let bytes = std::mem::take(&mut *out.lock().unwrap());
+        let mut lines = bytes.split(|&b| b == b'\n');
+        let mut next = || serde_json::from_slice::<Value>(lines.next().unwrap()).unwrap();
+        assert!(next()["error"].is_string());
+        assert_eq!(next()["code"], 0);
+    }
+
+    #[test]
+    fn more_requests_than_run_at_once_are_all_answered() {
+        let slice = turbonop_macho::SliceChoice::Host;
+        let count = AT_ONCE as u64 * 5;
+        let input: String = (0..count)
+            .map(|i| format!("{{\"id\": {i}, \"args\": [\"version\"]}}\n"))
+            .collect();
+        let all = exchange(&input, slice);
+        assert!(all.iter().map(|v| v["id"].as_u64().unwrap()).eq(0..count));
     }
 
     #[test]

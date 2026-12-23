@@ -358,38 +358,25 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
- "turbonop-archive",
- "turbonop-arm64",
  "turbonop-binary-diff",
- "turbonop-bitcode",
- "turbonop-bitcode-embedded",
- "turbonop-clr",
- "turbonop-codeview",
  "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-core",
  "turbonop-debuginfo",
  "turbonop-demangle",
  "turbonop-deps",
- "turbonop-dex",
  "turbonop-dump",
- "turbonop-dwarf",
  "turbonop-elf",
- "turbonop-elf-image",
  "turbonop-global-alloc",
+ "turbonop-hardening",
  "turbonop-hash",
  "turbonop-image",
- "turbonop-isa",
- "turbonop-java",
  "turbonop-linkerlog",
  "turbonop-linkmap",
- "turbonop-llvm-ir",
- "turbonop-lx",
  "turbonop-macho",
  "turbonop-macho-image",
+ "turbonop-metadata",
  "turbonop-mmap",
- "turbonop-mz",
- "turbonop-ne",
  "turbonop-par",
  "turbonop-pdb",
  "turbonop-pe-image",
@@ -398,9 +385,7 @@ dependencies = [
  "turbonop-signature",
  "turbonop-size",
  "turbonop-wasm",
- "turbonop-x86",
  "turbonop-xref",
- "turbonop-zip",
 ]
 
 [[package]]
@@ -1323,6 +1308,7 @@ version = "0.0.7"
 dependencies = [
  "hexcavator",
  "mimalloc",
+ "serde_json",
  "turbonop-archive",
  "turbonop-arm32",
  "turbonop-arm64",
@@ -1387,6 +1373,27 @@ dependencies = [
  "libmimalloc-sys",
  "mimalloc",
  "turbonop-alloc",
+]
+
+[[package]]
+name = "turbonop-hardening"
+version = "0.0.7"
+dependencies = [
+ "turbonop-codeview",
+ "turbonop-coff",
+ "turbonop-core",
+ "turbonop-debuginfo",
+ "turbonop-elf",
+ "turbonop-elf-image",
+ "turbonop-global-alloc",
+ "turbonop-image",
+ "turbonop-macho",
+ "turbonop-macho-image",
+ "turbonop-metadata",
+ "turbonop-pdb",
+ "turbonop-pe-image",
+ "turbonop-program",
+ "turbonop-wasm",
 ]
 
 [[package]]
@@ -1628,6 +1635,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-metadata"
+version = "0.0.7"
+dependencies = [
+ "serde",
+ "turbonop-archive",
+ "turbonop-bitcode",
+ "turbonop-bitcode-embedded",
+ "turbonop-clr",
+ "turbonop-coff",
+ "turbonop-coff-object",
+ "turbonop-core",
+ "turbonop-debuginfo",
+ "turbonop-dex",
+ "turbonop-elf",
+ "turbonop-elf-image",
+ "turbonop-global-alloc",
+ "turbonop-image",
+ "turbonop-java",
+ "turbonop-llvm-ir",
+ "turbonop-lx",
+ "turbonop-macho",
+ "turbonop-macho-image",
+ "turbonop-mz",
+ "turbonop-ne",
+ "turbonop-pe-image",
+ "turbonop-program",
+ "turbonop-signature",
+ "turbonop-size",
+ "turbonop-wasm",
+ "turbonop-zip",
+]
+
+[[package]]
 name = "turbonop-minidump"
 version = "0.0.7"
 dependencies = [
@@ -1798,6 +1838,7 @@ dependencies = [
 name = "turbonop-program"
 version = "0.0.7"
 dependencies = [
+ "regex",
  "rustc-hash",
  "turbonop-archive",
  "turbonop-codeview",

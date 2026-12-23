@@ -83,6 +83,10 @@ language, undocumented, read as far as it is known (the back end and its
 command line, the source files and their checksums, the linker
 directives, the functions and variables, and the CodeView types).
 
+`hexcavator completions` prints a script that has bash, zsh, fish, or
+PowerShell complete the commands and their options
+(`hexcavator help completions` says where each goes).
+
 ### Size analysis
 
 ```
@@ -125,6 +129,39 @@ what its class says of it (virtual, pure, static); and what PGO's training
 counted of it (whether PGO optimized it, for speed or size, how often it
 ran). A name the image doesn't have is explained: inlined wherever it is
 called (its copies, and where), or declared but never kept.
+
+#### Where `size -d` differs from bloaty
+
+Segments, sections, and archive members have bloaty's sizes (a PE file's
+headers apart), and symbols nearly all of them. These differ on purpose:
+
+- **Without `-d`**, the report is Hexcavator's own (bloaty's is
+  `-d sections`).
+- **PE files** have every source, from their PDB, where bloaty has only
+  sections and segments. `[PE Headers]` are the headers whole, with their
+  padding; the certificate and COFF symbol tables are named, not
+  `[Unmapped]`.
+- **Symbols**: `vtable for X` and `typeinfo for X` stay apart from `X`; Rust
+  names keep their generic arguments, and are demangled in Mach-O files too;
+  a C name that happens to read as a mangled type (`VK4Bits`) stays as it is.
+- **Data code refers to** goes to the function, unit, or line that does on
+  ARM64 and in Mach-O files too, and stops where the next symbol, reference,
+  or section does.
+- **ELF relocations**: each goes to the symbol it is for, the tables' first
+  entries and `SHT_REL` tables' included; `.rela.plt` stays its section's.
+- **`compileunits`** has DWARF 5's tables of addresses, string offsets, and
+  lists, and the strings of declarations, by unit. A unit of split DWARF goes
+  by its `.dwo` file's name (that file isn't read).
+- **`inlines`** gives lines their symbols' table entries, relocations, unwind
+  entries, and literals. Data with a name of its own, such as a table, is no
+  line's, whichever refers to it.
+- **Mach-O**: static libraries are read; an object's sections have their
+  segments' names; the assembler's `ltmp` labels aren't symbols.
+- **WebAssembly**: `symbols` has variables by name, if the module has DWARF or
+  is an object (without either, data is by segment, as in bloaty);
+  `compileunits` and `inlines` read its DWARF, or its source map.
+- **Diffs**: `[N Others]` is a percentage of what those rows were, and
+  `--source-filter` says how much it left out.
 
 ### Queries
 

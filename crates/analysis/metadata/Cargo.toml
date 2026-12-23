@@ -1,0 +1,43 @@
+[package]
+name = "turbonop-metadata"
+description = "What a file is, of any executable, object, library, or debug format, and what it says of itself: its tools, certificates, libraries, build ID, symbols, and debug information"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+turbonop-archive.workspace = true
+turbonop-bitcode.workspace = true
+turbonop-bitcode-embedded.workspace = true
+turbonop-clr.workspace = true
+turbonop-coff.workspace = true
+turbonop-coff-object.workspace = true
+turbonop-core.workspace = true
+turbonop-debuginfo.workspace = true
+turbonop-dex.workspace = true
+turbonop-elf.workspace = true
+turbonop-elf-image.workspace = true
+turbonop-image.workspace = true
+turbonop-java.workspace = true
+turbonop-llvm-ir.workspace = true
+turbonop-lx.workspace = true
+turbonop-macho.workspace = true
+turbonop-macho-image.workspace = true
+turbonop-mz.workspace = true
+turbonop-ne.workspace = true
+turbonop-pe-image.workspace = true
+turbonop-program.workspace = true
+turbonop-signature.workspace = true
+turbonop-size.workspace = true
+turbonop-wasm.workspace = true
+turbonop-zip.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+turbonop-global-alloc.workspace = true

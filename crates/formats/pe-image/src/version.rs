@@ -166,30 +166,29 @@ impl VersionInfo {
                 file_subtype: w(40),
             });
         }
-        for child in root.children(data).take(16) {
+        for child in root.children(data) {
             match child.key.as_str() {
                 "StringFileInfo" => {
-                    for table in child.children(data).take(64) {
+                    for table in child.children(data) {
                         let mut t = StringTable {
                             key: table.key.clone(),
                             strings: Vec::new(),
                         };
-                        for s in table.children(data).take(256) {
+                        for s in table.children(data) {
                             t.strings.push((s.key.clone(), s.text()));
                         }
                         out.tables.push(t);
                     }
                 }
                 "VarFileInfo" => {
-                    for var in child.children(data).take(16) {
+                    for var in child.children(data) {
                         if var.key == "Translation" {
-                            out.translations.extend(
-                                var.value.as_chunks::<4>().0.iter().take(64).map(
+                            out.translations
+                                .extend(var.value.as_chunks::<4>().0.iter().map(
                                     |&[a, b, c, d]| {
                                         (u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d]))
                                     },
-                                ),
-                            );
+                                ));
                         }
                     }
                 }
@@ -231,9 +230,7 @@ impl<'a> Node<'a> {
             if u == 0 || p > end {
                 break;
             }
-            if units.len() < 256 {
-                units.push(u);
-            }
+            units.push(u);
         }
         let key = String::from_utf16_lossy(&units);
         let p = (p + 3) & !3;
@@ -362,6 +359,22 @@ mod tests {
             .chain([0])
             .flat_map(u16::to_le_bytes)
             .collect()
+    }
+
+    #[test]
+    fn every_string_is_read() {
+        let strings: Vec<Vec<u8>> = (0..300)
+            .map(|i| block(&alloc::format!("Key{i}"), &text("v"), true, &[]))
+            .collect();
+        let table = block("040904B0", &[], true, &strings);
+        let data = block(
+            "VS_VERSION_INFO",
+            &[],
+            false,
+            &[block("StringFileInfo", &[], true, &[table])],
+        );
+        let v = VersionInfo::parse(&data).unwrap();
+        assert_eq!(v.tables[0].strings.len(), 300);
     }
 
     #[test]

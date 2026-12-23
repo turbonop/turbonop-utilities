@@ -22,6 +22,7 @@
 #[cfg(test)]
 use turbonop_global_alloc as _;
 
+pub mod addresses;
 pub mod cache;
 pub mod data;
 mod error;

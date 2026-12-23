@@ -1,6 +1,8 @@
 //! The commands: one table, which dispatch, `help`, `<command> --help`, and
 //! the suggestion for a mistyped name all come from.
 
+mod completions;
+
 use std::fmt::Write as _;
 use std::process::ExitCode;
 
@@ -448,6 +450,16 @@ static COMMANDS: &[Command] = &[
         run: Run::Parsed(help),
     },
     Command {
+        name: "completions",
+        group: Group::Hexcavator,
+        arguments: "<shell>",
+        summary: "a script for a shell to complete commands and options",
+        about: completions::ABOUT,
+        options: &[],
+        compares: false,
+        run: Run::Parsed(completions::run),
+    },
+    Command {
         name: "version",
         group: Group::Hexcavator,
         arguments: "",
@@ -535,6 +547,11 @@ usage: hexcavator <command> [options] ...
         "\n`hexcavator help <command>` gives a command's options.\n\n{COMMON}\n"
     );
     out
+}
+
+/// Every command's name.
+pub(crate) fn names() -> impl Iterator<Item = &'static str> {
+    COMMANDS.iter().map(|c| c.name)
 }
 
 /// The command that `args` begin with the name of, and what follows it.

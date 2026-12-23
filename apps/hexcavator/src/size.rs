@@ -50,7 +50,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::value(
         &["sort", "s"],
         "<vm|file|both>",
-        "by memory size, file size, or the larger (default)",
+        "by memory size, file size, or the larger (default: by what --domain shows)",
     ),
     options::value(
         &["domain"],
@@ -232,9 +232,10 @@ fn choices(args: &Arguments, images: &[String], config: &Config) -> Result<Optio
         })?,
     };
     let sort_by = match args.value("sort") {
-        None | Some("both") => SortBy::Both,
-        Some("vm") => SortBy::Vm,
-        Some("file") => SortBy::File,
+        None => None,
+        Some("both") => Some(SortBy::Both),
+        Some("vm") => Some(SortBy::Vm),
+        Some("file") => Some(SortBy::File),
         Some(other) => return Err(format!("--sort needs vm, file, or both, not '{other}'")),
     };
     let domain = match args.value("domain") {
@@ -363,7 +364,7 @@ fn choices(args: &Arguments, images: &[String], config: &Config) -> Result<Optio
         source_maps,
         rows,
         min,
-        sort_by,
+        sort_by: sort_by.unwrap_or(domain.sort_by()),
         domain,
         format,
         mangled: args.has("mangled"),
@@ -391,7 +392,7 @@ fn choices(args: &Arguments, images: &[String], config: &Config) -> Result<Optio
 fn size_table(options: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
     let path = &options.image;
     let data = Mmap::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let pe = data.starts_with(b"MZ") || is_object_input(&data);
+    let pe = data.starts_with(b"MZ") || turbonop_size::objects::is_input(&data);
     let mut sources = vec![
         Source::Sections,
         Source::Groups,
@@ -839,7 +840,7 @@ fn build_maps(
         return Ok(maps);
     }
     // Objects, import objects, and libraries have no PDB to read.
-    if is_object_input(&image_map) {
+    if turbonop_size::objects::is_input(&image_map) {
         let maps = turbonop_size::objects::maps(&image_map, &file_name, sources)
             .map_err(|e| format!("{}: {e}", show(path)))?;
         return Ok(maps);
@@ -1010,22 +1011,6 @@ fn found_debug(path: &Path, data: &[u8], slice: turbonop_macho::SliceChoice) -> 
     let image = AnyImage::parse_with(data, slice).ok()?;
     let (found, map) = turbonop_program::find_debug(path, &image, None, slice).ok()?;
     (found != path).then_some(map)
-}
-
-/// Whether `data` is a COFF object (a `/GL` one included), an import
-/// object, or an archive.
-pub(crate) fn is_object_input(data: &[u8]) -> bool {
-    // (A COFF object's header has no magic: an ELF, Mach-O, or WebAssembly
-    // file's start can read as one, and isn't.)
-    let other = turbonop_size::elf::is_elf_input(data)
-        || turbonop_size::macho::is_macho_input(data)
-        || turbonop_size::wasm::is_wasm_input(data);
-    turbonop_archive::Archive::is_archive(data)
-        || turbonop_coff_object::import_object::ImportObject::is_import_object(data)
-        || turbonop_coff_object::ltcg::LtcgObject::is_ltcg(data)
-        || (!other
-            && !data.starts_with(b"MZ")
-            && turbonop_coff_object::ObjectFile::parse(data).is_ok())
 }
 
 /// The format of the image at `path` (none for an archive, a universal
@@ -1333,7 +1318,7 @@ fn default_program(
     let path = &options.image;
     let show = || path.display().to_string();
     let map = Mmap::open(path).map_err(|e| format!("{}: {e}", show()))?;
-    let linked = !is_object_input(&map)
+    let linked = !turbonop_size::objects::is_input(&map)
         && AnyImage::parse_with(&map, slice)
             .is_ok_and(|i| i.kind() == turbonop_image::FileType::Linked);
     if !linked {
@@ -1482,7 +1467,7 @@ fn write_tables(
         "Libraries: {} (by file size{})",
         libraries.len(),
         if libraries.len() > top {
-            format!(", top {top}")
+            format!(", top {top}; --limit 0 lists all")
         } else {
             String::new()
         }
@@ -1512,7 +1497,7 @@ fn write_tables(
         "Compilands: {} (by file size{})",
         compilands.len(),
         if compilands.len() > top {
-            format!(", top {top}")
+            format!(", top {top}; --limit 0 lists all")
         } else {
             String::new()
         }
@@ -1630,6 +1615,15 @@ mod tests {
         assert_eq!(o.domain, Domain::File);
         assert_eq!(o.format, Format::Csv);
         assert_eq!(o.base, Some(PathBuf::from("b.dll")));
+        // Sorted by the sizes shown unless told otherwise, as bloaty does.
+        for (domain, sort_by) in [
+            ("vm", SortBy::Vm),
+            ("file", SortBy::File),
+            ("both", SortBy::Both),
+        ] {
+            let o = parse(&["--domain", domain, "a.dll"]).unwrap();
+            assert_eq!(o.sort_by, sort_by, "{domain}");
+        }
         // A diff reports by sections unless told otherwise.
         assert_eq!(o.sources, [Source::Sections]);
         let o = parse(&["a.o", "b.o", "--", "c.o", "d.o"]).unwrap();

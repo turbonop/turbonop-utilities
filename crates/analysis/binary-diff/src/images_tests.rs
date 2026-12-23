@@ -1,0 +1,323 @@
+//! Pairs of images of every format compared: two builds of one program,
+//! copies changed in one place, and images that aren't alike.
+
+use std::path::{Path, PathBuf};
+
+use super::{Options, Report, compare};
+
+const FORMATS: [&str; 4] = ["exe", "elf", "macho", "wasm"];
+
+pub(super) fn testdata(rel: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../testdata")
+        .join(rel)
+}
+
+pub(super) fn options(a: &Path, b: &Path) -> Options {
+    Options {
+        a: a.into(),
+        b: b.into(),
+        debug: [None, None],
+        map: [None, None],
+        rows: usize::MAX,
+        only: None,
+        equivalent: false,
+    }
+}
+
+pub(super) fn diff(o: &Options) -> Result<Report, String> {
+    compare(o, turbonop_macho::SliceChoice::default())
+}
+
+/// The lines of part `key`, and those of its summary.
+pub(super) fn lines<'r>(r: &'r Report, key: &str) -> Vec<&'r str> {
+    let p = r
+        .parts
+        .iter()
+        .find(|p| p.key == key)
+        .unwrap_or_else(|| panic!("no part {key}"));
+    assert_eq!(p.not_compared, None, "{key}");
+    assert_eq!(p.differences == 0, p.lines.is_empty(), "{key}");
+    p.lines
+        .iter()
+        .chain(&p.summary)
+        .map(String::as_str)
+        .collect()
+}
+
+/// A file of a test's, removed with it.
+pub(super) struct Copy(pub(super) PathBuf);
+
+impl Copy {
+    pub(super) fn new(name: &str, data: &[u8]) -> Copy {
+        let path = std::env::temp_dir().join(format!("binary-diff-{}-{name}", std::process::id()));
+        std::fs::write(&path, data).unwrap();
+        Copy(path)
+    }
+}
+
+impl Drop for Copy {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[test]
+fn an_image_is_the_same_as_itself_part_by_part() {
+    for format in FORMATS {
+        let path = testdata(&format!("four-formats/shop.{format}"));
+        let r = diff(&options(&path, &path)).unwrap();
+        assert!(r.identical(), "{format}");
+        for p in &r.parts {
+            assert_eq!(p.not_compared, None, "{format}: {}", p.key);
+            assert_eq!(p.differences, 0, "{format}: {}: {:?}", p.key, p.lines);
+        }
+        assert!(
+            lines(&r, "functions")
+                .iter()
+                .any(|l| l.contains(" 0 differ; "))
+        );
+    }
+}
+
+#[test]
+fn two_builds_of_a_program_in_every_format() {
+    for format in FORMATS {
+        let r = diff(&options(
+            &testdata(&format!("four-formats/shop.{format}")),
+            &testdata(&format!("four-formats/shop-v2.{format}")),
+        ))
+        .unwrap();
+        assert!(!r.identical());
+        // One function changed, one is new; those that only call or refer
+        // to what moved are neither.
+        let functions = lines(&r, "functions");
+        let changed: Vec<&&str> = functions
+            .iter()
+            .filter(|l| !l.starts_with("names from") && !l.contains("names in both"))
+            .collect();
+        assert_eq!(changed.len(), 2, "{format}: {functions:?}");
+        assert!(changed[0].starts_with("run(int): size 0x"), "{format}");
+        assert!(
+            changed[1].starts_with("shop::refund(int): only in b ("),
+            "{format}"
+        );
+        let data = lines(&r, "data");
+        assert!(
+            data.contains(&"shop::scratch: size 0x1000 | 0x2000"),
+            "{format}: {data:?}"
+        );
+        for same in ["libraries", "imports", "initializers"] {
+            let l = lines(&r, same);
+            assert!(!l.iter().any(|l| l.contains("only in")), "{format}: {l:?}");
+        }
+        // Each section's fields are its own.
+        let sections = lines(&r, "sections");
+        let says: &[&str] = match format {
+            "elf" => &[".text size: 0x462 | 0x4b2", ".bss size: 0x1004 | 0x2004"],
+            "macho" => &[
+                "__TEXT,__text size: 0x5e8 | 0x628",
+                "__DATA,__common size: 0x1004 | 0x2004",
+            ],
+            "wasm" => &["Code size: 0x539 | 0x5aa", "Function size: 0x17 | 0x18"],
+            _ => &[],
+        };
+        for s in says {
+            assert!(sections.contains(s), "{format}: {s}: {sections:?}");
+        }
+        // Every byte that differs is held by something.
+        for l in lines(&r, "bytes") {
+            assert!(
+                !l.starts_with("0x") || l.contains(") ") && l.contains(": "),
+                "{format}: {l}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_string_changed_changes_what_reads_it() {
+    for format in FORMATS {
+        let old = testdata(&format!("four-formats/shop.{format}"));
+        let mut data = std::fs::read(&old).unwrap();
+        let text = b"welcome to the shop\0";
+        let at = data.windows(text.len()).position(|w| w == text).unwrap();
+        data[at] = b'W';
+        let copy = Copy::new(&format!("string.{format}"), &data);
+        let mut o = options(&old, &copy.0);
+        if format == "exe" {
+            let pdb = testdata("four-formats/shop.pdb");
+            o.debug = [Some(pdb.clone()), Some(pdb)];
+        }
+        let r = diff(&o).unwrap();
+        let bytes = lines(&r, "bytes");
+        assert!(
+            bytes
+                .iter()
+                .any(|l| l.contains("(1 bytes)") && l.ends_with(": 77 | 57")),
+            "{format}: {bytes:?}"
+        );
+        let data = lines(&r, "data");
+        assert!(
+            data.iter().any(|l| l.contains("elcome to the shop")),
+            "{format}: {data:?}"
+        );
+    }
+}
+
+/// A function whose bytes are the same, that calls another function: the
+/// one at the same place in each image is not the same one.
+#[test]
+fn the_same_bytes_may_call_another_function() {
+    let exe = testdata("linkopts/msvc-strs-gf.exe");
+    let map = |name: &str, first: &str, second: &str| {
+        let text = format!(
+            "00001000  {first}  a.obj\n00001020  {second}  a.obj\n00001028  start  b.obj\n"
+        );
+        Copy::new(name, text.as_bytes())
+    };
+    let (ma, mb) = (map("a.map", "one", "two"), map("b.map", "two", "one"));
+    let mut o = options(&exe, &exe);
+    o.map = [Some(ma.0.clone()), Some(mb.0.clone())];
+    let r = diff(&o).unwrap();
+    let functions = lines(&r, "functions");
+    assert!(
+        functions
+            .iter()
+            .any(|l| l.starts_with("start") && l.contains("one") && l.contains("two")),
+        "{functions:?}"
+    );
+    o.map = [Some(ma.0.clone()), Some(ma.0.clone())];
+    assert_eq!(
+        diff(&o)
+            .unwrap()
+            .parts
+            .iter()
+            .map(|p| p.differences)
+            .sum::<usize>(),
+        0
+    );
+    // Another name for the same code.
+    let mc = Copy::new(
+        "c.map",
+        b"00001000  one  a.obj\n00001020  two  a.obj\n00001028  begin  b.obj\n",
+    );
+    o.map = [Some(ma.0.clone()), Some(mc.0.clone())];
+    let r = diff(&o).unwrap();
+    let functions = lines(&r, "functions");
+    assert!(
+        functions.contains(&"start | begin: renamed"),
+        "{functions:?}"
+    );
+}
+
+#[test]
+fn what_only_one_format_has() {
+    let r = diff(&options(
+        &testdata("linkopts/libexp.so"),
+        &testdata("linkopts/libexp-hidden.so"),
+    ))
+    .unwrap();
+    assert!(lines(&r, "dynamic").contains(&"PLTRELSZ: 0x108 | 0x30"));
+    assert!(lines(&r, "exports").contains(&"exp_internal_a(int): only in a"));
+    assert!(
+        lines(&r, "relocations")
+            .iter()
+            .any(|l| l.contains("R_X86_64_JUMP_SLOT"))
+    );
+    let r = diff(&options(
+        &testdata("linkopts/libneeded-used.dylib"),
+        &testdata("linkopts/libneeded-unused.dylib"),
+    ))
+    .unwrap();
+    assert!(
+        lines(&r, "loadcommands")
+            .iter()
+            .any(|l| l.starts_with("LC_ID_DYLIB @rpath/libneeded-used.dylib"))
+    );
+    assert_eq!(
+        lines(&r, "signature"),
+        ["identifier: libneeded-used.dylib | libneeded-unused.dylib"]
+    );
+    let r = diff(&options(
+        &testdata("layouts/layouts-wasm.wasm"),
+        &testdata("layouts/layouts-v2-wasm.wasm"),
+    ))
+    .unwrap();
+    assert!(lines(&r, "memories").contains(&".rodata: size 0x38 | 0x30"));
+}
+
+/// A PE image's initializers are named, not numbers; the zeros around
+/// them aren't any.
+#[test]
+fn a_pe_images_initializers() {
+    let r = diff(&options(
+        &testdata("diff/diff-v1.exe"),
+        &testdata("diff/diff-v2.exe"),
+    ))
+    .unwrap();
+    let l = lines(&r, "initializers");
+    assert!(!l.iter().any(|l| l.contains("only in")), "{l:?}");
+}
+
+#[test]
+fn unlike_images_are_refused() {
+    let elf = testdata("four-formats/shop.elf");
+    let error = |b: &str| diff(&options(&elf, &testdata(b))).err().unwrap();
+    assert!(error("four-formats/shop.exe").contains("one format"));
+    assert!(error("four-formats/shop.pdb").contains("like with like"));
+    let object = testdata("layouts/layouts-arm64-macos.o");
+    let macho = testdata("four-formats/shop.macho");
+    assert!(
+        diff(&options(&macho, &object))
+            .err()
+            .unwrap()
+            .contains("like with like")
+    );
+    let mut o = options(&elf, &elf);
+    o.only = Some(vec!["loadconfig".into()]);
+    let e = diff(&o).err().unwrap();
+    assert!(e.contains("no part 'loadconfig'") && e.contains("dynamic"));
+}
+
+/// Files cut short, and with bytes changed at places spread over them,
+/// are compared, or refused: never a panic.
+#[test]
+fn damaged_images() {
+    for file in [
+        "four-formats/shop.exe",
+        "four-formats/shop.elf",
+        "four-formats/shop.macho",
+        "four-formats/shop.wasm",
+        "linkopts/libexp.so",
+        "layouts/layouts-arm64-macos.o",
+    ] {
+        let old = testdata(file);
+        let good = std::fs::read(&old).unwrap();
+        let name = file.replace('/', "-");
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        let mut next = |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state % below as u64).unwrap()
+        };
+        for i in 0..24 {
+            let mut data = good.clone();
+            if i % 6 == 0 {
+                data.truncate(next(good.len()));
+            }
+            // (The headers most of all.)
+            for _ in 0..8 {
+                let within = if i % 2 == 0 { data.len() } else { 1024 };
+                let at = next(within.min(data.len()).max(1));
+                if let Some(b) = data.get_mut(at) {
+                    *b = [0, 0xFF, 0x7F, 0x80, 1][next(5)];
+                }
+            }
+            let copy = Copy::new(&format!("damaged-{name}"), &data);
+            let _ = diff(&options(&old, &copy.0));
+            let _ = diff(&options(&copy.0, &old));
+        }
+    }
+}

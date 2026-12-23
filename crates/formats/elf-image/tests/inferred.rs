@@ -134,12 +134,13 @@ fn damage_is_survived() {
             check(&data[..end]);
         }
         let image = ImageFile::parse(&data).unwrap();
-        let headers = 0..image.elf().header_range().1 as usize + 56 * image.segments().len();
+        let whole = |n: u64| usize::try_from(n).unwrap();
+        let headers = 0..whole(image.elf().header_range().1) + 56 * image.segments().len();
         let dynamic = image
             .segments()
             .iter()
             .find(|p| p.kind == turbonop_elf::SegmentType::DYNAMIC)
-            .map_or(0..0, |p| p.offset as usize..(p.offset + p.filesz) as usize);
+            .map_or(0..0, |p| whole(p.offset)..whole(p.offset + p.filesz));
         for at in headers.chain(dynamic) {
             for value in [0, 1, 0x7F, 0x80, 0xFF] {
                 let mut data = data.clone();

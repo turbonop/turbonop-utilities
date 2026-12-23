@@ -264,6 +264,18 @@ macro_rules! dispatch {
 }
 
 impl<'data> AnyImage<'data> {
+    /// Whether what `section` holds is never written: as its flags say; or,
+    /// in a WebAssembly module, whose memory is all writable, as wasm-ld
+    /// names it.
+    pub fn is_constant(&self, section: &Section<'_>) -> bool {
+        !section.flags.contains(SectionFlags::NOT_LOADED)
+            && if self.wasm().is_some() {
+                section.name.starts_with(b".rodata")
+            } else {
+                !section.flags.contains(SectionFlags::WRITE)
+            }
+    }
+
     /// Whether 32-bit ARM code that no symbol says the encoding of is taken
     /// to be Thumb's (T32), not A32: Windows's always is; an ELF image's is
     /// if its entry point is, or, with none (a library), if most of the

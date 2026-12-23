@@ -576,22 +576,11 @@ pub fn identical_data(
     x: &Xref,
     duplicates: &[DuplicateData],
 ) -> Option<Recommendation> {
-    use turbonop_image::SectionFlags;
     use turbonop_program_model::symbols::SymbolKind;
-    // (A WebAssembly module's memory is all writable: its read-only data
-    // is in the segments wasm-ld names so.)
-    let wasm = image.wasm().is_some();
     let constant: Vec<(u64, u64)> = image
         .sections()
         .iter()
-        .filter(|s| {
-            !s.flags.contains(SectionFlags::NOT_LOADED)
-                && if wasm {
-                    s.name.starts_with(b".rodata")
-                } else {
-                    !s.flags.contains(SectionFlags::WRITE)
-                }
-        })
+        .filter(|s| image.is_constant(s))
         .filter_map(|s| Some((s.address, s.address.checked_add(s.file_size)?)))
         .collect();
     // One copy of each duplicated variable stands for it.
@@ -656,7 +645,7 @@ pub fn identical_data(
         "; or, compiled with -fdata-sections, link with -Wl,--icf=all,--ignore-data-address-equality (lld), if nothing compares their addresses"
     } else if image.coff().is_some() {
         " (link.exe's /OPT:ICF doesn't fold constants)"
-    } else if wasm {
+    } else if image.wasm().is_some() {
         " (wasm-ld folds none)"
     } else {
         " (the linker folds functions, not constants)"

@@ -587,6 +587,9 @@ pub struct Recorded {
     pub lines: bool,
     /// Types.
     pub types: bool,
+    /// Whether a virtual function overrides a base's, by its kind (a PDB
+    /// says; DWARF, only that it is virtual).
+    pub overriding: bool,
 }
 
 /// What a linker did to functions, as a linked file's DWARF shows it.
@@ -1571,6 +1574,12 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Pdb(p) => p.classes(),
             DebugInfo::Dwarf(d) => d.classes(),
         }
+    }
+
+    /// Whether [`DebugInfo::layouts`] name their parts' types (a PDB's are
+    /// named only in one type's own [`DebugInfo::layout`]).
+    pub fn layouts_name_types(&self) -> bool {
+        matches!(self, DebugInfo::Dwarf(_))
     }
 
     /// Every class definition of the program, each once, with its direct

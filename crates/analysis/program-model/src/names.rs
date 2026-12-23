@@ -194,6 +194,43 @@ impl<'d, 'data> Namer<'d, 'data> {
         out
     }
 
+    /// Whether `method`, a virtual function of `class`, overrides one of a
+    /// base's (at any depth): one of its name (or both are destructors),
+    /// arguments, and qualifiers. `None`, if not all of its bases are among
+    /// `classes`, and none that is has it.
+    pub fn overrides(
+        &mut self,
+        classes: &[turbonop_debuginfo::Class],
+        class: &turbonop_debuginfo::Class,
+        method: &turbonop_debuginfo::Method,
+    ) -> Option<bool> {
+        let index: HashMap<TypeRef, &turbonop_debuginfo::Class> =
+            classes.iter().map(|c| (c.ty, c)).collect();
+        let destroys = |name: &str| name.starts_with('~');
+        let signature = self.signature_suffix(method.ty);
+        let mut whole = true;
+        let mut visited = turbonop_hash::Set::default();
+        let mut stack = class.bases.clone();
+        while let Some(base) = stack.pop() {
+            if !visited.insert(base) {
+                continue;
+            }
+            let Some(base) = index.get(&base) else {
+                whole = false;
+                continue;
+            };
+            for m in base.methods.iter().filter(|m| m.kind.is_virtual()) {
+                if destroys(&m.name) && destroys(&method.name)
+                    || m.name == method.name && self.signature_suffix(m.ty) == signature
+                {
+                    return Some(true);
+                }
+            }
+            stack.extend(base.bases.iter().copied());
+        }
+        whole.then_some(false)
+    }
+
     /// `(argument types) const` of function type `ty` (`()` if `ty` is not
     /// a function type).
     pub fn signature_suffix(&mut self, ty: TypeRef) -> String {

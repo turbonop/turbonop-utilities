@@ -292,7 +292,7 @@ function aboutDiff(json) {
     .map(([what, difference, was, is, wasLink, isLink]) => ({ mark: differs.includes(difference) ? "changed" : "", what, before: was || "", after: is || "", wasLink, isLink }));
   const sides = [textColumn("before", "Before", { link: (r) => r.wasLink || null }), textColumn("after", "After", { link: (r) => r.isLink || null })];
   const words = differs.map((d) => DIFFERS[d] || d).join(", ");
-  const notes = [];
+  const notes = [...(json.notes || [])];
   switch (json.state) {
     case "added":
       notes.push("Added: the old build doesn't have it.");

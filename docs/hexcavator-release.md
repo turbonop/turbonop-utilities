@@ -124,8 +124,13 @@ are.
   accurate number, or removed (the rule below); WebAssembly at least as
   fast.
 - **Four formats**: stripped images analyzed by their unwind data, exports,
-  and function tables; libraries named on ELF, Mach-O, and WebAssembly;
-  sources described in every format's terms; findings' goldens from DWARF.
+  and function tables, an ELF image without section headers too, each answer
+  saying what isn't known (done); findings' goldens from DWARF, worked out
+  from their source (done: `tools/four-formats/waste.h`); libraries named on
+  ELF, Mach-O, and WebAssembly; sources described in every format's terms.
+  Left of stripped images: `recommend` without debug information folds and
+  collects nothing, though the reference graph is there to ask; `data` takes
+  no address.
 - **Rust**: one spelling of a type and of a symbol in every format (Rust's),
   and either accepted for a name; enums by variant, tag, and niche; trait
   objects' vtables; `cargo hexcavator` (all done; the last to be part of
@@ -151,9 +156,12 @@ it:
    fourth. One set of sources over the common views, each format giving only
    what it alone has. Bloaty's features are the goal, not its readers, nor
    its output byte for byte; but see the rule below.
-4. **Fewer questions of format.** Some 40 places outside the dumps ask
-   whether an image is PE or its debug information a PDB. Those that want a
-   fact ask the common view for it; as each file is touched.
+4. **Fewer questions of format** (done). Facts are asked of the common views
+   (`AnyImage::is_constant`, `is_thumb`; `Recorded::overriding`,
+   `DebugInfo::program_classes`, `layouts_name_types`); the places outside
+   the dumps that still ask which format it is concern a table only that
+   format has, or say something of its tools. Left of them: exports nothing
+   uses, and exception handling's cost, in WebAssembly.
 5. **One program model.** PE with a PDB has a builder of its own
    (`program-model`'s `pe.rs`), as SizeBench has it, and the rest another.
    Last: SizeBench's numbers must stay as they are.

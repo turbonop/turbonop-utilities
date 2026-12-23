@@ -107,23 +107,25 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     };
     drop(image);
     drop(data);
-    let opened = match Opened::open_with(path, debug, session.slice()) {
+    let opened = match Opened::open_or_infer(path, debug, session.slice()) {
         _ if object => None,
         Ok(o) => Some(o),
         Err(e) if debug.is_some() => return Err(e.into()),
         Err(_) => None,
     };
+    // (What the image shows names its functions, but no compiland of any.)
+    let described = opened.as_ref().is_some_and(|o| o.missing_debug().is_none());
     // (Every format's; COFF groups are a PE image's, segments the others'.)
     let mut sources = vec![Source::Sections];
-    match (pe, &opened) {
-        (true, Some(_)) => sources.push(Source::Groups),
-        (true, None) => {}
+    match (pe, described) {
+        (true, true) => sources.push(Source::Groups),
+        (true, false) => {}
         (false, _) => sources.push(Source::Segments),
     }
     sources.push(Source::Symbols);
     if object {
         sources.push(Source::ArMembers);
-    } else if opened.is_some() {
+    } else if described {
         sources.extend([Source::CompileUnits, Source::Libraries]);
     }
     session.check()?;

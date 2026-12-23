@@ -222,6 +222,24 @@ fn virtual_functions() {
     }
 }
 
+/// Which virtual functions override a base's: DWARF doesn't say, but the
+/// bases it describes do.
+#[test]
+fn virtual_functions_that_override() {
+    for (function, how) in [
+        ("shop::Circle::area", "virtual, overriding a base's"),
+        ("shop::Circle::discount", "virtual, overriding a base's"),
+        ("shop::Priced::price", "virtual, introduced here"),
+        ("shop::Shape::sides", "virtual, introduced here"),
+        ("shop::Shape::area", "pure virtual, introduced here"),
+    ] {
+        for format in FORMATS {
+            let out = run(&["about", "@", function], format, &[0, 1]);
+            assert!(out.contains(&format!(": {how}.")), "{format}: {out}");
+        }
+    }
+}
+
 #[test]
 fn what_runs_first() {
     each(

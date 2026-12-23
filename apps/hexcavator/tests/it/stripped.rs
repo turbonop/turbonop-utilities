@@ -699,3 +699,85 @@ fn thumb_is_disassembled_as_thumb() {
         }
     }
 }
+
+/// What the loader patches, and what is at an address, are named by the
+/// functions the image shows.
+#[test]
+fn inferred_functions_name_addresses() {
+    let stripped = Stripped::new("named");
+    for name in ["four-formats/shop.elf", "four-formats/shop.macho"] {
+        let path = stripped.image(name);
+        let path = path.to_str().unwrap();
+        let (text, _) = run(&["relocations", "-json", path]);
+        let json: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(json["symbolsFrom"], "image", "{name}");
+        // (The vtables' functions; a Mach-O image exports most of them, but
+        // for `sides` and `price`, which are inline.)
+        let functions: Vec<&str> = json["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .filter(|n| n.starts_with("sub_"))
+            .collect();
+        assert!(functions.len() >= 2, "{name}: {text}");
+        let address = functions[0].trim_start_matches("sub_");
+        let (text, _) = run(&["at", "-json", path, &format!("0x{address}")]);
+        let json: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(json["symbols"][0]["name"], functions[0], "{name}: {text}");
+        assert!(json["note"].is_string(), "{name}: {text}");
+    }
+}
+
+/// A function of two stripped builds, by its address: what differs of its
+/// code is disassembled as the image's is, in its byte order and its
+/// instruction set.
+#[test]
+fn a_nameless_function_before_and_after() {
+    use turbonop_image::{AnyImage, ImageView as _};
+    let dir = Stripped::new("two");
+    for name in [
+        "elf/program-arm-linux-gnueabihf",
+        "elf/program-thumb-linux-gnueabihf",
+        "elf/program-mips-linux-gnu",
+        "elf/program-powerpc64-linux-gnu",
+        "elf/program-riscv64-linux-gnu",
+    ] {
+        let (_, found) = both(&dir, name, None);
+        let (at, largest) = found.iter().max_by_key(|(_, f)| f.size).unwrap();
+        let old = dir.image(name);
+        let mut data = std::fs::read(&old).unwrap();
+        let address: u64 = at.parse().unwrap();
+        let offset = AnyImage::parse(&data)
+            .unwrap()
+            .address_to_offset(address)
+            .unwrap();
+        // Its first two words, exchanged.
+        let at = usize::try_from(offset).unwrap();
+        let (first, second) = data[at..at + 8].split_at_mut(4);
+        first.swap_with_slice(second);
+        let new = dir.0.join("changed");
+        std::fs::write(&new, &data).unwrap();
+        let (old, new) = (old.to_str().unwrap(), new.to_str().unwrap());
+        let (text, err) = run(&["about", "-json", new, &largest.name, "--", old]);
+        let json: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {err}"));
+        assert_eq!(json["state"], "changed", "{name}: {text}");
+        assert_eq!(json["notes"].as_array().unwrap().len(), 2, "{name}");
+        // Each instruction of the old build that isn't in the new is one
+        // of those it is disassembled to.
+        let (listing, _) = run(&["disasm", old, &largest.name]);
+        let lines = json["code"]["listing"]["lines"].as_array().unwrap();
+        let mut removed = 0;
+        for line in lines.iter().filter(|l| l[0] == "-") {
+            let text = line[1].as_str().unwrap();
+            let mnemonic = text.split_whitespace().next().unwrap();
+            assert!(
+                listing.contains(mnemonic),
+                "{name}: {text}:
+{listing}"
+            );
+            removed += 1;
+        }
+        assert!(removed > 0, "{name}: {text}");
+    }
+}

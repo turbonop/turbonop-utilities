@@ -93,7 +93,7 @@ pub fn duplicate_data(
     let writable: Vec<(u64, u64)> = image
         .sections()
         .iter()
-        .filter(|s| s.flags.contains(turbonop_image::SectionFlags::WRITE))
+        .filter(|s| !image.is_constant(s))
         .filter_map(|s| Some((s.address, s.end()?)))
         .collect();
     let read_only = |s: &Symbol| !writable.iter().any(|&(a, e)| s.addr >= a && s.addr < e);

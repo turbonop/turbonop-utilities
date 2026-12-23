@@ -41,14 +41,14 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::JSON,
 ];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let (image, text) = args.image_and("text")?;
     let request = Request {
         image: &image,
         debug: args.debug(),
         text,
     };
-    let found = vtables::compute(&Session::new(slice), &request)?;
+    let found = vtables::compute(session, &request)?;
     crate::out::note(found.note.as_deref());
     let all = args.has("all");
     crate::out::answer(args, found, |found| {

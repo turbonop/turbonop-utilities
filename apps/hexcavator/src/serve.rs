@@ -17,6 +17,16 @@
 //!
 //! or, for a request that isn't one, `{"id": ..., "error": "..."}`.
 //!
+//! A request whose answer isn't wanted any more is cancelled by its id:
+//!
+//! ```text
+//! {"cancel": 1}
+//! ```
+//!
+//! It ends at the next step of its work, and its answer is the error
+//! `"cancelled"` (or what it is, if it was too late). The cancelling line
+//! itself has no answer.
+//!
 //! A request with `"json": true` (for a command whose output is JSON, as
 //! `-json` makes it) has that output in its response as a value, `"json":
 //! {...}`, in place of `"stdout"`'s string, if it succeeded and its output
@@ -32,9 +42,11 @@
 
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Value, json};
+use turbonop_explore::{Canceller, Session};
+use turbonop_macho::SliceChoice;
 
 use crate::options::{Arguments, Outcome};
 
@@ -45,7 +57,8 @@ input, one JSON object per line: {\"id\": 1, \"args\": [\"size\",
 \"app.exe\"]}. Responses on standard output, one per line, as each
 finishes: {\"id\": 1, \"code\": 0, \"stdout\": \"...\", \"stderr\":
 \"...\"}. With \"json\": true in the request, a command's JSON output is a
-value in the response, \"json\": {...}, in place of the string \"stdout\".";
+value in the response, \"json\": {...}, in place of the string \"stdout\".
+{\"cancel\": 1} ends a request that isn't wanted any more.";
 
 /// The stack each request runs on: as the command line's main thread may
 /// have (commands recurse into what files hold, within bounds).
@@ -56,44 +69,65 @@ const STACK: usize = 8 << 20;
 /// building what it needs.
 const AT_ONCE: usize = 64;
 
-/// How many requests are running.
+/// The requests that are running.
 #[derive(Default)]
 struct Running {
-    count: Mutex<usize>,
+    /// Each one's id, and what cancels it.
+    requests: Mutex<Vec<(Value, Canceller)>>,
     /// Told as each finishes.
     finished: Condvar,
 }
 
 impl Running {
-    /// Waits until fewer than [`AT_ONCE`] are running, and counts one more:
-    /// until what this returns is dropped.
-    fn start(self: &Arc<Self>) -> Started {
-        let count = self.count.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut count = self
+    fn requests(&self) -> MutexGuard<'_, Vec<(Value, Canceller)>> {
+        self.requests.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits until fewer than [`AT_ONCE`] are running, and counts request
+    /// `id`, run in `session`, as another: until what this returns is
+    /// dropped.
+    fn start(self: &Arc<Self>, id: Value, session: &Session) -> Started {
+        let mut requests = self
             .finished
-            .wait_while(count, |n| *n >= AT_ONCE)
+            .wait_while(self.requests(), |r| r.len() >= AT_ONCE)
             .unwrap_or_else(PoisonError::into_inner);
-        *count += 1;
-        Started(Arc::clone(self))
+        let canceller = session.canceller();
+        requests.push((id, canceller.clone()));
+        Started {
+            running: Arc::clone(self),
+            canceller,
+        }
+    }
+
+    /// Cancels request `id`, if it is running.
+    fn cancel(&self, id: &Value) {
+        for (_, canceller) in self.requests().iter().filter(|(i, _)| i == id) {
+            canceller.cancel();
+        }
     }
 
     /// Waits until none is running.
     fn wait(&self) {
-        let count = self.count.lock().unwrap_or_else(PoisonError::into_inner);
         let _none = self
             .finished
-            .wait_while(count, |n| *n > 0)
+            .wait_while(self.requests(), |r| !r.is_empty())
             .unwrap_or_else(PoisonError::into_inner);
     }
 }
 
 /// A request that is running (see [`Running::start`]).
-struct Started(Arc<Running>);
+struct Started {
+    running: Arc<Running>,
+    /// What cancels it, and no other (ids may repeat).
+    canceller: Canceller,
+}
 
 impl Drop for Started {
     fn drop(&mut self) {
-        *self.0.count.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
-        self.0.finished.notify_all();
+        self.running
+            .requests()
+            .retain(|(_, c)| !c.same(&self.canceller));
+        self.running.finished.notify_all();
     }
 }
 
@@ -112,11 +146,11 @@ pub(crate) fn next_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Res
     }
 }
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     args.none()?;
     turbonop_program::cache::keep_in_memory(true);
     let stdout = Arc::new(Mutex::new(io::stdout()));
-    serve(io::stdin().lock(), &stdout, slice).map_err(|e| e.to_string())?;
+    serve(io::stdin().lock(), &stdout, session.slice()).map_err(|e| e.to_string())?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -125,19 +159,24 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
 pub(crate) fn serve<W: Write + Send + 'static>(
     mut input: impl BufRead,
     output: &Arc<Mutex<W>>,
-    slice: turbonop_macho::SliceChoice,
+    slice: SliceChoice,
 ) -> io::Result<()> {
     let running = Arc::<Running>::default();
     let mut line = Vec::new();
     while next_line(&mut input, &mut line)? {
         let (id, args, json) = match request(&line) {
-            Ok(r) => r,
+            Ok(Line::Run { id, args, json }) => (id, args, json),
+            Ok(Line::Cancel(id)) => {
+                running.cancel(&id);
+                continue;
+            }
             Err((id, e)) => {
                 send(output, &json!({ "id": id, "error": e }))?;
                 continue;
             }
         };
-        let started = running.start();
+        let session = Session::new(slice);
+        let started = running.start(id.clone(), &session);
         let to = Arc::clone(output);
         let asked = id.clone();
         let spawned = std::thread::Builder::new()
@@ -145,7 +184,7 @@ pub(crate) fn serve<W: Write + Send + 'static>(
             .stack_size(STACK)
             .spawn(move || {
                 let _started = started;
-                let _ = send_line(&to, answer(&id, &args, json, slice));
+                let _ = send_line(&to, answer(&id, &args, json, &session));
             });
         if let Err(e) = spawned {
             let e = format!("no thread to run it on: {e}");
@@ -156,11 +195,27 @@ pub(crate) fn serve<W: Write + Send + 'static>(
     Ok(())
 }
 
-/// A request's id, arguments, and whether it asks for JSON output as a
-/// value; or its id (if it has one) and what is wrong with it.
-fn request(line: &[u8]) -> Result<(Value, Vec<String>, bool), (Value, String)> {
+/// A line of input.
+enum Line {
+    /// A command to run.
+    Run {
+        id: Value,
+        args: Vec<String>,
+        /// Whether its JSON output is wanted as a value.
+        json: bool,
+    },
+    /// The id of a request to cancel.
+    Cancel(Value),
+}
+
+/// What `line` asks for; or its id (if it has one) and what is wrong with
+/// it.
+fn request(line: &[u8]) -> Result<Line, (Value, String)> {
     let v: Value =
         serde_json::from_slice(line).map_err(|e| (Value::Null, format!("not JSON: {e}")))?;
+    if let Some(id) = v.get("cancel") {
+        return Ok(Line::Cancel(id.clone()));
+    }
     let id = v.get("id").cloned().unwrap_or(Value::Null);
     let args = v
         .get("args")
@@ -173,25 +228,28 @@ fn request(line: &[u8]) -> Result<(Value, Vec<String>, bool), (Value, String)> {
         .ok_or_else(|| (id.clone(), "`args` must be an array of strings".to_owned()))?;
     match args.first().map(String::as_str) {
         Some(c @ ("serve" | "mcp")) => Err((id, format!("'{c}' is not a command to serve"))),
-        _ => Ok((
+        _ => Ok(Line::Run {
             id,
             args,
-            v.get("json").and_then(Value::as_bool) == Some(true),
-        )),
+            json: v.get("json").and_then(Value::as_bool) == Some(true),
+        }),
     }
 }
 
 /// Runs the command `args`, and its response to request `id`: a line of
 /// JSON. (Written as it is made: a command's output can be hundreds of
 /// megabytes, which a JSON value would copy and copy again.)
-fn answer(id: &Value, args: &[String], json: bool, slice: turbonop_macho::SliceChoice) -> Vec<u8> {
+fn answer(id: &Value, args: &[String], json: bool, session: &Session) -> Vec<u8> {
     let (code, out) = crate::out::capture(|| {
-        std::panic::catch_unwind(|| crate::command(args, slice)).unwrap_or_else(|_| {
+        std::panic::catch_unwind(|| crate::command(args, session)).unwrap_or_else(|_| {
             ereport!("hexcavator: internal error (a bug: please report it)");
             ExitCode::from(101)
         })
     });
     let code = code_of(code);
+    if code > crate::options::NO && session.check().is_err() {
+        return format!("{}\n", json!({ "id": id, "error": "cancelled" })).into_bytes();
+    }
     let mut line = Vec::with_capacity(out.stdout.len() + out.stderr.len() + 64);
     line.extend_from_slice(b"{\"id\":");
     let _ = serde_json::to_writer(&mut line, id);
@@ -245,7 +303,7 @@ fn send<W: Write>(output: &Mutex<W>, message: &Value) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    fn exchange(input: &str, slice: turbonop_macho::SliceChoice) -> Vec<Value> {
+    fn exchange(input: &str, slice: SliceChoice) -> Vec<Value> {
         let out = Arc::new(Mutex::new(Vec::new()));
         serve(input.as_bytes(), &out, slice).unwrap();
         let bytes = std::mem::take(&mut *out.lock().unwrap());
@@ -261,7 +319,7 @@ mod tests {
 
     #[test]
     fn commands_answer_with_their_output_and_code() {
-        let slice = turbonop_macho::SliceChoice::Host;
+        let slice = SliceChoice::Host;
         let all = exchange(
             concat!(
                 "{\"id\": 1, \"args\": [\"version\"]}\n",
@@ -289,7 +347,7 @@ mod tests {
 
     #[test]
     fn requests_that_are_not_are_errors() {
-        let slice = turbonop_macho::SliceChoice::Host;
+        let slice = SliceChoice::Host;
         let all = exchange(
             concat!(
                 "not json\n",
@@ -311,7 +369,7 @@ mod tests {
 
     #[test]
     fn a_line_that_is_not_text_does_not_end_the_session() {
-        let slice = turbonop_macho::SliceChoice::Host;
+        let slice = SliceChoice::Host;
         let mut input = b"{\"id\": \xFF}\n".to_vec();
         input.extend_from_slice(b"{\"id\": 1, \"args\": [\"version\"]}\n");
         let out = Arc::new(Mutex::new(Vec::new()));
@@ -325,13 +383,48 @@ mod tests {
 
     #[test]
     fn more_requests_than_run_at_once_are_all_answered() {
-        let slice = turbonop_macho::SliceChoice::Host;
+        let slice = SliceChoice::Host;
         let count = AT_ONCE as u64 * 5;
         let input: String = (0..count)
             .map(|i| format!("{{\"id\": {i}, \"args\": [\"version\"]}}\n"))
             .collect();
         let all = exchange(&input, slice);
         assert!(all.iter().map(|v| v["id"].as_u64().unwrap()).eq(0..count));
+    }
+
+    #[test]
+    fn a_cancelled_request_says_so() {
+        let running = Arc::<Running>::default();
+        let sessions = [Session::default(), Session::default(), Session::default()];
+        // (Two of one id: each ends alone, and both are cancelled.)
+        let [a, b, c] =
+            [(1, 0), (2, 1), (2, 2)].map(|(id, i)| running.start(json!(id), &sessions[i]));
+        running.cancel(&json!(3));
+        assert!(sessions.iter().all(|s| s.check().is_ok()));
+        running.cancel(&json!(2));
+        let cancelled = sessions.each_ref().map(|s| s.check().is_err());
+        assert_eq!(cancelled, [false, true, true]);
+        drop(b);
+        assert_eq!(running.requests().len(), 2);
+        drop((a, c));
+        running.wait();
+
+        let image = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../testdata/lines/lines.exe"
+        );
+        let args = ["size", "--json", image].map(String::from);
+        let line = answer(&json!(2), &args, true, &sessions[1]);
+        let v: Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(v, json!({ "id": 2, "error": "cancelled" }));
+        let line = answer(&json!(1), &args, true, &sessions[0]);
+        let v: Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(v["code"], 0);
+        // To cancel what isn't running does nothing, and has no answer.
+        let input = "{\"cancel\": 7}\n{\"id\": 7, \"args\": [\"version\"]}\n";
+        let all = exchange(input, SliceChoice::Host);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0]["code"], 0);
     }
 
     #[test]

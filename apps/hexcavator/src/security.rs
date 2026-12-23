@@ -37,8 +37,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::JSON,
 ];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
-    let session = Session::new(slice);
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     crate::out::answers(
         args,
         "security",
@@ -48,7 +47,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
                 debug: args.debug(),
                 audit: args.has("audit"),
             };
-            security::compute(&session, &request)
+            security::compute(session, &request)
         },
         |_| true,
         shown,

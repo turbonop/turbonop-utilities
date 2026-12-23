@@ -35,8 +35,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::JSON,
 ];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
-    let session = Session::new(slice);
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let roots: Vec<PathBuf> = args.values("root").map(PathBuf::from).collect();
     crate::out::answers(
         args,
@@ -46,7 +45,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
                 image,
                 roots: &roots,
             };
-            signature::compute(&session, &request)
+            signature::compute(session, &request)
         },
         Response::verified,
         shown,

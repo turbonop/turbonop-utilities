@@ -44,7 +44,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::JSON,
 ];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let (why, image) = (args.text("why"), args.path("image"));
     let base = args.one_base()?;
     let limit = args.limit()?;
@@ -65,7 +65,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         log: Path::new(args.one("log")?),
         question,
     };
-    let found = linkerlog::compute(&Session::new(slice), &request)?;
+    let found = linkerlog::compute(session, &request)?;
     crate::out::answer(args, found, |found| match found {
         Response::Summary(s) => summary(s, limit),
         Response::Why(w) => explain(w).join("\n") + "\n",

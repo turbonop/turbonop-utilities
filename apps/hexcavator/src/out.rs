@@ -160,8 +160,10 @@ pub fn answers<T: serde::Serialize>(
     for image in images {
         match compute(Path::new(image)) {
             Ok(one) => found.push(one),
-            // (Wrong of one, it is of all.)
-            Err(e @ turbonop_explore::Error::Request(_)) => return Err(e.into()),
+            // (Of one, it is of all: a wrong request, or one not wanted.)
+            Err(e @ (turbonop_explore::Error::Request(_) | turbonop_explore::Error::Cancelled)) => {
+                return Err(e.into());
+            }
             Err(e) => {
                 stderr_line(&format!("hexcavator {command}: {e}"));
                 failed = true;

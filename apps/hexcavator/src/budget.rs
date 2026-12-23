@@ -50,7 +50,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::JSON,
 ];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let [budget, image] = &args.rest[..] else {
         return Err(options::misused("give a budget file and an image"));
     };
@@ -73,7 +73,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         source_maps: &args.source_maps()?,
         stripped: args.has("stripped"),
     };
-    let found = budget::compute(&Session::new(slice), &request)?;
+    let found = budget::compute(session, &request)?;
     for note in &found.notes {
         crate::out::note(Some(note));
     }

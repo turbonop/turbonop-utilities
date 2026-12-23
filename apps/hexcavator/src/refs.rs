@@ -57,7 +57,7 @@ to it (see `hexcavator help refs`).";
 
 pub(crate) const WHY_OPTIONS: &[OptionSpec] = &[options::DEBUG, options::JSON];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let (image, name) = args.image_and("a name")?;
     let limit = args.limit()?;
     let question = if args.has("identical") {
@@ -70,12 +70,12 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         Question::Summary { limit }
     };
     let only = args.has("unreachable");
-    answer(args, &image, question, slice, |found| text(found, only))
+    answer(args, &image, question, session, |found| text(found, only))
 }
 
-pub(crate) fn run_why(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run_why(args: &Arguments, session: &Session) -> Outcome {
     let (image, name) = args.image_with("name")?;
-    answer(args, &image, Question::Why(name), slice, |found| {
+    answer(args, &image, Question::Why(name), session, |found| {
         text(found, false)
     })
 }
@@ -84,7 +84,7 @@ fn answer(
     args: &Arguments,
     image: &Path,
     question: Question<'_>,
-    slice: turbonop_macho::SliceChoice,
+    session: &Session,
     text: impl FnOnce(&Response) -> String,
 ) -> Outcome {
     let request = Request {
@@ -92,7 +92,7 @@ fn answer(
         debug: args.debug(),
         question,
     };
-    let found = references::compute(&Session::new(slice), &request)?;
+    let found = references::compute(session, &request)?;
     crate::out::note(found.note.as_deref());
     crate::out::answer(args, found, text)
 }
@@ -102,7 +102,7 @@ pub(crate) fn run_comparison(
     args: &Arguments,
     old: &Path,
     new: &Path,
-    slice: turbonop_macho::SliceChoice,
+    session: &Session,
 ) -> Outcome {
     let base_debug = args.path("base-debug");
     let request = ComparisonRequest {
@@ -114,7 +114,7 @@ pub(crate) fn run_comparison(
         },
         limit: args.limit()?,
     };
-    let found = references::compare(&Session::new(slice), &request)?;
+    let found = references::compare(session, &request)?;
     for note in &found.notes {
         crate::out::note(Some(note));
     }

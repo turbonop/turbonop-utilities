@@ -26,7 +26,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::JSON,
 ];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let (image, address) = args.image_with("address")?;
     let address = turbonop_program::addresses::hexadecimal(address)
         .ok_or_else(|| options::misused(format!("'{address}' is not a hexadecimal address")))?;
@@ -36,7 +36,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         address,
         in_file: args.has("file"),
     };
-    let found = at::compute(&Session::new(slice), &request)?;
+    let found = at::compute(session, &request)?;
     crate::out::note(found.note.as_deref());
     crate::out::answer(args, found, text)
 }

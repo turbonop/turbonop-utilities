@@ -8,6 +8,8 @@ use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use turbonop_explore::Session;
+
 use serde_json::{Value, json};
 use turbonop_program::addresses::{self, Frame, ImageAt, Symbolizer};
 
@@ -57,15 +59,20 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::flag(&["json"], "each address and its frames as JSON"),
 ];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let o = asked(args)?;
-    addresses::with_symbolizer(&o.images, o.debug.as_deref(), slice, |symbolizer| {
-        if o.addresses.is_empty() {
-            text(&o, symbolizer)
-        } else {
-            answers(&o, symbolizer)
-        }
-    })?
+    addresses::with_symbolizer(
+        &o.images,
+        o.debug.as_deref(),
+        session.slice(),
+        |symbolizer| {
+            if o.addresses.is_empty() {
+                text(&o, symbolizer)
+            } else {
+                answers(&o, symbolizer)
+            }
+        },
+    )?
 }
 
 struct Options {

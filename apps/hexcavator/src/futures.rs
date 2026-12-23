@@ -22,7 +22,7 @@ gives one's bytes in order.";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[options::DEBUG, options::LIMIT, options::JSON];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let (image, text) = args.image_and("text")?;
     let limit = args.limit()?;
     let request = Request {
@@ -30,7 +30,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         debug: args.debug(),
         text,
     };
-    let found = futures::compute(&Session::new(slice), &request)?;
+    let found = futures::compute(session, &request)?;
     crate::out::answer(args, found, |found| shown(found, limit))
 }
 

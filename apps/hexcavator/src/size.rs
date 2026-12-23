@@ -406,7 +406,7 @@ fn choices(
     })
 }
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     if args.has("list-sources") {
         let text: String = Source::ALL
             .iter()
@@ -415,7 +415,6 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         return Ok(crate::out::print(text.as_bytes()));
     }
     let asked = asked(args, &args.rest)?;
-    let session = Session::new(slice);
     let images = asked.images();
     let text = if asked.table {
         // (Only sources of --by: they are apart from a viewer's others,
@@ -424,22 +423,22 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
             true => &asked.sources[..],
             false => &[],
         };
-        let table = noted(size::table(&session, &images, sources)?);
+        let table = noted(size::table(session, &images, sources)?);
         line_of_json(&table)?
     } else if asked.mangled {
-        line_of_json(&noted(size::mangled_names(&session, &images)?))?
+        line_of_json(&noted(size::mangled_names(session, &images)?))?
     } else if !asked.sources.is_empty() {
-        report(&session, &asked, &asked.sources)?
+        report(session, &asked, &asked.sources)?
     } else if asked.sizebench {
-        let mut lines = size::sizebench(&session, &images.image)?;
+        let mut lines = size::sizebench(session, &images.image)?;
         lines.push(String::new());
         lines.join("\n")
     } else {
         // By sections, libraries, and compilands; or by sections alone,
         // when nothing says more.
-        match overview(&session, &images.image)? {
+        match overview(session, &images.image)? {
             Some(found) => tables(&found, &images.image, asked.rows.max_rows),
-            None => report(&session, &asked, &[Source::Sections.into()])?,
+            None => report(session, &asked, &[Source::Sections.into()])?,
         }
     };
     Ok(crate::out::print(text.as_bytes()))

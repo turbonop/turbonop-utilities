@@ -32,7 +32,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::JSON,
 ];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let limit = args.limit()?;
     let base = args.one_base()?;
     let request = Request {
@@ -45,7 +45,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         com: args.has("com"),
         limit,
     };
-    let found = findings::compute(&Session::new(slice), &request)?;
+    let found = findings::compute(session, &request)?;
     crate::out::answer(args, found, |found| match found {
         Response::Findings(found) => shown(found, &request),
         Response::Changes(changes) => compared(changes),

@@ -25,14 +25,14 @@ aren't either. A location is what a panic says of where it was
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[options::DEBUG, options::LIMIT, options::JSON];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let image = args.one("image")?;
     let limit = args.limit()?;
     let request = Request {
         image: image.as_ref(),
         debug: args.debug(),
     };
-    let found = panics::compute(&Session::new(slice), &request)?;
+    let found = panics::compute(session, &request)?;
     crate::out::note(found.note.as_deref());
     crate::out::answer(args, found, |found| shown(found, limit))
 }

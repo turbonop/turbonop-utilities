@@ -52,7 +52,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     ),
 ];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let save = args.value("save").map(Path::new);
     let most = match (args.has("limit"), args.has("json")) {
         (true, _) => args.limit()?,
@@ -70,7 +70,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         image: Path::new(args.one("image")?),
         question,
     };
-    let found = resources::compute(&Session::new(slice), &request)?;
+    let found = resources::compute(session, &request)?;
     if let (Response::File(file), Some(save)) = (&found, save) {
         std::fs::write(save, &file.bytes).map_err(|e| format!("{}: {e}", save.display()))?;
     }

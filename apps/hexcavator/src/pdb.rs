@@ -5,6 +5,7 @@ use std::io::{self, Write as _};
 use std::path::Path;
 
 use turbonop_dump::pdb::Options;
+use turbonop_explore::Session;
 
 pub(crate) const ABOUT: &str = "\
 A PDB's contents: the file given, or (given an image) the one found for it,
@@ -62,7 +63,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
 ];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let mut o = if args.has("all") {
         Options::all()
     } else {
@@ -110,7 +111,13 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
     }
     let mut out = io::BufWriter::new(crate::out::stdout());
     let debug = args.path("debug");
-    let dumped = turbonop_dump::pdb::dump(&mut out, Path::new(path), debug.as_deref(), &o, slice)
-        .and_then(|r| out.flush().map(|()| r));
+    let dumped = turbonop_dump::pdb::dump(
+        &mut out,
+        Path::new(path),
+        debug.as_deref(),
+        &o,
+        session.slice(),
+    )
+    .and_then(|r| out.flush().map(|()| r));
     Ok(crate::out::finished_with("dump pdb", dumped))
 }

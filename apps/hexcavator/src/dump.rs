@@ -4,6 +4,7 @@
 use std::io::{self, Write as _};
 
 use turbonop_dump::image::Options;
+use turbonop_explore::Session;
 
 use crate::options::{self, Arguments, Outcome};
 
@@ -60,7 +61,7 @@ const OPTIONS: &[&str] = &[
     "unwindinfo",
 ];
 
-pub(crate) fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &[String], session: &Session) -> Outcome {
     let mut options = Options::default();
     let mut paths = Vec::new();
     for arg in args {
@@ -102,7 +103,7 @@ pub(crate) fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> Outcom
         && turbonop_mmap::Mmap::open(path).is_ok_and(|data| turbonop_pdb::check(&data).is_ok())
     {
         let args = Arguments::parse(args, crate::pdb::OPTIONS, false)?;
-        return crate::pdb::run(&args, slice);
+        return crate::pdb::run(&args, session);
     }
 
     let mut out = io::BufWriter::new(crate::out::stdout());

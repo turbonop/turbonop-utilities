@@ -2,6 +2,7 @@
 //! [`turbonop_dump::dwarf`]).
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
+use turbonop_explore::Session;
 
 use turbonop_dump::dwarf::Options;
 
@@ -44,7 +45,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
 ];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let all = args.has("all");
     let mut o = Options {
         file: Some(args.one("file")?.to_string()),
@@ -67,7 +68,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         o.summary = true;
     }
     let mut out = crate::out::stdout();
-    let dumped = turbonop_dump::dwarf::dump(&mut out, &o, slice);
+    let dumped = turbonop_dump::dwarf::dump(&mut out, &o, session.slice());
     Ok(crate::out::finished_with("dump dwarf", dumped))
 }
 

@@ -31,7 +31,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::flag(&["columns"], "list the columns, and what they hold"),
 ];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     if args.has("columns") {
         let mut out = String::new();
         for c in COLUMNS {
@@ -45,7 +45,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         debug: args.debug(),
         query,
     };
-    let found = symbols::compute(&Session::new(slice), &request)?;
+    let found = symbols::compute(session, &request)?;
     crate::out::note(found.note.as_deref());
     if args.has("csv") {
         return Ok(crate::out::print(csv(&found).as_bytes()));

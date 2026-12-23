@@ -60,7 +60,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
 /// The most examples the text lists of a recommendation, unless told.
 const DEFAULT_EXAMPLES: usize = 5;
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let importers: Vec<PathBuf> = args.values("importers").map(PathBuf::from).collect();
     let limit = if args.has("limit") {
         args.limit()?
@@ -75,7 +75,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         importers: &importers,
         limit,
     };
-    let found = recommend::compute(&Session::new(slice), &request)?;
+    let found = recommend::compute(session, &request)?;
     if found.importers_cut {
         crate::out::note(Some(
             "not every file was searched for importers: too many, or too deep in their directories",

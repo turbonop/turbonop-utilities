@@ -5,6 +5,8 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::process::ExitCode;
 
+use turbonop_explore::Session;
+
 use serde_json::{Value, json};
 use turbonop_metadata::{Facts, Format, Kind};
 use turbonop_mmap::Mmap;
@@ -23,12 +25,12 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[options::flag(
 
 /// What a file is and what hexcavator does with it, for editors: its
 /// [`Facts`], and the tools that apply (see [`tools_for`]).
-fn info_json(path: &str, slice: turbonop_macho::SliceChoice) -> Value {
+fn info_json(path: &str, session: &Session) -> Value {
     let data = match Mmap::open(path) {
         Ok(m) => m,
         Err(e) => return json!({ "path": path, "error": e.to_string() }),
     };
-    let facts = Facts::of(Path::new(path), &data, slice);
+    let facts = Facts::of(Path::new(path), &data, session.slice());
     // (Whether a strip would take something from it: its debug information
     // or symbols.)
     let stripped = !turbonop_size::strip::ranges(&data).is_empty();
@@ -100,13 +102,13 @@ fn tools_for(facts: &Facts, stripped: bool) -> Vec<&'static str> {
     t
 }
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let paths = &args.rest;
     if paths.is_empty() {
         return Err(options::misused("no file given"));
     }
     if args.has("json") {
-        let all: Vec<Value> = paths.iter().map(|p| info_json(p, slice)).collect();
+        let all: Vec<Value> = paths.iter().map(|p| info_json(p, session)).collect();
         let failed = all.iter().any(|v| v.get("error").is_some());
         let printed = out::print(format!("{}\n", Value::Array(all)).as_bytes());
         // (Each file's error is in its place, and said by the status too.)

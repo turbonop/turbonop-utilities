@@ -431,12 +431,26 @@ pub(crate) fn function_address(m: &Module<'_>, index: u32) -> Option<u64> {
     Some(function_range(m, &f)?.0)
 }
 
-/// A code section entry's body, as `(address, size)` (see
-/// [`function_address`]).
-pub(crate) fn function_range(m: &Module<'_>, f: &turbonop_wasm::Piece) -> Option<(u64, u64)> {
+/// A code section entry's body, as `(address, size)`: its offset into the
+/// code section's contents, as DWARF's addresses are.
+pub fn function_range(m: &Module<'_>, f: &turbonop_wasm::Piece) -> Option<(u64, u64)> {
     let code = m.sections().iter().find(|s| s.id == SECTION_CODE)?;
     let (at, body) = m.body(f)?;
     Some((at.checked_sub(code.contents_offset)?, body.len() as u64))
+}
+
+/// The address of each function the module defines (see
+/// [`function_range`]), by its index.
+pub fn function_addresses(m: &Module<'_>) -> impl Iterator<Item = (u32, u64)> {
+    let start = m
+        .sections()
+        .iter()
+        .find(|s| s.id == SECTION_CODE)
+        .map(|s| s.contents_offset);
+    m.functions().into_iter().filter_map(move |f| {
+        let (at, _) = m.body(&f)?;
+        Some((f.index, at.checked_sub(start?)?))
+    })
 }
 
 /// Bytes of the code section, by offset into its contents; or of a data

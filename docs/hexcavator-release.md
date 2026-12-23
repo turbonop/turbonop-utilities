@@ -121,8 +121,7 @@ are.
   fast.
 - **Four formats**: stripped images analyzed by their unwind data, exports,
   and function tables; libraries named on ELF, Mach-O, and WebAssembly;
-  WebAssembly's disassembly with source lines and a graph; sources
-  described in every format's terms; findings' goldens from DWARF.
+  sources described in every format's terms; findings' goldens from DWARF.
 - **Rust**: one spelling of a type in every format (Rust's), and either
   accepted in a search; enums by variant, tag, and niche; trait objects'
   vtables; `cargo hexcavator`.

@@ -91,6 +91,12 @@ test("variables named in instructions, as windbg does", () => {
   assert.deepStrictEqual(d.annotate("ldr         w0,[sp,#0x18]", 0x2004n, arm), ["[sp,#0x18] = q.n"]);
   assert.deepStrictEqual(a("mov         eax,r8d", 0x1006), [], "in a gap");
   assert.deepStrictEqual(a("mov         eax,r8d", 0x100c), ["r8d = gone"]);
+  // WebAssembly's locals.
+  const wasm = [{ name: "n", size: 4, fields: [], pointee: [], ranges: [range("0x42", "0x78", { register: "local 2" })] }];
+  assert.deepStrictEqual(d.annotate("    local.get 2", 0x5bn, wasm), ["local 2 = n"]);
+  assert.deepStrictEqual(d.annotate("local.get 20", 0x5bn, wasm), []);
+  assert.deepStrictEqual(d.annotate("i32.const 2", 0x5bn, wasm), []);
+  assert.deepStrictEqual(d.annotate("local.get 2", 0x80n, wasm), []);
   assert.strictEqual(d.displacement("-", "10h"), -16);
   assert.strictEqual(d.displacement("+", "#-0x10"), -16);
   assert.strictEqual(d.displacement("+", "zz"), null);

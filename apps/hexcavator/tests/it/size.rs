@@ -1212,25 +1212,25 @@ fn disassemble() {
     let wasm = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/wasm/module.wasm");
     let (ok, stdout, stderr) = hexcavator(&["size".as_ref(), wasm.as_os_str()]);
     assert!(ok && stdout.contains("    Code\n"), "{stdout}{stderr}");
-    // A module's function: offsets in the file (as llvm-objdump's), calls
-    // named; one without a name is func[i], with its locals.
+    // A module's function: offsets in the code section (as in
+    // DWARF, and as `at` takes them), calls named; one without a name is func[i], with its locals.
     let (ok, stdout, stderr) = hexcavator(&["disasm".as_ref(), wasm.as_os_str(), "main".as_ref()]);
     assert!(ok, "{stderr}");
     assert_eq!(
         stdout,
         "main:\n\
-         \x20              86  i32.const 2\n\
-         \x20              88  i32.const 3\n\
-         \x20              8a  call 1 <add>\n\
-         \x20              8c  call 2 <square>\n\
-         \x20              8e  call 0 <log>\n\
-         \x20              90  end\n"
+         \x20              13  i32.const 2\n\
+         \x20              15  i32.const 3\n\
+         \x20              17  call 1 <add>\n\
+         \x20              19  call 2 <square>\n\
+         \x20              1b  call 0 <log>\n\
+         \x20              1d  end\n"
     );
     let (ok, stdout, stderr) =
         hexcavator(&["disasm".as_ref(), wasm.as_os_str(), "func[3]".as_ref()]);
     assert!(ok, "{stderr}");
     assert!(
-        stdout.starts_with("func[3]:\n               92  (local i32 i32)\n"),
+        stdout.starts_with("func[3]:\n               1f  (local i32 i32)\n"),
         "{stdout}"
     );
     // A PE image's function, from its PDB: by its name without its

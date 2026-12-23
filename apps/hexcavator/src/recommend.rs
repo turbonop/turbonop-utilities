@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use turbonop_image::ImageView;
 
 use serde_json::json;
+use turbonop_size::cargo_profile::{Settings, is_rust_program};
 use turbonop_size::findings;
 use turbonop_size::recommend::{Link, Recommendation, Toolchain, recommend};
 
@@ -15,7 +16,7 @@ Changes to the build that would make an image smaller (PE, ELF, Mach-O, or
 WebAssembly), largest saving first, each measured from the image and its
 debug information (what can't be measured isn't recommended), in the terms
 of its toolchain (MSVC's; GCC's and Clang's, MinGW's too; Apple's; or
-wasm-ld's and Binaryen's):
+wasm-ld's and Binaryen's; a Rust program's in Cargo's and rustc's):
 
 - compile an object with /Gy or /Gw (-ffunction-sections or
   -fdata-sections), when it has functions or data nothing reaches that the
@@ -32,6 +33,10 @@ wasm-ld's and Binaryen's):
   given its importers, what none of them imports (-fvisibility=hidden, a
   version script; a DLL's __declspec(dllexport) or .def file), or a Mach-O
   executable's exports, which only plugins could use.
+
+Of a Rust program, first the settings of the Cargo profile it was built
+with, as far as the image shows them (each with what shows it): opt-level,
+debug, strip, overflow-checks, lto, panic, incremental, codegen-units.
 
 Without debug information (none given, and none found), only what the
 image's own structure shows: its exports, relative relocations as RELR
@@ -181,7 +186,7 @@ pub(crate) fn with_libraries(
         }
     }
     if let Some(rec) = turbonop_size::recommend::unused_libraries(r.toolchain, &unused) {
-        r.recs.push(rec);
+        r.add(vec![rec]);
         r.recs.sort_by_key(|r| std::cmp::Reverse(r.saving));
     }
 }
@@ -211,8 +216,7 @@ pub(crate) fn with_exports(
             c_prefix,
         )
     };
-    r.recs
-        .extend(exports::recommend(&ex, imports.as_ref(), &demangle));
+    r.add(exports::recommend(&ex, imports.as_ref(), &demangle));
     r.recs.sort_by_key(|r| std::cmp::Reverse(r.saving));
     r.importers = imports.map(|i| i.importers);
 }
@@ -299,6 +303,8 @@ pub(crate) struct Recommended {
     /// Whether there was debug information (else only what the image's
     /// structure shows).
     pub debug: bool,
+    /// A Rust program's Cargo profile, as the image shows it.
+    pub profile: Option<Settings>,
     /// How many importers of the image were read (`-importers`), if any
     /// were given.
     pub importers: Option<usize>,
@@ -307,6 +313,16 @@ pub(crate) struct Recommended {
     /// and each function's, most costly first: (name, unwind, handlers, whether its
     /// cleanups are needless).
     pub exceptions: Option<ExceptionSummary>,
+}
+
+impl Recommended {
+    /// Adds `recs`, in Rust's terms if it is a Rust program.
+    fn add(&mut self, recs: Vec<Recommendation>) {
+        self.recs.extend(match &self.profile {
+            Some(p) => p.in_rusts_terms(recs, self.toolchain),
+            None => recs,
+        });
+    }
 }
 
 /// What exception handling costs an image (see `Recommended::exceptions`).
@@ -338,10 +354,20 @@ fn string_recommendations(
 /// structure shows ([`turbonop_size::recommend::structural`]).
 pub(crate) fn structural_only(image: &turbonop_image::AnyImage<'_>) -> Recommended {
     let mut recs = turbonop_size::recommend::structural(image);
+    let profile = Settings::of_symbols(image);
     let toolchain = Toolchain::of(image, None);
     let own =
         crate::relocations::demangled(turbonop_size::relocations::image_symbols(image), image);
-    recs.extend(string_recommendations(image, toolchain, &own, false));
+    recs.extend(string_recommendations(
+        image,
+        toolchain,
+        &own,
+        profile.is_some(),
+    ));
+    if let Some(p) = &profile {
+        recs = p.in_rusts_terms(recs, toolchain);
+        recs.extend(Settings::strip(image));
+    }
     recs.sort_by_key(|r| std::cmp::Reverse(r.saving));
     Recommended {
         recs,
@@ -350,6 +376,7 @@ pub(crate) fn structural_only(image: &turbonop_image::AnyImage<'_>) -> Recommend
         judged: None,
         unsectioned: false,
         debug: false,
+        profile,
         importers: None,
         exceptions: None,
     }
@@ -365,7 +392,8 @@ pub(crate) fn recommendations(
 ) -> Recommended {
     let toolchain = Toolchain::of(image, Some(debug));
     // (A Rust program's advice is in Rust's terms.)
-    let rust = turbonop_size::recommend::is_rust(syms);
+    let rust = is_rust_program(debug, syms);
+    let profile = rust.then(|| Settings::read(image, debug, syms, x));
     let link = debug
         .linker_info()
         .ok()
@@ -449,9 +477,9 @@ pub(crate) fn recommendations(
     recs.extend(pointers);
     recs.extend(strings);
     recs.extend(turbonop_size::recommend::noexcept(x, &eh, toolchain, rust));
-    // A Rust program's panics and Debug formatting.
+    // Rust's panics and Debug formatting.
     // (A Rust program's: its PDB's publics name its Debug implementations.)
-    let debug_impls = if rust {
+    let debug_impls = if turbonop_size::recommend::is_rust(syms) {
         turbonop_size::recommend::debug_impls(debug)
     } else {
         turbonop_hash::Set::default()
@@ -480,6 +508,10 @@ pub(crate) fn recommendations(
     // And what the image's structure says, largest saving first with the
     // rest.
     recs.extend(turbonop_size::recommend::structural(image));
+    if let Some(p) = &profile {
+        recs = p.in_rusts_terms(recs, toolchain);
+        recs.extend(Settings::strip(image));
+    }
     recs.sort_by_key(|r| std::cmp::Reverse(r.saving));
     Recommended {
         recs,
@@ -488,6 +520,7 @@ pub(crate) fn recommendations(
         judged: (!unsectioned).then_some(judged),
         unsectioned,
         debug: true,
+        profile,
         importers: None,
         exceptions,
     }
@@ -501,7 +534,37 @@ fn toolchain_name(t: Toolchain) -> &'static str {
 pub(crate) fn as_text(r: &Recommended, most: usize) -> String {
     let recs = &r.recs;
     let mut out = String::new();
+    if let Some(p) = &r.profile {
+        out.push_str("A Rust program. Its Cargo profile, as far as the image shows it:\n");
+        for s in p.shown() {
+            let setting = format!("{}: {}", s.setting, s.value);
+            let _ = writeln!(out, "  {setting:<34}  {}", s.evidence);
+        }
+        let unsaid = p.unsaid();
+        if !unsaid.is_empty() {
+            let _ = writeln!(out, "  (not shown: {})", unsaid.join(", "));
+        }
+    }
     match (r.link, r.judged) {
+        // (In no linker's terms.)
+        (_, Some(judged)) if r.profile.is_some() => {
+            let did = |b: bool| if b { "did" } else { "didn't" };
+            // (An image shows no more of folding than what was left of it.)
+            if r.link.is_some() || judged.opt_icf {
+                let _ = writeln!(
+                    out,
+                    "The link {} drop functions nothing reaches, and {} fold identical ones.",
+                    did(judged.opt_ref),
+                    did(judged.opt_icf)
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "The link {} drop functions nothing reaches, as the image shows it.",
+                    did(judged.opt_ref)
+                );
+            }
+        }
         (Some(l), _) => {
             let on = |b: bool| if b { "on" } else { "off" };
             let _ = writeln!(
@@ -582,6 +645,13 @@ pub(crate) fn as_json(r: &Recommended, most: usize) -> String {
         // image's structure shows.)
         "judged": r.judged.map(|l| json!({"optRef": l.opt_ref, "optIcf": l.opt_icf})),
         "debug": r.debug,
+        // (A Rust program's: null for others.)
+        "cargoProfile": r.profile.as_ref().map(|p| json!({
+            "settings": p.shown().iter().map(|s| json!({
+                "setting": s.setting, "value": s.value, "evidence": s.evidence,
+            })).collect::<Vec<_>>(),
+            "notShown": p.unsaid(),
+        })),
         // (How many of the importers given load it.)
         "importers": r.importers,
         // What exception handling costs, by function.

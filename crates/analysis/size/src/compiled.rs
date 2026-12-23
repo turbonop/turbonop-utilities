@@ -86,6 +86,17 @@ impl Compiled {
         known
     }
 
+    /// Whether every compiland whose language is recorded (at least one)
+    /// is Rust.
+    pub fn only_rust(&self) -> bool {
+        let mut known = self.options.iter().filter(|o| !o.language.is_empty());
+        let mut any = false;
+        known.all(|o| {
+            any = true;
+            o.language == "Rust"
+        }) && any
+    }
+
     /// The compilands compiled without functions in sections of their own
     /// (their arguments recorded), by index.
     pub fn without_function_sections(&self) -> impl Iterator<Item = u32> + '_ {

@@ -23,6 +23,7 @@
 use turbonop_global_alloc as _;
 
 pub mod budget;
+pub mod cargo_profile;
 pub mod clr;
 pub mod custom;
 pub mod describe;

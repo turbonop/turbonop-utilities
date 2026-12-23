@@ -97,3 +97,57 @@ fn futures() {
         assert_eq!(v["futures"][0]["states"][3]["at"]["wait"], 0, "{shop}: {v}");
     }
 }
+
+/// Advice in Cargo's terms, and the profile as each image shows it: what it
+/// doesn't show is said to be so.
+#[test]
+fn recommendations() {
+    for shop in SHOPS {
+        let out = hexcavator(shop, &["recommend"]);
+        assert!(
+            out.starts_with("A Rust program. Its Cargo profile, as far as the image shows it:\n")
+                && out.contains("(not shown: opt-level, "),
+            "{shop}: {out}"
+        );
+        for foreign in [
+            "/OPT:",
+            "/Gy",
+            "-ffunction-sections",
+            "link with",
+            "wasm-strip",
+        ] {
+            assert!(!out.contains(foreign), "{shop}: {foreign}: {out}");
+        }
+        let out = hexcavator(shop, &["recommend", "--json"]);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let settings = v["cargoProfile"]["settings"].as_array().unwrap();
+        let value = |name: &str| {
+            let mut all = settings.iter();
+            all.find(|s| s["setting"] == name)
+                .and_then(|s| s["value"].as_str())
+        };
+        let windows = shop.ends_with(".exe");
+        assert_eq!(
+            value("lto"),
+            windows.then_some("false, or \"off\""),
+            "{shop}: {v}"
+        );
+        let elf_or_wasm = !windows && !shop.ends_with("macos");
+        assert_eq!(
+            value("strip"),
+            elf_or_wasm.then_some("not \"symbols\""),
+            "{shop}: {v}"
+        );
+    }
+}
+
+#[test]
+fn findings_in_rusts_terms() {
+    for shop in &SHOPS[..3] {
+        let out = hexcavator(shop, &["findings"]);
+        assert!(
+            out.contains("Generic families: ") && !out.contains("emplate"),
+            "{shop}: {out}"
+        );
+    }
+}

@@ -152,7 +152,7 @@ fn pe() {
     assert!(g["problems"].as_array().unwrap().is_empty());
 }
 
-/// The text form: the tree, then the problems; exit 1 when something the
+/// The text form: whether it loads, the tree, then the problems; exit 1 when something the
 /// program needs is missing.
 #[test]
 fn text() {
@@ -165,7 +165,10 @@ fn text() {
     ]);
     assert_eq!(code, 1);
     let lines: Vec<&str> = out.lines().collect();
-    assert!(lines[0].starts_with("app.exe  PE x64  "), "{out}");
+    assert_eq!(lines[0], "The program doesn't load: 2 errors, below.");
+    assert_eq!(lines[1], "Its process:");
+    let root = lines.iter().position(|l| l.is_empty()).unwrap() + 1;
+    assert!(lines[root].starts_with("app.exe  PE x64  "), "{out}");
     assert!(out.contains("\n  helper.dll  "), "{out}");
     assert!(out.contains("\n    gone.dll  NOT FOUND\n"), "{out}");
     assert!(

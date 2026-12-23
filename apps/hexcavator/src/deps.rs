@@ -22,10 +22,12 @@ off for all of them (shadow stacks, a stack that isn't executable), or only
 for itself (Control Flow Guard). --protections says which modules, what loads
 them, and what a library loaded later does.
 
-  PE: known DLLs, the application's directory, the system directory
-      (System32; SysWOW64 or SysArm32 for 32-bit images), System, the
-      Windows directory, then the -L directories (and PATH, on Windows);
-      API sets by the API set schema; side-by-side assemblies (WinSxS);
+  PE: API sets by the API set schema; files of the side-by-side assemblies
+      that manifests name (WinSxS, or beside the program); a DLL of the name
+      loaded already; known DLLs; <program>.local; the program's directory,
+      the system directory (System32; SysWOW64 or SysArm32 for 32-bit
+      images), System, the Windows directory, then the -L directories (and
+      PATH, on Windows), or those a module's /DEPENDENTLOADFLAG names;
       forwarded exports followed.
   ELF: as the program's C library looks. glibc: a library loaded already
       by that name or DT_SONAME; rpath, the -L directories (as

@@ -1,7 +1,7 @@
 //! Windows' loader's rules. Each was seen on Windows 11, with programs and
 //! DLLs laid out as here.
 
-use turbonop_deps::{DepKind, Found, Graph, ImportStatus, Options, Severity, Status};
+use turbonop_deps::{Built, DepKind, Found, Graph, ImportStatus, Options, Severity, Status};
 
 use crate::tree::{Tree, loads};
 
@@ -622,4 +622,102 @@ fn the_systems_own_assemblies() {
         assembly(&depends("", "Mine", "1.0.0.0")).as_bytes(),
     );
     assert_eq!(who(&t), "app/Mine/who.dll");
+}
+
+/// A .NET program for any processor has a process of the system's, though
+/// its header says x86; and Windows loads its runtime, imported or not.
+#[test]
+fn a_dotnet_program() {
+    let t = tree();
+    let mut data = t.fixture("../../../clr/oracle/ClrDump.dll");
+    // (A library, made a program: IMAGE_FILE_DLL cleared.)
+    let header = u32::from_le_bytes(data[0x3C..0x40].try_into().unwrap()) as usize;
+    assert_eq!(data[header + 4..header + 6], [0x4C, 0x01], "for x86");
+    data[header + 23] &= !0x20;
+    t.write("app/main.exe", &data)
+        .put("who.dll", &["win/System32/mscoree.dll"])
+        .put(X86, &["win/SysWOW64/mscoree.dll"]);
+    let place = |g: &Graph| t.place(loads(g, 0, "mscoree.dll"));
+    // (Which system it is isn't known: x86, as it says.)
+    assert_eq!(
+        place(&analyze(&t, "app/main.exe")),
+        "win/SysWOW64/mscoree.dll"
+    );
+    t.put("who.dll", &["win/System32/ntdll.dll"]);
+    let g = analyze(&t, "app/main.exe");
+    assert_eq!(place(&g), "win/System32/mscoree.dll");
+    assert!(g.notes.iter().any(|n| n.contains(".NET")), "{:?}", g.notes);
+    // An x64 one without imports: the same.
+    let protection = g
+        .process
+        .protections
+        .iter()
+        .find(|p| p.key == "no-execute-data");
+    assert!(protection.unwrap().why.contains("64-bit"));
+}
+
+/// An image for a machine the system isn't for.
+#[test]
+fn another_system() {
+    let t = tree();
+    t.put("plain.exe", &["app/main.exe"])
+        .put("who.dll", &["app/who.dll", "win/System32/ntdll.dll"]);
+    assert!(errors(&analyze(&t, "app/main.exe")).is_empty());
+    t.put(X86, &["win/System32/ntdll.dll"]);
+    let g = analyze(&t, "app/main.exe");
+    assert!(
+        errors(&g)[0].starts_with("main.exe is for x64, which this system, for x86, doesn't run"),
+        "{:?}",
+        errors(&g)
+    );
+}
+
+/// What is said of a module, and who uses its exports.
+#[test]
+fn facts_and_exports() {
+    let t = tree();
+    t.put("mid-who.exe", &["app/main.exe"])
+        .put("mid.dll", &["app/mid.dll"])
+        .put("who.dll", &["app/who.dll"]);
+    let g = t.analyze(
+        "app/main.exe",
+        &Options {
+            facts: true,
+            exports_of: Some("WHO.dll".into()),
+            ..options(&t)
+        },
+    );
+    let who = loads(&g, 0, "who.dll");
+    let f = who.facts.as_ref().unwrap();
+    assert_eq!(f.own_name.as_deref(), Some("who.dll"));
+    assert_eq!(f.preferred_base, Some(0x1_8000_0000));
+    assert!(matches!(f.built, Some(Built::Reproducible(_))), "{f:?}");
+    assert_eq!(f.checksum.unwrap().recorded, 0);
+    assert_eq!(f.version, None);
+    assert_eq!(f.file_size, t.fixture("who.dll").len() as u64);
+    let e = g.exports.as_ref().unwrap();
+    assert_eq!(g.modules[e.module].name, "who.dll");
+    assert_eq!(e.list.len(), 1);
+    assert_eq!(e.list[0].name.as_deref(), Some("who"));
+    let users: Vec<&str> = e.list[0]
+        .used_by
+        .iter()
+        .map(|&m| g.modules[m].name.as_str())
+        .collect();
+    assert_eq!(users, ["main.exe", "mid.dll"]);
+    // One nothing names: none; and one nothing uses.
+    t.put("plain.exe", &["app/main.exe"])
+        .put("forward.dll", &["app/who.dll"]);
+    let list = |name: &str| {
+        let options = Options {
+            exports_of: Some(name.into()),
+            ..options(&t)
+        };
+        t.analyze("app/main.exe", &options).exports
+    };
+    assert_eq!(list("none.dll"), None);
+    let all = list("who.dll").unwrap().list;
+    assert!(all.iter().all(|e| e.used_by.is_empty()));
+    let go = all.iter().find(|e| e.name.as_deref() == Some("go"));
+    assert_eq!(go.unwrap().forward.as_deref(), Some("who.who"));
 }

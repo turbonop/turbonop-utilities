@@ -3,6 +3,7 @@
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
 use turbonop_explore::Session;
+use turbonop_program::addresses::hexadecimal;
 
 use turbonop_dump::dwarf::Options;
 
@@ -59,7 +60,7 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         find: args.text("find"),
         lookup: args
             .value("lookup")
-            .map(|v| address(v).ok_or_else(|| misplaced("lookup", v)))
+            .map(|v| hexadecimal(v).ok_or_else(|| misplaced("lookup", v)))
             .transpose()?,
         debug: args.text("debug"),
     };
@@ -70,12 +71,6 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let mut out = crate::out::stdout();
     let dumped = turbonop_dump::dwarf::dump(&mut out, &o, session.slice());
     Ok(crate::out::finished_with("dump dwarf", dumped))
-}
-
-/// An address, in hexadecimal (`0x` or not).
-pub(crate) fn address(v: &str) -> Option<u64> {
-    let digits = v.strip_prefix("0x").or_else(|| v.strip_prefix("0X"));
-    u64::from_str_radix(digits.unwrap_or(v), 16).ok()
 }
 
 /// What is said of an option whose value isn't an address.

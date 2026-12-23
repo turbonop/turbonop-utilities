@@ -40,11 +40,9 @@
 #[cfg(test)]
 use turbonop_global_alloc as _;
 
-mod crc;
 pub mod extra;
 mod text;
 
-pub use crc::{crc32, crc32_update};
 pub use extra::{ExtraField, ExtraFields, Zip64Values};
 pub use text::{DosDateTime, decode_cp437};
 
@@ -52,6 +50,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::OnceLock;
 
+use turbonop_core::crc32::checksum;
 use turbonop_core::{Error, ErrorKind, Result};
 
 /// A local file header's signature (`PK\3\4`).
@@ -373,7 +372,7 @@ impl<'d> Entry<'d> {
                 version: 1,
                 name_crc32,
                 text,
-            } if i == id && name_crc32 == crc32(raw) => Some(text),
+            } if i == id && name_crc32 == checksum(raw) => Some(text),
             _ => None,
         })
     }
@@ -1113,7 +1112,7 @@ impl<'d> Archive<'d> {
                 ));
             }
         };
-        if crc32(&out) != entry.crc32 {
+        if checksum(&out) != entry.crc32 {
             return Err(Error::new(ErrorKind::Malformed, at, "CRC-32 mismatch"));
         }
         Ok(out)

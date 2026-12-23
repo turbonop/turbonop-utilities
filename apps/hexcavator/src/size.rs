@@ -233,7 +233,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     let mut source_maps = Vec::new();
     let mut rows = 20;
     let mut min = rollup::Threshold::None;
-    let mut sort_by = SortBy::Both;
+    let mut sort_by = None;
     let mut domain = Domain::Both;
     let mut format = Format::Pretty;
     let mut list_sources = false;
@@ -318,12 +318,12 @@ fn parse(args: &[String]) -> Result<Options, String> {
             }
             Some("source-filter") => source_filter = Some(value(&mut i, "source-filter")?),
             Some("s") => {
-                sort_by = match value(&mut i, "s")?.as_str() {
+                sort_by = Some(match value(&mut i, "s")?.as_str() {
                     "vm" => SortBy::Vm,
                     "file" => SortBy::File,
                     "both" => SortBy::Both,
                     other => return Err(format!("-s: expected vm, file, or both, not '{other}'")),
-                }
+                });
             }
             Some("domain") => {
                 domain = match value(&mut i, "domain")?.as_str() {
@@ -461,7 +461,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         source_maps,
         rows: if rows == 0 { usize::MAX } else { rows },
         min,
-        sort_by,
+        sort_by: sort_by.unwrap_or(domain.sort_by()),
         domain,
         format,
         list_sources,
@@ -2486,6 +2486,15 @@ mod tests {
         assert_eq!(o.domain, Domain::File);
         assert_eq!(o.format, Format::Csv);
         assert_eq!(o.base, Some(PathBuf::from("b.dll")));
+        // Sorted by the sizes shown unless told otherwise, as bloaty does.
+        for (domain, sort_by) in [
+            ("vm", SortBy::Vm),
+            ("file", SortBy::File),
+            ("both", SortBy::Both),
+        ] {
+            let o = parse(&args(&["-domain", domain, "a.dll"])).unwrap();
+            assert_eq!(o.sort_by, sort_by, "{domain}");
+        }
         // A diff reports by sections unless told otherwise.
         assert_eq!(o.sources, [Source::Sections]);
         assert!(parse(&args(&["-list-sources"])).unwrap().list_sources);

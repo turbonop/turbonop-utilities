@@ -89,7 +89,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::flag(&["desc"], "--sort with the largest (or last) first"),
 ];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let limit = args.limit()?;
     let base = args.one_base()?;
     let request = Request {
@@ -97,7 +97,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         debug: args.debug(),
         question: question(args, base.as_deref(), limit)?,
     };
-    let response = types::compute(&Session::new(slice), &request)?;
+    let response = types::compute(session, &request)?;
     // (Lists are compact: a large program has hundreds of thousands.)
     let compact = matches!(
         response,

@@ -27,14 +27,14 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::JSON,
 ];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let request = Request {
         image: Path::new(args.one("image")?),
         debug: args.debug(),
         limit: args.limit()?,
         list: args.has("list"),
     };
-    let found = relocations::compute(&Session::new(slice), &request)?;
+    let found = relocations::compute(session, &request)?;
     crate::out::answer(args, found, text)
 }
 

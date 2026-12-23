@@ -6,6 +6,7 @@ use std::io::{self, Write as _};
 use std::process::ExitCode;
 
 use turbonop_dump::ltcg::Options;
+use turbonop_explore::Session;
 use turbonop_mmap::Mmap;
 
 pub(crate) const ABOUT: &str = "\
@@ -50,7 +51,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::flag(&["all"], "everything above"),
 ];
 
-pub(crate) fn run(args: &Arguments, _: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, _: &Session) -> Outcome {
     let mut o = if args.has("all") {
         Options::all()
     } else {

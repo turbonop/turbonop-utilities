@@ -474,6 +474,19 @@ impl Arguments {
         ))
     }
 
+    /// The WebAssembly modules' source maps given with `--source-map
+    /// <id>=<path>`: each module's ID, and its map.
+    pub(crate) fn source_maps(&self) -> Result<Vec<(String, PathBuf)>, Failure> {
+        self.values("source-map")
+            .map(|given| match given.split_once('=') {
+                Some((id, path)) => Ok((id.to_string(), PathBuf::from(path))),
+                None => Err(misused(format!(
+                    "--source-map needs <id>=<path>, not '{given}'"
+                ))),
+            })
+            .collect()
+    }
+
     /// The base image after `--`, if one is given: one at most.
     pub(crate) fn one_base(&self) -> Result<Option<PathBuf>, Failure> {
         match &self.base[..] {

@@ -152,7 +152,7 @@
   function renderHeader() {
     const r = state.report;
     const chips = [];
-    if (r && r.audit) {
+    if (r && r.audit && !r.auditError) {
       chips.push(el("span", { class: "chip" }, el("b", {}, "Objects "), r.audit.objects.toLocaleString()));
       const libs = new Set(state.builds.map((b) => b.library).filter(Boolean));
       chips.push(el("span", { class: "chip" }, el("b", {}, "Libraries "), libs.size.toLocaleString()));
@@ -393,7 +393,8 @@
 
   /** The options the objects were built with differently, worst first. */
   function mismatches(r) {
-    if (!r.audit) {
+    // (Without records, the audit is there, and empty: no finding.)
+    if (!r.audit || r.auditError) {
       return card("mismatch", "Mismatching Build Options", null, el("p", { class: "none" }, r.auditError ? `No build records: ${r.auditError}` : "No build records."));
     }
     const rank = { mismatch: 0, weakens: 1, differs: 2 };

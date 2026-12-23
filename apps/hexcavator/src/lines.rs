@@ -54,20 +54,15 @@ a call to one). They take no space in the image.";
 
 pub(crate) const ANNOTATIONS_OPTIONS: &[OptionSpec] = &[options::DEBUG, options::JSON];
 
-pub(crate) fn run_inlines(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run_inlines(args: &Arguments, session: &Session) -> Outcome {
     let request = inlines::Request {
         image: Path::new(args.one("image")?),
         debug: args.debug(),
         limit: args.limit()?,
     };
-    let session = Session::new(slice);
     match args.value("of") {
-        Some(name) => answer(
-            args,
-            inlines::copies(&session, &request, name)?,
-            copies_text,
-        ),
-        None => answer(args, inlines::compute(&session, &request)?, inlines_text),
+        Some(name) => answer(args, inlines::copies(session, &request, name)?, copies_text),
+        None => answer(args, inlines::compute(session, &request)?, inlines_text),
     }
 }
 
@@ -112,20 +107,19 @@ fn inlines_text(found: &inlines::Response) -> String {
     out
 }
 
-pub(crate) fn run_sourcefiles(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run_sourcefiles(args: &Arguments, session: &Session) -> Outcome {
     let request = sourcefiles::Request {
         image: Path::new(args.one("image")?),
         debug: args.debug(),
         limit: args.limit()?,
     };
-    let session = Session::new(slice);
     match args.value("file") {
         Some(name) => answer(
             args,
-            sourcefiles::lines(&session, &request, name)?,
+            sourcefiles::lines(session, &request, name)?,
             lines_text,
         ),
-        None => answer(args, sourcefiles::compute(&session, &request)?, files_text),
+        None => answer(args, sourcefiles::compute(session, &request)?, files_text),
     }
 }
 
@@ -159,12 +153,12 @@ fn files_text(found: &sourcefiles::Response) -> String {
     out
 }
 
-pub(crate) fn run_annotations(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run_annotations(args: &Arguments, session: &Session) -> Outcome {
     let request = annotations::Request {
         image: Path::new(args.one("image")?),
         debug: args.debug(),
     };
-    let found = annotations::compute(&Session::new(slice), &request)?;
+    let found = annotations::compute(session, &request)?;
     answer(args, found, annotations_text)
 }
 

@@ -205,9 +205,10 @@ fn der(data: &[u8], _: &Scratch) {
     }
     if let Ok(sd) = cms::SignedData::from_der(data) {
         let content = sd.content.as_ref().map(|c| c.digested().into_owned());
+        let roots = turbonop_signature::Roots::default();
         for s in &sd.signers {
-            let mut signer = verify::signer(&sd, s, content.as_deref());
-            let stamps = verify::timestamps(&sd, s);
+            let mut signer = verify::signer(&sd, s, content.as_deref(), &roots);
+            let stamps = verify::timestamps(&sd, s, &roots);
             let (at, what) = verify::judged_at(&stamps);
             verify::finish(
                 &mut signer,

@@ -1,14 +1,19 @@
-//! `hexcavator refs` and `hexcavator why`: what refers to what in an image, and why each function and
-//! datum is in it.
+//! `hexcavator refs` and `hexcavator why`: what refers to what in an image,
+//! and why each function and datum is in it; and the functions of two builds
+//! compared, for `hexcavator diff`.
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use turbonop_explore::Session;
+use turbonop_explore::references::{
+    self, Comparison, ComparisonRequest, Found, FunctionPair, Identical, Question, Reference,
+    References, Request, Response, SizedFunction, Summary, Vtables, Why,
+};
+use turbonop_explore::types::Base;
+use turbonop_size::xref::Linker;
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
-use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-
-use serde_json::{Value, json};
-use turbonop_size::fingerprint::Fingerprints;
-use turbonop_size::xref::{Kept, Xref};
 
 pub(crate) const ABOUT: &str = "\
 What refers to a function or datum of an image (PE, ELF, Mach-O,
@@ -52,697 +57,321 @@ to it (see `hexcavator help refs`).";
 
 pub(crate) const WHY_OPTIONS: &[OptionSpec] = &[options::DEBUG, options::JSON];
 
-struct Options {
-    image: PathBuf,
-    pdb: Option<PathBuf>,
-    name: Option<String>,
-    unreachable: bool,
-    vtables: bool,
-    identical: bool,
-    rows: usize,
-    json: bool,
-}
-
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let (image, name) = args.image_and("a name")?;
-    let o = Options {
-        image,
-        pdb: args.path("debug"),
-        name: name.map(str::to_string),
-        unreachable: args.has("unreachable"),
-        vtables: args.has("vtables"),
-        identical: args.has("identical"),
-        rows: args.limit()?,
-        json: args.has("json"),
+    let limit = args.limit()?;
+    let question = if args.has("identical") {
+        Question::Identical { limit }
+    } else if args.has("vtables") {
+        Question::Vtables { limit }
+    } else if let Some(name) = name {
+        Question::Of(name)
+    } else {
+        Question::Summary { limit }
     };
-    Ok(crate::out::print(report(&o, slice)?.as_bytes()))
+    let only = args.has("unreachable");
+    answer(args, &image, question, session, |found| text(found, only))
 }
 
-pub(crate) fn run_why(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run_why(args: &Arguments, session: &Session) -> Outcome {
     let (image, name) = args.image_with("name")?;
-    let (x, _) = build(&image, args.path("debug").as_deref(), None, slice)?;
-    let n = lookup(&x, name)?;
-    let text = if args.has("json") {
-        pretty(&why_json(&x, n))
-    } else {
-        why_text(&x, n)
+    answer(args, &image, Question::Why(name), session, |found| {
+        text(found, false)
+    })
+}
+
+fn answer(
+    args: &Arguments,
+    image: &Path,
+    question: Question<'_>,
+    session: &Session,
+    text: impl FnOnce(&Response) -> String,
+) -> Outcome {
+    let request = Request {
+        image,
+        debug: args.debug(),
+        question,
     };
-    Ok(crate::out::print(text.as_bytes()))
+    let found = references::compute(session, &request)?;
+    crate::out::note(found.note.as_deref());
+    crate::out::answer(args, found, text)
 }
 
-/// The functions of two builds compared, as text or JSON: by name the same
-/// or changed, then by fingerprint renamed, and the rest added or removed.
-pub(crate) fn compare_builds(
-    [old, new]: [&Path; 2],
-    [old_debug, new_debug]: [Option<&Path>; 2],
-    rows: usize,
-    json: bool,
-    slice: turbonop_macho::SliceChoice,
-) -> Result<String, String> {
-    let mode = Some(turbonop_size::fingerprint::Mode::Same);
-    let (x, classes) = build(new, new_debug, mode, slice)?;
-    let (old, old_classes) = build(old, old_debug, mode, slice)?;
-    Ok(compare(&old, &old_classes, &x, &classes, rows, json))
-}
-
-/// The graph of the image at `path`, and its nodes' fingerprints in
-/// `mode`, if any.
-fn build(
-    path: &Path,
-    pdb: Option<&Path>,
-    mode: Option<turbonop_size::fingerprint::Mode>,
-    slice: turbonop_macho::SliceChoice,
-) -> Result<(Arc<Xref>, Arc<Fingerprints>), String> {
-    let opened = crate::commands::open_or_infer(path, pdb, slice)?;
-    let program = opened.program()?;
-    let x = Arc::clone(program.references()?);
-    let classes = match mode {
-        Some(mode) => program.fingerprints(mode)?,
-        None => Arc::new(Fingerprints {
-            items: Vec::new(),
-            classes: Vec::new(),
-            identities: Vec::new(),
-        }),
+/// The functions of two builds compared (`hexcavator diff --only functions`).
+pub(crate) fn run_comparison(
+    args: &Arguments,
+    old: &Path,
+    new: &Path,
+    session: &Session,
+) -> Outcome {
+    let base_debug = args.path("base-debug");
+    let request = ComparisonRequest {
+        image: new,
+        debug: args.debug(),
+        base: Base {
+            image: old,
+            debug: base_debug.as_deref(),
+        },
+        limit: args.limit()?,
     };
-    Ok((x, classes))
+    let found = references::compare(session, &request)?;
+    for note in &found.notes {
+        crate::out::note(Some(note));
+    }
+    crate::out::answer(args, found, comparison)
 }
 
-/// The node `name` names (see `turbonop_size::lookup`).
-pub(crate) fn lookup(x: &Xref, name: &str) -> Result<u32, String> {
-    let found = x.find(name);
-    if let Some(&n) = found.first() {
-        return Ok(n);
+/// `response` as text; of a summary, `only` what is unreachable.
+fn text(response: &Response, only: bool) -> String {
+    let inferred = response.note.is_some();
+    match &response.found {
+        Found::Summary(s) => summary(s, inferred, only),
+        Found::Of(r) => references_text(r),
+        Found::Why(w) => why(w),
+        Found::Vtables(v) => vtables(v),
+        Found::Identical(i) => identical(i),
     }
-    let mut alone = turbonop_size::lookup::Lookup::new(name);
-    for i in x.ids() {
-        alone.offer(
-            x.graph.nodes()[i as usize].start,
-            &x.names[i as usize],
-            || i,
-        );
-    }
-    alone.take().map_err(|e| e.to_string())
 }
 
-fn report(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
-    let mode = o
-        .identical
-        .then_some(turbonop_size::fingerprint::Mode::Foldable);
-    let (x, classes) = build(&o.image, o.pdb.as_deref(), mode, slice)?;
-    if o.identical {
-        return Ok(identical(&x, &classes.classes, o.rows, o.json));
-    }
-    if o.vtables {
-        return Ok(vtables(&x, o.rows, o.json));
-    }
-    if let Some(name) = &o.name {
-        let n = lookup(&x, name)?;
-        return Ok(if o.json {
-            pretty(&refs_json(&x, n))
-        } else {
-            refs_text(&x, n)
-        });
-    }
-    let unreached = unreached(&x);
-    let rows = if o.rows == 0 {
-        unreached.len()
-    } else {
-        o.rows.min(unreached.len())
-    };
-    if o.json {
-        let list: Vec<Value> = unreached[..rows]
-            .iter()
-            .map(|&n| node_json(&x, n))
-            .collect();
-        let mut v = summary_json(&x, &unreached);
-        v["unreachable"] = match x.unknown {
-            Some(_) => Value::Null,
-            None => Value::from(list),
-        };
-        return Ok(pretty(&v));
-    }
+fn summary(s: &Summary, inferred: bool, only: bool) -> String {
     let mut out = String::new();
-    // (With -unreachable, still why there is no list.)
-    if !o.unreachable || x.unknown.is_some() {
-        out.push_str(&summary_text(&x, &unreached));
-        if rows > 0 {
+    let empty = Vec::new();
+    let list = s.unreachable.as_ref().unwrap_or(&empty);
+    // (With --unreachable, still why there is no list.)
+    if !only || s.unreachable_unknown.is_some() {
+        totals(&mut out, s, inferred);
+        if !list.is_empty() {
             out.push('\n');
         }
     }
-    if rows > 0 {
-        let _ = writeln!(
-            out,
-            "Unreachable, largest first{}:",
-            if x.inferred {
-                " (by the references seen: a jump table's, say, may not be)"
-            } else {
-                " (and why the linker kept it)"
-            }
-        );
-        for &n in &unreached[..rows] {
-            let _ = write!(out, "  {:>10}  {}", x.size(n), x.names[n as usize]);
-            let _ = match x.inferred {
-                true => writeln!(out),
-                false => writeln!(out, "  [{}]", kept_short(&x, n)),
-            };
-        }
-        if rows < unreached.len() {
-            let _ = writeln!(
-                out,
-                "  ({} more; --limit 0 lists all)",
-                unreached.len() - rows
-            );
-        }
+    if list.is_empty() {
+        return out;
     }
-    Ok(out)
-}
-
-/// Groups of identical functions the linker didn't fold.
-fn identical(x: &Xref, classes: &[u64], rows: usize, json: bool) -> String {
-    let groups = turbonop_size::fingerprint::identical(x, classes);
-    let saving: u64 = groups.iter().map(|g| g.1).sum();
-    let shown = if rows == 0 {
-        groups.len()
-    } else {
-        rows.min(groups.len())
-    };
-    if json {
-        let list: Vec<Value> = groups[..shown]
-            .iter()
-            .map(|(g, saved)| {
-                json!({
-                    "saving": saved,
-                    "size": x.size(g[0]),
-                    "functions": g.iter().map(|&n| x.names[n as usize].as_str()).collect::<Vec<_>>(),
-                })
-            })
-            .collect();
-        return pretty(&json!({"groups": groups.len(), "saving": saving, "list": list}));
-    }
-    let mut out = String::new();
     let _ = writeln!(
         out,
-        "{} groups of identical functions the linker didn't fold ({saving} bytes would be saved), largest saving first:",
-        groups.len()
+        "Unreachable, largest first{}:",
+        if inferred {
+            " (by the references seen: a jump table's, say, may not be)"
+        } else {
+            " (and why the linker kept it)"
+        }
     );
-    for (g, saved) in &groups[..shown] {
-        let _ = writeln!(out, "  {saved:>8}  {} x {} bytes:", g.len(), x.size(g[0]));
-        for &n in g {
-            let _ = writeln!(out, "              {}", x.names[n as usize]);
-        }
-    }
-    if shown < groups.len() {
-        let _ = writeln!(
-            out,
-            "  ({} more; --limit 0 lists all)",
-            groups.len() - shown
-        );
-    }
-    out
-}
-
-/// The functions of `new` compared with `old`'s: by name, then the rest by
-/// fingerprint.
-fn compare(
-    old: &Xref,
-    old_fp: &Fingerprints,
-    new: &Xref,
-    new_fp: &Fingerprints,
-    rows: usize,
-    json: bool,
-) -> String {
-    let d = turbonop_size::fingerprint::compare(old, old_fp, new, new_fp);
-    let (same, changed, renamed, added, removed) =
-        (d.unchanged, d.changed, d.renamed, d.added, d.removed);
-    let take = |len: usize| if rows == 0 { len } else { rows.min(len) };
-    if json {
-        let pair = |&(o, n): &(u32, u32)| json!({"old": old.names[o as usize], "new": new.names[n as usize], "oldSize": old.size(o), "newSize": new.size(n)});
-        return pretty(&json!({
-            "unchanged": same,
-            "changed": changed[..take(changed.len())].iter().map(pair).collect::<Vec<_>>(),
-            "changedCount": changed.len(),
-            "renamed": renamed[..take(renamed.len())].iter().map(pair).collect::<Vec<_>>(),
-            "renamedCount": renamed.len(),
-            "added": added[..take(added.len())].iter().map(|&n| json!({"name": new.names[n as usize], "size": new.size(n)})).collect::<Vec<_>>(),
-            "addedCount": added.len(),
-            "removed": removed[..take(removed.len())].iter().map(|&o| json!({"name": old.names[o as usize], "size": old.size(o)})).collect::<Vec<_>>(),
-            "removedCount": removed.len(),
-        }));
-    }
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "Functions: {} unchanged, {} changed, {} renamed, {} added, {} removed",
-        same,
-        changed.len(),
-        renamed.len(),
-        added.len(),
-        removed.len()
-    );
-    let more = |out: &mut String, shown: usize, all: usize| {
-        if shown < all {
-            let _ = writeln!(out, "  ({} more; --limit 0 lists all)", all - shown);
-        }
-    };
-    if !renamed.is_empty() {
-        let _ = writeln!(
-            out,
-            "\nRenamed (the same code, another name), largest first:"
-        );
-        let k = take(renamed.len());
-        for &(o, n) in &renamed[..k] {
-            let _ = writeln!(
-                out,
-                "  {:>8}  {}\n            was {}",
-                new.size(n),
-                new.names[n as usize],
-                old.names[o as usize]
-            );
-        }
-        more(&mut out, k, renamed.len());
-    }
-    if !changed.is_empty() {
-        let _ = writeln!(
-            out,
-            "\nChanged (the same name, other code), by change in size:"
-        );
-        let k = take(changed.len());
-        for &(o, n) in &changed[..k] {
-            let delta = i128::from(new.size(n)) - i128::from(old.size(o));
-            let _ = writeln!(out, "  {delta:>+8}  {}", new.names[n as usize]);
-        }
-        more(&mut out, k, changed.len());
-    }
-    for (title, list, x) in [("Added", &added, new), ("Removed", &removed, old)] {
-        if list.is_empty() {
-            continue;
-        }
-        let _ = writeln!(out, "\n{title}, largest first:");
-        let k = take(list.len());
-        for &n in &list[..k] {
-            let _ = writeln!(out, "  {:>8}  {}", x.size(n), x.names[n as usize]);
-        }
-        more(&mut out, k, list.len());
-    }
-    out
-}
-
-/// The vtables no code refers to: no constructor or destructor stores
-/// them, so no object of the class is made here (or is made in a way the
-/// graph doesn't see). Largest first, each with what does refer to it and
-/// whether a root reaches it.
-fn vtables(x: &Xref, rows: usize, json: bool) -> String {
-    let is_vtable = |n: u32| {
-        x.names[n as usize].contains("`vftable'")
-            || x.aliases[n as usize]
-                .iter()
-                .any(|a| a.contains("`vftable'"))
-    };
-    let code = |n: u32| x.graph.nodes()[n as usize].code;
-    let all: Vec<u32> = x.ids().filter(|&n| is_vtable(n)).collect();
-    let mut lone: Vec<u32> = all
-        .iter()
-        .copied()
-        .filter(|&n| !x.graph.referrers(n).iter().any(|&(f, _)| code(f)))
-        .collect();
-    lone.sort_by_key(|&n| (std::cmp::Reverse(x.size(n)), n));
-    let shown = if rows == 0 {
-        lone.len()
-    } else {
-        rows.min(lone.len())
-    };
-    if json {
-        let list: Vec<Value> = lone[..shown]
-            .iter()
-            .map(|&n| {
-                let mut v = node_json(x, n);
-                v["reached"] = reached_json(x, n);
-                v["referrers"] = x
-                    .graph
-                    .referrers(n)
-                    .iter()
-                    .map(|&(f, e)| json!({"edge": e.verb(), "name": x.names[f as usize]}))
-                    .collect();
-                v
-            })
-            .collect();
-        return pretty(&json!({
-            "vtables": all.len(),
-            "withoutCode": lone.len(),
-            "withoutCodeSize": lone.iter().map(|&n| x.size(n)).sum::<u64>(),
-            "list": list,
-        }));
-    }
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "{} vtables; {} that no code refers to ({} bytes), largest first:",
-        all.len(),
-        lone.len(),
-        lone.iter().map(|&n| x.size(n)).sum::<u64>()
-    );
-    for &n in &lone[..shown] {
-        let _ = writeln!(
-            out,
-            "  {:>8}  {}{}",
-            x.size(n),
-            x.names[n as usize],
-            if x.reach.is_reached(n) || x.unknown.is_some() {
-                ""
-            } else {
-                "  (unreachable)"
-            }
-        );
-        for &(f, e) in x.graph.referrers(n) {
-            let _ = writeln!(out, "              {} {} it", x.names[f as usize], e.verb());
-        }
-    }
-    if shown < lone.len() {
-        let _ = writeln!(out, "  ({} more; --limit 0 lists all)", lone.len() - shown);
-    }
-    out
-}
-
-/// The file name of `node`'s object, if known.
-fn object_name(x: &Xref, n: u32) -> Option<&str> {
-    let path = x.object(n)?;
-    Some(path.rsplit(['\\', '/']).next().unwrap_or(path))
-}
-
-/// Why the linker kept `n`, briefly: what its section was, and its object.
-fn kept_short(x: &Xref, n: u32) -> String {
-    let elf = x.linker == turbonop_size::xref::Linker::Elf;
-    let macho = x.linker == turbonop_size::xref::Linker::MachO;
-    let what = match x.kept(n) {
-        Kept::Comdat if macho => "maybe its own atom".to_string(),
-        Kept::WithSection { .. } if elf => "not alone in its section".to_string(),
-        Kept::WithSection { .. } => "not a COMDAT".to_string(),
-        Kept::ReferencedBy(by) => format!("from {}", x.names[by as usize]),
-        Kept::Comdat if elf => "maybe its own section".to_string(),
-        Kept::Comdat => "COMDAT".to_string(),
-        Kept::Unknown => "no contribution".to_string(),
-    };
-    match object_name(x, n) {
-        Some(obj) => format!("{what}, {obj}"),
-        None => what,
-    }
-}
-
-/// Why the linker kept `n`, in a sentence.
-fn kept_long(x: &Xref, n: u32) -> String {
-    let obj = object_name(x, n).map_or_else(String::new, |o| format!(" of {o}"));
-    if x.linker == turbonop_size::xref::Linker::MachO {
-        return match x.kept(n) {
-            Kept::ReferencedBy(by) => format!(
-                "the linker kept it because {} refers to it (directly or not), which the linker kept",
-                x.names[by as usize]
-            ),
-            Kept::Unknown => "no compile unit covers it".to_string(),
-            _ => format!(
-                "it is in atoms{obj} that -dead_strip drops when unreferenced: the link didn't use -dead_strip or kept it (an export, -u, .no_dead_strip), or refers to it in a way not seen here"
-            ),
+    for u in list {
+        let _ = write!(out, "  {:>10}  {}", u.node.size, u.node.name);
+        let _ = match &u.kept {
+            None => writeln!(out),
+            Some(kept) => writeln!(out, "  [{kept}]"),
         };
     }
-    if x.linker == turbonop_size::xref::Linker::Elf {
-        return match x.kept(n) {
-            Kept::WithSection { code } => format!(
-                "the linker kept it with its section{obj}, which has something used in it (compile with {} to let --gc-sections drop it alone)",
-                if code {
-                    "-ffunction-sections"
-                } else {
-                    "-fdata-sections"
-                }
-            ),
-            Kept::ReferencedBy(by) => format!(
-                "the linker kept it because {} refers to it (directly or not), which the linker kept with its section",
-                x.names[by as usize]
-            ),
-            Kept::Comdat => format!(
-                "it may be in a section of its own{obj}, which --gc-sections drops when unreferenced: the link didn't use --gc-sections or kept it (KEEP, --undefined, an export), or refers to it in a way not seen here"
-            ),
-            Kept::Unknown => "no compile unit covers it".to_string(),
-        };
-    }
-    match x.kept(n) {
-        Kept::WithSection { code: true } => format!(
-            "the linker kept it with its section{obj}, which is not a COMDAT and has something used in it (compile with /Gy to let /OPT:REF drop it alone)"
-        ),
-        Kept::WithSection { code: false } => format!(
-            "the linker kept it with its section{obj}, which is not a COMDAT and has something used in it (compile with /Gw to let /OPT:REF drop it alone)"
-        ),
-        Kept::ReferencedBy(by) => format!(
-            "the linker kept it because {} refers to it (directly or not), which the linker kept with its section",
-            x.names[by as usize]
-        ),
-        Kept::Comdat => format!(
-            "it is a COMDAT{obj}, which /OPT:REF drops when unreferenced: the link used /OPT:NOREF or /INCLUDE, or refers to it in a way not seen here"
-        ),
-        Kept::Unknown if x.inferred => {
-            "without debug information, why the linker kept it isn't known".to_string()
-        }
-        Kept::Unknown => "no section contribution covers it".to_string(),
-    }
+    crate::out::more(&mut out, list.len(), s.unreachable_count.unwrap_or(0));
+    out
 }
 
-/// The unreached nodes, largest first (then by address).
-fn unreached(x: &Xref) -> Vec<u32> {
-    let mut v = x.unreached();
-    v.sort_by_key(|&n| (std::cmp::Reverse(x.size(n)), n));
-    v
-}
-
-fn pretty(v: &Value) -> String {
-    let mut s = serde_json::to_string_pretty(v).unwrap_or_default();
-    s.push('\n');
-    s
-}
-
-fn summary_text(x: &Xref, unreached: &[u32]) -> String {
-    let total: u64 = x
-        .ids()
-        .filter(|&n| x.kinds[n as usize].is_some())
-        .map(|n| x.size(n))
-        .sum();
-    let lost: u64 = unreached.iter().map(|&n| x.size(n)).sum();
-    let mut out = format!(
-        "{} functions and data, {} references, {} roots\n",
-        x.names.len(),
-        x.graph.edge_count(),
-        x.roots.len(),
+fn totals(out: &mut String, s: &Summary, inferred: bool) {
+    let _ = writeln!(
+        out,
+        "{} functions and data, {} references, {} roots",
+        s.nodes, s.references, s.roots
     );
-    if let Some(why) = x.unknown {
+    if let Some(why) = &s.unreachable_unknown {
         let _ = writeln!(out, "What is unreachable can't be known: {why}");
-        return out;
+        return;
     }
     let _ = writeln!(
         out,
-        "{} unreachable ({lost} of {total} bytes)",
-        unreached.len(),
+        "{} unreachable ({} of {} bytes)",
+        s.unreachable_count.unwrap_or(0),
+        s.unreachable_size.unwrap_or(0),
+        s.size
     );
-    if x.inferred {
-        return out;
-    }
-    let k = kept_totals(x, unreached);
-    let (code, data, comdat, unknown) = if x.linker == turbonop_size::xref::Linker::MachO {
-        (
+    let Some(kept) = s.kept.filter(|_| !inferred) else {
+        return;
+    };
+    let (code, data, comdat, unknown) = match s.linker {
+        Linker::MachO => (
             "code kept with other code",
             "data kept with other data",
             "maybe unreferenced atoms (no -dead_strip, exports, or references not seen)",
             "in no compile unit",
-        )
-    } else if x.linker == turbonop_size::xref::Linker::Elf {
-        (
+        ),
+        Linker::Elf => (
             "code in sections with other code (compile with -ffunction-sections)",
             "data in sections with other data (compile with -fdata-sections)",
             "maybe in sections of their own (no --gc-sections, KEEP, or references not seen)",
             "in no compile unit",
-        )
-    } else {
-        (
+        ),
+        _ => (
             "code in sections that are not COMDATs (compile with /Gy)",
             "data in sections that are not COMDATs (compile with /Gw)",
             "in COMDATs (/OPT:NOREF, /INCLUDE, or references not seen)",
             "with no section contribution",
-        )
+        ),
     };
     for (bytes, what) in [
-        (k.code, code),
-        (k.data, data),
-        (k.referenced, "that those refer to"),
-        (k.comdat, comdat),
-        (k.unknown, unknown),
+        (kept.code_not_comdat, code),
+        (kept.data_not_comdat, data),
+        (kept.referenced_by_those, "that those refer to"),
+        (kept.comdat, comdat),
+        (kept.unknown, unknown),
     ] {
         if bytes > 0 {
             let _ = writeln!(out, "  {bytes:>10} bytes {what}");
         }
     }
-    out
 }
 
-/// The bytes of `unreached` by why the linker kept them.
-struct KeptTotals {
-    code: u64,
-    data: u64,
-    referenced: u64,
-    comdat: u64,
-    unknown: u64,
-}
-
-fn kept_totals(x: &Xref, unreached: &[u32]) -> KeptTotals {
-    let mut t = KeptTotals {
-        code: 0,
-        data: 0,
-        referenced: 0,
-        comdat: 0,
-        unknown: 0,
-    };
-    for &n in unreached {
-        let size = x.size(n);
-        match x.kept(n) {
-            Kept::WithSection { code: true } => t.code += size,
-            Kept::WithSection { code: false } => t.data += size,
-            Kept::ReferencedBy(_) => t.referenced += size,
-            Kept::Comdat => t.comdat += size,
-            Kept::Unknown => t.unknown += size,
-        }
-    }
-    t
-}
-
-fn summary_json(x: &Xref, unreached: &[u32]) -> Value {
-    let k = kept_totals(x, unreached);
-    let mut v = json!({
-        "nodes": x.names.len(),
-        "references": x.graph.edge_count(),
-        "roots": x.roots.len(),
-        "unreachableCount": unreached.len(),
-        "unreachableSize": unreached.iter().map(|&n| x.size(n)).sum::<u64>(),
-        "kept": {
-            "codeNotComdat": k.code,
-            "dataNotComdat": k.data,
-            "referencedByThose": k.referenced,
-            "comdat": k.comdat,
-            "unknown": k.unknown,
-        },
-    });
-    // (The counts are then of nothing known, not of nothing unreachable.)
-    if let Some(why) = x.unknown {
-        v["unreachableUnknown"] = Value::from(why.to_string());
-        v["unreachableCount"] = Value::Null;
-        v["unreachableSize"] = Value::Null;
-        v["kept"] = Value::Null;
-    }
-    v
-}
-
-fn node_json(x: &Xref, n: u32) -> Value {
-    let node = x.graph.nodes()[n as usize];
-    json!({
-        "name": x.names[n as usize],
-        "rva": format!("{:#x}", node.start),
-        "size": node.end - node.start,
-        "code": node.code,
-        "object": x.object(n),
-        "comdat": x.contribution[n as usize].map(|c| c.1),
-    })
-}
-
-/// Whether a root reaches `n`: null where not being reached says nothing.
-fn reached_json(x: &Xref, n: u32) -> Value {
-    match x.reach.is_reached(n) {
-        false if x.unknown.is_some() => Value::Null,
-        reached => Value::from(reached),
+/// A line for each thing that refers to something.
+fn referrers(out: &mut String, pad: &str, list: &[Reference]) {
+    for r in list {
+        let _ = writeln!(out, "{pad}{} {} it", r.name, r.edge);
     }
 }
 
-pub(crate) fn why_text(x: &Xref, n: u32) -> String {
-    let mut out = String::new();
-    let name = &x.names[n as usize];
-    let Some((root, steps)) = x.reach.chain(n) else {
-        if let Some(why) = x.unknown {
-            let _ = writeln!(out, "{name}: what reaches it can't be known: {why}");
-        } else {
-            let _ = writeln!(out, "{name}: no root reaches it");
-        }
-        if x.unknown.is_none() && x.kinds[n as usize].is_some() {
-            let _ = writeln!(out, "  {}", kept_long(x, n));
-        }
-        let referrers = x.graph.referrers(n);
-        if referrers.is_empty() {
-            let _ = writeln!(out, "  and nothing refers to it");
-        } else {
-            let _ = writeln!(out, "  what refers to it (none reached):");
-            for &(f, e) in referrers {
-                let _ = writeln!(out, "    {} {} it", x.names[f as usize], e.verb());
-            }
-        }
-        return out;
-    };
-    let reason = x
-        .root_reason(root)
-        .map(ToString::to_string)
-        .unwrap_or_default();
-    let _ = writeln!(out, "{name}:");
-    let _ = writeln!(out, "  {}  ({reason})", x.names[root as usize]);
-    for (e, to) in steps {
-        let _ = writeln!(out, "    {} {}", e.verb(), x.names[to as usize]);
-    }
-    out
-}
-
-pub(crate) fn why_json(x: &Xref, n: u32) -> Value {
-    let mut v = node_json(x, n);
-    match x.reach.chain(n) {
-        Some((root, steps)) => {
-            v["reached"] = Value::from(true);
-            v["root"] = json!({
-                "name": x.names[root as usize],
-                "reason": x.root_reason(root).map(ToString::to_string).unwrap_or_default(),
-            });
-            v["chain"] = steps
-                .iter()
-                .map(|&(e, to)| json!({"edge": e.verb(), "name": x.names[to as usize]}))
-                .collect();
-        }
-        None => v["reached"] = reached_json(x, n),
-    }
-    v
-}
-
-fn refs_text(x: &Xref, n: u32) -> String {
+fn references_text(r: &References) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
         "{} ({} bytes{})",
-        x.names[n as usize],
-        x.size(n),
-        if x.reach.is_reached(n) || x.unknown.is_some() {
-            ""
-        } else {
+        r.node.name,
+        r.node.size,
+        if r.reached == Some(false) {
             ", unreachable"
+        } else {
+            ""
         }
     );
     let _ = writeln!(out, "  referred to by:");
-    for &(f, e) in x.graph.referrers(n) {
-        let _ = writeln!(out, "    {} {} it", x.names[f as usize], e.verb());
-    }
+    referrers(&mut out, "    ", &r.referrers);
     let _ = writeln!(out, "  refers to:");
-    for &(t, e) in x.graph.references(n) {
-        let _ = writeln!(out, "    {} {}", e.verb(), x.names[t as usize]);
+    for t in &r.references {
+        let _ = writeln!(out, "    {} {}", t.edge, t.name);
     }
     out
 }
 
-fn refs_json(x: &Xref, n: u32) -> Value {
-    let mut v = node_json(x, n);
-    v["reached"] = reached_json(x, n);
-    let list = |edges: &[(u32, turbonop_xref::Edge)]| -> Value {
-        edges
-            .iter()
-            .map(|&(m, e)| json!({"edge": e.verb(), "name": x.names[m as usize]}))
-            .collect()
-    };
-    v["referrers"] = list(x.graph.referrers(n));
-    v["references"] = list(x.graph.references(n));
-    v
+fn why(w: &Why) -> String {
+    let mut out = String::new();
+    let name = &w.node.name;
+    if let Some(root) = &w.root {
+        let _ = writeln!(out, "{name}:");
+        let _ = writeln!(out, "  {}  ({})", root.name, root.reason);
+        for step in w.chain.iter().flatten() {
+            let _ = writeln!(out, "    {} {}", step.edge, step.name);
+        }
+        return out;
+    }
+    if let Some(why) = &w.unknown {
+        let _ = writeln!(out, "{name}: what reaches it can't be known: {why}");
+    } else {
+        let _ = writeln!(out, "{name}: no root reaches it");
+    }
+    if let Some(kept) = &w.kept {
+        let _ = writeln!(out, "  {kept}");
+    }
+    match w.referrers.as_deref() {
+        None | Some([]) => {
+            let _ = writeln!(out, "  and nothing refers to it");
+        }
+        Some(list) => {
+            let _ = writeln!(out, "  what refers to it (none reached):");
+            referrers(&mut out, "    ", list);
+        }
+    }
+    out
+}
+
+fn vtables(v: &Vtables) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "{} vtables; {} that no code refers to ({} bytes), largest first:",
+        v.vtables, v.without_code, v.without_code_size
+    );
+    for t in &v.list {
+        let _ = writeln!(
+            out,
+            "  {:>8}  {}{}",
+            t.node.size,
+            t.node.name,
+            if t.reached == Some(false) {
+                "  (unreachable)"
+            } else {
+                ""
+            }
+        );
+        referrers(&mut out, "              ", &t.referrers);
+    }
+    crate::out::more(&mut out, v.list.len(), v.without_code);
+    out
+}
+
+/// Groups of identical functions the linker didn't fold.
+fn identical(found: &Identical) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "{} groups of identical functions the linker didn't fold ({} bytes would be saved), largest saving first:",
+        found.groups, found.saving
+    );
+    for g in &found.list {
+        let _ = writeln!(
+            out,
+            "  {:>8}  {} x {} bytes:",
+            g.saving,
+            g.functions.len(),
+            g.size
+        );
+        for name in &g.functions {
+            let _ = writeln!(out, "              {name}");
+        }
+    }
+    crate::out::more(&mut out, found.list.len(), found.groups);
+    out
+}
+
+fn comparison(c: &Comparison) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "Functions: {} unchanged, {} changed, {} renamed, {} added, {} removed",
+        c.unchanged, c.changed_count, c.renamed_count, c.added_count, c.removed_count
+    );
+    if !c.renamed.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nRenamed (the same code, another name), largest first:"
+        );
+        for FunctionPair {
+            old, new, new_size, ..
+        } in &c.renamed
+        {
+            let _ = writeln!(out, "  {new_size:>8}  {new}\n            was {old}");
+        }
+        crate::out::more(&mut out, c.renamed.len(), c.renamed_count);
+    }
+    if !c.changed.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nChanged (the same name, other code), by change in size:"
+        );
+        for f in &c.changed {
+            let delta = i128::from(f.new_size) - i128::from(f.old_size);
+            let _ = writeln!(out, "  {delta:>+8}  {}", f.new);
+        }
+        crate::out::more(&mut out, c.changed.len(), c.changed_count);
+    }
+    for (title, list, all) in [
+        ("Added", &c.added, c.added_count),
+        ("Removed", &c.removed, c.removed_count),
+    ] {
+        if list.is_empty() {
+            continue;
+        }
+        let _ = writeln!(out, "\n{title}, largest first:");
+        for SizedFunction { name, size } in list {
+            let _ = writeln!(out, "  {size:>8}  {name}");
+        }
+        crate::out::more(&mut out, list.len(), all);
+    }
+    out
 }

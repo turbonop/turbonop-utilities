@@ -29,7 +29,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::JSON,
 ];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let (image, name) = args.image_with("name")?;
     let max = match args.value("max") {
         None => data::DEFAULT_MOST_BYTES,
@@ -54,7 +54,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         most_bytes: max,
         elements,
     };
-    let datum = data::compute(&Session::new(slice), &request)?;
+    let datum = data::compute(session, &request)?;
     crate::out::note(datum.note.as_deref());
     crate::out::answer(args, datum, text)
 }

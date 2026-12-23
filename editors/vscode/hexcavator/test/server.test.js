@@ -118,6 +118,20 @@ test("a server stopped with a request unanswered fails it", async () => {
   assert.ok((await settled(waiting)).error);
 });
 
+test("a cancelled request is over at once, and the server is told", async () => {
+  const s = serverOf(`(q, say) => q.cancel !== undefined
+    ? (say(JSON.stringify({ id: q.cancel, error: "cancelled" })), say(JSON.stringify({ id: 2, code: 0, stdout: "told of " + q.cancel })))
+    : undefined`);
+  let cancel;
+  const cancelled = settled(s.run(["a"], { onCancellationRequested: (f) => (cancel = f) }));
+  const other = settled(s.run(["b"]));
+  cancel();
+  assert.ok((await cancelled).error.cancelled);
+  assert.strictEqual((await other).value, "told of 1");
+  s.kill();
+  cancel(); // (Too late: nothing is left to tell.)
+});
+
 test("no such program", async () => {
   const s = new extension.HexcServer(path.join(__dirname, "no-such-hexcavator"));
   const r = await settled(s.run(["info"]));

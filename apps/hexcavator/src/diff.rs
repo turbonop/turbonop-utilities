@@ -6,6 +6,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use turbonop_binary_diff::{Options, compare};
+use turbonop_explore::Session;
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
 
@@ -78,7 +79,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
 /// What may be compared instead of everything, each its own option.
 const VIEWS: [&str; 4] = ["sizes", "functions", "types", "findings"];
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let [old, new] = &args.rest[..] else {
         return Err(options::misused(
             "give two files to compare: the old, then the new",
@@ -92,7 +93,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         if args.has("only") {
             return Err(options::misused(format!("--only doesn't go with --{view}")));
         }
-        return one_view(view, old, new, args, slice);
+        return one_view(view, old, new, args, session);
     }
     let json = args.has("json");
     let o = Options {
@@ -108,7 +109,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         }),
         equivalent: false,
     };
-    let report = compare(&o, slice)?;
+    let report = compare(&o, session.slice())?;
     let text = if json {
         let json = serde_json::to_string_pretty(&report.json(&o)).unwrap_or_default();
         format!("{json}\n")
@@ -122,31 +123,13 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
 }
 
 /// One view (of [`VIEWS`]) of what differs.
-fn one_view(
-    view: &str,
-    old: &str,
-    new: &str,
-    args: &Arguments,
-    slice: turbonop_macho::SliceChoice,
-) -> Outcome {
+fn one_view(view: &str, old: &str, new: &str, args: &Arguments, session: &Session) -> Outcome {
     let compared = args.comparing(new, old);
     let code = match view {
-        "sizes" => crate::size::run(&compared, slice)?,
-        "types" => crate::types::run(&compared, slice)?,
-        "findings" => crate::findings::run(&compared, slice)?,
-        _ => {
-            let text = crate::refs::compare_builds(
-                [Path::new(old), Path::new(new)],
-                [
-                    args.path("base-debug").as_deref(),
-                    args.path("debug").as_deref(),
-                ],
-                args.limit()?,
-                args.has("json"),
-                slice,
-            )?;
-            crate::out::print(text.as_bytes())
-        }
+        "sizes" => crate::size::run(&compared, session)?,
+        "types" => crate::types::run(&compared, session)?,
+        "findings" => crate::findings::run(&compared, session)?,
+        _ => crate::refs::run_comparison(args, Path::new(old), Path::new(new), session)?,
     };
     let read = |p: &str| turbonop_mmap::Mmap::open(p).map_err(|e| format!("{p}: {e}"));
     let same = *read(old)? == *read(new)?;

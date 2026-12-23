@@ -811,6 +811,12 @@ def build_checks(exe, shot):
     for title in ("Security Options", "Signature", "Mismatching Build Options", "Toolchain", "Objects"):
         assert f"<h2>{title}</h2>" in dom, title
     assert "No embedded signature" in dom, "unsigned"
+    # A record of the link alone (no debug information) says nothing of how
+    # the objects were built.
+    bare = dict(report, auditError="no debug information found", audit=dict(report["audit"], objects=0, options=[], builds=[]))
+    dom = render(None, html_page=types_page(dict(message, report=bare), script="buildinfo-view.js"))
+    assert "No build records: no debug information found" in dom, "why there are no records"
+    assert '<p class="none">Every object' not in dom, "no claim without records"
     # A file's version details, at the top of the section.
     versioned = os.path.join(repo, "testdata", "sizebench", "bin", "SizeBenchV2.AnalysisEngine.Tests.CodePageWin32Rsrc.dll")
     vsig = json.loads(subprocess.run([exe, "signature", "-json", versioned], capture_output=True, text=True).stdout)

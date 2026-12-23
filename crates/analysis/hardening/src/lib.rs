@@ -16,6 +16,7 @@ mod pe;
 pub mod toolchain;
 mod wasm;
 
+use serde::{Serialize, Serializer};
 use turbonop_image::AnyImage;
 
 #[cfg(test)]
@@ -46,7 +47,7 @@ impl State {
         }
     }
 
-    /// As JSON has it.
+    /// As it is serialized.
     #[must_use]
     pub fn key(self) -> &'static str {
         match self {
@@ -59,7 +60,14 @@ impl State {
     }
 }
 
+impl Serialize for State {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.key())
+    }
+}
+
 /// One check: its name, state, and what says so.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Check {
     pub name: &'static str,
     pub state: State,

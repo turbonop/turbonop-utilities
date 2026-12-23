@@ -432,3 +432,22 @@ fn nothing_and_bad_arguments() {
         "{err}"
     );
 }
+
+/// A group's images are in columns, whatever their IDs' lengths.
+#[test]
+fn a_groups_images_line_up() {
+    let text = ok(&["--show", "GROUP_ICON/#1/1033", &exe()]);
+    assert!(text.contains("  #1      16×16, 32 bits"), "{text}");
+}
+
+/// What is saved, as JSON.
+#[test]
+fn saved_as_json() {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("saved-version.bin");
+    let id = "VERSION/#1/1033";
+    let v = json(&["--show", id, "--save", path.to_str().unwrap(), &exe()]);
+    assert_eq!(v["id"], id);
+    let size = std::fs::metadata(&path).unwrap().len();
+    assert_eq!(v["size"], size);
+    assert_eq!(size, show(id)["size"].as_u64().unwrap());
+}

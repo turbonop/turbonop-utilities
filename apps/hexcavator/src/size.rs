@@ -3,19 +3,18 @@
 //! bloaty-style report by any data sources, optionally as a diff against a
 //! base image.
 
-use crate::commands::maps_of;
-use crate::options::{self, Arguments, OptionSpec, Outcome};
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::path::PathBuf;
 
-use turbonop_image::{AnyImage, ImageView};
-use turbonop_mmap::Mmap;
-use turbonop_program::maps::{Files, model_of_map, source_map_for};
-use turbonop_size::custom::{Config, CustomSource};
-use turbonop_size::rollup::{self, Domain, Report, Rollup, SortBy};
+use turbonop_explore::size::{
+    self, Attributed, DataSource, DebugSource, Images, Noted, Overview, ReportRequest, SectionSize,
+};
+use turbonop_explore::{Error, Session};
+use turbonop_program::maps::Files;
+use turbonop_size::custom::Config;
+use turbonop_size::rollup::{self, Domain, SortBy};
 use turbonop_size::sources::Source;
-use turbonop_size::{Model, NO_GROUP, Size, report};
+
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 
 pub(crate) const ABOUT: &str = "\
 Attributes an image's bytes (PE, ELF, Mach-O, or WebAssembly) to sections
@@ -155,51 +154,72 @@ enum Format {
     Json,
 }
 
-#[derive(Clone)]
-pub(crate) struct Options {
-    pub(crate) image: PathBuf,
-    /// More images, summed with the first (bloaty-style reports only).
+/// What is asked for.
+struct Asked {
+    image: Given,
+    /// More images, summed with the first.
     more: Vec<PathBuf>,
+    base: Option<Given>,
     /// More base images, likewise.
     more_bases: Vec<PathBuf>,
-    pub(crate) pdb: Option<PathBuf>,
-    sizebench: bool,
-    /// bloaty mode: the sources (empty: not bloaty mode, unless `base`).
-    sources: Vec<Source>,
-    /// Each source's name, and for a custom source its definition (its
-    /// entry in `sources` is its base).
-    source_names: Vec<String>,
-    customs: Vec<Option<CustomSource>>,
-    source_filter: Option<regex::Regex>,
-    pub(crate) base: Option<PathBuf>,
-    pub(crate) base_pdb: Option<PathBuf>,
-    pub(crate) map: Option<PathBuf>,
-    pub(crate) base_map: Option<PathBuf>,
-    pub(crate) debug_file: Option<PathBuf>,
-    pub(crate) base_debug_file: Option<PathBuf>,
-    /// `-source-map` pairs: a module's ID (its sourceMappingURL or path)
-    /// and its source map.
-    pub(crate) source_maps: Vec<(String, PathBuf)>,
-    rows: usize,
-    /// `-min`: rows smaller than this are Others too.
-    min: rollup::Threshold,
-    sort_by: SortBy,
-    domain: Domain,
-    format: Format,
-    /// `-mangled`: each symbol's shown name and its mangled one.
-    mangled: bool,
-    /// `-stripped`: the file as if stripped (see `turbonop_size::strip`).
-    pub(crate) stripped: bool,
-    /// `-table`: every source's labels at once, for a viewer to group.
-    table: bool,
-    /// Whether `-d` was given (else the sources are a default's).
+    source_maps: Vec<(String, PathBuf)>,
+    /// `--stripped`: the file as if stripped (see `turbonop_size::strip`).
+    stripped: bool,
+    /// By what (nothing: the overview).
+    sources: Vec<DataSource>,
+    /// Whether `--by` gave them.
     sources_given: bool,
-    /// Addresses (VM, then file offsets) to explain, as bloaty's
+    filter: Option<regex::Regex>,
+    rows: rollup::Options,
+    format: Format,
+    sizebench: bool,
+    /// `--mangled`: each symbol's shown name and its mangled one.
+    mangled: bool,
+    /// `--table`: every source's labels at once, for a viewer to group.
+    table: bool,
+    /// Addresses (in memory, then in the file) to explain, as bloaty's
     /// `--debug-vmaddr` and `--debug-fileoff`.
     debug_vm: Vec<u64>,
     debug_file_offsets: Vec<u64>,
-    /// Dump the maps after the report (`--raw-map`, `-v`).
+    /// Dump the maps before the report (`--raw-map`, `-v`).
     raw_map: bool,
+}
+
+/// An image, and what is given for it.
+struct Given {
+    image: PathBuf,
+    debug: Option<PathBuf>,
+    map: Option<PathBuf>,
+    debug_file: Option<PathBuf>,
+}
+
+impl Given {
+    fn files(&self) -> Files<'_> {
+        Files {
+            image: &self.image,
+            debug: self.debug.as_deref(),
+            map: self.map.as_deref(),
+            debug_file: self.debug_file.as_deref(),
+        }
+    }
+}
+
+impl Asked {
+    fn images(&self) -> Images<'_> {
+        Images {
+            image: self.image.files(),
+            base: self.base.as_ref().map(Given::files),
+            more: &self.more,
+            more_bases: &self.more_bases,
+            source_maps: &self.source_maps,
+            stripped: self.stripped,
+        }
+    }
+
+    /// Whether what the sources say of addresses is asked for too.
+    fn debugging(&self) -> bool {
+        !self.debug_vm.is_empty() || !self.debug_file_offsets.is_empty() || self.raw_map
+    }
 }
 
 /// An address given on the command line: hex with `0x`, else decimal.
@@ -212,17 +232,23 @@ fn address(s: &str) -> Result<u64, String> {
 }
 
 /// What `args` ask for, of `images`.
-pub(crate) fn asked(args: &Arguments, images: &[String]) -> Result<Options, options::Failure> {
+fn asked(args: &Arguments, images: &[String]) -> Result<Asked, options::Failure> {
     let mut config = Config::default();
     if let Some(path) = args.value("config") {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
         config = turbonop_size::custom::parse_config(&text).map_err(|e| format!("{path}: {e}"))?;
     }
-    choices(args, images, &config).map_err(options::misused)
+    let source_maps = args.source_maps()?;
+    choices(args, images, source_maps, &config).map_err(options::misused)
 }
 
 /// [`asked`], with what the config file, if any, says.
-fn choices(args: &Arguments, images: &[String], config: &Config) -> Result<Options, String> {
+fn choices(
+    args: &Arguments,
+    images: &[String],
+    source_maps: Vec<(String, PathBuf)>,
+    config: &Config,
+) -> Result<Asked, String> {
     let rows: usize = match args.value("limit") {
         None => 20,
         Some(n) => match n.parse() {
@@ -259,13 +285,6 @@ fn choices(args: &Arguments, images: &[String], config: &Config) -> Result<Optio
     } else {
         Format::Pretty
     };
-    let mut source_maps = Vec::new();
-    for v in args.values("source-map") {
-        let (id, path) = v
-            .split_once('=')
-            .ok_or(format!("--source-map needs <id>=<path>, not '{v}'"))?;
-        source_maps.push((id.to_string(), PathBuf::from(path)));
-    }
     let addresses = |name: &str| {
         args.values(name)
             .map(address)
@@ -322,22 +341,23 @@ fn choices(args: &Arguments, images: &[String], config: &Config) -> Result<Optio
     if several && sizebench {
         return Err("--sizebench takes one image".into());
     }
-    let mut sources = Vec::new();
-    let mut source_names = Vec::new();
-    let mut customs = Vec::new();
+    let mut sources: Vec<DataSource> = Vec::new();
     for name in &raw_sources {
-        if let Some(s) = Source::parse(name) {
-            sources.push(s);
-            customs.push(None);
-        } else if let Some(c) = config.custom_sources.iter().find(|c| &c.name == name) {
-            sources.push(c.base);
-            customs.push(Some(c.clone()));
-        } else {
-            return Err(format!(
-                "unknown data source '{name}' (hexcavator size --list-sources lists them)"
-            ));
-        }
-        source_names.push(name.clone());
+        let custom = || config.custom_sources.iter().find(|c| &c.name == name);
+        let (source, custom) = match (Source::parse(name), custom()) {
+            (Some(source), _) => (source, None),
+            (None, Some(custom)) => (custom.base, Some(custom.clone())),
+            (None, None) => {
+                return Err(format!(
+                    "unknown data source '{name}' (hexcavator size --list-sources lists them)"
+                ));
+            }
+        };
+        sources.push(DataSource {
+            name: name.clone(),
+            source,
+            custom,
+        });
     }
     // A diff is by data sources (sections, unless given); so are several
     // images, and what isn't text: the overview is only that.
@@ -345,312 +365,48 @@ fn choices(args: &Arguments, images: &[String], config: &Config) -> Result<Optio
     let structured = ["json", "csv", "tsv"].iter().any(|f| args.has(f));
     let overview = !structured && source_filter.is_none();
     if (base.is_some() || several || debugging || !overview) && !sizebench && sources.is_empty() {
-        sources.push(Source::Sections);
-        source_names.push("sections".into());
-        customs.push(None);
+        sources.push(Source::Sections.into());
     }
-    let source_filter = source_filter
+    let filter = source_filter
         .map(|f| regex::Regex::new(&f).map_err(|e| format!("--source-filter: {e}")))
         .transpose()?;
-    let image = image.ok_or("no image given")?;
-    Ok(Options {
-        image,
+    Ok(Asked {
+        image: Given {
+            image: image.ok_or("no image given")?,
+            debug: args.path("debug"),
+            map: args.path("map"),
+            debug_file: args.path("debug-file"),
+        },
         more,
+        base: base.map(|image| Given {
+            image,
+            debug: args.path("base-debug"),
+            map: args.path("base-map"),
+            debug_file: args.path("base-debug-file"),
+        }),
         more_bases,
-        pdb: args.path("debug"),
-        sizebench,
-        sources,
-        source_names,
-        customs,
-        source_filter,
-        base,
-        base_pdb: args.path("base-debug"),
-        map: args.path("map"),
-        base_map: args.path("base-map"),
-        debug_file: args.path("debug-file"),
-        base_debug_file: args.path("base-debug-file"),
         source_maps,
-        rows,
-        min,
-        sort_by: sort_by.unwrap_or(domain.sort_by()),
-        domain,
-        format,
-        mangled: args.has("mangled"),
         stripped: args.has("stripped"),
-        table: args.has("table"),
+        sources,
         sources_given,
+        filter,
+        rows: rollup::Options {
+            max_rows: rows,
+            min,
+            sort_by: sort_by.unwrap_or(domain.sort_by()),
+            domain,
+        },
+        format,
+        sizebench,
+        mangled: args.has("mangled"),
+        table: args.has("table"),
         debug_vm,
         debug_file_offsets,
         raw_map,
     })
 }
 
-/// `-table`: `{"columns": [source names], "strings": [labels], "rows":
-/// [[label index per column..., file, vm]], "file", "vm"}`, the rows those
-/// of [`turbonop_size::rollup::table`] by the sections, groups,
-/// compileunits, libraries, and symbols sources (and rawsymbols, where
-/// names are mangled: not PE's). A label a source doesn't give is
-/// `[None]`.
-///
-/// With a base (`-- <base>`), a diff's: `"diff": true`, each row a set of
-/// labels either build has, `[label index..., file change, vm change, base
-/// file, base vm]`, every one (the unchanged too, whose base sizes its
-/// groups' need), and the totals' changes and base sizes (`"old_file"`,
-/// `"old_vm"`).
-fn size_table(options: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
-    let path = &options.image;
-    let data = Mmap::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let pe = data.starts_with(b"MZ") || turbonop_size::objects::is_input(&data);
-    let mut sources = vec![
-        Source::Sections,
-        Source::Groups,
-        Source::CompileUnits,
-        Source::Libraries,
-        Source::Symbols,
-    ];
-    if !pe {
-        sources.push(Source::RawSymbols);
-    }
-    // (-d names others: the table of those, as the Symbols page's Source
-    // grouping asks for apart, it being costly.)
-    if options.sources_given && !options.sources.is_empty() {
-        sources.clone_from(&options.sources);
-    }
-    drop(data);
-    // Each build's rows: their labels by name (the two builds' labels are
-    // matched by name), and their sizes.
-    type Rows = Vec<(Vec<String>, i64, i64)>;
-    let rows_of = |path: &Path,
-                   pdb: Option<&Path>,
-                   map: Option<&Path>,
-                   debug: Option<&Path>|
-     -> Result<Rows, String> {
-        let maps = maps_of(
-            &Files {
-                image: path,
-                debug: pdb,
-                map,
-                debug_file: debug,
-            },
-            &sources,
-            options.stripped,
-            slice,
-        )?;
-        Ok(turbonop_size::rollup::table(&maps)
-            .into_iter()
-            .map(|(labels, f, v)| {
-                let names = labels
-                    .iter()
-                    .map(|l| {
-                        l.map_or_else(|| "[None]".to_string(), |l| maps.labels.name(l).to_string())
-                    })
-                    .collect();
-                (names, f, v)
-            })
-            .collect())
-    };
-    let base = options.base.as_deref();
-    // (Both builds at once: each is read apart.)
-    let (rows, old) = std::thread::scope(|scope| {
-        let old = base.map(|b| {
-            scope.spawn(|| {
-                rows_of(
-                    b,
-                    options.base_pdb.as_deref(),
-                    options.base_map.as_deref(),
-                    options.base_debug_file.as_deref(),
-                )
-            })
-        });
-        let rows = rows_of(
-            path,
-            options.pdb.as_deref(),
-            options.map.as_deref(),
-            options.debug_file.as_deref(),
-        );
-        let old = old.map(|h| {
-            h.join()
-                .unwrap_or_else(|_| Err("reading the base failed".into()))
-        });
-        (rows, old)
-    });
-    let rows = rows?;
-    let old = old.transpose()?;
-    // The labels used, each once, in the order first used; [None] first.
-    let mut strings: Vec<String> = vec!["[None]".to_string()];
-    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    index.insert("[None]".to_string(), 0);
-    let mut out = String::with_capacity(rows.len() * 48);
-    out.push_str("{\"columns\":");
-    out.push_str(
-        &serde_json::to_string(&sources.iter().map(|s| s.name()).collect::<Vec<_>>())
-            .unwrap_or_default(),
-    );
-    if old.is_some() {
-        out.push_str(",\"diff\":true");
-    }
-    out.push_str(",\"rows\":[");
-    let mut first = true;
-    let mut row = |out: &mut String, labels: &[String], nums: &[i64]| {
-        if !first {
-            out.push(',');
-        }
-        first = false;
-        out.push('[');
-        for l in labels {
-            let i = match index.get(l) {
-                Some(&i) => i,
-                None => {
-                    strings.push(l.clone());
-                    index.insert(l.clone(), strings.len() - 1);
-                    strings.len() - 1
-                }
-            };
-            out.push_str(&i.to_string());
-            out.push(',');
-        }
-        for (k, n) in nums.iter().enumerate() {
-            if k > 0 {
-                out.push(',');
-            }
-            out.push_str(&n.to_string());
-        }
-        out.push(']');
-    };
-    let (mut file, mut vm, mut old_file, mut old_vm) = (0i64, 0i64, 0i64, 0i64);
-    match &old {
-        None => {
-            for (labels, f, v) in &rows {
-                row(&mut out, labels, &[*f, *v]);
-                file += f;
-                vm += v;
-            }
-        }
-        Some(old) => {
-            // Every set of labels either build has: the change, then the
-            // base's sizes.
-            let mut before: std::collections::HashMap<&[String], (i64, i64)> =
-                std::collections::HashMap::with_capacity(old.len());
-            for (labels, f, v) in old {
-                let e = before.entry(labels.as_slice()).or_default();
-                e.0 += f;
-                e.1 += v;
-            }
-            let mut now: std::collections::HashMap<&[String], (i64, i64)> =
-                std::collections::HashMap::with_capacity(rows.len());
-            for (labels, f, v) in &rows {
-                let e = now.entry(labels.as_slice()).or_default();
-                e.0 += f;
-                e.1 += v;
-            }
-            for (labels, _, _) in &rows {
-                let Some(&(nf, nv)) = now.get(labels.as_slice()) else {
-                    continue;
-                };
-                // (Once per set of labels.)
-                now.remove(labels.as_slice());
-                let (of, ov) = before.remove(labels.as_slice()).unwrap_or((0, 0));
-
-                row(&mut out, labels, &[nf - of, nv - ov, of, ov]);
-                file += nf - of;
-                vm += nv - ov;
-                old_file += of;
-                old_vm += ov;
-            }
-            // What only the base has: removed.
-            for (labels, _, _) in old {
-                if let Some((of, ov)) = before.remove(labels.as_slice()) {
-                    row(&mut out, labels, &[-of, -ov, of, ov]);
-                    file -= of;
-                    vm -= ov;
-                    old_file += of;
-                    old_vm += ov;
-                }
-            }
-        }
-    }
-    out.push_str("],\"strings\":");
-    out.push_str(&serde_json::to_string(&strings).unwrap_or_default());
-    out.push_str(&format!(",\"file\":{file},\"vm\":{vm}"));
-    if old.is_some() {
-        out.push_str(&format!(",\"old_file\":{old_file},\"old_vm\":{old_vm}"));
-    }
-    out.push_str("}\n");
-    Ok(out)
-}
-
-/// `-mangled`: as JSON, each symbol whose shown name (the `symbols`
-/// source's: demangled, shortened) isn't its mangled one, with that:
-/// `{"names": [{"name", "mangled"}]}`, a name once (its first symbol's).
-/// For ELF, Mach-O, and WebAssembly, the `symbols` and `rawsymbols`
-/// sources' labels where they start together; for a PE image, the
-/// decorated public symbol at each function's or datum's address.
-fn mangled_names(options: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
-    use std::collections::HashMap;
-    let path = &options.image;
-    let data = Mmap::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut pairs: Vec<(String, String)> = Vec::new();
-    if data.starts_with(b"MZ") {
-        let opened = turbonop_program::Opened::open_with(path, options.pdb.as_deref(), slice)?;
-        let program = opened.program()?;
-        let mut decorated: HashMap<u64, String> = HashMap::new();
-        if let Ok(list) = program.debug.symbols() {
-            for s in list {
-                if s.kind == turbonop_debuginfo::SymbolKind::Public
-                    && (s.name.starts_with('?')
-                        || s.name.starts_with('_')
-                        || s.name.starts_with('@'))
-                {
-                    decorated.entry(s.addr).or_insert(s.name);
-                }
-            }
-        }
-        for s in program.symbols()? {
-            if let Some(d) = decorated.get(&s.addr)
-                && *d != s.name
-            {
-                pairs.push((s.name.clone(), d.clone()));
-            }
-        }
-    } else {
-        let maps = maps_of(
-            &Files {
-                image: path,
-                debug: None,
-                map: None,
-                debug_file: options.debug_file.as_deref(),
-            },
-            &[Source::Symbols, Source::RawSymbols],
-            false,
-            slice,
-        )?;
-        let shown = &maps.sources[0].1.vm;
-        let raw = &maps.sources[1].1.vm;
-        let mut at: HashMap<u64, turbonop_size::rangemap::Label> = HashMap::new();
-        for e in shown.iter() {
-            at.entry(e.start).or_insert(e.label);
-        }
-        for e in raw.iter() {
-            if let Some(&l) = at.get(&e.start) {
-                let (name, mangled) = (maps.labels.name(l), maps.labels.name(e.label));
-                if name != mangled && !mangled.starts_with('[') {
-                    pairs.push((name.to_string(), mangled.to_string()));
-                }
-            }
-        }
-    }
-    let mut seen = std::collections::HashSet::new();
-    pairs.retain(|(n, _)| seen.insert(n.clone()));
-    let names: Vec<serde_json::Value> = pairs
-        .iter()
-        .map(|(n, m)| serde_json::json!({ "name": n, "mangled": m }))
-        .collect();
-    let mut out = serde_json::to_string(&serde_json::json!({ "names": names })).unwrap_or_default();
-    out.push('\n');
-    Ok(out)
-}
-
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     if args.has("list-sources") {
         let text: String = Source::ALL
             .iter()
@@ -658,162 +414,89 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
             .collect();
         return Ok(crate::out::print(text.as_bytes()));
     }
-    analyze(&asked(args, &args.rest)?, slice)?;
-    Ok(ExitCode::SUCCESS)
+    let asked = asked(args, &args.rest)?;
+    let images = asked.images();
+    let text = if asked.table {
+        // (Only sources of --by: they are apart from a viewer's others,
+        // being costly.)
+        let sources = match asked.sources_given {
+            true => &asked.sources[..],
+            false => &[],
+        };
+        let table = noted(size::table(session, &images, sources)?);
+        line_of_json(&table)?
+    } else if asked.mangled {
+        line_of_json(&noted(size::mangled_names(session, &images)?))?
+    } else if !asked.sources.is_empty() {
+        report(session, &asked, &asked.sources)?
+    } else if asked.sizebench {
+        let mut lines = size::sizebench(session, &images.image)?;
+        lines.push(String::new());
+        lines.join("\n")
+    } else {
+        // By sections, libraries, and compilands; or by sections alone,
+        // when nothing says more.
+        match overview(session, &images.image)? {
+            Some(found) => tables(&found, &images.image, asked.rows.max_rows),
+            None => report(session, &asked, &[Source::Sections.into()])?,
+        }
+    };
+    Ok(crate::out::print(text.as_bytes()))
 }
 
-/// The rollup of one image by `sources`, loading its PDB if a source
-/// needs it.
-fn rollup_of(
-    path: &Path,
-    pdb: Option<&Path>,
-    map: Option<&Path>,
-    debug_file: Option<&Path>,
-    options: &Options,
-    slice: turbonop_macho::SliceChoice,
-) -> Result<Rollup, String> {
-    let maps = maps_of(
-        &Files {
-            image: path,
-            debug: pdb,
-            map,
-            debug_file,
+/// The answer, what is to be said of it said.
+fn noted<T>(found: Noted<T>) -> T {
+    for note in &found.notes {
+        crate::out::note(Some(note));
+    }
+    found.answer
+}
+
+fn line_of_json(answer: &impl serde::Serialize) -> Result<String, String> {
+    let mut text = serde_json::to_string(answer).map_err(|e| e.to_string())?;
+    text.push('\n');
+    Ok(text)
+}
+
+/// [`size::overview`], or none for an image without debug information
+/// (if none was given for it), saying so.
+fn overview(session: &Session, files: &Files<'_>) -> Result<Option<Overview>, Error> {
+    let given = files.debug.or(files.debug_file).is_some();
+    match size::overview(session, files) {
+        Err(Error::Program(e @ turbonop_program::Error::NoDebug { .. })) if !given => {
+            ereport!("hexcavator size: {e}: reporting by sections (give it with --debug)");
+            Ok(None)
+        }
+        found => found,
+    }
+}
+
+/// The report of `asked` by `sources`, after what they say of the
+/// addresses asked about, and their maps, if those are (of the first
+/// image).
+fn report(session: &Session, asked: &Asked, sources: &[DataSource]) -> Result<String, Error> {
+    let images = asked.images();
+    let report = noted(size::report(
+        session,
+        &ReportRequest {
+            images,
+            sources,
+            filter: asked.filter.as_ref(),
+            rows: asked.rows,
         },
-        &options.sources,
-        options.stripped,
-        slice,
-    )?;
-    Ok(finish_rollup(
-        maps,
-        &options.customs,
-        options.source_filter.as_ref(),
-    ))
-}
-
-/// Rewrites custom sources' labels, then rolls up (filtered).
-fn finish_rollup(
-    maps: std::sync::Arc<turbonop_size::sources::Maps>,
-    customs: &[Option<CustomSource>],
-    filter: Option<&regex::Regex>,
-) -> Rollup {
-    let maps = customized(maps, customs);
-    let rollup = Rollup::filtered(&maps, filter);
-    crate::out::dispose(maps);
-    rollup
-}
-
-/// `maps` with custom sources' labels rewritten (a copy, if there are any:
-/// the maps may be kept).
-fn customized(
-    maps: std::sync::Arc<turbonop_size::sources::Maps>,
-    customs: &[Option<CustomSource>],
-) -> std::sync::Arc<turbonop_size::sources::Maps> {
-    if customs.iter().all(Option::is_none) {
-        return maps;
+    )?);
+    let mut text = String::new();
+    if asked.debugging() {
+        let maps = size::maps(session, &images, sources)?;
+        explain(&maps, sources, asked, &mut text);
     }
-    let mut maps = std::sync::Arc::unwrap_or_clone(maps);
-    for (i, c) in customs.iter().enumerate() {
-        if let Some(c) = c {
-            c.apply(&mut maps, i);
-        }
-    }
-    std::sync::Arc::new(maps)
-}
-
-/// The format of the image at `path` (none for an archive, a universal
-/// Mach-O file, or what isn't an image).
-fn image_format(path: &Path, slice: turbonop_macho::SliceChoice) -> Option<turbonop_image::Format> {
-    let data = Mmap::open(path).ok()?;
-    AnyImage::parse_with(&data, slice).ok().map(|i| i.format())
-}
-
-fn bloaty(
-    options: &Options,
-    out: &mut impl Write,
-    slice: turbonop_macho::SliceChoice,
-) -> Result<(), String> {
-    let debug_file = options
-        .debug_file
-        .clone()
-        .or_else(|| source_map_for(&options.image, &options.source_maps));
-    let mut rollup = rollup_of(
-        &options.image,
-        options.pdb.as_deref(),
-        options.map.as_deref(),
-        debug_file.as_deref(),
-        options,
-        slice,
-    )?;
-    // More images: summed (each finds its own debug information).
-    for more in &options.more {
-        add_image(&mut rollup, more, options, slice)?;
-    }
-    let base = match &options.base {
-        Some(b) => {
-            let mut r = rollup_of(
-                b,
-                options.base_pdb.as_deref(),
-                options.base_map.as_deref(),
-                options
-                    .base_debug_file
-                    .clone()
-                    .or_else(|| source_map_for(b, &options.source_maps))
-                    .as_deref(),
-                options,
-                slice,
-            )?;
-            for more in &options.more_bases {
-                add_image(&mut r, more, options, slice)?;
-            }
-            Some(r)
-        }
-        None => None,
-    };
-    // What every source says about the addresses asked about, and the
-    // maps themselves (of the first image).
-    if !options.debug_vm.is_empty() || !options.debug_file_offsets.is_empty() || options.raw_map {
-        let maps = maps_of(
-            &Files {
-                image: &options.image,
-                debug: options.pdb.as_deref(),
-                map: options.map.as_deref(),
-                debug_file: debug_file.as_deref(),
-            },
-            &options.sources,
-            options.stripped,
-            slice,
-        )?;
-        let mut text = String::new();
-        explain(&maps, &options.source_names, options, &mut text);
-        out.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-    }
-    let names: Vec<&str> = options.source_names.iter().map(String::as_str).collect();
-    let report_options = rollup::Options {
-        max_rows: options.rows,
-        min: options.min,
-        sort_by: options.sort_by,
-        domain: options.domain,
-    };
-    let mut report = Report::new(&names, &rollup, base.as_ref(), &report_options);
-    // What its sections hold, if its images (and base images) are of one
-    // format.
-    let formats: Vec<Option<turbonop_image::Format>> = std::iter::once(&options.image)
-        .chain(&options.more)
-        .chain(&options.base)
-        .map(|p| image_format(p, slice))
-        .collect();
-    report.format = formats
-        .first()
-        .copied()
-        .flatten()
-        .filter(|f| formats.iter().all(|g| *g == Some(*f)));
-    let text = match options.format {
-        Format::Pretty => report.pretty(&report_options),
+    text.push_str(&match asked.format {
+        Format::Pretty => report.pretty(&asked.rows),
         Format::Csv => report.csv(false),
         Format::Tsv => report.csv(true),
         Format::Json => report.json(),
-    };
-    out.write_all(text.as_bytes()).map_err(|e| e.to_string())
+    });
+    Ok(text)
 }
 
 /// bloaty's `--debug-vmaddr`, `--debug-fileoff`, and `--raw-map`: each
@@ -821,19 +504,18 @@ fn bloaty(
 /// ranges.
 fn explain(
     maps: &turbonop_size::sources::Maps,
-    names: &[String],
-    options: &Options,
+    data_sources: &[DataSource],
+    asked: &Asked,
     out: &mut String,
 ) {
     use std::fmt::Write as _;
     let name = |l| maps.labels.name(l);
     let mut sources: Vec<(&str, &turbonop_size::rangemap::DualMap)> = vec![("[base]", &maps.base)];
-    for (i, (_, m)) in maps.sources.iter().enumerate() {
-        sources.push((names.get(i).map_or("?", String::as_str), m));
-    }
+    let names = data_sources.iter().map(|s| s.name.as_str());
+    sources.extend(names.zip(maps.sources.iter().map(|(_, m)| m)));
     for (domain, list) in [
-        ("VM address", &options.debug_vm),
-        ("file offset", &options.debug_file_offsets),
+        ("VM address", &asked.debug_vm),
+        ("file offset", &asked.debug_file_offsets),
     ] {
         for &addr in list {
             let _ = writeln!(out, "{domain} {addr:#x}:");
@@ -860,7 +542,7 @@ fn explain(
             }
         }
     }
-    if options.raw_map {
+    if asked.raw_map {
         for (source, m) in &sources {
             for (domain, map) in [("VM", &m.vm), ("file", &m.file)] {
                 let _ = writeln!(out, "{source} {domain} map:");
@@ -877,197 +559,6 @@ fn explain(
         }
     }
     out.push('\n');
-}
-
-/// Adds the image at `path` to `rollup` (one of several given), with its
-/// own debug information.
-fn add_image(
-    rollup: &mut Rollup,
-    path: &Path,
-    options: &Options,
-    slice: turbonop_macho::SliceChoice,
-) -> Result<(), String> {
-    let debug = source_map_for(path, &options.source_maps);
-    let maps = maps_of(
-        &Files {
-            image: path,
-            debug: None,
-            map: None,
-            debug_file: debug.as_deref(),
-        },
-        &options.sources,
-        options.stripped,
-        slice,
-    )?;
-    let maps = customized(maps, &options.customs);
-    rollup.add_maps_filtered(&maps, options.source_filter.as_ref());
-    Ok(())
-}
-
-fn finish(result: io::Result<()>) -> Result<(), String> {
-    result.or_else(|e| {
-        // A closed pipe (`| head`) is not an error.
-        if e.kind() == io::ErrorKind::BrokenPipe {
-            Ok(())
-        } else {
-            Err(e.to_string())
-        }
-    })
-}
-
-fn analyze(options: &Options, slice: turbonop_macho::SliceChoice) -> Result<(), String> {
-    if options.table {
-        let text = size_table(options, slice)?;
-        return finish(crate::out::stdout().write_all(text.as_bytes()));
-    }
-    if options.mangled {
-        let text = mangled_names(options, slice)?;
-        return finish(crate::out::stdout().write_all(text.as_bytes()));
-    }
-    // A linked image of any format is reported by its sections, COFF
-    // groups, libraries, and compilands, from its debug information (or a
-    // PE image's map); an object or library, an image whose debug
-    // information isn't found, or one with a Unix linker's map, by data
-    // sources (bloaty's).
-    let wants_model = options.sizebench;
-    let debug_option = options.pdb.as_deref().or(options.debug_file.as_deref());
-    let opened = if options.sources.is_empty() {
-        default_program(options, debug_option, wants_model, slice)?
-    } else {
-        None
-    };
-    if opened.is_none() {
-        let mut options_with_default;
-        let options = if options.sources.is_empty() {
-            // Reported by sections by default.
-            options_with_default = Options {
-                sources: vec![Source::Sections],
-                ..options.clone()
-            };
-            options_with_default.base = options.base.clone();
-            &options_with_default
-        } else {
-            options
-        };
-        let mut out = io::BufWriter::new(crate::out::stdout());
-        return match bloaty(options, &mut out, slice) {
-            Ok(()) => finish(out.flush()),
-            Err(e) if e.contains("Broken pipe") || e.contains("pipe is being closed") => Ok(()),
-            Err(e) => Err(e),
-        };
-    }
-    let path = &options.image;
-    let show = |p: &Path| p.display().to_string();
-    let image_map = Mmap::open(path).map_err(|e| format!("{}: {e}", show(path)))?;
-    let image =
-        AnyImage::parse_with(&image_map, slice).map_err(|e| format!("{}: {e}", show(path)))?;
-    if let Some(map_path) = &options.map {
-        let (model, _) = model_of_map(&image, map_path)?;
-        let mut out = io::BufWriter::new(crate::out::stdout());
-        let result = if options.sizebench {
-            report::sizebench_lines(&model)
-                .iter()
-                .try_for_each(|l| writeln!(out, "{l}"))
-        } else {
-            write_tables(
-                &mut out,
-                &model,
-                image.format(),
-                &arch_label(&image, &model),
-                path,
-                &format!("Map: {}", map_path.display()),
-                options.rows,
-            )
-        };
-        return finish(result.and_then(|()| out.flush()));
-    }
-    let Some(Some(opened)) = opened else {
-        return Err(format!("{}: no debug information", show(path)));
-    };
-    let program = opened.program()?;
-    let (debug, pdb_path) = (&program.debug, opened.debug_path());
-    let model = program.model()?;
-
-    let mut out = io::BufWriter::new(crate::out::stdout());
-    let result = if options.sizebench {
-        report::sizebench_lines(model)
-            .iter()
-            .try_for_each(|l| writeln!(out, "{l}"))
-    } else {
-        write_tables(
-            &mut out,
-            model,
-            image.format(),
-            &arch_label(&image, model),
-            path,
-            &format!(
-                "{}: {}",
-                if debug.pdb().is_some() {
-                    "PDB"
-                } else {
-                    "Debug"
-                },
-                pdb_path.display()
-            ),
-            options.rows,
-        )
-    };
-    finish(result.and_then(|()| out.flush()))
-}
-
-/// How `hexcavator size` reports the image of `options` without data sources
-/// given: `None` by data sources (an object or library; an image with a
-/// Unix linker's map, or whose debug information isn't found); else by its
-/// model, with its debug information opened (`Some(None)`: a PE image's
-/// map instead).
-fn default_program(
-    options: &Options,
-    debug: Option<&Path>,
-    wants_model: bool,
-    slice: turbonop_macho::SliceChoice,
-) -> Result<Option<Option<turbonop_program::Opened>>, String> {
-    let path = &options.image;
-    let show = || path.display().to_string();
-    let map = Mmap::open(path).map_err(|e| format!("{}: {e}", show()))?;
-    let linked = !turbonop_size::objects::is_input(&map)
-        && AnyImage::parse_with(&map, slice)
-            .is_ok_and(|i| i.kind() == turbonop_image::FileType::Linked);
-    if !linked {
-        if wants_model {
-            return Err(format!(
-                "{}: --sizebench reads linked images, not objects or libraries",
-                show()
-            ));
-        }
-        return Ok(None);
-    }
-    let pe = AnyImage::parse_with(&map, slice).is_ok_and(|i| i.coff().is_some());
-    if options.map.is_some() {
-        // (A PE image's map is a model; a Unix linker's labels the data
-        // sources.)
-        return match (pe, wants_model) {
-            (true, _) => Ok(Some(None)),
-            (false, false) => Ok(None),
-            (false, true) => Err(format!(
-                "{}: --sizebench reads debug information (or a PE image's map), not a Unix linker's map",
-                show()
-            )),
-        };
-    }
-    let wasm = turbonop_size::wasm::is_wasm_input(&map);
-    match turbonop_program::Opened::open_with(path, debug, slice) {
-        Ok(opened) => Ok(Some(Some(opened))),
-        // Without debug information: its data sources, which its own
-        // structures and symbols label.
-        Err(e @ turbonop_program::Error::NoDebug { .. }) if debug.is_none() && !wants_model => {
-            ereport!("hexcavator size: {e}: reporting by sections (give it with --debug)");
-            Ok(None)
-        }
-        // (A module's source map, given, isn't debug information that a
-        // model is built from: it labels compile units.)
-        Err(_) if wasm && !wants_model => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
 }
 
 /// `n` with thousands separators.
@@ -1087,38 +578,23 @@ fn or_unknown(name: &str) -> &str {
     if name.is_empty() { "[unknown]" } else { name }
 }
 
-/// The image's architecture, as the header names it: a Mach-O image's by
-/// its CPU subtype too (`arm64e`), others' by the ISA.
-fn arch_label(image: &AnyImage<'_>, model: &Model) -> String {
-    match image.macho() {
-        Some(m) => m.header().cputype.arch_name(m.header().cpusubtype),
-        None => model.arch.map_or("unknown", |a| a.name()).to_string(),
-    }
-}
+/// An image's sections (and COFF groups), and its `top` largest libraries
+/// and compilands.
+fn tables(found: &Overview, files: &Files<'_>, top: usize) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let (what, path) = match &found.debug {
+        DebugSource::Pdb(path) => ("PDB", path),
+        DebugSource::Dwarf(path) => ("Debug", path),
+        DebugSource::Map(path) => ("Map", path),
+    };
+    let _ = writeln!(out, "{} ({})", files.image.display(), found.arch);
+    let _ = writeln!(out, "{what}: {}\n", path.display());
 
-fn write_tables(
-    out: &mut impl Write,
-    model: &Model,
-    format: turbonop_image::Format,
-    arch: &str,
-    image: &Path,
-    source: &str,
-    top: usize,
-) -> io::Result<()> {
-    writeln!(out, "{} ({arch})", image.display())?;
-    writeln!(out, "{source}")?;
-    writeln!(out)?;
-
-    let total = model
-        .sections
-        .iter()
-        .fold(Size::default(), |acc, s| acc + s.size);
-    // (COFF groups are a PE image's; other formats' sections stand alone.)
-    let grouped = !model.groups.is_empty();
-    writeln!(
+    let _ = writeln!(
         out,
         "{:<32} {:>14} {:>14} {:>12}  What it holds",
-        if grouped {
+        if found.attributed.of_groups {
             "Section / COFF group"
         } else {
             "Section"
@@ -1126,128 +602,71 @@ fn write_tables(
         "File size",
         "Memory size",
         "Padding"
-    )?;
-    // (What each holds, where its name says: turbonop_size::describe.)
-    let line = |out: &mut dyn Write, name: String, size: Size, padding: u64, what: Option<&str>| {
-        let row = format!(
-            "{name} {:>14} {:>14} {:>12}  {}",
-            num(size.file),
-            num(size.vm),
-            num(padding),
-            what.unwrap_or("")
-        );
-        writeln!(out, "{}", row.trim_end())
-    };
-    for (si, s) in model.sections.iter().enumerate() {
-        line(
-            out,
-            format!("{:<32}", s.name),
-            s.size,
-            s.vm_padding,
-            turbonop_size::describe::section(format, &s.name),
-        )?;
-        for g in model.groups.iter().filter(|g| g.section as usize == si) {
-            line(
-                out,
-                format!("  {:<30}", g.name),
-                g.size,
-                g.padding.vm.min(u64::from(u32::MAX)),
-                turbonop_size::describe::group(&g.name),
-            )?;
+    );
+    for section in &found.sections {
+        section_line(&mut out, format!("{:<32}", section.name), section);
+        for group in &section.groups {
+            section_line(&mut out, format!("  {:<30}", group.name), group);
         }
     }
-    writeln!(
+    let total = found.total;
+    let _ = writeln!(
         out,
         "{:<32} {:>14} {:>14}",
         "Total",
         num(total.file),
         num(total.vm)
-    )?;
+    );
 
-    let by_library = model.totals(|p| Some(model.library_of(p.compiland)));
-    let mut libraries: Vec<(u32, Size)> = by_library.iter().map(|(&l, t)| (l, t.size)).collect();
-    libraries.sort_by(|a, b| {
-        b.1.file
-            .cmp(&a.1.file)
-            .then(b.1.vm.cmp(&a.1.vm))
-            .then(a.0.cmp(&b.0))
-    });
-    writeln!(out)?;
-    writeln!(
-        out,
-        "Libraries: {} (by file size{})",
-        libraries.len(),
-        if libraries.len() > top {
+    for (what, one, all) in [
+        ("Libraries", "Library", &found.libraries),
+        ("Compilands", "Compiland", &found.compilands),
+    ] {
+        let more = if all.len() > top {
             format!(", top {top}; --limit 0 lists all")
         } else {
             String::new()
+        };
+        let _ = writeln!(out, "\n{what}: {} (by file size{more})", all.len());
+        let _ = writeln!(out, "{:>14} {:>14}  {one}", "File size", "Memory size");
+        for n in all.iter().take(top) {
+            let _ = writeln!(
+                out,
+                "{:>14} {:>14}  {}",
+                num(n.size.file),
+                num(n.size.vm),
+                or_unknown(&n.name)
+            );
         }
-    )?;
-    writeln!(out, "{:>14} {:>14}  Library", "File size", "Memory size")?;
-    for (l, size) in libraries.iter().take(top) {
-        writeln!(
-            out,
-            "{:>14} {:>14}  {}",
-            num(size.file),
-            num(size.vm),
-            or_unknown(&model.libraries[*l as usize].name)
-        )?;
     }
 
-    let by_compiland = model.totals(|p| Some(p.compiland));
-    let mut compilands: Vec<(u32, Size)> = by_compiland.iter().map(|(&c, t)| (c, t.size)).collect();
-    compilands.sort_by(|a, b| {
-        b.1.file
-            .cmp(&a.1.file)
-            .then(b.1.vm.cmp(&a.1.vm))
-            .then(a.0.cmp(&b.0))
-    });
-    writeln!(out)?;
-    writeln!(
+    let Attributed {
+        size,
+        of,
+        of_groups,
+    } = found.attributed;
+    let _ = writeln!(
         out,
-        "Compilands: {} (by file size{})",
-        compilands.len(),
-        if compilands.len() > top {
-            format!(", top {top}; --limit 0 lists all")
-        } else {
-            String::new()
-        }
-    )?;
-    writeln!(out, "{:>14} {:>14}  Compiland", "File size", "Memory size")?;
-    for (c, size) in compilands.iter().take(top) {
-        writeln!(
-            out,
-            "{:>14} {:>14}  {}",
-            num(size.file),
-            num(size.vm),
-            or_unknown(&model.compilands[*c as usize].name)
-        )?;
-    }
-
-    // What the model doesn't attribute yet: bytes of groups (or, without
-    // COFF groups, sections) no compiland contributed (linker-generated
-    // tables, padding, ...).
-    let (attributed, of, what) = if grouped {
-        let attributed = model.totals(|p| (p.group != NO_GROUP).then_some(()));
-        let in_groups = model
-            .groups
-            .iter()
-            .fold(Size::default(), |acc, g| acc + g.size);
-        (attributed, in_groups, "COFF groups")
-    } else {
-        (model.totals(|_| Some(())), total, "sections")
-    };
-    let attributed = attributed.get(&()).map_or(Size::default(), |t| t.size);
-    writeln!(out)?;
-    writeln!(
-        out,
-        "Attributed to compilands: {} of {} bytes in {what} ({} of {} in memory)",
-        num(attributed.file),
+        "\nAttributed to compilands: {} of {} bytes in {} ({} of {} in memory)",
+        num(size.file),
         num(of.file),
-        num(attributed.vm),
+        if of_groups { "COFF groups" } else { "sections" },
+        num(size.vm),
         num(of.vm)
-    )?;
-    Ok(())
+    );
+    out
+}
+
+fn section_line(out: &mut String, name: String, section: &SectionSize) {
+    let line = format!(
+        "{name} {:>14} {:>14} {:>12}  {}",
+        num(section.size.file),
+        num(section.size.vm),
+        num(section.padding),
+        section.description.unwrap_or("")
+    );
+    out.push_str(line.trim_end());
+    out.push('\n');
 }
 
 #[cfg(test)]
@@ -1264,22 +683,26 @@ mod tests {
     }
 
     /// The options of `size` given `args`.
-    fn parse(args: &[&str]) -> Result<Options, options::Failure> {
+    fn parse(args: &[&str]) -> Result<Asked, options::Failure> {
         let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
         let args = Arguments::parse(&args, OPTIONS, true)?;
         asked(&args, &args.rest)
     }
 
+    fn sources(asked: &Asked) -> Vec<Source> {
+        asked.sources.iter().map(|s| s.source).collect()
+    }
+
     #[test]
     fn options_of_an_image() {
         let o = parse(&["-pdb", "x.pdb", "--limit", "5", "a.dll"]).unwrap();
-        assert_eq!(o.image, PathBuf::from("a.dll"));
-        assert_eq!(o.pdb, Some(PathBuf::from("x.pdb")));
-        assert_eq!(o.rows, 5);
+        assert_eq!(o.image.image, PathBuf::from("a.dll"));
+        assert_eq!(o.image.debug, Some(PathBuf::from("x.pdb")));
+        assert_eq!(o.rows.max_rows, 5);
         assert!(!o.sizebench);
         let o = parse(&["a.dll", "--sizebench", "-n", "0"]).unwrap();
         assert!(o.sizebench);
-        assert_eq!(o.rows, usize::MAX);
+        assert_eq!(o.rows.max_rows, usize::MAX);
         // Two images: summed (not with --sizebench).
         assert_eq!(
             parse(&["a.dll", "b.dll"]).unwrap().more,
@@ -1301,10 +724,10 @@ mod tests {
     fn bloaty_options() {
         let o = parse(&["-d", "sections,symbols", "-d", "armembers", "a.dll"]).unwrap();
         assert_eq!(
-            o.sources,
+            sources(&o),
             [Source::Sections, Source::Symbols, Source::ArMembers]
         );
-        assert_eq!(o.rows, 20);
+        assert_eq!(o.rows.max_rows, 20);
         assert_eq!(o.format, Format::Pretty);
         let o = parse(&[
             "a.dll",
@@ -1321,11 +744,11 @@ mod tests {
             "b.dll",
         ])
         .unwrap();
-        assert_eq!(o.rows, usize::MAX);
-        assert_eq!(o.sort_by, SortBy::Vm);
-        assert_eq!(o.domain, Domain::File);
+        assert_eq!(o.rows.max_rows, usize::MAX);
+        assert_eq!(o.rows.sort_by, SortBy::Vm);
+        assert_eq!(o.rows.domain, Domain::File);
         assert_eq!(o.format, Format::Csv);
-        assert_eq!(o.base, Some(PathBuf::from("b.dll")));
+        assert_eq!(o.base.as_ref().unwrap().image, PathBuf::from("b.dll"));
         // Sorted by the sizes shown unless told otherwise, as bloaty does.
         for (domain, sort_by) in [
             ("vm", SortBy::Vm),
@@ -1333,14 +756,14 @@ mod tests {
             ("both", SortBy::Both),
         ] {
             let o = parse(&["--domain", domain, "a.dll"]).unwrap();
-            assert_eq!(o.sort_by, sort_by, "{domain}");
+            assert_eq!(o.rows.sort_by, sort_by, "{domain}");
         }
         // A diff reports by sections unless told otherwise.
-        assert_eq!(o.sources, [Source::Sections]);
+        assert_eq!(sources(&o), [Source::Sections]);
         let o = parse(&["a.o", "b.o", "--", "c.o", "d.o"]).unwrap();
         assert_eq!(o.more, [PathBuf::from("b.o")]);
         assert_eq!(o.more_bases, [PathBuf::from("d.o")]);
-        assert_eq!(o.sources, [Source::Sections]);
+        assert_eq!(sources(&o), [Source::Sections]);
         for wrong in [
             &["-d", "bogus", "a.dll"][..],
             &["-s", "size", "a.dll"],

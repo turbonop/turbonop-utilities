@@ -27,6 +27,9 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+use crate::rollup::Rollup;
+use crate::sources::Maps;
+
 /// A budget: its rules, all of which must hold.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -111,6 +114,31 @@ pub struct Totals {
     pub file: i64,
     pub vm: i64,
     pub by_source: BTreeMap<String, BTreeMap<String, (i64, i64)>>,
+}
+
+impl Totals {
+    /// Those `maps` give, whose sources are `names`, in that order (and
+    /// which has one source at least, for the image's total).
+    pub fn of(maps: &Maps, names: &[String]) -> Self {
+        let whole = Rollup::of_sources(maps, &[0]);
+        let by_source = names
+            .iter()
+            .enumerate()
+            .map(|(source, name)| {
+                let labels = Rollup::of_sources(maps, &[source])
+                    .children
+                    .iter()
+                    .map(|(label, sizes)| (label.to_string(), (sizes.file, sizes.vm)))
+                    .collect();
+                (name.clone(), labels)
+            })
+            .collect();
+        Totals {
+            file: whole.file,
+            vm: whole.vm,
+            by_source,
+        }
+    }
 }
 
 /// What a rule measures: a label (none for a total or sum), and its file
@@ -271,51 +299,6 @@ impl Rule {
     }
 }
 
-/// `-1,234,567`.
-fn number(n: i64) -> String {
-    let digits = n.unsigned_abs().to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    if n < 0 { format!("-{out}") } else { out }
-}
-
-/// A report of a check: one line per violation, then a verdict.
-pub fn report(rules: usize, violations: &[Violation]) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::new();
-    for v in violations {
-        let what = match &v.label {
-            Some(l) => format!("{}: {l}", v.rule),
-            None => v.rule.clone(),
-        };
-        let _ = writeln!(
-            out,
-            "FAIL  {what}: {} {} > {}",
-            v.measure,
-            number(v.actual),
-            number(v.limit)
-        );
-    }
-    let failed: std::collections::BTreeSet<&str> =
-        violations.iter().map(|v| v.rule.as_str()).collect();
-    let _ = if violations.is_empty() {
-        writeln!(out, "Budget met: {rules} rules")
-    } else {
-        writeln!(
-            out,
-            "Budget exceeded: {} of {rules} rules, {} limits",
-            failed.len(),
-            violations.len()
-        )
-    };
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -411,21 +394,11 @@ mod tests {
                 ("third party".to_string(), None, "vm growth", 2),
             ]
         );
-        let text = report(b.rules.len(), &v);
-        assert!(
-            text.ends_with("Budget exceeded: 4 of 4 rules, 5 limits\n"),
-            "{text}"
-        );
-        assert!(
-            text.contains("FAIL  rule 3 (symbols): f: file growth 20 > 10"),
-            "{text}"
-        );
         // Growth limits need a base.
         assert!(b.check(&cur, None).is_err());
         // Within budget.
         let ok = Budget::parse(r#"{"rules": [{"max_file": 5000, "max_vm": "5000"}]}"#).unwrap();
         assert_eq!(ok.check(&cur, None).unwrap(), []);
-        assert_eq!(report(1, &[]), "Budget met: 1 rules\n");
     }
 
     #[test]

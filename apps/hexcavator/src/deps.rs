@@ -69,7 +69,7 @@ struct Shown {
     problems: bool,
 }
 
-pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let (sysroot, api_sets) = (args.path("sysroot"), args.path("apiset"));
     let request = Request {
         image: Path::new(args.one("image")?),
@@ -85,7 +85,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         apisets: args.has("apisets"),
         problems: args.has("problems"),
     };
-    let found = deps::compute(&Session::new(slice), &request)?;
+    let found = deps::compute(session, &request)?;
     let loads = found.loads();
     let printed = crate::out::answer(args, found, |found| as_text(&found.graph, &shown))?;
     if !loads && printed == ExitCode::SUCCESS {

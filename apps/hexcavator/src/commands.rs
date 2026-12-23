@@ -1,6 +1,8 @@
 //! The commands: one table, which dispatch, `help`, `<command> --help`, and
 //! the suggestion for a mistyped name all come from.
 
+mod completions;
+
 use std::fmt::Write as _;
 use std::process::ExitCode;
 
@@ -446,6 +448,16 @@ static COMMANDS: &[Command] = &[
         options: &[],
         compares: false,
         run: Run::Parsed(help),
+    },
+    Command {
+        name: "completions",
+        group: Group::Hexcavator,
+        arguments: "<shell>",
+        summary: "a script for a shell to complete commands and options",
+        about: completions::ABOUT,
+        options: &[],
+        compares: false,
+        run: Run::Parsed(completions::run),
     },
     Command {
         name: "version",

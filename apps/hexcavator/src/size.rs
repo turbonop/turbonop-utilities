@@ -391,7 +391,7 @@ fn choices(args: &Arguments, images: &[String], config: &Config) -> Result<Optio
 fn size_table(options: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
     let path = &options.image;
     let data = Mmap::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let pe = data.starts_with(b"MZ") || is_object_input(&data);
+    let pe = data.starts_with(b"MZ") || turbonop_size::objects::is_input(&data);
     let mut sources = vec![
         Source::Sections,
         Source::Groups,
@@ -836,7 +836,7 @@ fn build_maps(
         return Ok(maps);
     }
     // Objects, import objects, and libraries have no PDB to read.
-    if is_object_input(&image_map) {
+    if turbonop_size::objects::is_input(&image_map) {
         let maps = turbonop_size::objects::maps(&image_map, &file_name, sources)
             .map_err(|e| format!("{}: {e}", show(path)))?;
         return Ok(maps);
@@ -999,22 +999,6 @@ fn found_debug(path: &Path, data: &[u8], slice: turbonop_macho::SliceChoice) -> 
     let image = AnyImage::parse_with(data, slice).ok()?;
     let (found, map) = turbonop_program::find_debug(path, &image, None, slice).ok()?;
     (found != path).then_some(map)
-}
-
-/// Whether `data` is a COFF object (a `/GL` one included), an import
-/// object, or an archive.
-pub(crate) fn is_object_input(data: &[u8]) -> bool {
-    // (A COFF object's header has no magic: an ELF, Mach-O, or WebAssembly
-    // file's start can read as one, and isn't.)
-    let other = turbonop_size::elf::is_elf_input(data)
-        || turbonop_size::macho::is_macho_input(data)
-        || turbonop_size::wasm::is_wasm_input(data);
-    turbonop_archive::Archive::is_archive(data)
-        || turbonop_coff_object::import_object::ImportObject::is_import_object(data)
-        || turbonop_coff_object::ltcg::LtcgObject::is_ltcg(data)
-        || (!other
-            && !data.starts_with(b"MZ")
-            && turbonop_coff_object::ObjectFile::parse(data).is_ok())
 }
 
 /// The format of the image at `path` (none for an archive, a universal
@@ -1322,7 +1306,7 @@ fn default_program(
     let path = &options.image;
     let show = || path.display().to_string();
     let map = Mmap::open(path).map_err(|e| format!("{}: {e}", show()))?;
-    let linked = !is_object_input(&map)
+    let linked = !turbonop_size::objects::is_input(&map)
         && AnyImage::parse_with(&map, slice)
             .is_ok_and(|i| i.kind() == turbonop_image::FileType::Linked);
     if !linked {

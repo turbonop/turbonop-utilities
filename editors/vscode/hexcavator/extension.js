@@ -64,9 +64,10 @@ function showBusy() {
 
 /**
  * Runs hexcavator with `args`; resolves with its standard output (a `-json`
- * command's as its value, unless `raw`: see lib.parsed).
+ * command's as its value, unless `raw`: see lib.parsed). `writes`: it may
+ * write a file.
  */
-function runHexc(args, cancel, raw) {
+function runHexc(args, cancel, raw, writes) {
   const config = vscode.workspace.getConfiguration("hexcavator");
   const exe = lib.hexcPath(config.get("path"));
   const launch = lib.serveLaunch((name) => config.get(name));
@@ -77,7 +78,7 @@ function runHexc(args, cancel, raw) {
     server = new HexcServer(exe, launch, log);
     server.onChange = showBusy;
   }
-  return server.run(args, cancel, raw);
+  return server.run(args, cancel, raw, writes);
 }
 
 async function pickBinary(title) {
@@ -243,7 +244,7 @@ function activate(context) {
     vscode.commands.registerCommand("hexcavator.row.why", row((ctx) => pages.openTable(`Why is ${ctx.name} here?`, ["why", ctx.file, ctx.name], { file: ctx.file }))),
     // Everything known about one symbol (hexcavator about), or why it isn't
     // there. (The sidebar's symbols ask with their file and name too.)
-    vscode.commands.registerCommand("hexcavator.row.about", row((ctx) => pages.openTable(`About ${ctx.name}`, ["about", ctx.file, ctx.name], { file: ctx.file }))),
+    vscode.commands.registerCommand("hexcavator.row.about", row((ctx) => pages.ask(ctx.file, { about: ctx.name }))),
     // It in both builds of a comparison: what differs.
     vscode.commands.registerCommand("hexcavator.row.beforeAfter", row((ctx) => typeof ctx.base === "string" && pages.openBeforeAfter(ctx.newFile || ctx.file, ctx.base, ctx.name))),
     vscode.commands.registerCommand("hexcavator.row.refs", row((ctx) => pages.openTable(`References: ${ctx.name}`, ["refs", ctx.file, ctx.name], { file: ctx.file }))),

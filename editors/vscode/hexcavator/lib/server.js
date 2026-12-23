@@ -25,11 +25,13 @@ class HexcServer extends LineServer {
   /**
    * Runs hexcavator with `args`; resolves with its standard output: for a
    * `-json` command, its value (parsed once, with the answer), unless `raw`
-   * (its text). `cancel`: VS Code's CancellationToken, if it can be.
+   * (its text). `writes`: it may write the file its options name (else
+   * hexcavator refuses: a name read from a binary may look like an option).
+   * `cancel`: VS Code's CancellationToken, if it can be.
    */
-  run(args, cancel, raw) {
+  run(args, cancel, raw, writes) {
     const json = !raw && args.includes("-json");
-    const { id, result } = this.ask(json ? { args, json } : { args });
+    const { id, result } = this.ask({ args, ...(json ? { json } : {}), ...(writes ? { writes } : {}) });
     this.log(`#${id} ${lib.commandLine("hexcavator", args)}`);
     if (cancel) {
       // The command ends at its next step (what it has built is kept for

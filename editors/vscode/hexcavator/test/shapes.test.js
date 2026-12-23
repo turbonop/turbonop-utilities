@@ -37,6 +37,7 @@ const test = (name, f) => tests.push([name, f]);
 test("the commands with tables of their own", () => {
   assert.strictEqual(h.shapeOf(["types", "-n", "0", "a", "--", "b"]), "typesDiff");
   assert.strictEqual(h.shapeOf(["types", "-layout", "T", "a", "--", "b"]), "layoutDiff");
+  assert.strictEqual(h.shapeOf(["types", "-templates", "-n", "0", "a"]), "templates");
   for (const plain of [["types", "-n", "0", "a"], ["refs", "a"], ["types", "-refs", "T", "a"], ["findings", "-n", "0", "a", "--", "b"]]) {
     assert.strictEqual(h.shapeOf(plain), undefined, plain.join(" "));
   }
@@ -91,6 +92,31 @@ test("a Rust enum's variants, with their members", () => {
   const rows = texts(parts);
   assert.ok(rows.some((r) => r[4] === "Circle" && r[5] === "[variant]" && r[6] === "discriminant 1"), JSON.stringify(rows));
   assert.ok(rows.some((r) => r[4] === "Rectangle" && r[5] === "width" && r[1] === "4"), JSON.stringify(rows));
+});
+
+test("templates, and every instance of each", () => {
+  for (const format of ["x86_64-windows.dll", "x86_64-linux", "x86_64-linux-folded", "arm64-macos.dylib", "wasm.wasm"]) {
+    const args = ["types", "-templates", "-n", "0", data("generics", "generics-" + format)];
+    const answer = shown(args);
+    const all = titled(answer, "Templates");
+    const each = titled(answer, "Instances");
+    assert.ok(all.rows.length >= 1, format);
+    for (const [i, t] of all.rows.entries()) {
+      const mine = each.rows.filter((r) => r.template === t.name);
+      assert.strictEqual(mine.reduce((n, r) => n + r.size, 0), t.size, `${format}: ${t.name}'s size`);
+      assert.strictEqual(new Set(mine.map((r) => r.body).filter((b) => b !== null)).size, t.bodies.length, `${format}: ${t.name}'s bodies`);
+      assert.deepStrictEqual(link(all, all.rows[i], "Template"), { filter: t.name });
+    }
+    assert.deepStrictEqual(link(each, each.rows[0], "Instance"), { name: each.rows[0].name });
+  }
+  const windows = shown(["types", "-templates", "-n", "0", data("generics", "generics-x86_64-windows.dll")]);
+  assert.deepStrictEqual(texts(titled(windows, "Templates")), [
+    ["100", "201", "4", "4", "2", "33%", "generics::fill<>"],
+    ["0", "24", "2", "2", "2", "83%", "generics::weigh<>"],
+  ]);
+  assert.deepStrictEqual(texts(titled(windows, "Instances"))[0].slice(0, 5), ["50", "generics::fill<char>(char32_t[16]*, char32_t*)", "1", "0x1000", "identical to 2 others"]);
+  const folded = titled(shown(["types", "-templates", "-n", "0", data("generics", "generics-x86_64-linux-folded")]), "Instances");
+  assert.ok(folded.rows.some((r) => /^folded into/.test(r.note)), "what the linker folded");
 });
 
 test("the type that has a layout, of an array's or a const one's", () => {

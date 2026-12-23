@@ -291,6 +291,7 @@ function toolsFor(entry, caps, baseCaps) {
         [
           t("query", "Query Symbols…", "filter", "filter, group, and sort the symbols (name~'^std::' group by compiland)", { run: "text", ask: "query" }),
           t("types", "Type Layouts", "symbol-structure", "classes and structures by the bytes their padding wastes", { run: "text", args: ["types", "-n", "0", file] }),
+          t("templates", "Function Templates", "symbol-parameter", "the templates with several instances: what folding the identical ones would save, and each instance", { run: "text", args: ["types", "-templates", "-n", "0", file] }),
           t("layout", "A Type's Layout…", "symbol-field", "each base, vfptr, member, and hole of one type", { run: "text", ask: "type" }),
           t("inlines", "Inlined Functions", "fold", "functions by the bytes their inlined copies take", { run: "text", args: ["inlines", "-n", "0", file] }),
           t("sourcefiles", "Code by Source File", "file-code", "code bytes by the source file (and line) they came from", { run: "text", args: ["sourcefiles", "-n", "0", file] }),
@@ -385,7 +386,7 @@ function sidebarFor(entry, caps) {
 }
 
 /** Tools whose output (with -json) shows as tables. */
-const TABLE_TOOLS = ["xref", "unreachable", "vtables", "identical", "query", "types", "layout", "inlines", "sourcefiles", "annotations", "functionsDiff", "findingsDiff", "typesDiff"];
+const TABLE_TOOLS = ["xref", "unreachable", "vtables", "identical", "query", "types", "templates", "layout", "inlines", "sourcefiles", "annotations", "functionsDiff", "findingsDiff", "typesDiff"];
 
 /** Whether a tool's output shows as tables (else as text). */
 function isTable(tool) {
@@ -407,7 +408,7 @@ function shapeOf(args) {
   const compared = args.lastIndexOf("--") === args.length - 2;
   switch (args[0]) {
     case "types":
-      return compared ? (args.includes("-layout") ? "layoutDiff" : "typesDiff") : undefined;
+      return compared ? (args.includes("-layout") ? "layoutDiff" : "typesDiff") : args.includes("-templates") ? "templates" : undefined;
     default:
       return undefined;
   }

@@ -174,8 +174,78 @@ function layoutDiff(json) {
   };
 }
 
+/**
+ * The function templates (and generic functions) with several instances, by
+ * what folding their identical ones would save (hexcavator types
+ * --templates), and every instance: those of one body have the same code,
+ * which refers to the same things.
+ */
+function templates(json) {
+  const list = json.list || [];
+  const instances = [];
+  for (const t of list) {
+    const bodies = t.bodies || [];
+    bodies.forEach((b, i) => {
+      for (const c of b.copies) {
+        c.names.forEach((name, k) => {
+          instances.push({
+            template: t.name,
+            body: i + 1,
+            // (Folded already: its bytes are the first's.)
+            size: k ? 0 : b.size,
+            rva: c.rva,
+            name,
+            note: k ? "folded into the one above it" : b.copies.length > 1 ? `identical to ${count(b.copies.length - 1, "other", "others")}` : "",
+          });
+        });
+      }
+    });
+    for (const name of t.foldedElsewhere || []) {
+      instances.push({ template: t.name, body: null, size: 0, rva: "", name, note: "folded into another function" });
+    }
+  }
+  return {
+    summary: [
+      { label: "Templates", value: json.templates },
+      { label: "Size", value: json.size, size: true },
+      { label: "Folding would save", value: json.saving, size: true },
+    ],
+    notes: ["Instances with the same code, that refers to the same things, could share one copy (/OPT:ICF, --icf). Select a template to see only its instances."],
+    tables: [
+      {
+        title: "Templates",
+        empty: "No template has several instances.",
+        columns: [
+          sizeColumn("saving", "Saving", { title: "What folding the identical instances would save" }),
+          sizeColumn("size", "Size", { title: "The code of all its instances" }),
+          numberColumn("instances", "Instances", { title: "By name; a name's overloads are one template's" }),
+          numberColumn("copies", "Copies", { title: "Those with code of their own" }),
+          numberColumn("distinct", "Distinct", { title: "The copies that would be left with the identical ones folded" }),
+          numberColumn("similarity", "Alike", { title: "The bytes that are equal at equal offsets, from one copy to the next", text: (r) => (typeof r.similarity === "number" ? `${Math.round(r.similarity / 10)}%` : "") }),
+          textColumn("name", "Template", { mono: true, link: (r) => ({ filter: r.name }) }),
+        ],
+        rows: list,
+      },
+      {
+        title: "Instances",
+        columns: [
+          sizeColumn("size", "Size"),
+          textColumn("name", "Instance", { link: (r) => (isOfSymbol(r.name) ? { name: r.name } : null) }),
+          numberColumn("body", "Body", { title: "Its template's instances with the same number are identical" }),
+          textColumn("rva", "Address", { mono: true }),
+          textColumn("note", "Folding"),
+          textColumn("template", "Template", { mono: true, link: (r) => ({ filter: r.template }) }),
+        ],
+        rows: instances,
+        // (By template and body, as hexcavator gives them.)
+        unsorted: true,
+      },
+    ],
+  };
+}
+
 /** The answers with tables of their own, by what lib/hexcavator.js's shapeOf calls them. */
-const SHAPES = { typesDiff, layoutDiff };
+const SHAPES = { typesDiff, layoutDiff, templates };
 
 if (typeof module !== "undefined") {
   module.exports = { SHAPES, laidOut };

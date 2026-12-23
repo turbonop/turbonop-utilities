@@ -1385,6 +1385,15 @@ def shape_checks(exe, shot):
     # (The filter looks at what the cells say.)
     dom = view("layout-compared", layout, "var f = document.getElementById('filter'); f.value = '2 → 4'; f.dispatchEvent(new Event('input'));")
     assert [r[4] for r in rows_of(dom)[0]] == ["count"], rows_of(dom)
+    # Templates: by what folding would save; one selected, its instances
+    # alone, each a link to its code.
+    image = data("generics", "generics-x86_64-windows.dll")
+    templates = answer("templates", "Function Templates", ["types", "-templates", "-n", "0", image], image)
+    dom = view("templates", templates)
+    assert [r[6] for r in rows_of(dom)[0]] == ["generics::fill<>", "generics::weigh<>"] and len(rows_of(dom)[1]) == 6, rows_of(dom)
+    dom = view("templates", templates, click("generics::weigh<>") + " setTimeout(function () { document.querySelector('a.sym').click(); }, 200);")
+    assert [r[1][:15] for r in rows_of(dom)[1]] == ["generics::weigh"] * 2, "one template's instances"
+    assert posted_by(dom)[-1]["command"] == "inspect" and posted_by(dom)[-1]["name"].startswith("generics::weigh<"), posted_by(dom)
 
 
 def data_checks(exe, shot):

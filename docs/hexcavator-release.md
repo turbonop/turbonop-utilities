@@ -111,8 +111,7 @@ are.
 
 ## 3. Parity
 
-- **SizeBench**: in the UI, the diff of a symbol, and templates'
-  foldability; "why can't I find this
+- **SizeBench**: in the UI, the diff of a symbol; "why can't I find this
   symbol?" by a typed name; one inlinee's call sites; findings
   that link to what they name; symbols' addresses; a library's and an
   object's own pages; Excel, SQLite, and links to a page.

@@ -38,7 +38,9 @@ Mach-O file with DWARF gets what a PE image with its PDB does):
   (below).
 - **Compare With Another Build…**: adds a diff of it.
 - **Miscellaneous Queries**: the rest: unreachable code and data,
-  unreferenced vtables, identical functions, inlined functions, and **Query
+  unreferenced vtables, identical functions, **Function Templates** (those
+  with several instances: what folding the identical ones would save, and
+  each instance; select a template for its own), inlined functions, and **Query
   Symbols…** (filter, group, and sort them: `name~'^std::' group by
   compiland`; the query is edited above its answer).
   (`hexcavator annotations` lists the strings MSVC's `__annotation` attaches to

@@ -58,7 +58,7 @@ test("the binary in an Apple bundle", () => {
 /** What hexcavator says an image with debug information supports (of any format). */
 const IMAGE = {
   format: "pe",
-  tools: ["report", "compare", "info", "dump", "deps", "resources", "relocations", "disassemble", "init", "findings", "recommend", "why", "refs", "xref", "unreachable", "vtables", "identical", "query", "types", "layout", "inlines", "sourcefiles", "annotations", "data", "functionsDiff", "findingsDiff", "typesDiff", "everythingDiff", "lenses"],
+  tools: ["report", "compare", "info", "dump", "deps", "resources", "relocations", "disassemble", "init", "findings", "recommend", "why", "refs", "xref", "unreachable", "vtables", "identical", "query", "types", "templates", "layout", "inlines", "sourcefiles", "annotations", "data", "functionsDiff", "findingsDiff", "typesDiff", "everythingDiff", "lenses"],
 };
 
 test("a query that names a symbol exactly", () => {

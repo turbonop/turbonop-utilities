@@ -441,6 +441,105 @@ fn archives() {
     assert!(get(&sec_vm, ".text") > 300);
 }
 
+/// An archive's own structures are the input file's, and its
+/// architecture's, as its members are.
+#[test]
+fn an_archive_is_one_input_file() {
+    let data = fixture("program.a");
+    let maps = maps(&data, "program.a", &[Source::InputFiles, Source::Archs]).unwrap();
+    for k in 0..2 {
+        let (_, file) = totals(&maps, k);
+        assert_eq!(file.len(), 1, "{file:?}");
+    }
+    assert_eq!(get(&totals(&maps, 0).1, "program.a"), data.len() as u64);
+}
+
+/// A thread-local variable's symbol has its offset in the thread-local
+/// storage, not an address: it is charged its initial value, not what the
+/// image has at that address. (Names and files' symbols have value 0 too.)
+#[test]
+fn thread_local_variables_have_their_initial_values() {
+    for f in [
+        "program-x86_64-linux-gnu",
+        "program.so",
+        "program-i386-linux-gnu",
+    ] {
+        let data = fixture(f);
+        let elf = Elf::parse(&data).unwrap();
+        let sources = [Source::RawSymbols, Source::CompileUnits];
+        let maps = maps(&data, f, &sources).unwrap();
+        let symbols = elf.symbols();
+        let s = symbols.iter().find(|s| s.name == b"per_thread").unwrap();
+        assert_eq!((s.kind, s.value), (SymbolType::TLS, 0), "{f}");
+        let storage = elf.sections().iter().find(|s| s.name == b".tdata").unwrap();
+        for (k, want) in ["per_thread", "program.c"].into_iter().enumerate() {
+            let map = &maps.sources[k].1;
+            for (got, at) in [(&map.vm, storage.addr), (&map.file, storage.offset)] {
+                let owner = got.get(at).map(|e| maps.labels.name(e.label));
+                assert_eq!(owner, Some(want), "{f} {at:#x}");
+            }
+        }
+        // Its bytes, and its entries in the symbol tables.
+        let entry = if elf.class() == turbonop_elf::Class::Elf64 {
+            24
+        } else {
+            16
+        };
+        let named = |t: &&Section<'_>| {
+            matches!(t.kind, SectionType::SYMTAB | SectionType::DYNSYM)
+                && elf.symbols_in(t).iter().any(|s| s.name == b"per_thread")
+        };
+        let tables = elf.sections().iter().filter(named).count() as u64;
+        let of = get(&totals(&maps, 0).1, "per_thread");
+        assert_eq!(
+            of,
+            s.size + tables * (entry + "per_thread".len() as u64 + 1),
+            "{f}"
+        );
+    }
+}
+
+/// `inlines`: a symbol's entries, relocations, and unwind entries describe a
+/// function, no line of it; a source file has them all.
+#[test]
+fn tables_are_no_lines() {
+    let data = fixture("unwind-x86_64-linux-gnu");
+    let elf = Elf::parse(&data).unwrap();
+    let maps = maps(&data, "u", &[Source::Inlines, Source::SourceFiles]).unwrap();
+    for name in [".symtab", ".strtab", ".eh_frame", ".eh_frame_hdr"] {
+        let s = elf
+            .sections()
+            .iter()
+            .find(|s| s.name == name.as_bytes())
+            .unwrap();
+        let fallback = format!("[section {name}]");
+        let (_, lines) = totals(&maps, 0);
+        assert_eq!(get(&lines, &fallback), s.size, "{name}");
+        let (_, files) = totals(&maps, 1);
+        assert!(get(&files, &fallback) < s.size, "{name}");
+    }
+}
+
+/// The first bytes of a section that nothing has (the header of
+/// `.eh_frame_hdr`) aren't padding of what the section before ends with.
+#[test]
+fn a_sections_first_bytes_are_no_padding() {
+    let data = fixture("unwind-x86_64-linux-gnu");
+    let elf = Elf::parse(&data).unwrap();
+    let maps = maps(&data, "u", &[Source::Symbols]).unwrap();
+    let s = elf
+        .sections()
+        .iter()
+        .find(|s| s.name == b".eh_frame_hdr")
+        .unwrap();
+    for (vm, at) in [(true, s.addr), (false, s.offset)] {
+        let counted = maps.counted(0, vm);
+        let e = counted.get(at).unwrap();
+        assert_eq!(maps.labels.name(e.label), "[section .eh_frame_hdr]");
+        assert_eq!((e.start, e.end), (at, at + 12));
+    }
+}
+
 #[test]
 fn labels() {
     assert_eq!(
@@ -576,6 +675,7 @@ fn compile_units_from_dwarf() {
             ".debug_line",
             ".debug_aranges",
             ".debug_str",
+            ".debug_line_str",
             ".debug_loc",
             ".debug_ranges",
             ".debug_rnglists",
@@ -630,6 +730,8 @@ fn compile_units_have_all_their_strings() {
             (b"info", info[..].into(), Some(info_at)),
         ],
         code_at: None,
+        moved: 0,
+        thread_storage: None,
         data_at: Vec::new(),
     };
     let mut labels = crate::rangemap::Labels::default();
@@ -678,6 +780,8 @@ fn units_read_at_once_are_charged_in_order() {
             endian: elf.endian(),
             sections,
             code_at: None,
+            moved: 0,
+            thread_storage: None,
             data_at: Vec::new(),
         };
         let read = |limit| {

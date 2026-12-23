@@ -10,7 +10,8 @@
 //!   object has a symbol table with its variables; a linked module's are
 //!   those its DWARF describes. A module with neither has its data by
 //!   segment, as bloaty has every module's.
-//! - `compileunits` and `inlines` need a source map (see [`crate::sourcemap`]):
+//! - `compileunits` and `inlines` come from the module's DWARF, or from a
+//!   source map (see [`crate::sourcemap`]), which bloaty needs:
 //!   each segment's bytes, to its next segment's, are charged to its
 //!   source file (`compileunits`) or `file:line` (`inlines`).
 //! - Every source falls back to `[section Code]`, `[WASM Header]`, and
@@ -21,7 +22,8 @@
 //! name, and the body to the demangled one); an object's functions have
 //! their names (bloaty's `func[i]`); a segment stops at the end of the
 //! function body it is in (bloaty runs it on into the next function's size
-//! and locals); the last segment runs to the end of its function body
+//! and locals), and nothing runs on into a function's size or a data segment's
+//! header; the last segment runs to the end of its function body
 //! (bloaty drops it); and `inlines` lines are one-based, as in source
 //! files and in the DWARF `inlines` (bloaty prints the map's zero-based
 //! lines).
@@ -35,7 +37,7 @@ use turbonop_demangle::itanium::Demangler;
 use turbonop_wasm::{Module, NAME_DATA_SEGMENT, NAME_FUNCTION, SYMBOL_FUNCTION, SYMBOL_UNDEFINED};
 
 use crate::crates::Crates;
-use crate::rangemap::{DualMap, Labels};
+use crate::rangemap::{DualMap, Labels, Starts};
 use crate::sourcemap::SourceMap;
 use crate::sources::{Maps, Source, UNMAPPED};
 
@@ -91,12 +93,15 @@ fn dwarf_input<'d>(m: &Module<'d>) -> Option<crate::dwarf_units::DwarfInput<'d>>
             endian: turbonop_core::Endian::Little,
             sections,
             code_at: Some(code.contents_offset),
+            moved: 0,
+            thread_storage: None,
             data_at: data_segments(m.data()),
         })
 }
 
 /// The module's active data segments: (address in linear memory, size,
-/// file offset), as the image places them.
+/// file offset), as the image places them. A segment the image adds for the
+/// memory that starts as zeros has no bytes in the file: it isn't one.
 fn data_segments(data: &[u8]) -> Vec<(u64, u64, u64)> {
     let Ok(image) = turbonop_image::AnyImage::parse(data) else {
         return Vec::new();
@@ -104,11 +109,11 @@ fn data_segments(data: &[u8]) -> Vec<(u64, u64, u64)> {
     image
         .sections()
         .iter()
-        .filter(|s| s.raw_flags == u32::from(turbonop_wasm::SECTION_DATA) && s.vm_size > 0)
+        .filter(|s| s.raw_flags == u32::from(turbonop_wasm::SECTION_DATA) && s.file_size > 0)
         .filter_map(|s| {
             Some((
                 s.address.checked_sub(turbonop_image::WASM_MEMORY)?,
-                s.vm_size,
+                s.vm_size.min(s.file_size),
                 s.file_offset,
             ))
         })
@@ -215,6 +220,11 @@ pub fn maps_with_source_map(
     sections_into(&mut labels, &mut base, None);
     fallback_into(&mut labels, &mut base, None);
     base.file.compress();
+
+    let mut sections = DualMap::default();
+    sections_into(&mut labels, &mut sections, None);
+    let pieces = [m.functions(), m.data_segments()].concat();
+    let starts = Starts::of(&sections, |_| true, pieces.iter().map(|p| p.offset));
 
     let mut out = Vec::new();
     let mut inferred = false;
@@ -347,6 +357,15 @@ pub fn maps_with_source_map(
                                 &mut map,
                                 &base,
                             );
+                            // A function's size and locals, before its
+                            // instructions, are its unit's too.
+                            for f in m.functions() {
+                                let end = f.offset.saturating_add(f.size);
+                                let unit = map.file.overlapping(f.offset, end).next();
+                                if let Some(e) = unit {
+                                    add(&mut map, f.offset, f.size, e.label, Some(&base), len);
+                                }
+                            }
                         }
                         Source::Inlines => {
                             crate::dwarf_units::inlines(&input, &mut labels, &mut map, &base);
@@ -404,6 +423,7 @@ pub fn maps_with_source_map(
         sources: out,
         file_size: len,
         absorb_padding: true,
+        starts,
     })
 }
 
@@ -680,6 +700,47 @@ mod tests {
         }
         // Neither DWARF nor symbols: by segment.
         assert_eq!(of("wasm/module.wasm", Source::RawSymbols, ".data"), 14);
+    }
+
+    /// Memory that starts as zeros has no bytes in the file: a variable in it
+    /// (`scratch`) isn't charged the module's first bytes.
+    #[test]
+    fn zeros_have_no_bytes() {
+        let data = read("wasm/data-pic.wasm");
+        assert!(variables(&data).iter().any(|v| v.name == "scratch"));
+        let all = [Source::RawSymbols, Source::CompileUnits];
+        let maps = maps(&data, "m", &all).unwrap();
+        let first_section = Module::parse(&data).unwrap().sections()[0].offset;
+        for k in 0..all.len() {
+            assert_eq!(file_totals(&maps, k).get("scratch"), None);
+            for at in 0..first_section {
+                let e = maps.sources[k].1.file.get(at).unwrap();
+                assert_eq!(maps.labels.name(e.label), WASM_HEADER, "{at}");
+            }
+        }
+    }
+
+    /// A function is all its compile unit's, its size and locals too, and no
+    /// other's: they aren't padding of the function before it.
+    #[test]
+    fn functions_are_whole() {
+        let data = read("four-formats/shop.wasm");
+        let m = Module::parse(&data).unwrap();
+        let sources = [Source::RawSymbols, Source::CompileUnits];
+        let maps = maps(&data, "m", &sources).unwrap();
+        let units = maps.counted(1, false);
+        let mut seen = turbonop_hash::Set::default();
+        for f in m.functions() {
+            let of: Vec<_> = units
+                .overlapping(f.offset, f.offset + f.size)
+                .map(|e| maps.labels.name(e.label))
+                .collect();
+            assert_eq!(of.len(), 1, "{} {of:?}", f.index);
+            seen.insert(of[0]);
+        }
+        assert!(seen.contains("shop.cpp") && seen.contains("shapes.cpp"));
+        // (What the linker makes is no unit's.)
+        assert!(seen.contains("[section Code]"), "{seen:?}");
     }
 
     /// An object's functions have their symbols' names (it has no name

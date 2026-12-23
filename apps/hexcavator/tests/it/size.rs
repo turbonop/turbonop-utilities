@@ -2151,7 +2151,13 @@ fn wasm_data() {
         "compileunits".as_ref(),
     ]);
     assert!(ok, "{err}");
-    assert!(!out.contains("[section Data]"), "{out}");
+    // (What is no unit's: the section's header, and its segments'.)
+    let rest = out.lines().find(|l| l.ends_with("    [section Data]"));
+    assert_eq!(
+        rest.and_then(|l| l.split_whitespace().nth(1)),
+        Some("19"),
+        "{out}"
+    );
     let map = image.with_extension("wasm.map");
     let (ok, out, err) = hexcavator(&[
         "size".as_ref(),

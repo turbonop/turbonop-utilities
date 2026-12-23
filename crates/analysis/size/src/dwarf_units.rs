@@ -24,7 +24,7 @@ use turbonop_hash::{Map as HashMap, Set};
 use turbonop_dwarf::consts::*;
 use turbonop_dwarf::{
     Abbrevs, Attr, Sections, StrSection, Unit, UnitSection, Value, aranges, contribution,
-    line_program_len, name_sets,
+    line_header, line_program_len, name_sets,
 };
 
 use crate::rangemap::{DualMap, Label, Labels};
@@ -64,6 +64,10 @@ struct Charger<'m> {
     file_len: u64,
     /// See [`DwarfInput::code_at`].
     code_at: Option<u64>,
+    /// See [`DwarfInput::moved`].
+    moved: u64,
+    /// See [`DwarfInput::thread_storage`].
+    thread_storage: Option<u64>,
     /// See [`DwarfInput::data_at`].
     data_at: &'m [(u64, u64, u64)],
     charges: Vec<Charge>,
@@ -75,6 +79,8 @@ impl<'m> Charger<'m> {
         Self {
             file_len,
             code_at: input.code_at,
+            moved: input.moved,
+            thread_storage: input.thread_storage,
             data_at: &input.data_at,
             charges: Vec::new(),
             seen: Set::default(),
@@ -109,6 +115,7 @@ impl<'m> Charger<'m> {
             self.file(Some(code), at, len);
             return;
         }
+        let at = at.saturating_add(self.moved);
         self.charge(Charge::Memory(at, at.saturating_add(len)));
     }
 
@@ -242,6 +249,13 @@ pub struct DwarfInput<'d> {
     /// memory addresses of code; its variables', in linear memory, aren't
     /// the file's).
     pub code_at: Option<u64>,
+    /// What to add to its addresses for the maps: where several images are
+    /// mapped together (a universal file's), each is at its own.
+    pub moved: u64,
+    /// What a thread-local variable's location is relative to: the address
+    /// of the storage's initial values (ELF), or 0 (Mach-O, where it is a
+    /// descriptor's address); none if there is no such storage.
+    pub thread_storage: Option<u64>,
     /// A WebAssembly module's active data segments: each one's address in
     /// linear memory, its size, and where it is in the file (where its
     /// variables' bytes are).
@@ -418,6 +432,17 @@ fn charge_unit(
         && let Some(len) = line_program_len(s.line, sl, s.endian)
     {
         c.file(off.line, sl, len);
+        // (And the names of directories and files its header refers to.)
+        if let Some(program) = line_header(s, sl, unit.address_size) {
+            let files = program.files.iter().map(|f| f.name);
+            for name in program.directories.iter().copied().chain(files) {
+                for (section, at) in [(s.line_str, off.line_str), (s.str, off.str)] {
+                    if let Some(within) = offset_within(section, name) {
+                        c.file(at, within, name.len() as u64 + 1);
+                    }
+                }
+            }
+        }
     }
     c.file(off.abbrev, abbrevs.offset, abbrevs.len);
     // DWARF 5's per-unit tables belong to the unit whole.
@@ -479,6 +504,12 @@ fn charge_unit(
     Some(())
 }
 
+/// Where `part` starts in `section`, if it is a part of it.
+fn offset_within(section: &[u8], part: &[u8]) -> Option<u64> {
+    let at = part.as_ptr().addr().checked_sub(section.as_ptr().addr())?;
+    (at < section.len()).then_some(at as u64)
+}
+
 /// bloaty's `inlines`: each unit's line table as spans of code, each
 /// labeled `file:line` by the row that begins it (a span ends where a row
 /// names another line, or its sequence ends). Discarded code's sequences
@@ -537,7 +568,12 @@ fn line_spans(
                             l,
                             base,
                         ),
-                        None => map.add_vm(start, end, l, base),
+                        None => map.add_vm(
+                            start.saturating_add(input.moved),
+                            end.saturating_add(input.moved),
+                            l,
+                            base,
+                        ),
                     };
                 }
             }
@@ -664,7 +700,11 @@ fn add_die(
         }
     }
     if let Some(loc) = get(DW_AT_LOCATION) {
-        if let Some(addr) = unit.location_address(&loc.value) {
+        let thread_local = || {
+            let at = unit.location_thread_local(&loc.value)?;
+            c.thread_storage?.checked_add(at)
+        };
+        if let Some(addr) = unit.location_address(&loc.value).or_else(thread_local) {
             if let Some(&size) = sizes.get(&addr) {
                 c.data(addr, size);
             }

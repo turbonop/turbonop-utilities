@@ -116,9 +116,9 @@ are.
   addresses; a library's and an object's own pages; Excel, SQLite, and links
   to a page.
 - **Bloaty**: custom data sources, source filters, and hierarchical
-  profiles in the UI; every remaining difference shown to be the more
-  accurate number, or removed (the rule below); WebAssembly at least as
-  fast.
+  profiles in the UI; WebAssembly at least as fast. (Every difference on
+  the fixtures is shown to be the more accurate number, or removed:
+  tools/bloaty/README.md; `bytes.py` there fails on a new kind.)
 - **Four formats**: stripped images analyzed by their unwind data, exports,
   and function tables; libraries named on ELF, Mach-O, and WebAssembly;
   WebAssembly's disassembly with source lines and a graph; sources

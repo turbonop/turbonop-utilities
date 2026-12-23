@@ -34,7 +34,7 @@ pub mod ops;
 pub mod registers;
 pub mod spelling;
 
-pub use line::{FileEntry, LineProgram, Row, line_program};
+pub use line::{FileEntry, LineProgram, Row, line_header, line_program};
 
 use consts::*;
 
@@ -669,6 +669,25 @@ impl<'d> Unit<'d> {
             _ => return None,
         };
         r.is_empty().then_some(a)
+    }
+
+    /// The operand of a location that is exactly one constant and
+    /// `DW_OP_form_tls_address` (or GNU's operation of that meaning): a
+    /// thread-local variable. In ELF, its offset in its module's thread-local
+    /// storage; in Mach-O, its descriptor's address.
+    pub fn location_thread_local(&self, v: &Value<'d>) -> Option<u64> {
+        let Value::Block(b) = *v else { return None };
+        let mut r = Reader::new(b, 1, self.s.endian);
+        let operand = match *b.first()? {
+            DW_OP_CONST4U => r.uint(4)?,
+            DW_OP_CONST8U => r.uint(8)?,
+            DW_OP_ADDR => r.uint(usize::from(self.address_size))?,
+            DW_OP_CONSTX => self.indexed_address(r.uleb()?)?,
+            _ => return None,
+        };
+        let last = r.u8()?;
+        (matches!(last, DW_OP_FORM_TLS_ADDRESS | DW_OP_GNU_PUSH_TLS_ADDRESS) && r.is_empty())
+            .then_some(operand)
     }
 
     /// The entries of a location list: `(start, end, expression)`, the

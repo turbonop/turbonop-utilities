@@ -25,11 +25,13 @@
 //!   the archive's own structures are `[AR Headers]` and `[AR Symbol
 //!   Table]`, `armembers` names each member, and each member's addresses
 //!   are moved to their own range (member *i* at `i << 40`), as bloaty does
-//!   for ELF objects, so that they don't collide.
+//!   for ELF objects, so that they don't collide. So are those of a universal
+//!   file's images, but one's.
 //!
 //! Where bloaty is wrong we are not: big-endian files are read (bloaty
 //! refuses them); a universal file's whole header table is
-//! `[Mach-O Headers]` (bloaty labels only its first 8 bytes); a symbol's
+//! `[Mach-O Headers]` (bloaty labels only its first 8 bytes), and each of its
+//! images has its own memory (bloaty mixes them); a symbol's
 //! extent stops at its section's end; an object's sections are named by
 //! their own segment names (bloaty gives `,__text`, from the objects'
 //! single unnamed segment), and so are its `segments`; the assembler's
@@ -44,13 +46,14 @@
 use turbonop_archive::{Archive, MemberKind};
 use turbonop_core::{Error, ErrorKind, Result};
 use turbonop_demangle::itanium::Demangler;
-use turbonop_macho::{LoadCommandType, section_flags, vm_protection};
-use turbonop_macho::{MachO, fat_archs, fat_header_size, is_fat};
+use turbonop_macho::{LoadCommandType, SectionType, section_flags, vm_protection};
+use turbonop_macho::{MachO, SliceChoice, fat_archs, fat_header_size, fat_slice, is_fat};
 
+use crate::charging::{LeaveOut, Named};
 use crate::crates::Crates;
 use crate::dwarf_units::DwarfInput;
 use crate::elf::{AR_HEADERS, AR_SYMBOLS};
-use crate::rangemap::{DualMap, Label, Labels};
+use crate::rangemap::{DualMap, Label, Labels, Starts};
 use crate::sources::{Maps, Source, UNMAPPED};
 
 pub const MACHO_HEADERS: &str = "[Mach-O Headers]";
@@ -78,8 +81,9 @@ struct Image<'d> {
     m: MachO<'d>,
     /// Where it starts in the input.
     offset: u64,
-    /// Added to its addresses: nonzero for archive members, which would
-    /// otherwise overlap.
+    /// Added to its addresses in the maps: nonzero for archive members and
+    /// all but one of a universal file's images, which would otherwise
+    /// overlap.
     vm: u64,
     /// Its archive member name, if it is one.
     member: Option<String>,
@@ -424,10 +428,9 @@ impl Builder<'_> {
 
 impl Builder<'_> {
     /// Data that nothing in `map` labels yet, referred to by code, to
-    /// whoever has the code. Archive members' code is unrelocated, so it is
-    /// not read. Data that a symbol names is no line's: with `lines`, only
-    /// the rest is charged.
-    fn references_into(&mut self, map: &mut DualMap, base: &DualMap, lines: bool) {
+    /// whoever has the code, but for what `but` leaves out. Archive members'
+    /// code is unrelocated, so it is not read.
+    fn references_into(&mut self, map: &mut DualMap, base: &DualMap, but: LeaveOut) {
         let mut refs = Vec::new();
         for img in &self.images {
             if img.member.is_some() {
@@ -472,20 +475,47 @@ impl Builder<'_> {
                     turbonop_listing::disasm::references(arch, true, bytes, sym.n_value, &mut refs);
                 }
             }
+            let mut pieces = if but == LeaveOut::Nothing {
+                Vec::new()
+            } else {
+                let names = names_of(m);
+                crate::charging::leave_out(&mut refs, but.ranges(&names))
+            };
+            // (From here, at the maps' addresses.)
+            for r in &mut refs {
+                (r.from, r.to) = (img.addr(r.from), img.addr(r.to));
+            }
+            for (start, end) in &mut pieces {
+                (*start, *end) = (img.addr(*start), img.addr(*end));
+            }
+            // (The linker's tables of addresses are no line's.)
+            let theirs = |s: &turbonop_macho::Section<'_>| {
+                but == LeaveOut::Named
+                    && matches!(
+                        s.kind(),
+                        SectionType::NON_LAZY_SYMBOL_POINTERS | SectionType::LAZY_SYMBOL_POINTERS
+                    )
+            };
             let loaded: Vec<(u64, u64)> = sections
                 .iter()
-                .map(|s| (s.addr, s.addr.saturating_add(s.size)))
+                .filter(|s| !theirs(s))
+                .map(|s| (img.addr(s.addr), img.addr(s.addr.saturating_add(s.size))))
                 .collect();
-            let named = if lines {
-                let symbols = extents(m);
-                crate::charging::leave_out(
-                    &mut refs,
-                    symbols.iter().map(|(sym, end)| (sym.n_value, *end)),
-                )
-            } else {
-                Vec::new()
-            };
-            crate::charging::charge(map, base, &refs, &loaded, &named);
+            crate::charging::charge(map, base, &refs, &loaded, &pieces);
+        }
+    }
+
+    /// Vtables, to the compile unit that defines them.
+    fn vtables_into(&self, map: &mut DualMap, base: &DualMap) {
+        for img in &self.images {
+            crate::charging::vtables(
+                map,
+                base,
+                img.m.data(),
+                img.m.header().is64,
+                &names_of(&img.m),
+                img.vm,
+            );
         }
     }
 
@@ -495,10 +525,7 @@ impl Builder<'_> {
         for i in 0..self.images.len() {
             let img = &self.images[i];
             let input = dwarf_input(img, debug);
-            let sizes: turbonop_hash::Map<u64, u64> = extents(&img.m)
-                .into_iter()
-                .map(|(s, end)| (s.n_value, end - s.n_value))
-                .collect();
+            let sizes = crate::charging::sizes(&names_of(&img.m));
             crate::dwarf_units::compile_units(
                 &input,
                 &sizes,
@@ -538,14 +565,18 @@ impl Builder<'_> {
 
 impl<'d> Builder<'d> {
     /// Adds a Mach-O file, or a static library of them, at `offset` in the
-    /// input.
-    fn add_input(&mut self, data: &'d [u8], offset: u64) -> Result<()> {
+    /// input. `own`: whether its addresses are the maps' as they are, if it
+    /// is no library.
+    fn add_input(&mut self, data: &'d [u8], offset: u64, own: bool) -> Result<()> {
+        // Image i (counted across the input) at i << 40.
+        let moved = |b: &Self| (b.images.len() as u64 + 1) << 40;
         if !Archive::is_archive(data) {
             let m = MachO::parse(data)?;
+            let vm = if own { 0 } else { moved(self) };
             self.images.push(Image {
                 m,
                 offset,
-                vm: 0,
+                vm,
                 member: None,
             });
             return Ok(());
@@ -568,8 +599,7 @@ impl<'d> Builder<'d> {
                 MemberKind::LongNames => self.ar_ranges.push((data_at, size, AR_HEADERS)),
                 MemberKind::File => match MachO::parse(m.data) {
                     Ok(macho) => {
-                        // Member i (counted across the input) at i << 40.
-                        let vm = (self.images.len() as u64 + 1) << 40;
+                        let vm = moved(self);
                         self.images.push(Image {
                             m: macho,
                             offset: data_at,
@@ -598,6 +628,8 @@ fn dwarf_input<'d>(img: &Image<'d>, debug: Option<&'d [u8]>) -> DwarfInput<'d> {
         endian: dwarf_image.endian(),
         sections: Vec::new(),
         code_at: None,
+        moved: img.vm,
+        thread_storage: Some(0),
         data_at: Vec::new(),
     };
     for s in dwarf_image.sections() {
@@ -699,6 +731,21 @@ fn extents<'d>(m: &MachO<'d>) -> Vec<(turbonop_macho::Nlist<'d>, u64)> {
     // so only ties are affected.
     out.sort_by_key(|(s, _)| matches!(s.name.first(), Some(b'l' | b'L')));
     out
+}
+
+/// What the symbol table of `m` names.
+fn names_of<'d>(m: &MachO<'d>) -> Vec<Named<'d>> {
+    use turbonop_macho::nlist;
+    extents(m)
+        .into_iter()
+        .map(|(s, end)| Named {
+            start: s.n_value,
+            end,
+            name: s.name.strip_prefix(b"_").unwrap_or(s.name),
+            strong: s.n_type & (nlist::N_EXT | nlist::N_PEXT) != 0
+                && s.n_desc & nlist::N_WEAK_DEF == 0,
+        })
+        .collect()
 }
 
 /// Whether `name` is a label LLVM's assembler puts at a section's start:
@@ -828,17 +875,27 @@ pub fn function<'d>(
 
 /// Builds the maps of a Mach-O or universal file for `sources`.
 pub fn maps(data: &[u8], file_name: &str, sources: &[Source]) -> Result<Maps> {
-    maps_with_debug(data, file_name, sources, None, &Crates::default())
+    maps_with_debug(
+        data,
+        file_name,
+        sources,
+        None,
+        &Crates::default(),
+        SliceChoice::default(),
+    )
 }
 
 /// [`maps`], with the DWARF of a separate debug file (a dSYM's) for
-/// `compileunits`.
+/// `compileunits`. Of a universal file's images, the maps have the one that
+/// `slice` chooses at its own addresses, and the others' addresses moved
+/// apart (they are often the same).
 pub fn maps_with_debug(
     data: &[u8],
     file_name: &str,
     sources: &[Source],
     debug: Option<&[u8]>,
     crates: &Crates,
+    slice: SliceChoice,
 ) -> Result<Maps> {
     let mut b = Builder {
         images: Vec::new(),
@@ -852,6 +909,7 @@ pub fn maps_with_debug(
     };
     if let Some(archs) = fat_archs(data) {
         b.fat_header = Some(fat_header_size(data));
+        let chosen = fat_slice(data, slice).map(|(a, _)| a.offset);
         for a in archs {
             let (Ok(s), Ok(n)) = (usize::try_from(a.offset), usize::try_from(a.size)) else {
                 continue;
@@ -860,7 +918,9 @@ pub fn maps_with_debug(
                 continue;
             };
             let arch = a.cputype.arch_name(a.cpusubtype);
-            if b.add_input(slice, a.offset).is_ok() {
+            if b.add_input(slice, a.offset, chosen == Some(a.offset))
+                .is_ok()
+            {
                 b.slices.push((a.offset, slice.len() as u64, arch));
             }
         }
@@ -868,7 +928,7 @@ pub fn maps_with_debug(
             return Err(Error::new(ErrorKind::Malformed, 0, "universal file"));
         }
     } else {
-        b.add_input(data, 0)?;
+        b.add_input(data, 0, true)?;
         let arch = b.images.first().map_or_else(
             || String::from("unknown"),
             |i| i.m.header().cputype.arch_name(i.m.header().cpusubtype),
@@ -882,6 +942,11 @@ pub fn maps_with_debug(
     b.fallback_into(&mut base, None);
     base.vm.compress();
     base.file.compress();
+
+    let mut sections = DualMap::default();
+    b.commands_into(&mut sections, By::Sections, None);
+    let headers = b.labels.intern(MACHO_HEADERS);
+    let starts = Starts::of(&sections, |l| l != headers, []);
 
     let mut out = Vec::new();
     for &source in sources {
@@ -900,7 +965,7 @@ pub fn maps_with_debug(
             | Source::CrateOrigins => {
                 b.commands_into(&mut map, By::HeadersOnly, Some(&base));
                 b.symbols_into(&mut map, &base, source, crates, debug);
-                b.references_into(&mut map, &base, false);
+                b.references_into(&mut map, &base, LeaveOut::Nothing);
             }
             Source::ArMembers => {
                 // Each member's bytes, and the memory of its sections.
@@ -940,7 +1005,8 @@ pub fn maps_with_debug(
                 b.commands_into(&mut map, By::HeadersOnly, Some(&base));
                 if !b.archive {
                     b.compile_units_into(&mut map, &base, debug);
-                    b.references_into(&mut map, &base, false);
+                    b.references_into(&mut map, &base, LeaveOut::Strong);
+                    b.vtables_into(&mut map, &base);
                     // (Last, so that the data only references give a unit
                     // brings its entries along.)
                     b.symbol_entries_into(&mut map, &base);
@@ -962,7 +1028,12 @@ pub fn maps_with_debug(
                             );
                         }
                     }
-                    b.references_into(&mut map, &base, true);
+                    b.references_into(&mut map, &base, LeaveOut::Named);
+                    // (A symbol's entry describes a function: no line of it,
+                    // but all of one file.)
+                    if source == Source::SourceFiles {
+                        b.symbol_entries_into(&mut map, &base);
+                    }
                 }
             }
             // PE notions.
@@ -982,6 +1053,7 @@ pub fn maps_with_debug(
         sources: out,
         file_size: data.len() as u64,
         absorb_padding: true,
+        starts,
     })
 }
 

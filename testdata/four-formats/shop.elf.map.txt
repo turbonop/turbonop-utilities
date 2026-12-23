@@ -1,0 +1,118 @@
+             VMA              LMA     Size Align Out     In      Symbol
+             238              238       24     4 .note.gnu.build-id
+             238              238       24     4         <internal>:(.note.gnu.build-id)
+             260              260       18     8 .dynsym
+             260              260       18     8         <internal>:(.dynsym)
+             278              278       1c     8 .gnu.hash
+             278              278       1c     8         <internal>:(.gnu.hash)
+             294              294       10     4 .hash
+             294              294       10     4         <internal>:(.hash)
+             2a4              2a4        1     1 .dynstr
+             2a4              2a4        1     1         <internal>:(.dynstr)
+             2a8              2a8      180     8 .rela.dyn
+             2a8              2a8      180     8         <internal>:(.rela.dyn)
+             430              430      860    16 .rodata
+             430              430      428    16         shop-shop.elf.o:(.rodata)
+             430              430      400     1                 shop::price_table
+             830              830        c     1                 run::ints
+             840              840       18     1                 run::doubles
+             858              858       14     1         <internal>:(.rodata.str1.1)
+             870              870      420    16         shop-shapes.elf.o:(.rodata)
+             890              890      400     1                 shop::price_table_again
+            1c90             1c90      462    16 .text
+            1c90             1c90      2a7    16         shop-shop.elf.o:(.text)
+            1c90             1c90       4f     1                 shop::total(shop::Order const&)
+            1ce0             1ce0       20     1                 shop::measure(shop::Shape const&)
+            1d00             1d00       21     1                 shop::charge(shop::Priced const&)
+            1d30             1d30       2a     1                 shop::forgotten(int)
+            1d5c             1d5c        4     1                 shop::add(int, int)
+            1d60             1d60        5     1                 shop::subtract(int, int)
+            1d70             1d70      184     1                 run
+            1f00             1f00        b     1                 start
+            1f10             1f10       1d     1                 memset
+            1f30             1f30        3     1                 atexit
+            1f33             1f33        1     1                 __cxa_pure_virtual
+            1f34             1f34        3     1                 _purecall
+            1f40             1f40        a    16         shop-shop.elf.o:(.text._ZN4shop8RegisterC2Ei)
+            1f40             1f40        a     1                 shop::Register::Register(int)
+            1f50             1f50       21    16         shop-shop.elf.o:(.text._ZN4shop7largestIiEET_PKS1_i)
+            1f50             1f50       21     1                 int shop::largest<int>(int const*, int)
+            1f80             1f80       26    16         shop-shop.elf.o:(.text._ZN4shop7largestIdEET_PKS1_i)
+            1f80             1f80       26     1                 double shop::largest<double>(double const*, int)
+            1fa8             1fa8        3     4         shop-shop.elf.o:(.text._ZNK4shop5Shape5sidesEv)
+            1fa8             1fa8        3     1                 shop::Shape::sides() const
+            1fb0             1fb0        6     8         shop-shop.elf.o:(.text._ZNK4shop6Priced5priceEv)
+            1fb0             1fb0        6     1                 shop::Priced::price() const
+            1fc0             1fc0       12    16         shop-shop.elf.o:(.text.startup)
+            1fc0             1fc0       12     1                 _GLOBAL__sub_I_shop.cpp
+            1fe0             1fe0      112    16         shop-shapes.elf.o:(.text)
+            1fe0             1fe0       32     1                 shop::Square::area() const
+            2018             2018        6     1                 shop::Square::sides() const
+            2020             2020       17     1                 shop::Circle::area() const
+            2040             2040        c     1                 shop::Circle::discount() const
+            2050             2050        c     1                 non-virtual thunk to shop::Circle::discount() const
+            2060             2060       92     1                 shop::describe(int, int)
+            3100             3100       b8    16 .data.rel.ro
+            3100             3100       10    16         shop-shop.elf.o:(.data.rel.ro)
+            3100             3100       10     1                 shop::operations
+            3110             3110       20     8         shop-shop.elf.o:(.data.rel.ro._ZTVN4shop5ShapeE)
+            3110             3110       20     1                 vtable for shop::Shape
+            3130             3130       20     8         shop-shop.elf.o:(.data.rel.ro._ZTVN4shop6PricedE)
+            3130             3130       20     1                 vtable for shop::Priced
+            3150             3150       68     8         shop-shapes.elf.o:(.data.rel.ro)
+            3150             3150       20     1                 vtable for shop::Square
+            3170             3170       48     1                 vtable for shop::Circle
+            31b8             31b8        8     8 .init_array
+            31b8             31b8        8     8         shop-shop.elf.o:(.init_array)
+            31c0             31c0       f0     8 .dynamic
+            31c0             31c0       f0     8         <internal>:(.dynamic)
+            32b0             32b0        0     8 .got
+            32b0             32b0        0     8         <internal>:(.got)
+            32b0             32b0      d50     1 .relro_padding
+            32b0             32b0        0     1         <internal>:(.relro_padding)
+            42b0             42b0      118    16 .data
+            42b0             42b0      118    16         shop-shop.elf.o:(.data)
+            42b0             42b0      100     1                 shop::stock
+            43b0             43b0        8     1                 shop::greeting
+            43b8             43b8        4     1                 shop::seed
+            43c0             43c0        8     1                 shop::chosen
+            43d0             43d0     1004    16 .bss
+            43d0             43d0     1004    16         shop-shop.elf.o:(.bss)
+            43d0             43d0     1000     1                 shop::scratch
+            53d0             53d0        4     1                 shop::register_one
+               0                0      2a4     1 .debug_loclists
+               0                0      215     1         shop-shop.elf.o:(.debug_loclists)
+             215              215       8f     1         shop-shapes.elf.o:(.debug_loclists)
+               0                0      652     1 .debug_abbrev
+               0                0      3b2     1         shop-shop.elf.o:(.debug_abbrev)
+             3b2              3b2      2a0     1         shop-shapes.elf.o:(.debug_abbrev)
+               0                0      c08     1 .debug_info
+               0                0      7ff     1         shop-shop.elf.o:(.debug_info)
+             7ff              7ff      409     1         shop-shapes.elf.o:(.debug_info)
+               0                0       49     1 .debug_rnglists
+               0                0       2e     1         shop-shop.elf.o:(.debug_rnglists)
+              2e               2e       1b     1         shop-shapes.elf.o:(.debug_rnglists)
+               0                0      2c8     1 .debug_str_offsets
+               0                0      1e8     1         shop-shop.elf.o:(.debug_str_offsets)
+             1e8              1e8       e0     1         shop-shapes.elf.o:(.debug_str_offsets)
+               0                0      650     1 .debug_str
+               0                0      650     1         <internal>:(.debug_str)
+               0                0      250     1 .debug_addr
+               0                0      1c8     1         shop-shop.elf.o:(.debug_addr)
+             1c8              1c8       88     1         shop-shapes.elf.o:(.debug_addr)
+               0                0      318     8 .debug_frame
+               0                0      238     8         shop-shop.elf.o:(.debug_frame)
+             238              238       e0     8         shop-shapes.elf.o:(.debug_frame)
+               0                0      41d     1 .debug_line
+               0                0      2e0     1         shop-shop.elf.o:(.debug_line)
+             2e0              2e0      13d     1         shop-shapes.elf.o:(.debug_line)
+               0                0       25     1 .debug_line_str
+               0                0       25     1         <internal>:(.debug_line_str)
+               0                0       67     1 .comment
+               0                0       67     1         <internal>:(.comment)
+               0                0      420     8 .symtab
+               0                0      420     8         <internal>:(.symtab)
+               0                0      13d     1 .shstrtab
+               0                0      13d     1         <internal>:(.shstrtab)
+               0                0      33c     1 .strtab
+               0                0      33c     1         <internal>:(.strtab)

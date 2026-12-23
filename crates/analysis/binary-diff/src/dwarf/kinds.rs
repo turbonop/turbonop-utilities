@@ -158,6 +158,30 @@ pub(super) fn standard_operation(code: u8) -> u8 {
     }
 }
 
+/// `name`, a Rust linkage name, demangled: without the hashes of the crates
+/// in it. None if it isn't one.
+pub(super) fn rust_name(name: &[u8]) -> Option<String> {
+    let name = std::str::from_utf8(name).ok()?;
+    let mut out = String::new();
+    (turbonop_demangle::rust::is_rust(name)
+        && turbonop_demangle::rust::demangle_into(name, &mut out))
+    .then_some(out)
+}
+
+/// A unit's name without the hash of its crate, which rustc puts in it
+/// (`src/lib.rs/@/shop.bcee328c795b6812-cgu.00`).
+pub(super) fn without_build_hash(name: &str) -> std::borrow::Cow<'_, str> {
+    if let Some((path, unit)) = name.split_once("/@/")
+        && let Some((krate, rest)) = unit.split_once('.')
+        && let Some((hash, number)) = rest.split_once('-')
+        && hash.len() == 16
+        && hash.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return format!("{path}/@/{krate}-{number}").into();
+    }
+    name.into()
+}
+
 pub(super) fn hex(b: &[u8]) -> String {
     let mut s = String::new();
     for x in b.iter().take(16) {
@@ -213,4 +237,33 @@ pub(super) fn number(name: u16, v: u64) -> String {
         _ => None,
     };
     word.map_or_else(|| v.cast_signed().to_string(), str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rusts_names_without_their_crates_hashes() {
+        assert_eq!(
+            without_build_hash("src/lib.rs/@/shop.bcee328c795b6812-cgu.03"),
+            "src/lib.rs/@/shop-cgu.03"
+        );
+        for other in [
+            "shop.cpp",
+            "a/@/b",
+            "a/@/b.c-d",
+            "a/@/b.zcee328c795b6812-cgu.0",
+        ] {
+            assert_eq!(without_build_hash(other), other);
+        }
+        let v0 = |hash: &str| rust_name(format!("_RNvCs{hash}_4shop3buy").as_bytes());
+        assert_eq!(v0("aaaaaaaaaaa").as_deref(), Some("shop::buy"));
+        assert_eq!(v0("aaaaaaaaaaa"), v0("bbbbbbbbbbb"));
+        let legacy = |hash: &str| rust_name(format!("_ZN4shop3buy17h{hash}E").as_bytes());
+        assert_eq!(legacy("0123456789abcdef").as_deref(), Some("shop::buy"));
+        assert_eq!(legacy("0123456789abcdef"), legacy("fedcba9876543210"));
+        // C++'s stay whole.
+        assert_eq!(rust_name(b"_ZN4shop3buyEv"), None);
+    }
 }

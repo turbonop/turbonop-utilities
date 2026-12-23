@@ -156,7 +156,10 @@ fn records(open: &Open<'_, '_, '_, '_>, discarded: &AtomicU64) -> Vec<Record> {
         return deduplicated(out);
     }
     let name = details::unit_name(open);
-    let key = mix(&[1, entries::hash(name.as_bytes())]);
+    let key = mix(&[
+        1,
+        entries::hash(kinds::without_build_hash(&name).as_bytes()),
+    ]);
     let mut d = Digest::new();
     open.tell(0, &[], &mut d);
     let (content, position) = d.finish();

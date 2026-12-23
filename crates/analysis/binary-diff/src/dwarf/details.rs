@@ -8,7 +8,8 @@ use turbonop_debuginfo::TypeRef;
 use turbonop_debuginfo::dwarf_backend::DwarfInfo;
 use turbonop_dwarf::consts::*;
 
-use super::entries::{Frame, Listener, Open, Reader, attribute_name};
+use super::entries::{Frame, Listener, Open, Reader};
+use super::kinds::attribute_name;
 use super::{Compared, Difference, Kind, Read, Record, lines};
 use crate::{Options, Part};
 

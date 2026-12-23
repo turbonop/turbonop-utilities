@@ -14,7 +14,7 @@ use turbonop_dwarf::{Abbrevs, Attr, Unit, Value, spelling};
 
 use super::kinds::{
     has, hex, is_derived_type, is_layout, is_location, is_scope, is_type, is_unit, listed, number,
-    spelled, standard_attribute, standard_operation, standard_tag,
+    rust_name, spelled, standard_attribute, standard_operation, standard_tag, without_build_hash,
 };
 use super::lines::Lines;
 use crate::side::Side;
@@ -107,6 +107,17 @@ impl<'s, 'p, 'd> Reader<'s, 'p, 'd> {
             self.cut();
         }
         had != 0
+    }
+
+    /// Whether a linkage name is a Rust one, and its hash, alike in both
+    /// images: a Rust one's says which crate, built how, which another
+    /// version of a crate, or other options, change with nothing else.
+    fn linkage(&self, name: &[u8]) -> (bool, u64) {
+        match rust_name(name) {
+            // (A damaged one can be long, and be every entry's.)
+            Some(n) if self.take(n.len() / 64) => (true, hash(n.as_bytes())),
+            _ => (false, hash(name)),
+        }
     }
 
     fn cut(&self) {
@@ -447,7 +458,11 @@ impl<'r, 's, 'p, 'd> Open<'r, 's, 'p, 'd> {
         let tag = self.tag(i);
         for name in [DW_AT_LINKAGE_NAME, DW_AT_MIPS_LINKAGE_NAME] {
             if let Some(n) = self.text(&attrs, name) {
-                return mix(&[4, hash(n)]);
+                // (Rust's older manglings leave out type arguments, which
+                // the entry's name has.)
+                let (is_rust, linkage) = self.reader.linkage(n);
+                let name = self.text(&attrs, DW_AT_NAME).filter(|_| is_rust);
+                return mix(&[4, linkage, name.map_or(0, hash)]);
             }
         }
         for name in [
@@ -623,7 +638,15 @@ impl<'r, 's, 'p, 'd> Open<'r, 's, 'p, 'd> {
             // (A unit's name is a path.)
             DW_AT_NAME if i == 0 => {
                 let name = super::details::unit_name(self);
-                to.says(a.name, hash(name.as_bytes()), &|| name.clone());
+                let known = without_build_hash(&name);
+                to.says(a.name, hash(known.as_bytes()), &|| name.clone());
+                return;
+            }
+            DW_AT_LINKAGE_NAME => {
+                let name = self.unit.string(&a.value).map_or(&[][..], |s| s.bytes);
+                to.says(a.name, self.reader.linkage(name).1, &|| {
+                    rust_name(name).unwrap_or_else(|| String::from_utf8_lossy(name).into_owned())
+                });
                 return;
             }
             DW_AT_HIGH_PC => {

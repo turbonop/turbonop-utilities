@@ -1,0 +1,190 @@
+//! What a program needs to know of a file before asking more of it: its
+//! format and kind, its architectures, and where its debug information is.
+
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use turbonop_debuginfo::DebugInfo;
+use turbonop_debuginfo::dwarf_backend::DwarfInfo;
+use turbonop_image::{AnyImage, FileType, ImageView as _};
+use turbonop_macho::SliceChoice;
+
+/// The formats the analyses read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    /// PE, and COFF objects.
+    Pe,
+    Elf,
+    MachO,
+    Wasm,
+    /// Archives (static and import libraries).
+    Archive,
+    Other,
+}
+
+/// What a file of its format is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// An executable or shared library.
+    Linked,
+    /// An object, or a library of them.
+    Object,
+    /// A memory dump.
+    Dump,
+    /// Debug information apart from its image.
+    Debug,
+    Other,
+}
+
+/// A kind of debug information.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DebugKind {
+    Pdb,
+    Dwarf,
+    /// A Mach-O image's debug map: its objects' DWARF.
+    DebugMap,
+    /// Found, but not to be read.
+    Unreadable,
+}
+
+/// An image's debug information.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Debug {
+    pub path: PathBuf,
+    pub kind: DebugKind,
+    /// Whether it is in the image itself.
+    pub own: bool,
+    /// A debug map's objects.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<PathBuf>,
+}
+
+/// What a file is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Facts {
+    /// Its format and architecture, for a person.
+    pub description: String,
+    pub size: u64,
+    pub format: Format,
+    pub kind: Kind,
+    /// Its architectures (a universal file's: each), and the one read.
+    pub archs: Vec<String>,
+    pub arch: Option<String>,
+    /// A linked image's debug information, or why none was found.
+    pub debug: Option<Debug>,
+    pub debug_error: Option<String>,
+    /// Whether there is DWARF to dump: its debug information's, or its own.
+    #[serde(skip)]
+    pub has_dwarf: bool,
+}
+
+impl Facts {
+    /// What the file at `path`, whose contents are `data`, is.
+    #[must_use]
+    pub fn of(path: &Path, data: &[u8], slice: SliceChoice) -> Facts {
+        let archive = turbonop_archive::Archive::is_archive(data);
+        let image = AnyImage::parse_with(data, slice).ok();
+        // (A COFF object is a PE file of kind object, as an ELF or Mach-O
+        // object is of its format.)
+        let coff = image.is_none() && turbonop_size::objects::is_input(data);
+        let format = match image.as_ref().map(AnyImage::format) {
+            _ if archive => Format::Archive,
+            Some(turbonop_image::Format::Pe | turbonop_image::Format::Coff) => Format::Pe,
+            Some(turbonop_image::Format::Elf) => Format::Elf,
+            Some(turbonop_image::Format::MachO) => Format::MachO,
+            Some(turbonop_image::Format::Wasm) => Format::Wasm,
+            None if coff => Format::Pe,
+            None => Format::Other,
+        };
+        let kind = match image.as_ref().map(AnyImage::kind) {
+            _ if archive => Kind::Object,
+            Some(FileType::Linked) => Kind::Linked,
+            Some(FileType::Object) => Kind::Object,
+            Some(FileType::Dump) => Kind::Dump,
+            Some(FileType::Debug) => Kind::Debug,
+            None if coff => Kind::Object,
+            None => Kind::Other,
+        };
+        let archs = match (turbonop_macho::fat_archs(data), &image) {
+            (Some(archs), _) => archs
+                .iter()
+                .map(|a| a.cputype.arch_name(a.cpusubtype))
+                .collect(),
+            (None, Some(i)) => vec![i.arch().name().to_string()],
+            (None, None) => Vec::new(),
+        };
+        let arch = image.as_ref().map(|i| match i.macho() {
+            Some(m) => m.header().cputype.arch_name(m.header().cpusubtype),
+            None => i.arch().name().to_string(),
+        });
+        // Debug information: linked images only (objects' needs relocating).
+        let (debug, debug_error) = match &image {
+            Some(i) if kind == Kind::Linked => match debug_of(path, i, slice) {
+                Ok(d) => (Some(d), None),
+                Err(e) => (None, Some(e)),
+            },
+            _ => (None, None),
+        };
+        // (An object's DWARF, or a debug file's own, is dumped too.)
+        let has_dwarf = debug
+            .as_ref()
+            .is_some_and(|d| matches!(d.kind, DebugKind::Dwarf | DebugKind::DebugMap))
+            || (kind != Kind::Linked && DwarfInfo::parse_with(data, slice).is_ok());
+        Facts {
+            description: crate::describe(data),
+            size: data.len() as u64,
+            format,
+            kind,
+            archs,
+            arch,
+            debug,
+            debug_error,
+            has_dwarf,
+        }
+    }
+
+    /// Whether there is debug information that can be read.
+    #[must_use]
+    pub fn has_debug(&self) -> bool {
+        self.debug
+            .as_ref()
+            .is_some_and(|d| d.kind != DebugKind::Unreadable)
+    }
+
+    /// Whether that is a PDB.
+    #[must_use]
+    pub fn has_pdb(&self) -> bool {
+        self.debug
+            .as_ref()
+            .is_some_and(|d| d.kind == DebugKind::Pdb)
+    }
+}
+
+/// The debug information of the image at `path`, or why there is none.
+fn debug_of(path: &Path, image: &AnyImage<'_>, slice: SliceChoice) -> Result<Debug, String> {
+    match turbonop_program::find_debug(path, image, None, slice) {
+        Ok((found, data)) => Ok(Debug {
+            kind: match DebugInfo::parse_with(&data, slice) {
+                Ok(DebugInfo::Pdb(_)) => DebugKind::Pdb,
+                Ok(_) => DebugKind::Dwarf,
+                Err(_) => DebugKind::Unreadable,
+            },
+            own: found == path,
+            path: found,
+            objects: Vec::new(),
+        }),
+        Err(e) => match turbonop_program::Opened::open_with(path, None, slice) {
+            Ok(o) if o.is_debug_map() => Ok(Debug {
+                path: path.to_path_buf(),
+                kind: DebugKind::DebugMap,
+                own: true,
+                objects: o.split_paths().map(Path::to_path_buf).collect(),
+            }),
+            _ => Err(e.to_string()),
+        },
+    }
+}

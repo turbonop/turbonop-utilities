@@ -1,13 +1,13 @@
-//! Identifies a file's format from its leading bytes.
-//!
-//! This is a stopgap: it reads just enough of each header to name the format
-//! and will move into the format crates as they are written.
+//! Identifies a file's format from its leading bytes: just enough of each
+//! header is read to name it, so that a damaged file still has a name.
 
 use turbonop_core::{Endian, U16E, U16Le, U32E, read_at};
 use turbonop_mz::NewHeaderKind;
 
 const MSF7_MAGIC: &[u8] = b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0";
 
+/// What `data`, a file's contents, is: its format and architecture.
+#[must_use]
 pub fn describe(data: &[u8]) -> String {
     if data.starts_with(b"MZ") {
         return describe_mz(data);
@@ -195,13 +195,21 @@ fn describe_elf(data: &[u8]) -> String {
     let Ok(machine) = read_at::<U16E>(data, 18) else {
         return format!("{class} {order} (truncated)");
     };
-    let machine = match turbonop_elf::Machine(machine.get(endian)) {
+    let machine = turbonop_elf::Machine(machine.get(endian));
+    let machine = match machine {
         turbonop_elf::Machine::I386 => "x86".to_string(),
         turbonop_elf::Machine::ARM => "ARM".to_string(),
         turbonop_elf::Machine::X86_64 => "x86-64".to_string(),
         turbonop_elf::Machine::AARCH64 => "AArch64".to_string(),
         turbonop_elf::Machine::RISCV => "RISC-V".to_string(),
-        other => format!("machine {}", other.0),
+        turbonop_elf::Machine::LOONGARCH => "LoongArch".to_string(),
+        turbonop_elf::Machine::MIPS | turbonop_elf::Machine::MIPS_RS3_LE => "MIPS".to_string(),
+        turbonop_elf::Machine::PPC | turbonop_elf::Machine::PPC64 => "PowerPC".to_string(),
+        // (As ELF's tables have it: EM_S390.)
+        _ => match machine.name() {
+            Some(name) => name.trim_start_matches("EM_").to_string(),
+            None => format!("machine {}", machine.0),
+        },
     };
     format!("{class} {order}, {machine}")
 }
@@ -257,6 +265,16 @@ mod tests {
         elf[5] = 2;
         elf[18..20].copy_from_slice(&183u16.to_be_bytes());
         assert_eq!(describe(&elf), "ELF64 big-endian, AArch64");
+        for (machine, name) in [
+            (258u16, "LoongArch"),
+            (8, "MIPS"),
+            (21, "PowerPC"),
+            (22, "S390"),
+            (0xFFF0, "machine 65520"),
+        ] {
+            elf[18..20].copy_from_slice(&machine.to_be_bytes());
+            assert_eq!(describe(&elf), format!("ELF64 big-endian, {name}"));
+        }
 
         let mut macho = vec![0u8; 32];
         macho[..4].copy_from_slice(&turbonop_macho::magic::MH_MAGIC_64.to_le_bytes());

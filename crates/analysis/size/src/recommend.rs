@@ -122,7 +122,7 @@ impl Toolchain {
         }
     }
 
-    /// Its name, as JSON gives it: `msvc`, `gnu`, `apple`, or `wasm`.
+    /// Its name, as it is serialized: `msvc`, `gnu`, `apple`, or `wasm`.
     pub fn name(self) -> &'static str {
         match self {
             Toolchain::Msvc => "msvc",
@@ -213,8 +213,15 @@ impl Toolchain {
     }
 }
 
+impl serde::Serialize for Toolchain {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.name())
+    }
+}
+
 /// What a link did, from its command line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Link {
     /// `/OPT:REF`: unreferenced COMDATs dropped.
     pub opt_ref: bool,

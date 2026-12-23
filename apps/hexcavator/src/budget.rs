@@ -1,15 +1,15 @@
 //! `hexcavator budget`: an image's sizes, and their growth, held to limits.
 
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::path::Path;
 use std::process::ExitCode;
 
-use turbonop_size::rollup::Rollup;
-use turbonop_size::sources::Source;
+use turbonop_explore::Session;
+use turbonop_explore::budget::{self, Request, Response};
+use turbonop_program::maps::Files;
 
-use crate::commands::maps_of;
 use crate::options::{self, Arguments, OptionSpec, Outcome};
-use crate::size::{Options, asked};
-use turbonop_program::maps::{Files, source_map_for};
 
 pub(crate) const ABOUT: &str = "\
 Holds an image to a size budget: a file of JSON rules, limits on sizes (of
@@ -54,9 +54,31 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
     let [budget, image] = &args.rest[..] else {
         return Err(options::misused("give a budget file and an image"));
     };
-    let o = asked(args, std::slice::from_ref(image))?;
-    let (text, met) = check(&o, Path::new(budget), args.has("json"), slice)?;
-    let printed = crate::out::print(text.as_bytes());
+    let file = |name: &str| args.value(name).map(Path::new);
+    let base = args.one_base()?;
+    let request = Request {
+        budget: Path::new(budget),
+        image: Files {
+            image: Path::new(image),
+            debug: args.debug(),
+            map: file("map"),
+            debug_file: file("debug-file"),
+        },
+        base: base.as_deref().map(|base| Files {
+            image: base,
+            debug: file("base-debug"),
+            map: file("base-map"),
+            debug_file: file("base-debug-file"),
+        }),
+        source_maps: &args.source_maps()?,
+        stripped: args.has("stripped"),
+    };
+    let found = budget::compute(&Session::new(slice), &request)?;
+    for note in &found.notes {
+        crate::out::note(Some(note));
+    }
+    let met = found.met;
+    let printed = crate::out::answer(args, found, shown)?;
     Ok(if met || printed != ExitCode::SUCCESS {
         printed
     } else {
@@ -64,107 +86,46 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
     })
 }
 
-/// Checks the image (and its growth from the base) against the rules of the
-/// budget at `path`: what is said of it, and whether it is met.
-fn check(
-    options: &Options,
-    path: &Path,
-    json: bool,
-    slice: turbonop_macho::SliceChoice,
-) -> Result<(String, bool), String> {
-    use turbonop_size::budget::{Budget, Totals, report};
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let budget = Budget::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    let names = budget.sources();
-    let mut list = Vec::new();
-    for n in &names {
-        list.push(Source::parse(n).ok_or_else(|| {
-            format!(
-                "{}: unknown data source '{n}' (hexcavator size --list-sources lists them)",
-                path.display()
-            )
-        })?);
-    }
-    if budget.needs_base() && options.base.is_none() {
-        return Err(format!(
-            "{}: its growth limits need a base image (-- <base>)",
-            path.display()
-        ));
-    }
-    let totals = |image: &Path,
-                  pdb: Option<&Path>,
-                  map: Option<&Path>,
-                  debug: Option<&Path>|
-     -> Result<Totals, String> {
-        // The sections source at least, for the total.
-        let sources = if list.is_empty() {
-            vec![Source::Sections]
-        } else {
-            list.clone()
+/// A line for each limit exceeded, then a verdict.
+fn shown(found: &Response) -> String {
+    let mut out = String::new();
+    for v in &found.violations {
+        let what = match &v.label {
+            Some(l) => format!("{}: {l}", v.rule),
+            None => v.rule.clone(),
         };
-        let maps = maps_of(
-            &Files {
-                image,
-                debug: pdb,
-                map,
-                debug_file: debug,
-            },
-            &sources,
-            options.stripped,
-            slice,
-        )?;
-        let whole = Rollup::of_sources(&maps, &[0]);
-        let mut t = Totals {
-            file: whole.file,
-            vm: whole.vm,
-            ..Totals::default()
-        };
-        for (k, name) in names.iter().enumerate() {
-            let r = Rollup::of_sources(&maps, &[k]);
-            let labels = r
-                .children
-                .iter()
-                .map(|(l, c)| (l.to_string(), (c.file, c.vm)))
-                .collect();
-            t.by_source.insert(name.clone(), labels);
-        }
-        Ok(t)
-    };
-    let current = totals(
-        &options.image,
-        options.pdb.as_deref(),
-        options.map.as_deref(),
-        options
-            .debug_file
-            .clone()
-            .or_else(|| source_map_for(&options.image, &options.source_maps))
-            .as_deref(),
-    )?;
-    let base = match &options.base {
-        Some(b) => Some(totals(
-            b,
-            options.base_pdb.as_deref(),
-            options.base_map.as_deref(),
-            options
-                .base_debug_file
-                .clone()
-                .or_else(|| source_map_for(b, &options.source_maps))
-                .as_deref(),
-        )?),
-        None => None,
-    };
-    let violations = budget
-        .check(&current, base.as_ref())
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    let text = if json {
-        let json = serde_json::json!({
-            "met": violations.is_empty(),
-            "rules": budget.rules.len(),
-            "violations": violations,
-        });
-        format!("{json}\n")
+        let _ = writeln!(
+            out,
+            "FAIL  {what}: {} {} > {}",
+            v.measure,
+            number(v.actual),
+            number(v.limit)
+        );
+    }
+    let failed: BTreeSet<&str> = found.violations.iter().map(|v| v.rule.as_str()).collect();
+    let _ = if found.met {
+        writeln!(out, "Budget met: {} rules", found.rules)
     } else {
-        report(budget.rules.len(), &violations)
+        writeln!(
+            out,
+            "Budget exceeded: {} of {} rules, {} limits",
+            failed.len(),
+            found.rules,
+            found.violations.len()
+        )
     };
-    Ok((text, violations.is_empty()))
+    out
+}
+
+/// `-1,234,567`.
+fn number(n: i64) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if n < 0 { format!("-{out}") } else { out }
 }

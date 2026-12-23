@@ -128,16 +128,16 @@ impl Error {
         }
     }
 
-    pub(crate) fn io(path: &std::path::Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
+    /// The file at `path` couldn't be read, for `map_err`.
+    pub fn io(path: &std::path::Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
         move |error| Error::Io {
             path: path.to_path_buf(),
             error,
         }
     }
 
-    pub(crate) fn format(
-        path: &std::path::Path,
-    ) -> impl FnOnce(turbonop_core::Error) -> Error + '_ {
+    /// The file at `path` isn't what it should be, for `map_err`.
+    pub fn format(path: &std::path::Path) -> impl FnOnce(turbonop_core::Error) -> Error + '_ {
         move |error| Error::Format {
             path: path.to_path_buf(),
             error,

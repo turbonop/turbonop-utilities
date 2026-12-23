@@ -1,6 +1,10 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use turbonop_program::maps::Files;
+use turbonop_size::rollup::Options;
+use turbonop_size::sources::Source;
+
 use super::*;
 
 fn testdata(name: &str) -> PathBuf {
@@ -40,6 +44,28 @@ fn cancelled() {
     let image = testdata("lines/lines.exe");
     let cancelled = |e: Error| matches!(e, Error::Cancelled);
     assert!(symbols::compute(&session, &symbols::Request::of(&image)).is_err_and(cancelled));
+    let files = Files::of(&image);
+    let images = size::Images {
+        image: files,
+        base: None,
+        more: &[],
+        more_bases: &[],
+        source_maps: &[],
+        stripped: false,
+    };
+    assert!(size::overview(&session, &files).is_err_and(cancelled));
+    assert!(size::sizebench(&session, &files).is_err_and(cancelled));
+    assert!(size::table(&session, &images, &[]).is_err_and(cancelled));
+    assert!(size::mangled_names(&session, &images).is_err_and(cancelled));
+    let sources = [Source::Sections.into()];
+    assert!(size::maps(&session, &images, &sources).is_err_and(cancelled));
+    let request = size::ReportRequest {
+        images,
+        sources: &sources,
+        filter: None,
+        rows: Options::default(),
+    };
+    assert!(size::report(&session, &request).is_err_and(cancelled));
     let request = vtables::Request {
         image: &image,
         debug: None,
@@ -105,6 +131,16 @@ fn cancelled() {
         },
     };
     assert!(symbol_diff::compute(&session, &request).is_err_and(cancelled));
+    let request = recommend::Request::of(&image);
+    assert!(recommend::compute(&session, &request).is_err_and(cancelled));
+    let request = budget::Request {
+        budget: "budget.json".as_ref(),
+        image: turbonop_program::maps::Files::of(&image),
+        base: None,
+        source_maps: &[],
+        stripped: false,
+    };
+    assert!(budget::compute(&session, &request).is_err_and(cancelled));
 }
 
 #[test]
@@ -325,4 +361,156 @@ fn types_by_name() {
     assert!(matches!(e, Error::NotFound(_)), "{e:?}");
     let e = ask("types/types.exe", "(").unwrap_err();
     assert!(matches!(e, Error::Request(_)), "{e:?}");
+}
+
+/// An importer that can't be read is an error: what it imports would
+/// otherwise be said to be imported by nothing.
+#[test]
+fn an_importer_that_is_missing() {
+    let session = Session::default();
+    let image = testdata("linkopts/libexp.so");
+    let of = |importer: &str| {
+        let importers = [testdata(importer)];
+        let request = recommend::Request {
+            importers: &importers,
+            ..recommend::Request::of(&image)
+        };
+        recommend::compute(&session, &request)
+    };
+    let found = of("linkopts/exp-main").unwrap();
+    assert_eq!((found.importers, found.importers_cut), (Some(1), false));
+    let e = of("linkopts/nonesuch").unwrap_err();
+    assert!(matches!(e, Error::Program(_)), "{e:?}");
+}
+
+/// The limit is of each recommendation's examples: how many there are is
+/// still said, and what they save.
+#[test]
+fn a_recommendation_with_some_of_its_examples() {
+    let session = Session::default();
+    let image = testdata("linkopts/libexp.so");
+    let all = recommend::compute(&session, &recommend::Request::of(&image)).unwrap();
+    let request = recommend::Request {
+        limit: 1,
+        ..recommend::Request::of(&image)
+    };
+    let some = recommend::compute(&session, &request).unwrap();
+    assert_eq!(all.saving, some.saving);
+    assert!(all.recommendations.iter().any(|r| r.example_count > 1));
+    for (all, some) in all.recommendations.iter().zip(&some.recommendations) {
+        assert_eq!(all.examples.len(), all.example_count);
+        assert_eq!(some.example_count, all.example_count);
+        assert_eq!(some.examples.len(), some.example_count.min(1));
+    }
+}
+
+/// Budgets met, exceeded, and that aren't one: what is wrong with those is
+/// the request's fault, not the program's.
+#[test]
+fn budgets() {
+    use turbonop_program::maps::Files;
+
+    let directory = std::env::temp_dir().join(format!("explore-budget-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("budget.json");
+    let image = testdata("xref/xref-x64.exe");
+    let check = |rules: &str, base: bool| {
+        std::fs::write(&path, format!(r#"{{"rules": [{rules}]}}"#)).unwrap();
+        let request = budget::Request {
+            budget: &path,
+            image: Files::of(&image),
+            base: base.then(|| Files::of(&image)),
+            source_maps: &[],
+            stripped: false,
+        };
+        budget::compute(&Session::default(), &request)
+    };
+    let found = check(r#"{"max_file": "1 GiB"}"#, false).unwrap();
+    assert!(found.met && found.rules == 1 && found.violations.is_empty());
+    let text = r#"{"source": "sections", "match": "^\\.text$", "max_vm": 1}"#;
+    let found = check(text, false).unwrap();
+    assert!(!found.met);
+    let [text] = &found.violations[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!((text.label.as_deref(), text.measure), (Some(".text"), "vm"));
+    let growth = r#"{"source": "symbols", "max_growth_file": 0}"#;
+    assert!(check(growth, true).unwrap().met);
+    for wrong in [
+        growth,
+        r#"{"max_file": "lots"}"#,
+        r#"{"source": "nonesuch", "max_file": 1}"#,
+    ] {
+        let e = check(wrong, false).unwrap_err();
+        assert!(matches!(e, Error::Request(_)), "{wrong}: {e:?}");
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+    let e = check_missing(&path, &image);
+    assert!(matches!(e, Error::Program(_)), "{e:?}");
+}
+
+/// Why no image can be held to a budget that isn't there.
+fn check_missing(budget: &Path, image: &Path) -> Error {
+    let request = budget::Request {
+        budget,
+        image: turbonop_program::maps::Files::of(image),
+        base: None,
+        source_maps: &[],
+        stripped: false,
+    };
+    budget::compute(&Session::default(), &request).unwrap_err()
+}
+
+/// An overview's parts sum to its sections; a table's rows to its total.
+#[test]
+fn sizes_add_up() {
+    let session = Session::default();
+    let image = testdata("lines/lines.exe");
+    let files = Files::of(&image);
+    let found = size::overview(&session, &files).unwrap().unwrap();
+    assert!(matches!(found.debug, size::DebugSource::Pdb(_)));
+    let sections = found.sections.iter().map(|s| s.size.file).sum::<u64>();
+    assert_eq!(found.total.file, sections);
+    assert!(found.attributed.of_groups && found.attributed.size.file <= found.attributed.of.file);
+    for all in [&found.libraries, &found.compilands] {
+        assert!(!all.is_empty());
+        assert!(all.is_sorted_by(|a, b| a.size.file >= b.size.file));
+    }
+    // An object has none: only its data sources.
+    let object = testdata("bitcode/embed-coff.obj");
+    assert!(
+        size::overview(&session, &Files::of(&object))
+            .unwrap()
+            .is_none()
+    );
+
+    let images = size::Images {
+        image: files,
+        base: Some(files),
+        more: &[],
+        more_bases: &[],
+        source_maps: &[],
+        stripped: false,
+    };
+    // A custom source's labels and name are the table's too.
+    let config = "custom_data_source: { name: \"kind\" base_data_source: \"sections\" \
+                  rewrite: { pattern: \"^\\\\.text\" replacement: \"code\" } }";
+    let mut config = turbonop_size::custom::parse_config(config).unwrap();
+    let custom = config.custom_sources.remove(0);
+    let sources = [size::DataSource {
+        name: custom.name.clone(),
+        source: custom.base,
+        custom: Some(custom),
+    }];
+    let table = size::table(&session, &images, &sources).unwrap().answer;
+    assert_eq!(table.columns, ["kind"]);
+    assert!(table.strings.iter().any(|s| s == "code"));
+    assert!(!table.strings.iter().any(|s| s == ".text"));
+    // Compared with itself, nothing changed, and all of it is listed.
+    assert_eq!((table.total.file, table.total.vm), (0, 0));
+    let len = std::fs::metadata(&image).unwrap().len();
+    assert_eq!(u64::try_from(table.total.old_file), Ok(len));
+    let v = serde_json::to_value(&table).unwrap();
+    assert_eq!(v["old_file"], len);
+    assert_eq!(v["rows"][0].as_array().unwrap().len(), 5);
 }

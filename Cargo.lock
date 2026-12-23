@@ -1241,6 +1241,7 @@ name = "turbonop-explore"
 version = "0.0.7"
 dependencies = [
  "regex",
+ "rustc-hash",
  "serde",
  "serde_json",
  "turbonop-coff",
@@ -1248,12 +1249,14 @@ dependencies = [
  "turbonop-debuginfo",
  "turbonop-demangle",
  "turbonop-deps",
+ "turbonop-elf",
  "turbonop-global-alloc",
  "turbonop-hash",
  "turbonop-image",
  "turbonop-isa-code",
  "turbonop-linkerlog",
  "turbonop-macho",
+ "turbonop-macho-image",
  "turbonop-mmap",
  "turbonop-par",
  "turbonop-pdb",

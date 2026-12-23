@@ -802,24 +802,6 @@ fn unknown(name: &str) -> ExitCode {
     ExitCode::from(options::MISUSED)
 }
 
-/// [`turbonop_program::maps::maps_of`]; for an image without debug
-/// information, whose symbols are inferred, that is said on standard error.
-pub(crate) fn maps_of(
-    files: &turbonop_program::maps::Files<'_>,
-    sources: &[turbonop_size::sources::Source],
-    stripped: bool,
-    slice: turbonop_macho::SliceChoice,
-) -> Result<std::sync::Arc<turbonop_size::sources::Maps>, turbonop_program::Error> {
-    let maps = turbonop_program::maps::maps_of(files, sources, stripped, slice)?;
-    if maps.inferred {
-        ereport!(
-            "hexcavator: {}",
-            turbonop_program::inferred_note(files.image)
-        );
-    }
-    Ok(maps)
-}
-
 /// Whether `args` ask for a command's help.
 fn asks_for_help(args: &[String]) -> bool {
     args.iter().take_while(|a| *a != "--").any(|a| {

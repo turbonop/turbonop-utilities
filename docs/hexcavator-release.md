@@ -116,8 +116,9 @@ are.
   addresses; a library's and an object's own pages; Excel, SQLite, and links
   to a page.
 - **Bloaty**: custom data sources, source filters, and hierarchical
-  profiles in the UI; every remaining difference classified; WebAssembly
-  at least as fast.
+  profiles in the UI; every remaining difference shown to be the more
+  accurate number, or removed (the rule below); WebAssembly at least as
+  fast.
 - **Four formats**: stripped images analyzed by their unwind data, exports,
   and function tables; libraries named on ELF, Mach-O, and WebAssembly;
   WebAssembly's disassembly with source lines and a graph; sources
@@ -146,8 +147,7 @@ it:
    files (2,850 lines) that each follow bloaty's own reader, and PE's a
    fourth. One set of sources over the common views, each format giving only
    what it alone has. Bloaty's features are the goal, not its readers, nor
-   its output byte for byte: where one rule for every format differs, the
-   difference is written down.
+   its output byte for byte; but see the rule below.
 4. **Fewer questions of format.** Some 40 places outside the dumps ask
    whether an image is PE or its debug information a PDB. Those that want a
    fact ask the common view for it; as each file is touched.
@@ -156,6 +156,19 @@ it:
    Last: SizeBench's numbers must stay as they are.
 
 `turbonop-raise` is not part of this: Hexcavator doesn't use it.
+
+**A number that differs from Bloaty's or SizeBench's must be the more
+accurate one, and shown to be.** For each kind of difference, old ones
+included:
+
+- the bytes in question are looked at, and what they are is settled by
+  something other than either tool: the linker's map, the file's own
+  tables, or a program built so that the answer is known;
+- a test holds the case, and a note says what differs and why ours is
+  right;
+- every byte of the file is still charged once, and the totals are the
+  file's size;
+- if ours can't be shown to be better, we give the number they do.
 
 ## 4. The extension and the web version
 

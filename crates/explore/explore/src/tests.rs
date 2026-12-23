@@ -81,6 +81,14 @@ fn cancelled() {
     assert!(symbol_diff::compute(&session, &request).is_err_and(cancelled));
     let request = recommend::Request::of(&image);
     assert!(recommend::compute(&session, &request).is_err_and(cancelled));
+    let request = budget::Request {
+        budget: "budget.json".as_ref(),
+        image: turbonop_program::maps::Files::of(&image),
+        base: None,
+        source_maps: &[],
+        stripped: false,
+    };
+    assert!(budget::compute(&session, &request).is_err_and(cancelled));
 }
 
 #[test]
@@ -342,4 +350,61 @@ fn a_recommendation_with_some_of_its_examples() {
         assert_eq!(some.example_count, all.example_count);
         assert_eq!(some.examples.len(), some.example_count.min(1));
     }
+}
+
+/// Budgets met, exceeded, and that aren't one: what is wrong with those is
+/// the request's fault, not the program's.
+#[test]
+fn budgets() {
+    use turbonop_program::maps::Files;
+
+    let directory = std::env::temp_dir().join(format!("explore-budget-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("budget.json");
+    let image = testdata("xref/xref-x64.exe");
+    let check = |rules: &str, base: bool| {
+        std::fs::write(&path, format!(r#"{{"rules": [{rules}]}}"#)).unwrap();
+        let request = budget::Request {
+            budget: &path,
+            image: Files::of(&image),
+            base: base.then(|| Files::of(&image)),
+            source_maps: &[],
+            stripped: false,
+        };
+        budget::compute(&Session::default(), &request)
+    };
+    let found = check(r#"{"max_file": "1 GiB"}"#, false).unwrap();
+    assert!(found.met && found.rules == 1 && found.violations.is_empty());
+    let text = r#"{"source": "sections", "match": "^\\.text$", "max_vm": 1}"#;
+    let found = check(text, false).unwrap();
+    assert!(!found.met);
+    let [text] = &found.violations[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!((text.label.as_deref(), text.measure), (Some(".text"), "vm"));
+    let growth = r#"{"source": "symbols", "max_growth_file": 0}"#;
+    assert!(check(growth, true).unwrap().met);
+    for wrong in [
+        growth,
+        r#"{"max_file": "lots"}"#,
+        r#"{"source": "nonesuch", "max_file": 1}"#,
+    ] {
+        let e = check(wrong, false).unwrap_err();
+        assert!(matches!(e, Error::Request(_)), "{wrong}: {e:?}");
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+    let e = check_missing(&path, &image);
+    assert!(matches!(e, Error::Program(_)), "{e:?}");
+}
+
+/// Why no image can be held to a budget that isn't there.
+fn check_missing(budget: &Path, image: &Path) -> Error {
+    let request = budget::Request {
+        budget,
+        image: turbonop_program::maps::Files::of(image),
+        base: None,
+        source_maps: &[],
+        stripped: false,
+    };
+    budget::compute(&Session::default(), &request).unwrap_err()
 }

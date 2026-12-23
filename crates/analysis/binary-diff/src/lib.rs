@@ -79,6 +79,9 @@ pub struct Part {
     pub lines: Vec<String>,
     /// A line said whatever the differences (counts compared).
     pub summary: Vec<String>,
+    /// Why it couldn't be compared, if it couldn't (nothing gives names to
+    /// compare functions by, say): no difference seen then says nothing.
+    pub not_compared: Option<String>,
     limit: usize,
 }
 
@@ -90,6 +93,7 @@ impl Part {
             differences: 0,
             lines: Vec::new(),
             summary: Vec::new(),
+            not_compared: None,
             limit,
         }
     }
@@ -129,8 +133,15 @@ pub struct Report {
 }
 
 impl Report {
+    /// Whether the two are the same, as far as was asked: no part differs,
+    /// and each was compared, or every byte was, and is the same.
     pub fn identical(&self) -> bool {
+        let same_bytes = || {
+            let bytes = self.parts.iter().find(|p| p.key == "bytes");
+            bytes.is_some_and(|p| p.not_compared.is_none())
+        };
         self.parts.iter().all(|p| p.differences == 0)
+            && (self.parts.iter().all(|p| p.not_compared.is_none()) || same_bytes())
     }
 
     /// The report as text.
@@ -152,7 +163,9 @@ impl Report {
         }
         for p in &self.parts {
             let _ = writeln!(s);
-            if p.differences == 0 {
+            if let Some(why) = &p.not_compared {
+                let _ = writeln!(s, "{}: not compared: {why}", p.title);
+            } else if p.differences == 0 {
                 let _ = writeln!(s, "{}: the same", p.title);
             } else {
                 let _ = writeln!(
@@ -191,6 +204,7 @@ impl Report {
                 "part": p.key,
                 "title": p.title,
                 "differences": p.differences,
+                "notCompared": p.not_compared,
                 "summary": p.summary,
                 "lines": p.lines,
             })).collect::<Vec<_>>(),

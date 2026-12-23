@@ -41,6 +41,35 @@
   window.hexcSymbolContext = (file, name, kind) =>
     JSON.stringify({ webviewSection: "symbol", file, name, symbolKind: kind, canQuery: true, canData: true, preventDefaultContextMenuItems: true });
 
+  /**
+   * A symbol's name as a link to its page, with the context menu symbols
+   * have; as it is, if it stands for no symbol ("(none)", "[section .data]").
+   */
+  window.hexcSymbolLink = (file, name, kind) => {
+    if (!file || !name || /^[[(]/.test(name)) {
+      return name;
+    }
+    const a = document.createElement("a");
+    a.href = "#";
+    a.className = "sym";
+    a.textContent = name;
+    a.title = `Open ${name} (${kind || "code or data"}); right-click for more`;
+    a.setAttribute("data-vscode-context", window.hexcSymbolContext(file, name, kind));
+    a.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (api) {
+        api.postMessage({ command: "inspect", name, hint: kind, aside });
+      }
+    });
+    return a;
+  };
+  /** The same, as a sortable table's cell (table.js). */
+  window.hexcSymbolCell = (file, name, kind) => {
+    // (Made as its row is drawn: a table may have a great many.)
+    return { text: name, sort: name, node: () => window.hexcSymbolLink(file, name, kind) };
+  };
+
   function draw() {
     const nav = document.getElementById("history");
     if (!nav || !page) {

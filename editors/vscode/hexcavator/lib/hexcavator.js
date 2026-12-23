@@ -242,6 +242,10 @@ function toolsFor(entry, caps, baseCaps) {
               run: "text",
               args: ["types", "-n", "0", file, "--", base],
             }),
+            t("everythingDiff", "Everything Compared", "diff-multiple", "what differs, part by part: bytes, headers, sections, imports, exports, resources, functions", {
+              run: "text",
+              args: ["diff", "-n", "0", base, file],
+            }),
           ],
           both
         ),

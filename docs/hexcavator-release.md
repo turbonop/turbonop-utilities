@@ -136,7 +136,7 @@ are.
 - **No list is ever truncated**, however large. Lists are virtualized, and
   a search looks at every row, not only those drawn.
 - [x] Go to an address, search every symbol, back and forward.
-- A link on every symbol's name; every diff the command line makes.
+- [x] A link on every symbol's name; every diff the command line makes.
 - [x] Pages read again after a rebuild, and restored after a reload
   (`pages.js`: what every page does, once).
 - The keyboard, screen readers, light and high-contrast themes.

@@ -58,7 +58,7 @@ test("the binary in an Apple bundle", () => {
 /** What hexcavator says an image with debug information supports (of any format). */
 const IMAGE = {
   format: "pe",
-  tools: ["report", "compare", "info", "dump", "deps", "resources", "relocations", "disassemble", "init", "findings", "recommend", "why", "refs", "xref", "unreachable", "vtables", "identical", "query", "types", "layout", "inlines", "sourcefiles", "annotations", "data", "functionsDiff", "findingsDiff", "typesDiff", "lenses"],
+  tools: ["report", "compare", "info", "dump", "deps", "resources", "relocations", "disassemble", "init", "findings", "recommend", "why", "refs", "xref", "unreachable", "vtables", "identical", "query", "types", "layout", "inlines", "sourcefiles", "annotations", "data", "functionsDiff", "findingsDiff", "typesDiff", "everythingDiff", "lenses"],
 };
 
 test("a query that names a symbol exactly", () => {
@@ -78,7 +78,7 @@ test("tools: every one for an image with debug information, the same few for any
   for (const file of ["a.o", "a.lib", "a.exe", "libz.so.1", "noext"]) {
     assert.deepStrictEqual(ids({ file }), ["report", "compare", "info"], file);
   }
-  assert.deepStrictEqual(ids({ file: "a.exe", base: "b.exe" }, IMAGE, IMAGE), ["sizeDiff", "sectionsDiff", "functionsDiff", "findingsDiff", "typesDiff"]);
+  assert.deepStrictEqual(ids({ file: "a.exe", base: "b.exe" }, IMAGE, IMAGE), ["sizeDiff", "sectionsDiff", "functionsDiff", "findingsDiff", "typesDiff", "everythingDiff"]);
   assert.deepStrictEqual(ids({ file: "a.so", base: "b.so" }), ["sizeDiff", "sectionsDiff"]);
   // Every tool runs something: arguments, or a question first.
   for (const g of h.toolsFor({ file: "a.exe" }, IMAGE)) {
@@ -468,16 +468,16 @@ async function treeTests(exe) {
   // A diff: its Symbols page (the change), and its sections, functions,
   // findings, and types compared.
   const diffTop = await kids(roots[1]);
-  assert.deepStrictEqual(diffTop.map((n) => n.type), ["tool", "tool", "tool", "tool", "tool"]);
-  assert.deepStrictEqual(await Promise.all(diffTop.map(async (n) => (await item(n)).label)), ["Symbols", "Sections Compared", "Functions Compared", "Findings Compared", "Types"]);
-  assert.deepStrictEqual(diffTop.map((n) => n.tool.id), ["symbols", "sectionsDiff", "functionsDiff", "findingsDiff", "typesDiff"]);
+  assert.deepStrictEqual(diffTop.map((n) => n.type), ["tool", "tool", "tool", "tool", "tool", "tool"]);
+  assert.deepStrictEqual(await Promise.all(diffTop.map(async (n) => (await item(n)).label)), ["Symbols", "Sections Compared", "Functions Compared", "Findings Compared", "Types", "Everything Compared"]);
+  assert.deepStrictEqual(diffTop.map((n) => n.tool.id), ["symbols", "sectionsDiff", "functionsDiff", "findingsDiff", "typesDiff", "everythingDiff"]);
   // (All of each: none stops at the command line's default count.)
   const all = Object.fromEntries(diffTop.slice(1).map(({ tool }) => [tool.id, tool.args.slice(tool.args.indexOf("-n")).slice(0, 2)]));
-  assert.deepStrictEqual(all, { sectionsDiff: ["-n", "0"], functionsDiff: ["-n", "0"], findingsDiff: ["-n", "0"], typesDiff: ["-n", "0"] });
+  assert.deepStrictEqual(all, { sectionsDiff: ["-n", "0"], functionsDiff: ["-n", "0"], findingsDiff: ["-n", "0"], typesDiff: ["-n", "0"], everythingDiff: ["-n", "0"] });
   // Each one's command answers (as the pages ask it).
   for (const { tool } of diffTop.slice(1)) {
     const out = await run(h.isTable(tool) ? h.jsonArgs(tool.args) : tool.args);
-    assert.ok(h.isTable(tool) ? Object.keys(JSON.parse(out)).length : out.includes("TOTAL"), tool.id);
+    assert.ok(h.isTable(tool) ? Object.keys(JSON.parse(out)).length : /TOTAL|^Section table: /m.test(out), tool.id);
   }
 
   // A refresh: the results stay.

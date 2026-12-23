@@ -1268,6 +1268,10 @@ impl<'data> DwarfInfo<'data> {
                 at,
                 stack: &stack,
             });
+            // (The unit's own DIE, whose children are all there is.)
+            if what == Walk::Over && stack.is_empty() {
+                break;
+            }
             if a.children {
                 if what == Walk::Over || depth >= MAX_DEPTH {
                     if r.skip_children(&u, abbrevs, a).is_none() {
@@ -2163,8 +2167,13 @@ impl<'data> DwarfInfo<'data> {
         })
     }
 
-    /// Every inline site (see [`crate::DebugInfo::inline_sites`]).
-    pub fn inline_sites(&self) -> Result<InlineSites> {
+    /// Every inline site (see [`crate::DebugInfo::inline_sites`]); or only
+    /// those of `compiland`, or of the function at `only`.
+    pub fn inline_sites_in(
+        &self,
+        compiland: Option<u32>,
+        only: Option<u64>,
+    ) -> Result<InlineSites> {
         // Each unit's sites, by their functions' DIEs (each reference to one
         // followed once); then the functions, numbered as they are met, and
         // each named once.
@@ -2175,8 +2184,17 @@ impl<'data> DwarfInfo<'data> {
         }
         let units = self.walk(Threads::Pool, |found: &mut Found, w| {
             let d = w.die;
+            if w.stack.is_empty() && compiland.is_some_and(|c| w.meta.compiland != Some(c)) {
+                return Walk::Over;
+            }
             if d.tag != DW_TAG_INLINED_SUBROUTINE {
-                return Walk::Into;
+                // (Another function, not one nested in this.)
+                let another = only.is_some_and(|only| {
+                    d.tag == DW_TAG_SUBPROGRAM
+                        && w.stack.iter().all(|f| f.tag != DW_TAG_SUBPROGRAM)
+                        && (self.ranges(w.unit, d).first()).is_some_and(|r| r.0 != only)
+                });
+                return if another { Walk::Over } else { Walk::Into };
             }
             let ranges = self.ranges(w.unit, d);
             let function = w

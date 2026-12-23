@@ -84,10 +84,7 @@ pub struct Host {
 pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
     let opened = session.open(request.image, request.debug)?;
     let program = opened.program()?;
-    let found = program
-        .debug
-        .inline_sites()
-        .map_err(Error::unread(&opened))?;
+    let found = program.inline_sites()?;
     session.check()?;
     let sites = with_sizes(&found.sites);
     let mut list = by_inlinee(&sites, &found.inlinees);
@@ -121,10 +118,7 @@ pub fn copies(session: &Session, request: &Request<'_>, name: &str) -> Result<Co
     let opened = session.open(request.image, request.debug)?;
     let program = opened.program()?;
     let symbols = program.symbols()?;
-    let found = program
-        .debug
-        .inline_sites()
-        .map_err(Error::unread(&opened))?;
+    let found = program.inline_sites()?;
     session.check()?;
     let names = &found.inlinees;
     let sites = with_sizes(&found.sites);

@@ -193,7 +193,9 @@ pub fn duplicate_strings(
                 && s.iter()
                     .all(|&c| c == b'\t' || c == b'\n' || (0x20..0x7F).contains(&c))
             {
-                seen.entry(s).or_default().push(addr + start as u64);
+                seen.entry(s)
+                    .or_default()
+                    .push(addr.saturating_add(start as u64));
             }
             start = end + 1;
         }

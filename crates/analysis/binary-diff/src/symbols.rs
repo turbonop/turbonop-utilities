@@ -353,6 +353,6 @@ impl Names {
             .partition_point(|c| c.0 <= rva)
             .checked_sub(1)?;
         let (start, size, key) = &self.contribs[i];
-        (rva < start + size).then(|| (key.as_str(), rva - start))
+        (rva - start < *size).then(|| (key.as_str(), rva - start))
     }
 }

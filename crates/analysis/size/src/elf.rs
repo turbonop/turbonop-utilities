@@ -744,7 +744,7 @@ pub fn function<'d>(
     let data_from = data_marks
         .iter()
         .copied()
-        .filter(|&d| d > begin && d < begin + code.len() as u64)
+        .filter(|&d| d > begin && d - begin < code.len() as u64)
         .min();
     // (A 32-bit ARM function at an odd address is Thumb code, at the
     // even one.)

@@ -155,7 +155,7 @@ impl Builder<'_, '_> {
             Some(h) => {
                 let h = if arm32 { h.get() & !1 } else { h.get() };
                 let kind = (self.handler)(u64::from(h));
-                self.handler_data(target, kind, rva + size)
+                self.handler_data(target, kind, rva.saturating_add(size))
             }
             None => 0,
         };

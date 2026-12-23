@@ -143,7 +143,7 @@ pub fn code(
         }
     }
     turbonop_xref::scan_image(arch, mode, code, start, image_base, &mut refs);
-    let end = start + code.len() as u64;
+    let end = start.saturating_add(code.len() as u64);
     let mut item = Item::default();
     let mut h = hasher(b'c');
     // What an address the code uses is: a place in the function, or a
@@ -173,7 +173,7 @@ pub fn code(
             let mut at = 0usize;
             for (off, inst) in thumb(code) {
                 at = off + usize::from(inst.size());
-                let pc = start + off as u64;
+                let pc = start.saturating_add(off as u64);
                 let mine = take_refs(&refs, &mut r, pc);
                 // (What holds an address, PC-relative or built, is left
                 // out: its encoding and registers are the instruction.)

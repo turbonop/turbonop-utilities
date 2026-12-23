@@ -1474,7 +1474,7 @@ pub fn macho(
                 let bytes = file_bytes(image, start, s.size);
                 for (i, w) in bytes.as_chunks::<4>().0.iter().enumerate().take(1 << 20) {
                     let off = i64::from(i32::from_le_bytes(*w));
-                    let at = start + 4 * i as u64;
+                    let at = start.saturating_add(4 * i as u64);
                     let to = at.wrapping_add_signed(off) & !3;
                     if let Some(n) = b.node_at(to) {
                         roots.push((n, Root::Kept(why.clone())));

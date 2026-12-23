@@ -902,7 +902,7 @@ pub(crate) fn sweep<I: Assignments>(
                 clobber_next = true;
             }
             // (A call just past itself, over a literal: on, after it.)
-            resume = flow.direct_target().filter(|&t| t > pc && t <= pc + 16);
+            resume = flow.direct_target().filter(|&t| t > pc && t - pc <= 16);
         }
         if flow.kind == FlowKind::Call
             && let (Some(base), Some(target)) = (options.pc_base, flow.direct_target())

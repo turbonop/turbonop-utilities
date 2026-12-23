@@ -622,9 +622,9 @@ fn with_image_symbols(
             let mut at = sec.address;
             for s in bytes.split_inclusive(|&b| b == 0) {
                 let (start, size) = (at, s.len() as u64);
-                at += size;
+                at = at.saturating_add(size);
                 // (Zeros between strings align the next.)
-                if s == [0] || overlaps(start, start + size) || !seen.insert(start) {
+                if s == [0] || overlaps(start, start.saturating_add(size)) || !seen.insert(start) {
                     continue;
                 }
                 extra.push(Symbol {
@@ -1097,7 +1097,7 @@ where
         let next_addr = symbols.get(i).map(|s| s.addr);
         let fits = |c: &Candidate<'_>| {
             c.kind != SymbolKind::Data
-                || (next_addr.is_none_or(|n| addr + c.size <= n)
+                || (next_addr.is_none_or(|n| addr.saturating_add(c.size) <= n)
                     && public_by_name
                         .get(c.name.as_str())
                         .is_none_or(|&a| a != addr || c.size <= public_size(a)))
@@ -1146,7 +1146,7 @@ where
         // it lies within the previous symbol (labels and alternate entry
         // points inside a function, say).
         let primary_size = names.iter().map(|c| c.size).max().unwrap_or(0);
-        let end = addr + primary_size.max(1);
+        let end = addr.saturating_add(primary_size.max(1));
 
         // The canonical name is the least; it carries the size.
         let canonical = names

@@ -651,16 +651,7 @@ async function askName(sidebar, entry, what) {
             const items = (out.list || []).map(([name, , size, waste]) => ({ label: name, description: `${h.formatSize(size)}${waste ? ` · ${h.formatSize(waste)} padding` : ""}`, name }));
             return { items, matched: out.matched };
           }
-        : async (typed, n) => {
-            const out = await ask(h.symbolsArgs(entry.file, what === "function", typed, n));
-            const items = (out.rows || []).map((r) => ({
-              label: r.name,
-              description: `${h.formatSize(r.file)} ${r.kind}`,
-              detail: r.source ? `${h.baseName(r.source)}:${r.line}` : r.compiland ? h.baseName(r.compiland) : undefined,
-              name: r.name,
-            }));
-            return { items, matched: out.matched };
-          },
+        : async (typed, n) => symbolPicks(await ask(h.symbolsArgs(entry.file, what === "function", typed, n))),
   });
 }
 
@@ -727,6 +718,51 @@ async function aboutSymbol(sidebar, node) {
   if (name && name.trim()) {
     await vscode.commands.executeCommand("hexcavator.row.about", { file: entry.file, name: name.trim() });
   }
+}
+
+/**
+ * Go to Symbol or Address: a symbol found by what is typed, among all of
+ * them, or the one at an address typed; opened as what it is, code or data.
+ */
+async function goTo(sidebar, node) {
+  const entry = await askBinary(sidebar, node, "Go to a symbol or address of…");
+  if (!entry) {
+    return;
+  }
+  const ask = async (args) => h.parsed(await sidebar.deps.runHexc(args));
+  const name = await searchPick({
+    title: `Go to a symbol or address in ${h.baseName(entry.file)}`,
+    placeholder: "Part of a name, source file, or object; or an address (0x140001000)",
+    search: async (typed, n) => {
+      const address = h.typedAddress(typed);
+      if (address) {
+        try {
+          const items = h.atPicks(await ask(h.atArgs(entry.file, address)));
+          return { items, matched: items.length };
+        } catch (e) {
+          // (Nothing is there: digits may be a name's.)
+          if (/^0x/i.test(address)) {
+            throw e;
+          }
+        }
+      }
+      return symbolPicks(await ask(h.symbolsArgs(entry.file, false, typed, n)));
+    },
+  });
+  if (name) {
+    await sidebar.deps.inspect(entry.file, name);
+  }
+}
+
+/** Symbols found (symbolsArgs' answer), to pick from. */
+function symbolPicks(out) {
+  const items = (out.rows || []).map((r) => ({
+    label: r.name,
+    description: `${h.formatSize(r.file)} ${r.kind}`,
+    detail: r.source ? `${h.baseName(r.source)}:${r.line}` : r.compiland ? h.baseName(r.compiland) : undefined,
+    name: r.name,
+  }));
+  return { items, matched: out.matched };
 }
 
 // --------------------------------------------------------------- commands
@@ -949,6 +985,7 @@ function register(context, deps) {
     cmd("hexcavator.runTool", (node) => node && runTool(sidebar, provider, node)),
     cmd("hexcavator.query", (node) => querySymbols(sidebar, provider, node)),
     cmd("hexcavator.about", (node) => aboutSymbol(sidebar, node)),
+    cmd("hexcavator.goTo", (node) => goTo(sidebar, node)),
     cmd("hexcavator.copyCommand", async (node) => {
       const line = node && sidebar.commandFor(node);
       if (line) {

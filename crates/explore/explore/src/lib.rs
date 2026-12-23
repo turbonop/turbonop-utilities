@@ -23,10 +23,15 @@
 #[cfg(test)]
 use turbonop_global_alloc as _;
 
+pub mod annotations;
 pub mod at;
 pub mod data;
 mod error;
+pub mod init;
+pub mod inlines;
+pub mod relocations;
 mod session;
+pub mod sourcefiles;
 pub mod symbols;
 pub mod vtables;
 
@@ -76,6 +81,36 @@ impl std::fmt::Display for Address {
 impl Serialize for Address {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(self)
+    }
+}
+
+/// The one of `names` that `name` names: exactly, or by a regular
+/// expression that matches just one. (`what` they are, for the error.)
+fn pick<'a>(
+    names: impl Iterator<Item = &'a str> + Clone,
+    name: &str,
+    what: &str,
+) -> Result<&'a str, Error> {
+    if let Some(n) = names.clone().find(|n| *n == name) {
+        return Ok(n);
+    }
+    let re = regex::Regex::new(name).map_err(|e| {
+        Error::NotFound(format!(
+            "no {what} '{name}', and not a regular expression: {e}"
+        ))
+    })?;
+    let mut found: Vec<&str> = names.filter(|n| re.is_match(n)).collect();
+    found.sort_unstable();
+    found.dedup();
+    match found.as_slice() {
+        [one] => Ok(one),
+        [] => Err(Error::NotFound(format!("no {what} '{name}'"))),
+        many => Err(Error::NotFound(format!(
+            "'{name}' matches {} {what}s ({}{}); give one exactly",
+            many.len(),
+            many.iter().take(5).copied().collect::<Vec<_>>().join(", "),
+            if many.len() > 5 { ", ..." } else { "" }
+        ))),
     }
 }
 

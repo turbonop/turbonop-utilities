@@ -71,6 +71,15 @@ fn captured(data: &[u8], stderr: bool) -> bool {
     })
 }
 
+/// The line after a list `shown` of whose `all` are listed: how many more
+/// there are, if there are.
+pub fn more(out: &mut String, shown: usize, all: usize) {
+    use std::fmt::Write as _;
+    if shown < all {
+        let _ = writeln!(out, "  ({} more; --limit 0 lists all)", all - shown);
+    }
+}
+
 /// Prints `response`: as JSON, if `args` has `--json`, else as `text`
 /// makes it.
 pub fn answer<T: serde::Serialize>(

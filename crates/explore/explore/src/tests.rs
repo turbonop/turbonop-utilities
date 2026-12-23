@@ -81,6 +81,8 @@ fn cancelled() {
     assert!(symbol_diff::compute(&session, &request).is_err_and(cancelled));
     let request = recommend::Request::of(&image);
     assert!(recommend::compute(&session, &request).is_err_and(cancelled));
+    let request = findings::Request::of(&image);
+    assert!(findings::compute(&session, &request).is_err_and(cancelled));
     let request = budget::Request {
         budget: "budget.json".as_ref(),
         image: turbonop_program::maps::Files::of(&image),

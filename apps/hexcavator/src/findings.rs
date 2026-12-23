@@ -1,8 +1,14 @@
 //! `hexcavator findings`: what wastes space in an image, with advice.
 
-use std::path::PathBuf;
+use std::borrow::Cow;
+use std::fmt::Write as _;
+use std::path::Path;
 
-use turbonop_size::findings;
+use turbonop_explore::Session;
+use turbonop_explore::findings::{
+    self, Changed, Changes, Duplicates, Families, Findings, Request, Response, Virtuals,
+};
+use turbonop_explore::types::Base;
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
 
@@ -27,35 +33,255 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
 ];
 
 pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
-    let image = PathBuf::from(args.one("image")?);
-    let (com, json, limit) = (args.has("com"), args.has("json"), args.limit()?);
-    // (They take 0 for all.)
-    let limit = if limit == usize::MAX { 0 } else { limit };
-    let opened = turbonop_program::Opened::open_with(&image, args.path("debug").as_deref(), slice)?;
-    let program = opened.program()?;
-    let symbols = program.symbols()?;
-    let (text, as_json) = if let Some(base) = args.one_base()? {
-        let base =
-            turbonop_program::Opened::open_with(&base, args.path("base-debug").as_deref(), slice)?;
-        let base = base.program()?;
-        let new = findings::find(&program.image, &program.debug, symbols);
-        let old = findings::find(&base.image, &base.debug, base.symbols()?);
-        findings::compare(&new, &old, limit, com)
-    } else {
-        let modules = program.debug.compilands().map_err(|e| e.to_string())?;
-        let name = |c: u32| {
-            modules
-                .get(c as usize)
-                .map_or_else(String::new, |m| m.name.clone())
-        };
-        findings::report(
-            &program.image,
-            &program.debug,
-            symbols,
-            &name,
-            findings::ReportOptions { limit, com },
-        )
+    let limit = args.limit()?;
+    let base = args.one_base()?;
+    let request = Request {
+        image: Path::new(args.one("image")?),
+        debug: args.debug(),
+        base: base.as_deref().map(|image| Base {
+            image,
+            debug: args.value("base-debug").map(Path::new),
+        }),
+        com: args.has("com"),
+        limit,
     };
-    let out = if json { as_json } else { text };
-    Ok(crate::out::print(out.as_bytes()))
+    let found = findings::compute(&Session::new(slice), &request)?;
+    crate::out::answer(args, found, |found| match found {
+        Response::Findings(found) => shown(found, &request),
+        Response::Changes(changes) => compared(changes),
+    })
+}
+
+fn shown(found: &Findings, request: &Request<'_>) -> String {
+    let mut out = String::new();
+    // (Asked for all, nothing is cut short: not names, either.)
+    let whole = request.limit == usize::MAX;
+    duplicates(&mut out, &found.duplicate_data, found.rust);
+    out.push('\n');
+    families(&mut out, &found.template_families, found.rust, whole);
+    out.push('\n');
+    virtuals(&mut out, &found.wasteful_virtuals, request.com, whole);
+    out
+}
+
+fn duplicates(out: &mut String, found: &Duplicates, rust: bool) {
+    let _ = writeln!(
+        out,
+        "Duplicate data: {} variables defined in several compilands; {} file bytes wasted ({} in memory).",
+        found.count, found.wasted_file, found.wasted_vm
+    );
+    if found.count == 0 {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "{}",
+        if rust {
+            "Each codegen unit that uses it has a copy: lto = true in the Cargo profile (or codegen-units = 1, for the copies of one crate) leaves one copy of what is the same."
+        } else {
+            "A file-scope `static` or non-`extern` `const` in a header gets a copy in every compiland that includes it; make it `inline constexpr` (C++17) or `extern` with one definition."
+        }
+    );
+    let _ = writeln!(
+        out,
+        "{:>10} {:>10} {:>7}  Variable",
+        "Wasted", "Size", "Copies"
+    );
+    for d in &found.items {
+        let _ = writeln!(
+            out,
+            "{:>10} {:>10} {:>7}  {}",
+            d.wasted_file.max(d.wasted_vm),
+            d.file_size.max(d.vm_size),
+            d.copies,
+            d.name
+        );
+    }
+    crate::out::more(out, found.items.len(), found.count);
+}
+
+fn families(out: &mut String, found: &Families, rust: bool, whole: bool) {
+    let (families, templates, template) = if rust {
+        ("Generic families", "generics", "Generic")
+    } else {
+        ("Template families", "templates", "Template")
+    };
+    let _ = writeln!(
+        out,
+        "{families}: {} {templates} with several instantiations, {} bytes in all.",
+        found.count, found.size
+    );
+    if found.count == 0 {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "{}",
+        if rust {
+            "Instances whose code is nearly identical (similarity near 100%) can share a non-generic inner function; many instances of a small generic often come from a type parameter that could be a `&dyn` or a slice. (`hexcavator generics` says which crates they are for.)"
+        } else {
+            "Instances whose code is nearly identical (similarity near 100%) can share a type-independent base or helper; many instances of a small template often come from a parameter that needn't be one."
+        }
+    );
+    let _ = writeln!(
+        out,
+        "{:>10} {:>9} {:>7}  {template} (largest instance)",
+        "Size", "Instances", "Similar"
+    );
+    for f in &found.items {
+        let similar = f
+            .similarity
+            .map_or_else(|| "-".to_string(), |s| format!("{:.0}%", s * 100.0));
+        let _ = writeln!(
+            out,
+            "{:>10} {:>9} {:>7}  {}  ({}: {})",
+            f.file_size.max(f.vm_size),
+            f.instances,
+            similar,
+            f.family,
+            ellipsize(&f.largest, if whole { usize::MAX } else { 120 }),
+            f.largest_size
+        );
+    }
+    crate::out::more(out, found.items.len(), found.count);
+}
+
+fn virtuals(out: &mut String, found: &Virtuals, com: bool, whole: bool) {
+    let _ = writeln!(
+        out,
+        "Wasteful virtuals: {} classes with virtual functions that needn't be; {} bytes of vtable slots.",
+        found.count, found.wasted
+    );
+    if found.com_count > 0 && !com {
+        let _ = writeln!(
+            out,
+            "({} COM classes, {} bytes, are left out: their virtual functions are interfaces that other code calls. --com includes them.)",
+            found.com_count, found.com_wasted
+        );
+    }
+    if found.count == 0 {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "A virtual function no derived class overrides needn't be virtual; a pure one exactly one derived class implements could be that class's. Each costs a vtable slot in the class and in every class derived from it (and an indirect call)."
+    );
+    let _ = writeln!(out, "{:>10} {:>8}  Class: functions", "Wasted", "Per slot");
+    for v in &found.items {
+        let pure = v.pure_with_one_override.iter();
+        let functions: Vec<String> = pure
+            .map(|f| format!("{f} (pure, one override)"))
+            .chain(
+                v.never_overridden
+                    .iter()
+                    .map(|f| format!("{f} (never overridden)")),
+            )
+            .collect();
+        let _ = writeln!(
+            out,
+            "{:>10} {:>8}  {}: {}",
+            v.wasted,
+            v.per_slot,
+            v.class,
+            ellipsize(&functions.join("; "), if whole { usize::MAX } else { 240 })
+        );
+    }
+    crate::out::more(out, found.items.len(), found.count);
+}
+
+fn compared(changes: &Changes) -> String {
+    let mut out = String::new();
+    let mut section = |title: &str, unit: &str, found: &Changed| {
+        let _ = writeln!(
+            out,
+            "{title}: {} -> {} ({:+}), {} changed",
+            found.base,
+            found.new,
+            i128::from(found.new) - i128::from(found.base),
+            found.changed
+        );
+        let count = |n: Option<usize>| n.map_or_else(|| "none".to_string(), |n| n.to_string());
+        for c in &found.changes {
+            let _ = writeln!(
+                out,
+                "  {:>+10}  {} ({} -> {} {unit})",
+                c.delta(),
+                c.name,
+                count(c.base_count),
+                count(c.new_count)
+            );
+        }
+        crate::out::more(&mut out, found.changes.len(), found.changed);
+    };
+    section(
+        "Duplicate data (wasted file bytes)",
+        "copies",
+        &changes.duplicate_data,
+    );
+    section(
+        "Template families (bytes)",
+        "instances",
+        &changes.template_families,
+    );
+    section(
+        "Wasteful virtuals (wasted bytes)",
+        "functions",
+        &changes.wasteful_virtuals,
+    );
+    out
+}
+
+/// `s`, cut to about `max` characters (on a character boundary) with an
+/// ellipsis if longer.
+fn ellipsize(s: &str, max: usize) -> Cow<'_, str> {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => Cow::Owned(format!("{}...", &s[..i])),
+        None => Cow::Borrowed(s),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use turbonop_explore::findings::Change;
+
+    #[test]
+    fn ellipses() {
+        assert_eq!(ellipsize("short", 10), "short");
+        assert_eq!(ellipsize("abcdefghij", 4), "abcd...");
+        assert_eq!(ellipsize("ééééé", 2), "éé...");
+    }
+
+    #[test]
+    fn a_comparison_says_what_it_leaves_out() {
+        let nothing = || Changed {
+            base: 0,
+            new: 0,
+            changed: 0,
+            changes: Vec::new(),
+        };
+        let changes = |listed: usize| Changes {
+            duplicate_data: Changed {
+                new: 80,
+                changed: 10,
+                changes: (0..listed)
+                    .map(|i| Change {
+                        name: format!("table{i}"),
+                        base: None,
+                        new: Some(8),
+                        base_count: None,
+                        new_count: Some(2),
+                    })
+                    .collect(),
+                ..nothing()
+            },
+            template_families: nothing(),
+            wasteful_virtuals: nothing(),
+        };
+        let text = compared(&changes(3));
+        assert!(text.contains("  (7 more; --limit 0 lists all)\n"), "{text}");
+        assert!(text.contains("+8  table2 (none -> 2 copies)\n"), "{text}");
+        let text = compared(&changes(10));
+        assert!(!text.contains("more"), "{text}");
+    }
 }

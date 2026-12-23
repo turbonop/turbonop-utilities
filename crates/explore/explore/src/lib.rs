@@ -30,6 +30,7 @@ pub mod budget;
 pub mod data;
 pub mod deps;
 mod error;
+pub mod findings;
 pub mod futures;
 pub mod generics;
 pub mod init;

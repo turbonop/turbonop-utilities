@@ -15,7 +15,7 @@ function event() {
   return { on: (f) => (all.push(f), { dispose() {} }), fire: (x) => Promise.all(all.map((f) => f(x))) };
 }
 
-const made = { copied: null, saveAs: null, wrote: [], uris: null, panels: [], watchers: [], serializers: {}, context: {}, errors: [], commands: {} };
+const made = { copied: null, saveAs: null, open: [], saved: [], wrote: [], uris: null, panels: [], watchers: [], serializers: {}, context: {}, errors: [], commands: {} };
 
 function panel(viewType, title, viewColumn) {
   const [message, state, dispose] = [event(), event(), event()];
@@ -80,11 +80,13 @@ const vscode = {
     showErrorMessage: (m) => void made.errors.push(m),
     showInformationMessage: () => {},
     showSaveDialog: async () => made.saveAs && { fsPath: made.saveAs },
+    showOpenDialog: async () => made.open.map((f) => ({ fsPath: f })),
     withProgress: (_options, f) => f({}, undefined),
     registerUriHandler: (h) => (made.uris = h),
     setStatusBarMessage: () => {},
   },
   workspace: {
+    fs: { writeFile: async (to, bytes) => void made.saved.push([to.fsPath, String(bytes)]) },
     getConfiguration: () => ({ get: () => undefined }),
     createFileSystemWatcher: ({ file }) => {
       const changed = event();
@@ -114,8 +116,9 @@ const memento = () => {
   const m = new Map();
   return { get: (k) => m.get(k), update: (k, v) => m.set(k, v) };
 };
+const [globalState, workspaceState] = [memento(), memento()];
 pages.register(
-  { subscriptions: [], extension: { id: "x.y" }, extensionPath: root, globalState: memento(), workspaceState: memento() },
+  { subscriptions: [], extension: { id: "x.y" }, extensionPath: root, globalState, workspaceState },
   {
     runHexc: async (args, token, _raw, writes) => {
       asked.push(args);
@@ -461,6 +464,156 @@ test("a table is saved as a workbook by its command, which may write", async () 
   await last().says({ command: "saveWorkbook" });
   assert.deepStrictEqual(made.wrote, [["types", "-xlsx", "/b/out.xlsx", "-layout", "T", file, "--", base]]);
   last().dispose();
+});
+
+/** A report's answers: the sources there are (a configuration's, and one's own), and the table asked for. */
+const SOURCES = ["sections", "groups", "compileunits", "libraries", "symbols", "crates"];
+function reportAnswers(configs) {
+  return (args) => {
+    const at = args.indexOf("-d");
+    const value = (o) => (args.find((a) => a.startsWith(`-${o}=`)) || "").slice(o.length + 2);
+    const defined = [...value("config-text").matchAll(/name: "([^"]*)"\n  base_data_source: "([^"]*)"/g)].map(([, name, base]) => ({ name, base, rewrites: [] }));
+    if (args.includes("-list-sources")) {
+      const config = value("config") ? configs[value("config")] : {};
+      if (!config || typeof config === "string") {
+        throw new Error(config || "no such file");
+      }
+      if (defined.some((d) => SOURCES.includes(d.name))) {
+        throw new Error("the name of a built-in source");
+      }
+      return { sources: SOURCES.map((name) => ({ name, description: name })), custom: [...(config.custom || []), ...defined], data_sources: config.by || [], source_filter: config.filter || null, filenames: [], base_filenames: [] };
+    }
+    if (value("source-filter") === "(") {
+      throw new Error("--source-filter: unclosed group");
+    }
+    if (args.includes("-mangled")) {
+      return { names: [] };
+    }
+    const columns = at < 0 ? SOURCES.slice(0, 5) : args[at + 1].split(",");
+    const unknown = columns.find((c) => !SOURCES.includes(c) && !defined.some((d) => d.name === c));
+    if (unknown) {
+      throw new Error(`unknown data source '${unknown}'`);
+    }
+    if (columns.includes("crates") && args.includes("/b/plain.exe")) {
+      throw new Error("no debug information");
+    }
+    return { columns, strings: ["[None]"], rows: [], file: 0, vm: 0 };
+  };
+}
+const tablesAsked = () => asked.filter((a) => a[0] === "size" && a.includes("-table"));
+
+test("a report by a configuration's sources, kept with the workspace", async () => {
+  const mine = { name: "package", base: "compileunits", rewrites: [{ pattern: "a", replacement: "b" }] };
+  const configs = { "/w/ok.bloaty": { custom: [mine], by: ["package", "symbols"], filter: "std" }, "/w/bad.bloaty": "bad.bloaty: line 3: missing }" };
+  answers.size = reportAnswers(configs);
+  await pages.openReport("/b/a.exe");
+  const p = last();
+  const shown = () => p.of("report")[p.of("report").length - 1];
+  assert.deepStrictEqual(shown().levels, ["symbols"]);
+  assert.deepStrictEqual(shown().sources.custom, []);
+  // A bad file is said to be, and isn't kept.
+  made.open = ["/w/bad.bloaty"];
+  await p.says({ command: "chooseConfig" });
+  assert.deepStrictEqual(p.of("badConfig").map((m) => m.message), ["bad.bloaty: line 3: missing }"]);
+  assert.strictEqual(workspaceState.get("hexcavator.dataSources"), undefined);
+  // A good one is what the report is by.
+  made.open = ["/w/ok.bloaty"];
+  await p.says({ command: "chooseConfig" });
+  assert.deepStrictEqual([shown().levels, shown().filter, shown().sources.config], [["package", "symbols"], "std", "/w/ok.bloaty"]);
+  const args = tablesAsked().pop();
+  assert.deepStrictEqual(args.slice(0, 4), ["size", "-table", "-d", "package,symbols"]);
+  assert.ok(args.some((a) => a.startsWith("-config-text=") && a.includes('name: "package"')) && args.includes("-source-filter=std"), args.join(" "));
+  assert.ok(made.watchers.some((w) => w.file === path.join("/w/ok.bloaty") && !w.gone), "read again as it is saved");
+  // The command line that does the same.
+  await p.says({ command: "copyCommand" });
+  assert.match(made.copied, /size -d '?package,symbols'? -n 0 '?-config=\/w\/ok\.bloaty'? '?-source-filter=std'? \/b\/a\.exe$/);
+  // Another page of this workspace is by them too; its filter is its own.
+  await pages.openReport("/b/c.exe");
+  assert.deepStrictEqual([last().of("report")[0].levels, last().of("report")[0].filter], [["package", "symbols"], ""]);
+  last().dispose();
+  assert.strictEqual(globalState.get("hexcavator.symbolsView"), undefined, "not every workspace's");
+  // Broken since: said, and the report is of what is left.
+  configs["/w/ok.bloaty"] = "ok.bloaty: line 1: no";
+  await p.says({ command: "refresh" });
+  assert.deepStrictEqual([shown().levels, shown().sources.problem, shown().sources.config], [["symbols"], "ok.bloaty: line 1: no", "/w/ok.bloaty"]);
+  await p.says({ command: "forgetConfig" });
+  assert.deepStrictEqual([shown().sources.problem, shown().sources.config], [undefined, null]);
+  p.dispose();
+});
+
+test("a source defined in the page: previewed, kept, changed, saved, and deleted", async () => {
+  answers.size = reportAnswers({});
+  await pages.openReport("/b/a.exe");
+  const p = last();
+  const shown = () => p.of("report")[p.of("report").length - 1];
+  const source = { name: "dir", base: "compileunits", rewrites: [{ pattern: "^(.*)/", replacement: "\\1" }] };
+  await p.says({ command: "preview", id: 7, source });
+  assert.deepStrictEqual([p.of("preview")[0].id, p.of("preview")[0].table.columns], [7, ["compileunits", "dir"]]);
+  await p.says({ command: "preview", id: 8, source: { name: "x" } });
+  assert.strictEqual(p.of("preview").length, 1, "not a source");
+  // One that can't be isn't kept.
+  await p.says({ command: "define", was: null, source: { ...source, name: "symbols" } });
+  assert.match(p.of("undefined")[0].message, /built-in/);
+  assert.deepStrictEqual(shown().levels, ["symbols"]);
+  await p.says({ command: "define", was: null, source });
+  assert.strictEqual(p.of("defined").length, 1);
+  assert.deepStrictEqual(shown().levels, ["dir", "symbols"]);
+  assert.strictEqual(shown().sources.custom[0].own, true);
+  await p.says({ command: "define", was: "dir", source: { ...source, name: "directory" } });
+  assert.deepStrictEqual(shown().levels, ["directory", "symbols"], "renamed where it was");
+  made.saveAs = "/w/mine.bloaty";
+  await p.says({ command: "saveConfig" });
+  assert.strictEqual(made.saved[0][0], "/w/mine.bloaty");
+  assert.match(made.saved[0][1], /name: "directory"[^]*pattern: "\^\(\.\*\)\/"\n    replacement: "\\\\1"/);
+  await p.says({ command: "undefine", name: "directory" });
+  assert.deepStrictEqual([shown().levels, workspaceState.get("hexcavator.dataSources").own], [["symbols"], []]);
+  p.dispose();
+});
+
+test("what a report can't be is said, and it stays as it was", async () => {
+  answers.size = reportAnswers({});
+  await pages.openReport("/b/plain.exe");
+  const p = last();
+  await p.says({ command: "filter", filter: "(" });
+  assert.deepStrictEqual(p.of("failed"), [{ kind: "failed", message: "--source-filter: unclosed group", filter: "(" }]);
+  await p.says({ command: "regroup", sources: ["crates", "symbols"] });
+  assert.strictEqual(p.of("failed")[1].message, "no debug information");
+  await p.says({ command: "refresh" });
+  assert.deepStrictEqual(tablesAsked().pop(), ["size", "-table", "/b/plain.exe"], "neither is kept");
+  p.dispose();
+  // Remembered from another file: this one opens by its symbols, and says why.
+  await pages.openReport("/b/a.exe");
+  await last().says({ command: "regroup", sources: ["crates", "symbols"] });
+  assert.deepStrictEqual(globalState.get("hexcavator.symbolsView"), { sources: ["crates", "symbols"] });
+  last().dispose();
+  await pages.openReport("/b/plain.exe");
+  const [r] = last().of("report");
+  assert.deepStrictEqual([r.levels, r.problem], [["symbols"], "By crates, symbols: no debug information"]);
+  last().dispose();
+  globalState.update("hexcavator.symbolsView", undefined);
+});
+
+test("more files, and what is given for them: the same page, with Back", async () => {
+  answers.size = reportAnswers({});
+  await pages.openReport("/b/a.exe", "/b/old.exe");
+  const p = last();
+  made.open = ["/b/x.dll", "/b/y.dll"];
+  await p.says({ command: "addFiles", ofBase: false });
+  made.open = ["/b/oldx.dll"];
+  await p.says({ command: "addFiles", ofBase: true });
+  made.open = ["/b/a.map"];
+  await p.says({ command: "give", what: "map" });
+  await p.says({ command: "give", what: "rm" });
+  assert.strictEqual(last(), p);
+  assert.strictEqual(p.title, "Symbols: a.exe + 2 more vs old.exe + 1 more");
+  assert.deepStrictEqual(tablesAsked().pop(), ["size", "-table", "-map=/b/a.map", "/b/a.exe", "/b/x.dll", "/b/y.dll", "--", "/b/old.exe", "/b/oldx.dll"]);
+  await p.says({ command: "removeFile", ofBase: false, at: 0 });
+  assert.deepStrictEqual(tablesAsked().pop().slice(3), ["/b/a.exe", "/b/y.dll", "--", "/b/old.exe", "/b/oldx.dll"]);
+  await p.says({ command: "give", what: "map", clear: true });
+  assert.ok(!tablesAsked().pop().some((a) => a.startsWith("-map")));
+  await p.says({ command: "back" });
+  assert.ok(tablesAsked().pop().includes("-map=/b/a.map"));
+  p.dispose();
 });
 
 test("every kind of page: its files, and VS Code activated to restore it", () => {

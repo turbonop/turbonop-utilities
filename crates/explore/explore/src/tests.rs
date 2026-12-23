@@ -62,7 +62,7 @@ fn cancelled() {
     assert!(batch::compute(&session, &request).is_err_and(cancelled));
     assert!(size::overview(&session, &files).is_err_and(cancelled));
     assert!(size::sizebench(&session, &files).is_err_and(cancelled));
-    assert!(size::table(&session, &images, &[]).is_err_and(cancelled));
+    assert!(size::table(&session, &images, &[], None).is_err_and(cancelled));
     assert!(size::mangled_names(&session, &images).is_err_and(cancelled));
     let sources = [Source::Sections.into()];
     assert!(size::maps(&session, &images, &sources).is_err_and(cancelled));
@@ -677,7 +677,9 @@ fn sizes_add_up() {
         source: custom.base,
         custom: Some(custom),
     }];
-    let table = size::table(&session, &images, &sources).unwrap().answer;
+    let table = size::table(&session, &images, &sources, None)
+        .unwrap()
+        .answer;
     assert_eq!(table.columns, ["kind"]);
     assert!(table.strings.iter().any(|s| s == "code"));
     assert!(!table.strings.iter().any(|s| s == ".text"));
@@ -688,4 +690,148 @@ fn sizes_add_up() {
     let v = serde_json::to_value(&table).unwrap();
     assert_eq!(v["old_file"], len);
     assert_eq!(v["rows"][0].as_array().unwrap().len(), 5);
+}
+
+/// A table of several images, filtered: what a report of them is, summed.
+#[test]
+fn a_table_is_filtered_and_summed_as_a_report_is() {
+    let session = Session::default();
+    let sources: Vec<size::DataSource> = [Source::InputFiles, Source::Sections, Source::Symbols]
+        .map(size::DataSource::from)
+        .into();
+    let filter = regex::Regex::new("price|[.]data").unwrap();
+    for (one, two) in [
+        ("shop.exe", "shop-v2.exe"),
+        ("shop.elf", "shop-v2.elf"),
+        ("shop.macho", "shop-v2.macho"),
+        ("shop.wasm", "shop-v2.wasm"),
+    ] {
+        let [one, two] = [one, two].map(|n| testdata(&format!("four-formats/{n}")));
+        let more = [two];
+        for base in [None, Some(Files::of(&one))] {
+            let images = size::Images {
+                image: Files::of(&one),
+                base,
+                more: &more,
+                more_bases: &[],
+                source_maps: &[],
+                stripped: false,
+            };
+            let request = size::ReportRequest {
+                images,
+                sources: &sources,
+                filter: Some(&filter),
+                rows: turbonop_size::rollup::Options::default(),
+            };
+            let report = size::report(&session, &request).unwrap().answer;
+            let table = size::table(&session, &images, &sources, Some(&filter));
+            let table = table.unwrap().answer;
+            let left = table.filtered.unwrap();
+            assert_eq!((left.file, left.vm), report.filtered, "{one:?}");
+            assert!(left.file > 0 && table.total.file + table.total.old_file > 0);
+            let total = (table.total.file, table.total.vm);
+            assert_eq!(total, (report.total.file, report.total.vm), "{one:?}");
+            let v = serde_json::to_value(&table).unwrap();
+            assert_eq!(v["filtered"]["file"], left.file);
+            for name in [&one, &more[0]] {
+                let name = name.to_str().unwrap();
+                let mentioned = table.strings.iter().any(|s| s == name);
+                assert!(mentioned, "{name}: {:?}", &table.strings[..3]);
+            }
+        }
+    }
+}
+
+/// Each symbol a report names is where `symbols` has it, and only there.
+#[test]
+fn a_report_s_symbols_are_where_the_image_has_them() {
+    let session = Session::default();
+    for (name, total) in [
+        ("shop.exe", "shop::total(const shop::Order&)"),
+        ("shop.elf", "shop::total()"),
+        ("shop.macho", "shop::total()"),
+        ("shop.wasm", "shop::total(shop::Order const&)"),
+    ] {
+        let image = testdata(&format!("four-formats/{name}"));
+        let images = size::Images {
+            image: Files::of(&image),
+            base: None,
+            more: &[],
+            more_bases: &[],
+            source_maps: &[],
+            stripped: true,
+        };
+        let found = size::addresses(&session, &images, &[]).unwrap().answer;
+        let opened = session.open(&image, None).unwrap();
+        let program = opened.program().unwrap();
+        let shown = |a| Address(turbonop_image::ImageView::shown_address(&program.image, a));
+        let symbols = program.symbols().unwrap();
+        let real = symbols
+            .iter()
+            .filter(|s| s.name.starts_with("shop::total("));
+        let at = found.names.iter().find(|n| n.name == total);
+        let at = at.unwrap_or_else(|| panic!("{name}: {:?}", found.names));
+        let want: Vec<Address> = real.map(|s| shown(s.addr)).collect();
+        assert_eq!(at.addresses, want, "{name}");
+        assert!(found.names.is_sorted_by_key(|n| n.addresses[0]));
+        let all: HashSet<Address> = symbols.iter().map(|s| shown(s.addr)).collect();
+        let listed = found.names.iter().flat_map(|n| &n.addresses);
+        assert!(listed.clone().all(|a| all.contains(a)), "{name}");
+        // (Nearly all of them: some bytes are labeled by what holds them.)
+        assert!(2 * listed.count() > all.len(), "{name}: {}", all.len());
+        // By another source's names.
+        let raw = [Source::Sections.into(), Source::RawSymbols.into()];
+        let raw = size::addresses(&session, &images, &raw).unwrap().answer;
+        let mangled = raw.names.iter().find(|n| n.addresses == want).unwrap();
+        assert!(mangled.name.contains("total"), "{name}: {}", mangled.name);
+    }
+}
+
+/// A configuration file's sources and those given as text, together.
+#[test]
+fn configurations_add_up() {
+    let dir = std::env::temp_dir().join(format!("explore-config-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("rules.bloaty");
+    let define = |name: &str| {
+        format!(
+            "custom_data_source {{ name: \"{name}\" base_data_source: \"symbols\" \
+             rewrite {{ pattern: \"^std::(.)\" replacement: \"std \\\\1\" }} }}"
+        )
+    };
+    let text = format!(
+        "{} data_source: \"one\" source_filter: \"x\"",
+        define("one")
+    );
+    std::fs::write(&file, text).unwrap();
+    let with = |texts: &[&str]| size::configuration(Some(&file), texts.iter().copied());
+    let both = with(&[
+        &define("two"),
+        "data_source: \"two\" data_source: \"compilands\"",
+    ])
+    .unwrap();
+    let v = serde_json::to_value(size::sources(&both)).unwrap();
+    assert_eq!(v["sources"][0]["name"], "sections");
+    assert_eq!(v["custom"][0]["name"], "one");
+    assert_eq!(v["custom"][1]["base"], "symbols");
+    assert_eq!(v["custom"][1]["rewrites"][0]["pattern"], "^std::(.)");
+    assert_eq!(v["custom"][1]["rewrites"][0]["replacement"], "std \\1");
+    assert_eq!(
+        v["data_sources"],
+        serde_json::json!(["two", "compileunits"])
+    );
+    assert_eq!(v["source_filter"], "x");
+    for (wrong, why) in [
+        (define("one"), "defined twice"),
+        (define("a,b"), "without commas"),
+        (define(""), "needs one"),
+        ("custom_data_source {".to_string(), "missing }"),
+    ] {
+        let e = with(&[&wrong]).unwrap_err().to_string();
+        assert!(e.contains(why), "{wrong}: {e}");
+    }
+    let _ = std::fs::remove_file(&file);
+    let gone = with(&[]).unwrap_err().to_string();
+    assert!(gone.contains("rules.bloaty"), "{gone}");
+    let _ = std::fs::remove_dir(&dir);
 }

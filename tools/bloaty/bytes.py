@@ -257,12 +257,12 @@ def cause(file, source, domain, a, b, theirs, ours, section, about):
         return "names"  # (A Windows path, joined to its unit's directory.)
     if about["rust"] and source in SYMBOLS and not fallback:
         return "names"
+    if domain == "F" and b <= 64 and about["image at 0"] and source == "compileunits":
+        return "dropped"
     if fallback and theirs and b - a <= 16 and a in about["starts"][domain]:
         return "start"
     if fallback and domain == "F" and short_sections(about["headers"], a, b):
         return "start"
-    if domain == "F" and b <= 64 and about["image at 0"] and source == "compileunits":
-        return "dropped"
     if ".tdata" in section:
         return "thread-local"
     if about["macho object"]:
@@ -272,6 +272,9 @@ def cause(file, source, domain, a, b, theirs, ours, section, about):
             return "Mach-O symbols"
         if ours == "[Mach-O Headers]":
             return "Mach-O symbols"
+    if (ours or "").startswith("[LOAD") and b - a <= 16:
+        if a and label_at(about["theirs"][domain], a - 1) == theirs:
+            return "padding"  # (Between sections, after what differs.)
     if TABLE.search(section) or STRINGS.search(section):
         for start, end, address in about["described"]:
             if domain == "F" and start <= a < end:
@@ -353,7 +356,7 @@ def main():
                 print(f"{file.name} {source}: only hexcavator fails")
                 unexplained += 1
                 continue
-            about["ours"] = ours
+            about["ours"], about["theirs"] = ours, theirs
             differs = False
             for domain in "FM":
                 maps = (theirs[domain], ours[domain], sections[domain])

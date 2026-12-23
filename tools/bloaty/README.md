@@ -25,16 +25,19 @@ and fails:
 ## What differs, and which is right
 
 The oracle is not the spec: a number that differs from bloaty's must be the
-more accurate one, and shown to be. On 2026-12-23, over 133 fixtures and nine
-sources, 486 reports label every byte alike, 464 don't, and bloaty refuses 247;
-no byte's difference is unexplained. (Most of the 464 are a few bytes of
-the kinds `start` and `thread-local`.) The kinds, by the names `bytes.py` has
+more accurate one, and shown to be. On 2026-12-23, over all 397 ELF, Mach-O,
+and WebAssembly fixtures and nine sources, 1,595 reports label every byte
+alike, 1,221 don't, and bloaty refuses 757; no byte's difference is
+unexplained. (Half of the 1,221 are a few bytes of the kind `start`.) Entries
+of ELF's tables are checked one by one; the other kinds are told by where the
+bytes are and what the labels say, and rest on the evidence given here. The kinds, by the names `bytes.py` has
 for them, and what shows hexcavator's answer is right, apart from both tools:
 
 | Kind | Bloaty | Hexcavator | Evidence |
 |---|---|---|---|
 | `tables`, `string table` | skips each relocation table's first entry, and every `SHT_REL` table; gives symbols' entries only what it has labeled | an entry, and its name, go with the address it describes | `bytes.py` reads the tables itself and checks each entry's owner; `symbols_take_their_table_entries` |
 | `start` | the first bytes of a section, up to 16, are padding of the last thing in the section before (`.eh_frame_hdr`'s header, 12 bytes, is the last string's; a function's size and locals in WebAssembly, the last function's) | they are the section's; other short gaps are padding, as in bloaty | the section headers; `a_sections_first_bytes_are_no_padding`, `functions_are_whole` |
+| `dropped` | a function the linker dropped, which DWARF 5's range lists put at address 0, has the first bytes of the ELF header, if the image is based at 0 | nothing of the program is before its first section | the program headers; `every_byte_is_charged_once` |
 | `thread-local` | a thread-local symbol's offset is taken for an address, so `.tdata` is no one's, and symbols of value 0 (files') are the first variable's | its initial value is its, and its unit's | `PT_TLS` and the symbol's type; `thread_local_variables_have_their_initial_values` |
 | `references` | data runs from a reference to whatever range is added next; ELF x86-64 only | to the next reference, symbol, or section end; ARM64 and Mach-O too | llvm-objdump's references, `referenced_data_goes_to_the_first_referrer` |
 | `dwarf` | misses variables at indexed addresses (`DW_OP_addrx`), and DWARF 5's per-unit tables; reads other strings as units' names on some 32-bit files | has them; a split unit goes by its `.dwo` file's name | the linker's map: of 7,964 bytes of two objects (AArch64, DWARF 5), bloaty gives 1,304 to their unit, hexcavator 7,956 |
@@ -52,7 +55,7 @@ Where hexcavator was the less accurate, or neither was right, it was changed
 (2026-12-23): `inlines` leaves symbol tables, unwind entries, and the global
 offset table to their sections, as bloaty does, since each describes a
 function and not a line; an archive's own structures are its input file's;
-and the vtables, thread-local variables, universal files, and sections' first
+and the vtables, dropped functions, thread-local variables, universal files, and sections' first
 bytes above.
 
 **Where bloaty refuses** (not counted as differences): `armembers` on

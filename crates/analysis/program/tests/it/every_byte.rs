@@ -36,8 +36,9 @@ fn check(path: &Path, maps: &Maps) {
             assert_labels_all(&maps.counted(k, vm), base, &what);
         }
         // The first bytes are the file's header's, and no one's code: not a
-        // dropped function's either, which DWARF puts at address 0.
-        if matches!(source, Source::CompileUnits | Source::Inlines) {
+        // dropped function's either, which DWARF puts at address 0. (ELF,
+        // Mach-O, and WebAssembly, whose reports absorb padding.)
+        if maps.absorb_padding && matches!(source, Source::CompileUnits | Source::Inlines) {
             let counted = maps.counted(k, false);
             if let Some(e) = counted.get(0) {
                 let label = maps.labels.name(e.label);

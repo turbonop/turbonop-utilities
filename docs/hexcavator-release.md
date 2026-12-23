@@ -115,12 +115,12 @@ are.
   (`about`), one inlinee's call sites (`inlines --of`), findings that link to
   what they name, a library's and an object's own pages (`part`), Excel
   (`--xlsx`, `export`), SQLite (`export`: SQL text, which needs no writer of
-  its file format), and links to a page. Left: symbols' addresses as a column
-  of the Symbols page; `part` of two builds compared; a page for one
-  object's share of one section; links to the pages of tools that ask nothing
-  by name.
-- **Bloaty**: custom data sources, source filters, and hierarchical
-  profiles in the UI; every remaining difference shown to be the more
+  its file format), links to every page, symbols' addresses in the Symbols
+  page, a part before and after, and an object's share of one section
+  (`part ... --in`).
+- **Bloaty**: done are custom data sources (a configuration file's, or defined
+  in the page), source filters, several files, and any data sources nested to
+  any depth, in the Symbols page. Left: every remaining difference shown to be the more
   accurate number, or removed (the rule below); WebAssembly at least as
   fast.
 - **Four formats**: stripped images analyzed by their unwind data, exports,

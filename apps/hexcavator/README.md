@@ -115,16 +115,23 @@ hexcavator size -d compileunits,symbols app.elf                 # ELF compile un
 hexcavator size -d symbols --source-filter '^std::' app         # only labels a regular expression matches
 hexcavator size --stripped -d symbols app.elf                   # as if stripped: DWARF and .symtab name things but aren't counted
 hexcavator size -c project.bloaty app                           # bloaty config files: custom sources rewriting labels
-hexcavator size --list-sources                                  # sections, segments, groups, symbols, compileunits, ...
+hexcavator size --list-sources                                  # sections, segments, groups, symbols, compileunits, ... (--json; with --config, its own too)
+hexcavator size --addresses app.exe                             # as JSON, where each symbol a report names is
 hexcavator findings app.exe                                     # what wastes space (duplicate data, template bloat, wasteful virtuals), with advice
 hexcavator about app.exe "Widget::paint"                        # everything about one function or datum, or why it isn't there
 hexcavator part app.exe widget.obj                              # one object, library, section, or COFF group: what it holds, its symbols, and what it was built with
+hexcavator part app.exe widget.obj --in .text                   # its share of one section or COFF group, and its symbols there
+hexcavator part new.exe widget.obj -- old.exe                   # it before and after: which of its symbols, objects, and sections differ
 hexcavator about new.exe "Widget::paint" -- old.exe             # it before and after: size, place, source, and its code's or bytes' differences
 hexcavator size --map app.map app.exe                           # no PDB? the linker's map attributes symbols to objects and libraries
 hexcavator linkerlog link.log --image app.exe                   # the largest library members, and why each was linked
 hexcavator linkerlog link.log --why gshandler.obj               # why one was (from `link ... /VERBOSE > link.log`, or lld's --why-extract)
 hexcavator linkerlog new.log -- old.log                         # members linked now and not before, and why
 ```
+
+`--config-text` takes what a config file would say (after `--config`, added
+to it). `--table` is for programs that group a report themselves (the VS Code
+extension): each set of labels once, of the same sources, filter, and files.
 
 Reports print as bloaty prints them, or with `--csv`, `--tsv`, or `--json`.
 The default report says what each section and COFF group holds

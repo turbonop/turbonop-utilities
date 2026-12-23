@@ -20,6 +20,12 @@ the command line; 3, it couldn't be done).
   the file doesn't record.
 - `hexcavator part`: one library, object, section, or COFF group, its symbols,
   and what it was built with.
+- `hexcavator part <image> <name> --in <section>`: an object's or library's
+  share of one section or COFF group; and `-- <base>`: a part before and after.
+- `hexcavator size`: `--config-text` (a configuration without a file),
+  `--list-sources --json` (with a configuration's own), `--addresses`, and
+  `--source-filter` and several files with `--table`. A mistake in a
+  configuration file is exit status 2.
 - `hexcavator inlines --of <function>` lists each copy: where, and its bytes.
 - `hexcavator export`: all of a binary's tables as SQL for SQLite, or as an
   Excel workbook; and `--xlsx` for every command that has `--json`.
@@ -45,10 +51,19 @@ the command line; 3, it couldn't be done).
 - **Before and After**: what differs of a symbol between two builds: its size
   and place, its code by line, a datum's bytes; from a diff's symbols (⇄), its
   tables, and the pages of the symbols opened from them.
-- A page for each section, COFF group, library, and object (▤).
+- The Symbols page by any of Bloaty's data sources, in any order and as deep as
+  you like, in the tree and the map; its text filter by any level.
+- **More…** on the Symbols page: custom data sources, from a Bloaty
+  configuration file or defined there with their effect shown as you type; a
+  source filter; more files, summed; and the debug information or map to use.
+- Symbols' **Addresses** on the Symbols page, and shares by the **Larger** of
+  the two sizes.
+- A page for each section, COFF group, library, and object (▤); for an object's
+  or library's share of one section; and for each before and after, in a diff.
 - Findings and recommendations link to the symbols, classes, and files they
   name.
-- **Save as Excel…** on every table, and **Copy Link to This Page**.
+- **Save as Excel…** on every table, and **Copy Link to This Page**, for
+  every page.
 - **Function Templates**: what folding each one's identical instances would
   save, and which they are.
 - For a Rust program: **Generic Functions**, **Panics**, and **Futures**, by what

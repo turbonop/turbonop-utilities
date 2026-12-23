@@ -518,7 +518,7 @@ function reportAnswers(configs) {
       return { sources: SOURCES.map((name) => ({ name, description: name })), custom: [...(config.custom || []), ...defined], data_sources: config.by || [], source_filter: config.filter || null, filenames: [], base_filenames: [] };
     }
     if (value("source-filter") === "(") {
-      throw new Error("--source-filter: unclosed group");
+      throw new Error("hexcavator size: --source-filter: unclosed group\n\nusage: hexcavator size [options] <file>...\n\n`hexcavator help size` gives its options.");
     }
     if (args.includes("-mangled")) {
       return { names: [] };

@@ -14,6 +14,9 @@ const reports = require("./report.js");
 const OWN = "hexcavator.dataSources";
 const CONFIGURATIONS = { "Bloaty configurations": ["bloaty", "textproto", "pbtxt", "txt"], "All files": ["*"] };
 
+/** What hexcavator says is wrong, without how its command line is used. */
+const said = (message) => String(message).replace(/\r?\n\r?\nusage: [^]*$/, "").replace(/^hexcavator size: /, "");
+
 /**
  * The Symbols page. `tools`: what pages.js has for it: `deps` (see its
  * register), `context` (the extension's), showStatus(report), and
@@ -53,7 +56,7 @@ function reportPage(visit, { deps, context, showStatus, saveAs }) {
       return marked(await list(from));
     } catch (e) {
       const without = await list({ config: null, own: from.own }).catch(() => list({ config: null, own: [] }));
-      return marked(without, e.message);
+      return marked(without, said(e.message));
     }
   }
 
@@ -76,7 +79,7 @@ function reportPage(visit, { deps, context, showStatus, saveAs }) {
       if (!opening || e.cancelled || asked.sources.join() === plain.sources.join()) {
         throw e;
       }
-      return { asked: plain, table: await visit.run(text, reports.tableArgs(what, plain)), problem: `By ${asked.sources.join(", ")}: ${e.message}` };
+      return { asked: plain, table: await visit.run(text, reports.tableArgs(what, plain)), problem: `By ${asked.sources.join(", ")}: ${said(e.message)}` };
     }
   }
 
@@ -126,7 +129,7 @@ function reportPage(visit, { deps, context, showStatus, saveAs }) {
         };
       },
       // (Said in the page, by what was asked: the report shown stays.)
-      (message) => ({ kind: "failed", message, filter: change && change.filter })
+      (message) => ({ kind: "failed", message: said(message), filter: change && change.filter })
     );
     if (read && visit.current) {
       if (visit.page.panel.active) {
@@ -198,7 +201,7 @@ function reportPage(visit, { deps, context, showStatus, saveAs }) {
         list = lib.parsed(await deps.runHexc(reports.listArgs(next)));
       } catch (e) {
         // (A bad one isn't kept.)
-        visit.post({ kind: "badConfig", message: e.message });
+        visit.post({ kind: "badConfig", message: said(e.message) });
         return;
       }
       // What it asks for is what the page shows, as it is for `size --config`.
@@ -233,7 +236,7 @@ function reportPage(visit, { deps, context, showStatus, saveAs }) {
         visit.post({ kind: "preview", id: m.id, table });
       } catch (e) {
         if (!e.cancelled) {
-          visit.post({ kind: "preview", id: m.id, problem: e.message });
+          visit.post({ kind: "preview", id: m.id, problem: said(e.message) });
         }
       }
     },
@@ -249,7 +252,7 @@ function reportPage(visit, { deps, context, showStatus, saveAs }) {
       try {
         await deps.runHexc(reports.listArgs(next));
       } catch (e) {
-        visit.post({ kind: "undefined", message: e.message });
+        visit.post({ kind: "undefined", message: said(e.message) });
         return;
       }
       visit.post({ kind: "defined" });
@@ -297,7 +300,7 @@ function reportPage(visit, { deps, context, showStatus, saveAs }) {
         const { names } = lib.parsed(await deps.runHexc(reports.addressesArgs(what, sources)));
         visit.post({ kind: "addresses", names });
       } catch (e) {
-        visit.post({ kind: "addresses", names: [], problem: e.message });
+        visit.post({ kind: "addresses", names: [], problem: said(e.message) });
       }
     },
     copyCommand: async () => {

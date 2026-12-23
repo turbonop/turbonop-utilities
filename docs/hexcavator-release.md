@@ -147,12 +147,12 @@ are.
 Measured on 2026-12-22 on clang.exe (269 MB, a 1.3 GB PDB): `serve` builds
 the reference graph again for each question about references (3.4 to
 3.7 s); the Symbols page's table takes 10 s cold, 3.7 s warm, and is
-107 MB of JSON. The same program's DWARF is commonly 5 to 10 times slower
-to read than its PDB: its reader has one thread. At most 3.9 of 8 cores
+107 MB of JSON. The same program's DWARF was commonly 5 to 10 times slower
+to read than its PDB: its reader had one thread. At most 3.9 of 8 cores
 are busy, and memory peaks at 4.2 GB.
 
 - The session's caches; the index on disk, by default.
-- DWARF's units read on every core; only the sections asked for inflated.
+- [x] DWARF's units read on every core; only the sections asked for inflated.
 - The UI sent the rows it draws, and searched by the server.
 - A nightly benchmark on a fixed PDB, ELF, Mach-O, and WebAssembly image.
 

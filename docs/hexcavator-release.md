@@ -196,7 +196,8 @@ follows; each rule has a test. What's left is under each:
      loads into some programs, and `deps` doesn't know of.
 2. **What a loader puts between a name and a file.** Read from the system
    the program is for:
-   - [x] Windows: API sets, with hosts that depend on the importer;
+   - [x] Windows: API sets, with hosts that depend on the importer, and the
+     extensions of the schema that optional parts of Windows bring;
      side-by-side assemblies. Left: compressed policies in `WinSxS` (said
      not to be known); the API set schemas of other versions of Windows;
      ARM64EC's and ARM64X's system directories.

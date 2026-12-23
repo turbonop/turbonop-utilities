@@ -16,6 +16,7 @@
 //!   `miniz_oxide`), its size and CRC-32 checked. Other methods (bzip2,
 //!   LZMA, zstd, ...) and encrypted entries are named, not decoded.
 //!   [`Archive::par_map`] and [`Archive::read_all`] work on every core.
+//! - [`write::Writer`]: an archive of deflated entries, written.
 //!
 //! Multi-disk (split and spanned) archives are refused: their parts aren't
 //! in one buffer. Everything is read from the borrowed bytes and every
@@ -42,6 +43,7 @@ use turbonop_global_alloc as _;
 
 pub mod extra;
 mod text;
+pub mod write;
 
 pub use extra::{ExtraField, ExtraFields, Zip64Values};
 pub use text::{DosDateTime, decode_cp437};

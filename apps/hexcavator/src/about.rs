@@ -11,7 +11,8 @@ use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::fmt::Write as _;
 
 use turbonop_explore::Session;
-use turbonop_explore::about::{self, Absent, Pgo, Present, Request, Response};
+use turbonop_explore::about::{self, Absent, Pgo, Present, Request, Response, What, Why};
+use turbonop_explore::inlines::Copies;
 
 pub(crate) const ABOUT: &str = "\
 Everything known about one function or datum (by its name as the symbols
@@ -23,23 +24,32 @@ and its debug information (a PDB, or DWARF):
 - its size, and its code's blocks (a function PGO split);
 - the names identical code folding merged with it, or the one it was
   merged into;
-- the functions inlined into it, by the bytes their copies take;
+- the functions inlined into it, by the bytes their copies take; and its
+  own copies inlined into others;
 - what its class says of it: virtual (introduced or overriding), pure,
   static;
 - what PGO's training counted of it (a PDB's: whether PGO optimized it,
   for speed or size, and how often it ran).
 
-A function or datum the image doesn't have is explained: inlined
-wherever it is called (its copies, and where), or declared but never
-kept (nothing referred to it, and the linker removed it: /OPT:REF,
---gc-sections, -dead_strip; or no code of it was ever compiled in).
+A name the image has no symbol of (or that could be any of several) is
+explained, by what is known of it: which names it could be; inlined (its
+copies, and where); dropped or folded by the linker, where DWARF shows it;
+another library's, which the image imports or forwards; declared by a
+class, with no code; a type; or not in the debug information at all, with
+the names like it. What the image and its debug information can't say of it
+is said, not guessed: a PDB doesn't record what the linker removed.
 
 With a base: it before and after: its size, address, section, group,
 compiland, library, and source line, each if it isn't what it was; its
 code's lines that differ, addresses left out (else what it refers to that
 has another name); or a datum's bytes and pointers that differ.";
 
-pub(crate) const OPTIONS: &[OptionSpec] = &[options::DEBUG, options::BASE_DEBUG, options::JSON];
+pub(crate) const OPTIONS: &[OptionSpec] = &[
+    options::DEBUG,
+    options::BASE_DEBUG,
+    options::LIMIT,
+    options::JSON,
+];
 
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let (image, name) = args.image_with("name")?;
@@ -50,6 +60,7 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         image: &image,
         debug: args.debug(),
         name,
+        limit: args.limit()?,
     };
     let found = about::compute(session, &request)?;
     crate::out::answer(args, found, text)
@@ -79,22 +90,58 @@ fn declared(found: &Response) -> String {
 }
 
 fn absent(out: &mut String, a: &Absent, found: &Response) {
-    let _ = writeln!(out, "Not in the image: {}.", a.reason);
-    if let Some(i) = a.inlined_copies.as_ref().filter(|i| !i.into.is_empty()) {
-        let _ = writeln!(out, "Inlined into: {}", i.into.join("; "));
+    let head = match a.why {
+        Why::Ambiguous => "Not one symbol's name",
+        _ => "Not in the image",
+    };
+    let _ = writeln!(out, "{head}: {}.", a.reason);
+    for what in &a.not_recorded {
+        let _ = writeln!(out, "Not known: {what}.");
     }
     if let Some(class) = &found.member_of {
         let _ = writeln!(out, "Declared by {class}: {}.", declared(found));
     }
-    if !a.similar.is_empty() {
-        let more = a.similar_count.saturating_sub(a.similar.len());
-        let more = if more > 0 {
-            format!("; and {more} more (hexcavator symbols finds them, by name)")
-        } else {
-            String::new()
-        };
-        let _ = writeln!(out, "Names like it: {}{more}", a.similar.join("; "));
+    if let Some(name) = &a.type_name {
+        let _ = writeln!(
+            out,
+            "The type is {name} (hexcavator types --layout shows it)."
+        );
     }
+    if let Some(copies) = &a.inlined_copies {
+        inlined_copies(out, copies);
+    }
+    if !a.matches.is_empty() {
+        let head = match a.why {
+            Why::Ambiguous => "It could be",
+            _ => "Names like it",
+        };
+        let _ = writeln!(out, "\n{head}, {}:", a.match_count);
+        for m in &a.matches {
+            let what = match m.what {
+                What::Function => "function",
+                What::Data => "data",
+                What::Inlined => "inlined",
+                What::Discarded => "dropped",
+                What::Type => "type",
+            };
+            let _ = writeln!(out, "  {what:<9} {}", m.name);
+        }
+        crate::out::more(out, a.matches.len(), a.match_count);
+    }
+}
+
+/// A function's copies inlined into others.
+fn inlined_copies(out: &mut String, copies: &Copies) {
+    let _ = writeln!(
+        out,
+        "\nInlined into others, {} bytes of their code:",
+        copies.bytes
+    );
+    let _ = writeln!(out, "{:>8} {:>6}  Function", "Bytes", "Copies");
+    for f in &copies.functions {
+        let _ = writeln!(out, "{:>8} {:>6}  {}", f.bytes, f.copies, f.function);
+    }
+    crate::out::more(out, copies.functions.len(), copies.function_count);
 }
 
 fn present(out: &mut String, s: &Present, found: &Response) {
@@ -173,6 +220,9 @@ fn present(out: &mut String, s: &Present, found: &Response) {
             };
             let _ = writeln!(out, "{:>8} {:>6}  {}{inner}", i.size, i.copies, i.name);
         }
+    }
+    if let Some(copies) = &s.inlined_copies {
+        inlined_copies(out, copies);
     }
 }
 

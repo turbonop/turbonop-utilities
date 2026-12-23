@@ -1,0 +1,19 @@
+[package]
+name = "turbonop-xlsx"
+description = "Writes tables as an Excel workbook (Office Open XML's .xlsx): a sheet each, their rows made and deflated on every core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+turbonop-par.workspace = true
+turbonop-zip.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+turbonop-global-alloc.workspace = true

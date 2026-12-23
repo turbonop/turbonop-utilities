@@ -879,13 +879,17 @@ pub fn string_literal_length(name: &str) -> Option<u64> {
     }
 }
 
-/// Whether `addr` is in memory-only (zero-fill) data, by the model's groups.
+/// Whether `addr` is in memory-only (zero-fill) data: by the model's group
+/// there, or, if it has none (only a PE image has them), its section.
 fn zero_fill_at(model: &Model, addr: u64) -> bool {
     let i = model.groups.partition_point(|g| g.addr <= addr);
-    i > 0 && {
-        let g = &model.groups[i - 1];
-        addr < g.addr.saturating_add(g.extent()) && g.zero_fill()
+    let group = i.checked_sub(1).map(|i| &model.groups[i]);
+    if let Some(g) = group.filter(|g| addr - g.addr < g.extent()) {
+        return g.zero_fill();
     }
+    let i = model.sections.partition_point(|s| s.addr <= addr);
+    let section = i.checked_sub(1).map(|i| &model.sections[i]);
+    section.is_some_and(|s| (s.size.file..s.size.vm).contains(&(addr - s.addr)))
 }
 
 /// The symbols from the debug information's `symbols`; `hidden` symbols
@@ -1455,6 +1459,14 @@ mod tests {
     fn zero_fill_data_has_no_file_size() {
         let out = run(&[sym(DebugKind::Data, 0x3010, Some(0x20), "buffer")], &[]);
         assert_eq!(out[0].size, Size::new(0, 0x20));
+        // (Without groups, by its section: a `.bss`.)
+        let model = Model {
+            groups: Vec::new(),
+            ..model()
+        };
+        assert!(zero_fill_at(&model, 0x3010));
+        assert!(!zero_fill_at(&model, 0x3100));
+        assert!(!zero_fill_at(&model, 0x1000));
     }
 
     #[test]

@@ -32,6 +32,7 @@ use turbonop_mmap::Mmap;
 
 use crate::{Error, Session};
 use catalog::{Catalog, with_catalog};
+pub(crate) use catalog::{answering, containing};
 use owned::Code;
 
 /// What is asked of a program's types.

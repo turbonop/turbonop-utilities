@@ -46,6 +46,7 @@
     }
   },
   "activationEvents": [
+    "onUri",
     "onWebviewPanel:hexcSize",
     "onWebviewPanel:hexcFindings",
     "onWebviewPanel:hexcTable",
@@ -131,6 +132,12 @@
         "category": "Hexcavator",
         "icon": "$(arrow-right)",
         "enablement": "hexcavator.canGoForward"
+      },
+      {
+        "command": "hexcavator.copyLink",
+        "title": "Copy Link to This Page",
+        "category": "Hexcavator",
+        "icon": "$(link)"
       },
       {
         "command": "hexcavator.query",

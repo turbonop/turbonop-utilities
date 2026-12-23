@@ -170,8 +170,8 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         (None, None) => Err(Error::NotFound(format!(
             "no function or data named '{name}' in either build"
         ))),
-        (None, Some(after)) => one(&new, &after, State::Added, &old),
-        (Some(before), None) => one(&old, &before, State::Removed, &new),
+        (None, Some(after)) => one(session, &new, &after, State::Added, &old),
+        (Some(before), None) => one(session, &old, &before, State::Removed, &new),
         (Some(before), Some(after)) => {
             let (before, after) = pair(&old, &before, &new, &after)?;
             both(session, (&old, &before), (&new, &after))
@@ -181,13 +181,14 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
 
 /// A symbol that only `program` has, not `other`.
 fn one(
+    session: &Session,
     program: &Program<'_>,
     found: &[&Symbol],
     state: State,
     other: &Program<'_>,
 ) -> Result<Response, Error> {
     let it = side(program, &blocks_of(found, found[0]))?;
-    let absence = about::absence(&other.debug, &it.name).reason;
+    let absence = about::explain(session, other, &it.name, 0)?.0.reason;
     let name = it.name.clone();
     let (before, after) = match state {
         State::Removed => (Some(it), None),

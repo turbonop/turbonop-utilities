@@ -19,6 +19,9 @@ the command line; 3, it couldn't be done).
 
 ### In the editor
 
+- A WebAssembly function's code by block, by source line, and as a graph, its
+  locals named after the variables in them. Its addresses are offsets into the
+  code section, as every other page and command has them.
 - **Go to Symbol or Address…** (Ctrl+G in a page): any symbol, by part of its
   name, or the one at an address.
 - Links are followed in the same tab, with **Back** and **Forward**; Ctrl+click

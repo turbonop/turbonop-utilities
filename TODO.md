@@ -286,6 +286,9 @@ when they're ready. What's left:
 - **SLEIGH, then the decompiler.** Ghidra's, ported.
 ## Procupine
 
+- **CI's macOS jobs don't start.** They fail to start (seen 2026-12-23; why
+  isn't known). Until that is looked into, they are optional: nothing waits
+  for them.
 - **The extension's server test on macOS.** On CI's macOS runner,
   `editors/vscode/procupine/test/server.test.js` waited 20 s for a sample
   event that never came, though `apps/procupine/tests/serve.rs` (the same

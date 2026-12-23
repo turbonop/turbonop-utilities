@@ -419,7 +419,8 @@ fn sizes(out: &mut dyn Write, pdb: &Pdb<'_>, dbi: &turbonop_pdb::DbiStream<'_>) 
 fn linker(out: &mut dyn Write, data: &[u8], slice: turbonop_macho::SliceChoice) -> io::Result<()> {
     let info = turbonop_debuginfo::DebugInfo::parse_with(data, slice)
         .and_then(|d| d.linker_info())
-        .map_err(io::Error::other)?;
+        .map_err(io::Error::other)?
+        .unwrap_or_default();
     writeln!(out, "Linker")?;
     if info.minimal {
         writeln!(out, "  minimal (/DEBUG:FASTLINK) PDB")?;

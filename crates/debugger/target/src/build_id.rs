@@ -33,7 +33,11 @@ pub fn elf_in_memory(memory: &dyn Memory, base: u64) -> ElfInMemory {
     let mut page = vec![0u8; HEADERS];
     let mut n = 0;
     while n < page.len() {
-        let got = memory.read_at(base + n as u64, &mut page[n..]);
+        // (The page may end past the last address.)
+        let Some(at) = base.checked_add(n as u64) else {
+            break;
+        };
+        let got = memory.read_at(at, &mut page[n..]);
         if got == 0 {
             break;
         }

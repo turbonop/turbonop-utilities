@@ -277,7 +277,7 @@ fn present(
             folded,
             blocks,
             inlined: if code {
-                inlined_into(debug, main.addr)
+                inlined_into(debug, main.compiland, main.addr)
             } else {
                 Vec::new()
             },
@@ -361,17 +361,12 @@ fn bare(name: &str) -> &str {
 /// The functions inlined into the function at `addr` (its inline sites,
 /// at any depth), by inlinee: copies, bytes of their own (not those of
 /// functions inlined into them), and the depth of the shallowest.
-fn inlined_into(debug: &DebugInfo<'_>, addr: u64) -> Vec<InlinedFunction> {
-    let Ok(all) = debug.inline_sites() else {
+fn inlined_into(debug: &DebugInfo<'_>, compiland: Option<u32>, addr: u64) -> Vec<InlinedFunction> {
+    let Ok(all) = debug.inline_sites_of(compiland, addr) else {
         return Vec::new();
     };
-    let sites: Vec<turbonop_debuginfo::InlineSite> = all
-        .sites
-        .iter()
-        .filter(|s| s.function == addr)
-        .cloned()
-        .collect();
-    let own = turbonop_debuginfo::exclusive_sizes_by_index(&sites);
+    let sites = &all.sites;
+    let own = turbonop_debuginfo::exclusive_sizes_by_index(sites);
     let mut by: BTreeMap<u32, InlinedFunction> = BTreeMap::new();
     for (s, own) in sites.iter().zip(own) {
         let e = by.entry(s.inlinee).or_insert_with(|| InlinedFunction {
@@ -532,9 +527,7 @@ pub fn source_line(
     addr: u64,
     slice: SliceChoice,
 ) -> Option<(String, u32)> {
-    let lines =
-        turbonop_program::cache::remember(files, slice, "source lines", || debug.source_lines())
-            .ok()?;
+    let lines = turbonop_program::source_lines(debug, files, slice).ok()?;
     let i = lines.spans.partition_point(|s| s.addr <= addr);
     let span = i
         .checked_sub(1)

@@ -5,6 +5,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use crate::session::unrecorded;
 use crate::{Address, Error, Session};
 
 /// Which image.
@@ -21,6 +22,9 @@ pub struct Request<'a> {
 pub struct Response {
     /// Each, by address.
     pub annotations: Vec<Annotation>,
+    /// Why it lists none, if that is for want of a record of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// An annotation.
@@ -50,10 +54,19 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         .debug
         .annotations()
         .map_err(Error::unread(&opened))?;
-    let lines = program
-        .debug
-        .source_lines()
-        .map_err(Error::unread(&opened))?;
+    let recorded = list.is_some() && program.debug.recorded().functions;
+    let list = list.unwrap_or_default();
+    let note = list
+        .is_empty()
+        .then(|| unrecorded(&opened, recorded, "annotations"))
+        .flatten();
+    if list.is_empty() {
+        return Ok(Response {
+            annotations: Vec::new(),
+            note,
+        });
+    }
+    let lines = program.source_lines()?;
     // The source line at an address: the span holding it.
     let line_at = |addr: u64| {
         let i = lines.spans.partition_point(|s| s.addr <= addr);
@@ -76,5 +89,5 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             }
         })
         .collect();
-    Ok(Response { annotations })
+    Ok(Response { annotations, note })
 }

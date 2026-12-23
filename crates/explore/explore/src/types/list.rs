@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::ser::SerializeTuple;
 use serde::{Serialize, Serializer};
+use turbonop_debuginfo::DebugInfo;
 use turbonop_debuginfo::layout::Layout;
 
 use super::catalog::Catalog;
@@ -22,6 +23,9 @@ pub struct List {
     pub waste: u64,
     /// As many as were asked for.
     pub list: Vec<Listed>,
+    /// Why it lists none, if that is for want of a record of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// A type in a list. (See [`super::Layout`]'s members.)
@@ -47,8 +51,15 @@ pub(super) fn total(sizes: impl Iterator<Item = u64>) -> u64 {
     sizes.fold(0, u64::saturating_add)
 }
 
-pub(super) fn list(all: &Catalog, limit: usize) -> List {
+/// What is to be said if `all` has no types because `debug` records none.
+fn unrecorded(debug: &DebugInfo<'_>, all: &Catalog) -> Option<String> {
+    (all.is_empty() && !debug.recorded().types)
+        .then(|| "The debug information records no types: the program's aren't known.".to_string())
+}
+
+pub(super) fn list(debug: &DebugInfo<'_>, all: &Catalog, limit: usize) -> List {
     List {
+        note: unrecorded(debug, all),
         types: all.len(),
         incomplete: all.iter().filter(|l| l.incomplete).count(),
         waste: total(all.iter().map(Layout::waste)),
@@ -112,6 +123,9 @@ pub struct Page {
     pub from: usize,
     /// The page's.
     pub list: Vec<Row>,
+    /// Why it lists none, if that is for want of a record of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// A type in a page. (Serialized as an array of its members, in their
@@ -151,6 +165,7 @@ impl Serialize for Row {
 
 pub(super) fn page(
     session: &Session,
+    debug: &DebugInfo<'_>,
     all: &Catalog,
     code: &Code<'_>,
     request: &PageRequest<'_>,
@@ -207,6 +222,7 @@ pub(super) fn page(
         matched: kept.len(),
         from,
         list: kept[from..].iter().take(request.limit).map(row).collect(),
+        note: unrecorded(debug, all),
     })
 }
 

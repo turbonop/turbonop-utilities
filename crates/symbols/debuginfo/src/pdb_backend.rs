@@ -233,9 +233,17 @@ impl<'data> PdbInfo<'data> {
 
     /// Every inline site of every module, with its code (from its binary
     /// annotations, relative to its outermost enclosing procedure). Modules
-    /// are decoded in parallel; each inlined function is named once.
-    pub fn inline_sites(&self) -> Result<crate::InlineSites> {
+    /// are decoded in parallel; each inlined function is named once. Or only
+    /// those of `compiland`'s functions.
+    pub fn inline_sites_in(&self, compiland: Option<u32>) -> Result<crate::InlineSites> {
         let dbi = self.pdb.dbi()?;
+        let one = compiland.and_then(|c| {
+            let modules = dbi.modules().iter();
+            modules
+                .into_iter()
+                .find(|m| u32::try_from(m.index).ok() == Some(c))
+        });
+        let modules = one.map_or(dbi.modules(), std::slice::from_ref);
         let sections = &self.sections;
         // Sites with their inlinees' places in their module's list of id
         // records for now: each module read and decoded on whichever
@@ -250,7 +258,7 @@ impl<'data> PdbInfo<'data> {
                 Ok((types, ids))
             },
             || -> Result<Vec<ModuleSites>> {
-                turbonop_par::map_balanced(dbi.modules(), 4, |module| {
+                turbonop_par::map_balanced(modules, 4, |module| {
                     let mut out = Vec::new();
                     if let Some(stream) = self.pdb.module_stream(module)? {
                         let compiland = u32::try_from(module.index).unwrap_or(u32::MAX);
@@ -321,7 +329,8 @@ impl<'data> PdbInfo<'data> {
         })
     }
 
-    /// Every module's annotations, by address.
+    /// The variables of the function at `addr` (see
+    /// [`crate::DebugInfo::variables`]).
     pub fn variables(
         &self,
         compiland: Option<u32>,
@@ -349,6 +358,25 @@ impl<'data> PdbInfo<'data> {
         Ok(None)
     }
 
+    /// Which kinds of thing its modules and type stream hold.
+    pub fn recorded(&self) -> crate::Recorded {
+        let types = self.pdb.types().is_ok_and(|t| !t.is_empty());
+        let mut out = crate::Recorded {
+            types,
+            ..crate::Recorded::default()
+        };
+        if let Ok(dbi) = self.pdb.dbi() {
+            for m in dbi.modules().iter().filter(|m| m.stream().is_some()) {
+                // (Every module's symbols begin with a signature, and the
+                // linker's own module has some whatever else was stripped.)
+                out.functions |= m.name != LINKER_MODULE && m.header.sym_byte_size.get() > 4;
+                out.lines |= m.header.c13_byte_size.get() > 0 || m.header.c11_byte_size.get() > 0;
+            }
+        }
+        out
+    }
+
+    /// Every module's annotations, by address.
     pub fn annotations(&self) -> Result<Vec<crate::Annotation>> {
         let dbi = self.pdb.dbi()?;
         let mut out = Vec::new();
@@ -398,7 +426,7 @@ impl<'data> PdbInfo<'data> {
         // code is an inlined copy's: it is inlined if its address is in one.
         if !out.is_empty() {
             let mut ranges: Vec<(u64, u64)> = self
-                .inline_sites()?
+                .inline_sites_in(None)?
                 .sites
                 .iter()
                 .flat_map(|s| s.ranges.iter().copied())

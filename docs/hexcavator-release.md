@@ -121,8 +121,7 @@ are.
   fast.
 - **Four formats**: stripped images analyzed by their unwind data, exports,
   and function tables; libraries named on ELF, Mach-O, and WebAssembly;
-  WebAssembly's disassembly with source lines and a graph; sources
-  described in every format's terms; findings' goldens from DWARF.
+  sources described in every format's terms; findings' goldens from DWARF.
 - **Rust**: one spelling of a type in every format (Rust's), and either
   accepted in a search; enums by variant, tag, and niche; trait objects'
   vtables; `cargo hexcavator`.
@@ -134,10 +133,11 @@ instruction sets are each read through one interface, and most analyses are
 written once over them. What still goes by the format, in the order to do
 it:
 
-1. **No answer isn't "none".** Where a PDB or DWARF doesn't record what is
-   asked, `DebugInfo` gives an empty list (`groups`, `annotations`,
-   `linker_info`, `discarded_functions`, ...): it says so instead, and every
-   command and page tells the two apart.
+1. **No answer isn't "none"** (done). `DebugInfo` answers `None` where a
+   kind of debug information doesn't record what is asked (`groups`,
+   `annotations`, `linker_info`, `discarded_functions`, `data_symbols`), and
+   `recorded` says what a file's holds at all (a stripped PDB, or DWARF of
+   line tables alone, has no types); the commands and pages say which it is.
 2. **One comparison engine.** Done: `turbonop-binary-diff` compares what
    every format has once, as closely as it did PE's, and a format adds only
    its own tables; DWARF is compared by what it says, as PDBs are.
@@ -275,14 +275,17 @@ couldn't look at, and doesn't call it missing.
 
 ## Performance
 
-Measured on 2026-12-22 on clang.exe (269 MB, a 1.3 GB PDB): `serve` builds
-the reference graph again for each question about references (3.4 to
-3.7 s); the Symbols page's table takes 10 s cold, 3.7 s warm, and is
-107 MB of JSON. The same program's DWARF was commonly 5 to 10 times slower
-to read than its PDB: its reader had one thread. At most 3.9 of 8 cores
-are busy, and memory peaks at 4.2 GB.
+Measured on 2026-12-23 on clang.exe (175 MB, a 1.1 GB PDB), `serve` asked
+each question three times: most answers after the first take 0.1 to 0.3 s,
+from what is kept of the program. What doesn't: `about` (3 s: most likely
+every class, read to find one), `inlines` (4 s: every site's own bytes worked out again),
+`recommend` (7 s), `disasm` (1 to 1.5 s: its variables' types, most
+likely the PDB's type stream read again, as no file is held open between
+questions), and all the
+symbols as JSON (6 s, 447 MB).
 
-- The session's caches; the index on disk, by default.
+- What those work out, kept (`findings`, source lines, and inline sites are);
+  the index on disk, by default.
 - [x] DWARF's units read on every core; only the sections asked for inflated.
 - The UI sent the rows it draws, and searched by the server.
 - A nightly benchmark on a fixed PDB, ELF, Mach-O, and WebAssembly image.

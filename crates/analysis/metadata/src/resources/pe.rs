@@ -83,7 +83,10 @@ pub(super) fn pe_items<'d>(pe: &turbonop_pe_image::ImageFile<'d>, size: usize) -
                             .ok()
                     })
                     .unwrap_or_default();
-                left = match left.checked_sub(data.len()) {
+                let id = format!("{group}/{name}/{lang}");
+                // (With its names: many entries can share a long one.)
+                let bytes = data.len() + id.len() + group.len() + name.len();
+                left = match left.checked_sub(bytes) {
                     Some(left) if out.len() < MAX_ITEMS => left,
                     _ => {
                         return Resources {
@@ -108,7 +111,7 @@ pub(super) fn pe_items<'d>(pe: &turbonop_pe_image::ImageFile<'d>, size: usize) -
                     _ => View::Hex,
                 };
                 out.push(Item {
-                    id: format!("{group}/{name}/{lang}"),
+                    id,
                     group: group.clone(),
                     name: name.clone(),
                     language: Some(lang),

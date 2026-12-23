@@ -213,8 +213,11 @@ pub(crate) enum Reject {
     Absent,
     /// For another architecture.
     WrongArch(String),
-    /// Not one (or unreadable).
+    /// It couldn't be read.
     Unreadable(String),
+    /// It isn't an image, or not one of the root's format: a loader that
+    /// opens it stops there.
+    NotAnImage(String),
 }
 
 /// Finding and opening files.
@@ -269,8 +272,18 @@ impl Search {
     /// The image at `path`, if the root could load it.
     pub fn open(&self, path: &Path) -> Result<Loaded, Reject> {
         let path = &normalize(path);
-        if !turbonop_mmap::is_local_path(path) || !path.is_file() {
+        if !turbonop_mmap::is_local_path(path) {
             return Err(Reject::Absent);
+        }
+        // (A directory is there, and is no image; a pipe or a device isn't
+        // opened.)
+        match std::fs::metadata(path) {
+            Ok(m) if m.is_file() => {}
+            Ok(m) if m.is_dir() => return Err(Reject::NotAnImage("a directory".into())),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(Reject::Unreadable(e.to_string()));
+            }
+            Ok(_) | Err(_) => return Err(Reject::Absent),
         }
         let map = Mmap::open_named(path).map_err(|e| Reject::Unreadable(e.to_string()))?;
         let cputype = self.arch.as_ref().and_then(Arch::cputype);
@@ -280,13 +293,13 @@ impl Search {
             if turbonop_macho::fat_archs(&map).is_some() {
                 return Err(Reject::WrongArch("other architectures".into()));
             }
-            return Err(Reject::Unreadable(format!(
+            return Err(Reject::NotAnImage(format!(
                 "not a {} image",
                 self.format.name()
             )));
         };
         if identified.format != self.format {
-            return Err(Reject::Unreadable(format!(
+            return Err(Reject::NotAnImage(format!(
                 "a {} image, not {}",
                 identified.format.name(),
                 self.format.name()
@@ -302,6 +315,61 @@ impl Search {
             )),
         }
     }
+}
+
+/// `path`, its symbolic links followed as in a system whose root is `root`:
+/// an absolute link in it is from there, not from this machine's. (A path
+/// not under it, or without links, is as it was.)
+pub(crate) fn follow_links(path: &Path, root: &Path) -> PathBuf {
+    /// The most links followed (a loop's end).
+    const MAX_LINKS: usize = 40;
+    let path = normalize(path);
+    let root = normalize(root);
+    let Ok(inside) = path.strip_prefix(&root) else {
+        return path;
+    };
+    let mut rest: Vec<std::ffi::OsString> = parts(inside);
+    rest.reverse();
+    let mut at = root.clone();
+    let mut links = 0;
+    while let Some(part) = rest.pop() {
+        if part == ".." {
+            if at != root {
+                at.pop();
+            }
+            continue;
+        }
+        let next = at.join(&part);
+        let target = std::fs::symlink_metadata(&next)
+            .ok()
+            .filter(std::fs::Metadata::is_symlink)
+            .and_then(|_| std::fs::read_link(&next).ok());
+        let Some(target) = target else {
+            at = next;
+            continue;
+        };
+        links += 1;
+        if links > MAX_LINKS {
+            return path;
+        }
+        if target.has_root() {
+            at.clone_from(&root);
+        }
+        rest.extend(parts(&target).into_iter().rev());
+    }
+    at
+}
+
+/// The names in `path`, and its `..`s.
+fn parts(path: &Path) -> Vec<std::ffi::OsString> {
+    use std::path::Component;
+    path.components()
+        .filter_map(|c| match c {
+            Component::Normal(n) => Some(n.to_os_string()),
+            Component::ParentDir => Some("..".into()),
+            Component::Prefix(_) | Component::RootDir | Component::CurDir => None,
+        })
+        .collect()
 }
 
 /// `path` with `.` and `dir/..` taken out (lexically: as a loader joins

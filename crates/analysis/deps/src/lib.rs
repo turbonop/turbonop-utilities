@@ -13,10 +13,11 @@
 //!   `System`, the Windows directory, then the directories given; API sets
 //!   by the API set schema; side-by-side assemblies its manifest names, in
 //!   `WinSxS`; forwarded exports followed.
-//! - ELF: `DT_RPATH` (the loading object's, then its loaders'), the
-//!   directories given (as `LD_LIBRARY_PATH`), `DT_RUNPATH`, `ld.so.conf`,
-//!   then the default directories (multiarch, `lib64`, `lib`); `$ORIGIN`,
-//!   `$LIB`, and `$PLATFORM` expanded; the interpreter.
+//! - ELF: as the program's C library looks (glibc, musl): `DT_RPATH` (the
+//!   loading object's, then its loaders'), the directories given (as
+//!   `LD_LIBRARY_PATH`), `DT_RUNPATH`, `ld.so.cache`, then the directories
+//!   built into the loader; `$ORIGIN`, `$LIB`, and `$PLATFORM` expanded;
+//!   the interpreter; filters; preloaded libraries.
 //! - Mach-O: install names, `@executable_path`, `@loader_path`, and
 //!   `@rpath` (the loading image's run paths, then its loaders'); a
 //!   universal file's slice for the root's architecture; system libraries
@@ -60,6 +61,9 @@ pub struct Options {
     /// More directories to search: for PE, after the system's (as `PATH`
     /// is); for ELF, as `LD_LIBRARY_PATH` is; for Mach-O, after all else.
     pub dirs: Vec<PathBuf>,
+    /// The processor level (`x86-64-v3`) whose `glibc-hwcaps` directories
+    /// are searched; `None`: the machine's baseline, which has none.
+    pub cpu: Option<String>,
     /// The API set schema (`apisetschema.dll`); default: the sysroot's.
     pub apiset: Option<PathBuf>,
     /// Whether to check imports against exports.
@@ -82,6 +86,7 @@ impl Default for Options {
         Self {
             sysroot: None,
             dirs: Vec::new(),
+            cpu: None,
             apiset: None,
             symbols: true,
             max_modules: 4096,
@@ -115,7 +120,9 @@ pub enum Found {
     Rpath,
     /// `DT_RUNPATH`.
     Runpath,
-    /// A directory `ld.so.conf` names.
+    /// The library `ld.so.cache` has.
+    Cache,
+    /// A directory `ld.so.conf` names (the system has no `ld.so.cache`).
     LdSoConf,
     /// A default directory (`/lib`, `/usr/lib`, ...).
     DefaultDir,
@@ -134,6 +141,7 @@ impl Found {
             Found::KnownDll
                 | Found::SystemDir
                 | Found::WindowsDir
+                | Found::Cache
                 | Found::LdSoConf
                 | Found::DefaultDir
         )
@@ -151,6 +159,7 @@ impl Found {
             Found::SearchDir => "directory given",
             Found::Rpath => "rpath",
             Found::Runpath => "runpath",
+            Found::Cache => "ld.so.cache",
             Found::LdSoConf => "ld.so.conf",
             Found::DefaultDir => "default directory",
             Found::LoaderPath => "@loader_path",
@@ -227,6 +236,17 @@ pub enum DepKind {
     Needed,
     /// The ELF interpreter (`PT_INTERP`).
     Interpreter,
+    /// A library `/etc/ld.so.preload` names (loaded into every program;
+    /// missing is no failure).
+    Preload,
+    /// `DT_FILTER`: the library it stands for, whose symbols are its own.
+    Filter,
+    /// `DT_AUXILIARY`: a library whose symbols come before its own, if it
+    /// is there.
+    Auxiliary,
+    /// `DT_AUDIT`, `DT_DEPAUDIT`: a library that watches the loader, apart
+    /// from the program (missing is no failure).
+    Audit,
     /// `LC_LOAD_DYLIB`.
     Dylib,
     /// `LC_LOAD_WEAK_DYLIB` (missing is no failure).
@@ -249,6 +269,10 @@ impl DepKind {
             DepKind::Assembly => "assembly",
             DepKind::Needed => "needed",
             DepKind::Interpreter => "interpreter",
+            DepKind::Preload => "preload",
+            DepKind::Filter => "filter",
+            DepKind::Auxiliary => "auxiliary",
+            DepKind::Audit => "audit",
             DepKind::Dylib => "dylib",
             DepKind::WeakDylib => "weak-dylib",
             DepKind::ReexportDylib => "reexport-dylib",
@@ -262,8 +286,19 @@ impl DepKind {
     pub fn optional(self) -> bool {
         matches!(
             self,
-            DepKind::DelayLoad | DepKind::WeakDylib | DepKind::LazyDylib
+            DepKind::DelayLoad
+                | DepKind::WeakDylib
+                | DepKind::LazyDylib
+                | DepKind::Preload
+                | DepKind::Auxiliary
+                | DepKind::Audit
         )
+    }
+
+    /// Whether it is loaded only when first used, not when the program
+    /// starts.
+    pub fn later(self) -> bool {
+        matches!(self, DepKind::DelayLoad | DepKind::LazyDylib)
     }
 }
 
@@ -352,6 +387,9 @@ pub struct Module {
     pub unresolved: Vec<Import>,
     /// How many symbols it exports.
     pub exports: usize,
+    /// The files a processor of a higher level loads in its place (glibc's
+    /// `glibc-hwcaps`): the level, and the file.
+    pub by_processor: Vec<(String, PathBuf)>,
     /// How deep it is (the root is 0; its first loader's depth plus one).
     pub depth: usize,
     /// Whether what it loads was read. (Not, of a system library, unless
@@ -462,14 +500,15 @@ pub(crate) struct Ctx<'o> {
     pub sysroot: Option<PathBuf>,
     pub graph: Graph,
     pub loaded: Vec<Option<Loaded>>,
-    /// Modules by found path (lower case for PE), and by name for those
-    /// without one.
-    by_path: HashMap<String, usize>,
+    /// Modules by the file found, links followed (a file by two names is
+    /// one module), and by name for those without one.
+    by_path: HashMap<PathBuf, usize>,
     by_name: HashMap<String, usize>,
     /// Each module's first loader.
     pub parent: Vec<Option<usize>>,
     pub search: search::Search,
     pub pe: pe::State,
+    pub elf: elf::State,
 }
 
 /// What a module names, to be found: its name, how it's loaded, and what
@@ -572,6 +611,7 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
         parent: Vec::new(),
         search: search::Search::new(format, arch, options.slice),
         pe: pe::State::default(),
+        elf: elf::State::default(),
     };
     if format == Format::Pe {
         ctx.pe = pe::State::new(&ctx);
@@ -638,9 +678,30 @@ impl Ctx<'_> {
         }
     }
 
+    /// Notes `text`, once.
+    pub(crate) fn note(&mut self, text: String) {
+        if !self.graph.notes.contains(&text) {
+            self.graph.notes.push(text);
+        }
+    }
+
+    /// `path`, its symbolic links followed as the system of the root would
+    /// follow them (an absolute one from that root).
+    pub(crate) fn linked(&self, path: &Path) -> PathBuf {
+        match &self.sysroot {
+            Some(root) if root.as_path() != Path::new("/") => search::follow_links(path, root),
+            _ => path.to_path_buf(),
+        }
+    }
+
     /// The module `name` is, as `loader` loads it: one already in the
     /// graph, or a new one (and whether it is new: to read its own).
     fn find(&mut self, loader: usize, name: &str, kind: DepKind) -> (usize, bool) {
+        if self.format == Format::Elf
+            && let Some(m) = elf::already(self, loader, name, kind)
+        {
+            return (m, false);
+        }
         let resolved = match self.format {
             Format::Pe => pe::resolve(self, loader, name, kind),
             Format::Elf => elf::resolve(self, loader, name, kind),
@@ -650,13 +711,16 @@ impl Ctx<'_> {
         };
         // The same file (or the same unfound name) is one module.
         let key = match &resolved {
-            Resolved::File { path, .. } => Some(self.path_key(&search::normalize(path))),
+            Resolved::File { path, .. } => Some(self.path_key(path)),
             Resolved::Other(_) => None,
         };
         let name_key = self.name_key(name);
         if let Some(k) = &key
             && let Some(&i) = self.by_path.get(k)
         {
+            if self.format == Format::Elf {
+                elf::loaded(self, i, name, kind);
+            }
             return (i, false);
         }
         if key.is_none()
@@ -685,16 +749,17 @@ impl Ctx<'_> {
         }
         let new = matches!(resolved, Resolved::File { .. });
         let i = self.add(name.to_string(), resolved, Some(loader));
+        if new && self.format == Format::Elf {
+            elf::loaded(self, i, name, kind);
+            self.graph.modules[i].by_processor = elf::for_other_processors(self, i);
+        }
         (i, new)
     }
 
-    fn path_key(&self, path: &Path) -> String {
-        let s = path.to_string_lossy().replace('\\', "/");
-        if self.format == Format::Pe {
-            s.to_lowercase()
-        } else {
-            s
-        }
+    /// The file `path` is, whatever its name.
+    fn path_key(&self, path: &Path) -> PathBuf {
+        let path = self.linked(&search::normalize(path));
+        std::fs::canonicalize(&path).unwrap_or(path)
     }
 
     fn name_key(&self, name: &str) -> String {
@@ -756,6 +821,7 @@ impl Ctx<'_> {
             deps: Vec::new(),
             unresolved: Vec::new(),
             exports: 0,
+            by_processor: Vec::new(),
             depth,
             followed: false,
             system,
@@ -835,12 +901,16 @@ impl Ctx<'_> {
                     severity,
                     module: d.module,
                     message: format!(
-                        "{} ({} by {}): {what}",
+                        "{} ({} {}): {what}",
                         d.name,
                         match d.kind {
-                            DepKind::DelayLoad => "delay-loaded",
-                            DepKind::WeakDylib => "weakly linked",
-                            DepKind::LazyDylib => "lazily loaded",
+                            DepKind::DelayLoad => "delay-loaded by",
+                            DepKind::Preload => "preloaded by /etc/ld.so.preload into",
+                            DepKind::Filter => "stood for by",
+                            DepKind::Auxiliary => "taken before its own symbols by",
+                            DepKind::Audit => "auditing",
+                            DepKind::WeakDylib => "weakly linked by",
+                            DepKind::LazyDylib => "lazily loaded by",
                             DepKind::Import
                             | DepKind::Forwarder
                             | DepKind::ApiSetHost
@@ -849,7 +919,7 @@ impl Ctx<'_> {
                             | DepKind::Interpreter
                             | DepKind::Dylib
                             | DepKind::ReexportDylib
-                            | DepKind::UpwardDylib => "loaded",
+                            | DepKind::UpwardDylib => "loaded by",
                         },
                         m.name
                     ),
@@ -880,7 +950,7 @@ impl Ctx<'_> {
                 });
             }
         }
-        self.graph.problems = problems;
+        self.graph.problems.extend(problems);
         if modules.iter().any(|m| m.status == Status::Unsearched)
             && !self
                 .graph
@@ -915,4 +985,15 @@ fn list(items: &[String]) -> String {
         ));
     }
     s
+}
+
+/// Whether `level` names a processor level whose libraries glibc keeps
+/// apart (see [`Options::cpu`]).
+pub fn is_processor_level(level: &str) -> bool {
+    elf::is_level(level)
+}
+
+/// The processor levels' names.
+pub fn processor_levels() -> impl Iterator<Item = &'static str> {
+    elf::level_names()
 }

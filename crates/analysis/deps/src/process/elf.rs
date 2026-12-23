@@ -535,7 +535,11 @@ fn module_by_module(
             format!(
                 "each module has it for its own code, and {} {}{unread}",
                 j.names(without.iter().copied()),
-                if without.len() == 1 { "hasn't" } else { "haven't" }
+                if without.len() == 1 {
+                    "hasn't"
+                } else {
+                    "haven't"
+                }
             ),
         )
     }

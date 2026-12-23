@@ -125,7 +125,12 @@ mod tests {
     fn cache() -> Vec<u8> {
         let mut strings = Vec::new();
         let entries: &[(&str, &str, u32, u64)] = &[
-            ("libz.so", "/one/glibc-hwcaps/x86-64-v2/libz.so", 0x303, 1 << 62),
+            (
+                "libz.so",
+                "/one/glibc-hwcaps/x86-64-v2/libz.so",
+                0x303,
+                1 << 62,
+            ),
             (
                 "libz.so",
                 "/one/glibc-hwcaps/x86-64-v3/libz.so",

@@ -392,7 +392,7 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
                     arch,
                 });
             }
-            Err(Reject::Unreadable(why)) => {
+            Err(Reject::Unreadable(why) | Reject::NotAnImage(why)) => {
                 other.get_or_insert(Status::Unreadable {
                     path: path.clone(),
                     why,

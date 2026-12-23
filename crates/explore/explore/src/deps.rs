@@ -19,6 +19,9 @@ pub struct Request<'a> {
     pub sysroot: Option<&'a Path>,
     /// Other directories to search.
     pub directories: Vec<PathBuf>,
+    /// The processor's level (`x86-64-v3`), for glibc's libraries of a level
+    /// (`None`: its machine's baseline).
+    pub cpu: Option<&'a str>,
     /// The API set schema (`None`: the system's).
     pub api_sets: Option<&'a Path>,
     /// Whether imports are checked against exports.
@@ -34,6 +37,7 @@ impl<'a> Request<'a> {
             image,
             sysroot: None,
             directories: Vec::new(),
+            cpu: None,
             api_sets: None,
             symbols: true,
             system: false,
@@ -107,6 +111,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let options = Options {
         sysroot: request.sysroot.map(Path::to_path_buf),
         dirs: request.directories.clone(),
+        cpu: request.cpu.map(str::to_string),
         apiset: request.api_sets.map(Path::to_path_buf),
         symbols: request.symbols,
         system: request.system,
@@ -225,8 +230,17 @@ struct ModuleForm<'g> {
     system: bool,
     followed: bool,
     exports: usize,
+    by_processor: Vec<ByProcessorForm<'g>>,
     deps: Vec<DepForm<'g>>,
     unresolved: Vec<ImportForm<'g>>,
+}
+
+/// The file a processor of a level loads in a module's place.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ByProcessorForm<'g> {
+    level: &'g str,
+    path: String,
 }
 
 /// More of some statuses.
@@ -365,6 +379,14 @@ fn module((id, m): (usize, &turbonop_deps::Module)) -> ModuleForm<'_> {
         system: m.system,
         followed: m.followed,
         exports: m.exports,
+        by_processor: m
+            .by_processor
+            .iter()
+            .map(|(level, path)| ByProcessorForm {
+                level,
+                path: text(path),
+            })
+            .collect(),
         deps: m.deps.iter().map(dep).collect(),
         unresolved: m.unresolved.iter().map(import).collect(),
     }

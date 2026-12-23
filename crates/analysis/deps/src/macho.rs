@@ -260,7 +260,8 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, _kind: DepKi
                     arch,
                 });
             }
-            Err(Reject::Unreadable(why)) => {
+            // (dyld goes on to the next run path until one loads.)
+            Err(Reject::Unreadable(why) | Reject::NotAnImage(why)) => {
                 other.get_or_insert(Status::Unreadable {
                     path: path.clone(),
                     why,

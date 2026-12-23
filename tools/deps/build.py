@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Builds the dependency test's images that need more than build.cmd and
 build-unix.cmd: what a process gets by all its modules' marks (testdata/
-deps/process).
+deps/process), and one image for each rule of a loader's search (testdata/
+deps/search), which the tests put where the rule looks.
 
     python tools/deps/build.py
 
@@ -19,6 +20,9 @@ Windows' own DLLs are stand-ins of the same names.
   (which no one has), and libraries of its team, of another, signed ad hoc,
   and not signed. The signatures' hashes are right; there is no
   certificate.
+- search/elf: a library, one that needs it, programs that need them by
+  every kind of run path, filters, versions, packed relocations; a loader
+  with its built-in directories, and musl's.
 """
 
 import hashlib
@@ -128,6 +132,82 @@ def process_elf():
     libc = arm.libc(f"{out}/arm64/libc.so.6", 41, flags=guarded)
     plain = arm.library(f"{out}/arm64/libplain.so", "int plain(void) { return 0; }")
     arm.program(f"{out}/arm64/main", start.format("plain"), loader, plain, libc, "-rpath", "$ORIGIN", flags=guarded)
+
+
+def search_elf():
+    out = fresh("search/elf")
+    x64 = Elf("x86_64-linux-gnu")
+    loader = "/lib64/ld-linux-x86-64.so.2"
+    # (The directories built in, as Debian's loader has them: strings one
+    # after another.)
+    x64.library(f"{out}/ld-linux-x86-64.so.2",
+                'extern const char directories[];\n__asm__(".section .rodata\\n.globl directories\\ndirectories:'
+                '.asciz \\"/lib/built-in/\\"\\n.asciz \\"/usr/lib/built-in/\\"\\n.asciz \\"/lib/\\"\\n.asciz \\"/usr/lib/\\"\\n.text");\n'
+                "const char *loader(void) { return directories; }")
+    x64.library(f"{out}/ld-musl-x86_64.so.1",
+                'const char *loader(void) { return "/lib:/usr/local/lib:/usr/lib"; }')
+    x = x64.library(f"{out}/libx.so", "int x(void) { return 1; }")
+    libc = x64.libc(f"{out}/libc.so.6", 41)
+    use = "int x(void);\nint y(void) { return x(); }"
+    y = x64.library(f"{out}/liby.so", use, x)
+    x64.library(f"{out}/liby-runpath.so", use, x, "-soname", "liby.so", "-rpath", "$ORIGIN/of-y")
+    x64.library(f"{out}/liby-rpath.so", use, x, "-soname", "liby.so", "-rpath", "$ORIGIN/of-y", "--disable-new-dtags")
+    plain = "int x(void);\nvoid _start(void) { x(); }"
+    both = "int x(void);\nint y(void);\nvoid _start(void) { y(); x(); }"
+    old = "--disable-new-dtags"
+    for name, link in {
+        "plain": [],
+        "rpath": ["-rpath", "$ORIGIN/one:/opt/two", old],
+        "runpath": ["-rpath", "$ORIGIN/one:/opt/two"],
+        "empty-entry": ["-rpath", ":/opt/two"],
+        "token": ["-rpath", "/opt/$LIB:/opt/$ORIGINAL:/opt/${NONE}"],
+        "nodefaultlib": ["-z", "nodefaultlib"],
+    }.items():
+        # (Linked by soname, so that no path is recorded.)
+        x64.program(f"{out}/{name}", plain, loader, x, *link)
+    # (lld has no --audit: a needed library's tag, changed.)
+    audit = x64.library(f"{out}/libaudit.so", "unsigned la_version(unsigned v) { return v; }")
+    program = x64.program(f"{out}/audit", plain, loader, audit, x)
+    data = bytearray(open(program, "rb").read())
+    at = data.index(struct.pack("<Q", 1), data.index(b"libaudit.so"))
+    while at % 8 or struct.unpack_from("<Q", data, at + 16)[0] != 1:
+        at = data.index(struct.pack("<Q", 1), at + 1)
+    struct.pack_into("<Q", data, at, 0x6FFFFEFC)
+    with open(program, "wb") as f:
+        f.write(data)
+    x64.program(f"{out}/both-rpath", both, loader, y, x, "-rpath", "$ORIGIN/one", old)
+    x64.program(f"{out}/musl", both, "/lib/ld-musl-x86_64.so.1", y, x, "-rpath", "$ORIGIN/one:/opt/$NONE")
+    x64.program(f"{out}/musl-plain", plain, "/lib/ld-musl-x86_64.so.1", x, libc)
+    # Filters: libf.so stands for libx.so, or takes its symbols first.
+    for kind in ("filter", "auxiliary"):
+        f = x64.library(f"{out}/lib{kind}.so", "int x(void) { return 0; }", f"--{kind}=libx.so")
+        x64.program(f"{out}/{kind}", plain, loader, f)
+    # Versions: a program of libv.so's V2, and a libv.so with V1 only, and
+    # one without versions.
+    def versioned(path, names):
+        script = f"{WORK}/v.map"
+        with open(script, "w") as f:
+            f.write("".join(f"{v} {{ global: {n}; }};\n" for v, n in names))
+        return x64.library(path, "".join(f"int {n}(void) {{ return 0; }}\n" for _, n in names), f"--version-script={script}")
+    os.makedirs(f"{WORK}/v")
+    new = versioned(f"{WORK}/v/libv.so", [("V1", "one"), ("V2", "two")])
+    versioned(f"{out}/libv.so", [("V1", "one")])
+    x64.library(f"{out}/libv-none.so", "int one(void) { return 0; }\nint two(void) { return 0; }", "-soname", "libv.so")
+    x64.program(f"{out}/versions", "int one(void);\nint two(void);\nvoid _start(void) { one(); two(); }", loader, new)
+    # Packed relocations, without and with what says so.
+    data = ("int libc_function(void);\nextern int a, b, c;\nint a, b, c;\nint *all[] = {&a, &b, &c, &a, &b, &c};\n"
+            "void _start(void) { libc_function(); }")
+    x64.program(f"{out}/relr", data, loader, libc, "--pack-dyn-relocs=relr", "-Bsymbolic")
+    x64.program(f"{out}/relr-said", data, loader, relr_libc(x64), "-z", "pack-relative-relocs")
+
+
+def relr_libc(x64):
+    """A libc that says it knows packed relocations."""
+    script = f"{WORK}/relr.map"
+    with open(script, "w") as f:
+        f.write("GLIBC_2.34 { global: libc_function; };\nGLIBC_ABI_DT_RELR { };\n")
+    os.makedirs(f"{WORK}/relr", exist_ok=True)
+    return x64.library(f"{WORK}/relr/libc.so.6", "int libc_function(void) { return 0; }", f"--version-script={script}")
 
 
 def pe(out, source, *link, flags=(), dll=False):
@@ -247,6 +327,7 @@ def main():
     process_elf()
     process_pe()
     process_macho()
+    search_elf()
 
 
 if __name__ == "__main__":

@@ -19,7 +19,8 @@ struct Marks {
     shadow_stack: bool,
     flow_guard: bool,
     dynamic_base: bool,
-    /// Whether it can be moved: it has its base relocations.
+    /// Whether it can be moved: its base relocations weren't stripped. (An
+    /// image with nothing to relocate has none, and is moved: seen.)
     relocatable: bool,
     high_entropy: bool,
     no_execute: bool,
@@ -33,9 +34,6 @@ struct Marks {
 fn marks(pe: &ImageFile<'_>) -> Marks {
     let header = pe.optional_header();
     let dll = header.dll_characteristics();
-    let relocations = pe
-        .data_directory(turbonop_pe_image::directory::BASERELOC)
-        .is_some_and(|d| d.size.get() != 0);
     let file = pe.file_header().characteristics.get();
     Marks {
         machine: pe.machine(),
@@ -49,7 +47,7 @@ fn marks(pe: &ImageFile<'_>) -> Marks {
                 .load_config()
                 .is_some_and(|l| l.guard_flags() & guard_flags::CF_INSTRUMENTED != 0),
         dynamic_base: dll & dc::DYNAMIC_BASE != 0,
-        relocatable: relocations && file & file_characteristics::RELOCS_STRIPPED == 0,
+        relocatable: file & file_characteristics::RELOCS_STRIPPED == 0,
         high_entropy: dll & dc::HIGH_ENTROPY_VA != 0,
         no_execute: dll & dc::NX_COMPAT != 0,
         integrity: dll & dc::FORCE_INTEGRITY != 0,
@@ -300,7 +298,7 @@ fn randomization(j: &mut Judge<'_, '_>, marks: &[(usize, Marks)], program: bool)
         let why = if !k.dynamic_base {
             "not marked /DYNAMICBASE: at the address it was linked for, if that is free"
         } else if !k.relocatable {
-            "no base relocations: at the address it was linked for"
+            "its base relocations were stripped: at the address it was linked for"
         } else {
             continue;
         };
@@ -323,7 +321,8 @@ fn randomization(j: &mut Judge<'_, '_>, marks: &[(usize, Marks)], program: bool)
          its stacks and heaps aren't moved; its marked libraries are"
             .to_string()
     } else if fixed_root {
-        "the program has no base relocations, so it is at the address it was linked for".into()
+        "the program's base relocations were stripped, so it is at the address it was linked for"
+            .into()
     } else {
         "the program is put at a random address".into()
     };

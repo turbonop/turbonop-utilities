@@ -27,8 +27,13 @@ them, and what a library loaded later does.
       Windows directory, then the -L directories (and PATH, on Windows);
       API sets by the API set schema; side-by-side assemblies (WinSxS);
       forwarded exports followed.
-  ELF: rpath, the -L directories (as LD_LIBRARY_PATH), runpath,
-      ld.so.conf, the default directories; $ORIGIN; the interpreter.
+  ELF: as the program's C library looks. glibc: a library loaded already
+      by that name or DT_SONAME; rpath, the -L directories (as
+      LD_LIBRARY_PATH), runpath, ld.so.cache (ld.so.conf's directories
+      where the system has none), the loader's built-in directories, in each
+      the processor's glibc-hwcaps first (--cpu); /etc/ld.so.preload;
+      filters; $ORIGIN, $LIB. musl: the -L directories, run paths, its own
+      path file or built-in directories.
   Mach-O: install names, @executable_path, @loader_path, @rpath; system
       libraries in the dyld shared cache.
   WebAssembly: its imports' modules, its host's (its runtime's, or
@@ -43,6 +48,12 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
          (default: this host's, for its own format)",
     ),
     options::value(&["L"], "<dir>", "another directory to search (any number)").repeated(),
+    options::value(
+        &["cpu"],
+        "<level>",
+        "the processor's level, for libraries built for one (glibc-hwcaps): x86-64-v2, \
+         x86-64-v3, x86-64-v4, power9, power10, z13 to z16 (default: the machine's baseline)",
+    ),
     options::value(
         &["apiset"],
         "<file>",
@@ -83,10 +94,20 @@ struct Shown {
 
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let (sysroot, api_sets) = (args.path("sysroot"), args.path("apiset"));
+    let cpu = args.value("cpu");
+    if let Some(level) = cpu.filter(|c| !turbonop_deps::is_processor_level(c)) {
+        return Err(options::misused(format!(
+            "--cpu {level}: not a processor level ({})",
+            turbonop_deps::processor_levels()
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
     let request = Request {
         image: Path::new(args.one("image")?),
         sysroot: sysroot.as_deref(),
         directories: args.values("L").map(PathBuf::from).collect(),
+        cpu,
         api_sets: api_sets.as_deref(),
         symbols: !args.has("nosymbols"),
         system: args.has("system"),
@@ -150,6 +171,10 @@ fn tag(kind: DepKind) -> &'static str {
         DepKind::DelayLoad => "  [delay-load]",
         DepKind::Forwarder => "  [forwarder]",
         DepKind::Interpreter => "  [interpreter]",
+        DepKind::Preload => "  [preloaded]",
+        DepKind::Filter => "  [filter for]",
+        DepKind::Auxiliary => "  [auxiliary filter for]",
+        DepKind::Audit => "  [audit]",
         DepKind::WeakDylib => "  [weak]",
         DepKind::ReexportDylib => "  [re-export]",
         DepKind::LazyDylib => "  [lazy]",

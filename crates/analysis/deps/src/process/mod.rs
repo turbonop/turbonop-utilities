@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 
 use turbonop_image::Format;
 
-use crate::{Ctx, Graph, Problem, Severity, Status};
+use crate::{Ctx, DepKind, Graph, Problem, Severity, Status};
 
 /// Whether the process has a protection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -146,7 +146,7 @@ fn startup(graph: &Graph) -> Vec<usize> {
         }
         out.push(m);
         for d in &module.deps {
-            if !d.kind.optional() {
+            if !d.kind.later() && d.kind != DepKind::Audit {
                 queue.push_back(d.module);
             }
         }
@@ -159,7 +159,7 @@ impl Graph {
     /// `module` last: the shortest way, through what loads at startup
     /// where there is one. Empty for a module nothing loads.
     pub fn way_to(&self, module: usize) -> Vec<usize> {
-        for optional in [false, true] {
+        for later in [false, true] {
             let mut from = vec![None; self.modules.len()];
             let mut queue = VecDeque::from([0usize]);
             while let Some(m) = queue.pop_front() {
@@ -177,7 +177,7 @@ impl Graph {
                 }
                 for d in self.modules.get(m).into_iter().flat_map(|x| &x.deps) {
                     if d.module != 0
-                        && (optional || !d.kind.optional())
+                        && (later || !d.kind.later())
                         && let Some(slot @ None) = from.get_mut(d.module)
                     {
                         *slot = Some(m);

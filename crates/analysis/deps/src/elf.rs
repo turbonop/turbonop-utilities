@@ -1,6 +1,22 @@
-//! ELF: the interpreter, `DT_NEEDED`, the library search (rpath, runpath,
-//! `ld.so.conf`, default directories), and undefined symbols against what
-//! the loaded objects define (versions too).
+//! ELF: the interpreter, `DT_NEEDED`, filters and preloaded libraries, the
+//! library search as the program's C library does it, and undefined symbols
+//! and versions against what the loaded objects define.
+//!
+//! glibc's rules and musl's differ. Both are from their documentation and
+//! from running them (glibc 2.43, musl 1.2.5, x86-64) over programs of our
+//! own, one for each rule:
+//!
+//! - glibc: a library already loaded whose `DT_SONAME`, or the name it was
+//!   loaded by, is the name asked for, wherever it is from; else `DT_RPATH`
+//!   (the loading object's, then its loaders', none of them where it has a
+//!   `DT_RUNPATH`), `LD_LIBRARY_PATH`, `DT_RUNPATH`, `/etc/ld.so.cache`, and
+//!   the directories built into the loader; in each, the processor's
+//!   `glibc-hwcaps` directories first. A file for another machine is passed
+//!   over; one that isn't ELF ends the search.
+//! - musl: `LD_LIBRARY_PATH`, the run paths (either tag) of the loading
+//!   object and of all its loaders, then `/etc/ld-musl-<machine>.path`, or
+//!   the directories built in. The first file there is taken, whatever it
+//!   is. The C library's own names are the loader itself.
 
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -8,9 +24,11 @@ use std::path::{Path, PathBuf};
 
 use turbonop_elf::Elf;
 use turbonop_elf::{
-    DynamicTag, FileType, SectionType, SegmentType, SymbolBinding, SymbolVisibility, section_index,
+    DynamicTag, FileType, SectionType, SegmentType, SymbolBinding, SymbolVisibility,
+    dynamic_flags_1, section_index,
 };
 use turbonop_elf_image::ImageFile;
+use turbonop_elf_image::ld_cache;
 use turbonop_image::{AnyImage, Format, ImageView};
 
 use crate::search::Reject;
@@ -28,6 +46,15 @@ struct Dynamic {
     rpath: Vec<String>,
     runpath: Vec<String>,
     interp: Option<String>,
+    soname: Option<String>,
+    /// `DT_FILTER` and `DT_AUXILIARY`: the libraries it stands for.
+    filters: Vec<String>,
+    auxiliaries: Vec<String>,
+    /// `DT_AUDIT` and `DT_DEPAUDIT`.
+    audits: Vec<String>,
+    /// Whether the default directories aren't searched for what it needs
+    /// (`DF_1_NODEFLIB`).
+    no_defaults: bool,
 }
 
 /// What the search reads of an ELF file, each when first asked for.
@@ -81,16 +108,27 @@ fn dynamic(image: &AnyImage<'_>, elf_image: Option<&ImageFile<'_>>) -> Dynamic {
         entries
             .iter()
             .filter(|d| d.tag == tag)
-            .flat_map(|d| {
-                string(d.value)
-                    .split(':')
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
-            })
+            .map(|d| string(d.value))
+            // (Nothing at all is no path; an empty entry of one is the
+            // current directory.)
+            .filter(|s| !s.is_empty())
+            .flat_map(|s| s.split(':').map(str::to_string).collect::<Vec<_>>())
+            .take(MAX_DIRS)
+            .collect()
+    };
+    let names = |tag: DynamicTag| -> Vec<String> {
+        entries
+            .iter()
+            .filter(|d| d.tag == tag)
+            .map(|d| string(d.value))
             .filter(|s| !s.is_empty())
             .take(MAX_DIRS)
             .collect()
     };
+    let flags_1 = entries
+        .iter()
+        .find(|d| d.tag == DynamicTag::FLAGS_1)
+        .map_or(0, |d| d.value);
     let interp = elf_image
         .segments()
         .iter()
@@ -112,6 +150,15 @@ fn dynamic(image: &AnyImage<'_>, elf_image: Option<&ImageFile<'_>>) -> Dynamic {
         rpath: list(DynamicTag::RPATH),
         runpath: list(DynamicTag::RUNPATH),
         interp,
+        soname: names(DynamicTag::SONAME).into_iter().next(),
+        filters: names(DynamicTag::FILTER),
+        auxiliaries: names(DynamicTag::AUXILIARY),
+        audits: [DynamicTag::AUDIT, DynamicTag::DEPAUDIT]
+            .into_iter()
+            .flat_map(list)
+            .filter(|n| !n.is_empty())
+            .collect(),
+        no_defaults: flags_1 & dynamic_flags_1::NODEFLIB != 0,
     }
 }
 
@@ -229,27 +276,124 @@ fn soname<'d>(image: &ImageFile<'d>) -> Option<&'d [u8]> {
     image.dynamic_string(&entries, at)
 }
 
-/// What module `m` loads: its interpreter (the root's), and its needed
-/// libraries.
+/// Whose rules find an image's libraries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rules {
+    /// glibc's (and, unknown, another's: the most common).
+    Glibc,
+    Musl,
+    Bionic,
+}
+
+/// What the search keeps.
+#[derive(Default)]
+pub(crate) struct State {
+    rules: Option<Rules>,
+    /// `/etc/ld.so.cache`, once read (`None` in it: there is none).
+    cache: Option<Option<Vec<Cached>>>,
+    /// The directories `/etc/ld.so.conf` names, once read.
+    conf: Option<Vec<PathBuf>>,
+    /// The directories built into the loader, once read, as it names them.
+    built_in: Option<Vec<String>>,
+    /// The modules loaded, by the names that find them again: those they
+    /// were loaded by, and (glibc's) their `DT_SONAME`s.
+    names: HashMap<String, usize>,
+}
+
+/// A library of the cache: see [`ld_cache::CachedLibrary`].
+#[derive(Clone)]
+struct Cached {
+    name: String,
+    path: String,
+    kind: u32,
+    level: Option<String>,
+}
+
+/// Whose rules find the root's libraries: by its interpreter, or (a
+/// library's) the C library it needs.
+fn rules(ctx: &mut Ctx<'_>) -> Rules {
+    if let Some(r) = ctx.elf.rules {
+        return r;
+    }
+    let r = match c_library(ctx) {
+        CLibrary::Musl => Rules::Musl,
+        CLibrary::Bionic => Rules::Bionic,
+        CLibrary::Glibc(_) | CLibrary::Other => Rules::Glibc,
+    };
+    ctx.elf.rules = Some(r);
+    r
+}
+
+/// The module of the program's interpreter, if it was looked for.
+fn interpreter(ctx: &Ctx<'_>) -> Option<usize> {
+    let d = ctx.graph.modules.first()?.deps.first()?;
+    (d.kind == DepKind::Interpreter).then_some(d.module)
+}
+
+/// What module `m` loads: its interpreter and the preloaded libraries (the
+/// root's), the libraries it is a filter for, and its needed ones.
 pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
+    let rules = rules(ctx);
     let Some(f) = file(ctx, m) else {
         return Vec::new();
     };
     let d = &f.dynamic;
     let mut out = Vec::new();
-    if let Some(i) = d.interp.clone().filter(|_| m == 0) {
-        out.push(Wanted {
-            name: i,
-            kind: DepKind::Interpreter,
+    let mut want = |names: &[String], kind: DepKind| {
+        out.extend(names.iter().map(|name| Wanted {
+            name: name.clone(),
+            kind,
             imports: Vec::new(),
-        });
+        }));
+    };
+    if m == 0 {
+        want(d.interp.as_slice(), DepKind::Interpreter);
+        if rules == Rules::Glibc && d.interp.is_some() {
+            want(&preloaded(ctx), DepKind::Preload);
+            want(&d.audits, DepKind::Audit);
+        }
     }
-    out.extend(d.needed.iter().map(|name| Wanted {
-        name: name.clone(),
-        kind: DepKind::Needed,
-        imports: Vec::new(),
-    }));
+    if rules == Rules::Glibc {
+        want(&d.filters, DepKind::Filter);
+        want(&d.auxiliaries, DepKind::Auxiliary);
+    }
+    want(&d.needed, DepKind::Needed);
     out
+}
+
+/// The libraries `/etc/ld.so.preload` names (glibc's: loaded into every
+/// program, before what it needs).
+fn preloaded(ctx: &Ctx<'_>) -> Vec<String> {
+    let Some(text) = rooted(ctx, "/etc/ld.so.preload").and_then(|p| read_text(ctx, &p)) else {
+        return Vec::new();
+    };
+    text.lines()
+        .map(|l| l.split('#').next().unwrap_or(""))
+        .flat_map(|l| l.split([' ', '\t', ':']))
+        .filter(|n| !n.is_empty())
+        .take(MAX_DIRS)
+        .map(str::to_string)
+        .collect()
+}
+
+/// The most of a system's text file read.
+const MAX_TEXT: u64 = 1 << 20;
+
+/// The text of the system's file at `path`.
+fn read_text(ctx: &Ctx<'_>, path: &Path) -> Option<String> {
+    use std::io::Read as _;
+    let path = ctx.linked(path);
+    // (No pipe or device.)
+    if !path.is_file() {
+        return None;
+    }
+    let mut text = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_TEXT)
+        .read_to_end(&mut text)
+        .ok()?;
+    Some(String::from_utf8_lossy(&text).into_owned())
 }
 
 /// `path` under the system root (`None` without one).
@@ -258,95 +402,153 @@ fn rooted(ctx: &Ctx<'_>, path: &str) -> Option<PathBuf> {
     Some(root.join(path.trim_start_matches('/')))
 }
 
-/// The directory module `m` is in.
+/// The directory module `m` is in: the program's, links followed (as the
+/// kernel tells a loader), a library's as it was found.
 fn origin(ctx: &Ctx<'_>, m: usize) -> Option<PathBuf> {
-    ctx.graph.modules[m]
-        .status
-        .path()
-        .and_then(Path::parent)
-        .map(Path::to_path_buf)
+    let path = ctx.graph.modules[m].status.path()?;
+    if m == 0 && std::fs::symlink_metadata(path).is_ok_and(|d| d.is_symlink()) {
+        return std::fs::canonicalize(path)
+            .ok()?
+            .parent()
+            .map(Path::to_path_buf);
+    }
+    path.parent().map(|p| {
+        if p.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            p.to_path_buf()
+        }
+    })
 }
 
-/// A search path entry of module `m`, its `$ORIGIN`, `$LIB`, and
-/// `$PLATFORM` expanded: a directory (under the system root, unless it's
-/// relative to `$ORIGIN`).
-fn expand(ctx: &Ctx<'_>, m: usize, entry: &str) -> Option<PathBuf> {
-    let wide = ctx
+/// Replaces the tokens of `text` (`$NAME`, `${NAME}`) by what `value` says
+/// they are; one it doesn't know stays as it is.
+fn replace_tokens(text: &str, value: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find('$') {
+        let (before, token) = rest.split_at(i);
+        out.push_str(before);
+        let after = &token[1..];
+        let (name, end) = match after.strip_prefix('{') {
+            Some(b) => match b.find('}') {
+                Some(e) => (&b[..e], e + 3),
+                None => ("", 1),
+            },
+            None => {
+                let e = after
+                    .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .unwrap_or(after.len());
+                (&after[..e], e + 1)
+            }
+        };
+        match value(name) {
+            Some(v) => out.push_str(&v),
+            None => out.push_str(&token[..end]),
+        }
+        rest = &token[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// What a name or a search path entry of module `m` is, its tokens
+/// replaced: a path on this machine (under the system root, but for what
+/// starts with `$ORIGIN`). `None`: under a system root there isn't.
+fn expand(ctx: &mut Ctx<'_>, m: usize, entry: &str) -> Option<PathBuf> {
+    let origin = origin(ctx, m);
+    let library = entry
+        .contains("LIB")
+        .then(|| built_in(ctx).first().cloned())
+        .flatten()
+        .unwrap_or_default();
+    // (An entry that starts with it is where the object is on this
+    // machine; elsewhere in one, it is what the system would call that.)
+    let starts = ["$ORIGIN", "${ORIGIN}"]
+        .iter()
+        .filter_map(|t| entry.strip_prefix(t))
+        .any(|r| {
+            entry.starts_with("${")
+                || !r.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        });
+    let here = origin.as_ref().map(|o| o.to_string_lossy().into_owned());
+    let there = origin.as_ref().map(|o| {
+        let inside = ctx.sysroot.as_ref().and_then(|r| o.strip_prefix(r).ok());
+        match inside {
+            Some(i) => format!("/{}", i.to_string_lossy().replace('\\', "/")),
+            None => o.to_string_lossy().into_owned(),
+        }
+    });
+    let platform = ctx
         .search
         .arch
         .as_ref()
-        .and_then(crate::search::Arch::elf_wide)
-        == Some(true);
-    let platform = ctx.search.arch.as_ref().map_or("", |a| a.name.as_str());
-    let e = entry
-        .replace("${LIB}", if wide { "lib64" } else { "lib" })
-        .replace("$LIB", if wide { "lib64" } else { "lib" })
-        .replace("${PLATFORM}", platform)
-        .replace("$PLATFORM", platform);
-    for o in ["${ORIGIN}", "$ORIGIN"] {
-        if let Some(rest) = e.strip_prefix(o) {
-            let base = origin(ctx, m)?;
-            return Some(base.join(rest.trim_start_matches('/')));
-        }
+        .map_or("", |a| match a.name.as_str() {
+            "x64" => "x86_64",
+            "arm64" => "aarch64",
+            other => other,
+        });
+    let first = std::cell::Cell::new(starts);
+    let text = replace_tokens(entry, |name| match name {
+        "ORIGIN" if first.replace(false) => here.clone(),
+        "ORIGIN" => there.clone(),
+        "LIB" => Some(library.trim_matches('/').to_string()),
+        "PLATFORM" => Some(platform.to_string()),
+        _ => None,
+    });
+    if entry.contains("PLATFORM") && !text.contains("PLATFORM") {
+        ctx.note(format!(
+            "$PLATFORM in {entry} was taken for {platform}: glibc has other names for some \
+             processors (haswell)"
+        ));
     }
-    if e.contains('$') {
-        return None;
+    if starts {
+        here.is_some().then(|| PathBuf::from(text))
+    } else if text.starts_with('/') {
+        rooted(ctx, &text)
+    } else {
+        // (Relative to the current directory: the program's, here.)
+        Some(ctx.root_dir.join(text))
     }
-    if e.starts_with('/') {
-        return rooted(ctx, &e);
-    }
-    // (Relative to the current directory: the root's, here.)
-    Some(ctx.root_dir.join(e))
 }
 
-/// The directories `ld.so.conf` names (its includes too), under the
+/// The directories `/etc/ld.so.conf` names (its includes' too), under the
 /// system root.
-fn ld_so_conf(ctx: &Ctx<'_>) -> Vec<PathBuf> {
+fn ld_so_conf(ctx: &mut Ctx<'_>) -> Vec<PathBuf> {
+    if let Some(dirs) = &ctx.elf.conf {
+        return dirs.clone();
+    }
     let mut out = Vec::new();
-    let Some(conf) = rooted(ctx, "/etc/ld.so.conf") else {
-        return out;
-    };
-    let mut files = vec![(conf, 0)];
+    let mut files: Vec<(PathBuf, usize)> = rooted(ctx, "/etc/ld.so.conf")
+        .map(|p| (p, 0))
+        .into_iter()
+        .collect();
+    let mut read = 0;
     while let Some((file, depth)) = files.pop() {
-        let Ok(text) = std::fs::read_to_string(&file) else {
+        read += 1;
+        if read > MAX_DIRS {
+            break;
+        }
+        let Some(text) = read_text(ctx, &file) else {
             continue;
         };
+        let mut included = Vec::new();
         for line in text.lines() {
             let line = line.split('#').next().unwrap_or("").trim();
-            if let Some(pattern) = line.strip_prefix("include").map(str::trim) {
+            if let Some(patterns) = line
+                .strip_prefix("include")
+                .filter(|p| p.starts_with([' ', '\t']))
+            {
                 if depth >= 8 {
                     continue;
                 }
-                // `dir/*.conf` (a glob of one `*`, in the file name).
-                let Some(p) = rooted(ctx, pattern) else {
-                    continue;
-                };
-                let (dir, name) = (
-                    p.parent().map(Path::to_path_buf),
-                    p.file_name().map(|n| n.to_string_lossy().into_owned()),
-                );
-                let (Some(dir), Some(name)) = (dir, name) else {
-                    continue;
-                };
-                let (head, tail) = name.split_once('*').unwrap_or((&name, ""));
-                let mut matched: Vec<PathBuf> = std::fs::read_dir(&dir)
-                    .map(|rd| {
-                        rd.flatten()
-                            .map(|e| e.path())
-                            .filter(|f| {
-                                let n = f
-                                    .file_name()
-                                    .map(|n| n.to_string_lossy().into_owned())
-                                    .unwrap_or_default();
-                                n.starts_with(head)
-                                    && n.ends_with(tail)
-                                    && n.len() >= head.len() + tail.len()
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                matched.sort();
-                files.extend(matched.into_iter().rev().map(|f| (f, depth + 1)));
+                for pattern in patterns.split_whitespace() {
+                    included.extend(
+                        matching(ctx, &file, pattern)
+                            .into_iter()
+                            .map(|f| (f, depth + 1)),
+                    );
+                }
             } else if line.starts_with('/')
                 && out.len() < MAX_DIRS
                 && let Some(d) = rooted(ctx, line)
@@ -354,164 +556,616 @@ fn ld_so_conf(ctx: &Ctx<'_>) -> Vec<PathBuf> {
                 out.push(d);
             }
         }
+        files.extend(included.into_iter().rev());
+    }
+    ctx.elf.conf = Some(out.clone());
+    out
+}
+
+/// The files an `include` of the configuration file `from` names:
+/// `dir/*.conf` (a glob of one `*`, in the file name), from the root or
+/// beside it.
+fn matching(ctx: &Ctx<'_>, from: &Path, pattern: &str) -> Vec<PathBuf> {
+    let path = if pattern.starts_with('/') {
+        rooted(ctx, pattern)
+    } else {
+        from.parent().map(|d| d.join(pattern))
+    };
+    let Some(path) = path else { return Vec::new() };
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Vec::new();
+    };
+    let name = name.to_string_lossy();
+    let Some((head, tail)) = name.split_once('*') else {
+        return vec![path];
+    };
+    let mut matched: Vec<PathBuf> = std::fs::read_dir(ctx.linked(dir))
+        .map(|rd| {
+            rd.flatten()
+                .take(MAX_DIRS)
+                .map(|e| e.path())
+                .filter(|f| {
+                    let n = f
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    n.starts_with(head)
+                        && n.ends_with(tail)
+                        && n.len() >= head.len() + tail.len()
+                        && (!n.starts_with('.') || head.starts_with('.'))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    matched.sort();
+    matched
+}
+
+/// The libraries of `/etc/ld.so.cache`, if there is one.
+fn cache(ctx: &mut Ctx<'_>) -> Option<Vec<Cached>> {
+    if ctx.elf.cache.is_none() {
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        let read = rooted(ctx, "/etc/ld.so.cache")
+            .map(|p| ctx.linked(&p))
+            .filter(|p| p.is_file())
+            .and_then(|p| turbonop_mmap::Mmap::open_named(&p).ok())
+            .and_then(|map| {
+                Some(
+                    ld_cache::libraries(&map)?
+                        .into_iter()
+                        .map(|l| Cached {
+                            name: text(l.name),
+                            path: text(l.path),
+                            kind: l.kind,
+                            level: l.level.map(text),
+                        })
+                        .collect(),
+                )
+            });
+        ctx.elf.cache = Some(read);
+    }
+    ctx.elf.cache.clone().flatten()
+}
+
+/// The directories built into the loader, as it names them, the first
+/// first: read from the interpreter's own strings, where it has them
+/// (each distribution sets its own); else the usual ones.
+fn built_in(ctx: &mut Ctx<'_>) -> Vec<String> {
+    if let Some(dirs) = &ctx.elf.built_in {
+        return dirs.clone();
+    }
+    let rules = rules(ctx);
+    let read = interpreter(ctx)
+        .and_then(|i| ctx.loaded.get(i)?.as_ref())
+        .and_then(|l| strings_of_directories(l.data(), rules));
+    let dirs = read.unwrap_or_else(|| usual_dirs(ctx, rules));
+    ctx.elf.built_in = Some(dirs.clone());
+    dirs
+}
+
+/// The library directories in `data`, a loader's: glibc's are strings one
+/// after another, each ending with a slash; musl's are one, with colons.
+fn strings_of_directories(data: &[u8], rules: Rules) -> Option<Vec<String>> {
+    let is_dir = |s: &[u8]| {
+        s.starts_with(b"/")
+            && s.windows(3).any(|w| w == b"lib")
+            && s.iter().all(|c| c.is_ascii_graphic())
+    };
+    let text = |s: &[u8]| String::from_utf8_lossy(s).into_owned();
+    match rules {
+        Rules::Glibc => {
+            let mut run: Vec<&[u8]> = Vec::new();
+            for s in data.split(|&b| b == 0) {
+                if s.len() > 4 && s.ends_with(b"/") && is_dir(s) && run.len() < 64 {
+                    run.push(s);
+                    continue;
+                }
+                // (`/lib` and `/usr/lib`, or the like: two at least.)
+                if run.len() >= 2 {
+                    break;
+                }
+                run.clear();
+            }
+            (run.len() >= 2).then(|| {
+                run.iter()
+                    .map(|s| text(s).trim_end_matches('/').to_string())
+                    .collect()
+            })
+        }
+        Rules::Musl => data
+            .split(|&b| b == 0)
+            .find(|s| s.contains(&b':') && s.split(|&b| b == b':').all(is_dir))
+            .map(|s| text(s).split(':').map(str::to_string).collect()),
+        Rules::Bionic => None,
+    }
+}
+
+/// The usual default directories: glibc's as Debian and as others build it
+/// (multiarch, `lib64` for 64-bit objects, `lib`); musl's; Android's.
+fn usual_dirs(ctx: &Ctx<'_>, rules: Rules) -> Vec<String> {
+    let arch = ctx.search.arch.as_ref();
+    let wide = arch.and_then(crate::search::Arch::elf_wide) == Some(true);
+    let mut dirs: Vec<String> = Vec::new();
+    match rules {
+        Rules::Musl => {
+            return ["/lib", "/usr/local/lib", "/usr/lib"]
+                .map(str::to_string)
+                .to_vec();
+        }
+        Rules::Bionic => {
+            let lib = if wide { "lib64" } else { "lib" };
+            for d in [
+                "/system",
+                "/vendor",
+                "/odm",
+                "/apex/com.android.runtime",
+                "/apex/com.android.art",
+            ] {
+                dirs.push(format!("{d}/{lib}"));
+            }
+            dirs.push(format!("/apex/com.android.runtime/{lib}/bionic"));
+        }
+        Rules::Glibc => {
+            let big = arch.is_some_and(crate::search::Arch::big_endian);
+            let triple = match arch.map(|a| a.name.as_str()) {
+                Some("x64" | "x86_64") => Some("x86_64-linux-gnu"),
+                Some("x86" | "i386") => Some("i386-linux-gnu"),
+                Some("arm64" | "aarch64") => Some("aarch64-linux-gnu"),
+                Some("arm" | "thumb") => Some("arm-linux-gnueabihf"),
+                Some("riscv64") => Some("riscv64-linux-gnu"),
+                Some("loongarch64") => Some("loongarch64-linux-gnu"),
+                Some("powerpc64") if big => Some("powerpc64-linux-gnu"),
+                Some("powerpc64") => Some("powerpc64le-linux-gnu"),
+                Some("powerpc") => Some("powerpc-linux-gnu"),
+                Some("mips") if big => Some("mips-linux-gnu"),
+                Some("mips") => Some("mipsel-linux-gnu"),
+                Some("mips64") if big => Some("mips64-linux-gnuabi64"),
+                Some("mips64") => Some("mips64el-linux-gnuabi64"),
+                _ => None,
+            };
+            if let Some(t) = triple {
+                dirs.extend([format!("/lib/{t}"), format!("/usr/lib/{t}")]);
+            }
+            if wide {
+                dirs.extend(["/lib64".to_string(), "/usr/lib64".to_string()]);
+            }
+            dirs.extend(["/lib".to_string(), "/usr/lib".to_string()]);
+        }
+    }
+    dirs
+}
+
+/// The processor levels `glibc-hwcaps` directories are for (ld.so's
+/// manual page), of each machine that has any, the lowest first.
+const LEVELS: &[&[&str]] = &[
+    &["x86-64-v2", "x86-64-v3", "x86-64-v4"],
+    &["power9", "power10"],
+    &["z13", "z14", "z15", "z16"],
+];
+
+/// The levels the processor asked for has, the highest first.
+fn levels(ctx: &Ctx<'_>) -> Vec<&'static str> {
+    let Some(cpu) = ctx.options.cpu.as_deref() else {
+        return Vec::new();
+    };
+    LEVELS
+        .iter()
+        .find_map(|names| {
+            let at = names.iter().position(|n| *n == cpu)?;
+            Some(names[..=at].iter().rev().copied().collect())
+        })
+        .unwrap_or_default()
+}
+
+/// Whether `cpu` names a processor level this knows.
+pub(crate) fn is_level(cpu: &str) -> bool {
+    LEVELS.iter().any(|names| names.contains(&cpu))
+}
+
+/// Every level's name.
+pub(crate) fn level_names() -> impl Iterator<Item = &'static str> {
+    LEVELS.iter().flat_map(|names| names.iter().copied())
+}
+
+/// The module `name` is already loaded as, as the loader finds one again
+/// before it looks for a file.
+pub(crate) fn already(
+    ctx: &mut Ctx<'_>,
+    loader: usize,
+    name: &str,
+    kind: DepKind,
+) -> Option<usize> {
+    if matches!(kind, DepKind::Interpreter | DepKind::Audit) || name.contains('/') {
+        return None;
+    }
+    if rules(ctx) == Rules::Musl {
+        // (musl's loader is its C library, by any of these names.)
+        let own = ["c", "pthread", "rt", "m", "dl", "util", "xnet"];
+        let is_own = name
+            .strip_prefix("lib")
+            .and_then(|n| n.split_once('.'))
+            .is_some_and(|(n, _)| own.contains(&n));
+        if is_own && let Some(i) = interpreter(ctx) {
+            return Some(i);
+        }
+        return ctx.elf.names.get(name).copied();
+    }
+    let name = if name.contains('$') {
+        expand_name(ctx, loader, name)
+    } else {
+        name.to_string()
+    };
+    ctx.elf.names.get(&name).copied()
+}
+
+/// Records the names module `m`, just loaded by `name`, is found again by.
+pub(crate) fn loaded(ctx: &mut Ctx<'_>, m: usize, name: &str, kind: DepKind) {
+    // (An audit library is loaded apart, for the loader's own use.)
+    if kind == DepKind::Audit {
+        return;
+    }
+    if rules(ctx) != Rules::Musl
+        && let Some(soname) = file(ctx, m).and_then(|f| f.dynamic.soname.clone())
+    {
+        ctx.elf.names.entry(soname).or_insert(m);
+    }
+    if !name.contains('/') {
+        ctx.elf.names.entry(name.to_string()).or_insert(m);
+    }
+}
+
+/// A plain name, its `$LIB` and the like replaced.
+fn expand_name(ctx: &mut Ctx<'_>, m: usize, name: &str) -> String {
+    match expand(ctx, m, name) {
+        Some(p) if name.starts_with("$ORIGIN") || name.starts_with("${ORIGIN}") => {
+            p.to_string_lossy().into_owned()
+        }
+        _ => name.to_string(),
+    }
+}
+
+/// Where a library may be.
+enum Place {
+    Directory(PathBuf, Found),
+    Cache,
+}
+
+/// The run paths `m`'s libraries are looked for in, by glibc's rules:
+/// `DT_RPATH`s, and `m`'s own `DT_RUNPATH`.
+fn run_paths(ctx: &mut Ctx<'_>, m: usize) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let runpath = file(ctx, m)
+        .map(|f| f.dynamic.runpath.clone())
+        .unwrap_or_default();
+    let mut rpaths = Vec::new();
+    // DT_RPATH: the loader's, then its loaders' (but none if the loader has
+    // a DT_RUNPATH; and none of an object that has one).
+    if runpath.is_empty() {
+        for o in loaders(ctx, m) {
+            let own = file(ctx, o)
+                .map(|f| &f.dynamic)
+                .filter(|d| d.runpath.is_empty())
+                .map(|d| d.rpath.clone())
+                .unwrap_or_default();
+            rpaths.extend(own.iter().filter_map(|r| expand(ctx, o, r)));
+        }
+    }
+    let runpaths = runpath.iter().filter_map(|r| expand(ctx, m, r)).collect();
+    (rpaths, runpaths)
+}
+
+/// Module `m`, what loaded it, and so on to the program.
+fn loaders(ctx: &Ctx<'_>, m: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut at = Some(m);
+    while let Some(o) = at
+        && out.len() < 64
+    {
+        out.push(o);
+        at = ctx.parent.get(o).copied().flatten();
     }
     out
 }
 
-/// The default directories: multiarch, `lib64` (for 64-bit objects),
-/// `lib`; Android's for its linker.
-fn default_dirs(ctx: &Ctx<'_>) -> Vec<PathBuf> {
-    let wide = ctx
-        .search
-        .arch
-        .as_ref()
-        .and_then(crate::search::Arch::elf_wide)
-        == Some(true);
-    let android = file(ctx, 0)
-        .and_then(|f| f.dynamic.interp.as_deref())
-        .is_some_and(|i| i.contains("/system/bin/linker"));
-    let mut dirs: Vec<String> = Vec::new();
-    if android {
-        let lib = if wide { "lib64" } else { "lib" };
-        for d in [
-            "/system",
-            "/vendor",
-            "/odm",
-            "/apex/com.android.runtime",
-            "/apex/com.android.art",
-        ] {
-            dirs.push(format!("{d}/{lib}"));
-        }
-        dirs.push(format!("/apex/com.android.runtime/{lib}/bionic"));
+/// Where glibc looks for a library `m` needs, in order.
+fn glibc_places(ctx: &mut Ctx<'_>, m: usize) -> Vec<Place> {
+    let (rpaths, runpaths) = run_paths(ctx, m);
+    let place = |how: Found| move |d: PathBuf| Place::Directory(d, how);
+    let mut out: Vec<Place> = rpaths.into_iter().map(place(Found::Rpath)).collect();
+    out.extend(
+        ctx.options
+            .dirs
+            .iter()
+            .cloned()
+            .map(place(Found::SearchDir)),
+    );
+    out.extend(runpaths.into_iter().map(place(Found::Runpath)));
+    if cache(ctx).is_some() {
+        out.push(Place::Cache);
     } else {
-        let big = ctx
-            .search
-            .arch
-            .as_ref()
-            .is_some_and(super::search::Arch::big_endian);
-        let triple = match ctx.search.arch.as_ref().map(|a| a.name.as_str()) {
-            Some("x64" | "x86_64") => Some("x86_64-linux-gnu"),
-            Some("x86" | "i386") => Some("i386-linux-gnu"),
-            Some("arm64" | "aarch64") => Some("aarch64-linux-gnu"),
-            Some("arm" | "thumb") => Some("arm-linux-gnueabihf"),
-            Some("riscv64") => Some("riscv64-linux-gnu"),
-            Some("loongarch64") => Some("loongarch64-linux-gnu"),
-            Some("powerpc64") if big => Some("powerpc64-linux-gnu"),
-            Some("powerpc64") => Some("powerpc64le-linux-gnu"),
-            Some("powerpc") => Some("powerpc-linux-gnu"),
-            Some("mips") if big => Some("mips-linux-gnu"),
-            Some("mips") => Some("mipsel-linux-gnu"),
-            Some("mips64") if big => Some("mips64-linux-gnuabi64"),
-            Some("mips64") => Some("mips64el-linux-gnuabi64"),
-            _ => None,
-        };
-        if let Some(t) = triple {
-            dirs.extend([format!("/lib/{t}"), format!("/usr/lib/{t}")]);
-        }
-        if wide {
-            dirs.extend(["/lib64".to_string(), "/usr/lib64".to_string()]);
-        }
-        dirs.extend(["/lib".to_string(), "/usr/lib".to_string()]);
+        out.extend(ld_so_conf(ctx).into_iter().map(place(Found::LdSoConf)));
     }
-    dirs.iter().filter_map(|d| rooted(ctx, d)).collect()
+    if !file(ctx, m).is_some_and(|f| f.dynamic.no_defaults) {
+        let dirs = built_in(ctx);
+        out.extend(
+            dirs.iter()
+                .filter_map(|d| rooted(ctx, d))
+                .map(place(Found::DefaultDir)),
+        );
+    }
+    out
+}
+
+/// Where musl looks for a library `m` needs, in order.
+fn musl_places(ctx: &mut Ctx<'_>, m: usize) -> Vec<Place> {
+    let place = |how: Found| move |d: PathBuf| Place::Directory(d, how);
+    let mut out: Vec<Place> = ctx
+        .options
+        .dirs
+        .iter()
+        .cloned()
+        .map(place(Found::SearchDir))
+        .collect();
+    for o in loaders(ctx, m) {
+        let Some(d) = file(ctx, o).map(|f| &f.dynamic) else {
+            continue;
+        };
+        // (Either tag, alike.)
+        let (path, how) = if d.runpath.is_empty() {
+            (d.rpath.clone(), Found::Rpath)
+        } else {
+            (d.runpath.clone(), Found::Runpath)
+        };
+        // (One with a token it doesn't know is no path at all.)
+        let known = |r: &String| {
+            !r.replace("${ORIGIN}", "")
+                .replace("$ORIGIN", "")
+                .contains('$')
+        };
+        if path.iter().all(known) {
+            out.extend(
+                path.iter()
+                    .filter(|r| !r.is_empty())
+                    .filter_map(|r| expand(ctx, o, r))
+                    .map(place(how)),
+            );
+        }
+    }
+    // Its own file of directories, else those built in.
+    let named = file(ctx, 0)
+        .and_then(|f| f.dynamic.interp.clone())
+        .and_then(|i| {
+            let name = i.rsplit('/').next()?;
+            let machine = name.strip_prefix("ld-musl-")?.strip_suffix(".so.1")?;
+            let prefix = i.strip_suffix(name)?.strip_suffix("/lib/")?;
+            rooted(ctx, &format!("{prefix}/etc/ld-musl-{machine}.path"))
+        })
+        .and_then(|p| read_text(ctx, &p));
+    let dirs = match named {
+        Some(text) => text
+            .split([':', '\n'])
+            .filter(|d| !d.is_empty())
+            .take(MAX_DIRS)
+            .map(str::to_string)
+            .collect(),
+        None => built_in(ctx),
+    };
+    out.extend(
+        dirs.iter()
+            .filter_map(|d| rooted(ctx, d))
+            .map(place(Found::DefaultDir)),
+    );
+    out
+}
+
+/// What became of one candidate file.
+enum Tried {
+    /// It is the library.
+    Library(Box<Loaded>),
+    /// The search goes on.
+    Next,
+    /// The search ends there, without one.
+    Stop(Status),
+}
+
+/// A search under way: the paths tried, and the first file that was there
+/// but not one to load.
+#[derive(Default)]
+struct Attempt {
+    tried: Vec<PathBuf>,
+    other: Option<Status>,
+}
+
+impl Attempt {
+    fn open(&mut self, ctx: &Ctx<'_>, rules: Rules, path: &Path) -> Tried {
+        if self.tried.iter().any(|t| t == path) {
+            return Tried::Next;
+        }
+        let rejected = match ctx.search.open(&ctx.linked(path)) {
+            Ok(loaded) => return Tried::Library(Box::new(loaded)),
+            Err(r) => r,
+        };
+        self.tried.push(path.to_path_buf());
+        let path = path.to_path_buf();
+        match rejected {
+            Reject::Absent => Tried::Next,
+            Reject::WrongArch(arch) => {
+                let status = Status::WrongArch { path, arch };
+                // (musl doesn't look: it loads it, and goes wrong.)
+                if rules == Rules::Musl {
+                    return Tried::Stop(status);
+                }
+                self.other.get_or_insert(status);
+                Tried::Next
+            }
+            Reject::Unreadable(why) => {
+                self.other.get_or_insert(Status::Unreadable { path, why });
+                Tried::Next
+            }
+            Reject::NotAnImage(why) => Tried::Stop(Status::Unreadable {
+                path,
+                why: format!("{why}: the loader stops there"),
+            }),
+        }
+    }
 }
 
 /// Where `name` is, as `loader` loads it.
 pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKind) -> Resolved {
-    if name.contains('\0') {
+    if name.is_empty() || name.contains('\0') {
         return Resolved::Other(Status::Missing { tried: Vec::new() });
     }
+    let rules = rules(ctx);
+    let mut attempt = Attempt::default();
     // A path: as named (an absolute one under the system root).
     if kind == DepKind::Interpreter || name.contains('/') {
-        let path = if name.starts_with('/') {
-            match rooted(ctx, name) {
-                Some(p) => p,
-                None => return Resolved::Other(Status::Unsearched),
+        let path = if rules == Rules::Musl || kind == DepKind::Interpreter {
+            if name.starts_with('/') {
+                rooted(ctx, name)
+            } else {
+                Some(ctx.root_dir.join(name))
             }
         } else {
-            ctx.root_dir.join(name)
+            expand(ctx, loader, name)
         };
-        return match ctx.search.open(&path) {
-            Ok(loaded) => Resolved::File {
+        let Some(path) = path else {
+            return Resolved::Other(Status::Unsearched);
+        };
+        return match attempt.open(ctx, rules, &path) {
+            Tried::Library(loaded) => Resolved::File {
                 path,
                 how: Found::Path,
-                loaded,
+                loaded: *loaded,
             },
-            Err(Reject::WrongArch(arch)) => Resolved::Other(Status::WrongArch { path, arch }),
-            Err(Reject::Unreadable(why)) => Resolved::Other(Status::Unreadable { path, why }),
-            Err(Reject::Absent) => Resolved::Other(Status::Missing { tried: vec![path] }),
+            Tried::Stop(status) => Resolved::Other(status),
+            Tried::Next => Resolved::Other(attempt.other.unwrap_or(Status::Missing {
+                tried: attempt.tried,
+            })),
         };
     }
-    let mut dirs: Vec<(PathBuf, Found)> = Vec::new();
-    let runpath = file(ctx, loader)
-        .map(|f| f.dynamic.runpath.clone())
-        .unwrap_or_default();
-    // DT_RPATH: the loader's, then its loaders' (but none if the loader has
-    // a DT_RUNPATH; and none of an object that has one).
-    if runpath.is_empty() {
-        let mut at = Some(loader);
-        let mut steps = 0;
-        while let Some(o) = at {
-            if let Some(d) = file(ctx, o).map(|f| &f.dynamic)
-                && d.runpath.is_empty()
-            {
-                for r in &d.rpath {
-                    if let Some(dir) = expand(ctx, o, r) {
-                        dirs.push((dir, Found::Rpath));
+    let places = match rules {
+        Rules::Musl => musl_places(ctx, loader),
+        Rules::Glibc | Rules::Bionic => glibc_places(ctx, loader),
+    };
+    let levels = match rules {
+        Rules::Glibc => levels(ctx),
+        Rules::Musl | Rules::Bionic => Vec::new(),
+    };
+    for place in places {
+        let candidates: Vec<(PathBuf, Found)> = match place {
+            Place::Directory(dir, how) => levels
+                .iter()
+                .map(|l| (dir.join("glibc-hwcaps").join(l).join(name), how))
+                .chain([(dir.join(name), how)])
+                .collect(),
+            Place::Cache => in_cache(ctx, loader, name, &levels)
+                .map(|p| (p, Found::Cache))
+                .into_iter()
+                .collect(),
+        };
+        for (path, how) in candidates {
+            match attempt.open(ctx, rules, &path) {
+                Tried::Library(loaded) => {
+                    if how == Found::LdSoConf {
+                        ctx.note(
+                            "the system root has no /etc/ld.so.cache: what is in ld.so.conf's \
+                             directories is found only once ldconfig has been run"
+                                .into(),
+                        );
                     }
+                    return Resolved::File {
+                        path,
+                        how,
+                        loaded: *loaded,
+                    };
                 }
-            }
-            at = ctx.parent[o];
-            steps += 1;
-            if steps > 64 {
-                break;
+                Tried::Stop(status) => return Resolved::Other(status),
+                Tried::Next => {}
             }
         }
     }
-    for d in &ctx.options.dirs {
-        dirs.push((d.clone(), Found::SearchDir));
-    }
-    for r in runpath {
-        if let Some(dir) = expand(ctx, loader, &r) {
-            dirs.push((dir, Found::Runpath));
-        }
-    }
-    for d in ld_so_conf(ctx) {
-        dirs.push((d, Found::LdSoConf));
-    }
-    for d in default_dirs(ctx) {
-        dirs.push((d, Found::DefaultDir));
-    }
-    let mut tried = Vec::new();
-    let mut other = None;
-    for (dir, how) in dirs {
-        let path = dir.join(name);
-        if tried.contains(&path) {
-            continue;
-        }
-        match ctx.search.open(&path) {
-            Ok(loaded) => return Resolved::File { path, how, loaded },
-            Err(Reject::Absent) => {}
-            Err(Reject::WrongArch(arch)) => {
-                other.get_or_insert(Status::WrongArch {
-                    path: path.clone(),
-                    arch,
-                });
-            }
-            Err(Reject::Unreadable(why)) => {
-                other.get_or_insert(Status::Unreadable {
-                    path: path.clone(),
-                    why,
-                });
-            }
-        }
-        tried.push(path);
-    }
-    Resolved::Other(other.unwrap_or(if ctx.sysroot.is_none() {
+    Resolved::Other(attempt.other.unwrap_or(if ctx.sysroot.is_none() {
         Status::Unsearched
     } else {
-        Status::Missing { tried }
+        Status::Missing {
+            tried: attempt.tried,
+        }
     }))
+}
+
+/// The file the cache has for `name`, for the highest of `levels` it has
+/// one of. (Only that one: if it is gone, the loader goes on to the
+/// default directories, not to the cache's next.)
+fn in_cache(ctx: &mut Ctx<'_>, loader: usize, name: &str, levels: &[&str]) -> Option<PathBuf> {
+    let all = cache(ctx)?;
+    // (The kind of what this program can load: the first of the cache that
+    // it can.)
+    let mut kinds: Vec<u32> = Vec::new();
+    let mut own = None;
+    for l in &all {
+        if kinds.contains(&l.kind) {
+            continue;
+        }
+        let Some(path) = rooted(ctx, &l.path) else {
+            continue;
+        };
+        match ctx.search.open(&ctx.linked(&path)) {
+            Ok(_) => {
+                own = Some(l.kind);
+                break;
+            }
+            // (A file gone says nothing of its kind.)
+            Err(Reject::Absent) => {}
+            Err(_) => kinds.push(l.kind),
+        }
+    }
+    let own = own?;
+    let defaults: Vec<String> = if file(ctx, loader).is_some_and(|f| f.dynamic.no_defaults) {
+        built_in(ctx)
+    } else {
+        Vec::new()
+    };
+    let found: Vec<&Cached> = all
+        .iter()
+        .filter(|l| l.name == name && l.kind == own)
+        .filter(|l| {
+            !defaults
+                .iter()
+                .any(|d| l.path.rsplit_once('/').is_some_and(|(dir, _)| dir == d))
+        })
+        .collect();
+    let best = levels
+        .iter()
+        .find_map(|level| found.iter().find(|l| l.level.as_deref() == Some(*level)))
+        .or_else(|| found.iter().find(|l| l.level.is_none()))?;
+    rooted(ctx, &best.path)
+}
+
+/// The files a processor of a higher level would load instead of module
+/// `m`, found in `dir` or by the cache: (the level, the file).
+pub(crate) fn for_other_processors(ctx: &mut Ctx<'_>, m: usize) -> Vec<(String, PathBuf)> {
+    if rules(ctx) != Rules::Glibc {
+        return Vec::new();
+    }
+    let Status::Found { path, how } = ctx.graph.modules[m].status.clone() else {
+        return Vec::new();
+    };
+    if matches!(how, Found::Root | Found::Path) {
+        return Vec::new();
+    }
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Vec::new();
+    };
+    let have = levels(ctx).len();
+    let hwcaps = dir.join("glibc-hwcaps");
+    if !hwcaps.is_dir() {
+        return Vec::new();
+    }
+    LEVELS
+        .iter()
+        .flat_map(|names| names.iter().skip(have))
+        .map(|level| ((*level).to_string(), hwcaps.join(level).join(name)))
+        .filter(|(_, p)| ctx.search.open(&ctx.linked(p)).is_ok())
+        .collect()
 }
 
 /// An object's dynamic symbols: those it defines (each with the versions
@@ -586,6 +1240,7 @@ fn defines(s: &Symbols, name: &str, version: Option<&str>) -> bool {
 /// found or not.
 pub(crate) fn check(ctx: &mut Ctx<'_>) {
     let n = ctx.graph.modules.len();
+    let suppressed = versions(ctx);
     // (Of the modules read, not of the graph: the graph is changed.)
     let all: Vec<Option<&Symbols>> = ctx
         .loaded
@@ -631,7 +1286,12 @@ pub(crate) fn check(ctx: &mut Ctx<'_>) {
         ctx.graph.modules[m].exports = own.defined.len();
         let mut missing = Vec::new();
         for (name, version, weak) in &own.undefined {
-            if *weak {
+            // (A version said missing already.)
+            if *weak
+                || version
+                    .as_ref()
+                    .is_some_and(|v| suppressed.contains(&(m, v.clone())))
+            {
                 continue;
             }
             let found = all.iter().enumerate().any(|(o, s)| {
@@ -652,3 +1312,107 @@ pub(crate) fn check(ctx: &mut Ctx<'_>) {
         ctx.graph.modules[m].unresolved = missing;
     }
 }
+
+/// Checks the versions each object needs of its libraries against those
+/// they define, as glibc does before it runs anything (musl doesn't): the
+/// (module, version) pairs missing.
+fn versions(ctx: &mut Ctx<'_>) -> Vec<(usize, String)> {
+    let mut missing = Vec::new();
+    if rules(ctx) != Rules::Glibc {
+        return missing;
+    }
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    // What each defines: none, an object without versions.
+    let defined: Vec<Vec<String>> = ctx
+        .loaded
+        .iter()
+        .map(|l| {
+            l.as_ref()
+                .and_then(Loaded::image)
+                .and_then(|i| {
+                    Some(
+                        i.elf_image()?
+                            .version_definitions()
+                            .iter()
+                            .map(|d| text(d.name))
+                            .collect(),
+                    )
+                })
+                .unwrap_or_default()
+        })
+        .collect();
+    let mut problems = Vec::new();
+    for m in 0..ctx.graph.modules.len() {
+        let Some(image) = ctx.loaded[m].as_ref().and_then(Loaded::image) else {
+            continue;
+        };
+        let Some(image) = image.elf_image() else {
+            continue;
+        };
+        let needs = image.version_needs();
+        for need in &needs {
+            let file = text(need.file);
+            let Some(&provider) = ctx.elf.names.get(&file) else {
+                continue;
+            };
+            let name = |i: usize| ctx.graph.modules[i].name.clone();
+            if defined[provider].is_empty() {
+                problems.push(crate::Problem {
+                    severity: crate::Severity::Warning,
+                    module: m,
+                    message: format!(
+                        "{} needs versions of {file}, and {} has none: glibc warns, and takes \
+                         its symbols as they are",
+                        name(m),
+                        name(provider)
+                    ),
+                });
+                continue;
+            }
+            for v in &need.versions {
+                let version = text(v.name);
+                if defined[provider].contains(&version) {
+                    continue;
+                }
+                let weak = v.flags & turbonop_elf_image::versions::VER_FLG_WEAK != 0;
+                problems.push(crate::Problem {
+                    severity: if weak {
+                        crate::Severity::Warning
+                    } else {
+                        crate::Severity::Error
+                    },
+                    module: m,
+                    message: format!(
+                        "{} needs version {version} of {file}, which {} doesn't define",
+                        name(m),
+                        name(provider)
+                    ),
+                });
+                missing.push((m, version));
+            }
+        }
+        // Relative relocations packed (DT_RELR): glibc wants the object to
+        // say so in what it needs of the C library.
+        let libc = needs.iter().find(|n| n.file == b"libc.so.6");
+        if let Some(libc) = libc
+            && image.dynamic().iter().any(|d| d.tag == DynamicTag::RELR)
+            && !libc.versions.iter().any(|v| v.name == RELR_VERSION)
+        {
+            problems.push(crate::Problem {
+                severity: crate::Severity::Error,
+                module: m,
+                message: format!(
+                    "{} has packed relocations (DT_RELR) but doesn't need {}, without which \
+                     glibc refuses it",
+                    ctx.graph.modules[m].name,
+                    String::from_utf8_lossy(RELR_VERSION)
+                ),
+            });
+        }
+    }
+    ctx.graph.problems.extend(problems);
+    missing
+}
+
+/// The version an object with `DT_RELR` needs of glibc.
+const RELR_VERSION: &[u8] = b"GLIBC_ABI_DT_RELR";

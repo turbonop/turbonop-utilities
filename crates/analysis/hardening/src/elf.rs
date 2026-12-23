@@ -1,6 +1,8 @@
 //! An ELF image's.
 
-use turbonop_elf::{DynamicTag, FileType, Machine, SectionType, SegmentType, segment_flags};
+use turbonop_elf::{
+    DynamicTag, FileType, Machine, SectionType, SegmentType, gnu_property, segment_flags,
+};
 
 use super::{Check, State, c, on_off};
 
@@ -87,11 +89,31 @@ pub(super) fn elf_checks(
                 "PT_GNU_STACK executable"
             },
         )),
-        None => out.push(c(
-            "NX stack",
-            State::Off,
-            "no PT_GNU_STACK: the stack is executable by default",
-        )),
+        // (What its absence means is the machine's: seen on Linux, x86's
+        // stack is executable, x86-64's isn't, though glibc takes a library
+        // without one to want it.)
+        None => {
+            let (state, detail) = match elf.header().machine {
+                _ if segs.is_empty() => (State::NotApplicable, "no segments"),
+                Machine::I386 => (
+                    State::Off,
+                    "no PT_GNU_STACK: the stack is executable by default",
+                ),
+                Machine::X86_64 if interp || !dyn_type => (
+                    State::On,
+                    "no PT_GNU_STACK: not executable by default on x86-64",
+                ),
+                Machine::X86_64 => (
+                    State::Off,
+                    "no PT_GNU_STACK: glibc gives a program that loads it an executable stack",
+                ),
+                _ => (
+                    State::Info,
+                    "no PT_GNU_STACK: the system's default for the machine",
+                ),
+            };
+            out.push(c("NX stack", state, detail));
+        }
     }
     let wx: Vec<String> = segs
         .iter()
@@ -206,13 +228,16 @@ pub(super) fn elf_checks(
         ),
     });
     // GNU properties: x86's IBT and SHSTK, AArch64's BTI and PAC.
-    let (x86, arm) = gnu_properties(elf);
+    let marked = image.map_or_else(
+        || elf.gnu_properties(),
+        turbonop_elf_image::ImageFile::gnu_properties,
+    );
     let machine = elf.header().machine;
     if machine == Machine::X86_64 || machine == Machine::I386 {
         out.push(c(
             "CET IBT",
-            on_off(x86 & 1 != 0),
-            if x86 & 1 != 0 {
+            on_off(marked.has(gnu_property::X86_FEATURE_IBT)),
+            if marked.has(gnu_property::X86_FEATURE_IBT) {
                 "GNU_PROPERTY_X86_FEATURE_1_IBT"
             } else {
                 "not marked IBT (every object must be)"
@@ -220,8 +245,8 @@ pub(super) fn elf_checks(
         ));
         out.push(c(
             "CET shadow stack",
-            on_off(x86 & 2 != 0),
-            if x86 & 2 != 0 {
+            on_off(marked.has(gnu_property::X86_FEATURE_SHSTK)),
+            if marked.has(gnu_property::X86_FEATURE_SHSTK) {
                 "GNU_PROPERTY_X86_FEATURE_1_SHSTK"
             } else {
                 "not marked SHSTK (every object must be)"
@@ -230,8 +255,8 @@ pub(super) fn elf_checks(
     } else if machine == Machine::AARCH64 {
         out.push(c(
             "BTI",
-            on_off(arm & 1 != 0),
-            if arm & 1 != 0 {
+            on_off(marked.has(gnu_property::AARCH64_FEATURE_BTI)),
+            if marked.has(gnu_property::AARCH64_FEATURE_BTI) {
                 "GNU_PROPERTY_AARCH64_FEATURE_1_BTI"
             } else {
                 "not marked BTI (every object must be)"
@@ -239,8 +264,8 @@ pub(super) fn elf_checks(
         ));
         out.push(c(
             "PAC",
-            on_off(arm & 2 != 0),
-            if arm & 2 != 0 {
+            on_off(marked.has(gnu_property::AARCH64_FEATURE_PAC)),
+            if marked.has(gnu_property::AARCH64_FEATURE_PAC) {
                 "GNU_PROPERTY_AARCH64_FEATURE_1_PAC"
             } else {
                 "not marked PAC"
@@ -306,56 +331,4 @@ pub(super) fn elf_checks(
         if stripped { "stripped" } else { "not stripped" },
     ));
     out
-}
-
-/// The image's GNU properties: x86's and AArch64's feature bits.
-fn gnu_properties(elf: &turbonop_elf::Elf<'_>) -> (u32, u32) {
-    let (mut x86, mut arm) = (0u32, 0u32);
-    let word = if elf.class() == turbonop_elf::Class::Elf64 {
-        8
-    } else {
-        4
-    };
-    let big = elf.endian() == turbonop_core::Endian::Big;
-    let u32_at = |d: &[u8], at: usize| -> Option<u32> {
-        let b: [u8; 4] = d.get(at..at + 4)?.try_into().ok()?;
-        Some(if big {
-            u32::from_be_bytes(b)
-        } else {
-            u32::from_le_bytes(b)
-        })
-    };
-    for s in elf
-        .sections()
-        .iter()
-        .filter(|s| s.kind == turbonop_elf::SectionType::NOTE)
-    {
-        for n in elf.notes_in(elf.section_data(s)) {
-            if n.kind != turbonop_elf::note_type::GNU_PROPERTY_TYPE_0
-                || n.name != b"GNU\0" && n.name != b"GNU"
-            {
-                continue;
-            }
-            let d = n.desc;
-            let mut at = 0usize;
-            let mut count = 0;
-            while at + 8 <= d.len() && count < 256 {
-                let (Some(kind), Some(size)) = (u32_at(d, at), u32_at(d, at + 4)) else {
-                    break;
-                };
-                let value = u32_at(d, at + 8).unwrap_or(0);
-                match kind {
-                    0xc000_0002 => x86 |= value,
-                    0xc000_0000 => arm |= value,
-                    _ => {}
-                }
-                let size = usize::try_from(size).unwrap_or(usize::MAX);
-                at = at
-                    .saturating_add(8)
-                    .saturating_add(size.div_ceil(word) * word);
-                count += 1;
-            }
-        }
-    }
-    (x86, arm)
 }

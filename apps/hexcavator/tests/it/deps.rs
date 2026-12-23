@@ -19,13 +19,13 @@ use std::process::Command;
 
 use serde_json::Value;
 
-fn testdata(rel: &str) -> PathBuf {
+pub(crate) fn testdata(rel: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../testdata/deps")
         .join(rel)
 }
 
-fn hexcavator(args: &[&str]) -> (i32, String, String) {
+pub(crate) fn hexcavator(args: &[&str]) -> (i32, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
         .arg("deps")
         .args(args)
@@ -39,7 +39,7 @@ fn hexcavator(args: &[&str]) -> (i32, String, String) {
 }
 
 /// The graph (with -json) of `image` with the system root `sysroot`.
-fn graph(image: &str, sysroot: &str, more: &[&str]) -> Value {
+pub(crate) fn graph(image: &str, sysroot: &str, more: &[&str]) -> Value {
     let image = testdata(image);
     let sysroot = testdata(sysroot);
     let mut args = vec!["-json", "-sysroot", sysroot.to_str().unwrap()];
@@ -50,12 +50,12 @@ fn graph(image: &str, sysroot: &str, more: &[&str]) -> Value {
 }
 
 /// A module's index.
-fn id(v: &Value) -> usize {
+pub(crate) fn id(v: &Value) -> usize {
     usize::try_from(v.as_u64().unwrap()).unwrap()
 }
 
 /// The module `from` loads by `name` (case aside).
-fn dep<'g>(g: &'g Value, from: usize, name: &str) -> (&'g Value, &'g Value) {
+pub(crate) fn dep<'g>(g: &'g Value, from: usize, name: &str) -> (&'g Value, &'g Value) {
     let d = g["modules"][from]["deps"]
         .as_array()
         .unwrap()
@@ -67,7 +67,7 @@ fn dep<'g>(g: &'g Value, from: usize, name: &str) -> (&'g Value, &'g Value) {
 }
 
 /// Where a module was found (its path's last two components, with /).
-fn place(m: &Value) -> String {
+pub(crate) fn place(m: &Value) -> String {
     let p = m["path"].as_str().unwrap_or("").replace('\\', "/");
     let parts: Vec<&str> = p.rsplitn(3, '/').collect();
     format!("{}/{}", parts.get(1).unwrap_or(&""), parts[0])

@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Serialize, Serializer};
+use turbonop_deps::process::{Process, Reason};
 use turbonop_deps::{Dep, Graph, Import, ImportStatus, Options, Severity, Status};
 
 use crate::{Error, Session};
@@ -41,7 +42,8 @@ impl<'a> Request<'a> {
 }
 
 /// The graph of what the program loads. It serializes as its modules (a
-/// dependency names one by its index), its problems, and its notes.
+/// dependency names one by its index), its problems, its notes, and what its
+/// process gets and needs by all its modules' marks.
 #[derive(Clone, Debug)]
 pub struct Response {
     /// The graph: its first module is the program.
@@ -49,13 +51,49 @@ pub struct Response {
 }
 
 impl Response {
-    /// Whether the program has all it needs to load.
+    /// Whether the program has all it needs to load, as far as was looked:
+    /// see [`Response::outcome`].
     pub fn loads(&self) -> bool {
-        !self
-            .graph
-            .problems
+        self.outcome() != Outcome::Fails
+    }
+
+    /// Whether the program loads.
+    pub fn outcome(&self) -> Outcome {
+        let g = &self.graph;
+        if g.problems.iter().any(|p| p.severity == Severity::Error) {
+            Outcome::Fails
+        } else if g
+            .process
+            .startup
             .iter()
-            .any(|p| p.severity == Severity::Error)
+            .any(|&m| g.modules[m].status == Status::Unsearched)
+        {
+            Outcome::Unknown
+        } else {
+            Outcome::Loads
+        }
+    }
+}
+
+/// Whether a program loads, by what is here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Everything it starts with was found.
+    Loads,
+    /// Something it needs is missing, or can't be loaded.
+    Fails,
+    /// Nothing is known to be missing, but not everything was looked for.
+    Unknown,
+}
+
+impl Outcome {
+    /// A word for it (as the JSON has it).
+    pub fn name(self) -> &'static str {
+        match self {
+            Outcome::Loads => "loads",
+            Outcome::Fails => "fails",
+            Outcome::Unknown => "unknown",
+        }
     }
 }
 
@@ -84,6 +122,7 @@ impl Serialize for Response {
         let g = &self.graph;
         GraphForm {
             root: 0,
+            outcome: self.outcome().name(),
             sysroot: g.sysroot.as_deref().map(text),
             modules: g.modules.iter().enumerate().map(module).collect(),
             problems: g
@@ -99,6 +138,7 @@ impl Serialize for Response {
                 })
                 .collect(),
             notes: &g.notes,
+            process: process(g),
         }
         .serialize(serializer)
     }
@@ -110,10 +150,56 @@ impl Serialize for Response {
 #[serde(rename_all = "camelCase")]
 struct GraphForm<'g> {
     root: usize,
+    outcome: &'static str,
     sysroot: Option<String>,
     modules: Vec<ModuleForm<'g>>,
     problems: Vec<ProblemForm<'g>>,
     notes: &'g [String],
+    process: ProcessForm<'g>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProcessForm<'g> {
+    program: bool,
+    startup: &'g [usize],
+    unread: &'g [usize],
+    unfollowed: &'g [usize],
+    protections: Vec<ProtectionForm<'g>>,
+    requirements: Vec<RequirementForm<'g>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProtectionForm<'g> {
+    key: &'static str,
+    name: &'static str,
+    verdict: &'static str,
+    /// The verdict, as text says it.
+    says: &'static str,
+    why: &'g str,
+    without: Vec<ReasonForm<'g>>,
+    later: Option<&'g str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RequirementForm<'g> {
+    key: &'static str,
+    name: &'static str,
+    needs: &'g str,
+    why: &'g str,
+    by: Vec<ReasonForm<'g>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReasonForm<'g> {
+    module: usize,
+    why: &'g str,
+    prevents: bool,
+    /// The modules by which it comes to be loaded, the program first.
+    way: Vec<usize>,
 }
 
 #[derive(Serialize)]
@@ -137,6 +223,7 @@ struct ModuleForm<'g> {
     arch: Option<&'g str>,
     depth: usize,
     system: bool,
+    followed: bool,
     exports: usize,
     deps: Vec<DepForm<'g>>,
     unresolved: Vec<ImportForm<'g>>,
@@ -172,6 +259,56 @@ struct ImportForm<'g> {
     weak: bool,
     status: &'static str,
     forwarded_to: Option<&'g str>,
+}
+
+fn process(g: &Graph) -> ProcessForm<'_> {
+    let Process {
+        program,
+        startup,
+        unread,
+        unfollowed,
+        protections,
+        requirements,
+    } = &g.process;
+    ProcessForm {
+        program: *program,
+        startup,
+        unread,
+        unfollowed,
+        protections: protections
+            .iter()
+            .map(|p| ProtectionForm {
+                key: p.key,
+                name: p.name,
+                verdict: p.verdict.name(),
+                says: p.verdict.describe(),
+                why: &p.why,
+                without: reasons(g, &p.without),
+                later: p.later.as_deref(),
+            })
+            .collect(),
+        requirements: requirements
+            .iter()
+            .map(|r| RequirementForm {
+                key: r.key,
+                name: r.name,
+                needs: &r.needs,
+                why: &r.why,
+                by: reasons(g, &r.by),
+            })
+            .collect(),
+    }
+}
+
+fn reasons<'g>(g: &Graph, list: &'g [Reason]) -> Vec<ReasonForm<'g>> {
+    list.iter()
+        .map(|r| ReasonForm {
+            module: r.module,
+            why: &r.why,
+            prevents: r.prevents,
+            way: g.way_to(r.module),
+        })
+        .collect()
 }
 
 fn text(path: &Path) -> String {
@@ -226,6 +363,7 @@ fn module((id, m): (usize, &turbonop_deps::Module)) -> ModuleForm<'_> {
         arch: m.arch.as_deref(),
         depth: m.depth,
         system: m.system,
+        followed: m.followed,
         exports: m.exports,
         deps: m.deps.iter().map(dep).collect(),
         unresolved: m.unresolved.iter().map(import).collect(),

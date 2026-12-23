@@ -38,6 +38,7 @@ mod elf;
 mod macho;
 mod manifest;
 mod pe;
+pub mod process;
 mod search;
 mod wasm;
 
@@ -67,7 +68,9 @@ pub struct Options {
     pub max_modules: usize,
     /// Whether to read what system libraries load too (and report their
     /// problems). Without, a system library is a leaf, checked only for
-    /// what it exports.
+    /// what it exports; but an ELF one's are read all the same (they are
+    /// few, and one alone can change the whole process), its problems
+    /// left out.
     pub system: bool,
     /// A universal file's image to read (the root's, and its libraries'
     /// when the root isn't a Mach-O image).
@@ -351,6 +354,9 @@ pub struct Module {
     pub exports: usize,
     /// How deep it is (the root is 0; its first loader's depth plus one).
     pub depth: usize,
+    /// Whether what it loads was read. (Not, of a system library, unless
+    /// asked for, or an ELF one: see [`Options::system`].)
+    pub followed: bool,
     /// Whether it is the system's (see [`Found::is_system`]; a Mach-O
     /// library in `/usr/lib` or `/System`, or the shared cache).
     pub system: bool,
@@ -387,6 +393,8 @@ pub struct Graph {
     pub notes: Vec<String>,
     /// The system root searched, if any.
     pub sysroot: Option<PathBuf>,
+    /// What its process gets and needs, by all its modules' marks.
+    pub process: process::Process,
 }
 
 /// An image read: its file (for a universal Mach-O file, the slice's place
@@ -582,7 +590,9 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
         None,
     );
     let mut queue = VecDeque::from([first]);
+    let follow = options.system || format == Format::Elf;
     while let Some(m) = queue.pop_front() {
+        ctx.graph.modules[m].followed = true;
         for w in ctx.wanted(m) {
             let (target, new) = ctx.find(m, &w.name, w.kind);
             ctx.graph.modules[m].deps.push(Dep {
@@ -591,7 +601,7 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
                 module: target,
                 imports: w.imports,
             });
-            if new && (options.system || !ctx.graph.modules[target].system) {
+            if new && (follow || !ctx.graph.modules[target].system) {
                 queue.push_back(target);
             }
         }
@@ -607,6 +617,8 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
         }
     }
     ctx.problems();
+    process::judge(&mut ctx);
+    ctx.graph.problems.sort_by_key(|p| (p.severity, p.module));
     Ok(ctx.graph)
 }
 
@@ -745,6 +757,7 @@ impl Ctx<'_> {
             unresolved: Vec::new(),
             exports: 0,
             depth,
+            followed: false,
             system,
         });
         self.loaded.push(loaded);
@@ -867,7 +880,6 @@ impl Ctx<'_> {
                 });
             }
         }
-        problems.sort_by_key(|p| (p.severity, p.module));
         self.graph.problems = problems;
         if modules.iter().any(|m| m.status == Status::Unsearched)
             && !self

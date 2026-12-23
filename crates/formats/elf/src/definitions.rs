@@ -401,6 +401,15 @@ newtype! {
         VERDEFNUM = 0x6FFF_FFFD;
         VERNEED = 0x6FFF_FFFE;
         VERNEEDNUM = 0x6FFF_FFFF;
+        /// Objects to load to watch the loader (`LD_AUDIT`'s): of the
+        /// program's own dependencies (`DEPAUDIT`), or of this object
+        /// (`AUDIT`).
+        DEPAUDIT = 0x6FFF_FEFB;
+        AUDIT = 0x6FFF_FEFC;
+        /// A library whose symbols come before this one's, if it is there.
+        AUXILIARY = 0x7FFF_FFFD;
+        /// A library this one stands for: its symbols are that one's.
+        FILTER = 0x7FFF_FFFF;
         /// MIPS's GOT: how many local entries it starts with (the reserved
         /// ones counted), which the loader relocates by the load address.
         MIPS_LOCAL_GOTNO = 0x7000_000A;
@@ -482,6 +491,53 @@ pub mod segment_flags {
     pub const R: u32 = 0x4;
     pub const MASKOS: u32 = 0x0FF0_0000;
     pub const MASKPROC: u32 = 0xF000_0000;
+}
+
+/// `DT_FLAGS`' bits (`DF_*`).
+pub mod dynamic_flags {
+    pub const ORIGIN: u64 = 0x1;
+    pub const SYMBOLIC: u64 = 0x2;
+    pub const TEXTREL: u64 = 0x4;
+    pub const BIND_NOW: u64 = 0x8;
+    /// It uses thread-local storage at fixed offsets from the thread
+    /// pointer: there must be room in what the program started with.
+    pub const STATIC_TLS: u64 = 0x10;
+}
+
+/// `DT_FLAGS_1`'s bits (`DF_1_*`): those read here.
+pub mod dynamic_flags_1 {
+    pub const NOW: u64 = 0x1;
+    /// The default directories aren't searched for what it needs.
+    pub const NODEFLIB: u64 = 0x800;
+    pub const PIE: u64 = 0x0800_0000;
+}
+
+/// GNU properties (`NT_GNU_PROPERTY_TYPE_0`'s `pr_type`): what each says
+/// is its processor's (`GNU_PROPERTY_X86_FEATURE_1_AND`, ...).
+pub mod gnu_property {
+    /// x86: the features every part of the image has (`X86_FEATURE_*`).
+    pub const X86_FEATURE_1_AND: u32 = 0xC000_0002;
+    /// x86: the instruction set levels it needs (`X86_ISA_*`).
+    pub const X86_ISA_1_NEEDED: u32 = 0xC000_8002;
+    /// AArch64: the features every part has (`AARCH64_FEATURE_*`).
+    pub const AARCH64_FEATURE_1_AND: u32 = 0xC000_0000;
+    /// RISC-V: the features every part has (`RISCV_FEATURE_*`).
+    pub const RISCV_FEATURE_1_AND: u32 = 0xC000_0000;
+
+    pub const X86_FEATURE_IBT: u32 = 0x1;
+    pub const X86_FEATURE_SHSTK: u32 = 0x2;
+
+    pub const X86_ISA_BASELINE: u32 = 0x1;
+    pub const X86_ISA_V2: u32 = 0x2;
+    pub const X86_ISA_V3: u32 = 0x4;
+    pub const X86_ISA_V4: u32 = 0x8;
+
+    pub const AARCH64_FEATURE_BTI: u32 = 0x1;
+    pub const AARCH64_FEATURE_PAC: u32 = 0x2;
+    pub const AARCH64_FEATURE_GCS: u32 = 0x4;
+
+    pub const RISCV_FEATURE_CFI_LP_UNLABELED: u32 = 0x1;
+    pub const RISCV_FEATURE_CFI_SS: u32 = 0x2;
 }
 
 /// A section group's flags (its first word, `GRP_*`).

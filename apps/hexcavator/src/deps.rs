@@ -8,13 +8,19 @@ use std::process::ExitCode;
 
 use turbonop_deps::{DepKind, Graph, ImportStatus, Severity, Status};
 use turbonop_explore::Session;
-use turbonop_explore::deps::{self, Request};
+use turbonop_explore::deps::{self, Request, Response};
 
 pub(crate) const ABOUT: &str = "\
 What an executable or library (PE, ELF, Mach-O, WebAssembly) loads, as a
 tree: each library it names, where its platform's loader would find it,
 what that loads, and what's missing (libraries, and the symbols imported
 from them). Nothing is loaded or run: files are read.
+
+First, whether it loads; then what its process gets and needs, by the marks
+of every module it starts with: one unmarked library can turn a protection
+off for all of them (shadow stacks, a stack that isn't executable), or only
+for itself (Control Flow Guard). --protections says which modules, what loads
+them, and what a library loaded later does.
 
   PE: known DLLs, the application's directory, the system directory
       (System32; SysWOW64 or SysArm32 for 32-bit images), System, the
@@ -53,6 +59,11 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     ),
     options::flag(&["problems"], "only what's missing"),
     options::flag(
+        &["protections"],
+        "only what the process gets and needs, with the modules without each protection, what \
+         loads them, and what happens when a library is loaded later",
+    ),
+    options::flag(
         &["system"],
         "read what system libraries load too (and report their problems; default: they're \
          leaves, checked only for what they export)",
@@ -67,6 +78,7 @@ struct Shown {
     depth: usize,
     apisets: bool,
     problems: bool,
+    protections: bool,
 }
 
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
@@ -84,10 +96,11 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         depth: args.number("depth")?.unwrap_or(usize::MAX),
         apisets: args.has("apisets"),
         problems: args.has("problems"),
+        protections: args.has("protections"),
     };
     let found = deps::compute(session, &request)?;
     let loads = found.loads();
-    let printed = crate::out::answer(args, found, |found| as_text(&found.graph, &shown))?;
+    let printed = crate::out::answer(args, found, |found| as_text(found, &shown))?;
     if !loads && printed == ExitCode::SUCCESS {
         return Ok(ExitCode::from(options::NO));
     }
@@ -152,9 +165,105 @@ fn is_pe(g: &Graph) -> bool {
     g.modules.first().and_then(|m| m.format) == Some(turbonop_image::Format::Pe)
 }
 
-fn as_text(g: &Graph, a: &Shown) -> String {
+/// Whether it loads, in a line.
+fn conclusion(found: &Response) -> String {
+    let g = &found.graph;
+    let errors = g
+        .problems
+        .iter()
+        .filter(|p| p.severity == Severity::Error)
+        .count();
+    let what = if g.process.program {
+        "The program"
+    } else {
+        "The library"
+    };
+    match found.outcome() {
+        deps::Outcome::Loads => {
+            format!("{what} loads: everything it starts with was found.")
+        }
+        deps::Outcome::Fails => format!(
+            "{what} doesn't load: {}.",
+            if errors == 1 {
+                "1 error, below".to_string()
+            } else {
+                format!("{errors} errors, below")
+            }
+        ),
+        deps::Outcome::Unknown => format!(
+            "Whether it loads can't be told: nothing is known to be missing, but {} weren't \
+             looked for.",
+            match g
+                .process
+                .startup
+                .iter()
+                .filter(|&&m| g.modules[m].status == Status::Unsearched)
+                .count()
+            {
+                1 => "1 module's files".to_string(),
+                n => format!("{n} modules"),
+            }
+        ),
+    }
+}
+
+/// What the process gets and needs, a line each; with `all`, the modules
+/// too.
+fn process(g: &Graph, all: bool, out: &mut String) {
+    let process = &g.process;
+    if process.protections.is_empty() && process.requirements.is_empty() {
+        return;
+    }
+    let reasons = |list: &[turbonop_deps::process::Reason], out: &mut String| {
+        for r in list.iter().filter(|_| all) {
+            let way = g.way_to(r.module);
+            let by: Vec<&str> = way
+                .iter()
+                .take(way.len().saturating_sub(1))
+                .map(|&m| g.modules[m].name.as_str())
+                .collect();
+            let by = if by.is_empty() {
+                String::new()
+            } else {
+                format!("  (loaded by {})", by.join(" > "))
+            };
+            let _ = writeln!(out, "      {}: {}{by}", g.modules[r.module].name, r.why);
+        }
+    };
+    let _ = writeln!(
+        out,
+        "{}",
+        if process.program {
+            "Its process:"
+        } else {
+            "A process that loads it:"
+        }
+    );
+    for p in &process.protections {
+        let _ = writeln!(out, "  {}: {}; {}", p.name, p.verdict.describe(), p.why);
+        reasons(&p.without, out);
+        if let Some(later) = p.later.as_ref().filter(|_| all) {
+            let _ = writeln!(out, "      A library loaded later: {later}");
+        }
+    }
+    for r in &process.requirements {
+        let _ = writeln!(out, "  Needs {}: {}; {}", r.name, r.needs, r.why);
+        reasons(&r.by, out);
+    }
+}
+
+fn as_text(found: &Response, a: &Shown) -> String {
+    let g = &found.graph;
     let mut out = String::new();
+    if a.protections {
+        let _ = writeln!(out, "{}", conclusion(found).replace(", below", ""));
+        process(g, true, &mut out);
+        return out;
+    }
     if !a.problems {
+        let _ = writeln!(out, "{}", conclusion(found));
+        process(g, false, &mut out);
+        out.push('\n');
         let root = &g.modules[0];
         let _ = writeln!(
             out,

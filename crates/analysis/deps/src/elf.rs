@@ -151,6 +151,84 @@ pub(crate) fn is_executable(ctx: &Ctx<'_>, m: usize) -> bool {
     }
 }
 
+/// The C library an ELF image's process has, by its loader's rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CLibrary {
+    /// GNU's, and its version, by the newest `libc.so.6` found defines.
+    Glibc(Option<(u32, u32)>),
+    Musl,
+    /// Android's.
+    Bionic,
+    /// Another, or none that it names.
+    Other,
+}
+
+/// The version `GLIBC_2.x` names (`GLIBC_2.2.5`: 2.2).
+pub(crate) fn glibc_version(name: &[u8]) -> Option<(u32, u32)> {
+    let text = std::str::from_utf8(name).ok()?.strip_prefix("GLIBC_")?;
+    let mut parts = text.split('.');
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+/// The process's C library: by the program's loader's name, or (a
+/// library's) the C library it needs.
+pub(crate) fn c_library(ctx: &Ctx<'_>) -> CLibrary {
+    let last = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+    let glibc = || {
+        let version = ctx
+            .loaded
+            .iter()
+            .flatten()
+            .filter_map(|l| {
+                let image = l.image()?;
+                let image = image.elf_image()?;
+                (soname(image)? == b"libc.so.6").then(|| {
+                    image
+                        .version_definitions()
+                        .iter()
+                        .filter_map(|d| glibc_version(d.name))
+                        .max()
+                })?
+            })
+            .max();
+        CLibrary::Glibc(version)
+    };
+    if let Some(interpreter) = file(ctx, 0).and_then(|f| f.dynamic.interp.as_deref()) {
+        let name = last(interpreter);
+        return if name.starts_with("ld-musl-") {
+            CLibrary::Musl
+        } else if interpreter.contains("/system/bin/linker") {
+            CLibrary::Bionic
+        } else if name.starts_with("ld-linux")
+            || name.starts_with("ld64.so")
+            || name.starts_with("ld.so.1")
+        {
+            glibc()
+        } else {
+            CLibrary::Other
+        };
+    }
+    let needs = |test: fn(&str) -> bool| {
+        (0..ctx.graph.modules.len())
+            .filter_map(|m| file(ctx, m))
+            .any(|f| f.dynamic.needed.iter().any(|n| test(n)))
+    };
+    if needs(|n| n == "libc.so.6") {
+        glibc()
+    } else if needs(|n| n.starts_with("libc.musl-")) {
+        CLibrary::Musl
+    } else {
+        CLibrary::Other
+    }
+}
+
+/// An object's own name (`DT_SONAME`).
+fn soname<'d>(image: &ImageFile<'d>) -> Option<&'d [u8]> {
+    let entries = image.dynamic();
+    let at = entries.iter().find(|d| d.tag == DynamicTag::SONAME)?.value;
+    image.dynamic_string(&entries, at)
+}
+
 /// What module `m` loads: its interpreter (the root's), and its needed
 /// libraries.
 pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {

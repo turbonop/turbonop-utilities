@@ -429,7 +429,7 @@ pub(crate) fn check(ctx: &mut Ctx<'_>) {
     while m < ctx.graph.modules.len() {
         if ctx.loaded[m].is_some()
             && m != 0
-            && ctx.graph.modules[m].deps.is_empty()
+            && !ctx.graph.modules[m].followed
             && (ctx.options.system || !ctx.graph.modules[m].system)
         {
             // (A module a forwarder added: what it loads.)
@@ -454,6 +454,7 @@ pub(crate) fn check(ctx: &mut Ctx<'_>) {
 
 /// Reads what module `m` loads (one a forwarder added after the search).
 fn expand(ctx: &mut Ctx<'_>, m: usize) {
+    ctx.graph.modules[m].followed = true;
     for w in wanted(ctx, m) {
         let (target, _) = ctx.find(m, &w.name, w.kind);
         ctx.graph.modules[m].deps.push(crate::Dep {

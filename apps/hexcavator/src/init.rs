@@ -1,10 +1,10 @@
 //! `hexcavator init`: what runs when an image is loaded, before its `main` (see
 //! `turbonop_size::startup`), with what each function calls.
 
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use turbonop_image::ImageView;
 
 use serde_json::{Value, json};
@@ -12,9 +12,7 @@ use turbonop_size::startup::{self, Startup};
 use turbonop_size::xref::Xref;
 use turbonop_xref::Edge;
 
-pub const USAGE: &str = "\
-usage: hexcavator init [options] <image>
-
+pub(crate) const ABOUT: &str = "\
 What runs when an image is loaded, before its own code's main (of a
 library: when it's loaded), in the order it runs, with what each function
 calls (from its PDB or DWARF):
@@ -26,16 +24,34 @@ calls (from its PDB or DWARF):
   ELF: .preinit_array, DT_INIT, .ctors, .init_array, the entry point; main.
   Mach-O: __mod_init_func (or __init_offsets), the entry point (main).
 
-A function shown before is shown again as \"(above)\".
+A function shown before is shown again as \"(above)\".";
 
-options:
-  -depth <n>       how many levels of callees to show (default 2; 0: none)
-  -json            as JSON (each function's direct callees counted)
-  -calls           (with -json) each function listed with what it calls
-                   (its \"calls\", as -callees gives them)
-  -callees <node>  (with -json) what the function node <node> calls, for an
-                   editor's tree
-  -debug <path>    its debug information: a PDB, or a file with its DWARF";
+pub(crate) const OPTIONS: &[OptionSpec] = &[
+    options::value(
+        &["depth"],
+        "<n>",
+        "how many levels of callees to show (default 2; 0: none)",
+    ),
+    options::flag(
+        &["json"],
+        "as JSON (each function's direct callees counted)",
+    ),
+    options::flag(
+        &["calls"],
+        "(with --json) each function listed with what it calls (its \"calls\", as --callees \
+         gives them)",
+    ),
+    options::value(
+        &["callees"],
+        "<node>",
+        "(with --json) what the function node <node> calls, for an editor's tree",
+    ),
+    options::value(
+        &["debug", "pdb"],
+        "<path>",
+        "its debug information: a PDB, or a file with its DWARF",
+    ),
+];
 
 struct Options {
     image: Option<String>,
@@ -46,66 +62,21 @@ struct Options {
     callees: Option<u32>,
 }
 
-fn parse(args: &[String]) -> Result<Options, String> {
-    let mut o = Options {
-        image: None,
-        pdb: None,
-        depth: 2,
-        json: false,
-        calls: false,
-        callees: None,
+pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    let o = Options {
+        image: Some(args.one("image")?.to_string()),
+        pdb: args.path("debug"),
+        depth: args.number("depth")?.unwrap_or(2),
+        json: args.has("json"),
+        calls: args.has("calls"),
+        callees: args.number("callees")?,
     };
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        let mut value = |what: &str| it.next().cloned().ok_or(format!("{a} needs {what}"));
-        match a.as_str() {
-            "-depth" | "/depth" => {
-                o.depth = value("a number")?
-                    .parse()
-                    .map_err(|_| "-depth needs a number")?;
-            }
-            "-json" | "/json" => o.json = true,
-            "-calls" | "/calls" => o.calls = true,
-            "-callees" | "/callees" => {
-                o.callees = Some(
-                    value("a node")?
-                        .parse()
-                        .map_err(|_| "-callees needs a node's number")?,
-                );
-            }
-            "-pdb" | "/pdb" | "-debug" | "/debug" => o.pdb = Some(PathBuf::from(value("a path")?)),
-            s if s.starts_with('-') => return Err(format!("unknown option '{s}'")),
-            s if o.image.is_none() => o.image = Some(s.to_string()),
-            _ => return Err("give one image".into()),
+    for name in ["calls", "callees"] {
+        if args.has(name) && !o.json {
+            return Err(options::misused(format!("--{name} is for --json")));
         }
     }
-    if o.image.is_none() {
-        return Err("no image given".into());
-    }
-    if o.callees.is_some() && !o.json {
-        return Err("-callees is for -json".into());
-    }
-    if o.calls && !o.json {
-        return Err("-calls is for -json".into());
-    }
-    Ok(o)
-}
-
-pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    let o = match parse(args) {
-        Ok(o) => o,
-        Err(e) => {
-            crate::commands::misused("init", &e);
-            return ExitCode::from(2);
-        }
-    };
-    match report(&o, slice) {
-        Ok(text) => crate::out::print(text.as_bytes()),
-        Err(e) => {
-            ereport!("hexcavator init: {e}");
-            ExitCode::FAILURE
-        }
-    }
+    Ok(crate::out::print(report(&o, slice)?.as_bytes()))
 }
 
 /// A function's name, place, and source line, as shown.

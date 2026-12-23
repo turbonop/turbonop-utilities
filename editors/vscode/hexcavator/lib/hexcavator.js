@@ -235,9 +235,9 @@ function toolsFor(entry, caps, baseCaps) {
             t("sectionsDiff", "Sections Compared", "list-flat", "bloaty's diff by section", { run: "text", args: ["size", "-d", "sections", "-n", "0", file, "--", base] }),
             t("functionsDiff", "Functions Compared", "symbol-method", "the same, changed, renamed (same code, another name), added, and removed functions", {
               run: "text",
-              args: ["xref", "-n", "0", file, "--", base],
+              args: ["diff", "-functions", "-n", "0", base, file],
             }),
-            t("findingsDiff", "Findings Compared", "lightbulb", "what each build's findings gained and lost", { run: "text", args: ["size", "-findings", "-top", "0", file, "--", base] }),
+            t("findingsDiff", "Findings Compared", "lightbulb", "what each build's findings gained and lost", { run: "text", args: ["findings", "-n", "0", file, "--", base] }),
             t("typesDiff", "Type Layouts Compared", "symbol-structure", "the types whose layout changed, and those added or removed", {
               run: "text",
               args: ["types", "-n", "0", file, "--", base],
@@ -272,10 +272,10 @@ function toolsFor(entry, caps, baseCaps) {
             ask: "symbol",
           }),
           t("refs", "References…", "references", "what refers to a symbol and what it refers to, to explore", { run: "tree", ask: "symbol" }),
-          t("xref", "Reference Summary", "type-hierarchy", "what refers to what: roots, edges, what nothing reaches", { run: "text", args: ["xref", file] }),
-          t("unreachable", "Unreachable Code and Data", "circle-slash", "what no root reaches, largest first", { run: "text", args: ["xref", "-unreachable", "-n", "0", file] }),
-          t("vtables", "Unreferenced Vtables", "symbol-interface", "vtables no constructor or destructor stores, and what does", { run: "text", args: ["xref", "-vtables", "-n", "0", file] }),
-          t("identical", "Identical Functions", "files", "functions the linker could have folded, by saving", { run: "text", args: ["xref", "-identical", "-n", "0", file] }),
+          t("xref", "Reference Summary", "type-hierarchy", "what refers to what: roots, edges, what nothing reaches", { run: "text", args: ["refs", file] }),
+          t("unreachable", "Unreachable Code and Data", "circle-slash", "what no root reaches, largest first", { run: "text", args: ["refs", "-unreachable", "-n", "0", file] }),
+          t("vtables", "Unreferenced Vtables", "symbol-interface", "vtables no constructor or destructor stores, and what does", { run: "text", args: ["refs", "-vtables", "-n", "0", file] }),
+          t("identical", "Identical Functions", "files", "functions the linker could have folded, by saving", { run: "text", args: ["refs", "-identical", "-n", "0", file] }),
         ],
         has
       ),
@@ -292,10 +292,10 @@ function toolsFor(entry, caps, baseCaps) {
           t("sourcefiles", "Code by Source File", "file-code", "code bytes by the source file (and line) they came from", { run: "text", args: ["sourcefiles", "-n", "0", file] }),
           t("annotations", "Annotations", "tag", "strings the code attached to addresses (__annotation)", { run: "text", args: ["annotations", file] }),
           t("disassemble", "Disassemble…", "code", "a function's code, by blocks", { run: "disassemble", ask: "function" }),
-          t("checksec", "Hardening", "shield", "the exploit mitigations it was built with, and the inputs built without them", { run: "text", args: ["checksec", file] }),
-          t("audit", "Build Options Audit", "checklist", "the compilers and options its parts were built with, and the parts that differ", { run: "text", args: ["checksec", "-audit", file] }),
+          t("checksec", "Hardening", "shield", "the exploit mitigations it was built with, and the inputs built without them", { run: "text", args: ["security", file] }),
+          t("audit", "Build Options Audit", "checklist", "the compilers and options its parts were built with, and the parts that differ", { run: "text", args: ["security", "-audit", file] }),
           t("dump", "Headers", "list-tree", "the file's headers, as dumpbin, readelf, or otool show them", { run: "text", args: ["dump", "-headers", file] }),
-          t("dwarf", "Debug Information", "symbol-namespace", "its DWARF: units, lines, and frames, as llvm-dwarfdump shows them", { run: "text", args: ["dwarf", "-summary", file] }),
+          t("dwarf", "Debug Information", "symbol-namespace", "its DWARF: units, lines, and frames, as llvm-dwarfdump shows them", { run: "text", args: ["dump", "dwarf", "-summary", file] }),
           t("info", "File Format", "info", "what kind of file it is", { run: "text", args: ["info", file] }),
         ],
         has
@@ -341,9 +341,9 @@ function sidebarFor(entry, caps) {
   }
   const debug = caps.debug || null;
   if (debug && debug.kind === "pdb" && debug.path) {
-    items.push(t("debuginfo", "Debug Information", "symbol-namespace", `its PDB: ${debug.path}`, { run: "text", args: ["pdb", "-summary", debug.path] }));
+    items.push(t("debuginfo", "Debug Information", "symbol-namespace", `its PDB: ${debug.path}`, { run: "text", args: ["dump", "pdb", "-summary", debug.path] }));
   } else if (can(caps, "dwarf")) {
-    items.push(t("debuginfo", "Debug Information", "symbol-namespace", "its DWARF: units, lines, and frames, as llvm-dwarfdump shows them", { run: "text", args: ["dwarf", "-summary", file] }));
+    items.push(t("debuginfo", "Debug Information", "symbol-namespace", "its DWARF: units, lines, and frames, as llvm-dwarfdump shows them", { run: "text", args: ["dump", "dwarf", "-summary", file] }));
   }
   if (can(caps, "init")) {
     items.push(t("initialization", "Initialization", "rocket", "what runs before main (or when it's loaded), in order, and what each function calls", { run: "init" }));
@@ -390,14 +390,16 @@ function isTable(tool) {
 
 /** A command's arguments with -json (after its command's name). */
 function jsonArgs(args) {
-  return args.includes("-json") ? args.slice() : [args[0], "-json", ...args.slice(1)];
+  // (A command's name is one word, or two: `dump pdb`.)
+  const name = args[0] === "dump" && ["pdb", "dwarf", "ltcg"].includes(args[1]) ? 2 : 1;
+  return args.includes("-json") ? args.slice() : [...args.slice(0, name), "-json", ...args.slice(name)];
 }
 
 /** The arguments of a tool that asks for something, once it is given. */
 function argsWith(tool, entry, answer) {
   switch (tool.id) {
     case "query":
-      return ["query", entry.file, answer];
+      return ["symbols", entry.file, answer];
     case "layout":
       return ["types", "-layout", answer, entry.file];
     default:
@@ -422,7 +424,7 @@ function symbolsArgs(file, functionsOnly, typed, n) {
     const re = typedPattern(typed);
     filter += ` and (name~'${re}' or source~'${re}' or compiland~'${re}')`;
   }
-  return ["query", "-json", file, `${filter} sort by file desc select name, kind, file, source, line, compiland limit ${n}`];
+  return ["symbols", "-json", file, `${filter} sort by file desc select name, kind, file, source, line, compiland limit ${n}`];
 }
 
 /** The arguments for types to pick from: as symbolsArgs, by name. */
@@ -432,7 +434,7 @@ function typesArgs(file, typed, n) {
 
 /** The arguments for all the functions from source files named as `source` is (functionsByLine's rows). */
 function sourceFunctionsArgs(file, source) {
-  return ["query", "-json", file, `kind=function and source~'(?i)(^|[\\\\/])${asPattern(baseName(source))}$' select name, file, source, line`];
+  return ["symbols", "-json", file, `kind=function and source~'(?i)(^|[\\\\/])${asPattern(baseName(source))}$' select name, file, source, line`];
 }
 
 /**
@@ -475,11 +477,11 @@ function compareArgs(file, name, typed, n, family) {
   if (family) {
     filter += ` and name~'^${family.split("<>").map(asPattern).join("<.*>")}'`;
   }
-  return ["query", "-json", file, `${filter} sort by file desc select name, file${family ? "" : ` limit ${n}`}`];
+  return ["symbols", "-json", file, `${filter} sort by file desc select name, file${family ? "" : ` limit ${n}`}`];
 }
 
 /**
- * The why-chain (`hexcavator xref -why -json`) as tree rows: the root, then each
+ * The why-chain (`hexcavator why --json`) as tree rows: the root, then each
  * step, or why there is none.
  */
 function whyRows(why) {

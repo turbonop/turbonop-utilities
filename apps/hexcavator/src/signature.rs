@@ -2,8 +2,8 @@
 //! signing), read and verified here, whatever the platform: who signed it,
 //! when, with what, and whether it's unchanged and trusted.
 
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::fmt::Write as _;
-use std::path::Path;
 use std::process::ExitCode;
 
 use serde_json::{Value as Json, json};
@@ -12,67 +12,51 @@ use turbonop_signature::{
     CertInfo, Check, CodeSignature, Report, Signature, Signer, Status, Timestamp,
 };
 
-pub const USAGE: &str = "\
-usage: hexcavator signature [-json] [-root <cert>]... <image>...
-
+pub(crate) const ABOUT: &str = "\
 Reads and verifies a PE image's Authenticode signatures (and those nested in
 them) or a Mach-O image's code signature (each architecture's), on any
 platform: the file's hash, the signer's signature, the certificate chain,
 the timestamps, and (for Mach-O) each page of code, the entitlements, and
 the requirements.
 
-Trust is hexcavator's own list of roots (Microsoft's, Apple's, and the public code
-signing authorities), not the machine's; -root adds one (DER or PEM).
+Trust is hexcavator's own list of roots (Microsoft's, Apple's, and the
+public code signing authorities), not the machine's; --root adds one.
 Revocation isn't checked, nor signatures kept outside the file (a Windows
 catalog's, a notarization ticket).
 
-Exit status: 0 if every file is signed and verifies, 1 if not.";
+Exit status: 0 if every file is signed and verifies, 1 if one doesn't.";
 
-pub fn run(args: &[String]) -> ExitCode {
-    let mut json = false;
-    let mut files = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.strip_prefix('-') {
-            Some("json") => json = true,
-            Some("root") => match it.next() {
-                Some(p) => match std::fs::read(p)
-                    .map_err(|e| e.to_string())
-                    .and_then(|d| turbonop_signature::roots::add(&d))
-                {
-                    Ok(_) => {}
-                    Err(e) => {
-                        ereport!("hexcavator signature: -root {p}: {e}");
-                        return ExitCode::from(2);
-                    }
-                },
-                None => {
-                    ereport!("hexcavator signature: -root: expected a certificate's path");
-                    return ExitCode::from(2);
-                }
-            },
-            Some(x) if !x.is_empty() && !Path::new(a).exists() => {
-                crate::commands::misused("signature", &format!("unknown option '{a}'"));
-                return ExitCode::from(2);
-            }
-            _ => files.push(a.clone()),
-        }
+pub(crate) const OPTIONS: &[OptionSpec] = &[
+    options::value(
+        &["root"],
+        "<cert>",
+        "a root certificate (DER or PEM) to trust too (any number)",
+    ),
+    options::JSON,
+];
+
+pub(crate) fn run(args: &Arguments, _: turbonop_macho::SliceChoice) -> Outcome {
+    for p in args.values("root") {
+        std::fs::read(p)
+            .map_err(|e| e.to_string())
+            .and_then(|d| turbonop_signature::roots::add(&d))
+            .map_err(|e| options::misused(format!("--root {p}: {e}")))?;
     }
+    let (json, files) = (args.has("json"), &args.rest);
     if files.is_empty() {
-        ereport!("{USAGE}");
-        return ExitCode::from(2);
+        return Err(options::misused("no image given"));
     }
     let mut status = ExitCode::SUCCESS;
     let mut all = Vec::new();
     let mut text = String::new();
-    for f in &files {
+    for f in files {
         let report = Mmap::open(f)
             .map_err(|e| format!("{f}: {e}"))
             .and_then(|m| turbonop_signature::of_file(&m).map_err(|e| format!("{f}: {e}")));
         match report {
             Ok(r) => {
-                if !verified(&r) {
-                    status = ExitCode::FAILURE;
+                if !verified(&r) && status == ExitCode::SUCCESS {
+                    status = ExitCode::from(options::NO);
                 }
                 if json {
                     all.push(to_json(f, &r));
@@ -82,7 +66,7 @@ pub fn run(args: &[String]) -> ExitCode {
             }
             Err(e) => {
                 ereport!("hexcavator signature: {e}");
-                status = ExitCode::FAILURE;
+                status = ExitCode::from(options::FAILED);
             }
         }
     }
@@ -97,9 +81,9 @@ pub fn run(args: &[String]) -> ExitCode {
         text
     };
     if !crate::out::printed(text.as_bytes()) {
-        return ExitCode::FAILURE;
+        return Err(options::Failure::Said);
     }
-    status
+    Ok(status)
 }
 
 /// Whether every signature of the file verifies (a warning, such as an

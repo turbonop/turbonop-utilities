@@ -245,7 +245,7 @@ fn pe(data: &[u8], s: &Scratch) {
     hexcavator(&["size", "-d", "sections,segments", "-n", "0", &f]);
     hexcavator(&["info", &f]);
     hexcavator(&["batch", &f]);
-    hexcavator(&["checksec", "-json", &f]);
+    hexcavator(&["security", "-json", &f]);
     hexcavator(&["signature", "-json", &f]);
     hexcavator(&["signature", &f]);
     hexcavator(&["deps", "-json", "-imports", &f]);
@@ -267,7 +267,7 @@ fn coff(data: &[u8], s: &Scratch) {
     let f = s.file("input-coff.bin", data);
     hexcavator(&["dump", "/all", &f]);
     hexcavator(&["size", "-d", "sections,symbols,armembers", "-n", "0", &f]);
-    hexcavator(&["query", &f, "kind!=public"]);
+    hexcavator(&["symbols", &f, "kind!=public"]);
 }
 
 fn ltcg(data: &[u8], s: &Scratch) {
@@ -278,7 +278,7 @@ fn ltcg(data: &[u8], s: &Scratch) {
         let _ = o.types();
     }
     let f = s.file("input-ltcg.bin", data);
-    hexcavator(&["ltcg", "-all", &f]);
+    hexcavator(&["dump", "ltcg", "-all", &f]);
     hexcavator(&["dump", "/all", &f]);
     hexcavator(&["info", &f]);
 }
@@ -297,13 +297,13 @@ fn unix(name: &str, data: &[u8], s: &Scratch) {
     hexcavator(&["size", "-d", "symbols", "-n", "0", "-csv", &f]);
     hexcavator(&["info", &f]);
     hexcavator(&["info", "-json", &f]);
-    hexcavator(&["checksec", "-audit", &f]);
+    hexcavator(&["security", "-audit", &f]);
     hexcavator(&["dump", "-all", &f]);
-    hexcavator(&["checksec", "-json", &f]);
+    hexcavator(&["security", "-json", &f]);
     hexcavator(&["signature", "-json", &f]);
-    hexcavator(&["dwarf", "-all", &f]);
-    hexcavator(&["dwarf", "-lookup", "0x1000", &f]);
-    hexcavator(&["dwarf", "-find", "main", &f]);
+    hexcavator(&["dump", "dwarf", "-all", &f]);
+    hexcavator(&["dump", "dwarf", "-lookup", "0x1000", &f]);
+    hexcavator(&["dump", "dwarf", "-find", "main", &f]);
     hexcavator(&["deps", "-json", &f]);
     hexcavator(&[
         "symbolize",
@@ -320,8 +320,8 @@ fn unix(name: &str, data: &[u8], s: &Scratch) {
     hexcavator(&["resources", "-all", "-json", &f]);
     // Each function's code, by the names its symbols give.
     for name in ["main", "compute", "jumps", "_main", "add", "square"] {
-        hexcavator(&["size", "-disassemble", name, &f]);
-        hexcavator(&["size", "-disassemble", name, "-json", &f]);
+        hexcavator(&["disasm", &f, name]);
+        hexcavator(&["disasm", "-json", &f, name]);
     }
 }
 
@@ -351,19 +351,23 @@ fn analyses(f: &str, debug: &[&str]) {
         run("annotations", json, &[]);
         run("inlines", json, &[]);
         run("sourcefiles", json, &[]);
-        run("xref", json, &[]);
+        run("refs", json, &[]);
+        run("symbols", json, &[]);
+        run("findings", json, &["--", f]);
     }
     run("relocations", &["-list"], &[]);
-    run("xref", &["-identical"], &[]);
-    run("xref", &["-vtables"], &[]);
+    run("refs", &["-identical"], &[]);
+    run("refs", &["-vtables"], &[]);
     // (Itself for a base: every function is matched.)
-    run("xref", &["-json"], &["--", f]);
+    let mut functions = vec!["diff", "-functions", "-json", f, f];
+    functions.extend(debug);
+    hexcavator(&functions);
     // (Its own names, as they come: the symbols of a small program.)
     for name in ["main", "_main", "DllMain", "compute", "add", "square"] {
         run("about", &[], &[name]);
         run("data", &[], &[name]);
-        run("xref", &["-why", name], &[]);
-        run("xref", &["-refs", name], &[]);
+        run("why", &[], &[name]);
+        run("refs", &[], &[name]);
     }
 }
 
@@ -769,7 +773,7 @@ fn dex(data: &[u8], s: &Scratch) {
 
 fn pdb(data: &[u8], s: &Scratch) {
     let f = s.file("input-pdb.bin", data);
-    hexcavator(&["pdb", "-all", &f]);
+    hexcavator(&["dump", "pdb", "-all", &f]);
     hexcavator(&["types", "-n", "0", &f]);
     debug_info(data);
 }
@@ -2265,7 +2269,7 @@ pub const TARGETS: &[Target] = &[
     },
     Target {
         name: "ltcg",
-        about: "LTCG (/GL) objects: hexcavator ltcg, dump, info",
+        about: "LTCG (/GL) objects: hexcavator dump ltcg, dump, info",
         seeds: is_ltcg,
         run: ltcg,
     },

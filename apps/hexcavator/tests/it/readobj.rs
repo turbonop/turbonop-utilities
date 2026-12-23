@@ -248,10 +248,10 @@ fn options_out_of_place() {
     let elf = elf.to_str().unwrap();
     let err = run(&["/disasm", "/unwindinfo", elf]);
     assert!(
-        err.contains("not a PE or COFF file") && err.contains("hexcavator size -disassemble"),
+        err.contains("not a PE or COFF file") && err.contains("hexcavator disasm"),
         "{err}"
     );
-    assert!(err.contains("hexcavator dwarf -frames"), "{err}");
+    assert!(err.contains("hexcavator dump dwarf --frames"), "{err}");
     let pe = testdata().join("types/types.exe");
     let err = run(&["--notes", pe.to_str().unwrap()]);
     assert!(

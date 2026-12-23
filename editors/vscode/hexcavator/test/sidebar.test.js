@@ -111,7 +111,7 @@ test("tools: as hexcavator says the file supports them, whatever its name", () =
 test("tools that ask", () => {
   const tools = h.toolsFor({ file: "a.exe" }, IMAGE).flatMap((g) => g.tools);
   const tool = (id) => tools.find((t) => t.id === id);
-  assert.deepStrictEqual(h.argsWith(tool("query"), { file: "a.exe" }, "group by library"), ["query", "a.exe", "group by library"]);
+  assert.deepStrictEqual(h.argsWith(tool("query"), { file: "a.exe" }, "group by library"), ["symbols", "a.exe", "group by library"]);
   assert.deepStrictEqual(h.argsWith(tool("layout"), { file: "a.exe" }, "Diamond"), ["types", "-layout", "Diamond", "a.exe"]);
   assert.strictEqual(h.titleOf(tool("layout"), { file: "C:\\x\\a.exe" }, "Diamond"), "A Type's Layout: Diamond (a.exe)");
   assert.strictEqual(h.titleOf(tool("types"), { file: "a.exe", base: "b.exe" }), "Type Layouts (a.exe vs b.exe)");
@@ -124,8 +124,9 @@ test("tools shown as tables, with -json", () => {
     assert.ok(h.isTable(tool(id)), id);
   }
   assert.ok(!h.isTable(tool("dump")), "headers stay text");
-  assert.deepStrictEqual(h.jsonArgs(["xref", "-unreachable", "a.exe"]), ["xref", "-json", "-unreachable", "a.exe"]);
-  assert.deepStrictEqual(h.jsonArgs(["query", "-json", "a.exe", "q"]), ["query", "-json", "a.exe", "q"]);
+  assert.deepStrictEqual(h.jsonArgs(["refs", "-unreachable", "a.exe"]), ["refs", "-json", "-unreachable", "a.exe"]);
+  assert.deepStrictEqual(h.jsonArgs(["dump", "pdb", "a.pdb"]), ["dump", "pdb", "-json", "a.pdb"]);
+  assert.deepStrictEqual(h.jsonArgs(["symbols", "-json", "a.exe", "q"]), ["symbols", "-json", "a.exe", "q"]);
 });
 
 test("why-chains", () => {
@@ -307,7 +308,7 @@ function runner(exe) {
   const run = (args) =>
     new Promise((resolve, reject) => {
       calls.push(args);
-      execFile(exe, args, { maxBuffer: 1 << 30 }, (error, stdout, stderr) => (error ? reject(new Error(stderr || error.message)) : resolve(stdout)));
+      execFile(exe, args, { maxBuffer: 1 << 30 }, (error, stdout, stderr) => (error && !(error.code === 1 && stdout) ? reject(new Error(stderr || error.message)) : resolve(stdout)));
     });
   return { run, calls };
 }
@@ -358,11 +359,11 @@ async function treeTests(exe) {
   assert.strictEqual(top[11].tool.id, "findings");
   // Build Information: a page of its own.
   assert.strictEqual(top[5].tool.run, "buildinfo");
-  assert.ok(sidebar.commandFor(top[5]).includes(`checksec -audit ${typed(image)}`));
+  assert.ok(sidebar.commandFor(top[5]).includes(`security -audit ${typed(image)}`));
   // Debug Information: the PDB hexcavator found.
   const debugTool = top[6].tool;
-  assert.deepStrictEqual(debugTool.args.slice(0, 2), ["pdb", "-summary"]);
-  assert.ok(debugTool.args[2].endsWith("xref-x64.pdb"), debugTool.args[2]);
+  assert.deepStrictEqual(debugTool.args.slice(0, 3), ["dump", "pdb", "-summary"]);
+  assert.ok(debugTool.args[3].endsWith("xref-x64.pdb"), debugTool.args[3]);
   // Initialization: a page of its own.
   assert.strictEqual(top[7].tool.run, "init");
   assert.strictEqual(top[8].tool.run, "panel");
@@ -380,7 +381,7 @@ async function treeTests(exe) {
   const tools = miscKids.filter((n) => n.type === "tool");
   const unreachable = tools.find((t) => t.tool.id === "unreachable");
   const tip = (await item(unreachable)).tooltip.value;
-  assert.ok(tip.includes(`xref -unreachable -n 0 ${typed(image)}`), tip);
+  assert.ok(tip.includes(`refs -unreachable -n 0 ${typed(image)}`), tip);
   // (Not what the pages do: Disassemble, Why Is This Here?, References,
   // a type's layout; Hardening and the audit; type layouts by
   // padding; code by source file.)
@@ -389,15 +390,15 @@ async function treeTests(exe) {
     assert.ok(!tools.some((t) => t.tool.id === id), id);
   }
   const whyTool = { tool: h.toolsFor({ file: image }, IMAGE).flatMap((g) => g.tools).find((t) => t.id === "why"), entry: roots[0].entry };
-  assert.ok(sidebar.commandFor(whyTool).includes(`xref -why '<symbol>'`));
-  assert.ok(sidebar.commandFor(whyTool, "main").endsWith(`xref -why main ${typed(image)}`));
+  assert.ok(sidebar.commandFor(whyTool).includes(`why ${typed(image)} '<symbol>'`));
+  assert.ok(sidebar.commandFor(whyTool, "main").endsWith(`why ${typed(image)} main`));
 
   // The command line, for the shell the terminal runs.
   const env = require.cache.vscode.exports.env;
   env.shell = "C:\\Windows\\System32\\cmd.exe";
-  assert.ok(sidebar.commandFor(whyTool, 'f" & calc "%x%').includes('xref -why ^"f\\^"^ ^&^ calc^ \\^"^%^x^%^"'), sidebar.commandFor(whyTool, 'f" & calc "%x%'));
+  assert.ok(sidebar.commandFor(whyTool, 'f" & calc "%x%').endsWith(' ^"f\\^"^ ^&^ calc^ \\^"^%^x^%^"'), sidebar.commandFor(whyTool, 'f" & calc "%x%'));
   env.shell = "powershell.exe";
-  assert.ok(sidebar.commandFor(whyTool, "$(calc)`'").includes("xref -why '$(calc)`'''"));
+  assert.ok(sidebar.commandFor(whyTool, "$(calc)`'").endsWith(" '$(calc)`'''"));
   env.shell = "/bin/sh";
 
   // Why main is there, and what refers to it, as results under the binary.
@@ -424,7 +425,7 @@ async function treeTests(exe) {
   sidebar.addResult(roots[0].entry, { kind: "why", name: "no such thing" });
   const none = await kids((await results())[0]);
   assert.strictEqual(none[0].label, "hexcavator failed");
-  assert.match(none[0].description, /nothing named/);
+  assert.match(none[0].description, /no function or data named/);
 
   // The source of a function, from the PDB.
   const where = await sidebar.sourceOf(roots[0].entry, "main(int, char**)");
@@ -466,8 +467,8 @@ async function treeTests(exe) {
   assert.deepStrictEqual(await Promise.all(diffTop.map(async (n) => (await item(n)).label)), ["Symbols", "Sections Compared", "Functions Compared", "Findings Compared", "Types"]);
   assert.deepStrictEqual(diffTop.map((n) => n.tool.id), ["symbols", "sectionsDiff", "functionsDiff", "findingsDiff", "typesDiff"]);
   // (All of each: none stops at the command line's default count.)
-  const all = Object.fromEntries(diffTop.slice(1).map(({ tool }) => [tool.id, tool.args.slice(tool.id === "findingsDiff" ? 2 : -5, tool.id === "findingsDiff" ? 4 : -3)]));
-  assert.deepStrictEqual(all, { sectionsDiff: ["-n", "0"], functionsDiff: ["-n", "0"], findingsDiff: ["-top", "0"], typesDiff: ["-n", "0"] });
+  const all = Object.fromEntries(diffTop.slice(1).map(({ tool }) => [tool.id, tool.args.slice(tool.args.indexOf("-n")).slice(0, 2)]));
+  assert.deepStrictEqual(all, { sectionsDiff: ["-n", "0"], functionsDiff: ["-n", "0"], findingsDiff: ["-n", "0"], typesDiff: ["-n", "0"] });
   // Each one's command answers (as the pages ask it).
   for (const { tool } of diffTop.slice(1)) {
     const out = await run(h.isTable(tool) ? h.jsonArgs(tool.args) : tool.args);
@@ -575,7 +576,7 @@ test("Query Symbols, from the Command Palette and on a binary", async () => {
   let { run, did } = registered([["/b/a.exe", null]], {});
   await run("hexcavator.query");
   assert.deepStrictEqual(did.asked, []);
-  assert.deepStrictEqual(did.tables[0].args.slice(0, 2), ["query", "/b/a.exe"]);
+  assert.deepStrictEqual(did.tables[0].args.slice(0, 2), ["symbols", "/b/a.exe"]);
   assert.strictEqual(did.tables[0].options.query, did.tables[0].args[2]);
   assert.doesNotMatch(did.tables[0].options.query, /limit/);
   // Several: which? (A diff's new build is one, once.)

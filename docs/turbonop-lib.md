@@ -891,7 +891,7 @@ information, so not from 2.4.
 A Debug `/Z7 /RTC1` LLVM build with PCHs (the proof run's), relinked with
 link.exe `/INCREMENTAL:NO`, had PDBs 10.7% (clang) and 10.8% (lld) larger
 against folded libraries, with the images the same size. The cause,
-measured with `hexcavator pdb -sizes` (written for this: every stream by
+measured with `hexcavator dump pdb --sizes` (written for this: every stream by
 its role, modules of synthesized members apart) on lld.pdb
 (`tools/turbonop-lib/proof/pdbsize.py` folds the 79 libraries lld's link
 command names from lib.exe's and relinks it; sizes in MB, a stream's blocks

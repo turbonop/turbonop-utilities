@@ -428,7 +428,7 @@ fn why_and_recommend_tools() {
 }
 
 /// The why and recommend tools beyond PE: ELF and Mach-O images with
-/// their DWARF (as `hexcavator xref` and `hexcavator recommend` read them), and one
+/// their DWARF (as `hexcavator refs` and `hexcavator recommend` read them), and one
 /// without debug information (what its structure shows).
 #[test]
 fn why_and_recommend_tools_beyond_pe() {

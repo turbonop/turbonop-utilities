@@ -83,7 +83,7 @@ fn answers_as_the_command_line_does() {
         &["size", "-d", "symbols", "-n", "0", "-csv", dll][..],
         &["size", "-d", "compileunits", "-csv", dll],
         &[
-            "query",
+            "symbols",
             dll,
             "kind=function sort by file desc limit 20",
             "-json",

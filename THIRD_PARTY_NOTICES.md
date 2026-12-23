@@ -53,7 +53,7 @@ which `hexcavator licenses` prints; a test keeps it current.
   encodings' meaning (`crates/debug/unwind/src/apple_compact.rs`) follows libunwind's
   `CompactUnwinder.hpp` and `compact_unwind_encoding.h`. The DWARF constants
   names (`crates/symbols/dwarf/src/spelling.rs`) are generated from LLVM's
-  `Dwarf.def` and `Dwarf.h` (by `tools/dwarf/names.py`), and `hexcavator dwarf`'s
+  `Dwarf.def` and `Dwarf.h` (by `tools/dwarf/names.py`), and `hexcavator dump dwarf`'s
   type names (`apps/hexcavator/src/dwarfdump/types.rs`) port the rules of
   LLVM's `DWARFTypePrinter.h`. The ELF constants' names
   (`crates/formats/elf/src/spelling.rs`) and each machine's relocation

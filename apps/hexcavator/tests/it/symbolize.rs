@@ -347,10 +347,10 @@ fn bad_arguments() {
     }
     // An image that isn't there, or isn't one.
     let (code, _, err) = hexcavator(&["no-such-file.exe", "0x1"]);
-    assert_eq!(code, 1, "{err}");
+    assert_eq!(code, 3, "{err}");
     let notes = testdata("lines/lines.exe.symbolize.txt");
     let (code, _, err) = hexcavator(&[notes.to_str().unwrap(), "0x1"]);
-    assert_eq!(code, 1, "{err}");
+    assert_eq!(code, 3, "{err}");
     // An image name not given: said, and the rest answered.
     let (code, out, err) = hexcavator(&[exe, "other.dll+0x10", "0x140001062"]);
     assert_eq!(code, 1);
@@ -399,6 +399,6 @@ fn served() {
         answers[1]["stderr"]
             .as_str()
             .unwrap()
-            .contains("no addresses or -input")
+            .contains("no addresses or --input")
     );
 }

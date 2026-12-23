@@ -96,7 +96,7 @@
 //!   header is stale (imagehlp's `MapFileAndCheckSum` computes what we
 //!   do).
 //! - Damage: `damaged_headers_do_not_panic`, `malformed_images` (CI), and
-//!   the `pe` (every dump, `size`, `info`, `checksec`, `signature`, `deps`),
+//!   the `pe` (every dump, `size`, `info`, `security`, `signature`, `deps`),
 //!   `images` (every table, read directly), `manifest`, `unwind-encode`
 //!   (unwind information decoded and encoded back), and `eh-encode`
 //!   (EH tables decoded and encoded back, and rebuilt), and `pe-model`

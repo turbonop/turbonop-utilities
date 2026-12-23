@@ -26,6 +26,7 @@ use turbonop_global_alloc as _;
 pub mod about;
 pub mod annotations;
 pub mod at;
+pub mod batch;
 pub mod budget;
 pub mod data;
 pub mod deps;

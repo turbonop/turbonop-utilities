@@ -406,6 +406,11 @@ impl Server {
     }
 
     fn recommend(&self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
+        let most = match args.get("limit").and_then(Value::as_u64) {
+            None => crate::recommend::DEFAULT_EXAMPLES,
+            Some(0) => usize::MAX,
+            Some(n) => usize::try_from(n).unwrap_or(usize::MAX),
+        };
         let loaded = self.loaded_from(args, slice)?;
         let importers: Vec<PathBuf> = match args.get("importers") {
             None | Some(Value::Null) => Vec::new(),
@@ -439,9 +444,9 @@ impl Server {
         let image = AnyImage::parse_with(&loaded.map, slice).map_err(|e| e.to_string())?;
         crate::recommend::with_exports(&mut r, &image, &loaded.path, &importers);
         crate::recommend::with_libraries(&mut r, &image, &loaded.path, slice);
-        let structured =
-            serde_json::from_str(&crate::recommend::as_json(&r)).map_err(|e| e.to_string())?;
-        Ok((crate::recommend::as_text(&r), structured))
+        let structured = serde_json::from_str(&crate::recommend::as_json(&r, most))
+            .map_err(|e| e.to_string())?;
+        Ok((crate::recommend::as_text(&r, most), structured))
     }
 
     fn query(&self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
@@ -659,12 +664,22 @@ impl Server {
 
     /// The response to one message, if it needs one.
     fn handle(&self, message: &Value, slice: turbonop_macho::SliceChoice) -> Option<Value> {
+        if !message.is_object() {
+            // (A batch too: only the protocol's version of 2025-03-26 has
+            // them.)
+            let e = "invalid request: a message is one JSON object";
+            return Some(error(Value::Null, -32600, e));
+        }
         let id = message.get("id").cloned();
         let method = message.get("method").and_then(Value::as_str);
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         let Some(method) = method else {
-            // A response or garbage: nothing to answer.
-            return id.map(|id| error(id, -32600, "invalid request"));
+            // A response, which needs no answer; or garbage.
+            let response = message.get("result").or(message.get("error"));
+            return (id.is_some() || response.is_none()).then(|| {
+                let e = "invalid request: no `method`";
+                error(id.unwrap_or(Value::Null), -32600, e)
+            });
         };
         // Notifications get no response.
         let id = id?;
@@ -1171,6 +1186,13 @@ fn tools() -> Value {
                                 ),
                             ]),
                         ),
+                        (
+                            "limit",
+                            prop(
+                                "integer",
+                                "How many examples to list of each, and how many functions' exception handling (default 5; 0: all). exampleCount and functionCount say how many there are.",
+                            ),
+                        ),
                     ],
                     &["path"],
                 ),
@@ -1335,17 +1357,14 @@ fn tools() -> Value {
 
 /// Serves `input` until it ends, writing responses to `output`.
 pub fn serve(
-    input: impl BufRead,
+    mut input: impl BufRead,
     mut output: impl Write,
     slice: turbonop_macho::SliceChoice,
 ) -> io::Result<()> {
     let server = Server;
-    for line in input.lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let response = match serde_json::from_str::<Value>(&line) {
+    let mut line = Vec::new();
+    while crate::serve::next_line(&mut input, &mut line)? {
+        let response = match serde_json::from_slice::<Value>(&line) {
             Ok(message) => server.handle(&message, slice),
             Err(e) => Some(error(Value::Null, -32700, &format!("parse error: {e}"))),
         };
@@ -1459,6 +1478,25 @@ mod tests {
         );
         let failed = r[6].get("result").unwrap();
         assert_eq!(failed.get("isError").unwrap().as_bool(), Some(true));
+    }
+
+    #[test]
+    fn what_is_not_a_request_is_answered_and_the_next_read() {
+        let slice = turbonop_macho::SliceChoice::Host;
+        let mut out = Vec::new();
+        let input = b"\xFF\n5\n[]\n{}\n{\"result\":{}}\n{\"id\":1,\"method\":\"ping\"}\n";
+        serve(&input[..], &mut out, slice).unwrap();
+        let all: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let codes: Vec<Option<i64>> = all.iter().map(|v| v["error"]["code"].as_i64()).collect();
+        assert_eq!(
+            codes,
+            [Some(-32700), Some(-32600), Some(-32600), Some(-32600), None]
+        );
+        assert_eq!(all[4]["id"], 1);
     }
 
     #[test]

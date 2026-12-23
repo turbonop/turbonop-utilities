@@ -1239,6 +1239,12 @@ fn diff(old: &[Layout], new: &[Layout], rows: usize, json_out: bool) -> String {
             "removedCount": removed.len(),
         }));
     }
+    let left_out = |out: &mut String, count: usize| {
+        let shown = take(count);
+        if shown < count {
+            let _ = writeln!(out, "  ({} more; --limit 0 lists all)", count - shown);
+        }
+    };
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -1264,6 +1270,7 @@ fn diff(old: &[Layout], new: &[Layout], rows: usize, json_out: bool) -> String {
                 n.waste()
             );
         }
+        left_out(&mut out, changed.len());
     }
     for (title, list) in [("Added", &added), ("Removed", &removed)] {
         if list.is_empty() {
@@ -1273,6 +1280,7 @@ fn diff(old: &[Layout], new: &[Layout], rows: usize, json_out: bool) -> String {
         for l in list.iter().take(take(list.len())) {
             let _ = writeln!(out, "  {:>8}  {}", l.size, l.name);
         }
+        left_out(&mut out, list.len());
     }
     out
 }

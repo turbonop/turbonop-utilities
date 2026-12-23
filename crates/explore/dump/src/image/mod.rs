@@ -28,6 +28,9 @@ use turbonop_mmap::Mmap;
 use turbonop_mz::{MzFile, NewHeaderKind};
 use turbonop_pe_image::ImageFile;
 
+/// The most images of a universal file shown (a damaged one's can overlap).
+const MAX_ARCHS: usize = 64;
+
 /// `name` undecorated as dumpbin shows it (without `__ptr64`), if it is a
 /// decorated C++ name (or the import thunk of one).
 pub fn undecorate(name: &str) -> Option<String> {
@@ -291,7 +294,13 @@ fn readobj_bytes(
         return None;
     }
     if let Some(archs) = turbonop_macho::fat_archs(data) {
-        for a in archs.iter().take(64) {
+        if archs.len() > MAX_ARCHS {
+            out.push_str(&format!(
+                "{name}: only the first {MAX_ARCHS} of its {} images are shown\n",
+                archs.len()
+            ));
+        }
+        for a in archs.iter().take(MAX_ARCHS) {
             let (Ok(s), Ok(n)) = (usize::try_from(a.offset), usize::try_from(a.size)) else {
                 continue;
             };

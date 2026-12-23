@@ -340,6 +340,11 @@ fn seeds(t: &Target) -> Vec<Vec<u8>> {
     if t.name == "query" {
         out.extend(QUERIES.iter().map(|q| q.as_bytes().to_vec()));
     }
+    match t.name {
+        "serve" => out.extend(turbonop_fuzz::requests::serve_seeds()),
+        "mcp" => out.extend(turbonop_fuzz::requests::mcp_seeds()),
+        _ => {}
+    }
     if t.name == "link-relink" {
         // (Edits, eight bytes each: one to eight.)
         out.extend((1..=8u8).map(|n| (0..n * 8).map(|i| (i ^ n).wrapping_mul(151)).collect()));

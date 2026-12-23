@@ -17,8 +17,7 @@ use crate::{
     Ctx, DepKind, Found, Import, ImportStatus, Loaded, ModuleFile, Resolved, Status, Wanted,
 };
 
-/// The most binds read, and re-exports followed deep.
-const MAX_BINDS: usize = 1 << 20;
+/// How deep re-exports are followed.
 const MAX_REEXPORT_DEPTH: usize = 8;
 
 /// What the search reads of a Mach-O file, each when first asked for.
@@ -90,7 +89,7 @@ fn binds(image: Option<&AnyImage<'_>>) -> (Vec<Wanted>, Vec<Import>) {
     let mut imports: Vec<Vec<Import>> = vec![Vec::new(); libraries.len()];
     let mut seen: Vec<HashSet<Vec<u8>>> = vec![HashSet::new(); libraries.len()];
     let mut flat = Vec::new();
-    for f in macho.fixups().into_iter().take(MAX_BINDS) {
+    for f in macho.fixups() {
         let turbonop_macho_image::FixupKind::Bind {
             symbol,
             library,

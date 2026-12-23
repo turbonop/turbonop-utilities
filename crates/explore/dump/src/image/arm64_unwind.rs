@@ -9,6 +9,17 @@ use std::io::{self, Write};
 /// table prints a row for each, as dumpbin does) can't print billions.
 const MAX_ROWS: u32 = 0x1_0000;
 
+/// Says, of a table with more rows than are shown, that it has.
+fn rows_left_out(out: &mut dyn Write, count: u32) -> io::Result<()> {
+    if count > MAX_ROWS {
+        writeln!(
+            out,
+            "          (only the first {MAX_ROWS} of {count} shown)"
+        )?;
+    }
+    Ok(())
+}
+
 use turbonop_core::Rva;
 use turbonop_pe_image::ImageFile;
 use turbonop_pe_image::exception::{Arm64PackedUnwind, Arm64UnwindCode as Code, Arm64Xdata};
@@ -726,6 +737,7 @@ fn seh_scopes(
     va: &dyn Fn(u32) -> u64,
 ) -> io::Result<()> {
     writeln!(out, "   --> SEH Scopes={count}")?;
+    rows_left_out(out, count)?;
     for i in 0..count.min(MAX_ROWS) {
         let s = at + 4 + 16 * i;
         let begin = r.word(out, s)?;
@@ -777,6 +789,7 @@ fn cxx_eh(
         unwind_help as i32
     )?;
     writeln!(out, "       IPEntries={ip_entries}:")?;
+    rows_left_out(out, ip_entries)?;
     for i in 0..ip_entries.min(MAX_ROWS) {
         let ip = r.word(out, ip_map + 8 * i)?;
         let state = r.word(out, ip_map + 8 * i + 4)?;
@@ -788,6 +801,7 @@ fn cxx_eh(
         )?;
     }
     writeln!(out, "       MaxState={}:", max_state as i32)?;
+    rows_left_out(out, max_state)?;
     for i in 0..max_state.min(MAX_ROWS) {
         let to_state = r.word(out, unwind_map + 8 * i)?;
         let action = r.word(out, unwind_map + 8 * i + 4)?;
@@ -800,6 +814,7 @@ fn cxx_eh(
     }
     if tries != 0 {
         writeln!(out, "       TryBlocks={tries}:")?;
+        rows_left_out(out, tries)?;
         for i in 0..tries.min(MAX_ROWS) {
             let e = try_map + 20 * i;
             let mut t = [0u32; 5];
@@ -812,6 +827,7 @@ fn cxx_eh(
                 "          Try{i:3}:{:3}-{:2} CatchHigh={} Catches={}",
                 low as i32, high as i32, catch_high as i32, catches as i32
             )?;
+            rows_left_out(out, catches)?;
             for j in 0..catches.min(MAX_ROWS) {
                 // dumpbin steps through the handler array a word at a
                 // time, rather than a HandlerType (20 bytes) at a time.
@@ -826,6 +842,7 @@ fn cxx_eh(
         if count != 0 {
             writeln!(out, "       TypeList.Count={count}:")?;
             let array = r.word(out, es_types + 4)?;
+            rows_left_out(out, count)?;
             for i in 0..count.min(MAX_ROWS) {
                 let e = array + 16 * i;
                 let adjectives = r.word(out, e)?;

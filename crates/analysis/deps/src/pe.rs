@@ -242,14 +242,14 @@ fn manifest_assemblies(pe: &ImageFile<'_>) -> Vec<Assembly> {
         let Some(names) = pe.resource_directory(root.base(), names) else {
             continue;
         };
-        for n in names.iter().take(4) {
+        for n in names.iter().take(64) {
             let ResourceTarget::Directory(langs) = n.target else {
                 continue;
             };
             let Some(langs) = pe.resource_directory(root.base(), langs) else {
                 continue;
             };
-            for l in langs.iter().take(4) {
+            for l in langs.iter().take(64) {
                 let ResourceTarget::Data(entry) = l.target else {
                     continue;
                 };
@@ -370,7 +370,7 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
     if ctx.pe.host
         && let Some(path) = std::env::var_os("PATH")
     {
-        for d in std::env::split_paths(&path).take(256) {
+        for d in std::env::split_paths(&path) {
             dirs.push((d, Found::SearchDir));
         }
     }

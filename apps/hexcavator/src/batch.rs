@@ -171,12 +171,13 @@ fn summary(
                 .then_with(|| a.0.cmp(&b.0))
         });
         let n = take(v.len());
-        v[..n]
+        let list: Vec<Value> = v[..n]
             .iter()
             .map(|(k, s)| json!({"name": name(*k), "file": s.file, "vm": s.vm}))
-            .collect::<Vec<Value>>()
+            .collect();
+        (v.len(), list)
     };
-    let libraries = ranked(
+    let (library_count, libraries) = ranked(
         model.totals(|p| Some(model.library_of(p.compiland))),
         &|l| {
             model
@@ -185,7 +186,7 @@ fn summary(
                 .map_or_else(String::new, |x| x.name.clone())
         },
     );
-    let compilands = ranked(model.totals(|p| Some(p.compiland)), &|c| {
+    let (compiland_count, compilands) = ranked(model.totals(|p| Some(p.compiland)), &|c| {
         model
             .compilands
             .get(c as usize)
@@ -196,7 +197,10 @@ fn summary(
         "debug": debug_path.display().to_string(),
         "fileSize": data.len(),
         "sections": sections,
+        // (How many there are: `-top` limits those listed.)
+        "libraryCount": library_count,
         "libraries": libraries,
+        "compilandCount": compiland_count,
         "compilands": compilands,
     });
     if findings {

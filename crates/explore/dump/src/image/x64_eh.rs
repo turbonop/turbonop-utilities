@@ -279,7 +279,11 @@ fn scope_table(out: &mut dyn Write, r: &Bytes<'_, '_>, at: u32) -> io::Result<()
     let n = r.u32(at).unwrap_or(0);
     writeln!(out, "\n    Count of scope table entries: {n}")?;
     writeln!(out, "\n      Begin    End      Handler  Target\n")?;
-    for i in 0..n.min(0x1_0000) {
+    const SHOWN: u32 = 0x1_0000;
+    if n > SHOWN {
+        writeln!(out, "      (only the first {SHOWN} shown)")?;
+    }
+    for i in 0..n.min(SHOWN) {
         let e = at + 4 + 16 * i;
         let f = |k: u32| r.u32(e + 4 * k).unwrap_or(0);
         writeln!(

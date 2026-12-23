@@ -82,8 +82,10 @@ Without it, mutation is blind (but much faster per input).
 
 | Target | What runs |
 |---|---|
-| `pe` | `hexcavator dump /all /nopdb`, `size` by sections, `info`, `batch` |
+| `pe` | `hexcavator dump /all /nopdb`, `size` by sections, `info`, `batch`, `security`, `resources`, `signature`, `deps`, `symbolize` |
 | `coff`, `archive` | `dump /all`, `size` by sections, symbols, members |
+| `program`, `pe-program`, `pdb-program` | a small program's image (or its PDB, the image whole) damaged, and every analysis of it: `recommend`, `relocations`, `vtables`, `refs`, `why`, `about`, `data`, `types`, `symbols`, `budget`, `diff`... |
+| `serve`, `mcp` | `hexcavator serve` and `hexcavator mcp`, in this process: the input is lines of requests. Each must be answered once, in the protocol's form, without a panic (the server catches one and answers it: a finding here). The seeds ask for every command with each option its help lists, and for every tool of `tools/list` with each argument. Requests name small fixtures by marks (`@shop.exe`); one that names any other file there is, a device or a share, or asks for a file to be written, isn't sent, and there are no symbol servers |
 | `elf`, `macho`, `wasm` | `size` by every data source, `-disassemble` (text and JSON) |
 | `link` | turbonop-link: the object or library linked twice, plain and with debug information, a map and `/GUARD:CF` (`/FORCE`, so that undefined symbols don't end it); `/GL` objects aren't (the back end is Microsoft's) |
 | `link-options` | turbonop-link's command line, response files' words and environment, read into its configuration; nothing is linked |

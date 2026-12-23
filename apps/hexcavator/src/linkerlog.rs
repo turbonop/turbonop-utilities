@@ -216,17 +216,20 @@ fn diff(log: &LinkerLog, base: &LinkerLog, options: &Options) -> String {
             let _ = writeln!(out, "      {line}");
         }
     }
-    if added.len() > options.top {
-        let _ = writeln!(out, "  ... and {} more", added.len() - options.top);
-    }
+    left_out(&mut out, added.len(), options.top);
     let _ = writeln!(out, "\n{} library members no longer linked:", removed.len());
     for m in removed.iter().take(options.top) {
         let _ = writeln!(out, "  {m}");
     }
-    if removed.len() > options.top {
-        let _ = writeln!(out, "  ... and {} more", removed.len() - options.top);
-    }
+    left_out(&mut out, removed.len(), options.top);
     out
+}
+
+/// Says how many of `count` items a list of the first `top` leaves out.
+fn left_out(out: &mut String, count: usize, top: usize) {
+    if count > top {
+        let _ = writeln!(out, "  ... and {} more (--limit 0 lists all)", count - top);
+    }
 }
 
 pub(crate) fn report(
@@ -316,6 +319,7 @@ pub(crate) fn report(
         for (lib, members) in by_library.iter().take(options.top) {
             let _ = writeln!(out, "  {:>6}  {lib}", members.len());
         }
+        left_out(&mut out, by_library.len(), options.top);
         if !log.discarded.is_empty() {
             let _ = writeln!(
                 out,
@@ -325,9 +329,7 @@ pub(crate) fn report(
             for d in log.discarded.iter().take(options.top) {
                 let _ = writeln!(out, "  {}:({})", d.input, d.symbol.name);
             }
-            if log.discarded.len() > options.top {
-                let _ = writeln!(out, "  ... and {} more", log.discarded.len() - options.top);
-            }
+            left_out(&mut out, log.discarded.len(), options.top);
         }
         if !log.live.is_empty() {
             let _ = writeln!(out, "Why symbols are live:");
@@ -337,6 +339,7 @@ pub(crate) fn report(
                     let _ = writeln!(out, "    referenced by {step}");
                 }
             }
+            left_out(&mut out, log.live.len(), options.top);
         }
         return Ok(out);
     }
@@ -345,6 +348,7 @@ pub(crate) fn report(
     for (lib, members) in by_library.iter().take(options.top) {
         let _ = writeln!(out, "  {:>6}  {lib}", members.len());
     }
+    left_out(&mut out, by_library.len(), options.top);
     let _ = writeln!(
         out,
         "/OPT:REF discarded {} COMDATs; /OPT:ICF folded {} into {} others.",
@@ -462,9 +466,12 @@ fn largest_members(
         }
         #[derive(serde::Serialize)]
         struct Members<'a> {
+            /// How many there are (`-top` limits those listed).
+            count: usize,
             members: Vec<Member<'a>>,
         }
         out.push_str(&json_line(&Members {
+            count: rows.len(),
             members: rows
                 .iter()
                 .take(options.top)
@@ -489,6 +496,7 @@ fn largest_members(
             let _ = writeln!(out, "                        {line}");
         }
     }
+    left_out(&mut out, rows.len(), options.top);
     Ok(out)
 }
 

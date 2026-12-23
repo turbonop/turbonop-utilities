@@ -247,9 +247,8 @@ fn kind_words(kind: MethodKind) -> &'static str {
     }
 }
 
-/// Up to `n` names that have `name` in them (any case), for a name not
-/// found.
-fn similar<'s>(symbols: &'s [Symbol], name: &str, n: usize) -> Vec<&'s str> {
+/// The names that have `name` in them (any case), for a name not found.
+fn similar<'s>(symbols: &'s [Symbol], name: &str) -> Vec<&'s str> {
     let matching = |needle: &str| -> Vec<&'s str> {
         let needle = needle.to_lowercase();
         symbols
@@ -275,7 +274,6 @@ fn similar<'s>(symbols: &'s [Symbol], name: &str, n: usize) -> Vec<&'s str> {
     }
     out.sort_unstable();
     out.dedup();
-    out.truncate(n);
     out
 }
 
@@ -422,6 +420,9 @@ fn present(
     v
 }
 
+/// How many names like one not found are given.
+const SIMILAR_SHOWN: usize = 8;
+
 /// Why a name the image doesn't have isn't there.
 fn missing(name: &str, symbols: &[Symbol], debug: &DebugInfo<'_>) -> Value {
     let inlined = inlined_copies(debug, name);
@@ -441,11 +442,18 @@ fn missing(name: &str, symbols: &[Symbol], debug: &DebugInfo<'_>) -> Value {
     };
     // (Names like it only where nothing explains it.)
     let explained = inlined.is_some() || method.is_some();
+    let similar = if explained {
+        Vec::new()
+    } else {
+        similar(symbols, name)
+    };
     let mut v = json!({
         "name": name,
         "found": false,
         "reason": reason,
-        "similar": if explained { Vec::new() } else { similar(symbols, name, 8) },
+        // (The first few, a hint; `hexcavator symbols` finds the rest.)
+        "similarCount": similar.len(),
+        "similar": &similar[..similar.len().min(SIMILAR_SHOWN)],
     });
     if let Some((copies, functions, size)) = inlined {
         // The functions its copies are in, by name.
@@ -497,7 +505,13 @@ fn text(v: &Value) -> String {
             .filter_map(Value::as_str)
             .collect();
         if !similar.is_empty() {
-            let _ = writeln!(out, "Names like it: {}", similar.join("; "));
+            let more = n("similarCount").saturating_sub(similar.len() as u64);
+            let more = if more > 0 {
+                format!("; and {more} more (hexcavator symbols finds them, by name)")
+            } else {
+                String::new()
+            };
+            let _ = writeln!(out, "Names like it: {}{more}", similar.join("; "));
         }
         return out;
     }

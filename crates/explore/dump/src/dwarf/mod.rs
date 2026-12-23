@@ -1541,7 +1541,7 @@ fn is_location(name: u16) -> bool {
 /// A block's bytes: `<0x02> 01 02`.
 fn block(b: &[u8]) -> String {
     let mut s = format!("<0x{:02x}>", b.len());
-    for x in b.iter().take(4096) {
+    for x in b {
         let _ = write!(s, " {x:02x}");
     }
     s
@@ -1613,7 +1613,9 @@ pub fn register_name(arch: Arch, n: u16) -> String {
         .map_or_else(|| format!("reg{n}"), |s| s.to_ascii_uppercase())
 }
 
-/// The most operations of one expression shown, and the deepest nesting
+/// The most operations of one expression shown (and bytes of a value in
+/// one): far more than any has, but a damaged file's location lists can
+/// name one over and over. And the deepest nesting
 /// (`DW_OP_entry_value`'s expressions) followed.
 const MAX_OPS: usize = 4096;
 const MAX_NESTING: usize = 8;
@@ -1648,7 +1650,11 @@ pub fn expression_with(
 ) -> String {
     let mut r = Reader::new(expr, 0, endian);
     let mut parts: Vec<String> = Vec::new();
-    while !r.is_empty() && parts.len() < MAX_OPS {
+    while !r.is_empty() {
+        if parts.len() >= MAX_OPS {
+            parts.push("... (more operations)".into());
+            break;
+        }
         let Some(op) = r.u8() else { break };
         let name = spelling::operation(u64::from(op))
             .map_or_else(|| format!("DW_OP_unknown_{op:x}"), str::to_string);
@@ -1737,8 +1743,11 @@ fn operands(
             let n = r.uleb()?;
             let bytes = r.bytes(n)?;
             let mut s = format!("{name} 0x{n:x}");
-            for b in bytes.iter().take(4096) {
+            for b in bytes.iter().take(MAX_OPS) {
                 let _ = write!(s, " 0x{b:02x}");
+            }
+            if bytes.len() > MAX_OPS {
+                let _ = write!(s, " ... ({} more bytes)", bytes.len() - MAX_OPS);
             }
             s
         }

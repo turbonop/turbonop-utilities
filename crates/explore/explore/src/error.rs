@@ -15,6 +15,8 @@ pub enum Error {
     Dependencies(turbonop_deps::Error),
     /// The program has nothing the request asks for: that, as text.
     NotFound(String),
+    /// What was asked for couldn't be written.
+    Write(std::io::Error),
     /// The session was cancelled.
     Cancelled,
 }
@@ -25,6 +27,7 @@ impl fmt::Display for Error {
             Error::Request(why) | Error::NotFound(why) => f.write_str(why),
             Error::Program(e) => e.fmt(f),
             Error::Dependencies(e) => e.fmt(f),
+            Error::Write(e) => e.fmt(f),
             Error::Cancelled => f.write_str("cancelled"),
         }
     }
@@ -35,6 +38,7 @@ impl std::error::Error for Error {
         match self {
             Error::Program(e) => Some(e),
             Error::Dependencies(e) => Some(e),
+            Error::Write(e) => Some(e),
             _ => None,
         }
     }

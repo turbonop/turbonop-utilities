@@ -241,7 +241,7 @@ pub(crate) fn copies_of(
 }
 
 /// The inlined code in some functions, to find what a copy is in.
-struct Around {
+pub(crate) struct Around {
     /// Each range of each copy: its function, how deep it is, where it
     /// starts and ends, and what is inlined there. In order.
     ranges: Vec<(u64, u32, u64, u64, u32)>,
@@ -249,7 +249,7 @@ struct Around {
 
 impl Around {
     /// That of `sites` in `functions`.
-    fn new<V>(sites: &[(&InlineSite, u64)], functions: &HashMap<u64, V>) -> Self {
+    pub(crate) fn new<V>(sites: &[(&InlineSite, u64)], functions: &HashMap<u64, V>) -> Self {
         let mut ranges: Vec<(u64, u32, u64, u64, u32)> = sites
             .iter()
             .filter(|(s, _)| functions.contains_key(&s.function))
@@ -260,13 +260,13 @@ impl Around {
                 s.ranges.iter().map(range)
             })
             .collect();
-        ranges.sort_unstable();
+        turbonop_par::sort_by(&mut ranges, Ord::cmp);
         Around { ranges }
     }
 
     /// The function inlined at the place `site`'s own copy is directly in,
     /// if it is in inlined code.
-    fn inlinee(&self, site: &InlineSite) -> Option<u32> {
+    pub(crate) fn inlinee(&self, site: &InlineSite) -> Option<u32> {
         let depth = site.depth.checked_sub(1)?;
         let (at, _) = *site.ranges.first()?;
         let after = (site.function, depth, at, u64::MAX, u32::MAX);
@@ -279,7 +279,7 @@ impl Around {
 
 /// Each site with the bytes of its own code. (Those folded with others
 /// are left out: they count once.)
-fn with_sizes(sites: &[InlineSite]) -> Vec<(&InlineSite, u64)> {
+pub(crate) fn with_sizes(sites: &[InlineSite]) -> Vec<(&InlineSite, u64)> {
     sites
         .iter()
         .zip(exclusive_sizes_by_index(sites))
@@ -331,7 +331,7 @@ fn by_inlinee(sites: &[(&InlineSite, u64)], names: &[String]) -> Vec<Inlinee> {
 }
 
 /// A function's name by its address, from the symbols.
-fn function_names(syms: &[Symbol]) -> HashMap<u64, &str> {
+pub(crate) fn function_names(syms: &[Symbol]) -> HashMap<u64, &str> {
     let mut out = HashMap::new();
     for s in syms
         .iter()

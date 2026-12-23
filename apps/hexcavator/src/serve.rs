@@ -32,6 +32,11 @@
 //! {...}`, in place of `"stdout"`'s string, if it succeeded and its output
 //! is JSON: the editor parses the response once, rather than the response
 //! and then the string in it (megabytes of escaped quotes, twice).
+//!
+//! A command that would write a file (`-save`, `-xlsx`) does only for a
+//! request with `"writes": true`: an editor asks of names that come from
+//! files, and one that looks like an option is not to write anything.
+//!
 //! Requests run at once, each on its own thread (so many at most: the next
 //! waits for one to finish), and are answered as they finish (in any
 //! order). Each gets one answer, whatever is in it: a line that isn't
@@ -58,7 +63,8 @@ input, one JSON object per line: {\"id\": 1, \"args\": [\"size\",
 finishes: {\"id\": 1, \"code\": 0, \"stdout\": \"...\", \"stderr\":
 \"...\"}. With \"json\": true in the request, a command's JSON output is a
 value in the response, \"json\": {...}, in place of the string \"stdout\".
-{\"cancel\": 1} ends a request that isn't wanted any more.";
+{\"cancel\": 1} ends a request that isn't wanted any more. A command
+writes a file only for a request with \"writes\": true.";
 
 /// The stack each request runs on: as the command line's main thread may
 /// have (commands recurse into what files hold, within bounds).
@@ -164,8 +170,8 @@ pub(crate) fn serve<W: Write + Send + 'static>(
     let running = Arc::<Running>::default();
     let mut line = Vec::new();
     while next_line(&mut input, &mut line)? {
-        let (id, args, json) = match request(&line) {
-            Ok(Line::Run { id, args, json }) => (id, args, json),
+        let (id, asked) = match request(&line) {
+            Ok(Line::Run { id, asked }) => (id, asked),
             Ok(Line::Cancel(id)) => {
                 running.cancel(&id);
                 continue;
@@ -178,17 +184,17 @@ pub(crate) fn serve<W: Write + Send + 'static>(
         let session = Session::new(slice);
         let started = running.start(id.clone(), &session);
         let to = Arc::clone(output);
-        let asked = id.clone();
+        let its = id.clone();
         let spawned = std::thread::Builder::new()
             .name("hexcavator serve".into())
             .stack_size(STACK)
             .spawn(move || {
                 let _started = started;
-                let _ = send_line(&to, answer(&id, &args, json, &session));
+                let _ = send_line(&to, answer(&id, &asked, &session));
             });
         if let Err(e) = spawned {
             let e = format!("no thread to run it on: {e}");
-            send(output, &json!({ "id": asked, "error": e }))?;
+            send(output, &json!({ "id": its, "error": e }))?;
         }
     }
     running.wait();
@@ -198,14 +204,18 @@ pub(crate) fn serve<W: Write + Send + 'static>(
 /// A line of input.
 enum Line {
     /// A command to run.
-    Run {
-        id: Value,
-        args: Vec<String>,
-        /// Whether its JSON output is wanted as a value.
-        json: bool,
-    },
+    Run { id: Value, asked: Asked },
     /// The id of a request to cancel.
     Cancel(Value),
+}
+
+/// A command a request asks for.
+struct Asked {
+    args: Vec<String>,
+    /// Whether its JSON output is wanted as a value.
+    json: bool,
+    /// Whether it may write a file.
+    writes: bool,
 }
 
 /// What `line` asks for; or its id (if it has one) and what is wrong with
@@ -228,23 +238,28 @@ fn request(line: &[u8]) -> Result<Line, (Value, String)> {
         .ok_or_else(|| (id.clone(), "`args` must be an array of strings".to_owned()))?;
     match args.first().map(String::as_str) {
         Some(c @ ("serve" | "mcp")) => Err((id, format!("'{c}' is not a command to serve"))),
-        _ => Ok(Line::Run {
-            id,
-            args,
-            json: v.get("json").and_then(Value::as_bool) == Some(true),
-        }),
+        _ => {
+            let is = |name: &str| v.get(name).and_then(Value::as_bool) == Some(true);
+            let asked = Asked {
+                args,
+                json: is("json"),
+                writes: is("writes"),
+            };
+            Ok(Line::Run { id, asked })
+        }
     }
 }
 
-/// Runs the command `args`, and its response to request `id`: a line of
+/// Runs the command `asked` for, and its response to request `id`: a line of
 /// JSON. (Written as it is made: a command's output can be hundreds of
 /// megabytes, which a JSON value would copy and copy again.)
-fn answer(id: &Value, args: &[String], json: bool, session: &Session) -> Vec<u8> {
+fn answer(id: &Value, asked: &Asked, session: &Session) -> Vec<u8> {
     let (code, out) = crate::out::capture(|| {
-        std::panic::catch_unwind(|| crate::command(args, session)).unwrap_or_else(|_| {
-            ereport!("hexcavator: internal error (a bug: please report it)");
-            ExitCode::from(101)
-        })
+        std::panic::catch_unwind(|| crate::command(&asked.args, session, asked.writes))
+            .unwrap_or_else(|_| {
+                ereport!("hexcavator: internal error (a bug: please report it)");
+                ExitCode::from(101)
+            })
     });
     let code = code_of(code);
     if code > crate::options::NO && session.check().is_err() {
@@ -256,7 +271,7 @@ fn answer(id: &Value, args: &[String], json: bool, session: &Session) -> Vec<u8>
     line.extend_from_slice(format!(",\"code\":{code}").as_bytes());
     // JSON output, as a value: checked first (it goes into the line as it
     // is); its line breaks, between tokens only in valid JSON, as spaces.
-    let as_value = json
+    let as_value = asked.json
         && code <= crate::options::NO
         && serde_json::from_slice::<serde::de::IgnoredAny>(&out.stdout).is_ok();
     if as_value {
@@ -413,11 +428,15 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../../testdata/lines/lines.exe"
         );
-        let args = ["size", "--json", image].map(String::from);
-        let line = answer(&json!(2), &args, true, &sessions[1]);
+        let asked = Asked {
+            args: ["size", "--json", image].map(String::from).to_vec(),
+            json: true,
+            writes: false,
+        };
+        let line = answer(&json!(2), &asked, &sessions[1]);
         let v: Value = serde_json::from_slice(&line).unwrap();
         assert_eq!(v, json!({ "id": 2, "error": "cancelled" }));
-        let line = answer(&json!(1), &args, true, &sessions[0]);
+        let line = answer(&json!(1), &asked, &sessions[0]);
         let v: Value = serde_json::from_slice(&line).unwrap();
         assert_eq!(v["code"], 0);
         // To cancel what isn't running does nothing, and has no answer.

@@ -379,6 +379,7 @@ dependencies = [
  "turbonop-references",
  "turbonop-signature",
  "turbonop-size",
+ "turbonop-zip",
 ]
 
 [[package]]
@@ -1291,6 +1292,7 @@ dependencies = [
  "turbonop-references",
  "turbonop-signature",
  "turbonop-size",
+ "turbonop-xlsx",
  "turbonop-xref",
 ]
 
@@ -2265,6 +2267,15 @@ version = "0.0.7"
 dependencies = [
  "turbonop-global-alloc",
  "turbonop-isa",
+]
+
+[[package]]
+name = "turbonop-xlsx"
+version = "0.0.7"
+dependencies = [
+ "turbonop-global-alloc",
+ "turbonop-par",
+ "turbonop-zip",
 ]
 
 [[package]]

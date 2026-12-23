@@ -1,6 +1,6 @@
 [package]
 name = "turbonop-zip"
-description = "ZIP archives: the end of central directory (and ZIP64's), central directory entries, local headers, data descriptors, extra fields, stored and deflated entries"
+description = "ZIP archives: the end of central directory (and ZIP64's), central directory entries, local headers, data descriptors, extra fields, stored and deflated entries; and writing them"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

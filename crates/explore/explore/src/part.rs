@@ -444,7 +444,7 @@ fn compiland(model: &Model, index: u32) -> Option<&str> {
 
 /// The name of a compiland's library, if it has one. (A PDB has an object
 /// linked by itself be its own library, which is no library.)
-fn library(model: &Model, compiland: u32) -> Option<&str> {
+pub(crate) fn library(model: &Model, compiland: u32) -> Option<&str> {
     let c = model.compilands.get(compiland as usize)?;
     let l = model.libraries.get(c.library as usize)?;
     Some(l.name.as_str()).filter(|n| !n.is_empty() && *n != c.name)

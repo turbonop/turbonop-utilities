@@ -32,6 +32,7 @@ pub mod data;
 pub mod deps;
 pub mod disasm;
 mod error;
+pub mod export;
 pub mod findings;
 pub mod futures;
 pub mod generics;
@@ -54,6 +55,7 @@ pub mod symbol_diff;
 pub mod symbols;
 pub mod types;
 pub mod vtables;
+pub mod workbook;
 
 pub use error::Error;
 pub use session::{Canceller, Session};

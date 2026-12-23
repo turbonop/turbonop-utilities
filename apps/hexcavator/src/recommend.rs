@@ -339,8 +339,10 @@ fn string_recommendations(
 pub(crate) fn structural_only(image: &turbonop_image::AnyImage<'_>) -> Recommended {
     let mut recs = turbonop_size::recommend::structural(image);
     let toolchain = Toolchain::of(image, None);
-    let own =
-        crate::relocations::demangled(turbonop_size::relocations::image_symbols(image), image);
+    let own = turbonop_explore::relocations::demangled(
+        turbonop_size::relocations::image_symbols(image),
+        image,
+    );
     recs.extend(string_recommendations(image, toolchain, &own, false));
     recs.sort_by_key(|r| std::cmp::Reverse(r.saving));
     Recommended {
@@ -422,9 +424,12 @@ pub(crate) fn recommendations(
         let data = turbonop_size::relocations::merge_symbols(
             turbonop_size::relocations::merge_symbols(
                 data,
-                crate::relocations::debug_file_symbols(debug, slice),
+                turbonop_explore::relocations::debug_file_symbols(debug, slice),
             ),
-            crate::relocations::demangled(turbonop_size::relocations::image_symbols(image), image),
+            turbonop_explore::relocations::demangled(
+                turbonop_size::relocations::image_symbols(image),
+                image,
+            ),
         );
         let relocs = turbonop_size::relocations::relocations(image);
         let pointers = turbonop_size::recommend::pointer_tables(&relocs, &data, toolchain);

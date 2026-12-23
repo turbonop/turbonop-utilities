@@ -41,3 +41,17 @@ impl From<turbonop_program::Error> for Error {
         Error::Program(e)
     }
 }
+
+impl Error {
+    /// `error`, in the debug information of the program `opened` read.
+    pub(crate) fn unread(
+        opened: &turbonop_program::Opened,
+    ) -> impl Fn(turbonop_core::Error) -> Error + '_ {
+        |error| {
+            Error::Program(turbonop_program::Error::Format {
+                path: opened.debug_path().to_path_buf(),
+                error,
+            })
+        }
+    }
+}

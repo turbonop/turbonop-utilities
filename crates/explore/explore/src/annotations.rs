@@ -1,0 +1,80 @@
+//! The annotations in a PE image's PDB: strings its code attached to an
+//! address (MSVC's `__annotation` intrinsic).
+
+use std::path::Path;
+
+use serde::Serialize;
+
+use crate::{Address, Error, Session};
+
+/// Which image.
+#[derive(Clone, Copy, Debug)]
+pub struct Request<'a> {
+    /// The image.
+    pub image: &'a Path,
+    /// Its debug information, if it isn't to be found.
+    pub debug: Option<&'a Path>,
+}
+
+/// Its annotations.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Response {
+    /// Each, by address.
+    pub annotations: Vec<Annotation>,
+}
+
+/// An annotation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Annotation {
+    /// Its address, relative to the image's start.
+    pub rva: Address,
+    /// Its strings.
+    pub strings: Vec<String>,
+    /// The source file there; empty if it isn't known.
+    pub file: String,
+    /// The line of it.
+    pub line: u32,
+    /// Whether it is in an inlined copy of a function.
+    pub inlined: bool,
+}
+
+/// An image's annotations.
+///
+/// # Errors
+///
+/// An image that can't be read, or has no debug information.
+pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
+    let opened = session.open(request.image, request.debug)?;
+    let program = opened.program()?;
+    let list = program
+        .debug
+        .annotations()
+        .map_err(Error::unread(&opened))?;
+    let lines = program
+        .debug
+        .source_lines()
+        .map_err(Error::unread(&opened))?;
+    // The source line at an address: the span holding it.
+    let line_at = |addr: u64| {
+        let i = lines.spans.partition_point(|s| s.addr <= addr);
+        let s = lines.spans[..i]
+            .iter()
+            .rev()
+            .find(|s| addr < s.addr.saturating_add(s.size.max(1)))?;
+        Some((lines.files.get(s.file as usize).cloned()?, s.line))
+    };
+    let annotations = list
+        .into_iter()
+        .map(|a| {
+            let (file, line) = line_at(a.addr).unwrap_or_default();
+            Annotation {
+                rva: Address(a.addr),
+                strings: a.strings,
+                file,
+                line,
+                inlined: a.inlined,
+            }
+        })
+        .collect();
+    Ok(Response { annotations })
+}

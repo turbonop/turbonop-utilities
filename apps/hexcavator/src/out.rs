@@ -130,7 +130,7 @@ pub fn print(bytes: &[u8]) -> std::process::ExitCode {
     if printed(bytes) {
         std::process::ExitCode::SUCCESS
     } else {
-        std::process::ExitCode::FAILURE
+        std::process::ExitCode::from(crate::options::FAILED)
     }
 }
 
@@ -140,11 +140,11 @@ pub fn print(bytes: &[u8]) -> std::process::ExitCode {
 pub fn finished(written: io::Result<bool>) -> std::process::ExitCode {
     match written {
         Ok(true) => std::process::ExitCode::SUCCESS,
-        Ok(false) => std::process::ExitCode::FAILURE,
+        Ok(false) => std::process::ExitCode::from(crate::options::FAILED),
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => std::process::ExitCode::SUCCESS,
         Err(e) => {
             stderr_line(&format!("hexcavator: writing the output: {e}"));
-            std::process::ExitCode::FAILURE
+            std::process::ExitCode::from(crate::options::FAILED)
         }
     }
 }

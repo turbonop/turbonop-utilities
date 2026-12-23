@@ -111,15 +111,15 @@ impl Options {
         [
             (
                 self.disasm,
-                "/disasm (hexcavator size -disassemble <function> disassembles any format's)",
+                "/disasm (hexcavator disasm <image> <function> disassembles any format's)",
             ),
             (
                 self.pdata,
-                "/pdata (hexcavator dwarf -frames shows DWARF's call frames)",
+                "/pdata (hexcavator dump dwarf --frames shows DWARF's call frames)",
             ),
             (
                 self.unwindinfo,
-                "/unwindinfo (hexcavator dwarf -frames shows DWARF's call frames)",
+                "/unwindinfo (hexcavator dump dwarf --frames shows DWARF's call frames)",
             ),
             (self.tls, "/tls"),
             (self.coffgroups, "/coffgroups"),

@@ -428,7 +428,7 @@ fn why_and_recommend_tools() {
 }
 
 /// The why and recommend tools beyond PE: ELF and Mach-O images with
-/// their DWARF (as `hexcavator xref` and `hexcavator recommend` read them), and one
+/// their DWARF (as `hexcavator refs` and `hexcavator recommend` read them), and one
 /// without debug information (what its structure shows).
 #[test]
 fn why_and_recommend_tools_beyond_pe() {
@@ -476,14 +476,17 @@ fn why_and_recommend_tools_beyond_pe() {
         v.to_string().contains("link without -no_deduplicate"),
         "{v}"
     );
-    // No debug information: the image's structure only (RELR), and `why`
-    // can't say.
+    // No debug information: the image's structure only (RELR); and `why` of
+    // what the image doesn't name.
     let v = result(&r[4]);
     assert_eq!(v["debug"], false);
     assert_eq!(v["recommendations"][0]["kind"], "relr", "{v}");
     let e = r[5].get("result").unwrap();
     assert_eq!(e["isError"], true, "{e}");
-    assert!(e.to_string().contains("debug"), "{e}");
+    assert!(
+        e.to_string().contains("no function or data named 'x'"),
+        "{e}"
+    );
 }
 
 /// query, findings, symbols, and lookup beyond PE: an ELF and a Mach-O

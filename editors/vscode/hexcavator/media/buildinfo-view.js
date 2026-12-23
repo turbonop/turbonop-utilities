@@ -1,5 +1,5 @@
 // The Build Information page: how a binary was built, from its debug
-// information (hexcavator checksec -audit -json). Its security options (the
+// information (hexcavator security --audit -json). Its security options (the
 // exploit mitigations the image has); the build options its objects
 // differ in, worst first (a value's objects shown in the table below at a
 // click); the toolchain (the linker's command line, the compilers and

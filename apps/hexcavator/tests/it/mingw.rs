@@ -34,7 +34,7 @@ fn symbols_at_the_images_addresses() {
     ] {
         let path = mingw(image);
         let out = hexcavator(&[
-            "query",
+            "symbols",
             "-json",
             path.to_str().unwrap(),
             "kind=function select name, rva, compiland",
@@ -103,12 +103,7 @@ fn separate_debug_file() {
 /// --gc-sections, not COMDATs and /OPT:REF.
 #[test]
 fn in_its_linkers_terms() {
-    let out = hexcavator(&[
-        "xref",
-        "-why",
-        "unused",
-        mingw("program.exe").to_str().unwrap(),
-    ]);
+    let out = hexcavator(&["why", mingw("program.exe").to_str().unwrap(), "unused"]);
     assert!(
         out.contains("--gc-sections") && !out.contains("/Gy"),
         "{out}"

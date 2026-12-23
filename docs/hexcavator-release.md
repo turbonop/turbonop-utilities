@@ -103,6 +103,9 @@ The same options everywhere (`--json`, `--csv`, `--limit`, `--sort`,
 dumpbin's by `dump`. Exit codes: 0, done; 1, the answer is no (a budget
 exceeded, two files that differ); 2, a usage error; 3, a failure.
 
+Done, but for shell completions and schemas from the table, which come with
+the session.
+
 ## 3. Parity
 
 - **SizeBench**: a type layout's diff, member by member; template

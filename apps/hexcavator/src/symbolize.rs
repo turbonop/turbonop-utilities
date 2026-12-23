@@ -2,6 +2,7 @@
 //! addresses of images; or the same added to the addresses in text (a log,
 //! a stack trace).
 
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
@@ -12,9 +13,7 @@ use turbonop_debuginfo::{DebugInfo, Frame, Locator};
 use turbonop_image::{AnyImage, ImageSymbol, ImageView};
 use turbonop_mmap::Mmap;
 
-pub const USAGE: &str = "\
-usage: hexcavator symbolize [options] <image>[@<base>]... [<address>...]
-
+pub(crate) const ABOUT: &str = "\
 The function, source line, and inlined functions at each address, from the
 image's debug information (or, without any, its own symbols: exports and
 symbol tables):
@@ -26,7 +25,7 @@ symbol tables):
 Without addresses, it reads text (a log, a stack trace) from standard input
 and writes it out with where each address in it is added after it:
 
-  hexcavator symbolize app.exe@0x7ff6a1b20000 helper.dll@0x7ffb10c40000 < crash.txt
+  hexcavator symbolize app.exe@0x7ff6a1b20000 dep.dll@0x7ffb10c40000 < log.txt
 
 An address is hexadecimal (0x optional), as the image's tools show it (a PE
 image's with its preferred base added); with @<base>, as loaded at <base>.
@@ -34,26 +33,29 @@ image's with its preferred base added); with @<base>, as loaded at <base>.
 (its file name, with or without the extension). In text, a number counts as
 an address if it is in an image (as loaded); so does one followed by an
 image's name and less than its size (an offset: Android's `pc 4a7b8
-libc.so`); and so do name+0x<offset> and name(+0x<offset>) (glibc's).
+libc.so`); and so do name+0x<offset> and name(+0x<offset>) (glibc's).";
 
-options:
-  -offset          addresses are offsets from the (first) image's start
-  -return          addresses are return addresses: where the call before
-                   each is (the address less one, looked up)
-  -input <file>    the text to read, instead of standard input
-  -debug <path>    the (first) image's debug information: a PDB, or a file
-                   with its DWARF (or -debug; default: its own, or the one
-                   it names)
-  -json            each address and its frames as JSON";
+pub(crate) const OPTIONS: &[OptionSpec] = &[
+    options::flag(
+        &["offset"],
+        "addresses are offsets from the (first) image's start",
+    ),
+    options::flag(
+        &["return"],
+        "addresses are return addresses: where the call before each is (the address less one, \
+         looked up)",
+    ),
+    options::value(
+        &["input"],
+        "<file>",
+        "the text to read, instead of standard input",
+    ),
+    options::DEBUG,
+    options::flag(&["json"], "each address and its frames as JSON"),
+];
 
-pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    match parse(args) {
-        Ok(o) => symbolize(&o, slice),
-        Err(e) => {
-            crate::commands::misused("symbolize", &e);
-            ExitCode::from(2)
-        }
-    }
+pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    symbolize(&asked(args)?, slice)
 }
 
 struct Options {
@@ -66,43 +68,36 @@ struct Options {
     pdb: Option<String>,
 }
 
-fn parse(args: &[String]) -> Result<Options, String> {
+/// What `args` ask for.
+fn asked(args: &Arguments) -> Result<Options, options::Failure> {
     let mut o = Options {
         images: Vec::new(),
         addresses: Vec::new(),
-        offset: false,
-        ret: false,
-        json: false,
-        input: None,
-        pdb: None,
+        offset: args.has("offset"),
+        ret: args.has("return"),
+        json: args.has("json"),
+        input: args.text("input"),
+        pdb: args.text("debug"),
     };
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "-offset" | "/offset" => o.offset = true,
-            "-return" | "/return" => o.ret = true,
-            "-json" | "/json" => o.json = true,
-            "-input" | "/input" => o.input = Some(it.next().ok_or("-input needs a file")?.clone()),
-            "-pdb" | "/pdb" | "-debug" | "/debug" => {
-                o.pdb = Some(it.next().ok_or("-pdb needs a path")?.clone());
-            }
-            s if s.starts_with('-') && s.len() > 1 && !is_address(s) => {
-                return Err(format!("unknown option '{s}'"));
-            }
-            // The first is an image; after it, addresses are addresses
-            // (images aren't named like them).
-            s if !o.images.is_empty() && is_address(s) => o.addresses.push(s.to_string()),
-            s => o.images.push(image_spec(s)?),
+    for a in &args.rest {
+        // The first is an image; after it, addresses are addresses
+        // (images aren't named like them).
+        if !o.images.is_empty() && is_address(a) {
+            o.addresses.push(a.clone());
+        } else {
+            o.images.push(image_spec(a).map_err(options::misused)?);
         }
     }
     if o.images.is_empty() {
-        return Err("no image given".into());
+        return Err(options::misused("no image given"));
     }
     if o.json && o.addresses.is_empty() {
-        return Err("-json needs addresses (text read is written as text)".into());
+        return Err(options::misused(
+            "--json needs addresses (text read is written as text)",
+        ));
     }
     if !o.addresses.is_empty() && o.input.is_some() {
-        return Err("give addresses or -input, not both".into());
+        return Err(options::misused("give addresses or --input, not both"));
     }
     Ok(o)
 }
@@ -211,12 +206,12 @@ enum Address {
     Loaded(u64),
 }
 
-fn symbolize(o: &Options, slice: turbonop_macho::SliceChoice) -> ExitCode {
+fn symbolize(o: &Options, slice: turbonop_macho::SliceChoice) -> Outcome {
     let done = with_modules(
         o,
         |modules, demangler| {
             if !o.addresses.is_empty() {
-                return addresses(o, modules, demangler);
+                return Ok(addresses(o, modules, demangler));
             }
             // Text: from a file, or standard input (not a server's: it is its
             // requests).
@@ -225,31 +220,23 @@ fn symbolize(o: &Options, slice: turbonop_macho::SliceChoice) -> ExitCode {
                 Some(path) => match std::fs::File::open(path) {
                     Ok(f) => filter(io::BufReader::new(f), &mut out, modules, o.ret, demangler),
                     Err(e) => {
-                        ereport!("hexcavator symbolize: {path}: {e}");
-                        return ExitCode::FAILURE;
+                        return Err(options::Failure::Failed(format!("{path}: {e}")));
                     }
                 },
                 None if crate::out::capturing() => {
-                    ereport!("hexcavator symbolize: no addresses or -input given");
-                    return ExitCode::from(2);
+                    return Err(options::misused("no addresses or --input given"));
                 }
                 None => filter(io::stdin().lock(), &mut out, modules, o.ret, demangler),
             };
             match result.and_then(|()| out.flush()) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
-                Err(e) => {
-                    ereport!("hexcavator symbolize: {e}");
-                    ExitCode::FAILURE
-                }
+                Ok(()) => Ok(ExitCode::SUCCESS),
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(ExitCode::SUCCESS),
+                Err(e) => Err(options::Failure::Failed(e.to_string())),
             }
         },
         slice,
     );
-    done.unwrap_or_else(|e| {
-        ereport!("hexcavator symbolize: {e}");
-        ExitCode::FAILURE
-    })
+    done?
 }
 
 /// `text` (a log, a stack trace) with where each address in it is added

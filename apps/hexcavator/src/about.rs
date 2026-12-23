@@ -5,9 +5,9 @@
 //! static), and what PGO's training counted of it; or, if it isn't in the
 //! image, why: inlined wherever it is called, or never kept.
 
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::process::ExitCode;
 
 use serde_json::{Value, json};
 use turbonop_debuginfo::{DebugInfo, MethodKind};
@@ -15,9 +15,7 @@ use turbonop_image::ImageView as _;
 use turbonop_size::Model;
 use turbonop_size::symbols::{Symbol, SymbolKind};
 
-pub const USAGE: &str = "\
-usage: hexcavator about [options] <image> <name>
-
+pub(crate) const ABOUT: &str = "\
 Everything known about one function or datum (by its name as the symbols
 give it, or without its parameters if just one has that), from the image
 and its debug information (a PDB, or DWARF):
@@ -36,12 +34,9 @@ and its debug information (a PDB, or DWARF):
 A function or datum the image doesn't have is explained: inlined
 wherever it is called (its copies, and where), or declared but never
 kept (nothing referred to it, and the linker removed it: /OPT:REF,
---gc-sections, -dead_strip; or no code of it was ever compiled in).
+--gc-sections, -dead_strip; or no code of it was ever compiled in).";
 
-options:
-  -debug <path>  its debug information: a PDB, or a file with its DWARF
-                 (or -pdb; default: its own, or the one it names)
-  -json          as JSON";
+pub(crate) const OPTIONS: &[OptionSpec] = &[options::DEBUG, options::JSON];
 
 struct Options {
     image: PathBuf,
@@ -50,46 +45,15 @@ struct Options {
     json: bool,
 }
 
-fn parse(args: &[String]) -> Result<Options, String> {
-    let mut pdb = None;
-    let mut json = false;
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "-pdb" | "/pdb" | "-debug" | "/debug" => {
-                pdb = Some(PathBuf::from(it.next().ok_or("-debug needs a path")?));
-            }
-            "-json" | "/json" => json = true,
-            "--" => rest.extend(it.by_ref().cloned()),
-            _ => rest.push(a.clone()),
-        }
-    }
-    let [image, name] =
-        <[String; 2]>::try_from(rest).map_err(|_| "give an image and a name".to_string())?;
-    Ok(Options {
-        image: image.into(),
-        pdb,
-        name,
-        json,
-    })
-}
-
-pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    let o = match parse(args) {
-        Ok(o) => o,
-        Err(e) => {
-            crate::commands::misused("about", &e);
-            return ExitCode::from(2);
-        }
+pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    let (image, name) = args.image_with("name")?;
+    let o = Options {
+        image,
+        pdb: args.path("debug"),
+        name: name.to_string(),
+        json: args.has("json"),
     };
-    match about(&o, slice) {
-        Ok(text) => crate::out::print(text.as_bytes()),
-        Err(e) => {
-            ereport!("hexcavator about: {e}");
-            ExitCode::FAILURE
-        }
-    }
+    Ok(crate::out::print(about(&o, slice)?.as_bytes()))
 }
 
 /// Whether symbols of `kind` are code.

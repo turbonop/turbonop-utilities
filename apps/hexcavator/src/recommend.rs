@@ -1,18 +1,16 @@
 //! `hexcavator recommend`: changes to a build that would make an image smaller,
 //! each with the bytes it would save.
 
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use turbonop_image::ImageView;
 
 use serde_json::json;
 use turbonop_size::findings;
 use turbonop_size::recommend::{Link, Recommendation, Toolchain, recommend};
 
-pub const USAGE: &str = "\
-usage: hexcavator recommend [options] <image>
-
+pub(crate) const ABOUT: &str = "\
 Changes to the build that would make an image smaller (PE, ELF, Mach-O, or
 WebAssembly), largest saving first, each measured from the image and its
 debug information (what can't be measured isn't recommended), in the terms
@@ -37,54 +35,24 @@ wasm-ld's and Binaryen's):
 
 Without debug information (none given, and none found), only what the
 image's own structure shows: its exports, relative relocations as RELR
-and a .hash beside .gnu.hash (ELF), or custom sections (WebAssembly).
+and a .hash beside .gnu.hash (ELF), or custom sections (WebAssembly).";
 
-options:
-  -debug <path> its debug information: a PDB, or a file with its DWARF
-                (or -pdb; default: its own, or the one it names)
-  -importers <path>
-                an executable or library that loads it, or a directory of
-                them (searched, with its subdirectories, for those that do):
-                what they import of its exports is kept (more than once
-                for more)
-  -json         as JSON";
+pub(crate) const OPTIONS: &[OptionSpec] = &[
+    options::DEBUG,
+    options::value(
+        &["importers"],
+        "<path>",
+        "an executable or library that loads it, or a directory of them (searched, with its subdirectories, for those that do): what they import of its exports is kept (more than once for more)",
+    ),
+    options::JSON,
+];
 
-pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    let mut pdb = None;
-    let mut json = false;
-    let mut importers = Vec::new();
-    let mut image = None;
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "-pdb" | "/pdb" | "-debug" | "/debug" => match it.next() {
-                Some(p) => pdb = Some(PathBuf::from(p)),
-                None => return usage("-pdb needs a path"),
-            },
-            "-json" | "/json" => json = true,
-            "-importers" | "/importers" => match it.next() {
-                Some(p) => importers.push(PathBuf::from(p)),
-                None => return usage("-importers needs a path"),
-            },
-            a if image.is_none() => image = Some(PathBuf::from(a)),
-            a => return usage(&format!("unexpected argument '{a}'")),
-        }
-    }
-    let Some(image) = image else {
-        return usage("no image given");
-    };
-    match report(&image, pdb.as_deref(), json, &importers, slice) {
-        Ok(text) => crate::out::print(text.as_bytes()),
-        Err(e) => {
-            ereport!("hexcavator recommend: {e}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-fn usage(message: &str) -> ExitCode {
-    crate::commands::misused("recommend", message);
-    ExitCode::from(2)
+pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    let image = PathBuf::from(args.one("image")?);
+    let importers: Vec<PathBuf> = args.values("importers").map(PathBuf::from).collect();
+    let pdb = args.path("debug");
+    let text = report(&image, pdb.as_deref(), args.has("json"), &importers, slice)?;
+    Ok(crate::out::print(text.as_bytes()))
 }
 
 fn report(
@@ -552,7 +520,7 @@ pub(crate) fn as_text(r: &Recommended) -> String {
         ),
         (None, None) if r.debug => {}
         (None, None) => out.push_str(
-            "No debug information: only what the image's structure shows (give it with -debug for the rest).\n",
+            "No debug information: only what the image's structure shows (give it with --debug for the rest).\n",
         ),
     }
     if let Some(why) = r.unknown {

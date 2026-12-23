@@ -113,17 +113,25 @@ pub fn functions(
             search.recorded = recorded;
         }
     }
-    // What is found refers to more.
-    while !references.is_empty() {
+    // What is found refers to more. (`looked`: how many functions there were
+    // when what nothing refers to was last looked for.)
+    let mut looked = None;
+    loop {
+        if references.is_empty() && matches!(wanted, Wanted::All) {
+            // (Then what nothing refers to: which may refer to more.)
+            if looked != Some(search.starts.len()) {
+                looked = Some(search.starts.len());
+                references = search.unreferred();
+            }
+        }
+        if references.is_empty() {
+            break;
+        }
         references.sort_unstable_by_key(|r| (r.how, r.to, r.from));
         references.dedup_by_key(|r| (r.how, r.to));
         let found: Vec<u64> = references.iter().filter_map(|r| search.accept(r)).collect();
         let ranges: Vec<(u64, u64)> = found.iter().map(|&s| (s, search.end_of(s))).collect();
         references = search.scan(&ranges);
-        // (Then what nothing refers to: which may refer to more.)
-        if references.is_empty() && matches!(wanted, Wanted::All) {
-            references = search.unreferred();
-        }
     }
     let starts: Vec<u64> = search.starts.keys().copied().collect();
     let mut out: Vec<Function> = Vec::with_capacity(starts.len());
@@ -565,6 +573,10 @@ impl<'a, 'd> Search<'a, 'd> {
     /// x86's code is padded so that this tells.)
     fn unreferred(&mut self) -> Vec<Reference> {
         let mut out = Vec::new();
+        // (A module's are all known.)
+        if self.image.wasm().is_some() {
+            return out;
+        }
         // (And where each section's code starts.)
         for &(start, _) in &self.code {
             if !self.starts.contains_key(&start)
@@ -605,10 +617,12 @@ impl<'a, 'd> Search<'a, 'd> {
                     }
                     next = jumps.next();
                 }
-                if farthest >= at {
+                let (before, after) = code.split_at((at - start) as usize);
+                // (A jump to it over `int3`s is one to another function:
+                // within one, only `nop`s are jumped over.)
+                if farthest > at || farthest == at && before.last() != Some(&0xCC) {
                     continue;
                 }
-                let (before, after) = code.split_at((at - start) as usize);
                 if ends_before_padding(before) && !matches!(after, [] | [0 | 0xCC, ..]) {
                     out.push(Reference {
                         to: at,
@@ -637,11 +651,16 @@ impl<'a, 'd> Search<'a, 'd> {
         let mut len = code.len();
         match self.arch {
             Arch::X64 | Arch::X86 => {
-                len = before_zeros(code);
+                // (Not the zeros a `nop` ends with.)
+                if x86_padding(code).is_none() {
+                    len = before_zeros(code);
+                }
                 while let Some(n) = x86_padding(&code[..len]).filter(|&n| n < len) {
                     len -= n;
                 }
             }
+            // (A jump's delay slot is a `nop` like any other.)
+            Arch::Mips | Arch::Mips64 => {}
             arch => {
                 // (The instruction that does nothing; or none at all.)
                 let nop: u32 = match arch {

@@ -149,27 +149,24 @@ struct Function {
 
 /// The functions of an image, by address (those of no size aside).
 fn functions(image: &Path, debug: Option<&Path>) -> BTreeMap<String, Function> {
-    let mut args = vec!["query", "-json"];
+    let mut args = vec!["symbols", "--json"];
     if let Some(d) = debug {
-        args.extend(["-debug", d.to_str().unwrap()]);
+        args.extend(["--debug", d.to_str().unwrap()]);
     }
     args.push(image.to_str().unwrap());
     args.push("select kind, name, rva, vm, section");
     let rows: Value = serde_json::from_str(&run(&args).0).unwrap();
     let rows = rows.get("rows").unwrap_or(&rows).as_array().unwrap();
     let text = |row: &Value, column: &str| row[column].as_str().unwrap().to_string();
-    let code: Vec<&Value> = rows
-        .iter()
-        .filter(|r| r["kind"] == "function" || r["kind"] == "inferred")
-        .map(|r| &r["section"])
-        .collect();
     rows.iter()
         .filter(|r| {
             matches!(
                 r["kind"].as_str().unwrap(),
                 "function" | "thunk" | "public" | "inferred"
-            ) && code.contains(&&r["section"])
-                && r["vm"].as_u64().unwrap() > 0
+            ) && matches!(
+                r["section"].as_str(),
+                Some(".text" | "__TEXT,__text" | "Code")
+            ) && r["vm"].as_u64().unwrap() > 0
         })
         .map(|r| {
             let f = Function {
@@ -251,7 +248,7 @@ fn names_say_what_is_known() {
         ("four-formats/shop.elf", None),
         ("four-formats/shop.macho", None),
         ("four-formats/shop.wasm", Some("start")),
-        ("elf/libversions.so", Some("versioned")),
+        ("elf/consumer.so", Some("use")),
     ] {
         let found = functions(&dir.image(name), None);
         for f in found.values() {
@@ -286,16 +283,15 @@ fn every_command_explores_it() {
             .unwrap()
             .name
             .as_str();
-        let disassemble = format!("-disassemble={name}");
-        let filter = format!("name~{name}");
+        let filter = format!("name={name}");
         for (args, holds) in [
             (vec!["size", "-d", "symbols", "-n", "0", image], name),
-            (vec!["size", &disassemble, image], name),
-            (vec!["query", image, &filter], name),
+            (vec!["disasm", image, name], name),
+            (vec!["symbols", image, &filter], name),
             (vec!["about", image, name], name),
-            (vec!["xref", image], "unreachable"),
-            (vec!["xref", "-why", name, image], name),
-            (vec!["xref", "-refs", name, image], name),
+            (vec!["refs", image], "unreachable"),
+            (vec!["why", image, name], name),
+            (vec!["refs", image, name], name),
             (vec!["vtables", image], "tables)"),
             (vec!["init", image], ""),
         ] {
@@ -315,7 +311,7 @@ fn vtables_by_their_type_information() {
     let dir = Stripped::new("vtables");
     // (The tables of the runtime's stand-ins, built without any, aren't.)
     let tables = |path: &Path| -> Vec<Value> {
-        let (out, _) = run(&["vtables", "-json", path.to_str().unwrap(), "demo::"]);
+        let (out, _) = run(&["vtables", "--json", path.to_str().unwrap(), "demo::"]);
         let v: Value = serde_json::from_str(&out).unwrap();
         v.as_array().unwrap().clone()
     };

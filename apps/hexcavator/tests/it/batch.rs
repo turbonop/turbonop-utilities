@@ -1,4 +1,4 @@
-//! `hexcavator annotations`, `hexcavator batch`, `hexcavator size -findings -- base`, and the
+//! `hexcavator annotations`, `hexcavator batch`, `hexcavator findings -- base`, and the
 //! query table's source columns, end to end.
 
 use std::path::{Path, PathBuf};
@@ -65,7 +65,7 @@ fn batch() {
     let dir = testdata("types");
     let (code, out, err) = hexcavator(&[
         "batch".as_ref(),
-        "-top".as_ref(),
+        "-limit".as_ref(),
         "3".as_ref(),
         dir.as_os_str(),
     ]);
@@ -129,7 +129,7 @@ fn batch() {
         exe.as_os_str(),
         bad.as_os_str(),
     ]);
-    assert_eq!(code, 1);
+    assert_eq!(code, 3);
     let lines: Vec<serde_json::Value> = out
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
@@ -158,8 +158,7 @@ fn findings_compared() {
     let new = bin.join("SizeBenchV2.AnalysisEngine.Tests.CppTestCasesAfter.dll");
     let old = bin.join("SizeBenchV2.AnalysisEngine.Tests.CppTestCasesBefore.dll");
     let (code, out, err) = hexcavator(&[
-        "size".as_ref(),
-        "-findings".as_ref(),
+        "findings".as_ref(),
         new.as_os_str(),
         "--".as_ref(),
         old.as_os_str(),
@@ -173,8 +172,7 @@ fn findings_compared() {
         assert!(out.lines().any(|l| l.starts_with(title)), "{title}: {out}");
     }
     let (_, out, _) = hexcavator(&[
-        "size".as_ref(),
-        "-findings".as_ref(),
+        "findings".as_ref(),
         "-json".as_ref(),
         new.as_os_str(),
         "--".as_ref(),
@@ -202,8 +200,7 @@ fn findings_compared() {
     }
     // A build against itself: nothing changed.
     let (_, out, _) = hexcavator(&[
-        "size".as_ref(),
-        "-findings".as_ref(),
+        "findings".as_ref(),
         new.as_os_str(),
         "--".as_ref(),
         new.as_os_str(),
@@ -216,7 +213,7 @@ fn findings_compared() {
 fn query_source_lines() {
     let exe = testdata("lines/lines.exe");
     let (code, out, err) = hexcavator(&[
-        "query".as_ref(),
+        "symbols".as_ref(),
         "-csv".as_ref(),
         exe.as_os_str(),
         "name='first(int)' select name, source, line".as_ref(),
@@ -228,7 +225,7 @@ fn query_source_lines() {
         "{out}"
     );
     let (_, out, _) = hexcavator(&[
-        "query".as_ref(),
+        "symbols".as_ref(),
         exe.as_os_str(),
         "source~'lines\\.h$' group by source".as_ref(),
     ]);

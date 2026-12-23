@@ -1,115 +1,113 @@
-//! `hexcavator pdb`: a PDB's contents (see [`turbonop_dump::pdb`]).
+//! `hexcavator dump pdb`: a PDB's contents (see [`turbonop_dump::pdb`]).
 
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::io::{self, Write as _};
-use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::path::Path;
 
 use turbonop_dump::pdb::Options;
 
-pub const USAGE: &str = "\
-usage: hexcavator pdb [options] <file>
+pub(crate) const ABOUT: &str = "\
+A PDB's contents: the file given, or (given an image) the one found for it,
+as every command finds an image's debug information.";
 
-Dumps a PDB: the file given, or (given an image) the one found for it, as
-every command finds an image's debug information (-debug gives it).
+pub(crate) const OPTIONS: &[OptionSpec] = &[
+    options::flag(&["summary"], "header, GUID/age, stream counts (default)"),
+    options::flag(&["streams"], "stream directory"),
+    options::flag(
+        &["sizes"],
+        "where the file's bytes go: each stream by its role (types, ids, DBI substreams, \
+         globals, publics, modules' symbols, lines, checksums, ...), the blocks each takes, \
+         and the record kinds that take the most; modules of turbonop-lib's synthesized \
+         members (S_OBJNAME turbonop-lib:...) apart",
+    ),
+    options::flag(&["modules"], "modules and their source files"),
+    options::flag(&["contribs"], "section contributions"),
+    options::flag(&["publics"], "public symbols (in address order)"),
+    options::flag(&["globals"], "global symbols"),
+    options::flag(&["symbols"], "each module's symbols"),
+    options::flag(&["lines"], "each module's line numbers"),
+    options::flag(&["types"], "type records (TPI)"),
+    options::flag(&["ids"], "id records (IPI)"),
+    options::flag(
+        &["linker"],
+        "the linker's recorded environment (command line, ...)",
+    ),
+    options::value(
+        &["find"],
+        "<name>",
+        "look up a global, public, and type by name",
+    ),
+    options::value(
+        &["addr"],
+        "<sec:off>",
+        "the public symbol and source line at an address",
+    ),
+    options::value(
+        &["lookup"],
+        "<address>",
+        "the same, at an address relative to the image (an RVA, hexadecimal), as \
+         `hexcavator dump dwarf --lookup` takes one",
+    ),
+    options::flag(
+        &["all"],
+        "everything above except --find, --addr, and --lookup",
+    ),
+    options::flag(
+        &["diaformat"],
+        "the line format of tools/diadump (for comparison tests)",
+    ),
+    options::DEBUG,
+];
 
-options:
-  -summary          header, GUID/age, stream counts (default)
-  -streams          stream directory
-  -sizes            where the file's bytes go: each stream by its role (types,
-                    ids, DBI substreams, globals, publics, modules' symbols,
-                    lines, checksums, ...), the blocks each takes, and the
-                    record kinds that take the most; modules of turbonop-lib's
-                    synthesized members (S_OBJNAME turbonop-lib:...) apart
-  -modules          modules and their source files
-  -contribs         section contributions
-  -publics          public symbols (in address order)
-  -globals          global symbols
-  -symbols          each module's symbols
-  -lines            each module's line numbers
-  -types            type records (TPI)
-  -ids              id records (IPI)
-  -linker           the linker's recorded environment (command line, ...)
-  -find <name>      look up a global, public, and type by name
-  -addr <sec:off>   the public symbol and source line at an address
-  -lookup <address> the same, at an address relative to the image (an RVA,
-                    hexadecimal), as hexcavator dwarf -lookup takes one
-  -debug <path>     the image's PDB, if it isn't found from the image
-  -all              everything above except -find/-addr/-lookup
-  -diaformat        the line format of tools/diadump (for comparison tests)";
-
-pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    let mut o = Options::default();
-    let mut path = None;
-    let mut debug: Option<PathBuf> = None;
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.trim_start_matches(['-', '/']) {
-            "summary" => o.summary = true,
-            "streams" => o.streams = true,
-            "sizes" => o.sizes = true,
-            "modules" => o.modules = true,
-            "contribs" => o.contribs = true,
-            "publics" => o.publics = true,
-            "globals" => o.globals = true,
-            "symbols" => o.symbols = true,
-            "lines" => o.lines = true,
-            "types" => o.types = true,
-            "ids" => o.ids = true,
-            "linker" => o.linker = true,
-            "all" => {
-                o = Options {
-                    find: o.find,
-                    addr: o.addr,
-                    lookup: o.lookup,
-                    dia: o.dia,
-                    ..Options::all()
-                }
-            }
-            "diaformat" => o.dia = true,
-            "find" => o.find.extend(it.next().cloned()),
-            "addr" => {
-                let v = it.next().map_or("", String::as_str);
-                match v.split_once(':').and_then(|(s, off)| {
-                    Some((
-                        u16::from_str_radix(s, 16).ok()?,
-                        u32::from_str_radix(off, 16).ok()?,
-                    ))
-                }) {
-                    Some(a) => o.addr.push(a),
-                    None => {
-                        ereport!("hexcavator pdb: -addr: not <section>:<offset> (hex): '{v}'");
-                        return ExitCode::from(2);
-                    }
-                }
-            }
-            "lookup" => {
-                let v = it.next().map_or("", String::as_str);
-                let hex = v.trim_start_matches("0x").trim_start_matches("0X");
-                match u32::from_str_radix(hex, 16) {
-                    Ok(a) => o.lookup.push(a),
-                    Err(_) => {
-                        ereport!("hexcavator pdb: -lookup: not an address (hex): '{v}'");
-                        return ExitCode::from(2);
-                    }
-                }
-            }
-            "debug" | "pdb" => debug = it.next().map(PathBuf::from),
-            _ if !a.starts_with('-') => path = Some(a.clone()),
-            _ => {
-                crate::commands::misused("pdb", &format!("unknown option '{a}'"));
-                return ExitCode::from(2);
-            }
-        }
-    }
-    let Some(path) = path else {
-        ereport!("{USAGE}");
-        return ExitCode::from(2);
+pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    let mut o = if args.has("all") {
+        Options::all()
+    } else {
+        Options::default()
     };
+    for (name, on) in [
+        ("summary", &mut o.summary),
+        ("streams", &mut o.streams),
+        ("sizes", &mut o.sizes),
+        ("modules", &mut o.modules),
+        ("contribs", &mut o.contribs),
+        ("publics", &mut o.publics),
+        ("globals", &mut o.globals),
+        ("symbols", &mut o.symbols),
+        ("lines", &mut o.lines),
+        ("types", &mut o.types),
+        ("ids", &mut o.ids),
+        ("linker", &mut o.linker),
+        ("diaformat", &mut o.dia),
+    ] {
+        *on |= args.has(name);
+    }
+    o.find.extend(args.values("find").map(str::to_string));
+    for v in args.values("addr") {
+        let at = v.split_once(':').and_then(|(section, offset)| {
+            Some((
+                u16::from_str_radix(section, 16).ok()?,
+                u32::from_str_radix(offset, 16).ok()?,
+            ))
+        });
+        o.addr.push(at.ok_or_else(|| {
+            options::misused(format!(
+                "--addr needs <section>:<offset> (hexadecimal), not '{v}'"
+            ))
+        })?);
+    }
+    for v in args.values("lookup") {
+        let at = crate::dwarf::address(v).and_then(|a| u32::try_from(a).ok());
+        o.lookup
+            .push(at.ok_or_else(|| crate::dwarf::misplaced("lookup", v))?);
+    }
+    let path = args.one("file")?;
     if o.is_empty() {
         o.summary = true;
     }
     let mut out = io::BufWriter::new(crate::out::stdout());
-    let dumped = turbonop_dump::pdb::dump(&mut out, Path::new(&path), debug.as_deref(), &o, slice)
+    let debug = args.path("debug");
+    let dumped = turbonop_dump::pdb::dump(&mut out, Path::new(path), debug.as_deref(), &o, slice)
         .and_then(|r| out.flush().map(|()| r));
-    crate::out::finished_with("pdb", dumped)
+    Ok(crate::out::finished_with("dump pdb", dumped))
 }

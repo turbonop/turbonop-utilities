@@ -1,107 +1,63 @@
-//! `hexcavator query`: an image's symbols, filtered, grouped, and sorted (see
+//! `hexcavator symbols`: an image's symbols, filtered, grouped, and sorted (see
 //! `turbonop_query` for the language).
 
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::path::Path;
 
 use serde_json::json;
 use turbonop_query::{Output, Value};
 use turbonop_size::table::{COLUMNS, SymbolTable};
 use turbonop_size::{Model, symbols};
 
-pub const USAGE: &str = "\
-usage: hexcavator query [options] <image> <query>
-
+pub(crate) const ABOUT: &str = "\
 An image's symbols (from its PDB or DWARF), as a table to filter, group,
-and sort:
+and sort (without a query: them all, largest first):
 
-  hexcavator query app.exe \"kind=function file>4k sort by file desc limit 20\"
-  hexcavator query app.exe \"group by library\"
-  hexcavator query app.exe \"name~'^std::' group by compiland limit 10\"
-  hexcavator query app.exe \"section=.rdata static group by name sort by count desc\"
+  hexcavator symbols app.exe \"kind=function file>4k sort by file desc limit 20\"
+  hexcavator symbols app.exe \"group by library\"
+  hexcavator symbols app.exe \"name~'^std::' group by compiland limit 10\"
+  hexcavator symbols app.exe \"static group by name sort by count desc\"
 
 The query is a filter (column op value, joined by and, or, not, and
 parentheses; ops = != < <= > >= ~ !~, ~ a regular expression; numbers
 take k, M, G), then any of: group by <columns> (with count and summed
-sizes), sort by <column> [desc], select <columns>, limit <n>.
+sizes), sort by <column> [desc], select <columns>, limit <n>.";
 
-options:
-  -debug <path> its debug information: a PDB, or a file with its DWARF
-                (or -debug; default: its own, or the one it names)
-  -csv, -json   output format (default: a table)
-  -columns      list the columns and what they hold";
+pub(crate) const OPTIONS: &[OptionSpec] = &[
+    options::DEBUG,
+    options::flag(&["csv"], "as CSV"),
+    options::JSON,
+    options::flag(&["columns"], "list the columns, and what they hold"),
+];
 
-pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    let mut pdb = None;
-    let mut format = "table";
-    let mut list_columns = false;
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "-pdb" | "/pdb" | "-debug" | "/debug" => match it.next() {
-                Some(p) => pdb = Some(PathBuf::from(p)),
-                None => return usage("-pdb needs a path"),
-            },
-            "-csv" | "/csv" => format = "csv",
-            "-json" | "/json" => format = "json",
-            "-columns" | "/columns" => list_columns = true,
-            _ => rest.push(a.as_str()),
-        }
-    }
-    if list_columns {
+pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    if args.has("columns") {
         let mut out = String::new();
         for c in COLUMNS {
             let _ = writeln!(out, "  {:<10} {}", c.name, c.doc);
         }
-        return crate::out::print(out.as_bytes());
+        return Ok(crate::out::print(out.as_bytes()));
     }
-    let [image, query] = rest[..] else {
-        return usage(if rest.is_empty() {
-            "no image or query given"
-        } else if rest.len() == 1 {
-            "no query given (quote it: \"kind=function ...\")"
-        } else {
-            "too many arguments (quote the query: \"kind=function ...\")"
-        });
-    };
-    let parsed = match turbonop_query::parse(query, &COLUMNS) {
-        Ok(q) => q,
-        Err(e) => {
-            ereport!("hexcavator query: {e}\n  {query}\n  {}^", " ".repeat(e.at));
-            return ExitCode::from(2);
-        }
-    };
-    let (model, syms, modules, lines) = match load(Path::new(image), pdb.as_deref(), slice) {
-        Ok(x) => x,
-        Err(e) => {
-            ereport!("hexcavator query: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let (image, query) = args.image_and("a query")?;
+    // (No query: every symbol, largest first.)
+    let query = query.unwrap_or("sort by file desc");
+    let parsed = turbonop_query::parse(query, &COLUMNS)
+        .map_err(|e| options::misused(format!("{e}\n  {query}\n  {}^", " ".repeat(e.at))))?;
+    let (model, syms, modules, lines) = load(&image, args.path("debug").as_deref(), slice)?;
     let table = SymbolTable::new(&model, &syms, &modules).with_lines(&lines);
-    let out = match turbonop_query::run(&parsed, &table) {
-        Ok(o) => o,
-        Err(e) => {
-            ereport!("hexcavator query: {}", e.message);
-            return ExitCode::from(2);
-        }
-    };
-    let text = match format {
-        "csv" => csv(&out),
-        "json" => json_text(&out),
-        _ => table_text(&out),
+    let out = turbonop_query::run(&parsed, &table).map_err(|e| options::misused(e.message))?;
+    let text = if args.has("csv") {
+        csv(&out)
+    } else if args.has("json") {
+        json_text(&out)
+    } else {
+        table_text(&out)
     };
     let code = crate::out::print(text.as_bytes());
     crate::out::dispose((out, table));
     crate::out::dispose((model, syms, modules, lines));
-    code
-}
-
-fn usage(message: &str) -> ExitCode {
-    crate::commands::misused("query", message);
-    ExitCode::from(2)
+    Ok(code)
 }
 
 /// What [`load`] reads: the model, symbols, compilands, and source lines.
@@ -118,7 +74,7 @@ pub(crate) fn load(
     pdb: Option<&Path>,
     slice: turbonop_macho::SliceChoice,
 ) -> Result<Loaded, String> {
-    let opened = crate::commands::open_or_infer("query", path, pdb, slice)?;
+    let opened = crate::commands::open_or_infer(path, pdb, slice)?;
     let program = opened.program()?;
     let show = opened.debug_path().display();
     // (The compilands and lines are read while the symbols are built.)

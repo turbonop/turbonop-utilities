@@ -16,7 +16,7 @@ Built by `tools/ltcg-il/build.cmd` with MSVC 14.52 (`cl /c /O1 /GL /GS-
   static).
 - `records.lib`: `records.obj` and `records-c.obj`.
 - `*.linkermember.txt`: lib.exe's symbol index of a library of each
-  object (`dumpbin /linkermember:2`), which `hexcavator ltcg -publics`
+  object (`dumpbin /linkermember:2`), which `hexcavator dump ltcg --publics`
   matches exactly.
 
 docs/ltcg-il.md describes the format.

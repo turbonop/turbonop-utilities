@@ -2,7 +2,7 @@
 
 What `cl /GL` writes for `link /LTCG` to hand to its back end (c2.dll), as
 far as it is understood. Read by `turbonop_coff_object::ltcg`
-(crates/formats/coff-object/src/ltcg) and dumped by `hexcavator ltcg`.
+(crates/formats/coff-object/src/ltcg) and dumped by `hexcavator dump ltcg`.
 
 The format is undocumented. Everything here was worked out from objects
 MSVC 14.52 (19.52.37029) writes: small sources varied one thing at a time,
@@ -175,7 +175,7 @@ deleting destructor reaching its scalar deleting destructor. Roots:
 - `static` functions with a body that aren't inline;
 - variables (public or static) not COMDAT-like, or selectany; commons.
 
-`Globals::lib_listed` implements it; `hexcavator ltcg -publics` shows it.
+`Globals::lib_listed` implements it; `hexcavator dump ltcg --publics` shows it.
 It matched lib.exe exactly on 443 objects (30,494 definitions, three
 architectures). Inline functions nothing emitted refers to are what it
 leaves out.

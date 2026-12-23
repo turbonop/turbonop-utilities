@@ -55,7 +55,7 @@ impl Options {
         for p in self.only.iter().flatten() {
             if !known.contains(&p.as_str()) {
                 return Err(format!(
-                    "-only: no part '{p}' (the parts are {})",
+                    "--only: no part '{p}' (the parts are {})",
                     known.join(", ")
                 ));
             }

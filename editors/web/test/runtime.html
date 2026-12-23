@@ -100,7 +100,7 @@
     const t1 = performance.now();
     const [size, xref] = await Promise.all([
       ask(["size", "/files/xref-x64.exe"]),
-      ask(["xref", "-why", "dead_helper", "/files/xref-x64.exe"]),
+      ask(["why", "/files/xref-x64.exe", "dead_helper"]),
     ]);
     const t2 = performance.now();
     await report({

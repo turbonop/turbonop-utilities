@@ -48,12 +48,12 @@ fn inlines() {
         "{out}"
     );
     assert_eq!(
-        ok("inlines", &["-inlinee", "sum_of_squares"]),
+        ok("inlines", &["-of", "sum_of_squares"]),
         "sum_of_squares: 0 bytes inlined into 1 function, most first:\n\
          \x20    bytes  copies  function\n\
          \x20        0       1  third(int, int)\n"
     );
-    let out = ok("inlines", &["-inlinee", "^square$"]);
+    let out = ok("inlines", &["-of", "^square$"]);
     assert!(
         out.starts_with("square: 14 bytes inlined into 2 functions, most first:\n"),
         "{out}"
@@ -65,7 +65,7 @@ fn inlines() {
     assert_eq!(v["bytes"], 395);
     assert_eq!(v["list"].as_array().unwrap().len(), 3);
     let v: serde_json::Value =
-        serde_json::from_str(&ok("inlines", &["-json", "-inlinee", "square"])).unwrap();
+        serde_json::from_str(&ok("inlines", &["-json", "-of", "square"])).unwrap();
     assert_eq!(v["bytes"], 14);
     assert_eq!(v["functions"][0]["function"], "third(int, int)");
     assert_eq!(v["functions"][0]["copies"], 2);
@@ -120,18 +120,18 @@ fn sourcefiles() {
 
 #[test]
 fn errors() {
-    let (code, _, err) = hexcavator("inlines", &["-inlinee", "nope"]);
-    assert_eq!(code, 1);
+    let (code, _, err) = hexcavator("inlines", &["-of", "nope"]);
+    assert_eq!(code, 3);
     assert!(err.contains("no inlined function 'nope'"), "{err}");
     let (code, _, err) = hexcavator("sourcefiles", &["-file", r"\.(h|cpp)$"]);
-    assert_eq!(code, 1);
+    assert_eq!(code, 3);
     assert!(
         err.contains("source files") && err.contains("give one exactly"),
         "{err}"
     );
     let (code, _, err) = hexcavator("sourcefiles", &["-bogus"]);
     assert_eq!(code, 2);
-    assert!(err.contains("unknown option 'bogus'"), "{err}");
+    assert!(err.contains("unknown option '-bogus'"), "{err}");
     // A stripped image with no debug file to be found.
     let elf = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/elf/program-stripped");
     let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))

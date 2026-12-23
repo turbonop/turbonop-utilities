@@ -44,7 +44,7 @@ async function run() {
       log("diff report opened");
     }
     // A tool's output as a document.
-    const tool = { id: "unreachable", label: "Unreachable Code and Data", run: "text", args: ["xref", "-unreachable", "-n", "0", image] };
+    const tool = { id: "unreachable", label: "Unreachable Code and Data", run: "text", args: ["refs", "-unreachable", "-n", "0", image] };
     await vscode.commands.executeCommand("hexcavator.runTool", { type: "tool", entry: { file: image, base: null }, tool });
     await new Promise((r) => setTimeout(r, 3000));
     const doc = vscode.workspace.textDocuments.find((d) => d.uri.scheme === "hexcavator-out");
@@ -53,7 +53,7 @@ async function run() {
     } else {
       const text = doc.getText();
       log(`output document: ${doc.uri.path} (${text.split("\n").length} lines)`);
-      if (!text.startsWith("$ ") || !text.includes("xref -unreachable")) {
+      if (!text.startsWith("$ ") || !text.includes("refs -unreachable")) {
         fail("the document doesn't start with its command line");
       }
       if (/failed/.test(text.split("\n").slice(0, 3).join("\n"))) {

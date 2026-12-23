@@ -151,11 +151,11 @@
       return;
     }
     state.flash = b;
-    let target = document.querySelector(`[data-block="${b}"]`);
+    let target = /** @type {HTMLElement} */ (document.querySelector(`[data-block="${b}"]`));
     if (target) {
       target.scrollIntoView({ block: state.mode === "graph" ? "center" : "start", inline: "center", behavior: "smooth" });
     } else {
-      target = drawBlock(b);
+      target = /** @type {HTMLElement} */ (drawBlock(b));
     }
     if (target) {
       target.classList.remove("flash");
@@ -566,7 +566,7 @@
 
   function fit() {
     const wrap = document.querySelector(".gwrap");
-    const c = document.querySelector(".gcanvas");
+    const c = /** @type {HTMLElement} */ (document.querySelector(".gcanvas"));
     if (!wrap || !c) {
       return;
     }

@@ -89,7 +89,7 @@ class HexcServer {
       }
       this.fail(child, why);
     };
-    child.on("error", (e) =>
+    child.on("error", (/** @type {NodeJS.ErrnoException} */ e) =>
       gone(new Error(e.code === "ENOENT" ? `hexcavator was not found ("${this.exe}"); set hexcavator.path` : e.message))
     );
     child.on("exit", (code) => gone(new Error(`hexcavator serve exited (${code})`)));

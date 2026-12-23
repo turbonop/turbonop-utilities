@@ -100,6 +100,8 @@ class Sidebar {
   constructor(context, deps) {
     this.context = context;
     this.deps = deps;
+    /** @type {(title: string, args: string[]) => any} Shows a command's text (register gives it). */
+    this.showOutput = undefined;
     this.changed = new vscode.EventEmitter();
     this.onDidChangeTreeData = this.changed.event;
     this.entries = (context.workspaceState.get(STORE) || []).filter((e) => e && typeof e.file === "string");
@@ -516,6 +518,7 @@ const PICKS = 200;
  * first `n` (each with its `name`), and how many there are. The title says
  * how many are listed of how many, and the last item lists more. A name
  * typed that nothing matches is taken as given if `asTyped`.
+ * @param {{ title: string, placeholder: string, search: Function, asTyped?: boolean }} what
  */
 function searchPick({ title, placeholder, search, asTyped }) {
   const qp = vscode.window.createQuickPick();
@@ -593,7 +596,7 @@ function searchPick({ title, placeholder, search, asTyped }) {
       timer = setTimeout(run, 120);
     });
     qp.onDidAccept(() => {
-      const picked = qp.selectedItems[0];
+      const picked = /** @type {any} */ (qp.selectedItems[0]);
       // Entered before its matches came: the first of them, when they do.
       if (listed !== qp.value) {
         accept = true;

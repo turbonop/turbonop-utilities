@@ -219,7 +219,7 @@
           state.regex = !state.regex;
           e.currentTarget.classList.toggle("on", state.regex);
           e.currentTarget.setAttribute("aria-pressed", String(state.regex));
-          $("search").placeholder = state.regex ? "Filter by a regular expression…" : "Filter by name…";
+          (/** @type {HTMLInputElement} */ ($("search"))).placeholder = state.regex ? "Filter by a regular expression…" : "Filter by name…";
           save();
           setFilter(state.query, true);
         },

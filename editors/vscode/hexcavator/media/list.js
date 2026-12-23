@@ -951,6 +951,7 @@ function find(query, stay) {
       }
     }
   };
+  /** @type {Promise<any>} */
   let ready = Promise.resolve();
   const sources = all.map(sourceOf);
   const waiting = sources.filter((s) => s.start);
@@ -1052,12 +1053,13 @@ function drawFound(list) {
   for (const e of list.drawn.values()) {
     const walk = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
     while (walk.nextNode()) {
-      const text = walk.currentNode.data.toLowerCase();
+      const node = /** @type {Text} */ (walk.currentNode);
+      const text = node.data.toLowerCase();
       for (let at = text.indexOf(q); at >= 0; at = text.indexOf(q, at + q.length)) {
-        if (at + q.length > walk.currentNode.length) {
+        if (at + q.length > node.length) {
           break;
         }
-        const r = new StaticRange({ startContainer: walk.currentNode, startOffset: at, endContainer: walk.currentNode, endOffset: at + q.length });
+        const r = new StaticRange({ startContainer: node, startOffset: at, endContainer: node, endOffset: at + q.length });
         found.add(r);
         list.marks.push(r);
       }
@@ -1115,5 +1117,5 @@ if (typeof document !== "undefined") {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { TALLEST, Extent, ranges, gradually, scan, sorted };
+  module.exports = { TALLEST, Extent, ranges, gradually, scan, sorted, liveLists, RowList, findOnly, treeKeys, hexList };
 }

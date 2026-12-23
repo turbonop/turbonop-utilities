@@ -353,7 +353,7 @@ fn with_debug(
             .partition_point(|s| s.addr <= rva)
             .checked_sub(1)?;
         let span = &lines.spans[i];
-        if rva >= span.addr + span.size.max(1) {
+        if rva - span.addr >= span.size.max(1) {
             return None;
         }
         Some((lines.files.get(span.file as usize)?.clone(), span.line))

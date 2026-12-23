@@ -65,7 +65,7 @@ pub fn inputs(image: &AnyImage<'_>, map: &LinkMap) -> Result<(PeInputs, Vec<Symb
         };
         inputs.groups.push(DebugGroup {
             name: g.name.clone(),
-            addr: base + u64::from(g.offset),
+            addr: base.saturating_add(u64::from(g.offset)),
             size: u64::from(g.length),
             characteristics,
         });
@@ -92,7 +92,7 @@ pub fn inputs(image: &AnyImage<'_>, map: &LinkMap) -> Result<(PeInputs, Vec<Symb
     let mut demangler = turbonop_demangle::msvc::Demangler::default();
     for (k, &(rva, i)) in located.iter().enumerate() {
         let Some(group) = group_at(rva) else { continue };
-        let group_end = group.addr + group.size;
+        let group_end = group.addr.saturating_add(group.size);
         let end = located.get(k + 1).map_or(group_end, |n| n.0.min(group_end));
         if end <= rva {
             continue;

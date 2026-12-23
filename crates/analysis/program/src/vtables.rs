@@ -279,7 +279,7 @@ fn find(
         let sized = size > 0;
         let section = section_of(sections, t.addr);
         let end = if sized {
-            t.addr + size
+            t.addr.saturating_add(size)
         } else {
             // The next symbol, else the section's end.
             let next = starts.partition_point(|&a| a <= t.addr);
@@ -294,7 +294,7 @@ fn find(
         let mut expect = t.addr;
         for slot in &slots[slots.partition_point(|p| p.address < t.addr)..] {
             let w = u64::from(slot.width);
-            if slot.address != expect || slot.address + w > end {
+            if slot.address != expect || slot.address.saturating_add(w) > end {
                 break;
             }
             let Some(target) = slot.target else { break };
@@ -377,7 +377,7 @@ pub fn rtti_tables(image: &AnyImage<'_>, slots: &[PointerSlot]) -> Vec<RttiTable
             continue;
         };
         out.push(RttiTable {
-            addr: slot.address + u64::from(slot.width),
+            addr: slot.address.saturating_add(u64::from(slot.width)),
             name,
         });
     }

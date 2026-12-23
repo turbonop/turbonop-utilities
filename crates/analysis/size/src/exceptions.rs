@@ -443,7 +443,7 @@ fn calls_unknown(image: &turbonop_image::AnyImage<'_>, x: &Xref, start: u64, end
             };
             let mut at = 0usize;
             while at < code.len() {
-                let pc = start + at as u64;
+                let pc = start.saturating_add(at as u64);
                 let Ok(inst) = turbonop_x86::decode(&code[at..], mode) else {
                     return false;
                 };
@@ -469,7 +469,7 @@ fn calls_unknown(image: &turbonop_image::AnyImage<'_>, x: &Xref, start: u64, end
             // BL to what isn't a function's start.
             if word & 0xFC00_0000 == 0x9400_0000 {
                 let imm = i64::from(((word & 0x03FF_FFFF) << 6).cast_signed() >> 6) * 4;
-                let pc = start + i as u64 * 4;
+                let pc = start.saturating_add(i as u64 * 4);
                 return !known(pc.wrapping_add_signed(imm));
             }
             // BLR, BLRAA/BLRAB/BLRAAZ/BLRABZ: the BLR group.

@@ -568,9 +568,9 @@ pub fn build(inputs: &PeInputs) -> Model {
     };
 
     let in_pdata = |addr: u64, size: u64| {
-        inputs
-            .pdata
-            .is_some_and(|(start, len)| addr >= start && addr + size <= start + len && len > 0)
+        inputs.pdata.is_some_and(|(start, len)| {
+            addr >= start && addr.saturating_add(size) <= start + len && len > 0
+        })
     };
     // The group containing `addr` (groups are sorted by address).
     let group_ranges: Vec<Range> = groups

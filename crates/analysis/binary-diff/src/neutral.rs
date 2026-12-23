@@ -70,7 +70,7 @@ impl<'p, 'd> Side<'p, 'd> {
         if s.vm_size == 0 {
             return format!("{name}+{into:#x}");
         }
-        let address = s.address + into;
+        let address = s.address.saturating_add(into);
         let named = self.graph().ok().and_then(|x| {
             let n = x.graph.node_at(address)?;
             let start = x.graph.nodes()[n as usize].start;

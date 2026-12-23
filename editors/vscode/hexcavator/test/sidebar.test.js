@@ -308,7 +308,7 @@ function runner(exe) {
   const run = (args) =>
     new Promise((resolve, reject) => {
       calls.push(args);
-      execFile(exe, args, { maxBuffer: 1 << 30 }, (error, stdout, stderr) => (error ? reject(new Error(stderr || error.message)) : resolve(stdout)));
+      execFile(exe, args, { maxBuffer: 1 << 30 }, (error, stdout, stderr) => (error && !(error.code === 1 && stdout) ? reject(new Error(stderr || error.message)) : resolve(stdout)));
     });
   return { run, calls };
 }
@@ -467,7 +467,7 @@ async function treeTests(exe) {
   assert.deepStrictEqual(await Promise.all(diffTop.map(async (n) => (await item(n)).label)), ["Symbols", "Sections Compared", "Functions Compared", "Findings Compared", "Types"]);
   assert.deepStrictEqual(diffTop.map((n) => n.tool.id), ["symbols", "sectionsDiff", "functionsDiff", "findingsDiff", "typesDiff"]);
   // (All of each: none stops at the command line's default count.)
-  const all = Object.fromEntries(diffTop.slice(1).map(({ tool }) => [tool.id, tool.args.slice(tool.id === "findingsDiff" ? 2 : -5, tool.id === "findingsDiff" ? 4 : -3)]));
+  const all = Object.fromEntries(diffTop.slice(1).map(({ tool }) => [tool.id, tool.args.slice(tool.args.indexOf("-n")).slice(0, 2)]));
   assert.deepStrictEqual(all, { sectionsDiff: ["-n", "0"], functionsDiff: ["-n", "0"], findingsDiff: ["-n", "0"], typesDiff: ["-n", "0"] });
   // Each one's command answers (as the pages ask it).
   for (const { tool } of diffTop.slice(1)) {

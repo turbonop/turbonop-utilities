@@ -9,6 +9,7 @@ use turbonop_pe_image::ImageFile;
 use crate::cms::{IndirectData, MAX_NESTING, OpusInfo, SignedData};
 use crate::crypto::Hash;
 use crate::oid;
+use crate::roots::Roots;
 use crate::verify::{self, CertInfo, Check, Signer, Status, Timestamp};
 use crate::x509::hex;
 
@@ -91,8 +92,8 @@ pub fn image_hash(pe: &ImageFile<'_>, h: Hash) -> Option<Vec<u8>> {
     Some(hasher.finish())
 }
 
-/// Every Authenticode signature of a PE image, checked.
-pub fn pe(pe: &ImageFile<'_>) -> Vec<Signature> {
+/// Every Authenticode signature of a PE image, checked, `roots` trusted.
+pub fn pe(pe: &ImageFile<'_>, roots: &Roots) -> Vec<Signature> {
     let mut out = Vec::new();
     let mut hashes: HashMap<Hash, Option<Vec<u8>>> = HashMap::new();
     for cert in pe.certificates() {
@@ -107,7 +108,7 @@ pub fn pe(pe: &ImageFile<'_>) -> Vec<Signature> {
             continue;
         }
         match SignedData::from_der(cert.data) {
-            Ok(sd) => one(pe, &sd, "Authenticode", 0, &mut hashes, &mut out),
+            Ok(sd) => one(pe, &sd, "Authenticode", 0, roots, &mut hashes, &mut out),
             Err(e) => out.push(unreadable("Authenticode", e.to_string())),
         }
     }
@@ -119,6 +120,7 @@ fn one(
     sd: &SignedData<'_>,
     kind: &'static str,
     depth: usize,
+    roots: &Roots,
     hashes: &mut HashMap<Hash, Option<Vec<u8>>>,
     out: &mut Vec<Signature>,
 ) {
@@ -196,8 +198,8 @@ fn one(
     let mut program = None;
     let mut url = None;
     if let Some(s) = s {
-        let mut sig = verify::signer(sd, s, content.as_deref());
-        timestamps = verify::timestamps(sd, s);
+        let mut sig = verify::signer(sd, s, content.as_deref(), roots);
+        timestamps = verify::timestamps(sd, s, roots);
         let (at, at_what) = verify::judged_at(&timestamps);
         verify::finish(&mut sig, at, at_what, oid::EKU_CODE_SIGNING);
         if let Some(info) = s
@@ -227,7 +229,15 @@ fn one(
         for s in &sd.signers {
             for v in s.unsigned_attributes(oid::SPC_NESTED_SIGNATURE) {
                 match SignedData::from_content_info(v) {
-                    Ok(nested) => one(pe, &nested, "Authenticode (nested)", depth + 1, hashes, out),
+                    Ok(nested) => one(
+                        pe,
+                        &nested,
+                        "Authenticode (nested)",
+                        depth + 1,
+                        roots,
+                        hashes,
+                        out,
+                    ),
                     Err(e) => out.push(unreadable("Authenticode (nested)", e.to_string())),
                 }
             }

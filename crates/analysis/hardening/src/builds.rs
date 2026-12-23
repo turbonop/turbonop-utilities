@@ -3,6 +3,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use serde::Serialize;
+
 use crate::toolchain::Environment;
 
 /// An object's build, as its debug information records it.
@@ -27,6 +29,16 @@ pub struct Build {
     pub source: String,
     /// The PDB the compiler wrote (MSVC).
     pub pdb: String,
+}
+
+impl Build {
+    /// Whether a compiler built it: not the linker, or an assembler.
+    #[must_use]
+    pub fn compiled(&self) -> bool {
+        self.options
+            .get("kind")
+            .is_none_or(|kind| kind != "not compiled")
+    }
 }
 
 /// The objects' builds, from the debug information every command finds
@@ -291,7 +303,7 @@ pub fn spread(builds: &[Build]) -> BTreeMap<String, Vec<(String, Vec<usize>)>> {
                 .or_default()
                 .push(i);
         }
-        let compiled = b.options.get("kind").is_none_or(|k| k != "not compiled");
+        let compiled = b.compiled();
         for (k, v) in &b.options {
             if k == "kind" || (!compiled && k != "language") {
                 continue;
@@ -312,12 +324,36 @@ pub fn spread(builds: &[Build]) -> BTreeMap<String, Vec<(String, Vec<usize>)>> {
         .collect()
 }
 
-/// Options whose differing values matter most: mixing them breaks or
-/// weakens the image as a whole.
-pub fn severity(option: &str) -> &'static str {
+/// What it means that an image's objects differ in an option.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Severity {
+    /// They may not work together.
+    Mismatch,
+    /// The image as a whole is less protected.
+    Weakens,
+    /// Nothing more.
+    Differs,
+}
+
+impl Severity {
+    /// Its name.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Severity::Mismatch => "mismatch",
+            Severity::Weakens => "weakens",
+            Severity::Differs => "differs",
+        }
+    }
+}
+
+/// What it means that objects differ in `option`.
+#[must_use]
+pub fn severity(option: &str) -> Severity {
     match option {
         "runtime library" | "_ITERATOR_DEBUG_LEVEL" | "_DEBUG" | "/Zc:wchar_t" | "exceptions" => {
-            "mismatch"
+            Severity::Mismatch
         }
         "/GS"
         | "stack protector"
@@ -328,7 +364,7 @@ pub fn severity(option: &str) -> &'static str {
         | "/Qspectre"
         | "_FORTIFY_SOURCE"
         | "position independence"
-        | "stack clash protection" => "weakens",
-        _ => "differs",
+        | "stack clash protection" => Severity::Weakens,
+        _ => Severity::Differs,
     }
 }

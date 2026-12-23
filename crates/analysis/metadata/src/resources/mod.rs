@@ -5,6 +5,7 @@
 //! ELF image's notes and `.comment`; a WebAssembly module's producers and
 //! custom sections; a 16-bit (NE) image's resources.
 
+pub mod decoded;
 mod elf;
 mod macho;
 mod ne;
@@ -12,8 +13,10 @@ mod pe;
 mod summary;
 mod wasm;
 
+use serde::{Serialize, Serializer};
 use turbonop_pe_image::resource_data as rd;
 
+pub use decoded::Decoded;
 pub use wasm::producers;
 
 /// How an item is shown.
@@ -39,7 +42,7 @@ pub enum View {
 }
 
 impl View {
-    /// Its name, in JSON.
+    /// Its name, as it is serialized.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
@@ -56,6 +59,12 @@ impl View {
             View::Table => "table",
             View::Hex => "hex",
         }
+    }
+}
+
+impl Serialize for View {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.name())
     }
 }
 

@@ -140,6 +140,24 @@ fn cancelled() {
     assert!(symbol_diff::compute(&session, &request).is_err_and(cancelled));
     let request = recommend::Request::of(&image);
     assert!(recommend::compute(&session, &request).is_err_and(cancelled));
+    let request = security::Request {
+        image: &image,
+        debug: None,
+        audit: false,
+    };
+    assert!(security::compute(&session, &request).is_err_and(cancelled));
+    let request = signature::Request {
+        image: &image,
+        roots: &[],
+    };
+    assert!(signature::compute(&session, &request).is_err_and(cancelled));
+    let request = resources::Request {
+        image: &image,
+        question: resources::Question::List,
+    };
+    assert!(resources::compute(&session, &request).is_err_and(cancelled));
+    let request = findings::Request::of(&image);
+    assert!(findings::compute(&session, &request).is_err_and(cancelled));
     let request = budget::Request {
         budget: "budget.json".as_ref(),
         image: turbonop_program::maps::Files::of(&image),
@@ -466,6 +484,56 @@ fn check_missing(budget: &Path, image: &Path) -> Error {
         stripped: false,
     };
     budget::compute(&Session::default(), &request).unwrap_err()
+}
+
+/// An audit of an image without debug information has no objects, but all
+/// its members, with the record of the link, and why.
+#[test]
+fn an_audit_without_debug_information() {
+    let image = testdata("elf/relr.so");
+    let mut request = security::Request {
+        image: &image,
+        debug: None,
+        audit: true,
+    };
+    let session = Session::default();
+    let found = security::compute(&session, &request).unwrap();
+    assert!(found.audit_error.is_some());
+    let v = serde_json::to_value(&found).unwrap();
+    assert_eq!(v["audit"]["objects"], 0);
+    assert!(v["audit"]["options"].is_array() && v["audit"]["builds"].is_array());
+    assert!(v["auditError"].is_string());
+    request.audit = false;
+    let found = security::compute(&session, &request).unwrap();
+    assert!(found.audit.is_none() && found.audit_error.is_none());
+}
+
+/// A root is trusted for the answer it is given for, and no other: it was
+/// trusted from then on, by every later question of a server's.
+#[test]
+fn a_root_is_trusted_for_one_answer() {
+    let session = Session::default();
+    let image = testdata("signature/signed-ecdsa.exe");
+    let root = [testdata("signature/test-root.cer")];
+    let trusted = |roots: &[PathBuf]| {
+        let request = signature::Request {
+            image: &image,
+            roots,
+        };
+        let found = signature::compute(&session, &request).unwrap();
+        let signer = found.report.authenticode[0].signer.as_ref();
+        let chain = signer.and_then(|s| s.chain.as_ref());
+        chain.is_some_and(|c| c.trusted.is_some())
+    };
+    assert!(trusted(&root));
+    assert!(!trusted(&[]));
+    // What isn't a certificate is the request's fault.
+    let request = signature::Request {
+        image: &image,
+        roots: std::slice::from_ref(&image),
+    };
+    let e = signature::compute(&session, &request).unwrap_err();
+    assert!(matches!(e, Error::Request(_)), "{e:?}");
 }
 
 /// An overview's parts sum to its sections; a table's rows to its total.

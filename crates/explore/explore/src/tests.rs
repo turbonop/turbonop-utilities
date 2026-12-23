@@ -53,6 +53,13 @@ fn cancelled() {
         source_maps: &[],
         stripped: false,
     };
+    let request = batch::Request {
+        paths: std::slice::from_ref(&image),
+        recurse: false,
+        limit: 1,
+        findings: false,
+    };
+    assert!(batch::compute(&session, &request).is_err_and(cancelled));
     assert!(size::overview(&session, &files).is_err_and(cancelled));
     assert!(size::sizebench(&session, &files).is_err_and(cancelled));
     assert!(size::table(&session, &images, &[]).is_err_and(cancelled));

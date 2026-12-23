@@ -198,12 +198,16 @@ fn described(image: &AnyImage<'_>, model: &Model, debug: DebugSource) -> Overvie
         debug,
         sections: sections(model, format),
         total,
-        libraries: named(model.totals(|p| Some(model.library_of(p.compiland))), |l| {
-            model.libraries.get(l as usize).map(|l| l.name.as_str())
-        }),
-        compilands: named(model.totals(|p| Some(p.compiland)), |c| {
-            model.compilands.get(c as usize).map(|c| c.name.as_str())
-        }),
+        libraries: named(
+            model.totals(|p| Some(model.library_of(p.compiland))),
+            |s| s.file,
+            |l| model.libraries.get(l as usize).map(|l| l.name.as_str()),
+        ),
+        compilands: named(
+            model.totals(|p| Some(p.compiland)),
+            |s| s.file,
+            |c| model.compilands.get(c as usize).map(|c| c.name.as_str()),
+        ),
         attributed: Attributed {
             size: attributed.get(&()).map_or(Size::default(), |t| t.size),
             of: if of_groups {
@@ -242,13 +246,15 @@ fn sections(model: &Model, format: Format) -> Vec<SectionSize> {
         .collect()
 }
 
-/// Each of `totals`, by size in the file, with its name.
-fn named<'m>(
+/// Each of `totals` with its name, the largest first by `rank` (of equals,
+/// by its size in the file, then in memory).
+pub(crate) fn named<'m>(
     totals: impl IntoIterator<Item = (u32, turbonop_size::Totals)>,
+    rank: impl Fn(Size) -> u64,
     name: impl Fn(u32) -> Option<&'m str>,
 ) -> Vec<Named> {
     let mut all: Vec<(u32, Size)> = totals.into_iter().map(|(i, t)| (i, t.size)).collect();
-    all.sort_by_key(|&(i, s)| (std::cmp::Reverse((s.file, s.vm)), i));
+    all.sort_by_key(|&(i, s)| (std::cmp::Reverse((rank(s), s.file, s.vm)), i));
     all.into_iter()
         .map(|(i, size)| Named {
             name: name(i).unwrap_or_default().to_string(),

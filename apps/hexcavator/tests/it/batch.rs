@@ -118,32 +118,38 @@ fn batch() {
         assert!(l["compilands"].as_array().unwrap().len() <= 3);
         assert!(l.get("findings").is_none());
     }
-    // With the findings; and a file that isn't an image: its error, the
-    // rest still summarized, and a failing exit.
-    // (A stripped image with no debug file to be found.)
-    let bad = testdata("elf/program-stripped");
+    // With the findings; an image without debug information, by what it
+    // shows itself; and a file that isn't an image: its error, the rest
+    // still summarized, and a failing exit.
+    let stripped = testdata("elf/program-stripped");
+    let bad = testdata("types/types.pdb");
     let exe = testdata("types/types.exe");
     let (code, out, _) = hexcavator(&[
         "batch".as_ref(),
         "-findings".as_ref(),
         exe.as_os_str(),
         bad.as_os_str(),
+        stripped.as_os_str(),
     ]);
     assert_eq!(code, 3);
     let lines: Vec<serde_json::Value> = out
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(lines.len(), 2);
-    let err = lines.iter().find(|l| l.get("error").is_some()).unwrap();
+    assert_eq!(lines.len(), 3);
+    let bare = lines
+        .iter()
+        .find(|l| path(l) == "program-stripped")
+        .unwrap();
     assert!(
-        err["error"]
-            .as_str()
-            .unwrap()
-            .contains("no matching debug information found"),
-        "{err}"
+        bare["debug"].is_null() && bare.get("error").is_none(),
+        "{bare}"
     );
-    let good = lines.iter().find(|l| l.get("error").is_none()).unwrap();
+    assert_eq!(bare["libraryCount"], 0);
+    assert!(!bare["sections"].as_array().unwrap().is_empty());
+    let err = lines.iter().find(|l| l.get("error").is_some()).unwrap();
+    assert_eq!(path(err), "types.pdb");
+    let good = lines.iter().find(|l| path(l) == "types.exe").unwrap();
     assert!(good["findings"]["templateFamilies"].as_u64().is_some());
     let (code, _, err) = hexcavator(&["batch".as_ref()]);
     assert_eq!(code, 2);

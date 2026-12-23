@@ -7,6 +7,7 @@ mod overview;
 mod table;
 
 pub use names::{MangledName, MangledNames, mangled_names};
+pub(crate) use overview::named;
 pub use overview::{Attributed, DebugSource, Named, Overview, SectionSize, overview, sizebench};
 pub use table::{Table, table};
 

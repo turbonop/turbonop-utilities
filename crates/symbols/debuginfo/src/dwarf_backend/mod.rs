@@ -786,8 +786,14 @@ impl<'data> DwarfInfo<'data> {
         }
     }
 
+    /// See [`crate::DebugInfo::prepare`].
+    pub(crate) fn prepare(&self) {
+        self.index();
+        self.parents();
+    }
+
     fn index(&self) -> &Index {
-        self.index.get_or_init(|| self.build_index())
+        turbonop_par::once(&self.index, || self.build_index())
     }
 
     fn build_index(&self) -> Index {
@@ -1031,7 +1037,7 @@ impl<'data> DwarfInfo<'data> {
     /// The functions (subprogram DIEs with code), by their first
     /// address.
     fn functions(&self) -> &HashMap<u64, Vec<TypeRef>> {
-        self.functions.get_or_init(|| {
+        turbonop_par::once(&self.functions, || {
             let mut out: HashMap<u64, Vec<TypeRef>> = HashMap::default();
             let units = self.walk(Threads::Own, |out: &mut Vec<(u64, TypeRef)>, w| {
                 if w.die.tag == DW_TAG_SUBPROGRAM
@@ -1173,7 +1179,7 @@ impl<'data> DwarfInfo<'data> {
     /// The enclosing scope of every DIE in a namespace, class, structure,
     /// union, or enumeration.
     fn parents(&self) -> &Parents {
-        self.parents.get_or_init(|| Parents::read(self))
+        turbonop_par::once(&self.parents, || Parents::read(self))
     }
 
     /// The qualified name of the DIE `r` names (that of what it defines or

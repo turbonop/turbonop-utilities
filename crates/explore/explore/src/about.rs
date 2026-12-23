@@ -3,15 +3,16 @@
 
 mod absence;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
 use serde::Serialize;
-use turbonop_debuginfo::{DebugInfo, InlineSites, MethodKind};
+use turbonop_debuginfo::{DebugInfo, MethodKind};
 use turbonop_image::ImageView as _;
 use turbonop_macho::SliceChoice;
 use turbonop_program::Program;
+use turbonop_program::classes::Classes;
 use turbonop_program_model::lookup::{Lookup, NotFound};
 use turbonop_program_model::symbols::{Symbol, SymbolKind};
 use turbonop_program_model::templates::strip_parameters;
@@ -20,7 +21,7 @@ use turbonop_program_model::{Model, Piece};
 pub(crate) use absence::explain;
 pub use absence::{Absent, Match, What, Why};
 
-use crate::inlines::{self, Copies};
+use crate::inlines::{Copies, Inlined};
 use crate::symbol_diff::SourceLine;
 use crate::{Address, Error, Session};
 
@@ -169,15 +170,15 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let mut response = match found.first() {
         Some(&main) => {
             let source = source_line(&program.debug, &files, main.addr, session.slice());
-            let sites = match is_code(main.kind) {
-                true => program.inline_sites().unwrap_or_default(),
+            let inlined = match is_code(main.kind) {
+                true => Inlined::read(&program).unwrap_or_default(),
                 false => Arc::default(),
             };
-            let mut r = present(&found, main, &program, symbols, model, &sites);
+            let mut r = present(&found, main, &program, symbols, model, &inlined);
             if let Some(s) = &mut r.symbol {
                 s.source = source.map(|(file, line)| SourceLine { file, line });
-                if let [name] = inlines::named(&sites, &main.name).as_slice() {
-                    let copies = inlines::copies_of(&program, symbols, &sites, name, request.limit);
+                if let [name] = inlined.answering(&main.name).as_slice() {
+                    let copies = inlined.copies_of(&program, symbols, name, request.limit);
                     s.inlined_copies = Some(copies);
                 }
             }
@@ -243,7 +244,7 @@ fn present(
     program: &Program<'_>,
     symbols: &[Symbol],
     model: &Model,
-    sites: &InlineSites,
+    inlined: &Inlined,
 ) -> Response {
     let debug = &program.debug;
     let shown = |address: u64| Address(program.image.shown_address(address));
@@ -286,7 +287,9 @@ fn present(
             })
         })
         .collect();
-    let method = code.then(|| method_of(debug, &main.name)).flatten();
+    let method = code
+        .then(|| method_of(&*program.classes().ok()?, &main.name))
+        .flatten();
     let frame = code
         .then(|| debug.variables(main.compiland, main.addr).ok().flatten())
         .flatten();
@@ -317,7 +320,7 @@ fn present(
             folded_into,
             folded,
             blocks,
-            inlined: inlined_into(sites, main.addr),
+            inlined: inlined_into(inlined, main.addr),
             inlined_copies: None,
             pgo,
         }),
@@ -341,18 +344,12 @@ fn declaration(
 /// The functions inlined into the function at `addr` (its inline sites,
 /// at any depth), by inlinee: copies, bytes of their own (not those of
 /// functions inlined into them), and the depth of the shallowest.
-fn inlined_into(all: &InlineSites, addr: u64) -> Vec<InlinedFunction> {
-    let sites: Vec<turbonop_debuginfo::InlineSite> = all
-        .sites
-        .iter()
-        .filter(|s| s.function == addr)
-        .cloned()
-        .collect();
-    let own = turbonop_debuginfo::exclusive_sizes_by_index(&sites);
+fn inlined_into(all: &Inlined, addr: u64) -> Vec<InlinedFunction> {
     let mut by: BTreeMap<u32, InlinedFunction> = BTreeMap::new();
-    for (s, own) in sites.iter().zip(own) {
+    for (s, own) in all.within(addr) {
         let e = by.entry(s.inlinee).or_insert_with(|| InlinedFunction {
             name: all
+                .found()
                 .inlinees
                 .get(s.inlinee as usize)
                 .cloned()
@@ -362,7 +359,7 @@ fn inlined_into(all: &InlineSites, addr: u64) -> Vec<InlinedFunction> {
             depth: u32::MAX,
         });
         e.copies += 1;
-        e.size = e.size.saturating_add(own.unwrap_or(0));
+        e.size = e.size.saturating_add(own);
         e.depth = e.depth.min(s.depth);
     }
     let mut out: Vec<InlinedFunction> = by.into_values().collect();
@@ -410,13 +407,8 @@ pub fn find<'s>(symbols: &'s [Symbol], name: &str) -> Result<Vec<&'s Symbol>, No
     if found.is_empty() {
         // (By name, not address: a name can have several symbols, a
         // function's blocks or a static's copies.)
-        let mut ids: HashMap<&str, u64> = HashMap::new();
         let mut one = Lookup::new(name);
-        for s in symbols {
-            let next = ids.len() as u64;
-            let id = *ids.entry(&s.name).or_insert(next);
-            one.offer(id, &s.name, || s.name.as_str());
-        }
+        one.offer_names(symbols, |s| &s.name, |i| symbols[i].name.as_str());
         let one = one.take()?;
         found = symbols.iter().filter(|s| s.name == one).collect();
     }
@@ -498,21 +490,9 @@ pub fn source_line(
 
 /// What the class of `name` (a member function) says of it: the class,
 /// and how it is declared, if one class declares it.
-pub fn method_of(debug: &DebugInfo<'_>, name: &str) -> Option<(String, Vec<MethodKind>)> {
-    let classes = debug.classes().ok()?;
-    let by_name: HashMap<String, &turbonop_debuginfo::Class> = classes
-        .iter()
-        .map(|c| {
-            (
-                turbonop_program_model::members::normalize(c.recorded_name()),
-                c,
-            )
-        })
-        .collect();
+pub fn method_of(classes: &Classes, name: &str) -> Option<(String, Vec<MethodKind>)> {
     let scopes = turbonop_program_model::members::scopes(name);
-    let class = scopes
-        .iter()
-        .find_map(|s| by_name.get(&turbonop_program_model::members::normalize(s)))?;
+    let class = scopes.iter().find_map(|s| classes.named(s))?;
     let unqualified = strip_parameters(name).trim();
     let short = scopes
         .first()

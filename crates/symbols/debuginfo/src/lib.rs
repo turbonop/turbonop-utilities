@@ -1360,6 +1360,16 @@ impl<'data> DebugInfo<'data> {
         }
     }
 
+    /// Makes what most questions need first (an index of its types or
+    /// entries), for work about to ask several at once: each would make it
+    /// for itself.
+    pub fn prepare(&self) {
+        match self {
+            DebugInfo::Pdb(p) => p.prepare(),
+            DebugInfo::Dwarf(d) => d.prepare(),
+        }
+    }
+
     /// Every inline site, with its code.
     pub fn inline_sites(&self) -> Result<InlineSites> {
         match self {

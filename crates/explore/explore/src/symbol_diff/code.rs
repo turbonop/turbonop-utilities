@@ -1,6 +1,7 @@
 //! A function's code in two builds.
 
 use serde::{Serialize, Serializer};
+use std::borrow::Cow;
 use turbonop_image::{AnyImage, Arch, ImageView as _, SymbolKind as ImageSymbolKind};
 use turbonop_listing::disasm::{self, Function, Labels};
 use turbonop_listing::linediff::{self, Line};
@@ -250,11 +251,11 @@ fn listing(
     }
     let base = program.image.image_base();
     let names = AddressNames::new(0, program.symbols()?);
-    let mut symbols: Vec<(u64, String)> = program
+    let mut symbols: Vec<(u64, Cow<'_, str>)> = program
         .symbols()?
         .iter()
         .filter(|s| !s.folded)
-        .map(|s| (base.wrapping_add(s.addr), s.name.clone()))
+        .map(|s| (base.wrapping_add(s.addr), Cow::from(s.name.as_str())))
         .collect();
     symbols.sort_by_key(|s| s.0);
     symbols.dedup_by_key(|s| s.0);

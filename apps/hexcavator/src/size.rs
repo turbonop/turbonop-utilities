@@ -50,7 +50,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::value(
         &["sort", "s"],
         "<vm|file|both>",
-        "by memory size, file size, or the larger (default)",
+        "by memory size, file size, or the larger (default: by what --domain shows)",
     ),
     options::value(
         &["domain"],
@@ -232,9 +232,10 @@ fn choices(args: &Arguments, images: &[String], config: &Config) -> Result<Optio
         })?,
     };
     let sort_by = match args.value("sort") {
-        None | Some("both") => SortBy::Both,
-        Some("vm") => SortBy::Vm,
-        Some("file") => SortBy::File,
+        None => None,
+        Some("both") => Some(SortBy::Both),
+        Some("vm") => Some(SortBy::Vm),
+        Some("file") => Some(SortBy::File),
         Some(other) => return Err(format!("--sort needs vm, file, or both, not '{other}'")),
     };
     let domain = match args.value("domain") {
@@ -363,7 +364,7 @@ fn choices(args: &Arguments, images: &[String], config: &Config) -> Result<Optio
         source_maps,
         rows,
         min,
-        sort_by,
+        sort_by: sort_by.unwrap_or(domain.sort_by()),
         domain,
         format,
         mangled: args.has("mangled"),
@@ -1603,6 +1604,15 @@ mod tests {
         assert_eq!(o.domain, Domain::File);
         assert_eq!(o.format, Format::Csv);
         assert_eq!(o.base, Some(PathBuf::from("b.dll")));
+        // Sorted by the sizes shown unless told otherwise, as bloaty does.
+        for (domain, sort_by) in [
+            ("vm", SortBy::Vm),
+            ("file", SortBy::File),
+            ("both", SortBy::Both),
+        ] {
+            let o = parse(&["--domain", domain, "a.dll"]).unwrap();
+            assert_eq!(o.sort_by, sort_by, "{domain}");
+        }
         // A diff reports by sections unless told otherwise.
         assert_eq!(o.sources, [Source::Sections]);
         let o = parse(&["a.o", "b.o", "--", "c.o", "d.o"]).unwrap();

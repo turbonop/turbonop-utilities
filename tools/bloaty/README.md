@@ -8,6 +8,12 @@ lists the reports whose rows differ (`--show` prints the rows).
 
     python compare.py %BLOATY_BUILD%\bloaty.exe target\release\hexcavator.exe
 
+Given files (and `--sources`, several reports of comma-separated sources,
+and `--debug-file`), it compares those instead, and says how much of each
+report agrees, the largest differences, and both times:
+
+    python compare.py bloaty.exe hexcavator.exe --sources "sections;symbols;segments,compileunits" program
+
 The oracle is not the spec: where bloaty is wrong, hexcavator is not, and the
 difference is classified in the size module's documentation
 (`crates/analysis/size/src/{elf,macho,wasm,sourcemap}.rs`). On 2026-11-08, 284
@@ -21,7 +27,7 @@ differences examined (a sample in each category, not every row of all
   `.debug_str_offsets`, `.debug_loclists`, ...) are charged to their units,
   and bloaty's unnamed-unit row doesn't appear.
 - **`inlines`** (ELF): hexcavator charges the symbol tables, relocations, unwind
-  entries, and referenced data to lines; bloaty means to, but labels every
+  entries, and referenced data without a symbol to lines; bloaty means to, but labels every
   section first, so its pass finds nothing.
 - **Referenced data** (Mach-O, ARM64): hexcavator charges string literals,
   constants, and jump tables to the code that refers to them on Mach-O and
@@ -34,8 +40,21 @@ differences examined (a sample in each category, not every row of all
   assembler label at the same address.
 - **Mach-O objects**: sections are named by their own segment
   (`__TEXT,__text`; bloaty gives `,__text`).
+- **WebAssembly symbols**: variables have their names (from DWARF, or an
+  object's symbol table), functions of objects too, and a name section's
+  entry goes with its function; bloaty has data by segment, and an object's
+  functions by number.
+- **Split DWARF**: units go by their `.dwo` files' names; bloaty reads those of
+  GNU's DWARF 4 form if it finds them, and names no unit otherwise.
 - **Universal files**: the whole header table is `[Mach-O Headers]` (bloaty
   labels its first 8 bytes).
 - **Where bloaty refuses** (not counted as differences): `armembers` on
   Mach-O and WebAssembly, DWARF sources on objects, `archs` on ELF, Mach-O
   static libraries, and source maps without `--source-map`.
+
+On 2026-12-22 it was run on real programs: system ELF programs and shared
+libraries, C and C++ libraries by gcc and Clang (DWARF 4 and 5, compressed,
+split, and in a separate file; lld, mold), Rust programs for Linux, macOS, and
+WebAssembly up to 230 MB, static libraries, and PE files. Segments, sections,
+and ELF archives' members were identical but for the PE headers; raw symbols
+agreed on 97.6% of the bytes or more; and what else differed is above.

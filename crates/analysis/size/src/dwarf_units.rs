@@ -9,7 +9,8 @@
 //! strings, range and location lists, aranges and name-table entries,
 //! and (DWARF 5) its contributions to the string-offset, address, range-
 //! list, and location-list tables, which bloaty leaves unattributed.
-//! The first unit to claim a byte keeps it.
+//! The first unit to claim a byte keeps it. A skeleton unit (split DWARF)
+//! goes by its `.dwo` file's name; the file itself isn't read.
 //!
 //! Where bloaty is wrong we are not: `DW_OP_addrx` locations (DWARF 5's
 //! usual form) count, not only `DW_OP_addr`; range lists are relative to
@@ -230,12 +231,7 @@ pub fn compile_units(
                 continue;
             }
             unit.set_bases(&attrs);
-            let mut name = attrs
-                .iter()
-                .find(|a| a.name == DW_AT_NAME)
-                .and_then(|a| unit.string(&a.value))
-                .map(|r| String::from_utf8_lossy(r.bytes).into_owned())
-                .unwrap_or_default();
+            let mut name = name_of(&unit, &attrs).unwrap_or_default();
             let stmt_list = attrs
                 .iter()
                 .find(|a| a.name == DW_AT_STMT_LIST && a.form == DW_FORM_SEC_OFFSET)
@@ -308,8 +304,13 @@ pub fn compile_units(
                     .and_then(|x| unit.uint(&x.value))
                     .is_some_and(|v| v != 0);
                 if low.is_some_and(|lo| !unit.is_valid_address(lo)) || declaration {
-                    // Discarded code, or a declaration: skip what it holds.
-                    if dies.skip_children(&unit, &abbrevs, a).is_none() {
+                    // Discarded code, or a declaration: skip what it holds,
+                    // but for the strings.
+                    let strings = |held: &[Attr<'_>]| charge_strings(&mut c, &unit, held, &off, l);
+                    if dies
+                        .skip_children_with(&unit, &abbrevs, a, strings)
+                        .is_none()
+                    {
                         break;
                     }
                 } else {
@@ -424,7 +425,7 @@ fn line_spans(
     }
 }
 
-/// A unit's `DW_AT_name` (its abbreviations from `abbrevs_at`, by their
+/// A unit's name, as [`name_of`] gives it (its abbreviations from `abbrevs_at`, by their
 /// offset).
 fn top_name(
     u: &Unit<'_>,
@@ -437,11 +438,20 @@ fn top_name(
     let mut attrs = Vec::new();
     dies.attrs(&u, a, &mut attrs)?;
     u.set_bases(&attrs);
-    let n = attrs
+    name_of(&u, &attrs)
+}
+
+/// A unit's name from its first DIE's attributes: `DW_AT_name`, or, for a
+/// skeleton unit (split DWARF, whose names are in its `.dwo` file), that
+/// file's.
+fn name_of(u: &Unit<'_>, attrs: &[Attr<'_>]) -> Option<String> {
+    [DW_AT_NAME, DW_AT_DWO_NAME, DW_AT_GNU_DWO_NAME]
         .iter()
-        .find(|a| a.name == DW_AT_NAME)
-        .and_then(|a| u.string(&a.value))?;
-    (!n.bytes.is_empty()).then(|| String::from_utf8_lossy(n.bytes).into_owned())
+        .find_map(|&name| {
+            let a = attrs.iter().find(|a| a.name == name)?;
+            u.string(&a.value).filter(|n| !n.bytes.is_empty())
+        })
+        .map(|n| String::from_utf8_lossy(n.bytes).into_owned())
 }
 
 /// The strings a DIE's attributes use, charged to the unit.

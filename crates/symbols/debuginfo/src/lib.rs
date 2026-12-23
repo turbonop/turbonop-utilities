@@ -563,6 +563,19 @@ pub struct Symbol {
     pub flags: u32,
 }
 
+/// A variable as its symbol would have it, were there a symbol table (see
+/// [`DebugInfo::data_symbols`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataSymbol {
+    /// Its address.
+    pub addr: u64,
+    /// Its type's size.
+    pub size: u64,
+    /// Its symbol's name (mangled; a C variable's own); empty for what has
+    /// none, a string literal.
+    pub name: String,
+}
+
 /// What a linker did to functions, as a linked file's DWARF shows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DiscardedFunctions {
@@ -1395,6 +1408,18 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.symbols(),
             DebugInfo::Dwarf(d) => d.symbols(),
+        }
+    }
+
+    /// The variables at fixed addresses whose names and sizes DWARF gives
+    /// (thread-local ones left out), sorted by address, the largest at an
+    /// address first: what [`DebugInfo::symbols`] says of data, but by the
+    /// symbols' names, and in a fraction of its time. For a file without a
+    /// symbol table of data (a WebAssembly module); empty for a PDB.
+    pub fn data_symbols(&self) -> Vec<DataSymbol> {
+        match self {
+            DebugInfo::Pdb(_) => Vec::new(),
+            DebugInfo::Dwarf(d) => d.data_symbols(),
         }
     }
 

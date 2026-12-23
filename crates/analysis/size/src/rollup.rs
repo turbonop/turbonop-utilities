@@ -168,6 +168,18 @@ pub enum Domain {
     Both,
 }
 
+impl Domain {
+    /// How rows are sorted unless told otherwise: by what is shown, as
+    /// bloaty does.
+    pub fn sort_by(self) -> SortBy {
+        match self {
+            Domain::Vm => SortBy::Vm,
+            Domain::File => SortBy::File,
+            Domain::Both => SortBy::Both,
+        }
+    }
+}
+
 /// The smallest a row may be not to be folded into `[N Others]`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Threshold {

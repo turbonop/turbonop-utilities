@@ -1115,6 +1115,18 @@ impl<'d> DieReader<'d> {
         abbrevs: &Abbrevs,
         abbrev: &Abbrev,
     ) -> Option<()> {
+        self.skip_children_with(unit, abbrevs, abbrev, |_| {})
+    }
+
+    /// [`DieReader::skip_children`], giving `each` every skipped DIE's
+    /// attributes.
+    pub fn skip_children_with(
+        &mut self,
+        unit: &Unit<'d>,
+        abbrevs: &Abbrevs,
+        abbrev: &Abbrev,
+        mut each: impl FnMut(&[Attr<'d>]),
+    ) -> Option<()> {
         if !abbrev.children {
             return Some(());
         }
@@ -1126,6 +1138,7 @@ impl<'d> DieReader<'d> {
                 return Some(());
             };
             self.attrs(unit, a, &mut scratch)?;
+            each(&scratch);
             self.skip_nulls();
         }
         Some(())

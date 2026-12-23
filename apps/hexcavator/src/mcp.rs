@@ -218,6 +218,11 @@ impl Server {
         let loaded = self.loaded_from(args, slice)?;
         let list = arg_sources(args, &[Source::Sections])?;
         let rows = args.get("rows").and_then(Value::as_u64).unwrap_or(20);
+        let domain = match arg_str(args, "domain") {
+            Some("vm") => Domain::Vm,
+            Some("file") => Domain::File,
+            _ => Domain::Both,
+        };
         let options = rollup::Options {
             max_rows: if rows == 0 {
                 usize::MAX
@@ -228,13 +233,10 @@ impl Server {
             sort_by: match arg_str(args, "sort") {
                 Some("vm") => SortBy::Vm,
                 Some("file") => SortBy::File,
-                _ => SortBy::Both,
+                Some("both") => SortBy::Both,
+                _ => domain.sort_by(),
             },
-            domain: match arg_str(args, "domain") {
-                Some("vm") => Domain::Vm,
-                Some("file") => Domain::File,
-                _ => Domain::Both,
-            },
+            domain,
         };
         let filter = arg_str(args, "source_filter")
             .map(|f| regex::Regex::new(f).map_err(|e| format!("source_filter: {e}")))
@@ -982,7 +984,7 @@ fn tools() -> Value {
                             "sort",
                             prop(
                                 "string",
-                                "Sort by \"vm\", \"file\", or \"both\" (the larger; default).",
+                                "Sort by \"vm\", \"file\", or \"both\" (the larger); by default, by the sizes shown.",
                             ),
                         ),
                         (

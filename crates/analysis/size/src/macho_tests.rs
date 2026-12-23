@@ -237,6 +237,9 @@ fn static_libraries() {
         assert_eq!(get(&file, name), *size, "{name}");
     }
     assert_eq!(get(&file, AR_HEADERS), overhead);
+    // (All of it is the members': also the memory between their sections.)
+    assert_eq!(get(&vm, "lib.a"), 0);
+    assert_eq!(get(&file, "lib.a"), 0);
     assert!(symdef > 0);
     assert_eq!(get(&file, AR_SYMBOLS), symdef);
     assert_eq!(
@@ -426,6 +429,98 @@ fn compile_units_from_debug_files() {
     let (_, file) = totals(&maps, 0);
     assert_eq!(get(&file, "[__DWARF,__debug_info]"), 0);
     assert!(get(&file, "program.c") > 1000);
+}
+
+/// A symbol's table entry and name are the compile unit's that has the
+/// symbol's address, also when it is data that only a reference gives the
+/// unit.
+#[test]
+fn compile_units_have_their_symbols_entries() {
+    let data = fixture("../four-formats/shop.macho");
+    let mut dwarf = fixture("../four-formats/shop.macho.dwarf");
+    let m = MachO::parse(&data).unwrap();
+    // The debug information doesn't say where this table is; the code does.
+    let name = b"__ZN4shop11price_tableE";
+    let prices = m.symbols().iter().find(|s| s.name == name).unwrap().n_value;
+    let places: Vec<usize> = dwarf
+        .windows(8)
+        .enumerate()
+        .filter(|(_, w)| *w == prices.to_le_bytes())
+        .map(|(at, _)| at)
+        .collect();
+    assert!(!places.is_empty());
+    for at in places {
+        dwarf[at..at + 8].fill(0);
+    }
+    let maps = maps_with_debug(&data, "s", &[Source::CompileUnits], Some(&dwarf)).unwrap();
+    let map = &maps.sources[0].1;
+    let table = m.symtab().unwrap();
+    let of_prices = map.vm.get(prices).map(|e| maps.labels.name(e.label));
+    assert_eq!(of_prices, Some("shop.cpp"));
+    let mut with_unit = 0;
+    for s in m.symbols().iter().filter(|s| is_defined(s)) {
+        let owner = map.vm.get(s.n_value).map(|e| maps.labels.name(e.label));
+        if owner.is_none_or(|o| o.starts_with('[')) {
+            continue;
+        }
+        with_unit += 1;
+        let entry = u64::from(table.symoff) + s.index as u64 * m.nlist_size();
+        let got = map.file.get(entry).map(|e| maps.labels.name(e.label));
+        assert_eq!(got, owner, "{}", String::from_utf8_lossy(s.name));
+    }
+    assert!(with_unit > 10, "{with_unit}");
+}
+
+/// `inlines`: data with a symbol is no line's, whichever refers to it.
+#[test]
+fn named_data_is_no_lines() {
+    let data = fixture("../four-formats/shop.macho");
+    let dwarf = fixture("../four-formats/shop.macho.dwarf");
+    let m = MachO::parse(&data).unwrap();
+    let maps = maps_with_debug(&data, "s", &[Source::Inlines], Some(&dwarf)).unwrap();
+    let map = &maps.sources[0].1;
+    let owner = |address: u64| map.vm.get(address).map(|e| maps.labels.name(e.label));
+    let of = |name: &[u8]| {
+        let symbols = m.symbols();
+        let s = symbols.iter().find(|s| s.name == name).unwrap();
+        owner(s.n_value).unwrap_or_default()
+    };
+    for name in [&b"__ZN4shop11price_tableE"[..], b"__ZN4shop7scratchE"] {
+        assert!(of(name).starts_with('['), "{}", of(name));
+    }
+    assert!(!of(b"_run").starts_with('['), "{}", of(b"_run"));
+}
+
+/// An object has one unnamed segment: its sections go by the segments they
+/// are for, and the assembler's labels are no symbols.
+#[test]
+fn objects_segments_and_labels() {
+    let data = fixture("program-arm64.o");
+    let m = MachO::parse(&data).unwrap();
+    let maps = maps(&data, "o", &[Source::Segments, Source::RawSymbols]).unwrap();
+    let (vm, file) = totals(&maps, 0);
+    assert_eq!(get(&vm, "") + get(&file, ""), 0);
+    for name in [&b"__TEXT"[..], b"__DATA", b"__DWARF"] {
+        let size: u64 = m
+            .sections()
+            .iter()
+            .filter(|s| s.segname == name)
+            .map(|s| s.size)
+            .sum();
+        assert!(size > 0);
+        let name = String::from_utf8_lossy(name).into_owned();
+        // (Its padding too, as every report has it.)
+        assert!(
+            (size..size + 8).contains(&get(&vm, &name)),
+            "{name}: {size} {vm:?}"
+        );
+    }
+    assert!(m.symbols().iter().any(|s| s.name.starts_with(b"ltmp")));
+    let (vm, file) = totals(&maps, 1);
+    assert!(
+        !vm.keys().chain(file.keys()).any(|k| k.starts_with("ltmp")),
+        "{vm:?} {file:?}"
+    );
 }
 
 /// Data no symbol covers goes to the first code symbol (in symbol table

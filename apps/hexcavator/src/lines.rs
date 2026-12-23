@@ -9,7 +9,7 @@ use std::path::Path;
 use turbonop_explore::{Session, annotations, inlines, sourcefiles};
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
-use crate::out::{answer, more};
+use crate::out::{answer, more, note};
 
 pub(crate) const INLINES_ABOUT: &str = "\
 The functions inlined into an image's code (from its PDB or DWARF), by the
@@ -62,7 +62,11 @@ pub(crate) fn run_inlines(args: &Arguments, session: &Session) -> Outcome {
     };
     match args.value("of") {
         Some(name) => answer(args, inlines::copies(session, &request, name)?, copies_text),
-        None => answer(args, inlines::compute(session, &request)?, inlines_text),
+        None => {
+            let found = inlines::compute(session, &request)?;
+            note(found.note.as_deref());
+            answer(args, found, inlines_text)
+        }
     }
 }
 
@@ -143,7 +147,11 @@ pub(crate) fn run_sourcefiles(args: &Arguments, session: &Session) -> Outcome {
             sourcefiles::lines(session, &request, name)?,
             lines_text,
         ),
-        None => answer(args, sourcefiles::compute(session, &request)?, files_text),
+        None => {
+            let found = sourcefiles::compute(session, &request)?;
+            note(found.note.as_deref());
+            answer(args, found, files_text)
+        }
     }
 }
 
@@ -183,6 +191,7 @@ pub(crate) fn run_annotations(args: &Arguments, session: &Session) -> Outcome {
         debug: args.debug(),
     };
     let found = annotations::compute(session, &request)?;
+    note(found.note.as_deref());
     answer(args, found, annotations_text)
 }
 

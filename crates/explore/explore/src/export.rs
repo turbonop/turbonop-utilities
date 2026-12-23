@@ -133,11 +133,12 @@ pub fn write<W: Write + Seek>(
     let unread = Error::unread(&opened);
     let modules = program.debug.compilands().map_err(&unread)?;
     let lines = program.debug.source_lines().map_err(&unread)?;
-    // (Without debug information nothing says what was inlined: there is no
-    // such table, rather than an empty one.)
-    let inlined = match opened.missing_debug() {
-        Some(_) => None,
-        None => Some(program.debug.inline_sites().map_err(&unread)?),
+    // (Where nothing records what was inlined there is no such table, rather
+    // than an empty one.)
+    let records = opened.missing_debug().is_none() && program.debug.recorded().functions;
+    let inlined = match records {
+        true => Some(program.debug.inline_sites().map_err(&unread)?),
+        false => None,
     };
     session.check()?;
     let note = crate::session::note(&opened);
@@ -225,7 +226,7 @@ pub fn write<W: Write + Seek>(
     for o in &objects {
         if let Some(library) = o.library {
             let of = libraries.entry(library).or_default();
-            of.0 = of.0 + o.size;
+            of.0 += o.size;
             of.1 += 1;
         }
     }

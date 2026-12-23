@@ -424,7 +424,7 @@ function inlines(json) {
       { label: "Copies", value: json.sites },
       { label: "Size", value: json.bytes, size: true },
     ],
-    notes: ["A copy's size is its own code's, not that of what is inlined into it. Select a function to see where each copy is."],
+    notes: json.note ? [json.note] : ["A copy's size is its own code's, not that of what is inlined into it. Select a function to see where each copy is."],
     tables: [
       {
         title: "Inlined functions",

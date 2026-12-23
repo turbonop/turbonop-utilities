@@ -10,3 +10,4 @@ use turbonop_global_alloc as _;
 
 pub mod disasm;
 pub mod linediff;
+pub mod wasm;

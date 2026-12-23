@@ -212,7 +212,17 @@ fn read_log(path: &Path) -> Result<LinkerLog, Error> {
     } else {
         String::from_utf8_lossy(&bytes).into_owned()
     };
-    Ok(turbonop_linkerlog::parse(&text))
+    let log = turbonop_linkerlog::parse(&text);
+    // (An empty log is one: a Unix linker asked what it discarded says
+    // nothing if that is nothing.)
+    if log == LinkerLog::default() && !text.trim().is_empty() {
+        return Err(Error::NotFound(format!(
+            "{}: not a linker's log, or it says nothing of what was linked (link.exe writes one \
+             with /VERBOSE; see hexcavator help linkerlog for other linkers)",
+            path.display()
+        )));
+    }
+    Ok(log)
 }
 
 fn summary(log: &LinkerLog) -> Summary {

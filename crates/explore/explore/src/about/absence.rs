@@ -205,6 +205,9 @@ pub(crate) fn explain(
             "declared, with no code in the image"
         };
         let mut absent = Absent::new(Why::Declared, reason.to_string());
+        if !debug.recorded().functions {
+            absent.not_recorded.push(NO_FUNCTIONS);
+        }
         if !pure {
             absent.not_recorded.push(if debug.pdb().is_some() {
                 PDB_DROPS
@@ -237,6 +240,9 @@ pub(crate) fn explain(
         Why::Unrecorded,
         "no symbol, inlined copy, import, type, or declaration has that name".to_string(),
     );
+    if !debug.recorded().functions {
+        absent.not_recorded.push(NO_FUNCTIONS);
+    }
     absent.not_recorded.push(if debug.pdb().is_some() {
         PDB_DROPS
     } else if program.image.macho().is_some() {
@@ -253,6 +259,9 @@ pub(crate) fn explain(
     absent.list(matches, limit);
     Ok((absent, None))
 }
+
+/// What debug information without functions (lines alone) can't tell.
+const NO_FUNCTIONS: &str = "whether it was inlined: the debug information describes no functions";
 
 /// What a PDB can't tell of what isn't in the image.
 const PDB_DROPS: &str = "whether it was compiled, and dropped by the linker (/OPT:REF): a PDB \
@@ -325,7 +334,9 @@ struct Dropped(Vec<(String, bool)>);
 
 impl Dropped {
     fn read(program: &Program<'_>) -> Self {
-        let found = program.debug.discarded_functions().unwrap_or_default();
+        // (None of a PDB, which describes only what was kept: PDB_DROPS says so.)
+        let found = program.debug.discarded_functions();
+        let found = found.ok().flatten().unwrap_or_default();
         let mut demangler = turbonop_demangle::Demangler::new();
         let prefix = program.image.symbol_prefix();
         let shown = |n: &String| {

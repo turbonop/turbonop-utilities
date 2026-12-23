@@ -184,6 +184,105 @@ fn errors_say_whose_they_are() {
     assert!(matches!(e, Error::Program(_)), "{e:?}");
 }
 
+/// Each question whose answer is a list, of an image whose debug
+/// information doesn't record what it lists: it says so, and
+/// otherwise nothing.
+#[test]
+fn an_empty_answer_says_when_nothing_records_one() {
+    let session = Session::default();
+    // (The image; whether its debug information records functions, lines,
+    // types, annotations.)
+    let cases = [
+        ("four-formats/shop.exe", [true, true, true, true]),
+        ("four-formats/shop.elf", [true, true, true, false]),
+        ("four-formats/shop.macho", [true, true, true, false]),
+        ("four-formats/shop.wasm", [true, true, true, false]),
+        ("four-formats/shop-lines.elf", [true, true, false, false]),
+        ("lines/lines.exe", [true; 4]),
+        ("lines/stripped.exe", [false; 4]),
+    ];
+    for (name, [functions, lines, kinds, annotated]) in cases {
+        let image = testdata(name);
+        let what = |question: &str| format!("{question} of {name}");
+        let says = |note: Option<String>, word: &str| note.is_some_and(|n| n.contains(word));
+
+        let request = inlines::Request {
+            image: &image,
+            debug: None,
+            limit: usize::MAX,
+        };
+        let found = inlines::compute(&session, &request).unwrap();
+        assert_eq!(found.inlinees > 0, functions, "{}", what("inlines"));
+        assert_eq!(
+            says(found.note, "no inlined functions"),
+            !functions,
+            "{}",
+            what("inlines")
+        );
+
+        let request = sourcefiles::Request {
+            image: &image,
+            debug: None,
+            limit: usize::MAX,
+        };
+        let found = sourcefiles::compute(&session, &request).unwrap();
+        assert_eq!(found.files > 0, lines, "{}", what("sourcefiles"));
+        assert_eq!(
+            says(found.note, "no source lines"),
+            !lines,
+            "{}",
+            what("sourcefiles")
+        );
+
+        let request = annotations::Request {
+            image: &image,
+            debug: None,
+        };
+        let found = annotations::compute(&session, &request).unwrap();
+        assert!(found.annotations.is_empty(), "{}", what("annotations"));
+        assert_eq!(
+            says(found.note, "no annotations"),
+            !annotated,
+            "{}",
+            what("annotations")
+        );
+
+        let request = types::Request {
+            image: &image,
+            debug: None,
+            question: types::Question::List { limit: usize::MAX },
+        };
+        let types::Response::List(found) = types::compute(&session, &request).unwrap() else {
+            panic!("not a list");
+        };
+        assert_eq!(found.types > 0, kinds, "{}", what("types"));
+        assert_eq!(says(found.note, "no types"), !kinds, "{}", what("types"));
+    }
+}
+
+/// A file that is no linker's log is an error, not a link of nothing; an
+/// empty log (a Unix linker's that discarded nothing) isn't.
+#[test]
+fn a_file_that_is_no_linker_log() {
+    let session = Session::default();
+    let of = |log: &Path| {
+        linkerlog::compute(
+            &session,
+            &linkerlog::Request {
+                log,
+                question: linkerlog::Question::Summary,
+            },
+        )
+    };
+    let e = of(&testdata("four-formats/shop.exe")).unwrap_err();
+    assert!(matches!(e, Error::NotFound(_)), "{e:?}");
+    let empty = std::env::temp_dir().join(format!("hexc-empty-log-{}.txt", std::process::id()));
+    std::fs::write(&empty, "\r\n").unwrap();
+    let found = of(&empty);
+    std::fs::remove_file(&empty).unwrap();
+    assert!(found.is_ok(), "{found:?}");
+}
+
 /// The Rust program of tools/rust/build-shop.cmd, in each format (the last
 /// without debug information).
 const SHOPS: [&str; 4] = [

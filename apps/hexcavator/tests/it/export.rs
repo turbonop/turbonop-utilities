@@ -152,3 +152,19 @@ fn what_cannot_be_written_leaves_what_was_there() {
     // Nor anything half written.
     assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1);
 }
+
+/// Of debug information that describes no functions (a stripped PDB).
+#[test]
+fn what_is_not_recorded_is_not_said_to_be_none() {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let image = format!("{root}/../../testdata/lines/stripped.exe");
+    let sql = succeeded(&["export", &image]);
+    assert!(!rows(&sql, "symbols").is_empty());
+    assert!(!sql.contains("inline_sites"));
+    let copies = ran(&["inlines", "--of", "nonesuch", &image]);
+    assert_eq!(copies.status.code(), Some(3));
+    let said = String::from_utf8(copies.stderr).unwrap();
+    assert!(said.contains("records no inlined functions"), "{said}");
+    let about = succeeded(&["about", &image, "nonesuch", "--json"]);
+    assert!(about.contains("describes no functions"), "{about}");
+}

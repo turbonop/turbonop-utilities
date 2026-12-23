@@ -471,7 +471,7 @@ mod tests {
         let mut book = Workbook::new(Cursor::new(Vec::new()));
         let rows = MOST_ROWS + 5;
         book.table("Many", &["n"], rows, |r, out| {
-            out.push(Cell::Whole(r as u64))
+            out.push(Cell::Whole(r as u64));
         })
         .unwrap();
         let (out, _) = written(book);

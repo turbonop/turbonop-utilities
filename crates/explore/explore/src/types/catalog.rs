@@ -149,10 +149,11 @@ pub(crate) fn answering(
     let catalog = catalog_of(session, &program.debug, &program.files())?;
     let mut lookup = turbonop_program_model::lookup::Lookup::new(name);
     for (i, l) in catalog.iter().enumerate() {
-        for spelled in [Some(l.name.as_str()), l.recorded.as_deref()] {
-            if let Some(spelled) = spelled {
-                lookup.offer(i as u64, spelled, || l.name.clone());
-            }
+        for spelled in [Some(l.name.as_str()), l.recorded.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            lookup.offer(i as u64, spelled, || l.name.clone());
         }
     }
     let mut found = lookup.all();

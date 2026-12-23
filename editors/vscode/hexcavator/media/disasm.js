@@ -136,6 +136,20 @@ function annotate(text, address, variables) {
   const notes = [];
   const add = (n) => !notes.includes(n) && notes.push(n);
   const live = (v) => (v.ranges || []).filter((r) => covers(r, address));
+  // WebAssembly's locals and globals: what each such instruction names.
+  const wasm = /^\s*(local|global)\.\w+ (\d+)/.exec(String(text));
+  if (wasm) {
+    const place = `${wasm[1]} ${wasm[2]}`;
+    for (const v of variables) {
+      for (const r of live(v)) {
+        if (r.register === place) {
+          const f = r.field === undefined ? null : fieldAt(v.fields, r.field);
+          add(`${place} = ${v.name}${f ? "." + f.name : r.field ? "+" + r.field : ""}`);
+        }
+      }
+    }
+    return notes;
+  }
   const ops = String(text).replace(/^\S+\s*/, "");
   // Memory operands: [base], [base+disp], [base,#disp].
   const mem = /\[\s*([a-z][a-z0-9]*)\s*(?:([+-])\s*([0-9][0-9a-f]*h|0x[0-9a-f]+|\d+)\s*|,\s*(#-?(?:0x[0-9a-f]+|\d+))\s*)?\]/gi;

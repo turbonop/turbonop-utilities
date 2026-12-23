@@ -6,6 +6,10 @@
 //!   not in its DWARF).
 //! - AArch64: the Arm ABI's DWARF for the Arm 64-bit Architecture.
 //! - Arm: the Arm ABI's DWARF for the Arm Architecture.
+//!
+//! WebAssembly has no registers, nor numbers for any: what holds a value
+//! there is a local, a global, or a place on the operand stack, which
+//! `DW_OP_WASM_location` names. [`wasm`] numbers them as registers.
 
 use alloc::format;
 use alloc::string::String;
@@ -19,8 +23,37 @@ pub fn name(arch: Arch, n: u16) -> Option<String> {
         Arch::X86 => x86(n),
         Arch::Arm64 => arm64(n),
         Arch::Arm => arm(n),
+        Arch::Wasm32 | Arch::Wasm64 => wasm_name(n),
         _ => None,
     }
+}
+
+/// How many of each kind of WebAssembly location have a number.
+const WASM_OF_A_KIND: u16 = 1 << 14;
+
+/// A WebAssembly location as a register's number: `kind` and `index` are
+/// `DW_OP_WASM_location`'s operands (0: a local; 1 and 3: a global; 2: a
+/// value on the operand stack, from its bottom). `None` for another kind,
+/// and for an index past what is numbered.
+pub fn wasm(kind: u8, index: u64) -> Option<u16> {
+    let kind = match kind {
+        0 => 0,
+        1 | 3 => 1,
+        2 => 2,
+        _ => return None,
+    };
+    let index = u16::try_from(index).ok().filter(|&i| i < WASM_OF_A_KIND)?;
+    Some(kind * WASM_OF_A_KIND + index)
+}
+
+fn wasm_name(n: u16) -> Option<String> {
+    let kind = match n / WASM_OF_A_KIND {
+        0 => "local",
+        1 => "global",
+        2 => "stack",
+        _ => return None,
+    };
+    Some(format!("{kind} {}", n % WASM_OF_A_KIND))
 }
 
 /// The register a frame's return address is in (or is described as),
@@ -177,10 +210,21 @@ mod tests {
             (Arch::X86, 10),
             (Arch::Arm64, 40),
             (Arch::Arm, 16),
-            (Arch::Wasm32, 0),
+            (Arch::Wasm32, 0xC000),
         ] {
             assert_eq!(name(a, unassigned), None, "{a:?}");
         }
+    }
+
+    #[test]
+    fn webassembly_locations_are_numbered() {
+        let n = |kind, index| name(Arch::Wasm32, wasm(kind, index)?);
+        assert_eq!(n(0, 5).unwrap(), "local 5");
+        assert_eq!(n(1, 0).unwrap(), "global 0");
+        assert_eq!(n(3, 0).unwrap(), "global 0");
+        assert_eq!(n(2, 1).unwrap(), "stack 1");
+        assert_eq!(n(0, 0x3FFF).unwrap(), "local 16383");
+        assert_eq!((n(0, 0x4000), n(4, 0), n(0, u64::MAX)), (None, None, None));
     }
 
     #[test]

@@ -104,6 +104,9 @@ pub enum Labels {
     /// A label at each basic block but the first (or it too, if a branch
     /// lands there): `L1`, `L2`, ..., in address order.
     Blocks,
+    /// None: WebAssembly's as it is written, whose branches count the
+    /// blocks they leave ([`crate::wasm`]).
+    Structured,
 }
 
 /// One instruction of a listing.
@@ -136,7 +139,7 @@ impl Listing {
     pub fn label_name(&self, n: usize) -> String {
         match self.labels {
             Labels::Bloaty => format!("{n}"),
-            Labels::Blocks => format!("L{n}"),
+            Labels::Blocks | Labels::Structured => format!("L{n}"),
         }
     }
 
@@ -474,6 +477,7 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
                 .filter(|&s| s != f.address || entry_targeted)
                 .collect()
         }
+        Labels::Structured => Vec::new(),
     };
     labeled.sort_unstable();
     labeled.dedup();
@@ -485,7 +489,7 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
             let n = n + first_label;
             match style {
                 Labels::Bloaty => (t, format!(">{n}"), format!("<{n}")),
-                Labels::Blocks => (t, format!("L{n}"), format!("L{n}")),
+                Labels::Blocks | Labels::Structured => (t, format!("L{n}"), format!("L{n}")),
             }
         })
         .collect();
@@ -593,17 +597,19 @@ pub fn text(l: &Listing) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
     let _ = writeln!(out, "{}:", l.name);
+    // (No column for labels where none can be.)
+    let column = if l.labels == Labels::Structured { 0 } else { 4 };
     for line in &l.lines {
         let label = line
             .label
             .map_or_else(String::new, |n| format!("{}:", l.label_name(n)));
-        let _ = writeln!(out, " {:>16x}  {label:<4}{}", line.address, line.text);
+        let _ = writeln!(out, " {:>16x}  {label:<column$}{}", line.address, line.text);
     }
     if let Some((at, bytes)) = &l.rest {
         let bytes: Vec<String> = bytes.iter().map(|b| format!("{b:02x}")).collect();
         let _ = writeln!(
             out,
-            " {at:>16x}  {:<4}(not instructions) {}",
+            " {at:>16x}  {:<column$}(not instructions) {}",
             "",
             bytes.join(" ")
         );

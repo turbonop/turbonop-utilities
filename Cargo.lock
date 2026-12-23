@@ -1645,6 +1645,7 @@ dependencies = [
  "turbonop-mips",
  "turbonop-powerpc",
  "turbonop-riscv",
+ "turbonop-wasm-isa",
  "turbonop-x86",
  "turbonop-xref",
 ]

@@ -13,6 +13,7 @@ use turbonop_program::Program;
 use turbonop_program_model::lookup::Lookup;
 use turbonop_program_model::symbols::{Symbol, SymbolKind};
 
+use crate::session::unrecorded;
 use crate::{Address, Error, Session, pick};
 
 /// Which image, and how much to list.
@@ -37,6 +38,9 @@ pub struct Response {
     pub bytes: u64,
     /// The functions, the most bytes first, to the limit.
     pub list: Vec<Inlinee>,
+    /// Why it lists none, if that is for want of a record of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// A function that was inlined.
@@ -119,11 +123,21 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let mut list = by_inlinee(&sites, &found.inlinees);
     let (inlinees, bytes) = (list.len(), list.iter().map(|i| i.bytes).sum());
     list.truncate(request.limit);
+    let note = (inlinees == 0)
+        .then(|| {
+            unrecorded(
+                &opened,
+                program.debug.recorded().functions,
+                "inlined functions",
+            )
+        })
+        .flatten();
     Ok(Response {
         sites: sites.len(),
         inlinees,
         bytes,
         list,
+        note,
     })
 }
 
@@ -144,7 +158,11 @@ pub fn copies(session: &Session, request: &Request<'_>, name: &str) -> Result<Co
     session.check()?;
     let name = match named(&found, name).as_slice() {
         [one] => *one,
-        _ => pick(with_copies(&found), name, "inlined function")?,
+        _ => pick(with_copies(&found), name, "inlined function").map_err(|e| {
+            let recorded = program.debug.recorded().functions;
+            let why = unrecorded(&opened, recorded, "inlined functions");
+            why.map_or(e, Error::NotFound)
+        })?,
     };
     Ok(copies_of(&program, symbols, &found, name, request.limit))
 }

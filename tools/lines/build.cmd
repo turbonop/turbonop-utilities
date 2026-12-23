@@ -1,6 +1,8 @@
 @echo off
 rem Builds the source lines test program (lines.cpp, lines.h) with MSVC for
-rem x64, as testdata\lines\lines.exe with its PDB.
+rem x64, as testdata\lines\lines.exe with its PDB; and stripped.cpp, as
+rem testdata\lines\stripped.exe with the PDB /PDBSTRIPPED writes, of public
+rem symbols alone.
 setlocal
 rem (Run from R:, the repository mapped: see ..\neutral.cmd.)
 if /i not "%~d0"=="R:" (call "%~dp0..\neutral.cmd" "%~f0" & exit /b)
@@ -16,4 +18,7 @@ cd /d "%WORK%" || exit /b 1
 cl /nologo /c /O2 /MD /Gy /EHsc /Zi /Fdlines-c.pdb "%~dp0lines.cpp" || exit /b 1
 link /nologo /DEBUG:FULL /OPT:REF /OPT:ICF /INCREMENTAL:NO /Brepro /PDB:lines.pdb lines.obj /OUT:lines.exe >nul || exit /b 1
 for %%f in (exe pdb) do copy /y lines.%%f "%OUT%\lines.%%f" >nul || exit /b 1
+cl /nologo /c /O2 /GS- /Zi /Fdstripped-c.pdb "%~dp0stripped.cpp" || exit /b 1
+link /nologo /DEBUG:FULL /INCREMENTAL:NO /Brepro /NODEFAULTLIB /ENTRY:start /SUBSYSTEM:CONSOLE /PDB:full.pdb /PDBSTRIPPED:stripped.pdb /PDBALTPATH:stripped.pdb stripped.obj /OUT:stripped.exe >nul || exit /b 1
+for %%f in (exe pdb) do copy /y stripped.%%f "%OUT%\stripped.%%f" >nul || exit /b 1
 exit /b 0

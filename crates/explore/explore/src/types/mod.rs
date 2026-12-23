@@ -180,8 +180,10 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     }
     with_catalog(session, image, debug, |debug, all, code| {
         Ok(match question {
-            Question::List { limit } => Response::List(list::list(all, limit)),
-            Question::Page(ref page) => Response::Page(list::page(session, all, code, page)?),
+            Question::List { limit } => Response::List(list::list(debug, all, limit)),
+            Question::Page(ref page) => {
+                Response::Page(list::page(session, debug, all, code, page)?)
+            }
             Question::Layout { of, owned } => {
                 Response::Layout(one(session, debug, all, code, of, owned)?)
             }

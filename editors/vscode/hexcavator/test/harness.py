@@ -1463,7 +1463,7 @@ def shape_checks(exe, shot):
     # The findings: each class, function, template, and variable a link.
     image = old
     message = {"kind": "findings", "file": image, "findings": hexcavator(exe, "findings", "-com", "-json", "-n", "0", image), "recommendations": hexcavator(exe, "recommend", "-json", image)}
-    dom = render(message, "document.querySelectorAll('details').forEach(function (d) { d.open = true; }); setTimeout(function () { document.querySelectorAll('td a').forEach(function (a) { a.click(); }); }, 200);", vscode=True, shot=shot("findings-links"))
+    dom = render(message, "setTimeout(function () { document.querySelectorAll('details').forEach(function (d) { d.open = true; }); document.querySelectorAll('td a').forEach(function (a) { a.click(); }); }, 200);", vscode=True, shot=shot("findings-links"))
     sent = posted_by(dom)
     for link in [
         {"command": "layout", "name": "Base1_Derived1"},
@@ -1609,10 +1609,20 @@ def disasm_checks(exe, shot):
     assert "Variables (7)" in dom, "the list"
     dom = render(None, html_page=disasm_page(vmessage, vscode=True, state={"mode": "raw", "vars": False}))
     assert 'class="vars"' not in dom, "off"
-    # A module's code is text only.
-    wasm = hexcavator(exe, "disasm", "-json", os.path.join(repo, "testdata", "wasm", "module.wasm"), "main")
-    dom = render(None, html_page=disasm_page({"kind": "disasm", "file": "module.wasm", "listing": wasm, "sources": []}, vscode=True, state={"mode": "graph"}))
-    assert 'class="code text"' in dom and "i32.const" in dom, "text-only listing"
+    # A WebAssembly module's: its blocks, its locals named, its callees links.
+    module = lambda *a: hexcavator(exe, "disasm", "-json", os.path.join(repo, "testdata", *a[:-1]), a[-1])
+    wasm = module("four-formats", "shop.wasm", "shop::total")
+    dom = render(None, shot=shot("disasm-wasm"), html_page=disasm_page({"kind": "disasm", "file": "shop.wasm", "listing": wasm, "sources": []}, vscode=True, state={"mode": "graph"}))
+    assert dom.count('class="gnode') == len(wasm["blocks"]) > 4, "a node per block"
+    assert "local 2 = n" in dom, "a local's variable"
+    wasm = module("wasm", "module.wasm", "main")
+    dom = render(None, html_page=disasm_page({"kind": "disasm", "file": "module.wasm", "listing": wasm, "sources": []}, "document.querySelector('a.callee').click();", vscode=True, state={"mode": "raw"}))
+    posted = re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S)
+    assert posted and '"name":"add"' in html.unescape(posted.group(1)), "a WebAssembly callee's code"
+    # .NET's code is text only.
+    cil = {"name": "Main", "isa": "cil", "text": "Main:\n  ldc.i4.0\n  ret\n"}
+    dom = render(None, html_page=disasm_page({"kind": "disasm", "file": "app.dll", "listing": cil, "sources": []}, vscode=True, state={"mode": "graph"}))
+    assert 'class="code text"' in dom and "ldc.i4.0" in dom, "text-only listing"
     # A long function (120,000 instructions, 20,000 blocks), in each listing:
     # the lines in view drawn; its last label gone to, its last line found
     # and copied. In a short one, and a graph, find works too.

@@ -252,7 +252,7 @@
       return;
     }
     const shape = m.shape && SHAPES[m.shape];
-    const { summary, tables, notes } = shape ? shape(m.json) : { ...tablesOf(m.json), notes: [] };
+    const { summary, tables, notes } = shape ? shape(m.json) : tablesOf(m.json);
     tables.forEach((t) => (t.shaped = !!shape));
     if (summary.length) {
       body.append(

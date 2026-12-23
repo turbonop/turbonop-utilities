@@ -1489,7 +1489,7 @@ table.init td.tname {
 .conclusion {
   flex: none;
   font-weight: 600;
-  margin: 4px 0 2px;
+  margin: 4px 4px 2px;
 }
 
 .conclusion.fails {
@@ -1505,13 +1505,10 @@ table.init td.tname {
   display: flex;
   flex-wrap: wrap;
   gap: 2px 14px;
-  margin: 0 0 6px;
+  margin: 0 4px 6px;
 }
 
-.gets.no {
-  color: var(--vscode-errorForeground);
-}
-
+.gets.no,
 .gets.inPart,
 .gets.unknown {
   color: var(--vscode-editorWarning-foreground);
@@ -1588,6 +1585,15 @@ table.deps td.tname {
   padding: 6px 4px 4px;
 }
 
+/* (Its tables have no bar above them; a library is a line.) */
+.depspage table.rows thead th {
+  top: 0;
+}
+
+table.libraries td {
+  white-space: nowrap;
+}
+
 /* What's imported, beside what's exported. */
 #depdetails .beside {
   display: grid;
@@ -1605,7 +1611,7 @@ table.deps td.tname {
 }
 
 #depdetails table.imports {
-  margin-top: 6px;
+  margin: 0;
 }
 
 label.toggle {

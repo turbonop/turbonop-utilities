@@ -283,6 +283,7 @@ fn as_text(found: &Response, a: &Shown) -> String {
     }
     if a.modules {
         let _ = writeln!(out, "{}", found.conclusion());
+        problems(g, &mut out);
         modules(g, &mut out);
         return out;
     }
@@ -306,25 +307,11 @@ fn as_text(found: &Response, a: &Shown) -> String {
         shown[0] = Some(0);
         tree(g, a, 0, 1, &mut shown, &mut out);
     }
-    if !g.problems.is_empty() {
-        if !a.problems {
-            out.push('\n');
-        }
-        let _ = writeln!(out, "Problems:");
-        for p in &g.problems {
-            let level = match p.severity {
-                Severity::Error => "error",
-                Severity::Warning => "warning",
-            };
-            let _ = writeln!(out, "  {level}: {}", p.message);
-            if let Status::Missing { tried } | Status::ApiSetHostMissing { tried, .. } =
-                &g.modules[p.module].status
-                && !tried.is_empty()
-            {
-                let _ = writeln!(out, "    looked in: {}", list_dirs(tried, is_pe(g)));
-            }
-        }
-    } else if a.problems {
+    if !a.problems && !g.problems.is_empty() {
+        out.push('\n');
+    }
+    problems(g, &mut out);
+    if a.problems && g.problems.is_empty() {
         let _ = writeln!(
             out,
             "No problems: everything it loads was found, with what it imports."
@@ -350,6 +337,28 @@ fn as_text(found: &Response, a: &Shown) -> String {
         let _ = writeln!(out, "note: {n}");
     }
     out
+}
+
+/// What's wrong, if anything is; for what is missing, where it was looked
+/// for.
+fn problems(g: &Graph, out: &mut String) {
+    if g.problems.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "Problems:");
+    for p in &g.problems {
+        let level = match p.severity {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+        };
+        let _ = writeln!(out, "  {level}: {}", p.message);
+        if let Status::Missing { tried } | Status::ApiSetHostMissing { tried, .. } =
+            &g.modules[p.module].status
+            && !tried.is_empty()
+        {
+            let _ = writeln!(out, "    looked in: {}", list_dirs(tried, is_pe(g)));
+        }
+    }
 }
 
 /// Each module once, those needed most first, with what its file says of

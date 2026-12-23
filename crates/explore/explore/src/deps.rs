@@ -60,6 +60,8 @@ impl<'a> Request<'a> {
 pub struct Response {
     /// The graph: its first module is the program.
     pub graph: Graph,
+    /// Whether the program that loads the image was given.
+    pub program_given: bool,
 }
 
 impl Response {
@@ -78,7 +80,7 @@ impl Response {
             .process
             .startup
             .iter()
-            .any(|&m| g.modules[m].status.is_untold())
+            .any(|&m| g.modules[m].status.is_untold() || g.modules[m].status == Status::Host)
         {
             Outcome::Unknown
         } else {
@@ -89,7 +91,10 @@ impl Response {
     /// Whether it loads, in a sentence.
     pub fn conclusion(&self) -> String {
         let g = &self.graph;
-        let what = if g.process.program {
+        let format = g.modules[0].format;
+        let what = if format == Some(turbonop_image::Format::Wasm) {
+            "The module"
+        } else if g.process.program {
             "The program"
         } else {
             "The library"
@@ -100,11 +105,27 @@ impl Response {
                 let errors = g.problems.iter();
                 let errors = errors.filter(|p| p.severity == Severity::Error).count();
                 let plural = if errors == 1 { "" } else { "s" };
+                if what == "The library" && !self.program_given {
+                    return format!(
+                        "By what is known without its program (--program), the library doesn't \
+                         load: {errors} error{plural}."
+                    );
+                }
                 format!("{what} doesn't load: {errors} error{plural}.")
             }
             Outcome::Unknown => {
-                let startup = g.process.startup.iter();
-                let modules = match startup
+                let startup = || g.process.startup.iter();
+                let hosts: Vec<&str> = startup()
+                    .filter(|&&m| g.modules[m].status == Status::Host)
+                    .map(|&m| g.modules[m].name.as_str())
+                    .collect();
+                if !hosts.is_empty() {
+                    return format!(
+                        "{what} loads if its host gives it what it imports from {}.",
+                        hosts.join(", ")
+                    );
+                }
+                let modules = match startup()
                     .filter(|&&m| g.modules[m].status.is_untold())
                     .count()
                 {
@@ -149,7 +170,10 @@ impl Outcome {
 /// If the image can't be read, or isn't one, or `session` was cancelled.
 pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
     let graph = turbonop_deps::analyze(request.image, &options(session, request)?)?;
-    Ok(Response { graph })
+    Ok(Response {
+        graph,
+        program_given: request.program.is_some(),
+    })
 }
 
 /// What a library exports, and which of the modules loaded use each.

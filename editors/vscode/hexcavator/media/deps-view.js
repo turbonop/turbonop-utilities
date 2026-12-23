@@ -194,7 +194,7 @@
         view("process", "Process", "what the process gets and needs, by the marks of every module in it")
       ),
       el("span", { class: "spacer" }),
-      state.view === "process" ? null : el("span", { class: "searchbox" }, filter),
+      state.view === "process" ? "" : el("span", { class: "searchbox" }, filter),
       el("label", { class: "toggle", title: "read what system libraries load too (and report their problems)" }, system, " System libraries' own"),
       state.view === "tree" ? el("a", { href: "#", onclick: (e) => { e.preventDefault(); state.open.clear(); state.closed.clear(); renderTree(); } }, "Collapse all") : ""
     );
@@ -202,7 +202,7 @@
     state.table = null;
     const body = el("div", { class: "treewrap" });
     $("main").replaceChildren(
-      el("div", { class: "depspage" }, el("div", { class: "conclusion " + g.outcome, role: "status" }, g.conclusion), wrong(), state.view === "process" ? null : inShort(), body, el("div", { id: "depdetails" }))
+      el("div", { class: "depspage" }, el("div", { class: "conclusion " + g.outcome, role: "status" }, g.conclusion), wrong(), (state.view !== "process" && inShort()) || "", body, el("div", { id: "depdetails" }))
     );
     if (state.view === "tree") {
       renderTree();

@@ -22,27 +22,14 @@ pub struct Captured {
     pub stderr: Vec<u8>,
 }
 
-/// Whether this process runs one command and exits (`hexcavator <command>`,
-/// not `hexcavator serve` or `hexcavator mcp`): then what a command is done with
-/// needn't be freed, as the process ends next.
-static ONE_SHOT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Marks this process as one that runs one command and exits.
+/// Marks this process as one that runs one command and exits
+/// (`hexcavator <command>`, not `hexcavator serve` or `hexcavator mcp`): then
+/// what a command is done with needn't be freed, as the process ends next.
 pub fn one_shot() {
-    ONE_SHOT.store(true, std::sync::atomic::Ordering::Relaxed);
     turbonop_program::leave_to_exit(true);
 }
 
-/// Done with `value`: in a process that runs one command, it is left for
-/// the exit to reclaim (freeing a big program's symbols, types, and
-/// mappings takes a good part of a second); otherwise dropped.
-pub fn dispose<T>(value: T) {
-    if ONE_SHOT.load(std::sync::atomic::Ordering::Relaxed) {
-        std::mem::forget(value);
-    } else {
-        drop(value);
-    }
-}
+pub use turbonop_program::dispose;
 
 thread_local! {
     static CAPTURE: RefCell<Option<Captured>> = const { RefCell::new(None) };
@@ -82,6 +69,27 @@ fn captured(data: &[u8], stderr: bool) -> bool {
         }
         None => false,
     })
+}
+
+/// Prints `response`: as JSON, if `args` has `--json`, else as `text`
+/// makes it.
+pub fn answer<T: serde::Serialize>(
+    args: &crate::options::Arguments,
+    response: T,
+    text: impl FnOnce(&T) -> String,
+) -> crate::options::Outcome {
+    let code = if args.has("json") {
+        let answer = turbonop_explore::Answer::new(response);
+        let mut out = serde_json::to_vec_pretty(&answer).map_err(|e| e.to_string())?;
+        out.push(b'\n');
+        dispose(answer);
+        print(&out)
+    } else {
+        let code = print(text(&response).as_bytes());
+        dispose(response);
+        code
+    };
+    Ok(code)
 }
 
 /// Whether this thread is capturing what it writes (it runs a request of

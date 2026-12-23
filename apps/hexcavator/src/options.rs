@@ -7,7 +7,7 @@
 //! that compares, or else more arguments.
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
 
@@ -220,6 +220,15 @@ pub(crate) const MISUSED: u8 = 2;
 /// It couldn't be done.
 pub(crate) const FAILED: u8 = 3;
 
+impl From<turbonop_explore::Error> for Failure {
+    fn from(e: turbonop_explore::Error) -> Failure {
+        match e {
+            turbonop_explore::Error::Request(why) => Failure::Misused(why),
+            e => Failure::Failed(e.to_string()),
+        }
+    }
+}
+
 impl From<String> for Failure {
     fn from(e: String) -> Self {
         Failure::Failed(e)
@@ -387,6 +396,11 @@ impl Arguments {
     /// The option's value, as text of one's own.
     pub(crate) fn text(&self, name: &str) -> Option<String> {
         self.value(name).map(str::to_string)
+    }
+
+    /// The debug information given ([`DEBUG`]).
+    pub(crate) fn debug(&self) -> Option<&Path> {
+        self.value("debug").map(Path::new)
     }
 
     /// The option's value, as a path.

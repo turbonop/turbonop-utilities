@@ -27,6 +27,7 @@ pub mod cache;
 pub mod data;
 mod error;
 pub mod locate;
+pub mod maps;
 pub mod server;
 pub mod variables;
 pub mod vtables;
@@ -698,6 +699,16 @@ static LEAVE_TO_EXIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 /// of a second to free) for the exit to reclaim.
 pub fn leave_to_exit(on: bool) {
     LEAVE_TO_EXIT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Done with `value`: left for the exit to reclaim, in a process that runs
+/// one command (see [`leave_to_exit`]); otherwise dropped.
+pub fn dispose<T>(value: T) {
+    if LEAVE_TO_EXIT.load(std::sync::atomic::Ordering::Relaxed) {
+        std::mem::forget(value);
+    } else {
+        drop(value);
+    }
 }
 
 impl Drop for Program<'_> {

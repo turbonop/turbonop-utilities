@@ -57,8 +57,8 @@ impl Graph {
         out
     }
 
-    /// The modules that load each other round, each group in the graph's
-    /// order. (No error: a loader loads each once. But which of them is
+    /// The modules that load each other round as they start (nothing
+    /// delay-loaded), each group in the graph's order. (No error: a loader loads each once. But which of them is
     /// initialized first isn't by what each needs.)
     pub fn cycles(&self) -> Vec<Vec<usize>> {
         const NONE: usize = usize::MAX;
@@ -88,7 +88,7 @@ impl Graph {
                 if let Some(d) = self.modules[m].deps.get(*at) {
                     *at += 1;
                     let t = d.module;
-                    if t >= n {
+                    if t >= n || d.kind.later() {
                         continue;
                     }
                     if index[t] == NONE {
@@ -111,7 +111,8 @@ impl Graph {
                             break;
                         }
                     }
-                    let itself = self.modules[m].deps.iter().any(|d| d.module == m);
+                    let mut deps = self.modules[m].deps.iter();
+                    let itself = deps.any(|d| d.module == m && !d.kind.later());
                     if group.len() > 1 || itself {
                         group.sort_unstable();
                         out.push(group);
@@ -183,6 +184,7 @@ mod tests {
                 (3, 4, Import),
                 (4, 4, Import),
                 (0, 5, Import),
+                (5, 0, DepKind::DelayLoad),
             ],
         );
         assert_eq!(g.cycles(), [vec![1, 2, 3], vec![4]]);

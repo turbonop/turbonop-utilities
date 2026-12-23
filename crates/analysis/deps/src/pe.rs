@@ -27,15 +27,17 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use turbonop_coff::Machine;
 use turbonop_image::{AnyImage, ExportTarget, Format, ImageView};
 use turbonop_pe_image::ImageFile;
 use turbonop_pe_image::apiset::{ApiSetSchema, is_api_set_name};
+use turbonop_pe_image::extras::{COMIMAGE_FLAGS_32BITREQUIRED, COMIMAGE_FLAGS_ILONLY};
 use turbonop_pe_image::imports::ImportName;
 use turbonop_pe_image::load_config::field;
 
 use crate::assemblies::{self, Lookup, Store};
 use crate::manifest::{self, Assembly, Manifest, Redirect};
-use crate::search::{Reject, directory_of, is_relative_name};
+use crate::search::{Arch, Reject, directory_of, is_relative_name};
 use crate::{Ctx, DepKind, Found, Import, ImportStatus, Loaded, Resolved, Status, Wanted};
 
 /// Known DLLs (`HKLM\SYSTEM\CurrentControlSet\Control\Session
@@ -106,6 +108,8 @@ pub(crate) struct State {
     system: Option<PathBuf>,
     /// The program's directory (the image's own, of a DLL without one).
     directory: PathBuf,
+    /// The system's machine, where it doesn't run the image's.
+    pub(crate) other_system: Option<&'static str>,
     /// Whether that is the system directory.
     in_system: bool,
     apiset: Option<ApiSetSchema>,
@@ -248,6 +252,14 @@ impl State {
             Some(root.join("System32").join("apisetschema.dll"))
         });
         s.apiset = schema.and_then(|p| read_schema(&p));
+        if let (Some(windows), Some(image)) = (
+            &ctx.sysroot,
+            ctx.search.arch.as_ref().and_then(Arch::pe_machine),
+        ) && let Some(machine) = system_machine(windows)
+            && runs(machine, image) == Some(false)
+        {
+            s.other_system = Some(machine.short_name());
+        }
         s.read_program(ctx, program);
         if ctx.sysroot.is_some() {
             let default = Manifest {
@@ -353,6 +365,42 @@ impl State {
     }
 }
 
+/// The machine the system in `windows` runs on: its ntdll.dll's.
+fn system_machine(windows: &Path) -> Option<Machine> {
+    let map = turbonop_mmap::Mmap::open_named(&windows.join("System32").join("ntdll.dll")).ok()?;
+    Some(ImageFile::parse(&map).ok()?.machine())
+}
+
+/// The architecture of the process of `root`, a .NET program for any
+/// processor, on the system in `windows`: that system's, though its header
+/// says x86. (`None` of any other image.)
+pub(crate) fn process_arch(root: &Loaded, windows: &Path) -> Option<Arch> {
+    let image = root.image()?;
+    let pe = image.pe()?;
+    let flags = pe.clr()?.flags;
+    (pe.machine() == Machine::I386
+        && !pe.is_dll()
+        && flags & COMIMAGE_FLAGS_ILONLY != 0
+        && flags & COMIMAGE_FLAGS_32BITREQUIRED == 0)
+        .then(|| system_machine(windows).map(Arch::pe))?
+}
+
+/// Whether a system of `machine` runs programs of `image`'s: `None` where
+/// that depends on its version.
+fn runs(machine: Machine, image: Machine) -> Option<bool> {
+    let x86 = matches!(image, Machine::I386);
+    let x64 = matches!(image, Machine::AMD64 | Machine::ARM64EC);
+    match machine {
+        Machine::AMD64 => Some(x86 || image == Machine::AMD64),
+        Machine::I386 => Some(x86),
+        // (x64 programs from Windows 11, 32-bit Arm's before its 24H2.)
+        Machine::ARM64 => (x86 || image == Machine::ARM64 || image == Machine::ARM64X)
+            .then_some(true)
+            .or((!x64 && image != Machine::ARMNT).then_some(false)),
+        _ => None,
+    }
+}
+
 /// The API set schema in the `.apiset` section of the DLL at `path`.
 fn read_schema(path: &Path) -> Option<ApiSetSchema> {
     let map = turbonop_mmap::Mmap::open_named(path).ok()?;
@@ -380,7 +428,7 @@ pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
     let Some(pe) = image.pe() else {
         return Vec::new();
     };
-    let imports = imports(pe);
+    let mut imports = imports(pe);
     // (A DLL's own manifest is its second; a program's was read.)
     let is_dll = pe.is_dll();
     let manifest = manifest_resource(pe, &[2])
@@ -410,7 +458,26 @@ pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
             imports: Vec::new(),
         })
         .collect();
+    // (A .NET program's runtime: Windows loads it, imported or not.)
+    let managed = m == 0 && !is_dll && pe.clr().is_some();
+    if managed {
+        let runtime = "mscoree.dll";
+        if !imports.iter().any(|w| w.name.eq_ignore_ascii_case(runtime)) {
+            imports.push(Wanted {
+                name: runtime.into(),
+                kind: DepKind::Import,
+                imports: Vec::new(),
+            });
+        }
+    }
     out.extend(imports);
+    if managed {
+        ctx.note(
+            "this is a .NET program: its runtime loads the assemblies it refers to, which weren't \
+             looked at"
+                .into(),
+        );
+    }
     ctx.pe.contexts.insert(m, own);
     out
 }

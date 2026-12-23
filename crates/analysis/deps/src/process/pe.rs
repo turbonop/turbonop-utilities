@@ -7,6 +7,7 @@ use turbonop_pe_image::dll_characteristics as dc;
 use turbonop_pe_image::load_config::guard_flags;
 
 use super::{Judge, Protection, Requirement, Verdict, lacks, prevents};
+use crate::search::Arch;
 use crate::{Loaded, Severity};
 
 /// `IMAGE_DLLCHARACTERISTICS_EX_CET_COMPAT`.
@@ -60,7 +61,16 @@ fn marks(pe: &ImageFile<'_>) -> Marks {
 }
 
 pub(super) fn judge(j: &mut Judge<'_, '_>) {
-    let marks: Vec<(usize, Marks)> = j
+    if let Some(system) = j.ctx.pe.other_system {
+        let arch = j.ctx.graph.modules[0].arch.clone().unwrap_or_default();
+        let message = format!(
+            "{} is for {arch}, which this system, for {system}, doesn't run (another's Windows \
+             directory can be given with --sysroot)",
+            j.name(0)
+        );
+        j.problem(Severity::Error, 0, message);
+    }
+    let mut marks: Vec<(usize, Marks)> = j
         .process
         .startup
         .iter()
@@ -69,6 +79,12 @@ pub(super) fn judge(j: &mut Judge<'_, '_>) {
             Some((m, marks(image.pe()?)))
         })
         .collect();
+    // (A .NET program for any processor: its process is the system's.)
+    let process = j.ctx.search.arch.as_ref().and_then(Arch::pe_machine);
+    if let (Some((0, root)), Some(machine)) = (marks.first_mut(), process) {
+        root.wide |= matches!(machine, Machine::AMD64 | Machine::ARM64);
+        root.machine = machine;
+    }
     let Some((_, root)) = marks.first() else {
         return;
     };

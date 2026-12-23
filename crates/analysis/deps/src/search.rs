@@ -42,6 +42,25 @@ enum Key {
 }
 
 impl Arch {
+    /// A PE process's, of `machine`.
+    pub(crate) fn pe(machine: Machine) -> Self {
+        Self {
+            name: machine.short_name().to_string(),
+            key: Key::Pe {
+                machine,
+                hybrid: false,
+            },
+        }
+    }
+
+    /// A PE image's machine.
+    pub(crate) fn pe_machine(&self) -> Option<Machine> {
+        match self.key {
+            Key::Pe { machine, .. } => Some(machine),
+            _ => None,
+        }
+    }
+
     /// Whether it is a big-endian ELF image's.
     pub(crate) fn big_endian(&self) -> bool {
         matches!(self.key, Key::Elf { big: true, .. })

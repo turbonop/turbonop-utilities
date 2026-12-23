@@ -374,10 +374,16 @@ fn as_text(found: &Response, a: &Shown) -> String {
     }
     if !a.problems {
         for cycle in g.cycles() {
-            let names: Vec<&str> = cycle.iter().map(|&m| g.modules[m].name.as_str()).collect();
+            const SHOWN: usize = 8;
+            let names = cycle.iter().take(SHOWN);
+            let names: Vec<&str> = names.map(|&m| g.modules[m].name.as_str()).collect();
+            let more = match cycle.len().saturating_sub(SHOWN) {
+                0 => String::new(),
+                n => format!(", and {n} more (--json lists all)"),
+            };
             let _ = writeln!(
                 out,
-                "note: these load each other, which is no error: {}",
+                "note: these load each other, which is no error: {}{more}",
                 names.join(", ")
             );
         }

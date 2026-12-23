@@ -686,6 +686,11 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
         .sysroot
         .clone()
         .or_else(|| search::host_sysroot(format));
+    // (The process's: a .NET program for any processor is the system's.)
+    let arch = match (&sysroot, format) {
+        (Some(windows), Format::Pe) => pe::process_arch(&loaded, windows).or(arch),
+        _ => arch,
+    };
     let mut ctx = Ctx {
         options,
         format,

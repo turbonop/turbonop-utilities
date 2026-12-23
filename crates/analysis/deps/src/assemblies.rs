@@ -210,10 +210,29 @@ fn redirected(redirects: &[Redirect], wanted: &Assembly, version: Version) -> Ve
 /// The most of a manifest file read (as much as is parsed).
 const MAX_MANIFEST: u64 = 1 << 20;
 
+/// `path`, or what is there by its last name in another case (as Windows
+/// finds it), where files' names have one.
+fn in_any_case(path: &Path) -> PathBuf {
+    if !cfg!(windows)
+        && !path.exists()
+        && turbonop_mmap::is_local_path(path)
+        && let (Some(directory), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(entries) = std::fs::read_dir(directory)
+        && let Some(entry) = entries
+            .flatten()
+            .take(MAX_LISTED)
+            .find(|e| e.file_name().eq_ignore_ascii_case(name))
+    {
+        return entry.path();
+    }
+    path.to_path_buf()
+}
+
 /// The manifest file at `path`; `None` if there is none, or it is
 /// compressed (`DCM`, as Windows keeps its own).
 pub(crate) fn read(path: &Path) -> Option<Manifest> {
     use std::io::Read as _;
+    let path = &in_any_case(path);
     if !turbonop_mmap::is_local_path(path) || !path.is_file() {
         return None;
     }
@@ -280,10 +299,10 @@ fn private(wanted: &Assembly, directory: &Path) -> Vec<PathBuf> {
     if !matches!(wanted.language.as_str(), "" | "*" | "neutral")
         && crate::search::is_relative_name(&wanted.language)
     {
-        let own = directory.join(&wanted.language);
-        directories.extend([own.clone(), own.join(name)]);
+        let own = in_any_case(&directory.join(&wanted.language));
+        directories.extend([own.clone(), in_any_case(&own.join(name))]);
     }
-    directories.extend([directory.to_path_buf(), directory.join(name)]);
+    directories.extend([directory.to_path_buf(), in_any_case(&directory.join(name))]);
     directories
 }
 
@@ -303,6 +322,7 @@ pub(crate) fn places(store: Option<&Store>, wanted: &Assembly, directory: &Path)
 
 /// The manifest in the DLL at `path`, if it has one.
 fn embedded(path: &Path) -> Option<Manifest> {
+    let path = &in_any_case(path);
     if !turbonop_mmap::is_local_path(path) || !path.is_file() {
         return None;
     }

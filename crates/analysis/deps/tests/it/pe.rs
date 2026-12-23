@@ -384,6 +384,9 @@ fn private_assemblies() {
         g.modules[0].deps
     );
     assert_eq!(who(&t), "app/who.dll");
+    // (Its name in any case, wherever the files are.)
+    needs(&depends("", "ASM", "1.0.0.0"));
+    assert_eq!(who(&t).to_lowercase(), "app/asm/who.dll");
     // Through another.
     needs(&depends("", "Outer", "1.0.0.0"));
     t.write(

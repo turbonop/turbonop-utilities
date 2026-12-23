@@ -21,6 +21,7 @@ pub mod rust_names;
 
 mod charging;
 pub mod macho;
+mod naming;
 pub mod objects;
 #[cfg(test)]
 mod oracle;

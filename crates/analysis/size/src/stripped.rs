@@ -36,7 +36,7 @@ pub(crate) fn labels(data: &[u8], source: Source, crates: &Crates) -> Vec<(u64, 
             let name = match raw.get(&s.addr) {
                 Some(raw) if s.kind == SymbolKind::Public => {
                     let at = Some(s.addr);
-                    crate::elf::shown_name(raw, source, crates, at, &mut demangler, &mut buf)
+                    crate::naming::shown_one((*raw, at), source, crates, &mut demangler, &mut buf)
                 }
                 _ if source.is_crates() => crates
                     .label(source, &s.name, None, Some(s.addr))

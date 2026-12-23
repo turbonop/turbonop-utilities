@@ -58,6 +58,7 @@ use turbonop_elf_image::ImageFile;
 
 use crate::charging::{LeaveOut, Named};
 use crate::crates::Crates;
+use crate::naming;
 use crate::rangemap::{DualMap, Label, Labels, Starts};
 use crate::sources::{Maps, Source, UNMAPPED};
 
@@ -217,34 +218,7 @@ fn symbol_name(
     if sym.name.is_empty() {
         return format!("[Anonymous symbol #{}]", sym.index);
     }
-    shown_name(sym.name, source, crates, address, demangler, buf)
-}
-
-/// The name of what is at `address` (if that is known) as `source` shows
-/// it: demangled or not, or its crate.
-pub(crate) fn shown_name(
-    raw: &[u8],
-    source: Source,
-    crates: &Crates,
-    address: Option<u64>,
-    demangler: &mut Demangler,
-    buf: &mut String,
-) -> String {
-    let raw = String::from_utf8_lossy(raw);
-    buf.clear();
-    let ok = match source {
-        Source::Symbols => demangler.demangle_short_into(&raw, buf),
-        Source::FullSymbols | Source::Crates | Source::CrateOrigins => {
-            demangler.demangle_symbol_into(&raw, buf)
-        }
-        _ => false,
-    };
-    let name: &str = if ok { buf } else { &raw };
-    source
-        .is_crates()
-        .then(|| crates.label(source, name, Some(&raw), address))
-        .flatten()
-        .unwrap_or_else(|| name.to_string())
+    naming::shown_one((sym.name, address), source, crates, demangler, buf)
 }
 
 /// The largest MiniDebugInfo (`.gnu_debugdata`) read: a symbol table.

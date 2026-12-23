@@ -355,11 +355,10 @@ impl Builder<'_> {
                         if is_section_label(s.name) {
                             continue;
                         }
-                        let name = crate::elf::shown_name(
-                            s.name,
+                        let name = crate::naming::shown_one(
+                            (s.name, alone.then_some(s.n_value)),
                             source,
                             crates,
-                            alone.then_some(s.n_value),
                             &mut demangler,
                             &mut buf,
                         );

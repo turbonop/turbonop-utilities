@@ -38,6 +38,7 @@ use turbonop_demangle::itanium::Demangler;
 use turbonop_wasm::{Module, NAME_DATA_SEGMENT, NAME_FUNCTION, SYMBOL_FUNCTION, SYMBOL_UNDEFINED};
 
 use crate::crates::Crates;
+use crate::naming;
 use crate::rangemap::{DualMap, Labels, Starts};
 use crate::sourcemap::SourceMap;
 use crate::sources::{Maps, Source, UNMAPPED};
@@ -242,24 +243,6 @@ pub fn maps_with_source_map(
             | Source::FullSymbols
             | Source::Crates
             | Source::CrateOrigins => {
-                let mut demangler = Demangler::new();
-                let mut show = |raw: &[u8], address: Option<u64>| -> String {
-                    let raw = String::from_utf8_lossy(raw);
-                    let mut buf = String::new();
-                    let ok = match source {
-                        Source::Symbols => demangler.demangle_short_into(&raw, &mut buf),
-                        Source::FullSymbols | Source::Crates | Source::CrateOrigins => {
-                            demangler.demangle_symbol_into(&raw, &mut buf)
-                        }
-                        _ => false,
-                    };
-                    let name: &str = if ok { &buf } else { &raw };
-                    source
-                        .is_crates()
-                        .then(|| crates.label(source, name, Some(&raw), address))
-                        .flatten()
-                        .unwrap_or_else(|| name.to_string())
-                };
                 // (Where a function's body is, as DWARF has it.)
                 let code = m
                     .sections()
@@ -267,60 +250,72 @@ pub fn maps_with_source_map(
                     .find(|s| s.id == turbonop_wasm::SECTION_CODE);
                 let address =
                     |f: &turbonop_wasm::Piece| m.body(f)?.0.checked_sub(code?.contents_offset);
-                let addresses: HashMap<u32, u64> = m
-                    .functions()
+                let functions = m.functions();
+                let addresses: HashMap<u32, u64> = functions
                     .iter()
                     .filter_map(|f| Some((f.index, address(f)?)))
                     .collect();
+                // The functions' names: the name section's, in its order; and
+                // which each function has (the first of its index).
                 let funcs = m.names(NAME_FUNCTION);
-                let segs = m.names(NAME_DATA_SEGMENT);
-                // The name section's entries, to what they name.
+                let mut raw: Vec<naming::Raw<'_>> = Vec::with_capacity(funcs.len());
+                let mut name_of: HashMap<u32, usize> = HashMap::default();
+                let mut name = |index: u32, name| {
+                    name_of.entry(index).or_insert(raw.len());
+                    raw.push((name, addresses.get(&index).copied()));
+                };
                 for n in &funcs {
-                    let l = labels.intern(&show(n.name, addresses.get(&n.index).copied()));
+                    name(n.index, n.name);
+                }
+                // (Without: its exports'.)
+                if funcs.is_empty() {
+                    inferred = !m.is_object();
+                    for (index, exported) in exported_names(&m) {
+                        name(index, exported);
+                    }
+                }
+                // (An object has no name section: its symbol table.)
+                for s in m.linking_symbols() {
+                    if s.kind == SYMBOL_FUNCTION
+                        && s.flags & SYMBOL_UNDEFINED == 0
+                        && let Some(symbol) = s.name
+                    {
+                        name(s.index, symbol);
+                    }
+                }
+                // (At once: the module's DWARF is much to read.)
+                let (variables, shown) =
+                    turbonop_par::join(|| data_symbols(&m), || naming::shown(&raw, source, crates));
+                let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
+                let names = labels.intern_many(&shown);
+                // The name section's entries, to what they name.
+                for (n, &l) in funcs.iter().zip(&names) {
                     add(&mut map, n.offset, n.size, l, Some(&base), len);
                 }
+                let segs = m.names(NAME_DATA_SEGMENT);
+                let mut seg_names = HashMap::default();
                 for n in &segs {
                     let l = labels.intern(&String::from_utf8_lossy(n.name));
                     add(&mut map, n.offset, n.size, l, Some(&base), len);
-                }
-                let base_index = m.imported_functions();
-                // (By index, the first of each: a lookup per function, not
-                // a search of every name.)
-                let (mut func_names, mut seg_names) = (HashMap::default(), HashMap::default());
-                for n in &funcs {
-                    func_names.entry(n.index).or_insert(n.name);
-                }
-                // (Without names: its exports'.)
-                if funcs.is_empty() {
-                    inferred = !m.is_object();
-                    func_names = exported_names(&m);
-                }
-                for n in &segs {
                     seg_names.entry(n.index).or_insert(n.name);
                 }
-                // (An object has no name section: its symbol table.)
-                let linking = m.linking_symbols();
-                for s in &linking {
-                    if s.kind == SYMBOL_FUNCTION
-                        && s.flags & SYMBOL_UNDEFINED == 0
-                        && let Some(name) = s.name
-                    {
-                        func_names.entry(s.index).or_insert(name);
-                    }
-                }
-                for (i, f) in m.functions().iter().enumerate() {
-                    let name = match func_names.get(&f.index) {
-                        Some(n) => show(n, addresses.get(&f.index).copied()),
-                        None => format!("func[{}]", f.index - base_index),
+                let base_index = m.imported_functions();
+                for f in &functions {
+                    let l = match name_of.get(&f.index) {
+                        Some(&n) => names[n],
+                        None => labels.intern(&format!("func[{}]", f.index - base_index)),
                     };
-                    debug_assert_eq!(i as u32, f.index - base_index);
-                    let l = labels.intern(&name);
                     add(&mut map, f.offset, f.size, l, Some(&base), len);
                 }
                 // Variables, then what else their segments hold.
-                for (offset, size, name) in data_symbols(&m) {
-                    let l = labels.intern(&show(name.as_bytes(), None));
-                    add(&mut map, offset, size, l, Some(&base), len);
+                let raw: Vec<naming::Raw<'_>> = variables
+                    .iter()
+                    .map(|(_, _, name)| (name.as_bytes(), None))
+                    .collect();
+                let shown = naming::shown(&raw, source, crates);
+                for ((offset, size, _), name) in variables.iter().zip(shown) {
+                    let l = labels.intern(&name);
+                    add(&mut map, *offset, *size, l, Some(&base), len);
                 }
                 for d in m.data_segments() {
                     let name = match seg_names.get(&d.index) {

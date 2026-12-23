@@ -5,15 +5,21 @@
 //!   `Data`, a custom section by its name).
 //! - `symbols` (and `fullsymbols`, `rawsymbols`) charge each function body
 //!   to its name from the `name` section (`func[i]` without one), each
-//!   data segment to its name (`data[i]`), and each `name` section entry
-//!   to the name it gives.
+//!   variable its bytes, each data segment's others to its name
+//!   (`data[i]`), and each `name` section entry to what it names. Only an
+//!   object has a symbol table with its variables; a linked module's are
+//!   those its DWARF describes. A module with neither has its data by
+//!   segment, as bloaty has every module's.
 //! - `compileunits` and `inlines` need a source map (see [`crate::sourcemap`]):
 //!   each segment's bytes, to its next segment's, are charged to its
 //!   source file (`compileunits`) or `file:line` (`inlines`).
 //! - Every source falls back to `[section Code]`, `[WASM Header]`, and
 //!   `[Unmapped]`.
 //!
-//! Where bloaty is wrong we are not: a segment stops at the end of the
+//! Where bloaty is wrong we are not: a function's `name` section entry is
+//! its own whatever way names are shown (bloaty gives it to the mangled
+//! name, and the body to the demangled one); an object's functions have
+//! their names (bloaty's `func[i]`); a segment stops at the end of the
 //! function body it is in (bloaty runs it on into the next function's size
 //! and locals); the last segment runs to the end of its function body
 //! (bloaty drops it); and `inlines` lines are one-based, as in source
@@ -24,8 +30,9 @@ use turbonop_hash::Map as HashMap;
 use turbonop_image::ImageView;
 
 use turbonop_core::Result;
+use turbonop_debuginfo::DataSymbol;
 use turbonop_demangle::itanium::Demangler;
-use turbonop_wasm::{Module, NAME_DATA_SEGMENT, NAME_FUNCTION};
+use turbonop_wasm::{Module, NAME_DATA_SEGMENT, NAME_FUNCTION, SYMBOL_FUNCTION, SYMBOL_UNDEFINED};
 
 use crate::rangemap::{DualMap, Labels};
 use crate::sourcemap::SourceMap;
@@ -107,19 +114,67 @@ fn data_segments(data: &[u8]) -> Vec<(u64, u64, u64)> {
         .collect()
 }
 
-/// Its variables' sizes, by address in linear memory (from their types,
-/// as its DWARF describes them).
-fn variable_sizes(data: &[u8]) -> HashMap<u64, u64> {
+/// Its variables, as its DWARF describes them, at their addresses in
+/// linear memory.
+fn variables(data: &[u8]) -> Vec<DataSymbol> {
     let Ok(debug) = turbonop_debuginfo::DebugInfo::parse(data) else {
-        return HashMap::default();
+        return Vec::new();
     };
     debug
-        .symbols()
-        .unwrap_or_default()
+        .data_symbols()
         .into_iter()
-        .filter(|s| s.kind == turbonop_debuginfo::SymbolKind::Data && !s.thread_local)
-        .filter_map(|s| Some((s.addr.checked_sub(turbonop_image::WASM_MEMORY)?, s.size?)))
+        .filter_map(|s| {
+            Some(DataSymbol {
+                addr: s.addr.checked_sub(turbonop_image::WASM_MEMORY)?,
+                ..s
+            })
+        })
         .collect()
+}
+
+/// A module's data symbols that have bytes in it: (file offset, size,
+/// name). An object's are in its `linking` section's symbol table; a
+/// linked module has no table of them, but its DWARF, if it has any,
+/// describes its variables.
+fn data_symbols(m: &Module<'_>) -> Vec<(u64, u64, String)> {
+    let mut out = Vec::new();
+    if m.is_object() {
+        // Where each segment's contents are, and how large.
+        let contents: Vec<(u64, u64)> = m
+            .data_segments()
+            .iter()
+            .zip(m.data_segment_details())
+            .map(|(piece, d)| ((piece.offset + piece.size).saturating_sub(d.size), d.size))
+            .collect();
+        for s in m.linking_symbols() {
+            if let (Some(name), Some((segment, offset, size))) = (s.name, s.data)
+                && let Some(&(start, len)) = usize::try_from(segment)
+                    .ok()
+                    .and_then(|segment| contents.get(segment))
+                && offset < len
+            {
+                let name = String::from_utf8_lossy(name).into_owned();
+                out.push((start + offset, size.min(len - offset), name));
+            }
+        }
+    } else if m.custom(b".debug_info").is_some() {
+        let mut segments = data_segments(m.data());
+        segments.sort_unstable();
+        for s in variables(m.data()) {
+            if s.name.is_empty() {
+                continue;
+            }
+            let after = segments.partition_point(|&(address, _, _)| address <= s.addr);
+            if let Some(&(address, size, offset)) =
+                after.checked_sub(1).and_then(|i| segments.get(i))
+                && s.addr - address < size
+            {
+                let within = s.addr - address;
+                out.push((offset + within, s.size.min(size - within), s.name));
+            }
+        }
+    }
+    out
 }
 
 pub fn maps(data: &[u8], file_name: &str, sources: &[Source]) -> Result<Maps> {
@@ -174,7 +229,7 @@ pub fn maps_with_source_map(
                     let ok = match source {
                         Source::Symbols => demangler.demangle_short_into(&raw, &mut buf),
                         Source::FullSymbols | Source::Crates => {
-                            demangler.demangle_into(&raw, &mut buf)
+                            demangler.demangle_symbol_into(&raw, &mut buf)
                         }
                         _ => false,
                     };
@@ -182,8 +237,12 @@ pub fn maps_with_source_map(
                 };
                 let funcs = m.names(NAME_FUNCTION);
                 let segs = m.names(NAME_DATA_SEGMENT);
-                // The name section's entries, to the names they give.
-                for n in funcs.iter().chain(&segs) {
+                // The name section's entries, to what they name.
+                for n in &funcs {
+                    let l = labels.intern(&show(n.name));
+                    add(&mut map, n.offset, n.size, l, Some(&base), len);
+                }
+                for n in &segs {
                     let l = labels.intern(&String::from_utf8_lossy(n.name));
                     add(&mut map, n.offset, n.size, l, Some(&base), len);
                 }
@@ -197,6 +256,16 @@ pub fn maps_with_source_map(
                 for n in &segs {
                     seg_names.entry(n.index).or_insert(n.name);
                 }
+                // (An object has no name section: its symbol table.)
+                let linking = m.linking_symbols();
+                for s in &linking {
+                    if s.kind == SYMBOL_FUNCTION
+                        && s.flags & SYMBOL_UNDEFINED == 0
+                        && let Some(name) = s.name
+                    {
+                        func_names.entry(s.index).or_insert(name);
+                    }
+                }
                 for (i, f) in m.functions().iter().enumerate() {
                     let name = match func_names.get(&f.index) {
                         Some(n) => show(n),
@@ -205,6 +274,11 @@ pub fn maps_with_source_map(
                     debug_assert_eq!(i as u32, f.index - base_index);
                     let l = labels.intern(&name);
                     add(&mut map, f.offset, f.size, l, Some(&base), len);
+                }
+                // Variables, then what else their segments hold.
+                for (offset, size, name) in data_symbols(&m) {
+                    let l = labels.intern(&show(name.as_bytes()));
+                    add(&mut map, offset, size, l, Some(&base), len);
                 }
                 for d in m.data_segments() {
                     let name = match seg_names.get(&d.index) {
@@ -231,14 +305,20 @@ pub fn maps_with_source_map(
                 // and its DWARF's own bytes.
                 if let Some(input) = dwarf_input(&m) {
                     match source {
-                        Source::CompileUnits => crate::dwarf_units::compile_units(
-                            &input,
-                            &variable_sizes(data),
-                            len,
-                            &mut labels,
-                            &mut map,
-                            &base,
-                        ),
+                        Source::CompileUnits => {
+                            let mut sizes = HashMap::default();
+                            for v in variables(data) {
+                                sizes.entry(v.addr).or_insert(v.size);
+                            }
+                            crate::dwarf_units::compile_units(
+                                &input,
+                                &sizes,
+                                len,
+                                &mut labels,
+                                &mut map,
+                                &base,
+                            );
+                        }
                         Source::Inlines => {
                             crate::dwarf_units::inlines(&input, &mut labels, &mut map, &base);
                         }
@@ -316,7 +396,7 @@ pub fn listing(data: &[u8], function: &str) -> std::result::Result<String, Strin
     let mut demangled = |raw: &[u8]| -> String {
         let raw = String::from_utf8_lossy(raw);
         let mut buf = String::new();
-        if demangler.demangle_into(&raw, &mut buf) {
+        if demangler.demangle_symbol_into(&raw, &mut buf) {
             buf
         } else {
             raw.into_owned()
@@ -500,6 +580,83 @@ mod tests {
         let maps64 = super::maps(m64, "m64.wasm", &[Source::Archs]).unwrap();
         assert_eq!(file_totals(&maps64, 0)["wasm64"], m64.len() as u64);
         assert!(super::maps(b"\0asm", "x", &all).is_err());
+    }
+
+    fn read(name: &str) -> Vec<u8> {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../testdata")
+            .join(name);
+        std::fs::read(path).unwrap()
+    }
+
+    /// What `source` gives each segment-or-section's bytes: (section,
+    /// label) to size.
+    fn within(data: &[u8], source: Source) -> HashMap<(String, String), u64> {
+        let maps = maps(data, "m", &[source]).unwrap();
+        let mut out = HashMap::default();
+        sweep(&[&maps.base.file, &maps.sources[0].1.file], |s, e, l| {
+            let name = |l: Option<_>| l.map_or("<none>", |l| maps.labels.name(l)).to_string();
+            *out.entry((name(l[0]), name(l[1]))).or_default() += e - s;
+        });
+        out
+    }
+
+    /// Variables have their names: a linked module's from its DWARF, an
+    /// object's from its symbol table. What no variable has is its
+    /// segment's, as is everything in a module with neither.
+    #[test]
+    fn variables_by_name() {
+        let of = |file: &str, source: Source, name: &str| {
+            within(&read(file), source)
+                .get(&("Data".to_string(), name.to_string()))
+                .copied()
+                .unwrap_or(0)
+        };
+        for file in ["wasm/data.wasm", "wasm/data.o"] {
+            assert_eq!(of(file, Source::RawSymbols, "primes"), 32, "{file}");
+            assert_eq!(of(file, Source::RawSymbols, "counter"), 4, "{file}");
+        }
+        // (The string literal has no variable.)
+        assert!(of("wasm/data.wasm", Source::RawSymbols, ".rodata") > 0);
+        let shop = "four-formats/shop.wasm";
+        let raw = "_ZN4shop11price_tableE";
+        assert_eq!(of(shop, Source::RawSymbols, raw), 1024);
+        assert_eq!(of(shop, Source::Symbols, "shop::price_table"), 1024);
+        assert_eq!(of(shop, Source::FullSymbols, "shop::price_table"), 1024);
+        // A class's vtable isn't the one pointer DWARF says it is.
+        for name in ["_ZTVN4shop6CircleE", "_ZTVN4shop6SquareE"] {
+            assert_eq!(of(shop, Source::RawSymbols, name), 0, "{name}");
+        }
+        // Neither DWARF nor symbols: by segment.
+        assert_eq!(of("wasm/module.wasm", Source::RawSymbols, ".data"), 14);
+    }
+
+    /// An object's functions have their symbols' names (it has no name
+    /// section), and a name section's entry goes with its function however
+    /// names are shown.
+    #[test]
+    fn functions_by_name() {
+        let code = |data: &[u8], source: Source, name: &str| {
+            within(data, source)
+                .get(&("Code".to_string(), name.to_string()))
+                .copied()
+                .unwrap_or(0)
+        };
+        let object = read("wasm/data.o");
+        assert!(code(&object, Source::Symbols, "lookup") > 0);
+        assert_eq!(code(&object, Source::Symbols, "func[0]"), 0);
+        let module = functions(&["_ZN3app4mainEv"]);
+        for (source, name) in [
+            (Source::RawSymbols, "_ZN3app4mainEv"),
+            (Source::Symbols, "app::main()"),
+            (Source::FullSymbols, "app::main()"),
+        ] {
+            assert!(code(&module, source, name) > 0, "{name}");
+            let entry = within(&module, source)
+                .get(&("name".to_string(), name.to_string()))
+                .copied();
+            assert_eq!(entry, Some(16), "{name}");
+        }
     }
 
     /// A module of functions, each `() -> ()` and empty, named `names` in

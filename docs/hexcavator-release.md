@@ -40,7 +40,7 @@ release, and nothing is published to crates.io until we decide to.
 - [x] A findings diff's totals follow `-com`, as its items do.
 - [ ] Fuzzing with overflow checks (release builds have none), and targets
   for the ten commands without one and `serve`'s and `mcp`'s requests.
-- [ ] One program built in all four formats, every command on each,
+- [x] One program built in all four formats, every command on each,
   compared; and symbols' sizes against Bloaty's on real programs, not
   only small fixtures.
 

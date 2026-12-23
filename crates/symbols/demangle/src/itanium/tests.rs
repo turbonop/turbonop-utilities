@@ -441,10 +441,16 @@ fn short_form_matches_abseil() {
         ),
         ("_Z1fIiEDTtlT_EEv", "f<>()"),
         ("_Z1fPFvvOEi", "f()"),
+        ("_ZlsIiEvT_", "operator<< <>()"),
+        ("_ZN1SltIiEEvT_", "S::operator< <>()"),
     ] {
         assert_eq!(demangle_short(mangled).as_deref(), Some(want), "{mangled}");
     }
     // Classified: abseil accepts a substitution with template arguments
     // after `sr` (`W<>::f<>()`); LLVM's grammar, which we follow, doesn't.
     assert_eq!(demangle_short("_ZN1WI1SE1fIiEEDTclsrS0_IT_EE1mEEv"), None);
+    // C names that read as types' manglings (`char`, `Bits const volatile`).
+    for name in ["c", "VK4Bits", "PKc"] {
+        assert_eq!(demangle_short(name), None, "{name}");
+    }
 }

@@ -601,6 +601,91 @@ fn compile_units_from_dwarf() {
     assert!(file.keys().all(|k| k.starts_with('[')), "{file:?}");
 }
 
+/// The strings of DIEs that locate nothing (a declaration, and what it
+/// holds) are their unit's too.
+#[test]
+fn compile_units_have_all_their_strings() {
+    let strings = b"unit.cpp\0declared\0held\0";
+    let abbrev = [
+        1, 0x11, 1, 0x03, 0x0E, 0, 0, // a unit: its name, in .debug_str
+        2, 0x2E, 1, 0x03, 0x0E, 0x3C, 0x19, 0, 0, // a declared function
+        3, 0x05, 0, 0x03, 0x0E, 0, 0, // its parameter
+        0,
+    ];
+    let mut info = vec![0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 8];
+    for (code, name) in [(1, 0), (2, 9), (3, 18)] {
+        info.extend_from_slice(&[code, name, 0, 0, 0]);
+    }
+    info.extend_from_slice(&[0, 0]);
+    info[0] = u8::try_from(info.len() - 4).unwrap();
+    // In a file of nothing else: the strings are first.
+    let abbrev_at = strings.len() as u64;
+    let info_at = abbrev_at + abbrev.len() as u64;
+    let len = info_at + info.len() as u64;
+    let input = crate::dwarf_units::DwarfInput {
+        endian: turbonop_core::Endian::Little,
+        sections: vec![
+            (b"str", strings[..].into(), Some(0)),
+            (b"abbrev", abbrev[..].into(), Some(abbrev_at)),
+            (b"info", info[..].into(), Some(info_at)),
+        ],
+        code_at: None,
+        data_at: Vec::new(),
+    };
+    let mut labels = crate::rangemap::Labels::default();
+    let (mut map, mut base) = (DualMap::default(), DualMap::default());
+    let whole = labels.intern("file");
+    base.file.add(0, len, whole);
+    crate::dwarf_units::compile_units(
+        &input,
+        &HashMap::default(),
+        len,
+        &mut labels,
+        &mut map,
+        &base,
+    );
+    for at in 0..len {
+        let label = map.file.get(at).map(|e| labels.name(e.label));
+        assert_eq!(label, Some("unit.cpp"), "{at}");
+    }
+}
+
+/// Split DWARF: a skeleton unit has no name of its own, and goes by its
+/// `.dwo` file's.
+#[test]
+fn compile_units_of_split_dwarf() {
+    for v in [4, 5] {
+        let name = format!("split-dwarf{v}");
+        let data = fixture(&name);
+        let maps = maps(&data, &name, &[Source::CompileUnits]).unwrap();
+        let (vm, file) = totals(&maps, 0);
+        for sizes in [&vm, &file] {
+            assert_eq!(
+                get(sizes, crate::dwarf_units::MISSING_FILENAME),
+                0,
+                "{name}"
+            );
+        }
+        let elf = Elf::parse(&data).unwrap();
+        for (function, unit) in [
+            ("compute", "program"),
+            ("_start", "program"),
+            ("second_sum", "second"),
+        ] {
+            let s = elf
+                .symbols()
+                .into_iter()
+                .find(|s| s.name == function.as_bytes())
+                .unwrap();
+            for a in [s.value, s.value + s.size - 1] {
+                let e = maps.sources[0].1.vm.get(a).unwrap();
+                let want = format!("sd{v}-{unit}.dwo");
+                assert_eq!(maps.labels.name(e.label), want, "{name} {function}");
+            }
+        }
+    }
+}
+
 /// `compileunits` of a stripped image from its debug file, as objcopy
 /// splits them.
 #[test]
@@ -681,10 +766,11 @@ fn inlines_from_line_tables() {
                 }
             }
         }
-        // The zero-filled buffer the code writes is charged to a line.
+        // The zero-filled buffer the code writes has a name: it is no
+        // line's.
         let bss = elf.sections().iter().find(|s| s.name == b".bss").unwrap();
         let owner = map.vm.get(bss.addr).map(|e| maps.labels.name(e.label));
-        assert!(owner.is_some_and(|o| o.contains(".c:")), "{f}: {owner:?}");
+        assert_eq!(owner, Some("[section .bss]"), "{f}");
         let mut s = turbonop_dwarf::Sections::new(elf.endian());
         for sec in elf.sections() {
             if let Some(n) = sec.name.strip_prefix(b".debug_") {

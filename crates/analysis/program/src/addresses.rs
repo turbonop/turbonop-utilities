@@ -66,7 +66,8 @@ pub fn hexadecimal(s: &str) -> Option<u64> {
         .or_else(|| s.strip_prefix("0X"))
         .unwrap_or(s)
         .replace('`', "");
-    if digits.is_empty() || digits.len() > 16 {
+    // (`from_str_radix` would take a sign.)
+    if digits.len() > 16 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     u64::from_str_radix(&digits, 16).ok()
@@ -485,3 +486,30 @@ fn image_symbol(m: &mut Module<'_>, addr: u64) -> Option<turbonop_debuginfo::Fra
 
 /// The longest line read whole: longer ones are copied unannotated.
 const MAX_LINE: usize = 1 << 20;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hexadecimal_numbers() {
+        assert_eq!(hexadecimal("0x1F"), Some(0x1F));
+        assert_eq!(hexadecimal("0X1f"), Some(0x1F));
+        assert_eq!(hexadecimal("00007ff6`12340000"), Some(0x7FF6_1234_0000));
+        assert_eq!(hexadecimal("ffffffffffffffff"), Some(u64::MAX));
+        // (Nor with a sign, which `from_str_radix` takes.)
+        for bad in [
+            "",
+            "0x",
+            "`",
+            "+5",
+            "0x+5",
+            "-5",
+            "5 ",
+            "g",
+            "10000000000000000",
+        ] {
+            assert_eq!(hexadecimal(bad), None, "{bad}");
+        }
+    }
+}

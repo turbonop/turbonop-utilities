@@ -161,7 +161,7 @@ are busy, and memory peaks at 4.2 GB.
 ## Code and tests
 
 - `Result<_, String>` replaced by typed errors.
-- One symbol-server client, one CRC-32, one parser of addresses.
+- One symbol-server client (one CRC-32, one parser of addresses: done).
 - Files over 1,000 lines and functions over 150 split as they are touched.
 - Negative tests for signatures; the extension tested in VS Code itself.
 - CI: the oldest Rust we say we support, `cargo-deny`, Miri (rustdoc: done).

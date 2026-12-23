@@ -6,6 +6,7 @@ use std::path::Path;
 
 use turbonop_dump::pdb::Options;
 use turbonop_explore::Session;
+use turbonop_program::addresses::hexadecimal;
 
 pub(crate) const ABOUT: &str = "\
 A PDB's contents: the file given, or (given an image) the one found for it,
@@ -101,7 +102,7 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         })?);
     }
     for v in args.values("lookup") {
-        let at = crate::dwarf::address(v).and_then(|a| u32::try_from(a).ok());
+        let at = hexadecimal(v).and_then(|a| u32::try_from(a).ok());
         o.lookup
             .push(at.ok_or_else(|| crate::dwarf::misplaced("lookup", v))?);
     }

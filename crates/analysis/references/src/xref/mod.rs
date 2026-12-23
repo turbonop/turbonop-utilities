@@ -45,9 +45,9 @@ use turbonop_pe_image::relocation::base_relocation_type;
 use turbonop_xref::{Arch, Builder, Edge, Graph, Node, Reach};
 
 use turbonop_elf::{SectionType, SegmentType, SymbolBinding, SymbolVisibility, section_index};
-use turbonop_size::Model;
-use turbonop_size::data::{data_words, file_bytes, file_bytes_in};
-use turbonop_size::symbols::{Symbol, SymbolKind};
+use turbonop_program_model::Model;
+use turbonop_program_model::data::{data_words, file_bytes, file_bytes_in};
+use turbonop_program_model::symbols::{Symbol, SymbolKind};
 
 /// Why a node is a root.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -328,7 +328,7 @@ fn symbol_nodes(symbols: &[Symbol], executable: &dyn Fn(u64) -> bool) -> Vec<(No
 }
 
 /// Adds the functions no symbol gives the extent of that something refers
-/// to ([`turbonop_size::inferred`]), so that what they refer to is reached through
+/// to ([`turbonop_program_model::inferred`]), so that what they refer to is reached through
 /// them: each is named by the symbol there, if one is (without a size: an
 /// assembler's, or a stripped PDB's), else by its address.
 fn unnamed_functions(
@@ -340,7 +340,7 @@ fn unnamed_functions(
     arch: Arch,
     literal: &(dyn Fn(u64) -> Option<u64> + Sync),
 ) {
-    use turbonop_size::inferred::{How, Reference, Wanted};
+    use turbonop_program_model::inferred::{How, Reference, Wanted};
     if image.kind() == turbonop_image::FileType::Object {
         return;
     }
@@ -363,7 +363,7 @@ fn unnamed_functions(
         .filter(|s| s.size.vm.max(s.size.file) == 0 && !s.folded)
         .map(|s| (s.addr, s.name.as_str()))
         .collect();
-    let found = turbonop_size::inferred::functions(
+    let found = turbonop_program_model::inferred::functions(
         image,
         &model.sections,
         &covered,
@@ -589,7 +589,7 @@ fn builder(mut nodes: Vec<(Node, Info)>) -> (Builder, Vec<Info>) {
 /// type table's slots, which point to type information) and its
 /// personality routine (or the pointer to it).
 fn attach_exception_data(b: &mut Builder, image: &turbonop_image::AnyImage<'_>) {
-    let frames = turbonop_size::frames::frames(image);
+    let frames = turbonop_program_model::frames::frames(image);
     let tables: Vec<(u64, u64)> = image
         .sections()
         .iter()
@@ -787,7 +787,7 @@ fn common(
     let filled = filled.chain(word_slots(&words, &nodes));
     unlabeled_data(&mut nodes, filled.collect::<Vec<u64>>().into_iter(), model);
     let (mut b, mut infos) = builder(nodes);
-    b.mode(turbonop_size::disasm::code_mode(image));
+    b.mode(turbonop_listing::disasm::code_mode(image));
     if arch == Arch::Arm {
         const EF_ARM_BE8: u32 = 0x0080_0000;
         let big = image.endian() == turbonop_core::Endian::Big

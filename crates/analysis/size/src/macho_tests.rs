@@ -575,12 +575,12 @@ fn referenced_data_goes_to_the_first_referrer() {
         let name = format!("refs-{a}");
         let data = fixture(&name);
         let listing = String::from_utf8(fixture(&format!("{name}.objdump.txt"))).unwrap();
-        let oracle = crate::disasm::oracle::objdump_references(&listing);
+        let oracle = crate::oracle::objdump_references(&listing);
         let m = MachO::parse(&data).unwrap();
         let arch = if a == "x86_64" {
-            crate::disasm::Arch::X64
+            turbonop_listing::disasm::Arch::X64
         } else {
-            crate::disasm::Arch::Arm64
+            turbonop_listing::disasm::Arch::Arm64
         };
         let sections = m.sections();
         let ext = extents(&m);
@@ -599,7 +599,7 @@ fn referenced_data_goes_to_the_first_referrer() {
             let at = (u64::from(sec.offset) + s.n_value - sec.addr) as usize;
             let code = &data[at..at + (end - s.n_value) as usize];
             let mut ours = Vec::new();
-            crate::disasm::references(arch, true, code, s.n_value, &mut ours);
+            turbonop_listing::disasm::references(arch, true, code, s.n_value, &mut ours);
             let ours: Vec<u64> = ours.iter().map(|r| r.to).collect();
             assert_eq!(&ours, want, "{name} {fname}");
             for &t in want {

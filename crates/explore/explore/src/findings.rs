@@ -11,7 +11,7 @@ use serde::{Serialize, Serializer};
 use turbonop_advice::cargo_profile;
 use turbonop_advice::findings::{self, Compared, DuplicateData, TemplateFamily, WastefulVirtual};
 use turbonop_program::Program;
-use turbonop_size::Size;
+use turbonop_program_model::Size;
 
 use crate::types::Base;
 use crate::{Address, Error, Session};

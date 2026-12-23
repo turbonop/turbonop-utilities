@@ -4,7 +4,7 @@
 use turbonop_advice::findings;
 use turbonop_debuginfo::DebugInfo;
 use turbonop_image::{AnyImage, ImageView};
-use turbonop_size::{pe, symbols};
+use turbonop_program_model::{pe, symbols};
 
 fn root() -> String {
     format!("{}/../../../testdata/sizebench", env!("CARGO_MANIFEST_DIR"))
@@ -138,7 +138,7 @@ fn wasteful_virtuals_match_sizebench() {
         let debug = DebugInfo::parse(&pdb_data).unwrap();
         let word = u64::from(image.arch().pointer_size().unwrap_or(8));
         let classes = debug.classes().unwrap();
-        let mut namer = turbonop_size::names::Namer::new(&debug);
+        let mut namer = turbonop_program_model::names::Namer::new(&debug);
         let mut ours: Vec<String> = findings::wasteful_virtuals(&classes, &mut namer, word)
             .iter()
             .map(|w| {

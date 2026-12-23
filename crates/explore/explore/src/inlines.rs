@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde::Serialize;
 use turbonop_debuginfo::{InlineSite, exclusive_sizes_by_index};
-use turbonop_size::symbols::{Symbol, SymbolKind};
+use turbonop_program_model::symbols::{Symbol, SymbolKind};
 
 use crate::{Error, Session, pick};
 

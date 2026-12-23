@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use turbonop_debuginfo::DebugInfo;
 use turbonop_image::{AnyImage, ImageView};
-use turbonop_size::{pe, symbols};
+use turbonop_program_model::{pe, symbols};
 
 fn root() -> String {
     format!("{}/../../../testdata/sizebench", env!("CARGO_MANIFEST_DIR"))
@@ -398,17 +398,17 @@ fn string_literal_lengths() {
 #[test]
 fn corrupted_exception_data_does_not_panic() {
     struct Nothing;
-    impl turbonop_size::eh::Context for Nothing {
+    impl turbonop_program_model::eh::Context for Nothing {
         fn target_name(&self, _: u64) -> Option<String> {
             None
         }
-        fn handler(&self, addr: u64) -> turbonop_size::eh::Handler {
+        fn handler(&self, addr: u64) -> turbonop_program_model::eh::Handler {
             // Pretend every handler is each kind in turn.
             match addr % 4 {
-                0 => turbonop_size::eh::Handler::Cxx3,
-                1 => turbonop_size::eh::Handler::Cxx4,
-                2 => turbonop_size::eh::Handler::GsSeh,
-                _ => turbonop_size::eh::Handler::GsCxx4,
+                0 => turbonop_program_model::eh::Handler::Cxx3,
+                1 => turbonop_program_model::eh::Handler::Cxx4,
+                2 => turbonop_program_model::eh::Handler::GsSeh,
+                _ => turbonop_program_model::eh::Handler::GsCxx4,
             }
         }
     }
@@ -432,7 +432,7 @@ fn corrupted_exception_data_does_not_panic() {
                 )
             })
             .collect();
-        let baseline = turbonop_size::eh::symbols(&pe, &Nothing).len();
+        let baseline = turbonop_program_model::eh::symbols(&pe, &Nothing).len();
         assert!(baseline > 0, "{name}");
         let mut copy = data.clone();
         let mut seed = 0x9E37_79B9_7F4A_7C15u64;
@@ -445,7 +445,7 @@ fn corrupted_exception_data_does_not_panic() {
             let original = copy[at];
             copy[at] = (seed >> 32).to_le_bytes()[0];
             if let Ok(image) = AnyImage::parse(&copy) {
-                let _ = turbonop_size::eh::symbols(image.pe().unwrap(), &Nothing);
+                let _ = turbonop_program_model::eh::symbols(image.pe().unwrap(), &Nothing);
             }
             if !seed.is_multiple_of(3) {
                 copy[at] = original;
@@ -463,10 +463,13 @@ fn corrupted_imports_and_resources_do_not_panic() {
         let image = AnyImage::parse(&data).unwrap();
         let pe = *image.pe().unwrap();
         assert!(
-            !turbonop_size::pe_symbols::symbols(&pe).is_empty(),
+            !turbonop_program_model::pe_symbols::symbols(&pe).is_empty(),
             "{name}"
         );
-        assert!(!turbonop_size::rsrc::symbols(&pe).is_empty(), "{name}");
+        assert!(
+            !turbonop_program_model::rsrc::symbols(&pe).is_empty(),
+            "{name}"
+        );
         let ranges: Vec<(usize, usize)> = image
             .sections()
             .iter()
@@ -490,8 +493,8 @@ fn corrupted_imports_and_resources_do_not_panic() {
             copy[at] = (seed >> 32).to_le_bytes()[0];
             if let Ok(image) = AnyImage::parse(&copy) {
                 let pe = image.pe().unwrap();
-                let _ = turbonop_size::pe_symbols::symbols(pe);
-                let _ = turbonop_size::rsrc::symbols(pe);
+                let _ = turbonop_program_model::pe_symbols::symbols(pe);
+                let _ = turbonop_program_model::rsrc::symbols(pe);
             }
             if !seed.is_multiple_of(3) {
                 copy[at] = original;

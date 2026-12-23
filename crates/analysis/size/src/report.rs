@@ -2,35 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::{GroupOrigin, Model, NO_GROUP, Size, TableKind};
-
-/// The name of an `IMAGE_DEBUG_TYPE_*` value.
-pub fn debug_type_name(kind: u32) -> &'static str {
-    match kind {
-        0 => "Unknown",
-        1 => "COFF",
-        2 => "CodeView",
-        3 => "FPO",
-        4 => "Misc",
-        5 => "Exception",
-        6 => "Fixup",
-        7 => "OmapToSrc",
-        8 => "OmapFromSrc",
-        9 => "Borland",
-        10 => "Reserved10",
-        11 => "Clsid",
-        12 => "VCFeature",
-        13 => "POGO",
-        14 => "ILTCG",
-        15 => "MPX",
-        16 => "Repro",
-        17 => "EmbeddedPortablePDB",
-        18 => "SPGO",
-        19 => "PDBChecksum",
-        20 => "ExtendedDllCharacteristics",
-        _ => "Other",
-    }
-}
+use turbonop_program_model::pe::debug_type_name;
+use turbonop_program_model::{GroupOrigin, Model, NO_GROUP, Size, TableKind};
 
 /// The name SizeBench gives a group it synthesizes for `kind`.
 fn sizebench_table_name(kind: TableKind) -> String {
@@ -47,7 +20,10 @@ fn sizebench_table_name(kind: TableKind) -> String {
         TableKind::BaseRelocations => format!("{DIR}BaseRelocationTable"),
         TableKind::LoadConfig => format!("{DIR}LoadConfig"),
         TableKind::DebugDirectory => format!("{DIR}Debug"),
-        TableKind::DebugData(t) => format!("{DIR}[DebugDirectory]{}", debug_type_name(t)),
+        TableKind::DebugData(t) => format!(
+            "{DIR}[DebugDirectory]{}",
+            debug_type_name(t).unwrap_or("Other")
+        ),
         TableKind::DelayImportDescriptors => format!("{DIR}DelayLoadImports"),
         TableKind::CfgFunctions => ".gfids".into(),
         TableKind::CfgAddressTakenImports => ".giats".into(),
@@ -182,14 +158,6 @@ pub fn sizebench_lines(model: &Model) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn debug_types() {
-        assert_eq!(debug_type_name(2), "CodeView");
-        assert_eq!(debug_type_name(16), "Repro");
-        assert_eq!(debug_type_name(20), "ExtendedDllCharacteristics");
-        assert_eq!(debug_type_name(99), "Other");
-    }
 
     #[test]
     fn sizebench_names() {

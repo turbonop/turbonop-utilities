@@ -457,13 +457,13 @@ impl Graph {
     }
 }
 
-/// The node `name` names (see `turbonop_size::lookup`).
+/// The node `name` names (see `turbonop_program_model::lookup`).
 fn node_named(x: &Xref, name: &str) -> Result<u32, Error> {
     let found = x.find(name);
     if let Some(&n) = found.first() {
         return Ok(n);
     }
-    let mut alone = turbonop_size::lookup::Lookup::new(name);
+    let mut alone = turbonop_program_model::lookup::Lookup::new(name);
     for i in x.ids() {
         alone.offer(
             x.graph.nodes()[i as usize].start,

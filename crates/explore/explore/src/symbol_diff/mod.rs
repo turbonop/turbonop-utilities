@@ -11,7 +11,7 @@ use std::path::Path;
 
 use serde::Serialize;
 use turbonop_program::Program;
-use turbonop_size::symbols::{Symbol, SymbolKind};
+use turbonop_program_model::symbols::{Symbol, SymbolKind};
 
 use crate::about::{self, Placement, is_code};
 use crate::types::Base;

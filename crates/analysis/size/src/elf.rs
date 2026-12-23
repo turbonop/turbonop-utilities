@@ -18,7 +18,7 @@
 //!   names, relocation entries, `.eh_frame` FDEs, and `.eh_frame_hdr`
 //!   table entries. First, though, the code of each function (x86-64 and
 //!   ARM64) is disassembled for the data it refers to (see
-//!   [`crate::disasm`]), and data no symbol covers is charged to the first
+//!   [`turbonop_listing::disasm`]), and data no symbol covers is charged to the first
 //!   function that refers to it: a string literal, to the function that
 //!   prints it. `compileunits` and `inlines` charge it, and the tables, to
 //!   the unit or line of the referring code.
@@ -336,7 +336,10 @@ impl Builder<'_> {
             // (x86's references are absolute addresses, which the
             // relocations say better.)
             let arch = u.elf().header().machine.arch(u.elf().class());
-            if !matches!(arch, crate::disasm::Arch::X64 | crate::disasm::Arch::Arm64) {
+            if !matches!(
+                arch,
+                turbonop_listing::disasm::Arch::X64 | turbonop_listing::disasm::Arch::Arm64
+            ) {
                 continue;
             }
             let sections = u.elf().sections();
@@ -368,7 +371,7 @@ impl Builder<'_> {
                     let code = &code[..code
                         .len()
                         .min(usize::try_from(sym.size).unwrap_or(usize::MAX))];
-                    crate::disasm::references(
+                    turbonop_listing::disasm::references(
                         arch,
                         position_independent,
                         code,
@@ -378,7 +381,7 @@ impl Builder<'_> {
                 }
             }
             let named = if lines {
-                crate::disasm::leave_out(
+                crate::charging::leave_out(
                     &mut refs,
                     sections
                         .iter()
@@ -397,7 +400,7 @@ impl Builder<'_> {
             } else {
                 Vec::new()
             };
-            crate::disasm::charge(map, base, &refs, &loaded, &named);
+            crate::charging::charge(map, base, &refs, &loaded, &named);
         }
     }
 
@@ -449,7 +452,7 @@ impl Builder<'_> {
         }
         // Stripped, with none: what the image still shows.
         if self.stripped() {
-            for (start, end, name) in crate::inferred::labels(self.data, source, crates) {
+            for (start, end, name) in crate::stripped::labels(self.data, source, crates) {
                 self.inferred = true;
                 let l = self.labels.intern(&name);
                 map.add_vm(start, end, l, base);
@@ -593,7 +596,10 @@ fn elf_compile_units(
     // Compressed sections' contents are not the file's bytes to charge.
     let input = crate::dwarf_units::DwarfInput {
         endian: elf.endian(),
-        sections: crate::decompress::elf_dwarf_sections(elf, in_input.then_some(file_offset)),
+        sections: turbonop_debuginfo::decompress::elf_dwarf_sections(
+            elf,
+            in_input.then_some(file_offset),
+        ),
         code_at: None,
         data_at: Vec::new(),
     };
@@ -624,7 +630,7 @@ fn elf_inlines(
 ) {
     let input = crate::dwarf_units::DwarfInput {
         endian: elf.endian(),
-        sections: crate::decompress::elf_dwarf_sections(elf, None),
+        sections: turbonop_debuginfo::decompress::elf_dwarf_sections(elf, None),
         code_at: None,
         data_at: Vec::new(),
     };
@@ -666,8 +672,8 @@ pub(crate) fn names_symbol(demangler: &mut Demangler, raw: &str, name: &str) -> 
 pub fn function<'d>(
     data: &'d [u8],
     name: &str,
-) -> std::result::Result<crate::disasm::Function<'d>, String> {
-    use crate::disasm::Arch;
+) -> std::result::Result<turbonop_listing::disasm::Function<'d>, String> {
+    use turbonop_listing::disasm::Arch;
     if Archive::is_archive(data) {
         return Err("give one of the archive's objects to disassemble".into());
     }
@@ -690,7 +696,7 @@ pub fn function<'d>(
     let mut names: Vec<(u64, String)> = Vec::new();
     let mut data_marks: Vec<u64> = Vec::new();
     let mut found = None;
-    let mut alone = crate::lookup::Lookup::new(name);
+    let mut alone = turbonop_program_model::lookup::Lookup::new(name);
     let mut short = String::new();
     for table in sections
         .iter()
@@ -704,7 +710,7 @@ pub fn function<'d>(
                 continue;
             }
             // (ARM's mapping symbols mark code and data: `$d` starts data.)
-            if isa == crate::disasm::Arch::Arm && is_mapping_symbol(sym.name) {
+            if isa == turbonop_listing::disasm::Arch::Arm && is_mapping_symbol(sym.name) {
                 if sym.name.starts_with(b"$d") {
                     data_marks.push(sym.value);
                 }
@@ -725,7 +731,7 @@ pub fn function<'d>(
                 }
             }
             // (Thumb functions' symbols are at odd addresses.)
-            let at = if isa == crate::disasm::Arch::Arm && sym.kind == SymbolType::FUNC {
+            let at = if isa == turbonop_listing::disasm::Arch::Arm && sym.kind == SymbolType::FUNC {
                 sym.value & !1
             } else {
                 sym.value
@@ -739,7 +745,7 @@ pub fn function<'d>(
         Some(f) => f,
         None => match alone.take() {
             Ok(f) => f,
-            Err(e) if e.count == 0 => return crate::inferred::function(data, name),
+            Err(e) if e.count == 0 => return crate::stripped::function(data, name),
             Err(e) => return Err(e.describe("function")),
         },
     };
@@ -748,9 +754,10 @@ pub fn function<'d>(
         .filter(|s| s.kind != SectionType::NOBITS && sym.value >= s.addr)
         .ok_or_else(|| format!("{shown}: not in a section with contents"))?;
     let data = elf.section_data(sec);
-    let start =
-        usize::try_from((sym.value & !u64::from(isa == crate::disasm::Arch::Arm)) - sec.addr)
-            .unwrap_or(usize::MAX);
+    let start = usize::try_from(
+        (sym.value & !u64::from(isa == turbonop_listing::disasm::Arch::Arm)) - sec.addr,
+    )
+    .unwrap_or(usize::MAX);
     let code = data
         .get(start..)
         .map(|c| &c[..c.len().min(usize::try_from(sym.size).unwrap_or(usize::MAX))])
@@ -764,8 +771,8 @@ pub fn function<'d>(
         .min();
     // (A 32-bit ARM function at an odd address is Thumb code, at the
     // even one.)
-    let thumb = isa == crate::disasm::Arch::Arm && sym.value & 1 == 1;
-    Ok(crate::disasm::Function {
+    let thumb = isa == turbonop_listing::disasm::Arch::Arm && sym.value & 1 == 1;
+    Ok(turbonop_listing::disasm::Function {
         name: shown,
         isa,
         thumb,

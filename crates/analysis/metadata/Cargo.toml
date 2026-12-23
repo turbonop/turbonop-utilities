@@ -9,6 +9,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+turbonop-program-model.workspace = true
 turbonop-archive.workspace = true
 turbonop-bitcode.workspace = true
 turbonop-bitcode-embedded.workspace = true

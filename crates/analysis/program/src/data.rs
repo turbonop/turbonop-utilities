@@ -12,7 +12,7 @@
 use turbonop_debuginfo::TypeRef;
 use turbonop_debuginfo::value::{self, Limits, Value, ValueKind};
 use turbonop_image::ImageView;
-use turbonop_size::symbols::{Symbol, SymbolKind};
+use turbonop_program_model::symbols::{Symbol, SymbolKind};
 
 use crate::Program;
 
@@ -186,7 +186,7 @@ impl Program<'_> {
         ))
     }
 
-    /// The datum named `name` (see [`turbonop_size::lookup`]), its first
+    /// The datum named `name` (see [`turbonop_program_model::lookup`]), its first
     /// `max` bytes read, and of its value the first `elements` of each
     /// array and the usual limits' ([`Limits`]); or, without `elements`,
     /// all of it.
@@ -215,7 +215,7 @@ impl Program<'_> {
                         name: name.to_string(),
                     });
                 }
-                let mut alone = turbonop_size::lookup::Lookup::new(name);
+                let mut alone = turbonop_program_model::lookup::Lookup::new(name);
                 for s in &candidates {
                     alone.offer(s.addr, &s.name, || *s);
                 }
@@ -333,7 +333,7 @@ impl Program<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use turbonop_size::Size;
+    use turbonop_program_model::Size;
 
     fn sym(addr: u64, size: u64, name: &str, folded: bool) -> Symbol {
         Symbol {

@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 
 use turbonop_debuginfo::DebugInfo;
 use turbonop_image::AnyImage;
+use turbonop_program_model::{pe, symbols};
 use turbonop_size::rangemap::RangeMap;
 use turbonop_size::rollup::{Options, Report, Rollup};
 use turbonop_size::sources::{self, Inputs, Source};
-use turbonop_size::{pe, symbols};
 
 fn root() -> String {
     format!("{}/../../../testdata/sizebench", env!("CARGO_MANIFEST_DIR"))

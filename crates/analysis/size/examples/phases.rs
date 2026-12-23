@@ -7,8 +7,9 @@ use std::time::Instant;
 
 use turbonop_debuginfo::DebugInfo;
 use turbonop_image::AnyImage;
+use turbonop_program_model::{pe, symbols};
+use turbonop_size::rollup;
 use turbonop_size::sources::{self, Inputs, Source};
-use turbonop_size::{pe, rollup, symbols};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();

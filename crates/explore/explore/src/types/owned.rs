@@ -8,7 +8,7 @@ use serde::Serialize;
 use turbonop_debuginfo::DebugInfo;
 use turbonop_debuginfo::layout::Layout;
 use turbonop_program::{Opened, cache};
-use turbonop_size::symbols::SymbolKind;
+use turbonop_program_model::symbols::SymbolKind;
 
 use super::catalog::Catalog;
 use super::names::short_name;
@@ -98,11 +98,11 @@ impl<'a> Code<'a> {
 }
 
 /// What of `symbols` each type of `all` owns.
-fn all_owned(symbols: &[turbonop_size::symbols::Symbol], all: &Catalog) -> AllOwned {
+fn all_owned(symbols: &[turbonop_program_model::symbols::Symbol], all: &Catalog) -> AllOwned {
     // (As the symbols' names spell them.)
     let names: Vec<&str> = all.iter().map(Layout::recorded_name).collect();
     let mut owned: Vec<Option<Owned>> = vec![None; all.len()];
-    for (t, o) in turbonop_size::members::by_type(symbols, &names) {
+    for (t, o) in turbonop_program_model::members::by_type(symbols, &names) {
         let mut mine: Vec<OwnedSymbol> = o
             .symbols
             .iter()

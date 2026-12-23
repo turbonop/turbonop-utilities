@@ -10,8 +10,8 @@ use turbonop_deps::DepKind;
 use turbonop_image::{AnyImage, ImageView};
 use turbonop_par::join;
 use turbonop_program::Program;
+use turbonop_program_model::toolchain::Toolchain;
 use turbonop_references::xref::Unknown;
-use turbonop_size::toolchain::Toolchain;
 
 use super::{ExceptionCost, Exceptions};
 use crate::{Error, Session};
@@ -137,8 +137,13 @@ pub(super) fn recommendations(session: &Session, program: &Program<'_>) -> Resul
     let inlined = || -> Option<Recommendation> {
         let defined = || -> rustc_hash::FxHashSet<&str> {
             syms.iter()
-                .filter(|s| matches!(s.kind, turbonop_size::symbols::SymbolKind::Function))
-                .map(|s| turbonop_size::templates::strip_parameters(&s.name))
+                .filter(|s| {
+                    matches!(
+                        s.kind,
+                        turbonop_program_model::symbols::SymbolKind::Function
+                    )
+                })
+                .map(|s| turbonop_program_model::templates::strip_parameters(&s.name))
                 .collect()
         };
         let (defined, sites) = join(defined, || debug.inline_sites());
@@ -152,7 +157,11 @@ pub(super) fn recommendations(session: &Session, program: &Program<'_>) -> Resul
         let mut data: Vec<(u64, u64, String)> = syms
             .iter()
             .filter(|s| {
-                s.size.vm > 0 && !matches!(s.kind, turbonop_size::symbols::SymbolKind::Function)
+                s.size.vm > 0
+                    && !matches!(
+                        s.kind,
+                        turbonop_program_model::symbols::SymbolKind::Function
+                    )
             })
             .map(|s| (s.addr, s.addr.saturating_add(s.size.vm), s.name.clone()))
             .collect();

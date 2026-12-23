@@ -367,12 +367,14 @@ dependencies = [
  "turbonop-explore",
  "turbonop-global-alloc",
  "turbonop-image",
+ "turbonop-listing",
  "turbonop-macho",
  "turbonop-metadata",
  "turbonop-mmap",
  "turbonop-pdb",
  "turbonop-pe-image",
  "turbonop-program",
+ "turbonop-program-model",
  "turbonop-query",
  "turbonop-references",
  "turbonop-signature",
@@ -846,10 +848,10 @@ dependencies = [
  "turbonop-global-alloc",
  "turbonop-image",
  "turbonop-isa-code",
+ "turbonop-listing",
  "turbonop-mmap",
  "turbonop-par",
  "turbonop-pdb",
- "turbonop-size",
  "turbonop-symbolize",
  "turbonop-trace",
  "turbonop-trace-analysis",
@@ -902,6 +904,7 @@ dependencies = [
  "turbonop-macho-image",
  "turbonop-par",
  "turbonop-pe-image",
+ "turbonop-program-model",
  "turbonop-references",
  "turbonop-size",
  "turbonop-wasm",
@@ -1275,6 +1278,7 @@ dependencies = [
  "turbonop-image",
  "turbonop-isa-code",
  "turbonop-linkerlog",
+ "turbonop-listing",
  "turbonop-macho",
  "turbonop-macho-image",
  "turbonop-metadata",
@@ -1282,6 +1286,7 @@ dependencies = [
  "turbonop-par",
  "turbonop-pdb",
  "turbonop-program",
+ "turbonop-program-model",
  "turbonop-query",
  "turbonop-references",
  "turbonop-signature",
@@ -1404,6 +1409,7 @@ dependencies = [
  "turbonop-pdb",
  "turbonop-pe-image",
  "turbonop-powerpc",
+ "turbonop-program-model",
  "turbonop-query",
  "turbonop-raise",
  "turbonop-riscv",
@@ -1621,6 +1627,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-listing"
+version = "0.0.7"
+dependencies = [
+ "turbonop-arm32",
+ "turbonop-arm64",
+ "turbonop-core",
+ "turbonop-elf",
+ "turbonop-flow",
+ "turbonop-global-alloc",
+ "turbonop-image",
+ "turbonop-isa",
+ "turbonop-isa-code",
+ "turbonop-loongarch",
+ "turbonop-mips",
+ "turbonop-powerpc",
+ "turbonop-riscv",
+ "turbonop-x86",
+ "turbonop-xref",
+]
+
+[[package]]
 name = "turbonop-llvm-ir"
 version = "0.0.7"
 dependencies = [
@@ -1715,6 +1742,7 @@ dependencies = [
  "turbonop-ne",
  "turbonop-pe-image",
  "turbonop-program",
+ "turbonop-program-model",
  "turbonop-signature",
  "turbonop-size",
  "turbonop-wasm",
@@ -1908,9 +1936,39 @@ dependencies = [
  "turbonop-mmap",
  "turbonop-par",
  "turbonop-pdb",
+ "turbonop-program-model",
  "turbonop-references",
  "turbonop-size",
  "turbonop-wasm",
+]
+
+[[package]]
+name = "turbonop-program-model"
+version = "0.0.7"
+dependencies = [
+ "miniz_oxide",
+ "rustc-hash",
+ "serde",
+ "turbonop-cil",
+ "turbonop-clr",
+ "turbonop-coff",
+ "turbonop-core",
+ "turbonop-debuginfo",
+ "turbonop-demangle",
+ "turbonop-dwarf",
+ "turbonop-global-alloc",
+ "turbonop-hash",
+ "turbonop-image",
+ "turbonop-isa",
+ "turbonop-isa-code",
+ "turbonop-linkmap",
+ "turbonop-listing",
+ "turbonop-macho",
+ "turbonop-par",
+ "turbonop-pe-image",
+ "turbonop-query",
+ "turbonop-wasm",
+ "turbonop-xref",
 ]
 
 [[package]]
@@ -1961,11 +2019,12 @@ dependencies = [
  "turbonop-hash",
  "turbonop-image",
  "turbonop-isa-code",
+ "turbonop-listing",
  "turbonop-macho",
  "turbonop-macho-image",
  "turbonop-par",
  "turbonop-pe-image",
- "turbonop-size",
+ "turbonop-program-model",
  "turbonop-wasm",
  "turbonop-wasm-isa",
  "turbonop-x86",
@@ -2023,16 +2082,11 @@ dependencies = [
 name = "turbonop-size"
 version = "0.0.7"
 dependencies = [
- "miniz_oxide",
  "regex",
  "rustc-hash",
  "serde",
  "serde_json",
  "turbonop-archive",
- "turbonop-arm32",
- "turbonop-arm64",
- "turbonop-cil",
- "turbonop-clr",
  "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-core",
@@ -2041,27 +2095,21 @@ dependencies = [
  "turbonop-dwarf",
  "turbonop-elf",
  "turbonop-elf-image",
- "turbonop-flow",
  "turbonop-global-alloc",
  "turbonop-hash",
  "turbonop-image",
- "turbonop-isa",
  "turbonop-isa-code",
  "turbonop-linkmap",
- "turbonop-loongarch",
+ "turbonop-listing",
  "turbonop-macho",
  "turbonop-macho-image",
- "turbonop-mips",
  "turbonop-mmap",
  "turbonop-par",
  "turbonop-pe-image",
  "turbonop-powerpc",
- "turbonop-query",
- "turbonop-riscv",
+ "turbonop-program-model",
  "turbonop-wasm",
  "turbonop-wasm-isa",
- "turbonop-x86",
- "turbonop-xref",
 ]
 
 [[package]]

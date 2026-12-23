@@ -7,7 +7,7 @@ use turbonop_explore::Session;
 use turbonop_explore::disasm::{
     self, Body, Code, Compared, ComparedLine, Found, Question, Request, Response, Whose,
 };
-use turbonop_size::disasm::Labels;
+use turbonop_listing::disasm::Labels;
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
 

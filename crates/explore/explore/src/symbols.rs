@@ -5,8 +5,8 @@ use std::path::Path;
 
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Serialize, Serializer};
+use turbonop_program_model::table::{COLUMNS, SymbolTable};
 use turbonop_query::Value;
-use turbonop_size::table::{COLUMNS, SymbolTable};
 
 use crate::{Error, Session};
 

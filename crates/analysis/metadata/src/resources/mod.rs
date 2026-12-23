@@ -163,7 +163,7 @@ const fn most_bytes(size: usize) -> usize {
 /// A language's name.
 #[must_use]
 pub fn language(lcid: u16) -> String {
-    turbonop_size::lcid::language_name(lcid).to_string()
+    turbonop_program_model::lcid::language_name(lcid).to_string()
 }
 
 /// What `data` holds.

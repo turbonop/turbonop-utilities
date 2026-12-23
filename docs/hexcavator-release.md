@@ -126,6 +126,37 @@ are.
   accepted in a search; enums by variant, tag, and niche; trait objects'
   vtables; `cargo hexcavator`.
 
+### One analysis for every format
+
+The images (`ImageView`), the debug information (`DebugInfo`), and the
+instruction sets are each read through one interface, and most analyses are
+written once over them. What still goes by the format, in the order to do
+it:
+
+1. **No answer isn't "none".** Where a PDB or DWARF doesn't record what is
+   asked, `DebugInfo` gives an empty list (`groups`, `annotations`,
+   `linker_info`, `discarded_functions`, ...): it says so instead, and every
+   command and page tells the two apart.
+2. **One comparison engine.** `turbonop-binary-diff` compares PE images in
+   2,200 lines and every other format in 440. What every format has is
+   compared once, as closely as PE's is now; a format adds only its own
+   tables. Debug information is compared by what it says, DWARF's as PDBs'
+   is.
+3. **`size`'s sources, once.** ELF's, Mach-O's, and WebAssembly's are three
+   files (2,850 lines) that each follow bloaty's own reader, and PE's a
+   fourth. One set of sources over the common views, each format giving only
+   what it alone has. Bloaty's features are the goal, not its readers, nor
+   its output byte for byte: where one rule for every format differs, the
+   difference is written down.
+4. **Fewer questions of format.** Some 40 places outside the dumps ask
+   whether an image is PE or its debug information a PDB. Those that want a
+   fact ask the common view for it; as each file is touched.
+5. **One program model.** PE with a PDB has a builder of its own
+   (`program-model`'s `pe.rs`), as SizeBench has it, and the rest another.
+   Last: SizeBench's numbers must stay as they are.
+
+`turbonop-raise` is not part of this: Hexcavator doesn't use it.
+
 ## 4. The extension and the web version
 
 - **No list is ever truncated**, however large. Lists are virtualized, and

@@ -1125,6 +1125,15 @@ def relocations_checks(exe, shot):
     report = hexcavator(exe, "relocations", "-json", "-n", "0", image)
     message = {"kind": "relocations", "file": image, "report": report}
     dom = render(None, shot=shot("relocations"), html_page=types_page(message, script=["table.js", "relocations-view.js"]))
+    # A symbol's name is a link to it, with a symbol's context menu; what is
+    # none ("[PE Directory] Load Config") is as it was.
+    names = [x["name"] for x in report["symbols"]]
+    links = [html.unescape(m) for m in re.findall(r'<a href="#" class="sym"[^>]*>([^<]*)</a>', dom)]
+    assert set(n for n in names if n[0] not in "([") <= set(links), f"symbols linked: {names} {links}"
+    assert not [l for l in links if l[0] in "(["], links
+    clicked = render(None, html_page=types_page(message, "document.querySelector('a.sym').dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));", script=["table.js", "relocations-view.js"]))
+    posted = json.loads(html.unescape(re.search(r'<pre id="posted">([^<]*)</pre>', clicked).group(1)))
+    assert posted[-1] == {"command": "inspect", "name": links[0], "aside": True}, posted
     for want in ["Relocations", "Tables", ".rela.dyn", "By type", "R_X86_64_RELATIVE", "By section", ".data.rel.ro", "By what each patches", "color_names", "vtable for Shape", "Pointer tables"]:
         assert want in dom, f"the Relocations page lacks {want!r}"
     assert dom.count("<details") >= 6, "the Relocations page's cards"

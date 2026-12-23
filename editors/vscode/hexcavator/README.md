@@ -95,8 +95,10 @@ several are open.
 
 A diff has its **Symbols** page (the change: below), **Sections
 Compared**, **Functions Compared** (changed, renamed, added, and removed),
-**Findings Compared** (what each build's gained and lost), and its **Types**
-(the types whose layout changed, and those added or removed).
+**Findings Compared** (what each build's gained and lost), its **Types**
+(the types whose layout changed, and those added or removed), and
+**Everything Compared** (what differs, part by part: bytes, headers,
+sections, imports, exports, resources, and functions).
 
 The list is kept per workspace, in the order the binaries were opened (one
 opened again keeps its place), and a binary rebuilt is read again.

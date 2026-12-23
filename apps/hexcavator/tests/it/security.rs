@@ -318,3 +318,27 @@ fn audit_names_the_linker_of_every_format() {
     assert!(v["audit"]["linker"]["linker version"].is_string(), "{v}");
     assert!(v["audit"]["linker"]["exe"].is_string(), "{v}");
 }
+
+/// Several images are answered as an array, however many of them can be
+/// read: what one that can't is, is said, and the status is a failure's.
+#[test]
+fn several_images_are_an_array() {
+    let of = |files: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
+            .args(["security", "--json"])
+            .args(files.iter().map(|f| root().join(f)))
+            .output()
+            .unwrap();
+        (out.status.code(), out.stdout, out.stderr)
+    };
+    let (code, stdout, stderr) = of(&["testdata/xref/xref-x64.exe", "testdata/nonesuch"]);
+    assert_eq!(code, Some(3));
+    assert!(String::from_utf8_lossy(&stderr).contains("nonesuch"));
+    let v: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+    assert_eq!(v.as_array().map(Vec::len), Some(1), "{v}");
+    assert_eq!(v[0]["format"], "pe", "{v}");
+    // One, which can't be read: only why.
+    let (code, stdout, stderr) = of(&["testdata/nonesuch"]);
+    assert_eq!((code, stdout.is_empty()), (Some(3), true));
+    assert!(!stderr.is_empty());
+}

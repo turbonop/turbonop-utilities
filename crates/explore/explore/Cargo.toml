@@ -17,6 +17,7 @@ turbonop-debuginfo.workspace = true
 turbonop-demangle.workspace = true
 turbonop-deps.workspace = true
 turbonop-elf.workspace = true
+turbonop-hardening.workspace = true
 turbonop-hash.workspace = true
 turbonop-image.workspace = true
 turbonop-isa-code.workspace = true

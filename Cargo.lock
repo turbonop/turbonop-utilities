@@ -1250,6 +1250,7 @@ dependencies = [
  "turbonop-deps",
  "turbonop-elf",
  "turbonop-global-alloc",
+ "turbonop-hardening",
  "turbonop-hash",
  "turbonop-image",
  "turbonop-isa-code",
@@ -1408,6 +1409,7 @@ dependencies = [
 name = "turbonop-hardening"
 version = "0.0.7"
 dependencies = [
+ "serde",
  "turbonop-codeview",
  "turbonop-coff",
  "turbonop-core",

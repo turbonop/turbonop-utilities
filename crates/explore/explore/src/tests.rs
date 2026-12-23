@@ -81,6 +81,12 @@ fn cancelled() {
     assert!(symbol_diff::compute(&session, &request).is_err_and(cancelled));
     let request = recommend::Request::of(&image);
     assert!(recommend::compute(&session, &request).is_err_and(cancelled));
+    let request = security::Request {
+        image: &image,
+        debug: None,
+        audit: false,
+    };
+    assert!(security::compute(&session, &request).is_err_and(cancelled));
     let request = findings::Request::of(&image);
     assert!(findings::compute(&session, &request).is_err_and(cancelled));
     let request = budget::Request {
@@ -409,4 +415,26 @@ fn check_missing(budget: &Path, image: &Path) -> Error {
         stripped: false,
     };
     budget::compute(&Session::default(), &request).unwrap_err()
+}
+
+/// An audit of an image without debug information has no objects, but all
+/// its members, with the record of the link, and why.
+#[test]
+fn an_audit_without_debug_information() {
+    let image = testdata("elf/relr.so");
+    let mut request = security::Request {
+        image: &image,
+        debug: None,
+        audit: true,
+    };
+    let session = Session::default();
+    let found = security::compute(&session, &request).unwrap();
+    assert!(found.audit_error.is_some());
+    let v = serde_json::to_value(&found).unwrap();
+    assert_eq!(v["audit"]["objects"], 0);
+    assert!(v["audit"]["options"].is_array() && v["audit"]["builds"].is_array());
+    assert!(v["auditError"].is_string());
+    request.audit = false;
+    let found = security::compute(&session, &request).unwrap();
+    assert!(found.audit.is_none() && found.audit_error.is_none());
 }

@@ -13,6 +13,10 @@
 
 use std::cell::RefCell;
 use std::io::{self, IsTerminal, StdoutLock, Write};
+use std::path::Path;
+use std::process::ExitCode;
+
+use crate::options::{self, Arguments, Outcome};
 
 /// What a thread wrote while capturing: to standard output and to standard
 /// error.
@@ -90,21 +94,21 @@ pub fn more(out: &mut String, shown: usize, all: usize) {
 /// Prints `response`: as JSON, if `args` has `--json`, else as `text`
 /// makes it.
 pub fn answer<T: serde::Serialize>(
-    args: &crate::options::Arguments,
+    args: &Arguments,
     response: T,
     text: impl FnOnce(&T) -> String,
-) -> crate::options::Outcome {
+) -> Outcome {
     answer_as(args, response, false, text)
 }
 
 /// [`answer`], its JSON on one line if `compact`: what is long, and for
 /// programs only.
 pub fn answer_as<T: serde::Serialize>(
-    args: &crate::options::Arguments,
+    args: &Arguments,
     response: T,
     compact: bool,
     text: impl FnOnce(&T) -> String,
-) -> crate::options::Outcome {
+) -> Outcome {
     let code = if args.has("json") {
         let answer = turbonop_explore::Answer::new(response);
         let mut out = if compact {
@@ -122,6 +126,67 @@ pub fn answer_as<T: serde::Serialize>(
         code
     };
     Ok(code)
+}
+
+/// Answers `command` of each of `images`, all together: as an array of
+/// JSON, if several were asked of; or as `text` makes each. What can't be
+/// answered of one of several is said, and the others are answered. Its
+/// exit status: that of the worst; 1 of an answer that isn't `yes`.
+pub fn answers<T: serde::Serialize>(
+    args: &Arguments,
+    command: &str,
+    compute: impl Fn(&Path) -> Result<T, turbonop_explore::Error>,
+    yes: impl Fn(&T) -> bool,
+    text: impl Fn(&T) -> String,
+) -> Outcome {
+    let no = |code: ExitCode| {
+        if code == ExitCode::SUCCESS {
+            ExitCode::from(options::NO)
+        } else {
+            code
+        }
+    };
+    let images = match &args.rest[..] {
+        [] => return Err(options::misused("no image given")),
+        [image] => {
+            let found = compute(Path::new(image))?;
+            let met = yes(&found);
+            let printed = answer(args, found, text)?;
+            return Ok(if met { printed } else { no(printed) });
+        }
+        images => images,
+    };
+    let (mut found, mut failed) = (Vec::new(), false);
+    for image in images {
+        match compute(Path::new(image)) {
+            Ok(one) => found.push(one),
+            // (Wrong of one, it is of all.)
+            Err(e @ turbonop_explore::Error::Request(_)) => return Err(e.into()),
+            Err(e) => {
+                stderr_line(&format!("hexcavator {command}: {e}"));
+                failed = true;
+            }
+        }
+    }
+    let met = found.iter().all(yes);
+    let printed = if args.has("json") {
+        let found: Vec<_> = found
+            .into_iter()
+            .map(turbonop_explore::Answer::new)
+            .collect();
+        let mut out = serde_json::to_vec_pretty(&found).map_err(|e| e.to_string())?;
+        out.push(b'\n');
+        print(&out)
+    } else {
+        print(found.iter().map(text).collect::<String>().as_bytes())
+    };
+    Ok(if failed {
+        ExitCode::from(options::FAILED)
+    } else if met {
+        printed
+    } else {
+        no(printed)
+    })
 }
 
 /// Whether this thread is capturing what it writes (it runs a request of
@@ -166,35 +231,32 @@ pub fn printed(bytes: &[u8]) -> bool {
 }
 
 /// [`printed`], as a command's exit status: success, or failure.
-pub fn print(bytes: &[u8]) -> std::process::ExitCode {
+pub fn print(bytes: &[u8]) -> ExitCode {
     if printed(bytes) {
-        std::process::ExitCode::SUCCESS
+        ExitCode::SUCCESS
     } else {
-        std::process::ExitCode::from(crate::options::FAILED)
+        ExitCode::from(options::FAILED)
     }
 }
 
 /// A command's exit status, from whether its output, written as it went,
 /// all got there and what it was asked for could be done. As for
 /// [`printed`], a closed pipe is no error.
-pub fn finished(written: io::Result<bool>) -> std::process::ExitCode {
+pub fn finished(written: io::Result<bool>) -> ExitCode {
     match written {
-        Ok(true) => std::process::ExitCode::SUCCESS,
-        Ok(false) => std::process::ExitCode::from(crate::options::FAILED),
-        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => std::process::ExitCode::SUCCESS,
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(options::FAILED),
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(e) => {
             stderr_line(&format!("hexcavator: writing the output: {e}"));
-            std::process::ExitCode::from(crate::options::FAILED)
+            ExitCode::from(options::FAILED)
         }
     }
 }
 
 /// [`finished`], of `command`, which says why what it was asked for
 /// couldn't be done.
-pub fn finished_with(
-    command: &str,
-    written: io::Result<Result<(), String>>,
-) -> std::process::ExitCode {
+pub fn finished_with(command: &str, written: io::Result<Result<(), String>>) -> ExitCode {
     finished(written.map(|done| {
         if let Err(e) = &done {
             stderr_line(&format!("hexcavator {command}: {e}"));

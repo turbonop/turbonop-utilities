@@ -40,6 +40,7 @@ pub mod panics;
 pub mod recommend;
 pub mod relocations;
 mod rust;
+pub mod security;
 mod session;
 pub mod sourcefiles;
 pub mod symbol_diff;

@@ -2,7 +2,7 @@
 //! TPI and IPI streams and the `/names` table ([`streams`]), the DBI
 //! stream ([`dbi`]), the globals and publics ([`gsi`]), module streams
 //! ([`module`]), and merging CodeView types from many objects on every
-//! core ([`merge`]). [`write`] puts it all in a file; [`msf::Update`]
+//! core ([`merge`]). [`write()`] puts it all in a file; [`msf::Update`]
 //! turns an existing file into another in place, writing only what
 //! changed (an incremental link's).
 //!
@@ -82,7 +82,7 @@ pub struct Input {
     /// modules name the files they did).
     pub file_info: Option<dbi::KeptFiles>,
     /// Where streams were written already, if any were (a whole PDB's:
-    /// [`write`]'s, not [`update`]'s), and the rest is to be written
+    /// [`write()`]'s, not [`update`]'s), and the rest is to be written
     /// ([`Written::write_rest`]).
     pub ahead: Option<Ahead>,
 }
@@ -851,7 +851,7 @@ pub fn write(input: Input, block_size: u32) -> Result<Written, msf::TooLarge> {
 }
 
 /// Writes the PDB in blocks of the first of `block_sizes` that it fits in
-/// (as [`write`]); the last's error if none. (Streams written ahead,
+/// (as [`write()`]); the last's error if none. (Streams written ahead,
 /// [`Input::ahead`], are in its block size: that one alone.)
 pub fn write_in(mut input: Input, block_sizes: &[u32]) -> Result<Written, msf::TooLarge> {
     let age = input.age;

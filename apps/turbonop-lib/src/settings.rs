@@ -22,7 +22,7 @@
 //! | `extract-whole` | `/EXTRACT` re-inlines folded units |
 //! | `verify` | `full` (or `on`, or no value), `links`, `off`: check the folded library before it replaces the output, in full or its names and links alone |
 //! | `strict` | a fold that fails is an error, not the unfolded library (for testing) |
-//! | `max-members` | `auto` (members that save at least 256 KiB each, at most half the library's member count; `compact` implies it), `auto,min=<bytes>[k|m],cap=<p>%|none` (either knob alone too), `none` (one COFF synthesized member for each set of members) |
+//! | `max-members` | `auto` (members that save at least 256 KiB each, at most half the library's member count; `compact` implies it), `auto,min=<bytes>[k\|m],cap=<p>%\|none` (either knob alone too), `none` (one COFF synthesized member for each set of members) |
 //! | `size-guard` | `on`, `off`: write the unfolded library if the folded one wouldn't be smaller (on by default, but for Mach-O without `compact`) |
 //! | `inject-failure` | `panic`, `verify`, `layout`: make folding fail, to test the fallback |
 //! | `pch` | a path: an object, or a library (archive) of objects, holding PCH objects (`/Yc`) that the library's members use but it doesn't hold; repeatable, in any order (COFF's; see below) |

@@ -55,7 +55,7 @@ pub enum Field {
     Branch19,
     /// TBZ, TBNZ: a 14-bit offset in words (bits 18:5).
     Branch14,
-    /// Another offset in words, `width` bits from bit `low` (CB<cc>'s 9).
+    /// Another offset in words, `width` bits from bit `low` (`CB<cc>`'s 9).
     Relative {
         /// Its lowest bit.
         low: u8,

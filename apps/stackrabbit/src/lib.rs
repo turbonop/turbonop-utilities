@@ -9,7 +9,7 @@
 //! - [`symbols`]: which PDBs a trace needs, and downloading them;
 //! - [`query`]: one of `serve`'s requests, from the command line;
 //! - [`mcp`]: the requests as Model Context Protocol tools;
-//! - [`bench`], [`synth`], [`tree`]: the command-line tools.
+//! - [`mod@bench`], [`synth`], [`tree`]: the command-line tools.
 
 use std::process::ExitCode;
 

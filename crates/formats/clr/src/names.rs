@@ -1,5 +1,5 @@
 //! Names as IL spells them: types (`Ns.Outer/Inner`, `[Assembly]Ns.Type`,
-//! `class [System.Runtime]System.Collections.Generic.List`1<int32>`),
+//! ``class [System.Runtime]System.Collections.Generic.List`1<int32>``),
 //! signatures (`instance void (int32, string)`), and members
 //! (`instance void [System.Runtime]System.Object::.ctor()`), close to
 //! ildasm's.

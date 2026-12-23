@@ -8,6 +8,21 @@ leave this list when they ship.
 
 - **Hexcavator's first release**: the plan and its order are in
   [docs/hexcavator-release.md](docs/hexcavator-release.md).
+- **Stripped images, what's still to do.** Functions are found from
+  unwind data, exports, pointers, and calls (`turbonop_size::inferred`).
+  Left:
+  - A function nothing refers to, right after another with no padding
+    between, is taken to be the other's end; so is any that nothing refers
+    to where code isn't padded with what tells it apart (all but x86, if
+    no unwind data covers it).
+  - x64 Windows' termination handlers with no unwind data (`f$dtor$0`) are
+    found only through their function's exception data, which isn't read
+    for them.
+  - Virtual function tables without type information (`-fno-rtti`, `/GR-`)
+    aren't told from other pointers.
+  - 32-bit ARM code is read as the entry point's instruction set: a
+    stripped program that mixes A32 and T32 loses the other's references.
+  - Findings, types, and source lines still need debug information.
 - **Raising images without FIXUP** (docs/raising-images.md, *As built,
   8.6.5*): tiers B and C infer, raise, lower byte-identical, and move
   code around what they pin (*Moving in tiers B and C*); left:

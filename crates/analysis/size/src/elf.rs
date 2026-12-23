@@ -434,8 +434,8 @@ impl Builder<'_> {
         }
         // Stripped, with none: what the image still shows.
         if self.stripped() {
-            self.inferred = true;
             for (start, end, name) in crate::inferred::labels(self.data, source) {
+                self.inferred = true;
                 let l = self.labels.intern(&name);
                 map.add_vm(start, end, l, base);
             }

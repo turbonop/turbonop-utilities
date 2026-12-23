@@ -256,7 +256,7 @@ pub fn maps_with_source_map(
                 }
                 // (Without names: its exports'.)
                 if funcs.is_empty() {
-                    inferred = true;
+                    inferred = !m.is_object();
                     func_names = exported_names(&m);
                 }
                 for n in &segs {

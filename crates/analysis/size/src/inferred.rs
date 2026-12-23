@@ -130,6 +130,7 @@ pub fn functions(
             if references.is_empty() {
                 references = std::mem::take(&mut pointers);
             }
+            search.jumps.sort_unstable();
             references.retain(|r| !search.jumped_over(r.to));
         }
         if references.is_empty() && matches!(wanted, Wanted::All) {
@@ -648,17 +649,19 @@ impl<'a, 'd> Search<'a, 'd> {
     }
 
     /// Whether the function found that `at` is in goes on past it: a jump
-    /// before it does (as over an exception handler).
+    /// before it does (as over an exception handler). (The jumps are
+    /// sorted.)
     fn jumped_over(&self, at: u64) -> bool {
         let Some((&start, _)) = self.starts.range(..at).next_back() else {
             return false;
         };
         let end = self.end_of(start);
+        let first = self.jumps.partition_point(|j| j.0 < start);
         at < end
-            && self
-                .jumps
+            && self.jumps[first..]
                 .iter()
-                .any(|&(from, to)| from >= start && from < at && to > at && to < end)
+                .take_while(|j| j.0 < at)
+                .any(|&(_, to)| to > at && to < end)
     }
 
     /// The end of the function at `start`, `end`, less the padding before

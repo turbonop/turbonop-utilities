@@ -326,8 +326,7 @@ impl Builder<'_> {
         add_file(map, (0, self.len), l, base);
     }
 
-    /// bloaty's `ParseSymbols`, names as `source` asks.
-    /// Of a stripped image, `debug`'s (a dSYM has the symbol table), or
+    /// bloaty's `ParseSymbols`, names as `source` asks. Of a stripped image, `debug`'s (a dSYM has the symbol table), or
     /// what the image still shows.
     fn symbols_into(
         &mut self,
@@ -340,7 +339,8 @@ impl Builder<'_> {
         let mut buf = String::new();
         for img in &self.images {
             let m = &img.m;
-            if img.member.is_none() && stripped(m) {
+            let stripped = img.member.is_none() && stripped(m);
+            if stripped {
                 if let Some(d) = debug.and_then(|d| debug_image(d, m, m.uuid())) {
                     for (s, end) in extents(&d) {
                         if is_section_label(s.name) {
@@ -350,16 +350,23 @@ impl Builder<'_> {
                         let l = self.labels.intern(&name);
                         map.add_vm(img.addr(s.n_value), img.addr(end), l, base);
                     }
-                    continue;
+                } else {
+                    for (start, end, name) in crate::inferred::labels(m.data(), source) {
+                        self.inferred = true;
+                        let l = self.labels.intern(&name);
+                        map.add_vm(img.addr(start), img.addr(end), l, base);
+                    }
                 }
-                self.inferred = true;
-                for (start, end, name) in crate::inferred::labels(m.data(), source) {
-                    let l = self.labels.intern(&name);
-                    map.add_vm(img.addr(start), img.addr(end), l, base);
-                }
-                continue;
             }
             let Some(st) = m.symtab() else { continue };
+            const CODE: u32 =
+                section_flags::S_ATTR_PURE_INSTRUCTIONS | section_flags::S_ATTR_SOME_INSTRUCTIONS;
+            let code: Vec<(u64, u64)> = m
+                .sections()
+                .iter()
+                .filter(|s| s.flags & CODE != 0)
+                .map(|s| (s.addr, s.addr.saturating_add(s.size)))
+                .collect();
             for (s, end) in extents(m) {
                 // (The assembler's label for a section's start names
                 // nothing: `ltmp14` would be a section of debug data.)
@@ -377,7 +384,11 @@ impl Builder<'_> {
                 };
                 let name = if ok { buf.clone() } else { raw.into_owned() };
                 let l = self.labels.intern(&name);
-                map.add_vm(img.addr(s.n_value), img.addr(end), l, base);
+                // (What is left in a stripped image's says where its
+                // functions are, not where they end.)
+                if !stripped || !code.iter().any(|&(a, b)| (a..b).contains(&s.n_value)) {
+                    map.add_vm(img.addr(s.n_value), img.addr(end), l, base);
+                }
                 // The entry and its name go to whoever has the address.
                 if let Some(e) = map.vm.get(img.addr(s.n_value)) {
                     let at = u64::from(st.symoff) + s.index as u64 * m.nlist_size();

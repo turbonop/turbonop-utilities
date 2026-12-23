@@ -374,6 +374,27 @@ fn exported(ctx: &Ctx<'_>, m: usize, symbol: &[u8], depth: usize) -> Option<bool
     (!unknown).then_some(false)
 }
 
+/// The module whose own `symbol` is what `m` exports as it: `m`, or one it
+/// re-exports.
+pub(crate) fn provider(ctx: &Ctx<'_>, m: usize, symbol: &[u8]) -> Option<usize> {
+    let mut seen = HashSet::new();
+    let mut queue = std::collections::VecDeque::from([m]);
+    while let Some(m) = queue.pop_front() {
+        if !seen.insert(m) {
+            continue;
+        }
+        if exports(ctx, m).is_some_and(|e| e.names.contains(symbol)) {
+            return Some(m);
+        }
+        let deps = ctx.graph.modules[m].deps.iter();
+        queue.extend(
+            deps.filter(|d| d.kind == DepKind::ReexportDylib)
+                .map(|d| d.module),
+        );
+    }
+    None
+}
+
 /// Checks binds against the libraries they name.
 pub(crate) fn check(ctx: &mut Ctx<'_>) {
     for m in 0..ctx.graph.modules.len() {

@@ -39,12 +39,19 @@ use turbonop_global_alloc as _;
 
 mod assemblies;
 mod elf;
+mod facts;
 mod macho;
 mod manifest;
 mod pe;
 pub mod process;
 mod search;
+mod shape;
+mod used;
 mod wasm;
+
+pub use facts::{Built, Checksum, Facts};
+pub use shape::Need;
+pub use used::{Exported, Exports};
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -74,6 +81,12 @@ pub struct Options {
     pub apiset: Option<PathBuf>,
     /// Whether to check imports against exports.
     pub symbols: bool,
+    /// Whether to read what each module's file says of it ([`Facts`]: its
+    /// checksum is of the whole file).
+    pub facts: bool,
+    /// The module (its name or path) whose exports are listed, with what
+    /// uses each ([`Graph::exports`]).
+    pub exports_of: Option<String>,
     /// The most modules read.
     pub max_modules: usize,
     /// Whether to read what system libraries load too (and report their
@@ -95,6 +108,8 @@ impl Default for Options {
             cpu: None,
             apiset: None,
             symbols: true,
+            facts: false,
+            exports_of: None,
             max_modules: 4096,
             system: false,
             slice: turbonop_macho::SliceChoice::Host,
@@ -449,6 +464,28 @@ pub struct Module {
     /// Whether it is the system's (see [`Found::is_system`]; a Mach-O
     /// library in `/usr/lib` or `/System`, or the shared cache).
     pub system: bool,
+    /// What its file says of it, if that was asked for, and it was read.
+    pub facts: Option<Facts>,
+}
+
+impl Module {
+    /// A module, nothing known of it but where it is.
+    fn new(name: String, status: Status, depth: usize) -> Self {
+        Self {
+            name,
+            status,
+            format: None,
+            arch: None,
+            deps: Vec::new(),
+            unresolved: Vec::new(),
+            exports: 0,
+            by_processor: Vec::new(),
+            depth,
+            followed: false,
+            system: false,
+            facts: None,
+        }
+    }
 }
 
 /// How bad a problem is.
@@ -484,6 +521,9 @@ pub struct Graph {
     pub sysroot: Option<PathBuf>,
     /// What its process gets and needs, by all its modules' marks.
     pub process: process::Process,
+    /// The exports of the module asked for ([`Options::exports_of`]), if it
+    /// is one, and was read.
+    pub exports: Option<Exports>,
 }
 
 /// An image read: its file (for a universal Mach-O file, the slice's place
@@ -726,6 +766,20 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
         );
     }
     ctx.graph.problems.sort_by_key(|p| (p.severity, p.module));
+    if options.facts {
+        let files: Vec<Option<&[u8]>> = ctx
+            .loaded
+            .iter()
+            .map(|l| l.as_ref().map(Loaded::data))
+            .collect();
+        let facts = turbonop_par::map(&files, 1, |data| data.and_then(facts::read));
+        for (m, f) in ctx.graph.modules.iter_mut().zip(facts) {
+            m.facts = f;
+        }
+    }
+    if let Some(name) = &options.exports_of {
+        ctx.graph.exports = used::exports(&ctx, name);
+    }
     Ok(ctx.graph)
 }
 
@@ -891,17 +945,10 @@ impl Ctx<'_> {
             pe::loaded(self, i, &name);
         }
         self.graph.modules.push(Module {
-            name,
-            status,
             format,
             arch,
-            deps: Vec::new(),
-            unresolved: Vec::new(),
-            exports: 0,
-            by_processor: Vec::new(),
-            depth,
-            followed: false,
             system,
+            ..Module::new(name, status, depth)
         });
         self.loaded.push(loaded);
         self.parent.push(loader);

@@ -1289,6 +1289,34 @@ fn defines(s: &Symbols, name: &str, version: Option<&str>) -> bool {
     })
 }
 
+/// Which modules use what symbols of module `target`'s: those that need one
+/// that no module loaded before it defines.
+pub(crate) fn users(ctx: &Ctx<'_>, target: usize) -> Vec<(usize, String)> {
+    let read = |m: usize| ctx.loaded.get(m)?.as_ref().and_then(symbols_of);
+    let order = crate::process::startup(&ctx.graph);
+    let Some(own) = read(target) else {
+        return Vec::new();
+    };
+    let before: Vec<&Symbols> = order
+        .iter()
+        .take_while(|&&m| m != target)
+        .filter_map(|&m| read(m))
+        .collect();
+    let mut out = Vec::new();
+    for &m in &order {
+        for (name, version, _) in read(m).into_iter().flat_map(|s| &s.undefined) {
+            let version = version.as_deref();
+            if m != target
+                && defines(own, name, version)
+                && !before.iter().any(|s| defines(s, name, version))
+            {
+                out.push((m, name.clone()));
+            }
+        }
+    }
+    out
+}
+
 /// Checks each object's undefined symbols against the objects loaded, in
 /// load order (the global scope: the program's, then its libraries',
 /// breadth first, the interpreter's too). And each symbol is an import

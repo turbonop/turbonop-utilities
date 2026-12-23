@@ -1129,6 +1129,7 @@ dependencies = [
  "turbonop-macho",
  "turbonop-macho-image",
  "turbonop-mmap",
+ "turbonop-par",
  "turbonop-pe-image",
  "turbonop-wasm",
 ]

@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Serialize, Serializer};
 use turbonop_deps::process::{Process, Reason};
-use turbonop_deps::{Dep, Graph, Import, ImportStatus, Options, Severity, Status};
+use turbonop_deps::{Built, Dep, Exported, Facts, Graph, Import, ImportStatus, Need, Options};
+use turbonop_deps::{Severity, Status};
 
-use crate::{Error, Session};
+use crate::{Address, Error, Session};
 
 /// What is asked: the dependencies of `image`.
 #[derive(Clone, Debug)]
@@ -30,6 +31,9 @@ pub struct Request<'a> {
     pub symbols: bool,
     /// Whether what system libraries load is read too.
     pub system: bool,
+    /// Whether what each module's file says of it is read: its version, when
+    /// it was linked, its checksum (of the whole file), its size.
+    pub facts: bool,
 }
 
 impl<'a> Request<'a> {
@@ -44,6 +48,7 @@ impl<'a> Request<'a> {
             api_sets: None,
             symbols: true,
             system: false,
+            facts: false,
         }
     }
 }
@@ -110,8 +115,81 @@ impl Outcome {
 ///
 /// If the image can't be read, or isn't one, or `session` was cancelled.
 pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
-    session.check()?;
+    let graph = turbonop_deps::analyze(request.image, &options(session, request)?)?;
+    Ok(Response { graph })
+}
+
+/// What a library exports, and which of the modules loaded use each.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Exports {
+    /// The library, by its index in the graph the same request gives.
+    pub module: usize,
+    /// Its file's name.
+    pub name: String,
+    /// Its file.
+    pub path: Option<String>,
+    /// What it exports, in its table's order.
+    pub exports: Vec<Export>,
+}
+
+/// One symbol a library exports.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Export {
+    /// Its name (none: by ordinal only).
+    pub name: Option<String>,
+    /// Its ordinal (a DLL's).
+    pub ordinal: Option<u32>,
+    /// Whose it is, if another library's.
+    pub forwarded_to: Option<String>,
+    /// The names of the modules that use it. (None: none of those read,
+    /// though a program can look one up as it runs.)
+    pub used_by: Vec<String>,
+}
+
+/// Finds what `library` (its name, or its path) exports, of what `request`'s
+/// image loads; `None` if it loads none of that name, or it couldn't be read.
+///
+/// # Errors
+///
+/// As [`compute`]'s.
+pub fn exports(
+    session: &Session,
+    request: &Request<'_>,
+    library: &str,
+) -> Result<Option<Exports>, Error> {
     let options = Options {
+        exports_of: Some(library.to_string()),
+        facts: false,
+        ..options(session, request)?
+    };
+    let graph = turbonop_deps::analyze(request.image, &options)?;
+    let Some(found) = graph.exports else {
+        return Ok(None);
+    };
+    let module = &graph.modules[found.module];
+    let export = |e: Exported| Export {
+        name: e.name,
+        ordinal: e.ordinal,
+        forwarded_to: e.forward,
+        used_by: e
+            .used_by
+            .iter()
+            .map(|&m| graph.modules[m].name.clone())
+            .collect(),
+    };
+    Ok(Some(Exports {
+        module: found.module,
+        name: module.name.clone(),
+        path: module.status.path().map(text),
+        exports: found.list.into_iter().map(export).collect(),
+    }))
+}
+
+fn options(session: &Session, request: &Request<'_>) -> Result<Options, Error> {
+    session.check()?;
+    Ok(Options {
         sysroot: request.sysroot.map(Path::to_path_buf),
         program: request.program.map(Path::to_path_buf),
         dirs: request.directories.clone(),
@@ -119,11 +197,10 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         apiset: request.api_sets.map(Path::to_path_buf),
         symbols: request.symbols,
         system: request.system,
+        facts: request.facts,
         slice: session.slice(),
         ..Options::default()
-    };
-    let graph = turbonop_deps::analyze(request.image, &options)?;
-    Ok(Response { graph })
+    })
 }
 
 impl Serialize for Response {
@@ -133,7 +210,14 @@ impl Serialize for Response {
             root: 0,
             outcome: self.outcome().name(),
             sysroot: g.sysroot.as_deref().map(text),
-            modules: g.modules.iter().enumerate().map(module).collect(),
+            modules: g
+                .modules
+                .iter()
+                .zip(g.needs())
+                .enumerate()
+                .map(|(i, (m, need))| module((i, m), need))
+                .collect(),
+            cycles: g.cycles(),
             problems: g
                 .problems
                 .iter()
@@ -162,6 +246,8 @@ struct GraphForm<'g> {
     outcome: &'static str,
     sysroot: Option<String>,
     modules: Vec<ModuleForm<'g>>,
+    /// The modules that load each other round.
+    cycles: Vec<Vec<usize>>,
     problems: Vec<ProblemForm<'g>>,
     notes: &'g [String],
     process: ProcessForm<'g>,
@@ -231,12 +317,42 @@ struct ModuleForm<'g> {
     format: Option<&'static str>,
     arch: Option<&'g str>,
     depth: usize,
+    /// How much the image needs it: `required`, `optional`, `later`.
+    need: &'static str,
     system: bool,
     followed: bool,
     exports: usize,
     by_processor: Vec<ByProcessorForm<'g>>,
     deps: Vec<DepForm<'g>>,
     unresolved: Vec<ImportForm<'g>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    facts: Option<FactsForm<'g>>,
+}
+
+/// What a module's file says of it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FactsForm<'g> {
+    file_size: u64,
+    image_size: Option<u64>,
+    preferred_base: Option<Address>,
+    own_name: Option<&'g str>,
+    version: Option<&'g str>,
+    /// Seconds since 1970, UTC.
+    linked: Option<u32>,
+    /// Whether the link was reproducible: its time isn't recorded.
+    reproducible: bool,
+    checksum: Option<ChecksumForm>,
+    subsystem: Option<&'g str>,
+    symbols: &'g [String],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChecksumForm {
+    /// 0: none.
+    recorded: Address,
+    real: Address,
 }
 
 /// The file a processor of a level loads in a module's place.
@@ -337,7 +453,28 @@ fn texts(paths: &[PathBuf]) -> Vec<String> {
     paths.iter().map(|p| text(p)).collect()
 }
 
-fn module((id, m): (usize, &turbonop_deps::Module)) -> ModuleForm<'_> {
+fn facts(f: &Facts) -> FactsForm<'_> {
+    FactsForm {
+        file_size: f.file_size,
+        image_size: f.image_size,
+        preferred_base: f.preferred_base.map(Address),
+        own_name: f.own_name.as_deref(),
+        version: f.version.as_deref(),
+        linked: match f.built {
+            Some(Built::At(time)) => Some(time),
+            Some(Built::Reproducible(_)) | None => None,
+        },
+        reproducible: matches!(f.built, Some(Built::Reproducible(_))),
+        checksum: f.checksum.map(|c| ChecksumForm {
+            recorded: Address(u64::from(c.recorded)),
+            real: Address(u64::from(c.real)),
+        }),
+        subsystem: f.subsystem.as_deref(),
+        symbols: &f.symbols,
+    }
+}
+
+fn module((id, m): (usize, &turbonop_deps::Module), need: Need) -> ModuleForm<'_> {
     let (status, path, how, detail) = match &m.status {
         Status::Found { path, how } => ("found", Some(text(path)), Some(how.describe()), None),
         Status::Missing { tried } => {
@@ -381,6 +518,7 @@ fn module((id, m): (usize, &turbonop_deps::Module)) -> ModuleForm<'_> {
         format: m.format.map(turbonop_image::Format::name),
         arch: m.arch.as_deref(),
         depth: m.depth,
+        need: need.name(),
         system: m.system,
         followed: m.followed,
         exports: m.exports,
@@ -394,6 +532,7 @@ fn module((id, m): (usize, &turbonop_deps::Module)) -> ModuleForm<'_> {
             .collect(),
         deps: m.deps.iter().map(dep).collect(),
         unresolved: m.unresolved.iter().map(import).collect(),
+        facts: m.facts.as_ref().map(facts),
     }
 }
 

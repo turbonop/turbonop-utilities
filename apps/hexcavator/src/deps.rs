@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use turbonop_deps::{DepKind, Graph, ImportStatus, Severity, Status};
+use turbonop_deps::{Built, DepKind, Graph, ImportStatus, Need, Severity, Status};
 use turbonop_explore::Session;
 use turbonop_explore::deps::{self, Request, Response};
 
@@ -21,6 +21,11 @@ of every module it starts with: one unmarked library can turn a protection
 off for all of them (shadow stacks, a stack that isn't executable), or only
 for itself (Control Flow Guard). --protections says which modules, what loads
 them, and what a library loaded later does.
+
+Then the tree (a module's own only where it first appears), and what's
+wrong. --modules lists each module once instead, those the program needs
+most first, with what its file says of it; --exports, what a library
+exports, and which modules use each.
 
   PE: API sets by the API set schema; files of the side-by-side assemblies
       that manifests name (WinSxS, or beside the program); a DLL of the name
@@ -77,6 +82,16 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     ),
     options::flag(&["problems"], "only what's missing"),
     options::flag(
+        &["modules"],
+        "each module once: how much the program needs it, its version, when it was linked, its \
+         checksum (recorded and real), subsystem, preferred base, size, and symbols",
+    ),
+    options::value(
+        &["exports"],
+        "<library>",
+        "what the library (its name or path) exports, and which modules use each",
+    ),
+    options::flag(
         &["protections"],
         "only what the process gets and needs, with the modules without each protection, what \
          loads them, and what happens when a library is loaded later",
@@ -97,6 +112,7 @@ struct Shown {
     apisets: bool,
     problems: bool,
     protections: bool,
+    modules: bool,
 }
 
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
@@ -120,13 +136,24 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         api_sets: api_sets.as_deref(),
         symbols: !args.has("nosymbols"),
         system: args.has("system"),
+        facts: args.has("modules"),
     };
+    if let Some(library) = args.value("exports") {
+        let Some(found) = deps::exports(session, &request, library)? else {
+            return Err(turbonop_explore::Error::NotFound(format!(
+                "it loads no {library} that was found"
+            ))
+            .into());
+        };
+        return crate::out::answer(args, found, exports);
+    }
     let shown = Shown {
         imports: args.has("imports"),
         depth: args.number("depth")?.unwrap_or(usize::MAX),
         apisets: args.has("apisets"),
         problems: args.has("problems"),
         protections: args.has("protections"),
+        modules: args.has("modules"),
     };
     let found = deps::compute(session, &request)?;
     let loads = found.loads();
@@ -296,6 +323,11 @@ fn as_text(found: &Response, a: &Shown) -> String {
         process(g, true, &mut out);
         return out;
     }
+    if a.modules {
+        let _ = writeln!(out, "{}", conclusion(found).replace(", below", ""));
+        modules(g, &mut out);
+        return out;
+    }
     if !a.problems {
         let _ = writeln!(out, "{}", conclusion(found));
         process(g, false, &mut out);
@@ -312,8 +344,8 @@ fn as_text(found: &Response, a: &Shown) -> String {
                 .map(|p| shown(p, is_pe(g)))
                 .unwrap_or_default()
         );
-        let mut shown = vec![false; g.modules.len()];
-        shown[0] = true;
+        let mut shown = vec![None; g.modules.len()];
+        shown[0] = Some(0);
         tree(g, a, 0, 1, &mut shown, &mut out);
     }
     if !g.problems.is_empty() {
@@ -340,8 +372,126 @@ fn as_text(found: &Response, a: &Shown) -> String {
             "No problems: everything it loads was found, with what it imports."
         );
     }
+    if !a.problems {
+        for cycle in g.cycles() {
+            let names: Vec<&str> = cycle.iter().map(|&m| g.modules[m].name.as_str()).collect();
+            let _ = writeln!(
+                out,
+                "note: these load each other, which is no error: {}",
+                names.join(", ")
+            );
+        }
+    }
     for n in &g.notes {
         let _ = writeln!(out, "note: {n}");
+    }
+    out
+}
+
+/// Each module once, those needed most first, with what its file says of
+/// it.
+fn modules(g: &Graph, out: &mut String) {
+    let needs = g.needs();
+    let mut last = None;
+    let mut order: Vec<usize> = (0..g.modules.len()).collect();
+    order.sort_by_key(|&m| needs[m]);
+    for m in order {
+        let module = &g.modules[m];
+        if last != Some(needs[m]) {
+            last = Some(needs[m]);
+            let _ = writeln!(
+                out,
+                "\n{}",
+                match needs[m] {
+                    Need::Root => "The file:",
+                    Need::Required => "Needed to load:",
+                    Need::Optional => "Loaded with it, but not needed:",
+                    Need::Later => "Loaded when first used:",
+                }
+            );
+        }
+        let _ = writeln!(
+            out,
+            "  {}  {}",
+            module.name,
+            where_is(&module.status, is_pe(g))
+        );
+        let Some(f) = &module.facts else { continue };
+        let mut says = vec![format!(
+            "{} {}",
+            module.format.map_or("", turbonop_image::Format::name),
+            module.arch.as_deref().unwrap_or("")
+        )];
+        says.extend(f.version.as_ref().map(|v| format!("version {v}")));
+        says.extend(
+            f.own_name
+                .as_ref()
+                .filter(|n| **n != module.name)
+                .map(|n| format!("calls itself {n}")),
+        );
+        says.extend(f.built.map(|b| match b {
+            Built::At(t) => format!("linked {} UTC", turbonop_dump::time::iso_utc(u64::from(t))),
+            Built::Reproducible(_) => "linked reproducibly (its time isn't recorded)".into(),
+        }));
+        says.extend(f.checksum.map(|c| match c.recorded {
+            0 => "no checksum recorded".into(),
+            r if r == c.real => format!("checksum {r:#x}, right"),
+            r => format!("checksum {r:#x}, WRONG: its contents' is {:#x}", c.real),
+        }));
+        says.extend(f.subsystem.clone());
+        says.extend(f.preferred_base.map(|b| format!("base {b:#x}")));
+        says.push(match f.image_size {
+            Some(memory) => format!("{} bytes, {memory} in memory", f.file_size),
+            None => format!("{} bytes", f.file_size),
+        });
+        says.push(format!("{} exports", module.exports));
+        let _ = writeln!(out, "      {}", says.join("; "));
+        let _ = writeln!(
+            out,
+            "      symbols: {}",
+            if f.symbols.is_empty() {
+                "none but its exports".to_string()
+            } else {
+                f.symbols.join(", ")
+            }
+        );
+    }
+}
+
+/// A library's exports: those used, by which modules; then the others.
+fn exports(found: &deps::Exports) -> String {
+    let mut out = String::new();
+    let (used, unused): (Vec<_>, Vec<_>) =
+        found.exports.iter().partition(|e| !e.used_by.is_empty());
+    let _ = writeln!(
+        out,
+        "{}: {} exports, {} used by the modules read",
+        found.name,
+        found.exports.len(),
+        used.len()
+    );
+    for (title, list) in [
+        ("Used:", used),
+        ("Not used (a program may look them up as it runs):", unused),
+    ] {
+        if !list.is_empty() {
+            let _ = writeln!(out, "{title}");
+        }
+        for e in list {
+            let name = match (&e.name, e.ordinal) {
+                (Some(n), Some(o)) => format!("{n}  #{o}"),
+                (Some(n), None) => n.clone(),
+                (None, o) => format!("#{}", o.unwrap_or_default()),
+            };
+            let to = e.forwarded_to.as_ref();
+            let to = to.map(|t| format!("  -> {t}")).unwrap_or_default();
+            let by = if e.used_by.is_empty() {
+                String::new()
+            } else {
+                format!("  by {}", e.used_by.join(", "))
+            };
+            let _ = writeln!(out, "  {name}{to}{by}");
+        }
     }
     out
 }
@@ -368,7 +518,14 @@ fn list_dirs(tried: &[PathBuf], pe: bool) -> String {
 
 /// Module `m`'s dependencies, at `depth`: each once (later, "above"),
 /// API sets of one host together.
-fn tree(g: &Graph, a: &Shown, m: usize, depth: usize, shown: &mut [bool], out: &mut String) {
+fn tree(
+    g: &Graph,
+    a: &Shown,
+    m: usize,
+    depth: usize,
+    shown: &mut [Option<usize>],
+    out: &mut String,
+) {
     if depth > a.depth {
         return;
     }
@@ -395,7 +552,8 @@ fn tree(g: &Graph, a: &Shown, m: usize, depth: usize, shown: &mut [bool], out: &
         };
         line(g, &pad, &name, d.module, d.kind, shown, out);
         imports(a, &pad, d, out);
-        if !std::mem::replace(&mut shown[d.module], true) {
+        if shown[d.module].is_none() {
+            shown[d.module] = Some(m);
             tree(g, a, d.module, depth + 1, shown, out);
         }
     }
@@ -406,7 +564,8 @@ fn tree(g: &Graph, a: &Shown, m: usize, depth: usize, shown: &mut [bool], out: &
             format!("{} API sets -> {}", names.len(), g.modules[host].name)
         };
         line(g, &pad, &label, host, DepKind::Import, shown, out);
-        if !std::mem::replace(&mut shown[host], true) {
+        if shown[host].is_none() {
+            shown[host] = Some(m);
             tree(g, a, host, depth + 1, shown, out);
         }
     }
@@ -418,14 +577,17 @@ fn line(
     name: &str,
     target: usize,
     kind: DepKind,
-    shown: &[bool],
+    shown: &[Option<usize>],
     out: &mut String,
 ) {
     let t = &g.modules[target];
-    let place = if shown[target] && t.status.path().is_some() {
-        "(above)".to_string()
-    } else {
-        where_is(&t.status, is_pe(g))
+    let place = match shown[target] {
+        // (Where its own are.)
+        Some(0) if t.status.path().is_some() => "(above)".to_string(),
+        Some(under) if t.status.path().is_some() => {
+            format!("(above, under {})", g.modules[under].name)
+        }
+        _ => where_is(&t.status, is_pe(g)),
     };
     let _ = writeln!(out, "{pad}{name}  {place}{}", tag(kind));
 }

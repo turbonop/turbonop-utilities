@@ -129,6 +129,8 @@ pub(crate) struct State {
     /// The first module loaded of each file name (lower case), without
     /// those of assemblies.
     names: HashMap<String, usize>,
+    /// The module of each file loaded (see [`file_key`]): not opened again.
+    files: HashMap<String, usize>,
     /// Each module's exports: by name (and its forwarder), by ordinal.
     exports: HashMap<usize, Exports>,
     /// Whether this host's own Windows directory is the system root (then
@@ -415,9 +417,20 @@ fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
-/// Notes that module `m` is loaded, of the file `name`.
-pub(crate) fn loaded(ctx: &mut Ctx<'_>, m: usize, name: &str) {
-    ctx.pe.names.entry(name.to_lowercase()).or_insert(m);
+/// Notes that module `m` is loaded, from `path`; `named`: whether another
+/// module that imports its file's name gets it.
+pub(crate) fn loaded(ctx: &mut Ctx<'_>, m: usize, path: &Path, named: bool) {
+    ctx.pe.files.entry(file_key(path)).or_insert(m);
+    if let Some(name) = path.file_name().filter(|_| named) {
+        let name = name.to_string_lossy().to_lowercase();
+        ctx.pe.names.entry(name).or_insert(m);
+    }
+}
+
+/// `path`, however it is written (any case, either separator).
+fn file_key(path: &Path) -> String {
+    let path = crate::search::normalize(path);
+    path.to_string_lossy().replace('/', "\\").to_lowercase()
 }
 
 /// The DLLs (and assemblies) module `m` loads.
@@ -708,6 +721,9 @@ fn look(ctx: &Ctx<'_>, places: Vec<(PathBuf, Found)>, searched: bool) -> Resolve
     let mut tried = Vec::new();
     let mut other = None;
     for (path, how) in places {
+        if let Some(&m) = ctx.pe.files.get(&file_key(&path)) {
+            return Resolved::Module(m);
+        }
         match ctx.search.open(&path) {
             Ok(loaded) => return Resolved::File { path, how, loaded },
             Err(Reject::Absent) => {}

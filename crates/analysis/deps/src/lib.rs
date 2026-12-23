@@ -945,9 +945,9 @@ impl Ctx<'_> {
             _ => false,
         };
         if self.format == Format::Pe
-            && matches!(&status, Status::Found { how, .. } if *how != Found::Assembly)
+            && let Status::Found { path, how } = &status
         {
-            pe::loaded(self, i, &name);
+            pe::loaded(self, i, path, *how != Found::Assembly);
         }
         self.graph.modules.push(Module {
             format,

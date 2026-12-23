@@ -57,6 +57,12 @@ fn cancelled() {
         debug: None,
     };
     assert!(panics::compute(&session, &request).is_err_and(cancelled));
+    let request = futures::Request {
+        image: &image,
+        debug: None,
+        text: None,
+    };
+    assert!(futures::compute(&session, &request).is_err_and(cancelled));
 }
 
 #[test]
@@ -199,4 +205,51 @@ fn what_panics_cost() {
     }
     let found = panics_of("xref/xref-x64.exe");
     assert!(!found.rust && found.size == 0);
+}
+
+/// Each future, and what it holds over each wait: the same of a PDB and of
+/// DWARF.
+#[test]
+fn futures_and_what_they_hold() {
+    for (shop, sizes) in SHOPS
+        .iter()
+        .zip([[304, 264, 2], [304, 264, 2], [288, 264, 2]])
+    {
+        let image = testdata(shop);
+        let mut request = futures::Request {
+            image: &image,
+            debug: None,
+            text: None,
+        };
+        let session = Session::default();
+        let found = futures::compute(&session, &request).unwrap();
+        let of: Vec<(&str, u64)> = found
+            .futures
+            .iter()
+            .map(|f| (f.name.as_str(), f.size))
+            .collect();
+        let names = [
+            "shop::checkout::{async_fn_env#0}",
+            "shop::fetch::{async_fn_env#0}",
+            "shop::checkout::{async_fn#0}::{async_block_env#0}",
+        ];
+        let expected: Vec<(&str, u64)> = names.into_iter().zip(sizes).collect();
+        assert_eq!(of, expected, "{shop}");
+        let fetch = &found.futures[1];
+        assert_eq!(fetch.of_crate.as_deref(), Some("shop"), "{shop}");
+        let waits: Vec<&futures::State> = fetch
+            .states
+            .iter()
+            .filter(|s| matches!(s.at, futures::At::Wait(_)))
+            .collect();
+        assert_eq!(waits.len(), 2, "{shop}: {fetch:?}");
+        for w in waits {
+            let page = &w.holds[0];
+            assert_eq!((page.name.as_str(), page.size), ("page", 256), "{shop}");
+            assert!(w.size <= fetch.size, "{shop}: {w:?}");
+        }
+        request.text = Some("block");
+        let blocks = futures::compute(&session, &request).unwrap().futures;
+        assert_eq!(blocks.len(), 1, "{shop}");
+    }
 }

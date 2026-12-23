@@ -79,3 +79,21 @@ fn panics() {
         assert_eq!(v["kinds"].as_array().unwrap().len(), 5, "{shop}: {v}");
     }
 }
+
+#[test]
+fn futures() {
+    // (The last has no debug information, which alone has types.)
+    for shop in &SHOPS[..3] {
+        let out = hexcavator(shop, &["futures"]);
+        for has in [
+            "264      2  shop::fetch::{async_fn_env#0}  (shop)",
+            "at its start: 1 byte: seed 1 (u8)",
+            "wait 0: 258 bytes: page 256 ([u8; 256]), ",
+        ] {
+            assert!(out.contains(has), "{shop}: {has}: {out}");
+        }
+        let out = hexcavator(shop, &["futures", "--json"]);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["futures"][0]["states"][3]["at"]["wait"], 0, "{shop}: {v}");
+    }
+}

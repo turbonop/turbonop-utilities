@@ -19,6 +19,7 @@ mod disasm;
 mod dump;
 mod dwarf;
 mod findings;
+mod futures;
 mod generics;
 mod info;
 mod init;

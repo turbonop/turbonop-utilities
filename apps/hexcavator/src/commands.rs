@@ -313,6 +313,19 @@ static COMMANDS: &[Command] = &[
         run: Run::Parsed(crate::panics::run),
     },
     Command {
+        name: "futures",
+        group: Group::Size,
+        operands: &[
+            IMAGE,
+            operand("text", "only the futures whose names have it").optional(),
+        ],
+        summary: "by the sizes of a Rust program's async functions' futures",
+        about: crate::futures::ABOUT,
+        options: crate::futures::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::futures::run),
+    },
+    Command {
         name: "inlines",
         group: Group::Size,
         operands: &[IMAGE],

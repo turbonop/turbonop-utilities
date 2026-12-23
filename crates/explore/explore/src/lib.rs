@@ -26,6 +26,7 @@ use turbonop_global_alloc as _;
 pub mod at;
 pub mod data;
 mod error;
+pub mod futures;
 pub mod generics;
 pub mod panics;
 mod rust;

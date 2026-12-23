@@ -35,9 +35,9 @@
 //! "unknown size" runs to whatever range happens to be added next), and
 //! only data no symbol has is charged; ARM64 code is searched for
 //! references too; objects, whose code is unrelocated, are not; and
-//! `inlines` charges the tables and referenced data to lines (bloaty means
-//! to, but labels every section before its tables pass, which then finds
-//! nothing to charge).
+//! `inlines` charges the tables, and referenced data without a symbol, to
+//! lines (bloaty means to, but labels every section before its tables pass,
+//! which then finds nothing to charge).
 //!
 //! As bloaty does, a fallback range of at most 16 bytes right after a
 //! labeled one is counted as its padding when rolling up (see

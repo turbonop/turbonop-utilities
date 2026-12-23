@@ -35,7 +35,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         "the system: a Windows directory (PE), or the root of a Linux or macOS file system \
          (default: this host's, for its own format)",
     ),
-    options::value(&["L"], "<dir>", "another directory to search (any number)"),
+    options::value(&["L"], "<dir>", "another directory to search (any number)").repeated(),
     options::value(
         &["apiset"],
         "<file>",

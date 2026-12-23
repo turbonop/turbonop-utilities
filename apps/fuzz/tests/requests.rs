@@ -39,7 +39,7 @@ fn every_command_and_tool_is_asked() {
         .iter()
         .filter_map(|v| Some(v["params"]["name"].as_str()?.to_string()))
         .collect();
-    assert!(asked.len() >= 13, "{asked:?}");
+    assert!(asked.len() > 25, "{asked:?}");
 }
 
 /// Every command reads damaged files in some target (the `serve` target's
@@ -119,7 +119,7 @@ fn requests_name_fixtures_or_nothing() {
     ]));
     assert!(refused(&["deps", "-L", "--sysroot", &root, "nonesuch.exe"]));
     assert!(!refused(&["size", "-json", "nonesuch.exe", "std::vector"]));
-    let tool = json!({"params": {"name": "symbols", "arguments": {"path": there}}});
+    let tool = json!({"params": {"name": "symbols", "arguments": {"image": there}}});
     assert!(!is_confined(&tool, &directory));
 
     let lines = |s: &str| confined_lines(s.as_bytes(), &directory);

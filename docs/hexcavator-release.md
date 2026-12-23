@@ -103,7 +103,9 @@ The same options everywhere (`--json`, `--csv`, `--limit`, `--sort`,
 dumpbin's by `dump`. Exit codes: 0, done; 1, the answer is no (a budget
 exceeded, two files that differ); 2, a usage error; 3, a failure.
 
-Done, but for schemas from the table, which come with the session.
+Done, but for the editor's list. The MCP server's tools are the commands,
+their schemas from the table; its responses are typed when the session's
+are.
 
 ## 3. Parity
 

@@ -203,7 +203,7 @@ fn a_range_list_many_functions_name_is_bounded() {
     });
     assert!(symbols >= functions as u64, "{symbols}");
     assert!(symbols <= budget + functions as u64, "{symbols}");
-    // (About 2 s natively. Under emulation, as CI's big-endian job runs
+    // (A fraction of a second natively. Under emulation, as CI's big-endian job runs
     // it, the job says how much slower it is.)
     let slowdown: u64 = std::env::var("TURBONOP_TEST_SLOWDOWN")
         .ok()

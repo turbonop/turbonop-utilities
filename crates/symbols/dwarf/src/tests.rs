@@ -146,6 +146,8 @@ fn dwarf4_strings_ranges_and_locations() {
             assert_eq!(name.at, Some((StrSection::Str, 3)));
             assert_eq!(u.low_pc, 0x1000);
             let (list, len) = u.range_list(0, u.low_pc).unwrap();
+            let (first, _) = u.range_list_up_to(0, u.low_pc, 1).unwrap();
+            assert_eq!(first, list[..1]);
             assert_eq!(list, [(0x1010, 0x10), (0x9000, 4)]);
             assert_eq!(len, 64);
             let (_, attrs, u) = &dies[1];
@@ -213,6 +215,8 @@ fn dwarf5_indexed_strings_addresses_and_rnglists() {
         let off = u.rnglist_offset(i).unwrap();
         assert_eq!(off, 16);
         let (list, len) = u.rnglist(off).unwrap();
+        let (first, _) = u.rnglist_up_to(off, 1).unwrap();
+        assert_eq!(first, list[..1]);
         assert_eq!(list, [(0x4010, 0x20), (0x8000, 0x40), (0x7000, 8)]);
         assert_eq!(len as usize, rl.out.len() - 16);
         let (_, attrs, u) = &dies[1];

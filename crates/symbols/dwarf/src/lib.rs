@@ -828,12 +828,22 @@ impl<'d> Unit<'d> {
     /// relative to `base` (the unit's `DW_AT_low_pc`) until a base
     /// address entry: `(start, size)` pairs, and the list's length.
     pub fn range_list(&self, offset: u64, base: u64) -> Option<(Vec<(u64, u64)>, u64)> {
+        self.range_list_up_to(offset, base, usize::MAX)
+    }
+
+    /// [`Self::range_list`], read no further than its first `most` ranges.
+    pub fn range_list_up_to(
+        &self,
+        offset: u64,
+        base: u64,
+        most: usize,
+    ) -> Option<(Vec<(u64, u64)>, u64)> {
         let start = usize::try_from(offset).ok()?;
         let mut r = Reader::new(self.s.ranges, start, self.s.endian);
         let n = usize::from(self.address_size);
         let mut base = base;
         let mut out = Vec::new();
-        loop {
+        while out.len() < most {
             let (a, b) = (r.uint(n)?, r.uint(n)?);
             if a == 0 && b == 0 {
                 break;
@@ -860,12 +870,17 @@ impl<'d> Unit<'d> {
     /// The ranges of the `.debug_rnglists` list at `offset` (DWARF 5):
     /// `(start, size)` pairs, and the list's length.
     pub fn rnglist(&self, offset: u64) -> Option<(Vec<(u64, u64)>, u64)> {
+        self.rnglist_up_to(offset, usize::MAX)
+    }
+
+    /// [`Self::rnglist`], read no further than its first `most` ranges.
+    pub fn rnglist_up_to(&self, offset: u64, most: usize) -> Option<(Vec<(u64, u64)>, u64)> {
         let start = usize::try_from(offset).ok()?;
         let mut r = Reader::new(self.s.rnglists, start, self.s.endian);
         let n = usize::from(self.address_size);
         let mut base = self.low_pc;
         let mut out = Vec::new();
-        loop {
+        while out.len() < most {
             match r.u8()? {
                 DW_RLE_END_OF_LIST => break,
                 DW_RLE_BASE_ADDRESSX => base = self.indexed_address(r.uleb()?)?,

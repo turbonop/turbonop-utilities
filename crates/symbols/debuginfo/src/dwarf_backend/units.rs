@@ -83,7 +83,7 @@ impl DwarfInfo<'_> {
     /// all told (see [`super::RANGES_PER_BYTE`]): if units read at once
     /// came to the bound, which of them had their ranges cut short is a
     /// matter of chance, and they are read again in turn. (Once: the bound
-    /// has then been reached for good.)
+    /// has then been reached for good. One unit leaves nothing to chance.)
     fn read_units<R: Send>(
         &self,
         threads: Threads,
@@ -97,7 +97,7 @@ impl DwarfInfo<'_> {
             |i| units[i].end.saturating_sub(units[i].offset),
             |i| read(units[i]),
         );
-        if before == 0 || self.ranges_left.load(Ordering::Relaxed) != 0 {
+        if units.len() < 2 || before == 0 || self.ranges_left.load(Ordering::Relaxed) != 0 {
             return out;
         }
         drop(out);

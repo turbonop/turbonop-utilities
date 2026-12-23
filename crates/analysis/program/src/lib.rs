@@ -432,6 +432,15 @@ fn member_place(data: &[u8], name: &str) -> Option<(usize, usize)> {
     Some((start, start.checked_add(m.data.len())?))
 }
 
+/// What to say of the image at `path` when it is analyzed without debug
+/// information ([`Opened::open_or_infer`]).
+pub fn inferred_note(path: &Path) -> String {
+    format!(
+        "{}: no debug information found: its functions and data are what its symbols, exports, unwind data, and calls show, sub_<address> where nothing names one (-debug gives it)",
+        path.display()
+    )
+}
+
 /// An image and its debug information, opened (memory-mapped).
 pub struct Opened {
     path: PathBuf,
@@ -445,6 +454,9 @@ pub struct Opened {
     objects: Vec<MapObject>,
     /// A universal file's image: the one chosen.
     slice: SliceChoice,
+    /// Why there is no debug information, if there is none
+    /// ([`Opened::open_or_infer`]).
+    missing: Option<Error>,
 }
 
 impl Opened {
@@ -468,6 +480,45 @@ impl Opened {
     pub fn open_with(path: &Path, debug: Option<&Path>, slice: SliceChoice) -> Result<Self, Error> {
         let data = Mmap::open(path).map_err(Error::io(path))?;
         Self::open_mapped_with(path, data, debug, slice)
+    }
+
+    /// [`Opened::open_with`], but an image no debug information is found for
+    /// is opened too: its symbols are then those the image itself has (its
+    /// symbol table's, its exports), and the functions its unwind data,
+    /// calls, and pointers show, named by their addresses
+    /// ([`turbonop_size::inferred`]). [`Opened::missing_debug`] says so.
+    ///
+    /// # Errors
+    ///
+    /// If a file can't be read, the image isn't one, or the debug
+    /// information given isn't its.
+    pub fn open_or_infer(
+        path: &Path,
+        debug: Option<&Path>,
+        slice: SliceChoice,
+    ) -> Result<Self, Error> {
+        match Self::open_with(path, debug, slice) {
+            Err(missing @ Error::NoDebug { .. }) if debug.is_none() => {
+                let open = || Mmap::open(path).map_err(Error::io(path));
+                Ok(Self {
+                    path: path.to_path_buf(),
+                    data: open()?,
+                    debug_path: path.to_path_buf(),
+                    debug: DebugFile::Mapped(open()?),
+                    splits: Vec::new(),
+                    objects: Vec::new(),
+                    slice,
+                    missing: Some(missing),
+                })
+            }
+            opened => opened,
+        }
+    }
+
+    /// Why there is no debug information ([`Error::NoDebug`]), if there is
+    /// none: what is known of the program is what its image shows.
+    pub fn missing_debug(&self) -> Option<&Error> {
+        self.missing.as_ref()
     }
 
     /// [`Opened::open`], of an image already read: `data`, from `path` (a
@@ -514,6 +565,7 @@ impl Opened {
                     splits: Vec::new(),
                     objects,
                     slice,
+                    missing: None,
                 });
             }
             Err(e) => return Err(e),
@@ -530,6 +582,7 @@ impl Opened {
             splits,
             objects: Vec::new(),
             slice,
+            missing: None,
         })
     }
 
@@ -601,7 +654,10 @@ impl Opened {
         self.debug_info_of(&image)
     }
 
-    fn debug_info_of(&self, image: &AnyImage<'_>) -> Result<DebugInfo<'_>, Error> {
+    fn debug_info_of<'a>(&'a self, image: &AnyImage<'a>) -> Result<DebugInfo<'a>, Error> {
+        if self.missing.is_some() {
+            return Ok(DebugInfo::none(image));
+        }
         let mut debug = if self.objects.is_empty() {
             self.debug
                 .parse(self.slice)

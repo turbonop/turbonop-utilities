@@ -82,7 +82,7 @@ pub fn is_address(s: &str) -> bool {
 
 /// An image opened: with its debug information, or without.
 enum File {
-    Debug(crate::Opened),
+    Debug(Box<crate::Opened>),
     Plain(Mmap),
 }
 
@@ -212,7 +212,7 @@ pub fn with_symbolizer<R>(
     for (i, ImageAt { path, .. }) in images.iter().enumerate() {
         let debug = debug.filter(|_| i == 0);
         opened.push(match crate::Opened::open_with(path, debug, slice) {
-            Ok(x) => File::Debug(x),
+            Ok(x) => File::Debug(Box::new(x)),
             Err(e) if debug.is_some() => return Err(e),
             Err(_) => File::Plain(Mmap::open(path).map_err(Error::io(path))?),
         });

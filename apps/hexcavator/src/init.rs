@@ -74,6 +74,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         return crate::out::answer(args, found, |_| String::new());
     }
     let found = init::compute(&session, &request)?;
+    crate::out::note(found.note.as_deref());
     crate::out::answer(args, found, |found| {
         let name = image.file_name().unwrap_or(image.as_os_str());
         text(found, &name.to_string_lossy())

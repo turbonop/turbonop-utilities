@@ -24,6 +24,10 @@ pub struct Request<'a> {
 pub struct Response {
     /// Each table.
     pub tables: Vec<Table>,
+    /// That no debug information was found, and what the answer rests on
+    /// instead, if so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// A virtual function table.
@@ -77,9 +81,9 @@ pub struct Slot {
 ///
 /// # Errors
 ///
-/// An image that can't be read, or has no debug information.
+/// An image that can't be read.
 pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
-    let opened = session.open(request.image, request.debug)?;
+    let opened = session.open_or_infer(request.image, request.debug)?;
     let program = opened.program()?;
     session.check()?;
     let mut tables = program.vtables()?;
@@ -110,5 +114,8 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             slots: t.slots.into_iter().enumerate().map(slot).collect(),
         })
         .collect();
-    Ok(Response { tables })
+    Ok(Response {
+        tables,
+        note: crate::session::note(&opened),
+    })
 }

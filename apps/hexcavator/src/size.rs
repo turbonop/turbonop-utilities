@@ -3,6 +3,7 @@
 //! bloaty-style report by any data sources, optionally as a diff against a
 //! base image.
 
+use crate::commands::maps_of;
 use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ use std::process::ExitCode;
 
 use turbonop_image::{AnyImage, ImageView};
 use turbonop_mmap::Mmap;
-use turbonop_program::maps::{Files, maps_of, model_of_map, source_map_for};
+use turbonop_program::maps::{Files, model_of_map, source_map_for};
 use turbonop_size::custom::{Config, CustomSource};
 use turbonop_size::rollup::{self, Domain, Report, Rollup, SortBy};
 use turbonop_size::sources::Source;

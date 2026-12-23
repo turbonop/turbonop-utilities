@@ -45,6 +45,10 @@ pub struct Response {
     pub phases: Vec<Phase>,
     /// The program's own code, which runs next.
     pub main: Option<Function>,
+    /// That no debug information was found, and what the answer rests on
+    /// instead, if so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// Functions that run for one reason, one after another.
@@ -100,9 +104,9 @@ pub struct Callees {
 ///
 /// # Errors
 ///
-/// An image that can't be read, or has no debug information.
+/// An image that can't be read.
 pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
-    let opened = session.open(request.image, request.debug)?;
+    let opened = session.open_or_infer(request.image, request.debug)?;
     let program = opened.program()?;
     let model = program.model()?;
     let x = program.references()?;
@@ -138,6 +142,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         library: found.library,
         phases,
         main: found.main.map(|m| functions.listed(m, of_main)),
+        note: crate::session::note(&opened),
     })
 }
 
@@ -147,7 +152,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
 ///
 /// As [`compute`]'s; [`Error::NotFound`], if it has no such node.
 pub fn callees(session: &Session, request: &Request<'_>, node: u32) -> Result<Callees, Error> {
-    let opened = session.open(request.image, request.debug)?;
+    let opened = session.open_or_infer(request.image, request.debug)?;
     let program = opened.program()?;
     let x = program.references()?;
     if node as usize >= x.names.len() {

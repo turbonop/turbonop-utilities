@@ -6,9 +6,10 @@ use std::process::ExitCode;
 use turbonop_size::rollup::Rollup;
 use turbonop_size::sources::Source;
 
+use crate::commands::maps_of;
 use crate::options::{self, Arguments, OptionSpec, Outcome};
 use crate::size::{Options, asked};
-use turbonop_program::maps::{Files, maps_of, source_map_for};
+use turbonop_program::maps::{Files, source_map_for};
 
 pub(crate) const ABOUT: &str = "\
 Holds an image to a size budget: a file of JSON rules, limits on sizes (of

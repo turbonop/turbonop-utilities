@@ -57,6 +57,10 @@ pub struct Response {
     pub pointers: Vec<Pointer>,
     /// Its value as its type, if the debug information gives one.
     pub value: Option<Value>,
+    /// That no debug information was found, and what the answer rests on
+    /// instead, if so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// A slot the loader writes an address into.
@@ -134,10 +138,10 @@ fn hexadecimal<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::E
 ///
 /// # Errors
 ///
-/// An image that can't be read, or has no debug information; no datum (or
+/// An image that can't be read; no datum (or
 /// no one datum) of the name.
 pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
-    let opened = session.open(request.image, request.debug)?;
+    let opened = session.open_or_infer(request.image, request.debug)?;
     let program = opened.program()?;
     let d = program.datum(request.name, request.most_bytes, request.elements)?;
     session.check()?;
@@ -163,6 +167,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             })
             .collect(),
         value: d.value.map(|v| named(v, &names)),
+        note: crate::session::note(&opened),
     })
 }
 

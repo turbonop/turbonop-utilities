@@ -37,6 +37,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         in_file: args.has("file"),
     };
     let found = at::compute(&Session::new(slice), &request)?;
+    crate::out::note(found.note.as_deref());
     crate::out::answer(args, found, text)
 }
 

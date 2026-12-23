@@ -58,6 +58,21 @@ impl Session {
         self.check()?;
         Ok(Opened::open_with(path, debug, self.slice)?)
     }
+
+    /// [`Session::open`], but without debug information, what the image
+    /// itself shows (see [`note`]).
+    pub(crate) fn open_or_infer(&self, path: &Path, debug: Option<&Path>) -> Result<Opened, Error> {
+        self.check()?;
+        Ok(Opened::open_or_infer(path, debug, self.slice)?)
+    }
+}
+
+/// What is to be said of an answer about `opened`: that there was no debug
+/// information, if there was none.
+pub(crate) fn note(opened: &Opened) -> Option<String> {
+    opened
+        .missing_debug()
+        .map(|_| turbonop_program::inferred_note(opened.path()))
 }
 
 /// Cancels a [`Session`]: its question ends at the next step of its work

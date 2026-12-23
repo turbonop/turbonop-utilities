@@ -40,7 +40,7 @@ use crate::{
 const MAX_DIRS: usize = 1 << 12;
 
 /// An object's dynamic strings: its needed libraries, rpath, runpath.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Dynamic {
     needed: Vec<String>,
     rpath: Vec<String>,
@@ -240,7 +240,12 @@ pub(crate) fn c_library(ctx: &Ctx<'_>) -> CLibrary {
             .max();
         CLibrary::Glibc(version)
     };
-    if let Some(interpreter) = file(ctx, 0).and_then(|f| f.dynamic.interp.as_deref()) {
+    let program = ctx.elf.program.as_ref().map(|p| &p.dynamic);
+    let root = file(ctx, 0).map(|f| &f.dynamic);
+    let interpreter = root
+        .and_then(|d| d.interp.as_deref())
+        .or_else(|| program?.interp.as_deref());
+    if let Some(interpreter) = interpreter {
         let name = last(interpreter);
         return if name.starts_with("ld-musl-") {
             CLibrary::Musl
@@ -285,9 +290,18 @@ enum Rules {
     Bionic,
 }
 
+/// The program given for a library: whose run paths are searched for what
+/// the library needs, and whose loader does it.
+struct Program {
+    /// The directory it is in, links followed.
+    origin: Option<PathBuf>,
+    dynamic: Dynamic,
+}
+
 /// What the search keeps.
 #[derive(Default)]
 pub(crate) struct State {
+    program: Option<Program>,
     rules: Option<Rules>,
     /// `/etc/ld.so.cache`, once read (`None` in it: there is none).
     cache: Option<Option<Vec<Cached>>>,
@@ -298,6 +312,29 @@ pub(crate) struct State {
     /// The modules loaded, by the names that find them again: those they
     /// were loaded by, and (glibc's) their `DT_SONAME`s.
     names: HashMap<String, usize>,
+}
+
+impl State {
+    /// The state of a search, the program given read.
+    pub fn new(ctx: &mut Ctx<'_>) -> Self {
+        let Some(path) = &ctx.options.program else {
+            return State::default();
+        };
+        let map = turbonop_mmap::Mmap::open_named(path).ok();
+        let image = map.as_ref().and_then(|m| AnyImage::parse(m).ok());
+        let links = Links::read(image.as_ref());
+        if !links.executable {
+            ctx.note(format!("{} isn't an ELF program", path.display()));
+            return State::default();
+        }
+        State {
+            program: Some(Program {
+                origin: origin_of(path, true),
+                dynamic: links.dynamic,
+            }),
+            ..State::default()
+        }
+    }
 }
 
 /// A library of the cache: see [`ld_cache::CachedLibrary`].
@@ -405,20 +442,18 @@ fn rooted(ctx: &Ctx<'_>, path: &str) -> Option<PathBuf> {
 /// The directory module `m` is in: the program's, links followed (as the
 /// kernel tells a loader), a library's as it was found.
 fn origin(ctx: &Ctx<'_>, m: usize) -> Option<PathBuf> {
-    let path = ctx.graph.modules[m].status.path()?;
-    if m == 0 && std::fs::symlink_metadata(path).is_ok_and(|d| d.is_symlink()) {
+    origin_of(ctx.graph.modules[m].status.path()?, m == 0)
+}
+
+/// The directory `path` is in; `linked`: links followed.
+fn origin_of(path: &Path, linked: bool) -> Option<PathBuf> {
+    if linked && std::fs::symlink_metadata(path).is_ok_and(|d| d.is_symlink()) {
         return std::fs::canonicalize(path)
             .ok()?
             .parent()
             .map(Path::to_path_buf);
     }
-    path.parent().map(|p| {
-        if p.as_os_str().is_empty() {
-            PathBuf::from(".")
-        } else {
-            p.to_path_buf()
-        }
-    })
+    path.parent().map(|_| crate::search::directory_of(path))
 }
 
 /// Replaces the tokens of `text` (`$NAME`, `${NAME}`) by what `value` says
@@ -457,6 +492,11 @@ fn replace_tokens(text: &str, value: impl Fn(&str) -> Option<String>) -> String 
 /// starts with `$ORIGIN`). `None`: under a system root there isn't.
 fn expand(ctx: &mut Ctx<'_>, m: usize, entry: &str) -> Option<PathBuf> {
     let origin = origin(ctx, m);
+    expand_from(ctx, origin.as_deref(), entry)
+}
+
+/// The same, of an object in the directory `origin`.
+fn expand_from(ctx: &mut Ctx<'_>, origin: Option<&Path>, entry: &str) -> Option<PathBuf> {
     let library = entry
         .contains("LIB")
         .then(|| built_in(ctx).first().cloned())
@@ -471,8 +511,8 @@ fn expand(ctx: &mut Ctx<'_>, m: usize, entry: &str) -> Option<PathBuf> {
             entry.starts_with("${")
                 || !r.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
         });
-    let here = origin.as_ref().map(|o| o.to_string_lossy().into_owned());
-    let there = origin.as_ref().map(|o| {
+    let here = origin.map(|o| o.to_string_lossy().into_owned());
+    let there = origin.map(|o| {
         let inside = ctx.sysroot.as_ref().and_then(|r| o.strip_prefix(r).ok());
         match inside {
             Some(i) => format!("/{}", i.to_string_lossy().replace('\\', "/")),
@@ -848,6 +888,14 @@ fn run_paths(ctx: &mut Ctx<'_>, m: usize) -> (Vec<PathBuf>, Vec<PathBuf>) {
                 .unwrap_or_default();
             rpaths.extend(own.iter().filter_map(|r| expand(ctx, o, r)));
         }
+        // (Last, the program's, where it isn't the root.)
+        if let Some(p) = ctx.elf.program.take() {
+            if p.dynamic.runpath.is_empty() {
+                let own = p.dynamic.rpath.iter();
+                rpaths.extend(own.filter_map(|r| expand_from(ctx, p.origin.as_deref(), r)));
+            }
+            ctx.elf.program = Some(p);
+        }
     }
     let runpaths = runpath.iter().filter_map(|r| expand(ctx, m, r)).collect();
     (rpaths, runpaths)
@@ -905,10 +953,14 @@ fn musl_places(ctx: &mut Ctx<'_>, m: usize) -> Vec<Place> {
         .cloned()
         .map(place(Found::SearchDir))
         .collect();
-    for o in loaders(ctx, m) {
-        let Some(d) = file(ctx, o).map(|f| &f.dynamic) else {
-            continue;
-        };
+    let program = ctx.elf.program.take();
+    let objects: Vec<(Option<PathBuf>, Dynamic)> = loaders(ctx, m)
+        .into_iter()
+        .filter_map(|o| Some((origin(ctx, o), file(ctx, o)?.dynamic.clone())))
+        .chain(program.iter().map(|p| (p.origin.clone(), p.dynamic.clone())))
+        .collect();
+    ctx.elf.program = program;
+    for (origin, d) in &objects {
         // (Either tag, alike.)
         let (path, how) = if d.runpath.is_empty() {
             (d.rpath.clone(), Found::Rpath)
@@ -925,14 +977,16 @@ fn musl_places(ctx: &mut Ctx<'_>, m: usize) -> Vec<Place> {
             out.extend(
                 path.iter()
                     .filter(|r| !r.is_empty())
-                    .filter_map(|r| expand(ctx, o, r))
+                    .filter_map(|r| expand_from(ctx, origin.as_deref(), r))
                     .map(place(how)),
             );
         }
     }
     // Its own file of directories, else those built in.
+    let program = ctx.elf.program.as_ref();
     let named = file(ctx, 0)
         .and_then(|f| f.dynamic.interp.clone())
+        .or_else(|| program?.dynamic.interp.clone())
         .and_then(|i| {
             let name = i.rsplit('/').next()?;
             let machine = name.strip_prefix("ld-musl-")?.strip_suffix(".so.1")?;

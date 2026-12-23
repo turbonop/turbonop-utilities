@@ -553,6 +553,7 @@ pub(crate) struct Ctx<'o> {
     pub search: search::Search,
     pub pe: pe::State,
     pub elf: elf::State,
+    pub macho: macho::State,
 }
 
 /// What a module names, to be found: its name, how it's loaded, and what
@@ -654,9 +655,13 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
         search: search::Search::new(format, arch, options.slice),
         pe: pe::State::default(),
         elf: elf::State::default(),
+        macho: macho::State::default(),
     };
-    if format == Format::Pe {
-        ctx.pe = pe::State::new(&mut ctx, root);
+    match format {
+        Format::Pe => ctx.pe = pe::State::new(&mut ctx, root),
+        Format::Elf => ctx.elf = elf::State::new(&mut ctx),
+        Format::MachO => ctx.macho = macho::State::new(&mut ctx),
+        Format::Wasm | Format::Coff => {}
     }
     let name = root.file_name().map_or_else(
         || root.display().to_string(),
@@ -700,6 +705,19 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
     }
     ctx.problems();
     process::judge(&mut ctx);
+    let missing = |m: &Module| matches!(m.status, Status::Missing { .. });
+    if options.program.is_none()
+        && !ctx.graph.process.program
+        && format != Format::Wasm
+        && ctx.graph.modules.iter().any(missing)
+    {
+        ctx.note(
+            "the program that loads this library isn't given (--program): what isn't found here \
+             may be found by its directory, its manifest, or its run paths, or be loaded by it \
+             already"
+                .into(),
+        );
+    }
     ctx.graph.problems.sort_by_key(|p| (p.severity, p.module));
     Ok(ctx.graph)
 }

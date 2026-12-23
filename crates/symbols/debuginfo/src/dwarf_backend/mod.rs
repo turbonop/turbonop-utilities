@@ -1288,16 +1288,21 @@ impl<'data> DwarfInfo<'data> {
             }
         }
         if let Some(a) = d.attr(DW_AT_RANGES) {
+            // (No more of a list than there are ranges left to give: many
+            // DIEs may name one long list.)
+            let most = usize::try_from(self.ranges_left.load(Ordering::Relaxed))
+                .unwrap_or(usize::MAX)
+                .max(1);
             let list = match a.value {
-                Value::ListIndex(i) => u.rnglist_offset(i).and_then(|o| u.rnglist(o)),
+                Value::ListIndex(i) => u.rnglist_offset(i).and_then(|o| u.rnglist_up_to(o, most)),
                 _ => u.uint(&a.value).and_then(|o| {
                     if u.version >= 5 {
-                        u.rnglist(o)
+                        u.rnglist_up_to(o, most)
                     } else {
                         // (A split unit's are of its skeleton's
                         // `DW_AT_GNU_ranges_base`.)
                         let base = if u.split { u.rnglists_base } else { 0 };
-                        u.range_list(o.checked_add(base)?, u.low_pc)
+                        u.range_list_up_to(o.checked_add(base)?, u.low_pc, most)
                     }
                 }),
             };
@@ -1754,12 +1759,16 @@ impl<'data> DwarfInfo<'data> {
                         flags: 0,
                     });
                     // Pieces of the function elsewhere.
+                    if ranges.len() < 2 {
+                        return Walk::Into;
+                    }
+                    let name = self.qualified_name(w.at);
                     for &(at, size) in &ranges[1..] {
                         out.push(Symbol {
                             kind: SymbolKind::SeparatedBlock,
                             addr: at,
                             size: Some(size),
-                            name: self.qualified_name(w.at),
+                            name: name.clone(),
                             compiland,
                             global: false,
                             thread_local: false,

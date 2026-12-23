@@ -117,6 +117,8 @@ struct Builder<'d> {
     archive: bool,
     labels: Labels,
     len: u64,
+    /// See [`Maps::inferred`].
+    inferred: bool,
 }
 
 fn add_file(map: &mut DualMap, (s, e): (u64, u64), l: Label, base: Option<&DualMap>) {
@@ -307,11 +309,35 @@ impl Builder<'_> {
     }
 
     /// bloaty's `ParseSymbols`, names as `source` asks.
-    fn symbols_into(&mut self, map: &mut DualMap, base: &DualMap, source: Source) {
+    /// Of a stripped image, `debug`'s (a dSYM has the symbol table), or
+    /// what the image still shows.
+    fn symbols_into(
+        &mut self,
+        map: &mut DualMap,
+        base: &DualMap,
+        source: Source,
+        debug: Option<&[u8]>,
+    ) {
         let mut demangler = Demangler::new();
         let mut buf = String::new();
         for img in &self.images {
             let m = &img.m;
+            if img.member.is_none() && stripped(m) {
+                if let Some(d) = debug.and_then(|d| debug_image(d, m, m.uuid())) {
+                    for (s, end) in extents(&d) {
+                        let name = crate::elf::shown_name(s.name, source, &mut demangler, &mut buf);
+                        let l = self.labels.intern(&name);
+                        map.add_vm(img.addr(s.n_value), img.addr(end), l, base);
+                    }
+                    continue;
+                }
+                self.inferred = true;
+                for (start, end, name) in crate::inferred::labels(m.data(), source) {
+                    let l = self.labels.intern(&name);
+                    map.add_vm(img.addr(start), img.addr(end), l, base);
+                }
+                continue;
+            }
             let Some(st) = m.symtab() else { continue };
             for (s, end) in extents(m) {
                 let raw = String::from_utf8_lossy(s.name);
@@ -559,6 +585,17 @@ fn is_defined(s: &turbonop_macho::Nlist<'_>) -> bool {
     !s.is_stab() && (s.n_value != 0 || s.is_section_defined())
 }
 
+/// Whether it is a linked image whose symbol table has been stripped: no
+/// local symbols, nor the debugger's (what is left is what it exports).
+fn stripped(m: &MachO<'_>) -> bool {
+    use turbonop_macho::FileType;
+    !matches!(m.header().filetype, FileType::OBJECT | FileType::DSYM)
+        && !m
+            .symbols()
+            .iter()
+            .any(|s| s.is_stab() || (is_defined(s) && s.n_type & turbonop_macho::nlist::N_EXT == 0))
+}
+
 /// Each defined symbol (see [`is_defined`]) and where it ends: at
 /// the next symbol's address or its section's end, whichever is first.
 /// Symbols outside every section are left out.
@@ -676,6 +713,10 @@ pub fn function<'d>(
     }
     names.sort_by_key(|n| n.0);
     names.dedup_by_key(|n| n.0);
+    // (A stripped image's symbols don't say where the next function is.)
+    if stripped(&image) {
+        return crate::inferred::function(image.data(), name);
+    }
     let (s, end, shown) = match found {
         Some(f) => f,
         None => alone.take().map_err(|e| e.describe("function"))?,
@@ -727,6 +768,7 @@ pub fn maps_with_debug(
         archive: false,
         labels: Labels::default(),
         len: data.len() as u64,
+        inferred: false,
     };
     if let Some(archs) = fat_archs(data) {
         b.fat_header = Some(fat_header_size(data));
@@ -773,7 +815,7 @@ pub fn maps_with_debug(
             Source::Sections => b.commands_into(&mut map, By::Sections, Some(&base)),
             Source::Symbols | Source::RawSymbols | Source::FullSymbols | Source::Crates => {
                 b.commands_into(&mut map, By::HeadersOnly, Some(&base));
-                b.symbols_into(&mut map, &base, source);
+                b.symbols_into(&mut map, &base, source, debug);
                 b.references_into(&mut map, &base);
             }
             Source::ArMembers => {
@@ -844,6 +886,7 @@ pub fn maps_with_debug(
     }
     Ok(Maps {
         crate_hints: Default::default(),
+        inferred: b.inferred,
         labels: b.labels,
         base,
         sources: out,

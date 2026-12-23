@@ -102,7 +102,11 @@ impl Loaded {
                         self.path.display()
                     ));
                 }
-                turbonop_program::Opened::open_with(&self.path, self.debug_arg.as_deref(), slice)
+                turbonop_program::Opened::open_or_infer(
+                    &self.path,
+                    self.debug_arg.as_deref(),
+                    slice,
+                )
                     .map_err(|e| match e {
                         turbonop_program::Error::NoDebug { .. } => format!(
                             "{e}; give the debug information (a PDB, a dSYM, or a DWARF file) with the `debug` argument"
@@ -116,7 +120,19 @@ impl Loaded {
 
     /// Whether its debug information was found.
     fn has_debug(&self, slice: turbonop_macho::SliceChoice) -> bool {
-        self.opened(slice).is_ok()
+        self.opened(slice)
+            .is_ok_and(|o| o.missing_debug().is_none())
+    }
+
+    /// What an answer about its symbols begins with, if they are what its
+    /// image alone shows.
+    fn note(&self, slice: turbonop_macho::SliceChoice) -> String {
+        match self.opened(slice) {
+            Ok(o) if o.missing_debug().is_some() => {
+                format!("({})\n", turbonop_program::inferred_note(&self.path))
+            }
+            _ => String::new(),
+        }
     }
 
     /// The program: the image and its debug information, parsed.
@@ -273,9 +289,8 @@ impl Server {
                 .as_ref()
                 .is_none_or(|q| name.to_lowercase().contains(q))
         };
-        if !loaded.has_debug(slice) {
-            // Objects, and images without debug information: the symbols
-            // source's labels.
+        if loaded.opened(slice).is_err() {
+            // Objects: the symbols source's labels.
             let maps = loaded.maps(&[Source::Symbols], slice)?;
             let rollup = Rollup::new(&maps);
             let mut rows: Vec<(&str, i64, i64)> = rollup
@@ -384,7 +399,8 @@ impl Server {
             .join("\n");
         Ok((
             format!(
-                "{total} symbols match ({total_size} file bytes); file size, memory size, RVA (from the image's start), name:\n{text}"
+                "{}{total} symbols match ({total_size} file bytes); file size, memory size, RVA (from the image's start), name:\n{text}",
+                loaded.note(slice)
             ),
             object([
                 ("matched", Value::from(total)),
@@ -402,7 +418,10 @@ impl Server {
         let program = loaded.program(slice).map_err(|e| format!("why: {e}"))?;
         let x = program.references().map_err(|e| format!("why: {e}"))?;
         let n = crate::xref::lookup(x, &name)?;
-        Ok((crate::xref::why_text(x, n), crate::xref::why_json(x, n)))
+        Ok((
+            loaded.note(slice) + &crate::xref::why_text(x, n),
+            crate::xref::why_json(x, n),
+        ))
     }
 
     fn recommend(&self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
@@ -476,7 +495,7 @@ impl Server {
             })
             .collect();
         Ok((
-            crate::query::table_text(&out),
+            loaded.note(slice) + &crate::query::table_text(&out),
             object([
                 ("matched", Value::from(out.matched)),
                 ("rows", Value::Array(rows)),
@@ -532,7 +551,7 @@ impl Server {
         }
         // Every name at the symbol's address (folded ones too).
         let mut names = Vec::new();
-        if !file && loaded.has_debug(slice) {
+        if !file && loaded.opened(slice).is_ok() {
             let all = loaded.symbols(slice)?;
             let i = all.partition_point(|s| s.addr <= addr);
             if let Some(start) = all[..i]
@@ -586,6 +605,12 @@ impl Server {
         let program = loaded
             .program(slice)
             .map_err(|e| format!("findings: {e}"))?;
+        if !loaded.has_debug(slice) {
+            return Err(format!(
+                "findings: {}: no debug information found; give it (a PDB, a dSYM, or a DWARF file) with the `debug` argument",
+                loaded.path.display()
+            ));
+        }
         let syms = loaded.symbols(slice)?;
         let (image, debug) = (&program.image, &program.debug);
         let modules = debug.compilands().map_err(|e| e.to_string())?;

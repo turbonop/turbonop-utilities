@@ -290,9 +290,7 @@ pub fn pe(
     };
     let executable = |addr: u64| {
         model.sections.iter().any(|s| {
-            s.code()
-                && addr >= s.addr
-                && addr < s.addr.saturating_add(s.size.vm.max(s.size.file))
+            s.code() && addr >= s.addr && addr < s.addr.saturating_add(s.size.vm.max(s.size.file))
         })
     };
 
@@ -590,7 +588,7 @@ pub fn pe(
         }
     }
 
-    if debug.pdb().is_some() {
+    if crate::recommend::Toolchain::of(image, Some(debug)) == crate::recommend::Toolchain::Msvc {
         return finish(b, &infos, roots, debug, arch, Linker::Msvc, |c| {
             c.characteristics & LNK_COMDAT != 0
         });
@@ -708,19 +706,11 @@ fn unnamed_functions(
     let mut added = placed
         .iter()
         .copied()
-        .zip(found.into_iter().map(|f| {
-            Info {
-                kind: Some(if f.name.is_some() {
-                    SymbolKind::Public
-                } else {
-                    SymbolKind::Inferred
-                }),
-                name: f
-                    .name
-                    .unwrap_or_else(|| crate::inferred::unnamed(image, f.start)),
-                aliases: Vec::new(),
-                unlabeled: None,
-            }
+        .zip(found.into_iter().map(|f| Info {
+            kind: Some(f.kind()),
+            name: f.name,
+            aliases: Vec::new(),
+            unlabeled: None,
         }))
         .peekable();
     let mut old = std::mem::take(infos).into_iter();
@@ -1106,9 +1096,7 @@ fn common(
 ) -> (Builder, Vec<Info>, Vec<turbonop_image::PointerSlot>) {
     let executable = |addr: u64| {
         model.sections.iter().any(|s| {
-            s.code()
-                && addr >= s.addr
-                && addr < s.addr.saturating_add(s.size.vm.max(s.size.file))
+            s.code() && addr >= s.addr && addr < s.addr.saturating_add(s.size.vm.max(s.size.file))
         })
     };
     let mut nodes = symbol_nodes(symbols, &executable);

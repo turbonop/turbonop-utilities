@@ -479,6 +479,24 @@ fn unknown(name: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
+/// The program at `path` with its debug information, or, if none is found
+/// for it, as its image shows it: said on standard error, once.
+pub(crate) fn open_or_infer(
+    command: &str,
+    path: &std::path::Path,
+    debug: Option<&std::path::Path>,
+    slice: turbonop_macho::SliceChoice,
+) -> Result<turbonop_program::Opened, String> {
+    let opened = turbonop_program::Opened::open_or_infer(path, debug, slice)?;
+    if opened.missing_debug().is_some() {
+        ereport!(
+            "hexcavator {command}: {}",
+            turbonop_program::inferred_note(path)
+        );
+    }
+    Ok(opened)
+}
+
 /// Says what was wrong with the arguments `command` was given, how it is
 /// used, and where its options are.
 pub(crate) fn misused(command: &str, message: &str) {

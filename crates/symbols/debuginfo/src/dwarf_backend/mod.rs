@@ -568,11 +568,20 @@ impl<'data> DwarfInfo<'data> {
             .filter(|id| matches!(id, DebugId::Uuid(_)))
             .collect();
         Ok(Self {
-            data: image,
-            endian: parsed.endian(),
-            arch: parsed.arch(),
-            linked: true,
             ids,
+            ..Self::none(&parsed)
+        })
+    }
+
+    /// No debug information, of an image that has none: no units, so no
+    /// symbols, types, or lines.
+    pub fn none(image: &AnyImage<'data>) -> Self {
+        Self {
+            data: image.data(),
+            endian: image.endian(),
+            arch: image.arch(),
+            linked: true,
+            ids: Vec::new(),
             ranges_left: AtomicU64::new(ranges_budget(0, &[])),
             sections: Vec::new(),
             index: OnceCell::new(),
@@ -580,7 +589,13 @@ impl<'data> DwarfInfo<'data> {
             functions: OnceCell::new(),
             splits: Vec::new(),
             rebase: None,
-        })
+        }
+    }
+
+    /// Whether there is no DWARF in it at all ([`DwarfInfo::none`], or a
+    /// debug map none of whose objects had any).
+    pub fn is_none(&self) -> bool {
+        self.sections.is_empty() && self.splits.is_empty()
     }
 
     /// Adds an object file of the image's debug map, whose functions and

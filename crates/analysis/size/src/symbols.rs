@@ -425,7 +425,11 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Resu
         // (DWARF describes only what was compiled with it: the image's own
         // symbols name the rest, as a PDB's publics do; and an object's
         // symbols name what its CodeView doesn't.)
-        return Ok(with_image_symbols(image, model, from_debug));
+        return Ok(if debug.is_none() {
+            undescribed(image, model, from_debug)
+        } else {
+            with_image_symbols(image, model, from_debug, Sizes::Measured)
+        });
     };
     // Targets are named by the canonical (non-folded) symbol holding them.
     let canonical: Vec<&Symbol> = from_debug.iter().filter(|s| !s.folded).collect();
@@ -462,10 +466,62 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Resu
     turbonop_par::sort_by(&mut out, |a, b| a.addr.cmp(&b.addr));
     // (With DWARF, as MinGW builds an image: its COFF symbols and exports
     // name what the DWARF doesn't, as a PDB's publics would.)
-    if debug.pdb().is_none() {
-        out = with_image_symbols(image, model, out);
+    if debug.is_none() {
+        out = undescribed(image, model, out);
+    } else if debug.pdb().is_none() {
+        out = with_image_symbols(image, model, out, Sizes::Measured);
     }
     Ok(out)
+}
+
+/// The symbols of an image without debug information: `structures` (what
+/// the image itself describes), what its symbol tables and exports name,
+/// and the functions they don't ([`crate::inferred`]), as
+/// [`SymbolKind::Inferred`], named by their addresses.
+fn undescribed(image: &AnyImage<'_>, model: &Model, structures: Vec<Symbol>) -> Vec<Symbol> {
+    let mut symbols = with_image_symbols(image, model, structures, Sizes::Recorded);
+    // (An object's functions are its symbols': it isn't linked, so nothing
+    // in it says where others are.)
+    if image.kind() == turbonop_image::FileType::Object {
+        return symbols;
+    }
+    let covered: Vec<(u64, u64)> = symbols
+        .iter()
+        .filter(|s| !s.folded)
+        .map(|s| (s.addr, s.addr.saturating_add(s.size.vm.max(s.size.file))))
+        .filter(|r| r.0 < r.1)
+        .collect();
+    let wanted = crate::inferred::Wanted::All;
+    let found = crate::inferred::functions(image, &model.sections, &covered, &[], wanted);
+    symbols.extend(found.into_iter().map(|f| {
+        let size = f.end - f.start;
+        Symbol {
+            addr: f.start,
+            size: Size {
+                file: size,
+                vm: size,
+            },
+            kind: f.kind(),
+            folded: false,
+            name: f.name,
+            compiland: None,
+            file_static: false,
+        }
+    }));
+    symbols.sort_by_key(|s| s.addr);
+    symbols
+}
+
+/// Which sizes of an image's symbols are theirs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sizes {
+    /// Also those that run to the next symbol, where none is recorded: of
+    /// an image whose symbols are all there.
+    Measured,
+    /// Those recorded: of an image stripped of others, a symbol without
+    /// one is known only to start where it does. A function's is then
+    /// found otherwise ([`crate::inferred`]).
+    Recorded,
 }
 
 /// `symbols` (from the debug information, by address) with the image's
@@ -477,8 +533,9 @@ fn with_image_symbols(
     image: &AnyImage<'_>,
     model: &Model,
     mut symbols: Vec<Symbol>,
+    sizes: Sizes,
 ) -> Vec<Symbol> {
-    use turbonop_image::SymbolKind as ImageKind;
+    use turbonop_image::{SymbolKind as ImageKind, SymbolSource};
     // What the debug information's symbols cover, by start.
     let mut covered: Vec<(u64, u64)> = symbols
         .iter()
@@ -500,8 +557,22 @@ fn with_image_symbols(
     let mut demangler = turbonop_demangle::Demangler::new();
     let mut seen: HashSet<u64> = HashSet::default();
     let mut extra = Vec::new();
-    for s in image.symbols() {
-        let Some(size) = s.size.filter(|&n| n > 0) else {
+    let named = image.symbols();
+    // (A symbol table with local symbols hasn't been stripped: its data's
+    // sizes are to the next.)
+    let whole = named
+        .iter()
+        .any(|s| s.source == SymbolSource::SymbolTable && !s.global);
+    for s in named {
+        let size = if sizes == Sizes::Measured || s.size_recorded {
+            s.size.filter(|&n| n > 0)
+        } else if s.kind == ImageKind::Data {
+            // (Else 0, as a stripped PDB's public has.)
+            s.size.map(|n| if whole { n } else { 0 })
+        } else {
+            None
+        };
+        let Some(size) = size else {
             continue;
         };
         if !matches!(s.kind, ImageKind::Function | ImageKind::Data)

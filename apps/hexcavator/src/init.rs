@@ -141,7 +141,7 @@ impl Named<'_, '_> {
 
 fn report(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
     let path = Path::new(o.image.as_deref().unwrap_or_default());
-    let opened = turbonop_program::Opened::open_with(path, o.pdb.as_deref(), slice)?;
+    let opened = crate::commands::open_or_infer("init", path, o.pdb.as_deref(), slice)?;
     let program = opened.program()?;
     let model = program.model()?;
     let x = program.references()?;

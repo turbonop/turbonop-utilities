@@ -94,7 +94,7 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
 }
 
 fn report(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
-    let opened = turbonop_program::Opened::open_with(&o.image, o.pdb.as_deref(), slice)?;
+    let opened = crate::commands::open_or_infer("vtables", &o.image, o.pdb.as_deref(), slice)?;
     let program = opened.program()?;
     let mut tables = program.vtables()?;
     if let Some(f) = &o.filter {

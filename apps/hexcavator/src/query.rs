@@ -118,7 +118,7 @@ pub(crate) fn load(
     pdb: Option<&Path>,
     slice: turbonop_macho::SliceChoice,
 ) -> Result<Loaded, String> {
-    let opened = turbonop_program::Opened::open_with(path, pdb, slice)?;
+    let opened = crate::commands::open_or_infer("query", path, pdb, slice)?;
     let program = opened.program()?;
     let show = opened.debug_path().display();
     // (The compilands and lines are read while the symbols are built.)

@@ -1286,13 +1286,22 @@ fn pe_listing(
             ));
         }
     };
-    let opened = turbonop_program::Opened::open_with(path, pdb, slice)?;
+    let opened = crate::commands::open_or_infer("size", path, pdb, slice)?;
     let program = opened.program()?;
     let syms = program.symbols()?;
+    // (Without debug information, a name the image gives is a public's.)
+    let public = program.debug.is_none();
+    let executable = |at: u64| {
+        image
+            .sections()
+            .iter()
+            .any(|s| s.contains(at) && s.flags.contains(turbonop_image::SectionFlags::CODE))
+    };
     let code = |k: SymbolKind| {
         matches!(
             k,
             SymbolKind::Function
+                | SymbolKind::Inferred
                 | SymbolKind::PrimaryBlock
                 | SymbolKind::SeparatedBlock
                 | SymbolKind::Thunk
@@ -1300,7 +1309,8 @@ fn pe_listing(
     };
     let candidates: Vec<&turbonop_size::symbols::Symbol> = syms
         .iter()
-        .filter(|s| code(s.kind) && !s.folded && s.size.file > 0)
+        .filter(|s| code(s.kind) || (public && s.kind == SymbolKind::Public && executable(s.addr)))
+        .filter(|s| !s.folded && s.size.file > 0)
         .collect();
     // The name as given, else the one that answers to it.
     let target = candidates.iter().find(|s| s.name == function).copied();
@@ -1534,6 +1544,9 @@ pub(crate) fn maps_of(
         // (Crates are full symbols, relabeled.)
         let built = turbonop_size::sources::built_as(sources);
         let mut maps = build_maps(path, pdb, map, debug_file, &built, slice)?;
+        if maps.inferred {
+            ereport!("hexcavator size: {}", turbonop_program::inferred_note(path));
+        }
         turbonop_size::sources::label_crates(&mut maps, sources);
         Ok(maps)
     })
@@ -1645,7 +1658,15 @@ fn build_maps(
         };
         sources::maps(&image, inputs, sources)
     } else if sources.iter().any(|s| s.needs_debug_info()) {
-        let opened = turbonop_program::Opened::open_with(path, pdb, slice)?;
+        // (Symbols can be had without; what they came from can't.)
+        let symbols = sources
+            .iter()
+            .all(|s| s.is_symbols() || !s.needs_debug_info());
+        let opened = if symbols {
+            crate::commands::open_or_infer("size", path, pdb, slice)?
+        } else {
+            turbonop_program::Opened::open_with(path, pdb, slice)?
+        };
         let program = opened.program()?;
         let model = program.model()?;
         let syms: &[symbols::Symbol] = if sources.iter().any(|s| s.is_symbols()) {

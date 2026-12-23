@@ -105,7 +105,7 @@ impl Toolchain {
         } else if image.wasm().is_some() {
             Toolchain::Wasm
         } else if let Some(pe) = image.coff() {
-            let gnu = match debug {
+            let gnu = match debug.filter(|d| !d.is_none()) {
                 Some(d) => d.pdb().is_none(),
                 None => {
                     pe.file_header().pointer_to_symbol_table.get() != 0

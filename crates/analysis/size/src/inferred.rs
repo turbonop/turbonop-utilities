@@ -12,7 +12,8 @@
 //!
 //! A function whose end nothing records is taken to run to the next one
 //! (less the padding between), so its extent, unlike its start, is a guess.
-//! One with no name is called `sub_` and its address ([`unnamed`]).
+//! One with no name is called `sub_` and its address, `sub_1400012a0`; a
+//! WebAssembly module's, by its place among the module's own, `func[3]`.
 
 use std::collections::BTreeMap;
 
@@ -21,6 +22,8 @@ use turbonop_pe_image::exception::{Arm64PackedUnwind, Arm64Xdata, RuntimeFunctio
 use turbonop_xref::{CodeRef, Memory, Via};
 
 use crate::Section;
+use crate::sources::Source;
+use crate::symbols::{Symbol, SymbolKind};
 
 /// A function no symbol gives the extent of.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,8 +31,21 @@ pub struct Function {
     pub start: u64,
     /// Where it ends (exclusive).
     pub end: u64,
-    /// Its name, if the image exports it (or has a symbol for it).
-    pub name: Option<String>,
+    /// Its name: the image's (an export's, a symbol's), if `named`, else
+    /// one made of where it is.
+    pub name: String,
+    pub named: bool,
+}
+
+impl Function {
+    /// The kind of symbol it is: a name the image gives, or none.
+    pub fn kind(&self) -> SymbolKind {
+        if self.named {
+            SymbolKind::Public
+        } else {
+            SymbolKind::Inferred
+        }
+    }
 }
 
 /// Something that refers to an address, which may be a function's.
@@ -48,7 +64,9 @@ pub struct Reference {
 pub enum How {
     Call,
     Jump,
-    /// A pointer to it, or code that computes it.
+    /// A pointer to it, in data.
+    Pointer,
+    /// Code that computes its address.
     Address,
 }
 
@@ -60,11 +78,6 @@ pub enum Wanted<'a> {
     /// Those something refers to: these references (code's that symbols
     /// name), the image's pointers, and what they lead to.
     ReferredTo(&'a [Reference]),
-}
-
-/// The name of a function that has none, at `address`: `sub_1400012a0`.
-pub fn unnamed(image: &AnyImage<'_>, address: u64) -> String {
-    format!("sub_{:x}", image.shown_address(address))
 }
 
 /// A function's start: its end, if something records it, and its name.
@@ -109,11 +122,26 @@ pub fn functions(
     }
     let starts: Vec<u64> = search.starts.keys().copied().collect();
     let mut out: Vec<Function> = Vec::with_capacity(starts.len());
+    // (A module's functions are known by index.)
+    let indices: BTreeMap<u64, usize> = image
+        .wasm()
+        .map(|m| bodies(m).enumerate().map(|(i, b)| (b.0, i)).collect())
+        .unwrap_or_default();
     for start in starts {
         let end = search.trimmed(start, search.end_of(start));
         if end > start {
             let name = search.starts.get(&start).and_then(|s| s.name.clone());
-            out.push(Function { start, end, name });
+            let named = name.is_some();
+            let name = name.unwrap_or_else(|| match indices.get(&start) {
+                Some(i) => format!("func[{i}]"),
+                None => format!("sub_{:x}", image.shown_address(start)),
+            });
+            out.push(Function {
+                start,
+                end,
+                name,
+                named,
+            });
         }
     }
     out
@@ -135,11 +163,115 @@ fn image_references(image: &AnyImage<'_>) -> Vec<Reference> {
     out.extend(image.pointer_slots().into_iter().filter_map(|s| {
         Some(Reference {
             to: s.target?,
-            how: How::Address,
+            how: How::Pointer,
             from: s.address,
         })
     }));
     out
+}
+
+/// The symbols of an image without debug information, as
+/// [`crate::symbols::build`] gives them.
+fn symbols(image: &AnyImage<'_>) -> Vec<Symbol> {
+    let none = turbonop_debuginfo::DebugInfo::none(image);
+    crate::model::model(image, &none)
+        .and_then(|m| crate::symbols::build(image, &none, &m))
+        .unwrap_or_default()
+}
+
+/// What `source` (one that names symbols) labels the stripped image `data`
+/// with: each symbol's start, end, and name.
+pub(crate) fn labels(data: &[u8], source: Source) -> Vec<(u64, u64, String)> {
+    let Ok(image) = AnyImage::parse(data) else {
+        return Vec::new();
+    };
+    let named = image.symbols();
+    let mut raw: turbonop_hash::Map<u64, &[u8]> = turbonop_hash::Map::default();
+    for s in &named {
+        raw.entry(s.address).or_insert(s.name);
+    }
+    let mut demangler = turbonop_demangle::itanium::Demangler::new();
+    let mut buf = String::new();
+    symbols(&image)
+        .into_iter()
+        .filter(|s| s.size.vm > 0)
+        .map(|s| {
+            let name = match raw.get(&s.addr) {
+                Some(raw) if s.kind == SymbolKind::Public => {
+                    crate::elf::shown_name(raw, source, &mut demangler, &mut buf)
+                }
+                _ => s.name,
+            };
+            (s.addr, s.addr.saturating_add(s.size.vm), name)
+        })
+        .collect()
+}
+
+/// The function `name` (an export's, or `sub_1400012a0`) of the stripped
+/// ELF or Mach-O image `data`, to disassemble.
+///
+/// # Errors
+///
+/// If no function has the name, or several could.
+pub(crate) fn function<'d>(
+    data: &'d [u8],
+    name: &str,
+) -> Result<crate::disasm::Function<'d>, String> {
+    let none = || format!("no function named '{name}'");
+    let image = AnyImage::parse(data).map_err(|e| e.to_string())?;
+    if image.kind() != turbonop_image::FileType::Linked {
+        return Err(none());
+    }
+    let sections = image.sections();
+    let code = |at: u64| {
+        sections
+            .iter()
+            .any(|s| s.contains(at) && s.flags.contains(turbonop_image::SectionFlags::CODE))
+    };
+    let mut names: Vec<(u64, String)> = Vec::new();
+    let mut found = None;
+    let mut alone = crate::lookup::Lookup::new(name);
+    // (In full, then as short as the symbols source's.)
+    for source in [Source::FullSymbols, Source::Symbols, Source::RawSymbols] {
+        for (start, end, label) in labels(data, source) {
+            if code(start) {
+                if label == name || label.strip_prefix('_') == Some(name) {
+                    found.get_or_insert((start, end));
+                } else if source == Source::FullSymbols {
+                    alone.offer(start, &label, || (start, end));
+                }
+            }
+            if source == Source::Symbols {
+                names.push((start, label));
+            }
+        }
+    }
+    let (start, end) = match found {
+        Some(f) => f,
+        None => alone.take().map_err(|e| e.describe("function"))?,
+    };
+    let code = image.bytes_at(start, end - start).ok_or_else(none)?;
+    let shown = names
+        .iter()
+        .find(|n| n.0 == start)
+        .map_or_else(|| name.to_string(), |n| n.1.clone());
+    let arch = image.arch();
+    let elf = image.elf();
+    Ok(crate::disasm::Function {
+        name: shown,
+        isa: arch,
+        // (No symbol says which instruction set: the first instruction's.)
+        thumb: arch == Arch::Arm && image.entry().is_some_and(|e| e & 1 == 1),
+        data: None,
+        address: start,
+        code,
+        symbols: names,
+        riscv_arch: elf.and_then(|e| e.riscv_arch().map(str::to_string)),
+        big_endian: image.endian() == turbonop_core::Endian::Big,
+        mips_flags: elf
+            .filter(|_| matches!(arch, Arch::Mips | Arch::Mips64))
+            .map_or(0, |e| e.header().flags),
+    })
 }
 
 struct Search<'a, 'd> {
@@ -347,7 +479,10 @@ impl<'a, 'd> Search<'a, 'd> {
         {
             return None;
         }
-        if r.how == How::Address && !self.recorded.contains_key(&at) && !self.may_start(at) {
+        if matches!(r.how, How::Pointer | How::Address)
+            && !self.recorded.contains_key(&at)
+            && !self.may_start(at, r.how)
+        {
             return None;
         }
         let start = self.recorded.remove(&at).unwrap_or_default();
@@ -356,9 +491,10 @@ impl<'a, 'd> Search<'a, 'd> {
     }
 
     /// Whether the code at `at` may be a function's start, by what is before
-    /// it: aligned, and after padding or the end of another. (An address
-    /// alone can be a jump table's, or a constant.)
-    fn may_start(&self, at: u64) -> bool {
+    /// it: after padding or the end of another, and aligned unless data
+    /// points to it. (An address alone can be a jump table's, or a
+    /// constant.)
+    fn may_start(&self, at: u64, how: How) -> bool {
         if range_at(&self.code, at).is_some_and(|r| r.0 == at) {
             return true;
         }
@@ -369,7 +505,7 @@ impl<'a, 'd> Search<'a, 'd> {
         }
         match self.arch {
             Arch::X64 | Arch::X86 => {
-                at.is_multiple_of(16)
+                (at.is_multiple_of(16) || how == How::Pointer)
                     && at
                         .checked_sub(1)
                         .and_then(|b| self.image.bytes_at(b, 1))
@@ -401,8 +537,8 @@ impl<'a, 'd> Search<'a, 'd> {
                 if zeros >= 16 {
                     len = (len - zeros).next_multiple_of(16).min(len);
                 }
-                while len > 1 && matches!(code[len - 1], 0xCC | 0x90) {
-                    len -= 1;
+                while let Some(n) = x86_padding(&code[..len]).filter(|&n| n < len) {
+                    len -= n;
                 }
             }
             Arch::Arm64 => {
@@ -481,6 +617,30 @@ impl<'a, 'd> Search<'a, 'd> {
     }
 }
 
+/// How many bytes the padding instruction `code` ends with takes: `int3`,
+/// or a `nop` of any length (`nop dword [rax + rax + 0]`, with prefixes).
+fn x86_padding(code: &[u8]) -> Option<usize> {
+    let mut n = match code {
+        [.., 0xCC] => return Some(1),
+        [.., 0x90] => 1,
+        [.., 0x0F, 0x1F, 0x84, 0, 0, 0, 0, 0] => 8,
+        [.., 0x0F, 0x1F, 0x80, 0, 0, 0, 0] => 7,
+        [.., 0x0F, 0x1F, 0x44, 0, 0] => 5,
+        [.., 0x0F, 0x1F, 0x40, 0] => 4,
+        [.., 0x0F, 0x1F, 0] => 3,
+        _ => return None,
+    };
+    while let Some(0x66 | 0x2E) = code
+        .len()
+        .checked_sub(n + 1)
+        .and_then(|i| code.get(i))
+        .filter(|_| n < 15)
+    {
+        n += 1;
+    }
+    Some(n)
+}
+
 /// The functions the image's tables describe: each one's start, and its end
 /// if the table says.
 fn tables(image: &AnyImage<'_>) -> Vec<(u64, Option<u64>)> {
@@ -506,20 +666,25 @@ fn tables(image: &AnyImage<'_>) -> Vec<(u64, Option<u64>)> {
         }
     }
     if let Some(m) = image.wasm() {
-        let code_at = m
-            .sections()
-            .iter()
-            .find(|s| s.id == turbonop_wasm::SECTION_CODE)
-            .map_or(0, |s| s.contents_offset);
-        for f in m.functions() {
-            if let Some((at, body)) = m.body(&f)
-                && let Some(start) = at.checked_sub(code_at)
-            {
-                out.push((start, Some(start + body.len() as u64)));
-            }
-        }
+        out.extend(bodies(m).map(|(start, end)| (start, Some(end))));
     }
     out
+}
+
+/// Where each of a module's own functions' code is, in order.
+fn bodies<'m>(m: &'m turbonop_wasm::Module<'_>) -> impl Iterator<Item = (u64, u64)> + 'm {
+    let code_at = m
+        .sections()
+        .iter()
+        .find(|s| s.id == turbonop_wasm::SECTION_CODE)
+        .map_or(0, |s| s.contents_offset);
+    m.functions().into_iter().map(move |f| {
+        // (One out of bounds keeps its place, and is empty.)
+        m.body(&f).map_or((u64::MAX, 0), |(at, body)| {
+            let start = at.saturating_sub(code_at);
+            (start, start + body.len() as u64)
+        })
+    })
 }
 
 /// The functions a PE image's `.pdata` describes. (A part of one, whose

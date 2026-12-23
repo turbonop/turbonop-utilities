@@ -139,7 +139,7 @@ fn build(
     mode: Option<turbonop_size::fingerprint::Mode>,
     slice: turbonop_macho::SliceChoice,
 ) -> Result<(Arc<Xref>, Arc<Fingerprints>), String> {
-    let opened = turbonop_program::Opened::open_with(path, pdb, slice)?;
+    let opened = crate::commands::open_or_infer("xref", path, pdb, slice)?;
     let program = opened.program()?;
     let x = Arc::clone(program.references()?);
     let classes = match mode {

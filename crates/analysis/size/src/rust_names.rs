@@ -473,6 +473,23 @@ pub fn without_arguments(name: &str) -> String {
     out
 }
 
+/// `name` (debug information's) without its parameters: `sorting::sort<u32>`,
+/// of `sorting::sort<u32>(&mut [u32])`.
+pub fn without_parameters(name: &str) -> &str {
+    let mut depth = 0usize;
+    let mut before = ' ';
+    for (at, c) in name.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' if before != '-' => depth = depth.saturating_sub(1),
+            '(' if depth == 0 && at > 0 => return name[..at].trim_end(),
+            _ => {}
+        }
+        before = c;
+    }
+    name
+}
+
 /// `name`, as a PDB has it, with what has no name as Rust shows it:
 /// `shop::checkout::{async_fn_env#0}`, of `shop::checkout::async_fn_env$0`.
 pub fn unnamed_items(name: &str) -> String {

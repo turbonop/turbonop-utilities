@@ -27,6 +27,7 @@ pub mod at;
 pub mod data;
 mod error;
 pub mod generics;
+pub mod panics;
 mod rust;
 mod session;
 pub mod symbols;

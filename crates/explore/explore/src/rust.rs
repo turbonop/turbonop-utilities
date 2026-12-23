@@ -43,13 +43,11 @@ impl Rust {
                 push(address, raw);
             }
         }
-        let is_code =
-            |f: SectionFlags| f.contains(SectionFlags::EXECUTE) || f.contains(SectionFlags::CODE);
         let code = program
             .image
             .sections()
             .iter()
-            .filter(|s| is_code(s.flags))
+            .filter(|s| s.flags.contains(SectionFlags::CODE))
             .map(|s| (s.address, s.address.saturating_add(s.vm_size)))
             .collect();
         Self {

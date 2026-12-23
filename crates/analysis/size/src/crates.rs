@@ -904,6 +904,30 @@ impl Crates {
         self.all.get(*self.by_id.get(&id)? as usize)
     }
 
+    /// The label of the crate the source file at `path` (absolute) is of,
+    /// if its path says.
+    pub fn label_of_file(&self, path: &str) -> Option<String> {
+        let p = package(path);
+        if p.origin == Some(Origin::Std) && p.name.is_none() {
+            // (`library/core/src/...`)
+            let path = path.replace('\\', "/");
+            let name = path.get(p.root.len()..)?.split('/').next()?;
+            return self.by_name.contains_key(name).then(|| name.to_string());
+        }
+        let known = |c: &usize| {
+            let of = self.packages_of[*c].map(|i| &self.packages[i as usize]);
+            of.is_some_and(|of| of.root == p.root)
+        };
+        let mut there = (0..self.all.len()).filter(known);
+        match (there.next(), there.next()) {
+            (Some(one), None) => Some(self.crate_label(&self.all[one])),
+            _ => Some(match (p.name?, p.version) {
+                (name, Some(version)) => format!("{} {version}", name.replace('-', "_")),
+                (name, None) => name,
+            }),
+        }
+    }
+
     /// Whose the symbol `name` (as shown: demangled) is, at `address` if it
     /// is known; `raw`: its name as mangled, if that is known. `None` for
     /// what isn't a symbol's name (`[section .rodata]`).

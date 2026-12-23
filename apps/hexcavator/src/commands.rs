@@ -303,6 +303,16 @@ static COMMANDS: &[Command] = &[
         run: Run::Parsed(crate::generics::run),
     },
     Command {
+        name: "panics",
+        group: Group::Size,
+        operands: &[IMAGE],
+        summary: "by what a Rust program's panics cost it, and whose they are",
+        about: crate::panics::ABOUT,
+        options: crate::panics::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::panics::run),
+    },
+    Command {
         name: "inlines",
         group: Group::Size,
         operands: &[IMAGE],

@@ -126,7 +126,7 @@ are.
   described in every format's terms; findings' goldens from DWARF.
 - **Rust**: one spelling of a type in every format (Rust's), and either
   accepted in a search; enums by variant, tag, and niche; trait objects'
-  vtables; what panics cost; advice in Rust's terms only; the build's settings judged;
+  vtables; advice in Rust's terms only; the build's settings judged;
   `cargo hexcavator`; async state machines' sizes.
 
 ## 4. The extension and the web version

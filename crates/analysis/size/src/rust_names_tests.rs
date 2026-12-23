@@ -150,6 +150,19 @@ fn names_without_arguments() {
 }
 
 #[test]
+fn names_without_parameters() {
+    for (name, without) in [
+        ("sorting::sort<u32>(&mut [u32])", "sorting::sort<u32>"),
+        ("a::f<fn(u8) -> u8>(u8)", "a::f<fn(u8) -> u8>"),
+        ("<(u8, u8) as a::T>::f", "<(u8, u8) as a::T>::f"),
+        ("(", "("),
+        ("", ""),
+    ] {
+        assert_eq!(without_parameters(name), without);
+    }
+}
+
+#[test]
 fn items_without_names() {
     for (name, shown) in [
         (

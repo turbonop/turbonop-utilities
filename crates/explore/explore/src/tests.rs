@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use super::*;
@@ -51,6 +52,11 @@ fn cancelled() {
         text: None,
     };
     assert!(generics::compute(&session, &request).is_err_and(cancelled));
+    let request = panics::Request {
+        image: &image,
+        debug: None,
+    };
+    assert!(panics::compute(&session, &request).is_err_and(cancelled));
 }
 
 #[test]
@@ -127,4 +133,70 @@ fn generic_functions_and_who_used_them() {
     // C++.
     let found = generics_of("xref/xref-x64.exe", None);
     assert!(!found.rust && found.functions.is_empty());
+}
+
+fn panics_of(name: &str) -> panics::Response {
+    let image = testdata(name);
+    let request = panics::Request {
+        image: &image,
+        debug: None,
+    };
+    panics::compute(&Session::default(), &request).unwrap()
+}
+
+/// What can panic, whose it is, and what is there for that alone.
+#[test]
+fn what_panics_cost() {
+    for shop in SHOPS {
+        let found = panics_of(shop);
+        assert!(found.rust);
+        // Every way the program panics: a division, an index, an `expect`,
+        // a `panic!`, an async function resumed.
+        for (kind, calls) in [
+            ("core::panicking::panic_const::panic_const_div_by_zero", 2),
+            ("core::option::expect_failed", 1),
+            ("core::panicking::panic_fmt", 1),
+        ] {
+            let k = found.kinds.iter().find(|k| k.name == kind);
+            assert_eq!(k.map(|k| k.calls), Some(calls), "{shop}: {kind}: {found:?}");
+        }
+        assert_eq!(
+            found.kinds.iter().map(|k| k.calls).sum::<usize>(),
+            found.calls
+        );
+        assert_eq!(
+            found.crates.iter().map(|c| c.calls).sum::<usize>(),
+            found.calls
+        );
+        assert_eq!(
+            found.callers.iter().map(|c| c.code).sum::<u64>(),
+            found.code.size
+        );
+        // The two versions of one crate, each with its division; and none
+        // of a function that only formats.
+        let rounds = found.callers.iter().filter(|c| c.name == "money::round");
+        let crates: HashSet<&str> = rounds.map(|c| c.of_crate.as_str()).collect();
+        assert_eq!(crates.len(), 2, "{shop}: {crates:?}");
+        for c in &found.callers {
+            assert!(c.code < c.size, "{shop}: {c:?}");
+        }
+        let only = |name: &str| found.only.iter().any(|o| o.name == name);
+        assert!(only("core::panicking::panic_fmt") && only("core::option::expect_failed"));
+        assert!(!only("money::round") && !only("sorting::sort::<u32>"));
+        // Where from: each file of the program's, and its name.
+        assert!(found.locations.count >= 9, "{shop}: {:?}", found.locations);
+        assert!(found.files.count >= 5, "{shop}: {:?}", found.files);
+        let sorting = found.crates.iter().find(|c| c.name == "sorting 1.4.2");
+        assert!(
+            sorting.is_some_and(|c| c.locations.count > 0),
+            "{shop}: {found:?}"
+        );
+        let known = found.reached_data.unwrap_or_default().size;
+        assert_eq!(
+            found.size,
+            found.functions.size + found.code.size + found.reached_functions.size + known
+        );
+    }
+    let found = panics_of("xref/xref-x64.exe");
+    assert!(!found.rust && found.size == 0);
 }

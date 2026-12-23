@@ -27,6 +27,7 @@ mod linkerlog;
 mod ltcg;
 mod mcp;
 mod options;
+mod panics;
 mod pdb;
 mod recommend;
 mod refs;

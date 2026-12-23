@@ -57,3 +57,25 @@ fn generics() {
         assert!(v["crates"][0]["crate"] == "shop", "{shop}: {v}");
     }
 }
+
+#[test]
+fn panics() {
+    for shop in SHOPS {
+        let out = hexcavator(shop, &["panics"]);
+        for has in [
+            "bytes are there only for panics:",
+            "2  core::panicking::panic_const::panic_const_div_by_zero",
+            "sorting::sort::<u32>",
+        ] {
+            assert!(out.contains(has), "{shop}: {has}: {out}");
+        }
+        let out = hexcavator(shop, &["panics", "-n", "2"]);
+        assert!(
+            out.contains("(3 more; --limit 0 lists all)"),
+            "{shop}: {out}"
+        );
+        let out = hexcavator(shop, &["panics", "--json"]);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["kinds"].as_array().unwrap().len(), 5, "{shop}: {v}");
+    }
+}

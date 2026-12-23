@@ -48,7 +48,7 @@ fn every_command_and_tool_is_asked() {
 fn every_command_is_run_by_a_target() {
     let source = include_str!("../src/lib.rs");
     // (Those that read no file.)
-    let without = ["serve", "mcp", "help", "version", "licenses"];
+    let without = ["serve", "mcp", "help", "version", "licenses", "completions"];
     for name in hexcavator::command_names().filter(|n| !without.contains(n)) {
         let name = name.replace(' ', "\", \"");
         let runs = source.contains(&format!("hexcavator(&[\"{name}\""))

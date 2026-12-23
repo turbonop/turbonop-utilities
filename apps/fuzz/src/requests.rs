@@ -385,6 +385,7 @@ fn argument(what: &str, of: &str) -> &'static str {
         "parts" => "bytes,headers",
         "by" => "size",
         "command" => "size",
+        "shell" => "powershell",
         "vm|file|both" => "vm",
         "none|short|full" => "full",
         _ => "3",

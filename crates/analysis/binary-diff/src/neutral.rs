@@ -5,15 +5,15 @@
 //! Functions and data are paired by name, and are the same if they do the
 //! same thing: their instructions and bytes with what they refer to
 //! named, so that code that only moved is no difference (see
-//! `turbonop_size::fingerprint`).
+//! `turbonop_references::fingerprint`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use turbonop_image::{AnyImage, ExportTarget, ImageView, SectionFlags};
 use turbonop_program::{Opened, Program};
-use turbonop_size::fingerprint::{self, FunctionDiff, Mode};
-use turbonop_size::xref::Xref;
+use turbonop_references::fingerprint::{self, FunctionDiff, Mode};
+use turbonop_references::xref::Xref;
 
 use crate::{Options, Part, Report, differing_ranges};
 

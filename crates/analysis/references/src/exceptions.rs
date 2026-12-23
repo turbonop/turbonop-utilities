@@ -22,8 +22,8 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use turbonop_image::ImageView;
 
-use crate::symbols::{Symbol, SymbolKind};
 use crate::xref::Xref;
+use turbonop_size::symbols::{Symbol, SymbolKind};
 use turbonop_xref::Edge;
 
 /// What exception handling costs one function.
@@ -115,7 +115,7 @@ fn elf_costs(
     costs: &mut FxHashMap<u32, (u64, u64)>,
 ) {
     let sections = image.sections();
-    let fdes: Vec<(u64, u64, Option<u64>)> = crate::frames::frames(image)
+    let fdes: Vec<(u64, u64, Option<u64>)> = turbonop_size::frames::frames(image)
         .into_iter()
         .filter(|_| image.elf().is_some())
         .map(|f| (f.function, f.size, f.lsda))
@@ -167,7 +167,7 @@ fn macho_costs(
         .find(|s| s.fileoff == 0 && s.filesize > 0)
         .map_or(0, |s| s.vmaddr);
     // Each function's FDE.
-    for f in crate::frames::frames(image) {
+    for f in turbonop_size::frames::frames(image) {
         if let Some(n) = x.graph.node_starting_at(f.function) {
             costs.entry(n).or_default().0 += f.size;
         }

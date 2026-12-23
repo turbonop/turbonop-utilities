@@ -41,9 +41,9 @@ use turbonop_debuginfo::DebugInfo;
 use turbonop_image::{AnyImage, ImageView};
 use turbonop_macho::SliceChoice;
 use turbonop_mmap::Mmap;
-use turbonop_size::fingerprint::{self, Fingerprints};
+use turbonop_references::fingerprint::{self, Fingerprints};
+use turbonop_references::xref::{self, Xref};
 use turbonop_size::symbols::{self, Symbol};
-use turbonop_size::xref::{self, Xref};
 use turbonop_size::{Model, model};
 
 /// The debug information for the image at `image_path`: `given`, if one

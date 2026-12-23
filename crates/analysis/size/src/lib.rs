@@ -24,18 +24,15 @@ use turbonop_global_alloc as _;
 
 pub mod clr;
 pub mod custom;
+pub mod data;
 pub mod describe;
 /// (Moved to the debug information crate, which reads DWARF too.)
 pub use turbonop_debuginfo::decompress;
-pub mod compiled;
 pub mod crates;
 pub mod disasm;
 pub mod dwarf_units;
 pub mod eh;
 pub mod elf;
-pub mod exceptions;
-pub mod fingerprint;
-pub mod panics;
 pub mod rust_names;
 
 pub mod frames;
@@ -60,7 +57,6 @@ pub mod rollup;
 pub mod rsrc;
 pub mod sourcemap;
 pub mod sources;
-pub mod startup;
 pub mod strip;
 pub mod symbols;
 pub mod table;
@@ -70,8 +66,6 @@ mod testimage;
 pub mod toolchain;
 pub mod unixmap;
 pub mod wasm;
-mod wasm_fingerprint;
-pub mod xref;
 
 use std::collections::BTreeMap;
 

@@ -216,7 +216,7 @@ fn pointers_in_place(image: &AnyImage<'_>, sections: &[Section]) -> Vec<Referenc
             .iter()
             .any(|s| s.code() && at >= s.addr && at - s.addr < s.size.vm.max(s.size.file))
     };
-    crate::xref::data_words(image, sections, width, |v| {
+    crate::data::data_words(image, sections, width, |v| {
         v.checked_sub(base).filter(|&at| code(at))
     })
     .into_iter()

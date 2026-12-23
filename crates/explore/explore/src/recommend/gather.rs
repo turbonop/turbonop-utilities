@@ -10,8 +10,8 @@ use turbonop_deps::DepKind;
 use turbonop_image::{AnyImage, ImageView};
 use turbonop_par::join;
 use turbonop_program::Program;
+use turbonop_references::xref::Unknown;
 use turbonop_size::toolchain::Toolchain;
-use turbonop_size::xref::Unknown;
 
 use super::{ExceptionCost, Exceptions};
 use crate::{Error, Session};
@@ -110,7 +110,7 @@ pub(super) fn recommendations(session: &Session, program: &Program<'_>) -> Resul
         .linker_info()
         .ok()
         .and_then(|i| i.command_line().map(Link::from_command_line));
-    let compiled = turbonop_size::compiled::Compiled::of(debug);
+    let compiled = turbonop_references::compiled::Compiled::of(debug);
     // (Objects compiled without -ffunction-sections leave nothing to judge
     // an ELF link's options by.)
     let unsectioned = link.is_none() && image.elf().is_some() && compiled.no_function_sections();
@@ -122,15 +122,15 @@ pub(super) fn recommendations(session: &Session, program: &Program<'_>) -> Resul
         judged.opt_ref = !x
             .unreached()
             .into_iter()
-            .any(|n| matches!(x.kept(n), turbonop_size::xref::Kept::Comdat));
+            .any(|n| matches!(x.kept(n), turbonop_references::xref::Kept::Comdat));
     }
     // The analyses below are independent: each runs on its own thread
     // (and most across cores themselves). Their advice is gathered in
     // the same order as ever.
     let fingerprints = || {
-        let folds = turbonop_size::fingerprint::foldable(image, model, x);
+        let folds = turbonop_references::fingerprint::foldable(image, model, x);
         // Templates' instantiations alike but for constants, sizes, callees.
-        let near = turbonop_size::fingerprint::near_identical(image, model, x, &folds);
+        let near = turbonop_references::fingerprint::near_identical(image, model, x, &folds);
         (folds.classes, near)
     };
     // Functions inlined where calls would cost less.
@@ -172,7 +172,7 @@ pub(super) fn recommendations(session: &Session, program: &Program<'_>) -> Resul
         (pointers, strings)
     };
     // Exception handling: cleanups nothing can throw through.
-    let exceptions = || turbonop_size::exceptions::exceptions(image, x, syms);
+    let exceptions = || turbonop_references::exceptions::exceptions(image, x, syms);
     let (((classes, near), duplicates), ((inlined, (pointers, strings)), eh)) = join(
         || {
             join(fingerprints, || {

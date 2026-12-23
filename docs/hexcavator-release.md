@@ -59,7 +59,7 @@ subject, not into one large core crate, which would only move the lump.
 | `turbonop-advice` | `crates/analysis` | findings, recommendations, budgets, inlining's cost (done) |
 | `turbonop-program-model` | `crates/analysis` | sections, groups, compilands, symbols (from `turbonop-size`) |
 | `turbonop-listing` | `crates/analysis` | disassembly listings and their comparison (from `turbonop-size`) |
-| `turbonop-references` | `crates/analysis` | the cross-reference graph of a program, its fingerprints, exceptions, startup (from `turbonop-size`) |
+| `turbonop-references` | `crates/analysis` | the cross-reference graph of a program, its fingerprints, exceptions, startup (done) |
 | `turbonop-program` | `crates/analysis` (there already) | files opened with their debug information, the session, its caches |
 | `turbonop-dump` | `crates/explore` (done) | `dump`, `dwarf`, `pdb`, `ltcg`: 11,300 lines, 39% of the app |
 | `turbonop-explore` | `crates/explore` | a typed request and response for each command (so far `about`, `annotations`, `at`, `batch`, `budget`, `data`, `deps`, `disasm`, `findings`, `futures`, `generics`, `init`, `inlines`, `linkerlog`, `panics`, `recommend`, `references` (`refs`, `why`, and `diff --functions`), `relocations`, `resources`, `security`, `signature`, `size`, `sourcefiles`, `symbols`, `types`, `vtables`, and `symbol_diff` (`about` with a base)) |

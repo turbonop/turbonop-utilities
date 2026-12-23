@@ -11,7 +11,7 @@ use turbonop_explore::references::{
     References, Request, Response, SizedFunction, Summary, Vtables, Why,
 };
 use turbonop_explore::types::Base;
-use turbonop_size::xref::Linker;
+use turbonop_references::xref::Linker;
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
 

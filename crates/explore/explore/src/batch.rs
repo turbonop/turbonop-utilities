@@ -90,7 +90,8 @@ pub struct Findings {
     pub duplicate_data: u64,
     /// Of template families.
     pub template_families: u64,
-    /// Wasted by virtual functions nothing overrides.
+    /// Wasted by virtual functions nothing overrides, but for COM classes'
+    /// (interfaces, which other code calls), as `findings` counts them.
     pub wasteful_virtuals: u64,
 }
 
@@ -213,7 +214,12 @@ fn summary(session: &Session, path: &Path, request: &Request<'_>) -> Result<Summ
         Some(Findings {
             duplicate_data: found.duplicates.iter().map(|d| d.wasted().file).sum(),
             template_families: found.families.iter().map(|t| t.size.file).sum(),
-            wasteful_virtuals: found.virtuals.iter().map(WastefulVirtual::wasted).sum(),
+            wasteful_virtuals: found
+                .virtuals
+                .iter()
+                .filter(|v| !v.com)
+                .map(WastefulVirtual::wasted)
+                .sum(),
         })
     } else {
         None

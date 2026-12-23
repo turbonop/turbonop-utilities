@@ -303,6 +303,58 @@ test("a query edited is the page's own, restored too", async () => {
   p.dispose();
 });
 
+test("a type compared leads to its layout in both builds; one in that, in place", async () => {
+  answers.types = { changed: [] };
+  const [file, base] = ["/b/new.exe", "/b/old.exe"];
+  await pages.openTable("Types", ["types", "-n", "0", file, "--", base], { file, base });
+  const list = last();
+  assert.strictEqual(list.of("table")[0].shape, "typesDiff");
+  await list.says({ command: "layout", name: "ns::T" });
+  const p = last();
+  assert.notStrictEqual(p, list, "beside the list");
+  assert.strictEqual(p.viewColumn, vscode.ViewColumn.Beside);
+  assert.deepStrictEqual(asked[asked.length - 1], ["types", "-json", "-layout", "ns::T", file, "--", base]);
+  assert.strictEqual(p.of("table")[0].shape, "layoutDiff");
+  assert.strictEqual(p.title, "Layout Before and After: ns::T");
+  const count = made.panels.length;
+  await p.says({ command: "layout", name: "ns::U" });
+  assert.strictEqual(made.panels.length, count);
+  assert.strictEqual(p.title, "Layout Before and After: ns::U");
+  assert.strictEqual(p.remembers().page.back, "Layout Before and After: ns::T");
+  await p.says({ command: "layout", name: "ns::V", aside: true });
+  assert.strictEqual(made.panels.length, count + 1);
+  [last(), p, list].forEach((x) => x.dispose());
+});
+
+test("a symbol of a comparison: its page leads to it before and after", async () => {
+  answers.about = { state: "same", differences: [], before: null, after: null };
+  answers.diff = { changed: [] };
+  const [file, base] = ["/b/new.exe", "/b/old.exe"];
+  await pages.openTable("Functions", ["diff", "-functions", "-n", "0", base, file], { file, base });
+  const list = last();
+  await list.says({ command: "inspect", name: "f" });
+  const code = last();
+  assert.strictEqual(code.viewType, "hexcSymbol");
+  assert.strictEqual(code.of("disasm")[0].base, base);
+  // A link from there keeps the comparison.
+  await code.says({ command: "inspect", name: "g_table" });
+  assert.strictEqual(code.of("data")[0].base, base);
+  await code.says({ command: "beforeAfter", name: "g_table" });
+  const about = last();
+  assert.strictEqual(about.title, "Before and After: g_table");
+  assert.deepStrictEqual(asked[asked.length - 1], ["about", "-json", file, "g_table", "--", base]);
+  assert.strictEqual(about.of("table")[0].shape, "aboutDiff");
+  // What only the old build has: a page of that build alone.
+  await list.says({ command: "inspect", name: "gone", base: true });
+  const old = last();
+  assert.deepStrictEqual([old.of("disasm")[0].file, old.of("disasm")[0].base], [base, undefined]);
+  // And of one binary, there is nothing to compare with.
+  const count = made.panels.length;
+  await old.says({ command: "beforeAfter", name: "gone" });
+  assert.strictEqual(made.panels.length, count);
+  [old, about, code, list].forEach((x) => x.dispose());
+});
+
 test("every kind of page: its files, and VS Code activated to restore it", () => {
   const fs = require("fs");
   const pkg = require(path.join(root, "package.json"));

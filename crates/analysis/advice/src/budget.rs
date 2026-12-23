@@ -104,6 +104,7 @@ pub fn parse_bytes(s: &str) -> Option<i64> {
         _ => return None,
     };
     let v = (number * scale).round();
+    #[allow(clippy::cast_possible_truncation)] // (Within bounds: checked.)
     (v.is_finite() && v.abs() < 9.0e18).then_some(v as i64)
 }
 

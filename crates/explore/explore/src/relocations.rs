@@ -301,7 +301,7 @@ fn response(s: &Summary, limit: usize, listed: bool) -> Response {
 
 /// The symbol table of the file the DWARF is in (a separate debug file's,
 /// which keeps what stripping the image removed), demangled.
-pub fn debug_file_symbols(
+pub(crate) fn debug_file_symbols(
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     slice: SliceChoice,
 ) -> Vec<Named> {
@@ -320,7 +320,7 @@ pub fn debug_file_symbols(
 /// The image's own symbols' names as their sources name them: demangled,
 /// by whichever scheme mangled each (Microsoft's, Itanium's, Rust's,
 /// Swift's), and C names as they are (Mach-O's less their `_`).
-pub fn demangled(mut symbols: Vec<Named>, image: &AnyImage<'_>) -> Vec<Named> {
+pub(crate) fn demangled(mut symbols: Vec<Named>, image: &AnyImage<'_>) -> Vec<Named> {
     let c_prefix = image.symbol_prefix();
     let mut d = turbonop_demangle::Demangler::new();
     for s in &mut symbols {

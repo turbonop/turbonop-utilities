@@ -190,3 +190,42 @@ fn java() {
         "ZIP archive, 1 entries, 676 bytes\n  1 entries, 7490 bytes uncompressed, after 46 bytes of other data\n"
     );
 }
+
+/// The tools for editors to offer: Rust's only of a Rust program, and its
+/// futures only with debug information (which has their types).
+#[test]
+fn rust_tools() {
+    let tools = |path: &str| -> Vec<String> {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata")
+            .join(path);
+        let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
+            .args(["info", "--json"])
+            .arg(&p)
+            .output()
+            .unwrap();
+        let all: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let tools = all[0]["tools"].as_array().unwrap();
+        let rust = ["generics", "panics", "futures"];
+        let tools = tools.iter().filter_map(|t| t.as_str());
+        tools
+            .filter(|t| rust.contains(t))
+            .map(ToString::to_string)
+            .collect()
+    };
+    for path in [
+        "rust/shop-x86_64-windows.exe",
+        "rust/shop-x86_64-linux",
+        "rust/shop-wasm.wasm",
+    ] {
+        assert_eq!(tools(path), ["generics", "panics", "futures"], "{path}");
+    }
+    assert_eq!(tools("rust/shop-arm64-macos"), ["generics", "panics"]);
+    for path in [
+        "xref/xref-x64.exe",
+        "wasm/module.wasm",
+        "rust/enums-arm64-macos.o",
+    ] {
+        assert!(tools(path).is_empty(), "{path}");
+    }
+}

@@ -976,7 +976,10 @@ pub fn pointer_tables(
             .filter(|t| vtable(&t.name) == of_vtables)
             .collect();
         let cost = |t: &turbonop_size::relocations::PointerTable| {
-            (t.relocations + t.narrower as f64).round() as u64
+            // (A count of bytes in a file.)
+            #[allow(clippy::cast_possible_truncation)]
+            let bytes = (t.relocations + t.narrower as f64).round() as u64;
+            bytes
         };
         let saving: u64 = these.iter().map(|t| cost(t)).sum();
         if saving < MIN_SAVING {

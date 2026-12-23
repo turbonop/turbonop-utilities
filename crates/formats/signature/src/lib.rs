@@ -59,6 +59,7 @@ pub mod x509;
 
 pub use apple::CodeSignature;
 pub use authenticode::Signature;
+pub use roots::Roots;
 pub use verify::{CertInfo, Chain, Check, Link, Signer, Status, Timestamp};
 
 /// A file's signatures.
@@ -84,13 +85,13 @@ impl Report {
 }
 
 /// The signatures of the file `data` (a PE or Mach-O image, or a
-/// universal file).
-pub fn of_file(data: &[u8]) -> Result<Report, String> {
+/// universal file), `roots` trusted.
+pub fn of_file(data: &[u8], roots: &Roots) -> Result<Report, String> {
     if data.starts_with(b"MZ") {
         let pe = turbonop_pe_image::ImageFile::parse(data).map_err(|e| e.to_string())?;
         return Ok(Report {
             format: "pe",
-            authenticode: authenticode::pe(&pe),
+            authenticode: authenticode::pe(&pe, roots),
             apple: Vec::new(),
             info: info::pe(&pe),
         });
@@ -110,7 +111,7 @@ pub fn of_file(data: &[u8]) -> Result<Report, String> {
             if let Ok(m) = turbonop_macho::MachO::parse(slice) {
                 // (The first architecture's details: they're the same.)
                 details.get_or_insert_with(|| info::macho(&m));
-                if let Some(s) = apple::macho(&m, name) {
+                if let Some(s) = apple::macho(&m, name, roots) {
                     apple.push(s);
                 }
             }
@@ -128,7 +129,7 @@ pub fn of_file(data: &[u8]) -> Result<Report, String> {
         return Ok(Report {
             format: "macho",
             authenticode: Vec::new(),
-            apple: apple::macho(&m, name).into_iter().collect(),
+            apple: apple::macho(&m, name, roots).into_iter().collect(),
             info: info::macho(&m),
         });
     }

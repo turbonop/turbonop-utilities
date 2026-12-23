@@ -48,6 +48,8 @@ declare const naturalKey: typeof import("../../media/table.js").naturalKey;
 declare const sortableTable: typeof import("../../media/table.js").sortableTable;
 declare const tablesOf: typeof import("../../media/table.js").tablesOf;
 
+declare const SHAPES: typeof import("../../media/shapes.js").SHAPES;
+
 declare const arcPath: typeof import("../../media/treemap.js").arcPath;
 declare const colorFor: typeof import("../../media/treemap.js").colorFor;
 declare const diffColor: typeof import("../../media/treemap.js").diffColor;

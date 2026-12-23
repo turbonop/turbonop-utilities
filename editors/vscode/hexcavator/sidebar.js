@@ -705,21 +705,24 @@ async function querySymbols(sidebar, provider, node) {
 
 /**
  * About a Symbol: all that is known of one, by a name typed as it is (not
- * picked from those there are: for one that isn't, it says why).
+ * picked from those there are: for one that isn't, it says why); of a
+ * diff's, what differs of it.
  */
 async function aboutSymbol(sidebar, node) {
+  const base = node && node.entry && node.entry.base;
   const entry = await askBinary(sidebar, node, "About a symbol of…");
   if (!entry) {
     return;
   }
   const name = await vscode.window.showInputBox({
     title: `About a symbol of ${h.baseName(entry.file)}`,
-    prompt: "A function or datum, by its full name (demangled or mangled). If the binary doesn't have it, why not.",
+    prompt: "A function or datum, by its full name (demangled or mangled). If the binary doesn't have it, why not." + (base ? ` Compared with ${h.baseName(base)}'s.` : ""),
     placeHolder: "ns::function(int, char const*)",
     ignoreFocusOut: true,
   });
   if (name && name.trim()) {
-    await vscode.commands.executeCommand("hexcavator.row.about", { file: entry.file, name: name.trim() });
+    const what = { file: entry.file, name: name.trim() };
+    await (base ? vscode.commands.executeCommand("hexcavator.row.beforeAfter", { ...what, base }) : vscode.commands.executeCommand("hexcavator.row.about", what));
   }
 }
 

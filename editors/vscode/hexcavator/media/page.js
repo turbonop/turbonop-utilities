@@ -10,6 +10,8 @@
   let page = JSON.parse(document.body.dataset.page || "null");
   let api = null;
   let aside = false;
+  // What a link asks for that Ctrl+click opens in a page of its own.
+  const ASIDE = ["inspect", "disassemble", "layout", "beforeAfter"];
 
   // The page's own state is kept by its kind, beside what it shows: a
   // listing's view isn't a datum's.
@@ -20,7 +22,7 @@
       api = acquire();
       keep();
       return {
-        postMessage: (m) => api.postMessage(aside && m && (m.command === "inspect" || m.command === "disassemble") ? { ...m, aside } : m),
+        postMessage: (m) => api.postMessage(aside && m && ASIDE.includes(m.command) ? { ...m, aside } : m),
         getState: () => (page ? (kept().views || {})[page.kind] : api.getState()),
         setState: (s) => {
           if (page) {

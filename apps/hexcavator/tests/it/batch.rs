@@ -151,6 +151,12 @@ fn batch() {
     assert_eq!(path(err), "types.pdb");
     let good = lines.iter().find(|l| path(l) == "types.exe").unwrap();
     assert!(good["findings"]["templateFamilies"].as_u64().is_some());
+    // COM classes' virtual functions don't count, as `findings` has it: all
+    // of this one's are those.
+    let com = testdata("sizebench/bin/SizeBenchV2.AnalysisEngine.Tests.CppWinRT.exe");
+    let (_, out, _) = hexcavator(&["batch".as_ref(), "--findings".as_ref(), com.as_os_str()]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["findings"]["wastefulVirtuals"], 0);
     let (code, _, err) = hexcavator(&["batch".as_ref()]);
     assert_eq!(code, 2);
     assert!(err.contains("no files or directories given"), "{err}");

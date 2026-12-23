@@ -38,7 +38,13 @@ Mach-O file with DWARF gets what a PE image with its PDB does):
   (below).
 - **Compare With Another Build…**: adds a diff of it.
 - **Miscellaneous Queries**: the rest: unreachable code and data,
-  unreferenced vtables, identical functions, inlined functions, and **Query
+  unreferenced vtables, identical functions, **Function Templates** (those
+  with several instances: what folding the identical ones would save, and
+  each instance; select a template for its own), inlined functions, a Rust
+  program's **Generic Functions** (what all the copies of each take, and which
+  crates caused them), **Panics** (the code and data there only for them, by
+  crate and function), and **Futures** (of its async functions, by size, and
+  what each holds over its waits), and **Query
   Symbols…** (filter, group, and sort them: `name~'^std::' group by
   compiland`; the query is edited above its answer).
   (`hexcavator annotations` lists the strings MSVC's `__annotation` attaches to
@@ -91,14 +97,26 @@ VS Code reloads.
 **Query Symbols…** and **About a Symbol…** (a name typed: all that is known
 of it, or, if the binary doesn't have it, why not) are also in a binary's
 context menu and in the Command Palette, where they ask which binary if
-several are open.
+several are open. **About a Symbol…** in a diff's context menu shows it before
+and after.
 
 A diff has its **Symbols** page (the change: below), **Sections
 Compared**, **Functions Compared** (changed, renamed, added, and removed),
 **Findings Compared** (what each build's gained and lost), its **Types**
-(the types whose layout changed, and those added or removed), and
+(the types whose layout changed, and those added or removed; select one for
+its **Layout Before and After**: each base, member, and hole, by whether it
+was added, removed, moved, resized, or given another type, with the types
+whose own layout changed a link to theirs), and
 **Everything Compared** (what differs, part by part: bytes, headers,
 sections, imports, exports, resources, and functions).
+
+**Before and After** says what differs of a symbol from one build to the other:
+its size, address, section, object, and source line; its code, line by line,
+addresses left out, or what the same code refers to by other names; or a
+datum's bytes and pointers; and, of one that only one build has, why the other
+doesn't. It is ⇄ on a symbol's row in a diff's Symbols page (or `D`), in the
+context menu of a symbol in any of a diff's tables, and a button on the page of
+a symbol opened from one.
 
 The list is kept per workspace, in the order the binaries were opened (one
 opened again keeps its place), and a binary rebuilt is read again.

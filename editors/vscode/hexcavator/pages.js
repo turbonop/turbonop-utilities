@@ -53,7 +53,7 @@ const KINDS = {
     open: reportPage,
   }),
   findings: mapped("hexcFindings", { title: ({ file }) => `Size Reduction: ${path.basename(file)}`, open: findingsPage }),
-  table: symbolic("hexcTable", ["table-view.css"], ["list.js", "table.js", "table-view.js"], { title: ({ title }) => title, open: tablePage }),
+  table: symbolic("hexcTable", ["table-view.css"], ["list.js", "table.js", "shapes.js", "table-view.js"], { title: ({ title }) => title, open: tablePage }),
   code: symbolic("hexcSymbol", [], ["graph.js", "disasm.js", "list.js", "disasm-view.js"], { title: ({ name }) => `⟨/⟩ ${shortened(name)}`, open: codePage }),
   data: symbolic("hexcSymbol", ["data-view.css"], ["list.js", "data-view.js"], { title: ({ name }) => `▦ ${shortened(name)}`, open: dataPage }),
   types: plain("hexcTypes", ["list.js", "types-view.js"], { title: ({ file }) => `Types: ${path.basename(file)}`, open: typesPage }),
@@ -321,6 +321,11 @@ class Visit {
     }
   }
 
+  /** The build this one is compared with, if it is: { base }. */
+  compared() {
+    return isName(this.what.base) ? { base: this.what.base } : {};
+  }
+
   async message(m) {
     const own = this.does.on && this.does.on[m.command];
     if (own) {
@@ -351,7 +356,20 @@ class Visit {
         // (`base`: a symbol only the other build has.)
         if (isName(m.name) && this.what.file) {
           const file = m.base && this.what.base ? this.what.base : this.what.file;
-          await follow(this.page, m.command === "inspect" ? await symbolKind(file, m.name, m.hint) : "code", { file, name: m.name }, m.aside);
+          // (One of the build compared: its page can show it before and after.)
+          const base = file === this.what.base ? {} : this.compared();
+          await follow(this.page, m.command === "inspect" ? await symbolKind(file, m.name, m.hint) : "code", { file, name: m.name, ...base }, m.aside);
+        }
+        break;
+      case "beforeAfter":
+        if (isName(m.name) && this.what.file && this.what.base) {
+          await openBeforeAfter(this.what.file, this.what.base, m.name, this.page, m.aside);
+        }
+        break;
+      case "layout":
+        // (A type's: in both builds, or in the one that has the page's.)
+        if (isName(m.name) && this.what.file) {
+          await (this.what.base ? openLayoutDiff(this.what.file, this.what.base, m.name, this.page, m.aside) : openLayout(this.what.file, m.name));
         }
         break;
       case "openSource":
@@ -648,13 +666,35 @@ function openTable(title, args, options) {
   return openPage("table", { title, args, file: file || "", ...(base ? { base } : {}), ...(query === undefined ? {} : { query }) });
 }
 
+/**
+ * Opens a table a link of `page` leads to: in place, if that shows the same
+ * of something else (a type's layout, from another's), unless `aside`;
+ * beside what lists it, or, of a symbol's page, among its tabs.
+ */
+async function followTable(page, what, aside) {
+  const now = page && page.now;
+  if (now && now.kind === "table" && lib.shapeOf(now.what.args) === lib.shapeOf(what.args) && !aside) {
+    await page.go("table", what);
+    return;
+  }
+  const beside = page && !(now && (now.kind === "table" ? lib.shapeOf(now.what.args) === lib.shapeOf(what.args) : KINDS[now.kind].type === KINDS.code.type));
+  await openPage("table", what, { column: beside ? vscode.ViewColumn.Beside : page && page.panel.viewColumn });
+}
+
+/** A type's layout in `base` and in `file`, member by member (from a link of `page`, if given). */
+const openLayoutDiff = (file, base, name, page, aside) =>
+  followTable(page, { title: `Layout Before and After: ${name}`, args: ["types", "-layout", name, file, "--", base], file, base }, aside);
+
+/** A symbol in `base` and in `file`: what differs of it, its code or bytes too. */
+const openBeforeAfter = (file, base, name, page, aside) => followTable(page, { title: `Before and After: ${name}`, args: ["about", file, name, "--", base], file, base }, aside);
+
 function tablePage(visit) {
   const load = async () => {
     const { title, args, file, base, query } = visit.what;
     // (`debug`: the rows' symbols open in the views that need debug
     // information.)
     const debug = lib.can(await sidebarModule.capsOf(file, deps.runHexc), "why");
-    const message = { kind: "table", title, file, base, debug, query, command: sidebarModule.commandLine(args) };
+    const message = { kind: "table", title, file, base, debug, query, shape: lib.shapeOf(args), command: sidebarModule.commandLine(args) };
     await visit.show(
       async () => ({ ...message, json: await visit.run(`Running ${lib.commandLine("hexcavator", args)}…`, lib.jsonArgs(args)) }),
       (error) => ({ ...message, json: null, error })
@@ -758,7 +798,7 @@ function codePage(visit) {
       visit.show(
         async () => {
           const listing = await visit.run(`Disassembling ${shortened(name)}…`, ["disasm", "-json", file, name]);
-          return { kind: "disasm", file, listing, sources: await readSources(listing.files), mode: mode() };
+          return { kind: "disasm", file, ...visit.compared(), listing, sources: await readSources(listing.files), mode: mode() };
         },
         (e) => ({ kind: "disasm", file, name, error: `hexcavator could not disassemble ${name}: ${e}` })
       ),
@@ -778,7 +818,7 @@ function dataPage(visit) {
   let elements = [];
   const load = () =>
     visit.show(
-      async () => ({ kind: "data", file, data: await visit.run(`Reading ${shortened(name)}…`, ["data", "-json", ...most, ...elements, file, name]) }),
+      async () => ({ kind: "data", file, ...visit.compared(), data: await visit.run(`Reading ${shortened(name)}…`, ["data", "-json", ...most, ...elements, file, name]) }),
       (e) => ({ kind: "data", file, name, error: `hexcavator could not read ${name}: ${e}` })
     );
   return {
@@ -1030,4 +1070,4 @@ function register(extension, given) {
   );
 }
 
-module.exports = { register, openPage, openReport, openTable, openLayout, openDisassembly, openData, inspectSymbol, sizeArgs, KINDS };
+module.exports = { register, openPage, openReport, openTable, openLayout, openLayoutDiff, openBeforeAfter, openDisassembly, openData, inspectSymbol, sizeArgs, KINDS };

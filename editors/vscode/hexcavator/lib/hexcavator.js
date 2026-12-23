@@ -285,12 +285,26 @@ function toolsFor(entry, caps, baseCaps) {
       ),
     },
     {
+      // (Of a program hexcavator says has Rust in it.)
+      label: "Rust",
+      icon: "package",
+      tools: keep(
+        [
+          t("generics", "Generic Functions (Rust)", "symbol-class", "a Rust program's generic functions by what all their copies take, and the crates that caused them", { run: "text", args: ["generics", "-n", "0", file] }),
+          t("panics", "Panics (Rust)", "warning", "what a Rust program's panics cost it: the code and data there only for them, by crate and by function", { run: "text", args: ["panics", "-n", "0", file] }),
+          t("futures", "Futures (Rust)", "watch", "the futures of a Rust program's async functions, by size, and what each holds over its waits", { run: "text", args: ["futures", "-n", "0", file] }),
+        ],
+        has
+      ),
+    },
+    {
       label: "Inside",
       icon: "search",
       tools: keep(
         [
           t("query", "Query Symbols…", "filter", "filter, group, and sort the symbols (name~'^std::' group by compiland)", { run: "text", ask: "query" }),
           t("types", "Type Layouts", "symbol-structure", "classes and structures by the bytes their padding wastes", { run: "text", args: ["types", "-n", "0", file] }),
+          t("templates", "Function Templates", "symbol-parameter", "the templates with several instances: what folding the identical ones would save, and each instance", { run: "text", args: ["types", "-templates", "-n", "0", file] }),
           t("layout", "A Type's Layout…", "symbol-field", "each base, vfptr, member, and hole of one type", { run: "text", ask: "type" }),
           t("inlines", "Inlined Functions", "fold", "functions by the bytes their inlined copies take", { run: "text", args: ["inlines", "-n", "0", file] }),
           t("sourcefiles", "Code by Source File", "file-code", "code bytes by the source file (and line) they came from", { run: "text", args: ["sourcefiles", "-n", "0", file] }),
@@ -385,7 +399,7 @@ function sidebarFor(entry, caps) {
 }
 
 /** Tools whose output (with -json) shows as tables. */
-const TABLE_TOOLS = ["xref", "unreachable", "vtables", "identical", "query", "types", "layout", "inlines", "sourcefiles", "annotations", "functionsDiff", "findingsDiff", "typesDiff"];
+const TABLE_TOOLS = ["xref", "unreachable", "vtables", "identical", "query", "types", "templates", "layout", "inlines", "sourcefiles", "annotations", "functionsDiff", "findingsDiff", "typesDiff", "generics", "panics", "futures"];
 
 /** Whether a tool's output shows as tables (else as text). */
 function isTable(tool) {
@@ -397,6 +411,26 @@ function jsonArgs(args) {
   // (A command's name is one word, or two: `dump pdb`.)
   const name = args[0] === "dump" && ["pdb", "dwarf", "ltcg"].includes(args[1]) ? 2 : 1;
   return args.includes("-json") ? args.slice() : [...args.slice(0, name), "-json", ...args.slice(name)];
+}
+
+/**
+ * How the table page shows the answer of a command (its `args`): one of
+ * media/shapes.js's, or undefined for a plain table of its JSON.
+ */
+function shapeOf(args) {
+  const compared = args.lastIndexOf("--") === args.length - 2;
+  switch (args[0]) {
+    case "types":
+      return compared ? (args.includes("-layout") ? "layoutDiff" : "typesDiff") : args.includes("-templates") ? "templates" : undefined;
+    case "about":
+      return compared ? "aboutDiff" : undefined;
+    case "generics":
+    case "panics":
+    case "futures":
+      return args[0];
+    default:
+      return undefined;
+  }
 }
 
 /** The arguments of a tool that asks for something, once it is given. */
@@ -765,6 +799,7 @@ module.exports = {
   samePath,
   isTable,
   jsonArgs,
+  shapeOf,
   functionsByLine,
   formatSize,
   formatBytes,

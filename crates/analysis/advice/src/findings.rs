@@ -471,16 +471,26 @@ pub fn find(
     symbols: &[Symbol],
 ) -> Findings {
     let word = u64::from(image.arch().pointer_size().unwrap_or(8));
-    let virtuals = match debug.classes() {
+    // (Three analyses, independent: at once.)
+    let virtuals = || match debug.classes() {
         Ok(classes) => {
             let mut namer = turbonop_size::names::Namer::new(debug);
             wasteful_virtuals(&classes, &mut namer, word)
         }
         Err(_) => Vec::new(),
     };
+    let ((duplicates, families), virtuals) = turbonop_par::join(
+        || {
+            turbonop_par::join(
+                || duplicate_data(image, debug, symbols),
+                || template_families(Some(image), symbols),
+            )
+        },
+        virtuals,
+    );
     Findings {
-        duplicates: duplicate_data(image, debug, symbols),
-        families: template_families(Some(image), symbols),
+        duplicates,
+        families,
         virtuals,
     }
 }
@@ -500,6 +510,40 @@ impl Change {
     pub fn delta(&self) -> i128 {
         i128::from(self.new.map_or(0, |n| n.0)) - i128::from(self.base.map_or(0, |b| b.0))
     }
+}
+
+/// One kind of finding in two builds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Compared {
+    /// Its bytes in the base.
+    pub base: u64,
+    /// Its bytes in the new build.
+    pub new: u64,
+    /// The items that changed, largest change first.
+    pub changes: Vec<Change>,
+}
+
+impl Compared {
+    /// One kind's items (name, bytes, and count) in both.
+    fn of(base: Vec<(String, u64, usize)>, new: Vec<(String, u64, usize)>) -> Self {
+        let total = |items: &[(String, u64, usize)]| items.iter().map(|i| i.1).sum();
+        Compared {
+            base: total(&base),
+            new: total(&new),
+            changes: changes(base, new),
+        }
+    }
+}
+
+/// The findings of two builds compared.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comparison {
+    /// The file bytes duplicated variables waste.
+    pub duplicates: Compared,
+    /// Template families' file bytes.
+    pub families: Compared,
+    /// The bytes wasteful virtual functions' slots take.
+    pub virtuals: Compared,
 }
 
 /// The items of one finding that changed, by name: largest change first.
@@ -533,14 +577,9 @@ fn changes(base: Vec<(String, u64, usize)>, new: Vec<(String, u64, usize)>) -> V
     out
 }
 
-/// The findings of an image compared with a base build's: for each
-/// finding, its total in each, and the items that changed (wasted bytes of
-/// duplicated variables and of virtual function slots; template families'
-/// bytes), largest change first, at most `limit` (0: all) each. As text
-/// and as JSON. COM classes' wasteful virtuals are left out unless `com`.
-pub fn compare(new: &Findings, base: &Findings, limit: usize, com: bool) -> (String, String) {
-    use std::fmt::Write as _;
-    let limit = if limit == 0 { usize::MAX } else { limit };
+/// The findings of an image compared with a base build's. COM classes'
+/// wasteful virtuals are left out unless `com`.
+pub fn compare(new: &Findings, base: &Findings, com: bool) -> Comparison {
     let dups = |f: &Findings| -> Vec<(String, u64, usize)> {
         f.duplicates
             .iter()
@@ -566,122 +605,16 @@ pub fn compare(new: &Findings, base: &Findings, limit: usize, com: bool) -> (Str
             })
             .collect()
     };
-    let sections: [(&str, &str, &str, Vec<Change>); 3] = [
-        (
-            "duplicate_data",
-            "Duplicate data (wasted file bytes)",
-            "copies",
-            changes(dups(base), dups(new)),
-        ),
-        (
-            "template_families",
-            "Template families (bytes)",
-            "instances",
-            changes(families(base), families(new)),
-        ),
-        (
-            "wasteful_virtuals",
-            "Wasteful virtuals (wasted bytes)",
-            "functions",
-            changes(virtuals(base), virtuals(new)),
-        ),
-    ];
-    let totals = |f: &Findings| -> [u64; 3] {
-        [
-            f.duplicates.iter().map(|d| d.wasted().file).sum(),
-            f.families.iter().map(|t| t.size.file).sum(),
-            // (As the items are: COM classes' only if asked for.)
-            virtuals(f).iter().map(|v| v.1).sum(),
-        ]
-    };
-    let (tb, tn) = (totals(base), totals(new));
-    let mut text = String::new();
-    let mut json = serde_json::Map::new();
-    for (i, (key, title, unit, list)) in sections.iter().enumerate() {
-        let delta = i128::from(tn[i]) - i128::from(tb[i]);
-        let _ = writeln!(
-            text,
-            "{title}: {} -> {} ({delta:+}), {} changed",
-            tb[i],
-            tn[i],
-            list.len()
-        );
-        for c in list.iter().take(limit) {
-            let count =
-                |v: Option<(u64, usize)>| v.map_or_else(|| "none".to_string(), |v| v.1.to_string());
-            let _ = writeln!(
-                text,
-                "  {:>+10}  {} ({} -> {} {unit})",
-                c.delta(),
-                c.name,
-                count(c.base),
-                count(c.new)
-            );
-        }
-        left_out(&mut text, list.len(), limit);
-        json.insert(
-            (*key).to_string(),
-            serde_json::json!({
-                "base": tb[i],
-                "new": tn[i],
-                "changed": list.len(),
-                "changes": list.iter().take(limit).map(|c| serde_json::json!({
-                    "name": c.name,
-                    "base": c.base.map(|b| b.0),
-                    "new": c.new.map(|n| n.0),
-                    "baseCount": c.base.map(|b| b.1),
-                    "newCount": c.new.map(|n| n.1),
-                })).collect::<Vec<_>>(),
-            }),
-        );
+    Comparison {
+        duplicates: Compared::of(dups(base), dups(new)),
+        families: Compared::of(families(base), families(new)),
+        virtuals: Compared::of(virtuals(base), virtuals(new)),
     }
-    let mut j = serde_json::to_string_pretty(&serde_json::Value::Object(json)).unwrap_or_default();
-    j.push('\n');
-    (text, j)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_comparison_says_what_it_leaves_out() {
-        let duplicate = |i: usize| DuplicateData {
-            name: format!("table{i}"),
-            size: Size { file: 8, vm: 8 },
-            copies: vec![(0, 0), (8, 1)],
-        };
-        let new = Findings {
-            duplicates: (0..10).map(duplicate).collect(),
-            families: Vec::new(),
-            virtuals: Vec::new(),
-        };
-        let base = Findings {
-            duplicates: Vec::new(),
-            families: Vec::new(),
-            virtuals: Vec::new(),
-        };
-        let compared = |limit: usize| {
-            let (text, json) = compare(&new, &base, limit, false);
-            let json: serde_json::Value = serde_json::from_str(&json).unwrap();
-            let j = &json["duplicate_data"];
-            assert_eq!(j["changed"], 10);
-            (text, j["changes"].as_array().unwrap().len())
-        };
-        let (text, listed) = compared(3);
-        assert!(text.contains("  (7 more; --limit 0 lists all)\n"), "{text}");
-        assert_eq!(listed, 3);
-        let (text, listed) = compared(0);
-        assert!(!text.contains("more"), "{text}");
-        assert_eq!(listed, 10);
-    }
-
-    #[test]
-    fn ellipses() {
-        assert_eq!(ellipsize("short", 10), "short");
-        assert_eq!(ellipsize("abcdefghij", 4), "abcd...");
-        assert_eq!(ellipsize("ééééé", 2), "éé...");
-    }
 
     fn sym(
         name: &str,
@@ -835,22 +768,14 @@ mod tests {
         };
         let base = findings(vec![class("Shape", 1, false), class("IWidget", 2, true)]);
         let new = findings(vec![class("Shape", 3, false), class("IWidget", 7, true)]);
-        // Each total, and what the listed items add up to: the same change.
+        // Each total, and what the items add up to: the same change.
         let totals = |com: bool| {
-            let (text, json) = compare(&new, &base, 0, com);
-            let json: serde_json::Value = serde_json::from_str(&json).unwrap();
-            let v = &json["wasteful_virtuals"];
-            let sum = |key: &str| -> u64 {
-                let changes = v["changes"].as_array().unwrap();
-                changes.iter().map(|c| c[key].as_u64().unwrap()).sum()
+            let v = compare(&new, &base, com).virtuals;
+            let sum = |of: fn(&Change) -> Option<(u64, usize)>| -> u64 {
+                v.changes.iter().filter_map(of).map(|c| c.0).sum()
             };
-            let (base, new) = (v["base"].as_u64().unwrap(), v["new"].as_u64().unwrap());
-            assert_eq!((base, new), (sum("base"), sum("new")));
-            assert!(text.contains(&format!(
-                "Wasteful virtuals (wasted bytes): {base} -> {new} (+{})",
-                new - base
-            )));
-            (base, new)
+            assert_eq!((v.base, v.new), (sum(|c| c.base), sum(|c| c.new)));
+            (v.base, v.new)
         };
         assert_eq!(totals(false), (16, 48));
         assert_eq!(totals(true), (48, 160));
@@ -863,368 +788,5 @@ mod tests {
         assert_eq!(similarity(b"ab", b"abcd"), 0.5);
         assert_eq!(similarity(b"", b""), 1.0);
         assert_eq!(similarity(b"", b"a"), 0.0);
-    }
-}
-
-/// Says how many of `count` items a list cut to `limit` leaves out, if any.
-fn left_out(text: &mut String, count: usize, limit: usize) {
-    use std::fmt::Write as _;
-    if count > limit {
-        let _ = writeln!(text, "  ({} more; --limit 0 lists all)", count - limit);
-    }
-}
-
-/// What [`report`] lists, and how much of it.
-#[derive(Clone, Copy, Debug)]
-pub struct ReportOptions {
-    /// Items per finding (0: all).
-    pub limit: usize,
-    /// Wasteful virtuals of COM classes too (see [`WastefulVirtual::com`]);
-    /// the JSON marks each class's.
-    pub com: bool,
-}
-
-/// The findings as JSON: each kind's count, totals, and first items.
-#[derive(serde::Serialize)]
-struct Json<'a> {
-    duplicate_data: Section<DupTotals, DupJson<'a>>,
-    template_families: Section<SizeTotal, FamilyJson<'a>>,
-    wasteful_virtuals: Section<WastedTotal, VirtualJson<'a>>,
-}
-
-#[derive(serde::Serialize)]
-struct Section<T, I> {
-    count: usize,
-    #[serde(flatten)]
-    totals: T,
-    items: Vec<I>,
-}
-
-#[derive(serde::Serialize)]
-struct DupTotals {
-    wasted_file: u64,
-    wasted_vm: u64,
-}
-
-#[derive(serde::Serialize)]
-struct SizeTotal {
-    size: u64,
-}
-
-#[derive(serde::Serialize)]
-struct WastedTotal {
-    wasted: u64,
-    /// The COM classes' (counted in `wasted`, and listed, only with `-com`).
-    com_count: usize,
-    com_wasted: u64,
-}
-
-#[derive(serde::Serialize)]
-struct DupJson<'a> {
-    name: &'a str,
-    file_size: u64,
-    vm_size: u64,
-    copies: usize,
-    wasted_file: u64,
-    wasted_vm: u64,
-    compilands: Vec<CopyJson>,
-}
-
-#[derive(serde::Serialize)]
-struct CopyJson {
-    rva: String,
-    compiland: String,
-}
-
-#[derive(serde::Serialize)]
-struct FamilyJson<'a> {
-    family: &'a str,
-    instances: usize,
-    file_size: u64,
-    vm_size: u64,
-    largest: &'a str,
-    largest_size: u64,
-    similarity: Option<f64>,
-    /// Its functions' names, largest first, to compare: all if all items
-    /// were asked for, else the first 50 of `function_count`.
-    functions: Vec<&'a str>,
-    function_count: usize,
-}
-
-#[derive(serde::Serialize)]
-struct VirtualJson<'a> {
-    class: &'a str,
-    wasted: u64,
-    per_slot: u64,
-    pure_with_one_override: &'a [String],
-    never_overridden: &'a [String],
-    com: bool,
-}
-/// Every finding of an image, as text and as JSON (`{"duplicate_data":
-/// {...}, "template_families": {...}}`). `compiland_name` names a symbol's
-/// compiland.
-pub fn report(
-    image: &AnyImage<'_>,
-    debug: &turbonop_debuginfo::DebugInfo<'_>,
-    symbols: &[Symbol],
-    compiland_name: &dyn Fn(u32) -> String,
-    options: ReportOptions,
-) -> (String, String) {
-    use std::fmt::Write as _;
-    let limit = if options.limit == 0 {
-        usize::MAX
-    } else {
-        options.limit
-    };
-    // (Asked for all, nothing is cut short: not names, either.)
-    let cut = |length: usize| if limit == usize::MAX { limit } else { length };
-    let word = u64::from(image.arch().pointer_size().unwrap_or(8));
-    // (Three analyses, independent: at once.)
-    let virtuals = || match debug.classes() {
-        Ok(classes) => {
-            let mut namer = turbonop_size::names::Namer::new(debug);
-            wasteful_virtuals(&classes, &mut namer, word)
-        }
-        Err(_) => Vec::new(),
-    };
-    let ((dups, families), virtuals) = turbonop_par::join(
-        || {
-            turbonop_par::join(
-                || duplicate_data(image, debug, symbols),
-                || template_families(Some(image), symbols),
-            )
-        },
-        virtuals,
-    );
-    // COM classes' slots are interfaces others call through: shown only
-    // when asked for.
-    let (com_count, com_wasted) = virtuals
-        .iter()
-        .filter(|v| v.com)
-        .fold((0, 0), |(n, w), v| (n + 1, w + v.wasted()));
-    let virtuals: Vec<&WastefulVirtual> =
-        virtuals.iter().filter(|v| options.com || !v.com).collect();
-    let wasted_slots: u64 = virtuals.iter().map(|v| v.wasted()).sum();
-    let wasted = dups.iter().fold(Size::default(), |a, d| a + d.wasted());
-    // (In Rust's terms, or C++'s.)
-    let rust = crate::cargo_profile::is_rust_program(debug, symbols);
-    let mut text = String::new();
-    let _ = writeln!(
-        text,
-        "Duplicate data: {} variables defined in several compilands; {} file bytes wasted ({} in memory).",
-        dups.len(),
-        wasted.file,
-        wasted.vm
-    );
-    if !dups.is_empty() {
-        let _ = writeln!(
-            text,
-            "{}",
-            if rust {
-                "Each codegen unit that uses it has a copy: lto = true in the Cargo profile (or codegen-units = 1, for the copies of one crate) leaves one copy of what is the same."
-            } else {
-                "A file-scope `static` or non-`extern` `const` in a header gets a copy in every compiland that includes it; make it `inline constexpr` (C++17) or `extern` with one definition."
-            }
-        );
-        let _ = writeln!(
-            text,
-            "{:>10} {:>10} {:>7}  Variable",
-            "Wasted", "Size", "Copies"
-        );
-        for d in dups.iter().take(limit) {
-            let w = d.wasted();
-            let _ = writeln!(
-                text,
-                "{:>10} {:>10} {:>7}  {}",
-                w.file.max(w.vm),
-                d.size.file.max(d.size.vm),
-                d.copies.len(),
-                d.name
-            );
-        }
-        left_out(&mut text, dups.len(), limit);
-    }
-    let _ = writeln!(text);
-    let in_templates = families.iter().fold(Size::default(), |a, f| a + f.size);
-    let _ = writeln!(
-        text,
-        "{}: {} {} with several instantiations, {} bytes in all.",
-        if rust {
-            "Generic families"
-        } else {
-            "Template families"
-        },
-        families.len(),
-        if rust { "generics" } else { "templates" },
-        in_templates.file.max(in_templates.vm)
-    );
-    if !families.is_empty() {
-        let _ = writeln!(
-            text,
-            "{}",
-            if rust {
-                "Instances whose code is nearly identical (similarity near 100%) can share a non-generic inner function; many instances of a small generic often come from a type parameter that could be a `&dyn` or a slice. (`hexcavator generics` says which crates they are for.)"
-            } else {
-                "Instances whose code is nearly identical (similarity near 100%) can share a type-independent base or helper; many instances of a small template often come from a parameter that needn't be one."
-            }
-        );
-        let _ = writeln!(
-            text,
-            "{:>10} {:>9} {:>7}  {} (largest instance)",
-            "Size",
-            "Instances",
-            "Similar",
-            if rust { "Generic" } else { "Template" }
-        );
-        for f in families.iter().take(limit) {
-            let similar = f
-                .similarity
-                .map_or_else(|| "-".to_string(), |s| format!("{:.0}%", s * 100.0));
-            let _ = writeln!(
-                text,
-                "{:>10} {:>9} {:>7}  {}  ({}: {})",
-                f.size.file.max(f.size.vm),
-                f.instances,
-                similar,
-                f.family,
-                ellipsize(&f.largest.0, cut(120)),
-                f.largest.1.file.max(f.largest.1.vm)
-            );
-        }
-        left_out(&mut text, families.len(), limit);
-    }
-    let _ = writeln!(text);
-    let _ = writeln!(
-        text,
-        "Wasteful virtuals: {} classes with virtual functions that needn't be; {} bytes of vtable slots.",
-        virtuals.len(),
-        wasted_slots
-    );
-    if com_count > 0 && !options.com {
-        let _ = writeln!(
-            text,
-            "({com_count} COM classes, {com_wasted} bytes, are left out: their virtual functions are interfaces that other code calls. -com includes them.)"
-        );
-    }
-    if !virtuals.is_empty() {
-        let _ = writeln!(
-            text,
-            "A virtual function no derived class overrides needn't be virtual; a pure one exactly one derived class implements could be that class's. Each costs a vtable slot in the class and in every class derived from it (and an indirect call)."
-        );
-        let _ = writeln!(text, "{:>10} {:>8}  Class: functions", "Wasted", "Per slot");
-        for v in virtuals.iter().take(limit) {
-            let functions: Vec<String> = v
-                .pure_with_one_override
-                .iter()
-                .map(|f| format!("{f} (pure, one override)"))
-                .chain(
-                    v.unoverridden
-                        .iter()
-                        .map(|f| format!("{f} (never overridden)")),
-                )
-                .collect();
-            let _ = writeln!(
-                text,
-                "{:>10} {:>8}  {}: {}",
-                v.wasted(),
-                v.per_slot,
-                v.class,
-                ellipsize(&functions.join("; "), cut(240))
-            );
-        }
-        left_out(&mut text, virtuals.len(), limit);
-    }
-    let json = Json {
-        duplicate_data: Section {
-            count: dups.len(),
-            totals: DupTotals {
-                wasted_file: wasted.file,
-                wasted_vm: wasted.vm,
-            },
-            items: dups
-                .iter()
-                .take(limit)
-                .map(|d| {
-                    let w = d.wasted();
-                    DupJson {
-                        name: &d.name,
-                        file_size: d.size.file,
-                        vm_size: d.size.vm,
-                        copies: d.copies.len(),
-                        wasted_file: w.file,
-                        wasted_vm: w.vm,
-                        compilands: d
-                            .copies
-                            .iter()
-                            .map(|(addr, c)| CopyJson {
-                                rva: format!("0x{addr:x}"),
-                                compiland: compiland_name(*c),
-                            })
-                            .collect(),
-                    }
-                })
-                .collect(),
-        },
-        template_families: Section {
-            count: families.len(),
-            totals: SizeTotal {
-                size: in_templates.file.max(in_templates.vm),
-            },
-            items: families
-                .iter()
-                .take(limit)
-                .map(|f| FamilyJson {
-                    family: &f.family,
-                    instances: f.instances,
-                    file_size: f.size.file,
-                    vm_size: f.size.vm,
-                    largest: &f.largest.0,
-                    largest_size: f.largest.1.file.max(f.largest.1.vm),
-                    // Three decimals are all that mean anything.
-                    similarity: f
-                        .similarity
-                        .map(|s| (f64::from(s) * 1000.0).round() / 1000.0),
-                    functions: f
-                        .functions
-                        .iter()
-                        .take(cut(50))
-                        .map(|(n, _)| n.as_str())
-                        .collect(),
-                    function_count: f.functions.len(),
-                })
-                .collect(),
-        },
-        wasteful_virtuals: Section {
-            count: virtuals.len(),
-            totals: WastedTotal {
-                wasted: wasted_slots,
-                com_count,
-                com_wasted,
-            },
-            items: virtuals
-                .iter()
-                .take(limit)
-                .map(|v| VirtualJson {
-                    class: &v.class,
-                    wasted: v.wasted(),
-                    per_slot: v.per_slot,
-                    pure_with_one_override: &v.pure_with_one_override,
-                    never_overridden: &v.unoverridden,
-                    com: v.com,
-                })
-                .collect(),
-        },
-    };
-    let mut json = serde_json::to_string(&json).unwrap_or_default();
-    json.push('\n');
-    (text, json)
-}
-
-/// `s`, cut to about `max` characters (on a character boundary) with an
-/// ellipsis if longer.
-fn ellipsize(s: &str, max: usize) -> std::borrow::Cow<'_, str> {
-    match s.char_indices().nth(max) {
-        Some((i, _)) => std::borrow::Cow::Owned(format!("{}...", &s[..i])),
-        None => std::borrow::Cow::Borrowed(s),
     }
 }

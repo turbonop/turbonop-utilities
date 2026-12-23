@@ -6,7 +6,7 @@ use crate::cms::{SignedData, SignerInfo, TstInfo, countersigner};
 use crate::crypto::{self, Failure, Hash};
 use crate::der::Time;
 use crate::oid;
-use crate::roots;
+use crate::roots::Roots;
 use crate::x509::{Certificate, hex};
 
 /// How a check came out.
@@ -146,19 +146,19 @@ const MAX_STAMPS: usize = 4;
 const MAX_CANDIDATES: usize = 8;
 
 /// The chain from `leaf` up through `pool` (the signature's certificates)
-/// and the trusted roots.
-pub fn chain<'a>(leaf: &Certificate<'a>, pool: &[Certificate<'a>]) -> Chain {
-    let roots = roots::all();
+/// and the trusted `roots`.
+pub fn chain(leaf: &Certificate<'_>, pool: &[Certificate<'_>], roots: &Roots) -> Chain {
+    let trusted_roots = roots.all();
     let mut links: Vec<Link> = Vec::new();
     let mut current: Certificate<'_> = leaf.clone();
     let mut from_roots = false;
     let mut trusted = None;
     for _ in 0..MAX_CHAIN {
         let info = CertInfo::of(&current);
-        if from_roots || roots::is_trusted(&info.sha256) {
-            trusted = roots::name(&info.sha256)
-                .map(str::to_string)
-                .or(Some(info.name.clone()));
+        if let Some(name) = roots.name(&info.sha256) {
+            trusted = Some(name.to_string());
+        } else if from_roots {
+            trusted = Some(info.name.clone());
         }
         if current.is_self_issued() {
             let signed = crypto::verify(
@@ -180,7 +180,7 @@ pub fn chain<'a>(leaf: &Certificate<'a>, pool: &[Certificate<'a>]) -> Chain {
         let wanted = current.authority_key_id();
         // (The trusted roots first: a signature may carry a cross
         // certificate for a root, another issuer's, with the same key.)
-        let candidates = roots
+        let candidates = trusted_roots
             .iter()
             .map(|c| (c, true))
             .chain(pool.iter().map(|c| (c, false)))
@@ -363,7 +363,12 @@ fn chain_checks(chain: &Chain, at: Time, at_what: &str, usage: &str, out: &mut V
 /// Checks signer `s` of `sd`: the message digest (of `content`: the
 /// signature's own, or what the caller says is signed) and its signature;
 /// and builds its chain (`finish` checks it).
-pub fn signer(sd: &SignedData<'_>, s: &SignerInfo<'_>, content: Option<&[u8]>) -> Signer {
+pub fn signer(
+    sd: &SignedData<'_>,
+    s: &SignerInfo<'_>,
+    content: Option<&[u8]>,
+    roots: &Roots,
+) -> Signer {
     let mut checks = Vec::new();
     let cert = sd.certificate(&s.id);
     // The message digest: the content's hash, as the signer signed it.
@@ -451,7 +456,7 @@ pub fn signer(sd: &SignedData<'_>, s: &SignerInfo<'_>, content: Option<&[u8]>) -
             format!("{} is weak (collisions can be made)", h.name()),
         ));
     }
-    let chain = cert.map(|c| chain(c, &sd.certificates));
+    let chain = cert.map(|c| chain(c, &sd.certificates, roots));
     Signer {
         name: cert.map_or_else(|| "(unknown)".to_string(), |c| c.subject.short()),
         digest_algorithm: s.digest_algorithm.name(),
@@ -471,7 +476,7 @@ pub fn finish(signer: &mut Signer, at: Time, at_what: &str, usage: &str) {
 
 /// A signer's timestamps (RFC 3161 tokens, and PKCS #9 countersignatures),
 /// each checked: it stamped this signer's signature.
-pub fn timestamps(sd: &SignedData<'_>, s: &SignerInfo<'_>) -> Vec<Timestamp> {
+pub fn timestamps(sd: &SignedData<'_>, s: &SignerInfo<'_>, roots: &Roots) -> Vec<Timestamp> {
     let mut out = Vec::new();
     for v in s
         .unsigned_attributes(oid::MS_RFC3161_TIMESTAMP)
@@ -484,7 +489,7 @@ pub fn timestamps(sd: &SignedData<'_>, s: &SignerInfo<'_>) -> Vec<Timestamp> {
         let tst = token.content.as_ref().map(super::cms::Content::digested);
         let info = tst.as_deref().and_then(|b| TstInfo::parse(b).ok());
         for ts in token.signers.iter().take(MAX_STAMPS) {
-            let mut sig = signer(&token, ts, tst.as_deref());
+            let mut sig = signer(&token, ts, tst.as_deref(), roots);
             match &info {
                 Some(info) => {
                     let h = Hash::of(&info.imprint_algorithm.oid);
@@ -528,7 +533,7 @@ pub fn timestamps(sd: &SignedData<'_>, s: &SignerInfo<'_>) -> Vec<Timestamp> {
         };
         // A countersignature: its message digest is the hash of the
         // signature it stamps; its certificates are the outer signature's.
-        let mut sig = signer(sd, &cs, Some(s.signature));
+        let mut sig = signer(sd, &cs, Some(s.signature), roots);
         let time = cs.signing_time();
         if let Some(c) = sig.checks.iter_mut().find(|c| c.name == "Message digest") {
             c.name = "Imprint";

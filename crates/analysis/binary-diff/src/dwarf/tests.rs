@@ -212,6 +212,29 @@ fn dwarf_that_isnt_there_is_not_the_same() {
     );
 }
 
+/// DWARF without lines says nothing of them.
+#[test]
+fn what_dwarf_does_not_record_is_not_the_same() {
+    let old = testdata("elf/dwarf5-x86_64-linux-gnu");
+    let mut data = std::fs::read(&old).unwrap();
+    let name = b"\0.debug_line\0";
+    let at = data.windows(name.len()).position(|w| w == name).unwrap();
+    data[at + 1..at + 6].copy_from_slice(b".none");
+    let new = Copy::new("without-lines", &data);
+    let r = dwarf(&old, &new.0);
+    let said = |r: &Report, key: &str| {
+        let p = r.parts.iter().find(|p| p.key == key).unwrap();
+        p.not_compared.clone()
+    };
+    assert_eq!(said(&r, "lines").as_deref(), Some("b's DWARF records none"));
+    assert_eq!(said(&r, "types"), None);
+    let r = dwarf(&new.0, &new.0);
+    assert_eq!(
+        said(&r, "lines").as_deref(),
+        Some("neither's DWARF records any")
+    );
+}
+
 /// A location list that differs is a difference of its variable; one that
 /// can't be read is said not to have been.
 #[test]

@@ -342,6 +342,22 @@ impl<'s, 'p, 'd> Read<'s, 'p, 'd> {
     }
 }
 
+impl Read<'_, '_, '_> {
+    /// Whether the DWARF doesn't record what part `key` compares (line
+    /// tables alone have no types): that there is none says nothing of the
+    /// program then.
+    fn lacks(&self, key: &str) -> bool {
+        let recorded = self.reader.info.recorded();
+        let recorded = match key {
+            "types" => recorded.types,
+            "symbols" => recorded.functions,
+            "lines" => recorded.lines,
+            _ => true,
+        };
+        !recorded && !self.records.iter().any(|r| r.kind.part() == key)
+    }
+}
+
 /// How one thing differs.
 #[derive(Clone, Copy)]
 enum Difference {
@@ -494,8 +510,15 @@ pub(crate) fn compare(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options) -> Vec<Pa
         .into_iter()
         .map(|key| {
             let mut p = Part::new(key, title(key), o.rows);
-            let c = joined(&ra.records, &rb.records, |k| k.part() == key);
-            details::report(&ra, &rb, &c, key, &mut p, o);
+            match (ra.lacks(key), rb.lacks(key)) {
+                (true, true) => p.not_compared = Some("neither's DWARF records any".into()),
+                (true, false) => p.not_compared = Some("a's DWARF records none".into()),
+                (false, true) => p.not_compared = Some("b's DWARF records none".into()),
+                (false, false) => {
+                    let c = joined(&ra.records, &rb.records, |k| k.part() == key);
+                    details::report(&ra, &rb, &c, key, &mut p, o);
+                }
+            }
             p
         })
         .collect()

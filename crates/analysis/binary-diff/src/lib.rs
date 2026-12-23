@@ -170,7 +170,11 @@ impl Report {
                 let _ = writeln!(s, "  {l}");
             }
             if p.differences > p.lines.len() {
-                let _ = writeln!(s, "  ... and {} more", p.differences - p.lines.len());
+                let _ = writeln!(
+                    s,
+                    "  ... and {} more (--limit 0 lists all)",
+                    p.differences - p.lines.len()
+                );
             }
         }
         s

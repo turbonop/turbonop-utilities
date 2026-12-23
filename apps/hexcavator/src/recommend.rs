@@ -44,21 +44,40 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         "<path>",
         "an executable or library that loads it, or a directory of them (searched, with its subdirectories, for those that do): what they import of its exports is kept (more than once for more)",
     ),
+    options::value(
+        &["limit", "n"],
+        "<n>",
+        "the most examples to list of each (default 5; 0: all; as JSON, all unless this is given, with their count)",
+    ),
     options::JSON,
 ];
+
+/// The most examples the text lists of a recommendation, unless told.
+pub(crate) const DEFAULT_EXAMPLES: usize = 5;
 
 pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
     let image = PathBuf::from(args.one("image")?);
     let importers: Vec<PathBuf> = args.values("importers").map(PathBuf::from).collect();
     let pdb = args.path("debug");
-    let text = report(&image, pdb.as_deref(), args.has("json"), &importers, slice)?;
+    let most = match args.has("limit") {
+        true => Some(args.limit()?),
+        false => None,
+    };
+    let written = |r: &Recommended| {
+        if args.has("json") {
+            as_json(r, most.unwrap_or(usize::MAX))
+        } else {
+            as_text(r, most.unwrap_or(DEFAULT_EXAMPLES))
+        }
+    };
+    let text = report(&image, pdb.as_deref(), &written, &importers, slice)?;
     Ok(crate::out::print(text.as_bytes()))
 }
 
 fn report(
     path: &Path,
     pdb: Option<&Path>,
-    json: bool,
+    written: &dyn Fn(&Recommended) -> String,
     importers: &[PathBuf],
     slice: turbonop_macho::SliceChoice,
 ) -> Result<String, String> {
@@ -75,7 +94,7 @@ fn report(
             let mut r = structural_only(&image);
             with_exports(&mut r, &image, path, importers);
             with_libraries(&mut r, &image, path, slice);
-            return Ok(if json { as_json(&r) } else { as_text(&r) });
+            return Ok(written(&r));
         }
         Err(e) => return Err(e.to_string()),
     };
@@ -87,7 +106,7 @@ fn report(
     let mut r = recommendations(image, debug, model, x, syms, slice);
     with_exports(&mut r, image, path, importers);
     with_libraries(&mut r, image, path, slice);
-    let out = if json { as_json(&r) } else { as_text(&r) };
+    let out = written(&r);
     // (Freeing a big program's analyses takes seconds: left to the exit.)
     crate::out::dispose(program);
     crate::out::dispose(opened);
@@ -204,6 +223,11 @@ fn scan_importers(paths: &[PathBuf], name: Option<&[u8]>) -> turbonop_size::expo
     for p in paths {
         gather(p, 0, &mut files);
     }
+    if files.len() >= MAX_IMPORTERS {
+        ereport!(
+            "hexcavator recommend: only the first {MAX_IMPORTERS} files were searched for importers"
+        );
+    }
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZero::get)
         .min(files.len().max(1));
@@ -234,7 +258,7 @@ fn scan_importers(paths: &[PathBuf], name: Option<&[u8]>) -> turbonop_size::expo
 }
 
 /// The most files searched for importers.
-const MAX_IMPORTERS: usize = 1 << 16;
+const MAX_IMPORTERS: usize = 1 << 20;
 
 /// The files at `path`: it, or those in it and its subdirectories.
 fn gather(path: &Path, depth: u32, out: &mut Vec<PathBuf>) {
@@ -279,7 +303,7 @@ pub(crate) struct Recommended {
     pub importers: Option<usize>,
     /// What exception handling costs, by function (with debug
     /// information): their unwind information and handlers' data in all,
-    /// and the most costly, each (name, unwind, handlers, whether its
+    /// and each function's, most costly first: (name, unwind, handlers, whether its
     /// cleanups are needless).
     pub exceptions: Option<ExceptionSummary>,
 }
@@ -290,9 +314,6 @@ pub(crate) struct ExceptionSummary {
     pub handlers: u64,
     pub functions: Vec<(String, u64, u64, bool)>,
 }
-
-/// The most functions an exception summary lists.
-const EH_FUNCTIONS: usize = 500;
 
 /// What an image's strings recommend (`turbonop_size::recommend::strings`),
 /// a string in `symbols` (data, by start) being in named data unless the
@@ -444,7 +465,6 @@ pub(crate) fn recommendations(
             .functions
             .iter()
             .enumerate()
-            .take(EH_FUNCTIONS)
             .map(|(i, f)| {
                 (
                     x.names[f.node as usize].clone(),
@@ -476,7 +496,8 @@ fn toolchain_name(t: Toolchain) -> &'static str {
     t.name()
 }
 
-pub(crate) fn as_text(r: &Recommended) -> String {
+/// As text, with the largest `most` examples of each.
+pub(crate) fn as_text(r: &Recommended, most: usize) -> String {
     let recs = &r.recs;
     let mut out = String::new();
     match (r.link, r.judged) {
@@ -525,14 +546,20 @@ pub(crate) fn as_text(r: &Recommended) -> String {
     );
     for r in recs {
         let _ = writeln!(out, "\n  {:>10}  {}", r.saving, r.advice);
-        for (name, size) in &r.examples {
+        for (name, size) in r.examples.iter().take(most) {
             let _ = writeln!(out, "  {size:>10}    {name}");
+        }
+        if r.examples.len() > most {
+            let more = r.examples.len() - most;
+            let _ = writeln!(out, "  {:>10}    ({more} more; --limit 0 lists all)", "");
         }
     }
     out
 }
 
-pub(crate) fn as_json(r: &Recommended) -> String {
+/// As JSON, with the largest `most` examples of each, and the `most` most
+/// costly functions' exception handling; and how many of each there are.
+pub(crate) fn as_json(r: &Recommended, most: usize) -> String {
     let (recs, link) = (&r.recs, r.link);
     let list: Vec<serde_json::Value> = recs
         .iter()
@@ -541,7 +568,8 @@ pub(crate) fn as_json(r: &Recommended) -> String {
                 "kind": r.kind,
                 "advice": r.advice,
                 "saving": r.saving,
-                "examples": r.examples.iter().map(|(n, s)| json!({"name": n, "size": s})).collect::<Vec<_>>(),
+                "exampleCount": r.examples.len(),
+                "examples": r.examples.iter().take(most).map(|(n, s)| json!({"name": n, "size": s})).collect::<Vec<_>>(),
             })
         })
         .collect();
@@ -559,7 +587,8 @@ pub(crate) fn as_json(r: &Recommended) -> String {
         "exceptions": r.exceptions.as_ref().map(|e| json!({
             "unwind": e.unwind,
             "handlers": e.handlers,
-            "functions": e.functions.iter().map(|(name, unwind, handlers, needless)| json!({
+            "functionCount": e.functions.len(),
+            "functions": e.functions.iter().take(most).map(|(name, unwind, handlers, needless)| json!({
                 "name": name, "unwind": unwind, "handlers": handlers, "needless": needless,
             })).collect::<Vec<_>>(),
         })),

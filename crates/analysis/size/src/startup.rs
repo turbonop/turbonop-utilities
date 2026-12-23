@@ -61,9 +61,6 @@ pub struct Startup {
     pub main: Option<u32>,
 }
 
-/// The most entries read of one list.
-const MAX_ENTRIES: u64 = 1 << 16;
-
 /// What runs when `image` (whose graph is `x`) is loaded.
 pub fn startup(image: &AnyImage<'_>, x: &Xref, model: &Model) -> Startup {
     let mut s = if let Some(coff) = image.coff() {
@@ -138,7 +135,6 @@ fn pe_startup(
     let tls: Vec<Entry> = pe
         .into_iter()
         .flat_map(turbonop_pe_image::ImageFile::tls_callbacks)
-        .take(MAX_ENTRIES as usize)
         .filter_map(|va| va.get().checked_sub(base))
         .map(|rva| entry(x, rva, None))
         .collect();

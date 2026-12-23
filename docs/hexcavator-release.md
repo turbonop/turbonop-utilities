@@ -38,7 +38,7 @@ release, and nothing is published to crates.io until we decide to.
   missing program reported, styles the page's CSP allows, a
   machine-scoped `hexcavator.path`, copied command lines safe to paste.
 - [x] A findings diff's totals follow `-com`, as its items do.
-- [ ] Fuzzing with overflow checks (release builds have none), and targets
+- [x] Fuzzing with overflow checks (release builds have none), and targets
   for the ten commands without one and `serve`'s and `mcp`'s requests.
 - [x] One program built in all four formats, every command on each,
   compared; and symbols' sizes against Bloaty's on real programs, not

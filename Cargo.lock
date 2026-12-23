@@ -1310,6 +1310,7 @@ version = "0.0.7"
 dependencies = [
  "hexcavator",
  "mimalloc",
+ "serde_json",
  "turbonop-archive",
  "turbonop-arm32",
  "turbonop-arm64",

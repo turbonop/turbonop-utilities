@@ -13,9 +13,6 @@ use alloc::vec::Vec;
 
 use turbonop_core::Reader;
 
-/// The most items read of one resource (strings, messages, controls, menu
-/// items, accelerators, images).
-const MAX_ITEMS: usize = 1 << 16;
 /// How deep menus nest at most.
 const MAX_MENU_DEPTH: usize = 32;
 
@@ -108,12 +105,14 @@ pub struct Message {
 }
 
 /// A message table: blocks of ID ranges, each range's entries a length,
-/// flags (1: UTF-16, else ANSI), and text.
+/// flags (1: UTF-16, else ANSI), and text. (Blocks whose entries overlap,
+/// a damaged table's, are read until they come to more than its size.)
 pub fn message_table(data: &[u8]) -> Vec<Message> {
     let mut out = Vec::new();
     let mut r = Reader::new(data);
     let Ok(blocks) = r.u32_le() else { return out };
-    for b in 0..blocks.min(u32::try_from(MAX_ITEMS).unwrap_or(u32::MAX)) {
+    let mut left = data.len();
+    for b in 0..blocks {
         let Some(head) = data.get(4 + b as usize * 12..4 + b as usize * 12 + 12) else {
             break;
         };
@@ -124,9 +123,13 @@ pub fn message_table(data: &[u8]) -> Vec<Message> {
             continue;
         }
         let mut id = low;
-        while id <= high && out.len() < MAX_ITEMS {
+        while id <= high {
             let (Ok(len), Ok(flags)) = (e.u16_le(), e.u16_le()) else {
                 break;
+            };
+            left = match left.checked_sub(usize::from(len)) {
+                Some(left) => left,
+                None => return out,
             };
             let Some(text) = usize::from(len)
                 .checked_sub(4)
@@ -249,7 +252,7 @@ pub fn dialog(data: &[u8]) -> Option<Dialog> {
         None
     };
     let mut controls = Vec::new();
-    for _ in 0..usize::from(count).min(MAX_ITEMS) {
+    for _ in 0..count {
         let Some(c) = control(&mut r, extended) else {
             break;
         };
@@ -324,7 +327,8 @@ pub fn menu(data: &[u8]) -> Option<Vec<MenuItem>> {
     let mut r = Reader::new(data);
     let version = r.u16_le().ok()?;
     let offset = r.u16_le().ok()?;
-    let mut budget = MAX_ITEMS;
+    // (Every item takes some of its bytes.)
+    let mut budget = data.len();
     match version {
         0 => {
             r.skip(usize::from(offset)).ok()?;
@@ -438,7 +442,7 @@ pub struct Accelerator {
 /// Decodes an accelerator table: entries of 8 bytes, the last flagged.
 pub fn accelerators(data: &[u8]) -> Vec<Accelerator> {
     let mut out = Vec::new();
-    for e in data.as_chunks::<8>().0.iter().take(MAX_ITEMS) {
+    for e in data.as_chunks::<8>().0 {
         let w = |i: usize| u16::from_le_bytes([e[i], e[i + 1]]);
         out.push(Accelerator {
             flags: w(0) & !ACCELERATOR_LAST,
@@ -696,6 +700,32 @@ mod tests {
     }
 
     /// A DLGTEMPLATE (or EX) of one button and one static icon.
+    /// A table of `blocks`, each of the same `count` messages of one letter.
+    fn repeated_messages(blocks: u32, count: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        w32(&mut out, blocks);
+        for _ in 0..blocks {
+            w32(&mut out, 1);
+            w32(&mut out, count);
+            w32(&mut out, 4 + 12 * blocks);
+        }
+        for _ in 0..count {
+            w16(&mut out, 8);
+            w16(&mut out, 0);
+            out.extend(b"x\0\0\0");
+        }
+        out
+    }
+
+    #[test]
+    fn long_tables_are_whole() {
+        // More than 65,536 of each.
+        assert_eq!(message_table(&repeated_messages(1, 70_000)).len(), 70_000);
+        assert_eq!(accelerators(&[0; 8 * 70_000]).len(), 70_000);
+        // Blocks that name the same messages over and over end.
+        assert!(message_table(&repeated_messages(1000, 1000)).len() < 3000);
+    }
+
     fn dialog_template(extended: bool) -> Vec<u8> {
         let mut d = Vec::new();
         let style = 0x80C8_00C0u32 | DS_SETFONT;

@@ -50,6 +50,23 @@ fn dwarf_values() {
     assert_eq!(find(&["numbers", "[1]"]), "-2");
     assert_eq!(find(&["flag"]), "true");
     assert_eq!(find(&["either", "c"]), "101 'e'");
+    // Fewer characters and elements: how many more there are.
+    let few = Limits {
+        elements: 2,
+        characters: 2,
+        ..Limits::default()
+    };
+    let short = value::read(&debug, TypeRef(g.type_index), bytes, few);
+    let name = short.children.iter().find(|c| c.name == "name").unwrap();
+    assert_eq!(name.text, "\"ab\"… (1 more)");
+    assert_eq!((name.children.len(), name.elided), (2, 6));
+    let whole = value::read(
+        &debug,
+        TypeRef(g.type_index),
+        bytes,
+        Limits::whole(bytes.len()),
+    );
+    assert_eq!(format!("{whole:?}"), format!("{v:?}"));
     // The pointer to the string: an address in the image.
     let text = v.children.iter().find(|c| c.name == "text").unwrap();
     assert!(
@@ -72,6 +89,7 @@ fn hostile_bytes_and_limits() {
             let _ = value::read(&debug, ty, bytes, Limits::default());
             let tight = Limits {
                 elements: 1,
+                characters: 1,
                 nodes: 2,
                 depth: 1,
             };

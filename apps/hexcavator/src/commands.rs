@@ -549,6 +549,11 @@ usage: hexcavator <command> [options] ...
     out
 }
 
+/// Every command's name.
+pub(crate) fn names() -> impl Iterator<Item = &'static str> {
+    COMMANDS.iter().map(|c| c.name)
+}
+
 /// The command that `args` begin with the name of, and what follows it.
 fn find(args: &[String]) -> Option<(&'static Command, &[String])> {
     let first = args.first()?;

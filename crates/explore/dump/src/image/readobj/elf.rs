@@ -264,7 +264,7 @@ fn dynamic_str(image: &ImageFile<'_>, off: u64) -> Option<String> {
     let start = usize::try_from(base.checked_add(off)?).ok()?;
     let rest = image.data().get(start..)?;
     let end = turbonop_core::find_nul(rest)?;
-    Some(String::from_utf8_lossy(&rest[..end.min(4096)]).into_owned())
+    Some(String::from_utf8_lossy(&rest[..end]).into_owned())
 }
 
 fn dynamic_string(image: &ImageFile<'_>, tag: DynamicTag) -> Option<String> {

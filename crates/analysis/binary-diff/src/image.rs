@@ -1191,10 +1191,10 @@ fn load_config(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         let (sx, sy) = (set(a, &x), set(b, &y));
         if sx != sy {
             p.add(format!("{name}: {} | {} entries", sx.len(), sy.len()));
-            for e in sx.difference(&sy).take(o.rows) {
+            for e in sx.difference(&sy) {
                 p.add(format!("  {name}: {e} only in a"));
             }
-            for e in sy.difference(&sx).take(o.rows) {
+            for e in sy.difference(&sx) {
                 p.add(format!("  {name}: {e} only in b"));
             }
         }
@@ -1871,9 +1871,16 @@ fn functions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
             if places.len() > 1 {
                 folded_names.extend(g.iter().copied());
                 p.add_with(|| {
+                    // (All of them where every difference is asked for.)
+                    let shown = if o.rows == usize::MAX { g.len() } else { 3 };
                     format!(
-                        "folded in {which} only: {} ({} names, at {} places in the other)",
-                        g.iter().take(3).copied().collect::<Vec<_>>().join(" = "),
+                        "folded in {which} only: {}{} ({} names, at {} places in the other)",
+                        g.iter()
+                            .take(shown)
+                            .copied()
+                            .collect::<Vec<_>>()
+                            .join(" = "),
+                        if g.len() > shown { " = ..." } else { "" },
                         g.len(),
                         places.len()
                     )

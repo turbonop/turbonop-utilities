@@ -230,7 +230,7 @@ fn list_dirs(tried: &[PathBuf], pe: bool) -> String {
     dirs.truncate(SHOWN);
     let mut s = dirs.join(", ");
     if more > 0 {
-        s.push_str(&format!(", and {more} more (PATH)"));
+        s.push_str(&format!(", and {more} more (--json lists all)"));
     }
     s
 }

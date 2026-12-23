@@ -187,13 +187,20 @@ impl Program<'_> {
     }
 
     /// The datum named `name` (see [`turbonop_size::lookup`]), its first
-    /// `max` bytes read.
+    /// `max` bytes read, and of its value the first `elements` of each
+    /// array and the usual limits' ([`Limits`]); or, without `elements`,
+    /// all of it.
     ///
     /// # Errors
     ///
     /// If there is no such datum (or the name is code's), or the debug
     /// information is damaged.
-    pub fn datum(&self, name: &str, max: u64) -> Result<Datum, crate::Error> {
+    pub fn datum(
+        &self,
+        name: &str,
+        max: u64,
+        elements: Option<usize>,
+    ) -> Result<Datum, crate::Error> {
         let syms = self.symbols()?;
         let candidates: Vec<&Symbol> = syms
             .iter()
@@ -297,7 +304,14 @@ impl Program<'_> {
         }
         pointers.sort_by_key(|p| p.offset);
         let value = ti.map(|ty| {
-            let mut v = value::read(&self.debug, ty, &bytes, Limits::default());
+            let limits = match elements {
+                Some(elements) => Limits {
+                    elements,
+                    ..Limits::default()
+                },
+                None => Limits::whole(bytes.len()),
+            };
+            let mut v = value::read(&self.debug, ty, &bytes, limits);
             resolve(&mut v, &pointers, &self.image.function_table(), base);
             v
         });

@@ -1456,7 +1456,7 @@ fn write_tables(
         "Libraries: {} (by file size{})",
         libraries.len(),
         if libraries.len() > top {
-            format!(", top {top}")
+            format!(", top {top}; --limit 0 lists all")
         } else {
             String::new()
         }
@@ -1486,7 +1486,7 @@ fn write_tables(
         "Compilands: {} (by file size{})",
         compilands.len(),
         if compilands.len() > top {
-            format!(", top {top}")
+            format!(", top {top}; --limit 0 lists all")
         } else {
             String::new()
         }

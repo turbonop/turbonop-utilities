@@ -21,6 +21,7 @@ test = false
 
 [dependencies]
 hexcavator = { path = "../hexcavator" }
+serde_json.workspace = true
 turbonop-arm64.workspace = true
 turbonop-isa.workspace = true
 turbonop-arm32.workspace = true

@@ -65,6 +65,8 @@ pub(crate) struct Side<'p, 'd> {
     /// and size.
     pub called: Vec<(String, u64, u64)>,
     pub data: &'d [u8],
+    /// Its DWARF, if it has any.
+    pub dwarf: Option<&'p turbonop_debuginfo::dwarf_backend::DwarfInfo<'d>>,
     /// The names both images have (to describe addresses alike).
     pub names: Names,
     /// Every name this image has.
@@ -134,6 +136,9 @@ impl<'p, 'd> Side<'p, 'd> {
                 })
                 .unwrap_or_default(),
             data: image.data(),
+            dwarf: program
+                .and_then(|p| p.debug.dwarf())
+                .filter(|d| !d.is_none() && !d.units().is_empty()),
             lengths: crate::runtime::function_lengths(image),
             contrib_starts: all
                 .contribution_starts()

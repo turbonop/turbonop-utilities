@@ -58,6 +58,7 @@ use turbonop_global_alloc as _;
 
 mod code;
 mod contents;
+mod dwarf;
 mod elf;
 mod fields;
 mod images;

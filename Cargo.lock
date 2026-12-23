@@ -960,6 +960,7 @@ dependencies = [
  "turbonop-codeview",
  "turbonop-coff",
  "turbonop-core",
+ "turbonop-debuginfo",
  "turbonop-demangle",
  "turbonop-dwarf",
  "turbonop-elf",

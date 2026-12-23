@@ -78,7 +78,14 @@ pub(crate) fn compare(o: &Options, slice: turbonop_macho::SliceChoice) -> Result
     let mut sb = side(&pb, ob.missing_debug().is_some(), o.map[1].as_deref(), o)?;
     Side::pair(&mut sa, &mut sb);
     let parts = tables::of(ia).parts();
-    o.check_parts(&parts.iter().map(|p| p.0).collect::<Vec<_>>())?;
+    let debug = sa.dwarf.is_some() || sb.dwarf.is_some();
+    let debug_parts: &[&str] = if debug { &crate::dwarf::PARTS } else { &[] };
+    let known: Vec<&str> = parts
+        .iter()
+        .map(|p| p.0)
+        .chain(debug_parts.iter().copied())
+        .collect();
+    o.check_parts(&known)?;
     let wanted: Vec<_> = parts
         .iter()
         .filter(|(k, _)| o.wants(k) && !(o.equivalent && o.only.is_none() && LAYOUT.contains(k)))
@@ -97,6 +104,11 @@ pub(crate) fn compare(o: &Options, slice: turbonop_macho::SliceChoice) -> Result
             sa.data.len(),
             sb.data.len()
         ));
+    }
+    // (Two links of the same inputs have the same DWARF, each address in
+    // it relocated: comparing for equivalence, only if asked for.)
+    if !o.equivalent || o.only.is_some() {
+        done.extend(crate::dwarf::compare(&sa, &sb, o));
     }
     Ok(Report {
         kind: "image",

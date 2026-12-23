@@ -118,7 +118,7 @@ test("templates, and every instance of each", () => {
     ["100", "201", "4", "4", "2", "33%", "generics::fill<>"],
     ["0", "24", "2", "2", "2", "83%", "generics::weigh<>"],
   ]);
-  assert.deepStrictEqual(texts(titled(windows, "Instances"))[0].slice(0, 5), ["50", "generics::fill<char>(char32_t[16]*, char32_t*)", "1", "0x1000", "identical to 2 others"]);
+  assert.deepStrictEqual(texts(titled(windows, "Instances"))[0].slice(0, 5), ["50", "generics::fill<char>(*[char; 16], *char)", "1", "0x1000", "identical to 2 others"]);
   const folded = titled(shown(["types", "-templates", "-n", "0", data("generics", "generics-x86_64-linux-folded")]), "Instances");
   assert.ok(folded.rows.some((r) => /^folded into/.test(r.note)), "what the linker folded");
 });

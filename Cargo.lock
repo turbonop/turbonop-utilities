@@ -359,7 +359,6 @@ dependencies = [
  "serde",
  "serde_json",
  "turbonop-binary-diff",
- "turbonop-codeview",
  "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-core",
@@ -368,8 +367,8 @@ dependencies = [
  "turbonop-deps",
  "turbonop-dump",
  "turbonop-elf",
- "turbonop-elf-image",
  "turbonop-global-alloc",
+ "turbonop-hardening",
  "turbonop-hash",
  "turbonop-image",
  "turbonop-linkerlog",
@@ -378,7 +377,6 @@ dependencies = [
  "turbonop-macho-image",
  "turbonop-metadata",
  "turbonop-mmap",
- "turbonop-ne",
  "turbonop-par",
  "turbonop-pdb",
  "turbonop-pe-image",
@@ -1378,6 +1376,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-hardening"
+version = "0.0.7"
+dependencies = [
+ "turbonop-codeview",
+ "turbonop-coff",
+ "turbonop-core",
+ "turbonop-debuginfo",
+ "turbonop-elf",
+ "turbonop-elf-image",
+ "turbonop-global-alloc",
+ "turbonop-image",
+ "turbonop-macho",
+ "turbonop-macho-image",
+ "turbonop-metadata",
+ "turbonop-pdb",
+ "turbonop-pe-image",
+ "turbonop-program",
+ "turbonop-wasm",
+]
+
+[[package]]
 name = "turbonop-hash"
 version = "0.0.7"
 dependencies = [
@@ -1642,6 +1661,7 @@ dependencies = [
  "turbonop-ne",
  "turbonop-pe-image",
  "turbonop-program",
+ "turbonop-signature",
  "turbonop-size",
  "turbonop-wasm",
  "turbonop-zip",

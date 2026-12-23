@@ -30,6 +30,7 @@ turbonop-mz.workspace = true
 turbonop-ne.workspace = true
 turbonop-pe-image.workspace = true
 turbonop-program.workspace = true
+turbonop-signature.workspace = true
 turbonop-size.workspace = true
 turbonop-wasm.workspace = true
 turbonop-zip.workspace = true

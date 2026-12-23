@@ -186,3 +186,103 @@ fn tables_found_and_bounded_by_their_rtti() {
         );
     }
 }
+
+/// Rust's trait objects' (tools/rust/traits.rs), alike in every format: a
+/// table's type, its trait, what it says of the object, and each slot's
+/// function. A program with no debug information names no trait.
+#[test]
+fn tables_of_rust_trait_objects() {
+    // (Each function's name without its parameters, its impl, and its
+    // generic arguments: formats, and symbols, differ in those.)
+    let method = |s: &Value| {
+        let name = s["names"][0].as_str().unwrap_or("?");
+        let mut out = String::new();
+        let mut depth = 0;
+        for c in name.replace("->", "").chars() {
+            match c {
+                '<' | '(' => depth += 1,
+                '>' | ')' => depth -= 1,
+                _ if depth == 0 => out.push(c),
+                _ => {}
+            }
+        }
+        let parts: Vec<&str> = out.split("::").filter(|p| !p.is_empty()).collect();
+        let last = parts.last().map_or("?", |p| p);
+        (last.to_string(), s["offset"].as_u64().unwrap())
+    };
+    for (image, width, debug) in [
+        ("traits-x86_64-windows.exe", 8, true),
+        ("traits-x86_64-linux", 8, true),
+        ("traits-wasm.wasm", 4, true),
+        ("traits-bare-x86_64-linux", 8, false),
+        ("traits-bare-arm64-macos", 8, false),
+    ] {
+        let tables = tables(&format!("../rust/{image}"), "");
+        assert_eq!(tables.len(), 4, "{image}");
+        let shown: Vec<_> = tables
+            .iter()
+            .map(|t| {
+                let o = &t["object"];
+                let object = (
+                    o["size"].as_u64(),
+                    o["align"].as_u64(),
+                    o["drops"].as_bool(),
+                );
+                let slots: Vec<_> = t["slots"].as_array().unwrap().iter().map(method).collect();
+                assert_eq!(t["sized"], debug, "{image}");
+                (
+                    t["class"].as_str().unwrap(),
+                    t["for"].as_str(),
+                    object,
+                    slots,
+                )
+            })
+            .collect();
+        let slots = |names: &[(&str, u64)]| -> Vec<(String, u64)> {
+            names
+                .iter()
+                .map(|(n, i)| ((*n).to_string(), i * width))
+                .collect()
+        };
+        let of = |name: &'static str| debug.then_some(name);
+        let plain = (Some(4), Some(4), Some(false));
+        assert_eq!(
+            shown[0],
+            (
+                "traits::Square",
+                of("traits::Named"),
+                plain,
+                slots(&[("name", 3)])
+            ),
+            "{image}"
+        );
+        assert_eq!(
+            shown[1],
+            (
+                "traits::Square",
+                of("traits::Shape"),
+                plain,
+                slots(&[("name", 3), ("area", 4), ("sides", 5)])
+            ),
+            "{image}"
+        );
+        let (class, trait_, object, closure) = &shown[2];
+        assert!(class.starts_with("traits::start::{closure"), "{class}");
+        assert_eq!(
+            *trait_,
+            of("core::ops::function::Fn<(u32)>"),
+            "{image}: a closure's"
+        );
+        assert_eq!((*object, closure.len()), (plain, 3), "{image}");
+        assert_eq!(
+            shown[3],
+            (
+                "traits::Ring<u64>",
+                of("traits::Shape"),
+                (Some(16), Some(8), Some(true)),
+                slots(&[("drop_glue", 0), ("name", 3), ("area", 4), ("sides", 5)])
+            ),
+            "{image}"
+        );
+    }
+}

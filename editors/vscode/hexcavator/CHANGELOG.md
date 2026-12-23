@@ -46,8 +46,8 @@ the command line; 3, it couldn't be done).
 
 - Everything on PE, ELF, Mach-O, and WebAssembly alike: virtual function
   tables, pointers, string literals, comparisons.
-- Rust: enums with their variants, from DWARF and PDBs, and types spelled as
-  Rust spells them.
+- Rust: enums with their variants, from DWARF and PDBs; types, functions, and
+  variables spelled as Rust spells them; and the vtables of trait objects.
 - .NET images by type, namespace, and member.
 
 ### Fixed

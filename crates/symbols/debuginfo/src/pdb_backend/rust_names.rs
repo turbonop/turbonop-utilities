@@ -13,12 +13,16 @@
 //!   a slice at a structure's end;
 //! - a function pointer doesn't say that it is `unsafe` or `extern "C"`.
 
+use std::collections::HashMap;
+
 use turbonop_codeview::TypeFormatter;
 use turbonop_codeview::symbols::Symbol;
 use turbonop_demangle::rust::debugger;
 
-use super::{PdbInfo, index};
-use crate::{BasicType, PointerKind, TypeRef, TypeShape, TypeSpelling};
+use super::{INLINEE_PENDING, PdbInfo, RUST_PENDING, index};
+use crate::{
+    BasicType, PointerKind, Symbol as DebugSymbol, SymbolKind, TypeRef, TypeShape, TypeSpelling,
+};
 
 /// Rust, as `S_COMPILE3` names a language.
 const CV_CFL_RUST: u32 = 21;
@@ -39,6 +43,64 @@ pub(super) fn respell(recorded: String) -> (String, Option<String>) {
     }
 }
 
+/// The name of a function or a variable, in Rust's spelling if its module
+/// is rustc's (`rust`): a type's is a path, too, and its generic arguments
+/// are types.
+pub(crate) fn spell(name: String, rust: bool) -> String {
+    if rust { respell(name).0 } else { name }
+}
+
+/// Whether rustc made the module whose symbols are `stream`'s.
+pub(crate) fn is_rust(stream: &turbonop_pdb::ModuleStream<'_>) -> bool {
+    // (It says so first, before the module's procedures.)
+    let language = stream
+        .symbols()
+        .take(64)
+        .find_map(|record| match record.parse() {
+            Ok(Symbol::Compile3 { flags, .. }) => Some(flags & 0xFF),
+            _ => None,
+        });
+    language == Some(CV_CFL_RUST)
+}
+
+/// Spells the names of the symbols of one of rustc's modules.
+pub(super) fn spell_symbols(symbols: &mut [DebugSymbol]) {
+    for s in symbols {
+        s.name = spell(std::mem::take(&mut s.name), true);
+        if let Some(f) = &mut s.function {
+            f.name = spell(std::mem::take(&mut f.name), true);
+        }
+        if s.flags & INLINEE_PENDING != 0 {
+            s.flags |= RUST_PENDING;
+        }
+    }
+}
+
+/// Spells the names of `symbols` from the `modules`th on, which are of no
+/// module, and don't say whose they are, as those before them that they are
+/// copies of.
+pub(super) fn spell_copies(symbols: &mut [DebugSymbol], modules: usize) {
+    let (own, shared) = symbols.split_at_mut(modules);
+    let data = |s: &&mut DebugSymbol| s.kind == SymbolKind::Data;
+    let mut copies: HashMap<u64, Vec<&mut DebugSymbol>> = HashMap::new();
+    for s in shared.iter_mut().filter(data) {
+        // (No other name is spelled in another way.)
+        if s.name.contains(['$', '<']) {
+            copies.entry(s.addr).or_default().push(s);
+        }
+    }
+    if copies.is_empty() {
+        return;
+    }
+    for s in own.iter().filter(|s| s.kind == SymbolKind::Data) {
+        for copy in copies.get_mut(&s.addr).into_iter().flatten() {
+            if debugger::type_name(&copy.name).as_ref() == Some(&s.name) {
+                copy.name.clone_from(&s.name);
+            }
+        }
+    }
+}
+
 impl PdbInfo<'_> {
     /// Whose spelling `ty` is named in (see
     /// [`crate::DebugInfo::type_spelling`]).
@@ -53,21 +115,13 @@ impl PdbInfo<'_> {
 
     /// See [`crate::DebugInfo::compiland_spelling`].
     pub fn compiland_spelling(&self, compiland: u32) -> TypeSpelling {
-        let language = || {
+        let rust = || {
             let dbi = self.pdb.dbi().ok()?;
             let module = dbi.modules().get(compiland as usize)?;
-            let stream = self.pdb.module_stream(module).ok()??;
-            // (It comes first, before the module's procedures.)
-            stream
-                .symbols()
-                .take(64)
-                .find_map(|record| match record.parse() {
-                    Ok(Symbol::Compile3 { flags, .. }) => Some(flags & 0xFF),
-                    _ => None,
-                })
+            Some(self.is_rust_module(module))
         };
-        match language() {
-            Some(CV_CFL_RUST) => TypeSpelling::Rust,
+        match rust() {
+            Some(true) => TypeSpelling::Rust,
             _ => TypeSpelling::Cpp,
         }
     }

@@ -284,8 +284,9 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Resu
         });
     // Functions are named with their signatures, which also tells
     // overloads apart. (On every core, each with its own cache.)
+    let namer = crate::names::Namer::of_every_language(debug);
     turbonop_par::for_each_chunk_mut(&mut shown, 2048, |part| {
-        let mut namer = crate::names::Namer::new(debug);
+        let mut namer = namer.fork();
         let mut demangler = turbonop_demangle::itanium::Demangler::new();
         for s in part {
             if s.kind == DebugKind::Function && s.name.starts_with("_Z") {
@@ -300,13 +301,14 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Resu
                     s.name = text;
                 }
             } else if matches!(s.kind, DebugKind::Function | DebugKind::SeparatedBlock) {
-                s.name = namer.function(&s.name, turbonop_debuginfo::TypeRef(s.type_index));
+                let ty = turbonop_debuginfo::TypeRef(s.type_index);
+                s.name = namer.function_of(s.compiland, &s.name, ty);
             } else if let (DebugKind::Data, Some(f)) = (s.kind, &s.function) {
                 // A function's static: `x (in static bool C::f())`.
                 s.name = format!(
                     "{} (in {})",
                     s.name,
-                    namer.qualified_function(&f.name, f.ty, &f.params)
+                    namer.qualified_function(s.compiland, &f.name, f.ty, &f.params)
                 );
             }
         }

@@ -2,15 +2,14 @@
 //! signing), read and verified here, whatever the platform: who signed it,
 //! when, with what, and whether it's unchanged and trusted.
 
-use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::fmt::Write as _;
-use std::process::ExitCode;
+use std::path::PathBuf;
 
-use serde_json::{Value as Json, json};
-use turbonop_mmap::Mmap;
-use turbonop_signature::{
-    CertInfo, Check, CodeSignature, Report, Signature, Signer, Status, Timestamp,
-};
+use turbonop_explore::Session;
+use turbonop_explore::signature::{self, Request, Response};
+use turbonop_signature::{Signature, Status};
+
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 
 pub(crate) const ABOUT: &str = "\
 Reads and verifies a PE image's Authenticode signatures (and those nested in
@@ -36,195 +35,23 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::JSON,
 ];
 
-pub(crate) fn run(args: &Arguments, _: turbonop_macho::SliceChoice) -> Outcome {
-    for p in args.values("root") {
-        std::fs::read(p)
-            .map_err(|e| e.to_string())
-            .and_then(|d| turbonop_signature::roots::add(&d))
-            .map_err(|e| options::misused(format!("--root {p}: {e}")))?;
-    }
-    let (json, files) = (args.has("json"), &args.rest);
-    if files.is_empty() {
-        return Err(options::misused("no image given"));
-    }
-    let mut status = ExitCode::SUCCESS;
-    let mut all = Vec::new();
-    let mut text = String::new();
-    for f in files {
-        let report = Mmap::open(f)
-            .map_err(|e| format!("{f}: {e}"))
-            .and_then(|m| turbonop_signature::of_file(&m).map_err(|e| format!("{f}: {e}")));
-        match report {
-            Ok(r) => {
-                if !verified(&r) && status == ExitCode::SUCCESS {
-                    status = ExitCode::from(options::NO);
-                }
-                if json {
-                    all.push(to_json(f, &r));
-                } else {
-                    write_text(f, &r, &mut text);
-                }
-            }
-            Err(e) => {
-                ereport!("hexcavator signature: {e}");
-                status = ExitCode::from(options::FAILED);
-            }
-        }
-    }
-    let text = if json {
-        let v = if all.len() == 1 {
-            all.remove(0)
-        } else {
-            Json::Array(all)
-        };
-        format!("{v}\n")
-    } else {
-        text
-    };
-    if !crate::out::printed(text.as_bytes()) {
-        return Err(options::Failure::Said);
-    }
-    Ok(status)
+pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    let session = Session::new(slice);
+    let roots: Vec<PathBuf> = args.values("root").map(PathBuf::from).collect();
+    crate::out::answers(
+        args,
+        "signature",
+        |image| {
+            let request = Request {
+                image,
+                roots: &roots,
+            };
+            signature::compute(&session, &request)
+        },
+        Response::verified,
+        shown,
+    )
 }
-
-/// Whether every signature of the file verifies (a warning, such as an
-/// unknown root or ad hoc signing, doesn't).
-fn verified(r: &Report) -> bool {
-    r.signed()
-        && r.authenticode.iter().all(|s| s.status != Status::Fail)
-        && r.apple.iter().all(|s| s.status != Status::Fail)
-}
-
-/// The JSON of a file's signatures (what the Build Information page shows).
-pub fn to_json(path: &str, r: &Report) -> Json {
-    let status = if r.signed() {
-        let worst = r
-            .authenticode
-            .iter()
-            .map(|s| s.status)
-            .chain(r.apple.iter().map(|s| s.status))
-            .max_by_key(|s| rank(*s))
-            .unwrap_or(Status::Pass);
-        worst.key()
-    } else {
-        "unsigned"
-    };
-    json!({
-        "path": path,
-        "format": r.format,
-        "status": status,
-        "info": r.info.iter().map(|(k, v)| json!({ "name": k, "value": v })).collect::<Vec<_>>(),
-        "authenticode": r.authenticode.iter().map(signature_json).collect::<Vec<_>>(),
-        "apple": r.apple.iter().map(apple_json).collect::<Vec<_>>(),
-        "roots": turbonop_signature::roots::bundled_names().count(),
-    })
-}
-
-fn rank(s: Status) -> u8 {
-    match s {
-        Status::Pass => 0,
-        Status::Warn => 1,
-        Status::Unknown => 2,
-        Status::Fail => 3,
-    }
-}
-
-fn check_json(c: &Check) -> Json {
-    json!({ "name": c.name, "status": c.status.key(), "detail": c.detail })
-}
-
-fn cert_json(c: &CertInfo) -> Json {
-    json!({
-        "name": c.name,
-        "subject": c.subject,
-        "issuer": c.issuer,
-        "serial": c.serial,
-        "notBefore": c.not_before.to_string(),
-        "notAfter": c.not_after.to_string(),
-        "key": c.key,
-        "signatureAlgorithm": c.signature_algorithm,
-        "sha1": c.sha1,
-        "sha256": c.sha256,
-        "usages": c.usages,
-        "keyUsage": c.key_usage,
-        "ca": c.ca,
-        "selfSigned": c.self_signed,
-        "version": c.version,
-    })
-}
-
-fn signer_json(s: &Signer) -> Json {
-    json!({
-        "name": s.name,
-        "digestAlgorithm": s.digest_algorithm,
-        "signatureAlgorithm": s.signature_algorithm,
-        "signingTime": s.signing_time.map(|t| t.to_string()),
-        "checks": s.checks.iter().map(check_json).collect::<Vec<_>>(),
-        "chain": s.chain.as_ref().map(|c| json!({
-            "trusted": c.trusted,
-            "links": c.links.iter().map(|l| json!({
-                "certificate": cert_json(&l.certificate),
-                "fromRoots": l.from_roots,
-                "signed": match &l.signed {
-                    None => Json::Null,
-                    Some(Ok(())) => json!("pass"),
-                    Some(Err(e)) => json!(e.to_string()),
-                },
-            })).collect::<Vec<_>>(),
-        })),
-    })
-}
-
-fn stamp_json(t: &Timestamp) -> Json {
-    json!({ "kind": t.kind, "time": t.time.map(|t| t.to_string()), "signer": signer_json(&t.signer) })
-}
-
-fn signature_json(s: &Signature) -> Json {
-    json!({
-        "kind": s.kind,
-        "status": s.status.key(),
-        "summary": s.summary,
-        "program": s.program,
-        "url": s.url,
-        "fileDigest": s.file_digest.as_ref().map(|(a, signed, file)| json!({ "algorithm": a, "signed": signed, "file": file })),
-        "checks": s.checks.iter().map(check_json).collect::<Vec<_>>(),
-        "signer": s.signer.as_ref().map(signer_json),
-        "timestamps": s.timestamps.iter().map(stamp_json).collect::<Vec<_>>(),
-        "certificates": s.certificates.iter().map(cert_json).collect::<Vec<_>>(),
-    })
-}
-
-fn apple_json(c: &CodeSignature) -> Json {
-    json!({
-        "arch": c.arch,
-        "status": c.status.key(),
-        "summary": c.summary,
-        "identifier": c.identifier,
-        "team": c.team,
-        "flags": format!("{:#x}", c.flags),
-        "flagNames": c.flag_names,
-        "version": format!("{:#x}", c.version),
-        "platform": c.platform,
-        "runtime": c.runtime,
-        "execSegment": c.exec_segment,
-        "adhoc": c.adhoc,
-        "linkerSigned": c.linker_signed,
-        "directories": c.directories.iter().map(|d| json!({
-            "hash": d.hash,
-            "pageSize": d.page_size,
-            "codeSlots": d.code_slots,
-            "specialSlots": d.special_slots,
-            "codeLimit": d.code_limit,
-            "cdhash": d.cdhash,
-        })).collect::<Vec<_>>(),
-        "requirements": c.requirements,
-        "entitlements": c.entitlements,
-        "checks": c.checks.iter().map(check_json).collect::<Vec<_>>(),
-        "signature": c.signature.as_ref().map(signature_json),
-    })
-}
-
-// ------------------------------------------------------------------- text
 
 fn mark(s: Status) -> &'static str {
     match s {
@@ -244,8 +71,10 @@ fn verdict(s: Status) -> &'static str {
     }
 }
 
-fn write_text(path: &str, r: &Report, out: &mut String) {
-    let _ = writeln!(out, "{path}:");
+fn shown(found: &Response) -> String {
+    let mut text = String::new();
+    let (r, out) = (&found.report, &mut text);
+    let _ = writeln!(out, "{}:", found.path);
     // What it says it is (as sigcheck shows it, before its signature).
     for (k, v) in &r.info {
         let _ = writeln!(out, "  {k:<26}{v}");
@@ -263,7 +92,7 @@ fn write_text(path: &str, r: &Report, out: &mut String) {
                 ""
             }
         );
-        return;
+        return text;
     }
     for s in &r.authenticode {
         signature_text(s, "  ", out);
@@ -308,6 +137,7 @@ fn write_text(path: &str, r: &Report, out: &mut String) {
         }
         out.push('\n');
     }
+    text
 }
 
 fn signature_text(s: &Signature, pad: &str, out: &mut String) {

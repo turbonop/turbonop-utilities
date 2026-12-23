@@ -11,6 +11,7 @@ use crate::authenticode::{Signature, summarize, unreadable};
 use crate::cms::SignedData;
 use crate::crypto::Hash;
 use crate::oid;
+use crate::roots::Roots;
 use crate::verify::{self, CertInfo, Check, Status};
 use crate::x509::hex;
 
@@ -106,7 +107,7 @@ const EXEC_FLAGS: &[(u64, &str)] = &[
 ];
 
 /// The code signature of the Mach-O image `m`, if it has one.
-pub fn macho(m: &MachO<'_>, arch: String) -> Option<CodeSignature> {
+pub fn macho(m: &MachO<'_>, arch: String, roots: &Roots) -> Option<CodeSignature> {
     let lc = m
         .load_commands()
         .iter()
@@ -229,7 +230,7 @@ pub fn macho(m: &MachO<'_>, arch: String) -> Option<CodeSignature> {
     let cms = blob(CSSLOT_SIGNATURE)
         .filter(|b| u32_be_at(b, 0) == Some(CSMAGIC_BLOBWRAPPER) && b.len() > 8);
     match cms {
-        Some(b) => out.signature = Some(cms_signature(&b[8..], primary, &out.directories)),
+        Some(b) => out.signature = Some(cms_signature(&b[8..], primary, &out.directories, roots)),
         None => {
             if !out.adhoc {
                 out.checks.push(Check {
@@ -406,7 +407,12 @@ fn directory(
 
 /// The CMS signature of a code signature: it signs the primary code
 /// directory (and names every directory's cdhash).
-fn cms_signature(der: &[u8], primary: &[u8], directories: &[Directory]) -> Signature {
+fn cms_signature(
+    der: &[u8],
+    primary: &[u8],
+    directories: &[Directory],
+    roots: &Roots,
+) -> Signature {
     let sd = match SignedData::from_der(der) {
         Ok(sd) => sd,
         Err(e) => return unreadable("Apple", e.to_string()),
@@ -427,8 +433,8 @@ fn cms_signature(der: &[u8], primary: &[u8], directories: &[Directory]) -> Signa
             certificates: Vec::new(),
         };
     };
-    let mut signer = verify::signer(&sd, s, Some(primary));
-    let timestamps = verify::timestamps(&sd, s);
+    let mut signer = verify::signer(&sd, s, Some(primary), roots);
+    let timestamps = verify::timestamps(&sd, s, roots);
     let (at, at_what) = verify::judged_at(&timestamps);
     verify::finish(&mut signer, at, at_what, oid::EKU_CODE_SIGNING);
     // The cdhashes it names (a property list of them): each directory's.

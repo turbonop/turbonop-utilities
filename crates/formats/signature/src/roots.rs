@@ -1,11 +1,11 @@
 //! The roots trusted: Microsoft's and Apple's, and the public code
 //! signing and timestamping authorities (see tools/signature/roots.py),
-//! and any the caller adds (as `hexcavator signature -root <file>` does).
+//! and any the caller adds (as `hexcavator signature --root <file>` does).
 //!
 //! Trust is ours to say, the same on every platform: not the machine's
 //! store, and without checking revocation (that needs the network).
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use crate::x509::{Certificate, hex};
 
@@ -13,7 +13,6 @@ use crate::x509::{Certificate, hex};
 mod list;
 
 static BUNDLED: OnceLock<Vec<Certificate<'static>>> = OnceLock::new();
-static ADDED: Mutex<Vec<(&'static str, String, Certificate<'static>)>> = Mutex::new(Vec::new());
 
 fn bundled() -> &'static [Certificate<'static>] {
     BUNDLED.get_or_init(|| {
@@ -24,46 +23,57 @@ fn bundled() -> &'static [Certificate<'static>] {
     })
 }
 
-/// Every trusted root.
-pub fn all() -> Vec<Certificate<'static>> {
-    let mut out = bundled().to_vec();
-    if let Ok(added) = ADDED.lock() {
-        out.extend(added.iter().map(|(_, _, c)| c.clone()));
+/// The roots trusted: those bundled, and those added to it (of which
+/// another `Roots` knows nothing).
+#[derive(Clone, Debug, Default)]
+pub struct Roots {
+    added: Vec<Added>,
+}
+
+/// A root the caller trusts.
+#[derive(Clone, Debug)]
+struct Added {
+    name: String,
+    sha256: String,
+    der: Vec<u8>,
+}
+
+impl Roots {
+    /// Trusts the certificate `data` (DER, or PEM) too.
+    ///
+    /// # Errors
+    ///
+    /// Why it isn't a certificate, if it isn't one.
+    pub fn add(&mut self, data: &[u8]) -> Result<(), String> {
+        let der = pem(data).unwrap_or_else(|| data.to_vec());
+        let certificate = Certificate::from_der(&der).map_err(|e| e.to_string())?;
+        let name = certificate.subject.short();
+        let sha256 = hex(&crate::crypto::Hash::Sha256.digest(&der));
+        self.added.push(Added { name, sha256, der });
+        Ok(())
     }
-    out
-}
 
-/// Whether the certificate with SHA-256 thumbprint `sha256` (lowercase
-/// hex) is a trusted root.
-pub fn is_trusted(sha256: &str) -> bool {
-    name(sha256).is_some()
-}
-
-/// A trusted root's name, by its SHA-256 thumbprint.
-pub fn name(sha256: &str) -> Option<&'static str> {
-    if let Some((n, _, _)) = list::ROOTS.iter().find(|(_, t, _)| *t == sha256) {
-        return Some(n);
+    /// Every one.
+    pub fn all(&self) -> Vec<Certificate<'_>> {
+        let added = self.added.iter();
+        bundled()
+            .iter()
+            .cloned()
+            .chain(added.filter_map(|a| Certificate::from_der(&a.der).ok()))
+            .collect()
     }
-    let added = ADDED.lock().ok()?;
-    added
-        .iter()
-        .find(|(_, t, _)| t == sha256)
-        .map(|(n, _, _)| *n)
-}
 
-/// Trusts the certificate `der` (DER, or PEM) as a root too; its name.
-pub fn add(data: &[u8]) -> Result<String, String> {
-    let der = pem(data).unwrap_or_else(|| data.to_vec());
-    let der: &'static [u8] = Box::leak(der.into_boxed_slice());
-    let cert = Certificate::from_der(der).map_err(|e| e.to_string())?;
-    // (Added roots live as long as the process: their names too.)
-    let name: &'static str = Box::leak(cert.subject.short().into_boxed_str());
-    let sha256 = hex(&crate::crypto::Hash::Sha256.digest(der));
-    let mut added = ADDED
-        .lock()
-        .map_err(|_| "the roots are poisoned".to_string())?;
-    added.push((name, sha256, cert));
-    Ok(name.to_string())
+    /// The name of the one with SHA-256 thumbprint `sha256` (lowercase
+    /// hex), if it is one.
+    pub fn name(&self, sha256: &str) -> Option<&str> {
+        if let Some((name, _, _)) = list::ROOTS.iter().find(|(_, t, _)| *t == sha256) {
+            return Some(name);
+        }
+        self.added
+            .iter()
+            .find(|a| a.sha256 == sha256)
+            .map(|a| a.name.as_str())
+    }
 }
 
 /// The bundled roots: (name, SHA-256 thumbprint).

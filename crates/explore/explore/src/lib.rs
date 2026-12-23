@@ -42,6 +42,7 @@ pub mod relocations;
 mod rust;
 pub mod security;
 mod session;
+pub mod signature;
 pub mod sourcefiles;
 pub mod symbol_diff;
 pub mod symbols;

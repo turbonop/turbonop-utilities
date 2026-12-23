@@ -87,6 +87,11 @@ fn cancelled() {
         audit: false,
     };
     assert!(security::compute(&session, &request).is_err_and(cancelled));
+    let request = signature::Request {
+        image: &image,
+        roots: &[],
+    };
+    assert!(signature::compute(&session, &request).is_err_and(cancelled));
     let request = findings::Request::of(&image);
     assert!(findings::compute(&session, &request).is_err_and(cancelled));
     let request = budget::Request {
@@ -437,4 +442,32 @@ fn an_audit_without_debug_information() {
     request.audit = false;
     let found = security::compute(&session, &request).unwrap();
     assert!(found.audit.is_none() && found.audit_error.is_none());
+}
+
+/// A root is trusted for the answer it is given for, and no other: it was
+/// trusted from then on, by every later question of a server's.
+#[test]
+fn a_root_is_trusted_for_one_answer() {
+    let session = Session::default();
+    let image = testdata("signature/signed-ecdsa.exe");
+    let root = [testdata("signature/test-root.cer")];
+    let trusted = |roots: &[PathBuf]| {
+        let request = signature::Request {
+            image: &image,
+            roots,
+        };
+        let found = signature::compute(&session, &request).unwrap();
+        let signer = found.report.authenticode[0].signer.as_ref();
+        let chain = signer.and_then(|s| s.chain.as_ref());
+        chain.is_some_and(|c| c.trusted.is_some())
+    };
+    assert!(trusted(&root));
+    assert!(!trusted(&[]));
+    // What isn't a certificate is the request's fault.
+    let request = signature::Request {
+        image: &image,
+        roots: std::slice::from_ref(&image),
+    };
+    let e = signature::compute(&session, &request).unwrap_err();
+    assert!(matches!(e, Error::Request(_)), "{e:?}");
 }

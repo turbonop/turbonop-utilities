@@ -1262,6 +1262,7 @@ dependencies = [
  "turbonop-pdb",
  "turbonop-program",
  "turbonop-query",
+ "turbonop-signature",
  "turbonop-size",
  "turbonop-xref",
 ]

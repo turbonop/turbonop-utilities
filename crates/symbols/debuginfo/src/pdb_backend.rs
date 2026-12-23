@@ -139,6 +139,31 @@ impl<'data> PdbInfo<'data> {
             .collect())
     }
 
+    /// Whether any object is rustc's, by its name, or (of the first few
+    /// thousand, whose first page is read) its language (see
+    /// [`crate::DebugInfo::has_rust`]).
+    pub fn has_rust(&self) -> bool {
+        const MOST: usize = 4096;
+        let Ok(dbi) = self.pdb.dbi() else {
+            return false;
+        };
+        // (Its S_COMPILE3 is among a module's first symbols.)
+        let language = |m: &turbonop_pdb::Module<'_>| {
+            let data = self.pdb.msf().stream_range(m.stream()?, 0, 4096).ok()?;
+            let stream = turbonop_pdb::ModuleStream::new(data, m);
+            stream.symbols().take(8).find_map(|r| match r.parse() {
+                Ok(Symbol::Compile3 { flags, .. }) => Some(codeview_language(flags & 0xFF)),
+                _ => None,
+            })
+        };
+        let modules = dbi.modules();
+        modules.iter().any(|m| m.name.ends_with(b".rcgu.o"))
+            || modules
+                .iter()
+                .take(MOST)
+                .any(|m| language(m) == Some("Rust"))
+    }
+
     pub fn contributions(&self) -> Result<Vec<Contribution>> {
         let dbi = self.pdb.dbi()?;
         let contribs = dbi.section_contribs()?;

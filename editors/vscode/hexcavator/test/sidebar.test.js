@@ -58,7 +58,7 @@ test("the binary in an Apple bundle", () => {
 /** What hexcavator says an image with debug information supports (of any format). */
 const IMAGE = {
   format: "pe",
-  tools: ["report", "compare", "info", "dump", "deps", "resources", "relocations", "disassemble", "init", "findings", "recommend", "why", "refs", "xref", "unreachable", "vtables", "identical", "query", "types", "layout", "inlines", "sourcefiles", "annotations", "data", "functionsDiff", "findingsDiff", "typesDiff", "everythingDiff", "lenses"],
+  tools: ["report", "compare", "info", "dump", "deps", "resources", "relocations", "disassemble", "init", "findings", "recommend", "why", "refs", "xref", "unreachable", "vtables", "identical", "query", "types", "templates", "layout", "inlines", "sourcefiles", "annotations", "data", "functionsDiff", "findingsDiff", "typesDiff", "everythingDiff", "lenses"],
 };
 
 test("a query that names a symbol exactly", () => {
@@ -106,6 +106,16 @@ test("tools: as hexcavator says the file supports them, whatever its name", () =
   // Empty groups are left out.
   assert.deepStrictEqual(h.toolsFor({ file: "x" }, { tools: ["report"] }).map((g) => g.label), ["Views"]);
   assert.ok(h.can(elf, "why") && !h.can(elf, "annotations") && !h.can(null, "why"));
+});
+
+test("tools: Rust's, of a program that has any, as tables", () => {
+  const rust = (caps) => h.sidebarFor({ file: "a.exe" }, caps).misc.filter((t) => ["generics", "panics", "futures"].includes(t.id));
+  assert.deepStrictEqual(rust(IMAGE), []);
+  const all = rust({ ...IMAGE, tools: [...IMAGE.tools, "generics", "panics", "futures"] });
+  assert.deepStrictEqual(all.map((t) => t.args), [["generics", "-n", "0", "a.exe"], ["panics", "-n", "0", "a.exe"], ["futures", "-n", "0", "a.exe"]]);
+  assert.ok(all.every((t) => h.isTable(t) && h.shapeOf(t.args) === t.id));
+  // Without debug information, its futures' types aren't known.
+  assert.deepStrictEqual(rust({ format: "macho", tools: ["generics", "panics"] }).map((t) => t.id), ["generics", "panics"]);
 });
 
 test("tools that ask", () => {
@@ -550,12 +560,15 @@ function registered(entries, answers) {
   const sidebarModule = loadSidebar({});
   const vscode = require.cache.vscode.exports;
   const commands = new Map();
-  const did = { tables: [], about: [], asked: [], messages: [] };
+  const did = { tables: [], about: [], beforeAfter: [], asked: [], messages: [] };
   vscode.languages = { registerCodeLensProvider: () => ({}) };
   vscode.workspace.registerTextDocumentContentProvider = () => ({});
   vscode.commands = {
     registerCommand: (id, f) => commands.set(id, f),
-    executeCommand: async (id, ...args) => (id === "hexcavator.row.about" ? did.about.push(args[0]) : commands.get(id)(...args)),
+    executeCommand: async (id, ...args) => {
+      const kept = { "hexcavator.row.about": did.about, "hexcavator.row.beforeAfter": did.beforeAfter }[id];
+      return kept ? kept.push(args[0]) : commands.get(id)(...args);
+    },
   };
   vscode.window = {
     createTreeView: () => ({ reveal: async () => {} }),
@@ -755,6 +768,10 @@ test("About a Symbol: a name typed, listed or not", async () => {
     await run("hexcavator.about");
     assert.deepStrictEqual(did.about, []);
   }
+  // A diff's: it in both builds.
+  ({ run, did } = registered([["/b/a.exe", "/b/old.exe"]], { name: "ns::f(int)" }));
+  await run("hexcavator.about", { type: "entry", entry: { file: "/b/a.exe", base: "/b/old.exe" } });
+  assert.deepStrictEqual([did.about, did.beforeAfter], [[], [{ file: "/b/a.exe", name: "ns::f(int)", base: "/b/old.exe" }]]);
   // Both are in the Command Palette (not hidden there).
   const { menus, commands } = require(path.join(__dirname, "..", "package.json")).contributes;
   for (const id of ["hexcavator.query", "hexcavator.about"]) {

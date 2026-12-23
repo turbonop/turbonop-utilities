@@ -95,7 +95,7 @@ table.rows td {
   text-align: left;
   padding: 3px 8px;
   border-bottom: 1px solid var(--border);
-  vertical-align: top;
+  vertical-align: baseline;
 }
 
 table.rows th {
@@ -142,4 +142,36 @@ td.hex {
   font-family: var(--mono);
   font-size: 0.95em;
   white-space: nowrap;
+}
+
+td.mono {
+  font-family: var(--mono);
+  font-size: 0.95em;
+  white-space: pre-wrap;
+}
+
+/* What a list doesn't say of itself. */
+p.about {
+  margin: 0 0 10px;
+  max-width: 90ch;
+}
+
+/* A comparison's rows: what became of each, by its sign and its color. */
+tr.added td:first-child,
+tr.removed td:first-child,
+tr.changed td:first-child {
+  font-weight: 700;
+  text-align: center;
+}
+
+table.rows tr.added td {
+  color: var(--taken);
+}
+
+table.rows tr.removed td {
+  color: var(--not-taken);
+}
+
+table.rows tr.changed td:first-child {
+  color: var(--link);
 }

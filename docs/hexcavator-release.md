@@ -111,11 +111,10 @@ are.
 
 ## 3. Parity
 
-- **SizeBench**: in the UI, the diffs of findings, functions, a type's
-  layout, and a symbol, and templates' foldability; "why can't I find this
-  symbol?" by a typed name; one inlinee's call sites; findings
-  that link to what they name; symbols' addresses; a library's and an
-  object's own pages; Excel, SQLite, and links to a page.
+- **SizeBench**: "why can't I find this symbol?" by a typed name; one
+  inlinee's call sites; findings that link to what they name; symbols'
+  addresses; a library's and an object's own pages; Excel, SQLite, and links
+  to a page.
 - **Bloaty**: custom data sources, source filters, and hierarchical
   profiles in the UI; every remaining difference classified; WebAssembly
   at least as fast.
@@ -138,6 +137,9 @@ are.
 - [x] The keyboard, screen readers, light and high-contrast themes.
 - [x] A walkthrough, screenshots, a changelog.
 - [x] JavaScript type-checked.
+- [x] What only the command line did: a type's layout and a symbol before
+  and after, templates by what folding would save, and a Rust program's
+  generic functions, panics, and futures.
 - Shared helpers and one client of `serve`.
 
 ## Performance

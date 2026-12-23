@@ -65,6 +65,14 @@ fn tools_for(facts: &Facts, stripped: bool) -> Vec<&'static str> {
         if debug {
             t.push("init");
         }
+        // (What Rust compiles to, by its names; a future's type, only the
+        // debug information has.)
+        if facts.rust {
+            t.extend(["generics", "panics"]);
+            if debug {
+                t.push("futures");
+            }
+        }
     }
     if facts.kind == Kind::Linked && debug {
         t.extend([
@@ -78,6 +86,7 @@ fn tools_for(facts: &Facts, stripped: bool) -> Vec<&'static str> {
             "identical",
             "query",
             "types",
+            "templates",
             "layout",
             "inlines",
             "sourcefiles",

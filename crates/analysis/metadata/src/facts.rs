@@ -8,6 +8,7 @@ use turbonop_debuginfo::DebugInfo;
 use turbonop_debuginfo::dwarf_backend::DwarfInfo;
 use turbonop_image::{AnyImage, FileType, ImageView as _};
 use turbonop_macho::SliceChoice;
+use turbonop_size::crates::has_rust;
 
 /// The formats the analyses read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -80,6 +81,9 @@ pub struct Facts {
     /// Whether there is DWARF to dump: its debug information's, or its own.
     #[serde(skip)]
     pub has_dwarf: bool,
+    /// Whether there is any Rust in a linked image, as far as its symbols
+    /// and debug information say.
+    pub rust: bool,
 }
 
 impl Facts {
@@ -122,12 +126,12 @@ impl Facts {
             None => i.arch().name().to_string(),
         });
         // Debug information: linked images only (objects' needs relocating).
-        let (debug, debug_error) = match &image {
+        let (debug, debug_error, rust) = match &image {
             Some(i) if kind == Kind::Linked => match debug_of(path, i, slice) {
-                Ok(d) => (Some(d), None),
-                Err(e) => (None, Some(e)),
+                Ok((d, rust)) => (Some(d), None, rust),
+                Err(e) => (None, Some(e), has_rust(i, None)),
             },
-            _ => (None, None),
+            _ => (None, None, false),
         };
         // (An object's DWARF, or a debug file's own, is dumped too.)
         let has_dwarf = debug
@@ -144,6 +148,7 @@ impl Facts {
             debug,
             debug_error,
             has_dwarf,
+            rust,
         }
     }
 
@@ -164,26 +169,40 @@ impl Facts {
     }
 }
 
-/// The debug information of the image at `path`, or why there is none.
-fn debug_of(path: &Path, image: &AnyImage<'_>, slice: SliceChoice) -> Result<Debug, String> {
+/// The debug information of the image at `path`, and whether there is any
+/// Rust in it; or why there is none.
+fn debug_of(
+    path: &Path,
+    image: &AnyImage<'_>,
+    slice: SliceChoice,
+) -> Result<(Debug, bool), String> {
     match turbonop_program::find_debug(path, image, None, slice) {
-        Ok((found, data)) => Ok(Debug {
-            kind: match DebugInfo::parse_with(&data, slice) {
-                Ok(DebugInfo::Pdb(_)) => DebugKind::Pdb,
-                Ok(_) => DebugKind::Dwarf,
-                Err(_) => DebugKind::Unreadable,
-            },
-            own: found == path,
-            path: found,
-            objects: Vec::new(),
-        }),
+        Ok((found, data)) => {
+            let debug = DebugInfo::parse_with(&data, slice);
+            let rust = has_rust(image, debug.as_ref().ok());
+            let debug = Debug {
+                kind: match debug {
+                    Ok(DebugInfo::Pdb(_)) => DebugKind::Pdb,
+                    Ok(_) => DebugKind::Dwarf,
+                    Err(_) => DebugKind::Unreadable,
+                },
+                own: found == path,
+                path: found,
+                objects: Vec::new(),
+            };
+            Ok((debug, rust))
+        }
         Err(e) => match turbonop_program::Opened::open_with(path, None, slice) {
-            Ok(o) if o.is_debug_map() => Ok(Debug {
-                path: path.to_path_buf(),
-                kind: DebugKind::DebugMap,
-                own: true,
-                objects: o.split_paths().map(Path::to_path_buf).collect(),
-            }),
+            Ok(o) if o.is_debug_map() => {
+                let debug = Debug {
+                    path: path.to_path_buf(),
+                    kind: DebugKind::DebugMap,
+                    own: true,
+                    objects: o.split_paths().map(Path::to_path_buf).collect(),
+                };
+                // (Its symbols, which it has: a debug map is made of them.)
+                Ok((debug, has_rust(image, None)))
+            }
             _ => Err(e.to_string()),
         },
     }

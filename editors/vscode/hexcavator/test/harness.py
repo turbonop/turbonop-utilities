@@ -230,6 +230,7 @@ def table_page(message, then=""):
 <script nonce="{NONCE}">{read("loading.js")}</script>
 <script nonce="{NONCE}">{read("list.js")}</script>
 <script nonce="{NONCE}">{read("table.js")}</script>
+<script nonce="{NONCE}">{read("shapes.js")}</script>
 <script nonce="{NONCE}">{read("table-view.js")}</script>
 <script nonce="{NONCE}">window.postMessage({json.dumps(message)}, "*");
 setTimeout(function () {{ {then} }}, 50);</script>
@@ -578,6 +579,7 @@ def main():
     modes = disasm_checks(exe, shot)
     data_checks(exe, shot)
     table_checks(exe, image, shot)
+    shape_checks(exe, shot)
     types_checks(exe, image, shot)
     build_checks(exe, shot)
     deps_checks(exe, shot)
@@ -770,6 +772,11 @@ def diff_checks(exe, shot):
     posted = html.unescape(re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S).group(1))
     assert '"local":true' in posted, "a diff regrouped here"
     assert html.escape("[section .text]") not in dom or ".text" in dom
+    # Each symbol has a button for it before and after, removed ones too.
+    dom = render(tmessage, "document.querySelectorAll('button.act').forEach(function (b) { b.click(); });", vscode=True, shot=shot("diffbuttons"))
+    asked = [m["name"] for m in posted_by(dom) if m["command"] == "beforeAfter"]
+    assert {"transform(int)", "added_fn(int)", "removed_fn(int)", "g_lookup"} <= set(asked), asked
+    assert not [n for n in asked if n.startswith("[")], asked
     # A changed function's menu compares its code; an added one's doesn't.
     dom = render(tmessage, vscode=True)
     ctx = {}
@@ -781,7 +788,7 @@ def diff_checks(exe, shot):
     # in both builds.)
     t = ctx["transform(int)"]
     assert t["webviewSection"] == "diffSymbol" and t["symbolKind"] != "data", t
-    assert t["symbolChange"] == "grew" and t["base"] == old
+    assert t["symbolChange"] == "grew" and t["base"] == old and t["canCompare"]
     assert ctx["added_fn(int)"]["symbolChange"] == "added"
     menu = json.load(open(os.path.join(os.path.dirname(HERE), "package.json"), encoding="utf-8"))["contributes"]["menus"]["webview/context"]
     when = next(m["when"] for m in menu if m["command"] == "hexcavator.row.disassemblyDiff")
@@ -1329,6 +1336,112 @@ def table_checks(exe, image, shot):
     dom = render(None, shot=shot("about"), html_page=table_page({"kind": "table", "title": "About", "file": image, "debug": True, "command": "hexcavator about", "json": about}))
     drawn = without_scripts(dom)
     assert re.search(r"<b>Found </b>no</span>", drawn) and html.escape(about["reason"], quote=False) in drawn, "why it isn't there"
+
+
+def posted_by(dom):
+    """What a page posted."""
+    m = re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S)
+    return json.loads(html.unescape(m.group(1)) or "[]")
+
+
+def rows_of(dom):
+    """Each table's rows, as text: a list of cells each."""
+    return [
+        [[" ".join(html.unescape(re.sub(r"<[^>]*>", "", c)).split()) for c in re.findall(r"<td[^>]*>(.*?)</td>", r, re.S)] for r in re.findall(r"<tr[^>]* data-row=[^>]*>(.*?)</tr>", body, re.S)]
+        for body in re.findall(r"<tbody>(.*?)</tbody>", without_scripts(dom), re.S)
+    ]
+
+
+def shape_checks(exe, shot):
+    """The answers with tables of their own (shapes.js): what they show,
+    what their links and menus lead to, and that each is legible."""
+    def data(*parts):
+        return os.path.join(REPO, "testdata", *parts)
+
+    def answer(shape, title, args, file, base=None):
+        return {"kind": "table", "title": title, "file": file, "base": base, "debug": True, "shape": shape, "command": "hexcavator " + args[0], "json": hexcavator(exe, args[0], "-json", *args[1:])}
+
+    def view(name, message, then=""):
+        """The page drawn (and seen, in every theme); or after a script."""
+        if not then:
+            legibility_checks(name, lambda script: table_page(message, script))
+        return render(None, shot=None if then else shot(name), html_page=table_page(message, then))
+
+    def click(text):
+        """Clicks the first link that says so."""
+        return "Array.from(document.querySelectorAll('td a')).find(function (a) { return a.textContent === %s; }).click();" % json.dumps(text)
+
+    def menus(dom):
+        return [json.loads(html.unescape(c)) for c in re.findall(r'data-vscode-context="([^"]*)"', dom)]
+
+    # Types compared: each leads to its layout before and after.
+    new, old = data("layouts", "layouts-v2-x86_64-windows.dll"), data("layouts", "layouts-x86_64-windows.dll")
+    types = answer("typesDiff", "Types", ["types", "-n", "0", new, "--", old], new, old)
+    dom = view("types-compared", types)
+    assert rows_of(dom)[0][0] == ["-8 B", "56 B", "48 B", "2 B", "0 B", "layouts::Data"], rows_of(dom)
+    menu = {c["name"]: c for c in menus(dom)}
+    assert menu["layouts::Old"]["file"] == old and menu["layouts::Data"]["file"] == new, "whose type each is"
+    assert menu["layouts::Data"]["webviewSection"] == "type" and menu["layouts::Data"]["canCompare"], menu["layouts::Data"]
+    dom = view("types-compared", types, click("layouts::Everything"))
+    assert posted_by(dom)[-1] == {"command": "layout", "name": "layouts::Everything"}, posted_by(dom)
+    # That: each part, by what became of it.
+    layout = answer("layoutDiff", "Layout Before and After: layouts::Everything", ["types", "-layout", "layouts::Everything", new, "--", old], new, old)
+    dom = view("layout-compared", layout)
+    assert "32 → 24 B (−8)" in dom and "layouts-v2-x86_64-windows.dll vs layouts-x86_64-windows.dll" in dom, "its size, and the builds"
+    rows = rows_of(dom)[0]
+    assert rows[4] == ["~", "10", "8", "2 → 4", "count", "u16 → u32", "moved, resized, another type"], rows
+    assert re.search(r'<tr[^>]* class="[^"]*added[^"]*"[^>]*>\s*<td[^>]*aria-label="added"', dom), "an added part, said in words too"
+    dom = view("layout-compared", layout, click("layouts::Inner"))
+    assert posted_by(dom)[-1] == {"command": "layout", "name": "layouts::Inner"}, posted_by(dom)
+    # (The filter looks at what the cells say.)
+    dom = view("layout-compared", layout, "var f = document.getElementById('filter'); f.value = '2 → 4'; f.dispatchEvent(new Event('input'));")
+    assert [r[4] for r in rows_of(dom)[0]] == ["count"], rows_of(dom)
+    # A symbol before and after: what differs, its code by line, and it in
+    # each build a link.
+    new, old = data("diff", "diff-v2.exe"), data("diff", "diff-v1.exe")
+    name = "transform(int)"
+    about = answer("aboutDiff", f"Before and After: {name}", ["about", new, name, "--", old], new, old)
+    dom = view("symbol-compared", about)
+    facts, lines = rows_of(dom)[:2]
+    assert facts[0] == ["", "Name", name, name] and any(r[0] == "~" and r[1] == "Size" for r in facts), facts
+    assert {"+", "−", ""} == {r[0] for r in lines}, lines
+    dom = view("symbol-compared", about, "document.querySelectorAll('a.sym').forEach(function (a) { a.click(); });")
+    assert [m.get("base", False) for m in posted_by(dom) if m.get("name") == name] == [True, False], posted_by(dom)
+    # From its page, of two builds compared; not of one alone.
+    code = {"kind": "disasm", "file": new, "listing": hexcavator(exe, "disasm", "-json", new, name), "sources": [], "mode": "blocks"}
+    press = "var b = document.querySelector('button[aria-label=\"Before and After\"]'); if (b) b.click();"
+    dom = render(None, shot=shot("disasm-of-two-builds"), html_page=disasm_page(dict(code, base=old), press, vscode=True))
+    assert posted_by(dom)[-1] == {"command": "beforeAfter", "name": name}, posted_by(dom)
+    assert "Before and After" not in without_scripts(render(None, html_page=disasm_page(code, vscode=True))), "one build alone"
+    # Rust's: its generic functions (one selected, its copies alone), its
+    # panics, and its futures (each a link to its layout).
+    image = data("rust", "shop-x86_64-windows.exe")
+    generics = answer("generics", "Generic Functions (Rust)", ["generics", "-n", "0", image], image)
+    dom = view("generics", generics)
+    assert rows_of(dom)[0][0][5] == "shop::run<_>" and len(rows_of(dom)[2]) == 6, rows_of(dom)
+    dom = view("generics", generics, click("sorting::sort<_>"))
+    assert [r[1][:13] for r in rows_of(dom)[2]] == ["sorting::sort"] * 2, rows_of(dom)
+    panics = answer("panics", "Panics (Rust)", ["panics", "-n", "0", image], image)
+    dom = view("panics", panics)
+    assert len(rows_of(dom)) == 5 and rows_of(dom)[0][0][2] == "Functions that do nothing but panic", rows_of(dom)
+    assert {"core::panicking::panic_bounds_check", "shop::start"} <= {c["name"] for c in menus(dom)}, "their menus"
+    futures = answer("futures", "Futures (Rust)", ["futures", "-n", "0", image], image)
+    dom = view("futures", futures)
+    assert [r[3] for r in rows_of(dom)[0]][:2] == ["shop::checkout::{async_fn_env#0}", "shop::fetch::{async_fn_env#0}"], rows_of(dom)
+    dom = view("futures", futures, click("shop::fetch::{async_fn_env#0}"))
+    assert posted_by(dom)[-1] == {"command": "layout", "name": "shop::fetch::{async_fn_env#0}"}, posted_by(dom)
+    dom = view("futures", futures, click("1 wait"))
+    # What it holds, and the future that holds it.
+    assert {r[6] for r in rows_of(dom)[1]} == {"shop::checkout::{async_fn#0}::{async_block_env#0}", "shop::checkout::{async_fn_env#0}"}, rows_of(dom)
+    # Templates: by what folding would save; one selected, its instances
+    # alone, each a link to its code.
+    image = data("generics", "generics-x86_64-windows.dll")
+    templates = answer("templates", "Function Templates", ["types", "-templates", "-n", "0", image], image)
+    dom = view("templates", templates)
+    assert [r[6] for r in rows_of(dom)[0]] == ["generics::fill<>", "generics::weigh<>"] and len(rows_of(dom)[1]) == 6, rows_of(dom)
+    dom = view("templates", templates, click("generics::weigh<>") + " setTimeout(function () { document.querySelector('a.sym').click(); }, 200);")
+    assert [r[1][:15] for r in rows_of(dom)[1]] == ["generics::weigh"] * 2, "one template's instances"
+    assert posted_by(dom)[-1]["command"] == "inspect" and posted_by(dom)[-1]["name"].startswith("generics::weigh<"), posted_by(dom)
 
 
 def data_checks(exe, shot):

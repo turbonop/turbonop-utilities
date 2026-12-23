@@ -25,10 +25,10 @@ and fails:
 ## What differs, and which is right
 
 The oracle is not the spec: a number that differs from bloaty's must be the
-more accurate one, and shown to be. On 2026-12-23, over all 397 ELF, Mach-O,
-and WebAssembly fixtures and nine sources, 1,595 reports label every byte
-alike, 1,221 don't, and bloaty refuses 757; no byte's difference is
-unexplained. (Half of the 1,221 are a few bytes of the kind `start`.) Entries
+more accurate one, and shown to be. On 2026-12-23, over all 401 ELF, Mach-O,
+and WebAssembly fixtures and nine sources, 1,611 reports label every byte
+alike, 1,233 don't, and bloaty refuses 765; no byte's difference is
+unexplained. (Half of the 1,233 are a few bytes of the kind `start`.) Entries
 of ELF's tables are checked one by one; the other kinds are told by where the
 bytes are and what the labels say, and rest on the evidence given here. The kinds, by the names `bytes.py` has
 for them, and what shows hexcavator's answer is right, apart from both tools:

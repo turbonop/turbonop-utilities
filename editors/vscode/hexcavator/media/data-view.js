@@ -412,8 +412,8 @@
       el(
         "div",
         { class: "actions" },
-        vscode ? el("button", { class: "icon", title: "Copy the bytes as hex", onclick: () => post({ command: "copy", text: d.bytes }) }, "Copy Bytes") : null,
-        vscode ? el("button", { class: "icon", title: "Run hexcavator again", onclick: () => post({ command: "refresh" }) }, "⟳") : null
+        vscode ? el("button", { class: "icon", title: "Copy the bytes as hex", "aria-label": "Copy the bytes as hex", onclick: () => post({ command: "copy", text: d.bytes }) }, "Copy Bytes") : null,
+        vscode ? el("button", { class: "icon", title: "Run hexcavator again", "aria-label": "Run hexcavator again", onclick: () => post({ command: "refresh" }) }, "⟳") : null
       )
     );
     const seg = (options, value, onchange, title) =>

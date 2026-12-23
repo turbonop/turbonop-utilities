@@ -593,9 +593,9 @@
       el(
         "div",
         { class: "actions" },
-        vscode ? el("button", { class: "icon", title: "Open this listing as a text document", onclick: () => post({ command: "openText", mode: state.mode }) }, "Open as Text") : null,
-        vscode ? el("button", { class: "icon", title: "Copy the listing", onclick: () => post({ command: "copy", text: plainText() }) }, "Copy") : null,
-        vscode ? el("button", { class: "icon", title: "Run hexcavator again", onclick: () => post({ command: "refresh" }) }, "⟳") : null
+        vscode ? el("button", { class: "icon", title: "Open this listing as a text document", "aria-label": "Open this listing as a text document", onclick: () => post({ command: "openText", mode: state.mode }) }, "Open as Text") : null,
+        vscode ? el("button", { class: "icon", title: "Copy the listing", "aria-label": "Copy the listing", onclick: () => post({ command: "copy", text: plainText() }) }, "Copy") : null,
+        vscode ? el("button", { class: "icon", title: "Run hexcavator again", "aria-label": "Run hexcavator again", onclick: () => post({ command: "refresh" }) }, "⟳") : null
       )
     );
   }
@@ -633,10 +633,10 @@
         ? el(
             "span",
             { class: "zoom" },
-            el("button", { class: "icon", title: "Zoom out", onclick: () => setZoom(state.zoom / 1.2) }, "−"),
+            el("button", { class: "icon", title: "Zoom out", "aria-label": "Zoom out", onclick: () => setZoom(state.zoom / 1.2) }, "−"),
             el("span", { id: "zoompct", class: "muted" }, Math.round(state.zoom * 100) + "%"),
-            el("button", { class: "icon", title: "Zoom in", onclick: () => setZoom(state.zoom * 1.2) }, "+"),
-            el("button", { class: "icon", title: "Fit the graph in the view", onclick: fit }, "Fit")
+            el("button", { class: "icon", title: "Zoom in", "aria-label": "Zoom in", onclick: () => setZoom(state.zoom * 1.2) }, "+"),
+            el("button", { class: "icon", title: "Fit the graph in the view", "aria-label": "Fit the graph in the view", onclick: fit }, "Fit")
           )
         : null;
     const legend =

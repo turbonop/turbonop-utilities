@@ -242,20 +242,30 @@ hexcavator diff --only imports,functions a.dll b.dll      # only some parts
 hexcavator diff a.pdb b.pdb                               # whether they say the same (types compared as graphs, not by index)
 ```
 
-For one linker's output against another's. Images: each range of
-differing bytes attributed to what holds it (a header's field, a section
-header's, a data directory, a function), then the headers, sections, data
-directories, imports, exports, base relocations, exception data, the load
-configuration and its guard tables, TLS, resources, the debug directory,
-the COFF groups (the POGO debug entry: how link.exe laid the image out,
-group by group; `hexcavator dump -coffgroups` lists them), and the Rich
-header compared, and the functions and data matched by name:
+For a build against the one before it, or one linker's output against
+another's. Images, of any format: each range of differing bytes attributed
+to what holds it (a header's field, a section header's, a data directory, a
+function), then the headers, sections, segments, libraries, imports,
+exports, relocations, unwind data, initializers, and TLS, and what only one
+format has: a PE image's data directories, load configuration and its guard
+tables, resources, debug directory, COFF groups (the POGO debug entry: how
+link.exe laid the image out, group by group; `hexcavator dump -coffgroups`
+lists them), and Rich header; ELF's dynamic table, symbol versions, and
+notes; Mach-O's load commands and code signature; WebAssembly's memories,
+tables, globals, and custom sections. The functions and data are matched by
+name:
 identical, different only where they refer to what moved, only in their
 padding, folded differently, or different (from where). PDBs: what they
 say, not their bytes: types and ids equal if their records are equal with
 each index replaced by what it names, modules, section contributions, the
 section map, each module's symbols (their offsets aside), lines,
 checksums, and inlinee lines, the globals, the publics, the string table.
+DWARF is compared so too, from ELF, Mach-O, WebAssembly, and MinGW's PE
+images, whether it is in the image, a file apart from it, `.dwo`s or a
+`.dwp`, or a debug map's objects: units, types by what they are made of,
+functions and variables with what is in them and where each is, and lines.
+DWARF 4 and 5, compressed or not, with units in any order, are the same if
+they say the same.
 Exits 0 if they are the same, 1 if not; `--json` for scripts.
 
 ### Signatures

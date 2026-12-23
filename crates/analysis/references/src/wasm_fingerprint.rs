@@ -10,37 +10,80 @@ use turbonop_image::WASM_MEMORY;
 use turbonop_wasm_isa::code::{self, BlockType, Imm};
 use turbonop_xref::Graph;
 
+/// Where a function's references lead, as whoever reads it numbers places.
+pub trait Places {
+    /// The place of the function whose body is at `address`.
+    fn function(&self, address: u64) -> Option<u32>;
+    /// The place `address`, in memory, is in, and how far into it.
+    fn data(&self, address: u64) -> Option<(u32, u64)>;
+}
+
+/// (A graph's: its nodes.)
+impl Places for Graph {
+    fn function(&self, address: u64) -> Option<u32> {
+        self.node_starting_at(address)
+    }
+
+    fn data(&self, address: u64) -> Option<(u32, u64)> {
+        let n = self.node_at(address)?;
+        let node = self.nodes()[n as usize];
+        (!node.code).then_some((n, address - node.start))
+    }
+}
+
 /// What a module's indices mean.
-pub(crate) struct Module<'d> {
+pub struct Module<'d> {
     /// The address of each function it defines, by index.
     functions: FxHashMap<u32, u64>,
     /// Its functions' names (its imported ones' among them), by index.
     names: FxHashMap<u32, &'d [u8]>,
     /// Its function types, each as encoded.
     types: Vec<&'d [u8]>,
+    /// The type of each function it defines, by its address.
+    types_at: FxHashMap<u64, u32>,
 }
 
 impl<'d> Module<'d> {
-    pub(crate) fn new(m: &turbonop_wasm::Module<'d>) -> Self {
+    /// Reads what `m`'s indices mean.
+    pub fn new(m: &turbonop_wasm::Module<'d>) -> Self {
         let code_at = m
             .sections()
             .iter()
             .find(|s| s.id == turbonop_wasm::SECTION_CODE)
             .map_or(0, |s| s.contents_offset);
+        let functions: FxHashMap<u32, u64> = m
+            .functions()
+            .iter()
+            .filter_map(|p| Some((p.index, m.body(p)?.0.checked_sub(code_at)?)))
+            .collect();
+        let first = m.imported_functions();
+        let types_at = (first..)
+            .zip(m.function_type_indices())
+            .filter_map(|(f, ty)| Some((*functions.get(&f)?, ty)))
+            .collect();
         Module {
-            functions: m
-                .functions()
-                .iter()
-                .filter_map(|p| Some((p.index, m.body(p)?.0.checked_sub(code_at)?)))
-                .collect(),
+            functions,
+            types_at,
             names: m.names(1).iter().map(|n| (n.index, n.name)).collect(),
             types: m.function_types(),
         }
     }
 
+    /// The fingerprint of the function whose `body` is at `address`: what
+    /// it is of [`Module::code`], and its type.
+    pub fn code_at(&self, address: u64, body: &[u8], places: &impl Places) -> Item {
+        let mut item = self.code(body, places);
+        if let Some(&ty) = self.types_at.get(&address) {
+            let mut own = item.local.to_le_bytes().to_vec();
+            self.function_type(&mut own, ty);
+            item.local = turbonop_fingerprint::data(&own, own.len() as u64, &[]).local;
+        }
+        item
+    }
+
     /// The fingerprint of a function's `body` (its locals, then its
     /// instructions).
-    pub(crate) fn code(&self, body: &[u8], graph: &Graph) -> Item {
+    pub fn code(&self, body: &[u8], places: &impl Places) -> Item {
         let start = code::locals(body).map_or(0, |l| l.code_start);
         // Its bytes, each reference's replaced by what kind it is.
         let mut own: Vec<u8> = body.get(..start).unwrap_or(&[]).to_vec();
@@ -63,16 +106,21 @@ impl<'d> Module<'d> {
             own.extend_from_slice(&opcode.code().to_le_bytes());
             let memory = |v: u64| {
                 let at = WASM_MEMORY.checked_add(v).filter(|_| v != 0)?;
-                let n = graph.node_at(at)?;
-                let node = graph.nodes()[n as usize];
-                (!node.code).then_some((n, at - node.start))
+                places.data(at)
+            };
+            // (Asked once of each number: whoever numbers places may count.)
+            let held = match imm {
+                Imm::I32(v) => memory(u64::from(v.cast_unsigned())),
+                Imm::I64(v) => memory(v.cast_unsigned()),
+                Imm::MemArg(a) => memory(a.offset),
+                _ => None,
             };
             match imm {
                 // call, return_call, ref.func
                 Imm::Index(f)
                     if opcode.prefix() == 0 && matches!(opcode.code(), 0x10 | 0x12 | 0xD2) =>
                 {
-                    let node = (self.functions.get(&f)).and_then(|&a| graph.node_starting_at(a));
+                    let node = (self.functions.get(&f)).and_then(|&a| places.function(a));
                     match (node, self.names.get(&f)) {
                         (Some(n), _) => refer(&mut own, n, 0),
                         (None, Some(name)) => {
@@ -91,22 +139,13 @@ impl<'d> Module<'d> {
                     own.extend_from_slice(&table.to_le_bytes());
                 }
                 Imm::Block(BlockType::Index(ty)) => self.function_type(&mut own, ty),
-                Imm::I32(v) if memory(u64::from(v.cast_unsigned())).is_some() => {
-                    if let Some((n, into)) = memory(u64::from(v.cast_unsigned())) {
-                        refer(&mut own, n, into);
-                    }
+                Imm::I32(_) | Imm::I64(_) if let Some((n, into)) = held => {
+                    refer(&mut own, n, into);
                 }
-                Imm::I64(v) if memory(v.cast_unsigned()).is_some() => {
-                    if let Some((n, into)) = memory(v.cast_unsigned()) {
-                        refer(&mut own, n, into);
-                    }
-                }
-                Imm::MemArg(a) if memory(a.offset).is_some() => {
+                Imm::MemArg(a) if let Some((n, into)) = held => {
                     own.extend_from_slice(&a.align.to_le_bytes());
                     own.extend_from_slice(&a.memory.to_le_bytes());
-                    if let Some((n, into)) = memory(a.offset) {
-                        refer(&mut own, n, into);
-                    }
+                    refer(&mut own, n, into);
                 }
                 _ => {
                     let end = at.saturating_add(i.len());

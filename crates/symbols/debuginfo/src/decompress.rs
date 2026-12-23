@@ -399,7 +399,9 @@ pub fn elf_dwarf_sections<'d>(elf: &Elf<'d>, file_offset: Option<u64>) -> Vec<De
 /// symbol's value and the addend) to `data`, its contents. Whether any
 /// were.
 fn relocate(object: &turbonop_elf_object::ObjectFile<'_>, index: usize, data: &mut [u8]) -> bool {
-    use turbonop_elf::relocation::{aarch64::*, arm::*, i386::*, ppc64::*, riscv::*, x86_64::*};
+    use turbonop_elf::relocation::{
+        aarch64::*, arm::*, i386::*, loongarch::*, mips::*, ppc::*, ppc64::*, riscv::*, x86_64::*,
+    };
     let elf = object.elf();
     let machine = elf.header().machine;
     // The width an absolute relocation writes, by machine and type.
@@ -413,6 +415,10 @@ fn relocate(object: &turbonop_elf_object::ObjectFile<'_>, index: usize, data: &m
             | (Machine::ARM, R_ARM_ABS32 | R_ARM_TLS_LDO32) => 4,
             (Machine::RISCV, R_RISCV_32) => 4,
             (Machine::RISCV, R_RISCV_64) => 8,
+            (Machine::MIPS, R_MIPS_32) | (Machine::PPC, R_PPC_ADDR32) => 4,
+            (Machine::MIPS, R_MIPS_64) => 8,
+            (Machine::LOONGARCH, R_LARCH_32) => 4,
+            (Machine::LOONGARCH, R_LARCH_64) => 8,
             (Machine::PPC64, R_PPC64_ADDR32) => 4,
             (Machine::PPC64, R_PPC64_ADDR64) => 8,
             _ => return None,

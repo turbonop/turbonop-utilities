@@ -143,11 +143,9 @@ it:
    `annotations`, `linker_info`, `discarded_functions`, `data_symbols`), and
    `recorded` says what a file's holds at all (a stripped PDB, or DWARF of
    line tables alone, has no types); the commands and pages say which it is.
-2. **One comparison engine.** `turbonop-binary-diff` compares PE images in
-   2,200 lines and every other format in 440. What every format has is
-   compared once, as closely as PE's is now; a format adds only its own
-   tables. Debug information is compared by what it says, DWARF's as PDBs'
-   is.
+2. **One comparison engine.** Done: `turbonop-binary-diff` compares what
+   every format has once, as closely as it did PE's, and a format adds only
+   its own tables; DWARF is compared by what it says, as PDBs are.
 3. **`size`'s sources, once.** ELF's, Mach-O's, and WebAssembly's are three
    files (2,850 lines) that each follow bloaty's own reader, and PE's a
    fourth. One set of sources over the common views, each format giving only

@@ -15,17 +15,19 @@
 //! - On WebAssembly, `turbonop_alloc::Cached` over the system's
 //!   allocator: wasi-libc's dlmalloc takes one lock for every thread's
 //!   allocations, and mimalloc doesn't build for WASI.
+//! - Under Miri, which runs no C, its own.
 //!
 //! (A program with an allocator of its own, as the fuzzer's counting one,
 //! doesn't link this crate, whose allocator would be a second: it puts its
 //! own over mimalloc instead.)
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", miri)))]
 #[global_allocator]
 static ALLOCATOR: native::Allocator = native::Allocator;
 
 /// The native allocator: mimalloc, but for huge blocks.
 #[cfg(not(target_family = "wasm"))]
+#[cfg_attr(miri, allow(dead_code))]
 mod native {
     use std::alloc::{GlobalAlloc, Layout};
 
@@ -298,7 +300,7 @@ const MI_OPTION_EAGER_COMMIT: libmimalloc_sys::mi_option_t = 3;
 
 /// mimalloc 2's `mi_option_destroy_on_exit` (its `mi_option_e`'s 23rd
 /// entry): above 1, it does nothing as the program ends.
-#[cfg(windows)]
+#[cfg(all(windows, not(miri)))]
 const MI_OPTION_DESTROY_ON_EXIT: libmimalloc_sys::mi_option_t = 22;
 
 /// As a program ends, mimalloc goes through the ending thread's heap to give
@@ -309,7 +311,7 @@ const MI_OPTION_DESTROY_ON_EXIT: libmimalloc_sys::mi_option_t = 22;
 /// is told not to, before `main` (the C runtime runs what this section
 /// points to), in every program that has this allocator. `tests/exit.rs`
 /// hangs without this.
-#[cfg(windows)]
+#[cfg(all(windows, not(miri)))]
 #[allow(unsafe_code)]
 // SAFETY: a pointer to a function of the type the C runtime calls from this
 // section, once, before `main`.

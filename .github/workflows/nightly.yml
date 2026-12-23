@@ -47,6 +47,27 @@ jobs:
       - run: cargo fetch
       - run: cargo test --target s390x-unknown-linux-gnu
 
+  # Dependencies with known vulnerabilities, unmaintained, or yanked, and
+  # any that don't come from crates.io (deny.toml).
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: cargo install cargo-deny --locked --version 0.22.3
+      - run: cargo deny check advisories bans sources
+
+  # What unsafe code there is under everything, run by Miri: undefined
+  # behavior, and races, in what its tests do. (The rest of the unsafe code
+  # calls the system, which Miri can't.)
+  miri:
+    runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: nightly
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install nightly --profile minimal --component miri,rust-src
+      - run: cargo miri test -p turbonop-core -p turbonop-alloc --lib
+
   fuzz:
     # (Coverage from LLVM's profiling counters; proven on Windows.)
     runs-on: windows-latest

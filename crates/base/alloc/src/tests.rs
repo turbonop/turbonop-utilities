@@ -45,8 +45,10 @@ fn check(p: *const u8, n: usize, tag: u8) {
 
 #[test]
 fn threads_allocate_and_free_apart() {
-    let threads: Vec<_> = (0..16u8)
-        .map(|t| {
+    // (Miri takes some thousand times as long.)
+    let (threads, steps) = if cfg!(miri) { (4, 200) } else { (16, 40_000) };
+    let threads: Vec<_> = (0..threads)
+        .map(|t: u8| {
             std::thread::spawn(move || {
                 let mut live: Vec<(*mut u8, Layout, u8)> = Vec::new();
                 let mut seed = 0x9E37_79B9_7F4A_7C15u64 ^ u64::from(t);
@@ -56,7 +58,7 @@ fn threads_allocate_and_free_apart() {
                     seed ^= seed << 17;
                     seed
                 };
-                for i in 0..40_000u32 {
+                for i in 0..steps {
                     let r = next();
                     if r % 3 != 0 || live.is_empty() {
                         // Mostly small; some past the classes; some aligned.

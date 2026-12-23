@@ -1,6 +1,7 @@
 //! The virtual function tables of a program (MSVC's `` `vftable' ``s, and
-//! the Itanium C++ ABI's `vtable for X`: see [`itanium`]): each one's
-//! slots, in order, and the functions they point to, by name.
+//! the Itanium C++ ABI's `vtable for X`: see [`itanium`]; and Rust's trait
+//! objects': see [`rust`]): each one's slots, in order, and the functions
+//! they point to, by name.
 //!
 //! MSVC's: the slots are the pointer slots the image's base relocations name, so a
 //! table is read without its type: from public symbols alone (a stripped
@@ -30,6 +31,7 @@ use turbonop_image::{AnyImage, Arch, ImageView, PointerSlot};
 use crate::Program;
 
 mod itanium;
+mod rust;
 
 /// A virtual function table.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,7 +43,8 @@ pub struct Vtable {
     /// The class whose table it is (`CC2::XObjHandler10`), and, for a
     /// class with more than one, the base it is for (`IObjFile2`).
     pub class: String,
-    /// For a class with more than one table: the base this one is for.
+    /// For a class with more than one table: the base this one is for. For
+    /// a Rust type: the trait, if its name says.
     pub for_base: Option<String>,
     /// Its address, in the image's convention (an RVA for PE).
     pub rva: u64,
@@ -52,8 +55,21 @@ pub struct Vtable {
     /// Whether it was found by its RTTI (no symbol names it), and named
     /// for its class's type descriptor.
     pub by_rtti: bool,
+    /// What a Rust type's table says of its objects.
+    pub object: Option<Object>,
     /// Its slots, in order.
     pub slots: Vec<Slot>,
+}
+
+/// What the table of a Rust trait object says of the object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Object {
+    /// Its size.
+    pub size: u64,
+    /// Its alignment.
+    pub align: u64,
+    /// Whether there is anything to drop (which the first slot then does).
+    pub drops: bool,
 }
 
 /// One slot of a table.
@@ -61,7 +77,8 @@ pub struct Vtable {
 pub struct Slot {
     /// From the start of the table.
     pub offset: u64,
-    /// The address it holds (in the image's convention: an RVA for PE).
+    /// The address it holds (in the image's convention: an RVA for PE); 0
+    /// for none (an import's, or a method that a Rust object can't have).
     pub target: u64,
     /// The names of what is there: of the table's own class first (`own`
     /// of them), then the rest.
@@ -85,6 +102,9 @@ impl Slot {
 pub fn class_of(name: &str) -> Option<(String, Option<String>)> {
     if let Some(itanium) = itanium::class_of(name) {
         return Some(itanium);
+    }
+    if let Some(rust) = rust::class_of(name) {
+        return Some(rust);
     }
     let name = name.strip_prefix("const ").unwrap_or(name);
     let at = name.find("::`vftable'")?;
@@ -276,6 +296,12 @@ fn find(
             }
             continue;
         }
+        if rust::class_of(t.name).is_some() {
+            if let Some(words) = words {
+                out.push(rust::table(&t, class, for_base, &at, sections, words));
+            }
+            continue;
+        }
         let size = t.size;
         let sized = size > 0;
         let section = section_of(sections, t.addr);
@@ -326,6 +352,7 @@ fn find(
             section: section.map(|(n, _)| n.clone()).unwrap_or_default(),
             sized,
             by_rtti: t.by_rtti,
+            object: None,
             slots: found,
         });
     }
@@ -505,7 +532,7 @@ impl Program<'_> {
             endian: self.image.endian(),
         };
         let mut out = find(symbols, &slots, &sections, &rtti, Some(&words));
-        // Those of the Itanium ABI that no symbol names. (Where its data's
+        // Those of the Itanium ABI, and Rust's, that no symbol names. (Where its data's
         // pointers are: as its relocations say, or, in one linked in place,
         // as its words do.)
         let words_at = |to: &dyn Fn(u64) -> Option<u64>| {
@@ -531,7 +558,31 @@ impl Program<'_> {
                 .filter_map(|s| Some((s.address, s.target?)))
                 .collect()
         };
-        let unnamed = itanium::unnamed(&pointers, &out, &At::new(symbols), &sections, &words);
+        let at = At::new(symbols);
+        let mut unnamed = itanium::unnamed(&pointers, &out, &at, &sections, &words);
+        // (A module's function pointers are places in its table, and so
+        // are its data's words that hold them.)
+        let functions: Vec<(u64, u64)>;
+        let functions = if words.wasm {
+            functions = turbonop_program_model::data::data_words(
+                &self.image,
+                &model.sections,
+                u64::from(words.width),
+                |v| {
+                    let i = words.functions.binary_search_by_key(&v, |f| f.0).ok()?;
+                    (v != 0).then(|| words.functions[i].1)
+                },
+            );
+            &functions
+        } else {
+            &pointers
+        };
+        unnamed.extend(rust::unnamed(functions, &out, &at, &sections, &words));
+        // (An object's are filled in when it is linked: until then, what a
+        // place holds isn't what the table says.)
+        if self.image.kind() == turbonop_image::FileType::Object {
+            out.retain(|t| rust::class_of(&t.name).is_none());
+        }
         if !unnamed.is_empty() {
             out.extend(unnamed);
             out.sort_by_key(|t| t.rva);

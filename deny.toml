@@ -1,0 +1,17 @@
+# What `cargo deny check advisories bans sources` holds the dependencies to
+# (the nightly run). Their licenses are the licenses test's
+# (apps/hexcavator/tests/it/licenses.rs).
+
+[advisories]
+# (A crate with a known vulnerability, unmaintained, or yanked, fails.)
+version = 2
+yanked = "deny"
+
+[bans]
+multiple-versions = "warn"
+# (Our own crates are paths, with no versions.)
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

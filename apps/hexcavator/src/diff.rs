@@ -134,19 +134,7 @@ fn one_view(
         "sizes" => crate::size::run(&compared, slice)?,
         "types" => crate::types::run(&compared, slice)?,
         "findings" => crate::findings::run(&compared, slice)?,
-        _ => {
-            let text = crate::refs::compare_builds(
-                [Path::new(old), Path::new(new)],
-                [
-                    args.path("base-debug").as_deref(),
-                    args.path("debug").as_deref(),
-                ],
-                args.limit()?,
-                args.has("json"),
-                slice,
-            )?;
-            crate::out::print(text.as_bytes())
-        }
+        _ => crate::refs::run_comparison(args, Path::new(old), Path::new(new), slice)?,
     };
     let read = |p: &str| turbonop_mmap::Mmap::open(p).map_err(|e| format!("{p}: {e}"));
     let same = *read(old)? == *read(new)?;

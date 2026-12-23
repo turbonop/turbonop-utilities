@@ -802,20 +802,6 @@ fn unknown(name: &str) -> ExitCode {
     ExitCode::from(options::MISUSED)
 }
 
-/// The program at `path` with its debug information, or, if none is found
-/// for it, as its image shows it: said on standard error, once.
-pub(crate) fn open_or_infer(
-    path: &std::path::Path,
-    debug: Option<&std::path::Path>,
-    slice: turbonop_macho::SliceChoice,
-) -> Result<turbonop_program::Opened, String> {
-    let opened = turbonop_program::Opened::open_or_infer(path, debug, slice)?;
-    if opened.missing_debug().is_some() {
-        ereport!("hexcavator: {}", turbonop_program::inferred_note(path));
-    }
-    Ok(opened)
-}
-
 /// [`turbonop_program::maps::maps_of`]; for an image without debug
 /// information, whose symbols are inferred, that is said on standard error.
 pub(crate) fn maps_of(

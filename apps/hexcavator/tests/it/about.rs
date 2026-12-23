@@ -49,19 +49,19 @@ fn pgo_facts() {
     assert_eq!(hot["placement"]["group"], ".text$lp00pgo");
     assert_eq!(hot["pgo"]["optimized"], true);
     assert_eq!(hot["pgo"]["invocations"], 2000);
-    assert!(hot["pgo"]["dynamic_instructions"].as_u64().unwrap() > 2000);
+    assert!(hot["pgo"]["dynamicInstructions"].as_u64().unwrap() > 2000);
     assert!(text(&pgo, "hot(int)").contains("Optimized by PGO, for speed: called 2000 times"));
     // Run once: counted, but not optimized with the profile.
     let cold = about(&pgo, "cold(int)");
     assert_eq!(cold["pgo"]["optimized"], false);
-    assert_eq!(cold["pgo"]["counts_valid"], true);
+    assert_eq!(cold["pgo"]["countsValid"], true);
     // Never run: optimized, with no counts, among whole functions
     // training never ran. (By its name without parameters, too.)
     let never = about(&pgo, "never");
     assert_eq!(never["name"], "never(int)");
     assert_eq!(never["placement"]["group"], ".text$zz");
     assert_eq!(
-        never["placement"]["group_description"],
+        never["placement"]["groupDescription"],
         "whole functions PGO's training never ran"
     );
     assert_eq!(never["pgo"]["optimized"], true);
@@ -74,7 +74,7 @@ fn folding_both_ways() {
     let image = testdata("sizebench/bin/CppTestCases_BasicDiffObjectsAfter.dll");
     let folded = about(&image, "__scrt_stub_for_acrt_thread_attach()");
     assert_eq!(folded["file"], 0);
-    let canonical = folded["folded_into"].as_str().unwrap().to_string();
+    let canonical = folded["foldedInto"].as_str().unwrap().to_string();
     let it = about(&image, &canonical);
     assert!(it["file"].as_u64().unwrap() > 0);
     let names: Vec<&str> = it["folded"]
@@ -95,8 +95,8 @@ fn inlined_into_and_inlined_everywhere() {
     // Inlined into DllMain, with no copy of its own.
     let gone = about(&image, "forceInlinedFunction");
     assert_eq!(gone["found"], false);
-    assert_eq!(gone["inlined_copies"]["copies"], 1);
-    let into = gone["inlined_copies"]["into"][0].as_str().unwrap();
+    assert_eq!(gone["inlinedCopies"]["copies"], 1);
+    let into = gone["inlinedCopies"]["into"][0].as_str().unwrap();
     assert!(into.starts_with("DllMain("), "{into}");
     // And DllMain says so.
     let host = about(&image, into);
@@ -117,7 +117,7 @@ fn inlined_into_and_inlined_everywhere() {
 fn a_class_s_view_and_what_it_lacks() {
     let image = testdata("sizebench/bin/SizeBenchV2.AnalysisEngine.Tests.CppTestCasesBefore.dll");
     let what = about(&image, "std::exception::what() const");
-    assert_eq!(what["member_of"], "std::exception");
+    assert_eq!(what["memberOf"], "std::exception");
     assert_eq!(what["declared"][0], "virtual, introduced here");
     assert!(
         what["placement"]["compiland"]
@@ -129,7 +129,7 @@ fn a_class_s_view_and_what_it_lacks() {
     // Declared, but with no code in the image.
     let assign = about(&image, "std::exception::operator=");
     assert_eq!(assign["found"], false);
-    assert_eq!(assign["member_of"], "std::exception");
+    assert_eq!(assign["memberOf"], "std::exception");
     assert!(assign["reason"].as_str().unwrap().starts_with("declared"));
     // Neither: names like it, offered.
     let typo = about(&image, "std::exception::wha");

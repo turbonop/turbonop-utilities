@@ -1,0 +1,514 @@
+//! A function's instructions, in any format; two functions' compared; and
+//! where a function is defined.
+
+mod form;
+mod pe;
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use serde::{Serialize, Serializer};
+use turbonop_debuginfo::{DebugInfo, SymbolKind, TypeRef};
+use turbonop_image::ImageView as _;
+use turbonop_mmap::Mmap;
+use turbonop_program::Program;
+use turbonop_program::variables::Variable;
+use turbonop_size::disasm::{self, Arch, Function, Labels, Listing};
+use turbonop_size::linediff::{self, Line};
+
+use crate::{Error, Session};
+
+/// What is asked of a function.
+#[derive(Clone, Copy, Debug)]
+pub struct Request<'a> {
+    /// The image (or an archive or object file, for its code alone).
+    pub image: &'a Path,
+    /// Its debug information (`None`: what is found for it).
+    pub debug: Option<&'a Path>,
+    /// The function's name: as the debug information, symbol table, or name
+    /// section has it; or shorter, if just one's answers to it.
+    pub function: &'a str,
+    /// What of it.
+    pub question: Question<'a>,
+}
+
+/// What of a function is asked.
+#[derive(Clone, Copy, Debug)]
+pub enum Question<'a> {
+    /// Its instructions.
+    Listing {
+        /// How they are labeled.
+        labels: Labels,
+        /// Whether each instruction's source line, and the function's
+        /// variables, are wanted too.
+        sources: bool,
+    },
+    /// Its code compared with another function's, line by line, without
+    /// addresses.
+    Compared(&'a str),
+    /// Where it is defined.
+    Definition,
+}
+
+/// The answer to a [`Request`].
+#[derive(Clone, Debug, Serialize)]
+pub struct Response {
+    /// What is to be said of the answer: that there was no debug
+    /// information.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// The answer itself.
+    #[serde(flatten)]
+    pub found: Found,
+}
+
+/// The answer to each [`Question`].
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum Found {
+    /// To [`Question::Listing`].
+    Listing(Disassembly),
+    /// To [`Question::Compared`].
+    Compared(Compared),
+    /// To [`Question::Definition`].
+    Definition(Definition),
+}
+
+/// A function's instructions.
+#[derive(Clone, Debug, Serialize)]
+pub struct Disassembly {
+    /// The function's name.
+    pub name: String,
+    /// Its instruction set (`x86-64`, `arm64`, `wasm`, `cil`).
+    pub isa: &'static str,
+    /// They.
+    #[serde(flatten)]
+    pub body: Body,
+}
+
+/// A function's instructions, as their instruction set has them.
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum Body {
+    /// A structured one's (WebAssembly's, .NET's), as text: it has no blocks
+    /// to find.
+    Text {
+        /// The listing.
+        text: String,
+    },
+    /// A processor's.
+    Code(Code),
+}
+
+impl Disassembly {
+    /// They as text: a structured instruction set's, or as bloaty lists
+    /// them.
+    pub fn text(&self) -> String {
+        match &self.body {
+            Body::Text { text } => text.clone(),
+            Body::Code(c) => disasm::text(&c.listing),
+        }
+    }
+}
+
+/// A function's instructions, of a processor. (It serializes as its lines,
+/// and its basic blocks and the edges between them.)
+#[derive(Clone, Debug)]
+pub struct Code {
+    /// Its lines and blocks.
+    pub listing: Listing,
+    /// Its address.
+    pub address: u64,
+    /// Its bytes.
+    pub size: usize,
+    /// Its lines' places in the source, if asked for and known.
+    pub sources: Option<Sources>,
+    /// Its parameters and locals, if asked for and known.
+    pub variables: Option<Vec<Variable>>,
+}
+
+/// Where a listing's lines are in the source.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sources {
+    /// The source files, each once.
+    pub files: Vec<String>,
+    /// Each line's file (an index into `files`), and its line there.
+    pub lines: Vec<Option<(usize, u32)>>,
+}
+
+/// Where a function is defined.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Definition {
+    /// The function, as it was asked for.
+    pub name: String,
+    /// The source file.
+    pub file: String,
+    /// The line.
+    pub line: u32,
+}
+
+/// Two functions' code compared, line by line, without their addresses.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Compared {
+    /// The first one's name.
+    pub a: String,
+    /// The second one's.
+    pub b: String,
+    /// How many lines the first has.
+    pub a_lines: usize,
+    /// How many the second has.
+    pub b_lines: usize,
+    /// The share of their lines that are alike, from 0 to 1.
+    #[serde(serialize_with = "three_decimals")]
+    pub similarity: f64,
+    /// The lines of both, in order.
+    pub lines: Vec<ComparedLine>,
+}
+
+/// All that mean anything.
+#[allow(clippy::trivially_copy_pass_by_ref)] // (as serde calls it)
+fn three_decimals<S: Serializer>(share: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_f64((share * 1000.0).round() / 1000.0)
+}
+
+/// A line of two functions compared: whose it is, and the line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ComparedLine(pub Whose, pub String);
+
+/// Whose a line of two functions compared is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Whose {
+    /// Both have it.
+    #[serde(rename = " ")]
+    Both,
+    /// Only the first has it.
+    #[serde(rename = "-")]
+    First,
+    /// Only the second has it.
+    #[serde(rename = "+")]
+    Second,
+}
+
+/// Answers `request`.
+///
+/// # Errors
+///
+/// If the image can't be read, no one function has the name asked for, or
+/// `session` was cancelled.
+pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
+    session.check()?;
+    let bloaty = Question::Listing {
+        labels: Labels::Bloaty,
+        sources: false,
+    };
+    let found = match request.question {
+        Question::Listing { .. } => Found::Listing(disassembly(session, request)?),
+        Question::Definition => Found::Definition(definition(session, request)?),
+        Question::Compared(other) => {
+            let listing = |function| {
+                let question = bloaty;
+                let of = Request {
+                    function,
+                    question,
+                    ..*request
+                };
+                Ok::<_, Error>(disassembly(session, &of)?.text())
+            };
+            Found::Compared(compared(&listing(request.function)?, &listing(other)?))
+        }
+    };
+    Ok(Response {
+        note: note(session, request),
+        found,
+    })
+}
+
+/// What is to be said, if the image's functions are what it shows without
+/// debug information. (A managed one's metadata names its own.)
+fn note(session: &Session, request: &Request<'_>) -> Option<String> {
+    if Mmap::open(request.image).is_ok_and(|d| turbonop_size::clr::is_managed(&d)) {
+        return None;
+    }
+    // (What can't be opened as a program, an archive, was read without.)
+    let opened = session.open_or_infer(request.image, request.debug).ok()?;
+    crate::session::note(&opened)
+}
+
+/// `why`, of the file at `path`, as an error.
+fn of_file(path: &Path) -> impl Fn(String) -> Error + '_ {
+    move |why| Error::NotFound(format!("{}: {why}", path.display()))
+}
+
+fn read(path: &Path) -> Result<Mmap, Error> {
+    Mmap::open(path).map_err(|error| {
+        Error::Program(turbonop_program::Error::Io {
+            path: path.to_path_buf(),
+            error,
+        })
+    })
+}
+
+/// The function `name` of an ELF or Mach-O file.
+fn unix_function<'d>(data: &'d [u8], name: &str) -> Option<Result<Function<'d>, String>> {
+    if turbonop_size::macho::is_macho_input(data) {
+        Some(turbonop_size::macho::function(data, name))
+    } else if turbonop_size::elf::is_elf_input(data) {
+        Some(turbonop_size::elf::function(data, name))
+    } else {
+        None
+    }
+}
+
+/// Where a function is defined: DWARF's declaration of it
+/// (`DW_AT_decl_file`, `DW_AT_decl_line`), else the line tables' row its
+/// code starts at (a PDB's: its signature's line). The function is found by
+/// its name as the symbols give it, or without its parameters if just one
+/// has it; else, in an ELF or Mach-O image, as its listing is.
+fn definition(session: &Session, request: &Request<'_>) -> Result<Definition, Error> {
+    let (path, name) = (request.image, request.function);
+    let opened = session.open(path, request.debug)?;
+    let program = opened.program()?;
+    let symbols = program.symbols()?;
+    let live = || {
+        symbols
+            .iter()
+            .filter(|s| !s.folded && s.size.vm.max(s.size.file) > 0)
+    };
+    let mut address = live().find(|s| s.name == name).map(|s| s.addr);
+    if address.is_none() {
+        let bare = |n: &str| n.split('(').next().unwrap_or(n).trim() == name;
+        let mut found = live().filter(|s| bare(&s.name));
+        if let (Some(one), None) = (found.next(), found.next()) {
+            address = Some(one.addr);
+        }
+    }
+    if address.is_none() {
+        let data = read(path)?;
+        address = unix_function(&data, name)
+            .and_then(Result::ok)
+            .map(|f| f.address);
+    }
+    let address = address.ok_or_else(|| Error::NotFound(format!("no function '{name}'")))?;
+    session.check()?;
+    let files = [path];
+    let lines = turbonop_program::cache::remember(&files, session.slice(), "source lines", || {
+        program.debug.source_lines()
+    })
+    .map_err(|e| Error::NotFound(e.to_string()))?;
+    let i = lines.spans.partition_point(|s| s.addr <= address);
+    let span = i
+        .checked_sub(1)
+        .map(|j| &lines.spans[j])
+        .filter(|s| address < s.addr.saturating_add(s.size.max(1)))
+        .ok_or_else(|| Error::NotFound(format!("{name}: the line tables don't cover its code")))?;
+    // DWARF: the function's own declaration (an optimized function's first
+    // row may be its body's), its DIE the symbol's reference.
+    let declared = matches!(program.debug, DebugInfo::Dwarf(_))
+        .then(|| {
+            let all = program.debug.symbols().ok()?;
+            let symbol = all.iter().find(|s| {
+                s.addr == address && s.kind == SymbolKind::Function && s.type_index != 0
+            })?;
+            program.debug.type_definition(TypeRef(symbol.type_index))
+        })
+        .flatten();
+    let (file, line) = declared.unwrap_or_else(|| {
+        let file = lines.files.get(span.file as usize).cloned();
+        (file.unwrap_or_default(), span.line)
+    });
+    Ok(Definition {
+        name: name.to_string(),
+        file,
+        line,
+    })
+}
+
+/// Two listings compared, without their addresses: what is the same and
+/// what differs, and the share of lines alike.
+fn compared(one: &str, two: &str) -> Compared {
+    // The name (the listing's first line), and the instructions without
+    // their addresses (their labels kept: branches name them, not
+    // addresses).
+    fn split(text: &str) -> (&str, Vec<&str>) {
+        let mut lines = text.lines();
+        let name = lines.next().unwrap_or("").trim_end_matches(':');
+        let body = lines
+            .map(|l| {
+                let t = l.trim_start();
+                match t.split_once(' ') {
+                    Some((address, rest))
+                        if address.len() >= 4 && address.bytes().all(|c| c.is_ascii_hexdigit()) =>
+                    {
+                        rest.trim_start_matches(' ')
+                    }
+                    _ => t,
+                }
+            })
+            .collect();
+        (name, body)
+    }
+    let ((a, a_lines), (b, b_lines)) = (split(one), split(two));
+    let d = linediff::diff(&a_lines, &b_lines);
+    Compared {
+        a: a.to_string(),
+        b: b.to_string(),
+        a_lines: a_lines.len(),
+        b_lines: b_lines.len(),
+        similarity: linediff::similarity(&d),
+        lines: d
+            .iter()
+            .map(|l| match l {
+                Line::Same(t) => ComparedLine(Whose::Both, (*t).to_string()),
+                Line::Removed(t) => ComparedLine(Whose::First, (*t).to_string()),
+                Line::Added(t) => ComparedLine(Whose::Second, (*t).to_string()),
+            })
+            .collect(),
+    }
+}
+
+/// A function's listing, by its name as [`disassembly_of`] finds it; else
+/// as the debug information has it (an ELF symbol table's `total(Order
+/// const&)` is DWARF's `total(const Order&)`).
+fn disassembly(session: &Session, request: &Request<'_>) -> Result<Disassembly, Error> {
+    let why = match disassembly_of(session, request) {
+        Ok(found) => return Ok(found),
+        Err(Error::Cancelled) => return Err(Error::Cancelled),
+        Err(why) => why,
+    };
+    let raw = || -> Option<String> {
+        let opened = session.open(request.image, request.debug).ok()?;
+        let program = opened.program().ok()?;
+        let found = crate::about::find(program.symbols().ok()?, request.function).ok()?;
+        crate::symbol_diff::raw_name(&program.image, found.first()?.addr)
+    };
+    let Some(raw) = raw() else {
+        return Err(why);
+    };
+    let request = Request {
+        function: &raw,
+        ..*request
+    };
+    disassembly_of(session, &request).map_err(|_| why)
+}
+
+fn disassembly_of(session: &Session, request: &Request<'_>) -> Result<Disassembly, Error> {
+    let (path, function) = (request.image, request.function);
+    let (labels, sources) = match request.question {
+        Question::Listing { labels, sources } => (labels, sources),
+        _ => (Labels::Bloaty, false),
+    };
+    let data = read(path)?;
+    let structured = |isa, listing: Result<String, String>| {
+        let text = listing.map_err(of_file(path))?;
+        let name = text.lines().next().unwrap_or(function);
+        Ok(Disassembly {
+            name: name.trim_end_matches(':').to_string(),
+            isa,
+            body: Body::Text { text },
+        })
+    };
+    if turbonop_size::wasm::is_wasm_input(&data) {
+        return structured("wasm", turbonop_size::wasm::listing(&data, function));
+    }
+    if turbonop_size::clr::is_managed(&data) {
+        return structured("cil", turbonop_size::clr::listing(&data, function));
+    }
+    if data.starts_with(b"MZ") {
+        return pe::disassembly(session, request, &data, labels, sources);
+    }
+    let f = unix_function(&data, function)
+        .unwrap_or_else(|| {
+            Err("disasm reads PE images, ELF and Mach-O files, and WebAssembly modules".into())
+        })
+        .map_err(of_file(path))?;
+    let mut found = decoded(&f, labels);
+    // Its source lines and variables, if its debug information is found.
+    if sources
+        && let Ok(opened) = session.open(path, request.debug)
+        && let Ok(program) = opened.program()
+    {
+        let compiland = program.symbols().ok().and_then(|symbols| {
+            symbols
+                .iter()
+                .find(|s| s.addr == f.address && !s.folded)
+                .and_then(|s| s.compiland)
+        });
+        add_sources(&mut found, &program, &f, compiland)?;
+    }
+    Ok(found)
+}
+
+fn decoded(f: &Function<'_>, labels: Labels) -> Disassembly {
+    let listing = disasm::decode(f, labels);
+    Disassembly {
+        name: listing.name.clone(),
+        isa: match f.isa {
+            Arch::X64 => "x86-64",
+            other => other.name(),
+        },
+        body: Body::Code(Code {
+            listing,
+            address: f.address,
+            size: f.code.len(),
+            sources: None,
+            variables: None,
+        }),
+    }
+}
+
+/// Gives a listing each instruction's source line and the function's
+/// parameters and locals (where each lives), from the program's debug
+/// information.
+fn add_sources(
+    found: &mut Disassembly,
+    program: &Program<'_>,
+    f: &Function<'_>,
+    compiland: Option<u32>,
+) -> Result<(), Error> {
+    let Body::Code(code) = &mut found.body else {
+        return Ok(());
+    };
+    let base = program.image.image_base();
+    let lines = program.debug.source_lines().map_err(|error| {
+        Error::Program(turbonop_program::Error::Format {
+            path: program.debug_path.to_path_buf(),
+            error,
+        })
+    })?;
+    let mut sources = Sources::default();
+    let mut indexes: HashMap<u32, usize> = HashMap::new();
+    let mut place = |address: u64| -> Option<(usize, u32)> {
+        let rva = address.checked_sub(base)?;
+        let i = lines
+            .spans
+            .partition_point(|s| s.addr <= rva)
+            .checked_sub(1)?;
+        let span = &lines.spans[i];
+        if rva - span.addr >= span.size.max(1) {
+            return None;
+        }
+        let name = lines.files.get(span.file as usize)?;
+        let index = *indexes.entry(span.file).or_insert_with(|| {
+            // (Two of the tables' files can have one name.)
+            let there = sources.files.iter().position(|f| f == name);
+            there.unwrap_or_else(|| {
+                sources.files.push(name.clone());
+                sources.files.len() - 1
+            })
+        });
+        Some((index, span.line))
+    };
+    let places = code
+        .listing
+        .lines
+        .iter()
+        .map(|l| place(l.address))
+        .collect();
+    sources.lines = places;
+    code.sources = Some(sources);
+    let at = f.address.wrapping_sub(base);
+    code.variables = Some(program.variables(compiland, at, f.isa));
+    Ok(())
+}

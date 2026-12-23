@@ -33,6 +33,11 @@ interface HTMLTableElement {
   shown?: () => any[];
 }
 
+declare const baseName: typeof import("../../media/format.js").baseName;
+declare const csvText: typeof import("../../media/format.js").csvText;
+declare const formatSize: typeof import("../../media/format.js").formatSize;
+declare const plural: typeof import("../../media/format.js").plural;
+
 declare const Extent: typeof import("../../media/list.js").Extent;
 declare const RowList: typeof import("../../media/list.js").RowList;
 declare const findOnly: typeof import("../../media/list.js").findOnly;
@@ -54,7 +59,6 @@ declare const arcPath: typeof import("../../media/treemap.js").arcPath;
 declare const colorFor: typeof import("../../media/treemap.js").colorFor;
 declare const diffColor: typeof import("../../media/treemap.js").diffColor;
 declare const formatBytes: typeof import("../../media/treemap.js").formatBytes;
-declare const formatSize: typeof import("../../media/treemap.js").formatSize;
 declare const layoutNested: typeof import("../../media/treemap.js").layoutNested;
 declare const percent: typeof import("../../media/treemap.js").percent;
 declare const rowAt: typeof import("../../media/treemap.js").rowAt;

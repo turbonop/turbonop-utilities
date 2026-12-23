@@ -25,39 +25,8 @@
     state.vars = true;
   }
 
-  function el(tag, attrs, ...children) {
-    const e = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs || {})) {
-      if (v === undefined || v === null || v === false) {
-        continue;
-      }
-      if (k === "class") {
-        e.className = v;
-      } else if (k.startsWith("on")) {
-        e.addEventListener(k.slice(2), v);
-      } else {
-        e.setAttribute(k, v === true ? "" : v);
-      }
-    }
-    for (const c of children.flat(Infinity)) {
-      if (c !== undefined && c !== null && c !== false) {
-        e.append(c instanceof Node ? c : document.createTextNode(String(c)));
-      }
-    }
-    return e;
-  }
-  const svgNS = "http://www.w3.org/2000/svg";
-  function svg(tag, attrs) {
-    const e = document.createElementNS(svgNS, tag);
-    for (const [k, v] of Object.entries(attrs || {})) {
-      e.setAttribute(k, v);
-    }
-    return e;
-  }
-
   const listing = () => state.message.listing;
   const hasCode = () => Array.isArray(listing().lines);
-  const short = (p) => String(p || "").replace(/^.*[\\/]/, "");
   const hex = (a) => a.replace(/^0x/, "");
 
   // --------------------------------------------------------------- tokens
@@ -393,7 +362,7 @@
           const [fi, n] = src;
           const text = sources[fi] && sources[fi].lines ? sources[fi].lines[n - 1] : null;
           const missing = text === null || text === undefined;
-          const at = `${short(files[fi])}:${n}`;
+          const at = `${baseName(files[fi])}:${n}`;
           const make = () =>
             el(
               "div",
@@ -451,16 +420,16 @@
     const canvas = el("div", { class: "gcanvas" });
     canvas.style.width = g.width + "px";
     canvas.style.height = g.height + "px";
-    const lines = svg("svg", { class: "gedges", width: g.width, height: g.height });
-    const defs = svg("defs");
+    const lines = svgEl("svg", { class: "gedges", width: g.width, height: g.height });
+    const defs = svgEl("defs");
     for (const kind of ["taken", "not-taken", "jump", "next"]) {
-      const marker = svg("marker", { id: "arrow-" + kind, viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" });
-      marker.append(svg("path", { d: "M0,0 L10,5 L0,10 z", class: "head " + kind }));
+      const marker = svgEl("marker", { id: "arrow-" + kind, viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" });
+      marker.append(svgEl("path", { d: "M0,0 L10,5 L0,10 z", class: "head " + kind }));
       defs.append(marker);
     }
     lines.append(defs);
     for (const e of g.edges) {
-      lines.append(svg("path", { d: edgePath(e), class: "edge " + e.kind + (e.back ? " back" : ""), "marker-end": `url(#arrow-${e.kind})`, "data-from": e.from, "data-to": e.to }));
+      lines.append(svgEl("path", { d: edgePath(e), class: "edge " + e.kind + (e.back ? " back" : ""), "marker-end": `url(#arrow-${e.kind})`, "data-from": e.from, "data-to": e.to }));
     }
     canvas.append(lines);
     const nodes = new Map();
@@ -588,7 +557,7 @@
       facts.push(`${l.size} bytes`, `${l.lines.length} instructions`, `${l.blocks.length} blocks`);
     }
     $("header").replaceChildren(
-      el("div", { class: "title" }, el("span", { class: "name", title: l.name }, l.name), el("span", { class: "path", title: m.file }, short(m.file))),
+      el("div", { class: "title" }, el("span", { class: "name", title: l.name }, l.name), el("span", { class: "path", title: m.file }, baseName(m.file))),
       el("div", { class: "facts muted" }, facts.join(" · ")),
       el(
         "div",

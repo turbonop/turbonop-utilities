@@ -6,6 +6,7 @@
 const assert = require("assert");
 const path = require("path");
 const { execFileSync } = require("child_process");
+Object.assign(globalThis, require("../media/format.js")); // (A page loads it first.)
 const { SHAPES, laidOut } = require("../media/shapes.js");
 const { cellText } = require("../media/table.js");
 const h = require("../lib/hexcavator.js");

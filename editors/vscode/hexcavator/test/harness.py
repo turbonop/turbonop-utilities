@@ -162,6 +162,7 @@ def page(message, then="", vscode=False):
 <div id="main"><div id="map"></div><div id="tip"></div></div>
 <div id="legend"></div><div id="details"></div><pre id="posted"></pre>
 <script nonce="{NONCE}">{VSCODE_STUB if vscode else ""}</script>
+<script nonce="{NONCE}">{read("format.js")}</script>
 <script nonce="{NONCE}">{read("page.js")}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
 <script nonce="{NONCE}">{read("treemap.js")}</script>
@@ -187,6 +188,7 @@ def disasm_page(message, then="", vscode=False, state=None):
     return f"""{head()}<style nonce="{NONCE}">{THEME}{read("disasm-view.css")}{read("loading.css")}{read("list.css")}</style></head><body class="vscode-{THEME_NAME}">
 <header id="header"></header><div id="toolbar"></div><div id="body"></div><pre id="posted"></pre>
 <script nonce="{NONCE}">{stub}</script>
+<script nonce="{NONCE}">{read("format.js")}</script>
 <script nonce="{NONCE}">{read("page.js")}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
 <script nonce="{NONCE}">{read("graph.js")}</script>
@@ -209,6 +211,7 @@ def data_page(message, then="", state=None):
     return f"""{head()}<style nonce="{NONCE}">{THEME}{read("disasm-view.css")}{read("data-view.css")}{read("loading.css")}{read("list.css")}</style></head><body class="vscode-{THEME_NAME}">
 <header id="header"></header><div id="toolbar"></div><div id="body"></div><pre id="posted"></pre>
 <script nonce="{NONCE}">{stub}</script>
+<script nonce="{NONCE}">{read("format.js")}</script>
 <script nonce="{NONCE}">{read("page.js")}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
 <script nonce="{NONCE}">{read("list.js")}</script>
@@ -226,6 +229,7 @@ def table_page(message, then=""):
     return f"""{head()}<style nonce="{NONCE}">{THEME}{read("disasm-view.css")}{read("table-view.css")}{read("loading.css")}{read("list.css")}</style></head><body class="vscode-{THEME_NAME}">
 <header id="header"></header><div id="toolbar"></div><div id="body"></div><pre id="posted"></pre>
 <script nonce="{NONCE}">{VSCODE_STUB}</script>
+<script nonce="{NONCE}">{read("format.js")}</script>
 <script nonce="{NONCE}">{read("page.js")}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
 <script nonce="{NONCE}">{read("list.js")}</script>
@@ -619,6 +623,7 @@ window.__answers = {json.dumps(pages or {})};
     return f"""{head(images="resources-view.js" in script)}<style nonce="{NONCE}">{THEME}{read("view.css")}{read("loading.css")}{read("list.css")}</style></head><body class="treemode vscode-{THEME_NAME}">
 <header id="header"></header><div id="toolbar"></div><div id="main"></div><pre id="posted"></pre>
 <script nonce="{NONCE}">{VSCODE_STUB}{answers}</script>
+<script nonce="{NONCE}">{read("format.js")}</script>
 <script nonce="{NONCE}">{read("page.js")}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
 <script nonce="{NONCE}">{read("list.js")}</script>
@@ -946,6 +951,7 @@ window.__answers = {json.dumps(answers)};
     return f"""{head()}<style nonce="{NONCE}">{THEME}{read("view.css")}{read("loading.css")}{read("list.css")}</style></head><body class="treemode vscode-{THEME_NAME}">
 <header id="header"></header><div id="toolbar"></div><div id="main"></div><pre id="posted"></pre>
 <script nonce="{NONCE}">{VSCODE_STUB}{stub}</script>
+<script nonce="{NONCE}">{read("format.js")}</script>
 <script nonce="{NONCE}">{read("page.js")}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
 <script nonce="{NONCE}">{read("list.js")}</script>

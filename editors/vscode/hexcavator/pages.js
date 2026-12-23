@@ -101,7 +101,7 @@ ${styles.map((s) => `<link rel="stylesheet" href="${media(s)}">`).join("\n")}
 <header id="header"></header>
 <div id="toolbar"></div>
 ${k.body}
-${["page.js", "loading.js", ...k.scripts].map((s) => `<script nonce="${nonce}" src="${media(s)}"></script>`).join("\n")}
+${["format.js", "page.js", "loading.js", ...k.scripts].map((s) => `<script nonce="${nonce}" src="${media(s)}"></script>`).join("\n")}
 </body>
 </html>`;
 }

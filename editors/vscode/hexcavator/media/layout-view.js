@@ -26,28 +26,6 @@
     list: null,
   };
 
-  function el(tag, attrs, ...children) {
-    const e = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs || {})) {
-      if (v === undefined || v === null || v === false) {
-        continue;
-      }
-      if (k === "class") {
-        e.className = v;
-      } else if (k.startsWith("on")) {
-        e.addEventListener(k.slice(2), v);
-      } else {
-        e.setAttribute(k, v === true ? "" : v);
-      }
-    }
-    for (const c of children.flat()) {
-      if (c !== undefined && c !== null && c !== false) {
-        e.append(c instanceof Node ? c : document.createTextNode(String(c)));
-      }
-    }
-    return e;
-  }
-
   const label = (p) => (p.kind === "member" ? p.name : `[${p.kind}]`);
   const at = (offset, p) => (p.bit != null ? `${offset}.${p.bit}` : String(offset));
   const extent = (p) => (p.bits != null ? `:${p.bits}` : String(p.size));
@@ -112,7 +90,7 @@
 
   function render() {
     const l = state.layout;
-    const name = (state.file || "").split(/[\\/]/).pop();
+    const name = baseName(state.file);
     $("header").replaceChildren(
       el("div", { class: "title" }, el("span", { class: "name" }, (l.union ? "union " : "") + l.name), el("span", { class: "path", title: state.file }, name)),
       el(
@@ -174,7 +152,7 @@
 
   function drawRow(r) {
     if (r.loading) {
-      return el("tr", {}, el("td"), el("td"), el("td", { class: "tname muted" }, el("span", { class: "indent" }, indent(r.depth)), "…"), el("td"));
+      return el("tr", {}, el("td"), el("td"), el("td", { class: "tname muted" }, el("span", { class: "indent" }, guides(r.depth)), "…"), el("td"));
     }
     if (r.variant) {
       return el(
@@ -182,7 +160,7 @@
         { class: "variant" },
         el("td"),
         el("td"),
-        el("td", { class: "tname" }, el("span", { class: "indent" }, indent(r.depth)), el("span", { class: "twisty leaf" }), el("span", { class: "muted" }, "variant "), el("span", { class: "label" }, r.variant.name)),
+        el("td", { class: "tname" }, el("span", { class: "indent" }, guides(r.depth)), el("span", { class: "twisty leaf" }), el("span", { class: "muted" }, "variant "), el("span", { class: "label" }, r.variant.name)),
         el("td", { class: "muted" }, r.when)
       );
     }
@@ -214,7 +192,7 @@
       },
       el("td", { class: "n" }, at(r.offset, p)),
       el("td", { class: "n" }, extent(p)),
-      el("td", { class: "tname" }, el("span", { class: "indent" }, indent(r.depth)), twisty, el("span", { class: "label" + (hole ? " muted" : "") }, label(p))),
+      el("td", { class: "tname" }, el("span", { class: "indent" }, guides(r.depth)), twisty, el("span", { class: "label" + (hole ? " muted" : "") }, label(p))),
       el("td", { class: "mono type", title: p.type || "" }, p.type || "")
     );
   }
@@ -254,14 +232,6 @@
         ? el("p", { class: "muted" }, `Declared, with no code in the binary (inlined wherever called, or never called and removed): ${o.absent.join(", ")}`)
         : null
     );
-  }
-
-  function indent(depth) {
-    const out = [];
-    for (let i = 0; i < depth; i++) {
-      out.push(el("span", { class: "guide none" }));
-    }
-    return out;
   }
 
   window.addEventListener("message", (e) => {

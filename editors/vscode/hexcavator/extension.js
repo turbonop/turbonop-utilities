@@ -6,13 +6,12 @@
 "use strict";
 
 const vscode = require("vscode");
-const { spawn } = require("child_process");
 const path = require("path");
-const fs = require("fs");
 const disasm = require("./media/disasm.js");
 const pages = require("./pages.js");
 const sidebarModule = require("./sidebar.js");
 const lib = require("./lib/hexcavator.js");
+const { HexcServer } = require("./lib/server.js");
 
 /** The sidebar, once activated (reports opened elsewhere are added to it). */
 let sidebar = null;
@@ -21,198 +20,6 @@ let sidebar = null;
 // Mach-O files and archives, and WebAssembly modules.
 const EXTENSIONS = ["exe", "dll", "sys", "efi", "obj", "lib", "so", "o", "a", "ko", "elf", "axf", "out", "dylib", "bundle", "wasm"];
 const BINARIES = { Binaries: EXTENSIONS, "All files": ["*"] };
-
-/**
- * One `hexcavator serve`, kept running: each command is a request to it, and
- * what it reads from a binary (its model, symbols, and maps) stays in its
- * memory for the next, until the binary changes.
- */
-class HexcServer {
-  /** `launch`: its arguments and added environment (lib.serveLaunch). */
-  constructor(exe, launch) {
-    this.exe = exe;
-    this.launch = launch || { args: ["serve"], env: {} };
-    this.key = exe + "\u0000" + JSON.stringify(this.launch);
-    this.child = null;
-    this.next = 1;
-    /**
-     * Requests waiting for their responses, by id: { resolve, reject,
-     * args, started, child } (the process each was sent to).
-     */
-    this.pending = new Map();
-    /** Called when a request starts or ends (for the status bar). */
-    this.onChange = () => {};
-  }
-
-  start() {
-    const child = spawn(this.exe, this.launch.args, {
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "pipe"],
-      env: Object.assign({}, process.env, this.launch.env),
-    });
-    this.child = child;
-    log(`started ${this.exe} ${this.launch.args.join(" ")} (pid ${child.pid})`);
-    // A response's chunks, until its newline: each chunk is searched once
-    // (responses run to megabytes; searching all that came before each
-    // time held the extension host up for seconds).
-    let parts = [];
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => {
-      let start = 0;
-      let end;
-      while ((end = chunk.indexOf("\n", start)) >= 0) {
-        parts.push(chunk.slice(start, end));
-        const line = parts.join("");
-        parts = [];
-        start = end + 1;
-        if (line.trim()) {
-          this.answer(line, child);
-        }
-      }
-      if (start < chunk.length) {
-        parts.push(chunk.slice(start));
-      }
-    });
-    // (Its own messages, outside any request: a panic's, say.)
-    child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (text) => log(`hexcavator serve: ${text.trimEnd()}`));
-    // (Writing to a server that has just exited: its exit answers.)
-    child.stdin.on("error", (e) => log(`hexcavator serve's input: ${e.message}`));
-    // (Stopped, it finishes what it was asked first: what it leaves
-    // unanswered fails here too.)
-    // (`unavailable`: it is the program that failed, not a command.)
-    const gone = (why) => {
-      why.unavailable = true;
-      if (this.child === child) {
-        this.child = null;
-        log(`hexcavator serve ended: ${why.message}`);
-      }
-      this.fail(child, why);
-    };
-    child.on("error", (/** @type {NodeJS.ErrnoException} */ e) =>
-      gone(new Error(e.code === "ENOENT" ? `hexcavator was not found ("${this.exe}"); set hexcavator.path` : e.message))
-    );
-    child.on("exit", (code) => gone(new Error(`hexcavator serve exited (${code})`)));
-  }
-
-  /** Fails what `child` was asked and has not answered. */
-  fail(child, why) {
-    for (const [id, p] of [...this.pending]) {
-      if (p.child === child) {
-        this.pending.delete(id);
-        p.reject(why);
-      }
-    }
-    this.onChange();
-  }
-
-  /**
-   * A line of `child`'s output: a request's response. One that isn't (it
-   * can't be read) is logged, and fails the request it names, if its id can
-   * be made out; else every request waiting, as one of them was answered
-   * and will not be again.
-   */
-  answer(line, child) {
-    let v;
-    try {
-      v = JSON.parse(line);
-    } catch {
-      // (Said below.)
-    }
-    if (!v || typeof v !== "object" || Array.isArray(v)) {
-      log(`hexcavator serve's output could not be read (${line.length} characters): ${line.slice(0, 200)}`);
-      const why = new Error("hexcavator's answer could not be read (see Show hexcavator's Log)");
-      const named = /^\s*\{\s*"id"\s*:\s*(\d+)\s*[,}]/.exec(line);
-      const waiting = named && this.pending.get(Number(named[1]));
-      if (waiting) {
-        this.pending.delete(Number(named[1]));
-        waiting.reject(why);
-        this.onChange();
-      } else if (!named) {
-        this.fail(child, why);
-      }
-      return;
-    }
-    const waiting = this.pending.get(v.id);
-    if (!waiting) {
-      if (v.error !== undefined && (v.id === undefined || v.id === null)) {
-        log(`hexcavator serve: ${v.error}`); // (Of no request it could name.)
-      }
-      return; // Cancelled.
-    }
-    this.pending.delete(v.id);
-    log(`#${v.id} ${v.code <= 1 ? "done" : `failed (${v.error || v.code})`} in ${Date.now() - waiting.started} ms, ${(v.stdout || "").length} bytes`);
-    this.onChange();
-    if (v.error !== undefined) {
-      waiting.reject(new Error(v.error));
-    } else if (v.code !== 0 && !(v.code === 1 && (v.json !== undefined || v.stdout))) {
-      // (1 is an answer, no: two files that differ, a file that isn't
-      // signed, a library that's missing. More is a failure.)
-      waiting.reject(Object.assign(new Error((v.stderr || "").trim() || `hexcavator exited with ${v.code}`), { code: v.code, stdout: v.stdout }));
-    } else {
-      // (A `-json` command's output, as a value: see run.)
-      waiting.resolve(v.json !== undefined ? v.json : v.stdout);
-    }
-  }
-
-  /**
-   * Runs hexcavator with `args`; resolves with its standard output: for a
-   * `-json` command, its value (parsed once, with the response), unless
-   * `raw` (its text).
-   */
-  run(args, cancel, raw) {
-    if (!this.child) {
-      try {
-        this.start();
-      } catch (e) {
-        // (What can't be started at all: a path that is a folder, say.)
-        return Promise.reject(Object.assign(e, { unavailable: true }));
-      }
-    }
-    const id = this.next++;
-    const child = this.child;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject, args, started: Date.now(), child: this.child });
-      log(`#${id} ${lib.commandLine("hexcavator", args)}`);
-      this.onChange();
-      if (cancel) {
-        // The command ends at its next step (what it has built is kept for
-        // the next); its answer is dropped.
-        cancel.onCancellationRequested(() => {
-          if (this.pending.delete(id)) {
-            log(`#${id} cancelled`);
-            if (child === this.child) {
-              child.stdin.write(JSON.stringify({ cancel: id }) + "\n");
-            }
-            this.onChange();
-            reject(Object.assign(new Error("Cancelled"), { cancelled: true }));
-          }
-        });
-      }
-      const json = !raw && args.includes("-json");
-      this.child.stdin.write(JSON.stringify(json ? { id, args, json } : { id, args }) + "\n");
-    });
-  }
-
-  stop() {
-    if (this.child) {
-      this.child.stdin.end();
-      this.child = null;
-    }
-  }
-
-  /** Ends the server now, failing what it was doing (a stuck command). */
-  kill() {
-    const child = this.child;
-    if (!child) {
-      return;
-    }
-    this.child = null;
-    child.kill();
-    log("hexcavator serve restarted");
-    this.fail(child, new Error("hexcavator was restarted"));
-  }
-}
 
 /** The server, for the configured hexcavator (restarted when that changes). */
 let server = null;
@@ -244,7 +51,7 @@ function showBusy() {
     const oldest = Math.max(...slow.map(([, p]) => now - p.started));
     busy.text = `$(sync~spin) hexcavator: ${slow.length} running (${Math.round(oldest / 1000)} s)`;
     busy.tooltip = new vscode.MarkdownString(
-      slow.map(([id, p]) => `#${id} \`${lib.commandLine("hexcavator", p.args).replace(/`/g, "'")}\` (${Math.round((now - p.started) / 1000)} s)`).join("\n\n") +
+      slow.map(([id, p]) => `#${id} \`${lib.commandLine("hexcavator", p.message.args).replace(/`/g, "'")}\` (${Math.round((now - p.started) / 1000)} s)`).join("\n\n") +
         "\n\nClick for the log; **Restart hexcavator**, in the Hexcavator pane's **…** menu, ends them."
     );
     busy.show();
@@ -263,12 +70,11 @@ function runHexc(args, cancel, raw) {
   const config = vscode.workspace.getConfiguration("hexcavator");
   const exe = lib.hexcPath(config.get("path"));
   const launch = lib.serveLaunch((name) => config.get(name));
-  const key = exe + "\u0000" + JSON.stringify(launch);
-  if (!server || server.key !== key) {
+  if (!server || server.key !== HexcServer.keyOf(exe, launch)) {
     if (server) {
       server.stop();
     }
-    server = new HexcServer(exe, launch);
+    server = new HexcServer(exe, launch, log);
     server.onChange = showBusy;
   }
   return server.run(args, cancel, raw);
@@ -392,7 +198,7 @@ function activate(context) {
     vscode.commands.registerCommand("hexcavator.showLog", () => channel.show(true)),
     vscode.commands.registerCommand("hexcavator.restartServer", () => {
       if (server) {
-        server.kill();
+        server.restart();
       }
       vscode.window.setStatusBarMessage("hexcavator restarted", 2000);
     }),
@@ -481,4 +287,4 @@ function deactivate() {
   }
 }
 
-module.exports = { activate, deactivate, HexcServer, sizeArgs: pages.sizeArgs, runHexc, EXTENSIONS };
+module.exports = { activate, deactivate, sizeArgs: pages.sizeArgs, runHexc, EXTENSIONS };

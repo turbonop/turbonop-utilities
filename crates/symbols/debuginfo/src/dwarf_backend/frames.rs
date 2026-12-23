@@ -10,7 +10,7 @@ use turbonop_hash::Map as HashMap;
 use turbonop_dwarf::consts::*;
 use turbonop_dwarf::{Die, UnitSection};
 
-use super::{DwarfInfo, MAX_DEPTH, UnitMeta, is_scope, locate as place, to_ref};
+use super::{DwarfInfo, Kind, MAX_DEPTH, UnitMeta, is_scope, locate as place, to_ref};
 use crate::TypeRef;
 use crate::locate::{Frame, MAX_FRAMES};
 
@@ -155,9 +155,9 @@ impl<'a, 'data> DwarfLocator<'a, 'data> {
             frame.function = match unit_of(info, decl) {
                 Some(u) => {
                     let parents = self.unit_parents(u);
-                    info.qualified_in(decl, name, parents)
+                    info.qualified_in(decl, name, |at| parents.get(&at).copied())
                 }
-                None => info.qualified_in(decl, name, &HashMap::default()),
+                None => info.qualified_in(decl, name, |_| None),
             };
         }
         frames
@@ -380,7 +380,7 @@ fn unit_code(info: &DwarfInfo<'_>) -> Vec<(u64, u64, usize)> {
     }
     // Units without ranges: the address ranges table's.
     if out.is_empty() {
-        let s = info.sections();
+        let s = info.sections_of(0, &[Kind::Aranges]);
         let by_offset: HashMap<u64, usize> = index
             .units
             .iter()
@@ -417,7 +417,7 @@ fn split_files<'a>(
     let (u, a) = info.unit(dm)?;
     let d = u.entry(a, u.dies)?;
     let offset = DwarfInfo::uint(&u, &d, DW_AT_STMT_LIST).unwrap_or(0);
-    let s = info.sections_of(dm.file);
+    let s = info.sections_of(dm.file, &[Kind::Line]);
     let program = info.line_program(&s, offset, u.address_size)?;
     Some((program, dir))
 }

@@ -10,7 +10,7 @@
 use turbonop_dwarf::consts::*;
 use turbonop_dwarf::{Abbrevs, Die, Reader, Unit, Value};
 
-use super::{DwarfInfo, MAX_DEPTH};
+use super::{DwarfInfo, Kind, MAX_DEPTH};
 use crate::{FunctionVariables, Place, TypeRef, VarRange, Variable};
 
 /// The most variables read of one function.
@@ -133,7 +133,13 @@ impl DwarfInfo<'_> {
         else {
             return Ok(None);
         };
-        let Some((u, a, d)) = self.die(at) else {
+        // (With its variables' location lists.)
+        let read = self.meta_of(at).and_then(|m| {
+            let (u, a) = self.unit_with(m, &[Kind::Loc, Kind::Loclists])?;
+            let d = u.entry(a, super::locate(at)?.2)?;
+            Some((u, a, d))
+        });
+        let Some((u, a, d)) = read else {
             return Ok(None);
         };
         let ranges = self.ranges(&u, &d);

@@ -264,11 +264,56 @@ fn crc64(data: &[u8]) -> u64 {
     })
 }
 
+/// A compressed section, not yet inflated.
+#[derive(Clone, Copy, Debug)]
+pub struct Compressed<'d> {
+    kind: CompressionType,
+    data: &'d [u8],
+    /// Its size inflated, as its header has it.
+    size: u64,
+}
+
+impl<'d> Compressed<'d> {
+    /// The GNU `.zdebug_*` section with these contents.
+    pub fn gnu(data: &'d [u8]) -> Option<Self> {
+        let rest = data.strip_prefix(b"ZLIB")?;
+        Some(Self {
+            kind: CompressionType::ZLIB,
+            size: u64::from_be_bytes(rest.get(..8)?.try_into().ok()?),
+            data: &rest[8..],
+        })
+    }
+
+    /// The `SHF_COMPRESSED` section `sec` of `elf`.
+    fn elf(elf: &Elf<'d>, sec: &Section<'_>) -> Option<Self> {
+        let c = elf.compression(sec)?;
+        Some(Self {
+            kind: c.kind,
+            data: elf
+                .section_data(sec)
+                .get(usize::try_from(c.data_offset).ok()?..)?,
+            size: c.size,
+        })
+    }
+
+    /// How many bytes it is, compressed.
+    pub fn data_len(&self) -> u64 {
+        self.data.len() as u64
+    }
+
+    /// Its contents; `None` if they are damaged, or not of the size said.
+    pub fn inflate(&self) -> Option<Vec<u8>> {
+        match self.kind {
+            CompressionType::ZLIB => zlib(self.data, self.size),
+            CompressionType::ZSTD => zstd(self.data, self.size),
+            _ => None,
+        }
+    }
+}
+
 /// A GNU `.zdebug_*` section's contents, decompressed.
 pub fn gnu_zdebug(data: &[u8]) -> Option<Vec<u8>> {
-    let rest = data.strip_prefix(b"ZLIB")?;
-    let size = u64::from_be_bytes(rest.get(..8)?.try_into().ok()?);
-    zlib(&rest[8..], size)
+    Compressed::gnu(data)?.inflate()
 }
 
 /// A debug section's name without its prefix, and whether it is in the
@@ -281,32 +326,48 @@ pub fn debug_name<'a>(name: &'a [u8], plain: &[u8], gnu: &[u8]) -> Option<(&'a [
     name.strip_prefix(gnu).map(|n| (n, true))
 }
 
-/// An ELF file's DWARF sections, compressed ones decompressed: each with
-/// its name (prefix stripped), contents, and, if the contents are the
-/// file's own bytes, where they start in the input (`file_offset` plus
+/// A debug section as an ELF file has it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ElfSection<'d> {
+    Plain(&'d [u8]),
+    Compressed(Compressed<'d>),
+}
+
+/// An ELF file's DWARF sections as it has them, compressed or not: each
+/// with its header, and its name (prefix stripped). (An object's aren't
+/// relocated.)
+pub(crate) fn elf_sections_as_they_are<'e, 'd>(
+    elf: &'e Elf<'d>,
+) -> impl Iterator<Item = (&'e Section<'d>, &'d [u8], ElfSection<'d>)> {
+    elf.sections().iter().filter_map(|sec| {
+        let (name, gnu) = debug_name(sec.name, b".debug_", b".zdebug_")?;
+        let contents = if gnu {
+            ElfSection::Compressed(Compressed::gnu(elf.section_data(sec))?)
+        } else if sec.flags & section_flags::COMPRESSED != 0 {
+            ElfSection::Compressed(Compressed::elf(elf, sec)?)
+        } else {
+            ElfSection::Plain(elf.section_data(sec))
+        };
+        Some((sec, name, contents))
+    })
+}
+
+/// An ELF file's DWARF sections, compressed ones decompressed (at once):
+/// each with its name (prefix stripped), contents, and, if the contents are
+/// the file's own bytes, where they start in the input (`file_offset` plus
 /// the section's offset).
 pub fn elf_dwarf_sections<'d>(elf: &Elf<'d>, file_offset: Option<u64>) -> Vec<DebugSection<'d>> {
-    let mut out = Vec::new();
     // (An object's, to relocate its sections: made once.)
     let object = elf
         .is_object()
         .then(|| turbonop_elf_object::ObjectFile::new(elf.clone()).ok())
         .flatten();
-    for sec in elf.sections() {
-        let Some((name, gnu)) = debug_name(sec.name, b".debug_", b".zdebug_") else {
-            continue;
-        };
-        let data = elf.section_data(sec);
-        let mut section: DebugSection<'d> = if gnu {
-            let Some(d) = gnu_zdebug(data) else { continue };
-            (name, d.into(), None)
-        } else if sec.flags & section_flags::COMPRESSED != 0 {
-            let Some(d) = elf_compressed(elf, sec, data) else {
-                continue;
-            };
-            (name, d.into(), None)
-        } else {
-            (name, data.into(), file_offset.map(|o| o + sec.offset))
+    let sections: Vec<_> = elf_sections_as_they_are(elf).collect();
+    let read = |i: usize| {
+        let (sec, name, contents) = sections[i];
+        let mut section: DebugSection<'d> = match contents {
+            ElfSection::Compressed(c) => (name, c.inflate()?.into(), None),
+            ElfSection::Plain(data) => (name, data.into(), file_offset.map(|o| o + sec.offset)),
         };
         // An object's: with its relocations applied, as a linker would
         // (its string offsets and addresses are their addends, in RELA
@@ -322,9 +383,15 @@ pub fn elf_dwarf_sections<'d>(elf: &Elf<'d>, file_offset: Option<u64>) -> Vec<De
         {
             section.2 = None;
         }
-        out.push(section);
-    }
-    out
+        Some(section)
+    };
+    let compressed = |s: &ElfSection<'_>| matches!(s, ElfSection::Compressed(_));
+    let read: Vec<Option<DebugSection<'d>>> = if sections.iter().any(|s| compressed(&s.2)) {
+        turbonop_par::map_costed(sections.len(), |i| sections[i].0.size, read)
+    } else {
+        (0..sections.len()).map(read).collect()
+    };
+    read.into_iter().flatten().collect()
 }
 
 /// Applies the relocations of an object's section `index` that write an
@@ -474,16 +541,6 @@ pub fn coff_relocate(
         any = true;
     }
     any
-}
-
-fn elf_compressed(elf: &Elf<'_>, sec: &Section<'_>, data: &[u8]) -> Option<Vec<u8>> {
-    let c = elf.compression(sec)?;
-    let body = data.get(usize::try_from(c.data_offset).ok()?..)?;
-    match c.kind {
-        CompressionType::ZLIB => zlib(body, c.size),
-        CompressionType::ZSTD => zstd(body, c.size),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

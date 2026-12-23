@@ -38,8 +38,8 @@ use turbonop_image::{AnyImage, DebugId, FileType, ImageView};
 pub use debugmap::AddrMap;
 
 use crate::{
-    Compiland, Contribution, EnclosingFunction, InlineSite, InlineSites, LineSpan, SourceLines,
-    Symbol, SymbolKind, TypeRef,
+    Compiland, Contribution, DataSymbol, EnclosingFunction, InlineSite, InlineSites, LineSpan,
+    SourceLines, Symbol, SymbolKind, TypeRef,
 };
 
 /// The type of something with no `DW_AT_type`: `void`.
@@ -1141,58 +1141,62 @@ impl<'data> DwarfInfo<'data> {
     /// Every DIE of every unit, depth first, with the DIEs enclosing it;
     /// `f` says whether to read a DIE's children.
     fn walk(&self, mut f: impl FnMut(&Walked<'_, '_>) -> Walk) {
-        let mut stack: Vec<Frame> = Vec::new();
-        let mut attrs = Vec::new();
         let index = self.index();
         for m in index.order.iter().map(|&i| &index.units[i]) {
-            let Some((u, abbrevs)) = self.unit(m) else {
-                continue;
-            };
-            stack.clear();
-            let mut r = u.dies();
-            while let Some(a) = r.next(abbrevs) {
-                let offset = r.offset;
-                let depth = r.depth - i64::from(a.children);
-                if r.attrs(&u, a, &mut attrs).is_none() {
-                    break;
-                }
-                while stack.last().is_some_and(|s| s.depth >= depth) {
-                    stack.pop();
-                }
-                let die = Die {
-                    offset,
-                    tag: a.tag,
-                    children: a.children,
-                    attrs: std::mem::take(&mut attrs),
-                    next: r.position(),
-                };
-                let at = to_ref(m.file, m.section, offset);
-                let what = f(&Walked {
-                    unit: &u,
-                    meta: m,
-                    die: &die,
-                    at,
-                    stack: &stack,
-                });
-                if a.children {
-                    if what == Walk::Over || depth >= MAX_DEPTH {
-                        if r.skip_children(&u, abbrevs, a).is_none() {
-                            break;
-                        }
-                    } else {
-                        let low_pc = (a.tag == DW_TAG_SUBPROGRAM)
-                            .then(|| self.ranges(&u, &die).first().map(|r| r.0))
-                            .flatten();
-                        stack.push(Frame {
-                            depth,
-                            tag: a.tag,
-                            at,
-                            low_pc,
-                        });
-                    }
-                }
-                attrs = die.attrs;
+            self.walk_unit(m, &mut f);
+        }
+    }
+
+    /// [`DwarfInfo::walk`], of one unit.
+    fn walk_unit(&self, m: &UnitMeta, f: &mut impl FnMut(&Walked<'_, '_>) -> Walk) {
+        let Some((u, abbrevs)) = self.unit(m) else {
+            return;
+        };
+        let mut stack: Vec<Frame> = Vec::new();
+        let mut attrs = Vec::new();
+        let mut r = u.dies();
+        while let Some(a) = r.next(abbrevs) {
+            let offset = r.offset;
+            let depth = r.depth - i64::from(a.children);
+            if r.attrs(&u, a, &mut attrs).is_none() {
+                break;
             }
+            while stack.last().is_some_and(|s| s.depth >= depth) {
+                stack.pop();
+            }
+            let die = Die {
+                offset,
+                tag: a.tag,
+                children: a.children,
+                attrs: std::mem::take(&mut attrs),
+                next: r.position(),
+            };
+            let at = to_ref(m.file, m.section, offset);
+            let what = f(&Walked {
+                unit: &u,
+                meta: m,
+                die: &die,
+                at,
+                stack: &stack,
+            });
+            if a.children {
+                if what == Walk::Over || depth >= MAX_DEPTH {
+                    if r.skip_children(&u, abbrevs, a).is_none() {
+                        break;
+                    }
+                } else {
+                    let low_pc = (a.tag == DW_TAG_SUBPROGRAM)
+                        .then(|| self.ranges(&u, &die).first().map(|r| r.0))
+                        .flatten();
+                    stack.push(Frame {
+                        depth,
+                        tag: a.tag,
+                        at,
+                        low_pc,
+                    });
+                }
+            }
+            attrs = die.attrs;
         }
     }
 
@@ -1688,33 +1692,9 @@ impl<'data> DwarfInfo<'data> {
                     }
                 }
                 DW_TAG_VARIABLE => {
-                    let Some(loc) = d.attr(DW_AT_LOCATION) else {
+                    let Some((addr, tls)) = self.variable_address(u, d) else {
                         return Walk::Into;
                     };
-                    let Some((addr, tls, based)) = static_address(u, &loc.value) else {
-                        return Walk::Into;
-                    };
-                    // (Thread-local data's is an offset in its block.)
-                    let raw = addr;
-                    let addr = if tls {
-                        self.image_addr(u.source, addr)
-                    } else {
-                        self.image_data_addr(u.source, addr)
-                    };
-                    let Some(addr) = addr else {
-                        return Walk::Into;
-                    };
-                    // (A discarded variable's address, as the linker left
-                    // it: in linear memory, before it is placed there.)
-                    let wasm = matches!(self.arch, Arch::Wasm32 | Arch::Wasm64);
-                    // (One from a module's memory base is valid at 0.)
-                    if self.linked
-                        && !tls
-                        && !based
-                        && !u.is_valid_address(if wasm { raw } else { addr })
-                    {
-                        return Walk::Into;
-                    }
                     let (decl, _) = self.origin(w.at);
                     let mut ty = self.declared_type(w.at);
                     let mut size = self.type_size(ty);
@@ -1753,6 +1733,65 @@ impl<'data> DwarfInfo<'data> {
         out.sort_by(|a, b| (a.addr, a.kind, &a.name).cmp(&(b.addr, b.kind, &b.name)));
         out.dedup_by(|a, b| a.addr == b.addr && a.kind == b.kind && a.name == b.name);
         Ok(out)
+    }
+
+    /// Where a variable is, if it is at one address (for thread-local
+    /// data, its offset in its block), and whether it is thread-local.
+    /// None for one the linker discarded.
+    fn variable_address(&self, u: &Unit<'_>, d: &Die<'_>) -> Option<(u64, bool)> {
+        let (raw, tls, based) = static_address(u, &d.attr(DW_AT_LOCATION)?.value)?;
+        let addr = if tls {
+            self.image_addr(u.source, raw)
+        } else {
+            self.image_data_addr(u.source, raw)
+        }?;
+        // (A discarded variable's address, as the linker left it: in
+        // linear memory, before it is placed there. One from a module's
+        // memory base is valid at 0.)
+        let wasm = matches!(self.arch, Arch::Wasm32 | Arch::Wasm64);
+        let discarded =
+            self.linked && !tls && !based && !u.is_valid_address(if wasm { raw } else { addr });
+        (!discarded).then_some((addr, tls))
+    }
+
+    /// The variables (see [`crate::DebugInfo::data_symbols`]).
+    pub fn data_symbols(&self) -> Vec<DataSymbol> {
+        let index = self.index();
+        // (Each unit apart, on every core: nothing here needs another's.)
+        let units = turbonop_par::map_costed(
+            index.order.len(),
+            |i| {
+                let m = &index.units[index.order[i]];
+                m.end - m.offset
+            },
+            |i| {
+                let mut out = Vec::new();
+                self.walk_unit(&index.units[index.order[i]], &mut |w| {
+                    if w.die.tag == DW_TAG_VARIABLE
+                        && let Some((addr, false)) = self.variable_address(w.unit, w.die)
+                        && let Some(size) = self.type_size(self.declared_type(w.at))
+                        && size > 0
+                        && let Some(name) = self.linkage_name(w.at)
+                        // (A class's vtable, described as one pointer in it.)
+                        && !name.starts_with("_ZTV")
+                    {
+                        out.push(DataSymbol { addr, size, name });
+                    }
+                    Walk::Into
+                });
+                out
+            },
+        );
+        let mut out: Vec<DataSymbol> = units.into_iter().flatten().collect();
+        out.sort_by(|a, b| {
+            (a.addr, std::cmp::Reverse(a.size), &a.name).cmp(&(
+                b.addr,
+                std::cmp::Reverse(b.size),
+                &b.name,
+            ))
+        });
+        out.dedup();
+        out
     }
 
     /// The bytes of the file the debug information is in.

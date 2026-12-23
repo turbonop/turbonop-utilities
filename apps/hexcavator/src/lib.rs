@@ -13,7 +13,6 @@ mod budget;
 mod commands;
 mod data;
 mod deps;
-mod detect;
 mod diff;
 mod disasm;
 mod dump;

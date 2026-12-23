@@ -20,6 +20,14 @@ pub(crate) struct OptionSpec {
     pub(crate) help: &'static str,
 }
 
+impl OptionSpec {
+    /// Its first name, as it is typed.
+    pub(crate) fn typed(&self) -> String {
+        let name = self.names[0];
+        format!("{}{name}", if name.len() == 1 { "-" } else { "--" })
+    }
+}
+
 /// A flag.
 pub(crate) const fn flag(names: &'static [&'static str], help: &'static str) -> OptionSpec {
     OptionSpec {
@@ -294,8 +302,7 @@ pub(crate) fn describe(options: &[OptionSpec]) -> String {
     const WIDTH: usize = 80;
     let mut out = String::new();
     for o in options {
-        let dashes = if o.names[0].len() == 1 { "-" } else { "--" };
-        let mut left = format!("  {dashes}{}", o.names[0]);
+        let mut left = format!("  {}", o.typed());
         for n in &o.names[1..] {
             // (Its short names: the others are for those who know them.)
             if n.len() == 1 {

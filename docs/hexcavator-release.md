@@ -55,7 +55,7 @@ subject, not into one large core crate, which would only move the lump.
 | Crate | Where | What |
 | --- | --- | --- |
 | `turbonop-hardening` | `crates/analysis` | `checksec`, and the audit of compilers' options |
-| `turbonop-metadata` | `crates/analysis` | `resources`, and what `info` says of a file |
+| `turbonop-metadata` | `crates/analysis` | what `info` says of a file (done), and `resources` |
 | `turbonop-advice` | `crates/analysis` | findings, recommendations, budgets, inlining's cost (from the app and `turbonop-size`) |
 | `turbonop-program-model` | `crates/analysis` | sections, groups, compilands, symbols (from `turbonop-size`) |
 | `turbonop-listing` | `crates/analysis` | disassembly listings and their comparison (from `turbonop-size`) |
@@ -103,8 +103,7 @@ The same options everywhere (`--json`, `--csv`, `--limit`, `--sort`,
 dumpbin's by `dump`. Exit codes: 0, done; 1, the answer is no (a budget
 exceeded, two files that differ); 2, a usage error; 3, a failure.
 
-Done, but for shell completions and schemas from the table, which come with
-the session.
+Done, but for schemas from the table, which come with the session.
 
 ## 3. Parity
 

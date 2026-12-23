@@ -15,5 +15,5 @@ pub mod exceptions;
 pub mod fingerprint;
 pub mod panics;
 pub mod startup;
-mod wasm_fingerprint;
+pub mod wasm_fingerprint;
 pub mod xref;

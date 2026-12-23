@@ -379,6 +379,98 @@ fn compare_files(
     failures
 }
 
+/// Where our size of a symbol is not SizeBench's, a third party decides: the
+/// linker's map. Ours ends no later than the next public the linker placed,
+/// and fills the contribution of a marker the C runtime has alone in a group
+/// (`.CRT$XCA`). A delay-load descriptor's size is the format's: the image's
+/// table of them is a whole number of ours (SizeBench's leave some over).
+#[test]
+fn sizes_unlike_sizebenchs_are_the_linkers() {
+    let number = |s: &str| u64::from_str_radix(s.trim_end_matches('H'), 16).ok();
+    let (mut bounded, mut filled, mut descriptors) = (0, 0, 0);
+    let mut paths: Vec<_> = std::fs::read_dir(format!("{}/bin", root()))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "map"))
+        .collect();
+    paths.sort();
+    for map_path in paths {
+        let name = map_path.file_stem().unwrap().to_str().unwrap();
+        let oracle = format!("{}/oracle/{name}.txt", root());
+        let (Ok(oracle), Ok(image_data)) = (
+            std::fs::read_to_string(&oracle),
+            std::fs::read(map_path.with_extension("dll")),
+        ) else {
+            continue;
+        };
+        let pdb = read(map_path.with_extension("pdb").to_str().unwrap());
+        let image = AnyImage::parse(&image_data).unwrap();
+        let debug = DebugInfo::parse(&pdb).unwrap();
+        let model = pe::model(&image, &debug).unwrap();
+        let ours = symbols::build(&image, &debug, &model).unwrap();
+        let theirs: Vec<Line> = oracle.lines().filter_map(parse).collect();
+
+        // The map: groups (section, offset, length), and publics' addresses.
+        let text = String::from_utf8_lossy(&read(map_path.to_str().unwrap())).into_owned();
+        let mut groups = Vec::new();
+        let mut publics = BTreeSet::new();
+        for line in text.lines() {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let place = fields.first().and_then(|f| f.split_once(':'));
+            let Some((Some(section), Some(offset))) = place.map(|(s, o)| (number(s), number(o)))
+            else {
+                continue;
+            };
+            if let [_, length, group, "CODE" | "DATA"] = fields[..] {
+                groups.push((section, offset, number(length).unwrap(), group.to_string()));
+            } else if section > 0
+                && let Some(address) = fields.get(2).and_then(|a| number(a))
+            {
+                publics.insert(address);
+            }
+        }
+        let sections = image.sections();
+        for s in &ours {
+            let kind = s.kind.sizebench_name();
+            let same = |l: &&Line| l.kind == kind && l.addr == s.addr;
+            let Some(t) = theirs.iter().find(same) else {
+                continue;
+            };
+            if t.vsize == s.size.vm {
+                continue;
+            }
+            if kind == "ImportDescriptorSymbol" {
+                descriptors += 1;
+                assert_eq!((t.vsize, s.size.vm), (20, 32), "{name}");
+                continue;
+            }
+            let what = format!("{name} {} {:#x}", s.name, s.addr);
+            let next = publics.range(s.addr + 1..).next();
+            if let Some(&next) = next {
+                bounded += 1;
+                assert!(s.addr + s.size.vm <= next, "{what} runs past {next:#x}");
+            }
+            for (section, offset, length, group) in &groups {
+                let start = sections[usize::try_from(*section).unwrap() - 1].address + offset;
+                if start == s.addr && group.starts_with(".CRT$X") {
+                    filled += 1;
+                    assert_eq!(s.size.vm, *length, "{what} in {group}");
+                }
+            }
+        }
+        // (A descriptor's fields are eight words; an empty one ends them.)
+        let table = image.pe().and_then(|pe| {
+            let delay = turbonop_pe_image::directory::DELAY_IMPORT;
+            pe.data_directory(delay).map(|d| u64::from(d.size.get()))
+        });
+        if let Some(size) = table.filter(|&n| n > 0) {
+            assert_eq!(size % 32, 0, "{name}: {size}");
+        }
+    }
+    println!("{bounded} bounded, {filled} filled, {descriptors} descriptors");
+    assert!(bounded > 0 && filled > 0 && descriptors > 0);
+}
+
 #[test]
 fn symbols_match_sizebench() {
     let mut names: Vec<String> = std::fs::read_dir(format!("{}/oracle", root()))

@@ -19,6 +19,7 @@
 //! chains of references are bounded (see the `MAX_*` constants).
 
 mod debugmap;
+mod entries;
 pub(crate) mod frames;
 mod layouts;
 mod sections;
@@ -38,6 +39,7 @@ use turbonop_dwarf::{Abbrevs, Attr, Die, Sections, Unit, UnitSection, Value, lin
 use turbonop_image::{AnyImage, DebugId, FileType, ImageView};
 
 pub use debugmap::AddrMap;
+pub use entries::{CodeRanges, UnitNumber, UnitSummary};
 use sections::{Contents, DebugSections, Kind};
 use units::{Parents, Threads, balanced};
 
@@ -1302,6 +1304,18 @@ impl<'data> DwarfInfo<'data> {
     /// A DIE's code: its `DW_AT_low_pc` and `DW_AT_high_pc`, or its
     /// `DW_AT_ranges`, as (address, size), discarded code left out.
     fn ranges(&self, u: &Unit<'_>, d: &Die<'_>) -> Vec<(u64, u64)> {
+        self.ranges_in_image(u, self.ranges_said(u, d))
+    }
+
+    /// `ranges`, as `u` says them, as the image has them.
+    fn ranges_in_image(&self, u: &Unit<'_>, ranges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+        let mut out = self.image_ranges(u.source, ranges);
+        out.retain(|&(at, size)| size > 0 && (!self.linked || u.is_valid_address(at)));
+        out
+    }
+
+    /// A DIE's code, its addresses as `u` says them.
+    fn ranges_said(&self, u: &Unit<'_>, d: &Die<'_>) -> Vec<(u64, u64)> {
         let mut out = Vec::new();
         if let Some(low) = d.attr(DW_AT_LOW_PC).and_then(|a| u.uint(&a.value))
             && let Some(high) = d.attr(DW_AT_HIGH_PC)
@@ -1346,8 +1360,6 @@ impl<'data> DwarfInfo<'data> {
                 out.extend(list.into_iter().take(take));
             }
         }
-        let mut out = self.image_ranges(u.source, out);
-        out.retain(|&(at, size)| size > 0 && (!self.linked || u.is_valid_address(at)));
         out
     }
 

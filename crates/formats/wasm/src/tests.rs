@@ -259,3 +259,32 @@ fn globals_and_imports() {
         }
     }
 }
+
+/// The types of the functions a module defines, and its memories' and
+/// tables' limits; each list ends where it is cut short.
+#[test]
+fn limits_and_type_indices() {
+    let mut m = b"\0asm\x01\0\0\0".to_vec();
+    section(SECTION_FUNCTION, &[3, 0, 2, 0x81, 1], &mut m);
+    section(SECTION_TABLE, &[2, 0x70, 0, 4, 0x70, 1, 1, 9], &mut m);
+    section(SECTION_MEMORY, &[2, 0, 2, 3, 1, 0x80, 1], &mut m);
+    let module = Module::parse(&m).unwrap();
+    assert_eq!(module.function_type_indices(), [0, 2, 129]);
+    let limits = |flags, minimum, maximum| Limits {
+        flags,
+        minimum,
+        maximum,
+    };
+    assert_eq!(module.tables(), [limits(0, 4, None), limits(1, 1, Some(9))]);
+    assert_eq!(
+        module.memories(),
+        [limits(0, 2, None), limits(3, 1, Some(128))]
+    );
+    let mut m = b"\0asm\x01\0\0\0".to_vec();
+    section(SECTION_FUNCTION, &[3, 0], &mut m);
+    section(SECTION_MEMORY, &[2, 0, 2, 1, 1], &mut m);
+    let module = Module::parse(&m).unwrap();
+    assert_eq!(module.function_type_indices(), [0]);
+    assert_eq!(module.memories(), [limits(0, 2, None)]);
+    assert!(module.tables().is_empty());
+}

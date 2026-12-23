@@ -9,6 +9,8 @@
 //! compilands, ...) and leaves the rest to its *fallback*: the base map's
 //! label, with section names written `[section .text]`, as bloaty does.
 
+use std::borrow::Cow;
+
 use turbonop_image::{AnyImage, ImageView};
 use turbonop_pe_image::ImageFile;
 use turbonop_pe_image::directory;
@@ -302,12 +304,32 @@ pub struct Maps {
     /// range before them, as bloaty does (ELF, Mach-O, WebAssembly; not PE
     /// and COFF, whose reports follow SizeBench, which counts padding apart).
     pub absorb_padding: bool,
+    /// Where sections (and a WebAssembly module's functions and data
+    /// segments) start: what padding never runs on into.
+    pub starts: crate::rangemap::Starts,
     /// Whether symbols are labeled by what the image shows without a symbol
     /// table or debug information ([`turbonop_program_model::inferred`]).
     pub inferred: bool,
 }
 
 impl Maps {
+    /// The labels of source `k` as reports count them, in memory (`vm`) or
+    /// in the file: with padding absorbed, where it is.
+    pub fn counted(&self, k: usize, vm: bool) -> Cow<'_, RangeMap> {
+        let map = &self.sources[k].1;
+        let (map, base, starts) = if vm {
+            (&map.vm, &self.base.vm, &self.starts.vm)
+        } else {
+            (&map.file, &self.base.file, &self.starts.file)
+        };
+        if self.absorb_padding {
+            let is_fallback = |l| self.labels.name(l).starts_with('[');
+            Cow::Owned(map.with_padding_absorbed(base, starts, is_fallback))
+        } else {
+            Cow::Borrowed(map)
+        }
+    }
+
     /// The maps as if the file's `ranges` (file offsets: what a strip
     /// removes, see [`crate::strip`]) weren't there: every map forgets
     /// them, and the memory they are loaded at, if they are (Mach-O's
@@ -980,6 +1002,7 @@ pub fn maps(image: &AnyImage<'_>, inputs: Inputs<'_>, sources: &[Source]) -> Map
         sources: out,
         file_size: image.data().len() as u64,
         absorb_padding: false,
+        starts: Default::default(),
         inferred: false,
     }
 }

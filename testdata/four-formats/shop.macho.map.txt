@@ -1,0 +1,58 @@
+# Path: shop.macho
+# Arch: arm64
+# Object files:
+[  0] linker synthesized
+[  1] shop-shop.macho.o
+[  2] shop-shapes.macho.o
+# Sections:
+# Address	Size    	Segment	Section
+0x100000500	0x000005E8	__TEXT	__text
+0x100000AE8	0x00000004	__TEXT	__init_offsets
+0x100000AF0	0x00000828	__TEXT	__const
+0x100001318	0x00000014	__TEXT	__cstring
+0x100004000	0x000000B8	__DATA_CONST	__const
+0x100008000	0x00000118	__DATA	__data
+0x100008118	0x00001004	__DATA	__common
+# Symbols:
+# Address	Size    	File  Name
+0x100000500	0x00000040	[  1] __ZN4shop8RegisterC1Ei
+0x100000540	0x00000070	[  1] __ZN4shop5totalERKNS_5OrderE
+0x1000005B0	0x00000040	[  1] __ZN4shop7measureERKNS_5ShapeE
+0x1000005F0	0x00000040	[  1] __ZN4shop6chargeERKNS_6PricedE
+0x100000630	0x00000028	[  1] __ZN4shop9forgottenEi
+0x100000658	0x00000008	[  1] __ZN4shop3addEii
+0x100000660	0x00000020	[  1] __ZN4shop8subtractEii
+0x100000680	0x000001C0	[  1] _run
+0x100000840	0x00000040	[  1] __ZN4shop7largestIiEET_PKS1_i
+0x100000880	0x00000030	[  1] __ZN4shop7largestIdEET_PKS1_i
+0x1000008B0	0x0000000C	[  1] _start
+0x1000008BC	0x0000001C	[  1] _memset
+0x1000008D8	0x00000008	[  1] _atexit
+0x1000008E0	0x00000004	[  1] ___cxa_pure_virtual
+0x1000008E4	0x00000008	[  1] __purecall
+0x1000008EC	0x00000014	[  1] __ZN4shop8RegisterC2Ei
+0x100000900	0x00000008	[  1] __ZNK4shop5Shape5sidesEv
+0x100000908	0x00000008	[  1] __ZNK4shop6Priced5priceEv
+0x100000910	0x00000014	[  1] __GLOBAL__sub_I_shop.cpp
+0x100000940	0x00000044	[  2] __ZNK4shop6Square4areaEv
+0x100000984	0x00000008	[  2] __ZNK4shop6Square5sidesEv
+0x10000098C	0x00000024	[  2] __ZNK4shop6Circle4areaEv
+0x1000009B0	0x00000014	[  2] __ZNK4shop6Circle8discountEv
+0x1000009C4	0x0000003C	[  2] __ZThn16_NK4shop6Circle8discountEv
+0x100000A00	0x000000E8	[  2] __ZN4shop8describeEii
+0x100000AF0	0x00000400	[  1] __ZN4shop11price_tableE
+0x100000EF0	0x00000010	[  1] __ZZ3runE4ints
+0x100000F00	0x00000018	[  1] __ZZ3runE7doubles
+0x100000F18	0x00000400	[  2] __ZN4shop17price_table_againE
+0x100001318	0x00000014	[  1] literal string: welcome to the shop
+0x100004000	0x00000010	[  1] __ZN4shopL10operationsE
+0x100004010	0x00000020	[  1] __ZTVN4shop5ShapeE
+0x100004030	0x00000020	[  1] __ZTVN4shop6PricedE
+0x100004050	0x00000020	[  2] __ZTVN4shop6SquareE
+0x100004070	0x00000048	[  2] __ZTVN4shop6CircleE
+0x100008000	0x00000100	[  1] __ZN4shop5stockE
+0x100008100	0x00000008	[  1] __ZN4shop8greetingE
+0x100008108	0x00000008	[  1] __ZN4shop4seedE
+0x100008110	0x00000008	[  1] __ZN4shop6chosenE
+0x100008118	0x00001000	[  1] __ZN4shop7scratchE
+0x100009118	0x00000004	[  1] __ZN4shop12register_oneE

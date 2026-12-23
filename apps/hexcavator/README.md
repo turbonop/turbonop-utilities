@@ -83,6 +83,10 @@ language, undocumented, read as far as it is known (the back end and its
 command line, the source files and their checksums, the linker
 directives, the functions and variables, and the CodeView types).
 
+`hexcavator completions` prints a script that has bash, zsh, fish, or
+PowerShell complete the commands and their options
+(`hexcavator help completions` says where each goes).
+
 ### Size analysis
 
 ```

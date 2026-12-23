@@ -483,20 +483,61 @@ pub(crate) enum Resolved {
     Other(Status),
 }
 
+/// Why an image can't be analyzed.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {
+    /// It couldn't be read.
+    Io {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        error: std::io::Error,
+    },
+    /// It isn't a PE, ELF, Mach-O, or WebAssembly image.
+    NotAnImage {
+        /// The file.
+        path: PathBuf,
+    },
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Io { path, error } => write!(f, "{}: {error}", path.display()),
+            Error::NotAnImage { path } => write!(
+                f,
+                "{}: not a PE, ELF, Mach-O, or WebAssembly image",
+                path.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Io { error, .. } => Some(error),
+            Error::NotAnImage { .. } => None,
+        }
+    }
+}
+
 /// Analyzes the image at `root`.
 ///
 /// # Errors
 ///
 /// If it can't be read, or isn't a PE, ELF, Mach-O, or WebAssembly
 /// image.
-pub fn analyze(root: &Path, options: &Options) -> Result<Graph, String> {
-    let map = Mmap::open(root).map_err(|e| format!("{}: {e}", root.display()))?;
-    let identified = search::identify(&map, None, options.slice).ok_or_else(|| {
-        format!(
-            "{}: not a PE, ELF, Mach-O, or WebAssembly image",
-            root.display()
-        )
+pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
+    let map = Mmap::open(root).map_err(|error| Error::Io {
+        path: root.to_path_buf(),
+        error,
     })?;
+    let identified =
+        search::identify(&map, None, options.slice).ok_or_else(|| Error::NotAnImage {
+            path: root.to_path_buf(),
+        })?;
     let (format, arch, range) = (identified.format, identified.arch, identified.range);
     let loaded = Loaded::new(map, range, format, arch.clone());
     let root_dir = root

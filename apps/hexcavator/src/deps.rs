@@ -3,11 +3,12 @@
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use serde_json::{Value, json};
-use turbonop_deps::{DepKind, Graph, ImportStatus, Options, Severity, Status};
+use turbonop_deps::{DepKind, Graph, ImportStatus, Severity, Status};
+use turbonop_explore::Session;
+use turbonop_explore::deps::{self, Request};
 
 pub(crate) const ABOUT: &str = "\
 What an executable or library (PE, ELF, Mach-O, WebAssembly) loads, as a
@@ -60,49 +61,34 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::flag(&["json"], "the graph as JSON"),
 ];
 
-struct Args {
-    image: Option<String>,
-    options: Options,
+/// How the graph is shown.
+struct Shown {
     imports: bool,
     depth: usize,
     apisets: bool,
     problems: bool,
-    json: bool,
 }
 
 pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
-    let a = Args {
-        image: Some(args.one("image")?.to_string()),
-        options: Options {
-            sysroot: args.path("sysroot"),
-            dirs: args.values("L").map(PathBuf::from).collect(),
-            apiset: args.path("apiset"),
-            symbols: !args.has("nosymbols"),
-            system: args.has("system"),
-            slice,
-            ..Options::default()
-        },
+    let (sysroot, api_sets) = (args.path("sysroot"), args.path("apiset"));
+    let request = Request {
+        image: Path::new(args.one("image")?),
+        sysroot: sysroot.as_deref(),
+        directories: args.values("L").map(PathBuf::from).collect(),
+        api_sets: api_sets.as_deref(),
+        symbols: !args.has("nosymbols"),
+        system: args.has("system"),
+    };
+    let shown = Shown {
         imports: args.has("imports"),
         depth: args.number("depth")?.unwrap_or(usize::MAX),
         apisets: args.has("apisets"),
         problems: args.has("problems"),
-        json: args.has("json"),
     };
-    let image = a.image.as_deref().unwrap_or_default();
-    let graph = turbonop_deps::analyze(std::path::Path::new(image), &a.options)
-        .map_err(|e| options::Failure::Failed(e.clone()))?;
-    let text = if a.json {
-        format!(
-            "{}\n",
-            serde_json::to_string_pretty(&as_json(&graph)).unwrap_or_default()
-        )
-    } else {
-        as_text(&graph, &a)
-    };
-    let printed = crate::out::print(text.as_bytes());
-    // (Whether it has all it needs to load: no.)
-    if graph.problems.iter().any(|p| p.severity == Severity::Error) && printed == ExitCode::SUCCESS
-    {
+    let found = deps::compute(&Session::new(slice), &request)?;
+    let loads = found.loads();
+    let printed = crate::out::answer(args, found, |found| as_text(&found.graph, &shown))?;
+    if !loads && printed == ExitCode::SUCCESS {
         return Ok(ExitCode::from(options::NO));
     }
     Ok(printed)
@@ -166,7 +152,7 @@ fn is_pe(g: &Graph) -> bool {
     g.modules.first().and_then(|m| m.format) == Some(turbonop_image::Format::Pe)
 }
 
-fn as_text(g: &Graph, a: &Args) -> String {
+fn as_text(g: &Graph, a: &Shown) -> String {
     let mut out = String::new();
     if !a.problems {
         let root = &g.modules[0];
@@ -237,7 +223,7 @@ fn list_dirs(tried: &[PathBuf], pe: bool) -> String {
 
 /// Module `m`'s dependencies, at `depth`: each once (later, "above"),
 /// API sets of one host together.
-fn tree(g: &Graph, a: &Args, m: usize, depth: usize, shown: &mut [bool], out: &mut String) {
+fn tree(g: &Graph, a: &Shown, m: usize, depth: usize, shown: &mut [bool], out: &mut String) {
     if depth > a.depth {
         return;
     }
@@ -262,7 +248,7 @@ fn tree(g: &Graph, a: &Args, m: usize, depth: usize, shown: &mut [bool], out: &m
         } else {
             format!("{} -> {}", d.name, t.name)
         };
-        line(g, a, &pad, &name, d.module, d.kind, shown, out);
+        line(g, &pad, &name, d.module, d.kind, shown, out);
         imports(a, &pad, d, out);
         if !std::mem::replace(&mut shown[d.module], true) {
             tree(g, a, d.module, depth + 1, shown, out);
@@ -274,17 +260,15 @@ fn tree(g: &Graph, a: &Args, m: usize, depth: usize, shown: &mut [bool], out: &m
         } else {
             format!("{} API sets -> {}", names.len(), g.modules[host].name)
         };
-        line(g, a, &pad, &label, host, DepKind::Import, shown, out);
+        line(g, &pad, &label, host, DepKind::Import, shown, out);
         if !std::mem::replace(&mut shown[host], true) {
             tree(g, a, host, depth + 1, shown, out);
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn line(
     g: &Graph,
-    _a: &Args,
     pad: &str,
     name: &str,
     target: usize,
@@ -302,7 +286,7 @@ fn line(
 }
 
 /// An edge's imported symbols (with -imports).
-fn imports(a: &Args, pad: &str, d: &turbonop_deps::Dep, out: &mut String) {
+fn imports(a: &Shown, pad: &str, d: &turbonop_deps::Dep, out: &mut String) {
     if !a.imports {
         return;
     }
@@ -316,90 +300,4 @@ fn imports(a: &Args, pad: &str, d: &turbonop_deps::Dep, out: &mut String) {
         };
         let _ = writeln!(out, "{pad}    {}{mark}", i.label());
     }
-}
-
-/// The graph as JSON: modules (by index), each with its dependencies
-/// (module indexes, kinds, imports), the problems, and notes.
-fn as_json(g: &Graph) -> Value {
-    let modules: Vec<Value> = g
-        .modules
-        .iter()
-        .enumerate()
-        .map(|(i, m)| {
-            let (status, path, how, extra) = match &m.status {
-                Status::Found { path, how } => ("found", Some(path.display().to_string()), Some(how.describe()), Value::Null),
-                Status::Missing { tried } => (
-                    "missing",
-                    None,
-                    None,
-                    json!({ "tried": tried.iter().map(|p| p.display().to_string()).collect::<Vec<_>>() }),
-                ),
-                Status::WrongArch { path, arch } => ("wrongArch", Some(path.display().to_string()), None, json!({ "arch": arch })),
-                Status::Unreadable { path, why } => ("unreadable", Some(path.display().to_string()), None, json!({ "why": why })),
-                Status::ApiSet { host, known } => ("apiSet", None, None, json!({ "host": host, "known": known })),
-                Status::SharedCache => ("sharedCache", None, None, Value::Null),
-                Status::Unsearched => ("unsearched", None, None, Value::Null),
-                Status::Host => ("host", None, None, Value::Null),
-                Status::ApiSetHostMissing { host, tried } => (
-                    "apiSetHostMissing",
-                    None,
-                    None,
-                    json!({ "host": host, "tried": tried.iter().map(|p| p.display().to_string()).collect::<Vec<_>>() }),
-                ),
-                Status::Assembly { dir } => ("assembly", dir.as_ref().map(|d| d.display().to_string()), None, Value::Null),
-            };
-            json!({
-                "id": i,
-                "name": m.name,
-                "status": status,
-                "path": path,
-                "how": how,
-                "detail": extra,
-                "format": m.format.map(turbonop_image::Format::name),
-                "arch": m.arch,
-                "depth": m.depth,
-                "system": m.system,
-                "exports": m.exports,
-                "deps": m.deps.iter().map(|d| json!({
-                    "name": d.name,
-                    "kind": d.kind.name(),
-                    "module": d.module,
-                    "imports": d.imports.iter().map(import_json).collect::<Vec<_>>(),
-                    "missing": d.imports.iter().filter(|x| x.status.is_missing() && !x.weak).count(),
-                })).collect::<Vec<_>>(),
-                "unresolved": m.unresolved.iter().map(import_json).collect::<Vec<_>>(),
-            })
-        })
-        .collect();
-    json!({
-        "root": 0,
-        "sysroot": g.sysroot.as_ref().map(|p| p.display().to_string()),
-        "modules": modules,
-        "problems": g.problems.iter().map(|p| json!({
-            "severity": match p.severity { Severity::Error => "error", Severity::Warning => "warning" },
-            "module": p.module,
-            "message": p.message,
-        })).collect::<Vec<_>>(),
-        "notes": g.notes,
-    })
-}
-
-fn import_json(i: &turbonop_deps::Import) -> Value {
-    json!({
-        "name": i.name,
-        "ordinal": i.ordinal,
-        "version": i.version,
-        "weak": i.weak,
-        "status": match &i.status {
-            ImportStatus::Unchecked => "unchecked",
-            ImportStatus::Found => "found",
-            ImportStatus::Forwarded(_) => "forwarded",
-            ImportStatus::Missing => "missing",
-            ImportStatus::Broken(_) => "brokenForwarder",
-        },
-        "forwardedTo": match &i.status {
-            ImportStatus::Forwarded(to) | ImportStatus::Broken(to) => Some(to.as_str()),
-            _ => None,
-        },
-    })
 }

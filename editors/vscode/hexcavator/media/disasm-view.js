@@ -35,11 +35,19 @@
 
   /** An instruction's text, colored, its labels and its call's callee links. */
   function instruction(line) {
-    const m = /^(\S+)(\s*)(.*)$/.exec(line.text) || [line.text, line.text, "", ""];
+    // (A WebAssembly one's is indented by the blocks it is in.)
+    const m = /^(\s*\S+)(\s*)(.*)$/.exec(line.text) || [line.text, line.text, "", ""];
     const out = [el("span", { class: "mn" + (line.flow !== "next" ? " flow-" + line.flow : "") }, m[1]), m[2]];
-    const ops = m[3];
+    let ops = m[3];
+    // (WebAssembly's names its callee after the function's index.)
+    const indexed = line.target && /^call\b|^return_call\b/.test(m[1].trim()) && /^(\d+ )<(.*)>$/.exec(ops);
+    if (indexed) {
+      out.push(indexed[1]);
+      ops = indexed[2];
+    }
     // A direct call's operand is its callee's name: a link to its code.
-    if (line.flow === "call" && line.target && ops && !/^[\[{]/.test(ops) && !/^(?:0x)?[0-9a-f]+h?$/i.test(ops)) {
+    // (Unless it has none: an address, or a place in memory.)
+    if (indexed || (line.flow === "call" && line.target && ops && !/^[\[{]/.test(ops) && !/^(?:0x)?[0-9a-f]+h?$/i.test(ops))) {
       out.push(
         el(
           "a",

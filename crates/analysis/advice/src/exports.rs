@@ -250,7 +250,10 @@ fn elf_exports<'d>(image: &turbonop_elf_image::ImageFile<'d>) -> Option<Exports<
             Export {
                 name: s.name,
                 table: entry + s.name.len() as u64 + 1 + versym + hash,
-                plt: plt_of.get(&(s.index as u32)).copied().unwrap_or(0),
+                plt: u32::try_from(s.index)
+                    .ok()
+                    .and_then(|i| plt_of.get(&i).copied())
+                    .unwrap_or(0),
                 function,
                 ordinal: None,
                 vague: function && s.bind == SymbolBinding::WEAK && s.name.starts_with(b"_Z"),

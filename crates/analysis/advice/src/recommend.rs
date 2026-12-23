@@ -5,12 +5,12 @@
 //!
 //! - Compile an object with `/Gy` (functions) or `/Gw` (data): what nothing
 //!   reaches in its sections that aren't COMDATs, and the COMDATs only they
-//!   refer to (see [`crate::xref::Kept`]). Objects from the toolset's own
+//!   refer to (see [`turbonop_size::xref::Kept`]). Objects from the toolset's own
 //!   libraries are left out: they can't be rebuilt.
 //! - Link with `/OPT:REF`: COMDATs nothing reaches, when the link didn't
 //!   drop them.
 //! - Link with `/OPT:ICF`: functions the linker could fold
-//!   ([`crate::fingerprint::Mode::Foldable`]), when the link didn't fold.
+//!   ([`turbonop_size::fingerprint::Mode::Foldable`]), when the link didn't fold.
 //! - Define a duplicated variable once: a file-scope variable (or a
 //!   `const` in a header) with the same bytes in several objects.
 //! - Keep one definition of read-only data defined twice, under two names
@@ -34,7 +34,7 @@
 //! recorded options are all at those levels.
 //!
 //! Where the debug information records how the objects were compiled
-//! ([`crate::compiled`]), an ELF object compiled without
+//! ([`turbonop_size::compiled`]), an ELF object compiled without
 //! `-ffunction-sections` (or `-fdata-sections`) has its code (or data) in
 //! one section the linker keeps whole: what nothing reaches in it is
 //! advice to compile it so, not to link differently, and its functions
@@ -44,9 +44,10 @@
 //! Each must save at least [`MIN_SAVING`] bytes.
 
 use crate::findings::DuplicateData;
-use crate::xref::{Kept, Xref};
 use turbonop_elf::SectionType;
 use turbonop_image::ImageView;
+use turbonop_size::toolchain::Toolchain;
+use turbonop_size::xref::{Kept, Xref};
 
 /// One recommendation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,158 +65,44 @@ pub struct Recommendation {
     pub examples: Vec<(String, u64)>,
 }
 
-/// Whose compiler and linker built an image: the options the advice names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Toolchain {
-    /// MSVC (and clang-cl and lld-link): `/Gy`, `/OPT:REF`, ...
-    Msvc,
-    /// GCC or Clang with GNU ld, gold, or lld, for ELF (or PE with DWARF,
-    /// as MinGW builds it): `-ffunction-sections`, `--gc-sections`, ...
-    Gnu,
-    /// Clang with `ld64.lld`, for Mach-O (or a linker the image doesn't
-    /// name).
-    Apple,
-    /// Clang with Apple's linker (ld64, or its successor), as the image's
-    /// `LC_BUILD_VERSION` names it: it folds identical functions unless
-    /// given `-no_deduplicate`.
-    AppleLd,
-    /// Clang (or rustc, or Emscripten) with wasm-ld, for WebAssembly: it
-    /// collects what nothing reaches by default and folds nothing
-    /// (Binaryen's wasm-opt does).
-    Wasm,
-}
-
-impl Toolchain {
-    /// The toolchain of an image, with its debug information if it has
-    /// any: Apple's (by the linker `LC_BUILD_VERSION` names) for Mach-O;
-    /// MSVC's for PE, unless its debug information is DWARF or the image
-    /// carries MinGW's marks (DWARF sections, a COFF symbol table); wasm-ld
-    /// for WebAssembly; else GCC's and Clang's.
-    pub fn of(
-        image: &turbonop_image::AnyImage<'_>,
-        debug: Option<&turbonop_debuginfo::DebugInfo<'_>>,
-    ) -> Self {
-        if let Some(m) = image.macho() {
-            if m.linker()
-                .is_some_and(|t| t.tool == turbonop_macho::Tool::LD)
-            {
-                Toolchain::AppleLd
-            } else {
-                Toolchain::Apple
-            }
-        } else if image.wasm().is_some() {
-            Toolchain::Wasm
-        } else if let Some(pe) = image.coff() {
-            let gnu = match debug.filter(|d| !d.is_none()) {
-                Some(d) => d.pdb().is_none(),
-                None => {
-                    pe.file_header().pointer_to_symbol_table.get() != 0
-                        || pe
-                            .sections()
-                            .iter()
-                            .any(|s| pe.section_name(s).starts_with(b".debug_"))
-                }
-            };
-            if gnu { Toolchain::Gnu } else { Toolchain::Msvc }
-        } else {
-            Toolchain::Gnu
+/// Advice to collect what nothing reaches; `sections`: whether the
+/// objects are known to have been compiled with their functions in
+/// sections of their own (else the advice says to).
+fn gc(toolchain: Toolchain, sections: bool) -> &'static str {
+    match toolchain {
+        Toolchain::Msvc => "link with /OPT:REF: COMDATs nothing reaches are kept",
+        Toolchain::Gnu if sections => {
+            "link with -Wl,--gc-sections: functions and data nothing reaches are kept"
         }
-    }
-
-    /// Its name, as it is serialized: `msvc`, `gnu`, `apple`, or `wasm`.
-    pub fn name(self) -> &'static str {
-        match self {
-            Toolchain::Msvc => "msvc",
-            Toolchain::Gnu => "gnu",
-            Toolchain::Apple | Toolchain::AppleLd => "apple",
-            Toolchain::Wasm => "wasm",
+        Toolchain::Gnu => {
+            "link with -Wl,--gc-sections (compiling with -ffunction-sections -fdata-sections): functions and data nothing reaches are kept"
         }
-    }
-
-    fn function_sections(self) -> &'static str {
-        match self {
-            Toolchain::Msvc => "/Gy",
-            Toolchain::Gnu | Toolchain::Apple | Toolchain::AppleLd | Toolchain::Wasm => {
-                "-ffunction-sections"
-            }
+        Toolchain::Apple | Toolchain::AppleLd => {
+            "link with -Wl,-dead_strip: functions and data nothing reaches are kept"
         }
-    }
-
-    fn data_sections(self) -> &'static str {
-        match self {
-            Toolchain::Msvc => "/Gw",
-            Toolchain::Gnu | Toolchain::Apple | Toolchain::AppleLd | Toolchain::Wasm => {
-                "-fdata-sections"
-            }
-        }
-    }
-
-    /// The linker's option that drops what nothing reaches.
-    pub fn gc_option(self) -> &'static str {
-        match self {
-            Toolchain::Msvc => "/OPT:REF",
-            Toolchain::Gnu | Toolchain::Wasm => "-Wl,--gc-sections",
-            Toolchain::Apple | Toolchain::AppleLd => "-Wl,-dead_strip",
-        }
-    }
-
-    /// The option that leaves out of a link the libraries nothing uses:
-    /// `--as-needed`, `-dead_strip_dylibs` (none for MSVC's, which names
-    /// only DLLs something is imported from, and wasm-ld's, whose imports
-    /// are each a function's).
-    pub fn as_needed_option(self) -> Option<&'static str> {
-        match self {
-            Toolchain::Gnu => Some("-Wl,--as-needed"),
-            Toolchain::Apple | Toolchain::AppleLd => Some("-Wl,-dead_strip_dylibs"),
-            Toolchain::Msvc | Toolchain::Wasm => None,
-        }
-    }
-
-    /// Advice to collect what nothing reaches; `sections`: whether the
-    /// objects are known to have been compiled with their functions in
-    /// sections of their own (else the advice says to).
-    fn gc(self, sections: bool) -> &'static str {
-        match self {
-            Toolchain::Msvc => "link with /OPT:REF: COMDATs nothing reaches are kept",
-            Toolchain::Gnu if sections => {
-                "link with -Wl,--gc-sections: functions and data nothing reaches are kept"
-            }
-            Toolchain::Gnu => {
-                "link with -Wl,--gc-sections (compiling with -ffunction-sections -fdata-sections): functions and data nothing reaches are kept"
-            }
-            Toolchain::Apple | Toolchain::AppleLd => {
-                "link with -Wl,-dead_strip: functions and data nothing reaches are kept"
-            }
-            Toolchain::Wasm => {
-                "link without -Wl,--no-gc-sections (wasm-ld collects by default): functions and data nothing reaches are kept"
-            }
-        }
-    }
-
-    /// Advice to fold identical functions (see [`Toolchain::gc`]).
-    fn icf(self, sections: bool) -> &'static str {
-        match self {
-            Toolchain::Msvc => "link with /OPT:ICF",
-            Toolchain::Wasm => {
-                "run wasm-opt -O2 on the module (Binaryen's duplicate-function elimination; wasm-ld has no --icf)"
-            }
-            Toolchain::Gnu if sections => "link with -Wl,--icf=all (lld or gold)",
-            Toolchain::Gnu => {
-                "link with -Wl,--icf=all (lld or gold; compiling with -ffunction-sections)"
-            }
-            Toolchain::Apple => {
-                "link with -Wl,--icf=all (ld64.lld; Apple's ld folds them unless given -no_deduplicate)"
-            }
-            Toolchain::AppleLd => {
-                "link without -no_deduplicate (Apple's ld folds identical functions unless given it; clang gives it when it links at -O0 or -O1)"
-            }
+        Toolchain::Wasm => {
+            "link without -Wl,--no-gc-sections (wasm-ld collects by default): functions and data nothing reaches are kept"
         }
     }
 }
 
-impl serde::Serialize for Toolchain {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.name())
+/// Advice to fold identical functions (see [`gc`]).
+fn icf(toolchain: Toolchain, sections: bool) -> &'static str {
+    match toolchain {
+        Toolchain::Msvc => "link with /OPT:ICF",
+        Toolchain::Wasm => {
+            "run wasm-opt -O2 on the module (Binaryen's duplicate-function elimination; wasm-ld has no --icf)"
+        }
+        Toolchain::Gnu if sections => "link with -Wl,--icf=all (lld or gold)",
+        Toolchain::Gnu => {
+            "link with -Wl,--icf=all (lld or gold; compiling with -ffunction-sections)"
+        }
+        Toolchain::Apple => {
+            "link with -Wl,--icf=all (ld64.lld; Apple's ld folds them unless given -no_deduplicate)"
+        }
+        Toolchain::AppleLd => {
+            "link without -no_deduplicate (Apple's ld folds identical functions unless given it; clang gives it when it links at -O0 or -O1)"
+        }
     }
 }
 
@@ -257,7 +144,7 @@ impl Link {
     pub fn evidence(
         image: &turbonop_image::AnyImage<'_>,
         debug: &turbonop_debuginfo::DebugInfo<'_>,
-        compiled: &crate::compiled::Compiled,
+        compiled: &turbonop_size::compiled::Compiled,
     ) -> Link {
         let mut link = Link::judged();
         if let Ok(d) = debug.discarded_functions() {
@@ -494,7 +381,7 @@ pub(crate) fn system_library(library: &str) -> bool {
 pub const MIN_SAVING: u64 = 64;
 
 /// The recommendations for an image: from its graph `x`, the
-/// link's options (if known), the classes of [`crate::fingerprint::Mode::
+/// link's options (if known), the classes of [`turbonop_size::fingerprint::Mode::
 /// Foldable`] (if computed), its duplicated variables, and how its objects
 /// were compiled (where recorded). Largest saving first.
 pub fn recommend(
@@ -503,7 +390,7 @@ pub fn recommend(
     link: Option<Link>,
     foldable: Option<&[u64]>,
     duplicates: &[DuplicateData],
-    compiled: &crate::compiled::Compiled,
+    compiled: &turbonop_size::compiled::Compiled,
 ) -> Vec<Recommendation> {
     // Whether all of `nodes` are known to be of objects compiled with
     // their functions (or data) in sections of their own.
@@ -585,7 +472,7 @@ pub fn recommend(
             if saving > 0 {
                 out.push(Recommendation {
                     kind: "gc",
-                    advice: toolchain.gc(sectioned(&nodes)).into(),
+                    advice: gc(toolchain, sectioned(&nodes)).into(),
                     saving,
                     examples: examples(x, &nodes),
                 });
@@ -594,7 +481,7 @@ pub fn recommend(
         if !link.opt_icf
             && let Some(classes) = foldable
         {
-            let groups = crate::fingerprint::identical(x, classes);
+            let groups = turbonop_size::fingerprint::identical(x, classes);
             let saving: u64 = groups.iter().map(|g| g.1).sum();
             if saving > 0 {
                 let mut ex: Vec<(String, u64)> = groups
@@ -611,12 +498,15 @@ pub fn recommend(
                     kind: "icf",
                     advice: format!(
                         "{}: {} groups of identical functions aren't folded",
-                        toolchain.icf(sectioned(
-                            &groups
-                                .iter()
-                                .flat_map(|g| g.0.iter().copied())
-                                .collect::<Vec<_>>()
-                        )),
+                        icf(
+                            toolchain,
+                            sectioned(
+                                &groups
+                                    .iter()
+                                    .flat_map(|g| g.0.iter().copied())
+                                    .collect::<Vec<_>>()
+                            )
+                        ),
                         groups.len()
                     ),
                     saving,
@@ -686,8 +576,8 @@ pub fn identical_data(
     x: &Xref,
     duplicates: &[DuplicateData],
 ) -> Option<Recommendation> {
-    use crate::symbols::SymbolKind;
     use turbonop_image::SectionFlags;
+    use turbonop_size::symbols::SymbolKind;
     // (A WebAssembly module's memory is all writable: its read-only data
     // is in the segments wasm-ld names so.)
     let wasm = image.wasm().is_some();
@@ -1052,7 +942,7 @@ pub fn inlining(
 }
 
 /// The recommendations pointer-heavy data makes
-/// ([`crate::relocations::pointer_tables`], of `symbols`: (start, end,
+/// ([`turbonop_size::relocations::pointer_tables`], of `symbols`: (start, end,
 /// name), by start): storing 32-bit offsets instead of pointers, each of
 /// which costs a relocation (and, beyond 32 bits, its width), in tables of
 /// at least 4 of them:
@@ -1063,14 +953,14 @@ pub fn inlining(
 /// - `pointer-tables`: other data (offsets from the table, or into one
 ///   blob of strings).
 pub fn pointer_tables(
-    relocs: &crate::relocations::Relocations,
+    relocs: &turbonop_size::relocations::Relocations,
     symbols: &[(u64, u64, String)],
     toolchain: Toolchain,
 ) -> Vec<Recommendation> {
     // (Not the image's own structures, `[PE Directory] Load Config`, nor
     // the runtime's: `_tls_used`, `__guard_...`.)
-    let tables: Vec<crate::relocations::PointerTable> =
-        crate::relocations::pointer_tables(relocs, symbols, 4)
+    let tables: Vec<turbonop_size::relocations::PointerTable> =
+        turbonop_size::relocations::pointer_tables(relocs, symbols, 4)
             .into_iter()
             .filter(|t| !t.name.starts_with(['[', '_']) || t.name.starts_with("_Z"))
             .collect();
@@ -1081,12 +971,15 @@ pub fn pointer_tables(
         if of_vtables && toolchain == Toolchain::Msvc {
             continue;
         }
-        let these: Vec<&crate::relocations::PointerTable> = tables
+        let these: Vec<&turbonop_size::relocations::PointerTable> = tables
             .iter()
             .filter(|t| vtable(&t.name) == of_vtables)
             .collect();
-        let cost = |t: &crate::relocations::PointerTable| {
-            (t.relocations + t.narrower as f64).round() as u64
+        let cost = |t: &turbonop_size::relocations::PointerTable| {
+            // (A count of bytes in a file.)
+            #[allow(clippy::cast_possible_truncation)]
+            let bytes = (t.relocations + t.narrower as f64).round() as u64;
+            bytes
         };
         let saving: u64 = these.iter().map(|t| cost(t)).sum();
         if saving < MIN_SAVING {
@@ -1231,13 +1124,13 @@ pub fn strings(
 }
 
 /// The recommendation exception handling makes
-/// ([`crate::exceptions::Exceptions::needless`]): functions with cleanups
+/// ([`turbonop_size::exceptions::Exceptions::needless`]): functions with cleanups
 /// (handlers' data, and the landing pads it describes) though nothing they
 /// call can throw, whose callees `noexcept` would let the compiler know.
 /// The saving counts the data, not the landing pads' code: at least it.
 pub fn noexcept(
     x: &Xref,
-    eh: &crate::exceptions::Exceptions,
+    eh: &turbonop_size::exceptions::Exceptions,
     toolchain: Toolchain,
     rust: bool,
 ) -> Option<Recommendation> {
@@ -1245,7 +1138,7 @@ pub fn noexcept(
     if rust {
         return None;
     }
-    let needless: Vec<&crate::exceptions::FunctionEh> =
+    let needless: Vec<&turbonop_size::exceptions::FunctionEh> =
         eh.needless.iter().map(|&i| &eh.functions[i]).collect();
     let saving: u64 = needless.iter().map(|f| f.handlers).sum();
     if saving < MIN_SAVING {
@@ -1280,7 +1173,7 @@ pub fn noexcept(
 /// among them (`core::panicking`, `rust_begin_unwind`,
 /// `rust_eh_personality`, `__rust_alloc`, `std::rt::lang_start`). (Not
 /// merely `std::`, which is C++'s too.)
-pub fn is_rust(symbols: &[crate::symbols::Symbol]) -> bool {
+pub fn is_rust(symbols: &[turbonop_size::symbols::Symbol]) -> bool {
     symbols.iter().any(|s| {
         let n = s.name.as_str();
         n.starts_with("core::panicking::")
@@ -1304,7 +1197,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
 /// `symbols` are of one: some in `core`, `std`, or `alloc`):
 ///
 /// - `panic-abort`: `-C panic=abort`, which needs no unwinding: the
-///   functions' cleanups' tables ([`crate::exceptions`]), and the
+///   functions' cleanups' tables ([`turbonop_size::exceptions`]), and the
 ///   `panic_unwind` crate (at least: not the landing pads' code). Of a
 ///   program that aborts already (`panic_abort` is linked), `build-std`:
 ///   the cleanups left are the standard library's, which is compiled to
@@ -1317,13 +1210,13 @@ fn count(n: usize, one: &str, many: &str) -> String {
 /// publics, as CodeView names a trait method by its impl block's number,
 /// `m::impl$12::fmt`, which says nothing of the trait).
 pub fn rust(
-    symbols: &[crate::symbols::Symbol],
-    eh: &crate::exceptions::Exceptions,
+    symbols: &[turbonop_size::symbols::Symbol],
+    eh: &turbonop_size::exceptions::Exceptions,
     debug_impls: &turbonop_hash::Set<u64>,
 ) -> Vec<Recommendation> {
-    use crate::sources::crate_of;
-    use crate::symbols::SymbolKind;
-    let functions: Vec<&crate::symbols::Symbol> = symbols
+    use turbonop_size::sources::crate_of;
+    use turbonop_size::symbols::SymbolKind;
+    let functions: Vec<&turbonop_size::symbols::Symbol> = symbols
         .iter()
         .filter(|s| {
             matches!(
@@ -1332,13 +1225,14 @@ pub fn rust(
             )
         })
         .collect();
-    let crate_is = |s: &crate::symbols::Symbol, c: &str| crate_of(&s.name).as_deref() == Some(c);
+    let crate_is =
+        |s: &turbonop_size::symbols::Symbol, c: &str| crate_of(&s.name).as_deref() == Some(c);
     if !is_rust(symbols) {
         return Vec::new();
     }
     let mut out = Vec::new();
     // Unwinding: the cleanups' tables, and panic_unwind.
-    let cleanups: Vec<&crate::exceptions::FunctionEh> =
+    let cleanups: Vec<&turbonop_size::exceptions::FunctionEh> =
         eh.functions.iter().filter(|f| f.handlers > 0).collect();
     let unwinder: u64 = functions
         .iter()
@@ -1370,7 +1264,7 @@ pub fn rust(
         });
     }
     // Debug formatting.
-    let debug: Vec<&&crate::symbols::Symbol> = functions
+    let debug: Vec<&&turbonop_size::symbols::Symbol> = functions
         .iter()
         .filter(|s| s.name.contains(" as core::fmt::Debug>::fmt") || debug_impls.contains(&s.addr))
         .collect();
@@ -1426,10 +1320,10 @@ fn is_debug_impl(demangler: &mut turbonop_demangle::Demangler, name: &[u8]) -> b
 }
 
 /// The recommendation near-identical functions make
-/// ([`crate::fingerprint::near_identical`]): sharing each family's code,
+/// ([`turbonop_size::fingerprint::near_identical`]): sharing each family's code,
 /// at most its saving (if at least [`MIN_SAVING`] in all).
 pub fn near_identical(
-    families: &[crate::fingerprint::NearFamily],
+    families: &[turbonop_size::fingerprint::NearFamily],
     rust: bool,
 ) -> Option<Recommendation> {
     let saving: u64 = families.iter().map(|f| f.saving).sum();
@@ -1458,7 +1352,7 @@ pub fn near_identical(
 }
 
 fn elf_relr(elf: &turbonop_elf::Elf<'_>, out: &mut Vec<Recommendation>) {
-    let Some(relative) = crate::relocations::relative_type(elf.header().machine) else {
+    let Some(relative) = turbonop_size::relocations::relative_type(elf.header().machine) else {
         return;
     };
     let sections = elf.sections();
@@ -1608,14 +1502,14 @@ mod tests {
         }
     }
 
-    fn symbol(name: &str, size: u64) -> crate::symbols::Symbol {
-        crate::symbols::Symbol {
+    fn symbol(name: &str, size: u64) -> turbonop_size::symbols::Symbol {
+        turbonop_size::symbols::Symbol {
             addr: 0,
-            size: crate::Size {
+            size: turbonop_size::Size {
                 file: size,
                 vm: size,
             },
-            kind: crate::symbols::SymbolKind::Function,
+            kind: turbonop_size::symbols::SymbolKind::Function,
             folded: false,
             name: name.into(),
             compiland: None,
@@ -1627,7 +1521,7 @@ mod tests {
     /// panic_unwind), and -Zfmt-debug (its Debug implementations).
     #[test]
     fn rust_programs() {
-        use crate::exceptions::{Exceptions, FunctionEh};
+        use turbonop_size::exceptions::{Exceptions, FunctionEh};
         let syms = vec![
             symbol("core::panicking::panic", 40),
             symbol("std::rt::lang_start_internal", 300),
@@ -1718,7 +1612,7 @@ mod tests {
     /// noexcept (which Rust hasn't).
     #[test]
     fn rust_terms() {
-        use crate::fingerprint::NearFamily;
+        use turbonop_size::fingerprint::NearFamily;
         let fam = NearFamily {
             family: "Vec<>::grow".into(),
             members: vec![1, 2],

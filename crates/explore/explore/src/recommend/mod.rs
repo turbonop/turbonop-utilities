@@ -1,5 +1,5 @@
 //! Changes to a build that would make an image smaller, each with the
-//! bytes it would save (see [`turbonop_size::recommend`]).
+//! bytes it would save (see [`turbonop_advice::recommend`]).
 
 mod gather;
 mod importers;
@@ -7,10 +7,11 @@ mod importers;
 use std::path::{Path, PathBuf};
 
 use serde::{Serialize, Serializer};
+use turbonop_advice::cargo_profile::{Settings, Shown};
+use turbonop_advice::recommend::Link;
 use turbonop_image::AnyImage;
 use turbonop_mmap::Mmap;
-use turbonop_size::cargo_profile::{Settings, Shown};
-use turbonop_size::recommend::{Link, Toolchain};
+use turbonop_size::toolchain::Toolchain;
 use turbonop_size::xref::Unknown;
 
 use crate::{Error, Session};
@@ -102,7 +103,7 @@ pub struct CargoProfile {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Recommendation {
-    /// What kind it is (see [`turbonop_size::recommend::Recommendation`]).
+    /// What kind it is (see [`turbonop_advice::recommend::Recommendation`]).
     pub kind: &'static str,
     /// What to do.
     pub advice: String,

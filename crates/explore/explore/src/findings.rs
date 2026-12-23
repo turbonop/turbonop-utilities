@@ -1,6 +1,6 @@
 //! What wastes space in an image: duplicate data, families of templates'
 //! instances, and wasteful virtual functions (see
-//! [`turbonop_size::findings`]); and what changed of it from a base.
+//! [`turbonop_advice::findings`]); and what changed of it from a base.
 //!
 //! (Its members' names have underscores as they are serialized, not camel
 //! case: an editor's page of them reads them so.)
@@ -8,9 +8,10 @@
 use std::path::Path;
 
 use serde::{Serialize, Serializer};
+use turbonop_advice::cargo_profile;
+use turbonop_advice::findings::{self, Compared, DuplicateData, TemplateFamily, WastefulVirtual};
 use turbonop_program::Program;
-use turbonop_size::findings::{self, Compared, DuplicateData, TemplateFamily, WastefulVirtual};
-use turbonop_size::{Size, cargo_profile};
+use turbonop_size::Size;
 
 use crate::types::Base;
 use crate::{Address, Error, Session};

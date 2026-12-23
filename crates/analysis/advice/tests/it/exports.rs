@@ -1,9 +1,9 @@
-//! What exported symbols cost (turbonop_size::exports), of
+//! What exported symbols cost (turbonop_advice::exports), of
 //! testdata/linkopts's libexp*.so (and exp-main, which imports exp_used)
 //! and macho-plain (an executable exporting its global symbols).
 
+use turbonop_advice::exports::{Exporter, Imports, exports, imports_of, recommend};
 use turbonop_image::AnyImage;
-use turbonop_size::exports::{Exporter, Imports, exports, imports_of, recommend};
 
 fn read(name: &str) -> Vec<u8> {
     let p = format!(

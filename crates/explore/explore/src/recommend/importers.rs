@@ -3,9 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
+use turbonop_advice::exports::{self, Imports};
 use turbonop_image::{AnyImage, ImageView};
 use turbonop_mmap::Mmap;
-use turbonop_size::exports::{self, Imports};
 
 use super::gather::Gathered;
 use crate::{Error, Session};
@@ -101,7 +101,7 @@ impl Files {
     }
 }
 
-/// Adds what an image's exports recommend ([`turbonop_size::exports`]),
+/// Adds what an image's exports recommend ([`turbonop_advice::exports`]),
 /// judged by what `importers` import of it, if any are given.
 pub(super) fn with_exports(
     gathered: &mut Gathered,

@@ -1,11 +1,11 @@
 //! An image's sizes, and their growth from a base's, held to a budget's
-//! limits (see [`turbonop_size::budget`]).
+//! limits (see [`turbonop_advice::budget`]).
 
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use turbonop_advice::budget::{Budget, Totals, Violation};
 use turbonop_program::maps::{Files, maps_of, source_map_for};
-use turbonop_size::budget::{Budget, Totals, Violation};
 use turbonop_size::sources::Source;
 
 use crate::{Error, Session};

@@ -3,13 +3,14 @@
 
 use std::path::Path;
 
+use turbonop_advice::cargo_profile::{Settings, is_rust_program};
+use turbonop_advice::findings;
+use turbonop_advice::recommend::{Link, Recommendation, recommend};
 use turbonop_deps::DepKind;
 use turbonop_image::{AnyImage, ImageView};
 use turbonop_par::join;
 use turbonop_program::Program;
-use turbonop_size::cargo_profile::{Settings, is_rust_program};
-use turbonop_size::findings;
-use turbonop_size::recommend::{Link, Recommendation, Toolchain, recommend};
+use turbonop_size::toolchain::Toolchain;
 use turbonop_size::xref::Unknown;
 
 use super::{ExceptionCost, Exceptions};
@@ -42,7 +43,7 @@ impl Gathered {
     }
 }
 
-/// What an image's strings recommend (`turbonop_size::recommend::strings`),
+/// What an image's strings recommend (`turbonop_advice::recommend::strings`),
 /// a string in `symbols` (data, by start) being in named data unless the
 /// symbol is a string literal's (a PDB's `` `string' ``).
 fn string_recommendations(
@@ -57,13 +58,13 @@ fn string_recommendations(
             n != "`string'" && !n.starts_with(".L") && n != "(anonymous)"
         })
     };
-    turbonop_size::recommend::strings(image, toolchain, &named, rust)
+    turbonop_advice::recommend::strings(image, toolchain, &named, rust)
 }
 
 /// The recommendations for an image without debug information: what its
-/// structure shows ([`turbonop_size::recommend::structural`]).
+/// structure shows ([`turbonop_advice::recommend::structural`]).
 pub(super) fn structural_only(image: &AnyImage<'_>) -> Gathered {
-    let mut recs = turbonop_size::recommend::structural(image);
+    let mut recs = turbonop_advice::recommend::structural(image);
     let profile = Settings::of_symbols(image);
     let toolchain = Toolchain::of(image, None);
     let own =
@@ -137,13 +138,14 @@ pub(super) fn recommendations(session: &Session, program: &Program<'_>) -> Resul
         let defined = || -> rustc_hash::FxHashSet<&str> {
             syms.iter()
                 .filter(|s| matches!(s.kind, turbonop_size::symbols::SymbolKind::Function))
-                .map(|s| findings::strip_parameters(&s.name))
+                .map(|s| turbonop_size::templates::strip_parameters(&s.name))
                 .collect()
         };
         let (defined, sites) = join(defined, || debug.inline_sites());
         let sites = sites.ok()?;
-        let weighed = turbonop_size::inlining::weigh(sites, image.arch(), &|n| defined.contains(n));
-        turbonop_size::recommend::inlining(&weighed, toolchain, image.arch(), rust)
+        let weighed =
+            turbonop_advice::inlining::weigh(sites, image.arch(), &|n| defined.contains(n));
+        turbonop_advice::recommend::inlining(&weighed, toolchain, image.arch(), rust)
     };
     let pointers_and_strings = || {
         // Pointer-heavy data, whose pointers each cost a relocation.
@@ -164,7 +166,7 @@ pub(super) fn recommendations(session: &Session, program: &Program<'_>) -> Resul
             crate::relocations::demangled(turbonop_size::relocations::image_symbols(image), image),
         );
         let relocs = turbonop_size::relocations::relocations(image);
-        let pointers = turbonop_size::recommend::pointer_tables(&relocs, &data, toolchain);
+        let pointers = turbonop_advice::recommend::pointer_tables(&relocs, &data, toolchain);
         // The build's paths, and string literals with copies.
         let strings = string_recommendations(image, toolchain, &data, rust);
         (pointers, strings)
@@ -183,7 +185,7 @@ pub(super) fn recommendations(session: &Session, program: &Program<'_>) -> Resul
     // Identical functions matter only if the link didn't fold them.
     let foldable = (!judged.opt_icf).then_some(&classes[..]);
     let mut recs = recommend(x, toolchain, Some(judged), foldable, &duplicates, &compiled);
-    recs.extend(turbonop_size::recommend::identical_data(
+    recs.extend(turbonop_advice::recommend::identical_data(
         image,
         x,
         &duplicates,
@@ -191,15 +193,17 @@ pub(super) fn recommendations(session: &Session, program: &Program<'_>) -> Resul
     recs.extend(inlined);
     recs.extend(pointers);
     recs.extend(strings);
-    recs.extend(turbonop_size::recommend::noexcept(x, &eh, toolchain, rust));
+    recs.extend(turbonop_advice::recommend::noexcept(
+        x, &eh, toolchain, rust,
+    ));
     // Rust's panics and Debug formatting.
     // (A Rust program's: its PDB's publics name its Debug implementations.)
-    let debug_impls = if turbonop_size::recommend::is_rust(syms) {
-        turbonop_size::recommend::debug_impls(debug)
+    let debug_impls = if turbonop_advice::recommend::is_rust(syms) {
+        turbonop_advice::recommend::debug_impls(debug)
     } else {
         turbonop_hash::Set::default()
     };
-    recs.extend(turbonop_size::recommend::rust(syms, &eh, &debug_impls));
+    recs.extend(turbonop_advice::recommend::rust(syms, &eh, &debug_impls));
     let needless: rustc_hash::FxHashSet<usize> = eh.needless.iter().copied().collect();
     let (unwind, handlers) = eh.totals();
     let exceptions = (unwind + handlers > 0).then(|| Exceptions {
@@ -218,9 +222,9 @@ pub(super) fn recommendations(session: &Session, program: &Program<'_>) -> Resul
             })
             .collect(),
     });
-    recs.extend(turbonop_size::recommend::near_identical(&near, rust));
+    recs.extend(turbonop_advice::recommend::near_identical(&near, rust));
     // And what the image's structure says.
-    recs.extend(turbonop_size::recommend::structural(image));
+    recs.extend(turbonop_advice::recommend::structural(image));
     if let Some(p) = &profile {
         recs = p.in_rusts_terms(recs, toolchain);
         recs.extend(Settings::strip(image));
@@ -240,7 +244,7 @@ pub(super) fn recommendations(session: &Session, program: &Program<'_>) -> Resul
 }
 
 /// Adds the libraries the image at `path` is linked with that nothing of
-/// it uses ([`turbonop_size::recommend::unused_libraries`]), as its
+/// it uses ([`turbonop_advice::recommend::unused_libraries`]), as its
 /// loader finds them ([`turbonop_deps`]): an ELF image's `DT_NEEDED`
 /// libraries, found, that define none of its undefined symbols; a Mach-O
 /// image's dylibs (not re-exported or upward ones) none of its binds name,
@@ -304,7 +308,7 @@ pub(super) fn with_libraries(
             }
         }
     }
-    if let Some(rec) = turbonop_size::recommend::unused_libraries(gathered.toolchain, &unused) {
+    if let Some(rec) = turbonop_advice::recommend::unused_libraries(gathered.toolchain, &unused) {
         gathered.add(vec![rec]);
     }
 }

@@ -10,9 +10,9 @@ use turbonop_image::ImageView as _;
 use turbonop_macho::SliceChoice;
 use turbonop_program::Program;
 use turbonop_size::Model;
-use turbonop_size::findings::strip_parameters;
 use turbonop_size::lookup::{Lookup, NotFound};
 use turbonop_size::symbols::{Symbol, SymbolKind};
+use turbonop_size::templates::strip_parameters;
 
 use crate::symbol_diff::SourceLine;
 use crate::{Address, Error, Session};

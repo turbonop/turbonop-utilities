@@ -286,8 +286,8 @@ pub(super) fn by_code(all: &Catalog, owned: &AllOwned, templates: bool, limit: u
     let mut rows: Vec<TypeCode> = if templates {
         let mut families: BTreeMap<String, TypeCode> = BTreeMap::new();
         for (l, o) in each {
-            let family =
-                turbonop_size::findings::template_family(&l.name).unwrap_or_else(|| l.name.clone());
+            let family = turbonop_size::templates::template_family(&l.name)
+                .unwrap_or_else(|| l.name.clone());
             let f = families.entry(family).or_default();
             f.code = f.code.saturating_add(o.code);
             f.data = f.data.saturating_add(o.data);

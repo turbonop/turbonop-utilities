@@ -1,9 +1,10 @@
 //! Findings against SizeBench's analyses (`testdata/sizebench/findings`,
 //! from `tools/sizebench-oracle --findings`).
 
+use turbonop_advice::findings;
 use turbonop_debuginfo::DebugInfo;
 use turbonop_image::{AnyImage, ImageView};
-use turbonop_size::{findings, pe, symbols};
+use turbonop_size::{pe, symbols};
 
 fn root() -> String {
     format!("{}/../../../testdata/sizebench", env!("CARGO_MANIFEST_DIR"))

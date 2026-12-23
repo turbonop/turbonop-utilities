@@ -46,6 +46,7 @@ turbonop-debuginfo.workspace = true
 turbonop-deps.workspace = true
 turbonop-metadata.workspace = true
 miniz_oxide.workspace = true
+turbonop-advice.workspace = true
 turbonop-size.workspace = true
 turbonop-query.workspace = true
 turbonop-program.workspace = true

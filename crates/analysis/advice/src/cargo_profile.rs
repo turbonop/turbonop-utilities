@@ -24,10 +24,11 @@ use turbonop_debuginfo::DebugInfo;
 use turbonop_hash::Set as HashSet;
 use turbonop_image::{AnyImage, ImageView};
 
-use crate::crates::{Crates, Origin};
-use crate::recommend::{MIN_SAVING, Recommendation, Toolchain, system_library};
-use crate::symbols::{Symbol, SymbolKind};
-use crate::xref::Xref;
+use crate::recommend::{MIN_SAVING, Recommendation, system_library};
+use turbonop_size::crates::{Crates, Origin};
+use turbonop_size::symbols::{Symbol, SymbolKind};
+use turbonop_size::toolchain::Toolchain;
+use turbonop_size::xref::Xref;
 
 /// `panic`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -557,7 +558,7 @@ impl Settings {
     }
 
     /// The bytes `strip` in the profile would take from an ELF or Mach-O
-    /// program ([`crate::strip::ranges`]): its debug information and
+    /// program ([`turbonop_size::strip::ranges`]): its debug information and
     /// symbols. (A PDB is apart; [`crate::recommend::structural`] has
     /// WebAssembly's.)
     pub fn strip(image: &AnyImage<'_>) -> Option<Recommendation> {
@@ -565,7 +566,7 @@ impl Settings {
         if image.elf().is_none() && image.macho().is_none() {
             return None;
         }
-        let ranges = crate::strip::ranges(image.data());
+        let ranges = turbonop_size::strip::ranges(image.data());
         let saving: u64 = ranges.iter().map(|r| r.1.saturating_sub(r.0)).sum();
         if saving < MIN_SAVING {
             return None;

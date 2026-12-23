@@ -1,0 +1,35 @@
+[package]
+name = "turbonop-advice"
+description = "What wastes space in an executable, what would make it smaller, and whether it keeps to a size budget"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+turbonop-size.workspace = true
+turbonop-core.workspace = true
+turbonop-image.workspace = true
+turbonop-debuginfo.workspace = true
+turbonop-pe-image.workspace = true
+turbonop-elf.workspace = true
+turbonop-elf-image.workspace = true
+turbonop-macho.workspace = true
+turbonop-macho-image.workspace = true
+turbonop-wasm.workspace = true
+turbonop-demangle.workspace = true
+turbonop-par.workspace = true
+turbonop-hash.workspace = true
+turbonop-xref.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rustc-hash.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+turbonop-global-alloc.workspace = true

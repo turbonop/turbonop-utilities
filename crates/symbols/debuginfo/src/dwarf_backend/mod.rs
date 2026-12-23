@@ -1325,6 +1325,18 @@ impl<'data> DwarfInfo<'data> {
         Ok(out)
     }
 
+    /// Whether any unit is Rust's (see [`crate::DebugInfo::has_rust`]).
+    pub fn has_rust(&self) -> bool {
+        self.index().units.iter().any(|m| {
+            m.compiland.is_some()
+                && self.unit(m).is_some_and(|(u, a)| {
+                    u.entry(a, u.dies)
+                        .and_then(|d| Self::uint(&u, &d, DW_AT_LANGUAGE))
+                        == Some(u64::from(DW_LANG_RUST))
+                })
+        })
+    }
+
     /// How each compiland was compiled (see [`crate::DebugInfo::compile_options`]):
     /// its unit's `DW_AT_producer` (a split unit's, over its skeleton's),
     /// or its `DW_AT_APPLE_flags` (where Apple targets record the command

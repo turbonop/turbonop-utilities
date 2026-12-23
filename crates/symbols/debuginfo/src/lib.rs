@@ -1445,6 +1445,18 @@ impl<'data> DebugInfo<'data> {
         }
     }
 
+    /// Whether it describes any Rust, as told at once: by its units'
+    /// languages (DWARF's), or its objects' names (a PDB's: rustc's end in
+    /// `.rcgu.o`) and the first of their languages. Of a PDB of very many
+    /// objects, Rust's among them renamed, [`DebugInfo::compile_options`]
+    /// can say more.
+    pub fn has_rust(&self) -> bool {
+        match self {
+            DebugInfo::Pdb(p) => p.has_rust(),
+            DebugInfo::Dwarf(d) => d.has_rust(),
+        }
+    }
+
     /// What the linker did to functions, where the debug information
     /// shows it (DWARF's; a PDB's describes only what was kept).
     pub fn discarded_functions(&self) -> Result<DiscardedFunctions> {

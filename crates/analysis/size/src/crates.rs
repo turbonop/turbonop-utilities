@@ -548,6 +548,19 @@ struct Named {
     id: Option<u64>,
 }
 
+/// Whether there is any Rust in a program, as told at once: by the first
+/// name mangled as Rust's among `image`'s symbols, or by its debug
+/// information's units ([`DebugInfo::has_rust`]). What [`Crates::is_rust`]
+/// says, without reading the crates (nor every object of a large PDB: Rust
+/// whose objects have been renamed can be missed there).
+pub fn has_rust(image: &AnyImage<'_>, debug: Option<&DebugInfo<'_>>) -> bool {
+    debug.is_some_and(DebugInfo::has_rust)
+        || image
+            .symbols()
+            .iter()
+            .any(|s| std::str::from_utf8(s.name).is_ok_and(turbonop_demangle::rust::is_rust))
+}
+
 impl Crates {
     /// The crates of `image`, as it and its debug information say.
     pub fn read(image: &AnyImage<'_>, debug: Option<&DebugInfo<'_>>) -> Crates {

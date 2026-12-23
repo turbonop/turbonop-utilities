@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use turbonop_macho::SliceChoice;
 use turbonop_program::{Opened, maps};
-use turbonop_size::crates::{Crates, Origin};
+use turbonop_size::crates::{Crates, Origin, has_rust};
 
 fn shop(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -81,6 +81,32 @@ fn who_compiled_a_generic_function() {
         users.sort_unstable();
         users.dedup();
         assert_eq!(users, ["pricing", "shop"], "{name}");
+    }
+}
+
+/// Told at once (as `hexcavator info` tells it), as [`Crates`] tells it: of
+/// programs with debug information, and by their symbols alone.
+#[test]
+fn rust_told_at_once() {
+    let testdata = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testdata");
+    for name in [
+        "rust/shop-x86_64-windows.exe",
+        "rust/shop-x86_64-linux",
+        "rust/shop-arm64-macos",
+        "rust/shop-wasm.wasm",
+        "rust/enums-x86_64-windows.dll",
+        "xref/xref-x64.exe",
+        "types/types-x86_64-linux-gnu",
+        "wasm/module.wasm",
+    ] {
+        let path = testdata.join(name);
+        let data = std::fs::read(&path).unwrap();
+        let image = turbonop_image::AnyImage::parse(&data).unwrap();
+        let opened = Opened::open_with(&path, None, SliceChoice::Host).ok();
+        let program = opened.as_ref().map(|o| o.program().unwrap());
+        let told = has_rust(&image, program.as_ref().map(|p| &p.debug));
+        assert_eq!(told, crates(&path).is_rust(), "{name}");
+        assert_eq!(told, name.starts_with("rust/"), "{name}");
     }
 }
 

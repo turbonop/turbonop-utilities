@@ -22,6 +22,7 @@
     ["compileunits", "Object", "the object file (compiland) each symbol came from"],
     ["groups", "Group", "the COFF group (.text$mn, .rdata$r, ...) each symbol is in"],
     ["crates", "Crate", "the Rust crate (or C++ namespace) each symbol is in"],
+    ["crateorigins", "Crate origin", "whether each symbol is the Rust standard library's, a dependency's, or the program's own"],
     ["sourcefiles", "Source", "the source file each byte of code came from (its line tables: an inlined header's code, the header's)"],
   ];
 

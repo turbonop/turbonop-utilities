@@ -29,6 +29,7 @@ mod readobj;
 mod refs;
 mod relocations;
 mod resources;
+mod rust_programs;
 mod security;
 mod self_contained;
 mod serve;

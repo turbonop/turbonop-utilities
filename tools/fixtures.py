@@ -55,6 +55,7 @@ STEPS = {
     "four-formats": (["cmd", "/c", r"R:\tools\four-formats\build.cmd"], ["LLVM_BIN"]),
     "vtables-itanium": (["cmd", "/c", r"R:\tools\vtables\build-itanium.cmd"], ["LLVM_BIN"]),
     "rust-enums": (["cmd", "/c", r"R:\tools\rust\build-enums.cmd"], []),
+    "rust-shop": (["cmd", "/c", r"R:\tools\rust\build-shop.cmd"], []),
     "elf": (["cmd", "/c", r"R:\tools\elf\build.cmd"], ["LLVM_BIN"]),
     "macho": (["cmd", "/c", r"R:\tools\macho\build.cmd"], ["LLVM_BIN"]),
     "linkmap": (["cmd", "/c", r"R:\tools\linkmap\build.cmd"], ["LLVM_BIN"]),

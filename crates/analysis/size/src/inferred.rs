@@ -22,6 +22,7 @@ use turbonop_pe_image::exception::{Arm64PackedUnwind, Arm64Xdata, RuntimeFunctio
 use turbonop_xref::{CodeRef, Memory, Via};
 
 use crate::Section;
+use crate::crates::Crates;
 use crate::sources::Source;
 use crate::symbols::{Symbol, SymbolKind};
 
@@ -237,8 +238,8 @@ fn symbols(image: &AnyImage<'_>) -> Vec<Symbol> {
 }
 
 /// What `source` (one that names symbols) labels the stripped image `data`
-/// with: each symbol's start, end, and name.
-pub(crate) fn labels(data: &[u8], source: Source) -> Vec<(u64, u64, String)> {
+/// with: each symbol's start, end, and name (or crate, one of `crates`).
+pub(crate) fn labels(data: &[u8], source: Source, crates: &Crates) -> Vec<(u64, u64, String)> {
     let Ok(image) = AnyImage::parse(data) else {
         return Vec::new();
     };
@@ -255,8 +256,12 @@ pub(crate) fn labels(data: &[u8], source: Source) -> Vec<(u64, u64, String)> {
         .map(|s| {
             let name = match raw.get(&s.addr) {
                 Some(raw) if s.kind == SymbolKind::Public => {
-                    crate::elf::shown_name(raw, source, &mut demangler, &mut buf)
+                    let at = Some(s.addr);
+                    crate::elf::shown_name(raw, source, crates, at, &mut demangler, &mut buf)
                 }
+                _ if source.is_crates() => crates
+                    .label(source, &s.name, None, Some(s.addr))
+                    .unwrap_or(s.name),
                 _ => s.name,
             };
             (s.addr, s.addr.saturating_add(s.size.vm), name)
@@ -290,7 +295,7 @@ pub(crate) fn function<'d>(
     let mut alone = crate::lookup::Lookup::new(name);
     // (In full, then as short as the symbols source's.)
     for source in [Source::FullSymbols, Source::Symbols, Source::RawSymbols] {
-        for (start, end, label) in labels(data, source) {
+        for (start, end, label) in labels(data, source, &Crates::default()) {
             if code(start) {
                 if label == name || label.strip_prefix('_') == Some(name) {
                     found.get_or_insert((start, end));

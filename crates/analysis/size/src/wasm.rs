@@ -34,6 +34,7 @@ use turbonop_debuginfo::DataSymbol;
 use turbonop_demangle::itanium::Demangler;
 use turbonop_wasm::{Module, NAME_DATA_SEGMENT, NAME_FUNCTION, SYMBOL_FUNCTION, SYMBOL_UNDEFINED};
 
+use crate::crates::Crates;
 use crate::rangemap::{DualMap, Labels};
 use crate::sourcemap::SourceMap;
 use crate::sources::{Maps, Source, UNMAPPED};
@@ -178,7 +179,7 @@ fn data_symbols(m: &Module<'_>) -> Vec<(u64, u64, String)> {
 }
 
 pub fn maps(data: &[u8], file_name: &str, sources: &[Source]) -> Result<Maps> {
-    maps_with_source_map(data, file_name, sources, None)
+    maps_with_source_map(data, file_name, sources, None, &Crates::default())
 }
 
 /// [`maps`], with the module's source map for `compileunits` and
@@ -188,6 +189,7 @@ pub fn maps_with_source_map(
     file_name: &str,
     sources: &[Source],
     source_map: Option<&SourceMap>,
+    crates: &Crates,
 ) -> Result<Maps> {
     let m = Module::parse(data)?;
     let len = data.len() as u64;
@@ -222,25 +224,46 @@ pub fn maps_with_source_map(
             Source::Sections | Source::Segments => {
                 sections_into(&mut labels, &mut map, Some(&base));
             }
-            Source::Symbols | Source::RawSymbols | Source::FullSymbols | Source::Crates => {
+            Source::Symbols
+            | Source::RawSymbols
+            | Source::FullSymbols
+            | Source::Crates
+            | Source::CrateOrigins => {
                 let mut demangler = Demangler::new();
-                let mut show = |raw: &[u8]| -> String {
+                let mut show = |raw: &[u8], address: Option<u64>| -> String {
                     let raw = String::from_utf8_lossy(raw);
                     let mut buf = String::new();
                     let ok = match source {
                         Source::Symbols => demangler.demangle_short_into(&raw, &mut buf),
-                        Source::FullSymbols | Source::Crates => {
+                        Source::FullSymbols | Source::Crates | Source::CrateOrigins => {
                             demangler.demangle_symbol_into(&raw, &mut buf)
                         }
                         _ => false,
                     };
-                    if ok { buf } else { raw.into_owned() }
+                    let name: &str = if ok { &buf } else { &raw };
+                    source
+                        .is_crates()
+                        .then(|| crates.label(source, name, Some(&raw), address))
+                        .flatten()
+                        .unwrap_or_else(|| name.to_string())
                 };
+                // (Where a function's body is, as DWARF has it.)
+                let code = m
+                    .sections()
+                    .iter()
+                    .find(|s| s.id == turbonop_wasm::SECTION_CODE);
+                let address =
+                    |f: &turbonop_wasm::Piece| m.body(f)?.0.checked_sub(code?.contents_offset);
+                let addresses: HashMap<u32, u64> = m
+                    .functions()
+                    .iter()
+                    .filter_map(|f| Some((f.index, address(f)?)))
+                    .collect();
                 let funcs = m.names(NAME_FUNCTION);
                 let segs = m.names(NAME_DATA_SEGMENT);
                 // The name section's entries, to what they name.
                 for n in &funcs {
-                    let l = labels.intern(&show(n.name));
+                    let l = labels.intern(&show(n.name, addresses.get(&n.index).copied()));
                     add(&mut map, n.offset, n.size, l, Some(&base), len);
                 }
                 for n in &segs {
@@ -274,7 +297,7 @@ pub fn maps_with_source_map(
                 }
                 for (i, f) in m.functions().iter().enumerate() {
                     let name = match func_names.get(&f.index) {
-                        Some(n) => show(n),
+                        Some(n) => show(n, addresses.get(&f.index).copied()),
                         None => format!("func[{}]", f.index - base_index),
                     };
                     debug_assert_eq!(i as u32, f.index - base_index);
@@ -283,7 +306,7 @@ pub fn maps_with_source_map(
                 }
                 // Variables, then what else their segments hold.
                 for (offset, size, name) in data_symbols(&m) {
-                    let l = labels.intern(&show(name.as_bytes()));
+                    let l = labels.intern(&show(name.as_bytes(), None));
                     add(&mut map, offset, size, l, Some(&base), len);
                 }
                 for d in m.data_segments() {
@@ -375,7 +398,6 @@ pub fn maps_with_source_map(
         out.push((source, map));
     }
     Ok(Maps {
-        crate_hints: Default::default(),
         inferred,
         labels,
         base,
@@ -778,7 +800,8 @@ mod tests {
         let span =
             |i: usize, skip: u64| f[i].offset + f[i].size - (code_start(&data, f[i].offset) + skip);
         let sources = [Source::CompileUnits, Source::Inlines];
-        let maps = maps_with_source_map(&data, "m", &sources, Some(&sm)).unwrap();
+        let maps =
+            maps_with_source_map(&data, "m", &sources, Some(&sm), &Crates::default()).unwrap();
         let units = file_totals(&maps, 0);
         assert_eq!(units["src/math.c"], span(0, 0) + span(1, 0) + span(3, 0));
         assert_eq!(units["src/main.c"], span(2, 0));

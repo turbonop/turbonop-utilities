@@ -9,6 +9,7 @@ use turbonop_image::AnyImage;
 use turbonop_macho::SliceChoice;
 use turbonop_mmap::Mmap;
 use turbonop_size::Model;
+use turbonop_size::crates::Crates;
 use turbonop_size::sources::{self, Maps, Source};
 use turbonop_size::symbols::Symbol;
 
@@ -76,13 +77,32 @@ pub fn maps_of(
             Ok(maps)
         });
     }
-    cache::remember(&all, slice, &what, || {
-        // (Crates are full symbols, relabeled.)
-        let built = turbonop_size::sources::built_as(sources);
-        let mut maps = build(files, &built, slice)?;
-        turbonop_size::sources::label_crates(&mut maps, sources);
-        Ok(maps)
-    })
+    cache::remember(&all, slice, &what, || build(files, sources, slice))
+}
+
+/// The crates of the image at `path`, for the sources that ask for them.
+fn crates_of(path: &Path, debug: Option<&Path>, sources: &[Source], slice: SliceChoice) -> Crates {
+    if sources.iter().any(|s| s.is_crates()) {
+        crates(path, debug, slice)
+    } else {
+        Crates::default()
+    }
+}
+
+/// The Rust crates of the image at `path`: from its debug information, if
+/// any is found, and its symbols.
+pub fn crates(path: &Path, debug: Option<&Path>, slice: SliceChoice) -> Crates {
+    if let Ok(opened) = Opened::open_with(path, debug, slice)
+        && let Ok(program) = opened.program()
+    {
+        return Crates::read(&program.image, Some(&program.debug));
+    }
+    let Ok(data) = Mmap::open(path) else {
+        return Crates::default();
+    };
+    AnyImage::parse_with(&data, slice)
+        .map(|image| Crates::read(&image, None))
+        .unwrap_or_default()
 }
 
 fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Maps, Error> {
@@ -114,6 +134,7 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
             &file_name,
             sources,
             source_map.as_ref(),
+            &crates_of(path, debug_file, sources, slice),
         )
         .map_err(Error::format(path))?;
         unix_map(&mut maps, map)?;
@@ -130,6 +151,7 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
             &file_name,
             sources,
             debug.as_deref(),
+            &crates_of(path, debug_file, sources, slice),
         )
         .map_err(Error::format(path))?;
         // (Without a linker's map, a debug map's archives are the
@@ -152,9 +174,14 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
             Some(_) => debug_map(debug_file)?,
             None => found_debug(path, &image_map, slice),
         };
-        let mut maps =
-            turbonop_size::elf::maps_with_debug(&image_map, &file_name, sources, debug.as_deref())
-                .map_err(Error::format(path))?;
+        let mut maps = turbonop_size::elf::maps_with_debug(
+            &image_map,
+            &file_name,
+            sources,
+            debug.as_deref(),
+            &crates_of(path, debug_file, sources, slice),
+        )
+        .map_err(Error::format(path))?;
         unix_map(&mut maps, map)?;
         return Ok(maps);
     }
@@ -174,6 +201,7 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
             symbols: Some(&syms),
             file_name: &file_name,
             lines: None,
+            crates: None,
         };
         return Ok(sources::maps(&image, inputs, sources));
     }
@@ -184,6 +212,7 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
             symbols: Some(&syms),
             file_name: &file_name,
             lines: None,
+            crates: None,
         };
         sources::maps(&image, inputs, sources)
     } else if sources.iter().any(|s| s.needs_debug_info()) {
@@ -198,7 +227,9 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
         };
         let program = opened.program()?;
         let model = program.model()?;
-        let syms: &[Symbol] = if sources.iter().any(|s| s.is_symbols()) {
+        let of_crates = sources.iter().any(|s| s.is_crates());
+        let crates = of_crates.then(|| Crates::read(&program.image, Some(&program.debug)));
+        let syms: &[Symbol] = if of_crates || sources.iter().any(|s| s.is_symbols()) {
             program.symbols()?
         } else {
             &[]
@@ -214,6 +245,7 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
             symbols: Some(syms),
             file_name: &file_name,
             lines: lines.as_ref(),
+            crates: crates.as_ref(),
         };
         let mut maps = sources::maps(&image, inputs, sources);
         maps.inferred = opened.missing_debug().is_some();
@@ -229,6 +261,7 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
             symbols: None,
             file_name: &file_name,
             lines: None,
+            crates: None,
         };
         sources::maps(&image, inputs, sources)
     };

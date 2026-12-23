@@ -41,6 +41,7 @@ fn main() {
         symbols: Some(&syms),
         file_name: "image",
         lines: None,
+        crates: None,
     };
     let maps = sources::maps(&image, inputs, &list);
     lap("maps");

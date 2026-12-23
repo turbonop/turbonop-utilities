@@ -14,6 +14,7 @@ serde.workspace = true
 turbonop-core.workspace = true
 turbonop-debuginfo.workspace = true
 turbonop-demangle.workspace = true
+turbonop-hash.workspace = true
 turbonop-image.workspace = true
 turbonop-isa-code.workspace = true
 turbonop-macho.workspace = true

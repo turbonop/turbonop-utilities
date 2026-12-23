@@ -23,12 +23,14 @@
 use turbonop_global_alloc as _;
 
 pub mod budget;
+pub mod cargo_profile;
 pub mod clr;
 pub mod custom;
 pub mod describe;
 /// (Moved to the debug information crate, which reads DWARF too.)
 pub use turbonop_debuginfo::decompress;
 pub mod compiled;
+pub mod crates;
 pub mod disasm;
 pub mod dwarf_units;
 pub mod eh;
@@ -37,6 +39,8 @@ pub mod exceptions;
 pub mod exports;
 pub mod findings;
 pub mod fingerprint;
+pub mod panics;
+pub mod rust_names;
 
 pub mod frames;
 pub mod index;

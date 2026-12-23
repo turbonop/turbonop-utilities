@@ -56,6 +56,7 @@ fn model_from_a_map() {
         symbols: Some(&symbols),
         file_name: "main.exe",
         lines: None,
+        crates: None,
     };
     let maps = sources::maps(&image, inputs, Source::ALL);
     let rollup = Rollup::new(&maps);

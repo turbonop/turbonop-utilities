@@ -1156,6 +1156,8 @@ pub fn report(
         virtuals.iter().filter(|v| options.com || !v.com).collect();
     let wasted_slots: u64 = virtuals.iter().map(|v| v.wasted()).sum();
     let wasted = dups.iter().fold(Size::default(), |a, d| a + d.wasted());
+    // (In Rust's terms, or C++'s.)
+    let rust = crate::cargo_profile::is_rust_program(debug, symbols);
     let mut text = String::new();
     let _ = writeln!(
         text,
@@ -1167,7 +1169,12 @@ pub fn report(
     if !dups.is_empty() {
         let _ = writeln!(
             text,
-            "A file-scope `static` or non-`extern` `const` in a header gets a copy in every compiland that includes it; make it `inline constexpr` (C++17) or `extern` with one definition."
+            "{}",
+            if rust {
+                "Each codegen unit that uses it has a copy: lto = true in the Cargo profile (or codegen-units = 1, for the copies of one crate) leaves one copy of what is the same."
+            } else {
+                "A file-scope `static` or non-`extern` `const` in a header gets a copy in every compiland that includes it; make it `inline constexpr` (C++17) or `extern` with one definition."
+            }
         );
         let _ = writeln!(
             text,
@@ -1191,19 +1198,33 @@ pub fn report(
     let in_templates = families.iter().fold(Size::default(), |a, f| a + f.size);
     let _ = writeln!(
         text,
-        "Template families: {} templates with several instantiations, {} bytes in all.",
+        "{}: {} {} with several instantiations, {} bytes in all.",
+        if rust {
+            "Generic families"
+        } else {
+            "Template families"
+        },
         families.len(),
+        if rust { "generics" } else { "templates" },
         in_templates.file.max(in_templates.vm)
     );
     if !families.is_empty() {
         let _ = writeln!(
             text,
-            "Instances whose code is nearly identical (similarity near 100%) can share a type-independent base or helper; many instances of a small template often come from a parameter that needn't be one."
+            "{}",
+            if rust {
+                "Instances whose code is nearly identical (similarity near 100%) can share a non-generic inner function; many instances of a small generic often come from a type parameter that could be a `&dyn` or a slice. (`hexcavator generics` says which crates they are for.)"
+            } else {
+                "Instances whose code is nearly identical (similarity near 100%) can share a type-independent base or helper; many instances of a small template often come from a parameter that needn't be one."
+            }
         );
         let _ = writeln!(
             text,
-            "{:>10} {:>9} {:>7}  Template (largest instance)",
-            "Size", "Instances", "Similar"
+            "{:>10} {:>9} {:>7}  {} (largest instance)",
+            "Size",
+            "Instances",
+            "Similar",
+            if rust { "Generic" } else { "Template" }
         );
         for f in families.iter().take(limit) {
             let similar = f

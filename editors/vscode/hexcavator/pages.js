@@ -1,0 +1,1033 @@
+// Hexcavator's pages: the webview panels that show what `hexcavator` reports.
+//
+// Each kind of page (KINDS) says what makes it up (its scripts, styles, and
+// body), its title, and what it reads and answers. A Page is a panel; a
+// Visit is one thing shown in it: a symbol's page follows links in place,
+// so it has several, with Back and Forward. What every page does is here
+// once: opened again, it is shown again; hexcavator runs with a spinner and
+// Cancel; a rebuilt binary is read again; and after VS Code reloads, the
+// page comes back with what it showed.
+"use strict";
+
+const vscode = require("vscode");
+const path = require("path");
+const fs = require("fs");
+const crypto = require("crypto");
+const disasm = require("./media/disasm.js");
+const sidebarModule = require("./sidebar.js");
+const lib = require("./lib/hexcavator.js");
+
+/** How long a binary written again is left alone before it is read (ms). */
+const SETTLE = 1500;
+/** The most visits a page remembers. */
+const HISTORY = 50;
+
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const shortened = (name) => (name.length > 40 ? name.slice(0, 39) + "…" : name);
+const isName = (s) => typeof s === "string" && s !== "";
+
+/** A kind of page with a header, a toolbar, and one part below them. */
+const plain = (type, scripts, rest) => ({ type, styles: ["view.css"], bodyClass: "treemode", body: '<div id="main"></div>', scripts, ...rest });
+
+/** A kind of page drawn as the disassembly is. */
+const symbolic = (type, styles, scripts, rest) => ({ type, styles: ["disasm-view.css"], moreStyles: styles, body: '<div id="body"></div>', scripts, ...rest });
+
+/** The Symbols page's parts, which the findings share. */
+const mapped = (type, rest) => ({
+  type,
+  styles: ["view.css"],
+  body: '<div id="main"><div id="map" role="tree"></div><div id="tip" role="tooltip"></div></div>\n<div id="legend"></div>\n<div id="details"></div>',
+  scripts: ["treemap.js", "disasm.js", "list.js", "table.js", "view.js"],
+  ...rest,
+});
+
+/**
+ * The kinds of pages, by name. `type` is the panel's (VS Code's viewType);
+ * kinds of one type can follow each other in a panel. `title(what)`;
+ * `open(visit)` gives what the page does: `load(refresh)`, `on` (what its
+ * messages do, besides those every page has), and `active(on)`.
+ */
+const KINDS = {
+  report: mapped("hexcSize", {
+    title: ({ file, base, sources }) => (base ? `Symbols: ${path.basename(file)} vs ${path.basename(base)}` : `${sources ? "Sources" : "Symbols"}: ${path.basename(file)}`),
+    open: reportPage,
+  }),
+  findings: mapped("hexcFindings", { title: ({ file }) => `Size Reduction: ${path.basename(file)}`, open: findingsPage }),
+  table: symbolic("hexcTable", ["table-view.css"], ["list.js", "table.js", "table-view.js"], { title: ({ title }) => title, open: tablePage }),
+  code: symbolic("hexcSymbol", [], ["graph.js", "disasm.js", "list.js", "disasm-view.js"], { title: ({ name }) => `⟨/⟩ ${shortened(name)}`, open: codePage }),
+  data: symbolic("hexcSymbol", ["data-view.css"], ["list.js", "data-view.js"], { title: ({ name }) => `▦ ${shortened(name)}`, open: dataPage }),
+  types: plain("hexcTypes", ["list.js", "types-view.js"], { title: ({ file }) => `Types: ${path.basename(file)}`, open: typesPage }),
+  layout: plain("hexcLayout", ["list.js", "layout-view.js"], { title: ({ name }) => `Layout: ${name}`, open: layoutPage }),
+  build: plain("hexcBuildInfo", ["list.js", "buildinfo-view.js"], { title: ({ file }) => `Build Information: ${path.basename(file)}`, open: buildPage }),
+  deps: plain("hexcDeps", ["list.js", "deps-view.js"], { title: ({ file }) => `Dependencies: ${path.basename(file)}`, open: depsPage }),
+  init: plain("hexcInit", ["list.js", "init-view.js"], { title: ({ file }) => `Initialization: ${path.basename(file)}`, open: initPage }),
+  relocations: plain("hexcRelocations", ["list.js", "table.js", "relocations-view.js"], { title: ({ file }) => `Relocations: ${path.basename(file)}`, open: relocationsPage }),
+  // (Its icons, cursors, and bitmaps are shown as data: URLs.)
+  resources: plain("hexcResources", ["list.js", "resources-view.js"], { images: true, title: ({ file }) => `Resources: ${path.basename(file)}`, open: resourcesPage }),
+};
+
+/** What the pages need of the rest of the extension (see register). */
+let deps = null;
+/** The extension's context, once activated. */
+let context = null;
+/** The open pages, by what they show. */
+const openPages = new Map();
+
+const keyOf = (kind, what) => `${kind}\u0000${JSON.stringify(what)}`;
+
+/** The options of a page's webview. */
+const webviewOptions = () => ({
+  enableScripts: true,
+  localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, "media"))],
+});
+
+/** A page's HTML. `memory`: what it shows and showed, which its state keeps. */
+function html(webview, kind, what, memory) {
+  const k = KINDS[kind];
+  const media = (name) => webview.asWebviewUri(vscode.Uri.file(path.join(context.extensionPath, "media", name)));
+  const nonce = crypto.randomBytes(16).toString("base64");
+  const styles = [...k.styles, "loading.css", "list.css", ...(k.moreStyles || [])];
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';${k.images ? " img-src data:;" : ""}">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+${styles.map((s) => `<link rel="stylesheet" href="${media(s)}">`).join("\n")}
+<title>${esc(k.title(what))}</title>
+</head>
+<body${k.bodyClass ? ` class="${k.bodyClass}"` : ""} data-page="${esc(JSON.stringify(memory))}">
+<nav id="history" aria-label="History" hidden></nav>
+<header id="header"></header>
+<div id="toolbar"></div>
+${k.body}
+${["page.js", "loading.js", ...k.scripts].map((s) => `<script nonce="${nonce}" src="${media(s)}"></script>`).join("\n")}
+</body>
+</html>`;
+}
+
+// ------------------------------------------------------------------- pages
+
+/** A panel, and what it shows: a visit, among those before and after it. */
+class Page {
+  /**
+   * `visits` ([{ kind, what }]) and which is shown, `at`. `editor`: the
+   * panel is a custom editor's, which VS Code opens, closes, and restores.
+   */
+  constructor(panel, visits, at, editor) {
+    this.panel = panel;
+    this.visits = visits;
+    this.at = at;
+    this.editor = !!editor;
+    this.watchers = [];
+    panel.webview.onDidReceiveMessage((m) => m && this.visit.message(m), undefined, context.subscriptions);
+    panel.onDidChangeViewState(() => {
+      this.visit.shown();
+      showHistory(this);
+    });
+    panel.onDidDispose(() => {
+      this.disposed = true;
+      this.leave();
+      showHistory(null);
+    });
+  }
+
+  /** What it shows: { kind, what }. */
+  get now() {
+    return this.visits[this.at];
+  }
+
+  /** Shows the visit it is at. `options`: the visit's own (`at`, a row). */
+  show(options) {
+    this.leave();
+    const { kind, what } = this.now;
+    if (!this.editor) {
+      this.panel.title = KINDS[kind].title(what);
+      this.panel.iconPath = vscode.Uri.file(path.join(context.extensionPath, "media", "icon.svg"));
+      openPages.set(keyOf(kind, what), this);
+    }
+    this.watch([what.file, what.base].filter(isName));
+    this.visit = new Visit(this, kind, what, options || {});
+    this.panel.webview.html = html(this.panel.webview, kind, what, this.memory());
+    showHistory(this);
+    return this.visit.start();
+  }
+
+  /** What its state keeps of it, to restore it by, and to draw its history. */
+  memory() {
+    const title = (v) => v && KINDS[v.kind].title(v.what);
+    return { visits: this.visits, at: this.at, back: title(this.visits[this.at - 1]), forward: title(this.visits[this.at + 1]), kind: this.now.kind };
+  }
+
+  /** Follows a link: shows another thing in place, after what it shows. */
+  go(kind, what) {
+    if (keyOf(kind, what) === keyOf(this.now.kind, this.now.what)) {
+      return undefined;
+    }
+    this.visits = [...this.visits.slice(0, this.at + 1), { kind, what }].slice(-HISTORY);
+    this.at = this.visits.length - 1;
+    return this.show();
+  }
+
+  /** Back (-1) or forward (1), if there is one. */
+  step(by) {
+    if (!this.visits[this.at + by]) {
+      return undefined;
+    }
+    this.at += by;
+    return this.show();
+  }
+
+  /** What it shows is `what` now (its query edited, say), read already. */
+  became(what) {
+    this.forget();
+    this.visits[this.at] = { kind: this.now.kind, what };
+    openPages.set(keyOf(this.now.kind, what), this);
+    this.panel.webview.postMessage({ kind: "visits", page: this.memory() });
+  }
+
+  forget() {
+    const key = keyOf(this.now.kind, this.now.what);
+    for (const k of [key, ...[...openPages].filter(([, p]) => p === this).map(([k]) => k)]) {
+      if (openPages.get(k) === this) {
+        openPages.delete(k);
+      }
+    }
+  }
+
+  leave() {
+    this.forget();
+    this.watchers.forEach((w) => w.dispose());
+    this.watchers = [];
+    if (this.visit) {
+      this.visit.end();
+    }
+  }
+
+  /** A binary built again is read again: once it is whole, and in view. */
+  watch(files) {
+    for (const file of files) {
+      const w = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(path.dirname(file)), path.basename(file)));
+      w.onDidChange(() => this.visit.rebuilt());
+      w.onDidCreate(() => this.visit.rebuilt());
+      this.watchers.push(w);
+    }
+  }
+}
+
+/** One thing a page shows. What it says after the page has left it is dropped. */
+class Visit {
+  constructor(page, kind, what, options) {
+    this.page = page;
+    this.what = what;
+    this.options = options;
+    this.running = new Set();
+    this.wasRead = false;
+    this.stale = false;
+    this.does = KINDS[kind].open(this);
+  }
+
+  get current() {
+    return this.page.visit === this && !this.page.disposed && !this.over;
+  }
+
+  async start() {
+    await this.does.load(false);
+  }
+
+  end() {
+    this.over = true;
+    clearTimeout(this.timer);
+    this.running.forEach((r) => r.cancel());
+  }
+
+  post(m) {
+    if (this.current) {
+      this.page.panel.webview.postMessage(m);
+    }
+  }
+
+  /**
+   * Runs hexcavator with `args`: the page's spinner shows meanwhile, saying
+   * `text`, with Cancel. Resolves with its value.
+   */
+  async run(text, args) {
+    const source = new vscode.CancellationTokenSource();
+    this.running.add(source);
+    this.post({ kind: "loading", text });
+    try {
+      return lib.parsed(await deps.runHexc(args, source.token));
+    } finally {
+      this.running.delete(source);
+      source.dispose();
+    }
+  }
+
+  /**
+   * Reads what the page shows: `read()` gives the message to post. Cancelled
+   * as it opened, the page closes; read again, it stays as it was. A failure
+   * is `failed(message)`'s message, else every page's own.
+   */
+  async show(read, failed) {
+    try {
+      this.post(await read());
+      this.wasRead = true;
+      this.tries = 0;
+    } catch (e) {
+      if (!this.current) {
+        return;
+      }
+      if (e.cancelled) {
+        if (this.wasRead || this.page.editor || this.page.at > 0) {
+          this.post({ kind: "cancelled" });
+        } else {
+          this.page.panel.dispose();
+        }
+      } else if (this.again && this.tries < 3) {
+        // (Read while it was being written, most likely: again, soon.)
+        this.tries++;
+        this.post({ kind: "cancelled" });
+        this.rebuilt();
+      } else {
+        if (this.wasRead && !failed) {
+          vscode.window.showErrorMessage(`hexcavator: ${e.message}`);
+        }
+        this.post(failed ? failed(e.message) : { kind: "failed", message: e.message });
+      }
+    } finally {
+      this.again = false;
+    }
+  }
+
+  rebuilt() {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      this.stale = true;
+      this.shown();
+    }, SETTLE);
+  }
+
+  /** The page came into view, or left it, or became the active one. */
+  shown() {
+    const { panel } = this.page;
+    if (this.stale && panel.visible && this.current) {
+      this.stale = false;
+      this.again = true;
+      this.tries = this.tries || 0;
+      this.does.load(true);
+    }
+    if (this.does.active) {
+      this.does.active(panel.active);
+    }
+  }
+
+  async message(m) {
+    const own = this.does.on && this.does.on[m.command];
+    if (own) {
+      await own(m);
+      return;
+    }
+    switch (m.command) {
+      case "cancel":
+        this.running.forEach((r) => r.cancel());
+        break;
+      case "refresh":
+        await this.does.load(true);
+        break;
+      case "back":
+        await this.page.step(-1);
+        break;
+      case "forward":
+        await this.page.step(1);
+        break;
+      case "copy":
+        if (isName(m.text)) {
+          await vscode.env.clipboard.writeText(m.text);
+          vscode.window.setStatusBarMessage(m.what ? `Copied ${m.what}` : "Copied", 2000);
+        }
+        break;
+      case "inspect":
+      case "disassemble":
+        // (`base`: a symbol only the other build has.)
+        if (isName(m.name) && this.what.file) {
+          const file = m.base && this.what.base ? this.what.base : this.what.file;
+          await follow(this.page, m.command === "inspect" ? await symbolKind(file, m.name, m.hint) : "code", { file, name: m.name }, m.aside);
+        }
+        break;
+      case "openSource":
+        if (isName(m.file)) {
+          await openSource(m.file, m.line, this.what.file);
+        }
+        break;
+    }
+  }
+}
+
+/** Opens a page, or shows it if it is open. `options`: `at`, a row to go to; `column`. */
+async function openPage(kind, what, options) {
+  const o = options || {};
+  const existing = openPages.get(keyOf(kind, what));
+  if (existing) {
+    existing.panel.reveal(undefined, false);
+    if (o.at) {
+      existing.visit.post({ kind: "goto", at: o.at });
+    }
+    return;
+  }
+  const { type, title } = KINDS[kind];
+  const panel = vscode.window.createWebviewPanel(type, title(what), o.column || vscode.ViewColumn.Active, { ...webviewOptions(), retainContextWhenHidden: true });
+  await new Page(panel, [{ kind, what }], 0).show(o);
+}
+
+/** Follows a link of `page` to a symbol: in place on a symbol's page, unless `aside`. */
+async function follow(page, kind, what, aside) {
+  const inPlace = page && KINDS[page.now.kind].type === KINDS[kind].type;
+  if (kind === "data" && !(await hasData(what.file))) {
+    return;
+  }
+  if (inPlace && !aside) {
+    await page.go(kind, what);
+  } else {
+    await openPage(kind, what, { column: inPlace ? page.panel.viewColumn : vscode.ViewColumn.Beside });
+  }
+}
+
+/** Whether `file`'s data can be shown; says why not otherwise. */
+async function hasData(file) {
+  if (lib.can(await sidebarModule.capsOf(file, deps.runHexc), "data")) {
+    return true;
+  }
+  vscode.window.showInformationMessage(`hexcavator reads data with its type from debug information; none was found for ${path.basename(file)}.`);
+  return false;
+}
+
+/** The page that is active, whose history the commands Back and Forward are for. */
+let activePage = null;
+function showHistory(page) {
+  if (page && page.panel.active) {
+    activePage = page;
+  } else if (!page || page === activePage) {
+    activePage = activePage && !activePage.disposed && activePage.panel.active ? activePage : null;
+  }
+  const has = (by) => !!(activePage && activePage.visits[activePage.at + by]);
+  vscode.commands.executeCommand("setContext", "hexcavator.canGoBack", has(-1));
+  vscode.commands.executeCommand("setContext", "hexcavator.canGoForward", has(1));
+}
+
+/** The visits a webview's state remembers, those that make sense; and which was shown. */
+function remembered(state) {
+  const page = state && state.page;
+  const visits = page && Array.isArray(page.visits) ? page.visits : [];
+  const good = (v) => v && Object.prototype.hasOwnProperty.call(KINDS, v.kind) && v.what && typeof v.what === "object" && isName(v.what.file);
+  const at = visits[page && page.at];
+  const kept = visits.filter(good);
+  return kept.includes(at) ? { visits: kept, at: kept.indexOf(at) } : null;
+}
+
+/** Restores a page VS Code kept the tab of (its window reloaded). */
+async function restore(panel, state) {
+  const r = remembered(state);
+  if (!r) {
+    panel.dispose();
+    return;
+  }
+  panel.webview.options = webviewOptions();
+  await new Page(panel, r.visits, r.at).show();
+}
+
+// ----------------------------------------------------- the Symbols page
+
+/** The status bar's summary of the report in the active panel. */
+let status = null;
+function showStatus(report) {
+  if (!status) {
+    return;
+  }
+  if (!report) {
+    status.hide();
+    return;
+  }
+  const t = report.total;
+  const f = (n) => {
+    const units = ["B", "KiB", "MiB", "GiB"];
+    let v = Math.abs(n);
+    let u = 0;
+    while (v >= 1024 && u < units.length - 1) {
+      v /= 1024;
+      u++;
+    }
+    return (n < 0 ? "-" : report.diff && n > 0 ? "+" : "") + v.toFixed(u && v < 100 ? 1 : 0) + " " + units[u];
+  };
+  status.text = `$(graph) ${f(t.file)} file · ${f(t.vm)} memory${report.stripped ? " (stripped)" : ""}`;
+  status.tooltip = (report.diff ? "Size change (Hexcavator)" : "Size (Hexcavator)") + (report.stripped ? ", as if stripped" : "");
+  status.show();
+}
+
+/**
+ * hexcavator size's arguments for a report on `file` (against `base`), in
+ * `format`: every row, grouped by `sources`.
+ */
+function sizeArgs(file, base, format, sources) {
+  const args = ["size", "-d", sources.join(","), "-n", "0", format, file];
+  if (base) {
+    args.push("--", base);
+  }
+  return args;
+}
+
+/** The table of a binary's labels for `sources` (hexcavator size -table): every
+ * one but the source files' unless they're asked for, which are apart; with
+ * `base`, a diff's (each row's change, and its base's sizes); as if
+ * stripped if `stripped`. */
+function tableArgs(file, sources, base, stripped) {
+  const args = (sources || []).includes("sourcefiles") ? ["size", "-table", "-d", sources.join(","), file] : ["size", "-table", file];
+  if (base) {
+    args.push("--", base);
+  }
+  return lib.withStripped(args, stripped);
+}
+
+function reportPage(visit) {
+  const { file, base, sources } = visit.what;
+  const name = path.basename(file);
+  // The grouping last picked on a Symbols page (else none: every symbol).
+  // (The Sources page: grouped by source file at first; remembered apart.)
+  const viewKey = sources ? "hexcavator.sourcesView" : "hexcavator.symbolsView";
+  const view = Object.assign({ sources: sources ? ["sourcefiles", "symbols"] : ["symbols"] }, context.globalState.get(viewKey) || {});
+  // (As if stripped: this page's own choice, its Stripped box; unchecked at first.)
+  let stripped = false;
+  let report = null;
+  let named = false;
+  // Each symbol's mangled name, read in the background (a PE image's: the
+  // table has the others').
+  const names = async () => {
+    try {
+      visit.post({ kind: "names", names: lib.parsed(await deps.runHexc(["size", "-mangled", file])).names || [] });
+    } catch {
+      // (No names: the column stays empty.)
+    }
+  };
+  const load = async (refresh) => {
+    // Every label of every symbol at once (a diff's: each one's change),
+    // which the page groups itself, as the chips choose.
+    await visit.show(async () => {
+      const text = base ? `Comparing ${name} with ${path.basename(base)}…` : `Reading ${name}…`;
+      const asked = stripped;
+      const t = await visit.run(text, tableArgs(file, view.sources, base, asked));
+      named = !!base || t.columns.includes("rawsymbols");
+      report = { diff: !!t.diff, stripped: asked, total: { name: "TOTAL", file: t.file, vm: t.vm, old_file: t.old_file, old_vm: t.old_vm } };
+      // (What hexcavator says the file supports, for the page's menus and chips.)
+      const caps = await deps.sidebar().caps({ file, base: null }).catch(() => null);
+      return {
+        kind: "report",
+        file,
+        base,
+        table: t,
+        levels: (view.sources || ["symbols"]).filter((x) => x !== "symbols"),
+        refresh,
+        at: refresh ? undefined : visit.options.at,
+        tools: caps && Array.isArray(caps.tools) ? caps.tools : undefined,
+        format: caps && caps.format,
+        // (The Stripped box: for files a strip takes something from.)
+        stripped: asked,
+        strippable: lib.can(caps, "stripped"),
+      };
+    });
+    if (report && visit.current) {
+      if (visit.page.panel.active) {
+        showStatus(report);
+      }
+      if (!named) {
+        names();
+      }
+    }
+  };
+  const on = {
+    regroup: async (m) => {
+      if (Array.isArray(m.sources) && m.sources.every((s) => typeof s === "string")) {
+        view.sources = m.sources;
+        context.globalState.update(viewKey, { sources: view.sources });
+        // (The page regrouped its table itself.)
+        if (!m.local) {
+          await load(true);
+        }
+      }
+    },
+    compare: async () => {
+      const last = context.workspaceState.get(`hexcavator.base:${file}`);
+      const picked = await vscode.window.showOpenDialog({
+        title: `Base build to compare ${name} with`,
+        canSelectMany: false,
+        filters: deps.binaries,
+        defaultUri: last ? vscode.Uri.file(last) : undefined,
+      });
+      if (picked && picked[0]) {
+        context.workspaceState.update(`hexcavator.base:${file}`, picked[0].fsPath);
+        await openReport(file, picked[0].fsPath);
+      }
+    },
+    export: () => exportReport(file, base, view, stripped),
+    stripped: async (m) => {
+      stripped = !!m.on;
+      await load(true);
+    },
+    compareInstances: (m) => deps.compareInstances(file, m.names),
+  };
+  return { load, on, active: (is) => showStatus(is ? report : null) };
+}
+
+/**
+ * Opens (or shows) the Symbols page of `file` (or its diff with `base`), at
+ * the row `at` (a path of names) if given; `sources`: the Sources page, the
+ * same page grouped by source file at first (its grouping remembered apart).
+ */
+function openReport(file, base, at, sources) {
+  deps.sidebar().add(file, base);
+  return openPage("report", { file, ...(base ? { base } : {}), ...(sources ? { sources: true } : {}) }, { at });
+}
+
+async function exportReport(file, base, view, stripped) {
+  const choice = await vscode.window.showQuickPick(
+    [
+      { label: "CSV", description: "hexcavator size -csv", flag: "-csv", ext: "csv" },
+      { label: "TSV", description: "hexcavator size -tsv", flag: "-tsv", ext: "tsv" },
+      { label: "JSON", description: "hexcavator size -json", flag: "-json", ext: "json" },
+    ],
+    { title: "Export the report as" }
+  );
+  if (!choice) {
+    return;
+  }
+  const target = await vscode.window.showSaveDialog({
+    defaultUri: vscode.Uri.file(`${file}.size.${choice.ext}`),
+    filters: { [choice.label]: [choice.ext] },
+  });
+  if (!target) {
+    return;
+  }
+  try {
+    const out = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: `hexcavator: exporting ${path.basename(file)}`, cancellable: true },
+      (_progress, cancel) => deps.runHexc(lib.withStripped(sizeArgs(file, base, choice.flag, view.sources), stripped), cancel, true)
+    );
+    await vscode.workspace.fs.writeFile(target, Buffer.from(out, "utf8"));
+    vscode.window.showInformationMessage(`Exported to ${target.fsPath}`);
+  } catch (e) {
+    if (!e.cancelled) {
+      vscode.window.showErrorMessage(`hexcavator: ${e.message}`);
+    }
+  }
+}
+
+function findingsPage(visit) {
+  const { file } = visit.what;
+  return {
+    load: () =>
+      visit.show(async () => {
+        // The build changes that would save space (hexcavator recommend), alongside.
+        const recs = deps.runHexc(["recommend", "-json", file]).then(
+          (out) => ({ recommendations: lib.parsed(out) }),
+          (e) => ({ recommendationsError: e.message })
+        );
+        const findings = await visit.run(`Examining ${path.basename(file)}…`, ["findings", "-com", "-json", "-n", "0", file]);
+        return { kind: "findings", file, findings, ...(await recs) };
+      }),
+    on: { compareInstances: (m) => deps.compareInstances(file, m.names) },
+  };
+}
+
+// ------------------------------------------------------------ tables
+
+/**
+ * A tool's output (hexcavator `args` with -json) as tables. `options.file` is
+ * the binary (for opening symbols), `options.base` that it is compared with
+ * (for those only it has); `options.query`, a query to edit.
+ */
+function openTable(title, args, options) {
+  const { file, base, query } = options || {};
+  return openPage("table", { title, args, file: file || "", ...(base ? { base } : {}), ...(query === undefined ? {} : { query }) });
+}
+
+function tablePage(visit) {
+  const load = async () => {
+    const { title, args, file, base, query } = visit.what;
+    // (`debug`: the rows' symbols open in the views that need debug
+    // information.)
+    const debug = lib.can(await sidebarModule.capsOf(file, deps.runHexc), "why");
+    const message = { kind: "table", title, file, base, debug, query, command: sidebarModule.commandLine(args) };
+    await visit.show(
+      async () => ({ ...message, json: await visit.run(`Running ${lib.commandLine("hexcavator", args)}…`, lib.jsonArgs(args)) }),
+      (error) => ({ ...message, json: null, error })
+    );
+  };
+  return {
+    load,
+    on: {
+      query: async (m) => {
+        const query = typeof m.query === "string" ? m.query.trim() : "";
+        const { what } = visit;
+        if (query && what.query !== undefined) {
+          visit.what = { ...what, query, args: [what.args[0], what.args[1], query] };
+          visit.page.became(visit.what);
+          context.workspaceState.update("hexcavator.lastQuery", query);
+          await load();
+        }
+      },
+      openText: () => deps.sidebar().showOutput(visit.what.title, visit.what.args),
+    },
+  };
+}
+
+// ----------------------------------------------------------- symbols
+
+/**
+ * What a symbol is: "code" or "data". The debug information says (by its
+ * kind); otherwise `hint` (from the section it is in), else code.
+ */
+async function symbolKind(file, name, hint) {
+  if (!lib.can(await sidebarModule.capsOf(file, deps.runHexc), "query")) {
+    return hint === "data" ? "data" : "code";
+  }
+  try {
+    const out = await deps.runHexc(["symbols", file, `${lib.nameIs(name)} select name, kind limit 5`, "-json"]);
+    const kinds = (lib.parsed(out).rows || []).map((r) => r.kind);
+    if (kinds.some((k) => /function|thunk|block/.test(k))) {
+      return "code";
+    }
+    if (kinds.length) {
+      return "data";
+    }
+  } catch {
+    // (Fall back on the hint.)
+  }
+  return hint === "data" ? "data" : "code";
+}
+
+/** Opens a symbol: a function's code, or a datum's bytes and fields. */
+async function inspectSymbol(file, name, hint) {
+  await follow(null, await symbolKind(file, name, hint), { file, name });
+}
+
+const openDisassembly = (file, name) => follow(null, "code", { file, name });
+const openData = (file, name) => follow(null, "data", { file, name });
+
+/** The listing as a text document (bloaty's labels, or by block). */
+async function openDisassemblyText(file, name, style) {
+  const uri = vscode.Uri.from(disasm.disasmUri(file, name, style));
+  const doc = await vscode.workspace.openTextDocument(uri);
+  if (doc.languageId !== "hexcavator-disasm") {
+    await vscode.languages.setTextDocumentLanguage(doc, "hexcavator-disasm");
+  }
+  await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.Beside, preview: true });
+}
+
+/** The text of each of `files` that is on this machine (by line), else null. */
+async function readSources(files) {
+  return Promise.all(
+    (files || []).map(async (f) => {
+      try {
+        const stat = await fs.promises.stat(f);
+        if (!stat.isFile() || stat.size > 8 << 20) {
+          return { path: f, lines: null };
+        }
+        return { path: f, lines: (await fs.promises.readFile(f, "utf8")).split(/\r?\n/) };
+      } catch {
+        return { path: f, lines: null };
+      }
+    })
+  );
+}
+
+/** Opens a source file the debug information names, at `line`, if it is here. */
+async function openSource(recorded, line, binary) {
+  const local = sidebarModule.findSource(recorded, binary) || recorded;
+  try {
+    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(local));
+    const at = Math.max(0, (Number(line) || 1) - 1);
+    await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.One, preview: true, selection: new vscode.Range(at, 0, at, 0) });
+  } catch {
+    vscode.window.showWarningMessage(`${recorded} is not on this machine.`);
+  }
+}
+
+function codePage(visit) {
+  const { file, name } = visit.what;
+  const mode = () => context.globalState.get("hexcavator.disasmMode") || vscode.workspace.getConfiguration("hexcavator").get("disassemblyView") || "blocks";
+  return {
+    load: () =>
+      visit.show(
+        async () => {
+          const listing = await visit.run(`Disassembling ${shortened(name)}…`, ["disasm", "-json", file, name]);
+          return { kind: "disasm", file, listing, sources: await readSources(listing.files), mode: mode() };
+        },
+        (e) => ({ kind: "disasm", file, name, error: `hexcavator could not disassemble ${name}: ${e}` })
+      ),
+    on: {
+      openText: (m) => openDisassemblyText(file, name, m.mode === "blocks" || m.mode === "graph" ? "blocks" : "raw"),
+      mode: (m) => context.globalState.update("hexcavator.disasmMode", m.mode),
+    },
+  };
+}
+
+function dataPage(visit) {
+  const { file, name } = visit.what;
+  // How much of it to read (hexcavator's own choice, the first megabyte, until
+  // the page asks for all of it), and whether to show every element of its
+  // arrays (else the first of each, with how many more there are).
+  let most = [];
+  let elements = [];
+  const load = () =>
+    visit.show(
+      async () => ({ kind: "data", file, data: await visit.run(`Reading ${shortened(name)}…`, ["data", "-json", ...most, ...elements, file, name]) }),
+      (e) => ({ kind: "data", file, name, error: `hexcavator could not read ${name}: ${e}` })
+    );
+  return {
+    load,
+    on: {
+      allElements: () => {
+        elements = ["-n", "0"];
+        return load();
+      },
+      readAll: (m) => {
+        if (Number.isSafeInteger(m.size) && m.size > 0) {
+          most = ["-max", String(m.size)];
+          return load();
+        }
+        return undefined;
+      },
+    },
+  };
+}
+
+// ------------------------------------------------------------- types
+
+/**
+ * The Types page asks for the rows in view (a page at a time, filtered and
+ * sorted by hexcavator, which keeps the types in memory).
+ */
+function typesPage(visit) {
+  const { file } = visit.what;
+  const name = path.basename(file);
+  // (The spinner while a page is being read: the first, from the debug
+  // information, can take a while.)
+  let reading = 0;
+  const page = async (m) => {
+    const args = ["types", "-json", "-n", String(m.n || 200), "-from", String(m.from || 0), "-sort", String(m.sort || "name")];
+    if (m.desc) {
+      args.push("-desc");
+    }
+    if (isName(m.filter)) {
+      args.push("-filter", m.filter);
+      if (m.regex) {
+        args.push("-regex");
+      }
+    }
+    args.push(file);
+    const slow = setTimeout(() => visit.post({ kind: "loading", text: `Reading ${name}'s types…`, cancellable: false }), 300);
+    reading++;
+    try {
+      visit.post(Object.assign({ kind: "page", generation: m.generation }, lib.parsed(await deps.runHexc(args))));
+    } catch (e) {
+      visit.post({ kind: "failed", generation: m.generation, message: e.message });
+    } finally {
+      clearTimeout(slow);
+      if (--reading === 0) {
+        visit.post({ kind: "idle" });
+      }
+    }
+  };
+  return {
+    load: async () => visit.post({ kind: "types", file }),
+    on: { page, layout: (m) => (isName(m.name) ? openLayout(file, m.name) : undefined) },
+  };
+}
+
+/** Opens a type's layout (as a tree whose bases and members open). */
+const openLayout = (file, name) => openPage("layout", { file, name });
+
+function layoutPage(visit) {
+  const { file, name } = visit.what;
+  return {
+    load: () => visit.show(async () => ({ kind: "layout", file, layout: await visit.run(`Reading ${name}…`, ["types", "-layout", name, "-code", "-json", file]) })),
+    on: {
+      expand: async (m) => {
+        if (!Number.isSafeInteger(m.ty)) {
+          return;
+        }
+        try {
+          visit.post({ kind: "inner", ty: m.ty, layout: lib.parsed(await deps.runHexc(["types", "-ty", String(m.ty), "-json", file])) });
+        } catch (e) {
+          visit.post({ kind: "inner", ty: m.ty, layout: { parts: [] }, message: e.message });
+        }
+      },
+    },
+  };
+}
+
+// ----------------------------------------------- a binary's other pages
+
+/**
+ * Build Information: the binary's security options, the build options its
+ * objects differ in, and each object's command line (hexcavator security
+ * -audit), with its signatures (verified by hexcavator).
+ */
+function buildPage(visit) {
+  const { file } = visit.what;
+  return {
+    load: () =>
+      visit.show(async () => {
+        const signature = deps.runHexc(["signature", "-json", file]).then(lib.parsed, (e) => ({ error: e.message }));
+        const report = await visit.run(`Reading how ${path.basename(file)} was built…`, ["security", "-audit", "-json", file]);
+        return { kind: "build", file, report, signature: await signature };
+      }),
+    on: { open: (m) => (isName(m.path) ? openSource(m.path, 1, file) : undefined) },
+  };
+}
+
+/**
+ * Dependencies: what the binary loads, where its loader finds each library,
+ * and what's missing (hexcavator deps; with -system, system libraries' own too).
+ */
+function depsPage(visit) {
+  const { file } = visit.what;
+  let system = null;
+  const load = () =>
+    visit.show(async () => ({ kind: "deps", file, graph: await visit.run(`Finding what ${path.basename(file)} loads…`, ["deps", "-json", ...(system ? ["-system"] : []), file]) }));
+  const asked = (m) => {
+    system = !!m.system;
+    return load();
+  };
+  return {
+    // (Read once the page says whether system libraries' are wanted.)
+    load: async () => (system === null ? undefined : load()),
+    on: {
+      ready: asked,
+      refresh: asked,
+      // (A library it loads, to look inside: in the sidebar.)
+      openBinary: (m) => isName(m.path) && fs.existsSync(m.path) && deps.sidebar().add(m.path),
+    },
+  };
+}
+
+/**
+ * Initialization: what runs when the binary is loaded, before its main, in
+ * order (hexcavator init), each function opening to what it calls (hexcavator
+ * init -callees, asked as opened).
+ */
+function initPage(visit) {
+  const { file } = visit.what;
+  return {
+    load: () => visit.show(async () => ({ kind: "init", file, data: await visit.run(`Finding what runs before ${path.basename(file)}'s main…`, ["init", "-json", "-calls", file]) })),
+    on: {
+      callees: async (m) => {
+        if (Number.isSafeInteger(m.node)) {
+          try {
+            visit.post(Object.assign({ kind: "callees" }, lib.parsed(await deps.runHexc(["init", "-json", "-callees", String(m.node), file]))));
+          } catch {
+            visit.post({ kind: "callees", node: m.node, callees: [] });
+          }
+        }
+      },
+    },
+  };
+}
+
+/**
+ * Relocations: what the loader patches when it loads the binary, by table,
+ * type, section, the data each patches and what each points to, and the
+ * tables of pointers offsets could replace (hexcavator relocations).
+ */
+function relocationsPage(visit) {
+  const { file } = visit.what;
+  return {
+    load: () => visit.show(async () => ({ kind: "relocations", file, report: await visit.run(`Reading ${path.basename(file)}'s relocations…`, ["relocations", "-json", "-n", "0", file]) })),
+  };
+}
+
+/** What -save writes, by how an item is shown: its file's extension. */
+const SAVED_AS = { group: null, image: null, bitmap: "bmp", text: "txt", table: "txt" };
+
+/**
+ * Resources: what the binary holds besides its code, and what it says of
+ * itself (hexcavator resources), each decoded when it's selected (-show),
+ * saved (-save) or copied on request.
+ */
+function resourcesPage(visit) {
+  const { file } = visit.what;
+  const show = async (m, args) => {
+    if (typeof m.id !== "string") {
+      return;
+    }
+    try {
+      visit.post({ kind: "item", item: lib.parsed(await deps.runHexc(["resources", "-json", ...args, "-show", m.id, file])) });
+    } catch (e) {
+      visit.post({ kind: "itemFailed", id: m.id, message: e.message });
+    }
+  };
+  return {
+    load: () => visit.show(async () => ({ kind: "resources", file, list: await visit.run(`Reading ${path.basename(file)}'s resources…`, ["resources", "-json", file]) })),
+    on: {
+      show: (m) => show(m, []),
+      // (All of an item's bytes: -show gives the first 64 KB.)
+      whole: (m) => show(m, ["-n", "0"]),
+      save: async (m) => {
+        if (typeof m.id !== "string") {
+          return;
+        }
+        // (A name for the file: the resource's, and what it'll be.)
+        const ext = m.view === "group" || m.view === "image" ? (/CURSOR/.test(m.id) ? "cur" : "ico") : SAVED_AS[m.view] || "bin";
+        const stem = String(m.name || m.id).replace(/^#/, "").replace(/[^\w.-]+/g, "_") || "resource";
+        const target = await vscode.window.showSaveDialog({
+          defaultUri: vscode.Uri.file(path.join(path.dirname(file), `${stem}.${ext}`)),
+          title: `Save ${m.id}`,
+        });
+        if (!target) {
+          return;
+        }
+        try {
+          await deps.runHexc(["resources", "-show", m.id, "-save", target.fsPath, file]);
+          vscode.window.setStatusBarMessage(`Saved ${m.id} to ${path.basename(target.fsPath)}`, 3000);
+        } catch (e) {
+          vscode.window.showErrorMessage(`hexcavator: ${e.message}`);
+        }
+      },
+    },
+  };
+}
+
+// ---------------------------------------------------------- registered
+
+/** "Open With… → Hexcavator Size": the report as the binary's editor. */
+class SizeEditor {
+  openCustomDocument(uri) {
+    return { uri, dispose() {} };
+  }
+
+  resolveCustomEditor(document, panel) {
+    panel.webview.options = webviewOptions();
+    new Page(panel, [{ kind: "report", what: { file: document.uri.fsPath } }], 0, true).show();
+  }
+}
+
+/**
+ * Registers the pages. `given`: runHexc(args, cancel, raw), sidebar()
+ * (once there is one), compareInstances(file, names), and binaries (the
+ * filters of a dialog that opens one).
+ */
+function register(extension, given) {
+  context = extension;
+  deps = given;
+  status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+  context.subscriptions.push(
+    status,
+    vscode.window.registerCustomEditorProvider("hexcavator.sizeEditor", new SizeEditor(), {
+      webviewOptions: { retainContextWhenHidden: true },
+      supportsMultipleEditorsPerDocument: true,
+    }),
+    ...[...new Set(Object.values(KINDS).map((k) => k.type))].map((type) => vscode.window.registerWebviewPanelSerializer(type, { deserializeWebviewPanel: restore })),
+    vscode.commands.registerCommand("hexcavator.back", () => activePage && activePage.step(-1)),
+    vscode.commands.registerCommand("hexcavator.forward", () => activePage && activePage.step(1))
+  );
+}
+
+module.exports = { register, openPage, openReport, openTable, openLayout, openDisassembly, openData, inspectSymbol, sizeArgs, KINDS };

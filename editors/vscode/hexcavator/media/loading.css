@@ -75,3 +75,28 @@
     animation-duration: 2.4s;
   }
 }
+
+/* Back and Forward, on a page that followed links (page.js). */
+#history {
+  display: flex;
+  justify-content: space-between;
+  gap: 1em;
+  padding: 2px 0;
+}
+#history[hidden] {
+  display: none;
+}
+#history button {
+  background: none;
+  border: none;
+  padding: 1px 4px;
+  color: var(--vscode-textLink-foreground);
+  font: inherit;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#history button:disabled {
+  visibility: hidden;
+}

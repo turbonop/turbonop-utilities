@@ -57,21 +57,21 @@ window.acquireVsCodeApi = function () {
 """
 
 
-# The pages' Content-Security-Policy, as extension.js gives them it (each
-# page has its own copy: all the same, but that the Resources page may show
-# data: images). Here the scripts and styles are in the page, by nonce, where
-# the extension's are files; what is refused is otherwise the same: a
-# style="" attribute set from a script, an inline handler, eval.
+# The pages' Content-Security-Policy, as pages.js gives them it (the
+# Resources page may show data: images too). Here the scripts and styles are
+# in the page, by nonce, where the extension's are files; what is refused is
+# otherwise the same: a style="" attribute set from a script, an inline
+# handler, eval.
 NONCE = "harness"
 
 
 def policy(images=False):
-    with open(os.path.join(os.path.dirname(HERE), "extension.js"), encoding="utf-8") as f:
+    with open(os.path.join(os.path.dirname(HERE), "pages.js"), encoding="utf-8") as f:
         given = re.findall(r'http-equiv="Content-Security-Policy" content="(.*)">', f.read())
-    extra = """${images ? " img-src data:;" : ""}"""
-    plain = {g.replace(extra, "").replace("panel.webview", "webview") for g in given}
-    assert len(plain) == 1 and any(extra in g for g in given), f"the pages' policies: {given}"
-    p = plain.pop()
+    assert len(given) == 1, f"the pages' policies: {given}"
+    extra = """${k.images ? " img-src data:;" : ""}"""
+    assert extra in given[0], given
+    p = given[0].replace(extra, "")
     for ours, name in [("${webview.cspSource}", f"'nonce-{NONCE}'"), ("${nonce}", NONCE)]:
         assert ours in p, p
         p = p.replace(ours, name)
@@ -108,6 +108,7 @@ def page(message, then="", vscode=False):
 <div id="main"><div id="map"></div><div id="tip"></div></div>
 <div id="legend"></div><div id="details"></div><pre id="posted"></pre>
 <script nonce="{NONCE}">{VSCODE_STUB if vscode else ""}</script>
+<script nonce="{NONCE}">{read("page.js")}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
 <script nonce="{NONCE}">{read("treemap.js")}</script>
 <script nonce="{NONCE}">{read("disasm.js")}</script>
@@ -132,6 +133,7 @@ def disasm_page(message, then="", vscode=False, state=None):
     return f"""{head()}<style nonce="{NONCE}">{THEME}{read("disasm-view.css")}{read("loading.css")}{read("list.css")}</style></head><body>
 <header id="header"></header><div id="toolbar"></div><div id="body"></div><pre id="posted"></pre>
 <script nonce="{NONCE}">{stub}</script>
+<script nonce="{NONCE}">{read("page.js")}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
 <script nonce="{NONCE}">{read("graph.js")}</script>
 <script nonce="{NONCE}">{read("disasm.js")}</script>
@@ -153,6 +155,7 @@ def data_page(message, then="", state=None):
     return f"""{head()}<style nonce="{NONCE}">{THEME}{read("disasm-view.css")}{read("data-view.css")}{read("loading.css")}{read("list.css")}</style></head><body>
 <header id="header"></header><div id="toolbar"></div><div id="body"></div><pre id="posted"></pre>
 <script nonce="{NONCE}">{stub}</script>
+<script nonce="{NONCE}">{read("page.js")}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
 <script nonce="{NONCE}">{read("list.js")}</script>
 <script nonce="{NONCE}">{read("data-view.js")}</script>
@@ -169,6 +172,7 @@ def table_page(message, then=""):
     return f"""{head()}<style nonce="{NONCE}">{THEME}{read("disasm-view.css")}{read("table-view.css")}{read("loading.css")}{read("list.css")}</style></head><body>
 <header id="header"></header><div id="toolbar"></div><div id="body"></div><pre id="posted"></pre>
 <script nonce="{NONCE}">{VSCODE_STUB}</script>
+<script nonce="{NONCE}">{read("page.js")}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
 <script nonce="{NONCE}">{read("list.js")}</script>
 <script nonce="{NONCE}">{read("table.js")}</script>
@@ -521,6 +525,7 @@ window.__answers = {json.dumps(pages or {})};
     return f"""{head(images="resources-view.js" in script)}<style nonce="{NONCE}">{THEME}{read("view.css")}{read("loading.css")}{read("list.css")}</style></head><body class="treemode">
 <header id="header"></header><div id="toolbar"></div><div id="main"></div><pre id="posted"></pre>
 <script nonce="{NONCE}">{VSCODE_STUB}{answers}</script>
+<script nonce="{NONCE}">{read("page.js")}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
 <script nonce="{NONCE}">{read("list.js")}</script>
 {"".join(f"<script nonce='{NONCE}'>{read(s)}</script>" for s in ([script] if isinstance(script, str) else script))}
@@ -836,6 +841,7 @@ window.__answers = {json.dumps(answers)};
     return f"""{head()}<style nonce="{NONCE}">{THEME}{read("view.css")}{read("loading.css")}{read("list.css")}</style></head><body class="treemode">
 <header id="header"></header><div id="toolbar"></div><div id="main"></div><pre id="posted"></pre>
 <script nonce="{NONCE}">{VSCODE_STUB}{stub}</script>
+<script nonce="{NONCE}">{read("page.js")}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
 <script nonce="{NONCE}">{read("list.js")}</script>
 <script nonce="{NONCE}">{read("init-view.js")}</script>

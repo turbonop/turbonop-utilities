@@ -77,7 +77,8 @@
           {
             class: "callee",
             href: "#",
-            title: `Disassemble ${ops}`,
+            title: `Disassemble ${ops} (Ctrl+click: in a page of its own); right-click for more`,
+            "data-vscode-context": hexcSymbolContext(state.message.file, ops, "code"),
             onclick: (e) => {
               e.preventDefault();
               post({ command: "disassemble", name: ops });

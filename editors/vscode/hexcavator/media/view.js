@@ -272,7 +272,7 @@
     );
     // (Typing goes on where it was.)
     if (state.typing) {
-      const box = $("search");
+      const box = /** @type {HTMLInputElement} */ ($("search"));
       box.focus();
       box.setSelectionRange(box.value.length, box.value.length);
     }
@@ -406,7 +406,7 @@
       const id = state.focusChip;
       state.focusChip = null;
       requestAnimationFrame(() => {
-        const c = document.querySelector(`.gchip[data-id="${id}"]`);
+        const c = /** @type {HTMLElement} */ (document.querySelector(`.gchip[data-id="${id}"]`));
         if (c) {
           c.focus();
         }

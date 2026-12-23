@@ -382,5 +382,5 @@ function tablesOf(json) {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { sortKey, naturalKey, sortRows, heading, cellText, tablesOf, SIZE_KEY };
+  module.exports = { sortKey, naturalKey, sortRows, sortableTable, heading, cellText, tablesOf, SIZE_KEY };
 }

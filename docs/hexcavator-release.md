@@ -141,7 +141,8 @@ are.
   (`pages.js`: what every page does, once).
 - [x] The keyboard, screen readers, light and high-contrast themes.
 - [x] A walkthrough, screenshots, a changelog.
-- JavaScript type-checked; shared helpers and one client of `serve`.
+- [x] JavaScript type-checked.
+- Shared helpers and one client of `serve`.
 
 ## Performance
 

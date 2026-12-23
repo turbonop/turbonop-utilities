@@ -175,6 +175,16 @@ jobs:
           exe=$PWD/../../../target/release/hexcavator
           if [ -f "$exe.exe" ]; then exe=$exe.exe; fi
           for t in test/*.test.js; do node "$t" "$exe" || exit 1; done
+      # Its JavaScript, by TypeScript's checker (the extension itself
+      # depends on no package: these are put outside it).
+      - if: runner.os == 'Linux'
+        working-directory: editors/vscode/hexcavator
+        run: |
+          tsc=$RUNNER_TEMP/tsc
+          npm install --prefix "$tsc" --no-save --ignore-scripts typescript@5.9.3 @types/node@22.20.8 @types/vscode@1.85.0
+          for p in extension pages; do
+            node "$tsc/node_modules/typescript/lib/tsc.js" -p test/types/$p.json --typeRoots "$tsc/node_modules/@types"
+          done
       - if: runner.os == 'Windows'
         run: python editors/vscode/hexcavator/test/harness.py target/release/hexcavator.exe testdata/xref/xref-x64.exe testdata/xref/xref-x64-renamed.exe
       # Dump Analyzer's debug adapter session: with canned answers, and with

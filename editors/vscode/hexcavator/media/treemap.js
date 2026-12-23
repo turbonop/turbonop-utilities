@@ -86,8 +86,7 @@ function worst(areas, start, end, sum, side) {
  */
 function layoutNested(root, rect, domain, options) {
   const { levels = 2, limit = 800, header = 18, minNest = { w: 90, h: 54 }, pad = 2 } = options || {};
-  const out = [];
-  out.left = 0;
+  const out = Object.assign([], { left: 0 });
   let next = [{ row: root, path: [], area: rect }];
   for (let depth = 0; depth < levels && next.length; depth++) {
     const now = next;

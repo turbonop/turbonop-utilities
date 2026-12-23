@@ -191,7 +191,7 @@
                 }
               },
             }),
-            el("button", { class: "icon", onclick: () => post({ command: "query", query: $("query").value }) }, "Run")
+            el("button", { class: "icon", onclick: () => post({ command: "query", query: (/** @type {HTMLInputElement} */ ($("query"))).value }) }, "Run")
           )
         : null;
     $("toolbar").replaceChildren(

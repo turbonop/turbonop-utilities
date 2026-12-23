@@ -118,7 +118,7 @@
       return;
     }
     const r = state.report;
-    page.append(security(r), signatures(state.signature), mismatches(r), toolchain(r), objects(r));
+    page.append(security(r), signatures(state.signature), mismatches(r), toolchain(r), objects());
     for (const d of page.querySelectorAll("details.card")) {
       if (closed.has(d.id)) {
         d.open = false;
@@ -131,12 +131,12 @@
 
   /** Draws the Objects section again, alone (the page stays where it is). */
   function renderObjects() {
-    const old = $("objects");
+    const old = /** @type {HTMLDetailsElement} */ ($("objects"));
     if (!old) {
       render();
       return;
     }
-    const card = objects(state.report);
+    const card = objects();
     card.open = old.open;
     old.replaceWith(card);
     state.list.paint();

@@ -426,7 +426,7 @@
     );
     const body = $("body");
     // (Drawn again as a row opens, say: scrolled where it was.)
-    const at = [...body.children].map((p) => [p.className, p.scrollTop]);
+    const at = new Map([...body.children].map((p) => [p.className, p.scrollTop]));
     const focused = document.activeElement && document.activeElement.classList.contains("vtree");
     body.replaceChildren();
     hexRows = null;

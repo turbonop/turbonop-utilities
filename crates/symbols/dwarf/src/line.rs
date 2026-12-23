@@ -210,6 +210,20 @@ pub fn line_program<'d>(
     offset: u64,
     address_size: u8,
 ) -> Option<LineProgram<'d>> {
+    read_program(s, offset, address_size, true)
+}
+
+/// [`line_program`] without its rows: its header alone is read.
+pub fn line_header<'d>(s: &Sections<'d>, offset: u64, address_size: u8) -> Option<LineProgram<'d>> {
+    read_program(s, offset, address_size, false)
+}
+
+fn read_program<'d>(
+    s: &Sections<'d>,
+    offset: u64,
+    address_size: u8,
+    with_rows: bool,
+) -> Option<LineProgram<'d>> {
     let mut r = Reader::new(s.line, usize::try_from(offset).ok()?, s.endian);
     let (_, end, dwarf64) = r.initial_length()?;
     r.data = &s.line[..end];
@@ -275,6 +289,9 @@ pub fn line_program<'d>(
         files,
         rows: Vec::new(),
     };
+    if !with_rows {
+        return Some(p);
+    }
 
     r.pos = program;
     let fresh = |address: u64| Row {

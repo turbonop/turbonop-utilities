@@ -152,6 +152,7 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
             sources,
             debug.as_deref(),
             &crates_of(path, debug_file, sources, slice),
+            slice,
         )
         .map_err(Error::format(path))?;
         // (Without a linker's map, a debug map's archives are the

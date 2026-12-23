@@ -143,3 +143,172 @@ fn a_class_s_view_and_what_it_lacks() {
         "{typo}"
     );
 }
+
+/// A name in the two builds of testdata/four-formats, as text and as JSON.
+fn compared(options: &[&str], format: &str, name: &str) -> (i32, String, String) {
+    let image = |build: &str| testdata(&format!("four-formats/{build}.{format}"));
+    let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
+        .arg("about")
+        .args(options)
+        .args([image("shop-v2").as_os_str(), name.as_ref(), "--".as_ref()])
+        .arg(image("shop"))
+        .output()
+        .unwrap();
+    let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+    (
+        out.status.code().unwrap(),
+        text(out.stdout),
+        text(out.stderr),
+    )
+}
+
+const FORMATS: [&str; 4] = ["exe", "elf", "macho", "wasm"];
+
+/// A symbol before and after, in every format: `run` calls `refund`, which
+/// is new; `scratch` grew; the rest only moved.
+#[test]
+fn before_and_after() {
+    for format in FORMATS {
+        let json = |name: &str| -> Value {
+            let (code, out, err) = compared(&["--json"], format, name);
+            assert_eq!(code, 0, "{format} {name}: {err}");
+            serde_json::from_str(&out).unwrap()
+        };
+        let has = |v: &Value, what: &str| {
+            let all = v["differences"].as_array().unwrap();
+            all.iter().any(|d| d == what)
+        };
+        let run = json("run");
+        assert_eq!(run["schemaVersion"], 1);
+        assert_eq!(
+            (&run["name"], &run["state"]),
+            (&"run(int)".into(), &"changed".into())
+        );
+        assert!(has(&run, "size") && has(&run, "code"), "{format}: {run}");
+        assert_eq!(run["code"]["sameInstructions"], false);
+        let lines = run["code"]["listing"]["lines"].as_array().unwrap();
+        let of = |mark: &str| -> Vec<&str> {
+            let marked = lines.iter().filter(|l| l[0] == mark);
+            marked.filter_map(|l| l[1].as_str()).collect()
+        };
+        assert!(of("+").iter().any(|l| l.contains("refund")), "{format}");
+        assert!(!of("-").iter().any(|l| l.contains("refund")), "{format}");
+        // (Nothing is a difference only by its address, or its index.)
+        for name in ["measure", "charge", "largest"] {
+            let calls = |mark| of(mark).iter().filter(|l| l.contains(name)).count();
+            assert_eq!((calls("-"), calls("+")), (0, 0), "{format}: {name}");
+        }
+
+        let refund = json("refund");
+        assert_eq!(refund["state"], "added");
+        assert!(refund["before"].is_null() && refund["absence"].is_string());
+        assert!(refund["after"]["file"].as_u64().unwrap() > 0);
+
+        let scratch = json("scratch");
+        assert_eq!(scratch["state"], "changed");
+        assert!(has(&scratch, "size") && !has(&scratch, "data"), "{format}");
+        assert_eq!(
+            (&scratch["before"]["vm"], &scratch["after"]["vm"]),
+            (&4096.into(), &8192.into())
+        );
+
+        // Code that refers to what moved is the same.
+        for name in ["describe", "forgotten", "total", "measure"] {
+            let v = json(name);
+            assert!(!has(&v, "code") && !has(&v, "references"), "{format}: {v}");
+            assert_eq!(
+                (&v["state"], &v["code"]["sameInstructions"]),
+                (&"same".into(), &true.into())
+            );
+            assert!(v["code"]["listing"].is_null());
+        }
+        let operations = json("operations");
+        assert!(!has(&operations, "data"), "{format}: {operations}");
+    }
+}
+
+/// The text, of a function and of what neither has.
+#[test]
+fn before_and_after_as_text() {
+    let (code, out, _) = compared(&[], "macho", "run");
+    assert_eq!(code, 0);
+    assert!(
+        out.starts_with(
+            "\
+run(int)
+Changed: its address, size, code.
+
+  kind        function
+~ address     0x100000680 -> 0x1000006c0
+~ size        408 bytes -> 420 bytes (+12)
+  section     __TEXT,__text
+  compiland   shop.cpp
+  source      ./shop.cpp:62
+
+Its code, addresses left out: 102 -> 105 lines, "
+        ),
+        "{out}"
+    );
+    // (The page of `scratch` starts with `stock`.)
+    assert!(
+        out.contains("-     adrp        x9,shop::scratch+0x5\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("+     bl          shop::refund(int)\n"),
+        "{out}"
+    );
+    let (_, out, _) = compared(&[], "elf", "price_table");
+    assert!(out.contains("The same in both.\n"), "{out}");
+    let (_, out, _) = compared(&[], "elf", "scratch");
+    assert!(
+        out.ends_with("The 4096 bytes that both have are the same.\n"),
+        "{out}"
+    );
+    // None is guessed, nor made up.
+    let (code, _, err) = compared(&[], "elf", "largest");
+    assert_eq!(code, 3);
+    assert!(err.contains("could be any of 2"), "{err}");
+    let (code, _, err) = compared(&[], "elf", "nope");
+    assert_eq!(code, 3);
+    assert!(err.contains("in either build"), "{err}");
+}
+
+/// A datum's bytes, and where its pointers point: two of one image's
+/// tables, as if they were two builds' (the image is its own base).
+#[test]
+fn the_same_image() {
+    for format in FORMATS {
+        let image = testdata(&format!("four-formats/shop.{format}"));
+        for name in ["run", "operations", "greeting", "start"] {
+            let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
+                .arg("about")
+                .args([image.as_os_str(), name.as_ref(), "--".as_ref()])
+                .arg(&image)
+                .output()
+                .unwrap();
+            let text = String::from_utf8(out.stdout).unwrap();
+            assert!(
+                text.contains("The same in both."),
+                "{format} {name}: {text}"
+            );
+        }
+    }
+}
+
+/// `disasm` takes a name as the other commands give it, which an ELF or
+/// Mach-O symbol table, or a name section, spells otherwise.
+#[test]
+fn disasm_by_the_debug_information_s_name() {
+    for format in FORMATS {
+        let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
+            .arg("disasm")
+            .arg(testdata(&format!("four-formats/shop.{format}")))
+            .arg("shop::total(const shop::Order&)")
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.starts_with("shop::total("), "{format}: {text}");
+        assert!(text.lines().count() > 10, "{format}");
+    }
+}

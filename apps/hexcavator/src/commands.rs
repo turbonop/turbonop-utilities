@@ -355,7 +355,7 @@ static COMMANDS: &[Command] = &[
         summary: "everything known of a function or datum, or why it isn't there",
         about: crate::about::ABOUT,
         options: crate::about::OPTIONS,
-        compares: false,
+        compares: true,
         run: Run::Parsed(crate::about::run),
     },
     Command {

@@ -23,6 +23,7 @@
 #[cfg(test)]
 use turbonop_global_alloc as _;
 
+pub mod about;
 pub mod annotations;
 pub mod at;
 pub mod data;
@@ -32,7 +33,9 @@ pub mod inlines;
 pub mod relocations;
 mod session;
 pub mod sourcefiles;
+pub mod symbol_diff;
 pub mod symbols;
+pub mod types;
 pub mod vtables;
 
 pub use error::Error;

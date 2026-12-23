@@ -391,6 +391,10 @@ fn analyses(f: &str, debug: &[&str], s: &Scratch) {
     // (Its own names, as they come: the symbols of a small program.)
     for name in ["main", "_main", "DllMain", "compute", "add", "square"] {
         run("about", &[], &[name]);
+        let mut compared = vec!["about"];
+        compared.extend(debug);
+        compared.extend([f, name, "--", f]);
+        hexcavator(&compared);
         run("data", &[], &[name]);
         run("why", &[], &[name]);
         run("refs", &[], &[name]);

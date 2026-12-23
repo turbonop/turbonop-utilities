@@ -258,7 +258,7 @@
           ? "…"
           : state.query.trim()
             ? `${state.matched.toLocaleString()} of ${state.types.toLocaleString()} types match`
-            : `${state.types.toLocaleString()} types`;
+            : state.note || `${state.types.toLocaleString()} types`;
     const wrap = el(
       "div",
       { class: "treewrap" },
@@ -371,6 +371,7 @@
       const fresh = state.matched == null;
       state.types = m.types;
       state.waste = m.waste;
+      state.note = m.note;
       state.matched = m.matched;
       state.error = null;
       const had = state.rows.size;

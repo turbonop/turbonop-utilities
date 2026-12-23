@@ -349,6 +349,23 @@ impl<'data> PdbInfo<'data> {
         Ok(None)
     }
 
+    pub fn recorded(&self) -> crate::Recorded {
+        let types = self.pdb.types().is_ok_and(|t| !t.is_empty());
+        let mut out = crate::Recorded {
+            types,
+            ..crate::Recorded::default()
+        };
+        if let Ok(dbi) = self.pdb.dbi() {
+            for m in dbi.modules().iter().filter(|m| m.stream().is_some()) {
+                // (Every module's symbols begin with a signature, and the
+                // linker's own module has some whatever else was stripped.)
+                out.functions |= m.name != LINKER_MODULE && m.header.sym_byte_size.get() > 4;
+                out.lines |= m.header.c13_byte_size.get() > 0 || m.header.c11_byte_size.get() > 0;
+            }
+        }
+        out
+    }
+
     pub fn annotations(&self) -> Result<Vec<crate::Annotation>> {
         let dbi = self.pdb.dbi()?;
         let mut out = Vec::new();

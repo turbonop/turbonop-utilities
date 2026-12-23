@@ -56,6 +56,8 @@ pub fn read(
     if let Some(p) = info.pdb() {
         let linker = info
             .linker_info()
+            .ok()
+            .flatten()
             .map(|i| i.environment)
             .unwrap_or_default();
         return Ok((pdb_builds(p)?, linker));

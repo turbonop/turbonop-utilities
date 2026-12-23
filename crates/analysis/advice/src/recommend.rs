@@ -147,7 +147,7 @@ impl Link {
         compiled: &turbonop_references::compiled::Compiled,
     ) -> Link {
         let mut link = Link::judged();
-        if let Ok(d) = debug.discarded_functions() {
+        if let Ok(Some(d)) = debug.discarded_functions() {
             // (A dropped function kept code calls was folded: mold keeps no
             // symbol of it, as it keeps none of what it collects.)
             link.opt_icf = d.shared || !d.called.is_empty();

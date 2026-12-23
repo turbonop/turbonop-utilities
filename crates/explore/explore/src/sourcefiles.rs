@@ -6,6 +6,7 @@ use std::path::Path;
 use serde::Serialize;
 use turbonop_debuginfo::SourceLines;
 
+use crate::session::unrecorded;
 use crate::{Error, Session, pick};
 
 /// Which image, and how much to list.
@@ -28,6 +29,9 @@ pub struct Response {
     pub bytes: u64,
     /// The files, the most bytes first, to the limit.
     pub list: Vec<File>,
+    /// Why it lists none, if that is for want of a record of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// A source file.
@@ -94,7 +98,15 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     list.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.file.cmp(&b.file)));
     let (files, bytes) = (list.len(), list.iter().map(|f| f.bytes).sum());
     list.truncate(request.limit);
-    Ok(Response { files, bytes, list })
+    let note = (files == 0)
+        .then(|| unrecorded(&opened, program.debug.recorded().lines, "source lines"))
+        .flatten();
+    Ok(Response {
+        files,
+        bytes,
+        list,
+        note,
+    })
 }
 
 /// The code from the source file `name` names (its path, or a regular

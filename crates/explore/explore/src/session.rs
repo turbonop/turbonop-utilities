@@ -75,6 +75,17 @@ pub(crate) fn note(opened: &Opened) -> Option<String> {
         .map(|_| turbonop_program::inferred_note(opened.path()))
 }
 
+/// What is to be said of an answer that found nothing, in debug information
+/// that doesn't record `what` (`recorded`).
+pub(crate) fn unrecorded(opened: &Opened, recorded: bool, what: &str) -> Option<String> {
+    (!recorded).then(|| {
+        format!(
+            "The debug information ({}) records no {what}: the program's, if any, aren't known.",
+            opened.debug_path().display()
+        )
+    })
+}
+
 /// Cancels a [`Session`]: its question ends at the next step of its work
 /// with [`Error::Cancelled`].
 #[derive(Clone, Debug)]

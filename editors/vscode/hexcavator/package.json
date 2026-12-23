@@ -100,6 +100,12 @@
         "icon": "$(play)"
       },
       {
+        "command": "hexcavator.goTo",
+        "title": "Go to Symbol or Address…",
+        "category": "Hexcavator",
+        "icon": "$(search)"
+      },
+      {
         "command": "hexcavator.query",
         "title": "Query Symbols…",
         "category": "Hexcavator",
@@ -330,6 +336,11 @@
           "command": "hexcavator.revealFile",
           "when": "view == hexcavator.binaries && viewItem =~ /^hexcavator\\.(binary|diff)$/",
           "group": "1@3"
+        },
+        {
+          "command": "hexcavator.goTo",
+          "when": "view == hexcavator.binaries && viewItem == hexcavator.binary",
+          "group": "1_ask@0"
         },
         {
           "command": "hexcavator.query",
@@ -619,6 +630,14 @@
         }
       ]
     },
+    "keybindings": [
+      {
+        "command": "hexcavator.goTo",
+        "key": "ctrl+g",
+        "mac": "cmd+g",
+        "when": "activeWebviewPanelId =~ /hexc/ || activeCustomEditorId == 'hexcavator.sizeEditor'"
+      }
+    ],
     "configuration": {
       "title": "Hexcavator",
       "properties": {

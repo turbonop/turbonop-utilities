@@ -427,6 +427,37 @@ function symbolsArgs(file, functionsOnly, typed, n) {
   return ["symbols", "-json", file, `${filter} sort by file desc select name, kind, file, source, line, compiland limit ${n}`];
 }
 
+/**
+ * The address `typed` is, as hexcavator takes one, or null: hexadecimal with
+ * 0x, or eight digits or more (WinDbg's grave accent among them, or not).
+ */
+function typedAddress(typed) {
+  const digits = typed.trim().replace(/`/g, "");
+  return /^(0x[0-9a-f]{1,16}|[0-9a-f]{8,16})$/i.test(digits) ? digits : null;
+}
+
+/** The arguments for what is at an address. */
+function atArgs(file, address) {
+  return ["at", "--json", file, address];
+}
+
+/**
+ * What is at an address (`hexcavator at --json`) to pick from: the names of
+ * the symbol there, each with how far into it the address is, and its place.
+ */
+function atPicks(at) {
+  const sources = at.sources || {};
+  const symbol = sources.symbols;
+  const into = symbol ? BigInt(at.offset || at.address) - BigInt(symbol.start) : 0n;
+  const place = ["sections", "compileunits"].map((s) => sources[s] && baseName(sources[s].label)).filter(Boolean).join(" · ");
+  return (at.symbols || []).map((s) => ({
+    label: s.name,
+    description: `${into ? `+0x${into.toString(16)} · ` : ""}${s.kind}${s.folded ? ", folded" : ""}`,
+    detail: `${at.address} · ${place}`,
+    name: s.name,
+  }));
+}
+
 /** The arguments for types to pick from: as symbolsArgs, by name. */
 function typesArgs(file, typed, n) {
   return ["types", "-json", "-n", String(n), "-sort", "size", "-desc", ...(typed && typed.trim() ? ["-regex", "-filter", typedPattern(typed)] : []), file];
@@ -719,6 +750,9 @@ module.exports = {
   argsWith,
   titleOf,
   symbolsArgs,
+  typedAddress,
+  atArgs,
+  atPicks,
   typesArgs,
   sourceFunctionsArgs,
   familyOf,

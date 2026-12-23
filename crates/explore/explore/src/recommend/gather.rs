@@ -109,6 +109,7 @@ pub(super) fn recommendations(session: &Session, program: &Program<'_>) -> Resul
     let link = debug
         .linker_info()
         .ok()
+        .flatten()
         .and_then(|i| i.command_line().map(Link::from_command_line));
     let compiled = turbonop_references::compiled::Compiled::of(debug);
     // (Objects compiled without -ffunction-sections leave nothing to judge

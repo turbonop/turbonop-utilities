@@ -98,6 +98,10 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         question: question(args, base.as_deref(), limit)?,
     };
     let response = types::compute(session, &request)?;
+    if let Response::List(List { note, .. }) | Response::Page(types::Page { note, .. }) = &response
+    {
+        crate::out::note(note.as_deref());
+    }
     // (Lists are compact: a large program has hundreds of thousands.)
     let compact = matches!(
         response,

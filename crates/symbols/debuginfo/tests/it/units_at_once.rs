@@ -67,7 +67,7 @@ fn account(file: &[u8]) -> Vec<String> {
     for s in &symbols {
         out.push(format!("{s:?} {}", d.type_name(TypeRef(s.type_index))));
     }
-    out.extend(d.data_symbols().iter().map(|s| format!("{s:?}")));
+    out.extend(d.data_symbols().unwrap().iter().map(|s| format!("{s:?}")));
     out.extend(d.classes().unwrap().iter().map(|c| format!("{c:?}")));
     out.extend(d.layouts().unwrap().iter().map(|l| format!("{l:?}")));
     for s in symbols.iter().take(100) {

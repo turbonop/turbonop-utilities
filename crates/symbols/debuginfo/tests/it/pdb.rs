@@ -109,7 +109,7 @@ fn compilands_and_groups_agree_with_sizebench() {
 
         // SizeBench's COFF groups are ours (the non-empty ones), plus some
         // it synthesizes; names it had to make unique get a suffix.
-        let groups = info.groups().unwrap();
+        let groups = info.groups().unwrap().unwrap();
         assert!(groups.windows(2).all(|w| w[0].addr <= w[1].addr));
         let ours: BTreeSet<(String, u64)> = groups
             .iter()
@@ -144,7 +144,7 @@ fn linker_info() {
     for (name, _, pdb_path) in binaries() {
         let data = read(&pdb_path);
         let info = DebugInfo::parse(&data).unwrap();
-        let linker = info.linker_info().unwrap();
+        let linker = info.linker_info().unwrap().unwrap();
         if name.ends_with("Dllx64MinimalPDB") {
             assert!(linker.minimal, "{name}");
         } else if name.ends_with("Dllx64Managed") {

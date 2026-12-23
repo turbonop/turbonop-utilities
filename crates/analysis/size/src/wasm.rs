@@ -124,6 +124,7 @@ fn variables(data: &[u8]) -> Vec<DataSymbol> {
     debug
         .data_symbols()
         .into_iter()
+        .flatten()
         .filter_map(|s| {
             Some(DataSymbol {
                 addr: s.addr.checked_sub(turbonop_image::WASM_MEMORY)?,

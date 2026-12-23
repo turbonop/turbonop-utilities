@@ -984,6 +984,29 @@ impl<'data> DwarfInfo<'data> {
         }
     }
 
+    /// Which kinds of thing its units describe, by the DIEs their
+    /// abbreviations are of: no DIE is read.
+    pub fn recorded(&self) -> crate::Recorded {
+        let index = self.index();
+        let mut out = crate::Recorded::default();
+        for a in index.abbrevs.values().flat_map(Abbrevs::iter) {
+            out.functions |= a.tag == DW_TAG_SUBPROGRAM;
+            // (Those with a layout: line tables alone have no type, and
+            // assemblers' units neither.)
+            out.types |= matches!(
+                a.tag,
+                DW_TAG_BASE_TYPE
+                    | DW_TAG_STRUCTURE_TYPE
+                    | DW_TAG_CLASS_TYPE
+                    | DW_TAG_UNION_TYPE
+                    | DW_TAG_ENUMERATION_TYPE
+            );
+        }
+        let files = u32::try_from(self.splits.len()).unwrap_or(u32::MAX);
+        out.lines = (0..=files).any(|f| !self.sections_of(f, &[Kind::Line]).line.is_empty());
+        out
+    }
+
     /// A unit's abbreviations.
     fn abbrevs_of(&self, u: &Unit<'_>) -> Option<&Abbrevs> {
         self.index().abbrevs.get(&(u.source, u.abbrev_offset))

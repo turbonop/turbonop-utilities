@@ -327,12 +327,14 @@ function cellText(v) {
 /**
  * hexcavator's JSON as tables: each list of objects in it (at the top, or in an
  * object at the top) a table, its columns the objects' keys; and the
- * numbers and words beside them a summary. `sizes` tells which columns
+ * numbers and words beside them a summary. (Its `note`, or `notes`, are
+ * sentences on the whole.) `sizes` tells which columns
  * hold sizes.
  */
 function tablesOf(json) {
   const summary = [];
   const tables = [];
+  const notes = [];
   const addList = (title, list) => {
     // (Every row: a key may first appear in the last.) Each key: whether
     // its values, where it has any, are all numbers.
@@ -359,10 +361,14 @@ function tablesOf(json) {
   const isList = (v) => Array.isArray(v) && v.every((x) => x && typeof x === "object" && !Array.isArray(x));
   if (isList(json)) {
     addList("", json);
-    return { summary, tables };
+    return { summary, tables, notes };
   }
   for (const [k, v] of Object.entries(json || {})) {
-    if (isList(v)) {
+    if (k === "note" && typeof v === "string") {
+      notes.push(v);
+    } else if (k === "notes" && Array.isArray(v) && v.every((n) => typeof n === "string")) {
+      notes.push(...v);
+    } else if (isList(v)) {
       addList(heading(k), v);
     } else if (v && typeof v === "object" && !Array.isArray(v)) {
       for (const [k2, v2] of Object.entries(v)) {
@@ -378,7 +384,7 @@ function tablesOf(json) {
       summary.push({ label: heading(k), value: v.map(String).join(", "), size: false });
     }
   }
-  return { summary, tables };
+  return { summary, tables, notes };
 }
 
 if (typeof module !== "undefined") {

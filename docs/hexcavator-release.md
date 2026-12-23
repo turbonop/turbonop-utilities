@@ -134,10 +134,11 @@ instruction sets are each read through one interface, and most analyses are
 written once over them. What still goes by the format, in the order to do
 it:
 
-1. **No answer isn't "none".** Where a PDB or DWARF doesn't record what is
-   asked, `DebugInfo` gives an empty list (`groups`, `annotations`,
-   `linker_info`, `discarded_functions`, ...): it says so instead, and every
-   command and page tells the two apart.
+1. **No answer isn't "none"** (done). `DebugInfo` answers `None` where a
+   kind of debug information doesn't record what is asked (`groups`,
+   `annotations`, `linker_info`, `discarded_functions`, `data_symbols`), and
+   `recorded` says what a file's holds at all (a stripped PDB, or DWARF of
+   line tables alone, has no types); the commands and pages say which it is.
 2. **One comparison engine.** `turbonop-binary-diff` compares PE images in
    2,200 lines and every other format in 440. What every format has is
    compared once, as closely as PE's is now; a format adds only its own

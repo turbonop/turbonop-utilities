@@ -65,7 +65,7 @@ fn sizes_by_symbol_and_compile_unit() {
     );
     each(&["size", "-d", "compileunits", "@"], &["shop", "shapes"]);
     // (`size` counts data as bloaty does, which leaves WebAssembly's and
-    // some string literals with their sections. Every symbol is in `query`.)
+    // some string literals with their sections. Every symbol is in `symbols`.)
     each(
         &["symbols", "@", "name~price_table"],
         &["shop::price_table ", "shop::price_table_again", " 1024 "],

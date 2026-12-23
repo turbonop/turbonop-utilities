@@ -92,7 +92,10 @@ fn open(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<(String, Mmap
     let (path, map) = turbonop_program::find_debug(Path::new(file), &parsed, None, slice)
         .map_err(|e| e.to_string())?;
     if turbonop_pdb::check(&map).is_ok() {
-        return Err(format!("{}: a PDB (see hexcavator dump pdb)", path.display()));
+        return Err(format!(
+            "{}: a PDB (see hexcavator dump pdb)",
+            path.display()
+        ));
     }
     Ok((path.display().to_string(), image, map))
 }

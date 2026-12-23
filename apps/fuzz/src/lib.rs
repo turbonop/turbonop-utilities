@@ -351,19 +351,23 @@ fn analyses(f: &str, debug: &[&str]) {
         run("annotations", json, &[]);
         run("inlines", json, &[]);
         run("sourcefiles", json, &[]);
-        run("xref", json, &[]);
+        run("refs", json, &[]);
+        run("symbols", json, &[]);
+        run("findings", json, &["--", f]);
     }
     run("relocations", &["-list"], &[]);
-    run("xref", &["-identical"], &[]);
-    run("xref", &["-vtables"], &[]);
+    run("refs", &["-identical"], &[]);
+    run("refs", &["-vtables"], &[]);
     // (Itself for a base: every function is matched.)
-    run("xref", &["-json"], &["--", f]);
+    let mut functions = vec!["diff", "-functions", "-json", f, f];
+    functions.extend(debug);
+    hexcavator(&functions);
     // (Its own names, as they come: the symbols of a small program.)
     for name in ["main", "_main", "DllMain", "compute", "add", "square"] {
         run("about", &[], &[name]);
         run("data", &[], &[name]);
-        run("xref", &["-why", name], &[]);
-        run("xref", &["-refs", name], &[]);
+        run("why", &[], &[name]);
+        run("refs", &[], &[name]);
     }
 }
 

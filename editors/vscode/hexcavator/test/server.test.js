@@ -59,6 +59,21 @@ test("requests are answered, in any order", async () => {
   s.kill();
 });
 
+test("exit status 1 is an answer, no; more is a failure", async () => {
+  const answers = {
+    1: { id: 1, code: 1, stdout: "they differ" },
+    2: { id: 2, code: 1, json: { same: false }, stdout: "" },
+    3: { id: 3, code: 1, stdout: "", stderr: "said nothing" },
+    4: { id: 4, code: 3, stdout: "half", stderr: "no such file" },
+  };
+  const s = serverOf(`(q, say) => say(JSON.stringify(${JSON.stringify(answers)}[q.id]))`);
+  const [a, b, c, d] = await Promise.all(["a", "b", "c", "d"].map((x) => settled(s.run([x]))));
+  assert.deepStrictEqual([a.value, b.value], ["they differ", { same: false }]);
+  assert.match(c.error.message, /said nothing/);
+  assert.match(d.error.message, /no such file/);
+  s.kill();
+});
+
 test("an answer that can't be read fails the request it names, and no other", async () => {
   const s = serverOf(`(q, say) => q.id === 2 && (say('{"id":1,"code":0,"stdout":"cut sh'), say('{"id":2,"code":0,"stdout":"fine"}'))`);
   const [a, b] = await Promise.all([settled(s.run(["a"])), settled(s.run(["b"]))]);

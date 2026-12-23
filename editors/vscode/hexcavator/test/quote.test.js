@@ -161,12 +161,12 @@ test("no command line holds a character the terminal would act on", () => {
 
 test("plain names are left plain, others read well", () => {
   for (const shell of ["powershell", "cmd"]) {
-    assert.strictEqual(h.commandLine("C:\\t\\hexcavator.exe", ["xref", "-n", "0", "C:\\b\\x.exe", "--", "y.exe"], shell), "C:\\t\\hexcavator.exe xref -n 0 C:\\b\\x.exe -- y.exe");
+    assert.strictEqual(h.commandLine("C:\\t\\hexcavator.exe", ["refs", "-n", "0", "C:\\b\\x.exe", "--", "y.exe"], shell), "C:\\t\\hexcavator.exe refs -n 0 C:\\b\\x.exe -- y.exe");
   }
   assert.strictEqual(h.commandLine("hexcavator", ["size", "/b/x"], "sh"), "hexcavator size /b/x");
-  assert.strictEqual(h.commandLine("C:\\a b\\h.exe", ["xref", "-why", "main(int, char**)"], "powershell"), "& 'C:\\a b\\h.exe' xref -why 'main(int, char**)'");
-  assert.strictEqual(h.commandLine("C:\\a b\\h.exe", ["xref", "-why", "main(int, char**)"], "cmd"), '"C:\\a b\\h.exe" xref -why "main(int, char**)"');
-  assert.strictEqual(h.commandLine("/a b/h", ["xref", "-why", "`string'"], "sh"), "'/a b/h' xref -why '`string'\\'''");
+  assert.strictEqual(h.commandLine("C:\\a b\\h.exe", ["why", "a.exe", "main(int, char**)"], "powershell"), "& 'C:\\a b\\h.exe' why a.exe 'main(int, char**)'");
+  assert.strictEqual(h.commandLine("C:\\a b\\h.exe", ["why", "a.exe", "main(int, char**)"], "cmd"), '"C:\\a b\\h.exe" why a.exe "main(int, char**)"');
+  assert.strictEqual(h.commandLine("/a b/h", ["why", "a.exe", "`string'"], "sh"), "'/a b/h' why a.exe '`string'\\'''");
 });
 
 test("which shell the terminal's is", () => {

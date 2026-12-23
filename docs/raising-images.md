@@ -601,7 +601,7 @@ on the five fixtures in 8.6.2's table with every code piece spread by
 | hexcavator.exe, link.exe | 59,509 | 14,474 | 185,745 | 217,089 | 478,908 |
 
 hexcavator.exe, moved by 16, ran 18 of its commands (`dump`, `pdb`,
-`size`, `checksec`, `xref`, `types`, `diff`, `symbolize`, and others)
+`size`, `security`, `refs`, `types`, `diff`, `symbolize`, and others)
 with output identical to the original's. Its 1,260,788 addresses
 moved; 547 streams were written and 145 kept. `compare-images` finds
 885 differences, all in `.rdata` contributions: LLVM's jump tables,
@@ -760,7 +760,7 @@ MB, its PDB 190 MB, linked by turbonop-link with
 `/DEBUGTYPE:CV,FIXUP`): 35,420 functions, 21,490 moved, 8,284 lexical
 blocks widened; `check` unwinds 2,176,770 instructions the same, with
 the same lines, and the shuffled program's `dump`, `pdb`, `size`,
-`checksec`, `symbolize`, `xref`, `info`, and `diff` print what the
+`security`, `symbolize`, `refs`, `info`, and `diff` print what the
 original's do. Seed 2: 21,648 moved, 126 kept for chained unwind
 information, 2,176,539 instructions unwound the same.
 

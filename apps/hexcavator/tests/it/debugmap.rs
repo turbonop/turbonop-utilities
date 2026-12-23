@@ -45,7 +45,7 @@ fn the_debug_map_reads_as_dsymutil_s_dsym() {
         ];
         for c in commands {
             let (cmd, rest) = c.split_first().unwrap();
-            // (`query` takes its text after the image; `data` a name.)
+            // (`symbols` takes its text after the image; `data` a name.)
             let tail: Vec<&str> = match *cmd {
                 "symbols" => vec![&image, rest[0]],
                 "data" => vec![&image, "counter"],

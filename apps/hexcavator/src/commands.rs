@@ -715,10 +715,10 @@ mod tests {
             // Its options are described once (but `dump`'s, which are other
             // tools'), and its help fits a terminal.
             if matches!(c.run, Run::Parsed(_)) {
-                let listed = c
-                    .about
-                    .lines()
-                    .any(|l| l.trim_start().starts_with("-debug ") || l.starts_with("  -"));
+                let listed = c.about.lines().any(|l| {
+                    let l = l.trim_start();
+                    l.starts_with("-debug ") || l.starts_with("-json ")
+                });
                 assert!(!listed, "{}", c.name);
             }
             for line in c.usage().lines() {

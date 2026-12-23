@@ -214,7 +214,10 @@ def render(message, then="", shot=None, vscode=False, html_page=None, budget=300
 
 
 def hexcavator(*args):
-    return json.loads(subprocess.run(list(args), capture_output=True, text=True, check=True).stdout)
+    # (1 is an answer: two files that differ.)
+    out = subprocess.run(list(args), capture_output=True, text=True)
+    assert out.returncode <= 1, (args, out.stderr)
+    return json.loads(out.stdout)
 
 
 def policy_checks():
@@ -368,7 +371,7 @@ def main():
     dom = render({"kind": "report", "file": image, "base": other, "report": diff}, to_map, shot=shot("diff"))
     assert ("grows" in dom) or ("shrinks" in dom), "diff colors"
     assert "grew" in dom, "diff legend"
-    findings = hexcavator(exe, "size", "-findings", "-json", image)
+    findings = hexcavator(exe, "findings", "-json", image)
     dom = render({"kind": "findings", "file": image, "findings": findings}, shot=shot("findings"))
     for heading in ["Duplicate data", "Wasteful virtuals", "Template families"]:
         assert f"<h2>{heading}</h2>" in dom, heading
@@ -695,7 +698,7 @@ def build_checks(exe, shot):
     and the objects, grouped by library and filtered as typed."""
     repo = REPO
     image = os.path.join(repo, "testdata", "types", "types.exe")
-    report = hexcavator(exe, "checksec", "-audit", "-json", image)
+    report = hexcavator(exe, "security", "-audit", "-json", image)
     builds = report["audit"]["builds"]
     unsigned = json.loads(subprocess.run([exe, "signature", "-json", image], capture_output=True, text=True).stdout)
     message = {"kind": "build", "file": image, "report": report, "signature": unsigned}
@@ -1171,7 +1174,7 @@ def resources_checks(exe, shot):
 def table_checks(exe, image, shot):
     """Tools' output as tables: the unreachable list (sizes sortable,
     names that open), and a query with its query to edit."""
-    unreachable = hexcavator(exe, "xref", "-json", "-unreachable", "-n", "0", image)
+    unreachable = hexcavator(exe, "refs", "-json", "-unreachable", "-n", "0", image)
     message = {"kind": "table", "title": "Unreachable Code and Data", "file": image, "debug": True, "command": "hexcavator refs -unreachable", "json": unreachable}
     dom = render(None, shot=shot("table"), html_page=table_page(message))
     rows = len(unreachable["unreachable"])
@@ -1192,7 +1195,7 @@ def table_checks(exe, image, shot):
     posted = re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S)
     assert posted and '"command":"inspect"' in html.unescape(posted.group(1)), "inspect"
     # A query: its box, and Enter runs it.
-    query = hexcavator(exe, "query", "-json", image, "group by library")
+    query = hexcavator(exe, "symbols", "-json", image, "group by library")
     qmessage = {"kind": "table", "title": "Query", "file": image, "debug": True, "query": "group by library", "command": "hexcavator symbols", "json": query}
     dom = render(None, shot=shot("query"), html_page=table_page(qmessage, "var q = document.getElementById('query'); q.value = 'kind=data'; q.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));"))
     assert 'id="query"' in dom, "the query box"
@@ -1201,7 +1204,7 @@ def table_checks(exe, image, shot):
     # Functions compared: a removed one (and an old name) opens in the base
     # build, the others in the new.
     new, old = (os.path.join(REPO, "testdata", "diff", f"diff-v{n}.exe") for n in (2, 1))
-    compared = {"kind": "table", "title": "Functions Compared", "file": new, "base": old, "debug": True, "command": "hexcavator refs", "json": hexcavator(exe, "xref", "-json", "-n", "0", new, "--", old)}
+    compared = {"kind": "table", "title": "Functions Compared", "file": new, "base": old, "debug": True, "command": "hexcavator diff --functions", "json": hexcavator(exe, "diff", "-functions", "-json", "-n", "0", old, new)}
     dom = render(None, shot=shot("functions-compared"), html_page=table_page(compared, "document.querySelectorAll('a.sym').forEach(function (a) { a.click(); });"))
     posted = json.loads(html.unescape(re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S).group(1)))
     opened = {(m["name"], m.get("base", False)) for m in posted if m["command"] == "inspect"}
@@ -1278,7 +1281,7 @@ def disasm_checks(exe, shot):
     repo = REPO
     image = os.path.join(repo, "testdata", "xref", "xref-x64.exe")
     name = "__scrt_common_main_seh()"
-    listing = hexcavator(exe, "size", "-disassemble", name, "-json", image)
+    listing = hexcavator(exe, "disasm", "-json", image, name)
     sources = []
     for f in listing["files"]:
         try:
@@ -1328,7 +1331,7 @@ def disasm_checks(exe, shot):
     # Variables (from the PDB): registers and memory named, through
     # pointers too (p->b), and their list.
     types_exe = os.path.join(repo, "testdata", "types", "types.exe")
-    use = hexcavator(exe, "size", "-disassemble", "use(Padded*, Bits*, Derived*, WithEmpty*, Diamond*, Either*, Grows*)", "-json", types_exe)
+    use = hexcavator(exe, "disasm", "-json", types_exe, "use(Padded*, Bits*, Derived*, WithEmpty*, Diamond*, Either*, Grows*)")
     assert [v["name"] for v in use["variables"]] == ["p", "b", "d", "w", "m", "e", "g"], use["variables"]
     vmessage = {"kind": "disasm", "file": types_exe, "listing": use, "sources": []}
     dom = render(None, html_page=disasm_page(vmessage, vscode=True, state={"mode": "raw"}))
@@ -1338,7 +1341,7 @@ def disasm_checks(exe, shot):
     dom = render(None, html_page=disasm_page(vmessage, vscode=True, state={"mode": "raw", "vars": False}))
     assert 'class="vars"' not in dom, "off"
     # A module's code is text only.
-    wasm = hexcavator(exe, "size", "-disassemble", "main", "-json", os.path.join(repo, "testdata", "wasm", "module.wasm"))
+    wasm = hexcavator(exe, "disasm", "-json", os.path.join(repo, "testdata", "wasm", "module.wasm"), "main")
     dom = render(None, html_page=disasm_page({"kind": "disasm", "file": "module.wasm", "listing": wasm, "sources": []}, vscode=True, state={"mode": "graph"}))
     assert 'class="code text"' in dom and "i32.const" in dom, "text-only listing"
     # A long function (120,000 instructions, 20,000 blocks), in each listing:

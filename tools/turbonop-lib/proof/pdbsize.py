@@ -128,7 +128,7 @@ def main():
         f.write(r.stdout + r.stderr)
     if r.returncode != 0:
         raise SystemExit(f"pdbsize: link failed ({r.returncode}); see {out}\\link.log")
-    sizes = subprocess.run([a.hexcavator, "pdb", "-sizes", pdb_path], capture_output=True,
+    sizes = subprocess.run([a.hexcavator, "dump", "pdb", "--sizes", pdb_path], capture_output=True,
                            text=True, timeout=1800).stdout
     with open(os.path.join(out, "sizes.txt"), "w", encoding="utf-8") as f:
         f.write(sizes)

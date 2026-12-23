@@ -136,8 +136,9 @@ fn answer(id: &Value, args: &[String], json: bool, slice: turbonop_macho::SliceC
     line.extend_from_slice(format!(",\"code\":{code}").as_bytes());
     // JSON output, as a value: checked first (it goes into the line as it
     // is); its line breaks, between tokens only in valid JSON, as spaces.
-    let as_value =
-        json && code == 0 && serde_json::from_slice::<serde::de::IgnoredAny>(&out.stdout).is_ok();
+    let as_value = json
+        && code <= crate::options::NO
+        && serde_json::from_slice::<serde::de::IgnoredAny>(&out.stdout).is_ok();
     if as_value {
         line.extend_from_slice(b",\"json\":");
         line.extend(out.stdout.iter().map(|&b| match b {

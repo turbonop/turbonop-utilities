@@ -61,7 +61,6 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
             .map(|v| address(v).ok_or_else(|| misplaced("lookup", v)))
             .transpose()?,
         debug: args.text("debug"),
-        ..Options::default()
     };
     let any = o.info || o.lines || o.aranges || o.abbrev || o.str || o.frames;
     if !any && o.find.is_none() && o.lookup.is_none() {

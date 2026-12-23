@@ -90,7 +90,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
     };
     let image = a.image.as_deref().unwrap_or_default();
     let graph = turbonop_deps::analyze(std::path::Path::new(image), &a.options)
-        .map_err(|e| options::Failure::Failed(e.to_string()))?;
+        .map_err(|e| options::Failure::Failed(e.clone()))?;
     let text = if a.json {
         format!(
             "{}\n",

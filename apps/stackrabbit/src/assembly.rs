@@ -10,6 +10,7 @@
 //! instruction's source line. And a source file's loops: those of its
 //! sampled functions.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -118,14 +119,14 @@ pub fn assembly(
     let arch = image.arch();
     // The names of what it calls and jumps to, for the listing.
     let (insns, _) = turbonop_isa_code::sweep(arch, code, start);
-    let mut names: Vec<(u64, String)> = insns
+    let mut names: Vec<(u64, Cow<'_, str>)> = insns
         .iter()
         .filter_map(|i| i.target)
         .filter_map(|t| {
             table
                 .function(t)
                 .filter(|f| f.0 == t)
-                .map(|f| (t, f.1.to_string()))
+                .map(|f| (t, f.1.to_string().into()))
         })
         .collect();
     names.sort();

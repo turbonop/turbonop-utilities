@@ -399,6 +399,19 @@ static COMMANDS: &[Command] = &[
         run: Run::Parsed(crate::about::run),
     },
     Command {
+        name: "part",
+        group: Group::Contents,
+        operands: &[
+            IMAGE,
+            operand("name", "a library, object, section, or COFF group"),
+        ],
+        summary: "one library, object, or section: its symbols, and its build",
+        about: crate::part::ABOUT,
+        options: crate::part::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::part::run),
+    },
+    Command {
         name: "at",
         group: Group::Contents,
         operands: &[

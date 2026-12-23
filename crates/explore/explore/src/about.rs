@@ -11,10 +11,10 @@ use turbonop_debuginfo::{DebugInfo, InlineSites, MethodKind};
 use turbonop_image::ImageView as _;
 use turbonop_macho::SliceChoice;
 use turbonop_program::Program;
-use turbonop_program_model::Model;
 use turbonop_program_model::lookup::{Lookup, NotFound};
 use turbonop_program_model::symbols::{Symbol, SymbolKind};
 use turbonop_program_model::templates::strip_parameters;
+use turbonop_program_model::{Model, Piece};
 
 pub(crate) use absence::explain;
 pub use absence::{Absent, Match, What, Why};
@@ -440,13 +440,17 @@ pub struct Placement {
     pub library: Option<String>,
 }
 
+/// What is at `addr`, of what the compilands contribute.
+pub(crate) fn piece_at(model: &Model, addr: u64) -> Option<&Piece> {
+    let i = model.pieces.partition_point(|p| p.range.addr <= addr);
+    i.checked_sub(1)
+        .map(|j| &model.pieces[j])
+        .filter(|p| addr < p.range.addr.saturating_add(p.range.len.max(1)))
+}
+
 /// Where `addr` is: its section, COFF group, compiland, and library.
 pub fn placement(model: &Model, addr: u64) -> Placement {
-    let i = model.pieces.partition_point(|p| p.range.addr <= addr);
-    let piece = i
-        .checked_sub(1)
-        .map(|j| &model.pieces[j])
-        .filter(|p| addr < p.range.addr.saturating_add(p.range.len.max(1)));
+    let piece = piece_at(model, addr);
     let section = model
         .sections
         .iter()

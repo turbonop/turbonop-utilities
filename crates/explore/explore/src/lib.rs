@@ -39,6 +39,7 @@ pub mod init;
 pub mod inlines;
 pub mod linkerlog;
 pub mod panics;
+pub mod part;
 pub mod recommend;
 pub mod references;
 pub mod relocations;

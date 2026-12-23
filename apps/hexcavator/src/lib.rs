@@ -29,6 +29,7 @@ mod ltcg;
 mod mcp;
 mod options;
 mod panics;
+mod part;
 mod pdb;
 mod recommend;
 mod refs;

@@ -24,6 +24,7 @@ mod linkmap;
 mod ltcg;
 mod mcp;
 mod mingw;
+mod part;
 mod pdb;
 mod readobj;
 mod refs;

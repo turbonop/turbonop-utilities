@@ -296,6 +296,10 @@ pub(crate) struct Recommended {
     /// -ffunction-sections (on ELF): the link could neither collect nor
     /// fold functions, whatever its options.
     pub unsectioned: bool,
+    /// Why what is unreachable can't be known, if it can't
+    /// ([`Xref::unknown`](turbonop_size::xref::Xref::unknown)): then no
+    /// saving from dropping it is among `recs`.
+    pub unknown: Option<turbonop_size::xref::Unknown>,
     /// Whether there was debug information (else only what the image's
     /// structure shows).
     pub debug: bool,
@@ -339,8 +343,10 @@ fn string_recommendations(
 pub(crate) fn structural_only(image: &turbonop_image::AnyImage<'_>) -> Recommended {
     let mut recs = turbonop_size::recommend::structural(image);
     let toolchain = Toolchain::of(image, None);
-    let own =
-        crate::relocations::demangled(turbonop_size::relocations::image_symbols(image), image);
+    let own = turbonop_explore::relocations::demangled(
+        turbonop_size::relocations::image_symbols(image),
+        image,
+    );
     recs.extend(string_recommendations(image, toolchain, &own, false));
     recs.sort_by_key(|r| std::cmp::Reverse(r.saving));
     Recommended {
@@ -349,6 +355,7 @@ pub(crate) fn structural_only(image: &turbonop_image::AnyImage<'_>) -> Recommend
         link: None,
         judged: None,
         unsectioned: false,
+        unknown: None,
         debug: false,
         importers: None,
         exceptions: None,
@@ -379,11 +386,10 @@ pub(crate) fn recommendations(
     // --no-gc-sections: a module that keeps none it could have dropped was
     // linked so.
     if link.is_none() && image.wasm().is_some() {
-        judged.opt_ref = !x.ids().any(|n| {
-            !x.reach.is_reached(n)
-                && x.kinds[n as usize].is_some()
-                && matches!(x.kept(n), turbonop_size::xref::Kept::Comdat)
-        });
+        judged.opt_ref = !x
+            .unreached()
+            .into_iter()
+            .any(|n| matches!(x.kept(n), turbonop_size::xref::Kept::Comdat));
     }
     use turbonop_par::join;
     // The analyses below are independent: each runs on its own thread
@@ -422,9 +428,12 @@ pub(crate) fn recommendations(
         let data = turbonop_size::relocations::merge_symbols(
             turbonop_size::relocations::merge_symbols(
                 data,
-                crate::relocations::debug_file_symbols(debug, slice),
+                turbonop_explore::relocations::debug_file_symbols(debug, slice),
             ),
-            crate::relocations::demangled(turbonop_size::relocations::image_symbols(image), image),
+            turbonop_explore::relocations::demangled(
+                turbonop_size::relocations::image_symbols(image),
+                image,
+            ),
         );
         let relocs = turbonop_size::relocations::relocations(image);
         let pointers = turbonop_size::recommend::pointer_tables(&relocs, &data, toolchain);
@@ -445,6 +454,11 @@ pub(crate) fn recommendations(
     // Identical functions matter only if the link didn't fold them.
     let foldable = (!judged.opt_icf).then_some(&classes[..]);
     let mut recs = recommend(x, toolchain, Some(judged), foldable, &duplicates, &compiled);
+    recs.extend(turbonop_size::recommend::identical_data(
+        image,
+        x,
+        &duplicates,
+    ));
     recs.extend(inlined);
     recs.extend(pointers);
     recs.extend(strings);
@@ -485,8 +499,9 @@ pub(crate) fn recommendations(
         recs,
         toolchain,
         link,
-        judged: (!unsectioned).then_some(judged),
+        judged: (!unsectioned && x.unknown.is_none()).then_some(judged),
         unsectioned,
+        unknown: x.unknown,
         debug: true,
         importers: None,
         exceptions,
@@ -526,6 +541,7 @@ pub(crate) fn as_text(r: &Recommended, most: usize) -> String {
                 );
             }
         }
+        (None, None) if r.unknown.is_some() => {}
         (None, None) if r.unsectioned => out.push_str(
             "The link's options aren't recorded, and its objects were compiled without -ffunction-sections, so the image can't show whether the link collected unreferenced functions (--gc-sections) or folded identical ones (ICF): neither could have.\n",
         ),
@@ -533,6 +549,12 @@ pub(crate) fn as_text(r: &Recommended, most: usize) -> String {
         (None, None) => out.push_str(
             "No debug information: only what the image's structure shows (give it with --debug for the rest).\n",
         ),
+    }
+    if let Some(why) = r.unknown {
+        let _ = writeln!(
+            out,
+            "What is unreachable can't be known ({why}): no saving from dropping it is given."
+        );
     }
     if recs.is_empty() {
         out.push_str("No recommendations: nothing measurable to save.\n");
@@ -574,7 +596,7 @@ pub(crate) fn as_json(r: &Recommended, most: usize) -> String {
             })
         })
         .collect();
-    let mut s = serde_json::to_string_pretty(&json!({
+    let mut v = json!({
         "toolchain": toolchain_name(r.toolchain),
         "link": link.map(|l| json!({"optRef": l.opt_ref, "optIcf": l.opt_icf})),
         // (What the link did: its options, or as the image shows it.)
@@ -595,8 +617,11 @@ pub(crate) fn as_json(r: &Recommended, most: usize) -> String {
         })),
         "saving": recs.iter().map(|r| r.saving).sum::<u64>(),
         "recommendations": list,
-    }))
-    .unwrap_or_default();
+    });
+    if let Some(why) = r.unknown {
+        v["unreachableUnknown"] = why.to_string().into();
+    }
+    let mut s = serde_json::to_string_pretty(&v).unwrap_or_default();
     s.push('\n');
     s
 }

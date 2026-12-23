@@ -44,7 +44,7 @@ pub fn check(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> std::result::Result
     }
     let ids = image.debug_ids();
     // (An image with its own DWARF names no other file; nor need it.)
-    if !ids.is_empty() && !ids.iter().any(|id| debug.matches(id)) {
+    if !debug.is_none() && !ids.is_empty() && !ids.iter().any(|id| debug.matches(id)) {
         return Err(Unsupported::DebugMismatch);
     }
     Ok(())

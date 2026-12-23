@@ -609,6 +609,7 @@ pub fn maps(data: &[u8], file_name: &str, sources: &[Source]) -> Result<Maps> {
     }
     Ok(Maps {
         crate_hints: Default::default(),
+        inferred: false,
         labels: b.labels,
         base: b.base,
         sources: out,

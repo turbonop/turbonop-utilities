@@ -261,6 +261,9 @@ pub fn code_mode(image: &turbonop_image::AnyImage<'_>) -> turbonop_isa_code::Mod
             .map(|e| e.header().flags),
         mips_gp: image.elf().and_then(turbonop_elf::Elf::mips_gp),
         position_independent,
+        x86_absolute: image.elf().is_some_and(|e| {
+            e.header().machine == turbonop_elf::Machine::I386 && !position_independent
+        }),
     }
 }
 

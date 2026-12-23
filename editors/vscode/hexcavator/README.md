@@ -77,6 +77,17 @@ Where a function, symbol, or type is asked for, `hexcavator` looks for what is
 typed among all there are (its words, in order, any case); the title says how
 many are listed of how many, and the last item lists more.
 
+**Go to Symbol or Address…** (Ctrl+G in Hexcavator's pages) opens a symbol,
+found by part of its name, source file, or object among all there are, or the
+one at an address (`0x140001062`, or ``00007ff6`1b2a1062`` as WinDbg writes it
+for an image loaded where it prefers): its code, or its bytes and fields.
+
+A symbol's name in its page is a link: followed in place, with **Back** and
+**Forward** (Alt+Left and Alt+Right, or a mouse's own buttons), or, with
+Ctrl+click, in a page of its own. Right-click one for the rest. A page reads its
+binary again when it is rebuilt (once it is in view), and comes back after
+VS Code reloads.
+
 **Query Symbols…** and **About a Symbol…** (a name typed: all that is known
 of it, or, if the binary doesn't have it, why not) are also in a binary's
 context menu and in the Command Palette, where they ask which binary if
@@ -84,8 +95,10 @@ several are open.
 
 A diff has its **Symbols** page (the change: below), **Sections
 Compared**, **Functions Compared** (changed, renamed, added, and removed),
-**Findings Compared** (what each build's gained and lost), and its **Types**
-(the types whose layout changed, and those added or removed).
+**Findings Compared** (what each build's gained and lost), its **Types**
+(the types whose layout changed, and those added or removed), and
+**Everything Compared** (what differs, part by part: bytes, headers,
+sections, imports, exports, resources, and functions).
 
 The list is kept per workspace, in the order the binaries were opened (one
 opened again keeps its place), and a binary rebuilt is read again.

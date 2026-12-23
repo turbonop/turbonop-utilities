@@ -151,11 +151,29 @@ pub(crate) struct Options<'a, R> {
     /// and index; a constant moved into a register) are references, less
     /// this.
     pub absolute: Option<u64>,
+    /// Which register a call puts its return address in, if that is all it
+    /// does (32-bit x86's position-independent code, which has no other way
+    /// to know where it is), and whether it's the next instruction (`call`
+    /// of the next, `pop ebx`) that does rather than the function called
+    /// (`__x86.get_pc_thunk.bx`); by the call's target, its return address,
+    /// and the code there. It, and what a constant is added to it, is a
+    /// base.
+    pub pc_base: Option<&'a PcBase<'a, R>>,
+    /// x86's: the constant an instruction (its bytes) stores, pushes, or
+    /// compares with, which no register holds: an absolute address, where
+    /// `absolute` says one may be.
+    pub immediate: Option<&'a Immediate<'a>>,
     /// A GOT entry's pointer, by its address: what a load of it holds.
     pub got: &'a dyn Fn(u64) -> Option<u64>,
     /// A word of code's sections (a literal), by its address.
     pub literal: &'a dyn Fn(u64) -> Option<u64>,
 }
+
+/// See [`Options::immediate`].
+pub(crate) type Immediate<'a> = dyn Fn(&[u8]) -> Option<u64> + 'a;
+
+/// See [`Options::pc_base`].
+pub(crate) type PcBase<'a, R> = dyn Fn(u64, u64, &[u8]) -> Option<(R, bool)> + 'a;
 
 /// The sweep's state, by storage: its value, the address it holds
 /// unreported, and whether it has held the image's address.
@@ -292,6 +310,10 @@ pub(crate) fn sweep<I: Assignments>(
     // instruction control doesn't fall through, after its.)
     let mut clobber_next = false;
     let mut forget_next = false;
+    // (The register the next instruction puts the PC in, and it; and the one
+    // that holds the base made of it, to a function's end.)
+    let mut popped = None::<(I::Register, u64)>;
+    let mut position = None::<(I::Register, Known)>;
     // (Where a call just past itself lands: over a literal.)
     let mut resume = None::<u64>;
     let mut at = 0usize;
@@ -307,6 +329,7 @@ pub(crate) fn sweep<I: Assignments>(
                 None => break,
             }
         };
+        let from = at;
         at += I::len(&i).max(1);
         let next = address.wrapping_add(at as u64);
         let flow = isa.flow(&cx, &i, pc);
@@ -326,6 +349,12 @@ pub(crate) fn sweep<I: Assignments>(
         };
         if let Some(to) = flow.direct_target() {
             found_push(to, via_flow);
+        }
+        if let (Some(immediate), Some(bias)) = (options.immediate, options.absolute)
+            && let Some(value) = code.get(from..at).and_then(immediate)
+            && value >= 0x1_0000
+        {
+            found_push(value.wrapping_sub(bias), Via::AddressOf);
         }
 
         // Where an access (or a `lea`) is: its base known (an address, or
@@ -368,6 +397,9 @@ pub(crate) fn sweep<I: Assignments>(
                         // (An array's element, by an index: the array; but
                         // an offset past a page, an image's table's.)
                         match index {
+                            Some(_) if options.pc_base.is_some() && k.kind == Kind::Base => {
+                                Some(k.value.wrapping_add_signed(displacement))
+                            }
                             Some(_) if displacement >= 0x1000 => absolute(),
                             Some(_) => Some(k.value),
                             None => Some(k.value.wrapping_add_signed(displacement)),
@@ -588,6 +620,14 @@ pub(crate) fn sweep<I: Assignments>(
                             // (Two addresses' sum: a base, MIPS's GOT's
                             // pointer from `_gp_disp` and `$t9`.)
                             Some(_) if additive && both => Kind::Base,
+                            // (32-bit x86's GOT's address, from the PC.)
+                            Some(p)
+                                if additive
+                                    && options.pc_base.is_some()
+                                    && p.kind == Kind::Base =>
+                            {
+                                Kind::Base
+                            }
                             Some(_) if additive => {
                                 if constant.kind == Kind::Constant
                                     && constant.value != 0
@@ -767,6 +807,19 @@ pub(crate) fn sweep<I: Assignments>(
                 state.pending[s] = pending;
                 state.parts[s] = parts;
             }
+            if options.pc_base.is_some()
+                && let Some(k) = v.filter(|k| k.kind == Kind::Base)
+            {
+                position = Some((r, k));
+            }
+        }
+        if let Some((r, at)) = popped.take() {
+            let k = Known {
+                value: at,
+                kind: Kind::Base,
+            };
+            set(&mut state, r, Some(k));
+            position = Some((r, k));
         }
         // (Pinned registers are what they are, whatever set them.)
         for &(r, v) in options.pinned {
@@ -803,6 +856,11 @@ pub(crate) fn sweep<I: Assignments>(
             for s in 0..count {
                 state.flush(s, out);
                 state.known[s] = None;
+            }
+            // (The GOT's address, in a register calls keep, is the
+            // function's.)
+            if let Some((r, k)) = position.filter(|p| !(options.clobbered)(p.0)) {
+                set(state, r, Some(k));
             }
             for &(r, v) in options.initial.iter().chain(options.pinned) {
                 if options
@@ -845,6 +903,21 @@ pub(crate) fn sweep<I: Assignments>(
             }
             // (A call just past itself, over a literal: on, after it.)
             resume = flow.direct_target().filter(|&t| t > pc && t - pc <= 16);
+        }
+        if flow.kind == FlowKind::Call
+            && let (Some(base), Some(target)) = (options.pc_base, flow.direct_target())
+            && let Some((r, pop)) = base(target, next, code.get(at..).unwrap_or_default())
+        {
+            if pop {
+                popped = Some((r, next));
+            } else {
+                let k = Known {
+                    value: next,
+                    kind: Kind::Base,
+                };
+                set(&mut state, r, Some(k));
+                position = Some((r, k));
+            }
         }
     }
     for s in 0..count {

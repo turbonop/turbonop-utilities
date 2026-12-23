@@ -179,7 +179,7 @@ pub(crate) fn report(
     name: &str,
     slice: turbonop_macho::SliceChoice,
 ) -> Result<(String, Value), String> {
-    let opened = turbonop_program::Opened::open_with(image, pdb, slice)?;
+    let opened = turbonop_program::Opened::open_or_infer(image, pdb, slice)?;
     let program = opened.program()?;
     let symbols = program.symbols()?;
     let model = program.model()?;
@@ -187,10 +187,13 @@ pub(crate) fn report(
     let mut files = vec![opened.path(), opened.debug_path()];
     files.extend(opened.split_paths());
     let found = facts::find(symbols, name).unwrap_or_default();
-    let v = match found.first() {
+    let mut v = match found.first() {
         Some(&main) => present(&found, main, &program, symbols, model, &files, slice),
         None => missing(name, symbols, debug),
     };
+    if opened.missing_debug().is_some() {
+        v["note"] = Value::from(turbonop_program::inferred_note(image));
+    }
     Ok((text(&v), v))
 }
 
@@ -362,6 +365,9 @@ fn text(v: &Value) -> String {
     let s = |k: &str| v.get(k).and_then(Value::as_str);
     let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
     let _ = writeln!(out, "{}", s("name").unwrap_or(""));
+    if let Some(note) = s("note") {
+        let _ = writeln!(out, "({note})");
+    }
     if v["found"] == false {
         let _ = writeln!(out, "Not in the image: {}.", s("reason").unwrap_or(""));
         let into: Vec<&str> = v["inlined_copies"]["into"]

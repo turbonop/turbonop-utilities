@@ -55,6 +55,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         elements,
     };
     let datum = data::compute(&Session::new(slice), &request)?;
+    crate::out::note(datum.note.as_deref());
     crate::out::answer(args, datum, text)
 }
 

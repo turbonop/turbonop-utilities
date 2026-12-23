@@ -20,6 +20,7 @@ pub fn is_code(kind: SymbolKind) -> bool {
             | SymbolKind::PrimaryBlock
             | SymbolKind::SeparatedBlock
             | SymbolKind::Thunk
+            | SymbolKind::Inferred
     )
 }
 
@@ -221,6 +222,8 @@ pub fn absence(debug: &DebugInfo<'_>, name: &str) -> Absence {
         )
     } else if method.is_some() {
         "declared, with no code in the image: nothing called it, so the linker removed it (/OPT:REF, --gc-sections, -dead_strip), or no code of it was ever compiled in".to_string()
+    } else if debug.is_none() {
+        "no symbol or export has that name, and without debug information nothing says whether it was compiled in under it".to_string()
     } else {
         "neither it nor a declaration of it is in the debug information: never compiled in, or removed by the linker as nothing referred to it (/OPT:REF and /Gw, --gc-sections, -dead_strip)".to_string()
     };

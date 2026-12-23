@@ -491,14 +491,17 @@ fn why_and_recommend_tools_beyond_pe() {
         v.to_string().contains("link without -no_deduplicate"),
         "{v}"
     );
-    // No debug information: the image's structure only (RELR), and `why`
-    // can't say.
+    // No debug information: the image's structure only (RELR); and `why` of
+    // what the image doesn't name.
     let v = result(&r[4]);
     assert_eq!(v["debug"], false);
     assert_eq!(v["recommendations"][0]["kind"], "relr", "{v}");
     let e = r[5].get("result").unwrap();
     assert_eq!(e["isError"], true, "{e}");
-    assert!(e.to_string().contains("debug"), "{e}");
+    assert!(
+        e.to_string().contains("no function or data named 'x'"),
+        "{e}"
+    );
 }
 
 /// symbols, findings, and at beyond PE: an ELF and a Mach-O

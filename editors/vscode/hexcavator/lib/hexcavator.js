@@ -242,6 +242,10 @@ function toolsFor(entry, caps, baseCaps) {
               run: "text",
               args: ["types", "-n", "0", file, "--", base],
             }),
+            t("everythingDiff", "Everything Compared", "diff-multiple", "what differs, part by part: bytes, headers, sections, imports, exports, resources, functions", {
+              run: "text",
+              args: ["diff", "-n", "0", base, file],
+            }),
           ],
           both
         ),
@@ -425,6 +429,37 @@ function symbolsArgs(file, functionsOnly, typed, n) {
     filter += ` and (name~'${re}' or source~'${re}' or compiland~'${re}')`;
   }
   return ["symbols", "-json", file, `${filter} sort by file desc select name, kind, file, source, line, compiland limit ${n}`];
+}
+
+/**
+ * The address `typed` is, as hexcavator takes one, or null: hexadecimal with
+ * 0x, or eight digits or more (WinDbg's grave accent among them, or not).
+ */
+function typedAddress(typed) {
+  const digits = typed.trim().replace(/`/g, "");
+  return /^(0x[0-9a-f]{1,16}|[0-9a-f]{8,16})$/i.test(digits) ? digits : null;
+}
+
+/** The arguments for what is at an address. */
+function atArgs(file, address) {
+  return ["at", "--json", file, address];
+}
+
+/**
+ * What is at an address (`hexcavator at --json`) to pick from: the names of
+ * the symbol there, each with how far into it the address is, and its place.
+ */
+function atPicks(at) {
+  const sources = at.sources || {};
+  const symbol = sources.symbols;
+  const into = symbol ? BigInt(at.offset || at.address) - BigInt(symbol.start) : 0n;
+  const place = ["sections", "compileunits"].map((s) => sources[s] && baseName(sources[s].label)).filter(Boolean).join(" · ");
+  return (at.symbols || []).map((s) => ({
+    label: s.name,
+    description: `${into ? `+0x${into.toString(16)} · ` : ""}${s.kind}${s.folded ? ", folded" : ""}`,
+    detail: `${at.address} · ${place}`,
+    name: s.name,
+  }));
 }
 
 /** The arguments for types to pick from: as symbolsArgs, by name. */
@@ -719,6 +754,9 @@ module.exports = {
   argsWith,
   titleOf,
   symbolsArgs,
+  typedAddress,
+  atArgs,
+  atPicks,
   typesArgs,
   sourceFunctionsArgs,
   familyOf,

@@ -455,6 +455,10 @@ reference patterns found by checking the rest against clang's object files'
 relocations (MSVC's tables by image offset, scaled and with the base added
 after, and across forward jumps) are in `crates/analysis/xref/src/scan.rs`.
 
+What is unreachable can't be known of an object, a file of debug
+information, or an image with no entry point or exports: that is said, and
+nothing is claimed.
+
 `hexcavator mcp` serves the same analysis to LLM agents over the Model Context
 Protocol (stdio). Each command that reads a file is a tool of the same name
 (`size`, `symbols`, `about`, `dump_pdb`, ...), and takes the command's
@@ -465,6 +469,16 @@ example, for Claude Code:
 ```
 claude mcp add hexcavator -- C:\path\to\hexcavator.exe mcp
 ```
+
+### Stripped images
+
+Without debug information or symbols, an image's functions are found from
+its unwind data, exports, pointers, and calls (a WebAssembly module's, from
+its function section), in every format. `symbols`, `about`, `disasm`,
+`refs`, `why`, `init`, `vtables`, and `size -d symbols` work on them, and say once
+that there was no debug information. A function no export names is called
+by where it is (`sub_1400012a0`, `func[3]`), its kind `inferred`.
+`vtables` finds and names tables by their classes' type information.
 
 ## License
 

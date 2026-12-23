@@ -232,7 +232,7 @@
         { class: s.folded ? "muted" : "" },
         el("td", { class: "n", title: `${s.file.toLocaleString()} bytes in the file, ${s.vm.toLocaleString()} in memory` }, Math.max(s.file, s.vm).toLocaleString()),
         el("td", { class: "mono" }, s.rva),
-        el("td", { class: "label", title: s.folded ? "folded into another function's identical code: no bytes of its own" : s.kind }, s.name)
+        el("td", { class: "label", title: s.folded ? "folded into another function's identical code: no bytes of its own" : s.kind }, hexcSymbolLink(state.file, s.name))
       );
     const table = el("table", { class: "rows owned" }, el("thead", {}, el("tr", {}, el("th", { class: "n" }, "Size"), el("th", {}, "RVA"), el("th", {}, "Symbol"))), el("tbody"));
     if (o.symbols.length) {
@@ -278,6 +278,8 @@
     if (m.kind === "layout") {
       state.file = m.file;
       state.layout = m.layout;
+      state.layouts.clear();
+      state.asked.clear();
       render();
     } else if (m.kind === "inner") {
       state.layouts.set(m.ty, m.layout || { parts: [] });

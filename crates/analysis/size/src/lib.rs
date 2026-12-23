@@ -40,6 +40,7 @@ pub mod fingerprint;
 
 pub mod frames;
 pub mod index;
+pub mod inferred;
 pub mod inlining;
 pub mod lcid;
 pub mod linediff;
@@ -131,6 +132,15 @@ pub struct Section {
 impl Section {
     pub fn executable(&self) -> bool {
         self.flags.contains(turbonop_image::SectionFlags::EXECUTE)
+    }
+
+    /// Whether it holds code: executable, and not said to hold only data (a
+    /// Mach-O image's constants, `__TEXT,__const`, are in its executable
+    /// segment).
+    pub fn code(&self) -> bool {
+        use turbonop_image::SectionFlags;
+        self.executable()
+            && (self.flags.contains(SectionFlags::CODE) || !self.flags.contains(SectionFlags::DATA))
     }
 
     pub fn writable(&self) -> bool {

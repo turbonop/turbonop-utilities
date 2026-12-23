@@ -11,6 +11,7 @@ repository.workspace = true
 [dependencies]
 regex.workspace = true
 serde.workspace = true
+turbonop-core.workspace = true
 turbonop-debuginfo.workspace = true
 turbonop-demangle.workspace = true
 turbonop-image.workspace = true

@@ -113,6 +113,16 @@ for (const w of pkg.contributes.viewsWelcome) {
     assert.ok(declared.includes(m[1]) || m[1].startsWith("workbench."), m[1]);
   }
 }
+// The walkthrough's buttons, and its pictures (in every kind of theme).
+for (const step of pkg.contributes.walkthroughs.flatMap((w) => w.steps)) {
+  const named = [...step.description.matchAll(/\(command:([\w.]+)/g)].map((m) => m[1]);
+  for (const c of [...named, ...(step.completionEvents || []).map((e) => e.replace("onCommand:", ""))]) {
+    assert.ok(declared.includes(c), `${step.id}: ${c}`);
+  }
+  for (const kind of ["dark", "light", "hc", "hcLight"]) {
+    assert.ok(require("fs").existsSync(path.join(root, step.media.image[kind])), `${step.id}: ${kind}`);
+  }
+}
 assert.ok(context.subscriptions.length > declared.length, "disposables kept");
 
 // Every condition on a tree item (`viewItem`) is met by one the sidebar
@@ -131,7 +141,7 @@ assert.deepStrictEqual([...made].sort(), [...drawn].sort(), "the nodes made are 
 
 // Every setting declared is read somewhere, and every one read is declared.
 const fs = require("fs");
-const code = ["extension.js", "sidebar.js", "lib/hexcavator.js"].map((f) => fs.readFileSync(path.join(root, f), "utf8")).join("\n");
+const code = ["extension.js", "pages.js", "sidebar.js", "lib/hexcavator.js"].map((f) => fs.readFileSync(path.join(root, f), "utf8")).join("\n");
 const settings = Object.keys(pkg.contributes.configuration.properties);
 for (const s of settings) {
   assert.ok(code.includes(`get("${s.replace(/^hexcavator\./, "")}"`), `${s} is read`);

@@ -20,7 +20,7 @@ pub const COLUMNS: [Column; 13] = [
         name: "kind",
         kind: Kind::Str,
         summable: false,
-        doc: "function, data, public, string, thunk, primary-block, separated-block, pdata, unwind, import-thunk, resource-data, ...",
+        doc: "function, data, public, inferred (of no name), string, thunk, primary-block, separated-block, pdata, unwind, import-thunk, resource-data, ...",
     },
     Column {
         name: "file",

@@ -66,7 +66,17 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         };
         disassemble(&o.image, function, o.pdb.as_deref(), style, slice)?
     };
+    say_if_inferred(&o, slice);
     Ok(crate::out::print(text.as_bytes()))
+}
+
+/// Says so if the image's functions are what it shows without debug
+/// information. (A managed one's metadata names its own.)
+fn say_if_inferred(o: &Options, slice: turbonop_macho::SliceChoice) {
+    if !Mmap::open(&o.image).is_ok_and(|d| turbonop_size::clr::is_managed(&d)) {
+        // (What can't be opened as a program, an archive, was read without.)
+        let _ = crate::commands::open_or_infer(&o.image, o.pdb.as_deref(), slice);
+    }
 }
 
 /// How [`disassemble`] writes a function.
@@ -541,13 +551,22 @@ fn pe_listing(
             ));
         }
     };
-    let opened = turbonop_program::Opened::open_with(path, pdb, slice)?;
+    let opened = turbonop_program::Opened::open_or_infer(path, pdb, slice)?;
     let program = opened.program()?;
     let syms = program.symbols()?;
+    // (Without debug information, a name the image gives is a public's.)
+    let public = program.debug.is_none();
+    let executable = |at: u64| {
+        image
+            .sections()
+            .iter()
+            .any(|s| s.contains(at) && s.flags.contains(turbonop_image::SectionFlags::CODE))
+    };
     let code = |k: SymbolKind| {
         matches!(
             k,
             SymbolKind::Function
+                | SymbolKind::Inferred
                 | SymbolKind::PrimaryBlock
                 | SymbolKind::SeparatedBlock
                 | SymbolKind::Thunk
@@ -555,7 +574,8 @@ fn pe_listing(
     };
     let candidates: Vec<&turbonop_size::symbols::Symbol> = syms
         .iter()
-        .filter(|s| code(s.kind) && !s.folded && s.size.file > 0)
+        .filter(|s| code(s.kind) || (public && s.kind == SymbolKind::Public && executable(s.addr)))
+        .filter(|s| !s.folded && s.size.file > 0)
         .collect();
     // The name as given, else the one that answers to it.
     let target = candidates.iter().find(|s| s.name == function).copied();

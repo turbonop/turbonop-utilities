@@ -1,7 +1,7 @@
 //! Comparing two PE images (see `diff`'s module documentation).
 
 use turbonop_coff::Machine;
-use turbonop_pe_image::{ImageFile, debug_type};
+use turbonop_pe_image::{CodeView, ImageFile, debug_type};
 
 use super::symbols::{self, Names};
 use super::{Options, Part, Report};
@@ -1375,9 +1375,8 @@ fn debug(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         }
         match (x.codeview(), y.codeview()) {
             (Some(cx), Some(cy)) => {
-                let fmt = |c: &turbonop_pe_image::CodeView<'_>| format!("{c:?}");
-                if fmt(&cx) != fmt(&cy) {
-                    p.add(format!("{k}: {} | {}", fmt(&cx), fmt(&cy)));
+                for (of, x, y) in codeview_differences(&cx, &cy) {
+                    p.add(format!("{k}: {of} {x} | {y}"));
                 }
                 continue;
             }
@@ -1818,8 +1817,8 @@ fn compare_copies(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u
 fn functions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
     let mut p = Part::new("functions", "Functions and data, by name", o.rows);
     if a.all.list.is_empty() || b.all.list.is_empty() {
-        p.note(format!(
-            "names from: {} | {} (give each a PDB or -map to compare them by name)",
+        p.not_compared = Some(format!(
+            "names from: {} | {} (--debug and --base-debug, or --map and --base-map, give them)",
             a.all.source, b.all.source
         ));
         return p;
@@ -2120,4 +2119,111 @@ pub(crate) fn compare(
         kind: "image",
         parts: done,
     })
+}
+
+/// What two CodeView records say differently: each field, and its value in
+/// each.
+fn codeview_differences(a: &CodeView<'_>, b: &CodeView<'_>) -> Vec<(&'static str, String, String)> {
+    let fields = |c: &CodeView<'_>| -> [(&'static str, String); 3] {
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        match *c {
+            CodeView::Rsds { guid, age, path } => [
+                ("PDB", text(path)),
+                ("GUID", guid_text(&guid)),
+                ("age", age.to_string()),
+            ],
+            CodeView::Nb10 {
+                signature,
+                age,
+                path,
+                ..
+            } => [
+                ("PDB", text(path)),
+                ("signature", format!("{signature:#x}")),
+                ("age", age.to_string()),
+            ],
+            CodeView::Elf { build_id } => {
+                let id = build_id.iter().map(|b| format!("{b:02x}")).collect();
+                [
+                    ("record", "LEpB".to_owned()),
+                    ("build ID", id),
+                    ("age", String::new()),
+                ]
+            }
+            CodeView::Other { signature } => [
+                ("record", signature.escape_ascii().to_string()),
+                ("signature", String::new()),
+                ("age", String::new()),
+            ],
+        }
+    };
+    let (a, b) = (fields(a), fields(b));
+    if (0..3).any(|i| a[i].0 != b[i].0) {
+        let whole = |f: &[(&'static str, String); 3]| {
+            f.iter()
+                .filter(|(_, v)| !v.is_empty())
+                .map(|(k, v)| format!("{k} {v}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        return vec![("record:", whole(&a), whole(&b))];
+    }
+    a.into_iter()
+        .zip(b)
+        .filter(|((_, x), (_, y))| x != y)
+        .map(|((of, x), (_, y))| (of, x, y))
+        .collect()
+}
+
+/// A GUID, as Windows writes one.
+fn guid_text(g: &[u8; 16]) -> String {
+    let rest: String = g[10..].iter().map(|b| format!("{b:02X}")).collect();
+    format!(
+        "{{{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{rest}}}",
+        u32::from_le_bytes([g[0], g[1], g[2], g[3]]),
+        u16::from_le_bytes([g[4], g[5]]),
+        u16::from_le_bytes([g[6], g[7]]),
+        g[8],
+        g[9],
+    )
+}
+
+#[cfg(test)]
+mod codeview_tests {
+    use super::*;
+
+    #[test]
+    fn codeview_records_by_what_differs() {
+        let guid = [
+            0x33, 0x22, 0x11, 0x00, 0x55, 0x44, 0x77, 0x66, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+            0xee, 0xff,
+        ];
+        let record = |guid, path| CodeView::Rsds { guid, age: 1, path };
+        let of = |a: &CodeView<'_>, b: &CodeView<'_>| -> Vec<String> {
+            codeview_differences(a, b)
+                .iter()
+                .map(|(of, x, y)| format!("{of} {x} | {y}"))
+                .collect()
+        };
+        let (a, b) = (record(guid, b"C:\\a.pdb"), record([0; 16], b"C:\\b.pdb"));
+        assert!(of(&a, &a).is_empty());
+        assert_eq!(
+            of(&a, &b),
+            [
+                r"PDB C:\a.pdb | C:\b.pdb",
+                "GUID {00112233-4455-6677-8899-AABBCCDDEEFF} | {00000000-0000-0000-0000-000000000000}",
+            ]
+        );
+        assert_eq!(
+            of(
+                &CodeView::Elf {
+                    build_id: &[1, 0xab]
+                },
+                &CodeView::Other {
+                    signature: *b"NB09"
+                }
+            ),
+            ["record: record LEpB, build ID 01ab | record NB09"]
+        );
+    }
 }

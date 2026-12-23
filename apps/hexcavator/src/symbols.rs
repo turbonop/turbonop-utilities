@@ -46,6 +46,7 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
         query,
     };
     let found = symbols::compute(&Session::new(slice), &request)?;
+    crate::out::note(found.note.as_deref());
     if args.has("csv") {
         return Ok(crate::out::print(csv(&found).as_bytes()));
     }

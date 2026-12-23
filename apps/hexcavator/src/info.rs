@@ -52,6 +52,7 @@ fn tools_for(facts: &Facts, stripped: bool) -> Vec<&'static str> {
     let debug = facts.has_debug();
     if image {
         t.extend(["disassemble", "resources", "deps", "checksec"]);
+        t.push("everythingDiff");
         if debug {
             t.push("audit");
         }

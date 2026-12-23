@@ -131,11 +131,13 @@ fn errors_and_help() {
     let (code, _, err) = hexcavator(&[image, "sort by nope"]);
     assert_eq!(code, 2);
     assert!(err.contains("can't sort by 'nope'"), "{err}");
-    // A stripped image with no debug file to be found.
+    // A stripped image with no debug file to be found: its functions are
+    // what it shows, which is said.
     let elf = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/elf/program-stripped");
-    let (code, _, err) = hexcavator(&[elf.to_str().unwrap(), "kind=function"]);
-    assert_eq!(code, 3);
-    assert!(err.contains("no matching debug information found"), "{err}");
+    let (code, out, err) = hexcavator(&[elf.to_str().unwrap(), "kind=inferred"]);
+    assert_eq!(code, 0);
+    assert!(err.contains("no debug information found"), "{err}");
+    assert!(out.contains("sub_"), "{out}");
     let (code, out, _) = hexcavator(&["-columns"]);
     assert_eq!(code, 0);
     assert!(

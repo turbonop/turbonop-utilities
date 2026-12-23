@@ -6,7 +6,16 @@
 // The WebAssembly runtime alone: hexcavator serve answering requests on
 // a test binary, threads and all (size and xref split work across them).
 (async () => {
-  const report = (v) => fetch("/__report", { method: "POST", body: JSON.stringify(v) });
+  // (Once: the process killed after its answers are reported exits too, and
+  // that second report, if it came before the server stopped, was taken for
+  // the answer.)
+  let reported = false;
+  const report = async (v) => {
+    if (!reported) {
+      reported = true;
+      await fetch("/__report", { method: "POST", body: JSON.stringify(v) });
+    }
+  };
   const log = (v) => fetch("/__log", { method: "POST", body: typeof v === "string" ? v : JSON.stringify(v) });
   setTimeout(() => report({ timeout: true, out, err }), Number(new URLSearchParams(location.search).get("timeout") || 30) * 1000);
   let out = "";

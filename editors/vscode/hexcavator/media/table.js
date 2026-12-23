@@ -126,7 +126,7 @@ function sortableTable(columns, rows, options) {
   const tbody = document.createElement("tbody");
   const cellNode = (cell) => {
     if (cell && typeof cell === "object" && !(cell instanceof Node)) {
-      return cell.node || document.createTextNode(isEmpty(cell.text) ? "" : String(cell.text));
+      return (typeof cell.node === "function" ? cell.node() : cell.node) || document.createTextNode(isEmpty(cell.text) ? "" : String(cell.text));
     }
     return cell instanceof Node ? cell : document.createTextNode(isEmpty(cell) ? "" : String(cell));
   };

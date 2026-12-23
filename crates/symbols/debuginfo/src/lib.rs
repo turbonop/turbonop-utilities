@@ -1265,6 +1265,18 @@ impl<'data> DebugInfo<'data> {
         pdb_backend::PdbInfo::parse_source(source).map(|p| DebugInfo::Pdb(Box::new(p)))
     }
 
+    /// The debug information of an image that has none: every question of
+    /// it has an empty answer, so that what the image itself shows can be
+    /// analyzed as other images are.
+    pub fn none(image: &turbonop_image::AnyImage<'data>) -> Self {
+        DebugInfo::Dwarf(Box::new(dwarf_backend::DwarfInfo::none(image)))
+    }
+
+    /// Whether there is no debug information ([`DebugInfo::none`]).
+    pub fn is_none(&self) -> bool {
+        self.dwarf().is_some_and(dwarf_backend::DwarfInfo::is_none)
+    }
+
     /// The name of register `n` (by the format's numbering: see
     /// [`Place::Register`]) of `arch`.
     pub fn register_name(&self, arch: turbonop_core::Arch, n: u16) -> Option<String> {

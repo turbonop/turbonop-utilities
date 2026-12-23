@@ -71,11 +71,12 @@ fn listed() -> Value {
 
 /// What the tool `c` answers `arguments` with.
 fn call(c: &Command, arguments: &Map<String, Value>, slice: SliceChoice) -> Value {
+    let json = arguments.get("json") == Some(&Value::Bool(true));
     // (A bug in one tool fails its call, not the session.)
     let ran = std::panic::catch_unwind(|| out::capture(|| c.answer(arguments, slice)));
     let (text, failed) = match ran {
         Err(_) => ("internal error (a bug: please report it)".to_string(), true),
-        Ok((outcome, written)) => said(outcome, &written),
+        Ok((outcome, written)) => said(outcome, &written, json),
     };
     let (text, failed) = within_bounds(text, failed, arguments);
     let mut result = json!({
@@ -128,8 +129,8 @@ fn within_bounds(mut text: String, failed: bool, arguments: &Map<String, Value>)
     (text, failed)
 }
 
-/// What a command that ended with `outcome` said, and whether it failed.
-fn said(outcome: Outcome, written: &out::Captured) -> (String, bool) {
+/// What a command that ended with `outcome` said (as JSON, if `json`), and whether it failed.
+fn said(outcome: Outcome, written: &out::Captured, json: bool) -> (String, bool) {
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let (output, errors) = (text(&written.stdout), text(&written.stderr));
     match outcome {
@@ -139,7 +140,9 @@ fn said(outcome: Outcome, written: &out::Captured) -> (String, bool) {
         Ok(code) if code == ExitCode::from(FAILED) || code == ExitCode::from(MISUSED) => {
             (output + errors.trim_end(), true)
         }
-        // (An answer, whatever it is.)
+        // (An answer, whatever it is; first what is to be said of it, which
+        // has no place beside JSON.)
+        Ok(_) if !json => (errors + &output, false),
         Ok(_) => (output, false),
     }
 }

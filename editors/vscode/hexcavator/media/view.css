@@ -40,6 +40,23 @@ body {
   overflow: hidden;
 }
 
+/* On a light background, a change's colors are its text's too. */
+body.vscode-light,
+body.vscode-high-contrast-light {
+  --grows: #c72e24;
+  --shrinks: #2c7a3f;
+}
+
+input[type="search"],
+input[type="text"] {
+  color: var(--input-fg);
+  background: var(--input);
+  border: 1px solid var(--input-border);
+  border-radius: 2px;
+  padding: 2px 6px;
+  font: inherit;
+}
+
 button {
   font: inherit;
   color: var(--button-fg);

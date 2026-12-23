@@ -58,7 +58,7 @@ test("the binary in an Apple bundle", () => {
 /** What hexcavator says an image with debug information supports (of any format). */
 const IMAGE = {
   format: "pe",
-  tools: ["report", "compare", "info", "dump", "deps", "resources", "relocations", "disassemble", "init", "findings", "recommend", "why", "refs", "xref", "unreachable", "vtables", "identical", "query", "types", "layout", "inlines", "sourcefiles", "annotations", "data", "functionsDiff", "findingsDiff", "typesDiff", "lenses"],
+  tools: ["report", "compare", "info", "dump", "deps", "resources", "relocations", "disassemble", "init", "findings", "recommend", "why", "refs", "xref", "unreachable", "vtables", "identical", "query", "types", "layout", "inlines", "sourcefiles", "annotations", "data", "functionsDiff", "findingsDiff", "typesDiff", "everythingDiff", "lenses"],
 };
 
 test("a query that names a symbol exactly", () => {
@@ -78,7 +78,7 @@ test("tools: every one for an image with debug information, the same few for any
   for (const file of ["a.o", "a.lib", "a.exe", "libz.so.1", "noext"]) {
     assert.deepStrictEqual(ids({ file }), ["report", "compare", "info"], file);
   }
-  assert.deepStrictEqual(ids({ file: "a.exe", base: "b.exe" }, IMAGE, IMAGE), ["sizeDiff", "sectionsDiff", "functionsDiff", "findingsDiff", "typesDiff"]);
+  assert.deepStrictEqual(ids({ file: "a.exe", base: "b.exe" }, IMAGE, IMAGE), ["sizeDiff", "sectionsDiff", "functionsDiff", "findingsDiff", "typesDiff", "everythingDiff"]);
   assert.deepStrictEqual(ids({ file: "a.so", base: "b.so" }), ["sizeDiff", "sectionsDiff"]);
   // Every tool runs something: arguments, or a question first.
   for (const g of h.toolsFor({ file: "a.exe" }, IMAGE)) {
@@ -440,6 +440,11 @@ async function treeTests(exe) {
   assert.ok(mains.rows.some((r) => r.name === "main(int, char**)"), JSON.stringify(mains));
   assert.ok((await ask(h.symbolsArgs(of, false, "exe_common.inl", 5))).matched > 0, "by source file");
   assert.strictEqual((await ask(h.symbolsArgs(of, true, "no 'such\" [name", 5))).matched, 0);
+  // What is at an address: the symbol there, and how far into it.
+  const [there] = h.atPicks(await ask(h.atArgs(of, "0x140001004")));
+  assert.match(there.name, /unit_circle/);
+  assert.match(there.description, /^\+0x4 · /);
+  assert.match(there.detail, /^0x1004 · \.text · main\.obj$/);
   const types = await ask(h.typesArgs(of, "exc rec", 1));
   assert.ok(types.matched > 1 && types.list.length === 1 && /exc.*rec/i.test(types.list[0][0]), JSON.stringify(types));
   const others = await ask(h.compareArgs(of, "main(int, char**)", "", 3, null));
@@ -463,16 +468,16 @@ async function treeTests(exe) {
   // A diff: its Symbols page (the change), and its sections, functions,
   // findings, and types compared.
   const diffTop = await kids(roots[1]);
-  assert.deepStrictEqual(diffTop.map((n) => n.type), ["tool", "tool", "tool", "tool", "tool"]);
-  assert.deepStrictEqual(await Promise.all(diffTop.map(async (n) => (await item(n)).label)), ["Symbols", "Sections Compared", "Functions Compared", "Findings Compared", "Types"]);
-  assert.deepStrictEqual(diffTop.map((n) => n.tool.id), ["symbols", "sectionsDiff", "functionsDiff", "findingsDiff", "typesDiff"]);
+  assert.deepStrictEqual(diffTop.map((n) => n.type), ["tool", "tool", "tool", "tool", "tool", "tool"]);
+  assert.deepStrictEqual(await Promise.all(diffTop.map(async (n) => (await item(n)).label)), ["Symbols", "Sections Compared", "Functions Compared", "Findings Compared", "Types", "Everything Compared"]);
+  assert.deepStrictEqual(diffTop.map((n) => n.tool.id), ["symbols", "sectionsDiff", "functionsDiff", "findingsDiff", "typesDiff", "everythingDiff"]);
   // (All of each: none stops at the command line's default count.)
   const all = Object.fromEntries(diffTop.slice(1).map(({ tool }) => [tool.id, tool.args.slice(tool.args.indexOf("-n")).slice(0, 2)]));
-  assert.deepStrictEqual(all, { sectionsDiff: ["-n", "0"], functionsDiff: ["-n", "0"], findingsDiff: ["-n", "0"], typesDiff: ["-n", "0"] });
+  assert.deepStrictEqual(all, { sectionsDiff: ["-n", "0"], functionsDiff: ["-n", "0"], findingsDiff: ["-n", "0"], typesDiff: ["-n", "0"], everythingDiff: ["-n", "0"] });
   // Each one's command answers (as the pages ask it).
   for (const { tool } of diffTop.slice(1)) {
     const out = await run(h.isTable(tool) ? h.jsonArgs(tool.args) : tool.args);
-    assert.ok(h.isTable(tool) ? Object.keys(JSON.parse(out)).length : out.includes("TOTAL"), tool.id);
+    assert.ok(h.isTable(tool) ? Object.keys(JSON.parse(out)).length : /TOTAL|^Section table: /m.test(out), tool.id);
   }
 
   // A refresh: the results stay.
@@ -570,6 +575,45 @@ function registered(entries, answers) {
   entries.forEach(([file, base]) => sidebar.add(file, base));
   return { run: (id, ...args) => vscode.commands.executeCommand(id, ...args), did, sidebar };
 }
+
+test("an address typed", () => {
+  for (const typed of ["0x1000", " 0X140001000 ", "140001000", "00007ff6`1b2a1062"]) {
+    assert.ok(h.typedAddress(typed), typed);
+  }
+  assert.strictEqual(h.typedAddress("00007ff6`1b2a1062"), "00007ff61b2a1062");
+  for (const typed of ["", "add", "face", "main", "0x", "0xg", "12345678901234567"]) {
+    assert.strictEqual(h.typedAddress(typed), null, typed);
+  }
+  assert.deepStrictEqual(h.atPicks({ address: "0x10", sources: { sections: { label: ".data" } }, symbols: [] }), []);
+});
+
+test("Go to Symbol or Address opens what is picked", async () => {
+  const quickPick = (typed) => {
+    const on = {};
+    const event = (name) => (f) => void (on[name] = f);
+    const qp = { value: "", selectedItems: [], onDidChangeValue: event("value"), onDidAccept: event("accept"), onDidHide: event("hide"), dispose() {} };
+    qp.show = () => {
+      qp.value = typed;
+      on.accept();
+    };
+    return qp;
+  };
+  const go = async (typed, answer) => {
+    const { run, sidebar } = registered([["/b/a.exe", null]], {});
+    const did = { asked: [], opened: [] };
+    require.cache.vscode.exports.window.createQuickPick = () => quickPick(typed);
+    sidebar.deps.runHexc = async (args) => (did.asked.push(args), JSON.stringify(answer));
+    sidebar.deps.inspect = async (file, name) => void did.opened.push([file, name]);
+    await run("hexcavator.goTo");
+    return did;
+  };
+  let did = await go("0x1004", { address: "0x1004", offset: null, sources: { symbols: { label: "f()", start: "0x1000", end: "0x1010" } }, symbols: [{ name: "f()", kind: "Function", folded: false }] });
+  assert.deepStrictEqual(did.asked[0], ["at", "--json", "/b/a.exe", "0x1004"]);
+  assert.deepStrictEqual(did.opened, [["/b/a.exe", "f()"]]);
+  did = await go("vec push", { matched: 1, rows: [{ name: "vec::push(int)", kind: "function", file: 9 }] });
+  assert.strictEqual(did.asked[0][0], "symbols");
+  assert.deepStrictEqual(did.opened, [["/b/a.exe", "vec::push(int)"]]);
+});
 
 test("Query Symbols, from the Command Palette and on a binary", async () => {
   // The one binary open: no question; its table has the query to edit.

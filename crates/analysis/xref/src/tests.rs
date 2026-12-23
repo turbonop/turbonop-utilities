@@ -598,3 +598,119 @@ fn riscv_address_parts() {
         ]
     );
 }
+
+/// What refers to a jump in no node (an incremental link's table of them)
+/// means the node it goes to: a call, an address, a pointer, and a root.
+#[test]
+fn jumps_forward() {
+    let code = [
+        0xE8, 0x3B, 0x00, 0x00, 0x00, // 1000: call 1040
+        0x48, 0x8D, 0x05, 0x39, 0x00, 0x00, 0x00, // 1005: lea rax, [1045h]
+    ];
+    let mut b = Builder::new(vec![
+        node(0x1000, 0x100C, true),
+        node(0x2000, 0x2010, true),
+        node(0x2010, 0x2020, true),
+        node(0x3000, 0x3008, false),
+    ]);
+    b.forward(0x1040, 0x2000);
+    b.forward(0x1045, 0x2010);
+    b.code(0, Arch::X64, &code);
+    b.edge_at(0x3000, 0x1045, Edge::Pointer);
+    assert_eq!(b.node_at(0x1040), Some(1));
+    assert_eq!(b.missed().count(), 0);
+    let g = b.finish();
+    assert_eq!(g.references(0), [(1, Edge::Call), (2, Edge::Address)]);
+    assert_eq!(g.references(3), [(2, Edge::Pointer)]);
+    assert_eq!(g.node_starting_at(0x1045), Some(2));
+    assert_eq!(g.forwarded(0x1040), Some(0x2000));
+    assert_eq!(g.forwarded(0x1041), None);
+}
+
+/// A function no symbol gives, added once code is seen to call it: the
+/// call is then to it, and every edge made before is between the nodes it
+/// was.
+#[test]
+fn nodes_inserted_later() {
+    let code = [
+        0xE8, 0x1B, 0x00, 0x00, 0x00, // 1000: call 1020 (no node)
+        0xE8, 0x36, 0x00, 0x00, 0x00, // 1005: call 1040
+    ];
+    let mut b = Builder::new(vec![node(0x1000, 0x100A, true), node(0x1040, 0x1050, true)]);
+    b.code(0, Arch::X64, &code);
+    let missed: Vec<u64> = b.missed().map(|r| r.to).collect();
+    assert_eq!(missed, [0x1020]);
+    let added = [node(0x0FF0, 0x1000, true), node(0x1020, 0x1030, true)];
+    assert_eq!(b.insert(Arch::X64, &added), [0, 2]);
+    assert_eq!(b.insert(Arch::X64, &[]), []);
+    assert_eq!(b.missed().count(), 0);
+    let g = b.finish();
+    assert_eq!(g.references(1), [(2, Edge::Call), (3, Edge::Call)]);
+    assert_eq!(g.references(0), []);
+}
+
+/// 32-bit ARM's code is T32 but for what [`Builder::a32`] says is A32,
+/// little-endian or big.
+#[test]
+fn arm_code_in_a32() {
+    let words: [u32; 2] = [
+        0xEB00_003E, // 1000: bl 1100
+        0xEAFF_FFFD, // 1004: b 1000 (itself)
+    ];
+    let little: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let big: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
+    let calls = |a32: bool, is_big: bool, code: &[u8]| {
+        let mut b = Builder::new(vec![node(0x1000, 0x1008, true), node(0x1100, 0x1110, true)]);
+        if a32 {
+            b.a32([0x1000].into_iter().collect(), is_big);
+        }
+        b.code(0, Arch::Arm, code);
+        b.finish().references(0).to_vec()
+    };
+    assert_eq!(calls(true, false, &little), [(1, Edge::Call)]);
+    assert_eq!(calls(true, true, &big), [(1, Edge::Call)]);
+    assert_eq!(calls(false, false, &little), []);
+}
+
+/// 32-bit x86's position-independent code: the address its `call` of the
+/// next instruction leaves on the stack, popped, is what its data and
+/// functions are offsets from.
+#[test]
+fn i386_position_independent_addresses() {
+    let code = [
+        0xE8, 0x00, 0x00, 0x00, 0x00, // 1000: call 1005
+        0x5B, // 1005: pop ebx
+        0x81, 0xC3, 0xFB, 0x1F, 0x00, 0x00, // 1006: add ebx, 1FFBh -> 3000
+        0x8D, 0x83, 0x10, 0x00, 0x00, 0x00, // 100c: lea eax, [ebx+10h]
+        0x8B, 0x8B, 0x20, 0x01, 0x00, 0x00, // 1012: mov ecx, [ebx+120h]
+        0xC3,
+    ];
+    let to: Vec<u64> = refs(Arch::X86, &code, 0x1000).iter().map(|r| r.1).collect();
+    assert!(to.contains(&0x3010), "{to:x?}");
+    assert!(to.contains(&0x3120), "{to:x?}");
+}
+
+/// 32-bit x86's constants are addresses only where the caller says no
+/// relocation would say so (an image linked at its address).
+#[test]
+fn i386_absolute_addresses() {
+    let code = [
+        0xB8, 0x10, 0x20, 0x40, 0x00, // 401000: mov eax, 402010h
+        0x68, 0x20, 0x20, 0x40, 0x00, // 401005: push 402020h
+        0xC7, 0x44, 0x24, 0x04, 0x30, 0x20, 0x40, 0x00, // mov dword [esp+4], 402030h
+        0x81, 0xF9, 0x40, 0x20, 0x40, 0x00, // cmp ecx, 402040h
+        0x81, 0xC1, 0x50, 0x20, 0x40, 0x00, // add ecx, 402050h: a number
+        0xC3,
+    ];
+    let to = |x86_absolute| {
+        let mode = Mode {
+            x86_absolute,
+            ..Mode::default()
+        };
+        let mut out = Vec::new();
+        scan_image(Arch::X86, mode, &code, 0x40_1000, None, &mut out);
+        out.iter().map(|r| r.to).collect::<Vec<u64>>()
+    };
+    assert_eq!(to(true), [0x40_2010, 0x40_2020, 0x40_2030, 0x40_2040]);
+    assert_eq!(to(false), []);
+}

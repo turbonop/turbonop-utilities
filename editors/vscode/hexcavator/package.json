@@ -45,6 +45,19 @@
       "description": "Hexcavator runs a program that reads binaries and their debug information from disk: it can't read a virtual workspace's files."
     }
   },
+  "activationEvents": [
+    "onWebviewPanel:hexcSize",
+    "onWebviewPanel:hexcFindings",
+    "onWebviewPanel:hexcTable",
+    "onWebviewPanel:hexcSymbol",
+    "onWebviewPanel:hexcTypes",
+    "onWebviewPanel:hexcLayout",
+    "onWebviewPanel:hexcBuildInfo",
+    "onWebviewPanel:hexcDeps",
+    "onWebviewPanel:hexcInit",
+    "onWebviewPanel:hexcRelocations",
+    "onWebviewPanel:hexcResources"
+  ],
   "contributes": {
     "commands": [
       {
@@ -98,6 +111,26 @@
         "title": "Run",
         "category": "Hexcavator",
         "icon": "$(play)"
+      },
+      {
+        "command": "hexcavator.goTo",
+        "title": "Go to Symbol or Address…",
+        "category": "Hexcavator",
+        "icon": "$(search)"
+      },
+      {
+        "command": "hexcavator.back",
+        "title": "Back",
+        "category": "Hexcavator",
+        "icon": "$(arrow-left)",
+        "enablement": "hexcavator.canGoBack"
+      },
+      {
+        "command": "hexcavator.forward",
+        "title": "Forward",
+        "category": "Hexcavator",
+        "icon": "$(arrow-right)",
+        "enablement": "hexcavator.canGoForward"
       },
       {
         "command": "hexcavator.query",
@@ -332,6 +365,11 @@
           "group": "1@3"
         },
         {
+          "command": "hexcavator.goTo",
+          "when": "view == hexcavator.binaries && viewItem == hexcavator.binary",
+          "group": "1_ask@0"
+        },
+        {
           "command": "hexcavator.query",
           "when": "view == hexcavator.binaries && viewItem == hexcavator.binary",
           "group": "1_ask@1"
@@ -554,47 +592,47 @@
       "webview/context": [
         {
           "command": "hexcavator.row.disassemble",
-          "when": "(webviewId == 'hexcSize' || webviewId == 'hexcavator.sizeEditor' || webviewId == 'hexcTable' || webviewId == 'hexcInit') && webviewSection == 'symbol' && symbolKind != 'data'",
+          "when": "webviewId =~ /^hexc/ && webviewSection == 'symbol' && symbolKind != 'data'",
           "group": "1@1"
         },
         {
           "command": "hexcavator.row.compareWith",
-          "when": "(webviewId == 'hexcSize' || webviewId == 'hexcavator.sizeEditor' || webviewId == 'hexcTable' || webviewId == 'hexcInit') && webviewSection == 'symbol' && symbolKind != 'data'",
+          "when": "webviewId =~ /^hexc/ && webviewSection == 'symbol' && symbolKind != 'data'",
           "group": "1@2"
         },
         {
           "command": "hexcavator.row.disassemblyDiff",
-          "when": "(webviewId == 'hexcSize' || webviewId == 'hexcavator.sizeEditor') && webviewSection == 'diffSymbol' && symbolKind != 'data' && (symbolChange == 'grew' || symbolChange == 'shrank' || symbolChange == 'same')",
+          "when": "webviewId =~ /^hexc/ && webviewSection == 'diffSymbol' && symbolKind != 'data' && (symbolChange == 'grew' || symbolChange == 'shrank' || symbolChange == 'same')",
           "group": "1@0"
         },
         {
           "command": "hexcavator.row.viewData",
-          "when": "(webviewId == 'hexcSize' || webviewId == 'hexcavator.sizeEditor' || webviewId == 'hexcTable') && webviewSection == 'symbol' && symbolKind != 'code' && canData",
+          "when": "webviewId =~ /^hexc/ && webviewSection == 'symbol' && symbolKind != 'code' && canData",
           "group": "1@2"
         },
         {
           "command": "hexcavator.row.why",
-          "when": "(webviewId == 'hexcSize' || webviewId == 'hexcavator.sizeEditor' || webviewId == 'hexcTable' || webviewId == 'hexcInit') && webviewSection == 'symbol' && canQuery",
+          "when": "webviewId =~ /^hexc/ && webviewSection == 'symbol' && canQuery",
           "group": "2@1"
         },
         {
           "command": "hexcavator.row.about",
-          "when": "(webviewId == 'hexcSize' || webviewId == 'hexcavator.sizeEditor' || webviewId == 'hexcTable' || webviewId == 'hexcInit') && webviewSection == 'symbol' && canQuery",
+          "when": "webviewId =~ /^hexc/ && webviewSection == 'symbol' && canQuery",
           "group": "2@0"
         },
         {
           "command": "hexcavator.row.refs",
-          "when": "(webviewId == 'hexcSize' || webviewId == 'hexcavator.sizeEditor' || webviewId == 'hexcTable' || webviewId == 'hexcInit') && webviewSection == 'symbol' && canQuery",
+          "when": "webviewId =~ /^hexc/ && webviewSection == 'symbol' && canQuery",
           "group": "2@2"
         },
         {
           "command": "hexcavator.row.goToSource",
-          "when": "(webviewId == 'hexcSize' || webviewId == 'hexcavator.sizeEditor' || webviewId == 'hexcTable' || webviewId == 'hexcInit') && webviewSection == 'symbol' && symbolKind != 'data'",
+          "when": "webviewId =~ /^hexc/ && webviewSection == 'symbol' && symbolKind != 'data'",
           "group": "1@3"
         },
         {
           "command": "hexcavator.row.copyName",
-          "when": "(webviewId == 'hexcSize' || webviewId == 'hexcavator.sizeEditor' || webviewId == 'hexcTable' || webviewId == 'hexcInit') && (webviewSection == 'symbol' || webviewSection == 'row' || webviewSection == 'diffSymbol')",
+          "when": "webviewId =~ /^hexc/ && (webviewSection == 'symbol' || webviewSection == 'row' || webviewSection == 'diffSymbol')",
           "group": "3@1"
         },
         {
@@ -619,6 +657,26 @@
         }
       ]
     },
+    "keybindings": [
+      {
+        "command": "hexcavator.goTo",
+        "key": "ctrl+g",
+        "mac": "cmd+g",
+        "when": "activeWebviewPanelId =~ /hexc/ || activeCustomEditorId == 'hexcavator.sizeEditor'"
+      },
+      {
+        "command": "hexcavator.back",
+        "key": "alt+left",
+        "mac": "ctrl+-",
+        "when": "activeWebviewPanelId =~ /hexcSymbol/ && hexcavator.canGoBack"
+      },
+      {
+        "command": "hexcavator.forward",
+        "key": "alt+right",
+        "mac": "ctrl+shift+-",
+        "when": "activeWebviewPanelId =~ /hexcSymbol/ && hexcavator.canGoForward"
+      }
+    ],
     "configuration": {
       "title": "Hexcavator",
       "properties": {
@@ -819,6 +877,94 @@
       {
         "view": "hexcavator.binaries",
         "contents": "Explore an executable, object, library, or WebAssembly module with its debug information: its headers, symbols, types, sources, data, and disassembly, why each function is there, and where its bytes go.\n[Open Binary…](command:hexcavator.open)\n[Diff Binaries…](command:hexcavator.openDiff)\nOr right-click a binary in the Explorer. Everything here runs [hexcavator](command:workbench.action.openSettings?%5B%22hexcavator.path%22%5D), whose command lines each tool shows."
+      }
+    ],
+    "walkthroughs": [
+      {
+        "id": "start",
+        "title": "Get Started with Hexcavator",
+        "description": "See what is in a program, where its bytes go, and why each function is there.",
+        "steps": [
+          {
+            "id": "open",
+            "title": "Open a binary",
+            "description": "An executable, library, object, or WebAssembly module: PE, ELF, or Mach-O, for any machine. Its debug information (a PDB, or DWARF) is found beside it, and says the most.\n[Open Binary…](command:hexcavator.open)\nOr right-click one in the Explorer. It is listed in the Hexcavator view, with all that can be asked of it.",
+            "media": {
+              "image": {
+                "dark": "media/walkthrough/treemap-dark.png",
+                "light": "media/walkthrough/treemap-light.png",
+                "hc": "media/walkthrough/treemap-high-contrast.png",
+                "hcLight": "media/walkthrough/treemap-light.png"
+              },
+              "altText": "A treemap of a program's sections, and in each its symbols, by size"
+            },
+            "completionEvents": [
+              "onCommand:hexcavator.open"
+            ]
+          },
+          {
+            "id": "symbols",
+            "title": "See where the bytes go",
+            "description": "The binary's **Symbols** page draws it as a treemap, a sunburst, or a tree. The chips above group it: by section, library, object, source file, namespace, and more. Click a box to go in, Backspace to come out.",
+            "media": {
+              "image": {
+                "dark": "media/walkthrough/treemap-dark.png",
+                "light": "media/walkthrough/treemap-light.png",
+                "hc": "media/walkthrough/treemap-high-contrast.png",
+                "hcLight": "media/walkthrough/treemap-light.png"
+              },
+              "altText": "A treemap of a program's sections, and in each its symbols, by size"
+            }
+          },
+          {
+            "id": "goto",
+            "title": "Go to a function, a variable, or an address",
+            "description": "Part of a name is enough. A function shows its code, as a listing or a graph, with its source; a variable shows its bytes and what they mean. Names in it are links.\n[Go to Symbol or Address…](command:hexcavator.goTo)\nCtrl+G does the same in any of Hexcavator's pages.",
+            "media": {
+              "image": {
+                "dark": "media/walkthrough/code-dark.png",
+                "light": "media/walkthrough/code-light.png",
+                "hc": "media/walkthrough/code-high-contrast.png",
+                "hcLight": "media/walkthrough/code-light.png"
+              },
+              "altText": "A function's code as a graph of its basic blocks"
+            },
+            "completionEvents": [
+              "onCommand:hexcavator.goTo"
+            ]
+          },
+          {
+            "id": "why",
+            "title": "Ask why something is there",
+            "description": "Right-click a symbol: **Why Is This Here?** follows the references that keep it, from the entry point or an export. **Unreachable Code and Data**, in the binary's list, is what nothing keeps.",
+            "media": {
+              "image": {
+                "dark": "media/walkthrough/unreachable-dark.png",
+                "light": "media/walkthrough/unreachable-light.png",
+                "hc": "media/walkthrough/unreachable-high-contrast.png",
+                "hcLight": "media/walkthrough/unreachable-light.png"
+              },
+              "altText": "A table of the functions and data nothing refers to, with their sizes"
+            }
+          },
+          {
+            "id": "compare",
+            "title": "Compare two builds",
+            "description": "What grew, what shrank, and what was added or removed; then functions, types, and everything else that differs.\n[Diff Binaries…](command:hexcavator.openDiff)",
+            "media": {
+              "image": {
+                "dark": "media/walkthrough/treemap-dark.png",
+                "light": "media/walkthrough/treemap-light.png",
+                "hc": "media/walkthrough/treemap-high-contrast.png",
+                "hcLight": "media/walkthrough/treemap-light.png"
+              },
+              "altText": "A treemap of a program's sections, and in each its symbols, by size"
+            },
+            "completionEvents": [
+              "onCommand:hexcavator.openDiff"
+            ]
+          }
+        ]
       }
     ]
   }

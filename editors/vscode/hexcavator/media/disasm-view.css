@@ -20,12 +20,28 @@
   --reg: var(--vscode-symbolIcon-variableForeground, #9cdcfe);
   --num: var(--vscode-debugTokenExpression-number, #b5cea8);
   --flow: #dcdcaa;
+  --string: #ce9178;
   --taken: #46b45d;
   --not-taken: #e5534b;
   --jump: #3794ff;
   --next: #8b8b8b;
   --block-bg: var(--vscode-editorWidget-background, #252526);
   --block-border: var(--vscode-editorWidget-border, #454545);
+}
+
+/* On a light background: the same, dark enough to read. (VS Code gives the
+   body its theme's kind.) */
+body.vscode-light,
+body.vscode-high-contrast-light {
+  --mn: var(--vscode-symbolIcon-keywordForeground, #af00db);
+  --reg: var(--vscode-symbolIcon-variableForeground, #001080);
+  --num: var(--vscode-debugTokenExpression-number, #098658);
+  --flow: #795e26;
+  --string: #a31515;
+  --taken: #2c7a3f;
+  --not-taken: #c72e24;
+  --jump: #005fb8;
+  --next: #6b6b6b;
 }
 
 * {
@@ -519,7 +535,7 @@ pre.code.text {
 /* Variables: a note beside each instruction (as windbg shows them), and
    the list of them with their places. */
 .vars {
-  color: var(--vscode-editorCodeLens-foreground, #999);
+  color: var(--vscode-editorCodeLens-foreground, var(--muted));
   font-style: italic;
   margin-left: 18px;
   white-space: nowrap;

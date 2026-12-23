@@ -31,7 +31,8 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         &["root"],
         "<cert>",
         "a root certificate (DER or PEM) to trust too (any number)",
-    ),
+    )
+    .repeated(),
     options::JSON,
 ];
 

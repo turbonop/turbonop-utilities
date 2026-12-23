@@ -48,6 +48,11 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         "<file>",
         "the text to read, instead of standard input",
     ),
+    options::value(
+        &["text"],
+        "<text>",
+        "the text itself, instead of a file or standard input",
+    ),
     options::DEBUG,
     options::flag(&["json"], "each address and its frames as JSON"),
 ];
@@ -70,6 +75,7 @@ struct Options {
     returned: bool,
     json: bool,
     input: Option<PathBuf>,
+    text: Option<String>,
     debug: Option<PathBuf>,
 }
 
@@ -82,6 +88,7 @@ fn asked(args: &Arguments) -> Result<Options, options::Failure> {
         returned: args.has("return"),
         json: args.has("json"),
         input: args.path("input"),
+        text: args.text("text"),
         debug: args.path("debug"),
     };
     for a in &args.rest {
@@ -101,8 +108,11 @@ fn asked(args: &Arguments) -> Result<Options, options::Failure> {
             "--json needs addresses (text read is written as text)",
         ));
     }
-    if !o.addresses.is_empty() && o.input.is_some() {
-        return Err(options::misused("give addresses or --input, not both"));
+    let ways = [!o.addresses.is_empty(), o.input.is_some(), o.text.is_some()];
+    if ways.iter().filter(|w| **w).count() > 1 {
+        return Err(options::misused(
+            "give addresses, --input, or --text: one of them",
+        ));
     }
     Ok(o)
 }
@@ -111,45 +121,23 @@ fn asked(args: &Arguments) -> Result<Options, options::Failure> {
 /// requests), with where each address in it is.
 fn text(o: &Options, symbolizer: &mut Symbolizer<'_>) -> Outcome {
     let mut out = io::BufWriter::new(crate::out::stdout());
-    let result = match &o.input {
-        Some(path) => {
+    let result = match (&o.text, &o.input) {
+        (Some(text), _) => symbolizer.annotate(text.as_bytes(), &mut out, o.returned),
+        (None, Some(path)) => {
             let input =
                 std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
             symbolizer.annotate(io::BufReader::new(input), &mut out, o.returned)
         }
-        None if crate::out::capturing() => {
-            return Err(options::misused("no addresses or --input given"));
+        (None, None) if crate::out::capturing() => {
+            return Err(options::misused("no addresses, --input, or --text given"));
         }
-        None => symbolizer.annotate(io::stdin().lock(), &mut out, o.returned),
+        (None, None) => symbolizer.annotate(io::stdin().lock(), &mut out, o.returned),
     };
     match result.and_then(|()| out.flush()) {
         Ok(()) => Ok(ExitCode::SUCCESS),
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(ExitCode::SUCCESS),
         Err(e) => Err(options::Failure::Failed(e.to_string())),
     }
-}
-
-/// `text` (a log, a stack trace) with where each address in it is added
-/// after it, in the images `images` (paths, each `path@base` if loaded at
-/// a base): what `hexcavator symbolize` without addresses writes.
-pub(crate) fn annotate_text(
-    images: &[String],
-    text: &str,
-    slice: turbonop_macho::SliceChoice,
-) -> Result<String, String> {
-    let images: Vec<ImageAt> = images
-        .iter()
-        .map(|i| ImageAt::parse(i))
-        .collect::<Result<_, _>>()?;
-    if images.is_empty() {
-        return Err("no image given".into());
-    }
-    let mut out = Vec::new();
-    addresses::with_symbolizer(&images, None, slice, |symbolizer| {
-        symbolizer.annotate(text.as_bytes(), &mut out, false)
-    })?
-    .map_err(|e| e.to_string())?;
-    String::from_utf8(out).map_err(|e| e.to_string())
 }
 
 /// Answers the address arguments.

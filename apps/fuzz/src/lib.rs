@@ -370,6 +370,7 @@ fn analyses(f: &str, debug: &[&str], s: &Scratch) {
         run("sourcefiles", json, &[]);
         run("refs", json, &[]);
         run("symbols", json, &[]);
+        run("at", json, &["0x1000"]);
         run("symbols", json, &["kind=function sort by file desc"]);
         run("types", json, &[]);
         run("init", json, &[]);

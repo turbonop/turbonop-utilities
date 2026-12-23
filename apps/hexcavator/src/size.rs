@@ -34,7 +34,8 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         "<sources>",
         "the data sources to report by, comma-separated, a level each: sections, \
          segments, groups, symbols, compileunits, libraries, inputfiles, ... (--list-sources lists them)",
-    ),
+    )
+    .repeated(),
     options::flag(&["list-sources"], "list the data sources"),
     options::value(
         &["limit", "n", "top"],
@@ -86,7 +87,8 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         "<id>=<path>",
         "the source map of the module whose sourceMappingURL or path (as \
          given) is <id>",
-    ),
+    )
+    .repeated(),
     options::BASE_DEBUG,
     options::value(&["base-map"], "<path>", "the base image's map"),
     options::value(
@@ -128,12 +130,14 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         &["debug-vmaddr"],
         "<address>",
         "what each source says about an address (any number)",
-    ),
+    )
+    .repeated(),
     options::value(
         &["debug-fileoff"],
         "<offset>",
         "what each source says about a file offset (any number)",
-    ),
+    )
+    .repeated(),
     options::flag(
         &["raw-map", "v", "vv", "vvv"],
         "dump the maps after the report",
@@ -334,9 +338,11 @@ fn choices(args: &Arguments, images: &[String], config: &Config) -> Result<Optio
         source_names.push(name.clone());
     }
     // A diff is by data sources (sections, unless given); so are several
-    // images.
+    // images, and what isn't text: the overview is only that.
     let debugging = !debug_vm.is_empty() || !debug_file_offsets.is_empty() || raw_map;
-    if (base.is_some() || several || debugging) && sources.is_empty() {
+    let structured = ["json", "csv", "tsv"].iter().any(|f| args.has(f));
+    let overview = !structured && source_filter.is_none();
+    if (base.is_some() || several || debugging || !overview) && !sizebench && sources.is_empty() {
         sources.push(Source::Sections);
         source_names.push("sections".into());
         customs.push(None);

@@ -42,8 +42,17 @@ pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outco
     let (image, query) = args.image_and("a query")?;
     // (No query: every symbol, largest first.)
     let query = query.unwrap_or("sort by file desc");
-    let parsed = turbonop_query::parse(query, &COLUMNS)
-        .map_err(|e| options::misused(format!("{e}\n  {query}\n  {}^", " ".repeat(e.at))))?;
+    let parsed = turbonop_query::parse(query, &COLUMNS).map_err(|e| {
+        let at = " ".repeat(e.at);
+        // (A name alone, most likely.)
+        let is_word = |c: char| c.is_alphanumeric() || "_:".contains(c);
+        let named = if query.chars().all(is_word) {
+            format!("\n(the symbols whose names have it: \"name~'{query}'\")")
+        } else {
+            String::new()
+        };
+        options::misused(format!("{e}\n  {query}\n  {at}^{named}"))
+    })?;
     let (model, syms, modules, lines) = load(&image, args.path("debug").as_deref(), slice)?;
     let table = SymbolTable::new(&model, &syms, &modules).with_lines(&lines);
     let out = turbonop_query::run(&parsed, &table).map_err(|e| options::misused(e.message))?;

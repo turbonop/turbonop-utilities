@@ -60,7 +60,7 @@ impl ImageAt {
 }
 
 /// A hexadecimal number (`0x` optional).
-fn hexadecimal(s: &str) -> Option<u64> {
+pub fn hexadecimal(s: &str) -> Option<u64> {
     let digits = s
         .strip_prefix("0x")
         .or_else(|| s.strip_prefix("0X"))

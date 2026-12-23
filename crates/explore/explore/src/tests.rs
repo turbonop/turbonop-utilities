@@ -63,6 +63,25 @@ fn cancelled() {
         text: None,
     };
     assert!(futures::compute(&session, &request).is_err_and(cancelled));
+    let request = about::Request {
+        image: &image,
+        debug: None,
+        name: "main",
+    };
+    assert!(about::compute(&session, &request).is_err_and(cancelled));
+    let request = references::Request {
+        image: &image,
+        debug: None,
+        question: references::Question::Why("main"),
+    };
+    assert!(references::compute(&session, &request).is_err_and(cancelled));
+    let request = deps::Request::of(&image);
+    assert!(deps::compute(&session, &request).is_err_and(cancelled));
+    let request = linkerlog::Request {
+        log: &image,
+        question: linkerlog::Question::Summary,
+    };
+    assert!(linkerlog::compute(&session, &request).is_err_and(cancelled));
     let request = types::Request {
         image: &image,
         debug: None,

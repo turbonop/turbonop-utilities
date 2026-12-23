@@ -24,22 +24,31 @@ options:
   -debug <path> its debug information: a PDB, or a file with its DWARF
                 (or -debug; default: its own, or the one it names)
   -max <bytes>  the most of it to read (default 1M)
+  -n <n>        the most elements to show of each array (default 256; 0:
+                all, and all of each string, whose first 512 characters
+                are shown otherwise)
   -json         as JSON";
 
 /// How much of a datum to read, at most.
 const DEFAULT_MAX: u64 = 1 << 20;
+
+/// How many elements of an array to show, at most.
+const DEFAULT_ELEMENTS: usize = 256;
 
 struct Options {
     image: PathBuf,
     name: String,
     pdb: Option<PathBuf>,
     max: u64,
+    /// The most elements of an array: `None` for all.
+    elements: Option<usize>,
     json: bool,
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
     let mut pdb = None;
     let mut max = DEFAULT_MAX;
+    let mut elements = Some(DEFAULT_ELEMENTS);
     let mut json = false;
     let mut positional = Vec::new();
     let mut it = args.iter();
@@ -55,6 +64,13 @@ fn parse(args: &[String]) -> Result<Options, String> {
                     _ => return Err(format!("-max: a size (4096, 64k, 1M), not '{v}'")),
                 };
             }
+            Some("n") => {
+                let v = it.next().ok_or("-n needs a number")?;
+                let n: usize = v
+                    .parse()
+                    .map_err(|_| format!("-n: a number (0: all), not '{v}'"))?;
+                elements = (n > 0).then_some(n);
+            }
             Some("json") => json = true,
             Some(o) if !o.is_empty() => return Err(format!("unknown option -{o}")),
             _ => positional.push(a.clone()),
@@ -68,6 +84,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         name: name.clone(),
         pdb,
         max,
+        elements,
         json,
     })
 }
@@ -92,7 +109,7 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
 fn report(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
     let opened = turbonop_program::Opened::open_with(&o.image, o.pdb.as_deref(), slice)?;
     let program = opened.program()?;
-    let d = program.datum(&o.name, o.max)?;
+    let d = program.datum(&o.name, o.max, o.elements)?;
     let names = program.address_names()?;
     let read = d.bytes.len() as u64;
     if o.json {
@@ -225,7 +242,11 @@ fn value_text(v: &Value, names: &AddressNames, depth: usize, out: &mut String) {
         value_text(c, names, depth + 1, out);
     }
     if v.elided > 0 {
-        let _ = writeln!(out, "{:>6}  {indent}  … {} more", "", v.elided);
+        let _ = writeln!(
+            out,
+            "{:>6}  {indent}  … {} more (-n 0 shows all)",
+            "", v.elided
+        );
     }
 }
 

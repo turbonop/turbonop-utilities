@@ -306,7 +306,7 @@ fn target_features(m: &turbonop_wasm::Module<'_>) -> Option<Vec<String>> {
             .ok()
     };
     let count = uleb(&mut at)?;
-    for _ in 0..count.min(256) {
+    for _ in 0..count {
         let prefix = *data.get(at)? as char;
         at += 1;
         let len = usize::try_from(uleb(&mut at)?).ok()?;
@@ -723,12 +723,7 @@ fn elf_checks(
             format!(
                 "{} checked calls ({}){}",
                 fortified.len(),
-                fortified
-                    .iter()
-                    .take(6)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", "),
+                fortified.join(", "),
                 if plain.is_empty() {
                     String::new()
                 } else {
@@ -811,11 +806,7 @@ fn elf_checks(
         let Some(rest) = data.get(start..) else {
             return String::new();
         };
-        let end = rest
-            .iter()
-            .position(|&b| b == 0)
-            .unwrap_or(rest.len())
-            .min(4096);
+        let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
         String::from_utf8_lossy(&rest[..end]).into_owned()
     };
     for (tag, name) in [
@@ -1169,9 +1160,10 @@ fn image_record(image: &turbonop_image::AnyImage<'_>) -> Environment {
                 && let Some(s) = e.section_by_name(b".comment")
             {
                 let mut tools: Vec<String> = Vec::new();
-                for t in e.section_data(s).split(|&b| b == 0).take(256) {
+                let mut seen = std::collections::HashSet::new();
+                for t in e.section_data(s).split(|&b| b == 0) {
                     let t = String::from_utf8_lossy(t).trim().to_string();
-                    if !t.is_empty() && !tools.contains(&t) {
+                    if !t.is_empty() && seen.insert(t.clone()) {
                         tools.push(t);
                     }
                 }
@@ -1186,13 +1178,13 @@ fn image_record(image: &turbonop_image::AnyImage<'_>) -> Environment {
                 .macho()
                 .map(turbonop_macho::MachO::build_versions)
                 .unwrap_or_default();
-            for b in versions.into_iter().take(16) {
+            for b in versions {
                 let mut platform = format!("{} {}", b.platform_name(), version_string(b.minos));
                 if b.sdk != 0 {
                     let _ = write!(platform, " (SDK {})", version_string(b.sdk));
                 }
                 out.push(("platform".into(), platform));
-                for t in b.tools.iter().take(64) {
+                for t in &b.tools {
                     let name = t
                         .name()
                         .map_or_else(|| format!("tool {}", t.tool.0), str::to_string);
@@ -1217,15 +1209,12 @@ fn image_record(image: &turbonop_image::AnyImage<'_>) -> Environment {
     out
 }
 
-/// The most modules or units read.
-const MAX_OBJECTS: usize = 1 << 20;
-
 fn pdb_builds(pdb: &turbonop_pdb::Pdb<'_>) -> Result<Vec<Build>, String> {
     use turbonop_codeview::symbols::Symbol;
     let dbi = pdb.dbi().map_err(|e| e.to_string())?;
     let ids = pdb.ids().ok();
     let mut out = Vec::new();
-    for m in dbi.modules().iter().take(MAX_OBJECTS) {
+    for m in dbi.modules() {
         let mut b = Build {
             object: String::from_utf8_lossy(m.name).into_owned(),
             library: String::from_utf8_lossy(m.object_name).into_owned(),
@@ -1328,7 +1317,7 @@ fn pdb_builds(pdb: &turbonop_pdb::Pdb<'_>) -> Result<Vec<Build>, String> {
 /// The options that matter of an MSVC command line, by name.
 fn msvc_switches(cmd: &str) -> Vec<(String, String)> {
     let mut out: BTreeMap<String, String> = BTreeMap::new();
-    for t in cmd.split_whitespace().take(4096) {
+    for t in cmd.split_whitespace() {
         let t = t.trim_matches('"');
         let Some(s) = t.strip_prefix('-').or_else(|| t.strip_prefix('/')) else {
             continue;
@@ -1382,7 +1371,7 @@ fn dwarf_builds(debug: &turbonop_debuginfo::DebugInfo<'_>) -> Result<Vec<Build>,
     let units = debug.compilands().map_err(|e| e.to_string())?;
     let options = debug.compile_options().map_err(|e| e.to_string())?;
     let mut out = Vec::new();
-    for (c, o) in units.into_iter().zip(options).take(MAX_OBJECTS) {
+    for (c, o) in units.into_iter().zip(options) {
         let command: Vec<&str> = std::iter::once(o.compiler.as_str())
             .chain(o.args.iter().flatten().map(String::as_str))
             .filter(|w| !w.is_empty())
@@ -1403,7 +1392,7 @@ fn dwarf_builds(debug: &turbonop_debuginfo::DebugInfo<'_>) -> Result<Vec<Build>,
         if !o.language.is_empty() {
             b.options.insert("language".into(), o.language);
         }
-        for w in o.args.iter().flatten().take(4096) {
+        for w in o.args.iter().flatten() {
             option(&mut b.options, w);
         }
         out.push(b);

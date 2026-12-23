@@ -431,9 +431,6 @@ pub fn imports_of(data: &[u8], name: Option<&[u8]>) -> Option<Vec<Vec<u8>>> {
     None
 }
 
-/// How many examples a recommendation lists.
-const EXAMPLES: usize = 5;
-
 /// The recommendations an image's exports make (each saving at least
 /// [`MIN_SAVING`] bytes; names demangled by `name`):
 ///
@@ -458,7 +455,6 @@ pub fn recommend(
     let examples = |list: &[&Export<'_>], cost: &dyn Fn(&Export<'_>) -> u64| {
         let mut v: Vec<(String, u64)> = list.iter().map(|e| (name(e.name), cost(e))).collect();
         v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        v.truncate(EXAMPLES);
         v
     };
     // Inline functions and template instantiations.

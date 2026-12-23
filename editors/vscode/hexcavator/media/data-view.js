@@ -69,7 +69,7 @@
       if (v.children && (every || state.open.has(key))) {
         v.children.forEach((c, i) => walk(c, key + "/" + i, depth + 1));
         if (v.elided) {
-          out.push({ v: { name: `… ${v.elided.toLocaleString()} more (their bytes are in the hex)`, kind: "elided", offset: v.offset, size: 0, text: "" }, key: key + "/more", depth: depth + 1 });
+          out.push({ v: { name: `… ${v.elided.toLocaleString()} more`, kind: "elided", offset: v.offset, size: 0, text: "" }, key: key + "/more", depth: depth + 1 });
         }
       }
     };
@@ -134,6 +134,15 @@
       const open = state.open.has(r.key);
       const twisty = v.children && v.children.length ? el("span", { class: "twisty", onclick: (e) => { e.stopPropagation(); toggle(r.key); } }, open ? "▾" : "▸") : el("span", { class: "twisty leaf" });
       const bits = v.bits ? el("span", { class: "muted" }, ` :${v.bits[1]} @bit ${v.bits[0]}`) : null;
+      if (v.kind === "elided") {
+        const all = el("a", { href: "#", class: "showall", onclick: (e) => { e.preventDefault(); e.stopPropagation(); post({ command: "allElements" }); } }, "Show all of them");
+        return el(
+          "tr",
+          { class: "k-elided", "data-key": r.key, "aria-level": String(r.depth + 1) },
+          el("td", { class: "vname" }, el("span", { class: "indent" }, " ".repeat(r.depth * 3)), twisty, el("span", { class: "label" }, v.name)),
+          el("td", { class: "vval", colspan: "4" }, vscode ? all : null)
+        );
+      }
       const value = [v.text ? el("span", { class: "val k-" + v.kind }, v.text) : null, v.target ? [" ", targetLink(v.target)] : null];
       return el(
         "tr",
@@ -449,9 +458,14 @@
     if (!m || m.kind !== "data") {
       return;
     }
+    const shown = state.message;
     state.message = m;
-    state.open = new Set([""]);
-    state.sel = null;
+    // (Read again, all of it: open where it was.)
+    const same = shown && !m.error && shown.file === m.file && shown.data && shown.data.name === m.data.name;
+    if (!same) {
+      state.open = new Set([""]);
+      state.sel = null;
+    }
     render();
   });
 })();

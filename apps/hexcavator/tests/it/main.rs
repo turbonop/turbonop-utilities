@@ -37,4 +37,5 @@ mod symbolize;
 mod targets;
 mod types;
 mod vtables;
+mod whole_lists;
 mod xref;

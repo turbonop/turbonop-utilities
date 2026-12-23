@@ -47,13 +47,19 @@ options:
                 them (searched, with its subdirectories, for those that do):
                 what they import of its exports is kept (more than once
                 for more)
+  -n <n>        the most examples to list of each (default 5; 0: all; as
+                JSON, all unless this is given, with their count)
   -json         as JSON";
+
+/// The most examples the text lists of a recommendation, unless told.
+pub(crate) const DEFAULT_EXAMPLES: usize = 5;
 
 pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let mut pdb = None;
     let mut json = false;
     let mut importers = Vec::new();
     let mut image = None;
+    let mut most = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -62,6 +68,10 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
                 None => return usage("-pdb needs a path"),
             },
             "-json" | "/json" => json = true,
+            "-n" | "/n" => match it.next().map(|n| n.parse::<usize>()) {
+                Some(Ok(n)) => most = Some(if n == 0 { usize::MAX } else { n }),
+                _ => return usage("-n needs a number (0: all)"),
+            },
             "-importers" | "/importers" => match it.next() {
                 Some(p) => importers.push(PathBuf::from(p)),
                 None => return usage("-importers needs a path"),
@@ -73,7 +83,14 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let Some(image) = image else {
         return usage("no image given");
     };
-    match report(&image, pdb.as_deref(), json, &importers, slice) {
+    let written = |r: &Recommended| {
+        if json {
+            as_json(r, most.unwrap_or(usize::MAX))
+        } else {
+            as_text(r, most.unwrap_or(DEFAULT_EXAMPLES))
+        }
+    };
+    match report(&image, pdb.as_deref(), &written, &importers, slice) {
         Ok(text) => crate::out::print(text.as_bytes()),
         Err(e) => {
             ereport!("hexcavator recommend: {e}");
@@ -90,7 +107,7 @@ fn usage(message: &str) -> ExitCode {
 fn report(
     path: &Path,
     pdb: Option<&Path>,
-    json: bool,
+    written: &dyn Fn(&Recommended) -> String,
     importers: &[PathBuf],
     slice: turbonop_macho::SliceChoice,
 ) -> Result<String, String> {
@@ -107,7 +124,7 @@ fn report(
             let mut r = structural_only(&image);
             with_exports(&mut r, &image, path, importers);
             with_libraries(&mut r, &image, path, slice);
-            return Ok(if json { as_json(&r) } else { as_text(&r) });
+            return Ok(written(&r));
         }
         Err(e) => return Err(e.to_string()),
     };
@@ -119,7 +136,7 @@ fn report(
     let mut r = recommendations(image, debug, model, x, syms, slice);
     with_exports(&mut r, image, path, importers);
     with_libraries(&mut r, image, path, slice);
-    let out = if json { as_json(&r) } else { as_text(&r) };
+    let out = written(&r);
     // (Freeing a big program's analyses takes seconds: left to the exit.)
     crate::out::dispose(program);
     crate::out::dispose(opened);
@@ -236,6 +253,11 @@ fn scan_importers(paths: &[PathBuf], name: Option<&[u8]>) -> turbonop_size::expo
     for p in paths {
         gather(p, 0, &mut files);
     }
+    if files.len() >= MAX_IMPORTERS {
+        ereport!(
+            "hexcavator recommend: only the first {MAX_IMPORTERS} files were searched for importers"
+        );
+    }
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZero::get)
         .min(files.len().max(1));
@@ -266,7 +288,7 @@ fn scan_importers(paths: &[PathBuf], name: Option<&[u8]>) -> turbonop_size::expo
 }
 
 /// The most files searched for importers.
-const MAX_IMPORTERS: usize = 1 << 16;
+const MAX_IMPORTERS: usize = 1 << 20;
 
 /// The files at `path`: it, or those in it and its subdirectories.
 fn gather(path: &Path, depth: u32, out: &mut Vec<PathBuf>) {
@@ -311,7 +333,7 @@ pub(crate) struct Recommended {
     pub importers: Option<usize>,
     /// What exception handling costs, by function (with debug
     /// information): their unwind information and handlers' data in all,
-    /// and the most costly, each (name, unwind, handlers, whether its
+    /// and each function's, most costly first: (name, unwind, handlers, whether its
     /// cleanups are needless).
     pub exceptions: Option<ExceptionSummary>,
 }
@@ -322,9 +344,6 @@ pub(crate) struct ExceptionSummary {
     pub handlers: u64,
     pub functions: Vec<(String, u64, u64, bool)>,
 }
-
-/// The most functions an exception summary lists.
-const EH_FUNCTIONS: usize = 500;
 
 /// What an image's strings recommend (`turbonop_size::recommend::strings`),
 /// a string in `symbols` (data, by start) being in named data unless the
@@ -476,7 +495,6 @@ pub(crate) fn recommendations(
             .functions
             .iter()
             .enumerate()
-            .take(EH_FUNCTIONS)
             .map(|(i, f)| {
                 (
                     x.names[f.node as usize].clone(),
@@ -508,7 +526,8 @@ fn toolchain_name(t: Toolchain) -> &'static str {
     t.name()
 }
 
-pub(crate) fn as_text(r: &Recommended) -> String {
+/// As text, with the largest `most` examples of each.
+pub(crate) fn as_text(r: &Recommended, most: usize) -> String {
     let recs = &r.recs;
     let mut out = String::new();
     match (r.link, r.judged) {
@@ -557,14 +576,20 @@ pub(crate) fn as_text(r: &Recommended) -> String {
     );
     for r in recs {
         let _ = writeln!(out, "\n  {:>10}  {}", r.saving, r.advice);
-        for (name, size) in &r.examples {
+        for (name, size) in r.examples.iter().take(most) {
             let _ = writeln!(out, "  {size:>10}    {name}");
+        }
+        if r.examples.len() > most {
+            let more = r.examples.len() - most;
+            let _ = writeln!(out, "  {:>10}    ({more} more; -n 0 lists all)", "");
         }
     }
     out
 }
 
-pub(crate) fn as_json(r: &Recommended) -> String {
+/// As JSON, with the largest `most` examples of each, and the `most` most
+/// costly functions' exception handling; and how many of each there are.
+pub(crate) fn as_json(r: &Recommended, most: usize) -> String {
     let (recs, link) = (&r.recs, r.link);
     let list: Vec<serde_json::Value> = recs
         .iter()
@@ -573,7 +598,8 @@ pub(crate) fn as_json(r: &Recommended) -> String {
                 "kind": r.kind,
                 "advice": r.advice,
                 "saving": r.saving,
-                "examples": r.examples.iter().map(|(n, s)| json!({"name": n, "size": s})).collect::<Vec<_>>(),
+                "exampleCount": r.examples.len(),
+                "examples": r.examples.iter().take(most).map(|(n, s)| json!({"name": n, "size": s})).collect::<Vec<_>>(),
             })
         })
         .collect();
@@ -591,7 +617,8 @@ pub(crate) fn as_json(r: &Recommended) -> String {
         "exceptions": r.exceptions.as_ref().map(|e| json!({
             "unwind": e.unwind,
             "handlers": e.handlers,
-            "functions": e.functions.iter().map(|(name, unwind, handlers, needless)| json!({
+            "functionCount": e.functions.len(),
+            "functions": e.functions.iter().take(most).map(|(name, unwind, handlers, needless)| json!({
                 "name": name, "unwind": unwind, "handlers": handlers, "needless": needless,
             })).collect::<Vec<_>>(),
         })),

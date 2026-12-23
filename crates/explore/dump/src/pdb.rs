@@ -170,11 +170,10 @@ impl Sizes {
     }
 }
 
-/// Record kinds by the bytes they take: (kind, count, bytes).
-fn top_kinds(kinds: &std::collections::HashMap<u16, (u64, u64)>, n: usize) -> Vec<(u16, u64, u64)> {
+/// Record kinds by the bytes they take, most first: (kind, count, bytes).
+fn by_bytes(kinds: &std::collections::HashMap<u16, (u64, u64)>) -> Vec<(u16, u64, u64)> {
     let mut v: Vec<_> = kinds.iter().map(|(&k, &(c, b))| (k, c, b)).collect();
     v.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
-    v.truncate(n);
     v
 }
 
@@ -400,7 +399,7 @@ fn sizes(out: &mut dyn Write, pdb: &Pdb<'_>, dbi: &turbonop_pdb::DbiStream<'_>) 
     }
     for (n, label) in ["TPI", "IPI"].iter().enumerate() {
         writeln!(out, "  {label} by kind:")?;
-        for (k, c, b) in top_kinds(&kinds[n], 16) {
+        for (k, c, b) in by_bytes(&kinds[n]) {
             writeln!(out, "    {:<56} {c:>9} {b:>14}", leaf::name(k))?;
         }
     }
@@ -409,7 +408,7 @@ fn sizes(out: &mut dyn Write, pdb: &Pdb<'_>, dbi: &turbonop_pdb::DbiStream<'_>) 
             continue;
         }
         writeln!(out, "  {label}' symbols by kind:")?;
-        for (k, c, b) in top_kinds(&sym_kinds[n], 16) {
+        for (k, c, b) in by_bytes(&sym_kinds[n]) {
             writeln!(out, "    {:<56} {c:>9} {b:>14}", kind::name(k))?;
         }
     }

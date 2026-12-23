@@ -406,6 +406,11 @@ impl Server {
     }
 
     fn recommend(&self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
+        let most = match args.get("limit").and_then(Value::as_u64) {
+            None => crate::recommend::DEFAULT_EXAMPLES,
+            Some(0) => usize::MAX,
+            Some(n) => usize::try_from(n).unwrap_or(usize::MAX),
+        };
         let loaded = self.loaded_from(args, slice)?;
         let importers: Vec<PathBuf> = match args.get("importers") {
             None | Some(Value::Null) => Vec::new(),
@@ -439,9 +444,9 @@ impl Server {
         let image = AnyImage::parse_with(&loaded.map, slice).map_err(|e| e.to_string())?;
         crate::recommend::with_exports(&mut r, &image, &loaded.path, &importers);
         crate::recommend::with_libraries(&mut r, &image, &loaded.path, slice);
-        let structured =
-            serde_json::from_str(&crate::recommend::as_json(&r)).map_err(|e| e.to_string())?;
-        Ok((crate::recommend::as_text(&r), structured))
+        let structured = serde_json::from_str(&crate::recommend::as_json(&r, most))
+            .map_err(|e| e.to_string())?;
+        Ok((crate::recommend::as_text(&r, most), structured))
     }
 
     fn query(&self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
@@ -1180,6 +1185,13 @@ fn tools() -> Value {
                                     ),
                                 ),
                             ]),
+                        ),
+                        (
+                            "limit",
+                            prop(
+                                "integer",
+                                "How many examples to list of each, and how many functions' exception handling (default 5; 0: all). exampleCount and functionCount say how many there are.",
+                            ),
                         ),
                     ],
                     &["path"],

@@ -289,6 +289,7 @@ fn inlines(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, St
                     return Ok(pretty(&json!({
                         "inlinee": name,
                         "bytes": total,
+                        "functionCount": rows.len(),
                         "functions": rows[..take(rows.len())].iter().map(|(f, b, n)| json!({"function": f, "bytes": b, "copies": n})).collect::<Vec<_>>(),
                     })));
                 }
@@ -401,6 +402,7 @@ fn sourcefiles(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String
                     return Ok(pretty(&json!({
                         "file": path,
                         "bytes": total,
+                        "lineCount": rows.len(),
                         "lines": rows[..take(rows.len())].iter().map(|(l, b)| json!({"line": l, "bytes": b})).collect::<Vec<_>>(),
                     })));
                 }

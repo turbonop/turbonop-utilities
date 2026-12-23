@@ -308,7 +308,7 @@ fn as_text(s: &Summary, rows: usize, list: bool) -> String {
             let _ = writeln!(out, "  {b:>12.0}  {n:>9}  {name}");
         }
         if rows_of.len() > rows {
-            let _ = writeln!(out, "  ({} more)", rows_of.len() - rows);
+            let _ = writeln!(out, "  ({} more; -n 0 lists all)", rows_of.len() - rows);
         }
     }
     if list {
@@ -338,18 +338,25 @@ pub(crate) fn as_json(s: &Summary, rows: usize) -> Value {
         )
     };
     let [types, sections, symbols, targets] = breakdowns(s);
+    let pointers = pointer_tables(r, &s.symbols, 2);
     json!({
         "count": r.list.len(),
         "bytes": r.total(),
         "word": r.word,
         "tables": r.tables.iter().map(|t| json!({"name": t.name, "size": t.size, "entries": t.entries})).collect::<Vec<_>>(),
         "symbolsFrom": if s.from_debug { "debug" } else { "image" },
+        // (How many of each there are: `-n` limits those listed.)
+        "typeCount": types.1.len(),
+        "sectionCount": sections.1.len(),
+        "symbolCount": symbols.1.len(),
+        "targetCount": targets.1.len(),
+        "pointerTableCount": pointers.len(),
         "types": rows_json(&types.1),
         "sections": rows_json(&sections.1),
         "symbols": rows_json(&symbols.1),
         "targets": rows_json(&targets.1),
         // The data whose pointers offsets could replace.
-        "pointerTables": pointer_tables(r, &s.symbols, 2)
+        "pointerTables": pointers
             .iter()
             .take(rows)
             .map(|t| json!({"name": t.name, "pointers": t.pointers, "relocationBytes": whole(t.relocations), "narrowerBytes": t.narrower}))

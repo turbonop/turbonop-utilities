@@ -60,8 +60,8 @@ fn table_mode() {
     assert!(stdout.contains("\n  [base relocations] "));
     // Totals and the top 3 libraries and compilands.
     assert!(stdout.contains("Total                                   950,272        949,902"));
-    assert!(stdout.contains("Libraries: 9 (by file size, top 3)"));
-    assert!(stdout.contains("Compilands: 38 (by file size, top 3)"));
+    assert!(stdout.contains("Libraries: 9 (by file size, top 3; -top 0 lists all)"));
+    assert!(stdout.contains("Compilands: 38 (by file size, top 3; -top 0 lists all)"));
     let libraries = stdout
         .split("Libraries:")
         .nth(1)

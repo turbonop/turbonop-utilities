@@ -39,6 +39,8 @@ options:
   -all             all of them, decoded in full
   -save <id> <file>  write one out: an icon or cursor group as an .ico or
                    .cur file, a bitmap as a .bmp file, the rest as stored
+  -n <bytes>       the most bytes to show of what isn't decoded (default 4096;
+                   64 KB as JSON; 0: all)
   -json            as JSON (with -show: a group's file, a bitmap, as base64)";
 
 struct Options {
@@ -47,6 +49,15 @@ struct Options {
     save: Option<(String, PathBuf)>,
     json: bool,
     all: bool,
+    /// The most bytes shown of what isn't decoded, if given.
+    most: Option<usize>,
+}
+
+impl Options {
+    /// The most bytes shown of what isn't decoded.
+    fn most(&self) -> usize {
+        self.most.unwrap_or(if self.json { 1 << 16 } else { 4096 })
+    }
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
@@ -56,6 +67,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         save: None,
         json: false,
         all: false,
+        most: None,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -68,6 +80,13 @@ fn parse(args: &[String]) -> Result<Options, String> {
             }
             "-json" | "/json" => o.json = true,
             "-all" | "/all" => o.all = true,
+            "-n" | "/n" => {
+                let n = it.next().ok_or("-n needs a number of bytes")?;
+                let n: usize = n
+                    .parse()
+                    .map_err(|_| format!("-n: a number of bytes (0: all), not '{n}'"))?;
+                o.most = Some(if n == 0 { usize::MAX } else { n });
+            }
             s if s.starts_with('-') => return Err(format!("unknown option '{s}'")),
             s if o.image.is_none() => o.image = Some(s.to_string()),
             _ => return Err("give one image".into()),
@@ -95,7 +114,7 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let items = match items(&map, slice) {
+    let Items { items, cut } = match items(&map, slice) {
         Ok(i) => i,
         Err(e) => {
             ereport!("hexcavator resources: {path}: {e}");
@@ -136,28 +155,27 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        let detail = detail(item, &items);
+        let detail = detail(item, &items, o.most());
         if o.json {
             format!(
                 "{}\n",
                 serde_json::to_string_pretty(&detail).unwrap_or_default()
             )
         } else {
-            detail_text(item, &detail)
+            detail_text(item, &detail, o.most())
         }
     } else if o.all {
         if o.json {
-            let all: Vec<Value> = items.iter().map(|i| detail(i, &items)).collect();
+            let all: Vec<Value> = items.iter().map(|i| detail(i, &items, o.most())).collect();
             format!(
                 "{}\n",
-                serde_json::to_string_pretty(&json!({ "file": file, "items": all }))
-                    .unwrap_or_default()
+                serde_json::to_string_pretty(&listed(&file, all, cut)).unwrap_or_default()
             )
         } else {
-            let mut out = list_text(&file, &items);
+            let mut out = list_text(&file, &items, cut);
             for i in &items {
                 out.push('\n');
-                out.push_str(&detail_text(i, &detail(i, &items)));
+                out.push_str(&detail_text(i, &detail(i, &items, o.most()), o.most()));
             }
             out
         }
@@ -178,11 +196,10 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
             .collect();
         format!(
             "{}\n",
-            serde_json::to_string_pretty(&json!({ "file": file, "items": list }))
-                .unwrap_or_default()
+            serde_json::to_string_pretty(&listed(&file, list, cut)).unwrap_or_default()
         )
     } else {
-        list_text(&file, &items)
+        list_text(&file, &items, cut)
     };
     crate::out::print(text.as_bytes())
 }
@@ -262,8 +279,39 @@ impl<'d> Item<'d> {
     }
 }
 
-/// The most items listed.
-const MAX_ITEMS: usize = 1 << 16;
+/// What an image holds, as listed.
+struct Items<'d> {
+    items: Vec<Item<'d>>,
+    /// Whether there are more than are listed ([`MAX_ITEMS`],
+    /// [`most_bytes`]).
+    cut: bool,
+}
+
+impl<'d> From<Vec<Item<'d>>> for Items<'d> {
+    fn from(items: Vec<Item<'d>>) -> Self {
+        Items { items, cut: false }
+    }
+}
+
+/// The most items listed: many times what any image has, but a damaged
+/// one's directories can name the same ones over and over.
+const MAX_ITEMS: usize = 1 << 18;
+
+/// The most bytes the items of a file of `size` bytes have in all: many
+/// times the file's own (a damaged one's can overlap).
+const fn most_bytes(size: usize) -> usize {
+    size.saturating_mul(16).saturating_add(1 << 24)
+}
+
+/// The JSON of a list of items: `truncated` if there are more (a damaged
+/// image's).
+fn listed(file: &str, items: Vec<Value>, cut: bool) -> Value {
+    let mut v = json!({ "file": file, "items": items });
+    if cut {
+        v["truncated"] = true.into();
+    }
+    v
+}
 
 fn language(lcid: u16) -> String {
     turbonop_size::lcid::language_name(lcid).to_string()
@@ -308,31 +356,33 @@ fn name_text(n: Option<ResourceName<'_>>) -> (String, Option<u16>) {
 }
 
 /// What `data` holds.
-fn items(data: &[u8], slice: turbonop_macho::SliceChoice) -> Result<Vec<Item<'_>>, String> {
+fn items(data: &[u8], slice: turbonop_macho::SliceChoice) -> Result<Items<'_>, String> {
     if let Ok(pe) = turbonop_pe_image::ImageFile::parse(data) {
-        return Ok(pe_items(&pe));
+        return Ok(pe_items(&pe, data.len()));
     }
     if let Ok(image) = turbonop_image::AnyImage::parse_with(data, slice) {
         if let Some(m) = image.macho() {
-            return Ok(macho_items(m, image.macho_image()));
+            return Ok(macho_items(m, image.macho_image()).into());
         }
         if let Some(e) = image.elf() {
-            return Ok(elf_items(e));
+            return Ok(elf_items(e).into());
         }
         if let Some(w) = image.wasm() {
-            return Ok(wasm_items(w));
+            return Ok(wasm_items(w).into());
         }
     }
     if let Ok(ne) = turbonop_ne::NeFile::parse(data) {
-        return Ok(ne_items(&ne));
+        return Ok(ne_items(&ne, data.len()));
     }
     Err("not a PE, Mach-O, ELF, WebAssembly, or NE image".into())
 }
 
-fn pe_items<'d>(pe: &turbonop_pe_image::ImageFile<'d>) -> Vec<Item<'d>> {
+/// The resources of `pe`, a file of `size` bytes.
+fn pe_items<'d>(pe: &turbonop_pe_image::ImageFile<'d>, size: usize) -> Items<'d> {
     let mut out = Vec::new();
+    let mut left = most_bytes(size);
     let Some(root) = pe.resource_root() else {
-        return out;
+        return out.into();
     };
     for t in root.iter() {
         let ResourceTarget::Directory(names) = t.target else {
@@ -368,6 +418,15 @@ fn pe_items<'d>(pe: &turbonop_pe_image::ImageFile<'d>) -> Vec<Item<'d>> {
                             .ok()
                     })
                     .unwrap_or_default();
+                left = match left.checked_sub(data.len()) {
+                    Some(left) if out.len() < MAX_ITEMS => left,
+                    _ => {
+                        return Items {
+                            items: out,
+                            cut: true,
+                        };
+                    }
+                };
                 let view = match type_id {
                     Some(1) => View::Image { cursor: true },
                     Some(2) => View::Bitmap,
@@ -394,13 +453,10 @@ fn pe_items<'d>(pe: &turbonop_pe_image::ImageFile<'d>) -> Vec<Item<'d>> {
                     name_id,
                     pairs: Vec::new(),
                 });
-                if out.len() >= MAX_ITEMS {
-                    return out;
-                }
             }
         }
     }
-    out
+    out.into()
 }
 
 /// Whether `data` reads as text (UTF-8, or UTF-16 with its mark).
@@ -416,7 +472,6 @@ fn looks_like_text(data: &[u8]) -> bool {
 
 /// `data` as text: UTF-16 (with its mark), else UTF-8.
 fn text_of(data: &[u8]) -> String {
-    let data = &data[..data.len().min(1 << 22)];
     match data {
         [0xFF, 0xFE, rest @ ..] => String::from_utf16_lossy(
             &rest
@@ -579,7 +634,6 @@ fn elf_items<'d>(e: &turbonop_elf::Elf<'d>) -> Vec<Item<'d>> {
             strings.dedup();
             item.pairs = strings
                 .into_iter()
-                .take(256)
                 .map(|x| ("Tool".to_string(), x))
                 .collect();
             out.push(item);
@@ -692,13 +746,10 @@ fn properties(
     let isa = [(1, "baseline"), (2, "v2"), (4, "v3"), (8, "v4")];
     let mut out = Vec::new();
     let mut at = 0usize;
-    while out.len() < 64 {
-        let (Some(kind), Some(size)) = (
-            turbonop_core::u32_at(desc, at, endian),
-            turbonop_core::u32_at(desc, at + 4, endian),
-        ) else {
-            break;
-        };
+    while let (Some(kind), Some(size)) = (
+        turbonop_core::u32_at(desc, at, endian),
+        turbonop_core::u32_at(desc, at + 4, endian),
+    ) {
         let start = at + 8;
         let Some(end) = start
             .checked_add(size as usize)
@@ -788,7 +839,7 @@ pub(crate) fn producers(data: &[u8]) -> Vec<(String, String)> {
     let Some(fields) = leb(data, &mut at) else {
         return out;
     };
-    for _ in 0..fields.min(64) {
+    for _ in 0..fields {
         let Some(field) = wasm_name(data, &mut at) else {
             break;
         };
@@ -796,7 +847,7 @@ pub(crate) fn producers(data: &[u8]) -> Vec<(String, String)> {
             break;
         };
         let mut values = Vec::new();
-        for _ in 0..count.min(256) {
+        for _ in 0..count {
             let (Some(name), Some(version)) = (wasm_name(data, &mut at), wasm_name(data, &mut at))
             else {
                 break;
@@ -820,7 +871,7 @@ fn target_features(data: &[u8]) -> Vec<(String, String)> {
     let Some(count) = leb(data, &mut at) else {
         return out;
     };
-    for _ in 0..count.min(256) {
+    for _ in 0..count {
         let Some(&prefix) = data.get(at) else { break };
         at += 1;
         let Some(name) = wasm_name(data, &mut at) else {
@@ -837,14 +888,21 @@ fn target_features(data: &[u8]) -> Vec<(String, String)> {
     out
 }
 
-fn ne_items<'d>(ne: &turbonop_ne::NeFile<'d>) -> Vec<Item<'d>> {
+fn ne_items<'d>(ne: &turbonop_ne::NeFile<'d>, size: usize) -> Items<'d> {
     let id = |i: &turbonop_ne::Id| match i {
         turbonop_ne::Id::Int(n) => (format!("#{n}"), Some(*n)),
         turbonop_ne::Id::Name(s) => (s.clone(), None),
     };
-    ne.resources()
+    let all = ne.resources();
+    let mut left = most_bytes(size);
+    let items: Vec<Item<'d>> = all
         .iter()
         .take(MAX_ITEMS)
+        .take_while(|r| {
+            let rest = left.checked_sub(ne.resource_data(r).len());
+            left = rest.unwrap_or(0);
+            rest.is_some()
+        })
         .map(|r| {
             let (t, type_id) = id(&r.kind);
             let group = type_id.and_then(type_name).map_or(t, str::to_string);
@@ -860,7 +918,9 @@ fn ne_items<'d>(ne: &turbonop_ne::NeFile<'d>) -> Vec<Item<'d>> {
             item.name_id = name_id;
             item
         })
-        .collect()
+        .collect();
+    let cut = items.len() < all.len();
+    Items { items, cut }
 }
 
 /// An icon or cursor image: its group's entry, and its resource's bytes.
@@ -1023,7 +1083,8 @@ fn summary(item: &Item<'_>, items: &[Item<'_>]) -> String {
                         MenuItem::Separator => "-".into(),
                     })
                     .collect();
-                names.join(" ")
+                let more = if m.len() > names.len() { " …" } else { "" };
+                names.join(" ") + more
             }
             None => "(not a menu)".into(),
         },
@@ -1098,13 +1159,16 @@ fn summary(item: &Item<'_>, items: &[Item<'_>]) -> String {
                     .join("; "),
             )
         }
-        View::Table => item
-            .pairs
-            .iter()
-            .take(3)
-            .map(|(k, v)| format!("{k}: {}", one_line(v)))
-            .collect::<Vec<_>>()
-            .join("; "),
+        View::Table => {
+            let shown = item.pairs.iter().take(3);
+            let mut shown: Vec<String> = shown
+                .map(|(k, v)| format!("{k}: {}", one_line(v)))
+                .collect();
+            if item.pairs.len() > 3 {
+                shown.push(format!("{} more", item.pairs.len() - 3));
+            }
+            shown.join("; ")
+        }
         View::Hex => String::new(),
     }
 }
@@ -1141,32 +1205,41 @@ fn plist_summary(text: &str) -> String {
 /// A manifest's gist: the assemblies it depends on, and the execution
 /// level it requests.
 fn manifest_summary(text: &str) -> String {
+    const SHOWN: usize = 8;
     let lower = text.to_ascii_lowercase();
-    let mut parts = Vec::new();
-    let mut at = 0;
-    while let Some(i) = lower[at..].find("dependentassembly") {
-        let start = at + i;
-        if let Some(n) = lower[start..].find("name=") {
-            let rest = &text[start + n + 5..];
-            let q = rest.chars().next().unwrap_or('"');
-            if let Some(end) = rest[1..].find(q) {
-                parts.push(format!("needs {}", &rest[1..=end]));
-            }
+    // (A quoted value, from its opening quote.)
+    let quoted = |at: usize| {
+        let mut rest = text.get(at..)?.chars();
+        let quote = rest.next()?;
+        let (value, _) = rest.as_str().split_once(quote)?;
+        Some(value)
+    };
+    // The name after each: the first `name=` past it.
+    let mut needed: Vec<&str> = Vec::new();
+    let mut names = lower.match_indices("name=").map(|(i, m)| i + m.len());
+    let mut name = names.next();
+    for (start, _) in lower.match_indices("dependentassembly") {
+        while name.is_some_and(|n| n < start) {
+            name = names.next();
         }
-        at = start + "dependentassembly".len();
-        if parts.len() >= 8 {
-            break;
+        let Some(value) = name.and_then(quoted) else {
+            continue;
+        };
+        // (Its start and end tags find the same.)
+        if needed.last() != Some(&value) {
+            needed.push(value);
         }
     }
-    parts.dedup();
+    let shown = needed.iter().take(SHOWN);
+    let mut parts: Vec<String> = shown.map(|n| format!("needs {n}")).collect();
+    if needed.len() > SHOWN {
+        parts.push(format!("needs {} more", needed.len() - SHOWN));
+    }
     if let Some(i) = lower.find("requestedexecutionlevel")
         && let Some(n) = lower[i..].find("level=")
+        && let Some(level) = quoted(i + n + "level=".len())
     {
-        let rest = &text[i + n + 6..];
-        let q = rest.chars().next().unwrap_or('"');
-        if let Some(end) = rest[1..].find(q) {
-            parts.push(format!("runs {}", &rest[1..=end]));
-        }
+        parts.push(format!("runs {level}"));
     }
     if lower.contains("dpiaware") || lower.contains("dpiawareness") {
         parts.push("DPI-aware".into());
@@ -1250,8 +1323,8 @@ fn key_name(key: u16, virtual_key: bool) -> String {
     }
 }
 
-/// An item decoded, as JSON.
-fn detail(item: &Item<'_>, items: &[Item<'_>]) -> Value {
+/// An item decoded, as JSON; `most` bytes of it, if it's shown as bytes.
+fn detail(item: &Item<'_>, items: &[Item<'_>], most: usize) -> Value {
     let data = item.data;
     let mut v = json!({
         "id": item.id,
@@ -1378,15 +1451,15 @@ fn detail(item: &Item<'_>, items: &[Item<'_>]) -> Value {
                 .into();
         }
         View::Hex => {
-            // (The first 64 KB.)
-            v["hex"] = base64(&data[..data.len().min(1 << 16)]).into();
-            v["truncated"] = (data.len() > 1 << 16).into();
+            // (`size` says how many there are; -n 0 gives all.)
+            v["hex"] = base64(&data[..data.len().min(most)]).into();
+            v["truncated"] = (data.len() > most).into();
         }
     }
     v
 }
 
-fn detail_text(item: &Item<'_>, v: &Value) -> String {
+fn detail_text(item: &Item<'_>, v: &Value, most: usize) -> String {
     let mut out = String::new();
     let lang = item
         .language
@@ -1530,7 +1603,8 @@ fn detail_text(item: &Item<'_>, v: &Value) -> String {
             }
         }
         View::Hex => {
-            for (i, row) in item.data.chunks(16).take(256).enumerate() {
+            let shown = &item.data[..item.data.len().min(most)];
+            for (i, row) in shown.chunks(16).enumerate() {
                 let hex: Vec<String> = row.iter().map(|b| format!("{b:02x}")).collect();
                 let text: String = row
                     .iter()
@@ -1544,8 +1618,9 @@ fn detail_text(item: &Item<'_>, v: &Value) -> String {
                     .collect();
                 let _ = writeln!(out, "{:08x}  {:<48} {text}", i * 16, hex.join(" "));
             }
-            if item.data.len() > 4096 {
-                let _ = writeln!(out, "… ({} bytes more)", item.data.len() - 4096);
+            if item.data.len() > most {
+                let more = item.data.len() - most;
+                let _ = writeln!(out, "… ({more} bytes more; -n 0 shows all)");
             }
         }
     }
@@ -1555,7 +1630,7 @@ fn detail_text(item: &Item<'_>, v: &Value) -> String {
     out
 }
 
-fn list_text(file: &str, items: &[Item<'_>]) -> String {
+fn list_text(file: &str, items: &[Item<'_>], cut: bool) -> String {
     let mut out = String::new();
     let total: usize = items.iter().map(|i| i.data.len()).sum();
     if items.is_empty() {
@@ -1585,6 +1660,13 @@ fn list_text(file: &str, items: &[Item<'_>]) -> String {
             summary(i, items)
         );
     }
+    if cut {
+        let _ = writeln!(
+            out,
+            "\n(more than an undamaged image has: only the first {} listed)",
+            items.len()
+        );
+    }
     out
 }
 
@@ -1610,6 +1692,37 @@ mod tests {
             "needs Microsoft.Windows.Common-Controls; runs asInvoker"
         );
         assert_eq!(manifest_summary("<assembly/>"), "<assembly/>");
+        // Cut short in a name: nothing named.
+        for cut in ["<dependentAssembly name=", "<dependentAssembly name=é"] {
+            assert_eq!(manifest_summary(cut), cut);
+        }
+        // More than are shown: how many.
+        let many: String = (0..10)
+            .map(|i| format!("<dependentAssembly name='a{i}'/>"))
+            .collect();
+        assert!(manifest_summary(&many).ends_with("needs a7; needs 2 more"));
+    }
+
+    #[test]
+    fn bytes_shown_and_left_out() {
+        let data = [0u8; 10_000];
+        let item = Item::new("x".into(), "Sections", "x", &data, View::Hex);
+        let all = detail(&item, &[], usize::MAX);
+        assert_eq!(all["truncated"], false);
+        assert_eq!(all["hex"], base64(&data));
+        let some = detail(&item, &[], 16);
+        assert_eq!(
+            (&some["truncated"], &some["size"]),
+            (&json!(true), &json!(10_000))
+        );
+        let text = detail_text(&item, &some, 16);
+        assert!(
+            text.contains("… (9984 bytes more; -n 0 shows all)"),
+            "{text}"
+        );
+        assert!(!detail_text(&item, &all, usize::MAX).contains("more"));
+        assert_eq!(listed("f", Vec::new(), true)["truncated"], true);
+        assert!(list_text("f", &[item], true).contains("only the first 1 listed"));
     }
 
     #[test]

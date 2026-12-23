@@ -391,9 +391,13 @@ pub fn listing(data: &[u8], function: &str) -> std::result::Result<String, Strin
                 let bytes: Vec<String> = rest.iter().take(32).map(|b| format!("{b:02x}")).collect();
                 let _ = writeln!(
                     out,
-                    " {pc:>16x}  (not instructions: {}) {}",
+                    " {pc:>16x}  (not instructions: {}) {}{}",
                     e.what,
-                    bytes.join(" ")
+                    bytes.join(" "),
+                    match rest.len().saturating_sub(bytes.len()) {
+                        0 => String::new(),
+                        more => format!(" ... ({more} more bytes)"),
+                    }
                 );
                 break;
             }

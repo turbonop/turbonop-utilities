@@ -364,8 +364,10 @@ fn similarity(a: &[u8], b: &[u8]) -> f32 {
     same as f32 / longer as f32
 }
 
-/// At most this many pairs are compared per family.
-const MAX_PAIRS: usize = 64;
+/// The most bytes compared for the families' similarities, in all: far more
+/// than any image's functions are (each is compared twice), but those of a
+/// damaged one can overlap. Families past it have no similarity.
+const MOST_COMPARED: u64 = 1 << 32;
 
 /// `name` with every template argument list emptied (`f<int>` becomes
 /// `f<>`) and its parameter list removed, if it has template arguments.
@@ -506,13 +508,19 @@ pub fn template_families(image: Option<&AnyImage<'_>>, symbols: &[Symbol]) -> Ve
             .sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     }
     if let Some(image) = image {
+        let mut compared = 0u64;
         for f in &mut out {
             let Some(list) = code.get(&f.family) else {
                 continue;
             };
+            compared = list
+                .iter()
+                .fold(compared, |n, l| n.saturating_add(l.1.saturating_mul(2)));
+            if compared > MOST_COMPARED {
+                break;
+            }
             let pairs: Vec<f32> = list
                 .windows(2)
-                .take(MAX_PAIRS)
                 .filter_map(|w| {
                     let a = image.bytes_at(w[0].0, w[0].1)?;
                     let b = image.bytes_at(w[1].0, w[1].1)?;
@@ -695,14 +703,13 @@ pub fn compare(new: &Findings, base: &Findings, limit: usize, com: bool) -> (Str
                 count(c.new)
             );
         }
-        if list.len() > limit {
-            let _ = writeln!(text, "  ({} more)", list.len() - limit);
-        }
+        left_out(&mut text, list.len(), limit);
         json.insert(
             (*key).to_string(),
             serde_json::json!({
                 "base": tb[i],
                 "new": tn[i],
+                "changed": list.len(),
                 "changes": list.iter().take(limit).map(|c| serde_json::json!({
                     "name": c.name,
                     "base": c.base.map(|b| b.0),
@@ -721,6 +728,38 @@ pub fn compare(new: &Findings, base: &Findings, limit: usize, com: bool) -> (Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_comparison_says_what_it_leaves_out() {
+        let duplicate = |i: usize| DuplicateData {
+            name: format!("table{i}"),
+            size: Size { file: 8, vm: 8 },
+            copies: vec![(0, 0), (8, 1)],
+        };
+        let new = Findings {
+            duplicates: (0..10).map(duplicate).collect(),
+            families: Vec::new(),
+            virtuals: Vec::new(),
+        };
+        let base = Findings {
+            duplicates: Vec::new(),
+            families: Vec::new(),
+            virtuals: Vec::new(),
+        };
+        let compared = |limit: usize| {
+            let (text, json) = compare(&new, &base, limit, false);
+            let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+            let j = &json["duplicate_data"];
+            assert_eq!(j["changed"], 10);
+            (text, j["changes"].as_array().unwrap().len())
+        };
+        let (text, listed) = compared(3);
+        assert!(text.contains("  (7 more; -top 0 lists all)\n"), "{text}");
+        assert_eq!(listed, 3);
+        let (text, listed) = compared(0);
+        assert!(!text.contains("more"), "{text}");
+        assert_eq!(listed, 10);
+    }
 
     #[test]
     fn ellipses() {
@@ -957,6 +996,14 @@ mod tests {
     }
 }
 
+/// Says how many of `count` items a list cut to `limit` leaves out, if any.
+fn left_out(text: &mut String, count: usize, limit: usize) {
+    use std::fmt::Write as _;
+    if count > limit {
+        let _ = writeln!(text, "  ({} more; -top 0 lists all)", count - limit);
+    }
+}
+
 /// What [`report`] lists, and how much of it.
 #[derive(Clone, Copy, Debug)]
 pub struct ReportOptions {
@@ -1028,8 +1075,10 @@ struct FamilyJson<'a> {
     largest: &'a str,
     largest_size: u64,
     similarity: Option<f64>,
-    /// Its functions' names, largest first (at most 50), to compare.
+    /// Its functions' names, largest first, to compare: all if all items
+    /// were asked for, else the first 50 of `function_count`.
     functions: Vec<&'a str>,
+    function_count: usize,
 }
 
 #[derive(serde::Serialize)]
@@ -1057,6 +1106,8 @@ pub fn report(
     } else {
         options.limit
     };
+    // (Asked for all, nothing is cut short: not names, either.)
+    let cut = |length: usize| if limit == usize::MAX { limit } else { length };
     let word = u64::from(image.arch().pointer_size().unwrap_or(8));
     // (Three analyses, independent: at once.)
     let virtuals = || match debug.classes() {
@@ -1114,6 +1165,7 @@ pub fn report(
                 d.name
             );
         }
+        left_out(&mut text, dups.len(), limit);
     }
     let _ = writeln!(text);
     let in_templates = families.iter().fold(Size::default(), |a, f| a + f.size);
@@ -1144,10 +1196,11 @@ pub fn report(
                 f.instances,
                 similar,
                 f.family,
-                ellipsize(&f.largest.0, 120),
+                ellipsize(&f.largest.0, cut(120)),
                 f.largest.1.file.max(f.largest.1.vm)
             );
         }
+        left_out(&mut text, families.len(), limit);
     }
     let _ = writeln!(text);
     let _ = writeln!(
@@ -1185,9 +1238,10 @@ pub fn report(
                 v.wasted(),
                 v.per_slot,
                 v.class,
-                ellipsize(&functions.join("; "), 240)
+                ellipsize(&functions.join("; "), cut(240))
             );
         }
+        left_out(&mut text, virtuals.len(), limit);
     }
     let json = Json {
         duplicate_data: Section {
@@ -1242,9 +1296,10 @@ pub fn report(
                     functions: f
                         .functions
                         .iter()
-                        .take(50)
+                        .take(cut(50))
                         .map(|(n, _)| n.as_str())
                         .collect(),
+                    function_count: f.functions.len(),
                 })
                 .collect(),
         },

@@ -856,7 +856,10 @@ fn list(items: &[String]) -> String {
     const SHOWN: usize = 8;
     let mut s = items[..items.len().min(SHOWN)].join(", ");
     if items.len() > SHOWN {
-        s.push_str(&format!(", and {} more", items.len() - SHOWN));
+        s.push_str(&format!(
+            ", and {} more (-json lists all)",
+            items.len() - SHOWN
+        ));
     }
     s
 }

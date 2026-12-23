@@ -18,9 +18,8 @@ use crate::{
     Ctx, DepKind, Found, Import, ImportStatus, Loaded, ModuleFile, Resolved, Status, Wanted,
 };
 
-/// The most rpath entries, `ld.so.conf` directories, and symbols read.
-const MAX_DIRS: usize = 256;
-const MAX_SYMBOLS: usize = 1 << 20;
+/// The most rpath entries and `ld.so.conf` directories searched.
+const MAX_DIRS: usize = 1 << 12;
 
 /// An object's dynamic strings: its needed libraries, rpath, runpath.
 #[derive(Default)]
@@ -108,7 +107,7 @@ fn dynamic(image: &AnyImage<'_>, elf_image: Option<&ImageFile<'_>>) -> Dynamic {
             .libraries()
             .into_iter()
             .map(|l| String::from_utf8_lossy(l.name).into_owned())
-            .take(1 << 12)
+            .take(1 << 16)
             .collect(),
         rpath: list(DynamicTag::RPATH),
         runpath: list(DynamicTag::RUNPATH),
@@ -234,7 +233,7 @@ fn ld_so_conf(ctx: &Ctx<'_>) -> Vec<PathBuf> {
         let Ok(text) = std::fs::read_to_string(&file) else {
             continue;
         };
-        for line in text.lines().take(4096) {
+        for line in text.lines() {
             let line = line.split('#').next().unwrap_or("").trim();
             if let Some(pattern) = line.strip_prefix("include").map(str::trim) {
                 if depth >= 8 {
@@ -265,7 +264,6 @@ fn ld_so_conf(ctx: &Ctx<'_>) -> Vec<PathBuf> {
                                     && n.ends_with(tail)
                                     && n.len() >= head.len() + tail.len()
                             })
-                            .take(256)
                             .collect()
                     })
                     .unwrap_or_default();
@@ -461,7 +459,7 @@ fn symbols(elf: &Elf<'_>, image: Option<&ImageFile<'_>>) -> Symbols {
     };
     // (An object has no version tables.)
     let versions = image.map(ImageFile::symbol_versions).unwrap_or_default();
-    for sym in elf.symbols_in(table).into_iter().take(MAX_SYMBOLS) {
+    for sym in elf.symbols_in(table) {
         if sym.name.is_empty() || sym.bind == SymbolBinding::LOCAL {
             continue;
         }

@@ -6,7 +6,8 @@
 //! `shop::total(Order const&)`), and without its template arguments
 //! (`largest` for `shop::largest<int>(int const*, int)`). The first of
 //! these that anything answers to decides; if several do, none is
-//! guessed: the [`NotFound`] lists them.
+//! guessed: the [`NotFound`] lists them. A Rust name can be asked for as
+//! a PDB records it, too (`f<ref$<str$> >` for `f<&str>`).
 
 use std::fmt;
 
@@ -29,6 +30,8 @@ const LISTED: usize = 10;
 /// file's two symbol tables) is still one.
 pub struct Lookup<'n, T> {
     name: &'n str,
+    /// The same in Rust's spelling, if it is rustc's for debuggers.
+    respelled: Option<String>,
     rank: Rank,
     found: Vec<(u64, String, T)>,
     /// The addresses that answered.
@@ -50,6 +53,7 @@ impl<'n, T> Lookup<'n, T> {
     pub fn new(name: &'n str) -> Self {
         Lookup {
             name,
+            respelled: turbonop_demangle::rust::debugger::type_name(name).filter(|n| n != name),
             rank: Rank::WithoutArguments,
             found: Vec::new(),
             addresses: HashSet::default(),
@@ -58,7 +62,9 @@ impl<'n, T> Lookup<'n, T> {
 
     /// Offers the item at `address` named `shown`.
     pub fn offer(&mut self, address: u64, shown: &str, item: impl FnOnce() -> T) {
-        let Some(rank) = rank(self.name, shown).filter(|&r| r <= self.rank) else {
+        let respelled = || self.respelled.as_ref().and_then(|name| rank(name, shown));
+        let answers = rank(self.name, shown).or_else(respelled);
+        let Some(rank) = answers.filter(|&r| r <= self.rank) else {
             return;
         };
         if rank < self.rank {
@@ -262,6 +268,20 @@ mod tests {
             a.offer(addr, shown, || addr);
         }
         a.take().map_err(|e| e.candidates)
+    }
+
+    /// A Rust name, as a PDB records it.
+    #[test]
+    fn as_rustc_spells_it() {
+        let offers = [
+            (1, "a::f<&str>(&str)"),
+            (2, "a::f<u8>(u8)"),
+            (3, "a::{impl#0}::g(u8)"),
+        ];
+        assert_eq!(find("a::f<ref$<str$> >", &offers), Ok(1));
+        assert_eq!(find("a::impl$0::g", &offers), Ok(3));
+        assert_eq!(find("impl$0::g", &offers), Ok(3));
+        assert_eq!(find("a::impl$1::g", &offers), Err(vec![]));
     }
 
     #[test]

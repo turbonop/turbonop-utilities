@@ -17,7 +17,7 @@ use turbonop_pdb::{DbiStream, LazyTypeStream, ModuleStream, StringTable};
 
 use crate::locate::{Frame, MAX_FRAMES};
 use crate::pdb_backend::{
-    PdbInfo, function_line_blocks, inlinee_name, last_component, line_spans, rva_in,
+    PdbInfo, function_line_blocks, inlinee_name, last_component, line_spans, rust_names, rva_in,
 };
 
 /// How many modules' tables are kept at once.
@@ -48,6 +48,8 @@ struct ModuleTables<'data> {
     lines: Vec<(u64, u64, u32, u32)>,
     /// Each inlinee's (file, first line).
     inlinees: HashMap<u32, (u32, u32)>,
+    /// Whether rustc made it.
+    rust: bool,
 }
 
 impl ModuleTables<'_> {
@@ -177,7 +179,7 @@ impl<'a, 'data> PdbLocator<'a, 'data> {
             }
             _ => return Vec::new(),
         };
-        let function = String::from_utf8_lossy(name).into_owned();
+        let function = rust_names::spell(String::from_utf8_lossy(name).into_owned(), t.rust);
         let sites = proc_sites(&t.stream, base, scope_end);
         // (Annotations' offsets are from the procedure's start.)
         let Ok(offset) = u32::try_from(addr - start) else {
@@ -216,8 +218,9 @@ impl<'a, 'data> PdbLocator<'a, 'data> {
             inlined: false,
         });
         // The inlinees' names (from the id stream, each once).
+        let rust = t.rust;
         for (frame, id) in frames.iter_mut().zip(pending) {
-            frame.function = inlinee(&mut self.names, self.lazy.as_ref(), self.info, id);
+            frame.function = inlinee(&mut self.names, self.lazy.as_ref(), self.info, id, rust);
         }
         frames
     }
@@ -247,6 +250,7 @@ fn inlinee(
     lazy: Option<&(LazyTypeStream<'_, '_>, LazyTypeStream<'_, '_>)>,
     info: &PdbInfo<'_>,
     id: u32,
+    rust: bool,
 ) -> String {
     if let Some(n) = names.get(&id) {
         return n.clone();
@@ -258,7 +262,10 @@ fn inlinee(
             let (ids, types) = (pdb.ids().ok()?, pdb.types().ok()?);
             inlinee_name(ids, &TypeFormatter { types }, id)
         })
-        .unwrap_or_else(|| format!("<inlinee {id:#x}>"));
+        .map_or_else(
+            || format!("<inlinee {id:#x}>"),
+            |name| rust_names::spell(name, rust),
+        );
     names.insert(id, name.clone());
     name
 }
@@ -323,6 +330,7 @@ fn read_module<'data>(
     let pdb = info.pdb();
     let module = dbi.modules().get(usize::from(m))?;
     let stream = pdb.module_stream(module).ok()??;
+    let rust = rust_names::is_rust(&stream);
     let sections = info.section_table();
     let mut code = Vec::new();
     for record in stream.symbols() {
@@ -396,6 +404,7 @@ fn read_module<'data>(
         code,
         lines: table,
         inlinees,
+        rust,
     })
 }
 

@@ -780,6 +780,20 @@ usage: hexcavator <command> [options] ...
     out
 }
 
+/// See [`crate::program_place`].
+pub(crate) fn program_place(args: &[String]) -> Option<Option<crate::ProgramPlace>> {
+    let (command, rest) = find(args)?;
+    if command.group == Group::Hexcavator {
+        return Some(None);
+    }
+    let program = |o: &Operand| ["image", "file", "new"].contains(&o.name);
+    let place = match command.operands.iter().position(program)? {
+        0 => crate::ProgramPlace::First(args.len() - rest.len()),
+        _ => crate::ProgramPlace::Last,
+    };
+    Some(Some(place))
+}
+
 /// Every command's name.
 pub(crate) fn names() -> impl Iterator<Item = &'static str> {
     COMMANDS.iter().map(|c| c.name)

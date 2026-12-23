@@ -1243,6 +1243,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "turbonop-coff",
  "turbonop-core",
  "turbonop-debuginfo",
  "turbonop-demangle",

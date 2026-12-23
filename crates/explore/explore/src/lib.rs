@@ -28,6 +28,7 @@ pub mod annotations;
 pub mod at;
 pub mod data;
 pub mod deps;
+pub mod disasm;
 mod error;
 pub mod futures;
 pub mod generics;

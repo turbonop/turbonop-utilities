@@ -75,6 +75,13 @@ fn cancelled() {
         question: references::Question::Why("main"),
     };
     assert!(references::compute(&session, &request).is_err_and(cancelled));
+    let request = disasm::Request {
+        image: &image,
+        debug: None,
+        function: "main",
+        question: disasm::Question::Definition,
+    };
+    assert!(disasm::compute(&session, &request).is_err_and(cancelled));
     let request = deps::Request::of(&image);
     assert!(deps::compute(&session, &request).is_err_and(cancelled));
     let request = linkerlog::Request {

@@ -180,7 +180,7 @@ fn symbol_name(
     buf.clear();
     let ok = match source {
         Source::Symbols => demangler.demangle_short_into(&raw, buf),
-        Source::FullSymbols | Source::Crates => demangler.demangle_into(&raw, buf),
+        Source::FullSymbols | Source::Crates => demangler.demangle_symbol_into(&raw, buf),
         _ => false,
     };
     if ok { buf.clone() } else { raw.into_owned() }
@@ -299,8 +299,10 @@ impl Builder<'_> {
 
     /// bloaty's `DisassembleFindReferences`: data that nothing in `map`
     /// labels yet, referred to by a function's code, to whoever has the
-    /// code (the function, its compile unit, or its line).
-    fn references_into(&mut self, map: &mut DualMap, base: &DualMap) {
+    /// code (the function, its compile unit, or its line). Data that a
+    /// symbol names, a table say, is no line's: with `lines`, only the rest
+    /// (string literals) is charged.
+    fn references_into(&mut self, map: &mut DualMap, base: &DualMap, lines: bool) {
         if self.object {
             return;
         }
@@ -350,7 +352,27 @@ impl Builder<'_> {
                     );
                 }
             }
-            crate::disasm::charge(map, base, &refs, &loaded, &[]);
+            let named = if lines {
+                crate::disasm::leave_out(
+                    &mut refs,
+                    sections
+                        .iter()
+                        .filter(|s| s.kind == SectionType::SYMTAB)
+                        .flat_map(|table| u.elf().symbols_in(table))
+                        .filter(|sym| {
+                            sym.kind != SymbolType::SECTION
+                                && sym.shndx != section_index::UNDEF
+                                && sym.kind != SymbolType::TLS
+                                && sections
+                                    .get(sym.shndx as usize)
+                                    .is_some_and(Section::is_alloc)
+                        })
+                        .map(|sym| (sym.value, sym.value.saturating_add(sym.size))),
+                )
+            } else {
+                Vec::new()
+            };
+            crate::disasm::charge(map, base, &refs, &loaded, &named);
         }
     }
 
@@ -588,7 +610,7 @@ pub(crate) fn names_symbol(demangler: &mut Demangler, raw: &str, name: &str) -> 
     let mut buf = String::new();
     raw == name || (demangler.demangle_short_into(raw, &mut buf) && buf == name) || {
         buf.clear();
-        demangler.demangle_into(raw, &mut buf) && buf == name
+        demangler.demangle_symbol_into(raw, &mut buf) && buf == name
     }
 }
 
@@ -853,7 +875,7 @@ pub fn maps_with_debug(
             }
             Source::Symbols | Source::RawSymbols | Source::FullSymbols | Source::Crates => {
                 b.symbols_into(&mut map, &base, source, debug.as_ref());
-                b.references_into(&mut map, &base);
+                b.references_into(&mut map, &base, false);
                 b.tables_into(&mut map, &base);
                 b.catch_all(&mut map, &base, false);
             }
@@ -895,7 +917,7 @@ pub fn maps_with_debug(
                             true,
                         );
                     }
-                    b.references_into(&mut map, &base);
+                    b.references_into(&mut map, &base, false);
                     b.tables_into(&mut map, &base);
                 }
                 b.catch_all(&mut map, &base, false);
@@ -911,7 +933,7 @@ pub fn maps_with_debug(
                             }
                         }
                     }
-                    b.references_into(&mut map, &base);
+                    b.references_into(&mut map, &base, true);
                     b.tables_into(&mut map, &base);
                 }
                 b.catch_all(&mut map, &base, false);

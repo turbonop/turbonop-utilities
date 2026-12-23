@@ -4,5 +4,6 @@
 use turbonop_global_alloc as _;
 
 mod elf;
+mod macho;
 mod pe;
 mod tree;

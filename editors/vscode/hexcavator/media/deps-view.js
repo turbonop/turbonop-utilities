@@ -326,8 +326,7 @@
     const columns = [
       { label: "Library", of: (m) => m.name },
       { label: "Needed", title: "How much the file needs it", of: (m) => ({ ...NEED[m.need], sort: RANK.indexOf(m.need) }) },
-      { label: "Where", of: (m) => ({ text: where(m).text, cls: where(m).bad ? "bad" : "" }) },
-      { label: "Found by", of: (m) => where(m).how || "" },
+      { label: "Found by", of: (m) => ({ text: where(m).how || (m.path ? "" : where(m).text), cls: where(m).bad ? "bad" : "" }) },
       { label: "Machine", of: (m) => m.arch || "" },
       { label: "Version", of: (m) => facts(m).version || "" },
       { label: "Linked (UTC)", of: (m) => (facts(m).reproducible ? { text: "reproducibly", sort: "", title: "a reproducible link: its time isn't recorded" } : facts(m).linked ? new Date(facts(m).linked * 1000).toISOString().slice(0, 19).replace("T", " ") : "") },
@@ -339,6 +338,7 @@
       { label: "Exports", numeric: true, of: (m) => (m.path ? { text: m.exports.toLocaleString(), sort: m.exports } : "") },
       { label: "Symbols", title: "Where its symbols are, if its file has or names any", of: (m) => (m.facts ? facts(m).symbols.join(", ") || "none but its exports" : "") },
       { label: "Own name", title: "What it calls itself, if not its file's name", of: (m) => (facts(m).ownName && facts(m).ownName !== m.name ? facts(m).ownName : "") },
+      { label: "Where", of: (m) => (m.path ? { text: where(m).text, cls: where(m).bad ? "bad" : "" } : "") },
     ];
     // (Columns of nothing are of another format.)
     const text = (c, m) => {

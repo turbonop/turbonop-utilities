@@ -254,6 +254,24 @@ pub(crate) fn is_system(name: &str) -> bool {
     name.starts_with("/usr/lib/") || name.starts_with("/System/Library/")
 }
 
+/// The file dyld's own fallback directories have for `name`, if any: by its
+/// documentation, it looks there by default for some programs only (those
+/// built before the fall of 2023), and how it tells isn't said.
+fn fallback(ctx: &Ctx<'_>, name: &str) -> Option<PathBuf> {
+    let root = ctx.sysroot.as_ref()?;
+    // (A framework's: from its own directory on.)
+    let parts: Vec<&str> = name.split('/').collect();
+    let framework = parts
+        .iter()
+        .rposition(|p| p.ends_with(".framework"))
+        .filter(|&at| at + 1 < parts.len());
+    let path = match framework {
+        Some(at) => root.join("Library/Frameworks").join(parts[at..].join("/")),
+        None => root.join("usr/local/lib").join(parts.last()?),
+    };
+    ctx.search.open(&path).is_ok().then_some(path)
+}
+
 /// Where `name` (an install name) is, as `loader` loads it.
 pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, _kind: DepKind) -> Resolved {
     if name.is_empty() || name.contains('\0') {
@@ -341,6 +359,14 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, _kind: DepKi
             why: "it is in a directory of its program's (@executable_path): give that with \
                   --program"
                 .into(),
+        }
+    } else if let Some(path) = fallback(ctx, name) {
+        Status::Unknown {
+            why: format!(
+                "it isn't where its name says, but {} is there, where dyld looks last for some \
+                 programs (built before the fall of 2023)",
+                path.display()
+            ),
         }
     } else {
         Status::Missing { tried }

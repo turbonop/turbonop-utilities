@@ -23,10 +23,7 @@ pub(crate) struct Arch {
 enum Key {
     /// A PE machine; hybrid (ARM64EC, ARM64X: loadable by x64 and ARM64
     /// processes both).
-    Pe {
-        machine: Machine,
-        hybrid: bool,
-    },
+    Pe { machine: Machine, hybrid: bool },
     Elf {
         wide: bool,
         machine: turbonop_elf::Machine,
@@ -34,11 +31,10 @@ enum Key {
     },
     MachO {
         cputype: turbonop_macho::CpuType,
+        cpusubtype: turbonop_macho::CpuSubtype,
     },
     /// WebAssembly: 64-bit memory or 32-bit.
-    Wasm {
-        memory64: bool,
-    },
+    Wasm { memory64: bool },
 }
 
 impl Arch {
@@ -78,6 +74,9 @@ impl Arch {
                             Machine::AMD64 | Machine::ARM64 | Machine::ARM64EC | Machine::ARM64X
                         ))
             }
+            // (arm64 and arm64e, x86-64 and x86-64h: which of them a process
+            // of the other takes is `process`'s to say.)
+            (Key::MachO { cputype: a, .. }, Key::MachO { cputype: b, .. }) => a == b,
             (a, b) => a == b,
         }
     }
@@ -105,10 +104,13 @@ impl Arch {
         }
     }
 
-    /// The Mach-O CPU type.
-    pub fn cputype(&self) -> Option<turbonop_macho::CpuType> {
+    /// The Mach-O CPU type and subtype.
+    pub fn cputype(&self) -> Option<(turbonop_macho::CpuType, turbonop_macho::CpuSubtype)> {
         match self.key {
-            Key::MachO { cputype } => Some(cputype),
+            Key::MachO {
+                cputype,
+                cpusubtype,
+            } => Some((cputype, cpusubtype)),
             _ => None,
         }
     }
@@ -122,18 +124,26 @@ pub(crate) struct Identified {
     pub range: Range<usize>,
 }
 
-/// The image in `data` (a universal Mach-O file's slice: for `cputype`, or
-/// the one `slice` chooses), identified, by one parse. `None` if it is no
+/// The image in `data` (a universal Mach-O file's slice: for `cputype`, that
+/// of its subtype if there is one, or the one `slice` chooses), identified, by one parse. `None` if it is no
 /// image deps reads: not PE, ELF, Mach-O, or WebAssembly (a COFF object, a
 /// WebAssembly object, which nothing loads).
 pub(crate) fn identify(
     data: &[u8],
-    cputype: Option<turbonop_macho::CpuType>,
+    cputype: Option<(turbonop_macho::CpuType, turbonop_macho::CpuSubtype)>,
     slice: turbonop_macho::SliceChoice,
 ) -> Option<Identified> {
     if let Some(archs) = turbonop_macho::fat_archs(data) {
         let pick = match cputype {
-            Some(c) => archs.into_iter().find(|a| a.cputype == c)?,
+            Some((c, s)) => {
+                let name = c.arch_name(s);
+                let of = |a: &&turbonop_macho::FatArch| a.cputype == c;
+                let exact = archs
+                    .iter()
+                    .filter(of)
+                    .find(|a| a.cputype.arch_name(a.cpusubtype) == name);
+                *exact.or_else(|| archs.iter().find(of))?
+            }
             None => turbonop_macho::fat_slice(data, slice)?.0,
         };
         let start = usize::try_from(pick.offset).ok()?;
@@ -199,7 +209,10 @@ fn arch_of(image: &AnyImage<'_>) -> Option<Arch> {
             let h = image.macho()?.header();
             Some(Arch {
                 name: h.cputype.arch_name(h.cpusubtype),
-                key: Key::MachO { cputype: h.cputype },
+                key: Key::MachO {
+                    cputype: h.cputype,
+                    cpusubtype: h.cpusubtype,
+                },
             })
         }
         Format::Wasm => {

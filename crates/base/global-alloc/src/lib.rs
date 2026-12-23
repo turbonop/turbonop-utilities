@@ -296,6 +296,33 @@ const MI_OPTION_PURGE_DELAY: libmimalloc_sys::mi_option_t = 15;
 #[cfg(not(target_family = "wasm"))]
 const MI_OPTION_EAGER_COMMIT: libmimalloc_sys::mi_option_t = 3;
 
+/// mimalloc 2's `mi_option_destroy_on_exit` (its `mi_option_e`'s 23rd
+/// entry): above 1, it does nothing as the program ends.
+#[cfg(windows)]
+const MI_OPTION_DESTROY_ON_EXIT: libmimalloc_sys::mi_option_t = 22;
+
+/// As a program ends, mimalloc goes through the ending thread's heap to give
+/// its memory back, which the system is about to do anyway. On Windows, the
+/// other threads have been killed by then, wherever each was: if one was
+/// telling this thread of a block it freed, mimalloc waits for it to finish,
+/// forever (`_mi_page_use_delayed_free`), and the program never ends. So it
+/// is told not to, before `main` (the C runtime runs what this section
+/// points to), in every program that has this allocator. `tests/exit.rs`
+/// hangs without this.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+// SAFETY: a pointer to a function of the type the C runtime calls from this
+// section, once, before `main`.
+#[unsafe(link_section = ".CRT$XCU")]
+#[used]
+static LEAVE_MEMORY_AT_EXIT: extern "C" fn() = {
+    extern "C" fn leave_memory_at_exit() {
+        // SAFETY: as in `for_batch_work`.
+        unsafe { libmimalloc_sys::mi_option_set(MI_OPTION_DESTROY_ON_EXIT, 2) }
+    }
+    leave_memory_at_exit
+};
+
 /// mimalloc's purge delay for batch work: longer than any run, so that
 /// nothing freed is given back of itself, but what is freed is noted, to
 /// be given back at once by [`give_back_freed`]. (A delay of -1 would
@@ -402,6 +429,17 @@ mod tests {
         let x = vec![3u8; 1 << 20];
         assert_eq!(x[54_321], 3);
         assert_eq!(w[12_345], 9);
+    }
+
+    /// The option for a program's end is set before `main` (what it does is
+    /// `tests/exit.rs`'s).
+    #[test]
+    #[cfg(windows)]
+    fn memory_is_left_at_exit() {
+        // SAFETY: reading an option value, as any thread may.
+        #[allow(unsafe_code)]
+        let value = unsafe { libmimalloc_sys::mi_option_get(super::MI_OPTION_DESTROY_ON_EXIT) };
+        assert_eq!(value, 2);
     }
 
     /// Huge blocks (the system's pages) are zeroed when asked, hold what is

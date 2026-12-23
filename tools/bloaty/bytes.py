@@ -28,6 +28,7 @@ TESTDATA = pathlib.Path(__file__).resolve().parents[2] / "testdata"
 CAUSES = {
     "names": "a symbol's name, shown otherwise; the bytes are the same symbol's",
     "start": "the first bytes of a section aren't padding of what is before it",
+    "dropped": "a function the linker dropped, at 0 in DWARF, isn't the header",
     "tables": "table entries go with what they describe (checked against the file)",
     "string table": "strings of the symbol tables' entries, as above",
     "references": "data goes to the code that refers to it, up to the next thing",
@@ -45,19 +46,22 @@ CAUSES = {
 }
 
 
-def fixtures():
-    def pick(folder, suffixes):
-        files = (TESTDATA / folder).iterdir()
-        return [p for p in files if p.is_file() and p.suffix in suffixes]
+MAGICS = (b"\x7fELF", b"\0asm", b"!<ar", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe",
+          b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe")
+# Not images: COFF libraries, core dumps, bitcode, Java's classes (whose magic is a universal
+# file's), and what the fuzzers broke.
+SKIPPED = {"coredump", "bitcode", "java", "fuzz"}
 
-    elf = {"", ".o", ".a", ".so", ".debug", ".zlib", ".zstd", ".zdebug"}
-    shops = [TESTDATA / "four-formats" / f"shop.{x}" for x in ("elf", "macho", "wasm")]
-    return (
-        sorted(pick("elf", elf))
-        + sorted(pick("macho", {"", ".o", ".a", ".dylib", ".dwarf"}))
-        + sorted(pick("wasm", {".wasm", ".o"}))
-        + shops
-    )
+
+def fixtures():
+    """Every ELF, Mach-O, and WebAssembly file, object, and library."""
+    out = []
+    for p in sorted(TESTDATA.rglob("*")):
+        if p.is_file() and p.suffix != ".lib" and not SKIPPED & set(p.relative_to(TESTDATA).parts):
+            with p.open("rb") as f:
+                if f.read(4) in MAGICS:
+                    out.append(p)
+    return out
 
 
 RAW = re.compile(r"^([0-9a-f]+)-([0-9a-f]+)\t +(\d+)\t\t(.*)$")
@@ -118,15 +122,14 @@ def label_at(ranges, at):
 
 def described(data):
     """An ELF image's symbol and relocation table entries, and the names of
-    the symbols: (start, end, the address each describes: None of a
-    thread-local variable, whose value is no address)."""
+    the symbols: (start, end, the address each describes, or in an object the
+    offset in the file, as ("F", offset); None of a thread-local variable,
+    whose value is no address)."""
     if data[:4] != b"\x7fELF":
         return []
     wide = data[4] == 2
     e = "<" if data[5] == 1 else ">"
-    kind = struct.unpack_from(e + "H", data, 16)[0]
-    if kind == 1:
-        return []
+    relocatable = struct.unpack_from(e + "H", data, 16)[0] == 1
     shoff = struct.unpack_from(e + ("Q" if wide else "I"), data, 40 if wide else 32)[0]
     size, n = struct.unpack_from(e + "HH", data, 58 if wide else 46)
     sections = []
@@ -147,6 +150,10 @@ def described(data):
                     continue
                 if info & 15 == 6:
                     value = None
+                elif relocatable:
+                    if shndx >= n or sections[shndx][1] == 8:  # SHT_NOBITS
+                        continue
+                    value = ("F", sections[shndx][4] + value)
                 out.append((at, at + entry, value))
                 if name:
                     start = strings[4] + name
@@ -154,8 +161,35 @@ def described(data):
         elif kind in (4, 9):  # SHT_RELA, SHT_REL
             for at in range(offset, offset + size, entry or 1):
                 address = struct.unpack_from(e + ("Q" if wide else "I"), data, at)[0]
+                if relocatable:
+                    address = ("F", sections[s[7]][4] + address)
                 out.append((at, at + entry, address))
     return out
+
+
+def elf_sections(data):
+    """An ELF file's sections: (start, end) in the file."""
+    if data[:4] != b"\x7fELF":
+        return []
+    wide = data[4] == 2
+    e = "<" if data[5] == 1 else ">"
+    shoff = struct.unpack_from(e + ("Q" if wide else "I"), data, 40 if wide else 32)[0]
+    size, n = struct.unpack_from(e + "HH", data, 58 if wide else 46)
+    out = []
+    for i in range(n):
+        f = struct.unpack_from(e + ("IIQQQQIIQQ" if wide else "10I"), data, shoff + i * size)
+        if f[1] != 8:  # SHT_NOBITS
+            out.append((f[4], f[4] + f[5]))
+    return sorted(out)
+
+
+def short_sections(sections, a, b):
+    """Whether `a..b` is whole sections of at most 16 bytes, one after another
+    (an object's `.group`s): each is taken for padding in its turn."""
+    for start, end in sections:
+        if start == a and 0 < end - start <= 16:
+            a = end
+    return a == b
 
 
 def plain(name):
@@ -165,6 +199,36 @@ def plain(name):
                    "non-virtual thunk to ", "virtual thunk to "):
         name = name.removeprefix(prefix)
     return name
+
+
+def archive_members(data):
+    """An archive's members: (offset of its contents, its contents)."""
+    at = 8
+    while data[:8] == b"!<arch>\n" and at + 60 <= len(data):
+        size = int(data[at + 48 : at + 58])
+        start = at + 60
+        if data[at : at + 3] == b"#1/":  # (BSD: the name comes first.)
+            name = int(data[at + 3 : at + 16])
+            yield start + name, data[start + name : start + size]
+        else:
+            yield start, data[start : start + size]
+        at = start + size + (size & 1)
+
+
+def described_in(data):
+    """[`described`], of an archive's members too."""
+    out = described(data)
+    for base, member in archive_members(data):
+        for start, end, address in described(member):
+            if isinstance(address, tuple):
+                address = ("F", base + address[1])
+            out.append((base + start, base + end, address))
+    return out
+
+
+def is_macho_archive(data):
+    return any(m[:4] in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe")
+               for _, m in archive_members(data))
 
 
 DWARF = re.compile(r"\.z?debug_|__z?debug_|__DWARF")
@@ -179,7 +243,7 @@ def cause(file, source, domain, a, b, theirs, ours, section, about):
     if "universal" in name and (domain == "M" or section != "[Unmapped]"
                                 or ours == "[Mach-O Headers]"):
         return "Mach-O archives" if name.endswith(".a") else "universal"
-    if file.parent.name == "macho" and name.endswith(".a"):
+    if about["macho archive"]:
         return "Mach-O archives"
     if about["wasm"]:
         return "wasm"
@@ -189,10 +253,16 @@ def cause(file, source, domain, a, b, theirs, ours, section, about):
         return "stripped"
     if source in SYMBOLS and plain(theirs) == plain(ours):
         return "names"
+    if source == "inlines" and theirs and ours and theirs.endswith("/" + ours):
+        return "names"  # (A Windows path, joined to its unit's directory.)
     if about["rust"] and source in SYMBOLS and not fallback:
         return "names"
     if fallback and theirs and b - a <= 16 and a in about["starts"][domain]:
         return "start"
+    if fallback and domain == "F" and short_sections(about["headers"], a, b):
+        return "start"
+    if domain == "F" and b <= 64 and about["image at 0"] and source == "compileunits":
+        return "dropped"
     if ".tdata" in section:
         return "thread-local"
     if about["macho object"]:
@@ -207,7 +277,11 @@ def cause(file, source, domain, a, b, theirs, ours, section, about):
             if domain == "F" and start <= a < end:
                 if address is None:
                     return "thread-local"
-                owner = label_at(about["ours"]["M"], address)
+                space, address = address if isinstance(address, tuple) else ("M", address)
+                owner = label_at(about["ours"][space], address)
+                if fallback and (owner or "[").startswith("["):
+                    # (What it describes is no one's, so neither is it.)
+                    return "tables"
                 if address == 0 and fallback:
                     # (A file's name, say: no variable of the storage's start.)
                     return "thread-local"
@@ -217,6 +291,8 @@ def cause(file, source, domain, a, b, theirs, ours, section, about):
             return "padding"
         if section.startswith((".rela.plt", ".eh_frame")) or domain == "M" or about["macho"]:
             return "tables"
+    if section.startswith((".rel.", ".rela.")):
+        return "padding" if gap else None
     if "data.rel.ro" in section or "__const" in section and source == "compileunits":
         return "vtables"
     if source == "compileunits":
@@ -252,10 +328,11 @@ def main():
         sections = bloaty_ranges(bloaty, file, "sections") or {"F": [], "M": []}
         has = {label for _, _, label in sections["F"]}
         filetype = struct.unpack_from("<I", data, 12)[0] if macho else 0
-        table = described(data) if elf else []
+        table = described_in(data)
         about = {
             "wasm": wasm,
             "macho": macho,
+            "macho archive": is_macho_archive(data),
             "macho object": macho and filetype == 1,
             "rust": file.name.startswith("rust"),
             "stripped": elf and ".symtab" not in has,
@@ -263,6 +340,8 @@ def main():
             or (elf and ".gnu_debuglink" in has),
             "starts": {d: {a for a, _, l in sections[d]} for d in "FM"},
             "described": table,
+            "image at 0": elf and any(a == 0 for a, _, _ in sections["M"]),
+            "headers": elf_sections(data),
         }
         for source in SOURCES:
             theirs = bloaty_ranges(bloaty, file, source)

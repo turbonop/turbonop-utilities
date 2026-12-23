@@ -731,6 +731,7 @@ fn compile_units_have_all_their_strings() {
         ],
         code_at: None,
         moved: 0,
+        first_section: 0,
         thread_storage: None,
         data_at: Vec::new(),
     };
@@ -781,6 +782,7 @@ fn units_read_at_once_are_charged_in_order() {
             sections,
             code_at: None,
             moved: 0,
+            first_section: 0,
             thread_storage: None,
             data_at: Vec::new(),
         };

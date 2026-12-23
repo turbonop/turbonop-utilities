@@ -657,6 +657,16 @@ fn add_file(map: &mut DualMap, start: u64, end: u64, label: Label, base: Option<
     }
 }
 
+/// Where a linked file's first section in memory is
+/// ([`crate::dwarf_units::DwarfInput::first_section`]).
+fn first_section(elf: &Elf<'_>) -> u64 {
+    if elf.header().kind == FileType::Relocatable {
+        return 0;
+    }
+    let placed = elf.sections().iter().filter(|s| s.is_alloc());
+    placed.map(|s| s.addr).min().unwrap_or(0)
+}
+
 /// `compileunits` from an ELF file's own DWARF.
 /// `in_input`: where in the input `elf` is, whose DWARF bytes are then
 /// charged too; none for a separate debug file. `storage`: the image's
@@ -676,6 +686,7 @@ fn elf_compile_units(
         sections: turbonop_debuginfo::decompress::elf_dwarf_sections(elf, in_input),
         code_at: None,
         moved: 0,
+        first_section: first_section(elf),
         thread_storage: storage.map(|s| s.0),
         data_at: Vec::new(),
     };
@@ -697,6 +708,7 @@ fn elf_inlines(
         sections: turbonop_debuginfo::decompress::elf_dwarf_sections(elf, None),
         code_at: None,
         moved: 0,
+        first_section: first_section(elf),
         thread_storage: None,
         data_at: Vec::new(),
     };

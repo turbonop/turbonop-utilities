@@ -35,6 +35,15 @@ fn check(path: &Path, maps: &Maps) {
             let what = format!("{name} {} vm={vm}", source.name());
             assert_labels_all(&maps.counted(k, vm), base, &what);
         }
+        // The first bytes are the file's header's, and no one's code: not a
+        // dropped function's either, which DWARF puts at address 0.
+        if matches!(source, Source::CompileUnits | Source::Inlines) {
+            let counted = maps.counted(k, false);
+            if let Some(e) = counted.get(0) {
+                let label = maps.labels.name(e.label);
+                assert!(label.starts_with('['), "{name} {}: {label}", source.name());
+            }
+        }
     }
 }
 

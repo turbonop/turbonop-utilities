@@ -95,6 +95,7 @@ fn dwarf_input<'d>(m: &Module<'d>) -> Option<crate::dwarf_units::DwarfInput<'d>>
             sections,
             code_at: Some(code.contents_offset),
             moved: 0,
+            first_section: 0,
             thread_storage: None,
             data_at: data_segments(m.data()),
         })

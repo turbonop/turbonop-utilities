@@ -66,6 +66,8 @@ struct Charger<'m> {
     code_at: Option<u64>,
     /// See [`DwarfInput::moved`].
     moved: u64,
+    /// See [`DwarfInput::first_section`].
+    first_section: u64,
     /// See [`DwarfInput::thread_storage`].
     thread_storage: Option<u64>,
     /// See [`DwarfInput::data_at`].
@@ -80,6 +82,7 @@ impl<'m> Charger<'m> {
             file_len,
             code_at: input.code_at,
             moved: input.moved,
+            first_section: input.first_section,
             thread_storage: input.thread_storage,
             data_at: &input.data_at,
             charges: Vec::new(),
@@ -113,6 +116,9 @@ impl<'m> Charger<'m> {
         // (A WebAssembly module's code: in its file, at its code section.)
         if let Some(code) = self.code_at {
             self.file(Some(code), at, len);
+            return;
+        }
+        if at < self.first_section {
             return;
         }
         let at = at.saturating_add(self.moved);
@@ -252,6 +258,10 @@ pub struct DwarfInput<'d> {
     /// What to add to its addresses for the maps: where several images are
     /// mapped together (a universal file's), each is at its own.
     pub moved: u64,
+    /// Where a linked image's first section is: nothing of the program lies
+    /// before it. DWARF gives the functions the linker dropped addresses from
+    /// 0 on, which in an image based at 0 are its headers'. 0 for an object.
+    pub first_section: u64,
     /// What a thread-local variable's location is relative to: the address
     /// of the storage's initial values (ELF), or 0 (Mach-O, where it is a
     /// descriptor's address); none if there is no such storage.

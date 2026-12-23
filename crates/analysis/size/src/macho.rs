@@ -615,6 +615,15 @@ impl<'d> Builder<'d> {
     }
 }
 
+/// Where a linked image's first section is ([`DwarfInput::first_section`]).
+fn first_section(m: &MachO<'_>) -> u64 {
+    if m.header().filetype == turbonop_macho::FileType::OBJECT {
+        return 0;
+    }
+    let placed = m.sections().iter().filter(|s| s.segname != b"__DWARF");
+    placed.map(|s| s.addr).min().unwrap_or(0)
+}
+
 /// An image's DWARF: from the matching image of `debug` (a dSYM or other
 /// debug file), or its own `__DWARF` sections, whose bytes are then the
 /// input's.
@@ -629,6 +638,7 @@ fn dwarf_input<'d>(img: &Image<'d>, debug: Option<&'d [u8]>) -> DwarfInput<'d> {
         sections: Vec::new(),
         code_at: None,
         moved: img.vm,
+        first_section: first_section(&img.m),
         thread_storage: Some(0),
         data_at: Vec::new(),
     };

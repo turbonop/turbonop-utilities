@@ -321,6 +321,11 @@ class Visit {
     }
   }
 
+  /** The build this one is compared with, if it is: { base }. */
+  compared() {
+    return isName(this.what.base) ? { base: this.what.base } : {};
+  }
+
   async message(m) {
     const own = this.does.on && this.does.on[m.command];
     if (own) {
@@ -351,7 +356,14 @@ class Visit {
         // (`base`: a symbol only the other build has.)
         if (isName(m.name) && this.what.file) {
           const file = m.base && this.what.base ? this.what.base : this.what.file;
-          await follow(this.page, m.command === "inspect" ? await symbolKind(file, m.name, m.hint) : "code", { file, name: m.name }, m.aside);
+          // (One of the build compared: its page can show it before and after.)
+          const base = file === this.what.base ? {} : this.compared();
+          await follow(this.page, m.command === "inspect" ? await symbolKind(file, m.name, m.hint) : "code", { file, name: m.name, ...base }, m.aside);
+        }
+        break;
+      case "beforeAfter":
+        if (isName(m.name) && this.what.file && this.what.base) {
+          await openBeforeAfter(this.what.file, this.what.base, m.name, this.page, m.aside);
         }
         break;
       case "layout":
@@ -673,6 +685,9 @@ async function followTable(page, what, aside) {
 const openLayoutDiff = (file, base, name, page, aside) =>
   followTable(page, { title: `Layout Before and After: ${name}`, args: ["types", "-layout", name, file, "--", base], file, base }, aside);
 
+/** A symbol in `base` and in `file`: what differs of it, its code or bytes too. */
+const openBeforeAfter = (file, base, name, page, aside) => followTable(page, { title: `Before and After: ${name}`, args: ["about", file, name, "--", base], file, base }, aside);
+
 function tablePage(visit) {
   const load = async () => {
     const { title, args, file, base, query } = visit.what;
@@ -783,7 +798,7 @@ function codePage(visit) {
       visit.show(
         async () => {
           const listing = await visit.run(`Disassembling ${shortened(name)}…`, ["disasm", "-json", file, name]);
-          return { kind: "disasm", file, listing, sources: await readSources(listing.files), mode: mode() };
+          return { kind: "disasm", file, ...visit.compared(), listing, sources: await readSources(listing.files), mode: mode() };
         },
         (e) => ({ kind: "disasm", file, name, error: `hexcavator could not disassemble ${name}: ${e}` })
       ),
@@ -803,7 +818,7 @@ function dataPage(visit) {
   let elements = [];
   const load = () =>
     visit.show(
-      async () => ({ kind: "data", file, data: await visit.run(`Reading ${shortened(name)}…`, ["data", "-json", ...most, ...elements, file, name]) }),
+      async () => ({ kind: "data", file, ...visit.compared(), data: await visit.run(`Reading ${shortened(name)}…`, ["data", "-json", ...most, ...elements, file, name]) }),
       (e) => ({ kind: "data", file, name, error: `hexcavator could not read ${name}: ${e}` })
     );
   return {
@@ -1055,4 +1070,4 @@ function register(extension, given) {
   );
 }
 
-module.exports = { register, openPage, openReport, openTable, openLayout, openLayoutDiff, openDisassembly, openData, inspectSymbol, sizeArgs, KINDS };
+module.exports = { register, openPage, openReport, openTable, openLayout, openLayoutDiff, openBeforeAfter, openDisassembly, openData, inspectSymbol, sizeArgs, KINDS };

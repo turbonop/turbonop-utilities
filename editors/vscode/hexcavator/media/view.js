@@ -787,8 +787,15 @@
     return code ? (can("data") ? "any" : "code") : null;
   }
 
-  /** Opens a row's symbol: its code or its data. */
+  /** Whether a row is a symbol of two builds compared: it before and after is what opens. */
+  const isCompared = (row, path) => !!vscode && isDiff() && !row.children && isSymbolName(row.name) && isSymbolLevel(report().sources, path.length - 1);
+
+  /** Opens a row's symbol: its code or its data; or, of a diff's, what differs of it. */
   function openRow(row, path) {
+    if (isCompared(row, path)) {
+      post({ command: "beforeAfter", name: row.name });
+      return;
+    }
     const kind = openKind(row, path);
     if (kind) {
       post({ command: "inspect", name: row.name, hint: kind });
@@ -797,11 +804,11 @@
 
   /** The button that opens a row's symbol (in its own column). */
   function openButton(row, path) {
-    const kind = openKind(row, path);
+    const kind = isCompared(row, path) ? "compared" : openKind(row, path);
     if (!kind) {
       return null;
     }
-    const what = { code: ["⟨/⟩", "Disassemble"], data: ["▦", "View data"], any: ["↗", "Open (code or data)"] }[kind];
+    const what = { code: ["⟨/⟩", "Disassemble"], data: ["▦", "View data"], any: ["↗", "Open (code or data)"], compared: ["⇄", "Before and after"] }[kind];
     return el(
       "button",
       {
@@ -822,12 +829,13 @@
     const kind = openKind(row, path);
     // (A diff's symbol: its own menu, which compares its code in each build;
     // what opens one build's doesn't apply.)
-    const diffSymbol = vscode && isDiff() && !row.children && isSymbolName(row.name) && isSymbolLevel(report().sources, path.length - 1);
+    const diffSymbol = isCompared(row, path);
     return JSON.stringify({
       webviewSection: diffSymbol ? "diffSymbol" : kind ? "symbol" : "row",
       symbolKind: diffSymbol ? sectionKind(path) : kind || "none",
       canQuery: can("why") && !isDiff(),
       canData: can("data") && !isDiff(),
+      canCompare: diffSymbol,
       // (A diff's: the base, and what happened to it: a function in both
       // builds has its code compared.)
       symbolChange: isDiff() ? changeOf(row)[0] : "none",

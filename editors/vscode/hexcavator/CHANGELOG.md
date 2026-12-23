@@ -30,6 +30,9 @@ the command line; 3, it couldn't be done).
   and type comparisons there were.
 - **Layout Before and After**: select a type of two builds' types compared, and
   see what became of each of its members and holes.
+- **Before and After**: what differs of a symbol between two builds: its size
+  and place, its code by line, a datum's bytes; from a diff's symbols (⇄), its
+  tables, and the pages of the symbols opened from them.
 - **Function Templates**: what folding each one's identical instances would
   save, and which they are.
 - Light and high-contrast themes: code and values legible in each.

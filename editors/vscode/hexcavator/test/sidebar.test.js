@@ -550,12 +550,15 @@ function registered(entries, answers) {
   const sidebarModule = loadSidebar({});
   const vscode = require.cache.vscode.exports;
   const commands = new Map();
-  const did = { tables: [], about: [], asked: [], messages: [] };
+  const did = { tables: [], about: [], beforeAfter: [], asked: [], messages: [] };
   vscode.languages = { registerCodeLensProvider: () => ({}) };
   vscode.workspace.registerTextDocumentContentProvider = () => ({});
   vscode.commands = {
     registerCommand: (id, f) => commands.set(id, f),
-    executeCommand: async (id, ...args) => (id === "hexcavator.row.about" ? did.about.push(args[0]) : commands.get(id)(...args)),
+    executeCommand: async (id, ...args) => {
+      const kept = { "hexcavator.row.about": did.about, "hexcavator.row.beforeAfter": did.beforeAfter }[id];
+      return kept ? kept.push(args[0]) : commands.get(id)(...args);
+    },
   };
   vscode.window = {
     createTreeView: () => ({ reveal: async () => {} }),
@@ -755,6 +758,10 @@ test("About a Symbol: a name typed, listed or not", async () => {
     await run("hexcavator.about");
     assert.deepStrictEqual(did.about, []);
   }
+  // A diff's: it in both builds.
+  ({ run, did } = registered([["/b/a.exe", "/b/old.exe"]], { name: "ns::f(int)" }));
+  await run("hexcavator.about", { type: "entry", entry: { file: "/b/a.exe", base: "/b/old.exe" } });
+  assert.deepStrictEqual([did.about, did.beforeAfter], [[], [{ file: "/b/a.exe", name: "ns::f(int)", base: "/b/old.exe" }]]);
   // Both are in the Command Palette (not hidden there).
   const { menus, commands } = require(path.join(__dirname, "..", "package.json")).contributes;
   for (const id of ["hexcavator.query", "hexcavator.about"]) {

@@ -111,10 +111,10 @@ are.
 
 ## 3. Parity
 
-- **SizeBench**: in the UI, the diff of a symbol; "why can't I find this
-  symbol?" by a typed name; one inlinee's call sites; findings
-  that link to what they name; symbols' addresses; a library's and an
-  object's own pages; Excel, SQLite, and links to a page.
+- **SizeBench**: "why can't I find this symbol?" by a typed name; one
+  inlinee's call sites; findings that link to what they name; symbols'
+  addresses; a library's and an object's own pages; Excel, SQLite, and links
+  to a page.
 - **Bloaty**: custom data sources, source filters, and hierarchical
   profiles in the UI; every remaining difference classified; WebAssembly
   at least as fast.

@@ -11,7 +11,7 @@
   let api = null;
   let aside = false;
   // What a link asks for that Ctrl+click opens in a page of its own.
-  const ASIDE = ["inspect", "disassemble", "layout"];
+  const ASIDE = ["inspect", "disassemble", "layout", "beforeAfter"];
 
   // The page's own state is kept by its kind, beside what it shows: a
   // listing's view isn't a datum's.

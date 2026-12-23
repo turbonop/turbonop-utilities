@@ -38,6 +38,8 @@ test("the commands with tables of their own", () => {
   assert.strictEqual(h.shapeOf(["types", "-n", "0", "a", "--", "b"]), "typesDiff");
   assert.strictEqual(h.shapeOf(["types", "-layout", "T", "a", "--", "b"]), "layoutDiff");
   assert.strictEqual(h.shapeOf(["types", "-templates", "-n", "0", "a"]), "templates");
+  assert.strictEqual(h.shapeOf(["about", "a", "f", "--", "b"]), "aboutDiff");
+  assert.strictEqual(h.shapeOf(["about", "a", "--"]), undefined, "a symbol of that name");
   for (const plain of [["types", "-n", "0", "a"], ["refs", "a"], ["types", "-refs", "T", "a"], ["findings", "-n", "0", "a", "--", "b"]]) {
     assert.strictEqual(h.shapeOf(plain), undefined, plain.join(" "));
   }
@@ -117,6 +119,45 @@ test("templates, and every instance of each", () => {
   assert.deepStrictEqual(texts(titled(windows, "Instances"))[0].slice(0, 5), ["50", "generics::fill<char>(char32_t[16]*, char32_t*)", "1", "0x1000", "identical to 2 others"]);
   const folded = titled(shown(["types", "-templates", "-n", "0", data("generics", "generics-x86_64-linux-folded")]), "Instances");
   assert.ok(folded.rows.some((r) => /^folded into/.test(r.note)), "what the linker folded");
+});
+
+test("a symbol before and after: a function's code, and what it refers to", () => {
+  const [file, base] = [data("diff", "diff-v2.exe"), data("diff", "diff-v1.exe")];
+  const about = (name) => shown(["about", file, name, "--", base]);
+  const changed = "transform(int)";
+  const answer = about(changed);
+  assert.match(answer.notes[0], /^Changed: its .*code/);
+  const facts = titled(answer, "Before and after");
+  assert.deepStrictEqual(link(facts, facts.rows[0], "Before"), { name: changed, base: true });
+  assert.deepStrictEqual(link(facts, facts.rows[0], "After"), { name: changed, base: false });
+  const lines = titled(answer, "Its code, addresses left out");
+  assert.ok(lines.rows.some((r) => r.mark === "added") && lines.rows.some((r) => r.mark === "removed") && lines.rows.some((r) => !r.mark));
+  assert.match(about("added_fn(int)").notes.join(" "), /^Added.* In the old build: /);
+  const removed = titled(about("removed_fn(int)"), "What it is");
+  assert.ok(removed.rows.every((r) => r.after === ""), "nothing in the new build");
+});
+
+test("a symbol before and after: a datum's bytes and pointers, and names", () => {
+  const side = { name: "g", kind: "data", rva: "0x10", address: "0x10", file: 0, vm: 8, placement: { section: ".data" }, source: null, foldedInto: null, copies: 2 };
+  const answer = SHAPES.aboutDiff({
+    name: "g",
+    state: "changed",
+    differences: ["data"],
+    before: side,
+    after: side,
+    code: { sameInstructions: true, references: [{ before: "f_old", after: "[section .text]" }], unnamed: 2, listing: null },
+    data: { compared: 8, differing: 1, bytes: [{ offset: 16, size: 1, before: "00", after: "ff" }], pointers: [{ offset: 0, before: null, after: "f" }] },
+  });
+  assert.deepStrictEqual(texts(titled(answer, "Bytes that differ")), [["0x10", "1", "00", "ff"]]);
+  const pointers = titled(answer, "Pointers that point elsewhere");
+  assert.deepStrictEqual(texts(pointers), [["0x0", "(no pointer)", "f"]]);
+  assert.strictEqual(link(pointers, pointers.rows[0], "Before"), null);
+  assert.deepStrictEqual(link(pointers, pointers.rows[0], "After"), { name: "f", base: false });
+  const refers = titled(answer, "What its code refers to");
+  assert.deepStrictEqual(link(refers, refers.rows[0], "Before"), { name: "f_old", base: true });
+  assert.strictEqual(link(refers, refers.rows[0], "After"), null, "no symbol's name");
+  assert.ok(answer.notes.some((n) => /refers to 2 places/.test(n)) && answer.notes.some((n) => /1 differ/.test(n)), answer.notes.join(" "));
+  assert.ok(texts(titled(answer, "Before and after")).some((r) => r[1] === "Size" && r[2] === "0 bytes in the file, 8 in memory"));
 });
 
 test("the type that has a layout, of an array's or a const one's", () => {

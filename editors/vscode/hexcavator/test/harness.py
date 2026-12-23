@@ -772,6 +772,11 @@ def diff_checks(exe, shot):
     posted = html.unescape(re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S).group(1))
     assert '"local":true' in posted, "a diff regrouped here"
     assert html.escape("[section .text]") not in dom or ".text" in dom
+    # Each symbol has a button for it before and after, removed ones too.
+    dom = render(tmessage, "document.querySelectorAll('button.act').forEach(function (b) { b.click(); });", vscode=True, shot=shot("diffbuttons"))
+    asked = [m["name"] for m in posted_by(dom) if m["command"] == "beforeAfter"]
+    assert {"transform(int)", "added_fn(int)", "removed_fn(int)", "g_lookup"} <= set(asked), asked
+    assert not [n for n in asked if n.startswith("[")], asked
     # A changed function's menu compares its code; an added one's doesn't.
     dom = render(tmessage, vscode=True)
     ctx = {}
@@ -783,7 +788,7 @@ def diff_checks(exe, shot):
     # in both builds.)
     t = ctx["transform(int)"]
     assert t["webviewSection"] == "diffSymbol" and t["symbolKind"] != "data", t
-    assert t["symbolChange"] == "grew" and t["base"] == old
+    assert t["symbolChange"] == "grew" and t["base"] == old and t["canCompare"]
     assert ctx["added_fn(int)"]["symbolChange"] == "added"
     menu = json.load(open(os.path.join(os.path.dirname(HERE), "package.json"), encoding="utf-8"))["contributes"]["menus"]["webview/context"]
     when = next(m["when"] for m in menu if m["command"] == "hexcavator.row.disassemblyDiff")
@@ -1385,6 +1390,23 @@ def shape_checks(exe, shot):
     # (The filter looks at what the cells say.)
     dom = view("layout-compared", layout, "var f = document.getElementById('filter'); f.value = '2 → 4'; f.dispatchEvent(new Event('input'));")
     assert [r[4] for r in rows_of(dom)[0]] == ["count"], rows_of(dom)
+    # A symbol before and after: what differs, its code by line, and it in
+    # each build a link.
+    new, old = data("diff", "diff-v2.exe"), data("diff", "diff-v1.exe")
+    name = "transform(int)"
+    about = answer("aboutDiff", f"Before and After: {name}", ["about", new, name, "--", old], new, old)
+    dom = view("symbol-compared", about)
+    facts, lines = rows_of(dom)[:2]
+    assert facts[0] == ["", "Name", name, name] and any(r[0] == "~" and r[1] == "Size" for r in facts), facts
+    assert {"+", "−", ""} == {r[0] for r in lines}, lines
+    dom = view("symbol-compared", about, "document.querySelectorAll('a.sym').forEach(function (a) { a.click(); });")
+    assert [m.get("base", False) for m in posted_by(dom) if m.get("name") == name] == [True, False], posted_by(dom)
+    # From its page, of two builds compared; not of one alone.
+    code = {"kind": "disasm", "file": new, "listing": hexcavator(exe, "disasm", "-json", new, name), "sources": [], "mode": "blocks"}
+    press = "var b = document.querySelector('button[aria-label=\"Before and After\"]'); if (b) b.click();"
+    dom = render(None, shot=shot("disasm-of-two-builds"), html_page=disasm_page(dict(code, base=old), press, vscode=True))
+    assert posted_by(dom)[-1] == {"command": "beforeAfter", "name": name}, posted_by(dom)
+    assert "Before and After" not in without_scripts(render(None, html_page=disasm_page(code, vscode=True))), "one build alone"
     # Templates: by what folding would save; one selected, its instances
     # alone, each a link to its code.
     image = data("generics", "generics-x86_64-windows.dll")

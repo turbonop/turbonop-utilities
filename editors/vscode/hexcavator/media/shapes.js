@@ -244,8 +244,134 @@ function templates(json) {
   };
 }
 
+const DIFFERS = {
+  name: "name",
+  kind: "kind",
+  address: "address",
+  size: "size",
+  section: "section",
+  group: "COFF group",
+  compiland: "compiland",
+  library: "library",
+  source: "source line",
+  folding: "folding",
+  code: "code",
+  references: "references",
+  data: "data",
+};
+
+/** One symbol, before and after (hexcavator about <new> <name> -- <old>). */
+function aboutDiff(json) {
+  const { before, after } = json;
+  const differs = json.differences || [];
+  const [b, a] = [before || {}, after || {}];
+  const bytes = (s) => (s.file === undefined ? "" : s.file === s.vm ? count(s.vm, "byte", "bytes") : `${s.file.toLocaleString()} bytes in the file, ${s.vm.toLocaleString()} in memory`);
+  const line = (s) => (s.source ? `${s.source.file}:${s.source.line}` : "");
+  const symbol = (name, base) => (isOfSymbol(name) ? { name, base } : null);
+  const placed = (s) => s.placement || {};
+  // (Each: what it is, the difference that says it is another, and it in each.)
+  const facts = [
+    ["Name", "name", b.name, a.name, symbol(b.name, true), symbol(a.name, false)],
+    ["Kind", "kind", b.kind, a.kind],
+    ["Size", "size", bytes(b), bytes(a)],
+    ["Address", "address", b.address, a.address],
+    ["Section", "section", placed(b).section, placed(a).section],
+    ["COFF group", "group", placed(b).group, placed(a).group],
+    ["Compiland", "compiland", placed(b).compiland, placed(a).compiland],
+    ["Library", "library", placed(b).library, placed(a).library],
+    ["Source", "source", line(b), line(a), b.source, a.source],
+    ["Folded into", "folding", b.foldedInto, a.foldedInto, symbol(b.foldedInto, true), symbol(a.foldedInto, false)],
+    ["Copies of its name", "", b.copies > 1 ? b.copies.toLocaleString() : "", a.copies > 1 ? `${a.copies.toLocaleString()} (one of them compared)` : ""],
+  ];
+  const rows = facts
+    .filter(([, , was, is]) => was || is)
+    .map(([what, difference, was, is, wasLink, isLink]) => ({ mark: differs.includes(difference) ? "changed" : "", what, before: was || "", after: is || "", wasLink, isLink }));
+  const sides = [textColumn("before", "Before", { link: (r) => r.wasLink || null }), textColumn("after", "After", { link: (r) => r.isLink || null })];
+  const words = differs.map((d) => DIFFERS[d] || d).join(", ");
+  const notes = [];
+  switch (json.state) {
+    case "added":
+      notes.push("Added: the old build doesn't have it.");
+      break;
+    case "removed":
+      notes.push("Removed: the new build doesn't have it.");
+      break;
+    case "same":
+      notes.push(words ? `The same, but for its ${words}.` : "The same in both builds.");
+      break;
+    default:
+      notes.push(`Changed: its ${words}.`);
+  }
+  if (json.absence) {
+    notes.push(`In the ${json.state === "added" ? "old" : "new"} build: ${json.absence}.`);
+  }
+  const summary = before && after && before.vm !== after.vm ? [{ label: "Size", value: `${before.vm.toLocaleString()} → ${after.vm.toLocaleString()} B (${after.vm > before.vm ? "+" : "−"}${Math.abs(after.vm - before.vm).toLocaleString()})` }] : [];
+  /** @type {any[]} */
+  const tables = [{ title: before && after ? "Before and after" : "What it is", columns: [markColumn, textColumn("what", ""), ...sides], rows, mark: (r) => r.mark, unsorted: true }];
+  const code = json.code;
+  if (code) {
+    const listing = code.listing;
+    if (listing) {
+      summary.push({ label: "Code alike", value: `${Math.round(listing.similarity / 10)}% of ${listing.before.toLocaleString()} → ${listing.after.toLocaleString()} lines` });
+      const marks = { "+": "added", "-": "removed" };
+      tables.push({
+        title: "Its code, addresses left out",
+        columns: [markColumn, textColumn("line", "Instruction", { mono: true })],
+        rows: listing.lines.map(([mark, text]) => ({ mark: marks[mark] || "", line: text })),
+        mark: (r) => r.mark,
+        unsorted: true,
+      });
+    } else if (code.sameInstructions) {
+      notes.push(`Its instructions are the same${code.references.length ? ", but refer to other names" : ", and refer to the same names"}.`);
+    }
+    if (code.unlisted) {
+      notes.push(`Its instructions differ (no listing: ${code.unlisted}).`);
+    }
+    if (code.references.length) {
+      tables.push({
+        title: "What its code refers to",
+        columns: [textColumn("before", "Before", { link: (r) => symbol(r.before, true) }), textColumn("after", "After", { link: (r) => symbol(r.after, false) })],
+        rows: code.references,
+      });
+    }
+    if (code.unnamed) {
+      notes.push(`It refers to ${count(code.unnamed, "place", "places")} no symbol names (a jump table, say), whose contents aren't compared.`);
+    }
+  }
+  const data = json.data;
+  if (data) {
+    if (data.differing) {
+      notes.push(`Of the first ${count(data.compared, "byte", "bytes")}, ${data.differing.toLocaleString()} differ.`);
+    } else if (!data.pointers.length) {
+      notes.push(`The ${count(data.compared, "byte", "bytes")} that both have are the same.`);
+    }
+    const offset = numberColumn("offset", "Offset", { text: (r) => `0x${r.offset.toString(16)}` });
+    if (data.bytes.length) {
+      tables.push({
+        title: "Bytes that differ",
+        columns: [offset, sizeColumn("size", "Size"), textColumn("before", "Before", { mono: true }), textColumn("after", "After", { mono: true })],
+        rows: data.bytes,
+        unsorted: true,
+      });
+    }
+    if (data.pointers.length) {
+      const shown = (v) => v || "(no pointer)";
+      tables.push({
+        title: "Pointers that point elsewhere",
+        columns: [
+          offset,
+          textColumn("before", "Before", { text: (r) => shown(r.before), link: (r) => symbol(r.before, true) }),
+          textColumn("after", "After", { text: (r) => shown(r.after), link: (r) => symbol(r.after, false) }),
+        ],
+        rows: data.pointers,
+      });
+    }
+  }
+  return { summary, notes, tables };
+}
+
 /** The answers with tables of their own, by what lib/hexcavator.js's shapeOf calls them. */
-const SHAPES = { typesDiff, layoutDiff, templates };
+const SHAPES = { typesDiff, layoutDiff, templates, aboutDiff };
 
 if (typeof module !== "undefined") {
   module.exports = { SHAPES, laidOut };

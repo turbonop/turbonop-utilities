@@ -593,6 +593,7 @@
       el(
         "div",
         { class: "actions" },
+        vscode && m.base ? el("button", { class: "icon", title: `What differs of it in ${m.base}, and here`, "aria-label": "Before and After", onclick: () => post({ command: "beforeAfter", name: l.name }) }, "Before and After") : null,
         vscode ? el("button", { class: "icon", title: "Open this listing as a text document", "aria-label": "Open this listing as a text document", onclick: () => post({ command: "openText", mode: state.mode }) }, "Open as Text") : null,
         vscode ? el("button", { class: "icon", title: "Copy the listing", "aria-label": "Copy the listing", onclick: () => post({ command: "copy", text: plainText() }) }, "Copy") : null,
         vscode ? el("button", { class: "icon", title: "Run hexcavator again", "aria-label": "Run hexcavator again", onclick: () => post({ command: "refresh" }) }, "⟳") : null

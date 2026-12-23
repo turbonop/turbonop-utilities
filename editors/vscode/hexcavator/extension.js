@@ -434,6 +434,8 @@ function activate(context) {
     // Everything known about one symbol (hexcavator about), or why it isn't
     // there. (The sidebar's symbols ask with their file and name too.)
     vscode.commands.registerCommand("hexcavator.row.about", row((ctx) => pages.openTable(`About ${ctx.name}`, ["about", ctx.file, ctx.name], { file: ctx.file }))),
+    // It in both builds of a comparison: what differs.
+    vscode.commands.registerCommand("hexcavator.row.beforeAfter", row((ctx) => typeof ctx.base === "string" && pages.openBeforeAfter(ctx.newFile || ctx.file, ctx.base, ctx.name))),
     vscode.commands.registerCommand("hexcavator.row.refs", row((ctx) => pages.openTable(`References: ${ctx.name}`, ["refs", ctx.file, ctx.name], { file: ctx.file }))),
     vscode.commands.registerCommand("hexcavator.type.layout", row((ctx) => pages.openLayout(ctx.file, ctx.name))),
     // (In both builds of a comparison; `file` is the one that has the row's.)

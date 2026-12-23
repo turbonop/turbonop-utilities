@@ -409,6 +409,8 @@ function shapeOf(args) {
   switch (args[0]) {
     case "types":
       return compared ? (args.includes("-layout") ? "layoutDiff" : "typesDiff") : args.includes("-templates") ? "templates" : undefined;
+    case "about":
+      return compared ? "aboutDiff" : undefined;
     default:
       return undefined;
   }

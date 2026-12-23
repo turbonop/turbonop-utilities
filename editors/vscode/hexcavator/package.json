@@ -240,6 +240,12 @@
         "icon": "$(info)"
       },
       {
+        "command": "hexcavator.row.beforeAfter",
+        "title": "Before and After",
+        "category": "Hexcavator",
+        "icon": "$(diff)"
+      },
+      {
         "command": "hexcavator.row.refs",
         "title": "References",
         "category": "Hexcavator",
@@ -382,7 +388,7 @@
         },
         {
           "command": "hexcavator.about",
-          "when": "view == hexcavator.binaries && viewItem == hexcavator.binary",
+          "when": "view == hexcavator.binaries && viewItem =~ /^hexcavator\\.(binary|diff)$/",
           "group": "1_ask@2"
         },
         {
@@ -535,6 +541,10 @@
           "when": "false"
         },
         {
+          "command": "hexcavator.row.beforeAfter",
+          "when": "false"
+        },
+        {
           "command": "hexcavator.row.about",
           "when": "false"
         },
@@ -624,6 +634,11 @@
           "command": "hexcavator.row.why",
           "when": "webviewId =~ /^hexc/ && webviewSection == 'symbol' && canQuery",
           "group": "2@1"
+        },
+        {
+          "command": "hexcavator.row.beforeAfter",
+          "when": "webviewId =~ /^hexc/ && (webviewSection == 'symbol' || webviewSection == 'diffSymbol') && canCompare",
+          "group": "0@1"
         },
         {
           "command": "hexcavator.row.about",

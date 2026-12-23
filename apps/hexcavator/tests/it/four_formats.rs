@@ -67,15 +67,15 @@ fn sizes_by_symbol_and_compile_unit() {
     // (`size` counts data as bloaty does, which leaves WebAssembly's and
     // some string literals with their sections. Every symbol is in `query`.)
     each(
-        &["query", "@", "name~price_table"],
+        &["symbols", "@", "name~price_table"],
         &["shop::price_table ", "shop::price_table_again", " 1024 "],
     );
     each(
-        &["query", "@", "name~welcome"],
+        &["symbols", "@", "name~welcome"],
         &["`string': \"welcome to the shop\"", " 20 "],
     );
     each(
-        &["query", "@", "name~scratch"],
+        &["symbols", "@", "name~scratch"],
         &["shop::scratch", " 4096 "],
     );
 }
@@ -143,12 +143,12 @@ fn names_without_their_scope() {
     );
     each(&["data", "@", "stock"], &["shop::stock"]);
     each(
-        &["xref", "-refs", "total", "@"],
+        &["refs", "@", "total"],
         &["shop::total(const shop::Order&)"],
     );
     // Two of them: neither is guessed.
     for format in FORMATS {
-        let args = ["xref", "-refs", "largest", "@"].map(|a| match a {
+        let args = ["refs", "@", "largest"].map(|a| match a {
             "@" => fixture("shop", format),
             a => a.to_string(),
         });
@@ -172,18 +172,18 @@ fn names_without_their_scope() {
 #[test]
 fn what_refers_to_what() {
     each(
-        &["xref", "-refs", "total", "@"],
+        &["refs", "@", "total"],
         &["run(int) calls it", "shop::price_table"],
     );
     // Called through a table, and through virtual function tables.
     for name in ["shop::add", "shop::Square::area"] {
         for format in FORMATS {
-            let out = ok(&["xref", "-why", name, "@"], format);
+            let out = ok(&["why", "@", name], format);
             assert!(!out.contains("no root reaches it"), "{format}: {out}");
         }
     }
     for name in ["shop::describe", "shop::forgotten"] {
-        each(&["xref", "-why", name, "@"], &["no root reaches it"]);
+        each(&["why", "@", name], &["no root reaches it"]);
     }
 }
 
@@ -277,11 +277,11 @@ fn every_command_reads_every_format() {
     let commands: [&[&str]; 9] = [
         &["info", "@"],
         &["size", "@"],
-        &["query", "@", "kind=function"],
+        &["symbols", "@", "kind=function"],
         &["dump", "-headers", "@"],
         &["deps", "@"],
         &["relocations", "@"],
-        &["checksec", "@"],
+        &["security", "@"],
         &["resources", "@"],
         &["annotations", "@"],
     ];
@@ -292,15 +292,15 @@ fn every_command_reads_every_format() {
     }
     // (Signed or not.)
     for format in FORMATS {
-        run(&["signature", "@"], format, &[0, 1]);
+        run(&["signature", "@"], format, &[0, 1, 3]);
     }
 }
 
-/// `query` puts `total` where the source does.
+/// `symbols` puts `total` where the source does.
 #[test]
 fn functions_have_lines() {
     for format in FORMATS {
-        let out = ok(&["query", "@", "name~^shop::total"], format);
+        let out = ok(&["symbols", "@", "name~^shop::total"], format);
         assert!(out.contains("shop.cpp"), "{format}: {out}");
         let line = out.lines().nth(1).unwrap().split_whitespace().next_back();
         assert!(matches!(line, Some("25" | "26")), "{format}: {out}");

@@ -1172,7 +1172,7 @@ def table_checks(exe, image, shot):
     """Tools' output as tables: the unreachable list (sizes sortable,
     names that open), and a query with its query to edit."""
     unreachable = hexcavator(exe, "xref", "-json", "-unreachable", "-n", "0", image)
-    message = {"kind": "table", "title": "Unreachable Code and Data", "file": image, "debug": True, "command": "hexcavator xref -unreachable", "json": unreachable}
+    message = {"kind": "table", "title": "Unreachable Code and Data", "file": image, "debug": True, "command": "hexcavator refs -unreachable", "json": unreachable}
     dom = render(None, shot=shot("table"), html_page=table_page(message))
     rows = len(unreachable["unreachable"])
     assert f"{rows} rows" in dom, "the row count"
@@ -1193,7 +1193,7 @@ def table_checks(exe, image, shot):
     assert posted and '"command":"inspect"' in html.unescape(posted.group(1)), "inspect"
     # A query: its box, and Enter runs it.
     query = hexcavator(exe, "query", "-json", image, "group by library")
-    qmessage = {"kind": "table", "title": "Query", "file": image, "debug": True, "query": "group by library", "command": "hexcavator query", "json": query}
+    qmessage = {"kind": "table", "title": "Query", "file": image, "debug": True, "query": "group by library", "command": "hexcavator symbols", "json": query}
     dom = render(None, shot=shot("query"), html_page=table_page(qmessage, "var q = document.getElementById('query'); q.value = 'kind=data'; q.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));"))
     assert 'id="query"' in dom, "the query box"
     posted = re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S)
@@ -1201,7 +1201,7 @@ def table_checks(exe, image, shot):
     # Functions compared: a removed one (and an old name) opens in the base
     # build, the others in the new.
     new, old = (os.path.join(REPO, "testdata", "diff", f"diff-v{n}.exe") for n in (2, 1))
-    compared = {"kind": "table", "title": "Functions Compared", "file": new, "base": old, "debug": True, "command": "hexcavator xref", "json": hexcavator(exe, "xref", "-json", "-n", "0", new, "--", old)}
+    compared = {"kind": "table", "title": "Functions Compared", "file": new, "base": old, "debug": True, "command": "hexcavator refs", "json": hexcavator(exe, "xref", "-json", "-n", "0", new, "--", old)}
     dom = render(None, shot=shot("functions-compared"), html_page=table_page(compared, "document.querySelectorAll('a.sym').forEach(function (a) { a.click(); });"))
     posted = json.loads(html.unescape(re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S).group(1)))
     opened = {(m["name"], m.get("base", False)) for m in posted if m["command"] == "inspect"}

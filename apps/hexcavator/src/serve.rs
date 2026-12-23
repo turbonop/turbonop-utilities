@@ -34,34 +34,27 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Value, json};
 
-pub const USAGE: &str = "\
-usage: hexcavator serve
+use crate::options::{Arguments, Outcome};
 
-Runs hexcavator's commands for an editor, keeping what they read from each binary
-(its model and symbols) in memory for the next. Requests on standard input,
-one JSON object per line: {\"id\": 1, \"args\": [\"size\", \"app.exe\"]}.
-Responses on standard output, one per line, as each finishes:
-{\"id\": 1, \"code\": 0, \"stdout\": \"...\", \"stderr\": \"...\"}. With
-\"json\": true in the request, a command's JSON output is a value in the
-response, \"json\": {...}, in place of the string \"stdout\".";
+pub(crate) const ABOUT: &str = "\
+Runs hexcavator's commands for an editor, keeping what they read from each
+binary (its model and symbols) in memory for the next. Requests on standard
+input, one JSON object per line: {\"id\": 1, \"args\": [\"size\",
+\"app.exe\"]}. Responses on standard output, one per line, as each
+finishes: {\"id\": 1, \"code\": 0, \"stdout\": \"...\", \"stderr\":
+\"...\"}. With \"json\": true in the request, a command's JSON output is a
+value in the response, \"json\": {...}, in place of the string \"stdout\".";
 
 /// The stack each request runs on: as the command line's main thread may
 /// have (commands recurse into what files hold, within bounds).
 const STACK: usize = 8 << 20;
 
-pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    if !args.is_empty() {
-        ereport!("{USAGE}");
-        return ExitCode::from(2);
-    }
+pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    args.none()?;
     turbonop_program::cache::keep_in_memory(true);
     let stdout = Arc::new(Mutex::new(io::stdout()));
-    let result = serve(io::stdin().lock(), &stdout, slice);
-    if let Err(e) = result {
-        ereport!("hexcavator serve: {e}");
-        return ExitCode::FAILURE;
-    }
-    ExitCode::SUCCESS
+    serve(io::stdin().lock(), &stdout, slice).map_err(|e| e.to_string())?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Answers the requests read from `input` on `output`, then waits for the

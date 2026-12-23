@@ -1,6 +1,6 @@
 """What folding does to a program's PDB: folds the libraries one link
 command names with turbonop-lib, links the program against them, and reports
-the image's and the PDB's sizes, with `hexcavator pdb -sizes` (where the
+the image's and the PDB's sizes, with `hexcavator dump pdb --sizes` (where the
 PDB's bytes go: types, ids, modules, synthesized members' modules apart).
 
     python pdbsize.py <link.cmd> <out dir> [--options="--fold=identical ..."]

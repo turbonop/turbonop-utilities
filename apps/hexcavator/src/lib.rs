@@ -9,32 +9,36 @@ use turbonop_global_alloc as _;
 mod out;
 mod about;
 mod batch;
-mod checksec;
+mod budget;
 mod commands;
 mod data;
 mod deps;
 mod detect;
 mod diff;
+mod disasm;
 mod dump;
 mod dwarf;
+mod findings;
 mod info;
 mod init;
 mod lines;
 mod linkerlog;
 mod ltcg;
 mod mcp;
+mod options;
 mod pdb;
-mod query;
 mod recommend;
+mod refs;
 mod relocations;
 mod resources;
+mod security;
 mod serve;
 mod signature;
 mod size;
 mod symbolize;
+mod symbols;
 mod types;
 mod vtables;
-mod xref;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -155,7 +159,7 @@ fn run_as(args: &[String], one_shot: bool) -> ExitCode {
         Ok(x) => x,
         Err(e) => {
             ereport!("hexcavator: {e}");
-            return ExitCode::from(2);
+            return ExitCode::from(options::MISUSED);
         }
     };
     turbonop_program::cache::set_file(global.cache);

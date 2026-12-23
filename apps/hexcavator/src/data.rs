@@ -3,28 +3,26 @@
 //! the symbol it points into), and the slots the image's base relocations
 //! say hold addresses.
 
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::process::ExitCode;
 
 use serde_json::{Value as Json, json};
 use turbonop_debuginfo::value::{self, Value};
 use turbonop_program::data::AddressNames;
 
-pub const USAGE: &str = "\
-usage: hexcavator data [options] <image> <name>
-
+pub(crate) const ABOUT: &str = "\
 A datum of an image (a variable, a string, a table): its bytes, and its
 value read as its type (from its PDB or DWARF): each base, member
 (bitfields by bit), element, and pointer, with the symbol each pointer
 points into; and the slots the loader writes addresses into (base
-relocations, dynamic relocations, fixups).
+relocations, dynamic relocations, fixups).";
 
-options:
-  -debug <path> its debug information: a PDB, or a file with its DWARF
-                (or -debug; default: its own, or the one it names)
-  -max <bytes>  the most of it to read (default 1M)
-  -json         as JSON";
+pub(crate) const OPTIONS: &[OptionSpec] = &[
+    options::DEBUG,
+    options::value(&["max"], "<size>", "the most of it to read (default 1M)"),
+    options::JSON,
+];
 
 /// How much of a datum to read, at most.
 const DEFAULT_MAX: u64 = 1 << 20;
@@ -37,56 +35,27 @@ struct Options {
     json: bool,
 }
 
-fn parse(args: &[String]) -> Result<Options, String> {
-    let mut pdb = None;
-    let mut max = DEFAULT_MAX;
-    let mut json = false;
-    let mut positional = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.strip_prefix('-') {
-            Some("pdb" | "debug") => {
-                pdb = Some(PathBuf::from(it.next().ok_or("-pdb needs a path")?));
+pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    let (image, name) = args.image_with("name")?;
+    let max = match args.value("max") {
+        None => DEFAULT_MAX,
+        Some(v) => match turbonop_size::rollup::Threshold::parse(v) {
+            Some(turbonop_size::rollup::Threshold::Bytes(b)) if b > 0 => b as u64,
+            _ => {
+                return Err(options::misused(format!(
+                    "--max needs a size (4096, 64k, 1M), not '{v}'"
+                )));
             }
-            Some("max") => {
-                let v = it.next().ok_or("-max needs a size")?;
-                max = match turbonop_size::rollup::Threshold::parse(v) {
-                    Some(turbonop_size::rollup::Threshold::Bytes(b)) if b > 0 => b as u64,
-                    _ => return Err(format!("-max: a size (4096, 64k, 1M), not '{v}'")),
-                };
-            }
-            Some("json") => json = true,
-            Some(o) if !o.is_empty() => return Err(format!("unknown option -{o}")),
-            _ => positional.push(a.clone()),
-        }
-    }
-    let [image, name] = &positional[..] else {
-        return Err("an image and a name, please".into());
+        },
     };
-    Ok(Options {
-        image: PathBuf::from(image),
-        name: name.clone(),
-        pdb,
+    let o = Options {
+        image,
+        name: name.to_string(),
+        pdb: args.path("debug"),
         max,
-        json,
-    })
-}
-
-pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    let o = match parse(args) {
-        Ok(o) => o,
-        Err(e) => {
-            crate::commands::misused("data", &e);
-            return ExitCode::from(2);
-        }
+        json: args.has("json"),
     };
-    match report(&o, slice) {
-        Ok(text) => crate::out::print(text.as_bytes()),
-        Err(e) => {
-            ereport!("hexcavator data: {e}");
-            ExitCode::FAILURE
-        }
-    }
+    Ok(crate::out::print(report(&o, slice)?.as_bytes()))
 }
 
 fn report(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
@@ -159,7 +128,7 @@ fn report(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, Str
     if read < d.size {
         let _ = writeln!(
             out,
-            "\n(the first {read} of {} bytes; -max reads more)",
+            "\n(the first {read} of {} bytes; --max reads more)",
             d.size
         );
     }

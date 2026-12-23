@@ -33,21 +33,21 @@ fn the_debug_map_reads_as_dsymutil_s_dsym() {
         let image = format!("oso-{arch}");
         let dsym = format!("oso-{arch}.dsymutil");
         let commands: [&[&str]; 9] = [
-            &["query", QUERY],
+            &["symbols", QUERY],
             &["sourcefiles", "-n", "0"],
             &["sourcefiles", "-file", "program.c"],
             &["sourcefiles", "-file", "second.c"],
             &["inlines", "-n", "0"],
-            &["xref", "-n", "0"],
+            &["refs", "-n", "0"],
             &["size", "-sizebench"],
-            &["checksec", "-audit"],
+            &["security", "-audit"],
             &["data"],
         ];
         for c in commands {
             let (cmd, rest) = c.split_first().unwrap();
             // (`query` takes its text after the image; `data` a name.)
             let tail: Vec<&str> = match *cmd {
-                "query" => vec![&image, rest[0]],
+                "symbols" => vec![&image, rest[0]],
                 "data" => vec![&image, "counter"],
                 _ => rest.iter().copied().chain([image.as_str()]).collect(),
             };
@@ -83,7 +83,7 @@ fn the_debug_map_reads_as_dsymutil_s_dsym() {
             assert!(!got.trim().is_empty(), "{arch} {c:?}: nothing");
         }
         // Each object's code is there, by source line.
-        let (_, q, _) = hexcavator(&["query", &image, QUERY]);
+        let (_, q, _) = hexcavator(&["symbols", &image, QUERY]);
         for name in [
             "compute(int)",
             "second_sum(int)",
@@ -98,7 +98,7 @@ fn the_debug_map_reads_as_dsymutil_s_dsym() {
 
 #[test]
 fn objects_of_an_archive_name_it_and_info_lists_them() {
-    let (ok, q, err) = hexcavator(&["query", "oso-arm64", "select name, library"]);
+    let (ok, q, err) = hexcavator(&["symbols", "oso-arm64", "select name, library"]);
     assert!(ok, "{err}");
     let line = q.lines().find(|l| l.starts_with("second_sum")).unwrap();
     assert!(line.contains("libsecond-arm64.a"), "{line}");
@@ -125,8 +125,8 @@ fn objects_of_an_archive_name_it_and_info_lists_them() {
         .map(|t| t.as_str().unwrap())
         .collect();
     assert!(tools.contains(&"dwarf"), "{tools:?}");
-    // hexcavator dwarf: each object's, in turn.
-    let (ok, out, err) = hexcavator(&["dwarf", "-summary", "oso-arm64"]);
+    // hexcavator dump dwarf: each object's, in turn.
+    let (ok, out, err) = hexcavator(&["dump", "dwarf", "-summary", "oso-arm64"]);
     assert!(ok, "{err}");
     assert!(out.contains("program-arm64.o: DWARF"), "{out}");
     assert!(
@@ -142,7 +142,7 @@ fn without_its_objects_an_image_has_no_debug_information() {
     let image = tmp.join("oso-arm64");
     std::fs::copy(dir().join("oso-arm64"), &image).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
-        .args(["query"])
+        .args(["symbols"])
         .arg(&image)
         .arg("select name")
         .current_dir(&tmp)

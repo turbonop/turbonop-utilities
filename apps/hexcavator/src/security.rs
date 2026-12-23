@@ -1,4 +1,4 @@
-//! `hexcavator checksec`: the exploit mitigations an image was built with (PE,
+//! `hexcavator security`: the exploit mitigations an image was built with (PE,
 //! ELF, Mach-O), each on, off, or not applicable, with why; and, with
 //! `-audit`, the compilers and options its objects were built with, from
 //! its debug information (a PDB's S_COMPILE3 and build information; DWARF
@@ -8,6 +8,7 @@
 //! Everything is read from the files; nothing is run. Every list read
 //! from them is bounded by them.
 
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -17,26 +18,30 @@ use serde_json::{Value as Json, json};
 use turbonop_elf::{DynamicTag, FileType, Machine, SectionType, SegmentType, segment_flags};
 use turbonop_mmap::Mmap;
 
-pub const USAGE: &str = "\
-usage: hexcavator checksec [options] <image>...
-
+pub(crate) const ABOUT: &str = "\
 The exploit mitigations each image was built with: for PE images ASLR,
 high-entropy ASLR, DEP, CFG, XFG, CET shadow stacks, EH continuation,
 SafeSEH, /GS, and more; for ELF, PIE, RELRO, NX, stack canaries,
 FORTIFY_SOURCE, CET (IBT, SHSTK), BTI and PAC, RPATH, text relocations;
 for Mach-O, PIE, NX, canaries, ARC, pointer authentication (arm64e), the
 code signature (hardened runtime, library validation, entitlements), and
-encryption. Each is on, off, or n/a, with what says so.
+encryption. Each is on, off, or n/a, with what says so.";
 
-options:
-  -audit         also the compilers and options its objects were built with
-                 (from the PDB's records, or DWARF's units), the objects
-                 built differently from the rest, and the tools that linked
-                 it (a PE image's linker version and its PDB's record of the
-                 link; ELF's .comment; Mach-O's LC_BUILD_VERSION;
-                 WebAssembly's producers)
-  -debug <path>  its debug information (for -audit; or -pdb)
-  -json          as JSON";
+pub(crate) const OPTIONS: &[OptionSpec] = &[
+    options::flag(
+        &["audit"],
+        "also the compilers and options its objects were built with (from the PDB's records, \
+         or DWARF's units), the objects built differently from the rest, and the tools that \
+         linked it (a PE image's linker version and its PDB's record of the link; ELF's \
+         .comment; Mach-O's LC_BUILD_VERSION; WebAssembly's producers)",
+    ),
+    options::value(
+        &["debug", "pdb"],
+        "<path>",
+        "its debug information (for --audit)",
+    ),
+    options::JSON,
+];
 
 #[derive(Default)]
 struct Options {
@@ -46,30 +51,15 @@ struct Options {
     files: Vec<String>,
 }
 
-pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    let mut o = Options::default();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.strip_prefix('-').or_else(|| a.strip_prefix('/')) {
-            Some("audit") => o.audit = true,
-            Some("json") => o.json = true,
-            Some("pdb" | "debug") => match it.next() {
-                Some(p) => o.pdb = Some(p.clone()),
-                None => {
-                    ereport!("hexcavator checksec: -pdb: expected a path");
-                    return ExitCode::from(2);
-                }
-            },
-            Some(x) if !x.is_empty() && !Path::new(a).exists() => {
-                crate::commands::misused("checksec", &format!("unknown option '{a}'"));
-                return ExitCode::from(2);
-            }
-            _ => o.files.push(a.clone()),
-        }
-    }
+pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    let o = Options {
+        audit: args.has("audit"),
+        json: args.has("json"),
+        pdb: args.text("debug"),
+        files: args.rest.clone(),
+    };
     if o.files.is_empty() {
-        ereport!("{USAGE}");
-        return ExitCode::from(2);
+        return Err(options::misused("no image given"));
     }
     let mut status = ExitCode::SUCCESS;
     let mut all = Vec::new();
@@ -84,8 +74,8 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
                 }
             }
             Err(e) => {
-                ereport!("hexcavator checksec: {e}");
-                status = ExitCode::FAILURE;
+                ereport!("hexcavator security: {e}");
+                status = ExitCode::from(options::FAILED);
             }
         }
     }
@@ -100,9 +90,9 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
         text
     };
     if !crate::out::printed(text.as_bytes()) {
-        return ExitCode::FAILURE;
+        return Err(options::Failure::Said);
     }
-    status
+    Ok(status)
 }
 
 /// A mitigation's state.

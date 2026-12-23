@@ -29,7 +29,7 @@ for %%o in (objects.obj objects-big.obj) do (
   dumpbin /nologo /symbols %%o > %%o.symbols.txt || exit /b 1
 )
 rem LTCG objects, and the tools' views of them: dumpbin's /headers (which
-rem hexcavator dump matches), lib's symbol index (which the symbols hexcavator ltcg finds
+rem hexcavator dump matches), lib's symbol index (which the symbols hexcavator dump ltcg finds
 rem as public definitions hold), and the directives of the same source
 rem compiled without /GL.
 cl /nologo /c /O1 /GL /GS- /Brepro "%~dp0ltcg.cpp" /Fo:ltcg.obj || exit /b 1

@@ -3,6 +3,7 @@
 //! bloaty-style report by any data sources, optionally as a diff against a
 //! base image.
 
+use crate::options::{self, Arguments, OptionSpec, Outcome};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -14,102 +15,131 @@ use turbonop_size::rollup::{self, Domain, Report, Rollup, SortBy};
 use turbonop_size::sources::{self, Source};
 use turbonop_size::{Model, NO_GROUP, Size, report, symbols};
 
-pub const USAGE: &str = "\
-usage: hexcavator size [options] <image>... [-- <base image>...]
-
+pub(crate) const ABOUT: &str = "\
 Attributes an image's bytes (PE, ELF, Mach-O, or WebAssembly) to sections
 (and a PE image's COFF groups), libraries, and compilands, using its debug
-information (a PDB, or DWARF), or a PE image's map (-map). Objects and
-libraries (archives), images whose debug information isn't found, and
-images with a Unix linker's map are reported by data sources instead
-(bloaty's report, below; default: sections), as -d reports any image.
+information (a PDB, or DWARF), or a PE image's map (--map). With --by, or for
+objects and libraries (archives), images whose debug information isn't
+found, and images with a Unix linker's map: by data sources, as Google's
+Bloaty reports them, every byte of the file and of memory labeled once.
 
-options:
-  -debug <path>     its debug information: a PDB, or a file with its DWARF
-                    (or -debug; default: its own, or the one it names)
-  -map <path>       use the linker's map instead of debug information: MSVC's
-                    (link /MAP): groups, and symbols attributed to their
-                    objects and libraries; lld's, GNU ld's, gold's, mold's, or ld64's (ELF,
-                    Mach-O, WebAssembly): compileunits as the objects each
-                    input section came from, libraries as their archives
-  -top <n>          how many libraries and compilands to list (default 20; 0: all)
-  -sizebench        print SizeBench's view instead, one fact per line, sorted
-  -findings         what wastes space (duplicate data, template bloat,
-                    wasteful virtuals), with advice; with -json, as JSON; with
-                    -- <base image>, what changed from the base (by item,
-                    largest change first)
-  -com              with -findings: COM classes' wasteful virtuals too (left
-                    out otherwise: their virtual functions are interfaces
-                    that other code calls)
+With base images after `--`: what changed from them. Several images (and
+several base images) make one report, summed; the inputfiles source tells
+them apart. Bloaty's own option names do too: a command line for it works
+here.";
 
-bloaty-style reports (every byte of the file and of memory, labeled once):
-  -d <sources>      data sources to report by, comma-separated, a level each
-                    (sections, segments, groups, symbols, compileunits,
-                    libraries, inputfiles); default: sections
-  -n <n>            rows per level (default 20; 0: all)
-  -min <size>       fold rows smaller than this into [N Others] too: bytes
-                    (512, 4k, 1M) or a percentage of the rows beside it (0.5%)
-  -s <vm|file|both> sort by memory size, file size, or the larger (default)
-  -domain <vm|file|both>  which sizes to show (default both)
-  -csv, -tsv, -json output format (default: a table)
-  -base-debug <path>  the base image's debug information (or -base-pdb)
-  -base-map <path>  the base image's map
-  -debug-file <path>  separate debug information for compileunits: a dSYM's
-                    DWARF file (found next to a Mach-O image by default), an
-                    ELF debug file, or a WebAssembly module's source map
-                    (found next to it, by its sourceMappingURL, by default)
-  -base-debug-file <path>  the base image's
-  -source-map <id>=<path>  the source map of the module whose sourceMappingURL
-                    or path (as given) is <id> (bloaty's --source-map)
-  -stripped         as if the file were stripped: the bytes of its debug
-                    information and symbol tables (ELF: .debug_*, .symtab;
-                    Mach-O: the debug map and local symbols; WebAssembly:
-                    .debug_* and name) aren't counted, though they still
-                    name what is left (a base image too)
-  -mangled          each symbol's shown name and its mangled one, as JSON
-  -table            as JSON, the sizes of each distinct section, COFF group,
-                    object, library, and symbol (and mangled name), at once:
-                    any grouping of them is their rows summed (with -d,
-                    of those sources: -d sourcefiles,symbols)
-  -disassemble <function>  print the function's disassembly (PE images with
-                    their PDBs, ELF and Mach-O: x86, x86-64, ARM32, ARM64,
-                    RISC-V; WebAssembly), its name as the PDB, symbol table, or
-                    name section has it, or demangled; or, if just one
-                    function has it, its name without the parameters.
-                    Labels are bloaty's (0:, >0 ahead, <0 behind), except:
-  -definition <symbol>  where a function is defined: the source file and
-                    line its code starts at (from the line tables; as
-                    -disassemble names it); with -json, its name, file, line
-  -blocks           with -disassemble: by basic block, each set apart and
-                    labeled L1, L2, ... on the line before it
-  -compare <function>  with -disassemble: the two functions' code compared,
-                    line by line, without their addresses (what tells two
-                    instances of a template apart, and how alike they are);
-                    with -json, the lines and the similarity
-  -json             with -disassemble: the instructions (bytes, text, label,
-                    how control leaves each, its target), the basic blocks
-                    and the edges between them, and (from a PDB) each
-                    instruction's source file and line
-  -budget <file>    check a size budget (JSON rules: limits on sizes, and on
-                    growth from the base image given with --): prints what
-                    exceeds it (with -json, as JSON) and exits 1 if anything
-                    does
-  -list-sources     list the data sources
-  -source-filter <regex>  only regions some label of which matches (bloaty's
-                    --source-filter); the rest are counted as omitted
-  -c <config>       a bloaty config file (protobuf text): custom_data_source
-                    (labels of a base source rewritten by regular expressions),
-                    data_source, source_filter, filename, base_filename
-  -C, -demangle <none|short|full>  the symbols source's names (bloaty's)
-  -w                bloaty's wide output (labels are never cut short here)
-  -debug-vmaddr <addr>, -debug-fileoff <offset>  what each source says
-                    about an address (repeatable)
-  -raw-map, -v      dump the maps after the report
-  -version          the version
-  -- <base image>   report the difference from the base image
-Options also take bloaty's --name=value form. Several images (and several
-base images after --) make one bloaty-style report, summed; the inputfiles
-source tells them apart.";
+pub(crate) const OPTIONS: &[OptionSpec] = &[
+    options::value(
+        &["by", "d"],
+        "<sources>",
+        "the data sources to report by, comma-separated, a level each: sections, \
+         segments, groups, symbols, compileunits, libraries, inputfiles, ... (--list-sources lists them)",
+    ),
+    options::flag(&["list-sources"], "list the data sources"),
+    options::value(
+        &["limit", "n", "top"],
+        "<n>",
+        "how many to list, of each level (default 20; 0: all)",
+    ),
+    options::value(
+        &["min"],
+        "<size>",
+        "fold rows smaller than this into [N Others] too: bytes (512, 4k, 1M) or a \
+         percentage of the rows beside it (0.5%)",
+    ),
+    options::value(
+        &["sort", "s"],
+        "<vm|file|both>",
+        "by memory size, file size, or the larger (default)",
+    ),
+    options::value(
+        &["domain"],
+        "<vm|file|both>",
+        "which sizes to show (default: both)",
+    ),
+    options::flag(
+        &["stripped"],
+        "as if the file were stripped: the bytes of its debug information and symbol tables \
+         (ELF: .debug_*, .symtab; Mach-O: the debug map and local symbols; WebAssembly: .debug_* and name) aren't \
+         counted, though they still name what is left (a base image's too)",
+    ),
+    options::JSON,
+    options::flag(&["csv"], "as CSV"),
+    options::flag(&["tsv"], "as tab-separated values"),
+    options::DEBUG,
+    options::value(
+        &["map"],
+        "<path>",
+        "use the linker's map instead of debug information: MSVC's (link /MAP): groups, \
+         and symbols attributed to their objects and libraries; lld's, GNU ld's, gold's, mold's, or ld64's (ELF, \
+         Mach-O, WebAssembly): compileunits as the objects each input section came from, libraries as their archives",
+    ),
+    options::value(
+        &["debug-file"],
+        "<path>",
+        "separate debug information for compileunits: a dSYM's DWARF file (found \
+         next to a Mach-O image by default), an ELF debug file, or a WebAssembly module's source map (found next to \
+         it, by its sourceMappingURL, by default)",
+    ),
+    options::value(
+        &["source-map"],
+        "<id>=<path>",
+        "the source map of the module whose sourceMappingURL or path (as \
+         given) is <id>",
+    ),
+    options::BASE_DEBUG,
+    options::value(&["base-map"], "<path>", "the base image's map"),
+    options::value(
+        &["base-debug-file"],
+        "<path>",
+        "the base image's --debug-file",
+    ),
+    options::value(
+        &["source-filter"],
+        "<regex>",
+        "only regions some label of which matches; the rest are counted as \
+         omitted",
+    ),
+    options::value(
+        &["config", "c"],
+        "<path>",
+        "a Bloaty config file (protobuf text): custom_data_source (labels of a \
+         base source rewritten by regular expressions), data_source, source_filter, filename, base_filename",
+    ),
+    options::value(
+        &["demangle", "C"],
+        "<none|short|full>",
+        "the symbols source's names",
+    ),
+    options::flag(
+        &["table"],
+        "as JSON, the sizes of each distinct section, COFF group, object, library, and symbol \
+         (and mangled name), at once: any grouping of them is their rows summed (with --by, of those sources)",
+    ),
+    options::flag(
+        &["mangled"],
+        "as JSON, each symbol's shown name and its mangled one",
+    ),
+    options::flag(
+        &["sizebench"],
+        "SizeBench's view instead, one fact per line, sorted",
+    ),
+    options::value(
+        &["debug-vmaddr"],
+        "<address>",
+        "what each source says about an address (any number)",
+    ),
+    options::value(
+        &["debug-fileoff"],
+        "<offset>",
+        "what each source says about a file offset (any number)",
+    ),
+    options::flag(
+        &["raw-map", "v", "vv", "vvv"],
+        "dump the maps after the report",
+    ),
+    options::flag(&["wide", "w"], "labels in full (as they always are here)"),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Format {
@@ -120,14 +150,13 @@ enum Format {
 }
 
 #[derive(Clone)]
-struct Options {
-    image: PathBuf,
+pub(crate) struct Options {
+    pub(crate) image: PathBuf,
     /// More images, summed with the first (bloaty-style reports only).
     more: Vec<PathBuf>,
     /// More base images, likewise.
     more_bases: Vec<PathBuf>,
-    pdb: Option<PathBuf>,
-    top: usize,
+    pub(crate) pdb: Option<PathBuf>,
     sizebench: bool,
     /// bloaty mode: the sources (empty: not bloaty mode, unless `base`).
     sources: Vec<Source>,
@@ -136,48 +165,35 @@ struct Options {
     source_names: Vec<String>,
     customs: Vec<Option<CustomSource>>,
     source_filter: Option<regex::Regex>,
-    base: Option<PathBuf>,
-    base_pdb: Option<PathBuf>,
-    map: Option<PathBuf>,
-    base_map: Option<PathBuf>,
-    debug_file: Option<PathBuf>,
-    base_debug_file: Option<PathBuf>,
+    pub(crate) base: Option<PathBuf>,
+    pub(crate) base_pdb: Option<PathBuf>,
+    pub(crate) map: Option<PathBuf>,
+    pub(crate) base_map: Option<PathBuf>,
+    pub(crate) debug_file: Option<PathBuf>,
+    pub(crate) base_debug_file: Option<PathBuf>,
     /// `-source-map` pairs: a module's ID (its sourceMappingURL or path)
     /// and its source map.
-    source_maps: Vec<(String, PathBuf)>,
+    pub(crate) source_maps: Vec<(String, PathBuf)>,
     rows: usize,
     /// `-min`: rows smaller than this are Others too.
     min: rollup::Threshold,
     sort_by: SortBy,
     domain: Domain,
     format: Format,
-    list_sources: bool,
-    findings: bool,
-    /// `-com`: COM classes' wasteful virtuals too.
-    com: bool,
-    disassemble: Option<String>,
-    /// `-compare`: with `-disassemble`, the function to compare it with.
-    compare: Option<String>,
-    /// `-definition`: where a function's code starts, in its source.
-    definition: Option<String>,
     /// `-mangled`: each symbol's shown name and its mangled one.
     mangled: bool,
     /// `-stripped`: the file as if stripped (see `turbonop_size::strip`).
-    stripped: bool,
+    pub(crate) stripped: bool,
     /// `-table`: every source's labels at once, for a viewer to group.
     table: bool,
     /// Whether `-d` was given (else the sources are a default's).
     sources_given: bool,
-    /// `-blocks`: the disassembly by basic block.
-    blocks: bool,
-    budget: Option<PathBuf>,
     /// Addresses (VM, then file offsets) to explain, as bloaty's
     /// `--debug-vmaddr` and `--debug-fileoff`.
     debug_vm: Vec<u64>,
     debug_file_offsets: Vec<u64>,
     /// Dump the maps after the report (`--raw-map`, `-v`).
     raw_map: bool,
-    version: bool,
 }
 
 /// An address given on the command line: hex with `0x`, else decimal.
@@ -189,187 +205,80 @@ fn address(s: &str) -> Result<u64, String> {
     parsed.map_err(|_| format!("not an address: {s}"))
 }
 
-/// The arguments, with bloaty's `--name=value` as `--name value`.
-fn split_values(args: &[String]) -> Vec<String> {
-    let mut out = Vec::with_capacity(args.len());
-    for a in args {
-        if a == "--" {
-            out.push(a.clone());
-            continue;
-        }
-        match a.strip_prefix("--").and_then(|rest| rest.split_once('=')) {
-            Some((name, value)) if !name.is_empty() => {
-                out.push(format!("--{name}"));
-                out.push(value.to_string());
-            }
-            _ => out.push(a.clone()),
-        }
+/// What `args` ask for, of `images`.
+pub(crate) fn asked(args: &Arguments, images: &[String]) -> Result<Options, options::Failure> {
+    let mut config = Config::default();
+    if let Some(path) = args.value("config") {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        config = turbonop_size::custom::parse_config(&text).map_err(|e| format!("{path}: {e}"))?;
     }
-    out
+    choices(args, images, &config).map_err(options::misused)
 }
 
-fn parse(args: &[String]) -> Result<Options, String> {
-    let args = &split_values(args)[..];
-    let mut image = None;
-    let mut demangle: Option<String> = None;
-    let mut debug_vm = Vec::new();
-    let mut debug_file_offsets = Vec::new();
-    let mut raw_map = false;
-    let mut version = false;
-    let mut more: Vec<PathBuf> = Vec::new();
-    let mut more_bases: Vec<PathBuf> = Vec::new();
-    let mut pdb = None;
-    let mut top = 20;
-    let mut sizebench = false;
-    let mut raw_sources: Vec<String> = Vec::new();
-    let mut config: Option<Config> = None;
-    let mut source_filter: Option<String> = None;
-    let mut base = None;
-    let mut base_pdb = None;
-    let mut map = None;
-    let mut base_map = None;
-    let mut debug_file = None;
-    let mut base_debug_file = None;
-    let mut source_maps = Vec::new();
-    let mut rows = 20;
-    let mut min = rollup::Threshold::None;
-    let mut sort_by = SortBy::Both;
-    let mut domain = Domain::Both;
-    let mut format = Format::Pretty;
-    let mut list_sources = false;
-    let mut findings = false;
-    let mut com = false;
-    let mut disassemble = None;
-    let mut compare = None;
-    let mut definition = None;
-    let mut mangled = false;
-    let mut stripped = false;
-    let mut table = false;
-    let mut sources_given = false;
-    let mut blocks = false;
-    let mut budget = None;
-    let mut i = 0;
-    let value = |i: &mut usize, what: &str| -> Result<String, String> {
-        *i += 1;
-        args.get(*i)
-            .cloned()
-            .ok_or(format!("-{what} needs a value"))
+/// [`asked`], with what the config file, if any, says.
+fn choices(args: &Arguments, images: &[String], config: &Config) -> Result<Options, String> {
+    let rows: usize = match args.value("limit") {
+        None => 20,
+        Some(n) => match n.parse() {
+            Ok(0) => usize::MAX,
+            Ok(n) => n,
+            Err(_) => return Err(format!("--limit needs a number, not '{n}'")),
+        },
     };
-    while i < args.len() {
-        let arg = &args[i];
-        if arg == "--" {
-            i += 1;
-            base = Some(PathBuf::from(args.get(i).ok_or("-- needs a base image")?));
-            more_bases.extend(args[i + 1..].iter().map(PathBuf::from));
-            break;
-        }
-        let option = arg
-            .strip_prefix("--")
-            .or_else(|| arg.strip_prefix('-'))
-            .or_else(|| arg.strip_prefix('/').filter(|_| !Path::new(arg).exists()));
-        match option {
-            Some("pdb" | "debug") => pdb = Some(PathBuf::from(value(&mut i, "pdb")?)),
-            Some("base-pdb" | "base-debug") => {
-                base_pdb = Some(PathBuf::from(value(&mut i, "base-debug")?));
-            }
-            Some("map") => map = Some(PathBuf::from(value(&mut i, "map")?)),
-            Some("base-map") => base_map = Some(PathBuf::from(value(&mut i, "base-map")?)),
-            Some("debug-file") => debug_file = Some(PathBuf::from(value(&mut i, "debug-file")?)),
-            Some("base-debug-file") => {
-                base_debug_file = Some(PathBuf::from(value(&mut i, "base-debug-file")?));
-            }
-            Some("source-map") => {
-                let v = value(&mut i, "source-map")?;
-                let (id, path) = v
-                    .split_once('=')
-                    .ok_or(format!("-source-map: expected <id>=<path>, not '{v}'"))?;
-                source_maps.push((id.to_string(), PathBuf::from(path)));
-            }
-            Some("top") => {
-                let n = value(&mut i, "top")?;
-                top = n.parse().map_err(|_| format!("-top: not a number: {n}"))?;
-            }
-            Some("min") => {
-                let m = value(&mut i, "min")?;
-                min = rollup::Threshold::parse(&m).ok_or_else(|| {
-                    format!("-min: a size (512, 4k) or a percentage (0.5%), not '{m}'")
-                })?;
-            }
-            Some("n") => {
-                let n = value(&mut i, "n")?;
-                rows = n.parse().map_err(|_| format!("-n: not a number: {n}"))?;
-            }
-            Some("d") => {
-                sources_given = true;
-                raw_sources.extend(
-                    value(&mut i, "d")?
-                        .split(',')
-                        .filter(|n| !n.is_empty())
-                        .map(String::from),
-                );
-            }
-            Some("c") => {
-                let path = value(&mut i, "c")?;
-                let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
-                config = Some(
-                    turbonop_size::custom::parse_config(&text)
-                        .map_err(|e| format!("{path}: {e}"))?,
-                );
-            }
-            Some("source-filter") => source_filter = Some(value(&mut i, "source-filter")?),
-            Some("s") => {
-                sort_by = match value(&mut i, "s")?.as_str() {
-                    "vm" => SortBy::Vm,
-                    "file" => SortBy::File,
-                    "both" => SortBy::Both,
-                    other => return Err(format!("-s: expected vm, file, or both, not '{other}'")),
-                }
-            }
-            Some("domain") => {
-                domain = match value(&mut i, "domain")?.as_str() {
-                    "vm" => Domain::Vm,
-                    "file" => Domain::File,
-                    "both" => Domain::Both,
-                    other => {
-                        return Err(format!(
-                            "-domain: expected vm, file, or both, not '{other}'"
-                        ));
-                    }
-                }
-            }
-            Some("csv") => format = Format::Csv,
-            Some("tsv") => format = Format::Tsv,
-            Some("json") => format = Format::Json,
-            Some("list-sources") => list_sources = true,
-            Some("disassemble") => disassemble = Some(value(&mut i, "disassemble")?),
-            Some("definition") => definition = Some(value(&mut i, "definition")?),
-            Some("mangled") => mangled = true,
-            Some("stripped") => stripped = true,
-            Some("table") => table = true,
-            Some("blocks") => blocks = true,
-            Some("compare") => compare = Some(value(&mut i, "compare")?),
-            Some("budget") => budget = Some(PathBuf::from(value(&mut i, "budget")?)),
-            Some("sizebench") => sizebench = true,
-            Some("findings") => findings = true,
-            Some("com") => com = true,
-            // bloaty's: how to demangle `symbols` (none, short, full).
-            Some("C" | "demangle") => demangle = Some(value(&mut i, "demangle")?),
-            // bloaty's wide output: labels are never cut short here.
-            Some("w") => {}
-            Some("v" | "vv" | "vvv" | "raw-map") => raw_map = true,
-            Some("debug-vmaddr") => debug_vm.push(address(&value(&mut i, "debug-vmaddr")?)?),
-            Some("debug-fileoff") => {
-                debug_file_offsets.push(address(&value(&mut i, "debug-fileoff")?)?);
-            }
-            Some("version") => version = true,
-            Some(other) => return Err(format!("unknown option '{other}'")),
-            None if image.is_none() => image = Some(PathBuf::from(arg)),
-            None => more.push(PathBuf::from(arg)),
-        }
-        i += 1;
+    let min = match args.value("min") {
+        None => rollup::Threshold::None,
+        Some(m) => rollup::Threshold::parse(m).ok_or_else(|| {
+            format!("--min needs a size (512, 4k) or a percentage (0.5%), not '{m}'")
+        })?,
+    };
+    let sort_by = match args.value("sort") {
+        None | Some("both") => SortBy::Both,
+        Some("vm") => SortBy::Vm,
+        Some("file") => SortBy::File,
+        Some(other) => return Err(format!("--sort needs vm, file, or both, not '{other}'")),
+    };
+    let domain = match args.value("domain") {
+        None | Some("both") => Domain::Both,
+        Some("vm") => Domain::Vm,
+        Some("file") => Domain::File,
+        Some(other) => return Err(format!("--domain needs vm, file, or both, not '{other}'")),
+    };
+    let format = if args.has("json") {
+        Format::Json
+    } else if args.has("csv") {
+        Format::Csv
+    } else if args.has("tsv") {
+        Format::Tsv
+    } else {
+        Format::Pretty
+    };
+    let mut source_maps = Vec::new();
+    for v in args.values("source-map") {
+        let (id, path) = v
+            .split_once('=')
+            .ok_or(format!("--source-map needs <id>=<path>, not '{v}'"))?;
+        source_maps.push((id.to_string(), PathBuf::from(path)));
     }
+    let addresses = |name: &str| {
+        args.values(name)
+            .map(address)
+            .collect::<Result<Vec<u64>, _>>()
+    };
+    let (debug_vm, debug_file_offsets) = (addresses("debug-vmaddr")?, addresses("debug-fileoff")?);
+    let (raw_map, sizebench) = (args.has("raw-map"), args.has("sizebench"));
+    let mut raw_sources: Vec<String> = args
+        .values("by")
+        .flat_map(|v| v.split(','))
+        .filter(|n| !n.is_empty())
+        .map(String::from)
+        .collect();
+    let sources_given = args.has("by");
+    let mut source_filter = args.text("source-filter");
+    let mut paths = images.iter().map(PathBuf::from);
+    let (mut image, mut more) = (paths.next(), paths.collect::<Vec<_>>());
+    let mut bases = args.base.iter().map(PathBuf::from);
+    let (mut base, mut more_bases) = (bases.next(), bases.collect::<Vec<_>>());
     // A config file gives what the command line doesn't.
-    let config = config.unwrap_or_default();
     if raw_sources.is_empty() {
         raw_sources.clone_from(&config.data_sources);
     }
@@ -385,14 +294,14 @@ fn parse(args: &[String]) -> Result<Options, String> {
         more_bases.extend(config.base_filenames.iter().skip(1).map(PathBuf::from));
     }
     // -C picks the symbols source's names.
-    if let Some(mode) = &demangle {
-        let symbols = match mode.as_str() {
+    if let Some(mode) = args.value("demangle") {
+        let symbols = match mode {
             "none" => "rawsymbols",
             "short" => "symbols",
             "full" => "fullsymbols",
             other => {
                 return Err(format!(
-                    "-C/--demangle: none, short, or full, not '{other}'"
+                    "--demangle needs none, short, or full, not '{other}'"
                 ));
             }
         };
@@ -403,10 +312,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
         }
     }
     let several = !more.is_empty() || !more_bases.is_empty();
-    if several && (findings || sizebench || disassemble.is_some() || budget.is_some()) {
-        return Err(
-            "several images make one bloaty-style report (-d); -findings, -sizebench, -disassemble, and -budget take one".into(),
-        );
+    if several && sizebench {
+        return Err("--sizebench takes one image".into());
     }
     let mut sources = Vec::new();
     let mut source_names = Vec::new();
@@ -420,181 +327,53 @@ fn parse(args: &[String]) -> Result<Options, String> {
             customs.push(Some(c.clone()));
         } else {
             return Err(format!(
-                "-d: unknown data source '{name}' (see -list-sources)"
+                "unknown data source '{name}' (hexcavator size --list-sources lists them)"
             ));
         }
         source_names.push(name.clone());
     }
-    // A diff is bloaty-style (by sections, unless given), except for the
-    // findings, which compare their own way; so are several images.
+    // A diff is by data sources (sections, unless given); so are several
+    // images.
     let debugging = !debug_vm.is_empty() || !debug_file_offsets.is_empty() || raw_map;
-    if (base.is_some() || several || debugging) && sources.is_empty() && !findings {
+    if (base.is_some() || several || debugging) && sources.is_empty() {
         sources.push(Source::Sections);
         source_names.push("sections".into());
         customs.push(None);
     }
     let source_filter = source_filter
-        .map(|f| regex::Regex::new(&f).map_err(|e| format!("-source-filter: {e}")))
+        .map(|f| regex::Regex::new(&f).map_err(|e| format!("--source-filter: {e}")))
         .transpose()?;
-    let image = match image {
-        Some(i) => i,
-        None if list_sources || version => PathBuf::new(),
-        None => return Err("no image given".into()),
-    };
+    let image = image.ok_or("no image given")?;
     Ok(Options {
         image,
         more,
         more_bases,
-        pdb,
-        top: if top == 0 { usize::MAX } else { top },
+        pdb: args.path("debug"),
         sizebench,
         sources,
         source_names,
         customs,
         source_filter,
         base,
-        base_pdb,
-        map,
-        base_map,
-        debug_file,
-        base_debug_file,
+        base_pdb: args.path("base-debug"),
+        map: args.path("map"),
+        base_map: args.path("base-map"),
+        debug_file: args.path("debug-file"),
+        base_debug_file: args.path("base-debug-file"),
         source_maps,
-        rows: if rows == 0 { usize::MAX } else { rows },
+        rows,
         min,
         sort_by,
         domain,
         format,
-        list_sources,
-        findings,
-        com,
-        disassemble,
-        compare,
-        definition,
-        mangled,
-        stripped,
-        table,
+        mangled: args.has("mangled"),
+        stripped: args.has("stripped"),
+        table: args.has("table"),
         sources_given,
-        blocks,
-        budget,
         debug_vm,
         debug_file_offsets,
         raw_map,
-        version,
     })
-}
-
-/// `-budget`: checks the image (and its growth from the base) against a
-/// budget's rules.
-fn check_budget(
-    options: &Options,
-    path: &Path,
-    out: &mut impl Write,
-    slice: turbonop_macho::SliceChoice,
-) -> Result<(), String> {
-    use turbonop_size::budget::{Budget, Totals, report};
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let budget = Budget::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    let names = budget.sources();
-    let mut list = Vec::new();
-    for n in &names {
-        list.push(Source::parse(n).ok_or_else(|| {
-            format!(
-                "{}: unknown data source '{n}' (see -list-sources)",
-                path.display()
-            )
-        })?);
-    }
-    if budget.needs_base() && options.base.is_none() {
-        return Err(format!(
-            "{}: its growth limits need a base image (-- <base>)",
-            path.display()
-        ));
-    }
-    let totals = |image: &Path,
-                  pdb: Option<&Path>,
-                  map: Option<&Path>,
-                  debug: Option<&Path>|
-     -> Result<Totals, String> {
-        // The sections source at least, for the total.
-        let sources = if list.is_empty() {
-            vec![Source::Sections]
-        } else {
-            list.clone()
-        };
-        let maps = maps_of(image, pdb, map, debug, &sources, options.stripped, slice)?;
-        let whole = Rollup::of_sources(&maps, &[0]);
-        let mut t = Totals {
-            file: whole.file,
-            vm: whole.vm,
-            ..Totals::default()
-        };
-        for (k, name) in names.iter().enumerate() {
-            let r = Rollup::of_sources(&maps, &[k]);
-            let labels = r
-                .children
-                .iter()
-                .map(|(l, c)| (l.to_string(), (c.file, c.vm)))
-                .collect();
-            t.by_source.insert(name.clone(), labels);
-        }
-        Ok(t)
-    };
-    let current = totals(
-        &options.image,
-        options.pdb.as_deref(),
-        options.map.as_deref(),
-        options
-            .debug_file
-            .clone()
-            .or_else(|| source_map_option(&options.image, &options.source_maps))
-            .as_deref(),
-    )?;
-    let base = match &options.base {
-        Some(b) => Some(totals(
-            b,
-            options.base_pdb.as_deref(),
-            options.base_map.as_deref(),
-            options
-                .base_debug_file
-                .clone()
-                .or_else(|| source_map_option(b, &options.source_maps))
-                .as_deref(),
-        )?),
-        None => None,
-    };
-    let violations = budget
-        .check(&current, base.as_ref())
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    let text = if options.format == Format::Json {
-        let json = serde_json::json!({
-            "met": violations.is_empty(),
-            "rules": budget.rules.len(),
-            "violations": violations,
-        });
-        format!("{json}\n")
-    } else {
-        report(budget.rules.len(), &violations)
-    };
-    finish(out.write_all(text.as_bytes()))?;
-    if violations.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "size budget exceeded ({} limits)",
-            violations.len()
-        ))
-    }
-}
-
-/// How `-disassemble` writes a function.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Style {
-    /// bloaty's listing.
-    Bloaty,
-    /// By basic block (`-blocks`).
-    Blocks,
-    /// As JSON.
-    Json,
 }
 
 /// `-table`: `{"columns": [source names], "strings": [labels], "rows":
@@ -850,574 +629,16 @@ fn mangled_names(options: &Options, slice: turbonop_macho::SliceChoice) -> Resul
     Ok(out)
 }
 
-/// `-definition`: where a function is defined: DWARF's declaration of it
-/// (`DW_AT_decl_file`, `DW_AT_decl_line`), else the line tables' row its
-/// code starts at (a PDB's: its signature's line). A function found by its
-/// name as the
-/// symbols give it, or without its parameters if just one has it; else, in
-/// an ELF or Mach-O image, as -disassemble finds it).
-fn definition(
-    options: &Options,
-    name: &str,
-    slice: turbonop_macho::SliceChoice,
-) -> Result<String, String> {
-    let path = &options.image;
-    let opened = turbonop_program::Opened::open_with(path, options.pdb.as_deref(), slice)?;
-    let program = opened.program()?;
-    let syms = program.symbols()?;
-    let live = || {
-        syms.iter()
-            .filter(|s| !s.folded && s.size.vm.max(s.size.file) > 0)
-    };
-    let extent = |s: &turbonop_size::symbols::Symbol| (s.addr, s.size.vm.max(s.size.file));
-    let mut addr = live().find(|s| s.name == name).map(extent);
-    if addr.is_none() {
-        let bare = |n: &str| n.split('(').next().unwrap_or(n).trim().to_string();
-        let mut found = live().filter(|s| bare(&s.name) == name);
-        if let (Some(one), None) = (found.next(), found.next()) {
-            addr = Some(extent(one));
-        }
-    }
-    if addr.is_none() {
-        let data = Mmap::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let f = if turbonop_size::macho::is_macho_input(&data) {
-            turbonop_size::macho::function(&data, name).ok()
-        } else if turbonop_size::elf::is_elf_input(&data) {
-            turbonop_size::elf::function(&data, name).ok()
-        } else {
-            None
-        };
-        addr = f.map(|f| (f.address, f.code.len() as u64));
-    }
-    let (addr, _) = addr.ok_or_else(|| format!("no function '{name}'"))?;
-    let files = [path.as_path()];
-    let lines = turbonop_program::cache::remember(&files, slice, "source lines", || {
-        program.debug.source_lines()
-    })
-    .map_err(|e| e.to_string())?;
-    let i = lines.spans.partition_point(|s| s.addr <= addr);
-    let span = i
-        .checked_sub(1)
-        .map(|j| &lines.spans[j])
-        .filter(|s| addr < s.addr.saturating_add(s.size.max(1)))
-        .ok_or_else(|| format!("{name}: the line tables don't cover its code"))?;
-    let mut file = lines
-        .files
-        .get(span.file as usize)
-        .cloned()
-        .unwrap_or_default();
-    let mut line = span.line;
-    // DWARF: the function's own declaration (an optimized function's first
-    // row may be its body's), its DIE the symbol's reference.
-    if matches!(program.debug, turbonop_debuginfo::DebugInfo::Dwarf(_))
-        && let Ok(all) = program.debug.symbols()
-    {
-        let decl = all
+pub(crate) fn run(args: &Arguments, slice: turbonop_macho::SliceChoice) -> Outcome {
+    if args.has("list-sources") {
+        let text: String = Source::ALL
             .iter()
-            .find(|s| {
-                s.addr == addr
-                    && s.kind == turbonop_debuginfo::SymbolKind::Function
-                    && s.type_index != 0
-            })
-            .and_then(|s| {
-                program
-                    .debug
-                    .type_definition(turbonop_debuginfo::TypeRef(s.type_index))
-            });
-        if let Some((f, l)) = decl {
-            file = f;
-            line = l;
-        }
-    }
-    Ok(if options.format == Format::Json {
-        let mut s = serde_json::to_string_pretty(
-            &serde_json::json!({ "name": name, "file": file, "line": line }),
-        )
-        .unwrap_or_default();
-        s.push('\n');
-        s
-    } else {
-        format!("{file}:{line}\n")
-    })
-}
-
-/// `-disassemble`: one function's code.
-/// `-disassemble <a> -compare <b>`: the two functions' code, line by line,
-/// without their addresses: what is the same and what differs, and the
-/// share of lines alike.
-fn compare_functions(
-    options: &Options,
-    a: &str,
-    b: &str,
-    slice: turbonop_macho::SliceChoice,
-) -> Result<String, String> {
-    let pdb = options.pdb.as_deref();
-    let (one, two) = (
-        disassemble(&options.image, a, pdb, Style::Bloaty, slice)?,
-        disassemble(&options.image, b, pdb, Style::Bloaty, slice)?,
-    );
-    // The name (the listing's first line), and the instructions without
-    // their addresses (their labels kept: branches name them, not
-    // addresses).
-    let split = |text: &str| -> (String, Vec<String>) {
-        let mut lines = text.lines();
-        let name = lines.next().unwrap_or("").trim_end_matches(':').to_string();
-        let body = lines
-            .map(|l| {
-                let t = l.trim_start();
-                match t.split_once(' ') {
-                    Some((addr, rest))
-                        if addr.len() >= 4 && addr.bytes().all(|c| c.is_ascii_hexdigit()) =>
-                    {
-                        rest.trim_start_matches(' ').to_string()
-                    }
-                    _ => t.to_string(),
-                }
-            })
+            .map(|s| format!("{:<15} {}\n", s.name(), s.description()))
             .collect();
-        (name, body)
-    };
-    let ((name_a, lines_a), (name_b, lines_b)) = (split(&one), split(&two));
-    let ra: Vec<&str> = lines_a.iter().map(String::as_str).collect();
-    let rb: Vec<&str> = lines_b.iter().map(String::as_str).collect();
-    let d = turbonop_size::linediff::diff(&ra, &rb);
-    let similarity = turbonop_size::linediff::similarity(&d);
-    use turbonop_size::linediff::Line;
-    if options.format == Format::Json {
-        let lines: Vec<serde_json::Value> = d
-            .iter()
-            .map(|l| match l {
-                Line::Same(t) => serde_json::json!([" ", t]),
-                Line::Removed(t) => serde_json::json!(["-", t]),
-                Line::Added(t) => serde_json::json!(["+", t]),
-            })
-            .collect();
-        let mut s = serde_json::to_string_pretty(&serde_json::json!({
-            "a": name_a,
-            "b": name_b,
-            "a_lines": ra.len(),
-            "b_lines": rb.len(),
-            // Three decimals are all that mean anything.
-            "similarity": (similarity * 1000.0).round() / 1000.0,
-            "lines": lines,
-        }))
-        .unwrap_or_default();
-        s.push('\n');
-        return Ok(s);
+        return Ok(crate::out::print(text.as_bytes()));
     }
-    let mut out = format!(
-        "- {name_a} ({} instructions)\n+ {name_b} ({} instructions)\n{:.0}% of their lines alike\n\n",
-        ra.len(),
-        rb.len(),
-        similarity * 100.0
-    );
-    for l in &d {
-        let (mark, t) = match l {
-            Line::Same(t) => (' ', t),
-            Line::Removed(t) => ('-', t),
-            Line::Added(t) => ('+', t),
-        };
-        out.push(mark);
-        out.push(' ');
-        out.push_str(t);
-        out.push('\n');
-    }
-    Ok(out)
-}
-
-fn disassemble(
-    path: &Path,
-    function: &str,
-    pdb: Option<&Path>,
-    style: Style,
-    slice: turbonop_macho::SliceChoice,
-) -> Result<String, String> {
-    let data = Mmap::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if turbonop_size::wasm::is_wasm_input(&data) {
-        let text = turbonop_size::wasm::listing(&data, function)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        // (A module's code is structured already: no blocks to find.)
-        return Ok(if style == Style::Json {
-            let name = text
-                .lines()
-                .next()
-                .unwrap_or(function)
-                .trim_end_matches(':');
-            let mut s = serde_json::to_string_pretty(&serde_json::json!({
-                "name": name,
-                "isa": "wasm",
-                "text": text,
-            }))
-            .unwrap_or_default();
-            s.push('\n');
-            s
-        } else {
-            text
-        });
-    }
-    if turbonop_size::clr::is_managed(&data) {
-        let text = turbonop_size::clr::listing(&data, function)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        return Ok(if style == Style::Json {
-            let name = text
-                .lines()
-                .next()
-                .unwrap_or(function)
-                .trim_end_matches(':');
-            let mut s = serde_json::to_string_pretty(&serde_json::json!({
-                "name": name,
-                "isa": "cil",
-                "text": text,
-            }))
-            .unwrap_or_default();
-            s.push('\n');
-            s
-        } else {
-            text
-        });
-    }
-    if data.starts_with(b"MZ") {
-        return pe_listing(path, &data, function, pdb, style, slice);
-    }
-    let f = if turbonop_size::macho::is_macho_input(&data) {
-        turbonop_size::macho::function(&data, function)
-    } else if turbonop_size::elf::is_elf_input(&data) {
-        turbonop_size::elf::function(&data, function)
-    } else {
-        Err("-disassemble reads PE images, ELF and Mach-O files, and WebAssembly modules".into())
-    }
-    .map_err(|e| format!("{}: {e}", path.display()))?;
-    if style == Style::Json {
-        // With its source lines and variables, as a PE image's, if its
-        // debug information is found.
-        if let Ok(opened) = turbonop_program::Opened::open_with(path, pdb, slice)
-            && let Ok(program) = opened.program()
-        {
-            let compiland = program.symbols().ok().and_then(|syms| {
-                syms.iter()
-                    .find(|s| s.addr == f.address && !s.folded)
-                    .and_then(|s| s.compiland)
-            });
-            return with_debug(&program, &f, compiland);
-        }
-    }
-    Ok(render(&f, style, None))
-}
-
-/// A function's listing as JSON, with each instruction's source line and
-/// the function's parameters and locals (where each lives), from the
-/// program's debug information.
-fn with_debug(
-    program: &turbonop_program::Program<'_>,
-    f: &turbonop_size::disasm::Function<'_>,
-    compiland: Option<u32>,
-) -> Result<String, String> {
-    let base = program.image.image_base();
-    let lines = program
-        .debug
-        .source_lines()
-        .map_err(|e| format!("{}: {e}", program.debug_path.display()))?;
-    let source = |address: u64| -> Option<(String, u32)> {
-        let rva = address.checked_sub(base)?;
-        let i = lines
-            .spans
-            .partition_point(|s| s.addr <= rva)
-            .checked_sub(1)?;
-        let span = &lines.spans[i];
-        if rva >= span.addr + span.size.max(1) {
-            return None;
-        }
-        Some((lines.files.get(span.file as usize)?.clone(), span.line))
-    };
-    let text = render(f, Style::Json, Some(&source));
-    let mut json: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    let at = f.address.wrapping_sub(base);
-    json["variables"] = variables_json(&program.variables(compiland, at, f.isa));
-    let mut s = serde_json::to_string_pretty(&json).unwrap_or_default();
-    s.push('\n');
-    Ok(s)
-}
-
-/// A function's listing, in `style`, with its lines' sources if known.
-fn render(
-    f: &turbonop_size::disasm::Function<'_>,
-    style: Style,
-    sources: Option<&dyn Fn(u64) -> Option<(String, u32)>>,
-) -> String {
-    use std::fmt::Write as _;
-    use turbonop_size::disasm::{self, Arch, Edge, Flow, Labels};
-    let labels = if style == Style::Bloaty {
-        Labels::Bloaty
-    } else {
-        Labels::Blocks
-    };
-    let l = disasm::decode(f, labels);
-    match style {
-        Style::Bloaty => disasm::text(&l),
-        Style::Blocks => {
-            let mut out = String::new();
-            let _ = writeln!(out, "{}:", l.name);
-            for b in &l.blocks {
-                out.push('\n');
-                let first = &l.lines[b.first];
-                if let Some(n) = first.label {
-                    let _ = writeln!(out, "{}:", l.label_name(n));
-                }
-                for line in &l.lines[b.first..b.first + b.count] {
-                    let _ = writeln!(out, " {:>16x}    {}", line.address, line.text);
-                }
-            }
-            if let Some((at, bytes)) = &l.rest {
-                let bytes: Vec<String> = bytes.iter().map(|b| format!("{b:02x}")).collect();
-                let _ = writeln!(
-                    out,
-                    "\n {at:>16x}    (not instructions) {}",
-                    bytes.join(" ")
-                );
-            }
-            out
-        }
-        Style::Json => {
-            use serde_json::{Value, json};
-            let hex = |a: u64| format!("{a:#x}");
-            let bytes = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
-            // The source files, each once.
-            let mut files: Vec<String> = Vec::new();
-            let mut file_index: std::collections::HashMap<String, usize> =
-                std::collections::HashMap::new();
-            let mut lines = Vec::with_capacity(l.lines.len());
-            for line in &l.lines {
-                let mut o = json!({
-                    "address": hex(line.address),
-                    "bytes": bytes(&line.bytes),
-                    "text": line.text,
-                    "flow": match line.flow {
-                        Flow::Next => "next",
-                        Flow::Call => "call",
-                        Flow::Jump => "jump",
-                        Flow::Branch => "branch",
-                        Flow::Return => "return",
-                        Flow::Stop => "stop",
-                    },
-                });
-                if let Some(n) = line.label {
-                    o["label"] = Value::from(l.label_name(n));
-                }
-                if let Some(t) = line.target {
-                    o["target"] = Value::from(hex(t));
-                }
-                if let Some((file, number)) = sources.and_then(|s| s(line.address)) {
-                    let index = *file_index.entry(file).or_insert_with_key(|f| {
-                        files.push(f.clone());
-                        files.len() - 1
-                    });
-                    o["source"] = json!([index, number]);
-                }
-                lines.push(o);
-            }
-            let blocks: Vec<Value> = l
-                .blocks
-                .iter()
-                .map(|b| {
-                    json!({
-                        "label": l.lines[b.first].label.map(|n| l.label_name(n)),
-                        "first": b.first,
-                        "count": b.count,
-                        "successors": b.successors.iter().map(|&(to, edge)| json!({
-                            "block": to,
-                            "edge": match edge {
-                                Edge::Next => "next",
-                                Edge::Taken => "taken",
-                                Edge::NotTaken => "not-taken",
-                                Edge::Jump => "jump",
-                            },
-                        })).collect::<Vec<_>>(),
-                    })
-                })
-                .collect();
-            let mut s = serde_json::to_string_pretty(&json!({
-                "name": l.name,
-                "isa": match f.isa {
-                    Arch::X64 => "x86-64",
-                    other => other.name(),
-                },
-                "address": hex(f.address),
-                "size": f.code.len(),
-                "files": files,
-                "lines": lines,
-                "blocks": blocks,
-                "rest": l.rest.as_ref().map(|(at, b)| json!({ "address": hex(*at), "bytes": bytes(b) })),
-            }))
-            .unwrap_or_default();
-            s.push('\n');
-            s
-        }
-    }
-}
-
-/// `-disassemble` for a PE image: the function from its PDB's symbols (by
-/// the name they give it, or that name without its parameters), its code
-/// from the image, and every symbol's address for its calls' names.
-fn pe_listing(
-    path: &Path,
-    data: &[u8],
-    function: &str,
-    pdb: Option<&Path>,
-    style: Style,
-    slice: turbonop_macho::SliceChoice,
-) -> Result<String, String> {
-    use turbonop_coff::Machine;
-    use turbonop_size::disasm::{Arch, Function};
-    use turbonop_size::symbols::SymbolKind;
-    let image =
-        AnyImage::parse_with(data, slice).map_err(|e| format!("{}: {e}", path.display()))?;
-    let file = image
-        .pe()
-        .ok_or_else(|| format!("{}: not a PE image", path.display()))?;
-    let isa = match file.machine() {
-        Machine::AMD64 => Arch::X64,
-        Machine::I386 | Machine::CHPE_X86 => Arch::X86,
-        Machine::ARM64 | Machine::ARM64EC | Machine::ARM64X => Arch::Arm64,
-        Machine::ARMNT | Machine::THUMB => Arch::Arm,
-        m => {
-            return Err(format!(
-                "{}: no disassembler for machine {m:#06x}",
-                path.display()
-            ));
-        }
-    };
-    let opened = turbonop_program::Opened::open_with(path, pdb, slice)?;
-    let program = opened.program()?;
-    let syms = program.symbols()?;
-    let code = |k: SymbolKind| {
-        matches!(
-            k,
-            SymbolKind::Function
-                | SymbolKind::PrimaryBlock
-                | SymbolKind::SeparatedBlock
-                | SymbolKind::Thunk
-        )
-    };
-    let candidates: Vec<&turbonop_size::symbols::Symbol> = syms
-        .iter()
-        .filter(|s| code(s.kind) && !s.folded && s.size.file > 0)
-        .collect();
-    // The name as given, else the one that answers to it.
-    let target = candidates.iter().find(|s| s.name == function).copied();
-    let target = match target {
-        Some(t) => t,
-        None => {
-            let mut alone = turbonop_size::lookup::Lookup::new(function);
-            for s in &candidates {
-                alone.offer(s.addr, &s.name, || *s);
-            }
-            alone
-                .take()
-                .map_err(|e| format!("{}: {}", path.display(), e.describe("function")))?
-        }
-    };
-    let rva = u32::try_from(target.addr).map_err(|_| format!("{}: bad address", path.display()))?;
-    let size =
-        u32::try_from(target.size.file).map_err(|_| format!("{}: bad size", path.display()))?;
-    let bytes = file
-        .bytes_at_rva(turbonop_core::Rva(rva), size)
-        .map_err(|e| format!("{}: {}: {e}", path.display(), target.name))?;
-    let base = image.image_base();
-    let mut names: Vec<(u64, String)> = syms
-        .iter()
-        .filter(|s| !s.folded)
-        .map(|s| (base.wrapping_add(s.addr), s.name.clone()))
-        .collect();
-    names.sort_by_key(|a| a.0);
-    names.dedup_by_key(|n| n.0);
-    let f = Function {
-        name: target.name.clone(),
-        isa,
-        // (Windows on ARM: Thumb code only.)
-        thumb: isa == Arch::Arm,
-        data: None,
-        address: base.wrapping_add(target.addr),
-        code: bytes,
-        symbols: names,
-        riscv_arch: None,
-        big_endian: false,
-        mips_flags: 0,
-    };
-    if style != Style::Json {
-        return Ok(render(&f, style, None));
-    }
-    with_debug(&program, &f, target.compiland)
-}
-
-/// A function's parameters and locals as JSON: each one's name, type,
-/// size, fields and its pointee's fields, and where it lives over which
-/// addresses.
-fn variables_json(vars: &[turbonop_program::variables::Variable]) -> serde_json::Value {
-    use serde_json::{Value, json};
-    use turbonop_program::variables::Where;
-    let fields = |f: &[turbonop_debuginfo::layout::FlatField]| {
-        f.iter()
-            .map(|f| json!({ "name": f.name, "offset": f.offset, "size": f.size }))
-            .collect::<Vec<_>>()
-    };
-    let hex = |a: u64| format!("{a:#x}");
-    Value::Array(
-        vars.iter()
-            .map(|v| {
-                let ranges: Vec<Value> = v
-                    .locations
-                    .iter()
-                    .filter_map(|l| {
-                        let mut o = json!({
-                            "start": hex(l.start),
-                            "end": hex(l.end),
-                            "gaps": l.gaps.iter().map(|&(at, n)| json!([hex(at), n])).collect::<Vec<_>>(),
-                        });
-                        match &l.place {
-                            Where::Register(r) => o["register"] = Value::from(r.as_str()),
-                            Where::Memory { base, offset } => {
-                                o["base"] = Value::from(base.as_str());
-                                o["offset"] = Value::from(*offset);
-                            }
-                            Where::Field { register, field } => {
-                                o["register"] = Value::from(register.as_str());
-                                o["field"] = Value::from(*field);
-                            }
-                            _ => return None,
-                        }
-                        Some(o)
-                    })
-                    .collect();
-                json!({
-                    "name": v.name,
-                    "type": v.type_name,
-                    "size": v.size,
-                    "param": v.param,
-                    "inlined": v.inlined,
-                    "fields": fields(&v.fields),
-                    "pointee": fields(&v.pointee),
-                    "ranges": ranges,
-                })
-            })
-            .collect(),
-    )
-}
-
-pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
-    let options = match parse(args) {
-        Ok(o) => o,
-        Err(e) => {
-            crate::commands::misused("size", &e);
-            return ExitCode::from(2);
-        }
-    };
-    match analyze(&options, slice) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            ereport!("hexcavator size: {e}");
-            ExitCode::FAILURE
-        }
-    }
+    analyze(&asked(args, &args.rest)?, slice)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// The rollup of one image by `sources`, loading its PDB if a source
@@ -1732,7 +953,7 @@ pub(crate) fn wasm_source_map(
 
 /// The `-source-map` file for `image`: the one whose ID is the image's path
 /// as given, or its sourceMappingURL.
-fn source_map_option(image: &Path, maps: &[(String, PathBuf)]) -> Option<PathBuf> {
+pub(crate) fn source_map_option(image: &Path, maps: &[(String, PathBuf)]) -> Option<PathBuf> {
     if maps.is_empty() {
         return None;
     }
@@ -1988,25 +1209,6 @@ fn finish(result: io::Result<()>) -> Result<(), String> {
 }
 
 fn analyze(options: &Options, slice: turbonop_macho::SliceChoice) -> Result<(), String> {
-    if options.version {
-        return finish(writeln!(
-            crate::out::stdout(),
-            "hexcavator {}",
-            env!("CARGO_PKG_VERSION")
-        ));
-    }
-    if options.list_sources {
-        let mut out = crate::out::stdout();
-        let text: String = Source::ALL
-            .iter()
-            .map(|s| format!("{:<15} {}\n", s.name(), s.description()))
-            .collect();
-        return finish(out.write_all(text.as_bytes()));
-    }
-    if let Some(budget) = &options.budget {
-        let mut out = crate::out::stdout();
-        return check_budget(options, budget, &mut out, slice);
-    }
     if options.table {
         let text = size_table(options, slice)?;
         return finish(crate::out::stdout().write_all(text.as_bytes()));
@@ -2015,37 +1217,12 @@ fn analyze(options: &Options, slice: turbonop_macho::SliceChoice) -> Result<(), 
         let text = mangled_names(options, slice)?;
         return finish(crate::out::stdout().write_all(text.as_bytes()));
     }
-    if let Some(name) = &options.definition {
-        let text = definition(options, name, slice)?;
-        return finish(crate::out::stdout().write_all(text.as_bytes()));
-    }
-    if let (Some(function), Some(other)) = (&options.disassemble, &options.compare) {
-        let text = compare_functions(options, function, other, slice)?;
-        return finish(crate::out::stdout().write_all(text.as_bytes()));
-    }
-    if let Some(function) = &options.disassemble {
-        let style = if options.format == Format::Json {
-            Style::Json
-        } else if options.blocks {
-            Style::Blocks
-        } else {
-            Style::Bloaty
-        };
-        let text = disassemble(
-            &options.image,
-            function,
-            options.pdb.as_deref(),
-            style,
-            slice,
-        )?;
-        return finish(crate::out::stdout().write_all(text.as_bytes()));
-    }
     // A linked image of any format is reported by its sections, COFF
     // groups, libraries, and compilands, from its debug information (or a
     // PE image's map); an object or library, an image whose debug
     // information isn't found, or one with a Unix linker's map, by data
     // sources (bloaty's).
-    let wants_model = options.sizebench || options.findings;
+    let wants_model = options.sizebench;
     let debug_option = options.pdb.as_deref().or(options.debug_file.as_deref());
     let opened = if options.sources.is_empty() {
         default_program(options, debug_option, wants_model, slice)?
@@ -2078,9 +1255,6 @@ fn analyze(options: &Options, slice: turbonop_macho::SliceChoice) -> Result<(), 
     let image =
         AnyImage::parse_with(&image_map, slice).map_err(|e| format!("{}: {e}", show(path)))?;
     if let Some(map_path) = &options.map {
-        if options.findings {
-            return Err("-findings needs the image's PDB, not its map".into());
-        }
         let (model, _) = map_model(&image, map_path)?;
         let mut out = io::BufWriter::new(crate::out::stdout());
         let result = if options.sizebench {
@@ -2095,7 +1269,7 @@ fn analyze(options: &Options, slice: turbonop_macho::SliceChoice) -> Result<(), 
                 &arch_label(&image, &model),
                 path,
                 &format!("Map: {}", map_path.display()),
-                options.top,
+                options.rows,
             )
         };
         return finish(result.and_then(|()| out.flush()));
@@ -2106,53 +1280,6 @@ fn analyze(options: &Options, slice: turbonop_macho::SliceChoice) -> Result<(), 
     let program = opened.program()?;
     let (debug, pdb_path) = (&program.debug, opened.debug_path());
     let model = program.model()?;
-
-    if options.findings {
-        let syms = program.symbols()?;
-        let modules = debug.compilands().map_err(|e| e.to_string())?;
-        let name = |c: u32| {
-            modules
-                .get(c as usize)
-                .map_or_else(String::new, |m| m.name.clone())
-        };
-        let limit = if options.top == usize::MAX {
-            0
-        } else {
-            options.top
-        };
-        if let Some(base_path) = &options.base {
-            let base_opened =
-                turbonop_program::Opened::open_with(base_path, options.base_pdb.as_deref(), slice)?;
-            let base = base_opened.program()?;
-            let (base_image, base_debug) = (&base.image, &base.debug);
-            let base_syms = base.symbols()?;
-            let new = turbonop_size::findings::find(&image, debug, syms);
-            let old = turbonop_size::findings::find(base_image, base_debug, base_syms);
-            let (text, json) = turbonop_size::findings::compare(&new, &old, limit, options.com);
-            let out = if options.format == Format::Json {
-                json
-            } else {
-                text
-            };
-            return finish(crate::out::stdout().write_all(out.as_bytes()));
-        }
-        let (text, json) = turbonop_size::findings::report(
-            &image,
-            debug,
-            syms,
-            &name,
-            turbonop_size::findings::ReportOptions {
-                limit,
-                com: options.com,
-            },
-        );
-        let out = if options.format == Format::Json {
-            json
-        } else {
-            text
-        };
-        return finish(crate::out::stdout().write_all(out.as_bytes()));
-    }
 
     let mut out = io::BufWriter::new(crate::out::stdout());
     let result = if options.sizebench {
@@ -2175,7 +1302,7 @@ fn analyze(options: &Options, slice: turbonop_macho::SliceChoice) -> Result<(), 
                 },
                 pdb_path.display()
             ),
-            options.top,
+            options.rows,
         )
     };
     finish(result.and_then(|()| out.flush()))
@@ -2201,7 +1328,7 @@ fn default_program(
     if !linked {
         if wants_model {
             return Err(format!(
-                "{}: -sizebench and -findings read linked images, not objects or libraries",
+                "{}: --sizebench reads linked images, not objects or libraries",
                 show()
             ));
         }
@@ -2215,7 +1342,7 @@ fn default_program(
             (true, _) => Ok(Some(None)),
             (false, false) => Ok(None),
             (false, true) => Err(format!(
-                "{}: -sizebench and -findings read debug information (or a PE image's map), not a Unix linker's map",
+                "{}: --sizebench reads debug information (or a PE image's map), not a Unix linker's map",
                 show()
             )),
         };
@@ -2226,7 +1353,7 @@ fn default_program(
         // Without debug information: its data sources, which its own
         // structures and symbols label.
         Err(e @ turbonop_program::Error::NoDebug { .. }) if debug.is_none() && !wants_model => {
-            ereport!("hexcavator size: {e}: reporting by sections (give it with -debug)");
+            ereport!("hexcavator size: {e}: reporting by sections (give it with --debug)");
             Ok(None)
         }
         // (A module's source map, given, isn't debug information that a
@@ -2429,57 +1556,63 @@ mod tests {
         assert_eq!(num(u64::MAX), "18,446,744,073,709,551,615");
     }
 
-    #[test]
-    fn options() {
-        let args = |v: &[&str]| {
-            v.iter()
-                .map(std::string::ToString::to_string)
-                .collect::<Vec<_>>()
-        };
-        let o = parse(&args(&["-pdb", "x.pdb", "--top", "5", "a.dll"])).unwrap();
-        assert_eq!(o.image, PathBuf::from("a.dll"));
-        assert_eq!(o.pdb, Some(PathBuf::from("x.pdb")));
-        assert_eq!(o.top, 5);
-        assert!(!o.sizebench);
-        let o = parse(&args(&["a.dll", "-sizebench", "-top", "0"])).unwrap();
-        assert!(o.sizebench);
-        assert_eq!(o.top, usize::MAX);
-        assert!(parse(&args(&[])).is_err());
-        // Two images: summed, bloaty-style (not with -sizebench).
-        assert_eq!(
-            parse(&args(&["a.dll", "b.dll"])).unwrap().more,
-            [PathBuf::from("b.dll")]
-        );
-        assert!(parse(&args(&["-sizebench", "a.dll", "b.dll"])).is_err());
-        assert!(parse(&args(&["-top", "x", "a.dll"])).is_err());
-        assert!(parse(&args(&["-pdb"])).is_err());
-        assert!(parse(&args(&["-bogus", "a.dll"])).is_err());
+    /// The options of `size` given `args`.
+    fn parse(args: &[&str]) -> Result<Options, options::Failure> {
+        let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
+        let args = Arguments::parse(&args, OPTIONS, true)?;
+        asked(&args, &args.rest)
     }
 
     #[test]
+    fn options_of_an_image() {
+        let o = parse(&["-pdb", "x.pdb", "--limit", "5", "a.dll"]).unwrap();
+        assert_eq!(o.image, PathBuf::from("a.dll"));
+        assert_eq!(o.pdb, Some(PathBuf::from("x.pdb")));
+        assert_eq!(o.rows, 5);
+        assert!(!o.sizebench);
+        let o = parse(&["a.dll", "--sizebench", "-n", "0"]).unwrap();
+        assert!(o.sizebench);
+        assert_eq!(o.rows, usize::MAX);
+        // Two images: summed (not with --sizebench).
+        assert_eq!(
+            parse(&["a.dll", "b.dll"]).unwrap().more,
+            [PathBuf::from("b.dll")]
+        );
+        for wrong in [
+            &[][..],
+            &["--sizebench", "a.dll", "b.dll"],
+            &["--limit", "x", "a.dll"],
+            &["--debug"],
+            &["--bogus", "a.dll"],
+        ] {
+            assert!(parse(wrong).is_err(), "{wrong:?}");
+        }
+    }
+
+    /// A command line for Bloaty works.
+    #[test]
     fn bloaty_options() {
-        let args = |v: &[&str]| {
-            v.iter()
-                .map(std::string::ToString::to_string)
-                .collect::<Vec<_>>()
-        };
-        let o = parse(&args(&[
-            "-d",
-            "sections,symbols",
-            "-d",
-            "armembers",
-            "a.dll",
-        ]))
-        .unwrap();
+        let o = parse(&["-d", "sections,symbols", "-d", "armembers", "a.dll"]).unwrap();
         assert_eq!(
             o.sources,
             [Source::Sections, Source::Symbols, Source::ArMembers]
         );
         assert_eq!(o.rows, 20);
         assert_eq!(o.format, Format::Pretty);
-        let o = parse(&args(&[
-            "a.dll", "-n", "0", "-s", "vm", "-domain", "file", "-csv", "--", "b.dll",
-        ]))
+        let o = parse(&[
+            "a.dll",
+            "-n",
+            "0",
+            "-s",
+            "vm",
+            "--domain=file",
+            "--csv",
+            "-w",
+            "-C",
+            "full",
+            "--",
+            "b.dll",
+        ])
         .unwrap();
         assert_eq!(o.rows, usize::MAX);
         assert_eq!(o.sort_by, SortBy::Vm);
@@ -2488,17 +1621,17 @@ mod tests {
         assert_eq!(o.base, Some(PathBuf::from("b.dll")));
         // A diff reports by sections unless told otherwise.
         assert_eq!(o.sources, [Source::Sections]);
-        assert!(parse(&args(&["-list-sources"])).unwrap().list_sources);
-        assert!(parse(&args(&["-d", "bogus", "a.dll"])).is_err());
-        assert!(parse(&args(&["-s", "size", "a.dll"])).is_err());
-        assert!(parse(&args(&["-domain", "x", "a.dll"])).is_err());
-        assert!(parse(&args(&["a.dll", "--"])).is_err());
-        // Several images, and several bases: summed, by sections.
-        let o = parse(&args(&["a.o", "b.o", "--", "c.o", "d.o"])).unwrap();
+        let o = parse(&["a.o", "b.o", "--", "c.o", "d.o"]).unwrap();
         assert_eq!(o.more, [PathBuf::from("b.o")]);
         assert_eq!(o.more_bases, [PathBuf::from("d.o")]);
         assert_eq!(o.sources, [Source::Sections]);
-        assert!(parse(&args(&["-findings", "a.dll", "b.dll"])).is_err());
-        assert!(parse(&args(&["-n", "x", "a.dll"])).is_err());
+        for wrong in [
+            &["-d", "bogus", "a.dll"][..],
+            &["-s", "size", "a.dll"],
+            &["--domain", "x", "a.dll"],
+            &["a.dll", "--"],
+        ] {
+            assert!(parse(wrong).is_err(), "{wrong:?}");
+        }
     }
 }

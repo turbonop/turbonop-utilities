@@ -100,11 +100,48 @@ fn errors_and_mixed_kinds() {
     let (code, _, err) = diff(&[exe.as_os_str()]);
     assert_eq!(code, 2, "{err}");
     let (code, _, err) = diff(&[exe.as_os_str(), "no-such-file.exe".as_ref()]);
-    assert_eq!(code, 2, "{err}");
+    assert_eq!(code, 3, "{err}");
     let pdb = testdata("sizebench/bin/SizeBenchV2.AnalysisEngine.Tests.Dllx64Managed.pdb");
     let (code, _, err) = diff(&[exe.as_os_str(), pdb.as_os_str()]);
-    assert_eq!(code, 2, "{err}");
+    assert_eq!(code, 3, "{err}");
     assert!(err.contains("like with like"), "{err}");
+}
+
+/// One thing that differs, as the command that shows it compares it.
+#[test]
+fn one_view() {
+    let old = testdata("diff/diff-v1.exe");
+    let new = testdata("diff/diff-v2.exe");
+    for (view, says) in [
+        ("--sizes", ".text"),
+        ("--functions", "2 changed, 0 renamed, 1 added, 1 removed"),
+        ("--types", "added"),
+        ("--findings", "uplicate data"),
+    ] {
+        let view: &std::ffi::OsStr = view.as_ref();
+        let (code, out, err) = diff(&[view, old.as_os_str(), new.as_os_str()]);
+        assert_eq!(code, 1, "{view:?}: {err}");
+        assert!(out.contains(says), "{view:?}: {out}");
+        let (code, _, err) = diff(&[view, old.as_os_str(), old.as_os_str()]);
+        assert_eq!(code, 0, "{view:?}: {err}");
+        let (code, out, _) = diff(&[view, "--json".as_ref(), old.as_os_str(), new.as_os_str()]);
+        assert_eq!(code, 1);
+        assert!(serde_json::from_str::<serde_json::Value>(&out).is_ok());
+    }
+    // The old one's symbols, and the new one's, by the data source asked.
+    let (_, out, _) = diff(&[
+        "--sizes".as_ref(),
+        "--by".as_ref(),
+        "symbols".as_ref(),
+        old.as_os_str(),
+        new.as_os_str(),
+    ]);
+    assert!(out.contains("[NEW]") && out.contains("[DEL]"), "{out}");
+    for wrong in [&["--sizes", "--types"][..], &["--sizes", "--only", "bytes"]] {
+        let mut args: Vec<&std::ffi::OsStr> = wrong.iter().map(AsRef::as_ref).collect();
+        args.extend([old.as_os_str(), new.as_os_str()]);
+        assert_eq!(diff(&args).0, 2, "{wrong:?}");
+    }
 }
 
 #[test]
@@ -260,6 +297,6 @@ fn coff_groups_in_dump_and_diff() {
         v1.as_os_str(),
         v2.as_os_str(),
     ]);
-    assert_eq!(code, 2, "{err}");
+    assert_eq!(code, 3, "{err}");
     assert!(err.contains("no part 'bogus'"), "{err}");
 }

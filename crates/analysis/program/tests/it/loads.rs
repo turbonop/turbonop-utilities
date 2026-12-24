@@ -29,6 +29,7 @@ fn lines(file: &str) -> Vec<String> {
             format!("{known}{text}")
         }
         Name::None => "none".into(),
+        Name::Address => "by address".into(),
         Name::Ordinal(n) => format!("#{n}"),
         Name::Passed => "passed".into(),
         Name::Unknown => "unknown".into(),

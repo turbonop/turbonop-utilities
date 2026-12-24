@@ -73,6 +73,8 @@ pub enum Name {
     Constant { text: String, known: Known },
     /// No name (the program itself is meant).
     None,
+    /// An address, not a name: the library that has it is meant.
+    Address,
     /// An export's number, not its name.
     Ordinal(u16),
     /// The function's own argument: its callers say.
@@ -552,7 +554,11 @@ impl<'a, 'data> Reader<'a, 'data> {
                 Known::Likely
             }
         };
+        // (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS.)
+        let by_address = routine.name.starts_with("GetModuleHandleEx")
+            && matches!(flags, Some(Source::Fixed(h)) if matches!(h.value, Value::Constant(f) if f & 4 != 0));
         let name = match name {
+            _ if by_address => Name::Address,
             Source::Argument(..) => Name::Passed,
             Source::Unknown => Name::Unknown,
             Source::Fixed(h) => match h.value {

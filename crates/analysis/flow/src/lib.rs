@@ -48,7 +48,14 @@ pub struct Block {
 /// from its entry): a block starts at the entry, at each branch's target
 /// within the instructions, and after each branch, jump, return, or trap.
 /// Branches to elsewhere (tail calls) and indirect jumps have no edge.
+/// (Code that runs past the last address there is, as a damaged image's may,
+/// has blocks up to there.)
 pub fn blocks(instructions: &[InstructionFlow]) -> Vec<Block> {
+    let ordered = instructions
+        .windows(2)
+        .position(|w| w[1].address <= w[0].address)
+        .map_or(instructions.len(), |i| i + 1);
+    let instructions = &instructions[..ordered];
     let Some(first) = instructions.first() else {
         return Vec::new();
     };

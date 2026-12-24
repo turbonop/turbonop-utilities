@@ -171,6 +171,7 @@ pub fn is_code(kind: SymbolKind) -> bool {
             | SymbolKind::PrimaryBlock
             | SymbolKind::SeparatedBlock
             | SymbolKind::Thunk
+            | SymbolKind::NativeCode
     )
 }
 

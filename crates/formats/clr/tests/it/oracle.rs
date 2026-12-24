@@ -52,6 +52,12 @@ fn hello_exe_matches_the_oracle() {
     check("Hello.exe");
 }
 
+/// (Its metadata: ClrDump doesn't read native code. See `native.rs`.)
+#[test]
+fn ready_to_run_dll_matches_the_oracle() {
+    check("ReadyToRun.dll");
+}
+
 /// The oracle's dump of `path`, if it runs here.
 fn oracle(path: &Path) -> Option<String> {
     let out = Command::new("dotnet")

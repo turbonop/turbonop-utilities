@@ -611,8 +611,6 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
   from their metadata and portable PDB
   (`turbonop_debuginfo::clr_backend::ClrInfo`, a kind of `DebugInfo`), or
   says why it can't. Left:
-  - **Generic instantiations**: what ReadyToRun code of them takes, once it
-    is decoded (IL has one copy of each).
   - **A C++/CLI image's native code** from its Windows PDB beside the
     metadata (a note says the PDB isn't read), and layouts of its native
     types (which its metadata has as sizes alone).
@@ -630,13 +628,14 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     .NET types may have) are one to `builder.rs` (`Identity::ByName`).
   - **`dump`**: the tables, and resources; `info --json`'s fields (only
     the text `info` has the metadata now).
-  - **ReadyToRun decoded**: method entry points (MethodDefEntryPoints'
-    native array, InstanceMethodEntryPoints' native hashtable), and
-    RuntimeFunctions (the native code: `size` labels the sections as
-    wholes, and should charge each method its native code too, and
-    disassemble it), import sections and fixups,
-    inlining and debug info; composite images (whose header is the
-    `RTR_HEADER` export, not ManagedNativeHeader).
+  - **ReadyToRun, the rest** (its methods' native code, instantiations,
+    import cells, and fixups are read): what was inlined where
+    (InliningInfo2, CrossModuleInlineInfo) for `inlines`; the variables'
+    places, from its debug information; its garbage collection information
+    and exception clauses, in a listing; its debug information charged to
+    the methods it is of. Composite images: the library reads one's
+    components as documented (unchecked: none was at hand), but the commands
+    take the image, which has no CLI header, for a native DLL.
   - **Native AOT images** (no CLI header: .NET's own metadata, the
     `__ReadyToRunHeader` of the runtime's type manager).
   - **Portable PDBs, the rest**: local constant signatures, import scope

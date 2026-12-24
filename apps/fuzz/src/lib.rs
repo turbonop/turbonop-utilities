@@ -780,9 +780,31 @@ fn clr(data: &[u8], s: &Scratch) {
             cli.vtable_fixups(),
         );
         let _ = cli.compiler_identifier();
+        ready_to_run(&cli);
         let f = s.file("input-clr.bin", data);
         hexcavator(&["info", &f]);
     }
+}
+
+/// A ReadyToRun image's native tables: each method, its name, its fixups,
+/// and its code's IL; and each import cell.
+fn ready_to_run(cli: &turbonop_clr::CliImage<'_>) {
+    use turbonop_clr::r2r::{debug, names::Namer};
+    let Ok(Some(image)) = cli.native_image() else {
+        return;
+    };
+    let namer = Namer::new(&image, Some(cli.metadata()));
+    for m in image.methods() {
+        let _ = (namer.native_method(m), image.fixups(m));
+        let _ = debug::bounds(&image, m.functions.start);
+        for f in image.functions_of(m) {
+            let _ = f.end.map(|end| end - f.start);
+        }
+    }
+    for c in image.cells() {
+        let _ = c.fixup.map(|f| namer.fixup(&f));
+    }
+    let _ = image.owner();
 }
 
 /// Android DEX files: every id, class's data, code item and its

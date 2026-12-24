@@ -121,7 +121,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let inlined = Inlined::read(&program)?;
     session.check()?;
     let all = &inlined.list;
-    let notes = if let Some(note) = managed::note(&program, managed::INLINES) {
+    let notes = if let Some(note) = managed::note(&program, managed::inlines(&program)) {
         vec![note]
     } else if all.is_empty() {
         let recorded = program.debug.recorded().functions;
@@ -155,7 +155,7 @@ pub fn copies(session: &Session, request: &Request<'_>, name: &str) -> Result<Co
         _ => pick(inlined.names(), name, "inlined function").map_err(|e| {
             let recorded = program.debug.recorded().functions;
             let why = unrecorded(&opened, recorded, "inlined functions");
-            managed::note(&program, managed::INLINES)
+            managed::note(&program, managed::inlines(&program))
                 .or_else(|| why.into_iter().next())
                 .map_or(e, Error::NotFound)
         })?,

@@ -75,6 +75,12 @@ the command line; 3, it couldn't be done).
   .NET (or .NET Framework) finds them, and the native libraries its P/Invokes
   name; a version that won't do, and types and functions that aren't there.
   `--dotnet-root` says where .NET is installed.
+- .NET images compiled ahead of time (ReadyToRun): each method's native code
+  has its own size, apart from its IL's, and so has each instantiation of a
+  generic method. The disassembly shows a method's native code beside its IL,
+  each piece under the IL it is of, with what the runtime must resolve before
+  it first runs; `refs` and `at` know both, and `findings` has the generic
+  methods with several instantiations.
 - Java class files, JARs, and Android DEX files in every command and page but
   `dump`: methods, fields, and the metadata of each, by class and package, with
   every byte of the file charged once; bytecode by block, with its handlers,

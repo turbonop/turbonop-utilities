@@ -158,6 +158,8 @@ pub struct Xref {
     pub linker: Linker,
     /// The instruction set of the image's code.
     pub arch: Arch,
+    /// That of a .NET image's native code, if it has any beside its IL.
+    pub native: Option<Arch>,
     /// How its code is read (its words' byte order, MIPS's flags).
     pub mode: turbonop_isa_code::Mode,
     pub graph: Graph,
@@ -211,6 +213,13 @@ pub enum Kept {
 }
 
 impl Xref {
+    /// The instruction set of node `n`'s code: the image's, but of a .NET
+    /// method's native code.
+    pub fn arch_of(&self, n: u32) -> Arch {
+        let is_native = self.kinds.get(n as usize) == Some(&Some(SymbolKind::NativeCode));
+        self.native.filter(|_| is_native).unwrap_or(self.arch)
+    }
+
     /// Every node's index.
     pub fn ids(&self) -> std::ops::Range<u32> {
         // The builder holds the count below u32::MAX.
@@ -772,6 +781,7 @@ fn finish(
     Ok(Xref {
         linker,
         arch,
+        native: None,
         mode,
         graph,
         names,

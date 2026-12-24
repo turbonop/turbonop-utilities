@@ -401,20 +401,54 @@ fn clr_details(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<String> {
         .map(|(table, n)| format!("{table} {n}"))
         .collect();
     out.push(format!("metadata tables: {}", rows.join(", ")));
-    match cli.ready_to_run() {
-        Ok(Some(r)) => {
-            let compiler = cli
-                .compiler_identifier()
-                .map_or_else(String::new, |c| format!(", {c}"));
-            out.push(format!(
-                "ReadyToRun {}.{}, {} sections{compiler}",
-                r.major_version,
-                r.minor_version,
-                r.sections.len()
-            ));
-        }
-        Ok(None) => {}
-        Err(e) => out.push(format!("ReadyToRun header unreadable: {e}")),
+    out.extend(native_details(&cli));
+    out
+}
+
+/// Of an assembly compiled ahead of time: its native code.
+fn native_details(cli: &turbonop_clr::CliImage<'_>) -> Vec<String> {
+    use turbonop_clr::r2r::NativeKind;
+    let image = match cli.native_image() {
+        Ok(Some(image)) => image,
+        Ok(None) => return Vec::new(),
+        Err(e) => return vec![format!("ReadyToRun header unreadable: {e}")],
+    };
+    let header = image.header();
+    let mut out = Vec::new();
+    let compiler = cli
+        .compiler_identifier()
+        .map_or_else(String::new, |c| format!(", {c}"));
+    let (machine, system) = image.target();
+    out.push(format!(
+        "ReadyToRun {}.{} for {}{}, {} sections{compiler}",
+        header.major_version,
+        header.minor_version,
+        machine.short_name(),
+        system.map_or_else(String::new, |s| format!(" {s}")),
+        header.sections.len()
+    ));
+    if let Some(owner) = image.owner() {
+        out.push(format!("its native code is in {owner}"));
+    }
+    let of = |kind| image.methods().iter().filter(|m| m.kind == kind).count();
+    let code: u64 = image
+        .functions()
+        .iter()
+        .filter_map(|f| f.end.map(|end| u64::from(end - f.start)))
+        .sum();
+    out.push(format!(
+        "native code of {} and {} ({} bytes), {}",
+        count(of(NativeKind::Method), "method", "methods"),
+        count(
+            of(NativeKind::Instance),
+            "instance of generic ones",
+            "instances of generic ones"
+        ),
+        num(code),
+        count(image.cells().len(), "import cell", "import cells")
+    ));
+    for problem in image.problems() {
+        out.push(format!("its native tables are damaged: {problem}"));
     }
     out
 }

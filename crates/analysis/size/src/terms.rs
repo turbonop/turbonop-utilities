@@ -116,9 +116,43 @@ pub fn in_format(source: Source, format: Format) -> Result<&'static str, &'stati
     })
 }
 
+/// What the labels of `source` are in a .NET assembly, whose metadata says
+/// what [`in_format`] has a PE image's PDB say.
+///
+/// # Errors
+///
+/// Why it has none.
+pub fn in_an_assembly(source: Source) -> Result<&'static str, &'static str> {
+    Ok(match source {
+        Source::Groups => return Err("none: a .NET compiler records no COFF groups"),
+        Source::Symbols => "methods, fields' data, and the metadata of each, from its metadata",
+        Source::RawSymbols | Source::FullSymbols => "the same as symbols",
+        Source::CompileUnits | Source::ArMembers => "types, from its metadata",
+        Source::Libraries => "its types' namespaces, from its metadata",
+        Source::Inlines => "file:line of each span of a method's IL, from its portable PDB",
+        Source::SourceFiles => "the file each method's IL is from, from its portable PDB",
+        Source::Crates => "a symbol's top-level namespace",
+        Source::CrateOrigins => return Err("none: it has no Rust"),
+        Source::Sections | Source::Segments | Source::InputFiles | Source::Archs => {
+            return in_format(source, Format::Pe);
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An assembly's are not a native image's.
+    #[test]
+    fn in_an_assembly_s_terms() {
+        for &source in Source::ALL {
+            let said = in_an_assembly(source).unwrap_or_else(|why| why);
+            for theirs in [".lib)", "compiland", "the PDB", "DWARF"] {
+                assert!(!said.contains(theirs), "{source:?}: {said}");
+            }
+        }
+    }
 
     /// Every source is something in some format, and no format's terms are
     /// another's.

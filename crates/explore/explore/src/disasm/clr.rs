@@ -8,6 +8,7 @@ use turbonop_image::{AnyImage, ImageView as _};
 use turbonop_isa::{Format as _, Isa as _};
 use turbonop_isa_code::{Flow, InstructionFlow};
 use turbonop_listing::disasm::{Labels, Line, Listing};
+use turbonop_program::data::address_of;
 use turbonop_program_model::clr;
 
 use super::{Body, Code, Disassembly, Request, of_file, place_sources};
@@ -28,9 +29,17 @@ pub(super) fn disassembly(
         .map_err(|e| wrong(e.to_string()))?
         .ok_or_else(|| wrong("not a .NET image".into()))?;
     let names = Names::of(cli.metadata());
-    let (method, name) =
-        clr::method_named(&names, request.function).map_err(|why| wrong(why.to_string()))?;
-    let text = clr::listing(data, &name).map_err(|why| wrong(why.to_string()))?;
+    let (method, name) = match address_of(request.function) {
+        // (Where it begins: see `disassembly` of any format.)
+        Some(at) => at
+            .checked_sub(image.image_base())
+            .and_then(|rva| clr::method_at(cli.metadata(), &names, rva))
+            .ok_or_else(|| wrong(format!("no method's IL is at {at:#x}")))?,
+        None => {
+            clr::method_named(&names, request.function).map_err(|why| wrong(why.to_string()))?
+        }
+    };
+    let text = clr::listing_of(&cli, method, &name).map_err(|why| wrong(why.to_string()))?;
     let body = cli.method_body(method).map_err(|e| wrong(e.to_string()))?;
     let row: Option<turbonop_clr::tables::MethodDefRow> = cli.metadata().row(method);
     let (Some(body), Some(row)) = (body, row) else {

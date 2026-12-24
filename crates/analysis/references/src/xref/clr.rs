@@ -70,7 +70,9 @@ pub fn clr(
             roots.push((n, Root::Kept(why.into())));
         }
     }
-    let arch = image.arch();
+    // (Its code is IL, whatever machine its header is for: nothing that
+    // reads the graph's code again may take it for that machine's.)
+    let arch = turbonop_core::Arch::Cil;
     let mut x = finish(b, &infos, roots, debug, arch, Linker::Managed, |_| false)?;
     x.unknown = Some(Unknown::Managed);
     Ok(x)

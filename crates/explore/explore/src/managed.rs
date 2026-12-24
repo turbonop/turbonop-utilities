@@ -19,6 +19,7 @@ pub(crate) const IDENTICAL: &str =
 pub(crate) const TEMPLATES: &str =
     "generic methods are instantiated as a .NET assembly runs: it holds one copy of each";
 pub(crate) const LAYOUTS: &str = "the runtime decides where a .NET type's fields are, and so its size, unless its layout is explicit: only what is declared is known of the others";
+pub(crate) const LOADS: &str = "a .NET assembly: the native libraries its methods are declared to be in (P/Invoke), and what its IL loads by name, aren't followed";
 pub(crate) const RUST: &str = "a .NET assembly: it has no Rust";
 
 pub(crate) const GENERICS: &str = "a .NET assembly: this answers of Rust's generic functions, and it has none (a .NET one is instantiated as the program runs)";

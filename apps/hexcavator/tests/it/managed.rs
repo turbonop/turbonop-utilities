@@ -231,3 +231,87 @@ fn a_references_graph_is_ils() {
     assert!(ok, "{err}");
     assert!(out.contains("it is public"), "{out}");
 }
+
+/// The one field with 24 bytes of initial data (six primes).
+const PRIMES: &str = "<PrivateImplementationDetails>::197B93CAE488D58D929E2B5C281928D60E9685B6EB8995CA3754876945D862FA4";
+
+#[test]
+fn a_fields_data_by_name_and_by_address() {
+    let bytes = "020000000300000005000000070000000b0000000d000000";
+    let named = json("data", &[SAMPLE, PRIMES]);
+    assert_eq!(named["bytes"], bytes);
+    assert_eq!(named["address"], "0x10005ef0");
+    // From its start, or from its middle, by either kind of address.
+    for (address, offset) in [("0x10005ef0", 0), ("0x5ef4", 4), ("0x10005ef4", 4)] {
+        let at = json("data", &[SAMPLE, address]);
+        assert_eq!(
+            (&at["name"], &at["bytes"]),
+            (&named["name"], &named["bytes"])
+        );
+        assert_eq!(at["offset"], offset);
+        assert_eq!(at["referrers"][0]["name"], "Sample.Circle::get_Primes()");
+        // (No word of it is an address: IL names data by tokens.)
+        assert_eq!(at["pointers"].as_array().unwrap().len(), 0);
+    }
+    // A method's bytes have no value; its name leads to its IL instead.
+    let method = json("data", &[SAMPLE, "0x100021f8"]);
+    assert_eq!(method["name"], "Sample.Code::Exceptions(int32)");
+    assert!(method["decoded"].is_null(), "{method}");
+    let (ok, _, err) = run(&["data", SAMPLE, "Sample.Code::Exceptions(int32)"]);
+    assert!(!ok && err.contains("disassemble it"), "{err}");
+}
+
+#[test]
+fn a_method_by_address_is_its_il() {
+    let named = json("disasm", &[SAMPLE, "Sample.Code::Exceptions(int32)"]);
+    // (Its header's address, and one in its code, by either kind.)
+    for address in ["0x100021f0", "0x100021fd", "0x21fd"] {
+        assert_eq!(json("disasm", &[SAMPLE, address]), named, "{address}");
+    }
+    let (ok, _, err) = run(&["disasm", SAMPLE, "0x10005ef0"]);
+    assert!(!ok && err.contains("no method's IL is at"), "{err}");
+}
+
+/// IL is never read as the machine's code its header is for: what a method
+/// calls, what is loaded by name, and what differs come of IL, or aren't
+/// said.
+#[test]
+fn il_is_not_taken_for_native_code() {
+    for image in [SAMPLE, HELLO, WINDOWS_PDB] {
+        let deps = json("deps", &["--dynamic", image]).to_string();
+        assert!(deps.contains("what its IL loads by name"), "{deps}");
+    }
+    // An assembly's method whose IL has a number that would be an address in
+    // a native image differs, if that alone does.
+    let data = std::fs::read(SAMPLE).unwrap();
+    let dir = std::env::temp_dir().join(format!("hexcavator-il-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // `Exceptions`' first `ldstr`'s operand (its bytes in the file: `.text`
+    // is at 0x2000 in memory and 0x200 in the file).
+    let at = 0x21f0 + 12 + 5 - 0x2000 + 0x200;
+    assert_eq!(data[at - 1], 0x72, "an ldstr");
+    let mut other = data.clone();
+    other[at] ^= 0x10;
+    let changed = dir.join("Sample.dll");
+    std::fs::write(&changed, &other).unwrap();
+    std::fs::copy(SAMPLE.replace(".dll", ".pdb"), dir.join("Sample.pdb")).unwrap();
+    let changed = changed.to_str().unwrap().to_string();
+    let (_, out, err) = run(&["diff", SAMPLE, &changed]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(out.contains("Sample.Code::Exceptions(int32)"), "{out}{err}");
+    assert!(out.contains("1 differ;"), "{out}");
+}
+
+#[test]
+fn its_sources_in_its_terms() {
+    let listed = json("size", &["--list-sources", SAMPLE]);
+    let sources = listed["sources"].as_array().unwrap();
+    let of = |name: &str| sources.iter().find(|s| s["name"] == name).unwrap();
+    assert_eq!(
+        of("libraries")["description"],
+        "its types' namespaces, from its metadata"
+    );
+    assert_eq!(of("groups")["available"], false);
+    let (_, out, _) = run(&["size", "-d", "inlines", "-n", "0", SAMPLE]);
+    assert!(out.contains("Sample.cs:141"), "{out}");
+}

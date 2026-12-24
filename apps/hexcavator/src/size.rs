@@ -267,7 +267,13 @@ fn list_sources(args: &Arguments, session: &Session) -> Result<String, options::
             format => format,
         },
     };
-    let found = size::sources(&configuration(args)?, format);
+    let config = configuration(args)?;
+    let of_assembly = (args.rest.first()).is_some_and(|f| size::is_assembly(Path::new(f)));
+    let found = if of_assembly {
+        size::assembly_sources(&config)
+    } else {
+        size::sources(&config, format)
+    };
     if args.has("json") {
         return Ok(line_of_json(found)?);
     }

@@ -838,18 +838,28 @@ impl std::error::Error for Unlisted {
 /// If the image isn't managed or can't be read, or not just one method has
 /// the name.
 pub fn listing(data: &[u8], function: &str) -> std::result::Result<String, Unlisted> {
-    use std::fmt::Write as _;
     let cli = CliImage::parse_bytes(data)
         .map_err(Unlisted::Unread)?
         .ok_or(Unlisted::NotManaged)?;
+    let (m, name) = method_named(&Names::of(cli.metadata()), function)?;
+    listing_of(&cli, m, &name)
+}
+
+/// The IL of the method whose row is `m`, and whose name `name`, as
+/// [`listing`] has it.
+///
+/// # Errors
+///
+/// If its body can't be read.
+pub fn listing_of(cli: &CliImage<'_>, m: u32, name: &str) -> std::result::Result<String, Unlisted> {
+    use std::fmt::Write as _;
     let md = cli.metadata();
-    let (m, name) = method_named(&Names::of(md), function)?;
     let mut out = format!("{name}:\n");
     let Some(body) = cli.method_body(m).map_err(Unlisted::Unread)? else {
         let _ = writeln!(out, "  // {NO_BODY}");
         return Ok(out);
     };
-    let mut heading = heading(&cli, m, &body).into_iter();
+    let mut heading = heading(cli, m, &body).into_iter();
     // (What isn't a clause is a comment.)
     for l in heading
         .by_ref()
@@ -911,6 +921,17 @@ pub fn method_named(names: &Names, function: &str) -> std::result::Result<(u32, 
             methods: found.into_iter().map(|(_, n)| n.clone()).collect(),
         }),
     }
+}
+
+/// The method whose body is at `rva`: its row, and its name.
+pub fn method_at(md: &Metadata<'_>, names: &Names, rva: u64) -> Option<(u32, String)> {
+    (1u32..)
+        .zip(&names.methods)
+        .find(|&(m, _)| {
+            md.row::<MethodDefRow>(m)
+                .is_some_and(|r| r.rva != 0 && u64::from(r.rva) == rva)
+        })
+        .map(|(m, name)| (m, name.clone()))
 }
 
 fn has_locals(md: &Metadata<'_>, body: &turbonop_clr::body::MethodBody<'_>) -> bool {

@@ -13,6 +13,8 @@ pub enum Error {
     Program(turbonop_program::Error),
     /// The program's dependencies couldn't be looked for.
     Dependencies(turbonop_deps::Error),
+    /// A saved graph of dependencies couldn't be read: which, and why.
+    Saved(String),
     /// The program has nothing the request asks for: that, as text.
     NotFound(String),
     /// What was asked for couldn't be written.
@@ -24,7 +26,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Request(why) | Error::NotFound(why) => f.write_str(why),
+            Error::Request(why) | Error::NotFound(why) | Error::Saved(why) => f.write_str(why),
             Error::Program(e) => e.fmt(f),
             Error::Dependencies(e) => e.fmt(f),
             Error::Write(e) => e.fmt(f),
@@ -52,7 +54,10 @@ impl From<turbonop_program::Error> for Error {
 
 impl From<turbonop_deps::Error> for Error {
     fn from(e: turbonop_deps::Error) -> Self {
-        Error::Dependencies(e)
+        match e {
+            turbonop_deps::Error::Order(why) => Error::Request(why),
+            e => Error::Dependencies(e),
+        }
     }
 }
 

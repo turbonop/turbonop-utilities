@@ -2,6 +2,7 @@
 //! checksum, its subsystem, where it would be loaded, its size, and which
 //! symbols it has or names.
 
+use sha2::{Digest as _, Sha256};
 use turbonop_image::{AnyImage, DebugId, ImageView};
 use turbonop_macho::{LoadCommandType, version_string};
 use turbonop_pe_image::version::dotted;
@@ -25,6 +26,8 @@ pub struct Facts {
     pub checksum: Option<Checksum>,
     /// A PE image's subsystem, and its version.
     pub subsystem: Option<String>,
+    /// Its contents' SHA-256: two files that have the same are the same.
+    pub sha256: Option<[u8; 32]>,
     /// The symbols it has, and what it says of those elsewhere.
     pub symbols: Vec<String>,
 }
@@ -57,6 +60,7 @@ pub(crate) fn read(data: &[u8]) -> Option<Facts> {
         file_size: data.len() as u64,
         image_size: extent.map(|(start, end)| end.saturating_sub(start)),
         preferred_base: extent.map(|(start, _)| start),
+        sha256: Some(Sha256::digest(data).into()),
         ..Facts::default()
     };
     let has = |name: &[u8]| image.section_by_name(name).is_some();

@@ -18,6 +18,10 @@
 //! (`__unwind_info`), its FDE in `__eh_frame` if it has one (the compact
 //! encoding can't say how to unwind it), and the LSDA the compact unwind's
 //! index names for it (in `__gcc_except_tab`).
+//!
+//! WebAssembly's: instructions, in place of both (see [`wasm`]).
+
+mod wasm;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use turbonop_image::ImageView;
@@ -32,9 +36,11 @@ use turbonop_xref::Edge;
 pub struct FunctionEh {
     /// The function (a node of the graph).
     pub node: u32,
-    /// Its unwind information's bytes.
+    /// Its unwind information's bytes (WebAssembly's: those of the
+    /// instructions that say what is caught).
     pub unwind: u64,
-    /// Its handlers' data's bytes (cleanups, catches): none if it has none.
+    /// Its handlers' data's bytes (cleanups, catches): none if it has none
+    /// (WebAssembly's: their code's).
     pub handlers: u64,
 }
 
@@ -72,6 +78,13 @@ pub fn exceptions(
     } else if image.coff().is_some() {
         pe_costs(x, symbols, &mut costs);
     }
+    // (A module's code says what throws as it says what is caught.)
+    let mut throwing = None;
+    if let Some(m) = image.wasm() {
+        let (of_module, throws) = wasm::costs(m, x);
+        costs = of_module;
+        throwing = Some(throws);
+    }
     let mut functions: Vec<FunctionEh> = costs
         .into_iter()
         .filter(|(_, (u, h))| u + h > 0)
@@ -88,7 +101,9 @@ pub fn exceptions(
     });
     // (Only if something has handlers' data: which may throw is a pass
     // over all the code.)
-    let throws = if functions.iter().any(|f| f.handlers > 0) {
+    let throws = if let Some(throws) = &throwing {
+        throws.clone()
+    } else if functions.iter().any(|f| f.handlers > 0) {
         may_throw(image, x)
     } else {
         FxHashSet::default()
@@ -97,7 +112,9 @@ pub fn exceptions(
         .iter()
         .enumerate()
         .filter(|(_, f)| {
-            f.handlers > 0 && !throws.contains(&f.node) && !reaches_throw(x, f.node, &throws)
+            f.handlers > 0
+                && !throws.contains(&f.node)
+                && (throwing.is_some() || !reaches_throw(x, f.node, &throws))
         })
         .map(|(i, _)| i)
         .collect();

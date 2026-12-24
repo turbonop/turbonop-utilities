@@ -922,6 +922,7 @@ dependencies = [
  "turbonop-references",
  "turbonop-size",
  "turbonop-wasm",
+ "turbonop-wasm-isa",
  "turbonop-xref",
 ]
 
@@ -970,6 +971,8 @@ name = "turbonop-binary-diff"
 version = "0.0.7"
 dependencies = [
  "turbonop-arm64",
+ "turbonop-cil",
+ "turbonop-clr",
  "turbonop-codeview",
  "turbonop-coff",
  "turbonop-core",

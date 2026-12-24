@@ -1848,3 +1848,85 @@ fn recommend_identical_data() {
         "{found}"
     );
 }
+
+/// `hexcavator recommend --json` of a testdata/wasm module.
+fn recommend_wasm(module: &str, importers: Option<&str>) -> serde_json::Value {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/wasm");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hexcavator"));
+    command.args(["recommend", "--json"]).arg(dir.join(module));
+    if let Some(importers) = importers {
+        command.arg("--importers").arg(dir.join(importers));
+    }
+    let out = command.output().unwrap();
+    assert!(
+        out.status.success(),
+        "{module}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// A WebAssembly module's exports that none of its importers imports
+/// (tools/wasm/exports.c), with the functions kept for them alone, and that
+/// its host may use them; nothing without importers.
+#[test]
+fn recommend_wasm_exports() {
+    let unused = |v: &serde_json::Value| {
+        let all = v["recommendations"].as_array().unwrap();
+        all.iter().find(|r| r["kind"] == "visibility").cloned()
+    };
+    let v = recommend_wasm("exports/library.wasm", None);
+    assert!(unused(&v).is_none(), "{v}");
+    // (Of the directory's, only the one imports anything.)
+    for importers in ["exports/importer.wasm", "exports"] {
+        let v = recommend_wasm("exports/library.wasm", Some(importers));
+        assert_eq!(v["importerCount"], 1, "{v}");
+        let r = unused(&v).unwrap();
+        let advice = r["advice"].as_str().unwrap();
+        assert!(
+            advice.contains("if its host doesn't use it either")
+                && advice.ends_with(
+                    "2 exports aren't imported by the importer given, and 4 functions are there for them alone"
+                ),
+            "{advice}"
+        );
+        assert_eq!(r["exampleCount"], 4, "{r}");
+    }
+}
+
+/// What exception handling costs a WebAssembly module's functions, in both
+/// encodings (tools/wasm/exceptions.cpp; the sizes, by its disassembly).
+#[test]
+fn recommend_wasm_exceptions() {
+    // (`try` with its type, catch_all or `catch` with a padded tag, `end`;
+    // `try_table` with its catches, `end`.)
+    let legacy = [
+        ("caught(int)", 9, 112, false),
+        ("guarded(int)", 4, 22, false),
+        ("needless(int)", 4, 22, true),
+    ];
+    let try_table = [
+        ("caught(int)", 11, 113, false),
+        ("guarded(int)", 6, 25, false),
+        ("needless(int)", 6, 25, true),
+    ];
+    for (module, expected) in [
+        ("exceptions/legacy.wasm", legacy),
+        ("exceptions/try-table.wasm", try_table),
+    ] {
+        let v = recommend_wasm(module, None);
+        let e = &v["exceptions"];
+        let functions = e["functions"].as_array().unwrap();
+        // (Not plain, or harmless, which handle nothing.)
+        assert_eq!(functions.len(), expected.len(), "{e}");
+        for (f, (name, catching, handlers, needless)) in functions.iter().zip(expected) {
+            assert_eq!(f["name"], name, "{e}");
+            assert_eq!(f["unwindSize"], catching, "{e}");
+            assert_eq!(f["handlerSize"], handlers, "{e}");
+            assert_eq!(f["needless"], needless, "{e}");
+        }
+    }
+    // A module without any.
+    let v = recommend_wasm("sample-dwarf.wasm", None);
+    assert!(v["exceptions"].is_null(), "{v}");
+}

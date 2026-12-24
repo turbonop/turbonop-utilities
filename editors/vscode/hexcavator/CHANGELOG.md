@@ -68,7 +68,8 @@ the command line; 3, it couldn't be done).
   names from a portable PDB, beside the assembly or in it; IL by block, by
   source line, and as a graph; references as IL's tokens name them. What an
   assembly can't have, or its runtime decides (a layout, virtual function
-  tables, inlining), is said, not shown as none.
+  tables, inlining), is said, not shown as none. `hexcavator diff` compares
+  methods by what their tokens name, not by the rows a build gave them.
 - Java class files, JARs, and Android DEX files in every command and page but
   `dump`: methods, fields, and the metadata of each, by class and package, with
   every byte of the file charged once; bytecode by block, with its handlers,
@@ -84,6 +85,10 @@ the command line; 3, it couldn't be done).
   refers to them.
 - Libraries are named where the file itself says: a Mach-O image's debug map, and
   a Rust program's crates. Where nothing does, that is said, with what would.
+- `hexcavator recommend --importers`, of a WebAssembly module: the exports the
+  modules given don't import, and the functions kept for those exports alone;
+  and what exception handling costs each function (in JSON, and on the Findings
+  page), in both of WebAssembly's encodings of it.
 - `hexcavator security` says a mitigation is not known where the binary doesn't
   show it (a stripped static program's stack canaries, say), and why, in place
   of "no". It checks more: Rust's overflow checks, in every format; code apart

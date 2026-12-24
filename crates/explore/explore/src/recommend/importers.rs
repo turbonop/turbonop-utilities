@@ -71,8 +71,9 @@ impl Files {
         }
     }
 
-    /// What they import of the image named `name`, read in parallel.
-    fn imports_of(&self, name: Option<&[u8]>) -> Imports {
+    /// What they import of the image named `name`, which exports `exports`,
+    /// read in parallel.
+    fn imports_of(&self, exports: &exports::Exports<'_>, name: Option<&[u8]>) -> Imports {
         let threads = std::thread::available_parallelism()
             .map_or(1, std::num::NonZero::get)
             .min(self.found.len().max(1));
@@ -84,7 +85,9 @@ impl Files {
                 .map(|part| {
                     scope.spawn(move || {
                         part.iter()
-                            .filter_map(|p| exports::imports_of(&Mmap::open(p).ok()?, name))
+                            .filter_map(|p| {
+                                exports::imports_from(&Mmap::open(p).ok()?, exports, name)
+                            })
                             .collect::<Vec<_>>()
                     })
                 })
@@ -114,7 +117,7 @@ pub(super) fn with_exports(
     };
     let file_name = path.file_name().map(|n| n.as_encoded_bytes().to_vec());
     let name = ex.name.map(<[u8]>::to_vec).or(file_name);
-    let imports = importers.map(|files| files.imports_of(name.as_deref()));
+    let imports = importers.map(|files| files.imports_of(&ex, name.as_deref()));
     let c_prefix = image.symbol_prefix();
     // (By whichever scheme mangled it; a Mach-O C name without its `_`.)
     let demangle = |n: &[u8]| -> String {

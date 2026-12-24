@@ -7,7 +7,8 @@ rem symbol tables: weak.c's objects (weak.o, weak-arm64.o; weak.obj, for
 rem MSVC's target), and library.dll (exports, and its symbols); with
 rem dumpbin's /symbols of each, and of program.exe (*.symbols.txt). And
 rem program.c's objects, with DWARF a linker would relocate (program.o,
-rem program-arm64.o). LLVM_BIN names an LLVM bin directory.
+rem program-arm64.o). And unwound.exe, of two objects, with exception data and
+rem base relocations. LLVM_BIN names an LLVM bin directory.
 setlocal
 if "%LLVM_BIN%"=="" (echo set LLVM_BIN to the bin directory of an LLVM build or release 1>&2 & exit /b 1)
 set OUT=%~dp0..\..\testdata\mingw
@@ -25,6 +26,7 @@ set CF=-g -O1 -ffreestanding -nostdlib -fno-ident -fuse-ld=lld -ffunction-sectio
 set OF=-g -O1 -ffreestanding -fno-ident -ffunction-sections -fdata-sections -c
 "%LLVM_BIN%\clang.exe" --target=x86_64-w64-windows-gnu %OF% "%~dp0program.c" -o program.o || exit /b 1
 "%LLVM_BIN%\clang.exe" --target=aarch64-w64-windows-gnu %OF% "%~dp0program.c" -o program-arm64.o || exit /b 1
+"%LLVM_BIN%\clang.exe" --target=x86_64-w64-windows-gnu %CF% -fasynchronous-unwind-tables "%~dp0unwound.c" "%~dp0frames.c" -o unwound.exe || exit /b 1
 rem dumpbin's view of each symbol table, which hexcavator dump -symbols matches.
 for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set VS=%%i
 call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" amd64 >nul 2>&1 || exit /b 1

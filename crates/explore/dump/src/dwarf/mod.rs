@@ -88,13 +88,13 @@ const SPILL_AT: usize = 1 << 20;
 /// has DWARF, or its debug file.
 fn open(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<(String, Mmap, Mmap), Error> {
     let file = o.file.as_deref().unwrap_or_default();
-    let image = Mmap::open(file).map_err(Error::io(file))?;
+    let image = turbonop_member::open(file).map_err(Error::io(file))?;
     if let Some(d) = &o.debug {
-        let map = Mmap::open(d).map_err(Error::io(d))?;
+        let map = turbonop_member::open(d).map_err(Error::io(d))?;
         return Ok((d.clone(), image, map));
     }
     if turbonop_debuginfo::dwarf_backend::DwarfInfo::parse_with(&image, slice).is_ok() {
-        let again = Mmap::open(file).map_err(Error::io(file))?;
+        let again = turbonop_member::open(file).map_err(Error::io(file))?;
         return Ok((file.to_string(), image, again));
     }
     let parsed =

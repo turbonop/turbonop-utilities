@@ -19,6 +19,13 @@
 //!    current one, `PATH`'s; or, for a module linked with
 //!    `/DEPENDENTLOADFLAG`, those its flags name.
 //!
+//! The kernel's search, for a driver (a native image that isn't a program of
+//! `ntdll.dll`'s) or a library of drivers: an API set's host; a module of that
+//! name loaded already; `System32\drivers`; `System32`. Seen of the 229
+//! drivers running on a Windows 11 system, whose every import is in one of
+//! those two directories; and Microsoft's documentation has drivers'
+//! libraries in the first.
+//!
 //! A name without an extension gets `.dll`; one that ends in a period loses
 //! it. A DLL for another machine is passed over, and the search goes on; a
 //! file that isn't an image ends it. A delay-loaded DLL is found the same
@@ -28,18 +35,25 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use turbonop_coff::Machine;
-use turbonop_image::{AnyImage, ExportTarget, Format, ImageView};
+use turbonop_image::Format;
 use turbonop_pe_image::ImageFile;
 use turbonop_pe_image::apiset::{ApiSetSchema, is_api_set_name};
-use turbonop_pe_image::extras::{COMIMAGE_FLAGS_32BITREQUIRED, COMIMAGE_FLAGS_ILONLY};
 use turbonop_pe_image::imports::ImportName;
 use turbonop_pe_image::load_config::field;
+use turbonop_pe_image::subsystem;
 
 use crate::assemblies::{self, Lookup, Store};
+use crate::dotnet::{self, is_for_any_processor};
 use crate::manifest::{self, Assembly, Manifest, Redirect};
 use crate::order::{Searched, Step, Taken};
+use crate::process::Place;
 use crate::search::{Arch, Reject, directory_of, is_relative_name};
 use crate::{Ctx, DepKind, Found, Import, ImportStatus, Loaded, Resolved, Status, Wanted};
+
+mod exports;
+
+use exports::Exports;
+pub(crate) use exports::{check, check_loaded_later, exports_count, has_decorated, lookup};
 
 /// Known DLLs: the system's copies are loaded whatever else is found, the
 /// application's directory notwithstanding. They are those Windows 11's
@@ -96,8 +110,6 @@ const KNOWN_DLLS: &[&str] = &[
 
 /// The most imports of one DLL read.
 const MAX_IMPORTS: usize = 1 << 16;
-/// The most forwarders followed in a chain.
-const MAX_FORWARDS: usize = 256;
 /// The most assemblies a manifest brings, with those they depend on.
 const MAX_ASSEMBLIES: usize = 256;
 
@@ -122,8 +134,14 @@ pub(crate) struct State {
     directory: PathBuf,
     /// The system's machine, where it doesn't run the image's.
     pub(crate) other_system: Option<&'static str>,
+    /// The system's machine, if it is known.
+    pub(crate) system_name: Option<&'static str>,
     /// Whether that is the system directory.
     in_system: bool,
+    /// Whether the program's manifest is a control panel item's.
+    item: bool,
+    /// Where the image's code runs.
+    pub(crate) place: Place,
     apiset: Option<ApiSetSchema>,
     /// `WinSxS`, once listed.
     store: Option<Store>,
@@ -158,12 +176,6 @@ struct Context {
     assemblies: Vec<(Assembly, Status)>,
     /// Their files, by name (lower case).
     files: HashMap<String, PathBuf>,
-}
-
-#[derive(Default)]
-struct Exports {
-    names: HashMap<String, Option<String>>,
-    ordinals: HashMap<u16, Option<String>>,
 }
 
 /// The image `pe`'s imports' DLLs, then its delay-load imports', each with
@@ -211,26 +223,6 @@ fn imports(pe: &ImageFile<'_>) -> Vec<Wanted> {
     imports
 }
 
-/// `image`'s exports: by name (and its forwarder), by ordinal.
-fn exports_of(image: &AnyImage<'_>) -> Exports {
-    let mut e = Exports::default();
-    for x in image.exports() {
-        let fwd = match x.target {
-            ExportTarget::Forwarder(f) => Some(lossy(f)),
-            ExportTarget::Address(_) | ExportTarget::Reexport { .. } | ExportTarget::Index(_) => {
-                None
-            }
-        };
-        if let Some(n) = &x.name {
-            e.names.insert(lossy(n), fwd.clone());
-        }
-        if let Some(o) = x.ordinal.and_then(|o| u16::try_from(o).ok()) {
-            e.ordinals.insert(o, fwd);
-        }
-    }
-    e
-}
-
 impl State {
     /// The state of a search for `root`'s; and what is its program's is
     /// read: its manifest, its configuration, and its `.local` directory.
@@ -240,6 +232,11 @@ impl State {
             directory: directory_of(program),
             ..State::default()
         };
+        s.place = place_of(root);
+        if s.place != Place::Process {
+            s.read_kernel(ctx);
+            return s;
+        }
         if let Some(root) = &ctx.sysroot {
             s.host = crate::search::host_sysroot(Format::Pe).as_deref() == Some(root.as_path());
             // A 32-bit image's system directory on 64-bit Windows.
@@ -261,23 +258,12 @@ impl State {
                 .is_ok_and(|a| std::fs::canonicalize(&s.directory).is_ok_and(|b| a == b));
             s.system = Some(system);
         }
-        let schema = ctx.options.apiset.clone().or_else(|| {
-            let root = ctx.sysroot.as_ref()?;
-            Some(root.join("System32").join("apisetschema.dll"))
-        });
-        s.apiset = schema.and_then(|p| ApiSetSchema::parse(&schema_section(&p)?));
-        if let (Some(schema), None, Some(root)) = (&mut s.apiset, &ctx.options.apiset, &ctx.sysroot)
-        {
-            for path in schema_extensions(&root.join("System32")) {
-                let sets = schema_section(&path).and_then(|d| ApiSetSchema::parse_extension(&d));
-                schema.extend(sets.unwrap_or_default());
-            }
-        }
-        if let (Some(windows), Some(image)) = (
-            &ctx.sysroot,
-            ctx.search.arch.as_ref().and_then(Arch::pe_machine),
-        ) && let Some(machine) = system_machine(windows)
-            && runs(machine, image) == Some(false)
+        s.read_schema(ctx);
+        let system = ctx.sysroot.as_deref().and_then(system_machine_and_build);
+        s.system_name = system.map(|(machine, _)| machine.short_name());
+        if let Some((machine, build)) = system
+            && let Some(image) = ctx.search.arch.as_ref().and_then(Arch::pe_machine)
+            && runs(machine, build, image) == Some(false)
         {
             s.other_system = Some(machine.short_name());
         }
@@ -285,6 +271,8 @@ impl State {
         if ctx.sysroot.is_some() {
             let default = Manifest {
                 dependencies: vec![Assembly {
+                    kind: assemblies::KIND.into(),
+                    arch: "*".into(),
                     name: "Microsoft.Windows.SystemCompatible".into(),
                     version: "6.0.0.0".into(),
                     token: "6595b64144ccf1df".into(),
@@ -300,6 +288,49 @@ impl State {
         s
     }
 
+    /// Takes `directory` for the program's: of an assembly's process, whose
+    /// program is another file.
+    pub fn set_program_directory(&mut self, directory: PathBuf) {
+        self.directory = directory;
+        self.in_system = false;
+    }
+
+    /// The state of a search for what isn't a process's: there are no
+    /// manifests, known DLLs, nor 32-bit programs' system directory.
+    fn read_kernel(&mut self, ctx: &Ctx<'_>) {
+        let Some(root) = &ctx.sysroot else { return };
+        self.system = Some(root.join("System32"));
+        if self.place == Place::Firmware {
+            return;
+        }
+        self.read_schema(ctx);
+        let image = ctx.search.arch.as_ref().and_then(Arch::pe_machine);
+        // (No kernel loads another processor's.)
+        self.other_system = system_machine(root)
+            .filter(|&machine| image.is_some_and(|image| image != machine))
+            .map(Machine::short_name);
+    }
+
+    /// The API set schema, and the extensions of it that count.
+    fn read_schema(&mut self, ctx: &Ctx<'_>) {
+        let schema = ctx.options.apiset.clone().or_else(|| {
+            let root = ctx.sysroot.as_ref()?;
+            Some(root.join("System32").join("apisetschema.dll"))
+        });
+        self.apiset = schema.and_then(|p| ApiSetSchema::parse(&schema_section(&p)?));
+        if let (Some(schema), None, Some(root)) =
+            (&mut self.apiset, &ctx.options.apiset, &ctx.sysroot)
+        {
+            // (The registry is this system's, and no other's.)
+            let own = is_running(root);
+            let counts = |guid: &str, file: &str| !own || is_registered(guid, file);
+            for path in schema_extensions(&root.join("System32"), counts) {
+                let sets = schema_section(&path).and_then(|d| ApiSetSchema::parse_extension(&d));
+                schema.extend(sets.unwrap_or_default());
+            }
+        }
+    }
+
     fn read_program(&mut self, ctx: &mut Ctx<'_>, path: &Path) {
         let map = turbonop_mmap::Mmap::open_named(path).ok();
         let Some(pe) = map.as_ref().and_then(|m| ImageFile::parse(m).ok()) else {
@@ -311,8 +342,17 @@ impl State {
             }
             return;
         };
-        // (A DLL alone: whose program isn't known.)
+        // (A DLL alone: whose program isn't known. But a control panel item
+        // has its manifest for the program that opens it.)
         if pe.is_dll() {
+            const CONTROL_PANEL_MANIFEST: u16 = 123;
+            let is_item = path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("cpl"));
+            if is_item && let Some(data) = manifest_resource(&pe, Some(CONTROL_PANEL_MANIFEST)) {
+                self.program = self.context(ctx, &manifest::parse(data), &directory_of(path));
+                self.item = true;
+            }
             return;
         }
         let beside = |suffix: &str| {
@@ -323,8 +363,9 @@ impl State {
         if let Some(c) = assemblies::read(&beside(".config")) {
             self.redirects = c.redirects;
         }
-        // (An embedded one, by either name; else one beside it.)
-        let manifest = manifest_resource(&pe, &[1, 2])
+        // (Its first resource, `CREATEPROCESS_MANIFEST_RESOURCE_ID`; else one
+        // beside it.)
+        let manifest = manifest_resource(&pe, Some(1))
             .map(manifest::parse)
             .or_else(|| assemblies::read(&beside(".manifest")));
         if let Some(m) = manifest {
@@ -353,7 +394,7 @@ impl State {
             if self.store.is_none()
                 && let Some(root) = &ctx.sysroot
             {
-                self.store = Some(Store::read(root));
+                self.store = Some(Store::read(root, is_running(root)));
             }
             let store = self.store.as_ref();
             let status = match assemblies::find(store, &wanted, arch, directory, &self.redirects) {
@@ -386,38 +427,98 @@ impl State {
     }
 }
 
+/// Where the code of the image at `path` runs: by its subsystem, and, of a
+/// native one, by whether it is a program (`smss.exe`: of `ntdll.dll`'s) or
+/// the kernel's.
+fn place_of(path: &Path) -> Place {
+    let map = turbonop_mmap::Mmap::open_named(path).ok();
+    let Some(pe) = map.as_ref().and_then(|m| ImageFile::parse(m).ok()) else {
+        return Place::Process;
+    };
+    match pe.optional_header().subsystem() {
+        subsystem::NATIVE => {}
+        subsystem::EFI_APPLICATION
+        | subsystem::EFI_BOOT_SERVICE_DRIVER
+        | subsystem::EFI_RUNTIME_DRIVER
+        | subsystem::EFI_ROM
+        | subsystem::WINDOWS_BOOT_APPLICATION => return Place::Firmware,
+        _ => return Place::Process,
+    }
+    let is_driver = |name: &str| {
+        let extension = Path::new(name).extension();
+        extension.is_some_and(|e| e.eq_ignore_ascii_case("sys"))
+    };
+    let mut kernel = path.to_str().is_some_and(is_driver);
+    for dll in pe.imports().take(MAX_IMPORTS) {
+        let name = lossy(dll.name).to_lowercase();
+        if name == "ntdll.dll" {
+            return Place::Process;
+        }
+        kernel |= is_driver(&name) || matches!(name.as_str(), "ntoskrnl.exe" | "hal.dll");
+    }
+    if kernel {
+        Place::Kernel
+    } else {
+        Place::Process
+    }
+}
+
+/// Whether `windows` is the Windows directory of the system running.
+fn is_running(windows: &Path) -> bool {
+    std::env::var_os("SystemRoot").is_some_and(|own| {
+        let real = |p: &Path| std::fs::canonicalize(p).ok();
+        real(Path::new(&own)).is_some_and(|own| real(windows) == Some(own))
+    })
+}
+
 /// The machine the system in `windows` runs on: its ntdll.dll's.
-fn system_machine(windows: &Path) -> Option<Machine> {
+pub(crate) fn system_machine(windows: &Path) -> Option<Machine> {
+    system_machine_and_build(windows).map(|(machine, _)| machine)
+}
+
+/// That, and its build (`26100` of 10.0.26100.1), by the same file.
+fn system_machine_and_build(windows: &Path) -> Option<(Machine, Option<u16>)> {
     let map = turbonop_mmap::Mmap::open_named(windows.join("System32").join("ntdll.dll")).ok()?;
-    Some(ImageFile::parse(&map).ok()?.machine())
+    let pe = ImageFile::parse(&map).ok()?;
+    let version = pe.version_info().and_then(|v| v.fixed);
+    Some((pe.machine(), version.map(|v| v.file_version[2])))
 }
 
-/// The architecture of the process of `root`, a .NET program for any
-/// processor, on the system in `windows`: that system's, though its header
-/// says x86. (`None` of any other image.)
-pub(crate) fn process_arch(root: &Loaded, windows: &Path) -> Option<Arch> {
-    let image = root.image()?;
-    let pe = image.pe()?;
-    let flags = pe.clr()?.flags;
-    (pe.machine() == Machine::I386
-        && !pe.is_dll()
-        && flags & COMIMAGE_FLAGS_ILONLY != 0
-        && flags & COMIMAGE_FLAGS_32BITREQUIRED == 0)
-        .then(|| system_machine(windows).map(Arch::pe))?
+/// The architecture of the process of `root`, a .NET assembly for any
+/// processor, though its header says x86: its program's (the one given), or
+/// that of the system in `windows`. (`None` of any other image.)
+pub(crate) fn process_arch(
+    root: &Loaded,
+    options: &crate::Options,
+    windows: Option<&Path>,
+) -> Option<Arch> {
+    if !is_for_any_processor(root.image()?.pe()?) {
+        return None;
+    }
+    let system = || windows.and_then(system_machine).map(Arch::pe);
+    let program = options.program.as_deref();
+    let map = program.and_then(|p| turbonop_mmap::Mmap::open_named(p).ok());
+    match map.as_ref().and_then(|m| ImageFile::parse(m).ok()) {
+        Some(pe) if !is_for_any_processor(&pe) => Some(Arch::pe(pe.machine())),
+        _ => system(),
+    }
 }
 
-/// Whether a system of `machine` runs programs of `image`'s: `None` where
-/// that depends on its version.
-fn runs(machine: Machine, image: Machine) -> Option<bool> {
+/// Whether a system of `machine` and `build` runs programs of `image`'s:
+/// `None` where that depends on a build that isn't known.
+fn runs(machine: Machine, build: Option<u16>, image: Machine) -> Option<bool> {
+    /// Windows 11, whose ARM64 systems are the first to run x64 programs.
+    const X64: u16 = 22000;
+    /// Windows 11 24H2, whose ARM64 systems no longer run 32-bit Arm's.
+    const NO_ARM: u16 = 26100;
     let x86 = matches!(image, Machine::I386);
     let x64 = matches!(image, Machine::AMD64 | Machine::ARM64EC);
     match machine {
         Machine::AMD64 => Some(x86 || image == Machine::AMD64),
         Machine::I386 => Some(x86),
-        // (x64 programs from Windows 11, 32-bit Arm's before its 24H2.)
-        Machine::ARM64 => (x86 || image == Machine::ARM64 || image == Machine::ARM64X)
-            .then_some(true)
-            .or((!x64 && image != Machine::ARMNT).then_some(false)),
+        Machine::ARM64 if x64 => build.map(|b| b >= X64),
+        Machine::ARM64 if image == Machine::ARMNT => build.map(|b| b < NO_ARM),
+        Machine::ARM64 => Some(x86 || image == Machine::ARM64 || image == Machine::ARM64X),
         _ => None,
     }
 }
@@ -425,11 +526,21 @@ fn runs(machine: Machine, image: Machine) -> Option<bool> {
 /// The most extensions of the API set schema read.
 const MAX_EXTENSIONS: usize = 256;
 
+/// Whether this system's registry has `file`, the extension of the API set
+/// schema that is `guid`'s.
+fn is_registered(guid: &str, file: &str) -> bool {
+    const EXTENSIONS: &str =
+        r"SYSTEM\CurrentControlSet\Control\Session Manager\ApiSetSchemaExtensions";
+    turbonop_windows_settings::local_machine_string(&format!(r"{EXTENSIONS}\{guid}"), "FileName")
+        .is_some_and(|f| f.eq_ignore_ascii_case(file))
+}
+
 /// The files in `system` that extend the API set schema, for the optional
-/// parts of Windows installed: `<GUID>_<name>.dll`. (The registry lists
-/// those that count, `Session Manager\ApiSetSchemaExtensions`; a copy of a
-/// system's files doesn't have that, so all there are taken to.)
-fn schema_extensions(system: &Path) -> Vec<PathBuf> {
+/// parts of Windows installed: `<GUID>_<name>.dll`, of those that `counts`
+/// says do, by GUID and name. (Only those that are registered do: the names
+/// in another are ordinary ones. A copy of a system's files doesn't say, so
+/// all of its are taken to.)
+fn schema_extensions(system: &Path, counts: impl Fn(&str, &str) -> bool) -> Vec<PathBuf> {
     let is_one = |name: &str| {
         let Some((guid, rest)) = name.split_at_checked(36) else {
             return false;
@@ -450,7 +561,11 @@ fn schema_extensions(system: &Path) -> Vec<PathBuf> {
     };
     let mut out: Vec<PathBuf> = entries
         .flatten()
-        .filter(|e| e.file_name().to_str().is_some_and(is_one))
+        .filter(|e| {
+            let name = e.file_name();
+            name.to_str()
+                .is_some_and(|n| is_one(n) && counts(&n[..36], n))
+        })
         .take(MAX_EXTENSIONS)
         .map(|e| e.path())
         .collect();
@@ -492,6 +607,10 @@ fn file_key(path: &Path) -> String {
 
 /// The DLLs (and assemblies) module `m` loads.
 pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
+    let assemblies = dotnet::wanted(ctx, m);
+    if ctx.loaded[m].is_none() {
+        return assemblies.unwrap_or_default();
+    }
     let Some(image) = ctx.loaded[m].as_ref().and_then(Loaded::image) else {
         return Vec::new();
     };
@@ -501,7 +620,7 @@ pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
     let mut imports = imports(pe);
     // (A DLL's own manifest is its second; a program's was read.)
     let is_dll = pe.is_dll();
-    let manifest = manifest_resource(pe, &[2])
+    let manifest = manifest_resource(pe, Some(2))
         .filter(|_| is_dll)
         .map(manifest::parse);
     let own = match (manifest, ctx.graph.modules[m].status.path()) {
@@ -512,7 +631,7 @@ pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
             ctx.pe = state;
             own
         }
-        _ if m == 0 && !is_dll => ctx.pe.program.clone(),
+        _ if m == 0 && (!is_dll || ctx.pe.item) => ctx.pe.program.clone(),
         _ => Context::default(),
     };
     let mut out: Vec<Wanted> = own
@@ -529,8 +648,7 @@ pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
         })
         .collect();
     // (A .NET program's runtime: Windows loads it, imported or not.)
-    let managed = m == 0 && !is_dll && pe.clr().is_some();
-    if managed {
+    if m == 0 && !is_dll && pe.clr().is_some() && !ctx.dotnet.is_hosted() {
         let runtime = "mscoree.dll";
         if !imports.iter().any(|w| w.name.eq_ignore_ascii_case(runtime)) {
             imports.push(Wanted {
@@ -540,44 +658,48 @@ pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
             });
         }
     }
-    out.extend(imports);
-    if managed {
-        ctx.note(
-            "this is a .NET program: its runtime loads the assemblies it refers to, which weren't \
-             looked at"
-                .into(),
-        );
+    if dotnet::is_loaded_by_windows(ctx, m) {
+        out.extend(imports);
     }
+    out.extend(assemblies.unwrap_or_default());
     ctx.pe.contexts.insert(m, own);
     out
 }
 
-/// The manifest `pe` has embedded, by the first of `names` that is there.
-pub(crate) fn manifest_resource<'d>(pe: &ImageFile<'d>, names: &[u16]) -> Option<&'d [u8]> {
-    use turbonop_pe_image::resources::{ResourceName, ResourceTarget, resource_type};
+/// The manifest `pe` has embedded as the resource `name`, or its first.
+pub(crate) fn manifest_resource<'d>(pe: &ImageFile<'d>, name: Option<u16>) -> Option<&'d [u8]> {
+    resource(
+        pe,
+        turbonop_pe_image::resources::resource_type::MANIFEST,
+        name,
+    )
+}
+
+/// `pe`'s resource of the type `kind` and the ID `name`, or its first, in
+/// its first language.
+pub(crate) fn resource<'d>(pe: &ImageFile<'d>, kind: u16, name: Option<u16>) -> Option<&'d [u8]> {
+    use turbonop_pe_image::resources::{ResourceName, ResourceTarget};
     let root = pe.resource_root()?;
     let types = root
         .iter()
-        .find(|e| e.name == Some(ResourceName::Id(resource_type::MANIFEST)))?;
+        .find(|e| e.name == Some(ResourceName::Id(kind)))?;
     let ResourceTarget::Directory(types) = types.target else {
         return None;
     };
     let types = pe.resource_directory(root.base(), types)?;
-    names.iter().find_map(|&name| {
-        let named = types
-            .iter()
-            .find(|e| e.name == Some(ResourceName::Id(name)))?;
-        let ResourceTarget::Directory(languages) = named.target else {
-            return None;
-        };
-        let languages = pe.resource_directory(root.base(), languages)?;
-        let ResourceTarget::Data(entry) = languages.iter().next()?.target else {
-            return None;
-        };
-        let entry = pe.resource_data_entry(entry)?;
-        pe.bytes_at_rva(turbonop_core::Rva(entry.data.get()), entry.size.get())
-            .ok()
-    })
+    let named = types
+        .iter()
+        .find(|e| name.is_none_or(|name| e.name == Some(ResourceName::Id(name))))?;
+    let ResourceTarget::Directory(languages) = named.target else {
+        return None;
+    };
+    let languages = pe.resource_directory(root.base(), languages)?;
+    let ResourceTarget::Data(entry) = languages.iter().next()?.target else {
+        return None;
+    };
+    let entry = pe.resource_data_entry(entry)?;
+    pe.bytes_at_rva(turbonop_core::Rva(entry.data.get()), entry.size.get())
+        .ok()
 }
 
 /// The flags module `m` was linked with for the DLLs it names
@@ -602,6 +724,9 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
                 .map(|(_, status)| status.clone())
         });
         return Resolved::Other(status.unwrap_or(Status::Missing { tried: Vec::new() }));
+    }
+    if kind.is_dotnet() {
+        return dotnet::resolve(ctx, loader, name, kind);
     }
     if !is_relative_name(name) {
         return match kind {
@@ -638,7 +763,7 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
             None => {}
         }
     }
-    let file = file_name(name);
+    let file = file_named(ctx, name);
     let lower = file.replace('/', "\\").to_lowercase();
     // An assembly's file: that one, or none.
     let contexts = [
@@ -662,7 +787,7 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
     let mut attempt = Attempt::default();
     // (They are all it would look in: not without a system root.)
     let mut searched = true;
-    for taken in ctx.steps(&own_steps(&own)) {
+    for taken in ctx.steps(&own_steps(ctx.pe.place, &own)) {
         let step = match taken {
             Taken::Own(step) => step,
             Taken::Directory(directory) => {
@@ -711,6 +836,16 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
             }
         }
     }
+    // (Neither documented nor seen: every driver of a Windows 11 system finds
+    // its libraries in those two directories.)
+    if ctx.pe.place == Place::Kernel
+        && let Some(path) = ctx.graph.modules[loader].status.path()
+        && ctx.search.in_dir(&directory_of(path), &file).is_file()
+    {
+        return Resolved::Other(Status::Unknown {
+            why: "it is beside the driver, and whether Windows looks there isn't known".into(),
+        });
+    }
     attempt.end(searched)
 }
 
@@ -758,9 +893,12 @@ fn by_path(ctx: &mut Ctx<'_>, name: &str) -> Resolved {
 }
 
 /// The steps of a search in `directories`: what comes before any, then
-/// theirs, each once.
-fn own_steps(directories: &[Directory]) -> Vec<Step> {
-    let mut out = vec![Step::Assemblies, Step::Loaded, Step::KnownDlls];
+/// theirs, each once, for code that runs in `place`.
+fn own_steps(place: Place, directories: &[Directory]) -> Vec<Step> {
+    let mut out = match place {
+        Place::Process => vec![Step::Assemblies, Step::Loaded, Step::KnownDlls],
+        Place::Kernel | Place::Firmware => vec![Step::Loaded],
+    };
     for (step, ..) in directories {
         if !out.contains(step) {
             out.push(*step);
@@ -772,7 +910,7 @@ fn own_steps(directories: &[Directory]) -> Vec<Step> {
 /// Where the program's imports are looked for.
 pub(crate) fn searched(ctx: &Ctx<'_>) -> Vec<Searched> {
     let own = directories(ctx, 0, DepKind::Import);
-    let steps = ctx.steps(&own_steps(&own)).into_iter();
+    let steps = ctx.steps(&own_steps(ctx.pe.place, &own)).into_iter();
     steps
         .map(|taken| match taken {
             Taken::Directory(directory) => Searched {
@@ -803,9 +941,25 @@ pub(crate) fn searched(ctx: &Ctx<'_>) -> Vec<Searched> {
         .collect()
 }
 
+/// The file a module's `name` is: to the kernel, without an extension (as
+/// forwarders have it), one of that name loaded already, or its own.
+fn file_named(ctx: &Ctx<'_>, name: &str) -> String {
+    if ctx.pe.place != Place::Kernel || name.contains('.') || is_api_set_name(name) {
+        return file_name(name);
+    }
+    let lower = name.to_lowercase();
+    let loaded = ["exe", "dll", "sys"].map(|e| format!("{lower}.{e}"));
+    let loaded = loaded.into_iter().find(|n| ctx.pe.names.contains_key(n));
+    loaded.unwrap_or_else(|| match lower.as_str() {
+        "ntoskrnl" => "ntoskrnl.exe".into(),
+        "hal" => "hal.dll".into(),
+        _ => format!("{name}.sys"),
+    })
+}
+
 /// The file a DLL's `name` is: with `.dll`, if it has no extension; without
 /// a last period.
-fn file_name(name: &str) -> String {
+pub(crate) fn file_name(name: &str) -> String {
     let last = name.rsplit(['/', '\\']).next().unwrap_or(name);
     match name.strip_suffix('.') {
         Some(stem) => stem.to_string(),
@@ -814,7 +968,7 @@ fn file_name(name: &str) -> String {
     }
 }
 
-/// An API set's `host`: the system directory's.
+/// An API set's `host`: the system directory's (or the drivers', for one).
 fn api_set_host(ctx: &mut Ctx<'_>, host: &str) -> Resolved {
     let system = ctx.pe.system.clone().filter(|_| is_relative_name(host));
     let how = if KNOWN_DLLS.contains(&host.to_lowercase().as_str()) {
@@ -825,8 +979,14 @@ fn api_set_host(ctx: &mut Ctx<'_>, host: &str) -> Resolved {
     let Some(system) = system else {
         return Resolved::Other(Status::Unsearched);
     };
-    let path = ctx.search.in_dir(&system, host);
     let mut attempt = Attempt::default();
+    if ctx.pe.place == Place::Kernel {
+        let path = ctx.search.in_dir(&system.join("drivers"), host);
+        if let Some(found) = attempt.open(ctx, path, Found::DriversDir) {
+            return found;
+        }
+    }
+    let path = ctx.search.in_dir(&system, host);
     let found = attempt.open(ctx, path, how);
     found.unwrap_or_else(|| attempt.end(true))
 }
@@ -839,20 +999,31 @@ type Directory = (Step, Option<PathBuf>, Found);
 fn directories(ctx: &Ctx<'_>, loader: usize, kind: DepKind) -> Vec<Directory> {
     let mut dirs = Vec::new();
     let system = ctx.pe.system.clone();
+    if ctx.pe.place != Place::Process {
+        if ctx.pe.place == Place::Kernel {
+            let drivers = system.as_ref().map(|s| s.join("drivers"));
+            dirs.push((Step::Drivers, drivers, Found::DriversDir));
+            dirs.push((Step::System, system, Found::SystemDir));
+        }
+        let given = ctx.options.dirs.iter();
+        dirs.extend(given.map(|d| (Step::Given, Some(d.clone()), Found::SearchDir)));
+        return dirs;
+    }
     if matches!(kind, DepKind::Import | DepKind::RunTime)
         && let Some(local) = &ctx.pe.local
     {
         dirs.push((Step::Local, Some(local.clone()), Found::Local));
     }
-    let application = (
-        Step::Program,
-        Some(ctx.pe.directory.clone()),
-        if ctx.pe.in_system {
-            Found::SystemDir
-        } else {
-            Found::AppDir
-        },
-    );
+    let application = match dotnet::directory_beside(ctx, loader) {
+        // (.NET loaded it by its path: its directory, not the program's.)
+        Some(own) if kind != DepKind::RunTime => (Step::Program, Some(own), Found::LoaderDir),
+        _ if ctx.pe.in_system => (
+            Step::Program,
+            Some(ctx.pe.directory.clone()),
+            Found::SystemDir,
+        ),
+        _ => (Step::Program, Some(ctx.pe.directory.clone()), Found::AppDir),
+    };
     let flags = match kind {
         // (Those LoadLibraryEx is given: a module's own are for what it
         // links.)
@@ -977,209 +1148,52 @@ impl Attempt {
     }
 }
 
-/// Module `m`'s exports (read once).
-fn exports<'c>(ctx: &'c mut Ctx<'_>, m: usize) -> Option<&'c Exports> {
-    if !ctx.pe.exports.contains_key(&m) {
-        let e = ctx.loaded[m]
-            .as_ref()
-            .and_then(Loaded::image)
-            .map(|i| exports_of(&i))
-            .unwrap_or_default();
-        ctx.graph.modules[m].exports = e.ordinals.len().max(e.names.len());
-        ctx.pe.exports.insert(m, e);
-    }
-    ctx.pe.exports.get(&m)
-}
+#[cfg(test)]
+mod tests {
+    use super::{Machine, runs, schema_extensions};
 
-/// Checks every import against its DLL's exports, following forwarders
-/// (adding the DLLs they name, and what those load): first what the process
-/// starts with, then what only a delay-loaded import comes to.
-pub(crate) fn check(ctx: &mut Ctx<'_>) {
-    let mut early = HashSet::new();
-    let mut late = HashSet::new();
-    loop {
-        // (Each may have added others.)
-        let next: Vec<usize> = crate::process::startup(&ctx.graph)
-            .into_iter()
-            .filter(|&m| early.insert(m))
-            .collect();
-        if next.is_empty() {
-            break;
+    /// Which programs a system runs, by its processor and build.
+    #[test]
+    fn programs_run() {
+        let arm64 = |build, image| runs(Machine::ARM64, build, image);
+        for image in [Machine::ARM64, Machine::ARM64X, Machine::I386] {
+            assert_eq!(arm64(None, image), Some(true));
         }
-        for m in next {
-            check_module(ctx, m, |kind| !kind.later(), DepKind::Forwarder);
+        for image in [Machine::AMD64, Machine::ARM64EC] {
+            assert_eq!(arm64(Some(19045), image), Some(false));
+            assert_eq!(arm64(Some(26100), image), Some(true));
+            assert_eq!(arm64(None, image), None);
         }
-    }
-    loop {
-        let next: Vec<usize> = (0..ctx.graph.modules.len())
-            .filter(|&m| late.insert(m))
-            .collect();
-        if next.is_empty() {
-            break;
-        }
-        for m in next {
-            let checked = early.contains(&m);
-            let these = |kind: DepKind| !checked || kind.later();
-            check_module(ctx, m, these, DepKind::DelayForwarder);
+        assert_eq!(arm64(Some(22631), Machine::ARMNT), Some(true));
+        assert_eq!(arm64(Some(26100), Machine::ARMNT), Some(false));
+        let x64 = |image| runs(Machine::AMD64, Some(26100), image);
+        assert_eq!(x64(Machine::I386), Some(true));
+        for image in [
+            Machine::ARM64,
+            Machine::ARM64EC,
+            Machine::ARM64X,
+            Machine::ARMNT,
+        ] {
+            assert_eq!(x64(image), Some(false));
         }
     }
-}
 
-/// Checks what module `first`, and those after it, import: loaded by name as
-/// the program runs, or by what is.
-pub(crate) fn check_loaded_later(ctx: &mut Ctx<'_>, first: usize) {
-    let mut m = first;
-    while m < ctx.graph.modules.len() {
-        check_module(ctx, m, |_| true, DepKind::DelayForwarder);
-        m += 1;
+    /// Of the DLLs named as extensions of the API set schema, those that
+    /// are registered.
+    #[test]
+    fn extensions_that_count() {
+        let directory =
+            std::env::temp_dir().join(format!("turbonop-deps-extensions-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let guid = "01234567-89ab-cdef-0123-456789abcdef";
+        let (one, other) = (format!("{guid}_One.dll"), format!("{guid}_Other.dll"));
+        for name in [&one, &other, "ntdll.dll", "01234567_Short.dll"] {
+            std::fs::write(directory.join(name), b"").unwrap();
+        }
+        let all = schema_extensions(&directory, |_, _| true);
+        let registered = schema_extensions(&directory, |g, file| g == guid && file == one);
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(all, [directory.join(&one), directory.join(&other)]);
+        assert_eq!(registered, [directory.join(&one)]);
     }
-}
-
-/// How many symbols module `m` exports.
-pub(crate) fn exports_count(ctx: &mut Ctx<'_>, m: usize) -> usize {
-    exports(ctx, m);
-    ctx.graph.modules[m].exports
-}
-
-/// Checks what module `m` imports by the kinds `these`; the forwarders that
-/// follows are of the kind `forwarder`.
-fn check_module(ctx: &mut Ctx<'_>, m: usize, these: impl Fn(DepKind) -> bool, forwarder: DepKind) {
-    if ctx.loaded[m].is_some()
-        && m != 0
-        && !ctx.graph.modules[m].followed
-        && (ctx.options.system || !ctx.graph.modules[m].system)
-    {
-        // (A module a forwarder added: what it loads.)
-        expand(ctx, m);
-    }
-    for d in 0..ctx.graph.modules[m].deps.len() {
-        let dep = &mut ctx.graph.modules[m].deps[d];
-        let target = dep.module;
-        // (A forwarder's were when it was followed.)
-        // (And what is looked up as it runs, apart: `run_time`.)
-        if matches!(
-            dep.kind,
-            DepKind::Forwarder | DepKind::DelayForwarder | DepKind::RunTime
-        ) || !these(dep.kind)
-            || ctx.loaded[target].is_none()
-        {
-            continue;
-        }
-        let mut imports = std::mem::take(&mut dep.imports);
-        for i in &mut imports {
-            i.status = lookup(ctx, target, i, forwarder);
-        }
-        ctx.graph.modules[m].deps[d].imports = imports;
-    }
-}
-
-/// Reads what module `m` loads (one a forwarder added after the search).
-fn expand(ctx: &mut Ctx<'_>, m: usize) {
-    ctx.graph.modules[m].followed = true;
-    for w in wanted(ctx, m) {
-        let (target, _) = ctx.find(m, &w.name, w.kind);
-        ctx.graph.modules[m].deps.push(crate::Dep {
-            name: w.name,
-            kind: w.kind,
-            module: target,
-            imports: w.imports,
-        });
-    }
-}
-
-/// Whether module `m` exports `import`, following forwarders (adding the
-/// DLLs they name to the graph, by `kind`).
-pub(crate) fn lookup(ctx: &mut Ctx<'_>, m: usize, import: &Import, kind: DepKind) -> ImportStatus {
-    // The forwarders followed: each one's module, its dependency on the
-    // next one's, what it asks of that, and its text.
-    let mut chain: Vec<(usize, usize, Import, String)> = Vec::new();
-    let mut seen = HashSet::new();
-    let (mut at, mut wanted) = (m, import.clone());
-    let end = loop {
-        let Some(e) = exports(ctx, at) else {
-            break ImportStatus::Unchecked;
-        };
-        let found = match (&wanted.name, wanted.ordinal) {
-            (Some(n), _) => e.names.get(n),
-            (None, Some(o)) => e.ordinals.get(&o),
-            (None, None) => None,
-        };
-        let forward = match found {
-            None => break ImportStatus::Missing,
-            Some(None) => break ImportStatus::Found,
-            Some(Some(forward)) => forward.clone(),
-        };
-        // (Round again: the loader refuses it.)
-        if !seen.insert((at, forward.clone())) {
-            break ImportStatus::Circular(forward);
-        }
-        if chain.len() >= MAX_FORWARDS {
-            break ImportStatus::Unchecked;
-        }
-        // `DLL.Name` or `DLL.#ordinal`: the DLL, a dependency of this one.
-        let Some((dll, what)) = forward.rsplit_once('.') else {
-            break ImportStatus::Missing;
-        };
-        let (name, ordinal) = match what.strip_prefix('#') {
-            Some(o) => (None, o.parse().ok()),
-            None => (Some(what.to_string()), None),
-        };
-        let next = Import {
-            name,
-            ordinal,
-            ..import.clone()
-        };
-        let dll = file_name(dll);
-        let known = ctx.graph.modules[at].deps.iter().position(|d| {
-            matches!(d.kind, DepKind::Forwarder | DepKind::DelayForwarder)
-                && d.name.eq_ignore_ascii_case(&dll)
-        });
-        let d = known.unwrap_or_else(|| {
-            let (module, _) = ctx.find(at, &dll, kind);
-            let deps = &mut ctx.graph.modules[at].deps;
-            deps.push(crate::Dep {
-                name: dll,
-                kind,
-                module,
-                imports: Vec::new(),
-            });
-            deps.len() - 1
-        });
-        chain.push((at, d, next.clone(), forward));
-        at = ctx.graph.modules[at].deps[d].module;
-        wanted = next;
-        if ctx.loaded[at].is_none() {
-            break if ctx.graph.modules[at].status.is_problem() {
-                ImportStatus::Missing
-            } else {
-                ImportStatus::Unchecked
-            };
-        }
-    };
-    // Back along it: what each forwarder's came to. (Its own edge lists
-    // what goes through it.)
-    let mut status = end;
-    for (module, d, next, forward) in chain.into_iter().rev() {
-        let edge = &mut ctx.graph.modules[module].deps[d].imports;
-        if edge.len() < MAX_IMPORTS
-            && !edge
-                .iter()
-                .any(|x| x.name == next.name && x.ordinal == next.ordinal)
-        {
-            edge.push(Import {
-                status: status.clone(),
-                ..next
-            });
-        }
-        status = match status {
-            ImportStatus::Missing | ImportStatus::Broken(_) => ImportStatus::Broken(forward),
-            ImportStatus::Circular(_) => ImportStatus::Circular(forward),
-            // (Its DLL wasn't looked for.)
-            ImportStatus::Unchecked | ImportStatus::Unfollowed(_) => {
-                ImportStatus::Unfollowed(forward)
-            }
-            ImportStatus::Found | ImportStatus::Forwarded(_) => ImportStatus::Forwarded(forward),
-        };
-    }
-    status
 }

@@ -55,6 +55,8 @@ pub enum Step {
     LoadingDll,
     /// PE: the program's directory.
     Program,
+    /// PE: the drivers' directory (what the kernel loads: drivers).
+    Drivers,
     /// PE: the system directory.
     System,
     /// PE: `System`, 16-bit Windows'.
@@ -90,29 +92,31 @@ impl Step {
     /// The steps of the searches of `format`'s loaders, in their order.
     pub fn of(format: Format) -> &'static [Step] {
         use Step::{
-            Assemblies, Beside, BuiltIn, Cache, Environment, Given, InstallName, KnownDlls, Loaded,
-            LoadingDll, Local, Path, Program, Rpath, Runpath, System, System16, Windows,
+            Assemblies, Beside, BuiltIn, Cache, Drivers, Environment, Given, InstallName,
+            KnownDlls, Loaded, LoadingDll, Local, Path, Program, Rpath, Runpath, System, System16,
+            Windows,
         };
         match format {
             Format::Pe | Format::Coff => &[
-                Assemblies, Loaded, KnownDlls, Local, LoadingDll, Program, System, System16,
-                Windows, Given, Path,
+                Assemblies, Loaded, KnownDlls, Local, LoadingDll, Program, Drivers, System,
+                System16, Windows, Given, Path,
             ],
             Format::Elf => &[Loaded, Rpath, Given, Runpath, Cache, BuiltIn],
             Format::MachO => &[Environment, InstallName, Given],
             Format::Wasm => &[Beside, Given],
             // (Read as they are, not by a loader of the system.)
-            Format::Dex | Format::Class | Format::Jar => &[],
+            Format::Bytecode(_) => &[],
         }
     }
 
-    const ALL: [Step; 18] = [
+    const ALL: [Step; 19] = [
         Step::Assemblies,
         Step::Loaded,
         Step::KnownDlls,
         Step::Local,
         Step::LoadingDll,
         Step::Program,
+        Step::Drivers,
         Step::System,
         Step::System16,
         Step::Windows,
@@ -136,6 +140,7 @@ impl Step {
             Step::Local => "local",
             Step::LoadingDll => "loading-dll",
             Step::Program => "program",
+            Step::Drivers => "drivers",
             Step::System => "system",
             Step::System16 => "system16",
             Step::Windows => "windows",
@@ -160,6 +165,7 @@ impl Step {
             Step::Local => "<program>.local",
             Step::LoadingDll => "the loading DLL's directory, where it was linked to ask for that",
             Step::Program => "the program's directory",
+            Step::Drivers => "the drivers' directory, for a driver",
             Step::System => "the system directory",
             Step::System16 => "the 16-bit system directory",
             Step::Windows => "the Windows directory",

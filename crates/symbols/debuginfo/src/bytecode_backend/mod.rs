@@ -1,5 +1,5 @@
-//! A file of Java's or Android's bytecode (a class file, a JAR, a DEX file)
-//! as debug information: its classes are its compilands, their packages its
+//! A file of Java's or Android's bytecode (a class file, a DEX file, a JAR,
+//! an APK, and the like) as debug information: its classes are its compilands, their packages its
 //! libraries, its methods its functions, and its line number tables (or
 //! debug information items) its source lines.
 //!
@@ -12,16 +12,29 @@
 //! A JAR's classes are most often compressed, each as a whole: what one of
 //! its methods takes in the JAR isn't recorded, nor is it a fact. A class's
 //! compressed size is shared out over its parts by their sizes in the class
-//! file ([`BytecodeInfo::is_apportioned`] says whether any was): an
-//! apportionment, not a measurement, but one whose sums are what the
-//! classes take.
+//! file: an apportionment, not a measurement, but one whose sums are what
+//! the classes take. So too with a DEX file compressed in an APK, or an
+//! archive in another: there the classes' sizes are shares
+//! ([`BytecodeInfo::shares`] says which are).
+//!
+//! An archive's archives (a web application's JARs, an AAR's `classes.jar`)
+//! are read as it is: their classes are its classes, and their other files
+//! its files, each named by its path in the one that it is in.
 //!
 //! A source file is named as its class's package's directory and the name
 //! the class records (`java/util/Map.java`): only the name is recorded, and
 //! many packages have a file of one name.
 
+mod archive;
 mod class;
+mod contents;
 mod dex;
+mod units;
+
+pub use contents::{
+    ASSETS_GROUP, Class, Contents, DEX_GROUP, Field, META_INF_GROUP, Method, NATIVE_GROUP,
+    NativeLibrary, Other, Owner, Part, RESOURCES_GROUP, ZIP_GROUP,
+};
 
 use std::sync::OnceLock;
 
@@ -29,279 +42,17 @@ use turbonop_core::{Error, ErrorKind, Result};
 use turbonop_dex::Dex;
 use turbonop_hash::Map as HashMap;
 use turbonop_image::BytecodeKind;
-use turbonop_java::{ClassFile, Jar};
+use turbonop_java::ClassFile;
+use turbonop_zip::Archive;
 
 use crate::{
     Compiland, Contribution, Frame, FunctionVariables, LineSpan, Place, Recorded, SourceLines,
     Symbol, SymbolKind, VarRange, Variable,
 };
+use units::Found;
 
 /// The library of classes in no package.
 pub const DEFAULT_PACKAGE: &str = "[default package]";
-
-/// A class (or interface, enumeration, annotation type, module) defined.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Class {
-    /// Its name as Java writes it: `java.util.Map$Entry` (with the release
-    /// it is for, if it is one of several in a multi-release JAR:
-    /// `a.B [release 17]`).
-    pub name: String,
-    /// Its name in the file: `java/util/Map$Entry`.
-    pub internal: String,
-    /// Its package, or [`DEFAULT_PACKAGE`].
-    pub package: String,
-    /// Its source file, if it is recorded.
-    pub source: Option<String>,
-    /// Its access flags.
-    pub access: u32,
-    /// Its superclass and then its interfaces, as `internal`.
-    pub supers: Vec<String>,
-    /// Which DEX file of a container, or which class file of a JAR, it is
-    /// in.
-    unit: u32,
-    /// The release it is for, in a multi-release JAR.
-    pub release: Option<u32>,
-}
-
-/// A method a class declares.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Method {
-    /// `a.b.C.name(int, java.lang.String[])`; with its result's type
-    /// (`: int`) if the class has another that differs only in that.
-    pub name: String,
-    /// Its name alone, and its descriptor.
-    pub simple: String,
-    /// `(I[Ljava/lang/String;)V`.
-    pub descriptor: String,
-    /// Its class.
-    pub class: u32,
-    /// Its access flags.
-    pub access: u32,
-    /// Where it is: its code item in a DEX file; its `method_info`, with all
-    /// its attributes, in a class file. Without code, where it is declared.
-    pub addr: u64,
-    /// The size of that.
-    pub size: u64,
-    /// Whether it has code (it is neither abstract nor native).
-    pub has_code: bool,
-    /// Its instructions' address (in a compressed class of a JAR, as near
-    /// as an apportioned one is), and their size, not compressed.
-    pub code: u64,
-    /// See `code`.
-    pub code_size: u32,
-    unit: u32,
-    /// Its index: a DEX method reference's; in a class file, among its
-    /// methods.
-    index: u32,
-    /// Where its code item is (a DEX file's).
-    code_off: u32,
-}
-
-/// A field a class declares.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Field {
-    /// `a.b.C.name`.
-    pub name: String,
-    /// Its name alone.
-    pub simple: String,
-    /// Its type's descriptor.
-    pub descriptor: String,
-    /// Its class.
-    pub class: u32,
-    /// Its access flags.
-    pub access: u32,
-    /// Where it is declared: its entry in the class's data (a DEX file's),
-    /// or its `field_info`, with its attributes.
-    pub addr: u64,
-    /// The size of that.
-    pub size: u64,
-}
-
-/// Whose a part of the file is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Owner {
-    /// A class's (an index into [`Contents::classes`]).
-    Class(u32),
-    /// A method's: its code.
-    Code(u32),
-    /// A method's, besides its code: its declaration, its debug
-    /// information.
-    Method(u32),
-    /// A field's.
-    Field(u32),
-    /// No class's (an index into [`Contents::others`]).
-    Other(u32),
-}
-
-/// A run of the file's bytes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Part {
-    /// Where it is.
-    pub addr: u64,
-    /// Its size.
-    pub size: u64,
-    /// Whose it is.
-    pub owner: Owner,
-    /// Whether it is what a ZIP archive spends on the entry its owner is (or
-    /// is in), and not the entry's data: its headers, its name.
-    pub is_zip: bool,
-}
-
-/// Something in the file that is no class's.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Other {
-    /// Its name: a resource's path, a table's.
-    pub name: String,
-    /// What it is one of: `[DEX]`, `[resources]`, `[META-INF]`, `[ZIP]`.
-    pub group: &'static str,
-}
-
-/// What no class of a DEX file owns.
-pub const DEX_GROUP: &str = "[DEX]";
-/// A JAR's files that are neither classes nor in `META-INF`.
-pub const RESOURCES_GROUP: &str = "[resources]";
-/// A JAR's `META-INF`: its manifest, signatures, services.
-pub const META_INF_GROUP: &str = "[META-INF]";
-/// The archive's own: its directory's end, its directories' entries.
-pub const ZIP_GROUP: &str = "[ZIP]";
-
-/// What a file of bytecode holds.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Contents {
-    /// Its classes, in the file's order.
-    pub classes: Vec<Class>,
-    /// Their methods, by address.
-    pub methods: Vec<Method>,
-    /// Their fields, by address.
-    pub fields: Vec<Field>,
-    /// What is no class's.
-    pub others: Vec<Other>,
-    /// Every byte of the file, by address, each once.
-    pub parts: Vec<Part>,
-    /// What couldn't be read, and why.
-    pub unread: Vec<String>,
-}
-
-impl Contents {
-    fn other(&mut self, group: &'static str, name: &str) -> Owner {
-        // (What repeats, a table's padding, was most often just added.)
-        let last = self.others.len().saturating_sub(64);
-        let found = self.others[last..]
-            .iter()
-            .position(|o| o.group == group && o.name == name)
-            .map(|i| last + i);
-        let i = found.unwrap_or_else(|| {
-            self.others.push(Other {
-                name: name.to_string(),
-                group,
-            });
-            self.others.len() - 1
-        });
-        Owner::Other(index(i))
-    }
-
-    fn part(&mut self, addr: u64, size: u64, owner: Owner) {
-        if size > 0 {
-            self.parts.push(Part {
-                addr,
-                size,
-                owner,
-                is_zip: false,
-            });
-        }
-    }
-
-    /// Methods of a class that differ only in what they return (a bridge
-    /// and what it is for) are named with it.
-    fn tell_apart(&mut self) {
-        let mut count: HashMap<String, u32> = HashMap::default();
-        for m in &self.methods {
-            *count.entry(m.name.clone()).or_default() += 1;
-        }
-        for m in &mut self.methods {
-            if count.get(&m.name).is_some_and(|&n| n > 1)
-                && let Some((_, result)) = m.descriptor.rsplit_once(')')
-            {
-                m.name = format!("{}: {}", m.name, java_type(result));
-            }
-        }
-    }
-
-    /// Orders everything by address, each byte its first part's (of a
-    /// damaged file's that overlap), and what no part has `rest`'s.
-    fn settle(&mut self, len: u64, rest: impl Fn(u64, u64) -> Vec<(u64, u64, Other)>) {
-        let sort = |parts: &mut Vec<Part>| {
-            parts.sort_by_key(|p| (p.addr, std::cmp::Reverse(p.size)));
-        };
-        sort(&mut self.parts);
-        let mut kept: Vec<Part> = Vec::with_capacity(self.parts.len());
-        let mut gaps = Vec::new();
-        let mut at = 0u64;
-        for mut p in std::mem::take(&mut self.parts) {
-            let end = p.addr.saturating_add(p.size).min(len);
-            p.addr = p.addr.max(at);
-            if p.addr >= end {
-                continue;
-            }
-            p.size = end - p.addr;
-            if p.addr > at {
-                gaps.push((at, p.addr));
-            }
-            at = end;
-            kept.push(p);
-        }
-        if at < len {
-            gaps.push((at, len));
-        }
-        for (start, end) in gaps {
-            for (from, to, other) in rest(start, end) {
-                let owner = self.other(other.group, &other.name);
-                kept.push(Part {
-                    addr: from,
-                    size: to.saturating_sub(from),
-                    owner,
-                    is_zip: other.group == ZIP_GROUP,
-                });
-            }
-        }
-        sort(&mut kept);
-        self.parts = kept;
-    }
-
-    /// Orders the methods and fields by address, and says so to the parts.
-    fn order(&mut self) {
-        fn by<T>(list: &mut Vec<T>, key: impl Fn(&T) -> u64) -> Vec<u32> {
-            let mut order: Vec<usize> = (0..list.len()).collect();
-            order.sort_by_key(|&i| key(&list[i]));
-            let mut place = vec![0; list.len()];
-            for (to, &from) in order.iter().enumerate() {
-                place[from] = index(to);
-            }
-            let mut old: Vec<Option<T>> = std::mem::take(list).into_iter().map(Some).collect();
-            *list = order.iter().filter_map(|&i| old[i].take()).collect();
-            place
-        }
-        let methods = by(&mut self.methods, |m| m.addr);
-        let fields = by(&mut self.fields, |f| f.addr);
-        for p in &mut self.parts {
-            match &mut p.owner {
-                Owner::Code(m) | Owner::Method(m) => *m = methods[*m as usize],
-                Owner::Field(f) => *f = fields[*f as usize],
-                Owner::Class(_) | Owner::Other(_) => {}
-            }
-        }
-    }
-
-    /// The class `owner` is of, if it is one's.
-    pub fn class_of(&self, owner: Owner) -> Option<u32> {
-        match owner {
-            Owner::Class(c) => Some(c),
-            Owner::Code(m) | Owner::Method(m) => Some(self.methods.get(m as usize)?.class),
-            Owner::Field(f) => Some(self.fields.get(f as usize)?.class),
-            Owner::Other(_) => None,
-        }
-    }
-}
 
 fn index(i: usize) -> u32 {
     u32::try_from(i).unwrap_or(u32::MAX)
@@ -472,18 +223,28 @@ pub struct Local {
     pub end: u32,
 }
 
-enum Source<'data> {
-    Dex(Vec<Dex<'data>>),
-    Class(&'data [u8]),
-    Jar(Box<Jar<'data>>),
+/// Where an offset in a method's instructions is in the file.
+type At<'a> = dyn Fn(&Method, u32) -> u64 + Sync + 'a;
+
+/// Which sizes in a file are shares of compressed sizes, by the sizes of
+/// what was compressed, not what is recorded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Shares {
+    /// None: nothing with classes in it is compressed.
+    #[default]
+    None,
+    /// Methods' and fields': class files are compressed, each as a whole.
+    Members,
+    /// Classes' too: some are in a DEX file or an archive that is
+    /// compressed as a whole.
+    Classes,
 }
 
 /// A file of bytecode, as debug information.
 pub struct BytecodeInfo<'data> {
     data: &'data [u8],
     kind: BytecodeKind,
-    source: Source<'data>,
-    contents: OnceLock<Contents>,
+    found: OnceLock<Found>,
     /// Each class by its name in the file.
     by_name: OnceLock<HashMap<String, Vec<u32>>>,
     /// Each method and field of each class by its name and descriptor.
@@ -508,19 +269,15 @@ impl<'data> BytecodeInfo<'data> {
             0,
             "a file of Java's or Android's bytecode",
         ))?;
-        let source = match kind {
-            BytecodeKind::Dex => Source::Dex(Dex::parse_all(data)?),
-            BytecodeKind::Class => {
-                ClassFile::parse(data)?;
-                Source::Class(data)
-            }
-            BytecodeKind::Jar => Source::Jar(Box::new(Jar::parse(data)?)),
-        };
+        match kind {
+            BytecodeKind::Dex => _ = Dex::parse_all(data)?,
+            BytecodeKind::Class => _ = ClassFile::parse(data)?,
+            _ => _ = Archive::parse(data)?,
+        }
         Ok(Self {
             data,
             kind,
-            source,
-            contents: OnceLock::new(),
+            found: OnceLock::new(),
             by_name: OnceLock::new(),
             members: OnceLock::new(),
         })
@@ -533,38 +290,59 @@ impl<'data> BytecodeInfo<'data> {
 
     /// What it holds.
     pub fn contents(&self) -> &Contents {
-        if let Some(known) = self.contents.get() {
+        &self.found().contents
+    }
+
+    fn found(&self) -> &Found {
+        if let Some(known) = self.found.get() {
             return known;
         }
         // (Read on every core, so not within the lock: a thread that waits
         // for its part may take up another task, which may ask for this.)
-        let read = match &self.source {
-            Source::Dex(all) => dex::contents(all, self.data),
-            Source::Class(data) => class::contents_of_class(data),
-            Source::Jar(jar) => class::contents_of_jar(jar),
+        let mut found = match self.kind {
+            // (It was read once already.)
+            BytecodeKind::Dex => dex::found(self.data).unwrap_or_default(),
+            BytecodeKind::Class => class::found(self.data),
+            _ => archive::found(self.data),
         };
-        self.contents.get_or_init(|| read)
+        found.contents.order();
+        found.contents.tell_apart();
+        self.found.get_or_init(|| found)
     }
 
-    /// Whether the sizes of its methods and fields are shares of their
-    /// classes' compressed sizes, not what is recorded.
-    pub fn is_apportioned(&self) -> bool {
-        match &self.source {
-            Source::Jar(jar) => jar
-                .classes()
-                .iter()
-                .any(|c| c.compressed_size != c.uncompressed_size),
-            Source::Dex(_) | Source::Class(_) => false,
+    /// Which of its sizes are shares of compressed ones.
+    pub fn shares(&self) -> Shares {
+        let found = self.found();
+        if found.shares_classes {
+            Shares::Classes
+        } else if found.units.iter().any(|u| u.packed != u.whole) {
+            Shares::Members
+        } else {
+            Shares::None
         }
     }
 
-    /// An instruction's `text` without the number of what it names, which
-    /// is only its place in a DEX file's table.
-    pub fn unnumbered<'t>(&self, text: &'t str) -> &'t str {
-        if self.kind() != BytecodeKind::Dex {
+    /// An instruction's `text` (of `method`) without the number of what it
+    /// names, which is only its place in a DEX file's table.
+    pub fn unnumbered<'t>(&self, method: &Method, text: &'t str) -> &'t str {
+        if !self.is_of_dex(method) {
             return text;
         }
         text.rsplit_once(" // ").map_or(text, |(text, _)| text)
+    }
+
+    /// Whether `method` is of a DEX file, not a class file.
+    pub fn is_of_dex(&self, method: &Method) -> bool {
+        let unit = self.found().units.get(method.unit as usize);
+        unit.is_some_and(|u| u.dex.is_some())
+    }
+
+    /// What `f` makes of the class file or DEX file `unit`, unpacked if it
+    /// is compressed: of its bytes, and its place in them if it is a DEX
+    /// file.
+    fn of_unit<T>(&self, unit: u32, f: impl FnOnce(&[u8], Option<usize>) -> T) -> Option<T> {
+        let (data, unit) = self.found().data(self.data, unit)?;
+        Some(f(&data, unit.dex))
     }
 
     /// `method`'s code, if it has any that reads.
@@ -572,22 +350,18 @@ impl<'data> BytecodeInfo<'data> {
         if !method.has_code {
             return None;
         }
-        match &self.source {
-            Source::Dex(all) => dex::body(all.get(method.unit as usize)?, method),
-            Source::Class(data) => class::body(&ClassFile::parse(data).ok()?, method),
-            Source::Jar(jar) => {
-                let entry = jar.archive().entries().get(method.unit as usize)?;
-                let data = jar.archive().read(entry).ok()?;
-                class::body(&ClassFile::parse(&data).ok()?, method)
-            }
-        }
+        self.of_unit(method.unit, |data, dex| match dex {
+            Some(at) => dex::body(&Dex::parse_at(data, at).ok()?, method),
+            None => class::body(&ClassFile::parse(data).ok()?, method),
+        })?
     }
 
     /// What `f` makes of each method that has code, and its code, in the
     /// order of [`Contents::methods`]: each class file is read once, on
     /// every core.
     pub fn each_body<T: Send>(&self, f: impl Fn(&Method, Body) -> T + Sync) -> Vec<T> {
-        /// The most methods of a class that are one core's work.
+        /// The most methods of a class file or a DEX file that are one
+        /// core's work.
         const TOGETHER: usize = 256;
         let methods = &self.contents().methods;
         // (A class's methods are side by side.)
@@ -595,28 +369,30 @@ impl<'data> BytecodeInfo<'data> {
             .chunk_by(|a, b| a.unit == b.unit)
             .flat_map(|c| c.chunks(TOGETHER));
         let of_one: Vec<&[Method]> = of_one.collect();
-        let of_class = |data: &[u8], methods: &[Method]| -> Vec<T> {
-            let Ok(file) = ClassFile::parse(data) else {
-                return Vec::new();
+        let found = turbonop_par::map_balanced(&of_one, 4, |methods| {
+            let unit = methods.first().map_or(0, |m| m.unit);
+            let of = |data: &[u8], dex: Option<usize>| -> Vec<T> {
+                let with_code = methods.iter().filter(|m| m.has_code);
+                match dex {
+                    Some(at) => Dex::parse_at(data, at).map_or_else(
+                        |_| Vec::new(),
+                        |dex| {
+                            with_code
+                                .filter_map(|m| Some(f(m, dex::body(&dex, m)?)))
+                                .collect()
+                        },
+                    ),
+                    None => ClassFile::parse(data).map_or_else(
+                        |_| Vec::new(),
+                        |file| {
+                            with_code
+                                .filter_map(|m| Some(f(m, class::body(&file, m)?)))
+                                .collect()
+                        },
+                    ),
+                }
             };
-            let with_code = methods.iter().filter(|m| m.has_code);
-            with_code
-                .filter_map(|m| Some(f(m, class::body(&file, m)?)))
-                .collect()
-        };
-        let found = turbonop_par::map_balanced(&of_one, 4, |methods| match &self.source {
-            Source::Dex(_) => methods
-                .iter()
-                .filter_map(|m| Some(f(m, self.body(m)?)))
-                .collect(),
-            Source::Class(data) => of_class(data, methods),
-            Source::Jar(jar) => {
-                let unit = methods.first().map_or(0, |m| m.unit as usize);
-                let entry = jar.archive().entries().get(unit);
-                entry
-                    .and_then(|e| jar.archive().read(e).ok())
-                    .map_or_else(Vec::new, |data| of_class(&data, methods))
-            }
+            self.of_unit(unit, of).unwrap_or_default()
         });
         found.into_iter().flatten().collect()
     }
@@ -645,46 +421,33 @@ impl<'data> BytecodeInfo<'data> {
     /// one that overrides it, which isn't said).
     pub fn references(&self) -> Vec<Reference> {
         let contents = self.contents();
+        /// The most methods of a class file or a DEX file that are one
+        /// core's work.
+        const TOGETHER: usize = 256;
         // (By class file: each is read once.)
-        let mut by_unit: Vec<Vec<u32>> = Vec::new();
-        let mut order: HashMap<u32, usize> = HashMap::default();
-        for (i, m) in contents.methods.iter().enumerate() {
-            if m.has_code {
-                let at = *order.entry(m.unit).or_insert_with(|| {
-                    by_unit.push(Vec::new());
-                    by_unit.len() - 1
-                });
-                by_unit[at].push(index(i));
+        let mut by_unit: Vec<Vec<&Method>> = vec![Vec::new(); self.found().units.len()];
+        for m in contents.methods.iter().filter(|m| m.has_code) {
+            if let Some(of) = by_unit.get_mut(m.unit as usize) {
+                of.push(m);
             }
         }
+        let of_one: Vec<&[&Method]> = by_unit.iter().flat_map(|l| l.chunks(TOGETHER)).collect();
         let resolve = |from: &Method, named: &Named<'_>| self.resolve(from.class, named);
-        let methods = |list: &[u32]| -> Vec<&Method> {
-            list.iter()
-                .map(|&i| &contents.methods[i as usize])
-                .collect()
-        };
-        let found = match &self.source {
-            Source::Dex(all) => {
-                let methods = by_unit.iter().flat_map(|l| methods(l)).collect::<Vec<_>>();
-                turbonop_par::map(&methods, 64, |m| {
-                    all.get(m.unit as usize)
-                        .map(|d| dex::references(d, m, &resolve))
-                        .unwrap_or_default()
-                })
-            }
-            Source::Class(data) => by_unit
-                .iter()
-                .map(|l| class::references(data, &methods(l), &resolve))
-                .collect(),
-            Source::Jar(jar) => turbonop_par::map(&by_unit, 4, |l| {
-                let methods = methods(l);
-                let unit = methods.first().map_or(0, |m| m.unit as usize);
-                let entry = jar.archive().entries().get(unit);
-                let data = entry.and_then(|e| jar.archive().read(e).ok());
-                data.map(|d| class::references(&d, &methods, &resolve))
-                    .unwrap_or_default()
-            }),
-        };
+        let address = |m: &Method, offset: u32| self.code_address(m, offset);
+        let found = turbonop_par::map_balanced(&of_one, 4, |methods| {
+            let unit = methods.first().map_or(0, |m| m.unit);
+            let of = |data: &[u8], dex: Option<usize>| match dex {
+                Some(at) => Dex::parse_at(data, at).map_or_else(
+                    |_| Vec::new(),
+                    |dex| {
+                        let of = |m: &&Method| dex::references(&dex, m, &address, &resolve);
+                        methods.iter().flat_map(of).collect()
+                    },
+                ),
+                None => class::references(data, methods, &address, &resolve),
+            };
+            self.of_unit(unit, of).unwrap_or_default()
+        });
         let mut found: Vec<Reference> = found.into_iter().flatten().collect();
         found.sort_by_key(|r| (r.from, r.to));
         found
@@ -721,7 +484,8 @@ impl<'data> BytecodeInfo<'data> {
     }
 
     /// The class `internal` names to `from`: in its own release of a
-    /// multi-release JAR, else the base's.
+    /// multi-release JAR, else the base's; and in the DEX file or archive
+    /// that it is in, else the first.
     fn class_named(&self, internal: &str, from: &Class) -> Option<u32> {
         let classes = &self.contents().classes;
         let by_name = self.by_name.get_or_init(|| {
@@ -732,14 +496,15 @@ impl<'data> BytecodeInfo<'data> {
             all
         });
         let all = by_name.get(internal)?;
-        let of = |release: Option<u32>| {
-            all.iter()
-                .copied()
-                .find(|&c| classes[c as usize].release == release)
-        };
-        of(from.release)
-            .or_else(|| of(None))
-            .or_else(|| all.first().copied())
+        all.iter().copied().min_by_key(|&c| {
+            let c = &classes[c as usize];
+            let release = match c.release {
+                r if r == from.release => 0,
+                None => 1,
+                Some(_) => 2,
+            };
+            (c.origin != from.origin, release)
+        })
     }
 
     fn members(&self) -> &HashMap<(u32, String), Member> {
@@ -840,17 +605,10 @@ impl<'data> BytecodeInfo<'data> {
     /// Where `offset` of `method`'s instructions is in the file (as near as
     /// an apportioned one is, but within the method).
     pub fn code_address(&self, method: &Method, offset: u32) -> u64 {
-        let at = match &self.source {
-            Source::Dex(_) | Source::Class(_) => method.code.saturating_add(u64::from(offset)),
-            Source::Jar(jar) => {
-                let entry = jar.archive().entries().get(method.unit as usize);
-                let (packed, whole) =
-                    entry.map_or((1, 1), |e| (e.compressed_size, e.uncompressed_size));
-                method
-                    .code
-                    .saturating_add(share(u64::from(offset), packed, whole))
-            }
-        };
+        let unit = self.found().units.get(method.unit as usize);
+        let (packed, whole) = unit.map_or((1, 1), |u| (u.packed, u.whole));
+        let at = share(u64::from(offset), packed, whole);
+        let at = method.code.saturating_add(at);
         // (Where it ends may be where the method does.)
         let is_end = offset >= method.code_size;
         let last = method.size.saturating_sub(u64::from(!is_end));

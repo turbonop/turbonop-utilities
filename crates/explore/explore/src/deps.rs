@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use turbonop_deps::order::Order;
+use turbonop_deps::process::Place;
 use turbonop_deps::{Exported, Graph, Options, Severity, Status};
 use turbonop_image::{AnyImage, FileType, ImageView as _};
-use turbonop_mmap::Mmap;
 
 use crate::{Error, Session};
 use form::text;
@@ -42,6 +42,8 @@ pub struct Request<'a> {
     pub cpu: Option<&'a str>,
     /// The API set schema (`None`: the system's).
     pub api_sets: Option<&'a Path>,
+    /// Where .NET is installed (`None`: the system's usual place).
+    pub dotnet: Option<&'a Path>,
     /// Whether imports are checked against exports.
     pub symbols: bool,
     /// Whether what system libraries load is read too.
@@ -72,6 +74,7 @@ impl<'a> Request<'a> {
             order: None,
             cpu: None,
             api_sets: None,
+            dotnet: None,
             symbols: true,
             system: false,
             run_time: false,
@@ -127,6 +130,8 @@ impl Response {
         let format = g.modules[0].format;
         let what = if format == Some(turbonop_image::Format::Wasm) {
             "The module"
+        } else if g.process.place == Place::Kernel {
+            "The driver"
         } else if g.process.program {
             "The program"
         } else {
@@ -218,7 +223,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         }
         return Ok(found);
     }
-    if let Ok(data) = Mmap::open(request.image)
+    if let Ok(data) = turbonop_member::open(request.image)
         && AnyImage::parse_with(&data, session.slice()).is_ok_and(|i| i.kind() != FileType::Linked)
     {
         return Err(Error::NotFound(format!(
@@ -261,6 +266,7 @@ fn saved_note(found: &Response, request: &Request<'_>) -> Option<String> {
         (request.order.is_some(), "a search order"),
         (request.cpu.is_some(), "--cpu"),
         (request.api_sets.is_some(), "--apiset-schema"),
+        (request.dotnet.is_some(), "--dotnet-root"),
         (!request.symbols, "--no-symbols"),
         (request.system, "--system"),
         (
@@ -406,6 +412,7 @@ fn options(session: &Session, request: &Request<'_>) -> Result<Options, Error> {
         order: request.order.clone(),
         cpu: request.cpu.map(str::to_string),
         apiset: request.api_sets.map(Path::to_path_buf),
+        dotnet: request.dotnet.map(Path::to_path_buf),
         symbols: request.symbols,
         system: request.system,
         follow_run_time: request.follow_run_time,

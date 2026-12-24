@@ -8,7 +8,6 @@ use serde::{Serialize, Serializer};
 use turbonop_hardening::builds::{self, Severity};
 use turbonop_hardening::{Check, toolchain};
 use turbonop_image::AnyImage;
-use turbonop_mmap::Mmap;
 
 use crate::{Error, Session};
 
@@ -155,7 +154,7 @@ struct Named<'a> {
 pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
     session.check()?;
     let path = request.image;
-    let map = Mmap::open(path).map_err(turbonop_program::Error::io(path))?;
+    let map = turbonop_member::open(path).map_err(turbonop_program::Error::io(path))?;
     let image = AnyImage::parse_with(&map, session.slice())
         .map_err(turbonop_program::Error::format(path))?;
     let (format, checks) = turbonop_hardening::check(&image);

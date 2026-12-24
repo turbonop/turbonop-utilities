@@ -75,7 +75,7 @@ pub(crate) const LAYOUTS: Why = Why {
     bytecode: "the virtual machine decides where an object's fields are, and so its size: the file doesn't say",
 };
 pub(crate) const LOADS: Why = Why {
-    dotnet: "a .NET assembly: the native libraries its methods are declared to be in (P/Invoke), and what its IL loads by name, aren't followed",
+    dotnet: "a .NET assembly: what its IL loads by name (Assembly.Load, NativeLibrary.Load) isn't looked for",
     bytecode: "a file of bytecode: the native libraries it loads by name aren't followed",
 };
 pub(crate) const RUST: Why = Why {

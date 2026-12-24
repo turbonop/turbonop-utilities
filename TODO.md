@@ -624,8 +624,14 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     types (which its metadata has as sizes alone).
   - **What trimming would remove**, for `recommend`: reachability, with
     reflection's and overrides' uses.
-  - **What an assembly loads**: its P/Invokes' libraries (ImplMap), and the
-    assemblies it refers to, in `deps` (which says it doesn't follow them).
+  - **What an assembly loads** (`deps` has its assemblies, framework, and
+    P/Invokes' libraries). Not yet: an application in one file (its bundle's
+    directory, and the assemblies in it); satellite assemblies and
+    netmodules; .NET's environment variables (`DOTNET_ROLL_FORWARD`,
+    `DOTNET_ROOT`, startup hooks); names that IL loads (`Assembly.Load`,
+    `NativeLibrary.Load`) for `--dynamic`; .NET's native libraries on Linux
+    and macOS (its names there, `lib<name>.so`, are said not to be known);
+    WinRT components' metadata (`.winmd`).
   - **Compilands whose names differ only in case** (`a` and `A`, which
     .NET types may have) are one to `builder.rs` (`Identity::ByName`).
   - **`dump`**: the tables, and resources; `info --json`'s fields (only
@@ -650,7 +656,8 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
   - **C++/CLI mixed images**: the v-table fixups' native thunks, native
     method bodies (code type native, not IL), field-kind stand-alone
     signatures; and edit-and-continue deltas (ENCLog, ENCMap applied).
-- **Java and Android alike.** Class files, JARs, and DEX files are a kind of
+- **Java and Android alike.** Class files, JARs, DEX files, and packages (APKs,
+  app bundles, AARs, WARs, EARs, JMODs) are a kind of
   `DebugInfo` (`turbonop_debuginfo::bytecode_backend::BytecodeInfo`): every
   command that opens a program answers of them, or says why it can't. Left,
   of them all:
@@ -668,8 +675,7 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     versions, unused versions, big constant pools, debug attributes a
     release build could drop).
   - **`dump`**: classes as `javap::render` writes them; `info --json`'s
-    fields; JMODs (`turbonop-zip` reads them already) and the runtime image
-    (`lib/modules`, jimage: its own format).
+    fields; the runtime image (`lib/modules`, jimage: its own format).
   - **Signatures verified**: a signed JAR's digests (the manifest's
     against the entries, the `.SF`'s against the manifest) and its PKCS #7
     block (turbonop-signature has the cryptography).
@@ -679,8 +685,10 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
   - **javap of other JDKs**: the renderer follows JDK 21's javap; JDK 22's
     (the java.lang.classfile rewrite) writes some attributes differently.
 - **Android DEX files.** (`turbonop-dex` reads them.) Left:
-  - **APKs and AABs**: the `classes*.dex` in them (the archive is
-    `turbonop-zip`'s to read); and their resources and native libraries, as a container's members for `size`.
+  - **Packages**: a resource table's parts by type and configuration in
+    `size`; `resources` (its values, and compiled XML as text); an AAR's
+    manifest, which is text; the signatures verified (`signature`), and
+    scheme v4's, which is a file beside the APK.
   - **`dump`**, and `info --json`'s fields.
   - **The strings and ids each class alone uses**, charged to it (they are
     their tables' now).

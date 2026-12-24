@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 use turbonop_image::ImageView;
 
+mod android;
 pub mod link;
 
 mod models;
@@ -205,6 +206,33 @@ fn saved_graph(data: &[u8], s: &Scratch) {
     hexcavator(&["deps", "-csv", &f]);
     hexcavator(&["deps", "-csv", "-imports", &f]);
     hexcavator(&["deps", &f, "--", &f]);
+}
+
+fn is_dotnet_configuration(p: &Path, _: &[u8]) -> bool {
+    p.file_name().is_some_and(|n| {
+        let name = n.to_string_lossy();
+        name.ends_with(".deps.json") || name.ends_with(".runtimeconfig.json")
+    }) || p.extension().is_some_and(|e| e == "config")
+}
+
+/// What stands beside a .NET program: as its `.runtimeconfig.json`, its
+/// `.deps.json`, and .NET Framework's configuration file.
+fn dotnet_configuration(data: &[u8], s: &Scratch) {
+    const CORE: &[u8] = include_bytes!("../../../testdata/deps/dotnet/app.dll");
+    const FRAMEWORK: &[u8] = include_bytes!("../../../testdata/deps/dotnet/signed.exe");
+    let core = s.file("app.dll", CORE);
+    let framework = s.file("signed.exe", FRAMEWORK);
+    // (No system but this directory.)
+    let root = s.dir.to_string_lossy().into_owned();
+    let given = ["deps", "--json", "--sysroot", &root, "--dotnet-root", &root];
+    for name in ["app.runtimeconfig.json", "app.deps.json"] {
+        let file = s.file(name, data);
+        hexcavator(&[&given[..], &[&core]].concat());
+        // (The second alone, too: a program without a configuration.)
+        std::fs::remove_file(file).ok();
+    }
+    s.file("signed.exe.config", data);
+    hexcavator(&[&given[..], &[&framework]].concat());
 }
 
 /// A search order's text: what is one is written and read again the same.
@@ -480,6 +508,21 @@ fn pdb_program(data: &[u8], s: &Scratch) {
     let whole = s.file("whole-program.pdb", PE_PROGRAM.1);
     analyses(&f, &["-debug", &pdb], s);
     hexcavator(&["diff", &whole, &pdb]);
+}
+
+fn is_msdelta(_: &Path, d: &[u8]) -> bool {
+    starts(d, turbonop_msdelta::MAGIC) || starts(d, turbonop_msdelta::MANIFEST_MAGIC)
+}
+
+fn msdelta(data: &[u8], _: &Scratch) {
+    // (Any source will do: what matters is where the copies reach.)
+    let source: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
+    let delta = data
+        .strip_prefix(turbonop_msdelta::MANIFEST_MAGIC)
+        .unwrap_or(data);
+    if let Ok(d) = turbonop_msdelta::Delta::parse(delta) {
+        let _ = (d.apply(&source, 1 << 22), d.apply(&[], 1 << 22));
+    }
 }
 
 fn is_xz(_: &Path, d: &[u8]) -> bool {
@@ -2462,6 +2505,12 @@ pub const TARGETS: &[Target] = &[
         run: zip,
     },
     Target {
+        name: "android",
+        about: "APKs and other archives of bytecode: compiled XML, resource tables, signing blocks, every byte's part",
+        seeds: android::is_package,
+        run: android::android,
+    },
+    Target {
         name: "clr",
         about: ".NET assemblies and portable PDBs: metadata, signatures, IL, attributes, resources",
         seeds: is_clr,
@@ -2636,6 +2685,12 @@ pub const TARGETS: &[Target] = &[
         run: saved_graph,
     },
     Target {
+        name: "dotnet-configuration",
+        about: "the files beside a .NET program that say what it loads (.runtimeconfig.json, .deps.json, .config)",
+        seeds: is_dotnet_configuration,
+        run: dotnet_configuration,
+    },
+    Target {
         name: "search-order",
         about: "a search order's text (deps --order), written and read again",
         seeds: is_search_order,
@@ -2748,6 +2803,12 @@ pub const TARGETS: &[Target] = &[
         about: "turbonop-link: a program relinked from damaged incremental state and a damaged PDB",
         seeds: is_never,
         run: link::relink,
+    },
+    Target {
+        name: "msdelta",
+        about: "Windows' binary deltas (PA30) and compressed manifests (DCM), applied to a small source",
+        seeds: is_msdelta,
+        run: msdelta,
     },
     Target {
         name: "xz",

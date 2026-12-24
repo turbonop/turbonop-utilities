@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Sample</string>
+    <string name="version">1.2.3</string>
+    <string name="styled">Some <b>bold</b> and <i>slanted</i> text</string>
+    <string name="unicode">naïve — ünïcode 😀</string>
+    <string name="alias">@string/app_name</string>
+    <bool name="worker">true</bool>
+    <integer name="count">-7</integer>
+    <color name="accent">#336699</color>
+    <color name="clear">#80112233</color>
+    <dimen name="margin">16dp</dimen>
+    <dimen name="text">12.5sp</dimen>
+    <dimen name="tiny">0.004in</dimen>
+    <fraction name="part">25%p</fraction>
+    <item name="ratio" type="dimen" format="float">0.75</item>
+    <item name="marker" type="id" />
+    <string-array name="words"><item>one</item><item>two</item><item>@string/app_name</item></string-array>
+    <integer-array name="numbers"><item>1</item><item>2</item></integer-array>
+    <plurals name="files">
+        <item quantity="one">%d file</item>
+        <item quantity="other">%d files</item>
+    </plurals>
+    <attr name="shade" format="enum"><enum name="light" value="1" /><enum name="dark" value="2" /></attr>
+    <attr name="edges"><flag name="left" value="1" /><flag name="right" value="2" /></attr>
+    <attr name="size" format="dimension|reference" />
+    <style name="Sample" parent="android:Theme.Material.Light">
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="shade">dark</item>
+        <item name="edges">left|right</item>
+        <item name="size">?android:attr/actionBarSize</item>
+    </style>
+    <style name="Sample.Dark"><item name="shade">light</item></style>
+</resources>

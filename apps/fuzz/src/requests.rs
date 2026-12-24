@@ -595,7 +595,7 @@ fn property(name: &str, of: &str, schema: &Value) -> Value {
         "base-debug" => "@base.pdb",
         "debug" | "map" | "base-map" | "debug-file" | "base-debug-file" => "@shop.pdb",
         "source-map" => "shop.wasm.map=@shop.pdb",
-        "sysroot" | "L" => "@files",
+        "sysroot" | "dotnet-root" | "L" => "@files",
         "importers" | "path" => "@shop.exe",
         "input" => "@link.log",
         "text" if of == "symbolize" => "crashed at 0x140001010 in shop.exe",

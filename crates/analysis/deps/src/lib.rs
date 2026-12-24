@@ -14,7 +14,8 @@
 //!   (`System32`, or `SysWOW64`/`SysArm32` for 32-bit images), `System`, the
 //!   Windows directory, then the directories given, and `PATH`'s on
 //!   Windows; or those a module's `/DEPENDENTLOADFLAG` names; forwarded
-//!   exports followed.
+//!   exports followed. What the kernel loads (a driver, and the libraries of
+//!   drivers) is looked for in `System32\drivers` and `System32` alone.
 //! - ELF: as the program's C library looks (glibc, musl): `DT_RPATH` (the
 //!   loading object's, then its loaders'), the directories given (as
 //!   `LD_LIBRARY_PATH`), `DT_RUNPATH`, `ld.so.cache`, then the directories
@@ -24,11 +25,19 @@
 //!   `@rpath` (the loading image's run paths, then its loaders'); a
 //!   universal file's slice for the root's architecture; system libraries
 //!   that live only in the dyld shared cache.
+//! - .NET: the assemblies an assembly refers to, by the program's
+//!   `.runtimeconfig.json` and `.deps.json` and the shared frameworks they
+//!   name, or by .NET Framework's configuration files, global assembly
+//!   cache, and probing; the runtime's own files; and the native libraries
+//!   its methods are declared to be in, by the runtime's search, then
+//!   Windows'.
 //!
 //! Imports are checked against exports: a PE image's functions (by name or
 //! ordinal, following forwarders), an ELF object's undefined symbols (with
 //! their versions) against the objects loaded (in load order), a Mach-O
-//! image's binds against the export tries of the libraries they name.
+//! image's binds against the export tries of the libraries they name, an
+//! assembly's types against those of the assembly it refers to (following
+//! type forwarders).
 //!
 //! What modules load by name as they run (`LoadLibrary`, `dlopen`) is added
 //! by [`analyze_running`], given what finds the names ([`run_time`]).
@@ -41,8 +50,10 @@
 use turbonop_global_alloc as _;
 
 mod assemblies;
+mod dotnet;
 mod elf;
 mod facts;
+mod graph;
 mod macho;
 mod manifest;
 pub mod order;
@@ -56,6 +67,9 @@ mod used;
 mod wasm;
 
 pub use facts::{Built, Checksum, Facts};
+pub use graph::{
+    Dep, DepKind, Found, Graph, Import, ImportStatus, Module, Problem, Severity, Status,
+};
 pub use run_time::RunTime;
 pub use shape::Need;
 pub use system::System;
@@ -93,6 +107,9 @@ pub struct Options {
     pub cpu: Option<String>,
     /// The API set schema (`apisetschema.dll`); default: the sysroot's.
     pub apiset: Option<PathBuf>,
+    /// The directory .NET is installed in, for .NET programs (`dotnet`'s
+    /// own); default: the system's usual one.
+    pub dotnet: Option<PathBuf>,
     /// Whether to check imports against exports.
     pub symbols: bool,
     /// Whether to read what each module's file says of it ([`Facts`]: its
@@ -126,6 +143,7 @@ impl Default for Options {
             order: None,
             cpu: None,
             apiset: None,
+            dotnet: None,
             symbols: true,
             facts: false,
             exports_of: None,
@@ -135,489 +153,6 @@ impl Default for Options {
             slice: turbonop_macho::SliceChoice::Host,
         }
     }
-}
-
-/// Where a module was found.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Found {
-    /// The file analyzed.
-    Root,
-    /// By the path it is named by (an ELF name with a slash, a Mach-O
-    /// install name).
-    Path,
-    /// A known DLL (the system's own copy, whatever else is found).
-    KnownDll,
-    /// The application's directory.
-    AppDir,
-    /// The system directory (`System32`, `SysWOW64`, `SysArm32`).
-    SystemDir,
-    /// `System`, or the Windows directory.
-    WindowsDir,
-    /// A side-by-side assembly's directory (in `WinSxS`, or its own).
-    Assembly,
-    /// `<program>.local`.
-    Local,
-    /// The loading DLL's own directory (as its `/DEPENDENTLOADFLAG` says).
-    LoaderDir,
-    /// A directory given.
-    SearchDir,
-    /// A directory of the search order given ([`Options::order`]).
-    OrderDir,
-    /// A directory `DYLD_FRAMEWORK_PATH` or `DYLD_LIBRARY_PATH` names.
-    Environment,
-    /// A directory `PATH` names.
-    PathDir,
-    /// `DT_RPATH`, or a Mach-O run path.
-    Rpath,
-    /// `DT_RUNPATH`.
-    Runpath,
-    /// The library `ld.so.cache` has.
-    Cache,
-    /// A directory `ld.so.conf` names (the system has no `ld.so.cache`).
-    LdSoConf,
-    /// A default directory (`/lib`, `/usr/lib`, ...).
-    DefaultDir,
-    /// `@loader_path`.
-    LoaderPath,
-    /// `@executable_path`.
-    ExecutablePath,
-}
-
-impl Found {
-    const ALL: [Found; 20] = [
-        Found::Root,
-        Found::Path,
-        Found::KnownDll,
-        Found::AppDir,
-        Found::SystemDir,
-        Found::WindowsDir,
-        Found::Assembly,
-        Found::Local,
-        Found::LoaderDir,
-        Found::SearchDir,
-        Found::OrderDir,
-        Found::Environment,
-        Found::PathDir,
-        Found::Rpath,
-        Found::Runpath,
-        Found::Cache,
-        Found::LdSoConf,
-        Found::DefaultDir,
-        Found::LoaderPath,
-        Found::ExecutablePath,
-    ];
-
-    /// The one that `text` describes ([`Found::describe`]).
-    pub fn described(text: &str) -> Option<Found> {
-        Found::ALL.into_iter().find(|f| f.describe() == text)
-    }
-
-    /// Whether a module found so is the system's: a known DLL, one in the
-    /// system or Windows directory, or in a default library directory.
-    pub fn is_system(self) -> bool {
-        matches!(
-            self,
-            Found::KnownDll
-                | Found::SystemDir
-                | Found::WindowsDir
-                | Found::Cache
-                | Found::LdSoConf
-                | Found::DefaultDir
-        )
-    }
-
-    pub fn describe(self) -> &'static str {
-        match self {
-            Found::Root => "the file given",
-            Found::Path => "by its path",
-            Found::KnownDll => "known DLL",
-            Found::AppDir => "application directory",
-            Found::SystemDir => "system directory",
-            Found::WindowsDir => "Windows directory",
-            Found::Assembly => "side-by-side assembly",
-            Found::Local => "the program's .local directory",
-            Found::LoaderDir => "the loading DLL's directory",
-            Found::SearchDir => "directory given",
-            Found::OrderDir => "the search order's directory",
-            Found::Environment => "DYLD_FRAMEWORK_PATH or DYLD_LIBRARY_PATH",
-            Found::PathDir => "PATH",
-            Found::Rpath => "rpath",
-            Found::Runpath => "runpath",
-            Found::Cache => "ld.so.cache",
-            Found::LdSoConf => "ld.so.conf",
-            Found::DefaultDir => "default directory",
-            Found::LoaderPath => "@loader_path",
-            Found::ExecutablePath => "@executable_path",
-        }
-    }
-}
-
-/// What became of a module the graph names.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Status {
-    /// Found there, so.
-    Found { path: PathBuf, how: Found },
-    /// Not found: the paths tried.
-    Missing { tried: Vec<PathBuf> },
-    /// Only files for another architecture are where it would be.
-    WrongArch { path: PathBuf, arch: String },
-    /// Found, but not a module this one can load (or not readable).
-    Unreadable { path: PathBuf, why: String },
-    /// An API set: its host (`None`: none on this system); or the schema
-    /// wasn't found to say (`known` false).
-    ApiSet { host: Option<String>, known: bool },
-    /// An API set whose host (named) isn't found: the paths tried.
-    ApiSetHostMissing { host: String, tried: Vec<PathBuf> },
-    /// A system library only the dyld shared cache holds (macOS 11 and
-    /// later).
-    SharedCache,
-    /// A system library, not searched for: no system root for its format
-    /// on this host (see [`Options::sysroot`]).
-    Unsearched,
-    /// A side-by-side assembly a manifest names, found: its directory.
-    Assembly { dir: PathBuf },
-    /// Which it is can't be told, and why.
-    Unknown { why: String },
-    /// A WebAssembly import's module that its host provides (its runtime,
-    /// or JavaScript: `env`, `wasi_snapshot_preview1`), not a file.
-    Host,
-}
-
-impl Status {
-    /// Whether the module is missing (or unusable).
-    pub fn is_problem(&self) -> bool {
-        matches!(
-            self,
-            Status::Missing { .. }
-                | Status::WrongArch { .. }
-                | Status::Unreadable { .. }
-                | Status::ApiSetHostMissing { .. }
-        )
-    }
-
-    /// Whether nothing says if the process has it: it wasn't looked for, or
-    /// can't be told.
-    pub fn is_untold(&self) -> bool {
-        matches!(
-            self,
-            Status::Unsearched | Status::Unknown { .. } | Status::ApiSet { known: false, .. }
-        )
-    }
-
-    /// Its file, if one was found.
-    pub fn path(&self) -> Option<&Path> {
-        match self {
-            Status::Found { path, .. } => Some(path),
-            _ => None,
-        }
-    }
-}
-
-/// How one module comes to load another.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum DepKind {
-    /// A PE import.
-    Import,
-    /// A PE delay-load import (loaded on its first call).
-    DelayLoad,
-    /// A forwarded PE export's target.
-    Forwarder,
-    /// The same, where only a delay-loaded import comes to it.
-    DelayForwarder,
-    /// An API set's host.
-    ApiSetHost,
-    /// A side-by-side assembly.
-    Assembly,
-    /// One its manifest says is optional.
-    OptionalAssembly,
-    /// `DT_NEEDED`.
-    Needed,
-    /// The ELF interpreter (`PT_INTERP`).
-    Interpreter,
-    /// A library `/etc/ld.so.preload` names (loaded into every program;
-    /// missing is no failure), or `DYLD_INSERT_LIBRARIES`.
-    Preload,
-    /// `DT_FILTER`: the library it stands for, whose symbols are its own.
-    Filter,
-    /// `DT_AUXILIARY`: a library whose symbols come before its own, if it
-    /// is there.
-    Auxiliary,
-    /// `DT_AUDIT`, `DT_DEPAUDIT`: a library that watches the loader, apart
-    /// from the program (missing is no failure).
-    Audit,
-    /// `LC_LOAD_DYLIB`.
-    Dylib,
-    /// `LC_LOAD_WEAK_DYLIB` (missing is no failure).
-    WeakDylib,
-    /// `LC_REEXPORT_DYLIB`.
-    ReexportDylib,
-    /// `LC_LAZY_LOAD_DYLIB`.
-    LazyDylib,
-    /// `LC_LOAD_UPWARD_DYLIB`.
-    UpwardDylib,
-    /// Loaded by name as the program runs (`LoadLibrary`, `dlopen`; see
-    /// [`run_time`]), or found so.
-    RunTime,
-}
-
-impl DepKind {
-    const ALL: [DepKind; 19] = [
-        DepKind::Import,
-        DepKind::DelayLoad,
-        DepKind::Forwarder,
-        DepKind::DelayForwarder,
-        DepKind::ApiSetHost,
-        DepKind::Assembly,
-        DepKind::OptionalAssembly,
-        DepKind::Needed,
-        DepKind::Interpreter,
-        DepKind::Preload,
-        DepKind::Filter,
-        DepKind::Auxiliary,
-        DepKind::Audit,
-        DepKind::Dylib,
-        DepKind::WeakDylib,
-        DepKind::ReexportDylib,
-        DepKind::LazyDylib,
-        DepKind::UpwardDylib,
-        DepKind::RunTime,
-    ];
-
-    /// The kind that `name` is ([`DepKind::name`]).
-    pub fn named(name: &str) -> Option<DepKind> {
-        DepKind::ALL.into_iter().find(|k| k.name() == name)
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            DepKind::Import => "import",
-            DepKind::DelayLoad => "delay-load",
-            DepKind::Forwarder => "forwarder",
-            DepKind::DelayForwarder => "delay-forwarder",
-            DepKind::ApiSetHost => "api-set-host",
-            DepKind::Assembly => "assembly",
-            DepKind::OptionalAssembly => "optional-assembly",
-            DepKind::Needed => "needed",
-            DepKind::Interpreter => "interpreter",
-            DepKind::Preload => "preload",
-            DepKind::Filter => "filter",
-            DepKind::Auxiliary => "auxiliary",
-            DepKind::Audit => "audit",
-            DepKind::Dylib => "dylib",
-            DepKind::WeakDylib => "weak-dylib",
-            DepKind::ReexportDylib => "reexport-dylib",
-            DepKind::LazyDylib => "lazy-dylib",
-            DepKind::UpwardDylib => "upward-dylib",
-            DepKind::RunTime => "run-time",
-        }
-    }
-
-    /// Whether the module loads without it (missing, it fails only later,
-    /// or not at all).
-    pub fn optional(self) -> bool {
-        matches!(
-            self,
-            DepKind::DelayLoad
-                | DepKind::DelayForwarder
-                | DepKind::OptionalAssembly
-                | DepKind::WeakDylib
-                | DepKind::LazyDylib
-                | DepKind::Preload
-                | DepKind::Auxiliary
-                | DepKind::Audit
-                | DepKind::RunTime
-        )
-    }
-
-    /// Whether it is loaded only when first used, or asked for by name, not
-    /// when the program starts.
-    pub fn later(self) -> bool {
-        matches!(
-            self,
-            DepKind::DelayLoad | DepKind::DelayForwarder | DepKind::LazyDylib | DepKind::RunTime
-        )
-    }
-}
-
-/// What became of an import.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ImportStatus {
-    /// Not checked (its module wasn't found, or checks are off).
-    Unchecked,
-    /// Exported there.
-    Found,
-    /// Exported there as a forwarder, to this (`DLL.Name`), which exists.
-    Forwarded(String),
-    /// Not exported.
-    Missing,
-    /// Exported as a forwarder, to this (`DLL.Name`), which isn't there.
-    Broken(String),
-    /// Exported as a forwarder, to this (`DLL.Name`), which leads back to
-    /// itself (Windows' loader refuses it).
-    Circular(String),
-    /// Exported as a forwarder, to this (`DLL.Name`), which wasn't checked.
-    Unfollowed(String),
-}
-
-impl ImportStatus {
-    /// Whether the import isn't there (missing, or a forwarder that comes to
-    /// nothing).
-    pub fn is_missing(&self) -> bool {
-        matches!(
-            self,
-            ImportStatus::Missing | ImportStatus::Broken(_) | ImportStatus::Circular(_)
-        )
-    }
-}
-
-/// One symbol a module imports.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Import {
-    /// Its name (none: by ordinal).
-    pub name: Option<String>,
-    pub ordinal: Option<u16>,
-    /// An ELF version it needs.
-    pub version: Option<String>,
-    /// Whether missing is no failure (weak).
-    pub weak: bool,
-    pub status: ImportStatus,
-}
-
-impl Import {
-    /// Its name, or `#ordinal` (and, a broken forwarder, where to).
-    pub fn label(&self) -> String {
-        match &self.status {
-            ImportStatus::Broken(to) => format!("{} (forwarded to {to})", self.symbol()),
-            ImportStatus::Circular(to) => {
-                format!(
-                    "{} (forwarded to {to}, and so back to itself)",
-                    self.symbol()
-                )
-            }
-            _ => self.symbol(),
-        }
-    }
-
-    /// Its name (and its version), or `#ordinal`.
-    pub fn symbol(&self) -> String {
-        match (&self.name, self.ordinal) {
-            (Some(n), _) => match &self.version {
-                Some(v) => format!("{n}@{v}"),
-                None => n.clone(),
-            },
-            (None, Some(o)) => format!("#{o}"),
-            (None, None) => "?".to_string(),
-        }
-    }
-}
-
-/// One module loading another.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Dep {
-    /// The name it's loaded by.
-    pub name: String,
-    pub kind: DepKind,
-    /// The module loaded (an index into [`Graph::modules`]).
-    pub module: usize,
-    /// What it imports from it.
-    pub imports: Vec<Import>,
-}
-
-/// A module of the graph.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Module {
-    /// Its name: the file's, or the name it was first loaded by.
-    pub name: String,
-    pub status: Status,
-    /// Its format (PE, ELF, Mach-O, or WebAssembly), if it was read.
-    pub format: Option<Format>,
-    /// Its architecture's name.
-    pub arch: Option<String>,
-    /// What it loads, in order.
-    pub deps: Vec<Dep>,
-    /// Symbols it imports that no module loaded defines (ELF, and a
-    /// Mach-O image's flat-namespace binds).
-    pub unresolved: Vec<Import>,
-    /// How many symbols it exports.
-    pub exports: usize,
-    /// The files a processor of a higher level loads in its place (glibc's
-    /// `glibc-hwcaps`): the level, and the file.
-    pub by_processor: Vec<(String, PathBuf)>,
-    /// How deep it is (the root is 0; its first loader's depth plus one).
-    pub depth: usize,
-    /// Whether what it loads was read. (Not, of a system library, unless
-    /// asked for, or an ELF one: see [`Options::system`].)
-    pub followed: bool,
-    /// Whether it is the system's (see [`Found::is_system`]; a Mach-O
-    /// library in `/usr/lib` or `/System`, or the shared cache).
-    pub system: bool,
-    /// What its file says of it, if that was asked for, and it was read.
-    pub facts: Option<Facts>,
-    /// What it loads by name as it runs, if that was looked for.
-    pub run_time: Option<RunTime>,
-}
-
-impl Module {
-    /// A module, nothing known of it but where it is.
-    fn new(name: String, status: Status, depth: usize) -> Self {
-        Self {
-            name,
-            status,
-            format: None,
-            arch: None,
-            deps: Vec::new(),
-            unresolved: Vec::new(),
-            exports: 0,
-            by_processor: Vec::new(),
-            depth,
-            followed: false,
-            system: false,
-            facts: None,
-            run_time: None,
-        }
-    }
-}
-
-/// How bad a problem is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Severity {
-    /// The module won't load.
-    Error,
-    /// It loads, but something may fail later (a delay-loaded DLL, an
-    /// API set without a host).
-    Warning,
-}
-
-/// A problem the graph shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Problem {
-    pub severity: Severity,
-    /// The module it's of.
-    pub module: usize,
-    pub message: String,
-}
-
-/// What a root image loads.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Graph {
-    /// The modules, the root first, then in the order they are found
-    /// (breadth first: load order).
-    pub modules: Vec<Module>,
-    pub problems: Vec<Problem>,
-    /// What wasn't looked at (system directories without a system root;
-    /// the module limit).
-    pub notes: Vec<String>,
-    /// The system root searched, if any.
-    pub sysroot: Option<PathBuf>,
-    /// What that system is.
-    pub system: System,
-    /// Where the image's own libraries were looked for, in order.
-    pub searched: Vec<order::Searched>,
-    /// What its process gets and needs, by all its modules' marks.
-    pub process: process::Process,
-    /// The exports of the module asked for ([`Options::exports_of`]), if it
-    /// is one, and was read.
-    pub exports: Option<Exports>,
 }
 
 /// An image read: its file (for a universal Mach-O file, the slice's place
@@ -644,7 +179,7 @@ impl Loaded {
             Format::Elf => ModuleFile::Elf(Box::default()),
             Format::MachO => ModuleFile::MachO(Box::default()),
             // (Nothing asks for the modules of a file of bytecode.)
-            Format::Wasm | Format::Dex | Format::Class | Format::Jar => ModuleFile::Wasm,
+            Format::Wasm | Format::Bytecode(_) => ModuleFile::Wasm,
         };
         Self {
             map,
@@ -699,6 +234,7 @@ pub(crate) struct Ctx<'o> {
     pub flags: Option<u32>,
     pub search: search::Search,
     pub pe: pe::State,
+    pub dotnet: dotnet::State,
     pub elf: elf::State,
     pub macho: macho::State,
 }
@@ -798,7 +334,7 @@ fn build(
     options: &Options,
     names: Option<run_time::Names<'_>>,
 ) -> Result<Graph, Error> {
-    let map = Mmap::open(root).map_err(|error| Error::Io {
+    let map = turbonop_member::open(root).map_err(|error| Error::Io {
         path: root.to_path_buf(),
         error,
     })?;
@@ -825,9 +361,9 @@ fn build(
         .sysroot
         .clone()
         .or_else(|| search::host_sysroot(format));
-    // (The process's: a .NET program for any processor is the system's.)
-    let arch = match (&sysroot, format) {
-        (Some(windows), Format::Pe) => pe::process_arch(&loaded, windows).or(arch),
+    // (The process's, of an assembly for any processor.)
+    let arch = match format {
+        Format::Pe => pe::process_arch(&loaded, options, sysroot.as_deref()).or(arch),
         _ => arch,
     };
     let mut ctx = Ctx {
@@ -848,14 +384,21 @@ fn build(
         flags: None,
         search: search::Search::new(format, arch, options.slice),
         pe: pe::State::default(),
+        dotnet: dotnet::State::default(),
         elf: elf::State::default(),
         macho: macho::State::default(),
     };
     match format {
-        Format::Pe => ctx.pe = pe::State::new(&mut ctx, root),
+        Format::Pe => {
+            ctx.pe = pe::State::new(&mut ctx, root);
+            ctx.dotnet = dotnet::State::new(&mut ctx, root, &loaded);
+            if let Some(directory) = ctx.dotnet.host_directory(&ctx) {
+                ctx.pe.set_program_directory(directory);
+            }
+        }
         Format::Elf => ctx.elf = elf::State::new(&mut ctx),
         Format::MachO => ctx.macho = macho::State::new(&mut ctx),
-        Format::Wasm | Format::Coff | Format::Dex | Format::Class | Format::Jar => {}
+        Format::Wasm | Format::Coff | Format::Bytecode(_) => {}
     }
     let name = root.file_name().map_or_else(
         || root.display().to_string(),
@@ -878,7 +421,7 @@ fn build(
             Format::MachO => macho::check(&mut ctx),
             // (What a host provides isn't a module to check; nothing loads
             // a COFF object.)
-            Format::Wasm | Format::Coff | Format::Dex | Format::Class | Format::Jar => {}
+            Format::Wasm | Format::Coff | Format::Bytecode(_) => {}
         }
     }
     ctx.graph.searched = ctx.searched();
@@ -928,7 +471,8 @@ fn build(
 impl Ctx<'_> {
     /// Module `m`'s wanted modules (none if it wasn't read).
     fn wanted(&mut self, m: usize) -> Vec<Wanted> {
-        if self.loaded.get(m).is_none_or(Option::is_none) {
+        let framework = matches!(self.graph.modules[m].status, Status::Framework { .. });
+        if self.loaded.get(m).is_none_or(Option::is_none) && !framework {
             return Vec::new();
         }
         match self.format {
@@ -937,7 +481,7 @@ impl Ctx<'_> {
             Format::MachO => macho::wanted(self, m),
             Format::Wasm => wasm::wanted(self, m),
             // (Nothing loads a COFF object: a root is an image.)
-            Format::Coff | Format::Dex | Format::Class | Format::Jar => Vec::new(),
+            Format::Coff | Format::Bytecode(_) => Vec::new(),
         }
     }
 
@@ -989,7 +533,7 @@ impl Ctx<'_> {
             Format::Elf => elf::searched(self),
             Format::MachO => macho::searched(self),
             Format::Wasm => wasm::searched(self),
-            Format::Coff | Format::Dex | Format::Class | Format::Jar => Vec::new(),
+            Format::Coff | Format::Bytecode(_) => Vec::new(),
         }
     }
 
@@ -1016,7 +560,7 @@ impl Ctx<'_> {
             Format::Elf => elf::resolve(self, loader, name, kind),
             Format::MachO => macho::resolve(self, loader, name, kind),
             Format::Wasm => wasm::resolve(self, loader, name, kind),
-            Format::Coff | Format::Dex | Format::Class | Format::Jar => {
+            Format::Coff | Format::Bytecode(_) => {
                 Resolved::Other(Status::Missing { tried: Vec::new() })
             }
         }
@@ -1088,7 +632,11 @@ impl Ctx<'_> {
             );
             return (i, false);
         }
-        let new = matches!(resolved, Resolved::File { .. });
+        // (A framework's own files are to be read, though it is no file.)
+        let new = matches!(
+            resolved,
+            Resolved::File { .. } | Resolved::Other(Status::Framework { .. })
+        );
         let i = self.add(name.to_string(), resolved, Some(loader));
         if new && self.format == Format::Elf {
             elf::loaded(self, i, name, kind);
@@ -1201,7 +749,9 @@ impl Ctx<'_> {
                     Severity::Error
                 };
                 let what = match &t.status {
-                    Status::Missing { tried } if tried.is_empty() && self.format == Format::Pe => {
+                    Status::Missing { tried }
+                        if tried.is_empty() && self.format == Format::Pe && !d.kind.is_dotnet() =>
+                    {
                         "not looked for: a path, where a name should be".to_string()
                     }
                     Status::Missing { .. } => "not found".to_string(),
@@ -1209,11 +759,21 @@ impl Ctx<'_> {
                         format!("an API set whose host, {host}, isn't on this system")
                     }
                     Status::WrongArch { arch, .. } => format!("only found for {arch}"),
+                    Status::WrongVersion {
+                        version, wanted, ..
+                    } => format!("found as {version}, where {wanted} is asked for"),
                     Status::Unreadable { why, .. } => why.clone(),
                     Status::ApiSet {
                         host: None,
                         known: true,
                     } => {
+                        // (An optional one: a driver asks whether it is
+                        // there. Drivers with such imports were seen running.)
+                        if self.pe.place == process::Place::Kernel
+                            && d.name.to_ascii_lowercase().starts_with("ext-")
+                        {
+                            continue;
+                        }
                         problems.push(Problem {
                             severity,
                             module: i,
@@ -1274,6 +834,10 @@ impl Ctx<'_> {
                             DepKind::Audit => "auditing",
                             DepKind::WeakDylib => "weakly linked by",
                             DepKind::LazyDylib => "lazily loaded by",
+                            DepKind::Framework | DepKind::Runtime => "the runtime of",
+                            DepKind::Application => "the application of",
+                            DepKind::Reference => "referred to by",
+                            DepKind::PlatformInvoke => "declared (DllImport) by",
                             DepKind::Import
                             | DepKind::Forwarder
                             | DepKind::DelayForwarder

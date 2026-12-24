@@ -80,8 +80,9 @@ pub(crate) fn compare(o: &Options, slice: turbonop_macho::SliceChoice) -> Result
     let mut done: Vec<Part> =
         turbonop_par::map_balanced(&wanted, 1, |(_, compare)| compare(&sa, &sb, o));
     // (Of a universal file, one architecture's image is compared.)
-    let whole = |path: &Path| std::fs::metadata(path).map_or(0, |m| m.len());
-    let (wa, wb) = (whole(&o.a), whole(&o.b));
+    // (One in an archive isn't a universal file's.)
+    let whole = |path: &Path, own: usize| std::fs::metadata(path).map_or(own as u64, |m| m.len());
+    let (wa, wb) = (whole(&o.a, sa.data.len()), whole(&o.b, sb.data.len()));
     if (wa, wb) != (sa.data.len() as u64, sb.data.len() as u64)
         && let Some(p) = done.iter_mut().find(|p| p.key == "bytes")
     {

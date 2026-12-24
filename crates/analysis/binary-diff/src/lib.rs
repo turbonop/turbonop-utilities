@@ -255,7 +255,7 @@ pub fn is_pdb(data: &[u8]) -> bool {
 }
 
 fn open(path: &Path) -> Result<turbonop_mmap::Mmap, turbonop_program::Error> {
-    turbonop_mmap::Mmap::open(path).map_err(turbonop_program::Error::io(path))
+    turbonop_member::open(path).map_err(turbonop_program::Error::io(path))
 }
 
 /// The ranges of bytes that differ between `x` and `y` (as far as both

@@ -1,0 +1,7 @@
+E: settings (line=2)
+  A: version=3
+    E: entry (line=2)
+      A: key="a" (Raw: "a")
+        T: 'some text'
+    E: entry (line=2)
+      A: key="b" (Raw: "b")

@@ -23,7 +23,8 @@ release, and nothing is published to crates.io until we decide to.
 6. After all of that: bitcode in every command and page (its reader is
    done: TODO.md, *Managed and other non-native binaries*). .NET assemblies
    are in them all (done), but for ReadyToRun code by method; and so are
-   Java class files, JARs, and DEX files, but for `dump`, and APKs and AABs.
+   Java class files, JARs, DEX files, and packages (APKs, app bundles, AARs,
+   WARs, EARs, JMODs), but for `dump`.
 
 ## 1. Blockers
 
@@ -207,7 +208,10 @@ follows; each rule has a test. What's left is under each:
 1. [x] **The search, shown to be the loader's.** glibc's (2.43), musl's
    (1.2.5), and Windows 11's rules were each seen with programs of our own,
    and `deps` compared with the loader over the programs of a Linux and a
-   Windows system. Manifests (embedded, beside the file, a DLL's own),
+   Windows system. .NET 8's and .NET Framework 4.8's rules
+   for assemblies and P/Invokes likewise (programs of our own that print where
+   each came from, 238 answers compared). Manifests (embedded, beside the
+   file, a DLL's own),
    publisher policy, `.local`, `/DEPENDENTLOADFLAG`, and the program that
    loads a library (`--program`) count. Left:
    - dyld's, which rest on Apple's documentation alone: to run on macOS;
@@ -219,10 +223,11 @@ follows; each rule has a test. What's left is under each:
    the program is for:
    - [x] Windows: API sets, with hosts that depend on the importer, and the
      extensions of the schema that optional parts of Windows bring;
-     side-by-side assemblies; ARM64EC's and ARM64X's libraries, which
+     side-by-side assemblies, with `WinSxS`'s compressed manifests; ARM64EC's and ARM64X's libraries, which
      Microsoft's documentation has in `System32` with ARM64's own. Left:
-     compressed policies in `WinSxS` (said not to be known: their format
-     isn't documented); the API set schemas of other versions of Windows;
+     the API set schemas of other versions of Windows; which extensions of
+     the schema count in a copy of a system's files (those registered do; a
+     copy's registry, its `SYSTEM` hive, isn't read, and all are taken to);
      what an ARM64X library shows an x64 process (its other exports).
    - [x] Linux: `ld.so.cache` and `ld.so.conf`; glibc-hwcaps;
      `ld.so.preload`; audit libraries; filters; symbol versions; musl's
@@ -334,13 +339,6 @@ last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
 - ELF: a `pub static` table of a unit built with line tables only isn't
   charged to its unit, whose debug information doesn't name it.
 - `cargo hexcavator`'s release has no symbols apart, as `hexcavator`'s does.
-- `deps`: extensions of the API set schema count only if they are registered
-  (`Session Manager\ApiSetSchemaExtensions`). Now every one in `System32`
-  does. On the running system, read the registry; for a copy of a system's
-  files, its `SYSTEM` hive, or say it is assumed.
-- `deps --protections` says nothing of shadow stacks for ARM64 Windows
-  programs: say they are off, and that an x64 program's marks do nothing
-  under emulation.
 
 ## Code and tests
 

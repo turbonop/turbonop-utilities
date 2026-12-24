@@ -1,0 +1,18 @@
+{
+  "runtimeTarget": { "name": ".NETCoreApp,Version=v8.0", "signature": "" },
+  "targets": {
+    ".NETCoreApp,Version=v8.0": {
+      "app/1.0.0": { "dependencies": { "Lib": "2.0.0" }, "runtime": { "app.dll": {} } },
+      "Lib/2.0.0": {
+        "runtime": { "lib/net8.0/Lib.dll": { "assemblyVersion": "2.0.0.0", "fileVersion": "2.0.0.0" } },
+        "runtimeTargets": {
+          "runtimes/win-x64/native/nat.dll": { "rid": "win-x64", "assetType": "native", "fileVersion": "0.0.0.0" }
+        }
+      }
+    }
+  },
+  "libraries": {
+    "app/1.0.0": { "type": "project", "serviceable": false, "sha512": "" },
+    "Lib/2.0.0": { "type": "package", "serviceable": true, "sha512": "", "path": "lib/2.0.0" }
+  }
+}

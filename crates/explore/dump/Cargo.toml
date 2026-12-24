@@ -24,6 +24,7 @@ turbonop-image.workspace = true
 turbonop-isa.workspace = true
 turbonop-macho.workspace = true
 turbonop-macho-image.workspace = true
+turbonop-member.workspace = true
 turbonop-mmap.workspace = true
 turbonop-mz.workspace = true
 turbonop-par.workspace = true

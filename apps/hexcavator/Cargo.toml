@@ -35,6 +35,7 @@ turbonop-listing.workspace = true
 turbonop-program-model.workspace = true
 turbonop-global-alloc.workspace = true
 regex.workspace = true
+turbonop-member.workspace = true
 turbonop-mmap.workspace = true
 turbonop-coff-object.workspace = true
 turbonop-core.workspace = true

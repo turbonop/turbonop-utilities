@@ -218,6 +218,7 @@ fn records(path: &Path, name: &str) -> Vec<Record> {
 fn models_symbols_and_sources_are_as_recorded() {
     let mut paths: Vec<(String, PathBuf)> = Vec::new();
     for folder in [
+        "android",
         "arm32",
         "clr",
         "coff",

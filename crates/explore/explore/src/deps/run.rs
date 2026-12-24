@@ -270,7 +270,7 @@ impl<'g> Known<'g> {
             for (_, path) in &m.by_processor {
                 by_path.entry(key(path)).or_insert(i);
             }
-            if !matches!(m.status, Status::Assembly { .. }) {
+            if !matches!(m.status, Status::Assembly { .. } | Status::Framework { .. }) {
                 by_name.entry(name_key(&m.name, pe)).or_insert(i);
             }
         }

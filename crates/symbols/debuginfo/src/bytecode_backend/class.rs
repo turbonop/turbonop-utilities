@@ -4,57 +4,37 @@ use turbonop_java::attributes::{Attribute, AttributeValue, AttributesExt as _, C
 use turbonop_java::bytecode::{self, Operand, array_type_name};
 use turbonop_java::constant_pool::Constant;
 use turbonop_java::types::java_name;
-use turbonop_java::{ClassFile, ConstantPool, Jar};
-use turbonop_zip::{CENTRAL_HEADER_SIZE, Entry};
+use turbonop_java::{ClassFile, ConstantPool};
 
+use super::contents::{Class, Contents, Field, Method, Other, Owner};
+use super::units::{Found, Place, Stored, Unit};
 use super::{
-    Body, Class, Contents, Control, Field, Handler, Instruction, Line, Local, META_INF_GROUP,
-    Method, Named, Other, Owner, Part, RESOURCES_GROUP, Reference, ZIP_GROUP, index, java_type,
-    method_name, package_of, share, source_path,
+    At, Body, Control, Handler, Instruction, Line, Local, Named, Reference, index, java_type,
+    method_name, package_of, source_path,
 };
 
-/// Where a class file is in the file read.
-struct Place {
-    /// Where its (compressed) data starts.
-    start: u64,
-    /// The data's size there, and the class file's.
-    packed: u64,
-    whole: u64,
-    unit: u32,
-    release: Option<u32>,
-}
-
-impl Place {
-    /// Where the class file's `offset` is.
-    fn of(&self, offset: u64) -> u64 {
-        self.start + share(offset.min(self.whole), self.packed, self.whole)
-    }
-
-    /// Where the `size` bytes at the class file's `offset` are: the runs of
-    /// a class file laid end to end are laid so here too.
-    fn run(&self, offset: u64, size: u64) -> (u64, u64) {
-        let start = self.of(offset);
-        (start, self.of(offset.saturating_add(size)) - start)
-    }
-}
-
 /// What the class file `data` holds.
-pub(super) fn contents_of_class(data: &[u8]) -> Contents {
-    let mut c = Contents::default();
+pub(super) fn found(data: &[u8]) -> Found {
+    let mut found = Found::default();
+    let c = &mut found.contents;
     let len = data.len() as u64;
-    let place = Place {
-        start: 0,
-        packed: len,
-        whole: len,
-        unit: 0,
-        release: None,
-    };
     match ClassFile::parse(data) {
-        Ok(file) => add_class(&mut c, &file, &place),
+        Ok(file) => {
+            add_class(c, &file, &Place::whole(len), None);
+            found.units.push(Unit {
+                stored: Stored {
+                    blob: 0,
+                    start: 0,
+                    end: data.len(),
+                    packing: None,
+                },
+                dex: None,
+                packed: len,
+                whole: len,
+            });
+        }
         Err(e) => c.unread.push(e.to_string()),
     }
-    c.order();
-    c.tell_apart();
     c.settle(len, |start, end| {
         let other = Other {
             name: "[not read]".into(),
@@ -62,173 +42,23 @@ pub(super) fn contents_of_class(data: &[u8]) -> Contents {
         };
         vec![(start, end, other)]
     });
-    c
+    found
 }
 
-/// The largest class file read out of a JAR: far more than a compiler
-/// writes (a method's code is at most 64 KB), and little enough for every
-/// core to hold one.
-const LARGEST_CLASS: u64 = 64 << 20;
-
-/// Which of `entries` aren't read, and why: no more is than an archive of
-/// `length` bytes whose entries each have their own data can hold (many
-/// entries of the same data would be inflated again for each).
-fn not_read(entries: &[Entry<'_>], length: u64) -> Vec<Option<&'static str>> {
-    let mut packed = 0u64;
-    entries
-        .iter()
-        .map(|e| {
-            packed = packed.saturating_add(e.compressed_size);
-            if packed > length {
-                Some("not read: the archive's entries say they hold more than it does")
-            } else if e.uncompressed_size > LARGEST_CLASS {
-                Some("not read: too large for a class file")
-            } else {
-                None
-            }
-        })
-        .collect()
-}
-
-/// What the JAR `jar` holds: its classes, and its other files.
-pub(super) fn contents_of_jar(jar: &Jar<'_>) -> Contents {
-    let archive = jar.archive();
-    let entries = archive.entries();
-    let classes: turbonop_hash::Map<usize, Option<u32>> = jar
-        .classes()
-        .into_iter()
-        .map(|c| (c.index, c.release))
-        .collect();
-    let not_read = not_read(entries, archive.data().len() as u64);
-    // Each class file read on its own, on every core; then all put together,
-    // in the archive's order.
-    let each = turbonop_par::map_range(entries.len(), 8, |i| {
-        let entry = &entries[i];
-        let mut c = Contents::default();
-        let extent = archive.extent(entry).ok();
-        let path = entry.name();
-        let mut owner = None;
-        if let Some(&release) = classes.get(&i)
-            && let Some(extent) = &extent
-        {
-            let data = match not_read[i] {
-                Some(why) => Err(why.to_string()),
-                None => archive.read(entry).map_err(|e| e.to_string()),
-            };
-            match data {
-                Ok(data) => match ClassFile::parse(&data) {
-                    Ok(file) => {
-                        let place = Place {
-                            start: extent.data.start,
-                            packed: extent.data.end - extent.data.start,
-                            whole: data.len() as u64,
-                            unit: index(i),
-                            release,
-                        };
-                        add_class(&mut c, &file, &place);
-                        owner = Some(Owner::Class(0));
-                    }
-                    Err(e) => c.unread.push(format!("{path}: {e}")),
-                },
-                Err(e) => c.unread.push(format!("{path}: {e}")),
-            }
-        }
-        let owner = owner.unwrap_or_else(|| {
-            let group = if entry.is_dir() {
-                ZIP_GROUP
-            } else if path.starts_with("META-INF/") {
-                META_INF_GROUP
-            } else {
-                RESOURCES_GROUP
-            };
-            let owner = c.other(group, &path);
-            if let Some(x) = &extent {
-                c.part(x.data.start, x.data.end - x.data.start, owner);
-            }
-            owner
-        });
-        let zip = |c: &mut Contents, at: u64, size: u64| {
-            c.parts.push(Part {
-                addr: at,
-                size,
-                owner,
-                is_zip: true,
-            });
-        };
-        if let Some(x) = extent {
-            let header = x.local_header;
-            zip(&mut c, header.start, header.end - header.start);
-            if let Some(d) = x.descriptor {
-                zip(&mut c, d.start, d.end - d.start);
-            }
-        }
-        let central = CENTRAL_HEADER_SIZE
-            + entry.raw_name.len()
-            + entry.extra.len()
-            + entry.raw_comment.len();
-        let at = entry.central_offset;
-        zip(&mut c, at, central as u64);
-        c
-    });
-    let mut all = Contents::default();
-    for c in each {
-        append(&mut all, c);
-    }
-    all.order();
-    all.tell_apart();
-    let directory = archive.central_directory();
-    all.settle(archive.data().len() as u64, |start, end| {
-        // (Past the directory's entries: its end's record, and ZIP64's.)
-        let name = if start >= directory.end {
-            "[end of central directory]"
-        } else {
-            "[between entries]"
-        };
-        let other = Other {
-            name: name.into(),
-            group: ZIP_GROUP,
-        };
-        vec![(start, end, other)]
-    });
-    all
-}
-
-/// Adds what one entry holds to `all`.
-fn append(all: &mut Contents, one: Contents) {
-    let classes = index(all.classes.len());
-    let methods = index(all.methods.len());
-    let fields = index(all.fields.len());
-    let others = index(all.others.len());
-    all.classes.extend(one.classes);
-    all.methods.extend(one.methods.into_iter().map(|mut m| {
-        m.class += classes;
-        m
-    }));
-    all.fields.extend(one.fields.into_iter().map(|mut f| {
-        f.class += classes;
-        f
-    }));
-    all.others.extend(one.others);
-    all.unread.extend(one.unread);
-    all.parts.extend(one.parts.into_iter().map(|mut p| {
-        p.owner = match p.owner {
-            Owner::Class(i) => Owner::Class(i + classes),
-            Owner::Code(i) => Owner::Code(i + methods),
-            Owner::Method(i) => Owner::Method(i + methods),
-            Owner::Field(i) => Owner::Field(i + fields),
-            Owner::Other(i) => Owner::Other(i + others),
-        };
-        p
-    }));
-}
-
-fn add_class(c: &mut Contents, file: &ClassFile<'_>, place: &Place) {
+/// Adds the class `file` is, at `place`: for `release`, in a multi-release
+/// JAR.
+pub(super) fn add_class(
+    c: &mut Contents,
+    file: &ClassFile<'_>,
+    place: &Place,
+    release: Option<u32>,
+) {
     let cp = &file.constant_pool;
     let internal = file
         .name()
         .map_or_else(|_| "?".into(), std::borrow::Cow::into_owned);
     let mut name = java_name(&internal);
-    if let Some(release) = place.release {
+    if let Some(release) = release {
         name = format!("{name} [release {release}]");
     }
     let id = index(c.classes.len());
@@ -245,8 +75,9 @@ fn add_class(c: &mut Contents, file: &ClassFile<'_>, place: &Place) {
         internal,
         name: name.clone(),
         access: u32::from(file.access_flags),
-        unit: place.unit,
-        release: place.release,
+        unit: 0,
+        release,
+        origin: None,
     });
     let owner = Owner::Class(id);
     let l = file.layout();
@@ -296,7 +127,7 @@ fn add_class(c: &mut Contents, file: &ClassFile<'_>, place: &Place) {
             has_code: code.is_some(),
             code: code.map_or(addr, |c| place.of(c.code_offset)),
             code_size: code.map_or(0, |c| index(c.code.len())),
-            unit: place.unit,
+            unit: 0,
             index: index(n),
             code_off: 0,
         });
@@ -522,6 +353,7 @@ fn locals(cp: &ConstantPool<'_>, code: &Code<'_>, descriptor: &str, is_static: b
 pub(super) fn references(
     data: &[u8],
     methods: &[&Method],
+    address: &At<'_>,
     resolve: &dyn Fn(&Method, &Named<'_>) -> Option<u64>,
 ) -> Vec<Reference> {
     let Ok(file) = ClassFile::parse(data) else {
@@ -553,11 +385,7 @@ pub(super) fn references(
             )
         };
         for i in bytecode::decode(code.code).flatten() {
-            // (Within the method, wherever its share of a compressed class
-            // puts it.)
-            let at = share(u64::from(i.pc), m.size, m_size(&file, m));
-            let last = m.addr.saturating_add(m.size.saturating_sub(1));
-            let from = m.code.saturating_add(at).clamp(m.addr, last);
+            let from = address(m, i.pc);
             let mut add = |to: Option<u64>, call| {
                 out.extend(to.map(|to| Reference { from, to, call }));
             };
@@ -588,35 +416,4 @@ pub(super) fn references(
         }
     }
     out
-}
-
-/// The size of `m` in its class file.
-fn m_size(file: &ClassFile<'_>, m: &Method) -> u64 {
-    file.methods.get(m.index as usize).map_or(0, |m| m.size)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Entries that share their data, or are too large for a class, aren't
-    /// inflated.
-    #[test]
-    fn what_is_not_read_of_a_jar() {
-        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../testdata/java/mr.jar");
-        let data = std::fs::read(root).unwrap();
-        let jar = Jar::parse(&data).unwrap();
-        let mut entries = jar.archive().entries().to_vec();
-        let length = data.len() as u64;
-        assert!(not_read(&entries, length).iter().all(Option::is_none));
-        let shared = entries[1];
-        let packed = shared.compressed_size.max(1);
-        let many = usize::try_from(length / packed).unwrap() + 1;
-        entries.resize(entries.len() + many, shared);
-        let why = not_read(&entries, length);
-        assert!(why[0].is_none() && why[why.len() - 1].unwrap().contains("hold more"));
-        entries.truncate(1);
-        entries[0].uncompressed_size = LARGEST_CLASS + 1;
-        assert!(not_read(&entries, length)[0].unwrap().contains("too large"));
-    }
 }

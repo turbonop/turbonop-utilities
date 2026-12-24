@@ -1,0 +1,96 @@
+Binary APK
+Package name=org.turbonop.sample id=7f
+  type array id=01 entryCount=2
+    resource 0x7f010000 array/numbers
+      () (array) size=2
+        [1, 2]
+    resource 0x7f010001 array/words
+      () (array) size=3
+        ["one", "two", @string/app_name]
+  type attr id=02 entryCount=3
+    resource 0x7f020000 attr/edges
+      () (attr) type=flags size=2
+        left(0x7f080001)=0x00000001
+        right(0x7f080004)=0x00000002
+    resource 0x7f020001 attr/shade
+      () (attr) type=enum size=2
+        dark(0x7f080000)=0x00000002
+        light(0x7f080002)=0x00000001
+    resource 0x7f020002 attr/size
+      () (attr) type=reference|dimension
+  type bool id=03 entryCount=1
+    resource 0x7f030000 bool/worker
+      () true
+  type color id=04 entryCount=2
+    resource 0x7f040000 color/accent
+      () #ff336699
+      (v31) #ff112233
+    resource 0x7f040001 color/clear
+      () #80112233
+  type dimen id=05 entryCount=4
+    resource 0x7f050000 dimen/margin
+      () 16.000000dp
+    resource 0x7f050001 dimen/ratio
+      () 0.75
+    resource 0x7f050002 dimen/text
+      () 12.500000sp
+    resource 0x7f050003 dimen/tiny
+      () 0.004000in
+  type drawable id=06 entryCount=1
+    resource 0x7f060000 drawable/icon
+      () (file) res/drawable/icon.xml type=XML
+  type fraction id=07 entryCount=1
+    resource 0x7f070000 fraction/part
+      () 0.250000%p
+  type id id=08 entryCount=6
+    resource 0x7f080000 id/dark
+      () (id)
+    resource 0x7f080001 id/left
+      () (id)
+    resource 0x7f080002 id/light
+      () (id)
+    resource 0x7f080003 id/marker
+      () (id)
+    resource 0x7f080004 id/right
+      () (id)
+    resource 0x7f080005 id/root
+      () (id)
+  type integer id=09 entryCount=1
+    resource 0x7f090000 integer/count
+      () -7
+  type layout id=0a entryCount=1
+    resource 0x7f0a0000 layout/main
+      () (file) res/layout/main.xml type=XML
+  type plurals id=0b entryCount=1
+    resource 0x7f0b0000 plurals/files
+      () (plurals) size=2
+        one="%d file"
+        other="%d files"
+      (de) (plurals) size=2
+        one="%d Datei"
+        other="%d Dateien"
+  type string id=0c entryCount=5
+    resource 0x7f0c0000 string/alias
+      () @string/app_name
+    resource 0x7f0c0001 string/app_name
+      () "Sample"
+      (de) "Beispiel"
+    resource 0x7f0c0002 string/styled
+      () (styled string) "Some bold and slanted text" b:5,8 i:14,20
+    resource 0x7f0c0003 string/unicode
+      () "naïve — ünïcode 😀"
+    resource 0x7f0c0004 string/version
+      () "1.2.3"
+  type style id=0d entryCount=2
+    resource 0x7f0d0000 style/Sample
+      () (style) size=4 parent=0x01030237
+        0x01010435=@color/accent
+        edges(0x7f020000)=0x00000003
+        shade(0x7f020001)=2
+        size(0x7f020002)=?0x010102eb
+    resource 0x7f0d0001 style/Sample.Dark
+      () (style) size=1 parent=style/Sample (0x7f0d0000)
+        shade(0x7f020001)=1
+  type xml id=0e entryCount=1
+    resource 0x7f0e0000 xml/settings
+      () (file) res/xml/settings.xml type=XML

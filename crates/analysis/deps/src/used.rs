@@ -6,7 +6,7 @@ use std::path::Path;
 
 use turbonop_image::{ExportTarget, Format, ImageView as _};
 
-use crate::{Ctx, Import, Loaded, elf, macho};
+use crate::{Ctx, DepKind, Import, Loaded, dotnet, elf, macho};
 
 /// A module's exports.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -80,6 +80,8 @@ pub(crate) fn exports(ctx: &Ctx<'_>, name: &str) -> Option<Exports> {
             );
         }
     } else {
+        let own = image.exports().into_iter().filter_map(|e| e.name);
+        let own: HashSet<Vec<u8>> = own.map(std::borrow::Cow::into_owned).collect();
         for (user, m) in ctx.graph.modules.iter().enumerate() {
             for d in &m.deps {
                 for i in &d.imports {
@@ -88,25 +90,40 @@ pub(crate) fn exports(ctx: &Ctx<'_>, name: &str) -> Option<Exports> {
                         (Some(n), Format::MachO) => macho::provider(ctx, d.module, n.as_bytes()),
                         _ => Some(d.module),
                     };
-                    if provider == Some(module) {
-                        add(user, i);
+                    if provider != Some(module) {
+                        continue;
+                    }
+                    // (A P/Invoke's: by the name it is found by.)
+                    let real = match (&i.name, d.kind) {
+                        (Some(n), DepKind::PlatformInvoke) => {
+                            let names = dotnet::function_names(ctx, user, &d.name, n);
+                            names.into_iter().find(|n| own.contains(n.as_bytes()))
+                        }
+                        _ => None,
+                    };
+                    match real {
+                        Some(name) => add(
+                            user,
+                            &Import {
+                                name: Some(name),
+                                ..i.clone()
+                            },
+                        ),
+                        None => add(user, i),
                     }
                 }
             }
         }
     }
     let libraries = image.libraries();
-    let list = image
+    let users = |name: &str| names.get(name).cloned().unwrap_or_default();
+    let mut list: Vec<Exported> = image
         .exports()
         .into_iter()
         .map(|e| {
             let name = e.name.map(|n| String::from_utf8_lossy(&n).into_owned());
             let ordinal = e.ordinal;
-            let mut used_by = name
-                .as_ref()
-                .and_then(|n| names.get(n))
-                .cloned()
-                .unwrap_or_default();
+            let mut used_by = name.as_ref().map(|n| users(n)).unwrap_or_default();
             used_by.extend(ordinal.and_then(|o| ordinals.get(&o)).into_iter().flatten());
             used_by.sort_unstable();
             used_by.dedup();
@@ -132,5 +149,14 @@ pub(crate) fn exports(ctx: &Ctx<'_>, name: &str) -> Option<Exports> {
             }
         })
         .collect();
+    // (An assembly's: its types.)
+    let loaded = ctx.loaded.get(module)?.as_ref();
+    let types = loaded.map(dotnet::exported_types).unwrap_or_default();
+    list.extend(types.into_iter().map(|(name, forward)| Exported {
+        used_by: users(&name),
+        name: Some(name),
+        ordinal: None,
+        forward,
+    }));
     Some(Exports { module, list })
 }

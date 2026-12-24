@@ -1,23 +1,28 @@
-//! Files of a virtual machine's bytecode: a Java class file, a JAR, and an
-//! Android DEX file.
+//! Files of a virtual machine's bytecode: a Java class file, an Android DEX
+//! file, and the archives they are shipped in: JARs, APKs, app bundles, and
+//! the like.
 //!
 //! None is loaded at an address: the runtime reads it as a file. So here an
 //! address is an offset into the file, the whole of which is "in memory",
 //! and the sections are the file's own parts, every byte in one: a DEX
 //! file's as its map lists them, a class file's as its format orders them, a
-//! JAR's entries, then its central directory.
+//! JAR's entries, then its central directory; an APK's entries by the
+//! directory they are in.
+
+mod parts;
 
 use alloc::vec::Vec;
 use std::sync::OnceLock;
 
 use turbonop_core::{Endian, Result};
-use turbonop_dex::{Dex, MapItemType};
-use turbonop_java::{ClassFile, Jar};
+use turbonop_dex::Dex;
+use turbonop_java::ClassFile;
+use turbonop_zip::Archive;
 
 use crate::view::{CodeId, Export, InitializerList, Library, Mapping, Segment, UnwindTable};
 use crate::{
     Arch, DebugId, FileType, Format, Hybrid, ImageSymbol, ImageView, ImportSlot, PointerSlot,
-    Section, SectionFlags,
+    Section,
 };
 
 /// Which kind of file of bytecode one is.
@@ -29,7 +34,28 @@ pub enum BytecodeKind {
     Class,
     /// A JAR: a ZIP archive with a manifest or classes.
     Jar,
+    /// A web application: a JAR with a `WEB-INF`, in which its classes and
+    /// the JARs it uses are.
+    War,
+    /// An enterprise application: a JAR of web applications and other
+    /// modules, each a JAR.
+    Ear,
+    /// A module of the JDK's making: classes, native libraries, and
+    /// configuration, in a ZIP archive with a header before it.
+    Jmod,
+    /// An Android package.
+    Apk,
+    /// Several of one application (its base, and its splits), as bundletool
+    /// writes them.
+    ApkSet,
+    /// An Android App Bundle, of which Google Play makes APKs.
+    AppBundle,
+    /// An Android library: a JAR, native libraries, and resources.
+    Aar,
 }
+
+/// What a JMOD starts with, before the archive.
+const JMOD_MAGIC: &[u8] = b"JM\x01\0";
 
 impl BytecodeKind {
     /// What `data` is, by its first bytes (and a ZIP archive's entries), if
@@ -41,18 +67,87 @@ impl BytecodeKind {
         if turbonop_java::is_class(data) {
             return Some(Self::Class);
         }
-        if !data.starts_with(b"PK\x03\x04") {
+        let is_module = data.starts_with(JMOD_MAGIC);
+        if !is_module && !data.starts_with(b"PK\x03\x04") {
             return None;
         }
-        let archive = Jar::parse(data).ok()?;
-        let is_jar = archive.archive().entries().iter().any(|e| {
-            let name = e.name();
-            name.eq_ignore_ascii_case(turbonop_java::jar::MANIFEST_NAME) || name.ends_with(".class")
+        let archive = Archive::parse(data).ok()?;
+        if is_module {
+            return Some(Self::Jmod);
+        }
+        Self::of_archive(&archive)
+    }
+
+    /// What `archive` is, by the names of its entries.
+    pub fn of_archive(archive: &Archive<'_>) -> Option<Self> {
+        let has = |name: &str| archive.find(name).is_some();
+        if has("AndroidManifest.xml") {
+            let is_library = has("classes.jar") || has("R.txt");
+            return Some(if is_library { Self::Aar } else { Self::Apk });
+        }
+        let any = |f: &dyn Fn(&str) -> bool| archive.entries().iter().any(|e| f(&e.name()));
+        if has("BundleConfig.pb") && any(&|n| n.ends_with("/manifest/AndroidManifest.xml")) {
+            return Some(Self::AppBundle);
+        }
+        if has("toc.pb") && any(&|n| n.ends_with(".apk")) {
+            return Some(Self::ApkSet);
+        }
+        if has("META-INF/application.xml") {
+            return Some(Self::Ear);
+        }
+        if any(&|n| n.starts_with("WEB-INF/")) {
+            return Some(Self::War);
+        }
+        // (A JAR of Android's has DEX files in it.)
+        let is_jar = any(&|n| {
+            n.eq_ignore_ascii_case(turbonop_java::jar::MANIFEST_NAME)
+                || n.ends_with(".class")
+                || n == "classes.dex"
         });
-        // (An APK has a manifest too, if it is signed the old way: its code
-        // is DEX files, which this doesn't read out of it.)
-        let is_android = archive.archive().find("AndroidManifest.xml").is_some();
-        (is_jar && !is_android).then_some(Self::Jar)
+        is_jar.then_some(Self::Jar)
+    }
+
+    /// Its name, as text shows it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Dex => "DEX",
+            Self::Class => "Java class",
+            Self::Jar => "JAR",
+            Self::War => "WAR",
+            Self::Ear => "EAR",
+            Self::Jmod => "JMOD",
+            Self::Apk => "APK",
+            Self::ApkSet => "APK set",
+            Self::AppBundle => "Android App Bundle",
+            Self::Aar => "AAR",
+        }
+    }
+
+    /// Its name in one word, as machine-readable answers have it: its usual
+    /// extension.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Dex => "dex",
+            Self::Class => "class",
+            Self::Jar => "jar",
+            Self::War => "war",
+            Self::Ear => "ear",
+            Self::Jmod => "jmod",
+            Self::Apk => "apk",
+            Self::ApkSet => "apks",
+            Self::AppBundle => "aab",
+            Self::Aar => "aar",
+        }
+    }
+
+    /// Whether it is a ZIP archive (else a DEX or class file itself).
+    pub fn is_archive(self) -> bool {
+        !matches!(self, Self::Dex | Self::Class)
+    }
+
+    /// Whether its code is Android's (DEX files), not Java's.
+    pub fn is_android(self) -> bool {
+        matches!(self, Self::Dex | Self::Apk | Self::ApkSet | Self::AppBundle)
     }
 }
 
@@ -74,7 +169,7 @@ impl<'data> BytecodeFile<'data> {
         match kind {
             BytecodeKind::Dex => drop(Dex::parse_all(data)?),
             BytecodeKind::Class => drop(ClassFile::parse(data)?),
-            BytecodeKind::Jar => drop(Jar::parse(data)?),
+            _ => drop(Archive::parse(data)?),
         }
         Ok(Self {
             kind,
@@ -89,138 +184,13 @@ impl<'data> BytecodeFile<'data> {
     }
 }
 
-const DATA: u32 = SectionFlags::READ | SectionFlags::DATA;
-const CODE: u32 = SectionFlags::READ | SectionFlags::EXECUTE | SectionFlags::CODE;
-
-/// Each part's start, name, and flags.
-type Starts = Vec<(u64, &'static [u8], u32)>;
-
-fn sections<'data>(data: &'data [u8], kind: BytecodeKind) -> Vec<Section<'data>> {
-    let mut starts = match kind {
-        BytecodeKind::Dex => dex(data),
-        BytecodeKind::Class => class(data),
-        BytecodeKind::Jar => jar(data),
-    };
-    let len = data.len() as u64;
-    starts.retain(|s| s.0 < len);
-    starts.sort_by_key(|s| s.0);
-    // (Two parts at one place: only an empty or a damaged one's.)
-    starts.dedup_by_key(|s| s.0);
-    if starts.first().is_none_or(|s| s.0 > 0) {
-        starts.insert(0, (0, b"unknown", DATA));
-    }
-    let ends: Vec<u64> = starts.iter().skip(1).map(|s| s.0).chain([len]).collect();
-    starts
-        .into_iter()
-        .zip(ends)
-        .enumerate()
-        .map(|(index, ((start, name, flags), end))| Section {
-            index,
-            name,
-            segment: b"",
-            address: start,
-            vm_size: end - start,
-            file_offset: start,
-            file_size: end - start,
-            flags: SectionFlags(flags),
-            raw_flags: flags,
-        })
-        .collect()
-}
-
-/// A DEX file's parts, as its map lists them (each of a container's).
-fn dex(data: &[u8]) -> Starts {
-    let mut out = Starts::new();
-    for d in Dex::parse_all(data).unwrap_or_default() {
-        out.push((d.offset() as u64, b"header_item", DATA));
-        for i in d.map().unwrap_or_default() {
-            let flags = if i.kind == MapItemType::CodeItem {
-                CODE
-            } else {
-                DATA
-            };
-            out.push((u64::from(i.offset), dex_section(i.kind), flags));
-        }
-        let h = d.header();
-        if h.link_size > 0 {
-            out.push((u64::from(h.link_off), b"link_data", DATA));
-        }
-    }
-    out
-}
-
-/// A part of a DEX file's name, as the format's document has it.
-fn dex_section(kind: MapItemType) -> &'static [u8] {
-    use MapItemType as I;
-    match kind {
-        I::HeaderItem => b"header_item",
-        I::StringIdItem => b"string_id_item",
-        I::TypeIdItem => b"type_id_item",
-        I::ProtoIdItem => b"proto_id_item",
-        I::FieldIdItem => b"field_id_item",
-        I::MethodIdItem => b"method_id_item",
-        I::ClassDefItem => b"class_def_item",
-        I::CallSiteIdItem => b"call_site_id_item",
-        I::MethodHandleItem => b"method_handle_item",
-        I::MapList => b"map_list",
-        I::TypeList => b"type_list",
-        I::AnnotationSetRefList => b"annotation_set_ref_list",
-        I::AnnotationSetItem => b"annotation_set_item",
-        I::ClassDataItem => b"class_data_item",
-        I::CodeItem => b"code_item",
-        I::StringDataItem => b"string_data_item",
-        I::DebugInfoItem => b"debug_info_item",
-        I::AnnotationItem => b"annotation_item",
-        I::EncodedArrayItem => b"encoded_array_item",
-        I::AnnotationsDirectoryItem => b"annotations_directory_item",
-        I::HiddenapiClassDataItem => b"hiddenapi_class_data_item",
-        I::Unknown(_) => b"unknown",
-    }
-}
-
-/// A class file's parts, in its format's order.
-fn class(data: &[u8]) -> Starts {
-    let Ok(file) = ClassFile::parse(data) else {
-        return Starts::new();
-    };
-    let l = file.layout();
-    [
-        (&l.header, &b"header"[..], DATA),
-        (&l.constant_pool, b"constant_pool", DATA),
-        (&l.declaration, b"declaration", DATA),
-        (&l.fields, b"fields", DATA),
-        (&l.methods, b"methods", CODE),
-        (&l.attributes, b"attributes", DATA),
-    ]
-    .into_iter()
-    .filter(|(r, ..)| r.start < r.end)
-    .map(|(r, name, flags)| (r.start, name, flags))
-    .collect()
-}
-
-/// A JAR's: its entries, and its central directory (with what ends it).
-fn jar(data: &[u8]) -> Starts {
-    let Ok(jar) = Jar::parse(data) else {
-        return Starts::new();
-    };
-    let directory = jar.archive().central_directory();
-    let mut out: Starts = alloc::vec![(0, b"entries", CODE)];
-    out.retain(|_| directory.start > 0);
-    out.push((directory.start, b"central directory", DATA));
-    out
-}
-
 impl<'data> ImageView<'data> for BytecodeFile<'data> {
     fn data(&self) -> &'data [u8] {
         self.data
     }
 
     fn format(&self) -> Format {
-        match self.kind {
-            BytecodeKind::Dex => Format::Dex,
-            BytecodeKind::Class => Format::Class,
-            BytecodeKind::Jar => Format::Jar,
-        }
+        Format::Bytecode(self.kind)
     }
 
     fn kind(&self) -> FileType {
@@ -228,9 +198,10 @@ impl<'data> ImageView<'data> for BytecodeFile<'data> {
     }
 
     fn arch(&self) -> Arch {
-        match self.kind {
-            BytecodeKind::Dex => Arch::Dalvik,
-            BytecodeKind::Class | BytecodeKind::Jar => Arch::Jvm,
+        if self.kind.is_android() {
+            Arch::Dalvik
+        } else {
+            Arch::Jvm
         }
     }
 
@@ -241,7 +212,7 @@ impl<'data> ImageView<'data> for BytecodeFile<'data> {
     fn endian(&self) -> Endian {
         match self.kind {
             BytecodeKind::Class => Endian::Big,
-            BytecodeKind::Dex | BytecodeKind::Jar => Endian::Little,
+            _ => Endian::Little,
         }
     }
 
@@ -250,7 +221,8 @@ impl<'data> ImageView<'data> for BytecodeFile<'data> {
     }
 
     fn sections(&self) -> &[Section<'data>] {
-        self.sections.get_or_init(|| sections(self.data, self.kind))
+        self.sections
+            .get_or_init(|| parts::sections(self.data, self.kind))
     }
 
     fn section_alignment(&self) -> Option<u64> {

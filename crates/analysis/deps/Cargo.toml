@@ -9,7 +9,11 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+memchr.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
 sha2.workspace = true
+turbonop-clr.workspace = true
 turbonop-core.workspace = true
 turbonop-elf.workspace = true
 turbonop-elf-image.workspace = true
@@ -17,10 +21,13 @@ turbonop-image.workspace = true
 turbonop-macho.workspace = true
 turbonop-macho-image.workspace = true
 turbonop-wasm.workspace = true
+turbonop-member.workspace = true
 turbonop-mmap.workspace = true
+turbonop-msdelta.workspace = true
 turbonop-par.workspace = true
 turbonop-coff.workspace = true
 turbonop-pe-image.workspace = true
+turbonop-windows-settings.workspace = true
 
 [lints]
 workspace = true

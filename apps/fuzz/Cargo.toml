@@ -33,6 +33,7 @@ turbonop-llvm-bitcode-embedded.workspace = true
 turbonop-llvm-ir.workspace = true
 turbonop-clr.workspace = true
 turbonop-dex.workspace = true
+turbonop-android.workspace = true
 turbonop-java.workspace = true
 turbonop-zip.workspace = true
 turbonop-msil = { workspace = true, features = ["metadata"] }
@@ -50,6 +51,7 @@ turbonop-codeview.workspace = true
 turbonop-coff.workspace = true
 turbonop-core.workspace = true
 turbonop-macho.workspace = true
+turbonop-msdelta.workspace = true
 turbonop-macho-object.workspace = true
 turbonop-moduledef.workspace = true
 turbonop-object.workspace = true

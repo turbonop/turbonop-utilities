@@ -34,6 +34,9 @@ pub(super) fn run(
 
 fn text(r: &Response) -> String {
     let mut out = format!("{}\n", r.name);
+    for note in &r.notes {
+        let _ = writeln!(out, "({note})");
+    }
     let _ = match (r.state, r.differences.as_slice()) {
         (State::Added, _) => writeln!(out, "Added: the old build doesn't have it."),
         (State::Removed, _) => writeln!(out, "Removed: the new build doesn't have it."),

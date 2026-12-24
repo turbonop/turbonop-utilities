@@ -21,7 +21,7 @@ use turbonop_image::{AnyImage, ImageView};
 
 use turbonop_program_model::Size;
 use turbonop_program_model::symbols::{Symbol, SymbolKind};
-use turbonop_program_model::templates::template_family;
+use turbonop_program_model::templates::{template_family, without_return_type};
 
 /// One duplicated variable.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,8 +29,9 @@ pub struct DuplicateData {
     pub name: String,
     /// One copy's size.
     pub size: Size,
-    /// Each copy: its address and compiland.
-    pub copies: Vec<(u64, u32)>,
+    /// Each copy: its address and compiland (none known without debug
+    /// information).
+    pub copies: Vec<(u64, Option<u32>)>,
 }
 
 impl DuplicateData {
@@ -49,6 +50,9 @@ impl DuplicateData {
 /// definitions (DWARF), copies are of one definition (declared at one line
 /// of one file: a header's): variables that are only alike (a `static int
 /// count` in each of several files) are each its own.
+///
+/// Without debug information, the candidates are the symbol table's local
+/// symbols, constant where their section isn't writable.
 pub fn duplicate_data(
     image: &AnyImage<'_>,
     debug: &turbonop_debuginfo::DebugInfo<'_>,
@@ -56,13 +60,16 @@ pub fn duplicate_data(
 ) -> Vec<DuplicateData> {
     // Candidates by (name, size).
     let mut groups: BTreeMap<(&str, u64, u64), Vec<&Symbol>> = BTreeMap::new();
+    let code = Code::of(image);
+    let candidate = |s: &Symbol| {
+        if debug.is_none() {
+            s.kind == SymbolKind::Public && !code.holds(s.addr)
+        } else {
+            s.kind == SymbolKind::Data && s.compiland.is_some()
+        }
+    };
     for s in symbols {
-        if s.kind == SymbolKind::Data
-            && s.file_static
-            && !s.folded
-            && s.compiland.is_some()
-            && (s.size.file > 0 || s.size.vm > 0)
-        {
+        if candidate(s) && s.file_static && !s.folded && (s.size.file > 0 || s.size.vm > 0) {
             groups
                 .entry((s.name.as_str(), s.size.file, s.size.vm))
                 .or_default()
@@ -73,7 +80,7 @@ pub fn duplicate_data(
     let wanted: turbonop_hash::Set<(u64, u32)> = groups
         .values()
         .flatten()
-        .map(|s| (s.addr, s.compiland.expect("filtered")))
+        .filter_map(|s| Some((s.addr, s.compiland?)))
         .collect();
     // (Of every debug information's: whether each is constant; DWARF's,
     // where each is declared.)
@@ -86,11 +93,12 @@ pub fn duplicate_data(
     let writable: Vec<(u64, u64)> = image
         .sections()
         .iter()
-        .filter(|s| s.flags.contains(turbonop_image::SectionFlags::WRITE))
+        .filter(|s| !image.is_constant(s))
         .filter_map(|s| Some((s.address, s.end()?)))
         .collect();
     let read_only = |s: &Symbol| !writable.iter().any(|&(a, e)| s.addr >= a && s.addr < e);
-    let pdb = debug.pdb().is_some();
+    // (Nor does a symbol table say what is `const`.)
+    let by_section = debug.pdb().is_some() || debug.is_none();
     let mut out = Vec::new();
     for ((name, file, vm), members) in groups {
         // Copies agree byte for byte (some same-named variables, such as
@@ -99,20 +107,21 @@ pub fn duplicate_data(
         let mut clusters: Vec<Cluster<'_>> = Vec::new();
         for s in members {
             let b = bytes(s);
-            let compiland = s.compiland.expect("filtered");
+            let compiland = s.compiland;
             let declared = match &definitions {
-                Some(defs) => match defs.get(&(s.addr, compiland)) {
-                    Some(d) if d.constant || (pdb && read_only(s)) => d.declared.as_ref(),
-                    None if pdb && read_only(s) => None,
+                Some(defs) => match compiland.and_then(|c| defs.get(&(s.addr, c))) {
+                    Some(d) if d.constant || (by_section && read_only(s)) => d.declared.as_ref(),
+                    None if by_section && read_only(s) => None,
                     _ => continue,
                 },
+                None if by_section && !read_only(s) => continue,
                 None => None,
             };
             match clusters.iter_mut().find(|(cb, cd, d)| {
                 *cb == b && *cd == declared && d.copies.iter().all(|c| c.0 != s.addr)
             }) {
                 Some((_, _, d)) => {
-                    if d.copies.iter().all(|c| c.1 != compiland) {
+                    if compiland.is_none() || d.copies.iter().all(|c| c.1 != compiland) {
                         d.copies.push((s.addr, compiland));
                     }
                 }
@@ -370,11 +379,32 @@ pub fn similarity(a: &[u8], b: &[u8]) -> f32 {
 /// damaged one can overlap. Families past it have no similarity.
 const MOST_COMPARED: u64 = 1 << 32;
 
-/// Template families with at least two instances, largest first.
+/// Where an image's code is, for telling its symbols that are functions'
+/// from data's.
+struct Code(Vec<(u64, u64)>);
+
+impl Code {
+    fn of(image: &AnyImage<'_>) -> Self {
+        let sections = image.sections();
+        let code = sections
+            .iter()
+            .filter(|s| s.flags.contains(turbonop_image::SectionFlags::EXECUTE));
+        Self(code.filter_map(|s| Some((s.address, s.end()?))).collect())
+    }
+
+    fn holds(&self, at: u64) -> bool {
+        self.0.iter().any(|&(start, end)| at >= start && at < end)
+    }
+}
+
+/// Template families with at least two instances, largest first: of the
+/// functions and data the debug information describes, and those the image's
+/// own symbols alone name.
 pub fn template_families(image: Option<&AnyImage<'_>>, symbols: &[Symbol]) -> Vec<TemplateFamily> {
     let mut families: HashMap<String, TemplateFamily> = HashMap::default();
     // Each family's functions in one piece: (address, size).
     let mut code: HashMap<String, Vec<(u64, u64)>> = HashMap::default();
+    let executable = image.map(Code::of);
     for s in symbols.iter().filter(|s| {
         !s.folded
             && matches!(
@@ -383,13 +413,26 @@ pub fn template_families(image: Option<&AnyImage<'_>>, symbols: &[Symbol]) -> Ve
                     | SymbolKind::PrimaryBlock
                     | SymbolKind::SeparatedBlock
                     | SymbolKind::Data
+                    | SymbolKind::Public
             )
     }) {
+        let function = match s.kind {
+            SymbolKind::Function => true,
+            // (An image's own symbol: a function's, if it is in code.)
+            SymbolKind::Public => executable.as_ref().is_some_and(|c| c.holds(s.addr)),
+            _ => false,
+        };
         let name = s.name.strip_prefix("Block of code in ").unwrap_or(&s.name);
+        // (Mangled as Itanium's: the debug information's have none.)
+        let name = if function && s.kind == SymbolKind::Public && !name.contains(" thunk to ") {
+            without_return_type(name)
+        } else {
+            name
+        };
         let Some(family) = template_family(name) else {
             continue;
         };
-        let one_piece = s.kind == SymbolKind::Function && s.size.file > 0;
+        let one_piece = function && s.size.file > 0;
         if one_piece {
             code.entry(family.clone())
                 .or_default()
@@ -457,11 +500,53 @@ pub fn template_families(image: Option<&AnyImage<'_>>, symbols: &[Symbol]) -> Ve
     out
 }
 
+/// Which findings an image, with its debug information, could show at all:
+/// where one is `false`, those found aren't all there are, and that there
+/// are none says nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Known {
+    /// Its variables, those of one file alone too.
+    pub duplicates: bool,
+    /// Its functions' names.
+    pub families: bool,
+    /// Its classes, and their virtual functions.
+    pub virtuals: bool,
+}
+
+impl Known {
+    /// What `debug` records, or without any, what `image`'s own symbols do:
+    /// all of its functions' names (a WebAssembly module's `name` section
+    /// has them too), and its variables', if its symbol table has local
+    /// ones.
+    pub fn of(image: &AnyImage<'_>, debug: &turbonop_debuginfo::DebugInfo<'_>) -> Self {
+        use turbonop_image::SymbolSource;
+        if debug.is_none() {
+            let symbols = image.symbols();
+            let local = symbols
+                .iter()
+                .any(|s| s.source == SymbolSource::SymbolTable && !s.global);
+            return Self {
+                duplicates: local,
+                families: local || symbols.iter().any(|s| s.source == SymbolSource::Names),
+                virtuals: false,
+            };
+        }
+        let recorded = debug.recorded();
+        Self {
+            duplicates: recorded.functions,
+            families: recorded.functions,
+            virtuals: recorded.types,
+        }
+    }
+}
+
 /// Every finding of an image.
 pub struct Findings {
     pub duplicates: Vec<DuplicateData>,
     pub families: Vec<TemplateFamily>,
     pub virtuals: Vec<WastefulVirtual>,
+    /// Which of them the image could show.
+    pub known: Known,
 }
 
 /// The findings of `image`, with its debug information and symbols.
@@ -472,13 +557,14 @@ pub fn find(
 ) -> Findings {
     let word = u64::from(image.arch().pointer_size().unwrap_or(8));
     // (Three analyses, independent: at once.)
-    let virtuals = || match debug.classes() {
+    let virtuals = || match debug.program_classes() {
         Ok(classes) => {
             let mut namer = turbonop_program_model::names::Namer::new(debug);
             wasteful_virtuals(&classes, &mut namer, word)
         }
         Err(_) => Vec::new(),
     };
+    debug.prepare();
     let ((duplicates, families), virtuals) = turbonop_par::join(
         || {
             turbonop_par::join(
@@ -492,6 +578,7 @@ pub fn find(
         duplicates,
         families,
         virtuals,
+        known: Known::of(image, debug),
     }
 }
 
@@ -765,6 +852,7 @@ mod tests {
             duplicates: Vec::new(),
             families: Vec::new(),
             virtuals,
+            known: Known::default(),
         };
         let base = findings(vec![class("Shape", 1, false), class("IWidget", 2, true)]);
         let new = findings(vec![class("Shape", 3, false), class("IWidget", 7, true)]);

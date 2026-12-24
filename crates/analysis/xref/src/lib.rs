@@ -104,6 +104,8 @@ pub struct Builder {
     split: Vec<bool>,
     /// The edges to or from a node to split, by address.
     addressed: Vec<Addressed>,
+    /// See [`Builder::begins`].
+    begins: turbonop_hash::Map<u64, u64>,
 }
 
 /// Jumps in no node, and where each goes (see [`Builder::forward`]).
@@ -146,6 +148,7 @@ impl Builder {
             missed: Vec::new(),
             split: Vec::new(),
             addressed: Vec::new(),
+            begins: turbonop_hash::Map::default(),
         }
     }
 
@@ -160,6 +163,14 @@ impl Builder {
         self.split[node as usize] = true;
     }
 
+    /// In a node to split, `at` is inside the object that begins at `start`
+    /// (a C++ vtable, whose objects point past its first two words): what
+    /// refers to `at` refers to that object, and doesn't cut it in two.
+    /// Call it before adding edges.
+    pub fn begins(&mut self, at: u64, start: u64) {
+        self.begins.insert(at, start);
+    }
+
     fn is_split(&self, node: u32) -> bool {
         self.split.get(node as usize).copied().unwrap_or(false)
     }
@@ -168,6 +179,13 @@ impl Builder {
     /// addresses matter only for nodes to split.
     fn add(&mut self, from: u32, from_at: u64, to: u32, to_at: u64, kind: Edge) {
         if self.is_split(from) || self.is_split(to) {
+            let within = |start: &u64| self.nodes[to as usize].start <= *start;
+            let begins = self.begins.get(&to_at).copied().filter(within);
+            let to_at = if self.is_split(to) {
+                begins.unwrap_or(to_at)
+            } else {
+                to_at
+            };
             self.addressed.push((from, from_at, to, to_at, kind));
         } else if from != to {
             self.edges.push((from, to, kind));

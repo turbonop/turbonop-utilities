@@ -91,7 +91,9 @@ fn text(found: &Response, file: &str) -> String {
             "what runs before main"
         }
     );
-    if found.phases.is_empty() {
+    if found.phases.is_empty() && !found.unknown.is_empty() {
+        let _ = writeln!(out, "\nNothing that the image shows.");
+    } else if found.phases.is_empty() {
         let _ = writeln!(out, "\nNothing: no initializers, no entry point.");
     }
     for p in &found.phases {
@@ -113,6 +115,12 @@ fn text(found: &Response, file: &str) -> String {
     }
     if let Some(m) = &found.main {
         let _ = writeln!(out, "\nThen the program's own code: {}{}", m.name, place(m));
+    }
+    if !found.unknown.is_empty() {
+        let _ = writeln!(out);
+    }
+    for what in &found.unknown {
+        let _ = writeln!(out, "Not known: {what}.");
     }
     out
 }

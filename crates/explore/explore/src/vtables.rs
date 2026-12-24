@@ -24,6 +24,9 @@ pub struct Request<'a> {
 pub struct Response {
     /// Each table.
     pub tables: Vec<Table>,
+    /// Which tables there may be besides, if not all are known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unknown: Option<&'static str>,
     /// That no debug information was found, and what the answer rests on
     /// instead, if so.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -93,6 +96,9 @@ pub struct Slot {
     pub own: usize,
 }
 
+/// What isn't known of an image with no debug information.
+const UNNAMED: &str = "without debug information, a class's table is known only by its symbol or its type information (RTTI): there may be others";
+
 /// Finds an image's tables.
 ///
 /// # Errors
@@ -137,6 +143,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         .collect();
     Ok(Response {
         tables,
+        unknown: program.debug.is_none().then_some(UNNAMED),
         note: crate::session::note(&opened),
     })
 }

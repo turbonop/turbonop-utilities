@@ -14,10 +14,15 @@ use turbonop_image::ImageView;
 /// bytes). By name, as the loader's own tables (`.dynstr`, `.eh_frame`)
 /// are read-only data too: ELF's `.rodata` (and `.rodata.*`), PE's
 /// `.rdata`, and its `.data` (where MSVC puts them unless it pools them,
-/// `/GF`), Mach-O's `__cstring` and `__const`.
+/// `/GF`), Mach-O's `__cstring` and `__const`, WebAssembly's `.rodata` (and
+/// `.rodata.*`); and an ELF image's that has no section headers.
 fn read_only<'d>(image: &turbonop_image::AnyImage<'d>) -> Vec<(u64, &'d [u8])> {
     use turbonop_image::SectionFlags;
     let pe = image.coff().is_some();
+    // (What they are is inferred, and named as they are: `[read-only data]`.)
+    let inferred = image
+        .elf_image()
+        .is_some_and(turbonop_elf_image::ImageFile::sections_inferred);
     image
         .sections()
         .iter()
@@ -27,8 +32,9 @@ fn read_only<'d>(image: &turbonop_image::AnyImage<'d>) -> Vec<(u64, &'d [u8])> {
                 || n.starts_with(b".rodata.")
                 || n == b".rdata"
                 || n == b"__cstring"
-                || n == b"__const";
-            (constants && !s.flags.contains(SectionFlags::WRITE) || pe && n == b".data")
+                || n == b"__const"
+                || inferred;
+            (constants && image.is_constant(s) || pe && n == b".data")
                 && !s.flags.contains(SectionFlags::CODE)
                 && s.file_size > 0
                 && s.vm_size > 0

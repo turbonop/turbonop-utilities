@@ -141,7 +141,8 @@ fn identity(files: &[&Path], what: &str, slice: SliceChoice) -> Option<Vec<u8>> 
 /// universal file, the image `slice` chose): the
 /// one kept in memory, if what is built is kept (see [`keep_in_memory`])
 /// and the files are unchanged; else `build`'s (then kept, if things are).
-/// Two requests for the same thing at once wait for one build.
+/// Two requests for the same thing at once wait for one build (but on the
+/// pool's threads, which mustn't wait).
 ///
 /// `what` names the thing, with anything else it depends on (a size
 /// report's sources, say); `T` is part of it, too.
@@ -194,6 +195,18 @@ pub fn remember<T: Send + Sync + 'static, E>(
         trim(&mut all, KEPT_BYTES);
         slot
     };
+    // (One of the pool's threads mustn't wait: see `turbonop_par::once`.)
+    if turbonop_par::on_pool() {
+        let kept = slot.try_lock().ok().and_then(|value| value.clone());
+        if let Some(t) = kept.and_then(|v| v.downcast::<T>().ok()) {
+            return Ok(t);
+        }
+        let t = Arc::new(build()?);
+        if let Ok(mut value) = slot.try_lock() {
+            *value = Some(Arc::clone(&t) as Arc<dyn Any + Send + Sync>);
+        }
+        return Ok(t);
+    }
     let mut value = lock(&slot);
     if let Some(v) = value.as_ref()
         && let Ok(t) = Arc::clone(v).downcast::<T>()

@@ -152,6 +152,9 @@ pub struct Extension<'a> {
     pub value: &'a [u8],
 }
 
+/// The most extensions of a certificate read: far more than any has.
+const MAX_EXTENSIONS: usize = 64;
+
 /// A certificate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Certificate<'a> {
@@ -209,13 +212,15 @@ impl<'a> Certificate<'a> {
                     None => false,
                 };
                 let value = x.expect(tag::OCTET_STRING, "extension value")?.body;
-                if extensions.len() < 64 {
-                    extensions.push(Extension {
-                        oid,
-                        critical,
-                        value,
-                    });
+                // (One left out could be one that limits it.)
+                if extensions.len() >= MAX_EXTENSIONS {
+                    return der::err("extensions (too many)");
                 }
+                extensions.push(Extension {
+                    oid,
+                    critical,
+                    value,
+                });
             }
         }
         Ok(Certificate {
@@ -250,11 +255,15 @@ impl<'a> Certificate<'a> {
             .map(|e| e.value)
     }
 
-    /// Its extended key usages (dotted); `None` if it doesn't limit them.
+    /// Its extended key usages (dotted); `None` if it doesn't limit them
+    /// (one that does, but can't be read, allows none).
     pub fn extended_key_usage(&self) -> Option<Vec<String>> {
         let v = self.extension(oid::EXTENDED_KEY_USAGE)?;
         let mut out = Vec::new();
-        let mut r = der::parse(v).ok()?.reader();
+        let Ok(list) = der::parse(v) else {
+            return Some(out);
+        };
+        let mut r = list.reader();
         while let Ok(Some(t)) = r.next() {
             if let Ok(o) = t.oid() {
                 out.push(o.to_string());
@@ -270,10 +279,13 @@ impl<'a> Certificate<'a> {
             .is_none_or(|list| list.iter().any(|o| o == eku || o == oid::EKU_ANY))
     }
 
-    /// Its key usages, by name.
+    /// Its key usages, by name; `None` if it doesn't limit them (one that
+    /// does, but can't be read, allows none).
     pub fn key_usage(&self) -> Option<Vec<&'static str>> {
         let v = self.extension(oid::KEY_USAGE)?;
-        let (bits, _) = der::parse(v).ok()?.flags().ok()?;
+        let Some((bits, _)) = der::parse(v).ok().and_then(|t| t.flags().ok()) else {
+            return Some(Vec::new());
+        };
         const NAMES: [&str; 9] = [
             "Digital Signature",
             "Non-Repudiation",
@@ -305,6 +317,19 @@ impl<'a> Certificate<'a> {
             .ok()
             .and_then(|t| t.reader().optional(tag::BOOLEAN).ok().flatten())
             .is_some_and(|b| b.boolean().unwrap_or(false))
+    }
+
+    /// The most certificates of authorities that may come between it and a
+    /// signer's (basicConstraints pathLenConstraint), if it limits them.
+    pub fn path_length(&self) -> Option<i64> {
+        let v = self.extension(oid::BASIC_CONSTRAINTS)?;
+        let mut r = der::parse(v).ok()?.reader();
+        r.optional(tag::BOOLEAN).ok()?;
+        // (One that can't be read allows none.)
+        r.optional(tag::INTEGER)
+            .ok()
+            .flatten()
+            .map(|n| n.small().unwrap_or(0))
     }
 
     /// Its subject key identifier.

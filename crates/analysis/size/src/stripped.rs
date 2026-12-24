@@ -102,11 +102,11 @@ pub(crate) fn function<'d>(
         name: shown,
         isa: arch,
         // (No symbol says which instruction set: the first instruction's.)
-        thumb: arch == Arch::Arm && image.entry().is_some_and(|e| e & 1 == 1),
+        thumb: image.is_thumb(),
         data: None,
         address: start,
         code,
-        symbols: names,
+        symbols: names.into_iter().map(|(a, n)| (a, n.into())).collect(),
         riscv_arch: elf.and_then(|e| e.riscv_arch().map(str::to_string)),
         big_endian: image.endian() == turbonop_core::Endian::Big,
         mips_flags: elf

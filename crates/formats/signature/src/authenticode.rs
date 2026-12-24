@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use turbonop_pe_image::ImageFile;
+use turbonop_pe_image::extras::Certificate;
 
 use crate::cms::{IndirectData, MAX_NESTING, OpusInfo, SignedData};
 use crate::crypto::Hash;
@@ -58,23 +59,73 @@ pub(crate) fn unreadable(kind: &'static str, why: String) -> Signature {
     }
 }
 
+/// Where a PE image's certificate table is in the file, with its size, if
+/// it has one.
+fn certificate_table(pe: &ImageFile<'_>) -> Option<(u64, u64)> {
+    let d = pe.data_directory(turbonop_pe_image::directory::SECURITY)?;
+    let (start, size) = (u64::from(d.virtual_address.get()), u64::from(d.size.get()));
+    (size > 0).then_some((start, size))
+}
+
+/// Why a PE image's certificate table can't be one, if it can't. No
+/// signature covers what lies in it, so nothing that is loaded may: not
+/// the headers, and no section.
+fn misplaced(pe: &ImageFile<'_>, start: u64, size: u64) -> Option<String> {
+    let end = start.saturating_add(size);
+    if end > pe.data().len() as u64 {
+        return Some("the certificate table lies past the end of the file".into());
+    }
+    if start < u64::from(pe.optional_header().size_of_headers()) {
+        return Some("the certificate table lies in the headers".into());
+    }
+    let section = pe.sections().iter().find(|s| {
+        let from = u64::from(s.pointer_to_raw_data.get());
+        let to = from + u64::from(s.size_of_raw_data.get());
+        from < to && from < end && start < to
+    })?;
+    Some(format!(
+        "the certificate table lies over the section {}, which it would leave unsigned",
+        String::from_utf8_lossy(section.raw_name())
+    ))
+}
+
+/// Whether a PE image's certificate table holds anything that isn't one of
+/// `certificates` (or the zeros that align them): no signature covers it,
+/// so anyone could have put it there.
+fn has_more(pe: &ImageFile<'_>, certificates: &[Certificate<'_>], start: u64, size: u64) -> bool {
+    let data = pe.data();
+    let mut at = start;
+    let blank = |from: u64, to: u64| {
+        usize::try_from(from)
+            .ok()
+            .zip(usize::try_from(to).ok())
+            .and_then(|(from, to)| data.get(from..to))
+            .is_some_and(|b| b.iter().all(|&b| b == 0))
+    };
+    for c in certificates {
+        if !blank(at, c.offset) {
+            return true;
+        }
+        at = c.offset + 8 + c.data.len() as u64;
+    }
+    !blank(at, start.saturating_add(size))
+}
+
 /// A PE image's Authenticode hash with `h`: all of it but its checksum, its
-/// certificate table's directory entry, and the certificates.
+/// certificate table's directory entry, and the certificates. (None if the
+/// certificates lie over anything else.)
 pub fn image_hash(pe: &ImageFile<'_>, h: Hash) -> Option<Vec<u8>> {
     let data = pe.data();
-    let len = data.len() as u64;
     let (checksum, entry) =
         pe.checksum_and_directory_offsets(turbonop_pe_image::directory::SECURITY);
-    let (start, size) = pe
-        .data_directory(turbonop_pe_image::directory::SECURITY)
-        .map_or((len, 0), |d| {
-            (u64::from(d.virtual_address.get()), u64::from(d.size.get()))
-        });
     let mut holes = vec![(checksum, 4)];
     if let Some(e) = entry {
         holes.push((e, 8));
     }
-    if size > 0 {
+    if let Some((start, size)) = certificate_table(pe) {
+        if misplaced(pe, start, size).is_some() {
+            return None;
+        }
         holes.push((start, size));
     }
     holes.sort_unstable();
@@ -96,7 +147,20 @@ pub fn image_hash(pe: &ImageFile<'_>, h: Hash) -> Option<Vec<u8>> {
 pub fn pe(pe: &ImageFile<'_>, roots: &Roots) -> Vec<Signature> {
     let mut out = Vec::new();
     let mut hashes: HashMap<Hash, Option<Vec<u8>>> = HashMap::new();
-    for cert in pe.certificates() {
+    let certificates = pe.certificates();
+    if let Some((start, size)) = certificate_table(pe) {
+        // (It says it is signed: that nothing can be read isn't "unsigned".)
+        if let Some(why) = misplaced(pe, start, size) {
+            out.push(unreadable("Authenticode", why));
+        } else if certificates.is_empty() {
+            let why = "the certificate table holds no certificate".into();
+            out.push(unreadable("Authenticode", why));
+        } else if has_more(pe, &certificates, start, size) {
+            let why = "the certificate table holds more than its certificates".into();
+            out.push(unreadable("Authenticode", why));
+        }
+    }
+    for cert in certificates {
         if out.len() >= MAX_SIGNATURES {
             break;
         }
@@ -156,7 +220,7 @@ fn one(
                         },
                         None => Check {
                             name: "File hash",
-                            status: Status::Unknown,
+                            status: Status::Fail,
                             detail: "the image's headers don't let it be hashed".into(),
                         },
                     });

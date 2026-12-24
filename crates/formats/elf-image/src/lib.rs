@@ -5,7 +5,8 @@
 //! (`turbonop_elf::Elf`, which it holds): its program headers
 //! ([`ImageFile::segments`]) and the mapping of virtual addresses to the
 //! file they give, the dynamic section, relative relocations (`SHT_RELR`),
-//! `.eh_frame`'s indirect pointers, symbol versions and the dynamic hash
+//! `.eh_frame`'s indirect pointers, its sections where their headers are
+//! gone ([`ImageFile::with_sections_inferred`]), symbol versions and the dynamic hash
 //! tables ([`versions`]), and a core file's threads, memory, and mapped
 //! files ([`coredump`]).
 //!
@@ -56,6 +57,7 @@ extern crate alloc;
 
 pub mod coredump;
 mod file;
+mod inferred;
 pub mod ld_cache;
 pub mod versions;
 

@@ -216,12 +216,21 @@ impl Program<'_> {
                     });
                 }
                 let mut alone = turbonop_program_model::lookup::Lookup::new(name);
-                for s in &candidates {
-                    alone.offer(s.addr, &s.name, || *s);
-                }
+                alone.offer_all(
+                    &candidates,
+                    |s| (s.addr, s.name.as_str()),
+                    |i| candidates[i],
+                );
                 alone.take().map_err(|e| crate::Error::NoDatum {
                     path: self.path.to_path_buf(),
-                    why: e.describe("datum"),
+                    why: if self.debug.is_none() && e.candidates.is_empty() {
+                        format!(
+                            "{} (it has no debug information: only what its own symbols name can be asked for)",
+                            e.describe("datum")
+                        )
+                    } else {
+                        e.describe("datum")
+                    },
                 })?
             }
         };

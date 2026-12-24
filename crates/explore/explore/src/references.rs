@@ -464,13 +464,13 @@ fn node_named(x: &Xref, name: &str) -> Result<u32, Error> {
         return Ok(n);
     }
     let mut alone = turbonop_program_model::lookup::Lookup::new(name);
-    for i in x.ids() {
-        alone.offer(
-            x.graph.nodes()[i as usize].start,
-            &x.names[i as usize],
-            || i,
-        );
-    }
+    let ids: Vec<u32> = x.ids().collect();
+    let nodes = x.graph.nodes();
+    alone.offer_all(
+        &ids,
+        |&i| (nodes[i as usize].start, x.names[i as usize].as_str()),
+        |i| ids[i],
+    );
     alone.take().map_err(|e| Error::NotFound(e.to_string()))
 }
 

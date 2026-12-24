@@ -258,6 +258,33 @@ pub fn fdes(
     out
 }
 
+/// The address of the `.eh_frame` an `.eh_frame_hdr` section (`data`,
+/// loaded at `addr`) is for, as it says.
+pub fn hdr_frames(
+    data: &[u8],
+    addr: u64,
+    class: Class,
+    endian: Endian,
+    deref: &dyn Fn(u64) -> Option<u64>,
+) -> Option<u64> {
+    let p = Pointers {
+        word: if class == Class::Elf64 { 8 } else { 4 },
+        addr,
+        data_base: Some(addr),
+        deref,
+    };
+    let mut c = Cursor {
+        data,
+        pos: 0,
+        endian,
+    };
+    let version = c.u8()?;
+    let encoding = c.u8()?;
+    // (The count's and the table's encodings.)
+    c.fixed(2)?;
+    (version == 1).then(|| p.read(&mut c, encoding)).flatten()
+}
+
 /// The binary-search table of an `.eh_frame_hdr` section (`data`, loaded
 /// at `addr`): each entry, with the function it indexes.
 pub fn hdr_entries(

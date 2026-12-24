@@ -24,6 +24,7 @@ turbonop-macho.workspace = true
 turbonop-wasm.workspace = true
 turbonop-demangle.workspace = true
 turbonop-par.workspace = true
+memchr.workspace = true
 turbonop-hash.workspace = true
 turbonop-xref.workspace = true
 turbonop-isa-code.workspace = true

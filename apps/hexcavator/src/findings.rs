@@ -46,6 +46,14 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         limit,
     };
     let found = findings::compute(session, &request)?;
+    match &found {
+        Response::Findings(found) => crate::out::note(found.note.as_deref()),
+        Response::Changes(changes) => {
+            for note in &changes.notes {
+                crate::out::note(Some(note));
+            }
+        }
+    }
     crate::out::answer(args, found, |found| match found {
         Response::Findings(found) => shown(found, &request),
         Response::Changes(changes) => compared(changes),
@@ -64,7 +72,28 @@ fn shown(found: &Findings, request: &Request<'_>) -> String {
     out
 }
 
+/// Says that what a finding called `title` is of isn't recorded, if it isn't
+/// `known`: whether there is nothing more to say.
+fn unknown(out: &mut String, title: &str, known: bool, count: usize, missing: &str) -> bool {
+    if known {
+        return false;
+    }
+    let _ = if count == 0 {
+        writeln!(out, "{title}: not known: nothing read names {missing}.")
+    } else {
+        writeln!(
+            out,
+            "({title}: at least these: nothing read names all of {missing}.)"
+        )
+    };
+    count == 0
+}
+
 fn duplicates(out: &mut String, found: &Duplicates, rust: bool) {
+    let missing = "the variables of one file alone";
+    if unknown(out, "Duplicate data", found.known, found.count, missing) {
+        return;
+    }
     let _ = writeln!(
         out,
         "Duplicate data: {} variables defined in several compilands; {} file bytes wasted ({} in memory).",
@@ -106,6 +135,9 @@ fn families(out: &mut String, found: &Families, rust: bool, whole: bool) {
     } else {
         ("Template families", "templates", "Template")
     };
+    if unknown(out, families, found.known, found.count, "its functions") {
+        return;
+    }
     let _ = writeln!(
         out,
         "{families}: {} {templates} with several instantiations, {} bytes in all.",
@@ -147,6 +179,10 @@ fn families(out: &mut String, found: &Families, rust: bool, whole: bool) {
 }
 
 fn virtuals(out: &mut String, found: &Virtuals, com: bool, whole: bool) {
+    let missing = "its classes' virtual functions";
+    if unknown(out, "Wasteful virtuals", found.known, found.count, missing) {
+        return;
+    }
     let _ = writeln!(
         out,
         "Wasteful virtuals: {} classes with virtual functions that needn't be; {} bytes of vtable slots.",
@@ -192,6 +228,13 @@ fn virtuals(out: &mut String, found: &Virtuals, com: bool, whole: bool) {
 fn compared(changes: &Changes) -> String {
     let mut out = String::new();
     let mut section = |title: &str, unit: &str, found: &Changed| {
+        if !found.known && found.changed == 0 {
+            let _ = writeln!(
+                out,
+                "{title}: not compared: what was read of the builds doesn't record them"
+            );
+            return;
+        }
         let _ = writeln!(
             out,
             "{title}: {} -> {} ({:+}), {} changed",
@@ -255,6 +298,7 @@ mod tests {
     #[test]
     fn a_comparison_says_what_it_leaves_out() {
         let nothing = || Changed {
+            known: true,
             base: 0,
             new: 0,
             changed: 0,
@@ -277,6 +321,7 @@ mod tests {
             },
             template_families: nothing(),
             wasteful_virtuals: nothing(),
+            notes: Vec::new(),
         };
         let text = compared(&changes(3));
         assert!(text.contains("  (7 more; --limit 0 lists all)\n"), "{text}");

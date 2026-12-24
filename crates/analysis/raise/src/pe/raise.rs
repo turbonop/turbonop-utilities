@@ -633,12 +633,13 @@ impl<'data> Layout<'data> {
             return Rooms::default();
         };
         let executable = |o: &Output<'_>| o.characteristics & scn::CNT_CODE != 0;
-        let code: u32 = outputs
+        let code: u64 = outputs
             .iter()
             .filter(|o| executable(o))
-            .map(|o| o.extent)
+            .map(|o| u64::from(o.extent))
             .sum();
-        if Machine(image.headers.machine) != Machine::ARM64 || code < thunks::ROOMS_FROM {
+        if Machine(image.headers.machine) != Machine::ARM64 || code < u64::from(thunks::ROOMS_FROM)
+        {
             return Rooms::default();
         }
         let linker = |module: u16| {

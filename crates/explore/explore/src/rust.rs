@@ -18,6 +18,43 @@ pub(crate) struct Rust {
     code: Vec<(u64, u64)>,
 }
 
+/// A Rust source file's path in the data of a program whose names are gone
+/// (a panic's location: of the standard library, or of a crate of a
+/// registry), which only Rust code has; none if `program` has debug
+/// information, which would say.
+pub(crate) fn source_path(program: &Program<'_>) -> Option<String> {
+    /// The longest path given.
+    const LONGEST: usize = 512;
+    if !program.debug.is_none() {
+        return None;
+    }
+    let path = |b: &u8| b.is_ascii_graphic() || *b == b' ';
+    let sections = program.image.sections().iter();
+    let data = sections.filter(|s| !s.flags.contains(SectionFlags::CODE));
+    data.filter_map(|s| {
+        program
+            .image
+            .bytes_at(s.address, s.file_size.min(s.vm_size))
+    })
+    .find_map(|bytes| {
+        // (`/rustc/<commit>/library/core/src/...`, and
+        // `.cargo/registry/src/<registry>/<crate>-1.0.0/src/...`.)
+        let marks: [&[u8]; 3] = [
+            b"/rustc/",
+            b".cargo/registry/src/",
+            b".cargo\\registry\\src\\",
+        ];
+        marks.iter().find_map(|mark| {
+            memchr::memmem::find_iter(bytes, mark).find_map(|at| {
+                let rest = &bytes[at..bytes.len().min(at + LONGEST)];
+                let end = memchr::memmem::find(rest, b".rs")? + 3;
+                let whole = rest[..end].iter().all(path);
+                whole.then(|| String::from_utf8_lossy(&rest[..end]).into_owned())
+            })
+        })
+    })
+}
+
 /// The label of a crate the program doesn't name.
 pub(crate) const UNKNOWN: &str = "[unknown]";
 

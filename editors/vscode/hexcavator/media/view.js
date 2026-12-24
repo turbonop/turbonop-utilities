@@ -1495,9 +1495,15 @@
     // Each kind of finding: a card, closed at first, with a sortable table.
     const size = (n) => ({ text: formatSize(n), sort: n });
     // (The first `numeric` columns are numbers: all but the last, unless said.)
+    // (Without debug information, a kind may not be recorded: not found
+    // isn't none.)
+    const unknown = new Set([["Duplicate data", f.duplicate_data], ["Template families", f.template_families], ["Wasteful virtuals", f.wasteful_virtuals]].filter((k) => k[1].known === false).map((k) => k[0]));
+    if (f.note) {
+      details.append(el("p", { class: "none" }, f.note));
+    }
     const section = (title, summary, wasted, head, rows, numeric = head.length - 1, open = false) => {
       const columns = head.map((h, i) => ({ label: h, numeric: i < numeric }));
-      const table = rows.length ? sortableTable(columns, rows, { sort: { col: 0, desc: true } }) : el("p", { class: "none" }, "None found.");
+      const table = rows.length ? sortableTable(columns, rows, { sort: { col: 0, desc: true } }) : el("p", { class: "none" }, unknown.has(title) ? "Not known: nothing read of the build records them." : "None found.");
       details.append(
         el(
           "details",

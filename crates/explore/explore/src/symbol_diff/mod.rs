@@ -121,6 +121,10 @@ pub struct Response {
     pub before: Option<Side>,
     /// It in the new one.
     pub after: Option<Side>,
+    /// Of each build with no debug information, that it has none, and what
+    /// the answer rests on instead.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     /// Why the build that lacks it does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub absence: Option<String>,
@@ -145,8 +149,12 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         name,
         base,
     } = *request;
-    let new = session.open(image, debug)?;
-    let old = session.open(base.image, base.debug)?;
+    let new = session.open_or_infer(image, debug)?;
+    let old = session.open_or_infer(base.image, base.debug)?;
+    let notes = [&new, &old]
+        .into_iter()
+        .filter_map(crate::session::note)
+        .collect();
     let (new, old) = (new.program()?, old.program()?);
     let (news, olds) = (new.symbols()?, old.symbols()?);
     session.check()?;
@@ -166,17 +174,20 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         Some(found) => Some(found),
         None => look(olds)?,
     };
-    match (before, after) {
-        (None, None) => Err(Error::NotFound(format!(
-            "no function or data named '{name}' in either build"
-        ))),
+    let found = match (before, after) {
+        (None, None) => {
+            return Err(Error::NotFound(format!(
+                "no function or data named '{name}' in either build"
+            )));
+        }
         (None, Some(after)) => one(session, &new, &after, State::Added, &old),
         (Some(before), None) => one(session, &old, &before, State::Removed, &new),
         (Some(before), Some(after)) => {
             let (before, after) = pair(&old, &before, &new, &after)?;
             both(session, (&old, &before), (&new, &after))
         }
-    }
+    }?;
+    Ok(Response { notes, ..found })
 }
 
 /// A symbol that only `program` has, not `other`.
@@ -198,6 +209,7 @@ fn one(
         name,
         state,
         differences: Vec::new(),
+        notes: Vec::new(),
         before,
         after,
         absence: Some(absence),
@@ -361,6 +373,7 @@ fn both(
         )
     };
     Ok(Response {
+        notes: Vec::new(),
         name: after.name.clone(),
         state: if differences.iter().all(moved) {
             State::Same

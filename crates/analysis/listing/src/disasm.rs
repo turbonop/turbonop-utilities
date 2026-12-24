@@ -14,6 +14,8 @@
 //! Decoding stops at the first invalid instruction, as bloaty's does
 //! (data in a function's range, such as a literal pool, can follow).
 
+use std::borrow::Cow;
+
 use turbonop_image::ImageView;
 
 /// The instruction sets (x86, x64, and ARM64 are decoded; others show as
@@ -32,7 +34,7 @@ pub struct Function<'d> {
     pub data: Option<u64>,
     pub address: u64,
     pub code: &'d [u8],
-    pub symbols: Vec<(u64, String)>,
+    pub symbols: Vec<(u64, Cow<'d, str>)>,
     /// For RISC-V: the ISA string the image's attributes name, which says
     /// which extensions its code may use.
     pub riscv_arch: Option<String>,
@@ -51,7 +53,7 @@ pub struct Function<'d> {
 struct Names<'a> {
     labels: &'a [(u64, String, String)],
     current: u64,
-    symbols: &'a [(u64, String)],
+    symbols: &'a [(u64, Cow<'a, str>)],
 }
 
 impl Names<'_> {

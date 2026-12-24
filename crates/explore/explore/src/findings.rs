@@ -59,6 +59,7 @@ pub enum Response {
 
 /// What wastes space in an image.
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Findings {
     /// Whether it is a Rust program (its advice is in Rust's terms).
     pub rust: bool,
@@ -70,12 +71,13 @@ pub struct Findings {
     pub wasteful_virtuals: Virtuals,
     /// That no debug information was found, and what the answer rests on
     /// instead, if so.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// Variables with several copies.
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Duplicates {
     /// Whether what was read records them at all: if not, those given are not
     /// all there are, and none means nothing.
@@ -92,15 +94,16 @@ pub struct Duplicates {
 
 /// A variable with several copies.
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Duplicate {
     /// Its name.
     pub name: String,
     /// One copy's size in the file.
-    pub file_size: u64,
+    pub file: u64,
     /// In memory.
-    pub vm_size: u64,
+    pub vm: u64,
     /// How many copies there are.
-    pub copies: usize,
+    pub copy_count: usize,
     /// The bytes in the file that all but one take.
     pub wasted_file: u64,
     /// In memory.
@@ -137,15 +140,16 @@ pub struct Families {
 
 /// A template's instances.
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Family {
     /// Its name, without arguments.
     pub family: String,
     /// How many there are.
-    pub instances: usize,
+    pub instance_count: usize,
     /// Their size in the file.
-    pub file_size: u64,
+    pub file: u64,
     /// In memory.
-    pub vm_size: u64,
+    pub vm: u64,
     /// The largest one's name.
     pub largest: String,
     /// Its size, in the file or in memory, whichever is more.
@@ -162,6 +166,7 @@ pub struct Family {
 
 /// Classes with virtual functions that needn't be.
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Virtuals {
     /// Whether what was read records them at all: if not, those given are not
     /// all there are, and none means nothing.
@@ -181,6 +186,7 @@ pub struct Virtuals {
 
 /// A class with virtual functions that needn't be.
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Virtual {
     /// The class.
     pub class: String,
@@ -199,6 +205,7 @@ pub struct Virtual {
 
 /// What changed from a base.
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Changes {
     /// The bytes duplicate variables waste in the file.
     pub duplicate_data: Changed,
@@ -214,15 +221,16 @@ pub struct Changes {
 
 /// One kind of finding in two builds.
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Changed {
     /// Whether what was read of both builds records them at all.
     pub known: bool,
     /// Its bytes in the base.
-    pub base: u64,
+    pub old: u64,
     /// Its bytes now.
     pub new: u64,
     /// How many items changed (the request limits those given).
-    pub changed: usize,
+    pub changed_count: usize,
     /// Those, the largest change first.
     pub changes: Vec<Change>,
 }
@@ -234,11 +242,11 @@ pub struct Change {
     /// Its name.
     pub name: String,
     /// Its bytes in the base.
-    pub base: Option<u64>,
+    pub old: Option<u64>,
     /// Its bytes now.
     pub new: Option<u64>,
     /// How many there were (copies, instances, or functions).
-    pub base_count: Option<usize>,
+    pub old_count: Option<usize>,
     /// How many there are.
     pub new_count: Option<usize>,
 }
@@ -246,7 +254,7 @@ pub struct Change {
 impl Change {
     /// By how many bytes it grew.
     pub fn delta(&self) -> i128 {
-        i128::from(self.new.unwrap_or(0)) - i128::from(self.base.unwrap_or(0))
+        i128::from(self.new.unwrap_or(0)) - i128::from(self.old.unwrap_or(0))
     }
 }
 
@@ -280,7 +288,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             duplicate_data: duplicates(&new, request.limit, &compiland),
             template_families: families(&new, request.limit),
             wasteful_virtuals: virtuals(&new, request),
-            note: crate::session::note(&opened),
+            notes: crate::session::notes(&opened),
         }));
     };
     let base = session.open_or_infer(base.image, base.debug)?;
@@ -305,7 +313,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         ),
         notes: [&opened, &base]
             .into_iter()
-            .filter_map(crate::session::note)
+            .flat_map(crate::session::notes)
             .collect(),
     }))
 }
@@ -332,9 +340,9 @@ fn duplicates<'a>(
     let wasted = all.iter().fold(Size::default(), |sum, d| sum + d.wasted());
     let duplicate = |d: &DuplicateData| Duplicate {
         name: d.name.clone(),
-        file_size: d.size.file,
-        vm_size: d.size.vm,
-        copies: d.copies.len(),
+        file: d.size.file,
+        vm: d.size.vm,
+        copy_count: d.copies.len(),
         wasted_file: d.wasted().file,
         wasted_vm: d.wasted().vm,
         compilands: d
@@ -375,9 +383,9 @@ fn families(found: &findings::Findings, limit: usize) -> Families {
     };
     let family = |f: &TemplateFamily| Family {
         family: f.family.clone(),
-        instances: f.instances,
-        file_size: f.size.file,
-        vm_size: f.size.vm,
+        instance_count: f.instances,
+        file: f.size.file,
+        vm: f.size.vm,
         largest: f.largest.0.clone(),
         largest_size: f.largest.1.file.max(f.largest.1.vm),
         similarity: f.similarity,
@@ -426,18 +434,18 @@ fn virtuals(found: &findings::Findings, request: &Request<'_>) -> Virtuals {
 fn changed(compared: Compared, known: bool, limit: usize) -> Changed {
     Changed {
         known,
-        base: compared.base,
+        old: compared.base,
         new: compared.new,
-        changed: compared.changes.len(),
+        changed_count: compared.changes.len(),
         changes: compared
             .changes
             .into_iter()
             .take(limit)
             .map(|c| Change {
                 name: c.name,
-                base: c.base.map(|b| b.0),
+                old: c.base.map(|b| b.0),
                 new: c.new.map(|n| n.0),
-                base_count: c.base.map(|b| b.1),
+                old_count: c.base.map(|b| b.1),
                 new_count: c.new.map(|n| n.1),
             })
             .collect(),

@@ -24,9 +24,9 @@ pub struct Comparison {
     /// Whether anything below does.
     pub differs: bool,
     /// The modules that only the first has.
-    pub only_before: Vec<Lone>,
+    pub removed: Vec<Lone>,
     /// The modules that only the second has.
-    pub only_after: Vec<Lone>,
+    pub added: Vec<Lone>,
     /// Those both have, that aren't the same.
     pub changed: Vec<Changed>,
     /// The imports missing after, and not before.
@@ -38,6 +38,7 @@ pub struct Comparison {
     /// What it needs of its system, that changed.
     pub requirements: Vec<ProcessChange>,
     /// What couldn't be compared.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
 }
 
@@ -46,11 +47,11 @@ pub struct Comparison {
 #[serde(rename_all = "camelCase")]
 pub struct Side {
     /// The image, or the saved graph, as it was given.
-    pub given: String,
+    pub path: String,
     /// The image's name.
     pub name: String,
     /// What the system is whose libraries were looked for.
-    pub system: Option<String>,
+    pub system_name: Option<String>,
     /// The root of that system.
     pub sysroot: Option<String>,
     /// Whether it is a saved graph.
@@ -60,7 +61,7 @@ pub struct Side {
     /// That, in a sentence.
     pub conclusion: String,
     /// How many modules it has, the image too.
-    pub modules: usize,
+    pub module_count: usize,
 }
 
 /// A module that one graph has.
@@ -97,9 +98,9 @@ pub struct Difference {
     /// `contents`, `need`.
     pub what: &'static str,
     /// In the first.
-    pub before: String,
+    pub old: String,
     /// In the second.
-    pub after: String,
+    pub new: String,
 }
 
 /// An import.
@@ -116,9 +117,9 @@ pub struct Symbol {
     pub weak: bool,
     /// Its status in the first. (None: that one doesn't import it, or, of an
     /// import from any library, found it: only those not found are listed.)
-    pub before: Option<&'static str>,
+    pub old_status: Option<&'static str>,
     /// Its status in the second.
-    pub after: Option<&'static str>,
+    pub new_status: Option<&'static str>,
 }
 
 /// A protection, or something the process needs, that changed.
@@ -130,13 +131,13 @@ pub struct ProcessChange {
     /// Its name for people.
     pub name: String,
     /// What the first has (none: it says nothing of it).
-    pub before: Option<String>,
+    pub old: Option<String>,
     /// What the second has.
-    pub after: Option<String>,
+    pub new: Option<String>,
     /// Why, of the first.
-    pub why_before: Option<String>,
+    pub old_why: Option<String>,
     /// Why, of the second.
-    pub why_after: Option<String>,
+    pub new_why: Option<String>,
 }
 
 /// Compares what `after` loads with what `before` does: images, or graphs
@@ -158,14 +159,14 @@ pub fn compare(
         };
         let found = compute(session, &request)?;
         let side = Side {
-            given: text(request.image),
+            path: text(request.image),
             name: found.graph.modules[0].name.clone(),
-            system: found.graph.system.name.clone(),
+            system_name: found.graph.system.name.clone(),
             sysroot: found.graph.sysroot.as_deref().map(text),
             saved: found.saved,
             outcome: Outcome::name(found.outcome()),
             conclusion: found.conclusion(),
-            modules: found.graph.modules.len(),
+            module_count: found.graph.modules.len(),
         };
         Ok::<_, Error>((found, side))
     };
@@ -391,7 +392,7 @@ impl<'g> Keyed<'g> {
                 let (i, m, library) = (ours.import, ours.importer, ours.library);
                 let ours = Some(import_status(&i.status));
                 let there = there.map(import_status);
-                let (before, after) = if ours_is_after {
+                let (old_status, new_status) = if ours_is_after {
                     (there, ours)
                 } else {
                     (ours, there)
@@ -403,8 +404,8 @@ impl<'g> Keyed<'g> {
                         library: library.map(str::to_string),
                         name: i.symbol(),
                         weak: i.weak,
-                        before,
-                        after,
+                        old_status,
+                        new_status,
                     },
                 ))
             })
@@ -424,13 +425,9 @@ fn between(before: &Response, side_before: Side, after: &Response, side_after: S
         };
         let (old, new) = (&b.graph.modules[was], &a.graph.modules[m]);
         let mut differences = Vec::new();
-        let mut differ = |what: &'static str, before: String, after: String| {
-            if before != after {
-                differences.push(Difference {
-                    what,
-                    before,
-                    after,
-                });
+        let mut differ = |what: &'static str, old: String, new: String| {
+            if old != new {
+                differences.push(Difference { what, old, new });
             }
         };
         let (from, to) = (b.place(old), a.place(new));
@@ -465,8 +462,8 @@ fn between(before: &Response, side_before: Side, after: &Response, side_after: S
     let (newly_missing, unchecked_before) = a.missing(&b, true);
     let (no_longer_missing, unchecked_after) = b.missing(&a, false);
     let mut out = Comparison {
-        only_before: b.without(&a),
-        only_after: a.without(&b),
+        removed: b.without(&a),
+        added: a.without(&b),
         changed,
         newly_missing,
         no_longer_missing,
@@ -477,8 +474,8 @@ fn between(before: &Response, side_before: Side, after: &Response, side_after: S
         before: side_before,
         after: side_after,
     };
-    out.differs |= !(out.only_before.is_empty()
-        && out.only_after.is_empty()
+    out.differs |= !(out.removed.is_empty()
+        && out.added.is_empty()
         && out.changed.is_empty()
         && out.newly_missing.is_empty()
         && out.no_longer_missing.is_empty()
@@ -573,10 +570,10 @@ fn changes(before: &[Said<'_>], after: &[Said<'_>]) -> Vec<ProcessChange> {
     let change = |s: &Said<'_>| ProcessChange {
         key: s.key.into(),
         name: s.name.into(),
-        before: None,
-        after: None,
-        why_before: None,
-        why_after: None,
+        old: None,
+        new: None,
+        old_why: None,
+        new_why: None,
     };
     let of = |list: &[Said<'_>], key: &str| {
         let said = list.iter().find(|s| s.key == key);
@@ -592,15 +589,15 @@ fn changes(before: &[Said<'_>], after: &[Said<'_>]) -> Vec<ProcessChange> {
         .iter()
         .chain(gone)
         .map(|s| {
-            let ((before, why_before), (after, why_after)) = (of(before, s.key), of(after, s.key));
+            let ((old, old_why), (new, new_why)) = (of(before, s.key), of(after, s.key));
             ProcessChange {
-                before,
-                after,
-                why_before,
-                why_after,
+                old,
+                new,
+                old_why,
+                new_why,
                 ..change(s)
             }
         })
-        .filter(|c| c.before != c.after)
+        .filter(|c| c.old != c.new)
         .collect()
 }

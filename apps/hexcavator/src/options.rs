@@ -180,6 +180,13 @@ pub(crate) const DEBUG: OptionSpec = value(
     "its debug information: a PDB, or a file with its DWARF (default: its own, or what it names, \
      found)",
 );
+/// What every command that compares takes: what follows `--`, as an option.
+pub(crate) const BASE: OptionSpec = value(
+    &["base"],
+    "<path>",
+    "another build of it, to compare it with (as after --)",
+)
+.repeated();
 pub(crate) const BASE_DEBUG: OptionSpec = value(
     &["base-debug", "base-pdb"],
     "<path>",
@@ -188,7 +195,14 @@ pub(crate) const BASE_DEBUG: OptionSpec = value(
 pub(crate) const LIMIT: OptionSpec = value(
     &["limit", "n"],
     "<n>",
-    "how many to list (default 20; 0: all)",
+    "how many of each list to give (default 20; 0: all)",
+);
+/// What every command that lists what can be told by a part of its name
+/// takes.
+pub(crate) const FILTER: OptionSpec = value(
+    &["filter"],
+    "<text>",
+    "only those whose names have it, in any case",
 );
 pub(crate) const JSON: OptionSpec = flag(&["json"], "as JSON");
 /// What every command that has [`JSON`] takes too.
@@ -247,12 +261,6 @@ impl From<turbonop_program::Error> for Failure {
     }
 }
 
-impl From<turbonop_binary_diff::Error> for Failure {
-    fn from(e: turbonop_binary_diff::Error) -> Self {
-        Failure::Failed(e.to_string())
-    }
-}
-
 /// How a command ends.
 pub(crate) type Outcome = Result<ExitCode, Failure>;
 
@@ -268,8 +276,11 @@ pub(crate) struct Arguments {
     options: Vec<(&'static str, String)>,
     /// What isn't an option.
     pub(crate) rest: Vec<String>,
-    /// What follows `--`.
+    /// What follows `--`, or `--base` gives: the base to compare with.
     pub(crate) base: Vec<String>,
+    /// How many of `rest` came before a `--`, if one did, of a command that
+    /// takes no base.
+    pub(crate) dashes: Option<usize>,
 }
 
 impl Arguments {
@@ -291,6 +302,7 @@ impl Arguments {
                         return Err(misused("-- needs a base image"));
                     }
                 } else {
+                    out.dashes = Some(out.rest.len());
                     out.rest.extend(after);
                 }
                 break;
@@ -325,7 +337,14 @@ impl Arguments {
                     .ok_or_else(|| misused(format!("--{first} needs {}", spec.value)))?
                     .clone(),
             };
-            out.options.push((first, value));
+            if first == BASE.names[0] {
+                if value.is_empty() {
+                    return Err(misused("--base needs <path>"));
+                }
+                out.base.push(value);
+            } else {
+                out.options.push((first, value));
+            }
         }
         Ok(out)
     }
@@ -446,6 +465,24 @@ impl Arguments {
         })
     }
 
+    /// The option `name`'s size (`4096`, `64k`, `1M`): none, if it isn't
+    /// given; 0, of what may be all, as the largest number.
+    pub(crate) fn size(&self, name: &str) -> Result<Option<usize>, Failure> {
+        use turbonop_size::rollup::Threshold;
+        let Some(v) = self.value(name) else {
+            return Ok(None);
+        };
+        match Threshold::parse(v) {
+            Some(Threshold::Bytes(b)) if b >= 0 => Ok(Some(match b {
+                0 => usize::MAX,
+                b => usize::try_from(b).unwrap_or(usize::MAX),
+            })),
+            _ => Err(misused(format!(
+                "--{name} needs a size (4096, 64k, 1M), not '{v}'"
+            ))),
+        }
+    }
+
     /// That there are no arguments.
     pub(crate) fn none(&self) -> Result<(), Failure> {
         match self.rest.first() {
@@ -460,6 +497,7 @@ impl Arguments {
             options: self.options.clone(),
             rest: vec![image.to_string()],
             base: vec![base.to_string()],
+            dashes: None,
         }
     }
 
@@ -743,7 +781,7 @@ mod tests {
     fn help_is_aligned_and_within_eighty_columns() {
         let text = describe(OPTIONS);
         assert!(text.starts_with("  --debug <path>        its debug information: a PDB"));
-        assert!(text.contains("\n  --limit, -n <n>       how many to list"));
+        assert!(text.contains("\n  --limit, -n <n>       how many of each list"));
         assert!(text.lines().all(|l| l.len() <= 80), "{text}");
     }
 }

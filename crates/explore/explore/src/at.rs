@@ -2,7 +2,6 @@
 
 use std::path::Path;
 
-use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use turbonop_image::{AnyImage, FileType, Format, ImageView};
 use turbonop_mmap::Mmap;
@@ -28,30 +27,36 @@ pub struct Request<'a> {
 
 /// What is there.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Response {
-    /// The address, relative to the image's start (or the offset, if that
-    /// was asked of).
-    pub address: Address,
+    /// The address, as the format's own tools show it; none, if an offset
+    /// was asked of.
+    pub address: Option<Address>,
+    /// The address, relative to the image's start.
+    pub rva: Option<Address>,
     /// Where it is in the file, if that is what the sources' ranges are of:
     /// asked by an offset; or in a WebAssembly module, whose sections have
     /// no addresses in its memory.
-    pub offset: Option<Address>,
-    /// What each source says is there.
-    #[serde(serialize_with = "by_source")]
-    pub sources: Vec<(Source, Range)>,
+    pub file_offset: Option<u64>,
+    /// What each data source says is there.
+    pub ranges: Vec<Range>,
     /// Every name of the symbol there.
     pub symbols: Vec<Name>,
     /// That no debug information was found, and what the answer rests on
     /// instead, if so.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
-/// What a source says is at an address.
+/// What a data source says is at an address.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Range {
+    /// The data source, by its name (`sections`).
+    #[serde(serialize_with = "source_name")]
+    pub data_source: Source,
     /// What it calls it.
-    pub label: String,
+    pub name: String,
     /// Where that begins.
     pub start: Address,
     /// Where it ends.
@@ -69,12 +74,8 @@ pub struct Name {
     pub folded: bool,
 }
 
-fn by_source<S: Serializer>(all: &[(Source, Range)], serializer: S) -> Result<S::Ok, S::Error> {
-    let mut map = serializer.serialize_map(Some(all.len()))?;
-    for (source, range) in all {
-        map.serialize_entry(source.name(), range)?;
-    }
-    map.end()
+fn source_name<S: Serializer>(source: &Source, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(source.name())
 }
 
 /// What is at an address.
@@ -141,7 +142,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             path.display()
         ))
     };
-    let (address, sources) = match offset {
+    let (address, ranges) = match offset {
         Some(offset) => (address, labels(&maps, offset, true)),
         None => [Some(address), address.checked_sub(base)]
             .into_iter()
@@ -150,13 +151,15 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             .find(|(_, found)| !found.is_empty())
             .ok_or_else(nothing)?,
     };
-    if sources.is_empty() {
+    if ranges.is_empty() {
         return Err(nothing());
     }
     let mut names = Vec::new();
+    let mut shown = address.wrapping_add(base);
     if !in_file && let Some(opened) = &opened {
         let program = opened.program()?;
         let symbols = program.symbols()?;
+        shown = program.image.shown_address(address);
         let before = &symbols[..symbols.partition_point(|s| s.addr <= address)];
         let start = before.iter().rev().find(|s| {
             let size = s.size.vm.max(s.size.file).max(1);
@@ -176,27 +179,32 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         }
     }
     Ok(Response {
-        address: Address(address),
-        offset: offset.map(Address),
-        sources,
+        address: (!in_file).then_some(Address(shown)),
+        rva: (!in_file).then_some(Address(address)),
+        file_offset: offset,
+        ranges,
         symbols: names,
-        note: maps.inferred.then(|| turbonop_program::inferred_note(path)),
+        notes: maps
+            .inferred
+            .then(|| turbonop_program::inferred_note(path, maps.refused.as_deref()))
+            .into_iter()
+            .collect(),
     })
 }
 
 /// What each source of `maps` has at `address`.
-fn labels(maps: &Maps, address: u64, in_file: bool) -> Vec<(Source, Range)> {
+fn labels(maps: &Maps, address: u64, in_file: bool) -> Vec<Range> {
     maps.sources
         .iter()
         .filter_map(|(source, map)| {
             let map = if in_file { &map.file } else { &map.vm };
             let e = map.get(address)?;
-            let range = Range {
-                label: maps.labels.name(e.label).to_string(),
+            Some(Range {
+                data_source: *source,
+                name: maps.labels.name(e.label).to_string(),
                 start: Address(e.start),
                 end: Address(e.end),
-            };
-            Some((*source, range))
+            })
         })
         .collect()
 }

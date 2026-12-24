@@ -62,6 +62,17 @@ impl From<turbonop_deps::Error> for Error {
 }
 
 impl Error {
+    /// It as text, for an answer that names `path` beside it: without that
+    /// at its start.
+    #[must_use]
+    pub fn of(&self, path: &std::path::Path) -> String {
+        let text = self.to_string();
+        match text.strip_prefix(&format!("{}: ", path.display())) {
+            Some(why) => why.to_string(),
+            None => text,
+        }
+    }
+
     /// `error`, in the debug information of the program `opened` read.
     pub(crate) fn unread(
         opened: &turbonop_program::Opened,

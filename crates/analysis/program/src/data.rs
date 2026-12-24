@@ -11,7 +11,7 @@
 
 mod at;
 
-pub use at::{DEFAULT_MOST_UNNAMED, address_of};
+pub use at::{DEFAULT_MOST_UNNAMED, Referrers, address_of};
 
 use turbonop_debuginfo::TypeRef;
 use turbonop_debuginfo::value::{self, Limits, Value, ValueKind};

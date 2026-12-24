@@ -49,13 +49,13 @@ assert.strictEqual(t.cellText(true), "yes");
 assert.strictEqual(t.cellText(false), "");
 assert.strictEqual(t.cellText(["a", "b"]), "a; b");
 // Lists inside objects (a findings diff's), each a table; empty ones too.
-const findings = { duplicate_data: { base: 10, new: 4, changes: [{ name: "x", old: 10, new: 4 }] }, wasteful_virtuals: { base: 0, new: 0, changes: [] } };
+const findings = { duplicateData: { old: 10, new: 4, changes: [{ name: "x", old: 10, new: 4 }] }, wastefulVirtuals: { old: 0, new: 0, changes: [] } };
 const f = t.tablesOf(findings);
 assert.deepStrictEqual(f.tables.map((x) => x.title), ["Duplicate data › changes", "Wasteful virtuals › changes"]);
 assert.strictEqual(f.tables[1].rows.length, 0);
-assert.ok(f.summary.find((s) => s.label === "Duplicate data: base").size);
+assert.ok(f.summary.find((s) => s.label === "Duplicate data: old").size);
 // What is said of the whole answer is no figure in its summary.
-const unrecorded = t.tablesOf({ annotations: [], note: "It records no annotations." });
+const unrecorded = t.tablesOf({ annotations: [], notes: ["It records no annotations."] });
 assert.deepStrictEqual(unrecorded.notes, ["It records no annotations."]);
 assert.deepStrictEqual(unrecorded.summary, []);
 assert.deepStrictEqual(t.tablesOf({ notes: ["One.", "Two."] }).notes, ["One.", "Two."]);

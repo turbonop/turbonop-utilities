@@ -53,8 +53,8 @@ pub enum Question<'a> {
 pub struct Response {
     /// What is to be said of the answer: that there was no debug
     /// information.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     /// The answer itself.
     #[serde(flatten)]
     pub found: Found,
@@ -87,7 +87,7 @@ pub struct Node {
     /// Its bytes in memory.
     pub size: u64,
     /// Whether it is code.
-    pub code: bool,
+    pub is_code: bool,
     /// The object it is from, if known.
     pub object: Option<String>,
     /// Whether it was in a COMDAT, if known.
@@ -99,6 +99,7 @@ pub struct Node {
 #[serde(rename_all = "camelCase")]
 pub struct Reference {
     /// What kind, as a verb (`calls`).
+    #[serde(serialize_with = "crate::word")]
     pub edge: &'static str,
     /// The other's name.
     pub name: String,
@@ -130,7 +131,7 @@ pub struct Why {
     pub reached: Option<bool>,
     /// That root.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub root: Option<Root>,
+    pub kept_by: Option<Root>,
     /// The references from the root to it, in order: each to the next.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chain: Option<Vec<Reference>>,
@@ -160,11 +161,11 @@ pub struct Root {
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
     /// How many functions and data.
-    pub nodes: usize,
+    pub node_count: usize,
     /// How many references.
-    pub references: usize,
+    pub reference_count: usize,
     /// How many roots.
-    pub roots: usize,
+    pub root_count: usize,
     /// The bytes of all the functions and data that are symbols'.
     pub size: u64,
     /// Whose terms the reasons are in: `msvc`, `elf`, `macho`.
@@ -179,7 +180,7 @@ pub struct Summary {
     /// Their bytes.
     pub unreachable_size: Option<u64>,
     /// Those bytes, by why the linker kept them.
-    pub kept: Option<KeptSizes>,
+    pub kept_sizes: Option<KeptSizes>,
     /// The largest of them.
     pub unreachable: Option<Vec<Unreachable>>,
 }
@@ -215,9 +216,9 @@ pub struct KeptSizes {
     /// What those refer to.
     pub referenced_by_those: u64,
     /// What is in sections of its own.
-    pub comdat: u64,
+    pub in_comdats: u64,
     /// What nothing says the section of.
-    pub unknown: u64,
+    pub not_known: u64,
 }
 
 /// The vtables no code refers to: no constructor or destructor stores
@@ -227,13 +228,13 @@ pub struct KeptSizes {
 #[serde(rename_all = "camelCase")]
 pub struct Vtables {
     /// How many vtables there are in all.
-    pub vtables: usize,
+    pub vtable_count: usize,
     /// How many no code refers to.
-    pub without_code: usize,
+    pub without_code_count: usize,
     /// Their bytes.
     pub without_code_size: u64,
     /// The largest of those.
-    pub list: Vec<LoneVtable>,
+    pub without_code: Vec<LoneVtable>,
 }
 
 /// A vtable no code refers to.
@@ -254,11 +255,11 @@ pub struct LoneVtable {
 #[serde(rename_all = "camelCase")]
 pub struct Identical {
     /// How many groups of them there are.
-    pub groups: usize,
+    pub group_count: usize,
     /// What folding them all would save.
     pub saving: u64,
     /// The groups that would save the most.
-    pub list: Vec<IdenticalGroup>,
+    pub groups: Vec<IdenticalGroup>,
 }
 
 /// Functions with the same code, that refers to the same things.
@@ -297,7 +298,7 @@ pub struct Comparison {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
     /// How many are the same.
-    pub unchanged: usize,
+    pub unchanged_count: usize,
     /// The same name, other code.
     pub changed: Vec<FunctionPair>,
     /// How many.
@@ -351,7 +352,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let graph = Graph::read(session, request.image, request.debug, mode)?;
     let x = &*graph.references;
     // (A name that isn't there may be one the image doesn't say.)
-    let named = |name| match (node_named(x, name), &graph.note) {
+    let named = |name| match (node_named(x, name), graph.notes.first()) {
         (Err(Error::NotFound(why)), Some(note)) => Err(Error::NotFound(format!("{why} ({note})"))),
         (found, _) => found,
     };
@@ -365,7 +366,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         }
     };
     Ok(Response {
-        note: graph.note,
+        notes: graph.notes,
         found,
     })
 }
@@ -409,7 +410,7 @@ pub fn compare(session: &Session, request: &ComparisonRequest<'_>) -> Result<Com
             .collect()
     };
     Ok(Comparison {
-        unchanged: d.unchanged,
+        unchanged_count: d.unchanged,
         changed: pairs(&d.changed),
         changed_count: d.changed.len(),
         renamed: pairs(&d.renamed),
@@ -418,7 +419,7 @@ pub fn compare(session: &Session, request: &ComparisonRequest<'_>) -> Result<Com
         added_count: d.added.len(),
         removed: lone(a, &d.removed),
         removed_count: d.removed.len(),
-        notes: new.note.into_iter().chain(old.note).collect(),
+        notes: new.notes.into_iter().chain(old.notes).collect(),
     })
 }
 
@@ -427,7 +428,7 @@ pub fn compare(session: &Session, request: &ComparisonRequest<'_>) -> Result<Com
 struct Graph {
     references: Arc<Xref>,
     fingerprints: Arc<Fingerprints>,
-    note: Option<String>,
+    notes: Vec<String>,
 }
 
 impl Graph {
@@ -452,7 +453,7 @@ impl Graph {
         Ok(Self {
             references,
             fingerprints,
-            note: crate::session::note(&opened),
+            notes: crate::session::notes(&opened),
         })
     }
 }
@@ -480,7 +481,7 @@ fn node(x: &Xref, n: u32) -> Node {
         name: x.names[n as usize].clone(),
         rva: Address(of.start),
         size: of.end - of.start,
-        code: of.code,
+        is_code: of.code,
         object: x.object(n).map(ToString::to_string),
         comdat: x.contribution[n as usize].map(|c| c.1),
     }
@@ -493,7 +494,8 @@ fn reached(x: &Xref, n: u32) -> Option<bool> {
 }
 
 /// `edges`, each with the name of its other end.
-fn named(x: &Xref, edges: &[(u32, turbonop_xref::Edge)]) -> Vec<Reference> {
+/// `edges` of `x`, by name.
+pub(crate) fn named(x: &Xref, edges: &[(u32, turbonop_xref::Edge)]) -> Vec<Reference> {
     edges
         .iter()
         .map(|&(n, e)| Reference {
@@ -501,11 +503,6 @@ fn named(x: &Xref, edges: &[(u32, turbonop_xref::Edge)]) -> Vec<Reference> {
             name: x.names[n as usize].clone(),
         })
         .collect()
-}
-
-/// What refers to the node `n`.
-pub(crate) fn referrers(x: &Xref, n: u32) -> Vec<Reference> {
-    named(x, x.graph.referrers(n))
 }
 
 fn references(x: &Xref, n: u32) -> References {
@@ -521,7 +518,7 @@ fn why(x: &Xref, n: u32) -> Why {
     let mut out = Why {
         node: node(x, n),
         reached: reached(x, n),
-        root: None,
+        kept_by: None,
         chain: None,
         unknown: None,
         kept: None,
@@ -529,7 +526,7 @@ fn why(x: &Xref, n: u32) -> Why {
     };
     if let Some((root, steps)) = x.reach.chain(n) {
         out.reached = Some(true);
-        out.root = Some(Root {
+        out.kept_by = Some(Root {
             name: x.names[root as usize].clone(),
             reason: x
                 .root_reason(root)
@@ -553,9 +550,9 @@ fn summary(x: &Xref, limit: usize) -> Summary {
     let known = x.unknown.is_none();
     let sizes = |nodes: &[u32]| nodes.iter().map(|&n| x.size(n)).sum::<u64>();
     Summary {
-        nodes: x.names.len(),
-        references: x.graph.edge_count(),
-        roots: x.roots.len(),
+        node_count: x.names.len(),
+        reference_count: x.graph.edge_count(),
+        root_count: x.roots.len(),
         size: x
             .ids()
             .filter(|&n| x.kinds[n as usize].is_some())
@@ -567,7 +564,7 @@ fn summary(x: &Xref, limit: usize) -> Summary {
         // unreachable.)
         unreachable_count: known.then_some(unreached.len()),
         unreachable_size: known.then(|| sizes(&unreached)),
-        kept: known.then(|| kept_sizes(x, &unreached)),
+        kept_sizes: known.then(|| kept_sizes(x, &unreached)),
         unreachable: known.then(|| {
             unreached
                 .iter()
@@ -589,8 +586,8 @@ fn kept_sizes(x: &Xref, unreached: &[u32]) -> KeptSizes {
             Kept::WithSection { code: true } => t.code_not_comdat += size,
             Kept::WithSection { code: false } => t.data_not_comdat += size,
             Kept::ReferencedBy(_) => t.referenced_by_those += size,
-            Kept::Comdat => t.comdat += size,
-            Kept::Unknown => t.unknown += size,
+            Kept::Comdat => t.in_comdats += size,
+            Kept::Unknown => t.not_known += size,
         }
     }
     t
@@ -612,10 +609,10 @@ fn vtables(x: &Xref, limit: usize) -> Vtables {
         .collect();
     lone.sort_by_key(|&n| (std::cmp::Reverse(x.size(n)), n));
     Vtables {
-        vtables: all.len(),
-        without_code: lone.len(),
+        vtable_count: all.len(),
+        without_code_count: lone.len(),
         without_code_size: lone.iter().map(|&n| x.size(n)).sum(),
-        list: lone
+        without_code: lone
             .iter()
             .take(limit)
             .map(|&n| LoneVtable {
@@ -630,9 +627,9 @@ fn vtables(x: &Xref, limit: usize) -> Vtables {
 fn identical(x: &Xref, classes: &[u64], limit: usize) -> Identical {
     let groups = fingerprint::identical(x, classes);
     Identical {
-        groups: groups.len(),
+        group_count: groups.len(),
         saving: groups.iter().map(|g| g.1).sum(),
-        list: groups
+        groups: groups
             .iter()
             .take(limit)
             .map(|(group, saving)| IdenticalGroup {

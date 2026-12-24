@@ -90,7 +90,7 @@ fn entry<'v>(v: &'v Value, phase: &str, name: &str) -> &'v Value {
 #[test]
 fn pe_program() {
     let v = json("init.exe", &[]);
-    assert_eq!(v["library"], false);
+    assert_eq!(v["isLibrary"], false);
     let p = phases(&v);
     let names: Vec<&str> = p.iter().map(|(n, _)| n.as_str()).collect();
     // The loader's, then the CRT's lists in the order it calls them (the
@@ -113,7 +113,7 @@ fn pe_program() {
         "TLS callbacks",
         "tls_callback(void*, unsigned long, void*)",
     );
-    assert!(tls["file"].as_str().unwrap().ends_with("init.cpp"));
+    assert!(tls["source"].as_str().unwrap().ends_with("init.cpp"));
     assert_eq!(tls["line"], 11);
     // What the constructor's initializer calls, and what that calls.
     let init = entry(&v, ".CRT$XCU", "`dynamic initializer for 'widget''()");
@@ -158,7 +158,7 @@ fn pe_program() {
 #[test]
 fn pe_dll() {
     let v = json("initdll.dll", &[]);
-    assert_eq!(v["library"], true);
+    assert_eq!(v["isLibrary"], true);
     let p = phases(&v);
     assert_eq!(
         p[0],
@@ -184,7 +184,7 @@ fn pe_dll() {
 #[test]
 fn elf() {
     let v = json("init-x86_64-linux-gnu", &[]);
-    assert_eq!(v["library"], false);
+    assert_eq!(v["isLibrary"], false);
     assert_eq!(
         phases(&v),
         [
@@ -204,11 +204,11 @@ fn elf() {
         callees("init-x86_64-linux-gnu", &second["node"]),
         ["prepare()"]
     );
-    assert_eq!(second["file"], "./init-unix.c");
+    assert_eq!(second["source"], "./init-unix.c");
     assert_eq!(v["main"]["name"], "main()");
     // The library: no program's phases.
     let v = json("libinit-x86_64-linux-gnu.so", &[]);
-    assert_eq!(v["library"], true);
+    assert_eq!(v["isLibrary"], true);
     let names: Vec<String> = phases(&v).into_iter().map(|p| p.0).collect();
     assert_eq!(names, ["DT_INIT", ".ctors", ".init_array"]);
     assert!(v["main"].is_null());
@@ -366,7 +366,7 @@ fn sections_larger_than_the_file() {
 #[test]
 fn wasm() {
     let v = json("../wasm/startup.wasm", &[]);
-    assert_eq!(v["library"], false);
+    assert_eq!(v["isLibrary"], false);
     assert_eq!(
         phases(&v),
         [
@@ -384,7 +384,7 @@ fn wasm() {
     );
     assert_eq!(v["main"]["name"], "main()");
     let v = json("../wasm/startup-reactor.wasm", &[]);
-    assert_eq!(v["library"], true);
+    assert_eq!(v["isLibrary"], true);
     assert_eq!(
         phases(&v),
         [("_initialize".to_string(), vec!["_initialize()".to_string()])]

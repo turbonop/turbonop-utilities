@@ -97,6 +97,11 @@ const SHORT = 200;
  *   select(row)   the cursor came to a row
  *   filter(row)   whether to show a row
  *   changed(n)    how many rows it shows now (null: it is still looking)
+ *   pages         a PagedRows, for a table that hexcavator filters and
+ *                 sorts: its rows are those (`rows`: the first, which its
+ *                 columns' widths go by). `came(from, to)` draws those that
+ *                 have come; without them, all, of a new filter or order
+ *   order(sort)   sorts them ({ col, desc }), as a heading asks
  *
  * The table's `filter(test)` filters it anew, and `shown()` gives its rows
  * as filtered and sorted.
@@ -119,8 +124,12 @@ function sortableTable(columns, rows, options) {
   let shown = order;
   let unsorted = !!sort;
   let stop = null;
+  const pages = o.pages || null;
+  const rowAt = (i) => (pages ? pages.get(i) : rows[shown[i]]);
+  // (Until a new filter's or order's first rows come, as many as there were.)
+  let count = pages ? pages.count : 0;
   const table = document.createElement("table");
-  const long = rows.length > SHORT;
+  const long = !!pages || rows.length > SHORT;
   table.className = "rows sortable-table" + (o.cls ? " " + o.cls : "");
   const thead = document.createElement("thead");
   const head = document.createElement("tr");
@@ -133,6 +142,11 @@ function sortableTable(columns, rows, options) {
   };
   const draw = (r) => {
     const tr = document.createElement("tr");
+    if (!r) {
+      tr.className = "pending";
+      tr.append(Object.assign(document.createElement("td"), { colSpan: columns.length, className: "muted", textContent: "…" }));
+      return tr;
+    }
     columns.forEach((col, i) => {
       const cell = cellOf(r, i);
       const td = document.createElement("td");
@@ -208,7 +222,11 @@ function sortableTable(columns, rows, options) {
       sort = sort && sort.col === i ? { col: i, desc: !sort.desc } : { col: i, desc: !!c.numeric };
       unsorted = true;
       headings();
-      update();
+      if (pages) {
+        o.order(sort);
+      } else {
+        update();
+      }
     };
     th.addEventListener("click", by);
     th.addEventListener("keydown", (e) => {
@@ -225,16 +243,30 @@ function sortableTable(columns, rows, options) {
     fitColumns(table, columns, rows, textOf);
   }
   headings();
-  update();
+  if (!pages) {
+    update();
+  }
+  const ifCome = (f) => (i) => rowAt(i) && f(rowAt(i));
   list = new RowList(table, tbody, {
-    count: () => shown.length,
-    row: (i) => draw(rows[shown[i]]),
-    text: (i) => columns.map((_, c) => textOf(rows[shown[i]], c).replace(/\s*[\t\r\n]\s*/g, " ")).join("\t"),
-    keep: (i) => shown[i],
+    count: () => (pages ? count : shown.length),
+    row: (i) => draw(rowAt(i)),
+    text: (i) => (rowAt(i) ? columns.map((_, c) => textOf(rowAt(i), c).replace(/\s*[\t\r\n]\s*/g, " ")).join("\t") : ""),
+    keep: pages ? undefined : (i) => shown[i],
     whole: !long,
-    open: o.open ? (i) => o.open(rows[shown[i]]) : undefined,
-    select: o.select ? (i) => o.select(rows[shown[i]]) : undefined,
+    open: o.open ? ifCome(o.open) : undefined,
+    select: o.select ? ifCome(o.select) : undefined,
+    need: pages ? (a, b) => pages.need(a, b) : undefined,
+    all: pages ? (done) => pages.every(done) : undefined,
+    copy: o.copy,
   });
+  table.came = (from, to) => {
+    if (from === undefined) {
+      count = pages.count;
+      list.refresh();
+    } else {
+      list.renew(from, to);
+    }
+  };
   table.list = list;
   table.filter = (f) => {
     test = f;
@@ -298,7 +330,7 @@ function fitColumns(table, columns, rows, textOf) {
 // ------------------------------------------------- hexcavator's JSON as tables
 
 /** Keys that hold sizes in bytes. */
-const SIZE_KEY = /^(size|bytes|waste|padding|bitPadding|file|vm|saving|wasted|wasted_file|wasted_vm|file_size|vm_size|per_slot|oldSize|newSize|withoutCodeSize|unreachableSize|base|new)$|Size$/;
+const SIZE_KEY = /^(size|bytes|waste|padding|bitPadding|file|vm|saving|wasted|wastedFile|wastedVm|perSlot|oldFile|oldVm|oldWaste|newWaste|old|new)$|Size$/;
 
 /** A key as a column's heading: camelCase and snake_case as words. */
 function heading(key) {
@@ -315,7 +347,7 @@ function cellText(v) {
     return "";
   }
   if (Array.isArray(v)) {
-    return v.map((x) => (x && typeof x === "object" ? [x.edge, x.name].filter(Boolean).join(" ") || JSON.stringify(x) : String(x))).join("; ");
+    return v.map((x) => (x && typeof x === "object" ? [x.edge && x.edge.replace("-", " "), x.name].filter(Boolean).join(" ") || JSON.stringify(x) : String(x))).join("; ");
   }
   if (typeof v === "object") {
     return v.name !== undefined ? String(v.name) : JSON.stringify(v);
@@ -329,7 +361,7 @@ function cellText(v) {
 /**
  * hexcavator's JSON as tables: each list of objects in it (at the top, or in an
  * object at the top) a table, its columns the objects' keys; and the
- * numbers and words beside them a summary. (Its `note`, or `notes`, are
+ * numbers and words beside them a summary. (Its `notes` are
  * sentences on the whole.) `sizes` tells which columns
  * hold sizes.
  */
@@ -366,9 +398,7 @@ function tablesOf(json) {
     return { summary, tables, notes };
   }
   for (const [k, v] of Object.entries(json || {})) {
-    if (k === "note" && typeof v === "string") {
-      notes.push(v);
-    } else if (k === "notes" && Array.isArray(v) && v.every((n) => typeof n === "string")) {
+    if (k === "notes" && Array.isArray(v) && v.every((n) => typeof n === "string")) {
       notes.push(...v);
     } else if (isList(v)) {
       addList(heading(k), v);

@@ -93,7 +93,9 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     if let Some(base) = args.one_base()? {
         return difference::run(args, &request, &base, session);
     }
-    answer(args, part::compute(session, &request)?, text)
+    let found = part::compute(session, &request)?;
+    crate::out::notes(&found.notes);
+    answer(args, found, text)
 }
 
 /// The kind `option` gives, one of `kinds` (`listed`).
@@ -126,9 +128,6 @@ fn a_kind(kind: Kind) -> &'static str {
 fn text(p: &Response) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "{}", p.name);
-    if let Some(note) = &p.note {
-        let _ = writeln!(out, "({note})");
-    }
     let what = match (p.kind, &p.within) {
         (Kind::Section, _) => "A section",
         (Kind::Group, _) => "A COFF group",
@@ -158,9 +157,9 @@ fn text(p: &Response) -> String {
             percent(p.size.vm, w.size.vm),
             w.kind.name(),
             w.size.vm,
-            percent(p.size.vm, w.part.vm),
+            percent(p.size.vm, w.part_total.vm),
             p.kind.name(),
-            w.part.vm
+            w.part_total.vm
         );
     }
     if matches!(p.kind, Kind::Section | Kind::Group) {
@@ -170,7 +169,11 @@ fn text(p: &Response) -> String {
             percent(p.attributed.vm, p.size.vm)
         );
     }
-    let _ = writeln!(out, "{} of it has a symbol", percent(p.named, p.size.vm));
+    let _ = writeln!(
+        out,
+        "{} of it has a symbol",
+        percent(p.named_size, p.size.vm)
+    );
     for kind in &p.also {
         let _ = writeln!(
             out,
@@ -187,9 +190,6 @@ fn text(p: &Response) -> String {
         _ => ("Libraries", "Objects"),
     };
     all_named(&mut out, libraries, &p.libraries, p.library_count);
-    if let Some(note) = &p.libraries_note {
-        let _ = writeln!(out, "\nOf its libraries: {note}");
-    }
     all_named(&mut out, objects, &p.objects, p.object_count);
     if !p.builds.is_empty() {
         let _ = writeln!(out, "\nBuilt with:");
@@ -277,7 +277,7 @@ fn all_named(out: &mut String, title: &str, all: &[Named], count: usize) {
 fn build(out: &mut String, b: &Build, kind: Kind) {
     let compiler = b.compiler.as_deref().unwrap_or("(compiler not recorded)");
     let language = b.language.as_deref().unwrap_or("language not recorded");
-    let objects = match (kind, b.objects) {
+    let objects = match (kind, b.object_count) {
         (Kind::Object, 1) => String::new(),
         (_, 1) => ": 1 object".into(),
         (_, n) => format!(": {n} objects"),

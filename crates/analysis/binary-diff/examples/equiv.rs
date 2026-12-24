@@ -54,7 +54,7 @@ fn main() -> ExitCode {
     };
     match turbonop_binary_diff::compare(&o, turbonop_macho::SliceChoice::default()) {
         Ok(report) => {
-            print!("{}", report.text(&o));
+            print!("{}", report.text(&o.a, &o.b));
             if report.identical() {
                 ExitCode::SUCCESS
             } else {

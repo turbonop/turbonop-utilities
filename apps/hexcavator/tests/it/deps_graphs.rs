@@ -76,11 +76,15 @@ fn saved_and_read_again() {
         assert!(err.contains("wrote the graph"), "{err}");
         let mut before = json(&["--sysroot", &root, "--modules", &image]);
         assert_eq!(before["saved"], false);
-        assert_eq!(before["graphVersion"], 1);
+        assert_eq!(before["graphVersion"], 2);
         let mut after = json(&[&saved]);
         assert_eq!(after["saved"], true);
         let note = after["notes"].as_array_mut().unwrap().remove(0);
         assert!(note.as_str().unwrap().starts_with("this is a saved graph"));
+        // (A list of nothing else is left out.)
+        if after["notes"].as_array().unwrap().is_empty() {
+            after.as_object_mut().unwrap().remove("notes");
+        }
         after["saved"] = false.into();
         // (The system a copy was made of isn't this one's own.)
         before["system"]["own"] = false.into();
@@ -146,7 +150,7 @@ fn damaged_graphs() {
     };
     let none: Value = serde_json::json!({});
     refused(&none, "not a saved dependency graph");
-    refused(&with(&|v| v["graphVersion"] = 2.into()), "of version 2");
+    refused(&with(&|v| v["graphVersion"] = 3.into()), "of version 3");
     refused(&with(&|v| v["graphVersion"] = "x".into()), "not a saved");
     refused(
         &with(&|v| v["modules"] = Value::Array(vec![])),
@@ -285,7 +289,7 @@ fn compared() {
         let of = of.filter(|c| c["name"] == name);
         of.flat_map(|c| c["differences"].as_array().unwrap())
             .find(|d| d["what"] == what)
-            .map(|d| (d["before"].clone(), d["after"].clone()))
+            .map(|d| (d["old"].clone(), d["new"].clone()))
     };
     assert_eq!(
         changed("gone.dll", "place"),
@@ -301,10 +305,10 @@ fn compared() {
         list.map(|m| m["name"].as_str().unwrap()).collect()
     };
     // (kernel32 forwards to the host too: that names it still.)
-    assert_eq!(only("onlyBefore"), Vec::<&str>::new());
+    assert_eq!(only("removed"), Vec::<&str>::new());
     assert!(changed("apihost.dll", "place").is_some());
-    assert_eq!(only("onlyAfter"), ["api-ms-win-test-l1-1-0.dll"]);
-    assert_eq!(v["onlyAfter"][0]["loadedBy"][0], "app.exe");
+    assert_eq!(only("added"), ["api-ms-win-test-l1-1-0.dll"]);
+    assert_eq!(v["added"][0]["loadedBy"][0], "app.exe");
     let missing = |list: &str| -> Vec<String> {
         let list = v[list].as_array().unwrap().iter();
         list.map(|s| {
@@ -345,7 +349,7 @@ fn compared() {
         "{v:#}"
     );
     // Not checked in one: that isn't "no longer missing".
-    let (_, out, _) = compare(&["--json", "--nosymbols"]);
+    let (_, out, _) = compare(&["--json", "--no-symbols"]);
     let v: Value = serde_json::from_str(&out).unwrap();
     let resolved = v["noLongerMissing"].to_string();
     assert!(!resolved.contains("NoSuchFunction"), "{resolved}");
@@ -450,8 +454,7 @@ fn orders() {
     }
 }
 
-/// A graph saved by this version is read by every later one, until its
-/// version changes. (Made of testdata/deps/pe, its paths shortened.)
+/// The first version, whose members had other names, is read still. (Made of testdata/deps/pe, its paths shortened.)
 #[test]
 fn version_1_is_read() {
     let saved = text(testdata("saved-graph.json"));
@@ -461,4 +464,55 @@ fn version_1_is_read() {
         out.contains("gone.dll (loaded by helper.dll): not found"),
         "{out}"
     );
+    // By its own names, and this version's for the same.
+    let v1: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+    let v2 = json(&[&saved]);
+    assert_eq!(
+        (&v1["graphVersion"], &v2["graphVersion"]),
+        (&1.into(), &2.into())
+    );
+    let modules = |v: &Value| v["modules"].as_array().unwrap().clone();
+    let (old, new) = (modules(&v1), modules(&v2));
+    assert_eq!(old.len(), new.len());
+    for (old, new) in old.iter().zip(&new) {
+        for (was, is) in [("exports", "exportCount"), ("detail", "statusDetail")] {
+            if was == "exports" || old[was]["known"].is_null() {
+                assert_eq!(old[was], new[is], "{new}");
+            } else {
+                assert_eq!(old[was]["known"], new[is]["schemaFound"], "{new}");
+            }
+        }
+        if !old["facts"].is_null() {
+            for (was, is) in [
+                ("fileSize", "file"),
+                ("imageSize", "vm"),
+                ("linked", "linkTime"),
+                ("symbols", "symbolFiles"),
+                ("sha256", "sha256"),
+            ] {
+                assert_eq!(old["facts"][was], new["facts"][is], "{new}");
+            }
+        }
+        let status = new["status"].as_str().unwrap();
+        let was = old["status"].as_str().unwrap();
+        assert_eq!(status.replace('-', ""), was.to_lowercase());
+    }
+    // Its words of more than one are read, and written as they are now.
+    let s = Scratch::new("first-version");
+    for (was, is) in [
+        ("wrongArch", "wrong-architecture"),
+        ("apiSet", "api-set"),
+        ("apiSetHostMissing", "api-set-host-missing"),
+        ("sharedCache", "shared-cache"),
+    ] {
+        let mut v = v1.clone();
+        v["modules"][3]["status"] = was.into();
+        let path = s.write("graph.json", v.to_string().as_bytes());
+        let read = json(&[&path]);
+        assert_eq!(read["modules"][3]["status"], is);
+        assert_eq!(
+            read["modules"][3]["deps"][0]["imports"][0]["status"],
+            "broken-forwarder"
+        );
+    }
 }

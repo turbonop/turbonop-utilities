@@ -57,8 +57,8 @@ pub enum Question<'a> {
 pub struct Response {
     /// What is to be said of the answer: that there was no debug
     /// information.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     /// The answer itself.
     #[serde(flatten)]
     pub found: Found,
@@ -143,7 +143,7 @@ pub struct Definition {
     /// The function, as it was asked for.
     pub name: String,
     /// The source file.
-    pub file: String,
+    pub source: String,
     /// The line.
     pub line: u32,
 }
@@ -153,13 +153,13 @@ pub struct Definition {
 #[serde(rename_all = "camelCase")]
 pub struct Compared {
     /// The first one's name.
-    pub a: String,
+    pub first: String,
     /// The second one's.
-    pub b: String,
+    pub second: String,
     /// How many lines the first has.
-    pub a_lines: usize,
+    pub first_line_count: usize,
     /// How many the second has.
-    pub b_lines: usize,
+    pub second_line_count: usize,
     /// The share of their lines that are alike, from 0 to 1.
     #[serde(serialize_with = "three_decimals")]
     pub similarity: f64,
@@ -173,21 +173,25 @@ fn three_decimals<S: Serializer>(share: &f64, serializer: S) -> Result<S::Ok, S:
     serializer.serialize_f64((share * 1000.0).round() / 1000.0)
 }
 
-/// A line of two functions compared: whose it is, and the line.
+/// A line of two functions compared.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ComparedLine(pub Whose, pub String);
+pub struct ComparedLine {
+    /// Whose it is.
+    #[serde(rename = "in")]
+    pub whose: Whose,
+    /// The line.
+    pub text: String,
+}
 
 /// Whose a line of two functions compared is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Whose {
     /// Both have it.
-    #[serde(rename = " ")]
     Both,
     /// Only the first has it.
-    #[serde(rename = "-")]
     First,
     /// Only the second has it.
-    #[serde(rename = "+")]
     Second,
 }
 
@@ -220,20 +224,21 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         }
     };
     Ok(Response {
-        note: note(session, request),
+        notes: notes(session, request),
         found,
     })
 }
 
 /// What is to be said, if the image's functions are what it shows without
 /// debug information. (A managed one's metadata names its own.)
-fn note(session: &Session, request: &Request<'_>) -> Option<String> {
+fn notes(session: &Session, request: &Request<'_>) -> Vec<String> {
     if Mmap::open(request.image).is_ok_and(|d| turbonop_program_model::clr::is_managed(&d)) {
-        return None;
+        return Vec::new();
     }
     // (What can't be opened as a program, an archive, was read without.)
-    let opened = session.open_or_infer(request.image, request.debug).ok()?;
-    crate::session::note(&opened)
+    session
+        .open_or_infer(request.image, request.debug)
+        .map_or_else(|_| Vec::new(), |opened| crate::session::notes(&opened))
 }
 
 /// `why`, of the file at `path`, as an error.
@@ -297,7 +302,7 @@ fn definition(session: &Session, request: &Request<'_>) -> Result<Definition, Er
             .and_then(Result::ok)
             .map(|f| f.address);
     }
-    let address = address.ok_or_else(|| Error::NotFound(format!("no function '{name}'")))?;
+    let address = address.ok_or_else(|| Error::NotFound(format!("no function named '{name}'")))?;
     session.check()?;
     let lines = program.source_lines()?;
     let i = lines.spans.partition_point(|s| s.addr <= address);
@@ -323,7 +328,7 @@ fn definition(session: &Session, request: &Request<'_>) -> Result<Definition, Er
     });
     Ok(Definition {
         name: name.to_string(),
-        file,
+        source: file,
         line,
     })
 }
@@ -355,17 +360,21 @@ fn compared(one: &str, two: &str) -> Compared {
     let ((a, a_lines), (b, b_lines)) = (split(one), split(two));
     let d = linediff::diff(&a_lines, &b_lines);
     Compared {
-        a: a.to_string(),
-        b: b.to_string(),
-        a_lines: a_lines.len(),
-        b_lines: b_lines.len(),
+        first: a.to_string(),
+        second: b.to_string(),
+        first_line_count: a_lines.len(),
+        second_line_count: b_lines.len(),
         similarity: linediff::similarity(&d),
         lines: d
             .iter()
-            .map(|l| match l {
-                Line::Same(t) => ComparedLine(Whose::Both, (*t).to_string()),
-                Line::Removed(t) => ComparedLine(Whose::First, (*t).to_string()),
-                Line::Added(t) => ComparedLine(Whose::Second, (*t).to_string()),
+            .map(|l| {
+                let (whose, text) = match l {
+                    Line::Same(t) => (Whose::Both, t),
+                    Line::Removed(t) => (Whose::First, t),
+                    Line::Added(t) => (Whose::Second, t),
+                };
+                let text = (*text).to_string();
+                ComparedLine { whose, text }
             })
             .collect(),
     }

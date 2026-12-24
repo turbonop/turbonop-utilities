@@ -51,9 +51,9 @@ pub struct Response {
     /// The section it is in.
     pub section: String,
     /// Its size.
-    pub size: u64,
+    pub vm: u64,
     /// Its bytes in the file (the rest are zeros when loaded).
-    pub file_size: u64,
+    pub file: u64,
     /// How many of its bytes were read.
     pub read: u64,
     /// Those bytes.
@@ -63,17 +63,17 @@ pub struct Response {
     /// with none, the words in it that are addresses in the image.
     pub pointers: Vec<Pointer>,
     /// Its value as its type, if the debug information gives one.
-    pub value: Option<Value>,
+    pub decoded: Option<Value>,
     /// If it has no type, the text found in its bytes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub text: Vec<Text>,
+    pub strings: Vec<Text>,
     /// If it was asked for by an address, that.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(flatten)]
     pub at: Option<At>,
     /// That no debug information was found, and what the answer rests on
     /// instead, if so.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// The address a datum was asked for by.
@@ -97,7 +97,7 @@ pub struct Text {
     pub offset: u64,
     /// Its bytes, with its terminator, if it has one.
     pub size: u64,
-    /// How it is stored (`UTF-8`, `UTF-16`).
+    /// How it is stored (`utf-8`, `utf-16`).
     pub encoding: &'static str,
     /// It.
     pub text: String,
@@ -125,6 +125,7 @@ pub struct Pointer {
 
 /// A value: its place in the datum, its type, and what it holds.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Value {
     /// A member's name, an element's index (`[3]`), a base's type; empty
     /// for the datum itself.
@@ -146,7 +147,7 @@ pub struct Value {
     pub bits: Option<(u8, u8)>,
     /// The symbol a pointer points into, and how far.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub target: Option<String>,
+    pub target_name: Option<String>,
     /// Its parts: members, elements, and bases.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<Value>,
@@ -214,7 +215,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             None => "unnamed".to_string(),
         },
         at,
-        text: d
+        strings: d
             .text
             .into_iter()
             .map(|t| Text {
@@ -228,8 +229,8 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         rva: Address(d.rva),
         address: Address(d.address),
         section: d.section,
-        size: d.size,
-        file_size: d.file_size,
+        vm: d.size,
+        file: d.file_size,
         read: d.bytes.len() as u64,
         bytes: d.bytes,
         pointers: d
@@ -244,8 +245,8 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
                 likely: p.likely,
             })
             .collect(),
-        value: d.value.map(|v| named(v, &names)),
-        note: crate::session::note(&opened),
+        decoded: d.value.map(|v| named(v, &names)),
+        notes: crate::session::notes(&opened),
     })
 }
 
@@ -253,8 +254,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
 fn referred_to(program: &Program<'_>, d: &program_data::Datum) -> Result<At, Error> {
     let offset = d.into.unwrap_or(0);
     let (referrers, referrers_unknown) = match program.references_to(d) {
-        Ok((x, Some(n))) => (crate::references::referrers(&x, n), None),
-        Ok((_, None)) => (Vec::new(), None),
+        Ok((x, all)) => (crate::references::named(&x, &all), None),
         Err(turbonop_program::Error::References { why, .. }) => (Vec::new(), Some(why.to_string())),
         Err(why) => return Err(why.into()),
     };
@@ -275,7 +275,7 @@ fn named(v: value::Value, names: &AddressNames) -> Value {
         size: v.size,
         text: v.text,
         bits: v.bits,
-        target: v.pointer.and_then(|p| names.name(p)),
+        target_name: v.pointer.and_then(|p| names.name(p)),
         children: v.children.into_iter().map(|c| named(c, names)).collect(),
         elided: v.elided,
     }

@@ -268,7 +268,7 @@ fn list_sources(args: &Arguments, session: &Session) -> Result<String, options::
     };
     let found = size::sources(&configuration(args)?, format);
     if args.has("json") {
-        return Ok(line_of_json(&found)?);
+        return Ok(line_of_json(found)?);
     }
     let built_in = found.sources.iter();
     let mut lines: Vec<String> = built_in
@@ -493,17 +493,17 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
             true => &asked.sources[..],
             false => &[],
         };
-        let table = noted(size::table(
+        let table = said(size::table(
             session,
             &images,
             sources,
             asked.filter.as_ref(),
         )?);
-        line_of_json(&table)?
+        line_of_json(table)?
     } else if asked.mangled {
-        line_of_json(&noted(size::mangled_names(session, &images)?))?
+        line_of_json(said(size::mangled_names(session, &images)?))?
     } else if asked.addresses {
-        line_of_json(&noted(size::addresses(session, &images, &asked.sources)?))?
+        line_of_json(said(size::addresses(session, &images, &asked.sources)?))?
     } else if !asked.sources.is_empty() {
         report(session, &asked, &asked.sources)?
     } else if asked.sizebench {
@@ -514,23 +514,25 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         // By sections, libraries, and compilands; or by sections alone,
         // when nothing says more.
         match overview(session, &images.image)? {
-            Some(found) => tables(&found, &images.image, asked.rows.max_rows),
+            Some(found) => {
+                crate::out::notes(&found.notes);
+                tables(&found, &images.image, asked.rows.max_rows)
+            }
             None => report(session, &asked, &[Source::Sections.into()])?,
         }
     };
     Ok(crate::out::print(text.as_bytes()))
 }
 
-/// The answer, what is to be said of it said.
-fn noted<T>(found: Noted<T>) -> T {
-    for note in &found.notes {
-        crate::out::note(Some(note));
-    }
-    found.answer
+/// `found`, what is to be said of it said.
+fn said<T>(found: Noted<T>) -> Noted<T> {
+    crate::out::notes(&found.notes);
+    found
 }
 
-fn line_of_json(answer: &impl serde::Serialize) -> Result<String, String> {
-    let mut text = serde_json::to_string(answer).map_err(|e| e.to_string())?;
+fn line_of_json(response: impl serde::Serialize) -> Result<String, String> {
+    let answer = turbonop_explore::Answer::new(response);
+    let mut text = serde_json::to_string(&answer).map_err(|e| e.to_string())?;
     text.push('\n');
     Ok(text)
 }
@@ -551,9 +553,16 @@ fn overview(session: &Session, files: &Files<'_>) -> Result<Option<Overview>, Er
 /// The report of `asked` by `sources`, after what they say of the
 /// addresses asked about, and their maps, if those are (of the first
 /// image).
-fn report(session: &Session, asked: &Asked, sources: &[DataSource]) -> Result<String, Error> {
+fn report(
+    session: &Session,
+    asked: &Asked,
+    sources: &[DataSource],
+) -> Result<String, options::Failure> {
     let images = asked.images();
-    let report = noted(size::report(
+    let Noted {
+        answer: report,
+        notes,
+    } = said(size::report(
         session,
         &ReportRequest {
             images,
@@ -571,7 +580,10 @@ fn report(session: &Session, asked: &Asked, sources: &[DataSource]) -> Result<St
         Format::Pretty => report.pretty(&asked.rows),
         Format::Csv => report.csv(false),
         Format::Tsv => report.csv(true),
-        Format::Json => report.json(),
+        Format::Json => line_of_json(Noted {
+            answer: size::Rows(report),
+            notes,
+        })?,
     });
     Ok(text)
 }
@@ -721,9 +733,6 @@ fn tables(found: &Overview, files: &Files<'_>, top: usize) -> String {
                 or_unknown(&n.name),
                 if n.likely { " (likely)" } else { "" }
             );
-        }
-        if let Some(note) = found.libraries_note.as_ref().filter(|_| one == "Library") {
-            let _ = writeln!(out, "Note: {note}");
         }
     }
 

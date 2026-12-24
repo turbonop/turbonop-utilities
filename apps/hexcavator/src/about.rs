@@ -63,15 +63,13 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         limit: args.limit()?,
     };
     let found = about::compute(session, &request)?;
+    crate::out::notes(&found.notes);
     crate::out::answer(args, found, text)
 }
 
 fn text(found: &Response) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "{}", found.name);
-    if let Some(note) = &found.note {
-        let _ = writeln!(out, "({note})");
-    }
     if let Some(a) = &found.absent {
         absent(&mut out, a, found);
     }
@@ -135,11 +133,11 @@ fn inlined_copies(out: &mut String, copies: &Copies) {
     let _ = writeln!(
         out,
         "\nInlined into others, {} bytes of their code:",
-        copies.bytes
+        copies.size
     );
     let _ = writeln!(out, "{:>8} {:>6}  Function", "Bytes", "Copies");
     for f in &copies.functions {
-        let _ = writeln!(out, "{:>8} {:>6}  {}", f.bytes, f.copies, f.function);
+        let _ = writeln!(out, "{:>8} {:>6}  {}", f.size, f.copy_count, f.function);
     }
     crate::out::more(out, copies.functions.len(), copies.function_count);
 }
@@ -172,13 +170,13 @@ fn present(out: &mut String, s: &Present, found: &Response) {
     if let Some(c) = &p.compiland {
         let sure = match p.library_known {
             Some("likely") => " (likely)",
-            Some("notKnown") => " (its library isn't known)",
+            Some("not-known") => " (its library isn't known)",
             _ => "",
         };
         let _ = writeln!(out, "From {c}{}{sure}", part(", of ", &p.library, ""));
     }
     if let Some(at) = &s.source {
-        let _ = writeln!(out, "Defined at {}:{}", at.file, at.line);
+        let _ = writeln!(out, "Defined at {}:{}", at.source, at.line);
     }
     if let Some(class) = &found.member_of {
         let _ = writeln!(out, "A member of {class}: {}.", declared(found));
@@ -186,13 +184,13 @@ fn present(out: &mut String, s: &Present, found: &Response) {
     if let Some(p) = &s.pgo {
         pgo(out, p);
     }
-    if !s.folded.is_empty() {
+    if !s.folded_names.is_empty() {
         let _ = writeln!(
             out,
             "\nFolded into it (identical code folding), {}:",
-            s.folded.len()
+            s.folded_names.len()
         );
-        for f in &s.folded {
+        for f in &s.folded_names {
             let _ = writeln!(out, "  {f}");
         }
     }
@@ -209,21 +207,21 @@ fn present(out: &mut String, s: &Present, found: &Response) {
             );
         }
     }
-    if !s.inlined.is_empty() {
-        let total: u64 = s.inlined.iter().map(|i| i.size).sum();
+    if !s.inlined_functions.is_empty() {
+        let total: u64 = s.inlined_functions.iter().map(|i| i.size).sum();
         let _ = writeln!(
             out,
             "\nInlined into it, {} functions, {total} bytes of its code:",
-            s.inlined.len()
+            s.inlined_functions.len()
         );
         let _ = writeln!(out, "{:>8} {:>6}  Function", "Bytes", "Copies");
-        for i in &s.inlined {
+        for i in &s.inlined_functions {
             let inner = if i.depth > 0 {
                 "  (inside another inlined function)"
             } else {
                 ""
             };
-            let _ = writeln!(out, "{:>8} {:>6}  {}{inner}", i.size, i.copies, i.name);
+            let _ = writeln!(out, "{:>8} {:>6}  {}{inner}", i.size, i.copy_count, i.name);
         }
     }
     if let Some(copies) = &s.inlined_copies {

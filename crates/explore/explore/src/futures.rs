@@ -17,7 +17,9 @@ pub struct Request<'a> {
     /// Its debug information, if it isn't to be found.
     pub debug: Option<&'a Path>,
     /// Only those whose names have this.
-    pub text: Option<&'a str>,
+    pub filter: Option<&'a str>,
+    /// How many to list, at most.
+    pub limit: usize,
 }
 
 /// The futures.
@@ -26,7 +28,9 @@ pub struct Request<'a> {
 pub struct Response {
     /// Whether there is any Rust in the program.
     pub rust: bool,
-    /// Each one's type, by size.
+    /// How many there are.
+    pub future_count: usize,
+    /// Each one's type, by size: as many as were asked for.
     pub futures: Vec<Future>,
 }
 
@@ -44,11 +48,11 @@ pub struct Future {
     /// Its size.
     pub size: u64,
     /// Where it is, if the debug information says.
-    pub file: Option<String>,
+    pub source: Option<String>,
     /// The line there.
     pub line: Option<u32>,
     /// The bytes that tell its state.
-    pub discriminant: u64,
+    pub discriminant_size: u64,
     /// The bytes no state uses.
     pub padding: u64,
     /// Its states, in the order it was compiled with: not yet run,
@@ -58,7 +62,7 @@ pub struct Future {
 
 /// What a future is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "kebab-case")]
 pub enum Kind {
     /// An `async fn`.
     Function,
@@ -74,6 +78,7 @@ pub struct State {
     /// Its name, as the compiler gives it.
     pub name: String,
     /// Which it is.
+    #[serde(flatten)]
     pub at: At,
     /// The bytes it has something in.
     pub size: u64,
@@ -83,7 +88,7 @@ pub struct State {
 
 /// Where a future is in a state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "kebab-case", tag = "at", content = "wait")]
 pub enum At {
     /// Its start: it holds its arguments.
     Start,
@@ -97,6 +102,7 @@ pub enum At {
 
 /// Something a future holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Held {
     /// The variable's name; `__awaitee` is the future waited for.
     pub name: String,
@@ -122,6 +128,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     session.check()?;
     let mut out = Response {
         rust: rust.crates.is_rust(),
+        future_count: 0,
         futures: Vec::new(),
     };
     if !out.rust {
@@ -137,7 +144,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     session.check()?;
     for l in layouts {
         let Some(kind) = kind(&l.name) else { continue };
-        if request.text.is_some_and(|t| !l.name.contains(t)) {
+        if request.filter.is_some_and(|t| !crate::has_text(&l.name, t)) {
             continue;
         }
         // (The parts are named one type at a time.)
@@ -154,8 +161,8 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             }),
             size: l.size,
             line: place.as_ref().map(|p| p.1),
-            file: place.map(|p| p.0),
-            discriminant: l
+            source: place.map(|p| p.0),
+            discriminant_size: l
                 .variant_parts
                 .iter()
                 .filter_map(|v| v.discriminant.as_ref())
@@ -168,6 +175,8 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     }
     out.futures
         .sort_by(|a, b| (b.size, &a.name).cmp(&(a.size, &b.name)));
+    out.future_count = out.futures.len();
+    out.futures.truncate(request.limit);
     Ok(out)
 }
 

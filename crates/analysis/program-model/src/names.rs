@@ -179,7 +179,7 @@ impl<'d, 'data> Namer<'d, 'data> {
             if i > 0 {
                 out.push_str(", ");
             }
-            out.push_str(&self.type_name(*a));
+            out.push_str(&self.argument_name(*a, 0));
             if let Some((n, t)) = params.get(i)
                 && t == a
             {
@@ -259,7 +259,7 @@ impl<'d, 'data> Namer<'d, 'data> {
             if i > 0 {
                 suffix.push_str(", ");
             }
-            suffix.push_str(&self.type_name(*a));
+            suffix.push_str(&self.argument_name(*a, 0));
         }
         suffix.push(')');
         if let Some(q) = this_qualifiers {
@@ -279,6 +279,19 @@ impl<'d, 'data> Namer<'d, 'data> {
     /// The name of type `ty`.
     pub fn type_name(&mut self, ty: TypeRef) -> String {
         self.name_at(ty, 0)
+    }
+
+    /// The name of an argument's type: CodeView's type that is none is the
+    /// end of a variable argument list, or a C function declared without
+    /// its arguments (SizeBench writes `NoType` for both).
+    fn argument_name(&mut self, ty: TypeRef, depth: u32) -> String {
+        match self.debug.type_shape(ty) {
+            TypeShape::Basic {
+                kind: BasicType::None,
+                ..
+            } => "...".into(),
+            _ => self.name_at(ty, depth),
+        }
     }
 
     fn name_at(&mut self, ty: TypeRef, depth: u32) -> String {
@@ -345,7 +358,7 @@ impl<'d, 'data> Namer<'d, 'data> {
                     if i > 0 {
                         out.push_str(", ");
                     }
-                    out.push_str(&self.name_at(*a, depth + 1));
+                    out.push_str(&self.argument_name(*a, depth + 1));
                 }
                 out.push(')');
                 if let Some(q) = this_qualifiers {

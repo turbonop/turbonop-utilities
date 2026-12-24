@@ -208,7 +208,7 @@ fn pe_details(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<String> {
     use turbonop_pe_image::extras::{
         COMIMAGE_FLAGS_32BITREQUIRED, COMIMAGE_FLAGS_ILONLY, COMIMAGE_FLAGS_STRONGNAMESIGNED,
     };
-    let mut out = Vec::new();
+    let mut out = image_details(pe);
     if let Some(clr) = pe.clr() {
         let version = clr
             .version
@@ -260,6 +260,112 @@ fn pe_details(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<String> {
         out.push(format!("{} bound imports", bound.len()));
     }
     out
+}
+
+/// Of any PE image: what it is and runs under, what linked it and when, the
+/// libraries it needs, what it exports, and the PDB it names.
+fn image_details(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<String> {
+    use turbonop_pe_image::CodeView;
+    let header = pe.optional_header();
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    let mut out = vec![format!(
+        "{}, {} subsystem {}.{}{}",
+        if pe.is_dll() { "DLL" } else { "program" },
+        turbonop_pe_image::subsystem::name(header.subsystem()),
+        header.major_subsystem_version(),
+        header.minor_subsystem_version(),
+        match header.address_of_entry_point() {
+            0 => String::new(),
+            entry => format!(
+                ", entry {:#x}",
+                header.image_base().get().wrapping_add(u64::from(entry))
+            ),
+        }
+    )];
+    let stamp = pe.file_header().time_date_stamp.get();
+    out.push(format!(
+        "linker version {}.{}{}",
+        header.major_linker_version(),
+        header.minor_linker_version(),
+        match stamp {
+            _ if pe.is_reproducible() => ", a reproducible build".to_owned(),
+            0 => String::new(),
+            _ => format!(", linked {}", utc(stamp)),
+        }
+    ));
+    for (what, names) in [
+        (
+            "needs",
+            pe.imports().map(|d| text(d.name)).collect::<Vec<_>>(),
+        ),
+        (
+            "loads when first called",
+            pe.delay_imports().map(|d| text(d.name)).collect(),
+        ),
+    ] {
+        if !names.is_empty() {
+            out.push(format!("{what}: {}", names.join(", ")));
+        }
+    }
+    let sections = count(pe.sections().len(), "section");
+    let imports = pe
+        .imports()
+        .map(|d| d.thunks().count())
+        .chain(pe.delay_imports().map(|d| d.thunks().count()))
+        .sum();
+    let exports = pe.exports().map_or(0, |e| e.len());
+    out.push(format!(
+        "{sections}, {}, {}",
+        count(imports, "import"),
+        count(exports, "export")
+    ));
+    match pe.codeview() {
+        Some(CodeView::Rsds { guid, age, path }) => out.push(format!(
+            "PDB: {} {}, age {age}",
+            text(path),
+            turbonop_pdb::info::format_guid(&guid)
+        )),
+        Some(CodeView::Nb10 {
+            signature,
+            age,
+            path,
+            ..
+        }) => out.push(format!(
+            "PDB: {} signature {signature:08x}, age {age}",
+            text(path)
+        )),
+        _ => {}
+    }
+    out
+}
+
+/// How many of a thing, in words.
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+/// A time stamp (seconds since 1970) as a date and time.
+fn utc(stamp: u32) -> String {
+    let (days, seconds) = (stamp / 86_400, stamp % 86_400);
+    // (Days counted from 1 March of year 0, so that a leap day ends a year.)
+    let day = days + 719_468;
+    let (era, day) = (day / 146_097, day % 146_097);
+    let year = (day - day / 1_460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let date = day - (153 * month + 2) / 5 + 1;
+    let (month, next) = if month < 10 {
+        (month + 3, 0)
+    } else {
+        (month - 9, 1)
+    };
+    format!(
+        "{:04}-{month:02}-{date:02} {:02}:{:02}:{:02} UTC",
+        era * 400 + year + next,
+        seconds / 3_600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
 }
 
 /// Of a managed image: the assembly (or
@@ -482,9 +588,12 @@ fn macho_details(m: &turbonop_macho_image::ImageFile<'_>) -> Vec<String> {
     }
     if let Some(u) = m.unwind_info() {
         out.push(format!(
-            "compact unwind: {} entries, {} personalities",
+            "compact unwind: {} entries, {}",
             u.entries().len(),
-            u.personalities().count()
+            match u.personalities().count() {
+                1 => "1 personality".to_owned(),
+                n => format!("{n} personalities"),
+            }
         ));
     }
     if let Some(sig) = m.code_signature() {
@@ -760,4 +869,18 @@ fn legacy_details(data: &[u8]) -> Vec<String> {
         ));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::utc;
+
+    #[test]
+    fn times() {
+        assert_eq!(utc(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(utc(951_782_400), "2000-02-29 00:00:00 UTC");
+        assert_eq!(utc(1_000_000_000), "2001-09-09 01:46:40 UTC");
+        assert_eq!(utc(1_735_689_599), "2024-12-31 23:59:59 UTC");
+        assert_eq!(utc(u32::MAX), "2106-02-07 06:28:15 UTC");
+    }
 }

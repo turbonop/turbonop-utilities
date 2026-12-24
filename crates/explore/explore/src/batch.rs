@@ -54,9 +54,9 @@ pub enum Outcome {
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
     /// Its debug information, if any was found.
-    pub debug: Option<PathBuf>,
+    pub debug_file: Option<PathBuf>,
     /// Its file's size.
-    pub file_size: u64,
+    pub file: u64,
     /// Its sections.
     pub sections: Vec<Part>,
     /// How many libraries it has.
@@ -87,12 +87,12 @@ pub struct Part {
 #[serde(rename_all = "camelCase")]
 pub struct Findings {
     /// Wasted by duplicated data.
-    pub duplicate_data: u64,
+    pub duplicate_data_wasted: u64,
     /// Of template families.
-    pub template_families: u64,
+    pub template_family_size: u64,
     /// Wasted by virtual functions nothing overrides, but for COM classes'
     /// (interfaces, which other code calls), as `findings` counts them.
-    pub wasteful_virtuals: u64,
+    pub wasteful_virtuals_wasted: u64,
 }
 
 /// A summary of each of `request`'s images, in the order of their paths
@@ -125,9 +125,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Vec<Image>, E
             let outcome = match summary(session, path, request) {
                 Ok(summary) => Outcome::Summary(summary),
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
-                Err(e) => Outcome::Unread {
-                    error: e.to_string(),
-                },
+                Err(e) => Outcome::Unread { error: e.of(path) },
             };
             let path = path.clone();
             mine.push((i, Image { path, outcome }));
@@ -208,9 +206,9 @@ fn summary(session: &Session, path: &Path, request: &Request<'_>) -> Result<Summ
         session.check()?;
         let found = turbonop_advice::findings::find(&program.image, &program.debug, symbols);
         Some(Findings {
-            duplicate_data: found.duplicates.iter().map(|d| d.wasted().file).sum(),
-            template_families: found.families.iter().map(|t| t.size.file).sum(),
-            wasteful_virtuals: found
+            duplicate_data_wasted: found.duplicates.iter().map(|d| d.wasted().file).sum(),
+            template_family_size: found.families.iter().map(|t| t.size.file).sum(),
+            wasteful_virtuals_wasted: found
                 .virtuals
                 .iter()
                 .filter(|v| !v.com)
@@ -221,14 +219,17 @@ fn summary(session: &Session, path: &Path, request: &Request<'_>) -> Result<Summ
         None
     };
     Ok(Summary {
-        debug: found.then(|| opened.debug_path().to_path_buf()),
-        file_size: opened.data().len() as u64,
+        debug_file: found.then(|| opened.debug_path().to_path_buf()),
+        file: opened.data().len() as u64,
         sections: model
             .sections
             .iter()
-            .map(|s| Part {
-                name: s.name.clone(),
-                size: s.size,
+            .map(|s| {
+                // (No more than there is, whatever a damaged header says.)
+                let mut size = s.size;
+                size.file = size.file.min(opened.data().len() as u64);
+                let name = s.name.clone();
+                Part { name, size }
             })
             .collect(),
         library_count: libraries.len(),

@@ -95,17 +95,17 @@
   let hexRows = null;
 
   /** What refers to a datum asked for by its address. */
-  function referrers(box, at) {
-    const all = at.referrers;
-    if (at.referrersUnknown || !all.length) {
-      box.append(el("p", { class: "note" }, at.referrersUnknown ? `What refers to it isn't known: ${at.referrersUnknown}` : "Nothing found refers to it."));
+  function referrers(box, datum) {
+    const all = datum.referrers;
+    if (datum.referrersUnknown || !all.length) {
+      box.append(el("p", { class: "note" }, datum.referrersUnknown ? `What refers to it isn't known: ${datum.referrersUnknown}` : "Nothing found refers to it."));
       return;
     }
     const list = el("div", {});
     new RowList(list, list, {
       count: () => all.length,
-      row: (i) => el("div", { class: "prow" }, all[i].name.startsWith("[") ? all[i].name : targetLink(all[i].name), el("span", { class: "muted" }, " " + all[i].edge)),
-      text: (i) => `${all[i].name}\t${all[i].edge}`,
+      row: (i) => el("div", { class: "prow" }, all[i].name.startsWith("[") ? all[i].name : targetLink(all[i].name), el("span", { class: "muted" }, " " + all[i].edge.replace("-", " "))),
+      text: (i) => `${all[i].name}\t${all[i].edge.replace("-", " ")}`,
       height: 19,
       scroller: box,
       header: false,
@@ -132,26 +132,26 @@
   }
 
   function renderTree(box) {
-    const root = data().value;
+    const root = data().decoded;
     if (!root) {
-      const { at, text } = data();
+      const { strings } = data();
       const why = data().kind === "unnamed" ? "Nothing names what is here: its bytes, and what is recognized in them." : null;
       box.append(el("p", { class: "note" }, why || "No type for this datum in the debug information (a public, a string, or a compiler's table): its bytes only."));
-      if (at) {
-        referrers(box, at);
+      if (data().referrers) {
+        referrers(box, data());
       }
-      if (text && text.length) {
-        const row = (t) => `+${t.offset.toString(16).padEnd(6)} ${JSON.stringify(t.text)}${t.encoding === "UTF-8" ? "" : ` (${t.encoding})`}`;
+      if (strings && strings.length) {
+        const row = (t) => `+${t.offset.toString(16).padEnd(6)} ${JSON.stringify(t.text)}${t.encoding === "utf-8" ? "" : ` (${t.encoding.toUpperCase()})`}`;
         const list = el("div", {});
         new RowList(list, list, {
-          count: () => text.length,
-          row: (i) => el("div", { class: "prow", title: text[i].text }, row(text[i])),
-          text: (i) => row(text[i]),
+          count: () => strings.length,
+          row: (i) => el("div", { class: "prow", title: strings[i].text }, row(strings[i])),
+          text: (i) => row(strings[i]),
           height: 19,
           scroller: box,
           header: false,
         });
-        box.append(el("div", { class: "ptrs" }, el("h3", {}, `Text (${text.length.toLocaleString()}, recognized)`), list));
+        box.append(el("div", { class: "ptrs" }, el("h3", {}, `Text (${strings.length.toLocaleString()}, recognized)`), list));
       }
       return;
     }
@@ -177,7 +177,7 @@
           el("td", { class: "vval", colspan: "4" }, vscode ? all : null)
         );
       }
-      const value = [v.text ? el("span", { class: "val k-" + v.kind }, v.text) : null, v.target ? [" ", targetLink(v.target)] : null];
+      const value = [v.text ? el("span", { class: "val k-" + v.kind }, v.text) : null, v.targetName ? [" ", targetLink(v.targetName)] : null];
       return el(
         "tr",
         {
@@ -201,7 +201,7 @@
       row: (i) => draw(rows[i]),
       text: (i) => {
         const v = rows[i].v;
-        return [labelOf(v), [v.text, v.target].filter(Boolean).join(" "), v.type || "", "+" + Number(v.offset).toString(16), v.size].join("\t");
+        return [labelOf(v), [v.text, v.targetName].filter(Boolean).join(" "), v.type || "", "+" + Number(v.offset).toString(16), v.size].join("\t");
       },
       scroller: box,
       whole: rows.length <= 200,
@@ -241,7 +241,7 @@
         done();
       },
       count: () => every.length,
-      text: (i) => [every[i].v.name, every[i].v.text, every[i].v.target, every[i].v.type].filter(Boolean).join("\n"),
+      text: (i) => [every[i].v.name, every[i].v.text, every[i].v.targetName, every[i].v.type].filter(Boolean).join("\n"),
       go: (i) => {
         const key = every[i].key;
         let shut = false;
@@ -349,13 +349,13 @@
         )
       );
     }
-    if (data().read < data().size) {
-      box.append(el("p", { class: "note" }, `The first ${data().read.toLocaleString()} of ${data().size.toLocaleString()} bytes. `, el("a", { href: "#", id: "readall", onclick: (e) => { e.preventDefault(); post({ command: "readAll", size: data().size }); } }, "Read all of them")));
+    if (data().read < data().vm) {
+      box.append(el("p", { class: "note" }, `The first ${data().read.toLocaleString()} of ${data().vm.toLocaleString()} bytes. `, el("a", { href: "#", id: "readall", onclick: (e) => { e.preventDefault(); post({ command: "readAll", size: data().vm }); } }, "Read all of them")));
     }
   }
 
   function findByKey(key) {
-    let v = data().value;
+    let v = data().decoded;
     if (!v) {
       return null;
     }
@@ -389,13 +389,13 @@
       r.classList.remove("hot");
     }
     const info = $("byteinfo");
-    if (offset < 0 || !data().value) {
+    if (offset < 0 || !data().decoded) {
       if (info) {
         info.textContent = "";
       }
       return;
     }
-    leafCache = leafCache || leaves(data().value);
+    leafCache = leafCache || leaves(data().decoded);
     // The deepest value holding the byte: its row (if shown) and its path.
     const hit = leafCache.filter((l) => l.v.size > 0 && offset >= l.v.offset && offset < l.v.offset + l.v.size).pop();
     if (!hit) {
@@ -415,7 +415,7 @@
   }
 
   function pathOf(key) {
-    let v = data().value;
+    let v = data().decoded;
     const names = [];
     for (const part of key.split("/").slice(1)) {
       v = v.children[Number(part)];
@@ -441,7 +441,7 @@
     leafCache = null;
     $("header").replaceChildren(
       el("div", { class: "title" }, el("span", { class: "name", title: d.name }, d.name), el("span", { class: "path", title: m.file }, baseName(m.file))),
-      el("div", { class: "facts muted" }, [d.section, `${d.size} bytes`, d.fileSize < d.size ? `${d.fileSize} in the file` : null, d.address, d.value ? d.value.type : d.kind].filter(Boolean).join(" · ")),
+      el("div", { class: "facts muted" }, [d.section, `${d.vm} bytes`, d.file < d.vm ? `${d.file} in the file` : null, d.address, d.decoded ? d.decoded.type : d.kind].filter(Boolean).join(" · ")),
       el(
         "div",
         { class: "actions" },

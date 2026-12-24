@@ -271,8 +271,8 @@ fn gathered(session: &Session, program: &Program<'_>) -> Result<Gathered, Error>
     let needless: rustc_hash::FxHashSet<usize> = eh.needless.iter().copied().collect();
     let (unwind, handlers) = eh.totals();
     let exceptions = (unwind + handlers > 0).then(|| Exceptions {
-        unwind,
-        handlers,
+        unwind_size: unwind,
+        handler_size: handlers,
         function_count: eh.functions.len(),
         functions: eh
             .functions
@@ -280,8 +280,8 @@ fn gathered(session: &Session, program: &Program<'_>) -> Result<Gathered, Error>
             .enumerate()
             .map(|(i, f)| ExceptionCost {
                 name: x.names[f.node as usize].clone(),
-                unwind: f.unwind,
-                handlers: f.handlers,
+                unwind_size: f.unwind,
+                handler_size: f.handlers,
                 needless: needless.contains(&i),
             })
             .collect(),

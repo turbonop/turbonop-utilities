@@ -24,6 +24,7 @@ calls (from its PDB or DWARF):
 A function shown before is shown again as \"(above)\".";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
+    options::DEBUG,
     options::value(
         &["depth"],
         "<n>",
@@ -42,11 +43,6 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         &["callees"],
         "<node>",
         "(with --json) what the function node <node> calls, for an editor's tree",
-    ),
-    options::value(
-        &["debug", "pdb"],
-        "<path>",
-        "its debug information: a PDB, or a file with its DWARF",
     ),
 ];
 
@@ -73,7 +69,7 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         return crate::out::answer(args, found, |_| String::new());
     }
     let found = init::compute(session, &request)?;
-    crate::out::note(found.note.as_deref());
+    crate::out::notes(&found.notes);
     crate::out::answer(args, found, |found| {
         let name = image.file_name().unwrap_or(image.as_os_str());
         text(found, &name.to_string_lossy())
@@ -85,13 +81,13 @@ fn text(found: &Response, file: &str) -> String {
     let _ = writeln!(
         out,
         "{file}: {}",
-        if found.library {
+        if found.is_library {
             "what runs when it is loaded"
         } else {
             "what runs before main"
         }
     );
-    if found.phases.is_empty() && !found.unknown.is_empty() {
+    if found.phases.is_empty() && !found.not_known.is_empty() {
         let _ = writeln!(out, "\nNothing that the image shows.");
     } else if found.phases.is_empty() {
         let _ = writeln!(out, "\nNothing: no initializers, no entry point.");
@@ -116,10 +112,10 @@ fn text(found: &Response, file: &str) -> String {
     if let Some(m) = &found.main {
         let _ = writeln!(out, "\nThen the program's own code: {}{}", m.name, place(m));
     }
-    if !found.unknown.is_empty() {
+    if !found.not_known.is_empty() {
         let _ = writeln!(out);
     }
-    for what in &found.unknown {
+    for what in &found.not_known {
         let _ = writeln!(out, "Not known: {what}.");
     }
     out
@@ -127,7 +123,7 @@ fn text(found: &Response, file: &str) -> String {
 
 /// Where a function is in the source, to follow its name.
 fn place(f: &Function) -> String {
-    match (&f.file, f.line) {
+    match (&f.source, f.line) {
         (Some(file), Some(line)) => format!("  {file}:{line}"),
         (Some(file), None) => format!("  {file}"),
         (None, _) => String::new(),

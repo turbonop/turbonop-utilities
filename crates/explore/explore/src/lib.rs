@@ -10,7 +10,7 @@
 //!     ..symbols::Request::of("app.exe".as_ref())
 //! };
 //! let response = symbols::compute(&Session::default(), &request)?;
-//! println!("{} functions", response.matched);
+//! println!("{} functions", response.match_count);
 //! # Ok::<(), turbonop_explore::Error>(())
 //! ```
 //!
@@ -30,12 +30,15 @@ pub mod batch;
 pub mod budget;
 pub mod data;
 pub mod deps;
+pub mod diff;
 pub mod disasm;
 mod error;
 pub mod export;
+pub mod files;
 pub mod findings;
 pub mod futures;
 pub mod generics;
+pub mod info;
 pub mod init;
 pub mod inlines;
 pub mod linkerlog;
@@ -52,6 +55,7 @@ pub mod signature;
 pub mod size;
 pub mod sourcefiles;
 pub mod symbol_diff;
+pub mod symbolize;
 pub mod symbols;
 pub mod types;
 pub mod vtables;
@@ -103,6 +107,50 @@ impl std::fmt::Display for Address {
 impl Serialize for Address {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(self)
+    }
+}
+
+/// One of a few things' names, which serializes as one word (`tail-padding`,
+/// where text says `tail padding`).
+fn word<S: serde::Serializer>(name: &&'static str, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&name.replace(' ', "-"))
+}
+
+/// Whether `name` has `text`, in any case: what every `--filter` is.
+fn has_text(name: &str, text: &str) -> bool {
+    if name.is_ascii() && text.is_ascii() {
+        let (name, text) = (name.as_bytes(), text.as_bytes());
+        return text.is_empty() || (name.windows(text.len())).any(|w| w.eq_ignore_ascii_case(text));
+    }
+    name.to_lowercase().contains(&text.to_lowercase())
+}
+
+/// A format, as every answer names it.
+fn format_word(format: turbonop_image::Format) -> &'static str {
+    use turbonop_image::Format;
+    match format {
+        Format::Pe | Format::Coff => "pe",
+        Format::Elf => "elf",
+        Format::MachO => "macho",
+        Format::Wasm => "wasm",
+    }
+}
+
+/// A likeness held in thousandths, as every answer has them: from 0 to 1.
+#[allow(clippy::trivially_copy_pass_by_ref)] // (as serde calls it)
+fn thousandths<S: serde::Serializer>(share: &u16, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_f64(f64::from(*share) / 1000.0)
+}
+
+/// [`thousandths`], of one that may not be known.
+#[allow(clippy::ref_option, clippy::trivially_copy_pass_by_ref)] // (as serde calls it)
+fn thousandths_if_known<S: serde::Serializer>(
+    share: &Option<u16>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match share {
+        Some(share) => thousandths(share, serializer),
+        None => serializer.serialize_none(),
     }
 }
 

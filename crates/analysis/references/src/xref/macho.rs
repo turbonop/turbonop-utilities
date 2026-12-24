@@ -15,6 +15,7 @@ pub fn macho(
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     model: &Model,
     symbols: &[Symbol],
+    unnamed: Unnamed,
 ) -> Result<Xref, Error> {
     use turbonop_macho::{FileType, SectionType};
     let m = image.macho().ok_or(Error::Format)?;
@@ -22,7 +23,7 @@ pub fn macho(
     if !matches!(arch, Arch::X64 | Arch::X86 | Arch::Arm64 | Arch::Arm) {
         return Err(Error::Machine(arch.name().to_string()));
     }
-    let (mut b, infos, slots) = common(image, model, symbols, arch, None);
+    let (mut b, infos, slots) = common(image, model, symbols, arch, None, unnamed);
     attach_exception_data(&mut b, image);
 
     let mut roots: Vec<(u32, Root)> = Vec::new();

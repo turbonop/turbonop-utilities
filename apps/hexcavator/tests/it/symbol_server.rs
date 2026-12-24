@@ -69,6 +69,17 @@ fn a_pdb_from_a_symbol_server_is_as_one_beside_the_image() {
     let said = String::from_utf8_lossy(&nothing.stderr).into_owned();
     assert!(said.contains("(does not match)"), "{said}");
     assert!(said.contains("(not fetched: "), "{said}");
+    // (These answer from the image, and say why, too.)
+    for (command, extra) in [("symbols", &[][..]), ("size", &["-d", "symbols"])] {
+        let servers = from(cache, &[&wrong, "http://127.0.0.1:9"]);
+        let inferred = ask(&servers, command, &image, extra);
+        let said = String::from_utf8_lossy(&inferred.stderr).into_owned();
+        assert!(inferred.status.success(), "{said}");
+        assert!(said.contains("no debug information found, but "), "{said}");
+        assert!(said.contains("(does not match)"), "{said}");
+        assert!(said.contains("(not fetched: "), "{said}");
+        assert!(!said.contains("(not found)"), "{said}");
+    }
     for _ in 0..2 {
         let found = ask(&from(cache, &[&wrong, &right]), "symbols", &image, &rows);
         let said = String::from_utf8_lossy(&found.stderr);

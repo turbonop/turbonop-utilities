@@ -38,20 +38,21 @@ pub enum Calls {
 
 /// What runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Response {
     /// Whether the image is a library, which has no main of its own.
-    pub library: bool,
+    pub is_library: bool,
     /// What runs, in order.
     pub phases: Vec<Phase>,
     /// The program's own code, which runs next.
     pub main: Option<Function>,
     /// What may run besides, that nothing in the image tells.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub unknown: Vec<&'static str>,
+    pub not_known: Vec<&'static str>,
     /// That no debug information was found, and what the answer rests on
     /// instead, if so.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// Functions that run for one reason, one after another.
@@ -67,6 +68,7 @@ pub struct Phase {
 
 /// A function.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Function {
     /// Its node in the graph of references: what [`callees`] takes. None if
     /// no function is known at its address.
@@ -76,11 +78,11 @@ pub struct Function {
     /// Its address, at the image's preferred base.
     pub address: Address,
     /// The source file it is in.
-    pub file: Option<String>,
+    pub source: Option<String>,
     /// The line it starts at.
     pub line: Option<u32>,
     /// How many functions it calls.
-    pub callees: usize,
+    pub callee_count: usize,
     /// Whether its caller jumps to it, rather than calls it.
     pub jump: bool,
     /// The slot that holds its address, if one does.
@@ -142,11 +144,11 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         calls => calls,
     };
     Ok(Response {
-        library: found.library,
+        is_library: found.library,
         phases,
         main: found.main.map(|m| functions.listed(m, of_main)),
-        unknown: found.unknown,
-        note: crate::session::note(&opened),
+        not_known: found.unknown,
+        notes: crate::session::notes(&opened),
     })
 }
 
@@ -198,9 +200,9 @@ impl<'x, 'data> Functions<'x, 'data> {
             node: None,
             name: self.shown(address).to_string(),
             address: self.shown(address),
-            file: None,
+            source: None,
             line: None,
-            callees: 0,
+            callee_count: 0,
             jump: false,
             slot: None,
             calls: None,
@@ -218,8 +220,8 @@ impl<'x, 'data> Functions<'x, 'data> {
             node: Some(n),
             name: name.cloned().unwrap_or_else(|| "?".to_string()),
             line: place.as_ref().map(|p| p.1).filter(|&l| l > 0),
-            file: place.map(|p| p.0),
-            callees: startup::callees(self.image, self.x, n).len(),
+            source: place.map(|p| p.0),
+            callee_count: startup::callees(self.image, self.x, n).len(),
             jump: edge == Some(Edge::Jump),
             ..self.unknown(start)
         }

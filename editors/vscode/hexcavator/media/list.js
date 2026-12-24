@@ -64,6 +64,102 @@ class Extent {
   }
 }
 
+// ------------------------------------------------------------ rows that come
+
+/** Rows asked for at a time: to show, and to look through (find, copy). */
+const PAGE = 200;
+const MANY = 20000;
+
+/**
+ * The rows of a list that hexcavator keeps: only those that come into view
+ * are asked for, a page at a time. `ask({ generation, from, n })` asks for
+ * `n` rows from row `from`; came() takes the answer. A new filter or order
+ * is a new `generation`: answers to an older one are dropped.
+ */
+class PagedRows {
+  constructor(ask) {
+    this.asks = ask;
+    this.generation = 0;
+    this.restart();
+  }
+
+  /** Forgets the rows: another list's come. */
+  restart() {
+    this.generation++;
+    this.rows = new Map();
+    this.asked = new Set();
+    this.waiting = [];
+    /** How many there are; null until an answer says. */
+    this.count = null;
+  }
+
+  /** Row `i`, if it has come. */
+  get(i) {
+    return this.rows.get(i);
+  }
+
+  request(from, n) {
+    this.asks({ generation: this.generation, from, n });
+  }
+
+  /** Rows `a` to `b` (past the end) are wanted: asked for, unless they have been. */
+  need(a, b) {
+    for (let from = Math.floor(a / PAGE) * PAGE; from < Math.max(b, a + 1); from += PAGE) {
+      if (!this.asked.has(from)) {
+        this.asked.add(from);
+        this.request(from, PAGE);
+      }
+    }
+  }
+
+  /** The first row that hasn't come. */
+  missing() {
+    let k = 0;
+    while (k < this.count && this.rows.has(k)) {
+      k++;
+    }
+    return k;
+  }
+
+  /** Runs `done` once every row has come (to look through them all). */
+  every(done) {
+    if (this.count !== null && this.missing() >= this.count) {
+      done();
+      return;
+    }
+    this.waiting.push(done);
+    if (this.waiting.length === 1 && this.count !== null) {
+      this.request(this.missing(), MANY);
+    }
+  }
+
+  /**
+   * `rows` came, from row `from` of `count`; `show()` draws them, before
+   * what waits for every row goes on. Whether they are this list's.
+   */
+  came({ generation, from, count, rows }, show) {
+    if (generation !== this.generation) {
+      return false;
+    }
+    const had = this.rows.size;
+    this.count = count;
+    rows.forEach((row, k) => this.rows.set(from + k, row));
+    if (show) {
+      show();
+    }
+    if (this.waiting.length) {
+      const next = this.missing();
+      // (An answer that gave nothing new: there is no more to have.)
+      if (next < count && this.rows.size > had) {
+        this.request(next, MANY);
+      } else {
+        this.waiting.splice(0).forEach((done) => done());
+      }
+    }
+    return true;
+  }
+}
+
 // --------------------------------------------------------------- selections
 
 /** Selected rows, as sorted ranges [from, to] that don't touch. */
@@ -340,7 +436,8 @@ class RowList {
   renew(from, to) {
     for (const [k, e] of this.drawn) {
       if (k >= from && k < to) {
-        e.remove();
+        // (It goes once the new are there: see redraw.)
+        this.stale.push(e);
         this.drawn.delete(k);
       }
     }
@@ -1117,5 +1214,5 @@ if (typeof document !== "undefined") {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { TALLEST, Extent, ranges, gradually, scan, sorted, liveLists, RowList, findOnly, treeKeys, hexList };
+  module.exports = { TALLEST, Extent, PagedRows, ranges, gradually, scan, sorted, liveLists, RowList, findOnly, treeKeys, hexList };
 }

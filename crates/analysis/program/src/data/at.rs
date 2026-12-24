@@ -5,13 +5,12 @@
 use std::sync::Arc;
 
 use turbonop_image::{FileType, Format, ImageView as _, WASM_MEMORY};
-use turbonop_program_model::Size;
-use turbonop_program_model::symbols::{Symbol, SymbolKind};
+use turbonop_program_model::symbols::Symbol;
 use turbonop_program_model::text::{self, Text};
-use turbonop_references::xref::{self, Xref};
+use turbonop_references::xref::{self, Edge, Unnamed, Xref};
 
 use super::{AddressNames, Datum, Pointer, Target, is_code};
-use crate::{Error, Program};
+use crate::{Error, Program, cache};
 
 /// How much of what nothing names is read, unless asked otherwise.
 pub const DEFAULT_MOST_UNNAMED: u64 = 256;
@@ -27,6 +26,10 @@ pub fn address_of(name: &str) -> Option<u64> {
         .is_ascii_digit()
         .then(|| crate::addresses::hexadecimal(name))?
 }
+
+/// A program's references, and those of its nodes that refer to something,
+/// each with how.
+pub type Referrers = (Arc<Xref>, Vec<(u32, Edge)>);
 
 impl Program<'_> {
     /// Where `address` is in the image, as its symbols have addresses:
@@ -256,53 +259,49 @@ impl Program<'_> {
         Ok(out)
     }
 
-    /// The program's references with the datum `d` (its first word, if
-    /// nothing names it, or its text) one
-    /// of its nodes, and that node: the graph it has, if it is; else, one
-    /// read for it, as the graph it has doesn't tell what refers to one
-    /// address of data nothing names from what refers to another's.
+    /// What refers to the datum `d` (of one nothing names, to its first word,
+    /// or its text): nodes of the graph given with them, each once, and how.
     ///
     /// # Errors
     ///
     /// If the debug information is damaged, or the image's format has no
     /// such graph.
-    pub fn references_to(&self, d: &Datum) -> Result<(Arc<Xref>, Option<u32>), Error> {
+    pub fn references_to(&self, d: &Datum) -> Result<Referrers, Error> {
         /// The longest word.
         const WORD: u64 = 8;
-        let rva = d.rva;
         if d.kind.is_some() {
             let x = self.references()?;
-            return Ok((Arc::clone(x), x.graph.node_at(rva)));
+            let from = x.graph.node_at(d.rva).map(|n| x.graph.referrers(n));
+            return Ok((Arc::clone(x), from.unwrap_or_default().to_vec()));
         }
-        let mut symbols = self.symbols()?.to_vec();
-        let datum = |addr: u64, size: u64| Symbol {
-            addr,
-            size: Size {
-                file: 0,
-                vm: size.max(1),
-            },
-            kind: SymbolKind::Data,
-            folded: false,
-            name: String::new(),
-            compiland: None,
-            file_static: false,
+        // (The graph of what has names, and what holds pointers, doesn't
+        // tell what refers to one address of the rest from what refers to
+        // another's. This one answers of them all, so it is kept.)
+        let (model, symbols) = (self.model()?, self.symbols()?);
+        let build = || {
+            xref::build(&self.image, &self.debug, model, symbols, Unnamed::All)
+                .map_err(|why| self.no_references(why))
         };
+        let what = "references to every address";
+        let x = cache::remember(&self.files(), self.slice, what, build)?;
         let text = d.text.first().filter(|t| t.offset == 0);
-        symbols.push(datum(rva, text.map_or(WORD, |t| t.size as u64).min(d.size)));
-        // (What refers to a byte shortly before it isn't taken to mean it,
-        // as it is of what has a name: each of those is a node too.)
-        for before in (1..=xref::NEAR).filter_map(|n| rva.checked_sub(n)) {
-            if self.symbol_around(before)?.is_some() {
-                break;
-            }
-            symbols.push(datum(before, 1));
-        }
-        symbols.sort_by_key(|s| s.addr);
-        let model = self.model()?;
-        let x = xref::build(&self.image, &self.debug, model, &symbols)
-            .map_err(|why| self.no_references(why))?;
-        let node = x.graph.node_starting_at(rva);
-        Ok((Arc::new(x), node))
+        let size = text.map_or(WORD, |t| t.size as u64).min(d.size).max(1);
+        let nodes = x.graph.nodes();
+        // (A node begins at each address something refers to.)
+        let first = nodes.partition_point(|n| n.start < d.rva);
+        let end = d.rva.saturating_add(size);
+        let last = first + nodes[first..].partition_point(|n| n.start < end);
+        let index = |i: usize| u32::try_from(i).unwrap_or(u32::MAX);
+        let its = index(first)..index(last);
+        let mut from: Vec<(u32, Edge)> = its
+            .clone()
+            .flat_map(|n| x.graph.referrers(n))
+            .copied()
+            .filter(|(n, _)| !its.contains(n))
+            .collect();
+        from.sort_unstable();
+        from.dedup_by_key(|f| f.0);
+        Ok((x, from))
     }
 }
 

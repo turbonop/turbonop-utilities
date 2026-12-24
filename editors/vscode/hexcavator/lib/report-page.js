@@ -106,7 +106,7 @@ function reportPage(visit, { deps, context, showStatus, saveAs }) {
         view = asked;
         read = true;
         named = !!base || t.columns.includes("rawsymbols");
-        status = { diff: !!t.diff, stripped: view.stripped, total: { name: "TOTAL", file: t.file, vm: t.vm, old_file: t.old_file, old_vm: t.old_vm } };
+        status = { diff: !!t.diff, stripped: view.stripped, total: { name: "TOTAL", file: t.file, vm: t.vm, oldFile: t.oldFile, oldVm: t.oldVm } };
         return {
           kind: "report",
           file,
@@ -205,8 +205,8 @@ function reportPage(visit, { deps, context, showStatus, saveAs }) {
         return;
       }
       // What it asks for is what the page shows, as it is for `size --config`.
-      const levels = list.data_sources.length ? { sources: list.data_sources } : {};
-      await define(next, { ...levels, ...(list.source_filter ? { filter: list.source_filter } : {}) });
+      const levels = list.dataSources.length ? { sources: list.dataSources } : {};
+      await define(next, { ...levels, ...(list.sourceFilter ? { filter: list.sourceFilter } : {}) });
       if (levels.sources && view.sources.join() === levels.sources.join()) {
         remember(view.sources);
       }

@@ -28,7 +28,11 @@ addresses: those that are one in the image are given as likely.";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
-    options::value(&["max"], "<size>", "the most of it to read (default 1M)"),
+    options::value(
+        &["max"],
+        "<size>",
+        "the most of it to read (default 1M; 0: all)",
+    ),
     options::value(
         &["limit", "n"],
         "<n>",
@@ -39,17 +43,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
 
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let (image, name) = args.image_with("name")?;
-    let max = match args.value("max") {
-        None => None,
-        Some(v) => match turbonop_size::rollup::Threshold::parse(v) {
-            Some(turbonop_size::rollup::Threshold::Bytes(b)) if b > 0 => Some(b as u64),
-            _ => {
-                return Err(options::misused(format!(
-                    "--max needs a size (4096, 64k, 1M), not '{v}'"
-                )));
-            }
-        },
-    };
+    let max = args.size("max")?.map(|most| most as u64);
     let elements = match args.number("limit")? {
         None => Some(data::DEFAULT_ELEMENTS),
         Some(0) => None,
@@ -63,7 +57,7 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         elements,
     };
     let datum = data::compute(session, &request)?;
-    crate::out::note(datum.note.as_deref());
+    crate::out::notes(&datum.notes);
     crate::out::answer(args, datum, text)
 }
 
@@ -73,16 +67,16 @@ fn text(d: &Response) -> String {
         out,
         "{}  ({} bytes{} at {}, {})",
         d.name,
-        d.size,
-        if d.file_size < d.size {
-            format!(", {} in the file", d.file_size)
+        d.vm,
+        if d.file < d.vm {
+            format!(", {} in the file", d.file)
         } else {
             String::new()
         },
         d.address,
         d.section
     );
-    match &d.value {
+    match &d.decoded {
         Some(v) => {
             out.push('\n');
             value_text(v, 0, &mut out);
@@ -121,10 +115,10 @@ fn text(d: &Response) -> String {
             let _ = writeln!(out, "{}", line.trim_end());
         }
     }
-    if !d.text.is_empty() {
+    if !d.strings.is_empty() {
         let _ = writeln!(out, "\ntext:");
-        for t in &d.text {
-            let wide = if t.encoding == "UTF-8" {
+        for t in &d.strings {
+            let wide = if t.encoding == "utf-8" {
                 ""
             } else {
                 "  (UTF-16)"
@@ -132,11 +126,11 @@ fn text(d: &Response) -> String {
             let _ = writeln!(out, "  +{:<6x} {:?}{wide}", t.offset, t.text);
         }
     }
-    if d.read < d.size {
+    if d.read < d.vm {
         let _ = writeln!(
             out,
             "\n(the first {} of {} bytes; --max reads more)",
-            d.read, d.size
+            d.read, d.vm
         );
     }
     out
@@ -170,7 +164,7 @@ fn value_text(v: &Value, depth: usize, out: &mut String) {
         v.name.clone()
     };
     let mut text = v.text.clone();
-    if let Some(n) = &v.target {
+    if let Some(n) = &v.target_name {
         text = format!("{text} {n}");
     }
     let bits = v.bits.map_or(String::new(), |(p, l)| format!(":{l}@{p}"));

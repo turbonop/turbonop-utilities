@@ -28,20 +28,20 @@ pub struct Overview {
     /// Its libraries, by size in the file (none, if nothing says which
     /// there are).
     pub libraries: Vec<Named>,
-    /// How they are known, or why they aren't, if the linker's own word
-    /// isn't what they rest on.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub libraries_note: Option<String>,
     /// Its compilands (its object files, or compile units), by size in the
     /// file.
     pub compilands: Vec<Named>,
     /// How much of it is known to be some compiland's.
     pub attributed: Attributed,
+    /// How its libraries are known, or why they aren't, if the linker's own
+    /// word isn't what they rest on.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// What says whose an image's bytes are.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "kebab-case", tag = "kind", content = "path")]
 pub enum DebugSource {
     /// A PDB.
     Pdb(PathBuf),
@@ -61,6 +61,7 @@ pub struct SectionSize {
     /// Its name.
     pub name: String,
     /// Its size.
+    #[serde(flatten)]
     pub size: Size,
     /// How much of that in memory is padding.
     pub padding: u64,
@@ -77,6 +78,7 @@ pub struct Named {
     /// Its name (empty, if not known).
     pub name: String,
     /// Its size.
+    #[serde(flatten)]
     pub size: Size,
     /// Whether that some of it is a library's is only likely.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -89,6 +91,7 @@ pub struct Named {
 #[serde(rename_all = "camelCase")]
 pub struct Attributed {
     /// That much.
+    #[serde(flatten)]
     pub size: Size,
     /// Of this: the COFF groups, or, without any, the sections.
     pub of: Size,
@@ -220,7 +223,9 @@ fn described(image: &AnyImage<'_>, model: &Model, debug: DebugSource) -> Overvie
         sections: sections(model, format),
         total,
         libraries: libraries(model, |s| s.file),
-        libraries_note: libraries::note(&model.libraries_known(), format),
+        notes: libraries::note(&model.libraries_known(), format)
+            .into_iter()
+            .collect(),
         compilands: named(
             model.totals(|p| Some(p.compiland)),
             |s| s.file,

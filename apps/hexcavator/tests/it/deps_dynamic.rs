@@ -61,19 +61,19 @@ fn every_platform() {
         // A constant: certain, and found beside the program.
         let plugin = named("plugin");
         assert_eq!(
-            (&plugin["known"], &plugin["does"]),
+            (&plugin["certainty"], &plugin["does"]),
             (&"certain".into(), &"loads".into())
         );
         let deps = &g["modules"][0]["deps"];
         let d = &deps[id(&plugin["dep"])];
         assert_eq!(
-            (&d["kind"], &d["known"]),
+            (&d["kind"], &d["certainty"]),
             (&"run-time".into(), &"certain".into())
         );
         let m = &g["modules"][id(&d["module"])];
         // (The libraries of PE and ELF are x64's; there is no WebAssembly.)
         let found = match file {
-            "arm64.exe" | "riscv64.elf" => "wrongArch",
+            "arm64.exe" | "riscv64.elf" => "wrong-architecture",
             "wasm32.wasm" => "missing",
             _ => "found",
         };
@@ -96,12 +96,12 @@ fn every_platform() {
         // One of two, and a table's: possible, no call is said to pass it.
         for name in ["first", "second", "table1", "table3"] {
             let c = named(name);
-            assert_eq!(c["known"], "possible", "{file}: {name}");
+            assert_eq!(c["certainty"], "possible", "{file}: {name}");
             assert_eq!(c["routine"], Value::Null);
-            assert_eq!(deps[id(&c["dep"])]["known"], "possible");
+            assert_eq!(deps[id(&c["dep"])]["certainty"], "possible");
         }
         // What is computed isn't known, and is said.
-        let unknown = calls(&g).iter().filter(|c| c["known"] == "unknown");
+        let unknown = calls(&g).iter().filter(|c| c["certainty"] == "unknown");
         let unknown: Vec<_> = unknown.collect();
         assert_eq!(unknown.len(), 4, "{file}");
         assert!(
@@ -156,8 +156,8 @@ fn saved() {
     for (member, wrong, why) in [
         ("dep", Value::from(1000), "a call is of dependency 1000"),
         ("does", "sings".into(), "no thing a call does"),
-        ("known", "surely".into(), "no way to know a name"),
-        ("of", "x".into(), "nothing to look a symbol up in"),
+        ("certainty", "surely".into(), "no way to know a name"),
+        ("lookedUpIn", "x".into(), "nothing to look a symbol up in"),
         ("flags", "0x100000000".into(), "no flags"),
     ] {
         let mut damaged = whole.clone();

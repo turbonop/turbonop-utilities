@@ -116,7 +116,12 @@ impl Command {
     /// Its options: those it lists, and what whatever answers in JSON takes.
     fn options(&self) -> Vec<OptionSpec> {
         let mut out = self.options.to_vec();
-        if let Some(i) = out.iter().position(|o| o.names[0] == "json") {
+        if self.compares {
+            out.insert(0, options::BASE);
+        }
+        // (`batch` has a line of JSON for each image: no one answer.)
+        let json = out.iter().position(|o| o.names[0] == "json");
+        if let Some(i) = json.filter(|_| self.name != "batch") {
             out.insert(i + 1, options::XLSX);
         }
         out
@@ -317,7 +322,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "signature",
         group: Group::Look,
-        operands: &[IMAGE],
+        operands: &[IMAGE.many()],
         summary: "its code signatures (Authenticode, Apple), verified anywhere",
         about: crate::signature::ABOUT,
         options: crate::signature::OPTIONS,
@@ -337,14 +342,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "generics",
         group: Group::Size,
-        operands: &[
-            IMAGE,
-            operand(
-                "text",
-                "only the functions whose names (or crates') have it",
-            )
-            .optional(),
-        ],
+        operands: &[IMAGE],
         summary: "by a Rust program's generic functions, and who used them",
         about: crate::generics::ABOUT,
         options: crate::generics::OPTIONS,
@@ -364,10 +362,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "futures",
         group: Group::Size,
-        operands: &[
-            IMAGE,
-            operand("text", "only the futures whose names have it").optional(),
-        ],
+        operands: &[IMAGE],
         summary: "by the sizes of a Rust program's async functions' futures",
         about: crate::futures::ABOUT,
         options: crate::futures::OPTIONS,
@@ -528,10 +523,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "vtables",
         group: Group::Contents,
-        operands: &[
-            IMAGE,
-            operand("text", "only the classes whose names have it").optional(),
-        ],
+        operands: &[IMAGE],
         summary: "its virtual function tables, each slot named",
         about: crate::vtables::ABOUT,
         options: crate::vtables::OPTIONS,
@@ -632,7 +624,7 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "security",
         group: Group::Build,
-        operands: &[IMAGE],
+        operands: &[IMAGE.many()],
         summary: "its exploit mitigations; --audit: how each object was compiled",
         about: crate::security::ABOUT,
         options: crate::security::OPTIONS,

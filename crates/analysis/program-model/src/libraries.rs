@@ -44,7 +44,7 @@ impl Known {
     /// How sure it is, in a word.
     pub fn certainty(self) -> &'static str {
         match self {
-            Known::No => "notKnown",
+            Known::No => "not-known",
             Known::Linker | Known::Crate => "certain",
             Known::Sources => "likely",
         }

@@ -21,6 +21,12 @@ fn hexcavator(args: &[&str]) -> (i32, String, String) {
     )
 }
 
+/// An address, as every answer has it (`0x1a2b`).
+fn hexadecimal(v: &serde_json::Value) -> u64 {
+    let digits = v.as_str().and_then(|s| s.strip_prefix("0x"));
+    u64::from_str_radix(digits.unwrap(), 16).unwrap()
+}
+
 fn query(q: &str, extra: &[&str]) -> String {
     let image = fixture();
     let mut args = extra.to_vec();
@@ -41,7 +47,7 @@ fn filters_and_selects() {
         "name        kind      section\n\
          inner(int)  function  .text\n\
          outer(int)  function  .text\n\
-         (2 of 2 matching rows)\n"
+         (2 symbols match)\n"
     );
     // The CSV and JSON forms.
     let csv = query("name='op_add(int)' select name, compiland", &["-csv"]);
@@ -55,7 +61,7 @@ fn filters_and_selects() {
         &["-json"],
     ))
     .unwrap();
-    assert_eq!(v["matched"], 4);
+    assert_eq!(v["matchCount"], 4);
     let names: Vec<&str> = v["rows"]
         .as_array()
         .unwrap()
@@ -96,7 +102,7 @@ fn grouping() {
     // constructor, scalar deleting destructor, and two virtual functions.
     assert_eq!(rows[1]["count"], 7, "{v}");
     let sum: u64 = rows.iter().map(|r| r["count"].as_u64().unwrap()).sum();
-    assert_eq!(v["matched"].as_u64().unwrap(), sum);
+    assert_eq!(v["matchCount"].as_u64().unwrap(), sum);
     for r in rows {
         assert!(r["file"].as_u64().unwrap() > 0 && r["vm"].as_u64().is_some());
     }
@@ -108,6 +114,86 @@ fn grouping() {
         ["section", "count", "file", "vm"]
     );
     assert!(lines[1].starts_with(".text "), "{out}");
+}
+
+/// A query's rows in part, searched, and in a column's order: what a viewer
+/// that shows them as they are looked at asks.
+#[test]
+fn rows_in_part_searched_and_ordered() {
+    let json = |q: &str, options: &[&str]| -> serde_json::Value {
+        let options = [&["--json"], options].concat();
+        serde_json::from_str(&query(q, &options)).unwrap()
+    };
+    let rows = |v: &serde_json::Value| v["rows"].as_array().unwrap().clone();
+    let q = "kind=function sort by file desc";
+    let all = json(q, &["--limit", "0"]);
+    let count = rows(&all).len();
+    assert!(count > 20, "{count}");
+    // In parts: the whole, and nothing past its end.
+    let mut parts = Vec::new();
+    for from in (0..=count).step_by(7) {
+        let part = json(q, &["--from", &from.to_string(), "--limit", "7"]);
+        assert_eq!(part["from"], from);
+        assert_eq!(part["rowCount"], count);
+        assert_eq!(part["matchCount"], count);
+        parts.extend(rows(&part));
+    }
+    assert_eq!(parts, rows(&all));
+    let past = json(q, &["--from", "18446744073709551615", "--limit", "0"]);
+    assert!(rows(&past).is_empty());
+    // By each column: numbers from the largest, the rest from the least; and
+    // the other way round. What isn't known is last either way.
+    let columns = all["rows"][0].as_object().unwrap();
+    for column in columns.keys() {
+        for reverse in [false, true] {
+            let mut options = vec!["--limit", "0", "--sort", column];
+            options.extend(reverse.then_some("--reverse"));
+            let sorted = rows(&json(q, &options));
+            assert_eq!(sorted.len(), count, "{column}");
+            let known = sorted.iter().take_while(|r| !r[column].is_null());
+            let known: Vec<_> = known.map(|r| &r[column]).collect();
+            assert!(sorted[known.len()..].iter().all(|r| r[column].is_null()));
+            let numbers = |up: bool, key: &dyn Fn(&serde_json::Value) -> u64| {
+                known.is_sorted_by(|a, b| match up {
+                    true => key(a) <= key(b),
+                    false => key(a) >= key(b),
+                })
+            };
+            match column.as_str() {
+                "file" | "vm" | "line" => {
+                    assert!(numbers(reverse, &|v| v.as_u64().unwrap()), "{column}");
+                }
+                "address" | "rva" => assert!(numbers(!reverse, &hexadecimal), "{column}"),
+                _ => {}
+            }
+        }
+    }
+    let by_name = rows(&json(q, &["--sort", "NAME", "--limit", "0"]));
+    let names: Vec<String> = by_name
+        .iter()
+        .map(|r| r["name"].as_str().unwrap().to_lowercase())
+        .collect();
+    let at = |name: &str| names.iter().position(|n| n == name).unwrap();
+    assert!(at("ghost::area() const") < at("inner(int)"));
+    assert!(at("inner(int)") < at("outer(int)"));
+    // Searched, in any case and any column; of the query's rows alone.
+    let found = json(q, &["--filter", "GHOST::", "--limit", "2"]);
+    assert_eq!(rows(&found).len(), 2);
+    let ghosts = names.iter().filter(|n| n.contains("ghost::")).count();
+    assert!(found["rowCount"].as_u64().unwrap() >= ghosts as u64);
+    let only = json(&format!("{q} limit 5"), &["--filter", "", "--limit", "0"]);
+    assert_eq!(only["rowCount"], 5);
+    // A grouped query's, too: a count is a number.
+    let groups = json("group by kind", &["--sort", "count", "--limit", "0"]);
+    let counts: Vec<u64> = rows(&groups)
+        .iter()
+        .map(|r| r["count"].as_u64().unwrap())
+        .collect();
+    assert!(counts.is_sorted_by(|a, b| a >= b) && counts.len() > 2);
+    let image = fixture();
+    let (code, _, err) = hexcavator(&[image.to_str().unwrap(), q, "--sort", "nope"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("no column 'nope'"), "{err}");
 }
 
 #[test]
@@ -144,7 +230,7 @@ fn errors_and_help() {
         out.contains("  name       the symbol's name, demangled\n"),
         "{out}"
     );
-    assert_eq!(out.lines().count(), 13);
+    assert_eq!(out.lines().count(), 14);
 }
 
 /// ELF and Mach-O images, with DWARF: in the image, or given.
@@ -471,7 +557,7 @@ fn coff_object_codeview() {
         "{publics:?}"
     );
     // exported's code at 0x28 is use_statics', inlined.
-    let at = row("exported(int)")["rva"].as_u64().unwrap() + 0x28;
+    let at = hexadecimal(&row("exported(int)")["rva"]) + 0x28;
     let text = run_on("symbolize", "coff/objects.obj", &[&format!("{at:#x}")]);
     assert!(
         text.contains(r"use_statics    R:\tools\coff\objects.cpp:23  (inlined)")
@@ -530,7 +616,7 @@ fn mingw_object_dwarf() {
         assert_eq!(row("unused(int)")["source"], r"R:\tools\mingw\program.c");
         let text = run_on("data", object, &["table"]);
         assert!(text.contains("[3] = 4"), "{object}: {text}");
-        let at = row("unused(int)")["rva"].as_u64().unwrap();
+        let at = hexadecimal(&row("unused(int)")["rva"]);
         let text = run_on("symbolize", object, &[&format!("{at:#x}")]);
         assert!(
             text.contains(r"unused  R:\tools\mingw\program.c:9"),

@@ -31,11 +31,11 @@ pub struct Request<'a> {
 #[serde(rename_all = "camelCase")]
 pub struct Response {
     /// How many there are.
-    pub count: usize,
+    pub relocation_count: usize,
     /// The bytes of the tables that hold them.
-    pub bytes: u64,
+    pub size: u64,
     /// The size of an address in the image.
-    pub word: u8,
+    pub word_size: u8,
     /// Those tables.
     pub tables: Vec<Table>,
     /// Whose symbols name what is patched and pointed to.
@@ -63,12 +63,12 @@ pub struct Response {
     pub pointer_tables: Vec<PointerTable>,
     /// Every relocation, if it was asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub list: Option<Vec<Relocation>>,
+    pub relocations: Option<Vec<Relocation>>,
 }
 
 /// Whose symbols name what relocations patch and point to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "kebab-case")]
 pub enum SymbolsFrom {
     /// The debug information's.
     Debug,
@@ -78,13 +78,14 @@ pub enum SymbolsFrom {
 
 /// A table of relocations.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Table {
     /// Its name.
     pub name: String,
     /// Its size.
     pub size: u64,
     /// How many relocations it holds.
-    pub entries: u64,
+    pub entry_count: u64,
 }
 
 /// A row of a breakdown.
@@ -95,7 +96,7 @@ pub struct Row {
     /// How many there are.
     pub count: u64,
     /// Their share of the tables.
-    pub bytes: u64,
+    pub size: u64,
 }
 
 /// Data that holds pointers, which offsets could replace.
@@ -105,11 +106,11 @@ pub struct PointerTable {
     /// Its name.
     pub name: String,
     /// How many pointers it holds.
-    pub pointers: u64,
+    pub pointer_count: u64,
     /// What their relocations take.
-    pub relocation_bytes: u64,
+    pub relocation_size: u64,
     /// What offsets would save of the data itself.
-    pub narrower_bytes: u64,
+    pub narrower_size: u64,
 }
 
 /// A relocation.
@@ -127,10 +128,11 @@ pub struct Relocation {
     /// Whether it only moves with the image.
     pub relative: bool,
     /// The data or code it patches.
-    #[serde(rename = "in")]
+    #[serde(rename = "holder")]
     pub patched: Option<String>,
     /// What it points to: the symbol it binds, or that (or the section) its
     /// target is in.
+    #[serde(rename = "targetName")]
     pub to: Option<String>,
 }
 
@@ -220,10 +222,10 @@ impl Summary {
 fn response(s: &Summary, limit: usize, listed: bool) -> Response {
     let list = &s.relocs.list;
     let patched = |ranges: &[Named], i: usize| within(ranges, list[i].addr).map(str::to_string);
-    let types = breakdown(s, |i| Some(list[i].kind.clone()));
-    let sections = breakdown(s, |i| patched(&s.sections, i));
-    let symbols = breakdown(s, |i| patched(&s.symbols, i));
-    let targets = breakdown(s, |i| target_name(s, i));
+    let types = breakdown(s, |i| Some(list[i].kind.clone()), "");
+    let sections = breakdown(s, |i| patched(&s.sections, i), "(in no section)");
+    let symbols = breakdown(s, |i| patched(&s.symbols, i), "(in no symbol)");
+    let targets = breakdown(s, |i| target_name(s, i), "(nothing with a name)");
     let pointers = pointer_tables(&s.relocs, &s.symbols, 2);
     let rows = |rows: Rows| -> Vec<Row> {
         rows.into_iter()
@@ -231,14 +233,14 @@ fn response(s: &Summary, limit: usize, listed: bool) -> Response {
             .map(|(name, count, bytes)| Row {
                 name,
                 count,
-                bytes: whole(bytes),
+                size: whole(bytes),
             })
             .collect()
     };
     Response {
-        count: list.len(),
-        bytes: s.relocs.total(),
-        word: s.relocs.word,
+        relocation_count: list.len(),
+        size: s.relocs.total(),
+        word_size: s.relocs.word,
         tables: s
             .relocs
             .tables
@@ -246,7 +248,7 @@ fn response(s: &Summary, limit: usize, listed: bool) -> Response {
             .map(|t| Table {
                 name: t.name.clone(),
                 size: t.size,
-                entries: t.entries,
+                entry_count: t.entries,
             })
             .collect(),
         symbols_from: if s.from_debug {
@@ -268,12 +270,12 @@ fn response(s: &Summary, limit: usize, listed: bool) -> Response {
             .take(limit)
             .map(|t| PointerTable {
                 name: t.name.clone(),
-                pointers: t.pointers,
-                relocation_bytes: whole(t.relocations),
-                narrower_bytes: t.narrower,
+                pointer_count: t.pointers,
+                relocation_size: whole(t.relocations),
+                narrower_size: t.narrower,
             })
             .collect(),
-        list: listed.then(|| {
+        relocations: listed.then(|| {
             let one = |(i, r): (usize, &turbonop_size::relocations::Relocation)| Relocation {
                 rva: Address(r.addr),
                 kind: r.kind.clone(),
@@ -339,10 +341,10 @@ fn whole(b: f64) -> u64 {
 /// A breakdown: (name, count, bytes), largest first.
 type Rows = Vec<(String, u64, f64)>;
 
-fn breakdown(s: &Summary, key: impl Fn(usize) -> Option<String>) -> Rows {
+fn breakdown(s: &Summary, key: impl Fn(usize) -> Option<String>, unnamed: &str) -> Rows {
     let mut by: std::collections::HashMap<String, (u64, f64)> = std::collections::HashMap::new();
     for (i, r) in s.relocs.list.iter().enumerate() {
-        let k = key(i).unwrap_or_else(|| "(none)".to_string());
+        let k = key(i).unwrap_or_else(|| unnamed.to_string());
         let e = by.entry(k).or_default();
         e.0 += 1;
         e.1 += s.relocs.share(r);

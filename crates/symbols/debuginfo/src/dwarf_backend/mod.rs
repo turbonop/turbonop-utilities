@@ -1468,10 +1468,10 @@ impl<'data> DwarfInfo<'data> {
             let (u, a) = self.unit(m)?;
             let d = u.entry(a, u.dies)?;
             let l = Self::uint(&u, &d, DW_AT_LANGUAGE)?;
-            Some(turbonop_dwarf::spelling::language(l).map_or_else(
-                || format!("{l:#x}"),
-                |s| s.trim_start_matches("DW_LANG_").into(),
-            ))
+            Some(
+                turbonop_dwarf::spelling::language(l)
+                    .map_or_else(|| format!("{l:#x}"), crate::options::language_name),
+            )
         };
         for m in &self.index().units {
             let Some(c) = m.compiland else { continue };

@@ -40,11 +40,11 @@ fn text_says_how_many_more() {
         ),
         (
             &["linkerlog", "--limit", "1", "linkerlog/verbose.txt"],
-            "... and 4 more (--limit 0 lists all)",
+            "(4 more; --limit 0 lists all)",
         ),
         (
             &["linkerlog", "--limit", "1", "linkmap/elf.log"],
-            "... and 1 more (--limit 0 lists all)",
+            "(1 more; --limit 0 lists all)",
         ),
         (
             &["types", "--limit", "1", "types/types.exe", "--", SHOP],
@@ -57,7 +57,7 @@ fn text_says_how_many_more() {
         (
             &[
                 "resources",
-                "--limit",
+                "--max",
                 "1",
                 "--show",
                 "DATA/CUSTOM/1033",
@@ -91,8 +91,14 @@ fn text_says_how_many_more() {
 
 #[test]
 fn json_is_whole_or_counts() {
-    // Every example, unless fewer are asked for.
-    let whole = json(&["recommend", "--json", "four-formats/shop.elf"]);
+    // Every example, if asked for all.
+    let whole = json(&[
+        "recommend",
+        "--json",
+        "--limit",
+        "0",
+        "four-formats/shop.elf",
+    ]);
     let some = json(&[
         "recommend",
         "--json",
@@ -115,8 +121,8 @@ fn json_is_whole_or_counts() {
     // A datum's elements.
     let elements = |args: &[&str]| {
         let v = json(&[&["data", "--json"], args, &[SHOP, "shop::scratch"]].concat());
-        let elided = v["value"]["elided"].as_u64().unwrap_or(0);
-        (length(&v["value"]["children"]), elided)
+        let elided = v["decoded"]["elided"].as_u64().unwrap_or(0);
+        (length(&v["decoded"]["children"]), elided)
     };
     assert_eq!(elements(&[]), (256, 3840));
     assert_eq!(elements(&["--limit", "0"]), (4096, 0));
@@ -126,7 +132,7 @@ fn json_is_whole_or_counts() {
         json(&[
             "resources",
             "--json",
-            "--limit",
+            "--max",
             n,
             "--show",
             "DATA/CUSTOM/1033",
@@ -164,7 +170,7 @@ fn json_is_whole_or_counts() {
         "--json",
         "--limit",
         "1",
-        "--file",
+        "--of",
         "R:\\shop.cpp",
         SHOP,
     ]);

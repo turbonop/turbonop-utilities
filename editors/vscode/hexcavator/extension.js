@@ -116,7 +116,7 @@ function pickFunctionToCompare(file, name) {
           ...(same.length ? [heading(`Instances of ${family}`), ...same.map(item)] : []),
           ...(rest.length ? [heading("Other functions"), ...rest.map(item)] : []),
         ],
-        matched: all.matched,
+        matched: all.matchCount,
       };
     },
   });
@@ -176,7 +176,7 @@ async function typeDefinition(file, name) {
   let where = null;
   try {
     const r = lib.parsed(await runHexc(["types", "-definition", name, "-json", file]));
-    where = r && r.file ? { file: r.file, line: r.line || 1 } : null;
+    where = r && r.source ? { file: r.source, line: r.line || 1 } : null;
   } catch {
     // (Not recorded: said so below.)
   }

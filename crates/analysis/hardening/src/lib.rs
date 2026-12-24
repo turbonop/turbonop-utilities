@@ -54,7 +54,7 @@ impl State {
             State::On => "on",
             State::Partial => "partial",
             State::Off => "off",
-            State::NotApplicable => "n/a",
+            State::NotApplicable => "not-applicable",
             State::Info => "info",
         }
     }

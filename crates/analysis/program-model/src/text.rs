@@ -14,11 +14,11 @@ pub enum Encoding {
 }
 
 impl Encoding {
-    /// Its name.
+    /// Its name, as an answer has it.
     pub fn name(self) -> &'static str {
         match self {
-            Encoding::Utf8 => "UTF-8",
-            Encoding::Utf16 => "UTF-16",
+            Encoding::Utf8 => "utf-8",
+            Encoding::Utf16 => "utf-16",
         }
     }
 }

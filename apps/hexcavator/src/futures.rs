@@ -13,28 +13,31 @@ The futures of a Rust program's async functions and blocks, by size: each
 is a type the compiler makes, which holds what the function needs after
 each `.await`, and so is as large as the wait that keeps the most. Under
 each, its waits, with what it holds over them: `__awaitee' is the future
-waited for, which is held whole (Box::pin holds a pointer). Given text,
-only those whose names have it.
+waited for, which is held whole (Box::pin holds a pointer).
 
 They are named as in the debug information, which must be the full one
 (debug = 2; line tables have no types). `hexcavator types --layout <name>'
 gives one's bytes in order.";
 
-pub(crate) const OPTIONS: &[OptionSpec] = &[options::DEBUG, options::LIMIT, options::JSON];
+pub(crate) const OPTIONS: &[OptionSpec] = &[
+    options::DEBUG,
+    options::FILTER,
+    options::LIMIT,
+    options::JSON,
+];
 
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
-    let (image, text) = args.image_and("text")?;
-    let limit = args.limit()?;
     let request = Request {
-        image: &image,
+        image: args.one("image")?.as_ref(),
         debug: args.debug(),
-        text,
+        filter: args.value("filter"),
+        limit: args.limit()?,
     };
     let found = futures::compute(session, &request)?;
-    crate::out::answer(args, found, |found| shown(found, limit))
+    crate::out::answer(args, found, shown)
 }
 
-fn shown(found: &Response, limit: usize) -> String {
+fn shown(found: &Response) -> String {
     let mut out = String::new();
     if !found.rust {
         return "no Rust in it\n".to_string();
@@ -45,7 +48,7 @@ fn shown(found: &Response, limit: usize) -> String {
             .to_string();
     }
     let _ = writeln!(out, "{:>8}  {:>5}  future", "bytes", "waits");
-    for f in found.futures.iter().take(limit) {
+    for f in &found.futures {
         let wait = |at: At| match at {
             At::Wait(n) => Some(n),
             _ => None,
@@ -59,7 +62,7 @@ fn shown(found: &Response, limit: usize) -> String {
             f.name,
             of.unwrap_or_default()
         );
-        if let (Some(file), Some(line)) = (&f.file, f.line) {
+        if let (Some(file), Some(line)) = (&f.source, f.line) {
             let _ = writeln!(out, "{:17}{file}:{line}", "");
         }
         for s in &f.states {
@@ -81,9 +84,7 @@ fn shown(found: &Response, limit: usize) -> String {
             );
         }
     }
-    if let Some(more) = found.futures.len().checked_sub(limit).filter(|&n| n > 0) {
-        let _ = writeln!(out, "  ({more} more; --limit 0 lists all)");
-    }
+    crate::out::more(&mut out, found.futures.len(), found.future_count);
     out
 }
 

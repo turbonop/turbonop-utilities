@@ -65,19 +65,19 @@ fn inlines() {
     assert!(out.contains("       2  third(int, int)\n"), "{out}");
     assert!(out.contains("       1  first(int)\n"), "{out}");
     let v: serde_json::Value = serde_json::from_str(&ok("inlines", &["-json", "-n", "3"])).unwrap();
-    assert_eq!(v["sites"], 17);
-    assert_eq!(v["bytes"], 395);
-    assert_eq!(v["list"].as_array().unwrap().len(), 3);
+    assert_eq!(v["siteCount"], 17);
+    assert_eq!(v["size"], 395);
+    assert_eq!(v["inlinees"].as_array().unwrap().len(), 3);
     let v: serde_json::Value =
         serde_json::from_str(&ok("inlines", &["-json", "-of", "square"])).unwrap();
-    assert_eq!(v["bytes"], 14);
+    assert_eq!(v["size"], 14);
     assert_eq!(v["functions"][0]["function"], "third(int, int)");
-    assert_eq!(v["functions"][0]["copies"], 2);
+    assert_eq!(v["functions"][0]["copyCount"], 2);
     // (Two of them in the copy of sum_of_squares in third.)
     let sites = v["sites"].as_array().unwrap();
     let through: Vec<_> = sites
         .iter()
-        .map(|s| (&s["function"], &s["through"], &s["bytes"]))
+        .map(|s| (&s["function"], &s["through"], &s["size"]))
         .collect();
     let (third, sum) = ("third(int, int)".into(), "sum_of_squares".into());
     assert_eq!(
@@ -110,31 +110,31 @@ fn sourcefiles() {
         "{out}"
     );
     assert_eq!(
-        ok("sourcefiles", &["-file", r"lines\.h$"])
+        ok("sourcefiles", &["-of", r"lines\.h$"])
             .lines()
             .skip(1)
             .collect::<Vec<_>>(),
         ["     bytes  line", "         7  13", "         2  14"]
     );
-    let out = ok("sourcefiles", &["-file", r"lines\.cpp$"]);
+    let out = ok("sourcefiles", &["-of", r"lines\.cpp$"]);
     assert!(
         out.contains(": 155 bytes of code from 6 lines, most first:\n"),
         "{out}"
     );
     assert!(out.contains("\n        92  14\n"), "{out}");
     let v: serde_json::Value =
-        serde_json::from_str(&ok("sourcefiles", &["-json", "-file", r"lines\.h$"])).unwrap();
-    assert_eq!(v["bytes"], 9);
+        serde_json::from_str(&ok("sourcefiles", &["-json", "-of", r"lines\.h$"])).unwrap();
+    assert_eq!(v["size"], 9);
     assert_eq!(v["lines"][0]["line"], 13);
     let v: serde_json::Value =
         serde_json::from_str(&ok("sourcefiles", &["-json", "-n", "0"])).unwrap();
-    let sum: u64 = v["list"]
+    let sum: u64 = v["files"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|f| f["bytes"].as_u64().unwrap())
+        .map(|f| f["size"].as_u64().unwrap())
         .sum();
-    assert_eq!(v["bytes"].as_u64().unwrap(), sum);
+    assert_eq!(v["size"].as_u64().unwrap(), sum);
 }
 
 #[test]
@@ -142,7 +142,7 @@ fn errors() {
     let (code, _, err) = hexcavator("inlines", &["-of", "nope"]);
     assert_eq!(code, 3);
     assert!(err.contains("no inlined function 'nope'"), "{err}");
-    let (code, _, err) = hexcavator("sourcefiles", &["-file", r"\.(h|cpp)$"]);
+    let (code, _, err) = hexcavator("sourcefiles", &["-of", r"\.(h|cpp)$"]);
     assert_eq!(code, 3);
     assert!(
         err.contains("source files") && err.contains("give one exactly"),

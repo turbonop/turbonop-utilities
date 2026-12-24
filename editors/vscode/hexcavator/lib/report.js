@@ -113,7 +113,7 @@ function addressesArgs(what, sources) {
 function commandArgs(what, view) {
   const used = (view.custom || []).filter((s) => view.sources.includes(s.name));
   const asks = view.asks || {};
-  const more = (asks.source_filter && !isName(view.filter)) || ((asks.base_filenames || []).length && !what.base);
+  const more = (asks.sourceFilter && !isName(view.filter)) || ((asks.baseFilenames || []).length && !what.base);
   if (!used.length || !view.config || more || used.some((s) => s.own)) {
     return reportArgs(what, view, []);
   }

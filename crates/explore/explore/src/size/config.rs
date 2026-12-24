@@ -66,6 +66,7 @@ fn add(all: &mut Config, more: Config) -> Result<(), String> {
 
 /// The data sources there are, and what a configuration asks for.
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Sources {
     /// Those every report has.
     pub sources: Vec<BuiltIn>,

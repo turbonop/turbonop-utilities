@@ -29,32 +29,34 @@ pub struct Request<'a> {
 
 /// The functions inlined, by the bytes their copies take.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Response {
     /// How many copies there are, of them all.
-    pub sites: usize,
+    pub site_count: usize,
     /// How many functions were inlined.
-    pub inlinees: usize,
+    pub inlinee_count: usize,
     /// The bytes of all the copies.
-    pub bytes: u64,
+    pub size: u64,
     /// The functions, the most bytes first, to the limit.
-    pub list: Vec<Inlinee>,
+    pub inlinees: Vec<Inlinee>,
     /// Why it lists none, if that is for want of a record of them.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// A function that was inlined.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Inlinee {
     /// Its name.
     pub name: String,
     /// The bytes of its copies: their own code, not that of functions
     /// inlined into them.
-    pub bytes: u64,
+    pub size: u64,
     /// How many copies there are.
-    pub copies: usize,
+    pub copy_count: usize,
     /// How many functions they are in.
-    pub functions: usize,
+    pub function_count: usize,
 }
 
 /// One inlined function's copies.
@@ -65,9 +67,9 @@ pub struct Copies {
     pub inlinee: String,
     /// The bytes of its copies: their own code, not that of functions
     /// inlined into them.
-    pub bytes: u64,
+    pub size: u64,
     /// How many copies there are.
-    pub copies: usize,
+    pub copy_count: usize,
     /// How many functions they are in.
     pub function_count: usize,
     /// Those functions, the most bytes first, to the limit.
@@ -79,6 +81,7 @@ pub struct Copies {
 /// One copy of an inlined function: a call of it that was replaced by its
 /// code.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Site {
     /// The function it is in: its name, or its address if it has none.
     pub function: String,
@@ -88,22 +91,23 @@ pub struct Site {
     /// Where its code starts, as the image has it, if it has any.
     pub address: Option<Address>,
     /// Its own bytes.
-    pub bytes: u64,
+    pub size: u64,
     /// Its bytes, with those of the functions inlined into it.
-    pub whole: u64,
+    pub whole_size: u64,
     /// How many separate ranges its code is in.
-    pub ranges: usize,
+    pub range_count: usize,
 }
 
 /// A function that another was inlined into.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Host {
     /// Its name, or its address if it has none.
     pub function: String,
     /// The bytes of the copies in it.
-    pub bytes: u64,
+    pub size: u64,
     /// How many copies are in it.
-    pub copies: usize,
+    pub copy_count: usize,
 }
 
 /// The functions inlined into an image's code.
@@ -117,21 +121,18 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let inlined = Inlined::read(&program)?;
     session.check()?;
     let all = &inlined.list;
-    let note = (all.is_empty())
-        .then(|| {
-            unrecorded(
-                &opened,
-                program.debug.recorded().functions,
-                "inlined functions",
-            )
-        })
-        .flatten();
+    let notes = if all.is_empty() {
+        let recorded = program.debug.recorded().functions;
+        unrecorded(&opened, recorded, "inlined functions")
+    } else {
+        Vec::new()
+    };
     Ok(Response {
-        sites: inlined.own.len(),
-        inlinees: all.len(),
-        bytes: all.iter().map(|i| i.bytes).sum(),
-        list: all.iter().take(request.limit).cloned().collect(),
-        note,
+        site_count: inlined.own.len(),
+        inlinee_count: all.len(),
+        size: all.iter().map(|i| i.size).sum(),
+        inlinees: all.iter().take(request.limit).cloned().collect(),
+        notes,
     })
 }
 
@@ -152,7 +153,7 @@ pub fn copies(session: &Session, request: &Request<'_>, name: &str) -> Result<Co
         _ => pick(inlined.names(), name, "inlined function").map_err(|e| {
             let recorded = program.debug.recorded().functions;
             let why = unrecorded(&opened, recorded, "inlined functions");
-            why.map_or(e, Error::NotFound)
+            why.into_iter().next().map_or(e, Error::NotFound)
         })?,
     };
     Ok(inlined.copies_of(&program, symbols, name, request.limit))
@@ -214,13 +215,13 @@ impl Inlined {
         for of_one in keyed.chunk_by(|a, b| a.0 == b.0) {
             list.push(Inlinee {
                 name: found.inlinees[of_one[0].0 as usize].clone(),
-                bytes: of_one.iter().map(|k| own[k.2 as usize].1).sum(),
-                copies: of_one.len(),
-                functions: of_one.chunk_by(|a, b| a.1 == b.1).count(),
+                size: of_one.iter().map(|k| own[k.2 as usize].1).sum(),
+                copy_count: of_one.len(),
+                function_count: of_one.chunk_by(|a, b| a.1 == b.1).count(),
             });
         }
         turbonop_par::sort_by(&mut list, |a, b| {
-            b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name))
+            b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name))
         });
         let by_name = keyed.into_iter().map(|(name, _, o)| (name, o)).collect();
         Self {
@@ -314,16 +315,16 @@ impl Inlined {
             .into_iter()
             .map(|(f, (bytes, copies))| Host {
                 function: function(f),
-                bytes,
-                copies,
+                size: bytes,
+                copy_count: copies,
             })
             .collect();
         functions.sort_by(|a, b| {
-            b.bytes
-                .cmp(&a.bytes)
+            b.size
+                .cmp(&a.size)
                 .then_with(|| a.function.cmp(&b.function))
         });
-        let (function_count, bytes) = (functions.len(), functions.iter().map(|f| f.bytes).sum());
+        let (function_count, bytes) = (functions.len(), functions.iter().map(|f| f.size).sum());
         functions.truncate(limit);
         let copies = mine.len();
         let start = |s: &InlineSite| s.ranges.first().map(|r| r.0);
@@ -336,14 +337,14 @@ impl Inlined {
                 .inlinee(s)
                 .and_then(|i| names.get(i as usize).cloned()),
             address: start(s).map(|a| Address(program.image.shown_address(a))),
-            bytes: own,
-            whole: s.size(),
-            ranges: s.ranges.len(),
+            size: own,
+            whole_size: s.size(),
+            range_count: s.ranges.len(),
         });
         Copies {
             inlinee: name.to_string(),
-            bytes,
-            copies,
+            size: bytes,
+            copy_count: copies,
             function_count,
             functions,
             sites: list.collect(),
@@ -435,6 +436,9 @@ mod tests {
         assert_eq!(inlined.within(0x180).count(), 0);
         assert_eq!(inlined.answering("f"), ["f"]);
         let f = &inlined.list[0];
-        assert_eq!((f.name.as_str(), f.copies, f.functions), ("f", 2, 2));
+        assert_eq!(
+            (f.name.as_str(), f.copy_count, f.function_count),
+            ("f", 2, 2)
+        );
     }
 }

@@ -21,7 +21,7 @@ use crate::{Error, Session};
 /// "rows": [[label index per column..., file, vm]], "file", "vm"}`; with a
 /// base, `"diff": true`, each row `[label index..., file change, vm change,
 /// base file, base vm]`, and the totals' changes and base sizes
-/// (`"old_file"`, `"old_vm"`). With a filter, `"filtered"` is what it left
+/// (`"oldFile"`, `"oldVm"`). With a filter, `"filtered"` is what it left
 /// out: `{"file", "vm"}`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Table {
@@ -256,9 +256,9 @@ impl Serialize for Table {
             strings: &'a [String],
             file: i64,
             vm: i64,
-            #[serde(skip_serializing_if = "Option::is_none")]
+            #[serde(rename = "oldFile", skip_serializing_if = "Option::is_none")]
             old_file: Option<i64>,
-            #[serde(skip_serializing_if = "Option::is_none")]
+            #[serde(rename = "oldVm", skip_serializing_if = "Option::is_none")]
             old_vm: Option<i64>,
             #[serde(skip_serializing_if = "Option::is_none")]
             filtered: Option<Filtered>,

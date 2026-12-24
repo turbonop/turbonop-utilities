@@ -8,12 +8,13 @@ name: hexcavator release
 # releases/download/hexcavator-v<version>/<name>, with its symbols beside
 # it. (Not releases/latest: the repository's latest release may be
 # another tool's.) Also hexcavator for WASI
-# (hexcavator-wasm32-wasip1.wasm), the VS Code extension packaged for
+# (hexcavator-wasm32-wasip1.wasm), cargo hexcavator for each platform
+# (cargo-hexcavator-<triple>), the VS Code extension packaged for
 # each platform with its hexcavator inside, and the web version, on
 # GitHub Pages.
 #
-# - A tag hexcavator-v<version> (the version in apps/hexcavator/Cargo.toml
-#   and in the extension's package.json) builds, tests, signs, and
+# - A tag hexcavator-v<version> (the version in apps/hexcavator/Cargo.toml,
+#   apps/cargo-hexcavator/Cargo.toml, and the extension's package.json) builds, tests, signs, and
 #   packages, then publishes the GitHub release, and sends hexcavator to
 #   winget (hexcavator-winget.yml); publishing the extension to the
 #   Marketplace waits for approval (the marketplace environment).
@@ -47,7 +48,8 @@ env:
   VSCE: "@vscode/vsce@4.1.0"
 
 jobs:
-  # A tag must name the version being built: hexcavator's and the extension's.
+  # A tag must name the version being built: hexcavator's, cargo hexcavator's,
+  # and the extension's.
   version:
     runs-on: ubuntu-latest
     outputs:
@@ -58,12 +60,14 @@ jobs:
         shell: bash
         run: |
           extension=$(node -p "require('./editors/vscode/hexcavator/package.json').version")
-          cargo=$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/hexcavator/Cargo.toml | head -n 1)
-          echo "extension $extension, hexcavator $cargo"
+          declared() { sed -n 's/^version = "\(.*\)"$/\1/p' "apps/$1/Cargo.toml" | head -n 1; }
+          cargo=$(declared hexcavator)
+          subcommand=$(declared cargo-hexcavator)
+          echo "extension $extension, hexcavator $cargo, cargo-hexcavator $subcommand"
           if [[ "$GITHUB_REF" == refs/tags/hexcavator-v* ]]; then
             tag=${GITHUB_REF_NAME#hexcavator-v}
-            if [[ "$tag" != "$extension" || "$tag" != "$cargo" ]]; then
-              echo "::error::tag $GITHUB_REF_NAME, but package.json says $extension and apps/hexcavator/Cargo.toml $cargo"
+            if [[ "$tag" != "$extension" || "$tag" != "$cargo" || "$tag" != "$subcommand" ]]; then
+              echo "::error::tag $GITHUB_REF_NAME, but package.json says $extension, apps/hexcavator/Cargo.toml $cargo, and apps/cargo-hexcavator/Cargo.toml $subcommand"
               exit 1
             fi
           fi
@@ -119,13 +123,16 @@ jobs:
           if [[ "$RUNNER_OS" == macOS ]]; then
             export CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed
           fi
-          cargo build --release --locked -p hexcavator --target ${{ matrix.target }}
+          cargo build --release --locked -p hexcavator -p cargo-hexcavator --target ${{ matrix.target }}
       - name: Stage
         shell: bash
         run: |
-          mkdir -p out/bin out/symbols
+          mkdir -p out/bin out/cargo out/symbols
           built=target/${{ matrix.target }}/release
           cp "$built/hexcavator${{ matrix.exe }}" out/bin/
+          # (Apart: the extension has all of bin/. It is hexcavator with a
+          # build before it, so no symbols of its own are kept.)
+          cp "$built/cargo-hexcavator${{ matrix.exe }}" out/cargo/
           case "$RUNNER_OS" in
             Windows) cp "$built/hexcavator.pdb" out/symbols/ ;;
             # (-L: cargo's hexcavator.dSYM is a symlink into deps/, which
@@ -134,6 +141,7 @@ jobs:
             Linux)
               objcopy --only-keep-debug out/bin/hexcavator out/symbols/hexcavator.debug
               objcopy --strip-debug --add-gnu-debuglink=out/symbols/hexcavator.debug out/bin/hexcavator
+              objcopy --strip-debug out/cargo/cargo-hexcavator
               ;;
           esac
           # The symbols are there, as files, not links.
@@ -147,19 +155,22 @@ jobs:
             exit 1
           fi
           "out/bin/hexcavator${{ matrix.exe }}" version
+          "out/cargo/cargo-hexcavator${{ matrix.exe }}" hexcavator version
           # Linux: static, needing nothing of the system: no loader to
           # run it (PT_INTERP) and no shared libraries (DT_NEEDED). (Not
           # file(1)'s words: x86-64's is a static PIE, "static-pie
           # linked".)
           if [[ "$RUNNER_OS" == Linux ]]; then
-            file out/bin/hexcavator
-            if readelf -lW out/bin/hexcavator | grep -q INTERP ||
-               readelf -dW out/bin/hexcavator | grep -q NEEDED; then
-              echo "::error::hexcavator isn't statically linked"
-              readelf -lW out/bin/hexcavator | grep -A1 INTERP
-              readelf -dW out/bin/hexcavator | grep NEEDED
-              exit 1
-            fi
+            for program in out/bin/hexcavator out/cargo/cargo-hexcavator; do
+              file "$program"
+              if readelf -lW "$program" | grep -q INTERP ||
+                 readelf -dW "$program" | grep -q NEEDED; then
+                echo "::error::$program isn't statically linked"
+                readelf -lW "$program" | grep -A1 INTERP
+                readelf -dW "$program" | grep NEEDED
+                exit 1
+              fi
+            done
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -205,7 +216,7 @@ jobs:
           path: out/
           if-no-files-found: error
 
-  # Both Windows programs, signed on x64 (the signing action doesn't run
+  # The Windows programs, signed on x64 (the signing action doesn't run
   # on ARM64 runners; it signs ARM64 programs all the same). Variables:
   # AZURE_CLIENT_ID and AZURE_TENANT_ID (an app registration with a
   # federated credential for this repository's release environment and
@@ -236,14 +247,16 @@ jobs:
           files: |
             ${{ github.workspace }}\x64\bin\hexcavator.exe
             ${{ github.workspace }}\arm64\bin\hexcavator.exe
+            ${{ github.workspace }}\x64\cargo\cargo-hexcavator.exe
+            ${{ github.workspace }}\arm64\cargo\cargo-hexcavator.exe
           description: Hexcavator
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
           account: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
           profile: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
-      # hexcavator checks its own signatures (and fails unless both verify).
-      - run: x64\bin\hexcavator.exe signature x64\bin\hexcavator.exe arm64\bin\hexcavator.exe
+      # hexcavator checks its own signatures (and fails unless all verify).
+      - run: x64\bin\hexcavator.exe signature x64\bin\hexcavator.exe arm64\bin\hexcavator.exe x64\cargo\cargo-hexcavator.exe arm64\cargo\cargo-hexcavator.exe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hexcavator-win32-x64
@@ -288,6 +301,14 @@ jobs:
           api-key: ${{ secrets.APPLE_API_KEY }}
           api-key-id: ${{ secrets.APPLE_API_KEY_ID }}
           api-issuer-id: ${{ secrets.APPLE_API_ISSUER_ID }}
+      - uses: ./.github/actions/sign-macos
+        with:
+          program: mac/cargo/cargo-hexcavator
+          p12: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
+          p12-password: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+          api-key: ${{ secrets.APPLE_API_KEY }}
+          api-key-id: ${{ secrets.APPLE_API_KEY_ID }}
+          api-issuer-id: ${{ secrets.APPLE_API_ISSUER_ID }}
       - name: Check
         run: |
           # Gatekeeper's verdict, asked about the ticket Apple now holds.
@@ -296,10 +317,11 @@ jobs:
           # architecture): trusted to Apple's root, not ad hoc, with a team
           # and the hardened runtime. (The x64 program runs here under
           # Rosetta.)
-          mac/bin/hexcavator signature mac/bin/hexcavator
-          mac/bin/hexcavator signature -json mac/bin/hexcavator > "$RUNNER_TEMP/signature.json"
-          jq -e '.status == "pass" and (.apple | length > 0)
-            and all(.apple[]; .adhoc == false and .team != null and .runtime != null)' \
+          programs=(mac/bin/hexcavator mac/cargo/cargo-hexcavator)
+          mac/bin/hexcavator signature "${programs[@]}"
+          mac/bin/hexcavator signature --json "${programs[@]}" > "$RUNNER_TEMP/signature.json"
+          jq -e '(.files | length == 2) and all(.files[]; .status == "pass" and (.apple | length > 0)
+            and all(.apple[]; .adhoc == false and .team != null and .runtime != null))' \
             "$RUNNER_TEMP/signature.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -307,8 +329,8 @@ jobs:
           path: mac/
           overwrite: true
 
-  # For each platform: hexcavator itself, named by its target triple; its
-  # symbols; and the VSIX (the extension with that hexcavator). Alpine's
+  # For each platform: hexcavator itself, and cargo hexcavator, each named by
+  # its target triple; hexcavator's symbols; and the VSIX (the extension with that hexcavator). Alpine's
   # VSIXs carry the same static Linux programs.
   package:
     needs: [version, build, sign-windows, sign-macos]
@@ -357,11 +379,12 @@ jobs:
             --out "$GITHUB_WORKSPACE/dist/hexcavator-$VERSION-${{ matrix.vscode }}.vsix")
       # (hexcavator prints its license and its notices: `hexcavator
       # licenses`.)
-      - name: hexcavator and its symbols
+      - name: hexcavator, its symbols, and cargo hexcavator
         if: matrix.target != ''
         run: |
           base="hexcavator-${{ matrix.target }}"
           cp "built/bin/hexcavator${{ matrix.exe }}" "dist/$base${{ matrix.exe }}"
+          cp "built/cargo/cargo-hexcavator${{ matrix.exe }}" "dist/cargo-$base${{ matrix.exe }}"
           mkdir -p "$base-symbols"
           cp -R built/symbols/. "$base-symbols/"
           if [[ "${{ matrix.exe }}" == .exe ]]; then

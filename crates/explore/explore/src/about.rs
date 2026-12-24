@@ -45,8 +45,8 @@ pub struct Request<'a> {
 pub struct Response {
     /// What is to be said of the answer: that there was no debug
     /// information.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     /// Its name.
     pub name: String,
     /// Whether the image has it.
@@ -82,15 +82,16 @@ pub struct Present {
     /// Where it is, and what it is from.
     pub placement: Placement,
     /// The source line it is defined at.
+    #[serde(flatten)]
     pub source: Option<SourceLine>,
     /// The one it is folded into (whose bytes it shares).
     pub folded_into: Option<String>,
     /// Those folded into it.
-    pub folded: Vec<String>,
+    pub folded_names: Vec<String>,
     /// Its code's blocks, of a function PGO split.
     pub blocks: Vec<Block>,
     /// The functions inlined into it.
-    pub inlined: Vec<InlinedFunction>,
+    pub inlined_functions: Vec<InlinedFunction>,
     /// Its copies inlined into other functions, besides its own code.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inlined_copies: Option<Copies>,
@@ -124,7 +125,7 @@ pub struct InlinedFunction {
     /// Its name.
     pub name: String,
     /// How many copies of it there are.
-    pub copies: usize,
+    pub copy_count: usize,
     /// Their bytes (their own, not those of what is inlined into them).
     pub size: u64,
     /// How deep the shallowest is (0: in the function itself).
@@ -176,7 +177,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             };
             let mut r = present(&found, main, &program, symbols, model, &inlined);
             if let Some(s) = &mut r.symbol {
-                s.source = source.map(|(file, line)| SourceLine { file, line });
+                s.source = source.map(|(file, line)| SourceLine { source: file, line });
                 if let [name] = inlined.answering(&main.name).as_slice() {
                     let copies = inlined.copies_of(&program, symbols, name, request.limit);
                     s.inlined_copies = Some(copies);
@@ -190,7 +191,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             let (absent, method) = explain(session, &program, name, request.limit)?;
             let (member_of, declared) = declaration(method);
             Response {
-                note: None,
+                notes: Vec::new(),
                 name: name.to_string(),
                 found: false,
                 symbol: None,
@@ -200,7 +201,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             }
         }
     };
-    response.note = crate::session::note(&opened);
+    response.notes = crate::session::notes(&opened);
     Ok(response)
 }
 
@@ -306,7 +307,7 @@ fn present(
         });
     let (member_of, declared) = declaration(method);
     Response {
-        note: None,
+        notes: Vec::new(),
         name: main.name.clone(),
         found: true,
         symbol: Some(Present {
@@ -318,9 +319,9 @@ fn present(
             placement: placement(model, main.addr),
             source: None,
             folded_into,
-            folded,
+            folded_names: folded,
             blocks,
-            inlined: inlined_into(inlined, main.addr),
+            inlined_functions: inlined_into(inlined, main.addr),
             inlined_copies: None,
             pgo,
         }),
@@ -352,11 +353,11 @@ fn inlined_into(all: &Inlined, addr: u64) -> Vec<InlinedFunction> {
                 .get(s.inlinee as usize)
                 .cloned()
                 .unwrap_or_default(),
-            copies: 0,
+            copy_count: 0,
             size: 0,
             depth: u32::MAX,
         });
-        e.copies += 1;
+        e.copy_count += 1;
         e.size = e.size.saturating_add(own);
         e.depth = e.depth.min(s.depth);
     }
@@ -442,7 +443,7 @@ pub struct Placement {
     /// The library that is from, if it isn't the object by itself.
     pub library: Option<String>,
     /// How sure the library is, or (if there is none) that it is from none:
-    /// `certain`, `likely`, or `notKnown`; nothing, if the object isn't
+    /// `certain`, `likely`, or `not-known`; nothing, if the object isn't
     /// known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub library_known: Option<&'static str>,

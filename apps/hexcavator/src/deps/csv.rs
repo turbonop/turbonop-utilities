@@ -190,11 +190,11 @@ pub(super) fn comparison(found: &Comparison) -> String {
             row(&mut out, &["module", &m.name, "is there", b, a]);
         }
     };
-    lone(&found.only_before, true);
-    lone(&found.only_after, false);
+    lone(&found.removed, true);
+    lone(&found.added, false);
     for c in &found.changed {
         for d in &c.differences {
-            row(&mut out, &["module", &c.name, d.what, &d.before, &d.after]);
+            row(&mut out, &["module", &c.name, d.what, &d.old, &d.new]);
         }
     }
     let mut symbols = |list: &[Symbol]| {
@@ -206,8 +206,8 @@ pub(super) fn comparison(found: &Comparison) -> String {
                     "import",
                     &format!("{}{}", s.name, from.unwrap_or_default()),
                     &format!("imported by {}", s.importer),
-                    s.before.unwrap_or(""),
-                    s.after.unwrap_or(""),
+                    s.old_status.unwrap_or(""),
+                    s.new_status.unwrap_or(""),
                 ],
             );
         }
@@ -219,7 +219,7 @@ pub(super) fn comparison(found: &Comparison) -> String {
             let text = |t: &Option<String>| t.clone().unwrap_or_default();
             row(
                 &mut out,
-                &[of, &c.name, &c.key, &text(&c.before), &text(&c.after)],
+                &[of, &c.name, &c.key, &text(&c.old), &text(&c.new)],
             );
         }
     };

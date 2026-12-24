@@ -223,14 +223,34 @@ setTimeout(function () {{ {then} }}, 50);</script>
 </body></html>"""
 
 
-def table_page(message, then=""):
+def table_page(message, then="", rows=None):
+    """The table page; of a query's rows (`rows`: all of them) asked for as
+    they are looked at, a stand-in for the extension filters, sorts, and
+    gives them."""
     def read(name):
         with open(os.path.join(MEDIA, name), encoding="utf-8") as f:
             return f.read()
 
+    answers = "" if rows is None else f"""
+(function () {{
+  var all = {json.dumps(rows)};
+  var post = window.acquireVsCodeApi().postMessage;
+  window.acquireVsCodeApi = function () {{ return {{
+    postMessage: function (m) {{
+      post(m);
+      if (m.command !== "page") return;
+      var some = all.filter(function (r) {{ return JSON.stringify(r).toLowerCase().includes((m.filter || "").toLowerCase()); }});
+      if (m.sort) some.sort(function (a, b) {{ return (a[m.sort] < b[m.sort] ? -1 : a[m.sort] > b[m.sort] ? 1 : 0) * (m.desc ? -1 : 1); }});
+      setTimeout(function () {{
+        window.postMessage({{ kind: "page", generation: m.generation, from: m.from, rowCount: some.length, rows: some.slice(m.from, m.from + m.n) }}, "*");
+      }}, 5);
+    }},
+    getState: function () {{ return null; }}, setState: function () {{}} }}; }};
+}})();
+"""
     return f"""{head()}<style nonce="{NONCE}">{THEME}{read("disasm-view.css")}{read("table-view.css")}{read("loading.css")}{read("list.css")}</style></head><body class="vscode-{THEME_NAME}">
 <header id="header"></header><div id="toolbar"></div><div id="body"></div><pre id="posted"></pre>
-<script nonce="{NONCE}">{VSCODE_STUB}</script>
+<script nonce="{NONCE}">{VSCODE_STUB}{answers}</script>
 <script nonce="{NONCE}">{read("format.js")}</script>
 <script nonce="{NONCE}">{read("page.js")}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
@@ -255,7 +275,12 @@ def tools_of(file):
         return None
     if file not in TOOLS:
         info = subprocess.run([EXE, "info", "-json", file], capture_output=True, text=True)
-        TOOLS[file] = json.loads(info.stdout)[0].get("tools") if info.returncode == 0 else None
+        TOOLS[file] = None
+        if info.returncode == 0:
+            lib = os.path.join(os.path.dirname(HERE), "lib", "hexcavator.js")
+            of = "const i = JSON.parse(fs.readFileSync(0)).files[0]; JSON.stringify(require(process.argv[1]).toolsOf(i))"
+            tools = subprocess.run(["node", "-p", of, lib], input=info.stdout, capture_output=True, text=True, check=True)
+            TOOLS[file] = json.loads(tools.stdout)
     return TOOLS[file]
 
 
@@ -479,7 +504,7 @@ def main():
     for heading in ["Duplicate data", "Wasteful virtuals", "Template families"]:
         assert f"<h2>{heading}</h2>" in dom, heading
     # The build changes (hexcavator recommend), first, each with its saving.
-    recs = hexcavator(exe, "recommend", "-json", image)
+    recs = hexcavator(exe, "recommend", "-json", "-n", "0", image)
     # (Its duplicated variables are Duplicate data's: not listed twice, nor
     # counted twice.)
     dup = {"kind": "duplicates", "advice": "define 3 variables once", "saving": 1000000, "examples": []}
@@ -500,7 +525,7 @@ def main():
     assert "Recoverable" in dom, "findings header"
     rows = sum(int(n) for n in re.findall(r'aria-rowcount="(\d+)"', dom))
     # A heading row per section with items, and a row per item.
-    counts = [findings["duplicate_data"]["count"], len(findings["wasteful_virtuals"]["items"]), len(findings["template_families"]["items"])]
+    counts = [findings["duplicateData"]["count"], len(findings["wastefulVirtuals"]["items"]), len(findings["templateFamilies"]["items"])]
     expected = sum(1 + n for n in counts if n)
     assert dom.count('<p class="none">None found.</p>') == counts.count(0), "empty sections"
     assert rows == expected, f"{rows} rows, expected {expected}"
@@ -781,15 +806,15 @@ def types_checks(exe, image, shot):
     sorted by name; filtered as typed (asked again); a double click asks
     for the layout. The Layout page: by offset, a member that is a
     structure opens to show its own."""
-    first = hexcavator(exe, "types", "-json", "-n", "200", "-from", "0", "-sort", "name", image)
-    names = [r[0] for r in first["list"]]
+    first = hexcavator(exe, "types", "-json", "-n", "200", "-from", "0", "-sort", "name", "-owned", image)
+    names = [t["name"] for t in first["types"]]
     assert names == sorted(names, key=lambda n: (n.lower(), n)), "by name"
-    filtered = hexcavator(exe, "types", "-json", "-n", "200", "-from", "0", "-sort", "name", "-filter", "except", image)
+    filtered = hexcavator(exe, "types", "-json", "-n", "200", "-from", "0", "-sort", "name", "-owned", "-filter", "except", image)
     pages = {"page:": first, "page:except": filtered}
     message = {"kind": "types", "file": image}
     dom = render(None, shot=shot("types"), html_page=types_page(message, pages=pages))
     drawn = dom.count("data-vscode-context")
-    assert 0 < drawn <= len(first["list"]), f"{drawn} rows drawn"
+    assert 0 < drawn <= len(first["types"]), f"{drawn} rows drawn"
     assert "webviewSection&quot;:&quot;type" in dom, "rows' context menu"
     assert html.escape(names[0]) in dom, "the first by name"
     dom = render(
@@ -801,7 +826,7 @@ def types_checks(exe, image, shot):
             pages=pages,
         ),
     )
-    assert f"{filtered['matched']} of {filtered['types']} types match" in dom, "filtered"
+    assert f"{filtered['matchCount']} of {filtered['typeCount']} types match" in dom, "filtered"
     # Typing keeps the filter box's focus while the rows come.
     focus = render(
         None,
@@ -819,7 +844,7 @@ def types_checks(exe, image, shot):
     # The layout: EHExceptionRecord's params (a structure) opens.
     layout = hexcavator(exe, "types", "-layout", "EHExceptionRecord", "-json", image)
     member = next(p for p in layout["parts"] if p["name"] == "params")
-    inner = hexcavator(exe, "types", "-ty", str(member["expand"]), "-json", image)
+    inner = hexcavator(exe, "types", "-expand", str(member["expand"]), "-json", image)
     offsets = [p["offset"] for p in layout["parts"]]
     assert offsets == sorted(offsets), "by offset"
     dom = render(
@@ -950,9 +975,9 @@ def build_checks(exe, shot):
     and the objects, grouped by library and filtered as typed."""
     repo = REPO
     image = os.path.join(repo, "testdata", "types", "types.exe")
-    report = hexcavator(exe, "security", "-audit", "-json", image)
+    report = hexcavator(exe, "security", "-audit", "-json", image)["files"][0]
     builds = report["audit"]["builds"]
-    unsigned = json.loads(subprocess.run([exe, "signature", "-json", image], capture_output=True, text=True).stdout)
+    unsigned = json.loads(subprocess.run([exe, "signature", "-json", image], capture_output=True, text=True).stdout)["files"][0]
     message = {"kind": "build", "file": image, "report": report, "signature": unsigned}
     page = lambda then="": types_page(message, then, script="buildinfo-view.js")
     dom = render(None, shot=shot("buildinfo"), html_page=page())
@@ -961,13 +986,13 @@ def build_checks(exe, shot):
     assert "No embedded signature" in dom, "unsigned"
     # A record of the link alone (no debug information) says nothing of how
     # the objects were built.
-    bare = dict(report, auditError="no debug information found", audit=dict(report["audit"], objects=0, options=[], builds=[]))
+    bare = dict(report, auditError="no debug information found", audit=dict(report["audit"], objectCount=0, compilerOptions=[], builds=[]))
     dom = render(None, html_page=types_page(dict(message, report=bare), script="buildinfo-view.js"))
     assert "No build records: no debug information found" in dom, "why there are no records"
     assert '<p class="none">Every object' not in dom, "no claim without records"
     # A file's version details, at the top of the section.
     versioned = os.path.join(repo, "testdata", "sizebench", "bin", "SizeBenchV2.AnalysisEngine.Tests.CodePageWin32Rsrc.dll")
-    vsig = json.loads(subprocess.run([exe, "signature", "-json", versioned], capture_output=True, text=True).stdout)
+    vsig = json.loads(subprocess.run([exe, "signature", "-json", versioned], capture_output=True, text=True).stdout)["files"][0]
     dom = render(None, html_page=types_page({"kind": "build", "file": versioned, "report": report, "signature": vsig}, script="buildinfo-view.js"))
     assert "TODO: &lt;Company name&gt;" in dom and "Product version" in dom, "version details"
     assert "/DYNAMICBASE" in dom, "a check's detail"
@@ -990,12 +1015,12 @@ def build_checks(exe, shot):
             " setTimeout(function () { document.querySelector('#objwrap tbody tr:not(.group):not(.spacer)').click(); }, 200);"
         ),
     )
-    want = sum(1 for b in builds if "types.cpp" in (b["object"] + b["library"] + b["source"] + b["compiler"] + b["command"]).lower())
+    want = sum(1 for b in builds if "types.cpp" in " ".join(b[k] or "" for k in ("object", "library", "source", "compiler", "command")).lower())
     assert f"{want} of {len(builds)} objects" in dom, "filtered"
     assert re.search(r'<td class="mono cmd"[^>]*>-nologo -c -O1', dom), "the object's command line"
     assert '<div class="objinfo"><h3>types.obj</h3>' in dom and ">Copy Command Line</button>" in dom, "its details"
     # A value of a differing option: its objects only.
-    differing = [o for o in report["audit"]["options"] if len(o["values"]) > 1 and o["option"] not in ("language", "compiler")]
+    differing = [o for o in report["audit"]["compilerOptions"] if len(o["values"]) > 1 and o["option"] not in ("language", "compiler")]
     if differing:
         v = differing[0]["values"][-1]
         dom = render(None, html_page=page("document.querySelectorAll('.vchip')[%d].click();" % (len(differing[0]["values"]) - 1)))
@@ -1005,7 +1030,7 @@ def build_checks(exe, shot):
     # details open), each signature (the nested one too).
     signed = os.path.join(repo, "testdata", "signature", "signed.exe")
     root = os.path.join(repo, "testdata", "signature", "test-root.cer")
-    sig = hexcavator(exe, "signature", "-json", "-root", root, signed)
+    sig = hexcavator(exe, "signature", "-json", "-root", root, signed)["files"][0]
     dom = render(
         None,
         shot=shot("signature"),
@@ -1133,13 +1158,13 @@ def deps_checks(exe, shot):
     dom = render(None, shot=shot("deps-compared"), html_page=page(f"window.postMessage({json.dumps(dict(kind='compared', comparison=differs))}, '*');"))
     text = text_of(dom)
     assert "(a saved graph)" in text and "null" not in text.split("[{")[0], text
-    named = [m["name"] for part in ("onlyBefore", "onlyAfter", "changed") for m in differs[part]]
+    named = [m["name"] for part in ("removed", "added", "changed") for m in differs[part]]
     assert named and all(n in text for n in named), named
     # A chain deeper than calls can go: found, and shown.
     deep = json.loads(json.dumps(graph))
     model = deep["modules"][1]
     deep["problems"], deep["cycles"], deep["process"] = [], [], dict(program=True, protections=[], requirements=[])
-    deep["modules"] = [dict(model, id=i, name=f"m{i}.dll", deps=[dict(module=i + 1, name=f"m{i + 1}.dll", kind="import", imports=[], missing=0)] if i < 4000 else []) for i in range(4001)]
+    deep["modules"] = [dict(model, id=i, name=f"m{i}.dll", deps=[dict(module=i + 1, name=f"m{i + 1}.dll", kind="import", imports=[], missingCount=0)] if i < 4000 else []) for i in range(4001)]
     dom = render(None, html_page=page("var s = document.querySelector('.searchbox input'); s.value = 'm4000'; s.dispatchEvent(new Event('input')); document.body.setAttribute('data-rows', document.querySelector('table.deps').getAttribute('aria-rowcount') || document.querySelectorAll('table.deps tbody tr').length);", dict(message, graph=deep)))
     assert re.search(r'data-rows="\d+"', dom), "a deep graph"
     # What is loaded by name as it runs: each call, how its name is known, and
@@ -1163,7 +1188,7 @@ def deps_checks(exe, shot):
     # What can't be told, what goes round, and what is only optional.
     odd = json.loads(json.dumps(graph))
     odd["cycles"] = [[1, 2]]
-    odd["modules"][1].update(status="unknown", path=None, how=None, detail={"why": "it depends on the program"})
+    odd["modules"][1].update(status="unknown", path=None, how=None, statusDetail={"why": "it depends on the program"})
     odd["modules"][0]["deps"][0]["kind"] = "optional-assembly"
     text = text_of(render(None, html_page=page("", dict(message, graph=odd))))
     assert "can't be told: it depends on the program" in text and "[optional assembly]" in text, text
@@ -1570,6 +1595,30 @@ def table_checks(exe, image, shot):
     assert 'id="query"' in dom, "the query box"
     posted = re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S)
     assert posted and '"query":"kind=data"' in html.unescape(posted.group(1)), "a query runs"
+    # A long query's rows, asked for as they are looked at: the last of them,
+    # scrolled to; filtered and sorted by hexcavator; found, and copied, all.
+    many = [{"name": f"function_{n:04}()", "kind": "function", "file": 5000 - n, "rva": hex(0x1000 + n)} for n in range(3000)]
+    long = dict(qmessage, paged=True, json={"matchCount": 3000, "rowCount": 3000, "from": 0, "rows": many[:200]})
+    drawn = lambda dom: dom[dom.index('<div id="body"'):dom.index('<pre id="posted"')]
+    asked = lambda dom: [m for m in json.loads(html.unescape(re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S).group(1)) or "[]") if m["command"] == "page"]
+    dom = render(None, shot=shot("query-long"), html_page=table_page(long, rows=many))
+    assert "3,000 rows" in dom and "function_0000()" in drawn(dom) and 'aria-rowcount="3001"' in dom, "the first of a long query's rows"
+    assert all(m["from"] < 400 for m in asked(dom)), "no more asked for than is seen"
+    end = "var t = document.querySelector('table.rows'); t.list.move(2999); t.list.paint();"
+    dom = render(None, html_page=table_page(long, end, rows=many))
+    assert "function_2999()" in drawn(dom) and "function_1500()" not in drawn(dom), "the last of them"
+    filtering = "var f = document.getElementById('filter'); f.value = 'FUNCTION_29'; f.dispatchEvent(new Event('input'));"
+    dom = render(None, html_page=table_page(long, filtering, rows=many))
+    assert "100 of 3,000 rows" in dom and "function_2900()" in drawn(dom) and "function_0000()" not in drawn(dom), "filtered by hexcavator"
+    dom = render(None, html_page=table_page(long, "document.querySelectorAll('table.rows th')[2].click(); document.querySelectorAll('table.rows th')[2].click();", rows=many))
+    assert asked(dom)[-1]["sort"] == "file" and not asked(dom)[-1]["desc"], "sorted by hexcavator"
+    assert "function_2999()" in drawn(dom) and "function_0000()" not in drawn(dom), "the smallest first"
+    copying = "Array.from(document.querySelectorAll('.tablebar a')).find(function (a) { return a.textContent === 'Copy as CSV'; }).click();"
+    dom = render(None, html_page=table_page(long, copying, rows=many))
+    assert '"command":"copyRows"' in html.unescape(dom), "copied, all of them"
+    selecting = "var t = document.querySelector('table.rows'); t.focus(); t.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true })); t.list.copied({ clipboardData: null, preventDefault: function () {} });"
+    dom = render(None, html_page=table_page(long, selecting, rows=many))
+    assert asked(dom)[-1]["n"] > 200, "every row fetched to be copied"
     # Functions compared: a removed one (and an old name) opens in the base
     # build, the others in the new.
     new, old = (os.path.join(REPO, "testdata", "diff", f"diff-v{n}.exe") for n in (2, 1))
@@ -1717,7 +1766,7 @@ def shape_checks(exe, shot):
         assert link in posted_by(dom), f"{link}: {posted_by(dom)}"
     # The findings: each class, function, template, and variable a link.
     image = old
-    message = {"kind": "findings", "file": image, "findings": hexcavator(exe, "findings", "-com", "-json", "-n", "0", image), "recommendations": hexcavator(exe, "recommend", "-json", image)}
+    message = {"kind": "findings", "file": image, "findings": hexcavator(exe, "findings", "-com", "-json", "-n", "0", image), "recommendations": hexcavator(exe, "recommend", "-json", "-n", "0", image)}
     dom = render(message, "setTimeout(function () { document.querySelectorAll('details').forEach(function (d) { d.open = true; }); document.querySelectorAll('td a').forEach(function (a) { a.click(); }); }, 200);", vscode=True, shot=shot("findings-links"))
     sent = posted_by(dom)
     for link in [
@@ -1754,7 +1803,7 @@ def data_checks(exe, shot):
     for name in ["padded", "bits", "color", "ratio", "text", "numbers", "either"]:
         assert f'<span class="label" title="{name}">{name}</span>' in dom, name
     assert "Green (2)" in dom, "an enumerator"
-    assert dom.count('class="hrow"') == (data["size"] + 15) // 16, "a line per 16 bytes"
+    assert dom.count('class="hrow"') == (data["vm"] + 15) // 16, "a line per 16 bytes"
     assert 'class="b ptr' in dom, "the pointer's bytes"
     assert 'class="target"' in dom and "hello" in dom, "the pointer's target"
     # A pointer's target opens it.
@@ -1787,7 +1836,7 @@ def data_checks(exe, shot):
     var r = {}, n = 1 << 22, kids = [];
     for (var i = 0; i < 6000; i++) kids.push({ name: '[' + i + ']', kind: 'struct', type: 'Pair', offset: i * 8, size: 8, text: '', children: [
       { name: 'first', kind: 'integer', type: 'int', offset: i * 8, size: 4, text: 'value_' + i }, { name: 'second', kind: 'integer', type: 'int', offset: i * 8 + 4, size: 4, text: '7' }] });
-    var d = { name: 'g_long', kind: 'data', address: '0x140001000', section: '.data', size: 2 * n, fileSize: 2 * n, read: n, bytes: '00010203'.repeat(n / 4 - 1) + 'cafebabe', pointers: [], value: { name: '', type: 'Pair[]', kind: 'array', offset: 0, size: n, text: '', children: kids } };
+    var d = { name: 'g_long', kind: 'data', address: '0x140001000', section: '.data', vm: 2 * n, file: 2 * n, read: n, bytes: '00010203'.repeat(n / 4 - 1) + 'cafebabe', pointers: [], decoded: { name: '', type: 'Pair[]', kind: 'array', offset: 0, size: n, text: '', children: kids } };
     window.dispatchEvent(new MessageEvent('message', { data: { kind: 'data', file: 'a.exe', data: d } })); await wait();
     var tree = document.querySelector('.vtree'), hex = document.querySelector('.hex');
     r.rows = [tree.getAttribute('aria-rowcount'), hex.getAttribute('aria-rowcount')]; r.drawn = [rowsOf(tree).length, rowsOf(hex).length];
@@ -1819,7 +1868,7 @@ def disasm_checks(exe, shot):
     name = "__scrt_common_main_seh()"
     listing = hexcavator(exe, "disasm", "-json", image, name)
     sources = []
-    for f in listing["files"]:
+    for f in listing["sources"]:
         try:
             with open(f, encoding="utf-8") as fh:
                 sources.append({"path": f, "lines": fh.read().split("\n")})
@@ -1897,9 +1946,9 @@ def disasm_checks(exe, shot):
     script = LONG + """
   (async function () {
     var r = [], n = 120000, per = 6, lines = [], blocks = [];
-    for (var i = 0; i < n; i++) lines.push({ address: '0x' + (0x140001000 + i * 4).toString(16), bytes: '90909090', text: i %% per == per - 1 ? 'jmp L' + (i < per ? n / per - 1 : 1) : 'mov eax, 0x' + i.toString(16), flow: 'next', label: i %% per == 0 && i ? 'L' + i / per : undefined, source: ['0', 1 + (i / 3 | 0)] });
-    for (var b = 0; b < n / per; b++) blocks.push({ first: b * per, count: per, label: b ? 'L' + b : null, successors: [{ edge: 'jump', block: b ? Math.min(b + 1, n / per - 1) : n / per - 1 }] });
-    window.dispatchEvent(new MessageEvent('message', { data: { kind: 'disasm', file: 'a.exe', listing: { name: 'long()', lines: lines, blocks: blocks, files: ['a.cpp'], size: n * 4 }, sources: [] } })); await wait();
+    for (var i = 0; i < n; i++) lines.push({ address: '0x' + (0x140001000 + i * 4).toString(16), bytes: '90909090', text: i %% per == per - 1 ? 'jmp L' + (i < per ? n / per - 1 : 1) : 'mov eax, 0x' + i.toString(16), flow: 'next', label: i %% per == 0 && i ? 'L' + i / per : undefined, sourceIndex: 0, line: 1 + (i / 3 | 0) });
+    for (var b = 0; b < n / per; b++) blocks.push({ firstInstruction: b * per, instructionCount: per, label: b ? 'L' + b : null, successors: [{ edge: 'jump', block: b ? Math.min(b + 1, n / per - 1) : n / per - 1 }] });
+    window.dispatchEvent(new MessageEvent('message', { data: { kind: 'disasm', file: 'a.exe', listing: { name: 'long()', lines: lines, blocks: blocks, sources: ['a.cpp'], size: n * 4 }, sources: [] } })); await wait();
     for (var m = 0; m < 3; m++) {
       document.querySelectorAll('.segmented button')[m].click(); await wait();
       var code = document.querySelector('.code'), x = { mode: code.className, rows: code.getAttribute('aria-rowcount'), drawn: rowsOf(code).length };

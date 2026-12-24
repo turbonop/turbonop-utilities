@@ -4,6 +4,7 @@
 use turbonop_global_alloc as _;
 
 mod at;
+mod coherence;
 mod common;
 mod completions;
 
@@ -21,6 +22,7 @@ mod export;
 mod four_formats;
 mod info;
 mod init;
+mod json_convention;
 mod layers;
 mod licenses;
 mod lines;

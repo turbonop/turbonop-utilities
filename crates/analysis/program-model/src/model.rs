@@ -1,35 +1,37 @@
-//! The size model of an image of any format: its loaded sections, and the
-//! compilands that contributed to them, as its debug information says.
-//!
-//! PE images have their own model ([`crate::pe`]): COFF groups, the
-//! tables the headers locate, `.pdata` charged to the code it describes,
-//! all as SizeBench has them. Other formats' models have no groups: their
-//! pieces are the debug information's contributions (DWARF's compile
-//! units' ranges), in the sections that hold them.
-
-use turbonop_hash::Map as HashMap;
+//! The size model of an image of any format, from its debug information
+//! (see [`crate::builder`]): a PE image's with its PDB as SizeBench has it,
+//! and every other's from its sections and what its debug information says
+//! each compiland contributed (DWARF's units' ranges and variables).
 
 use turbonop_core::Result;
 use turbonop_debuginfo::DebugInfo;
-use turbonop_image::{AnyImage, FileType, ImageView, SectionFlags};
+use turbonop_image::{AnyImage, FileType, ImageView};
 
+use crate::Model;
 use crate::builder::{self, Identity, Origins};
 use crate::pe::PeImage;
-use crate::range::Range;
-use crate::{Compiland, Library, Model, NO_GROUP, Piece, Section, Size};
 
-/// The model of `image` with `debug`: a PE image's with its PDB as
-/// SizeBench has it ([`crate::pe`]); every other's (a PE image's with
-/// DWARF, as MinGW builds one, and a COFF object's, its CodeView read as
-/// a PDB, too) from its sections and its debug information's
-/// contributions.
+/// Whether `image` is linked, and `debug` its PDB.
+fn is_pdbs(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> bool {
+    // (An object's CodeView is read as a PDB, too.)
+    image.pe().is_some() && image.kind() != FileType::Object && debug.pdb().is_some()
+}
+
+/// The model of `image` with `debug`.
+///
+/// # Errors
+///
+/// If the debug information is damaged.
 pub fn model(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
-    if image.pe().is_some() && image.kind() != FileType::Object && debug.pdb().is_some() {
-        let origins = Origins::of(debug, Identity::ByName)?;
-        let layout = PeImage::read(image)?.layout(&origins.groups);
-        return Ok(builder::build(layout, &origins));
+    let (origins, layout);
+    if is_pdbs(image, debug) {
+        origins = Origins::of(debug, Identity::ByName)?;
+        layout = PeImage::read(image)?.layout(&origins.groups);
+    } else {
+        origins = Origins::of(debug, Identity::AsListed)?;
+        layout = crate::layout::layout(image, debug)?;
     }
-    build(image, debug)
+    Ok(builder::build(layout, &origins))
 }
 
 /// Why an image can't be analyzed.
@@ -66,7 +68,7 @@ pub fn check(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> std::result::Result
     }) {
         return Err(Unsupported::Managed);
     }
-    let has_pdb = debug.pdb().is_some() && image.kind() != FileType::Object;
+    let has_pdb = is_pdbs(image, debug);
     let ids = image.debug_ids();
     // (An image with its own DWARF names no other file; nor need it.)
     if !debug.is_none() && !ids.is_empty() && !ids.iter().any(|id| debug.matches(id)) {
@@ -83,192 +85,10 @@ pub fn check(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> std::result::Result
     Ok(())
 }
 
-/// The sections' names: a Mach-O section's with its segment's
-/// (`__TEXT,__text`, as bloaty and Apple's tools name them), others' as
-/// they are; duplicates numbered.
-fn section_names(image: &AnyImage<'_>) -> Vec<String> {
-    let macho = image.format() == turbonop_image::Format::MachO;
-    let mut names: Vec<String> = image
-        .sections()
-        .iter()
-        .map(|s| {
-            if macho {
-                format!(
-                    "{},{}",
-                    String::from_utf8_lossy(s.segment),
-                    String::from_utf8_lossy(s.name)
-                )
-            } else {
-                String::from_utf8_lossy(s.name).into_owned()
-            }
-        })
-        .collect();
-    let mut seen: HashMap<String, u32> = HashMap::default();
-    for n in &mut names {
-        let count = seen.entry(n.clone()).or_insert(0);
-        *count += 1;
-        if *count > 1 {
-            *n = format!("{n} ({count})");
-        }
-    }
-    names
-}
-
-/// A WebAssembly module's `.bss`: from the first variable in its memory
-/// (at [`turbonop_image::WASM_MEMORY`]) that is in no section to past
-/// the last, if there are any, and none of `sections` overlaps them.
-fn wasm_bss(sections: &[Section], debug: &DebugInfo<'_>) -> Result<Option<Section>> {
-    use turbonop_debuginfo::SymbolKind as DebugKind;
-    let within = |a: u64| {
-        sections
-            .iter()
-            .any(|s| a >= s.addr && a - s.addr < s.size.vm)
-    };
-    let mut range: Option<(u64, u64)> = None;
-    for s in debug.symbols()? {
-        if s.kind != DebugKind::Data
-            || s.thread_local
-            || s.addr < turbonop_image::WASM_MEMORY
-            || within(s.addr)
-        {
-            continue;
-        }
-        let end = s.addr.saturating_add(s.size.unwrap_or(0).max(1));
-        range = Some(range.map_or((s.addr, end), |(a, b)| (a.min(s.addr), b.max(end))));
-    }
-    let Some((start, end)) = range else {
-        return Ok(None);
-    };
-    if sections
-        .iter()
-        .any(|s| s.addr < end && start < s.addr.saturating_add(s.size.vm))
-    {
-        return Ok(None);
-    }
-    Ok(Some(Section {
-        name: ".bss".to_string(),
-        addr: start,
-        size: Size::new(0, end - start),
-        vm_padding: 0,
-        characteristics: 11,
-        flags: SectionFlags(
-            SectionFlags::READ | SectionFlags::WRITE | SectionFlags::DATA | SectionFlags::ZERO_FILL,
-        ),
-    }))
-}
-
-/// The pieces of `compiland`'s contribution at `addr` to an image without
-/// groups: its bytes in the file, and those past the end of its section's
-/// there, which are only in memory. None is past its section's end.
-pub(crate) fn in_sections(
-    sections: &[Section],
-    addr: u64,
-    size: u64,
-    compiland: u32,
-) -> impl Iterator<Item = Piece> {
-    let section = crate::section_at(sections, addr);
-    section.into_iter().flat_map(move |i| {
-        let s = &sections[i];
-        let end = s.addr.saturating_add(s.size.vm);
-        let size = size.min(end.saturating_sub(addr));
-        let file = s.file_len(addr).min(size);
-        let parts = [
-            Range::new(addr, file, false),
-            Range::new(addr.saturating_add(file), size - file, true),
-        ];
-        parts
-            .into_iter()
-            .filter(|r| r.len > 0)
-            .map(move |range| Piece {
-                range,
-                compiland,
-                section: u32::try_from(i).unwrap_or(u32::MAX),
-                group: NO_GROUP,
-            })
-    })
-}
-
-/// Builds the model of a non-PE image from its sections and `debug`.
-pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
-    let names = section_names(image);
-    let linked = image.kind() != FileType::Object;
-    // (An object's sections at 0 aren't laid out, but a WebAssembly
-    // object's code is at its offsets, from 0, as a module's is.)
-    let wasm = image.wasm().is_some();
-    let mut sections: Vec<Section> = image
-        .sections()
-        .iter()
-        .zip(names)
-        .filter(|(s, _)| {
-            s.vm_size > 0
-                && !s.flags.contains(SectionFlags::NOT_LOADED)
-                && (linked || s.address != 0 || (wasm && s.flags.contains(SectionFlags::CODE)))
-        })
-        .map(|(s, name)| Section {
-            name,
-            addr: s.address,
-            size: Size::new(s.file_size.min(s.vm_size), s.vm_size),
-            vm_padding: 0,
-            characteristics: s.raw_flags,
-            flags: s.flags,
-        })
-        .collect();
-    // A WebAssembly module's zeroed data (`.bss`), without shared memory,
-    // is in no segment (memory starts zeroed), and only its debug
-    // information's variables say where.
-    if wasm
-        && linked
-        && !sections.iter().any(|s| s.name.starts_with(".bss"))
-        && let Some(bss) = wasm_bss(&sections, debug)?
-    {
-        sections.push(bss);
-    }
-    sections.sort_by_key(|s| s.addr);
-
-    // The compilands as the debug information lists them, and their
-    // libraries as it names them: a Mach-O debug map's archives (its
-    // objects linked directly, and other formats' compilands, in none).
-    let mut libraries = vec![Library {
-        name: String::new(),
-    }];
-    let mut library_index: HashMap<String, u32> = HashMap::default();
-    library_index.insert(String::new(), 0);
-    let compilands: Vec<Compiland> = debug
-        .compilands()?
-        .into_iter()
-        .map(|c| {
-            let library = *library_index.entry(c.library.clone()).or_insert_with(|| {
-                libraries.push(Library { name: c.library });
-                u32::try_from(libraries.len() - 1).unwrap_or(u32::MAX)
-            });
-            Compiland {
-                name: c.name,
-                library,
-            }
-        })
-        .collect();
-
-    let mut pieces = Vec::new();
-    for c in debug.contributions()? {
-        if c.size == 0 || c.compiland as usize >= compilands.len() {
-            continue;
-        }
-        pieces.extend(in_sections(&sections, c.addr, c.size, c.compiland));
-    }
-    pieces.sort_by_key(|p| (p.range.addr, p.range.len, p.compiland));
-    Ok(Model {
-        arch: Some(image.arch()),
-        sections,
-        groups: Vec::new(),
-        libraries,
-        compilands,
-        pieces,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{NO_GROUP, Size};
 
     fn testdata(name: &str) -> Vec<u8> {
         std::fs::read(format!(

@@ -28,6 +28,7 @@ pub mod eh;
 pub mod frames;
 pub mod index;
 pub mod inferred;
+pub mod layout;
 pub mod lcid;
 pub mod lookup;
 pub mod map;

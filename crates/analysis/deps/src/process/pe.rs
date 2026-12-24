@@ -70,6 +70,12 @@ pub(super) fn judge(j: &mut Judge<'_, '_>) {
         );
         j.problem(Severity::Error, 0, message);
     }
+    if j.ctx.dotnet.is_hosted() {
+        // (Its process is .NET's host's: dotnet.exe's, or the application's
+        // own native host's.)
+        pe_is_program(j);
+        return;
+    }
     let mut marks: Vec<(usize, Marks)> = j
         .process
         .startup

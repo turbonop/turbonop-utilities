@@ -434,6 +434,12 @@ pub(super) struct Detail<'g> {
     /// The paths looked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tried: Option<Vec<String>>,
+    /// The version of the .NET assembly found (and its key, where that is
+    /// what differs), and the one asked for.
+    #[serde(borrow, skip_serializing_if = "Option::is_none")]
+    pub version: Option<Cow<'g, str>>,
+    #[serde(borrow, skip_serializing_if = "Option::is_none")]
+    pub wanted_version: Option<Cow<'g, str>>,
     /// The architecture of the file found.
     #[serde(borrow, skip_serializing_if = "Option::is_none")]
     pub arch: Option<Cow<'g, str>>,
@@ -644,6 +650,20 @@ fn module((id, m): (usize, &turbonop_deps::Module), need: Need) -> ModuleForm<'_
                 ..Detail::default()
             }),
         ),
+        Status::WrongVersion {
+            path,
+            version,
+            wanted,
+        } => (
+            "wrong-version",
+            Some(text(path)),
+            None,
+            Some(Detail {
+                version: Some(version.into()),
+                wanted_version: Some(wanted.into()),
+                ..Detail::default()
+            }),
+        ),
         Status::Unreadable { path, why } => (
             "unreadable",
             Some(text(path)),
@@ -676,6 +696,7 @@ fn module((id, m): (usize, &turbonop_deps::Module), need: Need) -> ModuleForm<'_
             }),
         ),
         Status::Assembly { dir } => ("assembly", Some(text(dir)), None, None),
+        Status::Framework { dir } => ("framework", Some(text(dir)), None, None),
         Status::Unknown { why } => (
             "unknown",
             None,

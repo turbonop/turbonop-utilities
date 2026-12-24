@@ -42,6 +42,8 @@ pub struct Request<'a> {
     pub cpu: Option<&'a str>,
     /// The API set schema (`None`: the system's).
     pub api_sets: Option<&'a Path>,
+    /// Where .NET is installed (`None`: the system's usual place).
+    pub dotnet: Option<&'a Path>,
     /// Whether imports are checked against exports.
     pub symbols: bool,
     /// Whether what system libraries load is read too.
@@ -72,6 +74,7 @@ impl<'a> Request<'a> {
             order: None,
             cpu: None,
             api_sets: None,
+            dotnet: None,
             symbols: true,
             system: false,
             run_time: false,
@@ -261,6 +264,7 @@ fn saved_note(found: &Response, request: &Request<'_>) -> Option<String> {
         (request.order.is_some(), "a search order"),
         (request.cpu.is_some(), "--cpu"),
         (request.api_sets.is_some(), "--apiset-schema"),
+        (request.dotnet.is_some(), "--dotnet-root"),
         (!request.symbols, "--no-symbols"),
         (request.system, "--system"),
         (
@@ -406,6 +410,7 @@ fn options(session: &Session, request: &Request<'_>) -> Result<Options, Error> {
         order: request.order.clone(),
         cpu: request.cpu.map(str::to_string),
         apiset: request.api_sets.map(Path::to_path_buf),
+        dotnet: request.dotnet.map(Path::to_path_buf),
         symbols: request.symbols,
         system: request.system,
         follow_run_time: request.follow_run_time,

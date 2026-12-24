@@ -327,6 +327,8 @@ fn module(
         tried,
         arch,
         why,
+        version,
+        wanted_version,
     } = detail;
     let (host, arch, why) = (owned(host), owned(arch), owned(why));
     let tried = paths(tried.unwrap_or_default());
@@ -348,6 +350,11 @@ fn module(
             path: place()?,
             arch: arch.unwrap_or_default(),
         },
+        "wrong-version" => Status::WrongVersion {
+            path: place()?,
+            version: owned(version).unwrap_or_default(),
+            wanted: owned(wanted_version).unwrap_or_default(),
+        },
         "unreadable" => Status::Unreadable {
             path: place()?,
             why: why.unwrap_or_default(),
@@ -364,6 +371,7 @@ fn module(
         "unsearched" => Status::Unsearched,
         "host" => Status::Host,
         "assembly" => Status::Assembly { dir: place()? },
+        "framework" => Status::Framework { dir: place()? },
         "unknown" => Status::Unknown {
             why: why.unwrap_or_default(),
         },

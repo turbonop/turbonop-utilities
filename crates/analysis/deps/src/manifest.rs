@@ -1,7 +1,8 @@
 //! Side-by-side manifests: the assemblies an image depends on
 //! (`<dependentAssembly><assemblyIdentity .../>`), the files an assembly has
 //! (`<file name="..."/>`), and the versions a policy or a program's
-//! configuration puts in place of others (`<bindingRedirect .../>`).
+//! configuration puts in place of others (`<bindingRedirect .../>`); and what
+//! else a .NET program's configuration says of where its assemblies are.
 //!
 //! Read tag by tag, comments left out; what isn't one of these is passed
 //! over. Bounded: the file to 2^20 bytes, each list to 2^12 entries.
@@ -58,7 +59,15 @@ pub(crate) struct Redirect {
     pub to: String,
 }
 
-/// What a manifest says.
+/// Where a .NET program's configuration says a version of an assembly is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CodeBase {
+    pub assembly: Assembly,
+    pub version: String,
+    pub place: String,
+}
+
+/// What a manifest, or a configuration, says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Manifest {
     /// The assembly it is of.
@@ -66,6 +75,17 @@ pub(crate) struct Manifest {
     pub dependencies: Vec<Assembly>,
     pub files: Vec<String>,
     pub redirects: Vec<Redirect>,
+    /// A .NET program's: `<codeBase>`s.
+    pub code_bases: Vec<CodeBase>,
+    /// The directories below the program's that assemblies are looked for
+    /// in (`<probing privatePath="...">`).
+    pub private_paths: Vec<String>,
+    /// The runtimes it runs on, the first choice first
+    /// (`<supportedRuntime version="...">`).
+    pub runtimes: Vec<String>,
+    /// Whether publishers' policies don't count (`<publisherPolicy
+    /// apply="no">`, for all assemblies).
+    pub without_policies: bool,
 }
 
 /// The manifest in `data` (UTF-8, or UTF-16 with a byte order mark), or
@@ -151,6 +171,32 @@ pub(crate) fn parse(data: &[u8]) -> Manifest {
                         to: get("newversion"),
                     });
                 }
+            }
+            ("codebase", false) => {
+                if let Some(Some(assembly)) = &dependent
+                    && out.code_bases.len() < MAX_ENTRIES
+                {
+                    out.code_bases.push(CodeBase {
+                        assembly: assembly.clone(),
+                        version: get("version"),
+                        place: get("href"),
+                    });
+                }
+            }
+            ("probing", false) => {
+                let paths = get("privatepath");
+                let paths = paths.split(';').map(str::trim).filter(|p| !p.is_empty());
+                let room = MAX_ENTRIES.saturating_sub(out.private_paths.len());
+                out.private_paths
+                    .extend(paths.take(room).map(str::to_string));
+            }
+            ("supportedruntime", false) => {
+                if out.runtimes.len() < MAX_ENTRIES {
+                    out.runtimes.push(get("version"));
+                }
+            }
+            ("publisherpolicy", false) if dependent.is_none() => {
+                out.without_policies = get("apply").eq_ignore_ascii_case("no");
             }
             ("file", false) => {
                 let file = get("name");
@@ -272,6 +318,23 @@ mod tests {
         );
         assert_eq!(m.redirects[0].assembly.name, "Asm");
         assert_eq!(m.redirects[0].to, "9.0.3.0");
+    }
+
+    #[test]
+    fn a_dotnet_configuration() {
+        let m = parse(
+            br#"<configuration><startup><supportedRuntime version="v4.0" sku="x"/></startup>
+<runtime><assemblyBinding xmlns="urn:schemas-microsoft-com:asm.v1"><publisherPolicy apply="no"/>
+<probing privatePath="bin; x\y;"/><dependentAssembly><publisherPolicy apply="yes"/>
+<assemblyIdentity name="Lib" publicKeyToken="AA" culture="neutral"/>
+<codeBase version="2.0.0.0" href="v2/Lib.dll"/></dependentAssembly></assemblyBinding></runtime></configuration>"#,
+        );
+        assert_eq!(m.private_paths, ["bin", "x\\y"]);
+        assert_eq!(m.runtimes, ["v4.0"]);
+        assert!(m.without_policies);
+        let base = &m.code_bases[0];
+        assert_eq!((&*base.assembly.name, &*base.version), ("Lib", "2.0.0.0"));
+        assert_eq!(base.place, "v2/Lib.dll");
     }
 
     #[test]

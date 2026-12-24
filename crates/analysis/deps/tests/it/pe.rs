@@ -722,7 +722,9 @@ fn a_dotnet_program() {
     t.put("who.dll", &["win/System32/ntdll.dll"]);
     let g = analyze(&t, "app/main.exe");
     assert_eq!(place(&g), "win/System32/mscoree.dll");
-    assert!(g.notes.iter().any(|n| n.contains(".NET")), "{:?}", g.notes);
+    let mut deps = g.modules[0].deps.iter();
+    let framework = deps.find(|d| d.kind == DepKind::Framework);
+    assert_eq!(framework.unwrap().name, ".NET Framework 4");
     // An x64 one without imports: the same.
     let protection = g
         .process

@@ -27,6 +27,7 @@ use turbonop_core::{Endian, leb128};
 
 pub mod cfi;
 pub mod consts;
+pub mod exception_table;
 pub mod expr;
 mod line;
 pub mod names;

@@ -23,6 +23,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use turbonop_image::ImageView;
 
 use crate::xref::Xref;
+use turbonop_program_model::frames::ExceptionTables;
 use turbonop_program_model::symbols::{Symbol, SymbolKind};
 use turbonop_xref::Edge;
 
@@ -107,36 +108,18 @@ pub fn exceptions(
 }
 
 /// ELF: each function's FDE (its entry in `.eh_frame`, to the next), and
-/// its LSDA (in `.gcc_except_table`, to the next LSDA or the section's
-/// end).
+/// its LSDA (in `.gcc_except_table`).
 fn elf_costs(
     image: &turbonop_image::AnyImage<'_>,
     x: &Xref,
     costs: &mut FxHashMap<u32, (u64, u64)>,
 ) {
-    let sections = image.sections();
     let fdes: Vec<(u64, u64, Option<u64>)> = turbonop_program_model::frames::frames(image)
         .into_iter()
         .filter(|_| image.elf().is_some())
         .map(|f| (f.function, f.size, f.lsda))
         .collect();
-    // The LSDAs, by address, each to the next (or its section's end).
-    let tables: Vec<(u64, u64)> = sections
-        .iter()
-        .filter(|s| s.name == b".gcc_except_table")
-        .map(|s| (s.address, s.address.saturating_add(s.vm_size)))
-        .collect();
-    let mut lsdas: Vec<u64> = fdes.iter().filter_map(|f| f.2).collect();
-    lsdas.sort_unstable();
-    lsdas.dedup();
-    let lsda_size = |at: u64| -> u64 {
-        let end = tables
-            .iter()
-            .find(|t| (t.0..t.1).contains(&at))
-            .map_or(at, |t| t.1);
-        let i = lsdas.partition_point(|&l| l <= at);
-        lsdas.get(i).copied().filter(|&n| n < end).unwrap_or(end) - at
-    };
+    let tables = ExceptionTables::new(image, fdes.iter().filter_map(|f| f.2));
     for (pc, size, lsda) in fdes {
         let Some(n) = x.graph.node_at(pc) else {
             continue;
@@ -144,15 +127,14 @@ fn elf_costs(
         let e = costs.entry(n).or_default();
         e.0 += size;
         if let Some(l) = lsda {
-            e.1 += lsda_size(l);
+            e.1 += tables.size(image, l);
         }
     }
 }
 
 /// Mach-O: each function's share of `__unwind_info` (the section's bytes
-/// over its entries), its `__eh_frame` FDE if it has one, and its LSDA (to
-/// the next LSDA, or `__gcc_except_tab`'s end) as the compact unwind's
-/// index names it.
+/// over its entries), its `__eh_frame` FDE if it has one, and its LSDA as
+/// the compact unwind's index names it.
 fn macho_costs(
     image: &turbonop_image::AnyImage<'_>,
     m: &turbonop_macho::MachO<'_>,
@@ -190,13 +172,7 @@ fn macho_costs(
             Some((base + u64::from(e.function), base + u64::from(l)))
         })
         .collect();
-    let mut starts: Vec<u64> = lsdas.iter().map(|l| l.1).collect();
-    starts.sort_unstable();
-    starts.dedup();
-    let table_end = sections
-        .iter()
-        .find(|s| s.name == b"__gcc_except_tab")
-        .map(|s| s.address.saturating_add(s.vm_size));
+    let tables = ExceptionTables::new(image, lsdas.iter().map(|l| l.1));
     for e in &entries {
         if let Some(n) = x.graph.node_starting_at(base + u64::from(e.function)) {
             costs.entry(n).or_default().0 += share;
@@ -206,9 +182,7 @@ fn macho_costs(
         let Some(n) = x.graph.node_starting_at(function) else {
             continue;
         };
-        let next = starts.get(starts.partition_point(|&a| a <= lsda)).copied();
-        let end = next.or(table_end).unwrap_or(lsda).max(lsda);
-        costs.entry(n).or_default().1 += end - lsda;
+        costs.entry(n).or_default().1 += tables.size(image, lsda);
     }
 }
 

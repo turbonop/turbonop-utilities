@@ -772,6 +772,78 @@ fn compile_units_have_all_their_strings() {
     }
 }
 
+/// A discarded function's location and range lists are its unit's, though
+/// its addresses are no one's.
+#[test]
+fn compile_units_have_the_lists_of_discarded_functions() {
+    let abbrev = [
+        1, 0x11, 1, 0x03, 0x08, 0, 0, // a unit: its name
+        2, 0x2E, 1, 0x11, 0x01, 0x40, 0x17, 0, 0, // a function: address, frame base
+        3, 0x05, 0, 0x02, 0x17, 0, 0, // its parameter's location
+        4, 0x0B, 0, 0x55, 0x17, 0, 0, // a block: ranges
+        0,
+    ];
+    let mut info = vec![0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 8, 1, b'u', 0];
+    info.push(2);
+    info.extend_from_slice(&[0; 8]); // (Discarded: at 0.)
+    for (code, list) in [(None, 0u32), (Some(3), 36), (Some(4), 0)] {
+        info.extend(code);
+        info.extend_from_slice(&list.to_le_bytes());
+    }
+    info.extend_from_slice(&[0, 0]);
+    info[0] = u8::try_from(info.len() - 4).unwrap();
+    // Two lists of one location each, and one of a range.
+    let mut loc = Vec::new();
+    for _ in 0..2 {
+        loc.extend_from_slice(&1u64.to_le_bytes());
+        loc.extend_from_slice(&9u64.to_le_bytes());
+        loc.extend_from_slice(&[2, 0, 0x91, 0x00]);
+        loc.extend_from_slice(&[0; 16]);
+    }
+    let mut ranges = Vec::new();
+    for word in [0x20u64, 0x30, 0, 0] {
+        ranges.extend_from_slice(&word.to_le_bytes());
+    }
+    let mut at = 0;
+    let mut sections = Vec::new();
+    for (name, contents) in [
+        (&b"loc"[..], &loc[..]),
+        (b"ranges", &ranges),
+        (b"abbrev", &abbrev),
+        (b"info", &info),
+    ] {
+        sections.push((name, contents.into(), Some(at)));
+        at += contents.len() as u64;
+    }
+    let input = crate::dwarf_units::DwarfInput {
+        endian: turbonop_core::Endian::Little,
+        sections,
+        code_at: None,
+        moved: 0,
+        first_section: 0,
+        thread_storage: None,
+        data_at: Vec::new(),
+    };
+    let mut labels = crate::rangemap::Labels::default();
+    let (mut map, mut base) = (DualMap::default(), DualMap::default());
+    let whole = labels.intern("file");
+    base.file.add(0, at, whole);
+    base.vm.add(0, 0x1000, whole);
+    crate::dwarf_units::compile_units(
+        &input,
+        &HashMap::default(),
+        at,
+        &mut labels,
+        &mut map,
+        &base,
+    );
+    for address in 0..at {
+        let label = map.file.get(address).map(|e| labels.name(e.label));
+        assert_eq!(label, Some("u"), "{address}");
+    }
+    assert!(map.vm.is_empty());
+}
+
 /// Units read on every core are charged in their order, as on one thread:
 /// a program's units many times over (each has the bytes the ones before
 /// left), some of them damaged.

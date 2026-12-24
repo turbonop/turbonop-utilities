@@ -50,7 +50,7 @@ pub trait Encode: Isa {
     ) -> Self::MachineInstruction;
 
     /// `op` encoded at `place`, its bytes written to the start of `out`
-    /// (all of them: CIL's `switch` table too). A reference `resolver`
+    /// (all of them: MSIL's `switch` table too). A reference `resolver`
     /// gives a value encodes; one it doesn't is encoded as 0 and given to
     /// `fixups`, as is an absolute reference whatever its value (an image
     /// needs its base relocation).

@@ -1,6 +1,5 @@
 //! A .NET method's IL, as a listing.
 
-use turbonop_cil::{Cil, MetadataNames, Operand, Syntax};
 use turbonop_clr::CliImage;
 use turbonop_clr::body::{ClauseKind, MethodBody};
 use turbonop_debuginfo::clr_backend::Names;
@@ -8,6 +7,7 @@ use turbonop_image::{AnyImage, ImageView as _};
 use turbonop_isa::{Format as _, Isa as _};
 use turbonop_isa_code::{Flow, InstructionFlow};
 use turbonop_listing::disasm::{Labels, Line, Listing};
+use turbonop_msil::{MetadataNames, Msil, Operand, Syntax};
 use turbonop_program::data::address_of;
 use turbonop_program_model::clr;
 
@@ -45,14 +45,14 @@ pub(super) fn disassembly(
     let (Some(body), Some(row)) = (body, row) else {
         return Ok(Disassembly {
             name,
-            isa: "cil",
+            isa: "msil",
             body: Body::Text { text },
         });
     };
     let address = image.shown_address(u64::from(row.rva));
     let code = address.saturating_add(u64::from(body.header_size));
     let mut found = Disassembly {
-        isa: "cil",
+        isa: "msil",
         body: Body::Code(Box::new(Code {
             listing: listing(&cli, &body, name.clone(), code),
             address,
@@ -93,17 +93,17 @@ pub(crate) fn unplaced(data: &[u8], name: &str) -> Result<String, String> {
 /// The IL of `body`, whose first instruction is at `address`, in blocks: a
 /// handler, and a filter, starts one.
 fn listing(cli: &CliImage<'_>, body: &MethodBody<'_>, name: String, address: u64) -> Listing {
-    let context = Cil.context(body.code, address);
+    let context = Msil.context(body.code, address);
     let mut flows: Vec<InstructionFlow> = Vec::new();
     let mut decoded = Vec::new();
     let mut tables: Vec<(u64, Vec<u64>)> = Vec::new();
     let mut rest = 0usize;
-    for i in turbonop_cil::instructions(body.code) {
+    for i in turbonop_msil::instructions(body.code) {
         // (What isn't an instruction ends the listing: what is after it is
         // shown as bytes.)
         let Ok((offset, i)) = i else { break };
         let at = address.saturating_add(u64::from(offset));
-        let flow = Cil.flow(&context, &i, at);
+        let flow = Msil.flow(&context, &i, at);
         let kind = match i.opcode().mnemonic() {
             // (A debugger's breakpoint: the method goes on.)
             "break" => Flow::Next,
@@ -111,7 +111,7 @@ fn listing(cli: &CliImage<'_>, body: &MethodBody<'_>, name: String, address: u64
         };
         if let Operand::Switch(_) = i.operand() {
             let mut to = Vec::new();
-            Cil.table_targets(&context, &i, at, &mut |t| to.push(t));
+            Msil.table_targets(&context, &i, at, &mut |t| to.push(t));
             tables.push((at, to));
         }
         rest = offset as usize + i.len() as usize;
@@ -149,7 +149,7 @@ fn listing(cli: &CliImage<'_>, body: &MethodBody<'_>, name: String, address: u64
     let number = |a: u64| labels.binary_search(&a).ok().map(|n| n + 1);
     let label = |a: u64| {
         number(a).map_or_else(
-            || turbonop_cil::label(a.wrapping_sub(address).cast_signed()),
+            || turbonop_msil::label(a.wrapping_sub(address).cast_signed()),
             |n| format!("L{n}"),
         )
     };
@@ -169,7 +169,7 @@ fn listing(cli: &CliImage<'_>, body: &MethodBody<'_>, name: String, address: u64
                 }
                 _ => {
                     let mut out = String::new();
-                    Cil.format(&context, i, f.address, Syntax::Il, &tokens, &mut out);
+                    Msil.format(&context, i, f.address, Syntax::Il, &tokens, &mut out);
                     out
                 }
             };

@@ -37,5 +37,5 @@ they record are `R:\...`):
   framework assemblies when there's a `dotnet`.
 - `*.dump.txt`: the oracle's dump of each fixture, which
   `crates/formats/clr/tests/oracle.rs` reproduces from turbonop-clr (and
-  its IL from turbonop-cil) line for line; `opcodes.txt`, Reflection.Emit's
-  CIL opcode table, which `crates/isa/cil/tests/it/reflection.rs` checks.
+  its IL from turbonop-msil) line for line; `opcodes.txt`, Reflection.Emit's
+  CIL opcode table, which `crates/isa/msil/tests/it/reflection.rs` checks.

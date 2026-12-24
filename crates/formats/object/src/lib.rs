@@ -3,7 +3,7 @@
 //! analyses, linkers) is written once over any format, rather than once per
 //! format: COFF's (`turbonop-coff-object`), ELF's (`turbonop-elf-object`),
 //! Mach-O's (`turbonop-macho-object`), and LLVM bitcode's
-//! (`turbonop-bitcode`) `ObjectFile`s implement [`ObjectView`], and
+//! (`turbonop-llvm-bitcode`) `ObjectFile`s implement [`ObjectView`], and
 //! `turbonop-object-any`'s `AnyObject` is any of them.
 //! So do their models (a `&Object`, its names borrowed from the model), so
 //! that a tool takes an object read in place or one being edited alike.
@@ -38,7 +38,7 @@
 //! table's list). Generic code over [`ObjectView`] is compiled once per
 //! format: `AnyObject` dispatches once per object, not per symbol.
 //!
-//! LLVM bitcode is an object here too (`turbonop-bitcode`'s
+//! LLVM bitcode is an object here too (`turbonop-llvm-bitcode`'s
 //! `ObjectFile`): its symbol table's symbols, defined in intermediate code
 //! ([`Definition::Intermediate`]), without sections, as LLVM's
 //! `IRObjectFile` is a symbolic file beside its object files. (WebAssembly
@@ -81,7 +81,7 @@ pub enum ObjectFormat {
     Elf,
     /// A relocatable Mach-O object (`MH_OBJECT`).
     MachO,
-    /// LLVM bitcode (`turbonop-bitcode`'s `ObjectFile`): its symbol table,
+    /// LLVM bitcode (`turbonop-llvm-bitcode`'s `ObjectFile`): its symbol table,
     /// without sections.
     Bitcode,
 }

@@ -20,7 +20,7 @@
 //! the names of its definitions, weak definitions, and commons, in order.
 //!
 //! **Bitcode**'s symbols are read from its `irsymtab` (the symbol table
-//! LTO links with: `turbonop_bitcode::ObjectFile`), whose flags are
+//! LTO links with: `turbonop_llvm_bitcode::ObjectFile`), whose flags are
 //! `ModuleSymbolTable::getSymbolFlags`'s; both tools list those global,
 //! defined, and not format-specific (`llvm-ar` as `ArchiveWriter.cpp`'s
 //! `isArchiveSymbol`; GNU `ar` through `LLVMgold.so`, which LTO's

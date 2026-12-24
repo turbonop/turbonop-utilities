@@ -73,7 +73,7 @@ fn item(code: &AnyCode, e: AssembleError) -> String {
         AnyCode::PowerPc(c) => format!("{:?}", c.items.get(item)),
         AnyCode::Mips(c) => format!("{:?}", c.items.get(item)),
         AnyCode::Wasm(c) => format!("{:?}", c.items.get(item)),
-        AnyCode::Cil(c) => format!("{:?}", c.items.get(item)),
+        AnyCode::Msil(c) => format!("{:?}", c.items.get(item)),
     }
 }
 
@@ -94,7 +94,7 @@ fn instructions(code: &AnyCode) -> usize {
         AnyCode::PowerPc(c) => count(&c.items),
         AnyCode::Mips(c) => count(&c.items),
         AnyCode::Wasm(c) => count(&c.items),
-        AnyCode::Cil(c) => count(&c.items),
+        AnyCode::Msil(c) => count(&c.items),
     }
 }
 
@@ -198,9 +198,9 @@ fn wasm_bodies() {
     assert!(bodies > 500);
 }
 
-/// CIL's method bodies, as `Arch::Cil`'s.
+/// MSIL's method bodies, as `Arch::Msil`'s.
 #[test]
-fn cil_bodies() {
+fn msil_bodies() {
     let mut bodies = 0;
     for name in ["Hello.exe", "Sample.dll", "Sample.Extra.netmodule"] {
         let data = std::fs::read(testdata("clr").join(name)).unwrap();
@@ -208,7 +208,7 @@ fn cil_bodies() {
         for (_, body) in image.method_bodies() {
             let Ok(body) = body else { continue };
             round_trip(
-                Arch::Cil,
+                Arch::Msil,
                 Mode::default(),
                 body.code,
                 0x1_0000,

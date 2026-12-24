@@ -10,7 +10,7 @@ repository.workspace = true
 
 [dependencies]
 turbonop-core.workspace = true
-turbonop-bitcode.workspace = true
+turbonop-llvm-bitcode.workspace = true
 turbonop-isa.workspace = true
 turbonop-par.workspace = true
 

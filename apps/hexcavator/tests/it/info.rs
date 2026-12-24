@@ -79,7 +79,7 @@ fn coff_objects() {
 
 #[test]
 fn bitcode() {
-    let kinds = info("bitcode/kinds.bc");
+    let kinds = info("llvm-bitcode/kinds.bc");
     assert!(kinds.starts_with("LLVM bitcode, "), "{kinds}");
     assert!(
         kinds.contains(
@@ -102,12 +102,12 @@ fn bitcode() {
         kinds.contains("\n  debug information: 1 compile unit (clang version 24"),
         "{kinds}"
     );
-    let thin = info("bitcode/kinds-thin.bc");
+    let thin = info("llvm-bitcode/kinds-thin.bc");
     assert!(
         thin.contains("\n  ThinLTO summary\n  symbol table: 23 symbols\n"),
         "{thin}"
     );
-    let multi = info("bitcode/multi.bc");
+    let multi = info("llvm-bitcode/multi.bc");
     assert!(
         multi.contains("\n  module 1:\n    target x86_64-unknown-linux-gnu"),
         "{multi}"
@@ -116,20 +116,23 @@ fn bitcode() {
         multi.contains("\n  module 2:\n    target x86_64-unknown-linux-gnu, from every.ll"),
         "{multi}"
     );
-    assert!(info("bitcode/embed-darwin.bc").starts_with("LLVM bitcode (wrapped), 4,064 bytes\n"));
-    assert!(info("bitcode/warn.dia").starts_with(
+    assert!(
+        info("llvm-bitcode/embed-darwin.bc").starts_with("LLVM bitcode (wrapped), 4,064 bytes\n")
+    );
+    assert!(info("llvm-bitcode/warn.dia").starts_with(
         "clang serialized diagnostics (bitstream), 1,224 bytes\n  6 top-level blocks\n"
     ));
     assert!(
-        info("bitcode/embed.opt.bitstream").starts_with("LLVM optimization remarks (bitstream), ")
+        info("llvm-bitcode/embed.opt.bitstream")
+            .starts_with("LLVM optimization remarks (bitstream), ")
     );
     // An object's embedded bitcode.
-    let elf = info("bitcode/embed-elf.o");
+    let elf = info("llvm-bitcode/embed-elf.o");
     assert!(
         elf.contains("\n  embedded bitcode: .llvmbc, 3,716 bytes (x86_64-unknown-linux-gnu)\n"),
         "{elf}"
     );
-    let macho = info("bitcode/embed-macho.o");
+    let macho = info("llvm-bitcode/embed-macho.o");
     assert!(
         macho.contains("\n  embedded bitcode: __LLVM,__bitcode, "),
         "{macho}"

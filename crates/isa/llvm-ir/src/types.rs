@@ -5,8 +5,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use turbonop_bitcode::bitstream::low32;
-use turbonop_bitcode::tables::{
+use turbonop_llvm_bitcode::bitstream::low32;
+use turbonop_llvm_bitcode::tables::{
     TYPE_CODE_ARRAY, TYPE_CODE_BFLOAT, TYPE_CODE_BYTE, TYPE_CODE_DOUBLE, TYPE_CODE_FLOAT,
     TYPE_CODE_FP128, TYPE_CODE_FUNCTION, TYPE_CODE_FUNCTION_OLD, TYPE_CODE_HALF, TYPE_CODE_INTEGER,
     TYPE_CODE_LABEL, TYPE_CODE_METADATA, TYPE_CODE_NUMENTRY, TYPE_CODE_OPAQUE,
@@ -533,8 +533,8 @@ impl TypeTable {
                 opaque: true,
             },
             TYPE_CODE_TARGET_TYPE => {
-                let n =
-                    turbonop_bitcode::bitstream::to_usize(op(0)).min(ops.len().saturating_sub(1));
+                let n = turbonop_llvm_bitcode::bitstream::to_usize(op(0))
+                    .min(ops.len().saturating_sub(1));
                 Type::Target {
                     name: name.take().unwrap_or_default(),
                     // (An empty record has neither.)

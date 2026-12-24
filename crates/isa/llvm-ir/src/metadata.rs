@@ -8,8 +8,8 @@ use alloc::vec::Vec;
 
 use turbonop_core::Result;
 
-use turbonop_bitcode::bitstream::{BitReader, Cursor, Entry, chars, low32, to_usize};
-use turbonop_bitcode::tables::*;
+use turbonop_llvm_bitcode::bitstream::{BitReader, Cursor, Entry, chars, low32, to_usize};
+use turbonop_llvm_bitcode::tables::*;
 
 /// One metadata entry, by metadata ID.
 #[derive(Clone, Debug, PartialEq, Eq)]

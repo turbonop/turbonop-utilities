@@ -406,7 +406,7 @@ fn macho_object_sections_name_their_segments() {
     use turbonop_image::ImageView;
     let data = std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../testdata/bitcode/embed-macho.o"),
+            .join("../../../testdata/llvm-bitcode/embed-macho.o"),
     )
     .unwrap();
     let image = AnyImage::parse(&data).unwrap();

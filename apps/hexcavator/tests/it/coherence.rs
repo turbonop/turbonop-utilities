@@ -171,7 +171,7 @@ fn a_damaged_section_is_no_larger_than_the_file() {
 /// Notes on an answer are on standard error; and in its JSON, in `notes`.
 #[test]
 fn notes_are_apart_from_the_answer() {
-    let bare = "bitcode/embed-coff.obj";
+    let bare = "llvm-bitcode/embed-coff.obj";
     let said = "no debug information";
     let (code, out, err) = hexcavator(&["symbols", bare]);
     assert_eq!(code, 0, "{err}");

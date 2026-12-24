@@ -565,7 +565,7 @@ impl Images<'_, '_, '_, '_, '_> {
         } else {
             // (IL holds no addresses: a number in it that looks like one isn't.)
             let by_fields =
-                (a.is_pe() && a.arch() != Arch::Cil).then(|| fields::compare(a, ra, x, b, rb, y));
+                (a.is_pe() && a.arch() != Arch::Msil).then(|| fields::compare(a, ra, x, b, rb, y));
             match by_fields {
                 Some(same) if !matches!(same, Same::Different(_)) => same,
                 other => masked(x, y).unwrap_or(match other {

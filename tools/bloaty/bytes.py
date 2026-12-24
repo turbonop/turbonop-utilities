@@ -53,7 +53,7 @@ MAGICS = (b"\x7fELF", b"\0asm", b"!<ar", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe
           b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe")
 # Not images: COFF libraries, core dumps, bitcode, Java's classes (whose magic is a universal
 # file's), and what the fuzzers broke.
-SKIPPED = {"coredump", "bitcode", "java", "fuzz"}
+SKIPPED = {"coredump", "llvm-bitcode", "java", "fuzz"}
 
 
 def fixtures():

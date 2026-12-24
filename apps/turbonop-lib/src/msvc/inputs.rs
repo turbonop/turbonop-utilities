@@ -82,7 +82,7 @@ pub fn classify(flavor: Flavor, name: &str, data: &[u8]) -> Result<InputKind, Di
     if let Ok(f) = turbonop_coff_object::ObjectFile::parse(data) {
         return Ok(InputKind::Object(f.machine()));
     }
-    if flavor == Flavor::LlvmLib && turbonop_bitcode::is_bitcode(data) {
+    if flavor == Flavor::LlvmLib && turbonop_llvm_bitcode::is_bitcode(data) {
         return Ok(InputKind::Bitcode);
     }
     Err(match flavor {

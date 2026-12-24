@@ -38,7 +38,7 @@
 //!
 //! - every one here decodes and encodes ([`Encode`]): x86 in every mode,
 //!   ARM64, A32 and T32, RISC-V, LoongArch, PowerPC, MIPS, WebAssembly,
-//!   and CIL. A [`VisitEncode`] runs on any ([`AnyIsa::visit_encode`]).
+//!   and MSIL. A [`VisitEncode`] runs on any ([`AnyIsa::visit_encode`]).
 //! - [`Capabilities`] are every trait: registers, memory, operands in the
 //!   common form, assignments, and text as well. x86, ARM64, and the
 //!   TableGen family (RISC-V, LoongArch, PowerPC, MIPS) have them; a
@@ -107,8 +107,8 @@ pub enum AnyIsa {
     Mips(turbonop_mips::Mips),
     /// WebAssembly (its code a function's body, after its locals).
     Wasm(turbonop_wasm_isa::Wasm),
-    /// CIL, .NET's (its code a method's body, after its header).
-    Cil(turbonop_cil::Cil),
+    /// MSIL, .NET's (its code a method's body, after its header).
+    Msil(turbonop_msil::Msil),
 }
 
 /// Code to run on whichever instruction set an [`AnyIsa`] is, if it has
@@ -151,8 +151,8 @@ pub enum AnyField {
     Mips(turbonop_mips::Field),
     /// WebAssembly's.
     Wasm(turbonop_wasm_isa::Field),
-    /// CIL's.
-    Cil(turbonop_cil::Field),
+    /// MSIL's.
+    Msil(turbonop_msil::Field),
 }
 
 impl AnyIsa {
@@ -200,13 +200,13 @@ impl AnyIsa {
                 big_endian: config.big_endian,
             }),
             Arch::Wasm32 | Arch::Wasm64 => AnyIsa::Wasm(turbonop_wasm_isa::Wasm),
-            Arch::Cil => AnyIsa::Cil(turbonop_cil::Cil),
+            Arch::Msil => AnyIsa::Msil(turbonop_msil::Msil),
             _ => return None,
         })
     }
 
     /// Runs `v` on the instruction set this is, if it has every capability
-    /// (`None`: A32, T32, WebAssembly, CIL).
+    /// (`None`: A32, T32, WebAssembly, MSIL).
     pub fn visit<V: Visit>(&self, v: V) -> Option<V::Output> {
         Some(match self {
             AnyIsa::X86(i) => v.visit(i),
@@ -215,7 +215,7 @@ impl AnyIsa {
             AnyIsa::LoongArch(i) => v.visit(i),
             AnyIsa::PowerPc(i) => v.visit(i),
             AnyIsa::Mips(i) => v.visit(i),
-            AnyIsa::A32(_) | AnyIsa::T32(_) | AnyIsa::Wasm(_) | AnyIsa::Cil(_) => return None,
+            AnyIsa::A32(_) | AnyIsa::T32(_) | AnyIsa::Wasm(_) | AnyIsa::Msil(_) => return None,
         })
     }
 
@@ -231,7 +231,7 @@ impl AnyIsa {
             AnyIsa::PowerPc(i) => v.visit(i),
             AnyIsa::Mips(i) => v.visit(i),
             AnyIsa::Wasm(i) => v.visit(i),
-            AnyIsa::Cil(i) => v.visit(i),
+            AnyIsa::Msil(i) => v.visit(i),
         }
     }
 }

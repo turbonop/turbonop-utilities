@@ -83,7 +83,7 @@ pub enum Found {
 pub struct Disassembly {
     /// The function's name.
     pub name: String,
-    /// Its instruction set (`x86-64`, `arm64`, `wasm`, `cil`, `jvm`,
+    /// Its instruction set (`x86-64`, `arm64`, `wasm`, `msil`, `jvm`,
     /// `dalvik`).
     pub isa: &'static str,
     /// They.

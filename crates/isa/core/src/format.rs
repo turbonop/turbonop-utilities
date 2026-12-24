@@ -59,7 +59,7 @@ pub enum Naming {
     #[default]
     Plain,
     /// Its name after what it is, where an instruction takes any kind
-    /// (CIL's `ldtoken`: `method void C::M()`, `field int32 C::f`).
+    /// (MSIL's `ldtoken`: `method void C::M()`, `field int32 C::f`).
     WithKind,
 }
 

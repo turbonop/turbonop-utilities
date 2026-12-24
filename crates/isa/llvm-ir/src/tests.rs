@@ -1,13 +1,13 @@
 //! Unit tests: each IR block and record kind, on streams written here
-//! (with turbonop-bitcode's `Writer`); and hostile inputs (every fixture
+//! (with turbonop-llvm-bitcode's `Writer`); and hostile inputs (every fixture
 //! truncated and corrupted).
 
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use turbonop_bitcode::bitstream::{AbbrevOp, Writer};
-use turbonop_bitcode::tables::*;
+use turbonop_llvm_bitcode::bitstream::{AbbrevOp, Writer};
+use turbonop_llvm_bitcode::tables::*;
 
 use crate::function::{Callee, Opcode, Operand};
 use crate::ir::{
@@ -783,7 +783,8 @@ fn metadata_records() {
 // Hostile inputs.
 
 fn fixtures() -> Vec<(String, Vec<u8>)> {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testdata/bitcode");
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testdata/llvm-bitcode");
     let mut out: Vec<(String, Vec<u8>)> = std::fs::read_dir(&dir)
         .unwrap()
         .filter_map(|e| {
@@ -800,7 +801,7 @@ fn fixtures() -> Vec<(String, Vec<u8>)> {
 
 /// Everything the crate reads from `data`, for a hostile input.
 fn exercise(data: &[u8]) {
-    for (_, b) in turbonop_bitcode::split(data) {
+    for (_, b) in turbonop_llvm_bitcode::split(data) {
         exercise_bitcode(b);
     }
     exercise_bitcode(data);
@@ -959,7 +960,8 @@ fn circular_wide_types_have_bounded_names() {
 fn fuzzer_finds() {
     // Each an input the fuzzer found a panic with, kept in testdata.
     // fuzz-target-type.bin: an empty TYPE_CODE_TARGET_TYPE record.
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testdata/bitcode");
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testdata/llvm-bitcode");
     let data = std::fs::read(dir.join("fuzz-target-type.bin")).unwrap();
     exercise(&data);
     // And on its own: a target type with no operands.

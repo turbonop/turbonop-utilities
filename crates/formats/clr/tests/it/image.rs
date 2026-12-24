@@ -40,14 +40,14 @@ fn hello_exe() {
     let md = cli.metadata();
     assert_eq!(md.member_name(t).unwrap(), "int32 Program::Main(string[])");
     let body = cli.method_body(t.rid()).unwrap().unwrap();
-    let (cil, names) = (turbonop_cil::Cil, turbonop_cil::MetadataNames(md));
-    let cx = cil.context(body.code, 0);
-    let text: Vec<String> = turbonop_cil::instructions(body.code)
+    let (msil, names) = (turbonop_msil::Msil, turbonop_msil::MetadataNames(md));
+    let cx = msil.context(body.code, 0);
+    let text: Vec<String> = turbonop_msil::instructions(body.code)
         .map(|i| {
             let (offset, i) = i.unwrap();
             let mut text = String::new();
-            let syntax = turbonop_cil::Syntax::Il;
-            cil.format(&cx, &i, u64::from(offset), syntax, &names, &mut text);
+            let syntax = turbonop_msil::Syntax::Il;
+            msil.format(&cx, &i, u64::from(offset), syntax, &names, &mut text);
             text
         })
         .collect();

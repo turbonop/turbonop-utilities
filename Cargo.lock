@@ -971,7 +971,6 @@ name = "turbonop-binary-diff"
 version = "0.0.7"
 dependencies = [
  "turbonop-arm64",
- "turbonop-cil",
  "turbonop-clr",
  "turbonop-codeview",
  "turbonop-coff",
@@ -989,6 +988,7 @@ dependencies = [
  "turbonop-macho",
  "turbonop-macho-image",
  "turbonop-mmap",
+ "turbonop-msil",
  "turbonop-par",
  "turbonop-pdb",
  "turbonop-pe-image",
@@ -998,33 +998,6 @@ dependencies = [
  "turbonop-wasm",
  "turbonop-x86",
  "turbonop-xref",
-]
-
-[[package]]
-name = "turbonop-bitcode"
-version = "0.0.7"
-dependencies = [
- "turbonop-core",
- "turbonop-global-alloc",
- "turbonop-object",
-]
-
-[[package]]
-name = "turbonop-bitcode-embedded"
-version = "0.0.7"
-dependencies = [
- "turbonop-archive",
- "turbonop-bitcode",
- "turbonop-coff",
- "turbonop-coff-object",
- "turbonop-core",
- "turbonop-elf",
- "turbonop-global-alloc",
- "turbonop-llvm-ir",
- "turbonop-macho",
- "turbonop-object",
- "turbonop-object-any",
- "turbonop-wasm",
 ]
 
 [[package]]
@@ -1038,22 +1011,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "turbonop-cil"
-version = "0.0.7"
-dependencies = [
- "turbonop-clr",
- "turbonop-global-alloc",
- "turbonop-isa",
-]
-
-[[package]]
 name = "turbonop-clr"
 version = "0.0.7"
 dependencies = [
- "turbonop-cil",
  "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-isa",
+ "turbonop-msil",
  "turbonop-par",
  "turbonop-pe-image",
 ]
@@ -1299,7 +1263,6 @@ dependencies = [
  "serde_json",
  "turbonop-advice",
  "turbonop-binary-diff",
- "turbonop-cil",
  "turbonop-clr",
  "turbonop-coff",
  "turbonop-core",
@@ -1320,6 +1283,7 @@ dependencies = [
  "turbonop-macho-image",
  "turbonop-metadata",
  "turbonop-mmap",
+ "turbonop-msil",
  "turbonop-par",
  "turbonop-pdb",
  "turbonop-pe-image",
@@ -1364,7 +1328,6 @@ dependencies = [
  "memchr",
  "serde",
  "turbonop-archive",
- "turbonop-bitcode",
  "turbonop-codeview",
  "turbonop-coff",
  "turbonop-coff-object",
@@ -1374,6 +1337,7 @@ dependencies = [
  "turbonop-elf-object",
  "turbonop-global-alloc",
  "turbonop-hash",
+ "turbonop-llvm-bitcode",
  "turbonop-macho",
  "turbonop-macho-object",
  "turbonop-object",
@@ -1410,9 +1374,6 @@ dependencies = [
  "turbonop-archive",
  "turbonop-arm32",
  "turbonop-arm64",
- "turbonop-bitcode",
- "turbonop-bitcode-embedded",
- "turbonop-cil",
  "turbonop-clr",
  "turbonop-codeview",
  "turbonop-coff",
@@ -1435,6 +1396,8 @@ dependencies = [
  "turbonop-linker",
  "turbonop-linkerlog",
  "turbonop-linkmap",
+ "turbonop-llvm-bitcode",
+ "turbonop-llvm-bitcode-embedded",
  "turbonop-llvm-ir",
  "turbonop-loongarch",
  "turbonop-lx",
@@ -1443,6 +1406,7 @@ dependencies = [
  "turbonop-macho-object",
  "turbonop-mips",
  "turbonop-moduledef",
+ "turbonop-msil",
  "turbonop-mz",
  "turbonop-ne",
  "turbonop-object",
@@ -1542,12 +1506,12 @@ version = "0.0.7"
 dependencies = [
  "turbonop-arm32",
  "turbonop-arm64",
- "turbonop-cil",
  "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-isa",
  "turbonop-loongarch",
  "turbonop-mips",
+ "turbonop-msil",
  "turbonop-powerpc",
  "turbonop-riscv",
  "turbonop-wasm-isa",
@@ -1560,7 +1524,6 @@ version = "0.0.7"
 dependencies = [
  "turbonop-arm32",
  "turbonop-arm64",
- "turbonop-cil",
  "turbonop-clr",
  "turbonop-core",
  "turbonop-global-alloc",
@@ -1569,6 +1532,7 @@ dependencies = [
  "turbonop-isa-any",
  "turbonop-loongarch",
  "turbonop-mips",
+ "turbonop-msil",
  "turbonop-powerpc",
  "turbonop-riscv",
  "turbonop-wasm",
@@ -1593,7 +1557,6 @@ dependencies = [
  "serde",
  "serde_json",
  "turbonop-archive",
- "turbonop-bitcode",
  "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-core",
@@ -1603,6 +1566,7 @@ dependencies = [
  "turbonop-global-alloc",
  "turbonop-hash",
  "turbonop-linker",
+ "turbonop-llvm-bitcode",
  "turbonop-macho",
  "turbonop-macho-object",
  "turbonop-mmap",
@@ -1695,13 +1659,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-llvm-bitcode"
+version = "0.0.7"
+dependencies = [
+ "turbonop-core",
+ "turbonop-global-alloc",
+ "turbonop-object",
+]
+
+[[package]]
+name = "turbonop-llvm-bitcode-embedded"
+version = "0.0.7"
+dependencies = [
+ "turbonop-archive",
+ "turbonop-coff",
+ "turbonop-coff-object",
+ "turbonop-core",
+ "turbonop-elf",
+ "turbonop-global-alloc",
+ "turbonop-llvm-bitcode",
+ "turbonop-llvm-ir",
+ "turbonop-macho",
+ "turbonop-object",
+ "turbonop-object-any",
+ "turbonop-wasm",
+]
+
+[[package]]
 name = "turbonop-llvm-ir"
 version = "0.0.7"
 dependencies = [
- "turbonop-bitcode",
  "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-isa",
+ "turbonop-llvm-bitcode",
  "turbonop-par",
 ]
 
@@ -1768,8 +1759,6 @@ version = "0.0.7"
 dependencies = [
  "serde",
  "turbonop-archive",
- "turbonop-bitcode",
- "turbonop-bitcode-embedded",
  "turbonop-clr",
  "turbonop-coff",
  "turbonop-coff-object",
@@ -1781,6 +1770,8 @@ dependencies = [
  "turbonop-global-alloc",
  "turbonop-image",
  "turbonop-java",
+ "turbonop-llvm-bitcode",
+ "turbonop-llvm-bitcode-embedded",
  "turbonop-llvm-ir",
  "turbonop-lx",
  "turbonop-macho",
@@ -1839,6 +1830,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-msil"
+version = "0.0.7"
+dependencies = [
+ "turbonop-clr",
+ "turbonop-global-alloc",
+ "turbonop-isa",
+]
+
+[[package]]
 name = "turbonop-mz"
 version = "0.0.7"
 dependencies = [
@@ -1867,13 +1867,13 @@ dependencies = [
 name = "turbonop-object-any"
 version = "0.0.7"
 dependencies = [
- "turbonop-bitcode",
  "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-core",
  "turbonop-elf",
  "turbonop-elf-object",
  "turbonop-global-alloc",
+ "turbonop-llvm-bitcode",
  "turbonop-macho",
  "turbonop-macho-object",
  "turbonop-object",
@@ -2001,7 +2001,6 @@ dependencies = [
  "miniz_oxide",
  "rustc-hash",
  "serde",
- "turbonop-cil",
  "turbonop-clr",
  "turbonop-coff",
  "turbonop-core",
@@ -2017,6 +2016,7 @@ dependencies = [
  "turbonop-listing",
  "turbonop-macho",
  "turbonop-macho-image",
+ "turbonop-msil",
  "turbonop-par",
  "turbonop-pe-image",
  "turbonop-query",
@@ -2064,7 +2064,6 @@ version = "0.0.7"
 dependencies = [
  "rustc-hash",
  "turbonop-arm64",
- "turbonop-cil",
  "turbonop-clr",
  "turbonop-coff",
  "turbonop-core",
@@ -2082,6 +2081,7 @@ dependencies = [
  "turbonop-loongarch",
  "turbonop-macho",
  "turbonop-macho-image",
+ "turbonop-msil",
  "turbonop-par",
  "turbonop-pe-image",
  "turbonop-program-model",

@@ -87,8 +87,8 @@ turbonop-macho = { path = "crates/formats/macho" }
 turbonop-macho-image = { path = "crates/formats/macho-image" }
 turbonop-macho-object = { path = "crates/formats/macho-object" }
 turbonop-wasm = { path = "crates/formats/wasm" }
-turbonop-bitcode = { path = "crates/formats/bitcode" }
-turbonop-bitcode-embedded = { path = "crates/formats/bitcode-embedded" }
+turbonop-llvm-bitcode = { path = "crates/formats/llvm-bitcode" }
+turbonop-llvm-bitcode-embedded = { path = "crates/formats/llvm-bitcode-embedded" }
 turbonop-clr = { path = "crates/formats/clr" }
 turbonop-dex = { path = "crates/formats/dex" }
 turbonop-zip = { path = "crates/formats/zip" }
@@ -98,7 +98,7 @@ turbonop-isa = { path = "crates/isa/core" }
 turbonop-isa-any = { path = "crates/isa/any" }
 turbonop-isa-code = { path = "crates/isa/code" }
 turbonop-wasm-isa = { path = "crates/isa/wasm" }
-turbonop-cil = { path = "crates/isa/cil" }
+turbonop-msil = { path = "crates/isa/msil" }
 turbonop-llvm-ir = { path = "crates/isa/llvm-ir" }
 turbonop-pe-image = { path = "crates/formats/pe-image" }
 turbonop-coff = { path = "crates/formats/coff" }

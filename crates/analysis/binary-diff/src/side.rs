@@ -224,7 +224,7 @@ impl<'p, 'd> Side<'p, 'd> {
                 .is_some()
         });
         if managed {
-            return Arch::Cil;
+            return Arch::Msil;
         }
         self.image.arch()
     }

@@ -605,7 +605,7 @@ fn parse<'a>(input: &Input<'a>, sections: Sections<'_>) -> Parsed<'a> {
                     )
             },
         );
-        p.opaque = turbonop_bitcode::is_bitcode(data)
+        p.opaque = turbonop_llvm_bitcode::is_bitcode(data)
             || data.starts_with(turbonop_wasm::MAGIC)
             || matches!(
                 turbonop_core::u32_le_at(data, 0),

@@ -16,7 +16,7 @@ regex.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-turbonop-cil = { workspace = true, features = ["metadata"] }
+turbonop-msil = { workspace = true, features = ["metadata"] }
 turbonop-clr.workspace = true
 turbonop-coff.workspace = true
 turbonop-core.workspace = true

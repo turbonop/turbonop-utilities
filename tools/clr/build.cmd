@@ -13,7 +13,7 @@ rem   oracle\ClrDump.dll    (ClrDump.cs) the oracle, System.Reflection.Metadata'
 rem                         view of a file, which the tests run on the machine's
 rem                         framework assemblies when there is a dotnet to run it;
 rem   *.dump.txt            the oracle's output for each fixture, and
-rem   opcodes.txt           its CIL opcode table (System.Reflection.Emit's).
+rem   opcodes.txt           its MSIL opcode table (System.Reflection.Emit's).
 setlocal
 rem (Run from R:, the repository mapped: see ..\neutral.cmd.)
 if /i not "%~d0"=="R:" (call "%~dp0..\neutral.cmd" "%~f0" & exit /b)

@@ -9,7 +9,7 @@ use turbonop_elf::{DynamicTag, FileType, SegmentType};
 /// what it is: see [`crate::describe`]).
 #[must_use]
 pub fn details(data: &[u8]) -> Vec<String> {
-    let bitstream = turbonop_bitcode::is_bitcode(data)
+    let bitstream = turbonop_llvm_bitcode::is_bitcode(data)
         || [b"DIAG", b"RMRK", b"CPCH"]
             .iter()
             .any(|m| data.starts_with(*m));
@@ -83,7 +83,7 @@ fn coff_details(o: &turbonop_coff_object::ObjectFile<'_>) -> Vec<String> {
 fn bitcode_details(data: &[u8]) -> Vec<String> {
     let mut out = Vec::new();
     let Ok(bc) = turbonop_llvm_ir::Bitcode::parse(data) else {
-        if let Ok(s) = turbonop_bitcode::Stream::new(data) {
+        if let Ok(s) = turbonop_llvm_bitcode::Stream::new(data) {
             out.push(format!("{} top-level blocks", s.top_blocks().len()));
         }
         return out;
@@ -145,7 +145,7 @@ fn bitcode_details(data: &[u8]) -> Vec<String> {
         if let Some(id) = m.summary {
             out.push(format!(
                 "{indent}{} summary",
-                if id == turbonop_bitcode::tables::GLOBALVAL_SUMMARY_BLOCK_ID {
+                if id == turbonop_llvm_bitcode::tables::GLOBALVAL_SUMMARY_BLOCK_ID {
                     "ThinLTO"
                 } else {
                     "full LTO"
@@ -155,7 +155,7 @@ fn bitcode_details(data: &[u8]) -> Vec<String> {
     }
     if let Some(st) = bc.symtab {
         // (The symbols LTO links: llvm-nm's and llvm-lto2's.)
-        use turbonop_bitcode::symtab::flags;
+        use turbonop_llvm_bitcode::symtab::flags;
         let symbols = st
             .symbols()
             .iter()
@@ -171,9 +171,9 @@ fn bitcode_details(data: &[u8]) -> Vec<String> {
 
 /// Bitcode an object embeds (`-fembed-bitcode`, fat LTO objects).
 fn embedded_bitcode(data: &[u8]) -> Vec<String> {
-    turbonop_bitcode_embedded::find(data)
+    turbonop_llvm_bitcode_embedded::find(data)
         .iter()
-        .filter(|e| e.container != turbonop_bitcode_embedded::Container::File)
+        .filter(|e| e.container != turbonop_llvm_bitcode_embedded::Container::File)
         .map(|e| {
             let triple = turbonop_llvm_ir::Bitcode::parse(e.data)
                 .ok()

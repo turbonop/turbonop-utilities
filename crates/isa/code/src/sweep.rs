@@ -150,7 +150,7 @@ fn start(arch: Arch, address: u64) -> u64 {
 /// for big-endian code.
 ///
 /// One instruction alone has no function around it: its context (T32's
-/// IT blocks, WebAssembly's blocks, CIL's `switch` tables) is empty. A T32
+/// IT blocks, WebAssembly's blocks, MSIL's `switch` tables) is empty. A T32
 /// instruction in an IT block is taken as unconditional; a sweep
 /// ([`sweep`]) follows them.
 pub fn decode(arch: Arch, bytes: &[u8], address: u64) -> Option<InstructionFlow> {
@@ -226,7 +226,7 @@ pub fn sweep(arch: Arch, code: &[u8], address: u64) -> (Vec<InstructionFlow>, Op
 }
 
 /// [`sweep`], its code read as `mode` says (as [`decode_in`]); the code's
-/// context (T32's IT blocks, WebAssembly's blocks, CIL's `switch` tables)
+/// context (T32's IT blocks, WebAssembly's blocks, MSIL's `switch` tables)
 /// read from it once; a delayed branch's flow (MIPS's) at its delay slot
 /// (see [`delay_slots`]).
 pub fn sweep_in(

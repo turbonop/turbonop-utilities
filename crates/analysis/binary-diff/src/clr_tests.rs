@@ -5,9 +5,9 @@
 use super::*;
 use std::path::{Path, PathBuf};
 
-use turbonop_cil::Operand;
 use turbonop_clr::tables::{FieldRVARow, MethodDefRow, TableId};
 use turbonop_clr::{CliImage, Token};
+use turbonop_msil::Operand;
 
 fn sample() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testdata/clr/Sample.dll")
@@ -26,7 +26,7 @@ fn tokens(data: &[u8], cli: &CliImage<'_>) -> Vec<(u32, usize, Token)> {
         let Ok(Some(body)) = cli.method_body(rid) else {
             continue;
         };
-        for (offset, i) in turbonop_cil::instructions(body.code).flatten() {
+        for (offset, i) in turbonop_msil::instructions(body.code).flatten() {
             if let Operand::Token(token) = i.operand() {
                 // (The last thing in its instruction.)
                 let end = offset as usize + i.len() as usize;

@@ -1,6 +1,6 @@
-//! Every module of the bitcode fixtures in testdata/bitcode (see
-//! tools/bitcode/build.cmd) against llvm-dis's IR of it (`<file>.ll`,
-//! written by tools/bitcode/oracle.py): the triple, data layout, and
+//! Every module of the bitcode fixtures in testdata/llvm-bitcode (see
+//! tools/llvm-bitcode/build.cmd) against llvm-dis's IR of it (`<file>.ll`,
+//! written by tools/llvm-bitcode/oracle.py): the triple, data layout, and
 //! source file; every global, function, alias, ifunc, and comdat, with
 //! its linkage, visibility, and other properties; the named structures'
 //! bodies; the function attribute sets; and for every function body, each
@@ -9,7 +9,7 @@
 //! information's compile units, files, and subprograms, and which
 //! subprogram each function has. Then the function blocks' sizes against
 //! llvm-bcanalyzer's dump. (The symbol tables against llvm-lto2's
-//! `dump-symtab` are turbonop-bitcode's test.)
+//! `dump-symtab` are turbonop-llvm-bitcode's test.)
 
 use turbonop_global_alloc as _;
 
@@ -23,7 +23,7 @@ use turbonop_llvm_ir::{
 
 fn testdata(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../testdata/bitcode")
+        .join("../../../testdata/llvm-bitcode")
         .join(name)
 }
 
@@ -839,11 +839,11 @@ fn llvm_test_inputs() {
             .output()
             .unwrap();
         let mut ours = Vec::new();
-        let opts = turbonop_bitcode::dump::DumpOptions {
+        let opts = turbonop_llvm_bitcode::dump::DumpOptions {
             histogram: false,
             ..Default::default()
         };
-        let r = turbonop_bitcode::dump::analyze(&data, &opts, Some(name), &mut ours);
+        let r = turbonop_llvm_bitcode::dump::analyze(&data, &opts, Some(name), &mut ours);
         if out.status.success() {
             dumps += 1;
             let theirs = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");

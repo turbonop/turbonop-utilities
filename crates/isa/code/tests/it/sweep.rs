@@ -123,7 +123,7 @@ fn nothing_to_decode() {
         sweep(Arch::Sparc64, &[0, 0, 0, 0], 0x10),
         (vec![], Some(0x10))
     );
-    // (WebAssembly's and CIL's code decodes too, now: see wasm_and_cil.)
+    // (WebAssembly's and MSIL's code decodes too, now: see wasm_and_msil.)
     assert!(!decodes(Arch::Sparc64));
     assert!(decodes(Arch::X86));
 }
@@ -295,10 +295,10 @@ fn arm32_flow() {
     assert!(decodes(Arch::Arm));
 }
 
-/// WebAssembly's and CIL's code: a function's (or method's) body, its
+/// WebAssembly's and MSIL's code: a function's (or method's) body, its
 /// branches to addresses as its context says.
 #[test]
-fn wasm_and_cil() {
+fn wasm_and_msil() {
     // block; br 0; end; end.
     let wasm = [0x02, 0x40, 0x0C, 0x00, 0x0B, 0x0B];
     let (instructions, stop) = sweep(Arch::Wasm32, &wasm, 0x100);
@@ -318,8 +318,8 @@ fn wasm_and_cil() {
     );
     assert!(decodes(Arch::Wasm64));
     // br.s +1; nop; ret.
-    let cil = [0x2B, 0x01, 0x00, 0x2A];
-    let (instructions, stop) = sweep(Arch::Cil, &cil, 0x2050);
+    let msil = [0x2B, 0x01, 0x00, 0x2A];
+    let (instructions, stop) = sweep(Arch::Msil, &msil, 0x2050);
     assert_eq!(stop, None);
     let got: Vec<(Flow, Option<u64>)> = instructions.iter().map(|i| (i.flow, i.target)).collect();
     assert_eq!(
@@ -330,5 +330,5 @@ fn wasm_and_cil() {
             (Flow::Return, None)
         ]
     );
-    assert!(decodes(Arch::Cil));
+    assert!(decodes(Arch::Msil));
 }

@@ -102,6 +102,18 @@ impl<'d> Item<'d> {
     }
 }
 
+/// A file is no image of a kind that holds resources.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotAnImage;
+
+impl std::fmt::Display for NotAnImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("not a PE, Mach-O, ELF, WebAssembly, or NE image")
+    }
+}
+
+impl std::error::Error for NotAnImage {}
+
 /// What an image holds.
 pub struct Resources<'d> {
     pub items: Vec<Item<'d>>,
@@ -117,8 +129,12 @@ impl<'d> From<Vec<Item<'d>>> for Resources<'d> {
 }
 
 impl<'d> Resources<'d> {
-    /// What `data`, an image, holds, or why it can't be read.
-    pub fn read(data: &'d [u8], slice: turbonop_macho::SliceChoice) -> Result<Self, String> {
+    /// What `data`, an image, holds.
+    ///
+    /// # Errors
+    ///
+    /// If it is no image of a kind that holds any.
+    pub fn read(data: &'d [u8], slice: turbonop_macho::SliceChoice) -> Result<Self, NotAnImage> {
         items(data, slice)
     }
 
@@ -167,7 +183,7 @@ pub fn language(lcid: u16) -> String {
 }
 
 /// What `data` holds.
-fn items(data: &[u8], slice: turbonop_macho::SliceChoice) -> Result<Resources<'_>, String> {
+fn items(data: &[u8], slice: turbonop_macho::SliceChoice) -> Result<Resources<'_>, NotAnImage> {
     if let Ok(pe) = turbonop_pe_image::ImageFile::parse(data) {
         return Ok(pe::pe_items(&pe, data.len()));
     }
@@ -185,7 +201,7 @@ fn items(data: &[u8], slice: turbonop_macho::SliceChoice) -> Result<Resources<'_
     if let Ok(ne) = turbonop_ne::NeFile::parse(data) {
         return Ok(ne::ne_items(&ne, data.len()));
     }
-    Err("not a PE, Mach-O, ELF, WebAssembly, or NE image".into())
+    Err(NotAnImage)
 }
 
 /// Whether `data` reads as text (UTF-8, or UTF-16 with its mark).

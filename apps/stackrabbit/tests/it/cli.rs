@@ -277,11 +277,13 @@ fn mcp_serves_tools_to_open_and_query_traces() {
         .unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
-    let answers: Vec<Value> = text(&out)
+    let mut answers: Vec<Value> = text(&out)
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    // An answer to each request, none to the notification, in order.
+    // An answer to each request, none to the notification. (Calls in order;
+    // what isn't one, at once.)
+    answers.sort_by_key(|a| a["id"].as_u64().unwrap_or(u64::MAX));
     let ids: Vec<Value> = answers.iter().map(|a| a["id"].clone()).collect();
     let mut want: Vec<Value> = (1..=14)
         .filter(|&i| i != 0)
@@ -329,7 +331,7 @@ fn mcp_serves_tools_to_open_and_query_traces() {
         tool_text(8).contains("`registry`"),
         "the protocol's reference"
     );
-    assert!(is_error(9));
+    assert_eq!(by_id(9)["error"]["code"], -32602, "no such tool");
     assert!(is_error(10) && tool_text(10).contains("missing.etl"));
     assert!(!is_error(11));
     assert!(is_error(12), "closed");

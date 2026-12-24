@@ -10,8 +10,8 @@ pub fn pe(
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     model: &Model,
     symbols: &[Symbol],
-) -> Result<Xref, String> {
-    let coff = image.coff().ok_or("not a PE image")?;
+) -> Result<Xref, Error> {
+    let coff = image.coff().ok_or(Error::Format)?;
     let file = image.pe();
     let bytes_at = |rva: u32, len: u32| file.and_then(|f| f.bytes_at_rva(Rva(rva), len).ok());
     let arch = match coff.machine() {
@@ -19,7 +19,7 @@ pub fn pe(
         Machine::I386 => Arch::X86,
         Machine::ARM64 | Machine::ARM64X => Arch::Arm64,
         Machine::ARMNT | Machine::THUMB => Arch::Arm,
-        m => return Err(format!("no cross-references for machine {m:#06x}")),
+        m => return Err(Error::Machine(format!("machine {m:#06x}"))),
     };
     let executable = |addr: u64| {
         model.sections.iter().any(|s| {

@@ -16,8 +16,11 @@
 use turbonop_global_alloc as _;
 
 pub mod dwarf;
+mod error;
 pub mod image;
 pub mod ltcg;
 pub mod pdb;
 mod symbols;
 pub mod time;
+
+pub use error::Error;

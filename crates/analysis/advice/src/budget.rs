@@ -24,6 +24,7 @@
 //! `GiB`, `KB`, `MB`, `GB`; `K`/`M`/`G` are binary).
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use serde::Deserialize;
 
@@ -142,6 +143,64 @@ impl Totals {
     }
 }
 
+/// Why a budget can't be read, or checked.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {
+    /// The text isn't a budget.
+    NotABudget(serde_json::Error),
+    /// A rule sets no limit.
+    NoLimit {
+        /// The rule, by its title.
+        rule: String,
+    },
+    /// A rule matches labels, or adds them, of no source.
+    NoSource {
+        /// The rule, by its title.
+        rule: String,
+    },
+    /// A rule's `match` isn't a regular expression.
+    Pattern {
+        /// The rule, by its title.
+        rule: String,
+        /// Why.
+        error: regex::Error,
+    },
+    /// A rule limits growth, and there is no base to have grown from.
+    NoBase {
+        /// The rule, by its title.
+        rule: String,
+    },
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::NotABudget(error) => error.fmt(f),
+            Error::NoLimit { rule } => write!(
+                f,
+                "{rule}: no limit (max_file, max_vm, max_growth_file, max_growth_vm)"
+            ),
+            Error::NoSource { rule } => write!(f, "{rule}: match and sum need a source"),
+            Error::Pattern { rule, error } => write!(f, "{rule}: {error}"),
+            Error::NoBase { rule } => write!(
+                f,
+                "{rule}: limits growth, so needs a base image (-- <base>)"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::NotABudget(error) => Some(error),
+            Error::Pattern { error, .. } => Some(error),
+            _ => None,
+        }
+    }
+}
+
 /// What a rule measures: a label (none for a total or sum), and its file
 /// and memory sizes now and in the base.
 type Measured = (Option<String>, (i64, i64), (i64, i64));
@@ -160,24 +219,24 @@ pub struct Violation {
 }
 
 impl Budget {
-    pub fn parse(text: &str) -> Result<Self, String> {
-        let b: Budget = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    pub fn parse(text: &str) -> Result<Self, Error> {
+        let b: Budget = serde_json::from_str(text).map_err(Error::NotABudget)?;
         for (i, r) in b.rules.iter().enumerate() {
-            let what = r.title(i);
+            let rule = r.title(i);
             if r.max_file.is_none()
                 && r.max_vm.is_none()
                 && r.max_growth_file.is_none()
                 && r.max_growth_vm.is_none()
             {
-                return Err(format!(
-                    "{what}: no limit (max_file, max_vm, max_growth_file, max_growth_vm)"
-                ));
+                return Err(Error::NoLimit { rule });
             }
             if r.source.is_none() && (r.pattern.is_some() || r.sum) {
-                return Err(format!("{what}: match and sum need a source"));
+                return Err(Error::NoSource { rule });
             }
-            if let Some(p) = &r.pattern {
-                regex::Regex::new(p).map_err(|e| format!("{what}: {e}"))?;
+            if let Some(p) = &r.pattern
+                && let Err(error) = regex::Regex::new(p)
+            {
+                return Err(Error::Pattern { rule, error });
             }
         }
         Ok(b)
@@ -202,16 +261,14 @@ impl Budget {
     }
 
     /// The limits `current` (and, for growth, `base`) exceed.
-    pub fn check(&self, current: &Totals, base: Option<&Totals>) -> Result<Vec<Violation>, String> {
+    pub fn check(&self, current: &Totals, base: Option<&Totals>) -> Result<Vec<Violation>, Error> {
         let mut out = Vec::new();
         let empty = BTreeMap::new();
         for (i, r) in self.rules.iter().enumerate() {
             let title = r.title(i);
             let growth = r.max_growth_file.is_some() || r.max_growth_vm.is_some();
             if growth && base.is_none() {
-                return Err(format!(
-                    "{title}: limits growth, so needs a base image (-- <base>)"
-                ));
+                return Err(Error::NoBase { rule: title });
             }
             // What the rule measures: (label, current, base) sizes.
             let mut measured: Vec<Measured> = Vec::new();
@@ -227,7 +284,10 @@ impl Budget {
                         .as_deref()
                         .map(regex::Regex::new)
                         .transpose()
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|error| Error::Pattern {
+                            rule: title.clone(),
+                            error,
+                        })?;
                     let cur = current.by_source.get(source).unwrap_or(&empty);
                     let old = base.and_then(|b| b.by_source.get(source)).unwrap_or(&empty);
                     let wanted = |l: &str| re.as_ref().is_none_or(|re| re.is_match(l));
@@ -396,7 +456,9 @@ mod tests {
             ]
         );
         // Growth limits need a base.
-        assert!(b.check(&cur, None).is_err());
+        let e = b.check(&cur, None).unwrap_err();
+        assert!(matches!(&e, Error::NoBase { rule } if rule == "rule 3 (symbols)"));
+        assert!(e.to_string().contains("needs a base image"), "{e}");
         // Within budget.
         let ok = Budget::parse(r#"{"rules": [{"max_file": 5000, "max_vm": "5000"}]}"#).unwrap();
         assert_eq!(ok.check(&cur, None).unwrap(), []);
@@ -415,5 +477,23 @@ mod tests {
         ] {
             assert!(Budget::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    /// What is wrong with a budget, and which of its rules it is wrong in.
+    #[test]
+    fn errors_say_what_and_where() {
+        let error = |rule: &str| Budget::parse(&format!(r#"{{"rules": [{rule}]}}"#)).unwrap_err();
+        assert!(matches!(error("7"), Error::NotABudget(_)));
+        let e = error(r#"{"name": "all"}"#);
+        assert!(matches!(&e, Error::NoLimit { rule } if rule == "all"));
+        assert_eq!(
+            e.to_string(),
+            "all: no limit (max_file, max_vm, max_growth_file, max_growth_vm)"
+        );
+        let e = error(r#"{"name": "all", "sum": true, "max_file": 1}"#);
+        assert!(matches!(&e, Error::NoSource { rule } if rule == "all"));
+        let e = error(r#"{"name": "all", "source": "symbols", "match": "(", "max_file": 1}"#);
+        assert!(matches!(&e, Error::Pattern { rule, .. } if rule == "all"));
+        assert!(e.to_string().starts_with("all: "), "{e}");
     }
 }

@@ -157,7 +157,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
                 builds
             }
             Err(why) => {
-                response.audit_error = Some(why);
+                response.audit_error = Some(why.to_string());
                 Vec::new()
             }
         };

@@ -40,6 +40,7 @@ mod signature;
 mod size;
 mod snapshot;
 mod stripped;
+mod symbol_server;
 mod symbolize;
 mod symbols;
 mod targets;

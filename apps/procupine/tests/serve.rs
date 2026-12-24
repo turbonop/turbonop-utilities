@@ -120,6 +120,14 @@ fn watch_kill_and_end() {
 
     s.send(&json!({"id": 6, "method": "nope"}));
     assert!(s.answer(6)["error"].as_str().unwrap().contains("nope"));
+    // What isn't a request doesn't end it.
+    let input = s.input.as_mut().unwrap();
+    input.write_all(b"\xFF\nnot json\n").unwrap();
+    for _ in 0..2 {
+        assert!(s.next(|v| v["id"].is_null() && v["event"].is_null())["error"].is_string());
+    }
+    s.send(&json!({"id": 7, "method": "columns"}));
+    s.answer(7);
     s.input = None;
     assert!(s.child.wait().unwrap().success());
 }

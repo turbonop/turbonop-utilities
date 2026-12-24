@@ -1,7 +1,9 @@
 //! bloaty's data sources for ELF files: executables, shared objects,
 //! relocatable objects, and archives of objects (`.a`).
 //!
-//! This follows bloaty's `elf.cc`:
+//! What the sources are is bloaty's (`elf.cc`), but where the last
+//! paragraphs say otherwise; what is common to every format is in
+//! [`crate::builder`]:
 //!
 //! - The base map is the `segments` source: each `PT_LOAD` segment as
 //!   `LOAD #i [RWX]` (then `PT_TLS` as `TLS`), then the file header,

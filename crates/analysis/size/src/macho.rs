@@ -1,11 +1,14 @@
 //! bloaty's data sources for Mach-O files: executables, dylibs, bundles,
 //! objects, and universal files of them.
 //!
-//! This follows bloaty's `macho.cc`:
+//! What the sources are is bloaty's (`macho.cc`), but where the last
+//! paragraph says otherwise; what is common to every format is in
+//! [`crate::builder`]:
 //!
-//! - The base map is the `segments` source: the Mach header and every load
-//!   command as `[Mach-O Headers]`; each segment by name (`__TEXT`; one
-//!   with no access, `__PAGEZERO`, only in the file); the link-edit tables
+//! - The base map is the `segments` source: each segment by name (`__TEXT`,
+//!   which has the headers it loads; one with no access, `__PAGEZERO`, only
+//!   in the file); the Mach header and load commands no segment loads (an
+//!   object's) as `[Mach-O Headers]`; the link-edit tables
 //!   the load commands locate (`Symbol Table`, `String Table`, `Rebase
 //!   Info`, `Chained Fixups`, `Code Signature`, ...); then the fallbacks.
 //! - `sections` names each section `__TEXT,__text`, with the same headers

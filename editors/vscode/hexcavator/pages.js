@@ -1075,6 +1075,10 @@ function resourcesPage(visit) {
 
 /** Copies a link to what the active page shows: it opens in VS Code, from anywhere. */
 async function copyLink() {
+  if (!vscode.env.uriScheme) {
+    vscode.window.showInformationMessage("There are no links to pages here, where a file is open in this browser only: Hexcavator in VS Code has them.");
+    return;
+  }
   const now = activePage && activePage.now;
   const { shown } = activePage ? activePage.visit.does : {};
   const link = now && lib.linkTo(now.kind, shown ? shown() : now.what);

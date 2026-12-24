@@ -4,7 +4,10 @@
 use std::path::{Path, PathBuf};
 
 use turbonop_image::{AnyImage, DebugId, ImageView};
-use turbonop_program::locate::{ImageKey, find_images, find_local, local_candidates};
+use turbonop_program::locate::{
+    ImageKey, find_images, find_images_in, find_local, local_candidates,
+};
+use turbonop_program::server::Servers;
 
 fn testdata(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -150,4 +153,61 @@ fn symbol_store_layout() {
     assert!(got[0].is_ok());
     assert!(got[1].is_err());
     let _ = std::fs::remove_dir_all(&store);
+}
+
+/// Images that aren't here, from servers: the first that has the right one,
+/// kept in the cache, and found there the next time.
+#[test]
+fn images_from_servers() {
+    let (dll, exe) = (testdata("init/initdll.dll"), testdata("init/init.exe"));
+    let (one, two) = (pe_key(&dll), pe_key(&exe));
+    let absent = ImageKey::Pe {
+        name: "absent.dll".into(),
+        time_date_stamp: 1,
+        size_of_image: 2,
+    };
+    let at = |key: &ImageKey| {
+        let name = key.name();
+        format!("/{name}/{}/{name}", key.index())
+    };
+    let bytes = |path: &Path| std::fs::read(path).unwrap();
+    // The first has another image under one's key; the second, both.
+    let (first, _) = crate::local::server(vec![(at(&one), bytes(&exe))]);
+    let files = vec![(at(&one), bytes(&dll)), (at(&two), bytes(&exe))];
+    let (second, asked) = crate::local::server(files);
+    let cache = std::env::temp_dir().join(format!("turbonop-images-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    let servers = Servers {
+        symbol_servers: vec![first.clone(), second],
+        debuginfod: Vec::new(),
+        cache: Some(cache.clone()),
+    };
+    let wanted = [one, two, absent].map(|key| (key, Vec::new()));
+    let dirs = std::slice::from_ref(&cache);
+    for _ in 0..2 {
+        let found = find_images_in(&wanted, dirs, &servers);
+        for (found, path) in found.iter().zip([&dll, &exe]) {
+            let found = found.as_ref().unwrap();
+            assert_eq!(found.bytes(), &bytes(path)[..]);
+            assert!(found.path.starts_with(&cache), "{}", found.path.display());
+        }
+        let tried = &found[2].as_ref().unwrap_err().tried;
+        let not_there = tried.iter().filter(|t| t.ends_with("(not there)"));
+        assert_eq!(not_there.count(), 2, "{tried:?}");
+    }
+    // (Both once, and the one that isn't there each time.)
+    assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 4);
+    // From the first alone, one's is another image.
+    let _ = std::fs::remove_dir_all(&cache);
+    let servers = Servers {
+        symbol_servers: vec![first],
+        ..servers
+    };
+    let found = find_images_in(&wanted[..1], dirs, &servers);
+    let tried = &found[0].as_ref().unwrap_err().tried;
+    assert!(
+        tried.last().unwrap().ends_with("(not this image)"),
+        "{tried:?}"
+    );
+    let _ = std::fs::remove_dir_all(&cache);
 }

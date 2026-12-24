@@ -8,7 +8,7 @@ use turbonop_program::{Opened, Program};
 
 use crate::names::{self, Names};
 use crate::side::Side;
-use crate::{Options, Part, Report, tables};
+use crate::{Error, Options, Part, Report, tables};
 
 /// Parts that only say where things are and what built them: comparing for
 /// equivalence, not compared unless asked for by name. (The others compare
@@ -32,8 +32,8 @@ fn side<'p, 'd>(
     missing: bool,
     map: Option<&Path>,
     o: &Options,
-) -> Result<Side<'p, 'd>, String> {
-    let read = |sections: &[(u64, u64)]| -> Result<Names, String> {
+) -> Result<Side<'p, 'd>, turbonop_program::Error> {
+    let read = |sections: &[(u64, u64)]| -> Result<Names, turbonop_program::Error> {
         match map {
             Some(path) => names::of_map(path, sections),
             None => names::of_program(program, missing, sections),
@@ -44,35 +44,22 @@ fn side<'p, 'd>(
 }
 
 /// Compares the images `o.a` and `o.b`.
-pub(crate) fn compare(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<Report, String> {
-    let open = |path: &Path, debug: Option<&Path>| {
-        Opened::open_or_infer(path, debug, slice).map_err(|e| e.to_string())
-    };
+pub(crate) fn compare(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<Report, Error> {
+    let open = |path: &Path, debug: Option<&Path>| Opened::open_or_infer(path, debug, slice);
     let (oa, ob) = (
         open(&o.a, o.debug[0].as_deref())?,
         open(&o.b, o.debug[1].as_deref())?,
     );
-    let (pa, pb) = (
-        oa.program().map_err(|e| e.to_string())?,
-        ob.program().map_err(|e| e.to_string())?,
-    );
+    let (pa, pb) = (oa.program()?, ob.program()?);
     let (ia, ib) = (&pa.image, &pb.image);
     if ia.format() != ib.format() {
-        return Err(format!(
-            "one is {} and the other {}: compare images of one format",
-            ia.format().name(),
-            ib.format().name()
-        ));
+        return Err(Error::Formats(ia.format(), ib.format()));
     }
     if std::mem::discriminant(ia) != std::mem::discriminant(ib) {
-        return Err(
-            "one is an object, or a dump, and the other isn't: compare like with like".into(),
-        );
+        return Err(Error::Kinds);
     }
     if ia.format() != Format::Pe && o.map.iter().any(Option::is_some) {
-        return Err(
-            "--map and --base-map are for PE images: other formats have their own symbols".into(),
-        );
+        return Err(Error::MapNotOfPe);
     }
     let mut sa = side(&pa, oa.missing_debug().is_some(), o.map[0].as_deref(), o)?;
     let mut sb = side(&pb, ob.missing_debug().is_some(), o.map[1].as_deref(), o)?;

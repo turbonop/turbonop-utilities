@@ -1,14 +1,13 @@
 //! Downloading PDBs from a symbol server (a local one, serving the
 //! repository's test PDBs) into a cache.
 
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use turbonop_symbolize::server::{Fetched, MICROSOFT, PdbId, SymbolServers};
 use turbonop_symbolize::symbol_store_key;
+
+use crate::local::server;
 
 fn testdata(rel: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -29,50 +28,6 @@ fn id_of(rel: &str) -> PdbId {
         guid: info.guid(),
         age: info.age(),
     }
-}
-
-/// A symbol server on this machine: serves `files` (URL path to bytes),
-/// and 404 for anything else. Returns its URL and a count of requests.
-fn server(files: Vec<(String, Vec<u8>)>) -> (String, Arc<AtomicUsize>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let hits = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&hits);
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            counted.fetch_add(1, Ordering::Relaxed);
-            let files = files.clone();
-            std::thread::spawn(move || {
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                // (The rest of the request's head.)
-                loop {
-                    let mut h = String::new();
-                    if reader.read_line(&mut h).unwrap() <= 2 {
-                        break;
-                    }
-                }
-                let path = line.split(' ').nth(1).unwrap_or("");
-                match files.iter().find(|(p, _)| p.eq_ignore_ascii_case(path)) {
-                    Some((_, body)) => {
-                        let _ = write!(
-                            stream,
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                            body.len()
-                        );
-                        let _ = stream.write_all(body);
-                    }
-                    None => {
-                        let _ = stream
-                            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                    }
-                }
-            });
-        }
-    });
-    (url, hits)
 }
 
 fn key(id: &PdbId) -> String {
@@ -146,6 +101,13 @@ fn servers_are_asked_in_order() {
         urls: vec![server(vec![]).0],
     };
     assert_eq!(none.fetch(&id), Fetched::Missing);
+    // One that can't be asked: whether it has it isn't known.
+    let refused = SymbolServers {
+        cache: cache("refused"),
+        urls: vec!["http://127.0.0.1:9".into(), server(vec![]).0],
+    };
+    let fetched = refused.fetch(&id);
+    assert!(matches!(fetched, Fetched::Failed(_)), "{fetched:?}");
 }
 
 #[test]

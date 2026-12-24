@@ -286,14 +286,16 @@ last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
 
 ## Code and tests
 
-- `Result<_, String>` replaced by typed errors.
-- One symbol-server client (one CRC-32, one parser of addresses: done).
-- One crate for the plumbing of `serve` and `mcp` (requests read, matched to
-  their answers, run at once, and cancelled; MCP's messages), which
-  Hexcavator, Procupine, Dump Analyzer, and Stackrabbit each have their own
-  of. Each stays an executable of its own, with its own commands;
-  Stackrabbit's `serve` stays binary, and shares only MCP's part. After
-  the parity work.
+- [x] `Result<_, String>` replaced by typed errors, each with the file or the
+  thing it is about, in what `turbonop-explore` and the application call.
+  Left: `turbonop-size`'s own (`wasm::function`, the Unix disassembly's),
+  and the parsing of the command line, whose errors are only shown.
+- [x] One symbol-server client (`turbonop-symbol-server`; one CRC-32, one
+  parser of addresses).
+- [x] One crate for the plumbing of `serve` and `mcp` (`turbonop-serve`),
+  which Hexcavator, Procupine, Dump Analyzer, and Stackrabbit share. Each
+  stays an executable of its own, with its own commands; Stackrabbit's
+  `serve` stays binary, and shares only MCP's part.
 - Files over 1,000 lines and functions over 150 split as they are touched.
 - Negative tests for signatures (done); the extension tested in VS Code
   itself.

@@ -195,12 +195,15 @@ fn lists_a_methods_il() {
         "{e}"
     );
     assert!(e.contains("// locals ("), "{e}");
+    let several = listing(&data, ".ctor").unwrap_err();
+    assert!(matches!(&several, Unlisted::Several { name, methods }
+        if name == ".ctor" && methods.len() > 1));
     assert!(
-        listing(&data, ".ctor")
-            .unwrap_err()
-            .contains("methods are named .ctor")
+        several.to_string().contains("methods are named .ctor: "),
+        "{several}"
     );
-    assert!(listing(&data, "NoSuchMethod").is_err());
+    assert!(matches!(listing(&data, "NoSuchMethod"),
+        Err(Unlisted::NoMethod(name)) if name == "NoSuchMethod"));
     let abs = listing(&data, "Sample.IShape::get_Area()").unwrap();
     assert!(abs.contains("no body"), "{abs}");
 }

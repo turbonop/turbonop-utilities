@@ -71,6 +71,7 @@ turbonop-global-alloc = { path = "crates/base/global-alloc" }
 turbonop-core = { path = "crates/base/core" }
 turbonop-mmap = { path = "crates/base/mmap" }
 turbonop-par = { path = "crates/base/par" }
+turbonop-serve = { path = "crates/base/serve" }
 turbonop-hash = { path = "crates/base/hash" }
 turbonop-mz = { path = "crates/formats/mz" }
 turbonop-ne = { path = "crates/formats/ne" }
@@ -145,6 +146,7 @@ turbonop-etl = { path = "crates/formats/etl" }
 turbonop-etw = { path = "crates/trace/etw" }
 turbonop-trace = { path = "crates/trace/trace" }
 turbonop-trace-analysis = { path = "crates/trace/trace-analysis" }
+turbonop-symbol-server = { path = "crates/symbols/symbol-server" }
 turbonop-symbolize = { path = "crates/symbols/symbolize" }
 turbonop-trace-synth = { path = "crates/trace/trace-synth" }
 turbonop-abi = { path = "crates/debug/abi" }

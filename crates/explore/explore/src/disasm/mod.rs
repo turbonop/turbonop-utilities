@@ -394,20 +394,18 @@ fn disassembly_of(session: &Session, request: &Request<'_>) -> Result<Disassembl
         _ => (Labels::Bloaty, false),
     };
     let data = read(path)?;
-    let structured = |isa, listing: Result<String, String>| {
-        let text = listing.map_err(of_file(path))?;
-        let name = text.lines().next().unwrap_or(function);
-        Ok(Disassembly {
-            name: name.trim_end_matches(':').to_string(),
-            isa,
-            body: Body::Text { text },
-        })
-    };
     if turbonop_size::wasm::is_wasm_input(&data) {
         return wasm(session, request, &data, labels, sources);
     }
     if turbonop_program_model::clr::is_managed(&data) {
-        return structured("cil", turbonop_program_model::clr::listing(&data, function));
+        let text = turbonop_program_model::clr::listing(&data, function)
+            .map_err(|why| of_file(path)(why.to_string()))?;
+        let name = text.lines().next().unwrap_or(function);
+        return Ok(Disassembly {
+            name: name.trim_end_matches(':').to_string(),
+            isa: "cil",
+            body: Body::Text { text },
+        });
     }
     if data.starts_with(b"MZ") {
         return pe::disassembly(session, request, &data, labels, sources);

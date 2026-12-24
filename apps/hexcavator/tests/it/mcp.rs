@@ -63,6 +63,8 @@ fn session(requests: &[(&str, Value)]) -> Vec<Value> {
         .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
         .collect();
     assert_eq!(responses.len(), requests.len() + 1);
+    // (Answered as they finish.)
+    responses.sort_by_key(|r| r["id"].as_u64());
     responses.remove(0);
     responses
 }

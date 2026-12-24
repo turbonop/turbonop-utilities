@@ -1,8 +1,9 @@
 //! `hexcavator mcp`: a Model Context Protocol server over stdio, so that LLM
 //! agents can ask what the bytes of a binary are.
 //!
-//! Messages are JSON-RPC 2.0, one per line. The tools are hexcavator's
-//! commands, from the same table as the command line's: each takes the
+//! Messages are JSON-RPC 2.0, one per line (see [`turbonop_serve::mcp`]).
+//! Calls run at once, are answered as they finish, and can be cancelled.
+//! The tools are hexcavator's commands, from the same table as the command line's: each takes the
 //! command's arguments and options by name, and gives what the command
 //! prints, or, with `json`, its JSON.
 //!
@@ -18,6 +19,9 @@ use std::process::ExitCode;
 use serde_json::{Map, Value, json};
 
 use turbonop_explore::Session;
+use turbonop_macho::SliceChoice;
+use turbonop_serve::mcp::{About, Answer, Call, Refusal, Tool, Tools};
+use turbonop_serve::{Limits, Output};
 
 use crate::commands::{self, Command};
 use crate::options::{Arguments, FAILED, Failure, MISUSED, Outcome};
@@ -29,15 +33,7 @@ Serves the Model Context Protocol on standard input and output (JSON-RPC
 a tool, its arguments and options by their names, so that a program can ask
 what the bytes of a binary are, and why they are there.";
 
-/// The protocol versions this server speaks, newest first.
-const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
-
 const INSTRUCTIONS: &str = "Hexcavator reports what the bytes of an executable, library, or object are, and why they're there: PE (Windows), ELF (Linux), Mach-O (macOS, iOS), and WebAssembly alike, with their debug information (a PDB, or DWARF: in the image, a separate debug file, or a dSYM), which is found from the image if it can be (else give it with `debug`). Start with `info` or `size` on the file (`sources`: sections; then symbols, compileunits, libraries, or several, separated by commas, for a breakdown). Use `symbols` to find the largest or a named symbol, `about` for all that is known of one, `why` for why it is there, `at` for what is at an address, `findings` for what wastes space and how to fix it, and `recommend` for build changes that would make it smaller. Give `base` to `size`, `findings`, `types`, or `about` to compare with another build, or use `diff`. For crash reports and stack traces, `symbolize` gives each address's function, source line, and inlined functions, or annotates a log's text. Sizes are in bytes. Answers are text; give `json` for structured ones, which are longer. Lists are cut at `limit` (20, mostly; 0: all) and say how many more there are; `symbols` gives them all unless its query has a limit (`sort by file desc limit 20`), and finds a name by `name~'text'`.";
-
-/// A JSON-RPC error.
-fn error(id: Value, code: i64, message: &str) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
-}
 
 /// The tools: the commands, but the servers and those about hexcavator
 /// itself.
@@ -50,53 +46,66 @@ fn tool_name(c: &Command) -> String {
     c.name().replace(' ', "_")
 }
 
-fn listed() -> Value {
-    let tools: Vec<Value> = tools()
-        .map(|c| {
-            let (properties, required) = c.schema();
-            json!({
-                "name": tool_name(c),
-                "description": c.description(),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": properties,
-                    "required": required,
-                    "additionalProperties": false,
-                },
-                "annotations": { "readOnlyHint": true },
+/// The commands, as tools.
+struct Commands {
+    slice: SliceChoice,
+}
+
+impl Tools for Commands {
+    fn about(&self) -> About<'_> {
+        About {
+            name: "hexcavator",
+            version: env!("CARGO_PKG_VERSION"),
+            instructions: INSTRUCTIONS,
+        }
+    }
+
+    fn tools(&self) -> Vec<Tool> {
+        tools()
+            .map(|c| {
+                let (properties, required) = c.schema();
+                Tool {
+                    name: tool_name(c),
+                    description: c.description(),
+                    schema: json!({
+                        "type": "object",
+                        "properties": properties,
+                        "required": required,
+                        "additionalProperties": false,
+                    }),
+                    is_read_only: true,
+                }
             })
-        })
-        .collect();
-    json!({ "tools": tools })
+            .collect()
+    }
+
+    fn call(
+        &self,
+        name: &str,
+        arguments: &Map<String, Value>,
+        call: &Call<'_>,
+    ) -> Result<Answer, Refusal> {
+        let c = tools().find(|c| tool_name(c) == name);
+        let c = c.ok_or(Refusal::UnknownTool)?;
+        let session = Session::new(self.slice).cancelled_by(call.cancellation.flag());
+        Ok(answer(c, arguments, &session))
+    }
 }
 
 /// What the tool `c` answers `arguments` with.
-fn call(c: &Command, arguments: &Map<String, Value>, session: &Session) -> Value {
+fn answer(c: &Command, arguments: &Map<String, Value>, session: &Session) -> Answer {
     let json = arguments.get("json") == Some(&Value::Bool(true));
-    // (A bug in one tool fails its call, not the session.)
-    let ran = std::panic::catch_unwind(|| out::capture(|| c.answer(arguments, session)));
-    let (text, failed) = match ran {
-        Err(_) => ("internal error (a bug: please report it)".to_string(), true),
-        Ok((outcome, written)) => said(outcome, &written, json),
-    };
-    let (text, failed) = within_bounds(text, failed, arguments);
-    let mut result = json!({
-        "content": [{ "type": "text", "text": text }],
-        "isError": failed,
-    });
-    if !failed
-        && arguments.get("json") == Some(&Value::Bool(true))
-        && let Ok(v) = serde_json::from_str::<Value>(&text)
-    {
-        // (The protocol has it an object.)
-        let v = if v.is_object() {
-            v
-        } else {
-            json!({ "result": v })
-        };
-        result["structuredContent"] = v;
+    let (outcome, written) = out::capture(|| c.answer(arguments, session));
+    let (text, is_error) = said(outcome, &written, json);
+    let (text, is_error) = within_bounds(text, is_error, arguments);
+    let structured = (json && !is_error)
+        .then(|| serde_json::from_str(&text).ok())
+        .flatten();
+    Answer {
+        text,
+        structured,
+        is_error,
     }
-    result
 }
 
 /// The most bytes of an answer: more is no use to a model, and says that
@@ -148,79 +157,20 @@ fn said(outcome: Outcome, written: &out::Captured, json: bool) -> (String, bool)
     }
 }
 
-/// The response to one message, if it needs one.
-fn handle(message: &Value, session: &Session) -> Option<Value> {
-    if !message.is_object() {
-        // (A batch too: only the protocol's version of 2025-03-26 has
-        // them.)
-        let e = "invalid request: a message is one JSON object";
-        return Some(error(Value::Null, -32600, e));
-    }
-    let id = message.get("id").cloned();
-    let Some(method) = message.get("method").and_then(Value::as_str) else {
-        // A response, which needs no answer; or garbage.
-        let response = message.get("result").or(message.get("error"));
-        return (id.is_some() || response.is_none()).then(|| {
-            let e = "invalid request: no `method`";
-            error(id.unwrap_or(Value::Null), -32600, e)
-        });
-    };
-    // Notifications get no response.
-    let id = id?;
-    let params = &message["params"];
-    let result = match method {
-        "initialize" => {
-            let version = params["protocolVersion"]
-                .as_str()
-                .filter(|v| PROTOCOL_VERSIONS.contains(v))
-                .unwrap_or(PROTOCOL_VERSIONS[0]);
-            json!({
-                "protocolVersion": version,
-                "capabilities": { "tools": { "listChanged": false } },
-                "serverInfo": { "name": "hexcavator", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": INSTRUCTIONS,
-            })
-        }
-        "ping" => json!({}),
-        "tools/list" => listed(),
-        "tools/call" => {
-            let name = params["name"].as_str().unwrap_or("");
-            let Some(c) = tools().find(|c| tool_name(c) == name) else {
-                return Some(error(id, -32602, &format!("unknown tool '{name}'")));
-            };
-            match &params["arguments"] {
-                Value::Object(arguments) => call(c, arguments, session),
-                Value::Null => call(c, &Map::new(), session),
-                _ => return Some(error(id, -32602, "`arguments` must be an object")),
-            }
-        }
-        other => return Some(error(id, -32601, &format!("method not found: {other}"))),
-    };
-    Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
-}
-
 /// Serves `input` until it ends, writing responses to `output`.
-pub fn serve(mut input: impl BufRead, mut output: impl Write, session: &Session) -> io::Result<()> {
-    let mut line = Vec::new();
-    while crate::serve::next_line(&mut input, &mut line)? {
-        let response = match serde_json::from_slice::<Value>(&line) {
-            Ok(message) => handle(&message, session),
-            Err(e) => Some(error(Value::Null, -32700, &format!("parse error: {e}"))),
-        };
-        if let Some(r) = response {
-            writeln!(output, "{r}")?;
-            output.flush()?;
-        }
-    }
-    Ok(())
+pub(crate) fn serve<W: Write + Send>(
+    input: impl BufRead,
+    output: &Output<W>,
+    slice: SliceChoice,
+) -> io::Result<()> {
+    turbonop_serve::mcp::serve(input, output, &Commands { slice }, &Limits::default())
 }
 
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     args.none()?;
     turbonop_program::cache::keep_in_memory(true);
-    let stdin = io::stdin().lock();
-    let stdout = io::stdout().lock();
-    serve(stdin, stdout, session).map_err(|e| e.to_string())?;
+    let output = Output::new(io::stdout());
+    serve(io::stdin().lock(), &output, session.slice()).map_err(|e| e.to_string())?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -228,14 +178,19 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
 mod tests {
     use super::*;
 
+    /// The answer to each line, asked one after another.
     fn exchange(input: &[u8]) -> Vec<Value> {
-        let mut out = Vec::new();
-        serve(input, &mut out, &Session::default()).unwrap();
-        String::from_utf8(out)
-            .unwrap()
-            .lines()
-            .map(|l| serde_json::from_str::<Value>(l).unwrap())
-            .collect()
+        let mut answers = Vec::new();
+        for line in input.split(|&b| b == b'\n') {
+            let out = Output::new(Vec::new());
+            serve(line, &out, SliceChoice::Host).unwrap();
+            let out = String::from_utf8(out.into_inner()).unwrap();
+            answers.extend(
+                out.lines()
+                    .map(|l| serde_json::from_str::<Value>(l).unwrap()),
+            );
+        }
+        answers
     }
 
     #[test]
@@ -276,8 +231,8 @@ not json
     /// of what it takes; nothing that writes one is offered.
     #[test]
     fn tools_are_the_commands() {
-        let list = listed();
-        let list = list["tools"].as_array().unwrap();
+        let list = exchange(br#"{"id":1,"method":"tools/list"}"#).remove(0);
+        let list = list["result"]["tools"].as_array().unwrap();
         assert!(list.len() > 25, "{}", list.len());
         for t in list {
             let name = t["name"].as_str().unwrap();
@@ -323,16 +278,5 @@ not json
         assert!(cut.len() < MOST_BYTES + 200);
         let (e, failed) = within_bounds(long, false, json);
         assert!(failed && e.contains("over the most"), "{e}");
-    }
-
-    #[test]
-    fn what_is_not_a_request_is_answered_and_the_next_read() {
-        let all = exchange(b"\xFF\n5\n[]\n{}\n{\"result\":{}}\n{\"id\":1,\"method\":\"ping\"}\n");
-        let codes: Vec<Option<i64>> = all.iter().map(|v| v["error"]["code"].as_i64()).collect();
-        assert_eq!(
-            codes,
-            [Some(-32700), Some(-32600), Some(-32600), Some(-32600), None]
-        );
-        assert_eq!(all[4]["id"], 1);
     }
 }

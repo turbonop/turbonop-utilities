@@ -24,14 +24,18 @@
 //! "added", "removed", "rows"}` (see `wire`): the processes that started,
 //! with their details; the IDs of those that exited; and the rows that
 //! changed. The first is everything. At the end of input, it exits.
+//!
+//! Requests are answered one after another, in order; a line that isn't one
+//! is answered with an error, and the next is read (see [`turbonop_serve`]).
 
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use turbonop_process::{Key, Monitor};
+use turbonop_serve::{Asked, Cancellation, Failure, Limits, Output, Service, editor};
 
 use crate::wire::{COLUMNS, Session};
 
@@ -57,23 +61,12 @@ struct Shared {
     session: Mutex<Session>,
 }
 
-type Out = Arc<Mutex<dyn Write + Send>>;
-
-fn send(out: &Out, v: &Value) {
-    let mut line = serde_json::to_vec(v).unwrap_or_default();
-    line.push(b'\n');
-    let mut out = out.lock().unwrap_or_else(PoisonError::into_inner);
-    // (The editor gone: the end of input ends this too.)
-    let _ = out.write_all(&line).and_then(|()| out.flush());
-}
-
 pub fn run(args: &[String]) -> ExitCode {
     if !args.is_empty() {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     }
-    let out: Out = Arc::new(Mutex::new(io::stdout()));
-    match serve(io::stdin().lock(), &out) {
+    match serve(io::stdin().lock(), &Output::new(io::stdout())) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("procupine serve: {e}");
@@ -82,10 +75,10 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 }
 
-/// Answers the requests read from `input` on `out`, sampling as asked.
-pub fn serve(input: impl BufRead, out: &Out) -> io::Result<()> {
+/// Answers the requests read from `input` on `output`, sampling as asked.
+pub fn serve<W: Write + Send>(input: impl BufRead, output: &Output<W>) -> io::Result<()> {
     let monitor = Monitor::new()?;
-    let shared = Arc::new(Shared {
+    let shared = Shared {
         control: Mutex::new(Control {
             interval: None,
             refresh: false,
@@ -93,38 +86,46 @@ pub fn serve(input: impl BufRead, out: &Out) -> io::Result<()> {
         }),
         wake: Condvar::new(),
         session: Mutex::new(Session::default()),
-    });
-    let sampler = {
-        let shared = Arc::clone(&shared);
-        let out = Arc::clone(out);
-        std::thread::spawn(move || sample(monitor, &shared, &out))
     };
-    for line in input.lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let response = match serde_json::from_str::<Value>(&line) {
-            Ok(request) => {
-                let id = request.get("id").cloned().unwrap_or(Value::Null);
-                match answer(&request, &shared) {
-                    Ok(result) => json!({ "id": id, "result": result }),
-                    Err(e) => json!({ "id": id, "error": e }),
-                }
-            }
-            Err(e) => json!({ "id": null, "error": format!("not JSON: {e}") }),
-        };
-        send(out, &response);
+    let limits = Limits {
+        at_once: 1,
+        ..Limits::default()
+    };
+    std::thread::scope(|scope| {
+        let sampler = scope.spawn(|| sample(monitor, &shared, output));
+        let served = turbonop_serve::serve(input, output, &shared, &limits);
+        shared
+            .control
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .done = true;
+        shared.wake.notify_all();
+        let sampled = sampler
+            .join()
+            .map_err(|_| io::Error::other("the sampler panicked"))?;
+        served.and(sampled)
+    })
+}
+
+impl Service for Shared {
+    type Request = Value;
+
+    fn read(&self, line: &[u8]) -> Asked<Value> {
+        editor::read(line, |request| Ok(request.clone()))
     }
-    shared
-        .control
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .done = true;
-    shared.wake.notify_all();
-    sampler
-        .join()
-        .map_err(|_| io::Error::other("the sampler panicked"))?
+
+    fn run(&self, id: &Value, request: Value, _: &Cancellation) -> Option<Vec<u8>> {
+        Some(match answer(&request, self) {
+            Ok(result) => json!({ "id": id, "result": result })
+                .to_string()
+                .into_bytes(),
+            Err(e) => editor::error(id, &e),
+        })
+    }
+
+    fn failed(&self, id: &Value, why: &Failure) -> Option<Vec<u8>> {
+        Some(editor::error(id, &why.to_string()))
+    }
 }
 
 fn answer(request: &Value, shared: &Shared) -> Result<Value, String> {
@@ -200,7 +201,7 @@ fn answer(request: &Value, shared: &Shared) -> Result<Value, String> {
 }
 
 /// Samples, as `shared.control` says, until it says it's done.
-fn sample(mut monitor: Monitor, shared: &Shared, out: &Out) -> io::Result<()> {
+fn sample<W: Write>(mut monitor: Monitor, shared: &Shared, output: &Output<W>) -> io::Result<()> {
     let mut next = Instant::now();
     loop {
         let all = {
@@ -237,7 +238,7 @@ fn sample(mut monitor: Monitor, shared: &Shared, out: &Out) -> io::Result<()> {
         let sample = match monitor.sample() {
             Ok(s) => s,
             Err(e) => {
-                send(out, &json!({ "event": "error", "error": e.to_string() }));
+                output.send(&json!({ "event": "error", "error": e.to_string() }));
                 std::thread::sleep(Duration::from_secs(1));
                 continue;
             }
@@ -247,7 +248,7 @@ fn sample(mut monitor: Monitor, shared: &Shared, out: &Out) -> io::Result<()> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .event(&sample, all);
-        send(out, &event);
+        output.send(&event);
         let interval = shared
             .control
             .lock()

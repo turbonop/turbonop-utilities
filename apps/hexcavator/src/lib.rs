@@ -223,21 +223,18 @@ pub fn program_place(args: &[String]) -> Option<Option<ProgramPlace>> {
 /// asked for anything.
 pub fn serve_in_process(requests: &[u8]) -> Vec<u8> {
     prepare_to_serve();
-    let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let output = turbonop_serve::Output::new(Vec::new());
     // (Neither reading memory nor writing to it fails.)
     let _ = serve::serve(requests, &output, SliceChoice::default());
-    let mut output = output
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    std::mem::take(&mut *output)
+    output.into_inner()
 }
 
 /// [`serve_in_process`], for `hexcavator mcp`.
 pub fn mcp_in_process(requests: &[u8]) -> Vec<u8> {
     prepare_to_serve();
-    let mut output = Vec::new();
-    let _ = mcp::serve(requests, &mut output, &Session::default());
-    output
+    let output = turbonop_serve::Output::new(Vec::new());
+    let _ = mcp::serve(requests, &output, SliceChoice::default());
+    output.into_inner()
 }
 
 fn prepare_to_serve() {

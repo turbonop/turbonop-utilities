@@ -68,6 +68,7 @@ mod code;
 mod contents;
 mod dwarf;
 mod elf;
+mod error;
 mod fields;
 mod images;
 mod layout;
@@ -83,6 +84,8 @@ mod runtime;
 mod side;
 mod tables;
 mod wasm;
+
+pub use error::Error;
 
 use std::path::{Path, PathBuf};
 
@@ -105,13 +108,13 @@ pub struct Options {
 
 impl Options {
     /// An error for an `-only` part this comparison doesn't have.
-    pub fn check_parts(&self, known: &[&str]) -> Result<(), String> {
+    pub fn check_parts(&self, known: &[&str]) -> Result<(), Error> {
         for p in self.only.iter().flatten() {
             if !known.contains(&p.as_str()) {
-                return Err(format!(
-                    "--only: no part '{p}' (the parts are {})",
-                    known.join(", ")
-                ));
+                return Err(Error::NoPart {
+                    part: p.clone(),
+                    known: known.iter().map(ToString::to_string).collect(),
+                });
             }
         }
         Ok(())
@@ -271,8 +274,8 @@ pub fn is_pdb(data: &[u8]) -> bool {
     data.starts_with(b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0")
 }
 
-fn open(path: &Path) -> Result<turbonop_mmap::Mmap, String> {
-    turbonop_mmap::Mmap::open(path).map_err(|e| format!("{}: {e}", path.display()))
+fn open(path: &Path) -> Result<turbonop_mmap::Mmap, turbonop_program::Error> {
+    turbonop_mmap::Mmap::open(path).map_err(turbonop_program::Error::io(path))
 }
 
 /// The ranges of bytes that differ between `x` and `y` (as far as both
@@ -308,13 +311,18 @@ fn differing_ranges(x: &[u8], y: &[u8]) -> (Vec<(usize, usize)>, usize) {
 }
 
 /// Compares `o.a` and `o.b`.
-pub fn compare(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<Report, String> {
+///
+/// # Errors
+///
+/// If either can't be read, they aren't alike enough to compare, or what is
+/// asked for isn't a part of the comparison.
+pub fn compare(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<Report, Error> {
     let a = open(&o.a)?;
     let b = open(&o.b)?;
     match (is_pdb(&a), is_pdb(&b)) {
         (true, true) => pdb::compare(&a, &b, o),
         (false, false) => images::compare(o, slice),
-        _ => Err("one is a PDB and the other isn't: compare like with like".into()),
+        _ => Err(Error::PdbAndNot),
     }
 }
 

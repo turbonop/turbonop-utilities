@@ -26,9 +26,12 @@
 //!   between bounds it names, not entry by entry.
 
 mod elf;
+mod error;
 mod macho;
 mod pe;
 mod wasm;
+
+pub use error::Error;
 
 pub use elf::elf;
 pub use macho::macho;
@@ -647,7 +650,7 @@ fn finish(
     arch: Arch,
     linker: Linker,
     comdat: impl Fn(&turbonop_debuginfo::Contribution) -> bool,
-) -> Result<Xref, String> {
+) -> Result<Xref, Error> {
     let mode = b.code_mode();
     let graph = b.finish();
     // Roots and names, for the graph's nodes (pieces of split ones).
@@ -671,11 +674,11 @@ fn finish(
         })
         .collect();
     // Each node's input section.
-    let mut contributions = debug.contributions().map_err(|e| e.to_string())?;
+    let mut contributions = debug.contributions().map_err(Error::Debug)?;
     contributions.sort_by_key(|c| c.addr);
     let (compilands, libraries) = debug
         .compilands()
-        .map_err(|e| e.to_string())?
+        .map_err(Error::Debug)?
         .into_iter()
         .map(|c| (c.name, c.library))
         .unzip();
@@ -716,13 +719,18 @@ fn finish(
 }
 
 /// The cross-reference graph of an image: PE's (see [`pe`]) or ELF's
-/// (see [`elf`]).
+/// (see [`elf`]), Mach-O's, or WebAssembly's.
+///
+/// # Errors
+///
+/// If its format or machine isn't one whose references are read, or its
+/// debug information can't be.
 pub fn build(
     image: &turbonop_image::AnyImage<'_>,
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     model: &Model,
     symbols: &[Symbol],
-) -> Result<Xref, String> {
+) -> Result<Xref, Error> {
     let mut x = if image.coff().is_some() {
         pe(image, debug, model, symbols)?
     } else if image.elf().is_some() {
@@ -732,9 +740,7 @@ pub fn build(
     } else if image.wasm().is_some() {
         wasm(image, debug, model, symbols)?
     } else {
-        return Err(
-            "cross-references are of PE, ELF, Mach-O, and WebAssembly images, so far".into(),
-        );
+        return Err(Error::Format);
     };
     x.unknown = unknown(image, &x);
     Ok(x)

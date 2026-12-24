@@ -59,8 +59,8 @@ impl Does {
         match self {
             Does::Loads => "loads",
             Does::Finds => "finds",
-            Does::FindsBundle => "findsBundle",
-            Does::LooksUp => "looksUp",
+            Does::FindsBundle => "finds-bundle",
+            Does::LooksUp => "looks-up",
         }
     }
 

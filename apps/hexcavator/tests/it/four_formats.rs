@@ -342,14 +342,14 @@ fn waste(command: &str, format: &str) -> serde_json::Value {
 #[test]
 fn duplicate_data_from_the_source() {
     for format in FORMATS {
-        let found = &waste("findings", format)["duplicate_data"];
+        let found = &waste("findings", format)["duplicateData"];
         assert_eq!(found["known"], true, "{format}");
         assert_eq!(found["count"], 1, "{format}: {found}");
-        assert_eq!(found["wasted_file"], 128, "{format}");
+        assert_eq!(found["wastedFile"], 128, "{format}");
         let primes = &found["items"][0];
         assert_eq!(primes["name"], "waste::primes", "{format}");
-        assert_eq!(primes["copies"], 2, "{format}");
-        assert_eq!(primes["file_size"], 32 * 4, "{format}");
+        assert_eq!(primes["copyCount"], 2, "{format}");
+        assert_eq!(primes["file"], 32 * 4, "{format}");
         let mut units: Vec<&str> = primes["compilands"]
             .as_array()
             .unwrap()
@@ -372,19 +372,19 @@ fn duplicate_data_from_the_source() {
 fn wasteful_virtuals_from_the_source() {
     for format in FORMATS {
         let pointer = if format == "wasm" { 4 } else { 8 };
-        let found = &waste("findings", format)["wasteful_virtuals"];
+        let found = &waste("findings", format)["wastefulVirtuals"];
         assert_eq!(found["known"], true, "{format}");
         assert_eq!(found["count"], 2, "{format}: {found}");
         let visitor = &found["items"][0];
         assert_eq!(visitor["class"], "waste::Visitor", "{format}");
         // (Counter, Printer, and two Quiets.)
-        assert_eq!(visitor["per_slot"], (1 + 4) * pointer, "{format}");
-        assert_eq!(visitor["never_overridden"][0], "skip(int) const");
+        assert_eq!(visitor["perSlot"], (1 + 4) * pointer, "{format}");
+        assert_eq!(visitor["neverOverridden"][0], "skip(int) const");
         assert_eq!(visitor["wasted"], 5 * pointer, "{format}: {visitor}");
         let sink = &found["items"][1];
         assert_eq!(sink["class"], "waste::Sink", "{format}");
-        assert_eq!(sink["per_slot"], (1 + 1) * pointer, "{format}");
-        assert_eq!(sink["pure_with_one_override"][0], "put(int)");
+        assert_eq!(sink["perSlot"], (1 + 1) * pointer, "{format}");
+        assert_eq!(sink["pureWithOneOverride"][0], "put(int)");
         assert_eq!(sink["wasted"], 2 * pointer, "{format}: {sink}");
     }
     // In `shop`, one file has Priced whole and the other only declares it.
@@ -394,12 +394,12 @@ fn wasteful_virtuals_from_the_source() {
         let pointer = if format == "wasm" { 4 } else { 8 };
         let json = ok(&["findings", "-json", "@"], format);
         let json: serde_json::Value = serde_json::from_str(&json).unwrap();
-        let found = &json["wasteful_virtuals"];
+        let found = &json["wastefulVirtuals"];
         assert_eq!(found["count"], 1, "{format}: {found}");
         let priced = &found["items"][0];
         assert_eq!(priced["class"], "shop::Priced", "{format}");
-        assert_eq!(priced["pure_with_one_override"][0], "discount() const");
-        assert_eq!(priced["never_overridden"][0], "price() const");
+        assert_eq!(priced["pureWithOneOverride"][0], "discount() const");
+        assert_eq!(priced["neverOverridden"][0], "price() const");
         assert_eq!(priced["wasted"], 2 * 2 * pointer, "{format}: {priced}");
     }
 }
@@ -409,15 +409,15 @@ fn wasteful_virtuals_from_the_source() {
 #[test]
 fn template_families_from_the_source() {
     for format in FORMATS {
-        let found = &waste("findings", format)["template_families"];
+        let found = &waste("findings", format)["templateFamilies"];
         assert_eq!(found["count"], 1, "{format}: {found}");
         let matches = &found["items"][0];
         assert_eq!(matches["family"], "waste::matches<>", "{format}");
-        assert_eq!(matches["instances"], 3, "{format}");
+        assert_eq!(matches["instanceCount"], 3, "{format}");
         assert_eq!(matches["similarity"], 1.0, "{format}");
         assert_eq!(
-            matches["file_size"].as_u64().unwrap(),
-            matches["largest_size"].as_u64().unwrap() * 3,
+            matches["file"].as_u64().unwrap(),
+            matches["largestSize"].as_u64().unwrap() * 3,
             "{format}"
         );
     }
@@ -507,7 +507,7 @@ fn code_has_blocks_lines_and_variables() {
         };
         let count: u64 = list("blocks")
             .iter()
-            .map(|b| b["count"].as_u64().unwrap())
+            .map(|b| b["instructionCount"].as_u64().unwrap())
             .sum();
         assert_eq!(count, list("lines").len() as u64, "{format}");
         assert!(list("blocks").len() > 2, "{format}: {out}");
@@ -523,14 +523,14 @@ fn code_has_blocks_lines_and_variables() {
             "{format}: {out}"
         );
         // Its own lines, and those of `clamp`, inlined (another file's).
-        let file = list("files")
+        let file = list("sources")
             .iter()
             .position(|f| f.as_str().unwrap().ends_with("shop.cpp"))
             .unwrap() as u64;
         let own: Vec<u64> = list("lines")
             .iter()
-            .filter(|l| l["source"][0].as_u64() == Some(file))
-            .map(|l| l["source"][1].as_u64().unwrap())
+            .filter(|l| l["sourceIndex"].as_u64() == Some(file))
+            .map(|l| l["line"].as_u64().unwrap())
             .collect();
         assert!(own.len() > 10, "{format}: {own:?}");
         assert!(

@@ -46,14 +46,11 @@ fn parts_count_past_their_limit() {
         only: Some(vec!["x".into()]),
         equivalent: false,
     };
-    let text = r.text(&o);
+    let text = r.text(&o.a, &o.b);
     assert!(text.contains("X: 6 differences"), "{text}");
-    assert!(text.contains("... and 4 more"), "{text}");
+    assert!(text.contains("(4 more; "), "{text}");
     assert!(text.contains("Y: the same"), "{text}");
     assert!(o.wants("x") && !o.wants("y"));
-    let j = r.json(&o);
-    assert_eq!(j["identical"], false);
-    assert_eq!(j["parts"][0]["differences"], 6);
 }
 
 /// A part that couldn't be compared isn't said to be the same, nor are the
@@ -76,12 +73,11 @@ fn not_compared_is_not_the_same() {
         parts: vec![names],
     };
     assert!(!r.identical());
-    let text = r.text(&o);
+    let text = r.text(&o.a, &o.b);
     assert!(
         text.contains("Functions: not compared: no names") && !text.contains("the same"),
         "{text}"
     );
-    assert_eq!(r.json(&o)["parts"][0]["notCompared"], "no names");
     r.parts.push(Part::new("bytes", "Bytes", 2));
     assert!(r.identical());
     r.parts[1].add("0x0");

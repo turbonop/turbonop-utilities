@@ -153,9 +153,14 @@ struct Function {
     size: u64,
 }
 
+/// An address, as every answer has it (`0x1a2b`).
+fn hexadecimal(address: &str) -> u64 {
+    u64::from_str_radix(address.strip_prefix("0x").unwrap(), 16).unwrap()
+}
+
 /// The functions of an image, by address (those of no size aside).
 fn functions(image: &Path, debug: Option<&Path>) -> BTreeMap<String, Function> {
-    let mut args = vec!["symbols", "--json"];
+    let mut args = vec!["symbols", "--json", "-n", "0"];
     if let Some(d) = debug {
         args.extend(["--debug", d.to_str().unwrap()]);
     }
@@ -180,7 +185,7 @@ fn functions(image: &Path, debug: Option<&Path>) -> BTreeMap<String, Function> {
                 name: text(r, "name"),
                 size: r["vm"].as_u64().unwrap(),
             };
-            (r["rva"].to_string(), f)
+            (r["rva"].as_str().unwrap().to_string(), f)
         })
         .collect()
 }
@@ -224,9 +229,7 @@ fn every_function_is_found() {
     ] {
         let (all, found) = both(&dir, name, debug);
         let extents = |of: &BTreeMap<String, Function>| -> Vec<(u64, u64)> {
-            of.iter()
-                .map(|(at, f)| (at.parse().unwrap(), f.size))
-                .collect()
+            of.iter().map(|(at, f)| (hexadecimal(at), f.size)).collect()
         };
         let (mut all, mut found) = (extents(&all), extents(&found));
         all.sort_unstable();
@@ -324,7 +327,7 @@ fn only_what_nothing_reaches_is_unreachable() {
             .as_array()
             .unwrap()
             .iter()
-            .filter(|n| n["code"] == true)
+            .filter(|n| n["isCode"] == true)
             .map(|n| {
                 let rva = n["rva"].as_str().unwrap().to_string();
                 (rva, n["size"].as_u64().unwrap())
@@ -355,7 +358,13 @@ fn vtables_by_their_type_information() {
     let dir = Stripped::new("vtables");
     // (The tables of the runtime's stand-ins, built without any, aren't.)
     let tables = |path: &Path| -> Vec<Value> {
-        let (out, _) = run(&["vtables", "--json", path.to_str().unwrap(), "demo::"]);
+        let (out, _) = run(&[
+            "vtables",
+            "--json",
+            "--filter",
+            "demo::",
+            path.to_str().unwrap(),
+        ]);
         let v: Value = serde_json::from_str(&out).unwrap();
         v["tables"].as_array().unwrap().clone()
     };
@@ -470,13 +479,25 @@ fn an_image_without_section_headers() {
         let path = dir.0.join("bare.elf");
         std::fs::write(&path, without_section_headers(name)).unwrap();
         let image = path.to_str().unwrap();
-        let args = ["symbols", "--json", image, "select kind, rva, vm"];
+        let args = [
+            "symbols",
+            "--json",
+            "-n",
+            "0",
+            image,
+            "select kind, rva, vm",
+        ];
         let rows: Value = serde_json::from_str(&run(&args).0).unwrap();
         let rows = rows.get("rows").unwrap_or(&rows).as_array().unwrap();
         let found: Vec<(String, u64)> = rows
             .iter()
             .filter(|r| r["kind"] == "inferred")
-            .map(|r| (r["rva"].to_string(), r["vm"].as_u64().unwrap()))
+            .map(|r| {
+                (
+                    r["rva"].as_str().unwrap().to_string(),
+                    r["vm"].as_u64().unwrap(),
+                )
+            })
             .collect();
         assert!(!found.is_empty(), "{name}");
         let known = functions(&dir.image(name), None);
@@ -501,10 +522,10 @@ fn findings_not_known_are_said_to_be() {
         let args = ["findings", "--json", path.to_str().unwrap()];
         let (out, _) = run(&args);
         let v: Value = serde_json::from_str(&out).unwrap();
-        for kind in ["duplicate_data", "template_families", "wasteful_virtuals"] {
+        for kind in ["duplicateData", "templateFamilies", "wastefulVirtuals"] {
             assert_eq!(v[kind]["known"], false, "{format}: {kind}");
         }
-        assert!(v["note"].is_string(), "{format}");
+        assert!(v["notes"][0].is_string(), "{format}");
         let (text, _) = run(&["findings", path.to_str().unwrap()]);
         assert_eq!(text.matches("not known").count(), 3, "{format}: {text}");
         // The same of two builds: not compared, rather than the same.
@@ -516,7 +537,7 @@ fn findings_not_known_are_said_to_be() {
     std::fs::write(&path, without_debug_sections("four-formats/shop.elf")).unwrap();
     let args = ["findings", "--json", path.to_str().unwrap()];
     let v: Value = serde_json::from_str(&run(&args).0).unwrap();
-    let families = &v["template_families"];
+    let families = &v["templateFamilies"];
     assert_eq!(families["known"], true, "{families}");
     let names: Vec<&str> = families["items"]
         .as_array()
@@ -549,7 +570,14 @@ fn addresses_are_in_inferred_functions() {
     for format in ["exe", "elf", "macho", "wasm"] {
         let path = dir.image(&format!("four-formats/shop.{format}"));
         let image = path.to_str().unwrap();
-        let args = ["symbols", "--json", image, "select kind, name, rva, vm"];
+        let args = [
+            "symbols",
+            "--json",
+            "-n",
+            "0",
+            image,
+            "select kind, name, rva, vm",
+        ];
         let rows: Value = serde_json::from_str(&run(&args).0).unwrap();
         let rows = rows.get("rows").unwrap_or(&rows).as_array().unwrap();
         let f = rows
@@ -562,14 +590,17 @@ fn addresses_are_in_inferred_functions() {
             "exe" => 0x1_4000_0000,
             _ => 0,
         };
-        let at = format!("{:#x}", base + f["rva"].as_u64().unwrap() + 3);
+        let at = format!("{:#x}", base + hexadecimal(f["rva"].as_str().unwrap()) + 3);
         let name = f["name"].as_str().unwrap();
         let (text, _) = run(&["symbolize", image, &at]);
         assert!(text.contains(&format!("{name}+0x3")), "{format}: {text}");
         assert!(text.contains("inferred"), "{format}: {text}");
         let (json, _) = run(&["symbolize", "--json", image, &at]);
         let v: Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(v[0]["frames"][0]["inferred"], true, "{format}: {v}");
+        assert_eq!(
+            v["addresses"][0]["frames"][0]["inferred"], true,
+            "{format}: {v}"
+        );
     }
     // (One a Mach-O image exports: its name is in its trie only.)
     let image = dir.0.join("shop.macho");
@@ -590,7 +621,7 @@ fn nameless_functions_are_paired_by_their_code() {
         let args = ["diff", "--functions", "--json", new, "--", old];
         let (out, err, _) = answer(&args);
         let v: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {err}"));
-        assert!(v["unchanged"].as_u64().unwrap() > 0, "{format}: {v}");
+        assert!(v["unchangedCount"].as_u64().unwrap() > 0, "{format}: {v}");
         for kind in ["changed", "renamed"] {
             let sub = |f: &Value| f["new"].as_str().is_some_and(|n| n.starts_with("sub_"));
             let list = v[kind].as_array().unwrap();
@@ -612,11 +643,11 @@ fn what_is_not_known_is_said() {
     let dir = Stripped::new("unknown");
     for format in ["exe", "elf", "macho", "wasm"] {
         let path = dir.image(&format!("four-formats/shop.{format}"));
-        let (text, _) = run(&["vtables", path.to_str().unwrap()]);
+        let (_, text) = run(&["vtables", path.to_str().unwrap()]);
         assert!(text.contains("there may be others"), "{format}: {text}");
         let whole = testdata(&format!("four-formats/shop.{format}"));
         if format != "macho" {
-            let (text, _) = run(&["vtables", whole.to_str().unwrap()]);
+            let (_, text) = run(&["vtables", whole.to_str().unwrap()]);
             assert!(!text.contains("may be others"), "{format}: {text}");
             let (text, _) = run(&["init", whole.to_str().unwrap()]);
             assert!(!text.contains("Not known"), "{format}: {text}");
@@ -658,7 +689,7 @@ fn a_vtable_is_one_object() {
             .as_array()
             .unwrap_or(&Vec::new())
             .iter()
-            .filter(|n| n["code"] == true)
+            .filter(|n| n["isCode"] == true)
             .map(|n| n["rva"].as_str().unwrap().to_string())
             .collect()
     };
@@ -725,7 +756,7 @@ fn inferred_functions_name_addresses() {
         let (text, _) = run(&["at", "-json", path, &format!("0x{address}")]);
         let json: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(json["symbols"][0]["name"], functions[0], "{name}: {text}");
-        assert!(json["note"].is_string(), "{name}: {text}");
+        assert!(json["notes"][0].is_string(), "{name}: {text}");
     }
 }
 
@@ -747,7 +778,7 @@ fn a_nameless_function_before_and_after() {
         let (at, largest) = found.iter().max_by_key(|(_, f)| f.size).unwrap();
         let old = dir.image(name);
         let mut data = std::fs::read(&old).unwrap();
-        let address: u64 = at.parse().unwrap();
+        let address = hexadecimal(at);
         let offset = AnyImage::parse(&data)
             .unwrap()
             .address_to_offset(address)
@@ -768,8 +799,8 @@ fn a_nameless_function_before_and_after() {
         let (listing, _) = run(&["disasm", old, &largest.name]);
         let lines = json["code"]["listing"]["lines"].as_array().unwrap();
         let mut removed = 0;
-        for line in lines.iter().filter(|l| l[0] == "-") {
-            let text = line[1].as_str().unwrap();
+        for line in lines.iter().filter(|l| l["in"] == "old") {
+            let text = line["text"].as_str().unwrap();
             let mnemonic = text.split_whitespace().next().unwrap();
             assert!(
                 listing.contains(mnemonic),

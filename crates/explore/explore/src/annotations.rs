@@ -23,8 +23,8 @@ pub struct Response {
     /// Each, by address.
     pub annotations: Vec<Annotation>,
     /// Why it lists none, if that is for want of a record of them.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// An annotation.
@@ -35,7 +35,7 @@ pub struct Annotation {
     /// Its strings.
     pub strings: Vec<String>,
     /// The source file there; empty if it isn't known.
-    pub file: String,
+    pub source: String,
     /// The line of it.
     pub line: u32,
     /// Whether it is in an inlined copy of a function.
@@ -56,14 +56,15 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         .map_err(Error::unread(&opened))?;
     let recorded = list.is_some() && program.debug.recorded().functions;
     let list = list.unwrap_or_default();
-    let note = list
-        .is_empty()
-        .then(|| unrecorded(&opened, recorded, "annotations"))
-        .flatten();
+    let notes = if list.is_empty() {
+        unrecorded(&opened, recorded, "annotations")
+    } else {
+        Vec::new()
+    };
     if list.is_empty() {
         return Ok(Response {
             annotations: Vec::new(),
-            note,
+            notes,
         });
     }
     let lines = program.source_lines()?;
@@ -83,11 +84,11 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             Annotation {
                 rva: Address(a.addr),
                 strings: a.strings,
-                file,
+                source: file,
                 line,
                 inlined: a.inlined,
             }
         })
         .collect();
-    Ok(Response { annotations, note })
+    Ok(Response { annotations, notes })
 }

@@ -886,6 +886,7 @@ pub(crate) fn maps(
         .collect();
     Maps {
         inferred: b.inferred,
+        refused: None,
         labels: b.labels,
         base: b.base,
         sources,

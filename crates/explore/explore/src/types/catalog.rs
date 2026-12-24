@@ -117,9 +117,9 @@ pub(super) fn with_catalog<R>(
     })?;
     // An image (but a PDB, or a file of DWARF given as one): its debug
     // information, found.
-    let image = AnyImage::parse_with(&data, session.slice()).is_ok()
-        && (debug.is_some() || turbonop_pdb::check(&data).is_err());
-    if image {
+    let unread = AnyImage::parse_with(&data, session.slice()).err();
+    let pdb = turbonop_pdb::check(&data).is_ok();
+    if unread.is_none() && (debug.is_some() || !pdb) {
         drop(data);
         let opened = session.open(path, debug)?;
         let debug = opened.debug_info()?;
@@ -132,7 +132,8 @@ pub(super) fn with_catalog<R>(
     let debug = DebugInfo::parse_with(&data, session.slice()).map_err(|error| {
         turbonop_program::Error::Format {
             path: path.to_path_buf(),
-            error,
+            // (What isn't a PDB either is no image, first of all.)
+            error: unread.filter(|_| !pdb).unwrap_or(error),
         }
     })?;
     let catalog = catalog_of(session, &debug, &[path])?;

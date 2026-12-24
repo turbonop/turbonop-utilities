@@ -218,7 +218,7 @@ fn exception_data_is_the_linkers_objects() {
     };
     let named = |name: &str| {
         let is = |s: &turbonop_program_model::Section| s.name == name;
-        model.sections.iter().position(is).unwrap() as u32
+        u32::try_from(model.sections.iter().position(is).unwrap()).unwrap()
     };
     // Each compiland's object, by its code.
     let code = named(".text");

@@ -56,13 +56,13 @@ fn every_format_as_sql_has_every_symbol_and_copy() {
         let image = shop(format);
         let sql = succeeded(&["export", &image]);
         assert!(sql.ends_with(";\nCOMMIT;\n"), "{format}");
-        let symbols = succeeded(&["symbols", &image, "--json"]);
+        let symbols = succeeded(&["symbols", &image, "--json", "-n", "0"]);
         let symbols: serde_json::Value = serde_json::from_str(&symbols).unwrap();
         let all = symbols["rows"].as_array().unwrap().len();
         assert_eq!(rows(&sql, "symbols").len(), all, "{format}");
         let inlines = succeeded(&["inlines", &image, "--json"]);
         let inlines: serde_json::Value = serde_json::from_str(&inlines).unwrap();
-        let copies = usize::try_from(inlines["sites"].as_u64().unwrap()).unwrap();
+        let copies = usize::try_from(inlines["siteCount"].as_u64().unwrap()).unwrap();
         assert!(copies > 0, "{format}");
         assert_eq!(rows(&sql, "inline_sites").len(), copies, "{format}");
         assert!(

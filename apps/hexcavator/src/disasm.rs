@@ -12,10 +12,10 @@ use turbonop_listing::disasm::Labels;
 use crate::options::{self, Arguments, OptionSpec, Outcome};
 
 pub(crate) const ABOUT: &str = "\
-A function's disassembly (PE images with their PDBs, ELF and Mach-O: x86,
-x86-64, ARM32, ARM64, RISC-V; WebAssembly; .NET's CIL), its name as the debug
-information, symbol table, or name section has it, or shorter if just one
-answers to it. Labels are Bloaty's (0:, >0 ahead, <0 behind), unless by
+A function's code (x86, x86-64, ARM32, ARM64, RISC-V, WebAssembly, .NET's
+CIL), of a PE, ELF, Mach-O, or WebAssembly image or object. Its name is as the
+debug information, symbol table, or name section has it, or shorter if just
+one answers to it. Labels are Bloaty's (0:, >0 ahead, <0 behind), unless by
 block. A WebAssembly address is an offset into the code section, as in DWARF.";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
@@ -66,13 +66,13 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         question,
     };
     let found = disasm::compute(session, &request)?;
-    crate::out::note(found.note.as_deref());
+    crate::out::notes(&found.notes);
     crate::out::answer(args, found, text)
 }
 
 fn text(response: &Response) -> String {
     match &response.found {
-        Found::Definition(d) => format!("{}:{}\n", d.file, d.line),
+        Found::Definition(d) => format!("{}:{}\n", d.source, d.line),
         Found::Compared(c) => compared(c),
         Found::Listing(l) => match &l.body {
             Body::Code(c) if c.listing.labels == Labels::Blocks => blocks(c),
@@ -110,19 +110,19 @@ fn blocks(code: &Code) -> String {
 fn compared(c: &Compared) -> String {
     let mut out = format!(
         "- {} ({} instructions)\n+ {} ({} instructions)\n{:.0}% of their lines alike\n\n",
-        c.a,
-        c.a_lines,
-        c.b,
-        c.b_lines,
+        c.first,
+        c.first_line_count,
+        c.second,
+        c.second_line_count,
         c.similarity * 100.0
     );
-    for ComparedLine(whose, line) in &c.lines {
+    for ComparedLine { whose, text } in &c.lines {
         let mark = match whose {
             Whose::Both => ' ',
             Whose::First => '-',
             Whose::Second => '+',
         };
-        let _ = writeln!(out, "{mark} {line}");
+        let _ = writeln!(out, "{mark} {text}");
     }
     out
 }

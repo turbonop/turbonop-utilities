@@ -283,14 +283,15 @@ class Visit {
 
   /**
    * Runs hexcavator with `args`: the page's spinner shows meanwhile, saying
-   * `text`, with Cancel. Resolves with its value.
+   * `text`, with Cancel. Resolves with its value (its JSON's, or what `read` makes
+   * of its output).
    */
-  async run(text, args) {
+  async run(text, args, read = lib.parsed) {
     const source = new vscode.CancellationTokenSource();
     this.running.add(source);
     this.post({ kind: "loading", text });
     try {
-      return lib.parsed(await deps.runHexc(args, source.token));
+      return read(await deps.runHexc(args, source.token));
     } finally {
       this.running.delete(source);
       source.dispose();
@@ -586,7 +587,7 @@ function findingsPage(visit) {
     load: () =>
       visit.show(async () => {
         // The build changes that would save space (hexcavator recommend), alongside.
-        const recs = deps.runHexc(["recommend", "-json", file]).then(
+        const recs = deps.runHexc(["recommend", "-json", "-n", "0", file]).then(
           (out) => ({ recommendations: lib.parsed(out) }),
           (e) => ({ recommendationsError: e.message })
         );
@@ -646,20 +647,31 @@ function tablePage(visit) {
     // (`debug`: the rows' symbols open in the views that need debug
     // information.)
     const debug = lib.can(await sidebarModule.capsOf(file, deps.runHexc), "why");
-    const message = { kind: "table", title, file, base, debug, query, filter, shape: lib.shapeOf(args), command: sidebarModule.commandLine(args) };
+    // (A query's rows: the first of them, and the rest as they are looked at.)
+    const paged = lib.isPaged(args);
+    const message = { kind: "table", paged, title, file, base, debug, query, filter, shape: lib.shapeOf(args), command: sidebarModule.commandLine(args) };
     await visit.show(
-      async () => ({ ...message, json: await visit.run(`Running ${lib.commandLine("hexcavator", args)}…`, lib.jsonArgs(args)) }),
+      async () => ({ ...message, json: await visit.run(`Running ${lib.commandLine("hexcavator", args)}…`, lib.jsonArgs(paged ? lib.pageArgs(args, { n: 200 }) : args)) }),
       (error) => ({ ...message, json: null, error })
     );
   };
+  const page = rowsOf(visit, "Reading its symbols…", (m) => lib.jsonArgs(lib.pageArgs(visit.what.args, m)));
   return {
     load,
     on: {
+      page: (m) => (lib.isPaged(visit.what.args) && Number.isSafeInteger(m.from) && Number.isSafeInteger(m.n) ? page(m) : undefined),
+      copyRows: async ({ filter, sort, desc }) => {
+        const { args } = visit.what;
+        if (lib.isPaged(args)) {
+          await vscode.env.clipboard.writeText(await visit.run("Copying the table…", lib.withOptions(lib.pageArgs(args, { filter, sort, desc }), "-csv"), String));
+          vscode.window.setStatusBarMessage("Copied the table as CSV", 2000);
+        }
+      },
       query: async (m) => {
         const query = typeof m.query === "string" ? m.query.trim() : "";
         const { what } = visit;
         if (query && what.query !== undefined) {
-          visit.what = { ...what, query, args: [what.args[0], what.args[1], query] };
+          visit.what = { ...what, query, args: [...what.args.slice(0, -1), query] };
           visit.page.became(visit.what);
           context.workspaceState.update("hexcavator.lastQuery", query);
           await load();
@@ -755,7 +767,7 @@ function codePage(visit) {
       visit.show(
         async () => {
           const listing = await visit.run(`Disassembling ${shortened(name)}…`, ["disasm", "-json", file, name]);
-          return { kind: "disasm", file, ...visit.compared(), listing, sources: await readSources(listing.files), mode: mode() };
+          return { kind: "disasm", file, ...visit.compared(), listing, sources: await readSources(listing.sources), mode: mode() };
         },
         (e) => ({ kind: "disasm", file, name, error: `hexcavator could not disassemble ${name}: ${e}` })
       ),
@@ -799,31 +811,17 @@ function dataPage(visit) {
 // ------------------------------------------------------------- types
 
 /**
- * The Types page asks for the rows in view (a page at a time, filtered and
- * sorted by hexcavator, which keeps the types in memory).
+ * What answers a page's asking for rows: hexcavator, with the arguments
+ * `args(m)`. (The spinner, saying `text`, while they are being read: the
+ * first, from the debug information, can take a while.)
  */
-function typesPage(visit) {
-  const { file } = visit.what;
-  const name = path.basename(file);
-  // (The spinner while a page is being read: the first, from the debug
-  // information, can take a while.)
+function rowsOf(visit, text, args) {
   let reading = 0;
-  const page = async (m) => {
-    const args = ["types", "-json", "-n", String(m.n || 200), "-from", String(m.from || 0), "-sort", String(m.sort || "name")];
-    if (m.desc) {
-      args.push("-desc");
-    }
-    if (isName(m.filter)) {
-      args.push("-filter", m.filter);
-      if (m.regex) {
-        args.push("-regex");
-      }
-    }
-    args.push(file);
-    const slow = setTimeout(() => visit.post({ kind: "loading", text: `Reading ${name}'s types…`, cancellable: false }), 300);
+  return async (m) => {
+    const slow = setTimeout(() => visit.post({ kind: "loading", text, cancellable: false }), 300);
     reading++;
     try {
-      visit.post(Object.assign({ kind: "page", generation: m.generation }, lib.parsed(await deps.runHexc(args))));
+      visit.post(Object.assign({ kind: "page", generation: m.generation }, lib.parsed(await deps.runHexc(args(m)))));
     } catch (e) {
       visit.post({ kind: "failed", generation: m.generation, message: e.message });
     } finally {
@@ -833,6 +831,29 @@ function typesPage(visit) {
       }
     }
   };
+}
+
+/**
+ * The Types page asks for the rows in view (a page at a time, filtered and
+ * sorted by hexcavator, which keeps the types in memory).
+ */
+function typesPage(visit) {
+  const { file } = visit.what;
+  const page = rowsOf(visit, `Reading ${path.basename(file)}'s types…`, (m) => {
+    const args = ["types", "-json", "-n", String(m.n || 200), "-from", String(m.from || 0), "-sort", String(m.sort || "name"), "-owned"];
+    // (Sizes come the largest first, and names from A.)
+    if (!!m.desc === !["size", "waste", "code"].includes(m.sort)) {
+      args.push("-reverse");
+    }
+    if (isName(m.filter)) {
+      args.push("-filter", m.filter);
+      if (m.regex) {
+        args.push("-regex");
+      }
+    }
+    args.push(file);
+    return args;
+  });
   return {
     load: async () => visit.post({ kind: "types", file }),
     on: { page, layout: (m) => (isName(m.name) ? openLayout(file, m.name) : undefined) },
@@ -852,7 +873,7 @@ function layoutPage(visit) {
           return;
         }
         try {
-          visit.post({ kind: "inner", ty: m.ty, layout: lib.parsed(await deps.runHexc(["types", "-ty", String(m.ty), "-json", file])) });
+          visit.post({ kind: "inner", ty: m.ty, layout: lib.parsed(await deps.runHexc(["types", "-expand", String(m.ty), "-json", file])) });
         } catch (e) {
           visit.post({ kind: "inner", ty: m.ty, layout: { parts: [] }, message: e.message });
         }
@@ -873,9 +894,9 @@ function buildPage(visit) {
   return {
     load: () =>
       visit.show(async () => {
-        const signature = deps.runHexc(["signature", "-json", file]).then(lib.parsed, (e) => ({ error: e.message }));
+        const signature = deps.runHexc(["signature", "-json", file]).then((out) => lib.parsed(out).files[0], (e) => ({ error: e.message }));
         const report = await visit.run(`Reading how ${path.basename(file)} was built…`, ["security", "-audit", "-json", file]);
-        return { kind: "build", file, report, signature: await signature };
+        return { kind: "build", file, report: report.files[0], signature: await signature };
       }),
     on: { open: (m) => (isName(m.path) ? openSource(m.path, 1, file) : undefined) },
   };
@@ -1022,9 +1043,9 @@ function resourcesPage(visit) {
   return {
     load: () => visit.show(async () => ({ kind: "resources", file, list: await visit.run(`Reading ${path.basename(file)}'s resources…`, ["resources", "-json", file]) })),
     on: {
-      show: (m) => show(m, []),
-      // (All of an item's bytes: -show gives the first 64 KB.)
-      whole: (m) => show(m, ["-n", "0"]),
+      show: (m) => show(m, ["-max", "64k"]),
+      // (All of an item's bytes: `show` gives the first 64 KB.)
+      whole: (m) => show(m, ["-max", "0"]),
       save: async (m) => {
         if (typeof m.id !== "string") {
           return;

@@ -89,8 +89,6 @@ pub use error::Error;
 
 use std::path::{Path, PathBuf};
 
-use serde_json::{Value, json};
-
 /// What to compare, and how.
 pub struct Options {
     pub a: PathBuf,
@@ -201,12 +199,12 @@ impl Report {
             && (self.parts.iter().all(|p| p.not_compared.is_none()) || same_bytes())
     }
 
-    /// The report as text.
-    pub fn text(&self, o: &Options) -> String {
+    /// The report as text, of `a` and `b`.
+    pub fn text(&self, a: &Path, b: &Path) -> String {
         use std::fmt::Write as _;
         let mut s = String::new();
-        let _ = writeln!(s, "a: {}", o.a.display());
-        let _ = writeln!(s, "b: {}", o.b.display());
+        let _ = writeln!(s, "old: {}", a.display());
+        let _ = writeln!(s, "new: {}", b.display());
         if self.identical() {
             let _ = writeln!(
                 s,
@@ -242,30 +240,12 @@ impl Report {
             if p.differences > p.lines.len() {
                 let _ = writeln!(
                     s,
-                    "  ... and {} more (--limit 0 lists all)",
+                    "  ({} more; --limit 0 lists all)",
                     p.differences - p.lines.len()
                 );
             }
         }
         s
-    }
-
-    /// The report as JSON.
-    pub fn json(&self, o: &Options) -> Value {
-        json!({
-            "a": o.a.display().to_string(),
-            "b": o.b.display().to_string(),
-            "kind": self.kind,
-            "identical": self.identical(),
-            "parts": self.parts.iter().map(|p| json!({
-                "part": p.key,
-                "title": p.title,
-                "differences": p.differences,
-                "notCompared": p.not_compared,
-                "summary": p.summary,
-                "lines": p.lines,
-            })).collect::<Vec<_>>(),
-        })
     }
 }
 

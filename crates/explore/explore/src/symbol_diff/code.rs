@@ -26,7 +26,7 @@ pub struct CodeDiff {
     pub references: Vec<Reference>,
     /// The references, in either build, to what no symbol names (a jump
     /// table, say): not compared.
-    pub unnamed: usize,
+    pub unnamed_count: usize,
     /// The listings compared, if the instructions differ.
     pub listing: Option<LinesDiff>,
     /// Why there are no listings, if they can't be made.
@@ -38,38 +38,45 @@ pub struct CodeDiff {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct Reference {
     /// In the old one.
-    pub before: String,
+    pub old: String,
     /// In the new one.
-    pub after: String,
+    pub new: String,
 }
 
 /// Two listings compared.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LinesDiff {
     /// How many lines the old one has.
-    pub before: usize,
+    pub old_line_count: usize,
     /// How many the new one has.
-    pub after: usize,
-    /// The share of lines alike, in thousandths.
+    pub new_line_count: usize,
+    /// The share of lines alike, in thousandths. (Serialized as a number
+    /// from 0 to 1, as every likeness is.)
+    #[serde(serialize_with = "crate::thousandths")]
     pub similarity: u16,
     /// The lines of both, in order.
     pub lines: Vec<LineDiff>,
 }
 
-/// A line of either listing. (Serialized as `[" ", text]`, or with a `-`
-/// or `+`.)
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A line of either listing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LineDiff {
     /// ` `, in both; `-`, only in the old one; `+`, only in the new one.
+    #[serde(rename = "in", serialize_with = "whose")]
     pub mark: char,
     /// The instruction, without its address.
     pub text: String,
 }
 
-impl Serialize for LineDiff {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        (self.mark, &self.text).serialize(serializer)
-    }
+/// `both`, `old`, or `new`.
+#[allow(clippy::trivially_copy_pass_by_ref)] // (as serde calls it)
+fn whose<S: Serializer>(mark: &char, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(match mark {
+        '-' => "old",
+        '+' => "new",
+        _ => "both",
+    })
 }
 
 /// `was` and `is`: the function's blocks, the main one first.
@@ -99,7 +106,7 @@ pub(super) fn compare(
     let mut out = CodeDiff {
         same_instructions,
         references: Vec::new(),
-        unnamed: unnamed(old, x, was)?.max(unnamed(new, y, is)?),
+        unnamed_count: unnamed(old, x, was)?.max(unnamed(new, y, is)?),
         listing: None,
         unlisted: None,
     };
@@ -126,8 +133,8 @@ fn references(f: &Fingerprints, g: &Fingerprints, pairs: &[(u32, u32)]) -> Vec<R
             let unnamed = is_unnamed(before) && is_unnamed(after);
             if before != after && !unnamed {
                 out.push(Reference {
-                    before: before.clone(),
-                    after: after.clone(),
+                    old: before.clone(),
+                    new: after.clone(),
                 });
             }
         }
@@ -162,8 +169,8 @@ fn lines(a: &[String], b: &[String]) -> LinesDiff {
         }
     };
     LinesDiff {
-        before: a.len(),
-        after: b.len(),
+        old_line_count: a.len(),
+        new_line_count: b.len(),
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // (0 to 1,000.)
         similarity: (similarity * 1000.0).round() as u16,
         lines: compared.iter().map(line).collect(),

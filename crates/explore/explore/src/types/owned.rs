@@ -17,13 +17,14 @@ use crate::{Address, Error, Session};
 
 /// What a type owns.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Owned {
     /// Bytes of code.
-    pub code: u64,
+    pub code_size: u64,
     /// Bytes of data.
-    pub data: u64,
+    pub data_size: u64,
     /// How many functions.
-    pub functions: usize,
+    pub function_count: usize,
     /// Its symbols, largest first.
     pub symbols: Vec<OwnedSymbol>,
     /// The methods it declares that have no code in the binary, by name:
@@ -33,6 +34,7 @@ pub struct Owned {
 
 /// One symbol a type owns.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OwnedSymbol {
     /// Its name.
     pub name: String,
@@ -48,7 +50,7 @@ pub struct OwnedSymbol {
     /// own).
     pub folded: bool,
     /// Whether it is code.
-    pub code: bool,
+    pub is_code: bool,
 }
 
 /// What each type of a catalog owns, by its index there.
@@ -120,7 +122,7 @@ fn all_owned(symbols: &[turbonop_program_model::symbols::Symbol], all: &Catalog)
                 file: s.size.file,
                 vm: s.size.vm,
                 folded: s.folded,
-                code: matches!(
+                is_code: matches!(
                     s.kind,
                     SymbolKind::Function
                         | SymbolKind::PrimaryBlock
@@ -137,9 +139,9 @@ fn all_owned(symbols: &[turbonop_program_model::symbols::Symbol], all: &Catalog)
         });
         if let Some(slot) = owned.get_mut(t as usize) {
             *slot = Some(Owned {
-                code: o.code.file.max(o.code.vm),
-                data: o.data.file.max(o.data.vm),
-                functions: o.functions,
+                code_size: o.code.file.max(o.code.vm),
+                data_size: o.data.file.max(o.data.vm),
+                function_count: o.functions,
                 symbols: mine,
                 absent: Vec::new(),
             });
@@ -155,7 +157,7 @@ fn absent_methods(classes: &Classes, layout: &Layout, present: &[OwnedSymbol]) -
     };
     let present: std::collections::HashSet<&str> = present
         .iter()
-        .filter(|s| s.code)
+        .filter(|s| s.is_code)
         .map(|s| short_name(&s.name))
         .collect();
     let mut absent: Vec<String> = class

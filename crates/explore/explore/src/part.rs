@@ -49,7 +49,7 @@ pub struct Within<'a> {
 
 /// What a part is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "kebab-case")]
 pub enum Kind {
     /// A section.
     Section,
@@ -82,8 +82,8 @@ impl Kind {
 pub struct Response {
     /// That no debug information was found, and what the answer rests on
     /// instead, if so.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     /// What it is.
     pub kind: Kind,
     /// Its name.
@@ -101,13 +101,14 @@ pub struct Response {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub address: Option<Address>,
     /// Its size.
+    #[serde(flatten)]
     pub size: Size,
     /// The size of all the image's sections.
     pub of: Size,
     /// How much of it is known to be some object's (all of an object).
     pub attributed: Size,
     /// How much of its memory its symbols cover.
-    pub named: u64,
+    pub named_size: u64,
     /// The sections it is in, each with how much of it is there.
     pub sections: Vec<Place>,
     /// The COFF groups it is in; a section's own, in order.
@@ -133,6 +134,7 @@ pub struct Response {
 
 /// The section or group that what a [`Response`] says is only there of.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Share {
     /// What it is.
     pub kind: Kind,
@@ -142,9 +144,10 @@ pub struct Share {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<&'static str>,
     /// The size of all of it.
+    #[serde(flatten)]
     pub size: Size,
     /// The size of all of the part, there and elsewhere.
-    pub part: Size,
+    pub part_total: Size,
 }
 
 /// A section or group, and how much of a part is there.
@@ -176,7 +179,7 @@ pub struct PartSymbol {
     pub folded: bool,
     /// The object it is from, if known, and the part isn't one.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub object: Option<String>,
+    pub compiland: Option<String>,
 }
 
 /// How objects were built. (What isn't recorded is `None`.)
@@ -188,7 +191,7 @@ pub struct Build {
     /// The source language.
     pub language: Option<String>,
     /// How many objects were built so.
-    pub objects: usize,
+    pub object_count: usize,
     /// An object's source file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
@@ -422,7 +425,7 @@ fn examine(
             _ => describe::group(name),
         },
         size: w.extent(),
-        part: (model.totals(|p| part.has_piece(p).then_some(())))
+        part_total: (model.totals(|p| part.has_piece(p).then_some(())))
             .remove(&())
             .unwrap_or_default()
             .size,
@@ -489,7 +492,7 @@ fn examine(
             address: Address(program.image.shown_address(s.addr)),
             size: s.size,
             folded: s.folded,
-            object: (part.kind != Kind::Object)
+            compiland: (part.kind != Kind::Object)
                 .then(|| match piece_of(model, s) {
                     Some(p) => compiland(model, p.compiland),
                     None => (compilands.get(s.compiland? as usize)).map(|c| c.name.as_str()),
@@ -520,7 +523,7 @@ fn examine(
     shown.truncate(limit);
     builds.truncate(limit);
     Ok(Ok(Response {
-        note: crate::session::note(&opened),
+        notes: crate::session::notes(&opened),
         kind: part.kind,
         description: match part.kind {
             Kind::Section => describe::section(format, &name),
@@ -536,7 +539,7 @@ fn examine(
         size,
         of: sum(&mut model.sections.iter().map(|s| s.size)),
         attributed: its.size,
-        named: common(&own, &covered),
+        named_size: common(&own, &covered),
         sections: place(&|n| describe::section(format, n), sections),
         groups: place(&describe::group, groups),
         libraries,
@@ -597,7 +600,7 @@ fn builds(part: &Part<'_>, options: &[turbonop_debuginfo::CompileOptions]) -> Ve
         let build = Build {
             compiler: said(&o.compiler),
             language: said(&o.language),
-            objects: 0,
+            object_count: 0,
             source: said(&o.source).filter(|_| whole),
             directory: said(&o.directory).filter(|_| whole),
             arguments: o.args.clone().filter(|_| whole),
@@ -606,9 +609,12 @@ fn builds(part: &Part<'_>, options: &[turbonop_debuginfo::CompileOptions]) -> Ve
     }
     let mut out: Vec<Build> = count
         .into_iter()
-        .map(|(b, objects)| Build { objects, ..b })
+        .map(|(b, objects)| Build {
+            object_count: objects,
+            ..b
+        })
         .collect();
-    out.sort_by_key(|b| Reverse(b.objects));
+    out.sort_by_key(|b| Reverse(b.object_count));
     out
 }
 

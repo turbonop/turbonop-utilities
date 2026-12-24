@@ -45,9 +45,9 @@ fn a_structure_read_as_its_type() {
     let exe = fixture("types", "types.exe");
     let j = json(&exe, "g_sample");
     assert_eq!(j["section"], ".data");
-    assert_eq!(j["size"], 72);
+    assert_eq!(j["vm"], 72);
     assert_eq!(j["bytes"].as_str().unwrap().len(), 144);
-    let v = &j["value"];
+    let v = &j["decoded"];
     assert_eq!(v["type"], "Sample");
     assert_eq!(v["kind"], "struct");
     let padded = child(v, "padded");
@@ -101,7 +101,7 @@ fn a_structure_read_as_its_type() {
 #[test]
 fn a_class_with_a_vtable() {
     let exe = fixture("types", "types.exe");
-    let v = json(&exe, "g_derived")["value"].clone();
+    let v = json(&exe, "g_derived")["decoded"].clone();
     let base = child(&v, "Base");
     assert_eq!(base["kind"], "base");
     let vfptr = child(base, "vfptr");
@@ -116,7 +116,7 @@ fn tables_and_text() {
     let exe = fixture("xref", "xref-x64.exe");
     // An array of function pointers, each named.
     let j = json(&exe, "ops");
-    let targets: Vec<&str> = j["value"]["children"]
+    let targets: Vec<&str> = j["decoded"]["children"]
         .as_array()
         .unwrap()
         .iter()
@@ -125,7 +125,7 @@ fn tables_and_text() {
     assert_eq!(targets, ["op_add(int)", "op_sub(int)"]);
     // A vtable: the slots the image has, though its type counts more.
     let j = json(&exe, "Circle::`vftable'");
-    let v = &j["value"];
+    let v = &j["decoded"];
     assert_eq!(v["text"], "(3 of 4 elements in the data)");
     assert_eq!(v["children"].as_array().unwrap().len(), 3);
     assert_eq!(j["pointers"].as_array().unwrap().len(), 3);
@@ -147,8 +147,5 @@ fn tables_and_text() {
     let (code, out, _) = hexcavator(&["-json", "-max", "8", exe.to_str().unwrap(), "ops"]);
     assert_eq!(code, 0);
     let j: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(
-        (j["read"].as_u64(), j["size"].as_u64()),
-        (Some(8), Some(16))
-    );
+    assert_eq!((j["read"].as_u64(), j["vm"].as_u64()), (Some(8), Some(16)));
 }

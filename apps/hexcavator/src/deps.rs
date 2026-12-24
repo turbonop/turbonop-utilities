@@ -128,7 +128,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
          x86-64-v3, x86-64-v4, power9, power10, z13 to z16 (default: the machine's baseline)",
     ),
     options::value(
-        &["apiset"],
+        &["apiset-schema"],
         "<file>",
         "the API set schema (apisetschema.dll; default: the system's)",
     ),
@@ -171,13 +171,13 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         &["follow-dynamic"],
         "the same, and what those libraries load in turn",
     ),
-    options::flag(&["nosymbols"], "don't check imports against exports"),
+    options::flag(&["no-symbols"], "don't check imports against exports"),
     options::flag(
         &["csv"],
         "as CSV: each module once, with what its file says of it; with --imports, each import; \
          of a comparison, each difference",
     ),
-    options::flag(&["json"], "the graph as JSON"),
+    options::JSON,
     options::output(
         &["save"],
         "write the graph to a file, to open on another machine, or compare with",
@@ -195,7 +195,7 @@ struct Shown {
 }
 
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
-    let (sysroot, api_sets) = (args.path("sysroot"), args.path("apiset"));
+    let (sysroot, api_sets) = (args.path("sysroot"), args.path("apiset-schema"));
     let program = args.path("program");
     let cpu = args.value("cpu");
     if let Some(level) = cpu.filter(|c| !turbonop_deps::is_processor_level(c)) {
@@ -239,7 +239,7 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         environment,
         cpu,
         api_sets: api_sets.as_deref(),
-        symbols: !args.has("nosymbols"),
+        symbols: !args.has("no-symbols"),
         system: args.has("system"),
         run_time: args.has("dynamic") || args.has("follow-dynamic"),
         follow_run_time: args.has("follow-dynamic"),
@@ -288,15 +288,12 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     if let Some(path) = &save_order {
         let text = turbonop_deps::order::text_of(&found.graph.searched);
         std::fs::write(path, text).map_err(|e| failed(path, &e))?;
-        crate::out::note(Some(&format!(
-            "wrote the search order to {}",
-            path.display()
-        )));
+        crate::out::notes(&[format!("wrote the search order to {}", path.display())]);
     }
     if let Some(path) = &save {
         let file = std::fs::File::create(path).map_err(|e| failed(path, &e))?;
         deps::save(&found, std::io::BufWriter::new(file)).map_err(|e| failed(path, &e))?;
-        crate::out::note(Some(&format!("wrote the graph to {}", path.display())));
+        crate::out::notes(&[format!("wrote the graph to {}", path.display())]);
     }
     let loads = found.loads();
     let printed = if csv {
@@ -374,7 +371,7 @@ fn where_is(status: &Status, pe: bool) -> String {
             known: true,
         } => "API set, NO HOST on this system".into(),
         Status::ApiSet { .. } => {
-            "API set (no schema to resolve it: give --sysroot or --apiset)".into()
+            "API set (no schema to resolve it: give --sysroot or --apiset-schema)".into()
         }
         Status::SharedCache => "(in the dyld shared cache)".into(),
         Status::Unsearched => "(a system library: not searched)".into(),
@@ -453,7 +450,7 @@ fn process(g: &Graph, all: bool, out: &mut String) {
         }
     }
     for r in &process.requirements {
-        let _ = writeln!(out, "  Needs {}: {}; {}", r.name, r.needs, r.why);
+        let _ = writeln!(out, "  {}: {} needed; {}", r.name, r.needs, r.why);
         reasons(&r.by, out);
     }
 }

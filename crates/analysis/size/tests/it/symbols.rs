@@ -130,7 +130,8 @@ fn parse(line: &str) -> Option<Line> {
     let vsize = w.next()?.strip_prefix("vsize=")?.parse().ok()?;
     let kind = w.next()?.to_string();
     let folded = w.next()? == "1";
-    let name = w.next().unwrap_or("").to_string();
+    // (Its name for the end of a variable argument list, which is `...`.)
+    let name = w.next().unwrap_or("").replace("NoType", "...");
     Some(Line {
         kind,
         addr,

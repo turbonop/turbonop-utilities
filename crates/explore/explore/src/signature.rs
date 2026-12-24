@@ -101,7 +101,7 @@ impl Serialize for Response {
                 .collect(),
             authenticode: r.authenticode.iter().map(signature).collect(),
             apple: r.apple.iter().map(apple).collect(),
-            roots: roots::bundled_names().count(),
+            root_count: roots::bundled_names().count(),
         }
         .serialize(serializer)
     }
@@ -110,6 +110,7 @@ impl Serialize for Response {
 // The serialized form.
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ReportForm<'r> {
     path: &'r str,
     format: &'static str,
@@ -117,7 +118,7 @@ struct ReportForm<'r> {
     info: Vec<Detail<'r>>,
     authenticode: Vec<SignatureForm<'r>>,
     apple: Vec<AppleForm<'r>>,
-    roots: usize,
+    root_count: usize,
 }
 
 #[derive(Serialize)]
@@ -129,7 +130,7 @@ struct Detail<'r> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SignatureForm<'r> {
-    kind: &'static str,
+    name: &'static str,
     status: &'static str,
     summary: &'r str,
     program: Option<&'r str>,
@@ -145,7 +146,7 @@ struct SignatureForm<'r> {
 struct DigestForm<'r> {
     algorithm: &'r str,
     signed: &'r str,
-    file: Option<&'r str>,
+    computed: Option<&'r str>,
 }
 
 #[derive(Serialize)]
@@ -163,7 +164,7 @@ struct SignerForm<'r> {
     signature_algorithm: &'r str,
     signing_time: Option<String>,
     checks: Vec<CheckForm<'r>>,
-    chain: Option<ChainForm<'r>>,
+    certificate_chain: Option<ChainForm<'r>>,
 }
 
 #[derive(Serialize)]
@@ -198,12 +199,12 @@ struct CertificateForm<'r> {
     key_usage: Option<&'r [&'static str]>,
     ca: bool,
     self_signed: bool,
-    version: i64,
+    certificate_version: i64,
 }
 
 #[derive(Serialize)]
 struct TimestampForm<'r> {
-    kind: &'static str,
+    name: &'static str,
     time: Option<String>,
     signer: SignerForm<'r>,
 }
@@ -218,7 +219,7 @@ struct AppleForm<'r> {
     team: Option<&'r str>,
     flags: String,
     flag_names: &'r [&'static str],
-    version: String,
+    directory_version: String,
     platform: u8,
     runtime: Option<&'r str>,
     exec_segment: &'r [&'static str],
@@ -255,7 +256,7 @@ fn checks(checks: &[Check]) -> Vec<CheckForm<'_>> {
 
 fn signature(s: &Signature) -> SignatureForm<'_> {
     SignatureForm {
-        kind: s.kind,
+        name: s.kind,
         status: s.status.key(),
         summary: &s.summary,
         program: s.program.as_deref(),
@@ -266,7 +267,7 @@ fn signature(s: &Signature) -> SignatureForm<'_> {
             .map(|(algorithm, signed, file)| DigestForm {
                 algorithm,
                 signed,
-                file: file.as_deref(),
+                computed: file.as_deref(),
             }),
         checks: checks(&s.checks),
         signer: s.signer.as_ref().map(signer),
@@ -282,7 +283,7 @@ fn signer(s: &Signer) -> SignerForm<'_> {
         signature_algorithm: &s.signature_algorithm,
         signing_time: s.signing_time.map(|t| t.to_string()),
         checks: checks(&s.checks),
-        chain: s.chain.as_ref().map(chain),
+        certificate_chain: s.chain.as_ref().map(chain),
     }
 }
 
@@ -321,13 +322,13 @@ fn certificate(c: &CertInfo) -> CertificateForm<'_> {
         key_usage: c.key_usage.as_deref(),
         ca: c.ca,
         self_signed: c.self_signed,
-        version: c.version,
+        certificate_version: c.version,
     }
 }
 
 fn timestamp(t: &Timestamp) -> TimestampForm<'_> {
     TimestampForm {
-        kind: t.kind,
+        name: t.kind,
         time: t.time.map(|t| t.to_string()),
         signer: signer(&t.signer),
     }
@@ -342,7 +343,7 @@ fn apple(c: &CodeSignature) -> AppleForm<'_> {
         team: c.team.as_deref(),
         flags: format!("{:#x}", c.flags),
         flag_names: &c.flag_names,
-        version: format!("{:#x}", c.version),
+        directory_version: format!("{:#x}", c.version),
         platform: c.platform,
         runtime: c.runtime.as_deref(),
         exec_segment: &c.exec_segment,

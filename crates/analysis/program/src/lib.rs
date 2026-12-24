@@ -450,10 +450,12 @@ fn member_place(data: &[u8], name: &str) -> Option<(usize, usize)> {
 }
 
 /// What to say of the image at `path` when it is analyzed without debug
-/// information ([`Opened::open_or_infer`]).
-pub fn inferred_note(path: &Path) -> String {
+/// information ([`Opened::open_or_infer`]); `refused`, what was found that
+/// didn't do ([`Error::refused`]).
+pub fn inferred_note(path: &Path, refused: Option<&str>) -> String {
+    let refused = refused.map_or_else(String::new, |r| format!(", but {r}"));
     format!(
-        "{}: no debug information found: its functions and data are what its symbols, exports, unwind data, and calls show, sub_<address> where nothing names one (--debug gives it)",
+        "{}: no debug information found{refused}: its functions and data are what its symbols, exports, unwind data, and calls show, sub_<address> where nothing names one (--debug gives it)",
         path.display()
     )
 }

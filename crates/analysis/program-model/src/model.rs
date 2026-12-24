@@ -60,7 +60,9 @@ pub enum Unsupported {
 impl std::fmt::Display for Unsupported {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Unsupported::Managed => "the image contains managed code",
+            Unsupported::Managed => {
+                "the image contains managed (.NET) code, which this command doesn't read"
+            }
             Unsupported::MinimalPdb => "the PDB is a /DEBUG:FASTLINK PDB; relink with /DEBUG:FULL",
             Unsupported::PdbMismatch => "the PDB does not match the image",
             Unsupported::DebugMismatch => "the debug information does not match the image",

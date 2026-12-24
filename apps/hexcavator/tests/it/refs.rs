@@ -137,8 +137,8 @@ fn kept() {
     );
     let v: serde_json::Value =
         serde_json::from_str(&ok(&["refs", "-json", "-n", "1"], &fixture("x64"))).unwrap();
-    assert_eq!(v["kept"]["codeNotComdat"], 106);
-    assert_eq!(v["kept"]["referencedByThose"], 190);
+    assert_eq!(v["keptSizes"]["codeNotComdat"], 106);
+    assert_eq!(v["keptSizes"]["referencedByThose"], 190);
     assert_eq!(
         v["unreachable"][0]["object"]
             .as_str()
@@ -238,13 +238,13 @@ fn json() {
     assert_eq!(v["unreachableCount"], 15);
     assert_eq!(v["unreachable"].as_array().unwrap().len(), 3);
     assert_eq!(v["unreachable"][0]["name"], "dead_entry(int)");
-    assert_eq!(v["unreachable"][0]["code"], true);
+    assert_eq!(v["unreachable"][0]["isCode"], true);
     let v: serde_json::Value =
         serde_json::from_str(&ok(&["why", "-json", "op_add"], &image)).unwrap();
     assert_eq!(v["reached"], true);
-    assert_eq!(v["root"]["reason"], "the entry point");
+    assert_eq!(v["keptBy"]["reason"], "the entry point");
     let chain = v["chain"].as_array().unwrap();
-    assert_eq!(chain.last().unwrap()["edge"], "points to");
+    assert_eq!(chain.last().unwrap()["edge"], "points-to");
     assert_eq!(chain.last().unwrap()["name"], "op_add(int)");
     let v: serde_json::Value =
         serde_json::from_str(&ok(&["why", "-json", "dead_helper"], &image)).unwrap();
@@ -299,7 +299,7 @@ fn sizebench_dlls() {
     assert!(out.contains("(the entry point)"), "{out}");
     let v: serde_json::Value =
         serde_json::from_str(&ok(&["refs", "-json", "-n", "0"], &dll)).unwrap();
-    assert!(v["nodes"].as_u64().unwrap() > 100);
+    assert!(v["nodeCount"].as_u64().unwrap() > 100);
 }
 
 /// The vtables no code refers to: Tag's, whose only object is initialized
@@ -323,9 +323,9 @@ fn vtables() {
         );
         let v: serde_json::Value =
             serde_json::from_str(&ok(&["refs", "-vtables", "-json"], &image)).unwrap();
-        assert_eq!(v["vtables"], 9);
-        assert_eq!(v["list"][0]["referrers"][0]["name"], "tag");
-        assert_eq!(v["list"][0]["reached"], true);
+        assert_eq!(v["vtableCount"], 9);
+        assert_eq!(v["withoutCode"][0]["referrers"][0]["name"], "tag");
+        assert_eq!(v["withoutCode"][0]["reached"], true);
     }
 }
 
@@ -341,7 +341,7 @@ fn identical() {
         );
         let v: serde_json::Value =
             serde_json::from_str(&ok(&["refs", "-identical", "-json"], &fixture(arch))).unwrap();
-        assert_eq!(v["groups"], 0);
+        assert_eq!(v["groupCount"], 0);
     }
 }
 
@@ -389,7 +389,7 @@ fn compare_builds() {
         .unwrap();
     assert_eq!(out.status.code(), Some(0));
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert!(v["unchanged"].as_u64().unwrap() > 50, "{v}");
+    assert!(v["unchangedCount"].as_u64().unwrap() > 50, "{v}");
     for k in ["changedCount", "renamedCount", "addedCount", "removedCount"] {
         assert_eq!(v[k], 0, "{k}");
     }
@@ -591,7 +591,7 @@ fn recommend_without_debug_information() {
         .output()
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v["debug"], false);
+    assert_eq!(v["hasDebug"], false);
     assert!(v["judged"].is_null() && v["link"].is_null(), "{v}");
     assert_eq!(v["recommendations"][0]["kind"], "relr", "{v}");
     // Already packed: nothing.
@@ -802,7 +802,7 @@ fn recommend_judges_the_link() {
     // judged, nothing is foldable, and what nothing reaches is kept with
     // funcs.c's sections, its functions' and its data's.
     let v = recommend("funcs-rec-nosections-gc-icf");
-    assert!(v["judged"].is_null() && v["debug"] == true, "{v}");
+    assert!(v["judged"].is_null() && v["hasDebug"] == true, "{v}");
     assert_eq!(kinds(&v), ["data-sections", "function-sections"], "{v}");
     for r in v["recommendations"].as_array().unwrap() {
         let a = r["advice"].as_str().unwrap();
@@ -953,8 +953,8 @@ fn recommend_exports() {
     // Template instantiations (Box<T>::get, ::twice), exported, and called
     // through the PLT; and its calls to its own exports.
     let v = recommend(&[], "libexp.so");
-    assert_eq!(v["debug"], false);
-    assert!(v["importers"].is_null());
+    assert_eq!(v["hasDebug"], false);
+    assert!(v["importerCount"].is_null());
     let vague = rec(&v, "vague-linkage").unwrap();
     assert!(
         vague["advice"]
@@ -990,7 +990,7 @@ fn recommend_exports() {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let v = recommend(&args, "libexp.so");
         // (Of the directory's files, only exp-main loads it.)
-        assert_eq!(v["importers"], 1, "{v}");
+        assert_eq!(v["importerCount"], 1, "{v}");
         let hide = rec(&v, "visibility").unwrap();
         assert_eq!(
             names(&hide),
@@ -1013,7 +1013,7 @@ fn recommend_exports() {
     // An importer that doesn't load it: none of its exports are imported.
     let funcs = dir.join("funcs-plain").to_string_lossy().into_owned();
     let v = recommend(&["-importers", &funcs], "libexp.so");
-    assert_eq!(v["importers"], 0, "{v}");
+    assert_eq!(v["importerCount"], 0, "{v}");
     assert!(
         rec(&v, "visibility").unwrap()["advice"]
             .as_str()
@@ -1243,19 +1243,22 @@ fn recommend_exceptions() {
         "thrower(int)",
         "helper(int)",
     ] {
-        assert!(f(name)["unwind"].as_u64().unwrap() > 0, "{name}: {e}");
+        assert!(f(name)["unwindSize"].as_u64().unwrap() > 0, "{name}: {e}");
     }
-    assert!(f("needless(int)")["handlers"].as_u64().unwrap() > 0, "{e}");
+    assert!(
+        f("needless(int)")["handlerSize"].as_u64().unwrap() > 0,
+        "{e}"
+    );
     assert_eq!(f("needless(int)")["needless"], true, "{e}");
     assert_eq!(f("needed(int)")["needless"], false, "{e}");
-    assert_eq!(f("helper(int)")["handlers"], 0, "{e}");
+    assert_eq!(f("helper(int)")["handlerSize"], 0, "{e}");
     let total: u64 = e["functions"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|f| f["handlers"].as_u64().unwrap())
+        .map(|f| f["handlerSize"].as_u64().unwrap())
         .sum();
-    assert_eq!(e["handlers"].as_u64().unwrap(), total, "{e}");
+    assert_eq!(e["handlerSize"].as_u64().unwrap(), total, "{e}");
     let v = recommend("eh");
     assert!(
         v["exceptions"]["functions"]
@@ -1343,7 +1346,7 @@ fn arm32_references() {
         // Its fingerprints: two functions of identical code.
         let out = ok(&["refs", "-identical"], &path);
         assert!(
-            out.starts_with("1 groups")
+            out.starts_with("1 group")
                 && out.contains("same_a(int)")
                 && out.contains("same_b(int)"),
             "{image}: {out}"
@@ -1377,15 +1380,15 @@ fn arm32_exception_tables() {
         .find(|f| f["name"] == "with_cleanup(int)")
         .unwrap_or_else(|| panic!("{e}"));
     // (Its index entry, and its table entry's personality and opcode words.)
-    assert_eq!(f["unwind"], 16, "{e}");
-    assert!(f["handlers"].as_u64().unwrap() > 0, "{e}");
+    assert_eq!(f["unwindSize"], 16, "{e}");
+    assert!(f["handlerSize"].as_u64().unwrap() > 0, "{e}");
     assert_eq!(f["needless"], false, "{e}");
     assert!(
         e["functions"]
             .as_array()
             .unwrap()
             .iter()
-            .all(|f| f["unwind"].as_u64().unwrap() >= 8)
+            .all(|f| f["unwindSize"].as_u64().unwrap() >= 8)
     );
 }
 
@@ -1443,11 +1446,15 @@ fn macho_exception_handling() {
             .find(|f| f["name"] == name)
             .unwrap_or_else(|| panic!("{v}"))
     };
-    assert!(f("needless(int)")["handlers"].as_u64().unwrap() > 0);
+    assert!(f("needless(int)")["handlerSize"].as_u64().unwrap() > 0);
     assert_eq!(f("needless(int)")["needless"], true);
     assert_eq!(f("needed(int)")["needless"], false);
-    assert_eq!(f("helper(int)")["handlers"], 0);
-    assert!(functions.iter().all(|f| f["unwind"].as_u64().unwrap() > 0));
+    assert_eq!(f("helper(int)")["handlerSize"], 0);
+    assert!(
+        functions
+            .iter()
+            .all(|f| f["unwindSize"].as_u64().unwrap() > 0)
+    );
 }
 
 /// Libraries an image is linked with that nothing of it uses (tools/
@@ -1721,7 +1728,7 @@ fn functions_without_sizes() {
         let v = summary(&[], &testdata(&format!("x86fpo/{image}.exe")));
         let (count, nodes) = (
             v["unreachableCount"].as_u64().unwrap(),
-            v["nodes"].as_u64().unwrap(),
+            v["nodeCount"].as_u64().unwrap(),
         );
         assert!(count * 10 < nodes, "{image}: {count} of {nodes}");
     }

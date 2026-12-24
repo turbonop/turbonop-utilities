@@ -154,7 +154,7 @@ fn a_string_changed_changes_what_reads_it() {
         assert!(
             bytes
                 .iter()
-                .any(|l| l.contains("(1 bytes)") && l.ends_with(": 77 | 57")),
+                .any(|l| l.contains("(1 byte)") && l.ends_with(": 77 | 57")),
             "{format}: {bytes:?}"
         );
         let data = lines(&r, "data");

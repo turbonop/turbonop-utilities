@@ -3,7 +3,7 @@
 
 const assert = require("assert");
 const path = require("path");
-const { TALLEST, Extent, ranges, scan, sorted, gradually } = require(path.join(__dirname, "..", "media", "list.js"));
+const { TALLEST, Extent, PagedRows, ranges, scan, sorted, gradually } = require(path.join(__dirname, "..", "media", "list.js"));
 
 const all = (steps) => {
   for (;;) {
@@ -86,5 +86,43 @@ function* forever() {
 }
 const stop = gradually(forever(), () => assert.fail("it never ends"), 1);
 stop();
+
+// Rows asked for as they are looked at: each page once.
+const asked = [];
+const pages = new PagedRows((m) => asked.push(m));
+const answer = (m, count) => ({ generation: m.generation, from: m.from, count, rows: Array.from({ length: Math.max(0, Math.min(m.n, count - m.from)) }, (_, k) => m.from + k) });
+pages.need(0, 1);
+pages.need(0, 30);
+assert.deepStrictEqual(asked.map((m) => [m.from, m.n]), [[0, 200]]);
+assert.strictEqual(pages.count, null);
+// (What waits for them all, before it is known how many.)
+let whole = 0;
+pages.every(() => whole++);
+assert.strictEqual(asked.length, 1);
+let drawn = 0;
+assert.ok(pages.came(answer(asked[0], 50000), () => drawn++));
+assert.deepStrictEqual([pages.count, pages.get(199), pages.get(200), drawn], [50000, 199, undefined, 1]);
+for (let k = 1; k < asked.length; k++) {
+  pages.came(answer(asked[k], 50000));
+}
+assert.deepStrictEqual(asked.map((m) => m.from), [0, 200, 20200, 40200]);
+assert.strictEqual(whole, 1);
+assert.strictEqual(pages.get(49999), 49999);
+pages.every(() => whole++);
+assert.strictEqual(whole, 2);
+// Another filter: the old one's answers are not its rows; a view between
+// two pages needs both.
+asked.length = 0;
+pages.restart();
+pages.need(390, 410);
+assert.deepStrictEqual(asked.map((m) => m.from), [200, 400]);
+assert.ok(!pages.came({ ...answer(asked[0], 9), generation: asked[0].generation - 1 }));
+assert.strictEqual(pages.count, null);
+// One that gives nothing new ends the wait.
+pages.every(() => whole++);
+pages.came({ ...answer(asked[1], 500) });
+assert.deepStrictEqual([whole, asked[2].from], [2, 0]);
+pages.came({ generation: pages.generation, from: 0, count: 500, rows: [] });
+assert.strictEqual(whole, 3);
 
 console.log("all passed");

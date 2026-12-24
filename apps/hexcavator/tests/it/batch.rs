@@ -56,7 +56,7 @@ fn annotations() {
     );
     assert!(
         list.iter()
-            .all(|a| a["file"].as_str().unwrap().ends_with("types.cpp"))
+            .all(|a| a["source"].as_str().unwrap().ends_with("types.cpp"))
     );
 }
 
@@ -103,7 +103,7 @@ fn batch() {
     for l in &lines {
         assert!(l.get("error").is_none(), "{l}");
         let pe = path(l).ends_with(".exe");
-        let debug = l["debug"].as_str().unwrap();
+        let debug = l["debugFile"].as_str().unwrap();
         assert_eq!(debug.ends_with(".pdb"), pe, "{l}");
         assert!(
             l["sections"]
@@ -142,7 +142,7 @@ fn batch() {
         .find(|l| path(l) == "program-stripped")
         .unwrap();
     assert!(
-        bare["debug"].is_null() && bare.get("error").is_none(),
+        bare["debugFile"].is_null() && bare.get("error").is_none(),
         "{bare}"
     );
     assert_eq!(bare["libraryCount"], 0);
@@ -150,13 +150,13 @@ fn batch() {
     let err = lines.iter().find(|l| l.get("error").is_some()).unwrap();
     assert_eq!(path(err), "types.pdb");
     let good = lines.iter().find(|l| path(l) == "types.exe").unwrap();
-    assert!(good["findings"]["templateFamilies"].as_u64().is_some());
+    assert!(good["findings"]["templateFamilySize"].as_u64().is_some());
     // COM classes' virtual functions don't count, as `findings` has it: all
     // of this one's are those.
     let com = testdata("sizebench/bin/SizeBenchV2.AnalysisEngine.Tests.CppWinRT.exe");
     let (_, out, _) = hexcavator(&["batch".as_ref(), "--findings".as_ref(), com.as_os_str()]);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(v["findings"]["wastefulVirtuals"], 0);
+    assert_eq!(v["findings"]["wastefulVirtualsWasted"], 0);
     let (code, _, err) = hexcavator(&["batch".as_ref()]);
     assert_eq!(code, 2);
     assert!(err.contains("no files or directories given"), "{err}");
@@ -191,22 +191,22 @@ fn findings_compared() {
         old.as_os_str(),
     ]);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-    for key in ["duplicate_data", "template_families", "wasteful_virtuals"] {
+    for key in ["duplicateData", "templateFamilies", "wastefulVirtuals"] {
         let f = &v[key];
         assert!(
-            f["base"].as_u64().is_some() && f["new"].as_u64().is_some(),
+            f["old"].as_u64().is_some() && f["new"].as_u64().is_some(),
             "{key}: {v}"
         );
         let delta: i64 = f["changes"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|c| c["new"].as_i64().unwrap_or(0) - c["base"].as_i64().unwrap_or(0))
+            .map(|c| c["new"].as_i64().unwrap_or(0) - c["old"].as_i64().unwrap_or(0))
             .sum();
         // The changes (all listed: few) account for the totals' difference.
         assert_eq!(
             delta,
-            f["new"].as_i64().unwrap() - f["base"].as_i64().unwrap(),
+            f["new"].as_i64().unwrap() - f["old"].as_i64().unwrap(),
             "{key}: {v}"
         );
     }

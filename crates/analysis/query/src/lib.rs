@@ -19,7 +19,7 @@
 //! - `sort by a [asc|desc], ...`: by the output's columns (`count`, and
 //!   the sums, when grouping).
 //! - `select a, b`: the columns to show (without grouping).
-//! - `limit n`: at most `n` rows.
+//! - `limit n`: at most `n` rows (0: all of them).
 //!
 //! Column names are a table's ([`Table::columns`]); keywords and names are
 //! case-insensitive, string comparisons case-sensitive (regular
@@ -33,15 +33,19 @@ use turbonop_global_alloc as _;
 use std::borrow::Cow;
 use std::cmp::Ordering;
 
+mod found;
 mod parse;
 
+pub use found::Found;
 pub use parse::parse;
 
 /// What a column holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// Unsigned integers (sizes, addresses, counts).
+    /// Unsigned integers (sizes, counts).
     Int,
+    /// Addresses: integers, shown in hexadecimal.
+    Address,
     /// Text.
     Str,
     /// True or false.
@@ -66,6 +70,8 @@ pub struct Column {
 pub enum Value<'a> {
     /// An integer.
     Int(u64),
+    /// An address.
+    Address(u64),
     /// Text.
     Str(Cow<'a, str>),
     /// True or false.
@@ -79,6 +85,7 @@ impl Value<'_> {
     pub fn into_owned(self) -> Value<'static> {
         match self {
             Value::Int(n) => Value::Int(n),
+            Value::Address(a) => Value::Address(a),
             Value::Str(s) => Value::Str(Cow::Owned(s.into_owned())),
             Value::Bool(b) => Value::Bool(b),
             Value::Null => Value::Null,
@@ -89,6 +96,7 @@ impl Value<'_> {
     pub fn text(&self) -> Cow<'_, str> {
         match self {
             Value::Int(n) => Cow::Owned(n.to_string()),
+            Value::Address(a) => Cow::Owned(format!("{a:#x}")),
             Value::Str(s) => Cow::Borrowed(s),
             Value::Bool(b) => Cow::Borrowed(if *b { "true" } else { "false" }),
             Value::Null => Cow::Borrowed("-"),
@@ -100,11 +108,11 @@ impl Value<'_> {
         let rank = |v: &Value<'_>| match v {
             Value::Null => 0,
             Value::Bool(_) => 1,
-            Value::Int(_) => 2,
+            Value::Int(_) | Value::Address(_) => 2,
             Value::Str(_) => 3,
         };
         match (self, other) {
-            (Value::Int(a), Value::Int(b)) => a.cmp(b),
+            (Value::Int(a), Value::Int(b)) | (Value::Address(a), Value::Address(b)) => a.cmp(b),
             (Value::Str(a), Value::Str(b)) => a.cmp(b),
             (Value::Bool(a), Value::Bool(b)) => a.cmp(b),
             _ => rank(self).cmp(&rank(other)),
@@ -112,8 +120,8 @@ impl Value<'_> {
     }
 }
 
-/// A table to query: rows of cells, by column index.
-pub trait Table {
+/// A table to query: rows of cells, by column index. (Read on every core.)
+pub trait Table: Sync {
     /// Its columns.
     fn columns(&self) -> &[Column];
     /// How many rows it has.
@@ -242,7 +250,7 @@ fn eval(expr: &Expr, table: &dyn Table, row: usize) -> bool {
                 (Literal::Regex(re), Value::Str(s)) => re.is_match(s) == (*op == Op::Match),
                 (Literal::Regex(_), _) => *op == Op::NotMatch,
                 (_, Value::Null) => *op == Op::Ne,
-                (Literal::Int(n), Value::Int(v)) => compare(v.cmp(n), *op),
+                (Literal::Int(n), Value::Int(v) | Value::Address(v)) => compare(v.cmp(n), *op),
                 (Literal::Str(s), Value::Str(v)) => compare(v.as_ref().cmp(s.as_str()), *op),
                 (Literal::Bool(b), Value::Bool(v)) => compare(v.cmp(b), *op),
                 _ => *op == Op::Ne,
@@ -264,105 +272,50 @@ fn compare(o: Ordering, op: Op) -> bool {
 }
 
 /// Runs `query` over `table`.
+///
+/// # Errors
+///
+/// As [`find`]'s.
 pub fn run(query: &Query, table: &dyn Table) -> Result<Output, Error> {
-    let cols = table.columns();
-    let kept: Vec<usize> = (0..table.rows())
-        .filter(|&r| query.filter.as_ref().is_none_or(|f| eval(f, table, r)))
-        .collect();
-    let matched = kept.len();
-    let (columns, mut rows): (Vec<String>, Vec<Vec<Value<'static>>>) = if query.group.is_empty() {
-        let shown: Vec<usize> = if query.select.is_empty() {
-            (0..cols.len()).collect()
-        } else {
-            query.select.clone()
-        };
-        (
-            shown.iter().map(|&c| cols[c].name.to_string()).collect(),
-            kept.iter()
-                .map(|&r| {
-                    shown
-                        .iter()
-                        .map(|&c| table.cell(r, c).into_owned())
-                        .collect()
-                })
-                .collect(),
-        )
-    } else {
-        let sums: Vec<usize> = (0..cols.len())
-            .filter(|&c| cols[c].summable && cols[c].kind == Kind::Int)
-            .collect();
-        // Group by the keys' values: sort the rows by them, then fold runs.
-        let key = |r: usize| -> Vec<Value<'_>> {
-            query.group.iter().map(|&c| table.cell(r, c)).collect()
-        };
-        let mut order = kept.clone();
-        order.sort_by(|&a, &b| {
-            key(a)
-                .iter()
-                .zip(key(b).iter())
-                .map(|(x, y)| x.order(y))
-                .find(|o| o.is_ne())
-                .unwrap_or(Ordering::Equal)
-        });
-        let mut rows: Vec<Vec<Value<'static>>> = Vec::new();
-        let mut last: Option<Vec<Value<'_>>> = None;
-        for r in order {
-            let k = key(r);
-            if last.as_ref() != Some(&k) {
-                let mut row: Vec<Value<'static>> =
-                    k.iter().cloned().map(Value::into_owned).collect();
-                row.push(Value::Int(0));
-                row.extend(sums.iter().map(|_| Value::Int(0)));
-                rows.push(row);
-                last = Some(k);
-            }
-            let row = rows.last_mut().expect("a row per group");
-            let g = query.group.len();
-            if let Value::Int(n) = &mut row[g] {
-                *n += 1;
-            }
-            for (i, &c) in sums.iter().enumerate() {
-                if let (Value::Int(total), Value::Int(v)) = (&mut row[g + 1 + i], table.cell(r, c))
-                {
-                    *total += v;
-                }
-            }
-        }
-        let mut names: Vec<String> = query
-            .group
-            .iter()
-            .map(|&c| cols[c].name.to_string())
-            .collect();
-        names.push("count".to_string());
-        names.extend(sums.iter().map(|&c| cols[c].name.to_string()));
-        (names, rows)
-    };
+    let found = find(query, table)?;
+    Ok(Output {
+        rows: found.rows(table, 0..found.len()),
+        columns: found.columns,
+        matched: found.matched,
+    })
+}
+
+/// What `query` finds in `table`, to be read a part at a time.
+///
+/// # Errors
+///
+/// If it sorts by a column that its output doesn't have.
+pub fn find(query: &Query, table: &dyn Table) -> Result<Found, Error> {
+    let mut found = Found::new(query, table);
     // Sorting: by the keys given, or, when grouping, the first sum (else
     // the count), largest first.
     let mut keys: Vec<(usize, bool)> = Vec::new();
     for k in &query.sort {
-        let i = columns
-            .iter()
-            .position(|c| c.eq_ignore_ascii_case(&k.column))
-            .ok_or_else(|| Error {
-                at: 0,
-                message: format!(
-                    "can't sort by '{}': the output's columns are {}",
-                    k.column,
-                    columns.join(", ")
-                ),
-            })?;
+        let i = found.column(&k.column).ok_or_else(|| Error {
+            at: 0,
+            message: format!(
+                "can't sort by '{}': the output's columns are {}",
+                k.column,
+                found.columns.join(", ")
+            ),
+        })?;
         keys.push((i, k.descending));
     }
     if keys.is_empty() && !query.group.is_empty() {
         let g = query.group.len();
-        keys.push((if columns.len() > g + 1 { g + 1 } else { g }, true));
+        let sums = found.columns.len() > g + 1;
+        keys.push((if sums { g + 1 } else { g }, true));
     }
     if !keys.is_empty() {
-        rows.sort_by(|a, b| {
+        found.sort(table, |a, b| {
             keys.iter()
                 .map(|&(i, desc)| {
-                    let o = a[i].order(&b[i]);
+                    let o = a(i).order(&b(i));
                     if desc { o.reverse() } else { o }
                 })
                 .find(|o| o.is_ne())
@@ -370,13 +323,9 @@ pub fn run(query: &Query, table: &dyn Table) -> Result<Output, Error> {
         });
     }
     if let Some(n) = query.limit {
-        rows.truncate(n);
+        found.truncate(n);
     }
-    Ok(Output {
-        columns,
-        rows,
-        matched,
-    })
+    Ok(found)
 }
 
 #[cfg(test)]

@@ -8,26 +8,26 @@ use turbonop_explore::deps::compare::{Comparison, Lone, ProcessChange, Side, Sym
 pub(super) fn text(found: &Comparison) -> String {
     let mut out = String::new();
     let mut side = |title: &str, s: &Side| {
-        let _ = write!(out, "{title}: {}", s.given);
+        let _ = write!(out, "{title}: {}", s.path);
         if s.saved {
             out.push_str("  (a saved graph)");
         }
-        if let Some(system) = &s.system {
+        if let Some(system) = &s.system_name {
             let _ = write!(out, "  on {system}");
         }
         let _ = writeln!(out, "\n  {}", s.conclusion);
     };
     side("Before", &found.before);
     side("After", &found.after);
-    lone(&mut out, "Only before:", &found.only_before);
-    lone(&mut out, "Only after:", &found.only_after);
+    lone(&mut out, "Only before:", &found.removed);
+    lone(&mut out, "Only after:", &found.added);
     if !found.changed.is_empty() {
         out.push_str("\nNot the same:\n");
     }
     for c in &found.changed {
         let _ = writeln!(out, "  {}", c.name);
         for d in &c.differences {
-            let _ = writeln!(out, "      {}: {} -> {}", d.what, d.before, d.after);
+            let _ = writeln!(out, "      {}: {} -> {}", d.what, d.old, d.new);
         }
     }
     symbols(&mut out, "Imports newly missing:", &found.newly_missing);
@@ -79,9 +79,9 @@ fn symbols(out: &mut String, title: &str, list: &[Symbol]) {
         // (One from any library may only have been found there.)
         let new = if s.library.is_none() {
             ""
-        } else if s.before.is_none() {
+        } else if s.old_status.is_none() {
             "  (not imported before)"
-        } else if s.after.is_none() {
+        } else if s.new_status.is_none() {
             "  (not imported after)"
         } else {
             ""
@@ -102,14 +102,8 @@ fn process(out: &mut String, title: &str, list: &[ProcessChange]) {
     }
     for c in list {
         let says = |what: &Option<String>| what.clone().unwrap_or_else(|| "nothing said".into());
-        let _ = writeln!(
-            out,
-            "  {}: {} -> {}",
-            c.name,
-            says(&c.before),
-            says(&c.after)
-        );
-        if let Some(why) = &c.why_after {
+        let _ = writeln!(out, "  {}: {} -> {}", c.name, says(&c.old), says(&c.new));
+        if let Some(why) = &c.new_why {
             let _ = writeln!(out, "      {why}");
         }
     }

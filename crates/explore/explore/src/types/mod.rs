@@ -18,7 +18,7 @@ pub use layout::{Layout, Part, Variant, VariantPart, When};
 pub use layout_diff::{
     Change, LayoutDiff, Outline, PartDiff, VariantDiff, VariantPartDiff, VariantState,
 };
-pub use list::{ByCode, List, Listed, Page, PageRequest, Row, Sort, TypeCode};
+pub use list::{ByCode, List, ListRequest, Listed, Sort, TypeCode};
 pub use owned::{Owned, OwnedSymbol};
 pub use references::{Holder, HolderKind, Named, References};
 pub use templates::{Body, Copy, Template, Templates};
@@ -49,14 +49,8 @@ pub struct Request<'a> {
 /// What of a program's types. (`limit`: how many to list, at most.)
 #[derive(Clone, Copy, Debug)]
 pub enum Question<'a> {
-    /// All of them, the most wasteful first.
-    List {
-        /// See above.
-        limit: usize,
-    },
-    /// Those with a text in their names, in an order, from one on: what a
-    /// viewer shows.
-    Page(PageRequest<'a>),
+    /// All of them, or those with a text in their names, in an order.
+    List(ListRequest<'a>),
     /// One's layout.
     Layout {
         /// Which.
@@ -126,8 +120,6 @@ pub enum Which<'a> {
 pub enum Response {
     /// To [`Question::List`].
     List(List),
-    /// To [`Question::Page`].
-    Page(Page),
     /// To [`Question::Layout`].
     Layout(Layout),
     /// To [`Question::LayoutDiff`].
@@ -150,7 +142,7 @@ pub struct Definition {
     /// Its name.
     pub name: String,
     /// The source file.
-    pub file: String,
+    pub source: String,
     /// The line.
     pub line: u32,
 }
@@ -180,10 +172,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     }
     with_catalog(session, image, debug, |debug, all, code| {
         Ok(match question {
-            Question::List { limit } => Response::List(list::list(debug, all, limit)),
-            Question::Page(ref page) => {
-                Response::Page(list::page(session, debug, all, code, page)?)
-            }
+            Question::List(ref of) => Response::List(list::list(session, debug, all, code, of)?),
             Question::Layout { of, owned } => {
                 Response::Layout(one(session, debug, all, code, of, owned)?)
             }
@@ -197,7 +186,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
                 })?;
                 Response::Definition(Definition {
                     name: found.name.clone(),
-                    file,
+                    source: file,
                     line,
                 })
             }

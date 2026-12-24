@@ -34,7 +34,6 @@ turbonop-references.workspace = true
 turbonop-wasm.workspace = true
 turbonop-x86.workspace = true
 turbonop-xref.workspace = true
-serde_json.workspace = true
 
 [lints]
 workspace = true

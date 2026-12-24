@@ -41,8 +41,8 @@ fn text_and_json() {
     let (ok, out, _) = hexcavator(&["relocations", "-json", "-list"], &lib);
     assert!(ok);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(v["count"], 15);
-    assert_eq!(v["bytes"], 360);
+    assert_eq!(v["relocationCount"], 15);
+    assert_eq!(v["size"], 360);
     assert_eq!(v["symbolsFrom"], "debug");
     let types: Vec<(&str, u64)> = v["types"]
         .as_array()
@@ -60,7 +60,7 @@ fn text_and_json() {
             .unwrap()
             .iter()
             .find(|s| s["name"] == name)
-            .map(|s| (s["count"].as_u64().unwrap(), s["bytes"].as_u64().unwrap()))
+            .map(|s| (s["count"].as_u64().unwrap(), s["size"].as_u64().unwrap()))
     };
     assert_eq!(sym("color_names"), Some((8, 192)));
     assert_eq!(sym("vtable for Shape"), Some((6, 144)));
@@ -71,10 +71,13 @@ fn text_and_json() {
         .map(|t| t["name"].as_str().unwrap())
         .collect();
     assert_eq!(tables, ["color_names", "vtable for Shape"]);
-    let list = v["list"].as_array().unwrap();
+    let list = v["relocations"].as_array().unwrap();
     assert_eq!(list.len(), 15);
-    assert_eq!(list[0]["in"], "color_names");
-    assert!(list.iter().any(|r| r["to"] == "Shape::area() const"));
+    assert_eq!(list[0]["holder"], "color_names");
+    assert!(
+        list.iter()
+            .any(|r| r["targetName"] == "Shape::area() const")
+    );
     // -n: rows of each list.
     let (_, out, _) = hexcavator(&["relocations", "-n", "1"], &lib);
     assert!(out.contains("(1 more; --limit 0 lists all)"), "{out}");
@@ -98,7 +101,7 @@ fn other_formats() {
     );
     assert!(ok, "{err}");
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(v["count"], 10);
+    assert_eq!(v["relocationCount"], 10);
     assert_eq!(v["symbolsFrom"], "image");
     assert_eq!(v["tables"][0]["name"], "chained fixups");
     assert!(

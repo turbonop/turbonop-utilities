@@ -35,7 +35,7 @@ pub struct Overview {
 
 /// What says whose an image's bytes are.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "kebab-case", tag = "kind", content = "path")]
 pub enum DebugSource {
     /// A PDB.
     Pdb(PathBuf),
@@ -52,6 +52,7 @@ pub struct SectionSize {
     /// Its name.
     pub name: String,
     /// Its size.
+    #[serde(flatten)]
     pub size: Size,
     /// How much of that in memory is padding.
     pub padding: u64,
@@ -68,6 +69,7 @@ pub struct Named {
     /// Its name (empty, if not known).
     pub name: String,
     /// Its size.
+    #[serde(flatten)]
     pub size: Size,
 }
 
@@ -77,6 +79,7 @@ pub struct Named {
 #[serde(rename_all = "camelCase")]
 pub struct Attributed {
     /// That much.
+    #[serde(flatten)]
     pub size: Size,
     /// Of this: the COFF groups, or, without any, the sections.
     pub of: Size,

@@ -45,10 +45,10 @@
 
   /**
    * A symbol's name as a link to its page, with the context menu symbols
-   * have; as it is, if it stands for no symbol ("(none)", "[section .data]").
+   * have; as it is, if it stands for no symbol ("(in no symbol)", "[section .data]").
    */
   window.hexcSymbolLink = (file, name, kind) => {
-    if (!file || !name || /^[[(]/.test(name)) {
+    if (!file || !name || /^(\[|\((?!anonymous namespace\)))/.test(name)) {
       return name;
     }
     const a = document.createElement("a");

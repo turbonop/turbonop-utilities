@@ -77,7 +77,7 @@ fn folding_both_ways() {
     let canonical = folded["foldedInto"].as_str().unwrap().to_string();
     let it = about(&image, &canonical);
     assert!(it["file"].as_u64().unwrap() > 0);
-    let names: Vec<&str> = it["folded"]
+    let names: Vec<&str> = it["foldedNames"]
         .as_array()
         .unwrap()
         .iter()
@@ -96,13 +96,13 @@ fn inlined_into_and_inlined_everywhere() {
     let gone = about(&image, "forceInlinedFunction");
     assert_eq!(gone["found"], false);
     assert_eq!(gone["why"], "inlined");
-    assert_eq!(gone["inlinedCopies"]["copies"], 1);
+    assert_eq!(gone["inlinedCopies"]["copyCount"], 1);
     let into = gone["inlinedCopies"]["functions"][0]["function"].as_str();
     let into = into.unwrap();
     assert!(into.starts_with("DllMain("), "{into}");
     // And DllMain says so.
     let host = about(&image, into);
-    let inlined: Vec<&str> = host["inlined"]
+    let inlined: Vec<&str> = host["inlinedFunctions"]
         .as_array()
         .unwrap()
         .iter()
@@ -127,7 +127,7 @@ fn a_class_s_view_and_what_it_lacks() {
             .unwrap()
             .ends_with("throw_bad_alloc.obj")
     );
-    assert!(what["source"]["line"].as_u64().unwrap() > 0);
+    assert!(what["line"].as_u64().unwrap() > 0);
     // Declared, but with no code in the image.
     let assign = about(&image, "std::exception::operator=");
     assert_eq!(assign["found"], false);
@@ -183,15 +183,15 @@ fn why_a_name_is_not_there() {
         let copies = &clamp["inlinedCopies"];
         assert_eq!(copies["inlinee"], "shop::clamp");
         assert_eq!(
-            (&copies["copies"], &copies["functionCount"]),
+            (&copies["copyCount"], &copies["functionCount"]),
             (&4.into(), &3.into())
         );
         let sum = |list: &str| -> u64 {
             let all = copies[list].as_array().unwrap();
-            all.iter().map(|c| c["bytes"].as_u64().unwrap()).sum()
+            all.iter().map(|c| c["size"].as_u64().unwrap()).sum()
         };
         assert_eq!(copies["sites"].as_array().unwrap().len(), 4);
-        assert_eq!(Some(sum("sites")), copies["bytes"].as_u64());
+        assert_eq!(Some(sum("sites")), copies["size"].as_u64());
         assert_eq!(sum("sites"), sum("functions"));
 
         // A type; a function a class declares, which needs no code.
@@ -298,15 +298,15 @@ fn before_and_after() {
         assert_eq!(run["code"]["sameInstructions"], false);
         let lines = run["code"]["listing"]["lines"].as_array().unwrap();
         let of = |mark: &str| -> Vec<&str> {
-            let marked = lines.iter().filter(|l| l[0] == mark);
-            marked.filter_map(|l| l[1].as_str()).collect()
+            let marked = lines.iter().filter(|l| l["in"] == mark);
+            marked.filter_map(|l| l["text"].as_str()).collect()
         };
-        assert!(of("+").iter().any(|l| l.contains("refund")), "{format}");
-        assert!(!of("-").iter().any(|l| l.contains("refund")), "{format}");
+        assert!(of("new").iter().any(|l| l.contains("refund")), "{format}");
+        assert!(!of("old").iter().any(|l| l.contains("refund")), "{format}");
         // (Nothing is a difference only by its address, or its index.)
         for name in ["measure", "charge", "largest"] {
             let calls = |mark| of(mark).iter().filter(|l| l.contains(name)).count();
-            assert_eq!((calls("-"), calls("+")), (0, 0), "{format}: {name}");
+            assert_eq!((calls("old"), calls("new")), (0, 0), "{format}: {name}");
         }
 
         let refund = json("refund");

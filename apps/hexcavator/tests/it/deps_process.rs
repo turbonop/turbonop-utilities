@@ -240,7 +240,7 @@ fn elf_shadow_stacks_when_asked() {
     .unwrap();
     let g = copy.elf("clean");
     let p = of(&g, "shadow-stacks");
-    assert_eq!(p["verdict"], "whenAsked", "{p}");
+    assert_eq!(p["verdict"], "when-asked", "{p}");
     assert!(p["without"].as_array().unwrap().is_empty());
     let copy = Copy::of("process/elf", "older");
     copy.change(X64_LIBC, |d| {
@@ -279,12 +279,12 @@ fn elf_arm64() {
         modules(&g, "guarded-control-stacks", "without"),
         [("libplain.so".to_string(), true)]
     );
-    assert_eq!(verdict(&g, "branch-targets"), "inPart");
+    assert_eq!(verdict(&g, "branch-targets"), "in-part");
     assert_eq!(
         modules(&g, "branch-targets", "without"),
         [("libplain.so".to_string(), false)]
     );
-    assert_eq!(verdict(&g, "signed-returns"), "inPart");
+    assert_eq!(verdict(&g, "signed-returns"), "in-part");
     assert_eq!(verdict(&g, "no-execute-stack"), "yes");
 }
 
@@ -300,7 +300,7 @@ fn pe() {
         "control-flow-guard",
         "address-randomization",
     ] {
-        assert_eq!(verdict(&g, key), "inPart", "{key}");
+        assert_eq!(verdict(&g, key), "in-part", "{key}");
         assert_eq!(
             modules(&g, key, "without"),
             [("plain.dll".to_string(), false)],

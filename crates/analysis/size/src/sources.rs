@@ -302,6 +302,9 @@ pub struct Maps {
     /// Whether symbols are labeled by what the image shows without a symbol
     /// table or debug information ([`turbonop_program_model::inferred`]).
     pub inferred: bool,
+    /// The debug information that was found for it, and why it doesn't do,
+    /// if so.
+    pub refused: Option<String>,
 }
 
 impl Maps {

@@ -16,16 +16,17 @@ use crate::{Address, Error, Session};
 
 /// The templates that have several instances.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Templates {
     /// How many there are.
-    pub templates: usize,
+    pub template_count: usize,
     /// The bytes of code of all their instances.
     pub size: u64,
     /// The bytes that folding identical ones would save, of them all.
     pub saving: u64,
     /// As many as were asked for: those that folding would save the most
     /// of first, and then the largest.
-    pub list: Vec<Template>,
+    pub templates: Vec<Template>,
 }
 
 /// A template: the functions of one name, but for its template arguments.
@@ -39,19 +40,21 @@ pub struct Template {
     pub size: u64,
     /// How many instances the image names, those that were folded too. (By
     /// name: one can have several copies.)
-    pub instances: usize,
+    pub instance_count: usize,
     /// How many of them have code of their own: what was left after the
     /// linker's folding.
-    pub copies: usize,
+    pub copy_count: usize,
     /// How many there would be if every copy that is identical to another
     /// (the same code, that refers to the same things) and that the linker
     /// may fold were folded.
-    pub distinct: usize,
+    pub distinct_count: usize,
     /// The bytes that would save.
     pub saving: u64,
     /// How alike the copies are, in thousandths: the bytes that are equal
     /// at equal offsets, of the longer's, for each copy and the next. No
     /// more than a hint of what they could share. None, for one copy.
+    /// (Serialized as a number from 0 to 1, as every likeness is.)
+    #[serde(serialize_with = "crate::thousandths_if_known")]
     pub similarity: Option<u16>,
     /// Its distinct bodies, those with the most to save first.
     pub bodies: Vec<Body>,
@@ -153,9 +156,9 @@ pub(super) fn templates(
             let template = Template {
                 name,
                 size: t.size,
-                instances,
-                copies: t.copies.len(),
-                distinct: 0,
+                instance_count: instances,
+                copy_count: t.copies.len(),
+                distinct_count: 0,
                 saving: 0,
                 similarity: None,
                 bodies: Vec::new(),
@@ -197,10 +200,10 @@ pub(super) fn templates(
     );
     list.truncate(limit);
     Ok(Templates {
-        templates,
+        template_count: templates,
         size,
         saving,
-        list,
+        templates: list,
     })
 }
 
@@ -292,7 +295,7 @@ fn fold(template: &mut Template, t: &mut Found, class: &dyn Fn(u64) -> Option<u6
     }
     let saving = |b: &Body| b.size.saturating_mul(b.copies.len() as u64 - 1);
     bodies.sort_by_key(|b| std::cmp::Reverse((saving(b), b.size)));
-    template.distinct = bodies.len();
+    template.distinct_count = bodies.len();
     template.saving = total(bodies.iter().map(saving));
     template.bodies = bodies;
 }

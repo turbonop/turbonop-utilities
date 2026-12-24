@@ -191,8 +191,60 @@ function typedPattern(typed) {
 }
 
 /**
+ * Each tool that not every file has: the command it runs, and whether it is
+ * only of a linked image ("linked"), and one with debug information
+ * ("debug").
+ */
+const NEEDS = {
+  dump: ["dump"],
+  disassemble: ["disasm", "linked"],
+  part: ["part", "linked"],
+  resources: ["resources"],
+  deps: ["deps"],
+  checksec: ["security"],
+  everythingDiff: ["diff", "linked"],
+  audit: ["security", "debug"],
+  relocations: ["relocations"],
+  init: ["init"],
+  generics: ["generics"],
+  panics: ["panics"],
+  futures: ["futures"],
+  findings: ["findings", "debug"],
+  recommend: ["recommend", "debug"],
+  why: ["why", "debug"],
+  refs: ["refs", "debug"],
+  xref: ["refs", "debug"],
+  unreachable: ["refs", "debug"],
+  vtables: ["refs", "debug"],
+  identical: ["refs", "debug"],
+  query: ["symbols", "debug"],
+  types: ["types"],
+  templates: ["types"],
+  layout: ["types"],
+  inlines: ["inlines"],
+  sourcefiles: ["sourcefiles"],
+  data: ["data", "debug"],
+  functionsDiff: ["diff", "debug"],
+  findingsDiff: ["findings", "debug"],
+  typesDiff: ["types"],
+  lenses: ["symbols", "debug"],
+  annotations: ["annotations"],
+  pdb: ["dump pdb"],
+  dwarf: ["dump dwarf"],
+};
+
+/** The tools for a file, by the `commands` hexcavator says read it, and what it is. */
+function toolsOf(info) {
+  const linked = info.kind === "linked";
+  const debug = linked && !!info.debug && info.debug.kind !== "unreadable";
+  const has = ([command, only]) => info.commands.includes(command) && (only === "debug" ? debug : only !== "linked" || linked);
+  const some = Object.keys(NEEDS).filter((id) => has(NEEDS[id]));
+  return ["report", "compare", "info", ...(info.strippable ? ["stripped"] : []), ...some];
+}
+
+/**
  * What hexcavator says a file supports (`hexcavator info -json`): its format, kind,
- * debug information, and `tools`. Without it (hexcavator couldn't say), what
+ * debug information, and `tools` (see toolsOf). Without it (hexcavator couldn't say), what
  * every file has, whatever its name or format: its size report, a
  * comparison, and what it is.
  */
@@ -411,6 +463,36 @@ function withOptions(args, ...options) {
   return [...args.slice(0, name), ...options, ...args.slice(name)];
 }
 
+/** Whether a command (its `args`) lists rows that can be had a page at a time: all of a query's. */
+const isPaged = (args) => args[0] === "symbols" && args[1] === "-n" && args[2] === "0";
+
+/** The columns of `symbols` whose rows come the largest first. */
+const LARGEST_FIRST = ["file", "vm", "line", "count"];
+
+/**
+ * A paged command's arguments (see isPaged) for `n` rows of its answer from
+ * row `from` (all, without them), of those with `filter` in them, in order
+ * of the column `sort`, descending if `desc`.
+ * @param {string[]} args
+ * @param {{ from?: number, n?: number, filter?: string, sort?: string, desc?: boolean }} which
+ */
+function pageArgs(args, { from, n, filter, sort, desc }) {
+  const options = ["-n", String(n || 0)];
+  if (from) {
+    options.push("-from", String(from));
+  }
+  if (typeof filter === "string" && filter) {
+    options.push("-filter", filter);
+  }
+  if (typeof sort === "string" && sort) {
+    options.push("-sort", sort);
+    if (!!desc !== LARGEST_FIRST.includes(sort)) {
+      options.push("-reverse");
+    }
+  }
+  return [args[0], ...options, ...args.slice(3)];
+}
+
 /** A command's arguments with -json. */
 function jsonArgs(args) {
   return args.includes("-json") ? args.slice() : withOptions(args, "-json");
@@ -486,7 +568,7 @@ function asked(file, link, base) {
     return { title: `References: ${link.typeRefs} (${baseName(file)})`, args: ["types", "-refs", link.typeRefs, file] };
   }
   if (is(link.copiesOf)) {
-    return { title: `Copies of ${link.copiesOf}`, args: ["symbols", file, `${nameIs(link.copiesOf)} select name, kind, file, vm, rva, compiland, library`] };
+    return { title: `Copies of ${link.copiesOf}`, args: ["symbols", "-n", "0", file, `${nameIs(link.copiesOf)} select name, kind, file, vm, rva, compiland, library`] };
   }
   if (is(link.template)) {
     return { title: `Function Templates (${baseName(file)})`, args: ["types", "-templates", "-n", "0", file], filter: link.template };
@@ -516,7 +598,7 @@ function tableOf(entry, id) {
 }
 
 /** A query's table: likewise. (null: one that would be taken for an option.) */
-const queryOf = (file, query) => (/^\s*-/.test(query) ? null : { title: titleOf({ label: "Query Symbols…" }, { file }), args: ["symbols", file, query], file, query });
+const queryOf = (file, query) => (/^\s*-/.test(query) ? null : { title: titleOf({ label: "Query Symbols…" }, { file }), args: ["symbols", "-n", "0", file, query], file, query });
 
 /** What a page's link says more than once: its files. */
 const LISTED = ["more", "moreBases"];
@@ -611,7 +693,7 @@ function follows(args, other) {
 function argsWith(tool, entry, answer) {
   switch (tool.id) {
     case "query":
-      return ["symbols", entry.file, answer];
+      return ["symbols", "-n", "0", entry.file, answer];
     case "layout":
       return ["types", "-layout", answer, entry.file];
     default:
@@ -628,7 +710,7 @@ function titleOf(tool, entry, answer) {
 /**
  * The arguments for symbols to pick from: functions, or all; those whose
  * names, source files, or objects have what is `typed`; the largest `n`
- * (the answer's `matched` counts them all).
+ * (the answer's `matchCount` counts them all).
  */
 function symbolsArgs(file, functionsOnly, typed, n) {
   let filter = functionsOnly ? "kind=function" : "(kind=function or kind=data or kind=public or kind=string)";
@@ -658,10 +740,10 @@ function atArgs(file, address) {
  * the symbol there, each with how far into it the address is, and its place.
  */
 function atPicks(at) {
-  const sources = at.sources || {};
-  const symbol = sources.symbols;
-  const into = symbol ? BigInt(at.offset || at.address) - BigInt(symbol.start) : 0n;
-  const place = ["sections", "compileunits"].map((s) => sources[s] && baseName(sources[s].label)).filter(Boolean).join(" · ");
+  const of = (source) => (at.ranges || []).find((r) => r.dataSource === source);
+  const symbol = of("symbols");
+  const into = symbol ? BigInt(at.rva || at.address) - BigInt(symbol.start) : 0n;
+  const place = ["sections", "compileunits"].map(of).filter((r) => r && r.name).map((r) => baseName(r.name)).join(" · ");
   return (at.symbols || []).map((s) => ({
     label: s.name,
     description: `${into ? `+0x${into.toString(16)} · ` : ""}${s.kind}${s.folded ? ", folded" : ""}`,
@@ -672,12 +754,12 @@ function atPicks(at) {
 
 /** The arguments for types to pick from: as symbolsArgs, by name. */
 function typesArgs(file, typed, n) {
-  return ["types", "-json", "-n", String(n), "-sort", "size", "-desc", ...(typed && typed.trim() ? ["-regex", "-filter", typedPattern(typed)] : []), file];
+  return ["types", "-json", "-n", String(n), "-sort", "size", ...(typed && typed.trim() ? ["-regex", "-filter", typedPattern(typed)] : []), file];
 }
 
 /** The arguments for all the functions from source files named as `source` is (functionsByLine's rows). */
 function sourceFunctionsArgs(file, source) {
-  return ["symbols", "-json", file, `kind=function and source~'(?i)(^|[\\\\/])${asPattern(baseName(source))}$' select name, file, source, line`];
+  return ["symbols", "-json", file, `kind=function and source~'(?i)(^|[\\\\/])${asPattern(baseName(source))}$' select name, file, source, line limit 0`];
 }
 
 /**
@@ -720,7 +802,7 @@ function compareArgs(file, name, typed, n, family) {
   if (family) {
     filter += ` and name~'^${family.split("<>").map(asPattern).join("<.*>")}'`;
   }
-  return ["symbols", "-json", file, `${filter} sort by file desc select name, file${family ? "" : ` limit ${n}`}`];
+  return ["symbols", "-json", file, `${filter} sort by file desc select name, file limit ${family ? 0 : n}`];
 }
 
 /**
@@ -731,12 +813,12 @@ function whyRows(why) {
   if (!why.reached) {
     return [{ label: "Nothing reaches it", description: why.comdat ? "(a COMDAT the linker kept)" : "(kept with its section)", icon: "circle-slash" }];
   }
-  if (!why.root) {
+  if (!why.keptBy) {
     return [{ label: "It is a root", description: "", icon: "debug-start" }];
   }
-  const rows = [{ label: why.root.name, description: why.root.reason, icon: "debug-start", name: why.root.name }];
+  const rows = [{ label: why.keptBy.name, description: why.keptBy.reason, icon: "debug-start", name: why.keptBy.name }];
   for (const step of why.chain || []) {
-    rows.push({ label: step.name, description: step.edge, icon: step.edge.startsWith("call") ? "debug-step-into" : "arrow-right", name: step.name });
+    rows.push({ label: step.name, description: step.edge.replace("-", " "), icon: step.edge.startsWith("call") ? "debug-step-into" : "arrow-right", name: step.name });
   }
   return rows;
 }
@@ -965,6 +1047,7 @@ module.exports = {
   withStripped,
   nameIs,
   toolsFor,
+  toolsOf,
   sidebarFor,
   argsWith,
   titleOf,
@@ -980,6 +1063,8 @@ module.exports = {
   samePath,
   isTable,
   jsonArgs,
+  isPaged,
+  pageArgs,
   asked,
   follows,
   shapeOf,

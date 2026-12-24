@@ -23,14 +23,15 @@ Images are read in parallel; the lines are in the images' order.";
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::flag(&["recurse", "r"], "look in directories' subdirectories too"),
     options::value(
-        &["limit"],
+        &["limit", "n"],
         "<n>",
-        "libraries and compilands per image (default 20; 0: all)",
+        "how many libraries and compilands to give of each image (default 20; 0: all)",
     ),
     options::flag(
         &["findings"],
         "include the findings' totals (slower: reads every symbol)",
     ),
+    options::flag(&["json"], "as JSON: as it always is"),
 ];
 
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
@@ -47,7 +48,8 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let images = batch::compute(session, &request)?;
     let mut text = Vec::new();
     for image in &images {
-        serde_json::to_writer(&mut text, image).map_err(|e| e.to_string())?;
+        serde_json::to_writer(&mut text, &turbonop_explore::Answer::new(image))
+            .map_err(|e| e.to_string())?;
         text.push(b'\n');
     }
     let printed = crate::out::print(&text);

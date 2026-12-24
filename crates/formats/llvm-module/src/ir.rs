@@ -222,6 +222,8 @@ impl Comdat<'_> {
 /// A global variable.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GlobalVar<'d> {
+    /// Where its record starts, in bits from the stream's start.
+    pub bit_offset: u64,
     /// Its name.
     pub name: Name<'d>,
     /// Its value ID.
@@ -275,6 +277,8 @@ impl GlobalVar<'_> {
 /// A function: declared or defined.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Function<'d> {
+    /// Where its record starts, in bits from the stream's start.
+    pub bit_offset: u64,
     /// Its name.
     pub name: Name<'d>,
     /// Its value ID.
@@ -334,6 +338,8 @@ pub enum AliasKind {
 /// An alias or an ifunc.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Alias<'d> {
+    /// Where its record starts, in bits from the stream's start.
+    pub bit_offset: u64,
     /// Which.
     pub kind: AliasKind,
     /// Its name.
@@ -1219,6 +1225,7 @@ impl<'d> ModuleReader<'_, 'd> {
         let linkage = Linkage::from_code(r[3]);
         let value = low32(self.m.values.len() as u64);
         let g = GlobalVar {
+            bit_offset: at,
             name,
             value,
             value_type,
@@ -1280,6 +1287,7 @@ impl<'d> ModuleReader<'_, 'd> {
         let value = low32(self.m.values.len() as u64);
         let ptr = self.pointer_to(fty, address_space);
         let f = Function {
+            bit_offset: at,
             name,
             value,
             function_type: fty,
@@ -1351,6 +1359,7 @@ impl<'d> ModuleReader<'_, 'd> {
         let target = low32(next().unwrap_or(0));
         let linkage = Linkage::from_code(next().unwrap_or(0));
         let mut a = Alias {
+            bit_offset: at,
             kind: if code == MODULE_CODE_IFUNC {
                 AliasKind::IFunc
             } else {

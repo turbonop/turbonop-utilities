@@ -31,6 +31,7 @@ turbonop-wasm-isa.workspace = true
 turbonop-llvm-bitcode.workspace = true
 turbonop-llvm-bitcode-embedded.workspace = true
 turbonop-llvm-ir.workspace = true
+turbonop-llvm-module.workspace = true
 turbonop-clr.workspace = true
 turbonop-dex.workspace = true
 turbonop-java.workspace = true

@@ -1,7 +1,7 @@
 //! Unit tests: the bit reader, abbreviations of every kind, `BLOCKINFO`,
 //! blocks, records, streams and wrappers, the symbol table; and hostile
 //! inputs (every fixture truncated and corrupted). (The IR's are
-//! turbonop-llvm-ir's.)
+//! turbonop-llvm-module's.)
 
 use alloc::string::String;
 use alloc::vec;

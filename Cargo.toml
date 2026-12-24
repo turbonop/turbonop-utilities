@@ -88,6 +88,7 @@ turbonop-macho-image = { path = "crates/formats/macho-image" }
 turbonop-macho-object = { path = "crates/formats/macho-object" }
 turbonop-wasm = { path = "crates/formats/wasm" }
 turbonop-llvm-bitcode = { path = "crates/formats/llvm-bitcode" }
+turbonop-llvm-module = { path = "crates/formats/llvm-module" }
 turbonop-llvm-bitcode-embedded = { path = "crates/formats/llvm-bitcode-embedded" }
 turbonop-clr = { path = "crates/formats/clr" }
 turbonop-dex = { path = "crates/formats/dex" }

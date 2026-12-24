@@ -30,4 +30,4 @@ workspace = true
 
 [dev-dependencies]
 turbonop-global-alloc.workspace = true
-turbonop-llvm-ir.workspace = true
+turbonop-llvm-module.workspace = true

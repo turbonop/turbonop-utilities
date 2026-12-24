@@ -366,6 +366,9 @@ pub struct Instruction {
     pub ty: Option<u32>,
     /// Where its operands are in [`FunctionBody::operands`].
     pub operands: (u32, u32),
+    /// Where its record starts, in bits from its body's
+    /// [`bit_offset`](FunctionBody::bit_offset).
+    pub offset: u32,
     /// Its record's size, in bits.
     pub bits: u32,
     /// Its source location.
@@ -472,6 +475,23 @@ impl<'d> FunctionBody<'d> {
     pub fn operands_of(&self, i: &Instruction) -> &[Operand] {
         let (start, len) = (i.operands.0 as usize, i.operands.1 as usize);
         self.operands.get(start..start + len).unwrap_or(&[])
+    }
+
+    /// The basic blocks instruction `index` (of
+    /// [`instructions`](FunctionBody::instructions)) may go to, if it's a
+    /// terminator: its operands' blocks, in order (`br`'s true then false,
+    /// `invoke`'s normal then unwind, `switch`'s default then its cases');
+    /// nothing for any other instruction (a `phi`'s blocks are where it
+    /// came from), or no instruction.
+    pub fn successors(&self, index: usize) -> impl Iterator<Item = u32> + '_ {
+        let operands = match self.instructions.get(index) {
+            Some(i) if i.opcode.is_terminator() => self.operands_of(i),
+            _ => &[],
+        };
+        operands.iter().filter_map(|o| match o {
+            Operand::Block(b) => Some(*b),
+            _ => None,
+        })
     }
 
     /// The functions it calls directly (indexes into
@@ -590,6 +610,8 @@ struct Reader<'c, 'm, 'd> {
     last_loc: Option<DebugLoc>,
     /// Operand bundle values waiting for their call.
     bundles: Vec<Operand>,
+    /// Where the record being read starts, in bits from the body's start.
+    at: u64,
 }
 
 impl<'d> Reader<'_, '_, 'd> {
@@ -804,6 +826,7 @@ impl<'d> Reader<'_, '_, 'd> {
             value,
             ty,
             operands: (start, len),
+            offset: low32(self.at),
             bits: low32(bits),
             debug_loc: None,
         });
@@ -1525,6 +1548,7 @@ pub(crate) fn read_body<'d>(
         block: 0,
         last_loc: None,
         bundles: Vec::new(),
+        at: 0,
     };
     // The arguments come first.
     if let Some(f) = function.and_then(|f| ctx.module.functions.get(f))
@@ -1573,6 +1597,7 @@ impl<'d> Reader<'_, '_, 'd> {
                     ops.clear();
                     let head = c.read_record(a, &mut ops)?;
                     let bits = c.position() - before;
+                    self.at = before - self.body.bit_offset;
                     self.record(head.code, &ops, bits);
                 }
             }

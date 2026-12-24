@@ -1399,6 +1399,7 @@ dependencies = [
  "turbonop-llvm-bitcode",
  "turbonop-llvm-bitcode-embedded",
  "turbonop-llvm-ir",
+ "turbonop-llvm-module",
  "turbonop-loongarch",
  "turbonop-lx",
  "turbonop-macho",
@@ -1678,7 +1679,7 @@ dependencies = [
  "turbonop-elf",
  "turbonop-global-alloc",
  "turbonop-llvm-bitcode",
- "turbonop-llvm-ir",
+ "turbonop-llvm-module",
  "turbonop-macho",
  "turbonop-object",
  "turbonop-object-any",
@@ -1689,9 +1690,18 @@ dependencies = [
 name = "turbonop-llvm-ir"
 version = "0.0.7"
 dependencies = [
- "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-isa",
+ "turbonop-llvm-module",
+]
+
+[[package]]
+name = "turbonop-llvm-module"
+version = "0.0.7"
+dependencies = [
+ "turbonop-core",
+ "turbonop-global-alloc",
+ "turbonop-hash",
  "turbonop-llvm-bitcode",
  "turbonop-par",
 ]
@@ -1772,7 +1782,7 @@ dependencies = [
  "turbonop-java",
  "turbonop-llvm-bitcode",
  "turbonop-llvm-bitcode-embedded",
- "turbonop-llvm-ir",
+ "turbonop-llvm-module",
  "turbonop-lx",
  "turbonop-macho",
  "turbonop-macho-image",

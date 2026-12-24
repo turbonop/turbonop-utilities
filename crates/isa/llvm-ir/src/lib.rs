@@ -1,99 +1,119 @@
-//! LLVM IR, as bitcode holds it: decoded from the record stream that
-//! turbonop-llvm-bitcode's bitstream reader walks.
+//! LLVM IR's instructions as an instruction set, in turbonop-isa's
+//! vocabulary: opcodes ([`IrOpcode`], a [`turbonop_isa::Opcode`]), control
+//! flow ([`flow`], a [`ControlFlow`] with basic blocks as the addresses),
+//! and [`attributes`].
 //!
-//! [`Bitcode`] is a bitcode file's IR: each module's identification,
-//! triple, data layout, types, attributes, globals, functions, aliases,
-//! ifuncs, comdats, constants, metadata (with the debug information that
-//! names sources and functions), operand bundle tags and sync scopes;
-//! every function body's instructions, decoded (relative value IDs,
-//! forward references, types), with what each calls and refers to and the
-//! size of its block; and the file's symbol table (the `irsymtab` LTO
-//! links with, turbonop-llvm-bitcode's).
+//! The modules, and their functions' bodies, decoded from bitcode, are
+//! turbonop-llvm-module's.
 //!
-//! The instructions are in turbonop-isa's vocabulary as far as it fits an
-//! IR: [`Opcode`] is a `turbonop_isa::Opcode`, a body's instructions'
-//! control flow is a `turbonop_isa::ControlFlow` (basic blocks as the
-//! addresses, [`FunctionBody::flow`], with each terminator's
-//! [`successors`](FunctionBody::successors)), and [`attributes`] are
-//! turbonop-isa's. turbonop-isa's `Isa` (decoding an instruction from
-//! bytes at an address) doesn't fit: an IR instruction is a record read
-//! with its block's abbreviations, the function's value numbering, and the
-//! module's types, so a body is decoded whole.
-//!
-//! The container (the bitstream, the wrapper, the identification, string,
-//! and symbol tables, bitcode as an object) is turbonop-llvm-bitcode's; finding
-//! bitcode embedded in objects, images, and archives is
-//! turbonop-llvm-bitcode-embedded's.
-//!
-//! Bitcode from other LLVM versions is read as LLVM reads it: records
-//! and blocks this reader doesn't know are skipped, and old records'
-//! layouts are understood. Malformed input gives an error or less, never
-//! a panic: every read is bounds-checked. Function bodies are decoded on
-//! every core.
+//! What doesn't fit: turbonop-isa's [`Isa`](turbonop_isa::Isa) decodes an
+//! instruction from bytes at an address; an IR instruction is a record of
+//! a bitstream, read with its block's abbreviations, the function's value
+//! numbering, and the module's types, so a body is decoded whole
+//! ([`FunctionBody`]), not an instruction at a time. And a terminator has
+//! successors, not a next instruction: [`FunctionBody::successors`] says
+//! where each goes.
 //!
 //! # Evidence
 //!
-//! Covers the IR of every module a bitcode file holds, as listed above.
-//! Leaves out: the container (`turbonop-llvm-bitcode`'s), IR as text (llvm-dis's
-//! output is the oracle, not written here), writing bitcode, and
-//! turbonop-isa's `Isa` (above).
-//!
-//! Its oracles, and how they're checked:
-//!
-//! - llvm-dis (LLVM 24): `tests/llvm.rs` (CI, `modules_match_llvm_dis`)
-//!   checks every module of testdata/llvm-bitcode's fixtures against its
-//!   `<file>.ll`: the triple, data layout, and source file; every global,
-//!   function, alias, ifunc, and comdat with its properties; named
-//!   structures' bodies; attribute sets; each body's instructions'
-//!   opcodes, basic blocks, debug records, callees, and globals referred
-//!   to; the debug information's compile units, files, and subprograms.
-//! - llvm-bcanalyzer: `function_blocks_match_llvm_bcanalyzer` (CI) checks
-//!   the function blocks' sizes against `<file>.dump.txt`.
-//! - Real bitcode, the reader against itself (private: everything it
-//!   decodes of the 609 modules in 594 bitcode files clang made of LLVM's
-//!   sources and embedded in testdata's, the same before and after the
-//!   split from turbonop-llvm-bitcode; see #141).
-//! - The unit tests (`src/tests.rs`, CI): names as LLVM writes them, types,
-//!   constants, attribute groups, and metadata records of every kind,
-//!   relative and absolute value IDs, short, truncated, and corrupted
-//!   records, deep nesting, bodies on every core, and the fuzzer's
-//!   findings (`fuzzer_finds`).
-//! - Damage: the `llvm-bitcode` fuzz target (every module, type, function, body
-//!   and instruction, and symbol table, of bitcode files and embedded
-//!   bitcode), its fixed findings replayed by apps/fuzz's `regressions`
-//!   test (CI).
-//!
-//! # Provenance
-//!
-//! The record codes are turbonop-llvm-bitcode's (generated from LLVM's
-//! headers). The reader follows LLVM's: linkages as `BitcodeReader.cpp`'s
-//! `getDecodedLinkage` decodes them, metadata numbered as
-//! `MetadataLoader.cpp` numbers it, and names as `AsmWriter.cpp` writes
-//! them. All as of LLVM 24 (llvm-project `c74b358f44c3`) (Apache License
-//! 2.0 with LLVM Exceptions: see LICENSE-LLVM).
+//! `tests/vocabulary.rs` (CI) checks every instruction of
+//! testdata/llvm-bitcode's fixtures: its opcode's number dense and one per
+//! opcode, and its control flow what its opcode is, to blocks its body
+//! has. That the opcodes and blocks are LLVM's is turbonop-llvm-module's
+//! to show (against llvm-dis).
 
 #![warn(missing_docs)]
 
 #[cfg(test)]
 use turbonop_global_alloc as _;
 
-extern crate alloc;
+use turbonop_isa::{Attributes, ControlFlow, FlowKind, Target};
+use turbonop_llvm_module::{Callee, FunctionBody, Opcode};
 
-mod flow;
-mod function;
-mod ir;
-mod metadata;
-pub mod types;
+/// An IR instruction's opcode as turbonop-isa's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct IrOpcode(pub Opcode);
 
-pub use flow::attributes;
-pub use function::{Call, Callee, FunctionBody, Instruction, Opcode, Operand};
-pub use ir::{
-    Alias, AliasKind, Attribute, AttributeGroup, Bitcode, Comdat, Constant, ConstantKind,
-    DllStorage, Function, GlobalVar, Linkage, Module, ThreadLocal, UnnamedAddr, ValueRef,
-    Visibility,
-};
-pub use metadata::{CompileUnit, DiFile, Metadata, MetadataNode, MetadataView, Subprogram};
-pub use types::{Type, TypeTable};
+impl turbonop_isa::Opcode for IrOpcode {
+    const COUNT: u32 = Opcode::COUNT;
 
-#[cfg(test)]
-mod tests;
+    #[inline]
+    fn index(self) -> u32 {
+        self.0.index()
+    }
+
+    #[inline]
+    fn mnemonic(self) -> &'static str {
+        self.0.name()
+    }
+}
+
+/// How control leaves instruction `index`, blocks numbered as
+/// addresses (none for no instruction: [`ControlFlow::NEXT`]): a `br` to
+/// one block jumps there (`Target::Direct`), a branch to one of several
+/// (a conditional `br`, `switch`, `indirectbr`, `catchswitch`) jumps to
+/// one of [`successors`](FunctionBody::successors) (`Target::Table`);
+/// `catchret`, and `cleanupret` to a block, jump; `ret`, `resume`, and
+/// `cleanupret` to the caller return; `unreachable` traps; `call`
+/// calls (a function, `Target::None`; a pointer, `Target::Indirect`),
+/// and `invoke` and `callbr` call, then go on at one of their
+/// successors (`Target::Table`).
+pub fn flow(body: &FunctionBody<'_>, index: usize) -> ControlFlow {
+    let Some(i) = body.instructions.get(index) else {
+        return ControlFlow::NEXT;
+    };
+    let successors = body.successors(index).count();
+    let jump = || match (successors, body.successors(index).next()) {
+        (1, Some(b)) => ControlFlow::new(FlowKind::Jump, Target::Direct(u64::from(b))),
+        _ => ControlFlow::new(FlowKind::Jump, Target::Table),
+    };
+    match i.opcode {
+        Opcode::Ret | Opcode::Resume => ControlFlow::RETURN,
+        Opcode::CleanupRet if successors == 0 => ControlFlow::RETURN,
+        Opcode::Unreachable => ControlFlow::TRAP,
+        Opcode::Br
+        | Opcode::Switch
+        | Opcode::IndirectBr
+        | Opcode::CatchSwitch
+        | Opcode::CatchRet
+        | Opcode::CleanupRet => jump(),
+        Opcode::Call => {
+            let indirect = body
+                .calls
+                .iter()
+                .find(|c| c.instruction as usize == index)
+                .is_some_and(|c| c.callee == Callee::Indirect);
+            ControlFlow::new(
+                FlowKind::Call,
+                if indirect {
+                    Target::Indirect
+                } else {
+                    Target::None
+                },
+            )
+        }
+        Opcode::Invoke | Opcode::CallBr => ControlFlow::new(FlowKind::Call, Target::Table),
+        _ => ControlFlow::NEXT,
+    }
+}
+
+/// The blocks a [`Target::Table`] transfer may go to, each given to `f`
+/// (its [`successors`](FunctionBody::successors)).
+pub fn table_targets(body: &FunctionBody<'_>, index: usize, f: &mut dyn FnMut(u64)) {
+    if flow(body, index).target == Target::Table {
+        for b in body.successors(index) {
+            f(u64::from(b));
+        }
+    }
+}
+
+/// What `opcode` does beyond its values, memory, and control flow: a
+/// `fence` orders memory (`BARRIER`), `cmpxchg` and `atomicrmw` are
+/// atomic (and order memory as their orderings say: `ATOMIC | BARRIER`).
+pub fn attributes(opcode: Opcode) -> Attributes {
+    match opcode {
+        Opcode::Fence => Attributes::BARRIER,
+        Opcode::AtomicCmpXchg | Opcode::AtomicRmw => Attributes::ATOMIC | Attributes::BARRIER,
+        _ => Attributes::NONE,
+    }
+}

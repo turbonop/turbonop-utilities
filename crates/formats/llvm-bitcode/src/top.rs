@@ -1,7 +1,7 @@
 //! The top-level blocks of an IR bitstream that aren't IR: each module's
 //! identification (`IDENTIFICATION_BLOCK`), and the string and symbol
 //! tables (`STRTAB`, `SYMTAB`) the file's modules and LTO share.
-//! (`MODULE_BLOCK`s are turbonop-llvm-ir's.)
+//! (`MODULE_BLOCK`s are turbonop-llvm-module's.)
 
 use alloc::vec::Vec;
 

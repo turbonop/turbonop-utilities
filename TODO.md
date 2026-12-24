@@ -618,8 +618,14 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     types (which its metadata has as sizes alone).
   - **What trimming would remove**, for `recommend`: reachability, with
     reflection's and overrides' uses.
-  - **What an assembly loads**: its P/Invokes' libraries (ImplMap), and the
-    assemblies it refers to, in `deps` (which says it doesn't follow them).
+  - **What an assembly loads** (`deps` has its assemblies, framework, and
+    P/Invokes' libraries). Not yet: an application in one file (its bundle's
+    directory, and the assemblies in it); satellite assemblies and
+    netmodules; .NET's environment variables (`DOTNET_ROLL_FORWARD`,
+    `DOTNET_ROOT`, startup hooks); names that IL loads (`Assembly.Load`,
+    `NativeLibrary.Load`) for `--dynamic`; .NET's native libraries on Linux
+    and macOS (its names there, `lib<name>.so`, are said not to be known);
+    WinRT components' metadata (`.winmd`).
   - **Compilands whose names differ only in case** (`a` and `A`, which
     .NET types may have) are one to `builder.rs` (`Identity::ByName`).
   - **`dump`**: the tables, and resources; `info --json`'s fields (only

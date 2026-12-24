@@ -70,6 +70,11 @@ the command line; 3, it couldn't be done).
   assembly can't have, or its runtime decides (a layout, virtual function
   tables, inlining), is said, not shown as none. `hexcavator diff` compares
   methods by what their tokens name, not by the rows a build gave them.
+- `hexcavator deps`, of a .NET program: the shared frameworks it gets and the
+  runtime's own files, the assemblies it and its libraries refer to, found as
+  .NET (or .NET Framework) finds them, and the native libraries its P/Invokes
+  name; a version that won't do, and types and functions that aren't there.
+  `--dotnet-root` says where .NET is installed.
 - Java class files, JARs, and Android DEX files in every command and page but
   `dump`: methods, fields, and the metadata of each, by class and package, with
   every byte of the file charged once; bytecode by block, with its handlers,

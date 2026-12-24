@@ -208,7 +208,10 @@ follows; each rule has a test. What's left is under each:
 1. [x] **The search, shown to be the loader's.** glibc's (2.43), musl's
    (1.2.5), and Windows 11's rules were each seen with programs of our own,
    and `deps` compared with the loader over the programs of a Linux and a
-   Windows system. Manifests (embedded, beside the file, a DLL's own),
+   Windows system. .NET 8's and .NET Framework 4.8's rules
+   for assemblies and P/Invokes likewise (programs of our own that print where
+   each came from, 238 answers compared). Manifests (embedded, beside the
+   file, a DLL's own),
    publisher policy, `.local`, `/DEPENDENTLOADFLAG`, and the program that
    loads a library (`--program`) count. Left:
    - dyld's, which rest on Apple's documentation alone: to run on macOS;

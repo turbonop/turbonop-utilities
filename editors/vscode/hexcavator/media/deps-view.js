@@ -83,12 +83,17 @@
     auxiliary: "auxiliary filter for",
     audit: "audit",
     "run-time": "by name, as it runs",
+    framework: "framework",
+    runtime: "the runtime",
+    application: "its application",
+    "assembly-reference": ".NET assembly",
+    "platform-invoke": "P/Invoke",
   };
   const NEED = {
     root: { text: "the file", title: "the file asked about" },
     required: { text: "to load", title: "the program doesn't load without it" },
     optional: { text: "optional", title: "loaded with the program, which would do without it" },
-    later: { text: "later", title: "loaded when something first uses it (delay-loaded, lazy), or asks for it by name" },
+    later: { text: "later", title: "loaded when something first uses it (delay-loaded, lazy, an assembly, a P/Invoke's library), or asks for it by name" },
   };
 
   /** How a module's status reads. */
@@ -100,6 +105,10 @@
         return { text: "not found", bad: true };
       case "wrong-architecture":
         return { text: `wrong architecture: ${m.path} is ${m.statusDetail && m.statusDetail.arch}`, bad: true };
+      case "wrong-version":
+        return { text: `wrong version: ${m.path} is ${m.statusDetail && m.statusDetail.version}, not ${m.statusDetail && m.statusDetail.wantedVersion}`, bad: true };
+      case "framework":
+        return { text: m.path, how: ".NET's framework", bad: false };
       case "unreadable":
         return { text: `unreadable: ${m.statusDetail && m.statusDetail.why}`, bad: true };
       case "api-set":
@@ -782,7 +791,7 @@
       `  ${formatOf(m)} ${m.arch || ""}`,
       m.exportCount ? `  ·  ${m.exportCount.toLocaleString()} exports` : "",
       `  ·  ${NEED[m.need].title}`,
-      m.path && m.status !== "assembly" && !g.saved
+      m.path && m.status !== "assembly" && m.status !== "framework" && !g.saved
         ? el("a", { href: "#", title: "add it to the Hexcavator view, to look inside it", onclick: (e) => { e.preventDefault(); post({ command: "openBinary", path: m.path }); } }, "  Explore it")
         : null
     );

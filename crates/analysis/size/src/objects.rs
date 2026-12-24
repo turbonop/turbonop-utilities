@@ -294,7 +294,7 @@ fn ltcg_symbols<'d>(l: &LtcgObject<'_>, out: &mut Vec<Symbol<'d>>) {
 /// Something `name` has at `place`.
 fn symbol<'d>(name: &str, place: Place) -> Symbol<'d> {
     Symbol {
-        name: Name::Shown(name.to_string()),
+        name: Name::Shown(name.to_string().into()),
         place,
         address: None,
         is_function: false,

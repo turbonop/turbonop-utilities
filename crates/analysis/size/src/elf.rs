@@ -243,7 +243,7 @@ impl<'d> ElfFile<'d> {
                 };
                 out.push(builder::Symbol {
                     name: if sym.name.is_empty() {
-                        Name::Shown(format!("[Anonymous symbol #{}]", sym.index))
+                        Name::Shown(format!("[Anonymous symbol #{}]", sym.index).into())
                     } else {
                         Name::Raw(sym.name.into())
                     },

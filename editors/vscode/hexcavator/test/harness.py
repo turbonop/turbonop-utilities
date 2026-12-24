@@ -1836,7 +1836,7 @@ def disasm_checks(exe, shot):
   (async function () {
     var r = [], n = 120000, per = 6, lines = [], blocks = [];
     for (var i = 0; i < n; i++) lines.push({ address: '0x' + (0x140001000 + i * 4).toString(16), bytes: '90909090', text: i %% per == per - 1 ? 'jmp L' + (i < per ? n / per - 1 : 1) : 'mov eax, 0x' + i.toString(16), flow: 'next', label: i %% per == 0 && i ? 'L' + i / per : undefined, source: ['0', 1 + (i / 3 | 0)] });
-    for (var b = 0; b < n / per; b++) blocks.push({ first: b * per, count: per, label: b ? 'L' + b : null, successors: [{ edge: 'jump', block: b ? Math.min(b + 1, n / per - 1) : n / per - 1 }] });
+    for (var b = 0; b < n / per; b++) blocks.push({ firstInstruction: b * per, instructionCount: per, label: b ? 'L' + b : null, successors: [{ edge: 'jump', block: b ? Math.min(b + 1, n / per - 1) : n / per - 1 }] });
     window.dispatchEvent(new MessageEvent('message', { data: { kind: 'disasm', file: 'a.exe', listing: { name: 'long()', lines: lines, blocks: blocks, files: ['a.cpp'], size: n * 4 }, sources: [] } })); await wait();
     for (var m = 0; m < 3; m++) {
       document.querySelectorAll('.segmented button')[m].click(); await wait();

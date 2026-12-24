@@ -19,6 +19,7 @@ mod export;
 mod four_formats;
 mod info;
 mod init;
+mod json_convention;
 mod layers;
 mod licenses;
 mod lines;

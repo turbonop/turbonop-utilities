@@ -319,6 +319,7 @@ struct GraphForm<'g> {
     /// The modules that load each other round.
     cycles: Vec<Vec<usize>>,
     problems: Vec<ProblemForm<'g>>,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
     notes: &'g [String],
     process: ProcessForm<'g>,
 }

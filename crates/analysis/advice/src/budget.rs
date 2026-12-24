@@ -6,19 +6,19 @@
 //! ```json
 //! {
 //!   "rules": [
-//!     { "name": "image", "max_file": "120 MiB" },
-//!     { "source": "sections", "match": "^\\.text$", "max_vm": "90MiB" },
-//!     { "source": "symbols", "max_growth_file": "4 KiB" },
+//!     { "name": "image", "maxFile": "120 MiB" },
+//!     { "source": "sections", "match": "^\\.text$", "maxVm": "90MiB" },
+//!     { "source": "symbols", "maxFileGrowth": "4 KiB" },
 //!     { "source": "compileunits", "match": "third_party/", "sum": true,
-//!       "max_growth_file": 0 }
+//!       "maxFileGrowth": 0 }
 //!   ]
 //! }
 //! ```
 //!
 //! A rule without a `source` limits the whole image. With one, it limits
 //! each label of that source that `match` (a regular expression; default:
-//! every label) matches, or, with `sum`, all of them together. `max_file`
-//! and `max_vm` bound sizes; `max_growth_file` and `max_growth_vm` bound
+//! every label) matches, or, with `sum`, all of them together. `maxFile`
+//! and `maxVm` bound sizes; `maxFileGrowth` and `maxVmGrowth` bound
 //! the change from the base (a label the base lacks grows by all of it), so
 //! need one. Sizes are byte counts or strings with a unit (`KiB`, `MiB`,
 //! `GiB`, `KB`, `MB`, `GB`; `K`/`M`/`G` are binary).
@@ -38,7 +38,7 @@ pub struct Budget {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Rule {
     /// What to call the rule in the report (default: a description).
     #[serde(default)]
@@ -57,9 +57,9 @@ pub struct Rule {
     #[serde(default)]
     pub max_vm: Option<Bytes>,
     #[serde(default)]
-    pub max_growth_file: Option<Bytes>,
+    pub max_file_growth: Option<Bytes>,
     #[serde(default)]
-    pub max_growth_vm: Option<Bytes>,
+    pub max_vm_growth: Option<Bytes>,
 }
 
 /// A byte count, as a number or a string with a unit.
@@ -166,11 +166,11 @@ impl Budget {
             let what = r.title(i);
             if r.max_file.is_none()
                 && r.max_vm.is_none()
-                && r.max_growth_file.is_none()
-                && r.max_growth_vm.is_none()
+                && r.max_file_growth.is_none()
+                && r.max_vm_growth.is_none()
             {
                 return Err(format!(
-                    "{what}: no limit (max_file, max_vm, max_growth_file, max_growth_vm)"
+                    "{what}: no limit (maxFile, maxVm, maxFileGrowth, maxVmGrowth)"
                 ));
             }
             if r.source.is_none() && (r.pattern.is_some() || r.sum) {
@@ -198,7 +198,7 @@ impl Budget {
     pub fn needs_base(&self) -> bool {
         self.rules
             .iter()
-            .any(|r| r.max_growth_file.is_some() || r.max_growth_vm.is_some())
+            .any(|r| r.max_file_growth.is_some() || r.max_vm_growth.is_some())
     }
 
     /// The limits `current` (and, for growth, `base`) exceed.
@@ -207,7 +207,7 @@ impl Budget {
         let empty = BTreeMap::new();
         for (i, r) in self.rules.iter().enumerate() {
             let title = r.title(i);
-            let growth = r.max_growth_file.is_some() || r.max_growth_vm.is_some();
+            let growth = r.max_file_growth.is_some() || r.max_vm_growth.is_some();
             if growth && base.is_none() {
                 return Err(format!(
                     "{title}: limits growth, so needs a base image (-- <base>)"
@@ -259,11 +259,11 @@ impl Budget {
                     (r.max_file, "file", file),
                     (r.max_vm, "vm", vm),
                     (
-                        r.max_growth_file,
-                        "file growth",
+                        r.max_file_growth,
+                        "file-growth",
                         file.saturating_sub(old_file),
                     ),
-                    (r.max_growth_vm, "vm growth", vm.saturating_sub(old_vm)),
+                    (r.max_vm_growth, "vm-growth", vm.saturating_sub(old_vm)),
                 ] {
                     if let Some(Bytes(limit)) = limit
                         && actual > limit
@@ -336,10 +336,10 @@ mod tests {
     fn checks() {
         let b = Budget::parse(
             r#"{"rules": [
-                {"name": "image", "max_file": "1 KiB"},
-                {"source": "sections", "match": "^\\.text$", "max_vm": 100},
-                {"source": "symbols", "max_growth_file": 10},
-                {"name": "third party", "source": "symbols", "match": "^tp::", "sum": true, "max_growth_vm": 0}
+                {"name": "image", "maxFile": "1 KiB"},
+                {"source": "sections", "match": "^\\.text$", "maxVm": 100},
+                {"source": "symbols", "maxFileGrowth": 10},
+                {"name": "third party", "source": "symbols", "match": "^tp::", "sum": true, "maxVmGrowth": 0}
             ]}"#,
         )
         .unwrap();
@@ -383,22 +383,22 @@ mod tests {
                 (
                     "rule 3 (symbols)".to_string(),
                     Some("f".into()),
-                    "file growth",
+                    "file-growth",
                     20
                 ),
                 (
                     "rule 3 (symbols)".to_string(),
                     Some("new".into()),
-                    "file growth",
+                    "file-growth",
                     11
                 ),
-                ("third party".to_string(), None, "vm growth", 2),
+                ("third party".to_string(), None, "vm-growth", 2),
             ]
         );
         // Growth limits need a base.
         assert!(b.check(&cur, None).is_err());
         // Within budget.
-        let ok = Budget::parse(r#"{"rules": [{"max_file": 5000, "max_vm": "5000"}]}"#).unwrap();
+        let ok = Budget::parse(r#"{"rules": [{"maxFile": 5000, "maxVm": "5000"}]}"#).unwrap();
         assert_eq!(ok.check(&cur, None).unwrap(), []);
     }
 
@@ -407,9 +407,9 @@ mod tests {
         for bad in [
             "not json",
             r#"{"rules": [{}]}"#,
-            r#"{"rules": [{"max_file": "lots"}]}"#,
-            r#"{"rules": [{"source": "symbols", "match": "(", "max_file": 1}]}"#,
-            r#"{"rules": [{"match": "x", "max_file": 1}]}"#,
+            r#"{"rules": [{"maxFile": "lots"}]}"#,
+            r#"{"rules": [{"source": "symbols", "match": "(", "maxFile": 1}]}"#,
+            r#"{"rules": [{"match": "x", "maxFile": 1}]}"#,
             r#"{"rules": [{"max_flie": 1}]}"#,
             r#"{"rulez": []}"#,
         ] {

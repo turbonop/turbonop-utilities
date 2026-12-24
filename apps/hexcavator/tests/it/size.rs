@@ -712,7 +712,7 @@ fn linker_logs() {
     assert!(why.starts_with("libcpmt.lib(xthrow.obj) was loaded for void __cdecl std::_Xlength_error(char const *), referenced in main.obj"), "{why}");
     let json = run(&["-why", "LIBCMT.lib(gshandler.obj)", "-json"]);
     let v = serde_json::from_str::<serde_json::Value>(&json).unwrap();
-    assert_eq!(v.get("why").unwrap().as_array().unwrap().len(), 1);
+    assert_eq!(v.get("chain").unwrap().as_array().unwrap().len(), 1);
     let summary = serde_json::from_str::<serde_json::Value>(&run(&["-json"])).unwrap();
     assert!(summary.get("linkedCount").unwrap().as_i64().unwrap() > 300);
 }
@@ -1293,8 +1293,8 @@ fn disassemble_blocks_and_json() {
     // The blocks cover the lines, in order.
     let mut next = 0;
     for b in blocks_ {
-        assert_eq!(b["first"].as_u64().unwrap(), next);
-        next += b["count"].as_u64().unwrap();
+        assert_eq!(b["firstInstruction"].as_u64().unwrap(), next);
+        next += b["instructionCount"].as_u64().unwrap();
         for s in b["successors"].as_array().unwrap() {
             assert!(s["block"].as_u64().unwrap() < blocks_.len() as u64);
             assert!(["next", "taken", "not-taken", "jump"].contains(&s["edge"].as_str().unwrap()));
@@ -1302,7 +1302,7 @@ fn disassemble_blocks_and_json() {
         // A block's first line has its label (all but the entry's).
         assert_eq!(
             b["label"],
-            lines[usize::try_from(b["first"].as_u64().unwrap()).unwrap()]
+            lines[usize::try_from(b["firstInstruction"].as_u64().unwrap()).unwrap()]
                 .get("label")
                 .cloned()
                 .unwrap_or(serde_json::Value::Null)
@@ -1326,8 +1326,8 @@ fn disassemble_blocks_and_json() {
     let last = blocks_
         .iter()
         .find(|b| {
-            (b["first"].as_u64().unwrap()
-                ..b["first"].as_u64().unwrap() + b["count"].as_u64().unwrap())
+            (b["firstInstruction"].as_u64().unwrap()
+                ..b["firstInstruction"].as_u64().unwrap() + b["instructionCount"].as_u64().unwrap())
                 .contains(&(ret as u64))
         })
         .unwrap();
@@ -1516,15 +1516,15 @@ fn size_budgets() {
         args.extend_from_slice(extra);
         hexcavator(&args)
     };
-    let (ok, stdout, stderr) = check(&format!(r#"{{"rules": [{{"max_file": {len}}}]}}"#), &[]);
+    let (ok, stdout, stderr) = check(&format!(r#"{{"rules": [{{"maxFile": {len}}}]}}"#), &[]);
     assert!(ok, "{stderr}");
-    assert_eq!(stdout, "Budget met: 1 rules\n");
+    assert_eq!(stdout, "Budget met: 1 rule\n");
     let (ok, stdout, stderr) = check(
         &format!(
             r#"{{"rules": [
-                {{"name": "image", "max_file": {}}},
-                {{"source": "sections", "match": "^\\.text$", "max_vm": 100}},
-                {{"source": "sections", "max_vm": "1 MiB"}}
+                {{"name": "image", "maxFile": {}}},
+                {{"source": "sections", "match": "^\\.text$", "maxVm": 100}},
+                {{"source": "sections", "maxVm": "1 MiB"}}
             ]}}"#,
             len - 1
         ),
@@ -1538,7 +1538,7 @@ fn size_budgets() {
         "{stdout}"
     );
     // Growth from a base, and JSON.
-    let rules = r#"{"rules": [{"source": "symbols", "match": "^compute$", "max_growth_file": 0}]}"#;
+    let rules = r#"{"rules": [{"source": "symbols", "match": "^compute$", "maxFileGrowth": 0}]}"#;
     let (_, _, stderr) = check(rules, &[]);
     assert!(stderr.contains("need a base image"), "{stderr}");
     // Against itself, nothing grows; a limit below zero (it must shrink)
@@ -1547,11 +1547,10 @@ fn size_budgets() {
     assert!(ok, "{stderr}");
     let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(
-        (json["met"].clone(), json["rules"].clone()),
+        (json["met"].clone(), json["ruleCount"].clone()),
         (true.into(), 1.into())
     );
-    let shrink =
-        r#"{"rules": [{"source": "symbols", "match": "^compute$", "max_growth_file": -1}]}"#;
+    let shrink = r#"{"rules": [{"source": "symbols", "match": "^compute$", "maxFileGrowth": -1}]}"#;
     let (ok, stdout, _) = check(
         shrink,
         &["-json".as_ref(), "--".as_ref(), image.as_os_str()],
@@ -1559,14 +1558,14 @@ fn size_budgets() {
     let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert!(!ok);
     assert_eq!(json["violations"][0]["label"], "compute");
-    assert_eq!(json["violations"][0]["measure"], "file growth");
+    assert_eq!(json["violations"][0]["measure"], "file-growth");
     assert_eq!(json["violations"][0]["actual"], 0);
     // Against another build, `compute` is whatever it grew by.
     let (_, stdout, _) = check(rules, &["-json".as_ref(), "--".as_ref(), base.as_os_str()]);
     let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert!(json["met"].is_boolean());
     // Errors.
-    let (ok, _, stderr) = check(r#"{"rules": [{"source": "nope", "max_file": 1}]}"#, &[]);
+    let (ok, _, stderr) = check(r#"{"rules": [{"source": "nope", "maxFile": 1}]}"#, &[]);
     assert!(
         !ok && stderr.contains("unknown data source 'nope'"),
         "{stderr}"

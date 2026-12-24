@@ -121,7 +121,7 @@ pub struct Why {
     /// steps, it was given on the command line, or the log doesn't say.)
     pub linked: bool,
     /// The steps from it back to an input on the command line.
-    pub why: Vec<Step>,
+    pub chain: Vec<Step>,
 }
 
 /// One step of why an input was linked.
@@ -185,7 +185,7 @@ pub struct Member {
     /// Whether the log lists it as linked (see [`Why::linked`]).
     pub linked: bool,
     /// Why it was linked.
-    pub why: Vec<Step>,
+    pub chain: Vec<Step>,
 }
 
 /// Answers `request`.
@@ -286,7 +286,7 @@ fn why(log: &LinkerLog, input: &str) -> Why {
     Why {
         input: input.to_string(),
         linked: log.linked.iter().any(|l| l.eq_ignore_ascii_case(input)),
-        why: log
+        chain: log
             .why(input)
             .into_iter()
             .map(|r| Step {
@@ -438,13 +438,13 @@ fn largest_members(
             .into_iter()
             .take(limit)
             .map(|(member, size)| {
-                let Why { linked, why, .. } = why(log, &member);
+                let Why { linked, chain, .. } = why(log, &member);
                 Member {
                     member,
                     file: size.file,
                     vm: size.vm,
                     linked,
-                    why,
+                    chain,
                 }
             })
             .collect(),
@@ -468,8 +468,8 @@ mod tests {
             panic!("{changes:?}");
         };
         assert_eq!(added.input, "a.lib(z.obj)");
-        assert_eq!(added.why[0].symbol, "z");
-        assert_eq!(added.why[0].referenced_in, ["main.obj"]);
+        assert_eq!(added.chain[0].symbol, "z");
+        assert_eq!(added.chain[0].referenced_in, ["main.obj"]);
         assert_eq!(changes.removed, ["a.lib(y.obj)"]);
     }
 }

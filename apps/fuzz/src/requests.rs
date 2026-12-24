@@ -85,8 +85,8 @@ Finished pass 2\r\n";
 
 /// Rules for `hexcavator budget`: one met, one not.
 const BUDGET: &[u8] = br#"{"rules": [
-    {"name": "image", "max_file": "1 MiB"},
-    {"source": "sections", "match": "^\\.text$", "max_vm": 16}
+    {"name": "image", "maxFile": "1 MiB"},
+    {"source": "sections", "match": "^\\.text$", "maxVm": 16}
 ]}"#;
 
 /// The most lines of an input that are sent.

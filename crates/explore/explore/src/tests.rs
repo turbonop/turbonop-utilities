@@ -578,21 +578,21 @@ fn budgets() {
         };
         budget::compute(&Session::default(), &request)
     };
-    let found = check(r#"{"max_file": "1 GiB"}"#, false).unwrap();
-    assert!(found.met && found.rules == 1 && found.violations.is_empty());
-    let text = r#"{"source": "sections", "match": "^\\.text$", "max_vm": 1}"#;
+    let found = check(r#"{"maxFile": "1 GiB"}"#, false).unwrap();
+    assert!(found.met && found.rule_count == 1 && found.violations.is_empty());
+    let text = r#"{"source": "sections", "match": "^\\.text$", "maxVm": 1}"#;
     let found = check(text, false).unwrap();
     assert!(!found.met);
     let [text] = &found.violations[..] else {
         panic!("{found:?}");
     };
     assert_eq!((text.label.as_deref(), text.measure), (Some(".text"), "vm"));
-    let growth = r#"{"source": "symbols", "max_growth_file": 0}"#;
+    let growth = r#"{"source": "symbols", "maxFileGrowth": 0}"#;
     assert!(check(growth, true).unwrap().met);
     for wrong in [
         growth,
-        r#"{"max_file": "lots"}"#,
-        r#"{"source": "nonesuch", "max_file": 1}"#,
+        r#"{"maxFile": "lots"}"#,
+        r#"{"source": "nonesuch", "maxFile": 1}"#,
     ] {
         let e = check(wrong, false).unwrap_err();
         assert!(matches!(e, Error::Request(_)), "{wrong}: {e:?}");

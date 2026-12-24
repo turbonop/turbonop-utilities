@@ -194,7 +194,9 @@ fn append(all: &mut Contents, one: Contents) {
 
 fn add_class(c: &mut Contents, file: &ClassFile<'_>, place: &Place) {
     let cp = &file.constant_pool;
-    let internal = file.name().map_or_else(|_| "?".into(), |n| n.into_owned());
+    let internal = file
+        .name()
+        .map_or_else(|_| "?".into(), std::borrow::Cow::into_owned);
     let mut name = java_name(&internal);
     if let Some(release) = place.release {
         name = format!("{name} [release {release}]");
@@ -208,7 +210,7 @@ fn add_class(c: &mut Contents, file: &ClassFile<'_>, place: &Place) {
         supers: superclass
             .into_iter()
             .chain(interfaces)
-            .map(|n| n.into_owned())
+            .map(std::borrow::Cow::into_owned)
             .collect(),
         internal,
         name: name.clone(),

@@ -100,7 +100,7 @@ pub(super) fn modules(g: &Graph) -> String {
                 m.arch.as_deref().unwrap_or(""),
                 f.and_then(|f| f.version.as_deref()).unwrap_or(""),
                 &match f.and_then(|f| f.built) {
-                    Some(Built::At(t)) => turbonop_dump::time::iso_utc(u64::from(t)),
+                    Some(Built::At(t)) => turbonop_core::text::date_time(u64::from(t)),
                     Some(Built::Reproducible(_)) => "reproducibly".into(),
                     None => String::new(),
                 },

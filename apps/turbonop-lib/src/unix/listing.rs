@@ -3,9 +3,9 @@
 //! the size right-aligned in 6 columns, and the date as
 //! `strftime("%b %e %H:%M %Y")` of local time.
 
-use super::localtime::{
-    Call, SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE, civil_from_days, offset_at,
-};
+use turbonop_core::text::civil_from_days;
+
+use super::localtime::{Call, SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE, offset_at};
 
 /// A mode's 9 letters as GNU `ar` shows them: `s`/`S` for set-user-ID and
 /// set-group-ID in the execute places, `t`/`T` for sticky.

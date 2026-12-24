@@ -584,7 +584,10 @@ fn modules(g: &Graph, out: &mut String) {
                 .map(|n| format!("calls itself {n}")),
         );
         says.extend(f.built.map(|b| match b {
-            Built::At(t) => format!("linked {} UTC", turbonop_dump::time::iso_utc(u64::from(t))),
+            Built::At(t) => format!(
+                "linked {} UTC",
+                turbonop_core::text::date_time(u64::from(t))
+            ),
             Built::Reproducible(_) => "linked reproducibly (its time isn't recorded)".into(),
         }));
         says.extend(f.checksum.map(|c| match c.recorded {

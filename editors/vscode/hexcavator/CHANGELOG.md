@@ -36,6 +36,12 @@ the command line; 3, it couldn't be done).
 - `hexcavator about`, of a name that isn't there, says why: folded, inlined
   everywhere (and where), discarded, only declared, or not known of; and what
   the file doesn't record.
+- `size` by object, of an ELF or Mach-O file: data that only other data points
+  to (a table's strings), what the linker's discarded functions left behind
+  (their lists in the debug information), and data ThinLTO moved between objects
+  are the object's they came from, not unattributed.
+- `generics` and `recommend` name the crates that matter most, with how many
+  more there are.
 - Two builds of a Rust program compared by object: a crate's objects are
   compared together (`shop-*.rcgu.o`), as their names, with a build's hashes in
   them, aren't the same in both; each was removed and added.

@@ -719,10 +719,10 @@ fn add_die(
             let at = unit.location_thread_local(&loc.value)?;
             c.thread_storage?.checked_add(at)
         };
-        if let Some(addr) = unit.location_address(&loc.value).or_else(thread_local) {
-            if let Some(&size) = sizes.get(&addr) {
-                c.data(addr, size);
-            }
+        if let Some(addr) = unit.location_address(&loc.value).or_else(thread_local)
+            && let Some(&size) = sizes.get(&addr)
+        {
+            c.data(addr, size);
         }
     }
     add_lists(c, unit, attrs, off, true);

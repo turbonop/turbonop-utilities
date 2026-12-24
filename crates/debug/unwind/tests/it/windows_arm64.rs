@@ -502,6 +502,13 @@ fn packed_signed_return() {
     assert_eq!((c.pc, c.sp, c.x[reg::FP]), (RETURN, e, 0xF0F0));
     // (The register keeps what was saved.)
     assert_eq!(c.x[reg::LR], 0x002A_0000_0000_0000 | RETURN);
+    // The code begins at bit 47, as on Windows 11 (seen there: ntdll's
+    // 0x7FFC_4C88_2DB8 with this code).
+    s.set(e - 0x8, 0xFFFC_4C88_2DB8);
+    let mut c = context(0x200C, e - 0x10);
+    c.x[reg::FP] = e - 0x10;
+    run(&b, f, &mut c, &s);
+    assert_eq!(c.pc, 0x7FFC_4C88_2DB8);
     // Kernel addresses keep their top bits.
     let mut s = Stack::new();
     s.set(e - 0x8, 0xFFAA_8000_0000_1000);

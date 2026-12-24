@@ -146,7 +146,7 @@ fn what_does_not_apply_says_why() {
         ("init", "<clinit>"),
         ("relocations", "bytecode has no relocations"),
         ("types", "where an object's fields are"),
-        ("recommend", "nothing is recommended for bytecode"),
+        ("recommend", "only how it is packaged is looked at"),
     ] {
         for image in [DEX, CLASS, JAR, APK] {
             let said = notes(&json(command, &[image]));

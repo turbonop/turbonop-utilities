@@ -360,6 +360,30 @@ test("a query edited is the page's own, restored too", async () => {
   p.dispose();
 });
 
+test("a query's rows are asked for as they are looked at", async () => {
+  const q = "kind=function sort by file desc";
+  answers.symbols = (args) => (args.includes("-csv") ? "name,file\nf(),3\n" : { rowCount: 900, from: 0, rows: [{ name: "f()", file: 3 }] });
+  await pages.openTable("Query", ["symbols", "-n", "0", "/b/a.exe", q], { file: "/b/a.exe", query: q });
+  const p = last();
+  const lastAsked = () => asked[asked.length - 1];
+  assert.deepStrictEqual(lastAsked(), ["symbols", "-json", "-n", "200", "/b/a.exe", q]);
+  assert.strictEqual(p.of("table")[0].paged, true);
+  await p.says({ command: "page", generation: 4, from: 400, n: 200, filter: "x", sort: "file", desc: true });
+  assert.deepStrictEqual(lastAsked(), ["symbols", "-json", "-n", "200", "-from", "400", "-filter", "x", "-sort", "file", "/b/a.exe", q]);
+  assert.strictEqual(p.of("page")[0].generation, 4);
+  await p.says({ command: "page", generation: 5, from: 0, n: 200, filter: "", sort: "name", desc: true });
+  assert.deepStrictEqual(lastAsked(), ["symbols", "-json", "-n", "200", "-sort", "name", "-reverse", "/b/a.exe", q]);
+  // Copied as CSV: every row, by hexcavator.
+  await p.says({ command: "copyRows", filter: "x", sort: "name", desc: false });
+  assert.deepStrictEqual(lastAsked(), ["symbols", "-csv", "-n", "0", "-filter", "x", "-sort", "name", "/b/a.exe", q]);
+  // One that fails says so to the rows that asked.
+  answers.symbols = () => Promise.reject(new Error("gone"));
+  await p.says({ command: "page", generation: 6, from: 0, n: 200 });
+  assert.deepStrictEqual(p.of("failed").map((m) => [m.generation, m.message]), [[6, "gone"]]);
+  p.dispose();
+  answers.symbols = { rows: [] };
+});
+
 test("a type compared leads to its layout in both builds; one in that, in place", async () => {
   answers.types = { changed: [] };
   const [file, base] = ["/b/new.exe", "/b/old.exe"];

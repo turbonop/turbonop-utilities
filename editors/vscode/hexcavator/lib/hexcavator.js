@@ -463,6 +463,36 @@ function withOptions(args, ...options) {
   return [...args.slice(0, name), ...options, ...args.slice(name)];
 }
 
+/** Whether a command (its `args`) lists rows that can be had a page at a time: all of a query's. */
+const isPaged = (args) => args[0] === "symbols" && args[1] === "-n" && args[2] === "0";
+
+/** The columns of `symbols` whose rows come the largest first. */
+const LARGEST_FIRST = ["file", "vm", "line", "count"];
+
+/**
+ * A paged command's arguments (see isPaged) for `n` rows of its answer from
+ * row `from` (all, without them), of those with `filter` in them, in order
+ * of the column `sort`, descending if `desc`.
+ * @param {string[]} args
+ * @param {{ from?: number, n?: number, filter?: string, sort?: string, desc?: boolean }} which
+ */
+function pageArgs(args, { from, n, filter, sort, desc }) {
+  const options = ["-n", String(n || 0)];
+  if (from) {
+    options.push("-from", String(from));
+  }
+  if (typeof filter === "string" && filter) {
+    options.push("-filter", filter);
+  }
+  if (typeof sort === "string" && sort) {
+    options.push("-sort", sort);
+    if (!!desc !== LARGEST_FIRST.includes(sort)) {
+      options.push("-reverse");
+    }
+  }
+  return [args[0], ...options, ...args.slice(3)];
+}
+
 /** A command's arguments with -json. */
 function jsonArgs(args) {
   return args.includes("-json") ? args.slice() : withOptions(args, "-json");
@@ -1033,6 +1063,8 @@ module.exports = {
   samePath,
   isTable,
   jsonArgs,
+  isPaged,
+  pageArgs,
   asked,
   follows,
   shapeOf,

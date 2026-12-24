@@ -419,6 +419,7 @@ fn argument(what: &str, of: &str) -> &'static str {
         "sql|xlsx" => "sql",
         "section|group" | "section|group|object|library" => "section",
         "by" => "size",
+        "column" => "file",
         "command" => "size",
         "shell" => "powershell",
         "vm|file|both" => "vm",

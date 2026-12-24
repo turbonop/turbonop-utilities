@@ -13,31 +13,23 @@
   window.__hexcVscode = vscode;
   const post = (m) => vscode && vscode.postMessage(m);
   const $ = (id) => document.getElementById(id);
-  // Rows asked for at a time: to show, and to look through (find, copy).
-  const PAGE = 200;
-  const MANY = 20000;
-
   const state = {
     file: null,
     query: "",
     regex: false,
     showMangled: false,
     sort: { key: "name", desc: false },
-    // What hexcavator said: how many types, and how many the filter leaves.
+    // What hexcavator said: how many types, and the bytes they waste.
     types: 0,
     waste: 0,
-    matched: null,
-    // Rows by their place in the filtered, sorted list; and the pages asked
-    // for (by their first row).
-    rows: new Map(),
-    asked: new Set(),
-    // A new filter or order: answers to older questions are dropped.
-    generation: 0,
+    // Those the filter leaves, in order.
+    rows: new PagedRows((which) =>
+      post({ command: "page", ...which, filter: state.query.trim(), regex: state.regex, sort: state.sort.key, desc: state.sort.desc })
+    ),
     selected: null,
     error: null,
-    // The list that draws them; and what waits for every row to have come.
+    // The list that draws them.
     list: null,
-    waiting: [],
   };
   const saved = vscode && vscode.getState();
   if (saved) {
@@ -47,73 +39,9 @@
 
   /** Forgets the rows (a new filter or order), and asks for those in view. */
   function restart() {
-    state.generation++;
-    state.rows.clear();
-    state.asked.clear();
-    state.waiting = [];
-    state.matched = null;
+    state.rows.restart();
     state.error = null;
     renderTable();
-  }
-
-  /** Asks hexcavator for the `n` rows from row `from`. */
-  function request(from, n) {
-    post({
-      command: "page",
-      generation: state.generation,
-      from,
-      n,
-      filter: state.query.trim(),
-      regex: state.regex,
-      sort: state.sort.key,
-      desc: state.sort.desc,
-    });
-  }
-
-  /** Asks for the page holding row `at`, unless it has been. */
-  function ask(at) {
-    const from = Math.floor(at / PAGE) * PAGE;
-    if (!state.asked.has(from)) {
-      state.asked.add(from);
-      request(from, PAGE);
-    }
-  }
-
-  /** The first row that hasn't come. */
-  function missing() {
-    let k = 0;
-    while (k < state.matched && state.rows.has(k)) {
-      k++;
-    }
-    return k;
-  }
-
-  /** Runs `done` once every row has come (to look through them all). */
-  function everyRow(done) {
-    if (state.matched != null && missing() >= state.matched) {
-      done();
-      return;
-    }
-    state.waiting.push(done);
-    if (state.waiting.length === 1 && state.matched != null) {
-      request(missing(), MANY);
-    }
-  }
-
-  /** More rows came: what waits for them all, or the rest asked for. */
-  function came(had) {
-    if (!state.waiting.length) {
-      return;
-    }
-    const next = missing();
-    // (An answer that gave nothing new: there is no more to have.)
-    if (next < state.matched && state.rows.size > had) {
-      request(next, MANY);
-      return;
-    }
-    for (const done of state.waiting.splice(0)) {
-      done();
-    }
   }
 
   let typing = 0;
@@ -254,10 +182,10 @@
     const count =
       state.error != null
         ? state.error
-        : state.matched == null
+        : state.rows.count == null
           ? "…"
           : state.query.trim()
-            ? `${state.matched.toLocaleString()} of ${state.types.toLocaleString()} types match`
+            ? `${state.rows.count.toLocaleString()} of ${state.types.toLocaleString()} types match`
             : state.note || `${state.types.toLocaleString()} types`;
     const wrap = el(
       "div",
@@ -275,7 +203,7 @@
     const at = state.list ? state.list.cursor : -1;
     main.replaceChildren(wrap);
     state.list = new RowList(table, table.tBodies[0], {
-      count: () => state.matched || 0,
+      count: () => state.rows.count || 0,
       row: drawRow,
       // (Its name, and its mangled name: what the filter looks at.)
       text: (i) => {
@@ -283,24 +211,19 @@
         return name === undefined ? "" : [name, mangled || "", size, waste].join("\t");
       },
       scroller: wrap,
-      need: (a, b) => {
-        for (let k = a; k < b; k += PAGE) {
-          ask(k);
-        }
-        ask(b - 1);
-      },
-      all: everyRow,
+      need: (a, b) => state.rows.need(a, b),
+      all: (done) => state.rows.every(done),
       copy: (text) => post({ command: "copy", text, what: "the types" }),
       select: (i) => (state.selected = (state.rows.get(i) || { name: null }).name),
-      open: (i) => state.rows.has(i) && post({ command: "layout", name: state.rows.get(i).name }),
+      open: (i) => state.rows.get(i) && post({ command: "layout", name: state.rows.get(i).name }),
     });
-    if (state.matched == null) {
-      ask(0);
-    } else if (at >= 0 && at < state.matched && state.selected === (state.rows.get(at) || {}).name) {
+    if (state.rows.count == null) {
+      state.rows.need(0, 1);
+    } else if (at >= 0 && at < state.rows.count && state.selected === (state.rows.get(at) || {}).name) {
       state.list.put(at);
     }
     state.list.paint();
-    wrap.scrollTop = state.matched == null ? 0 : top;
+    wrap.scrollTop = state.rows.count == null ? 0 : top;
     state.list.paint();
     if (focused) {
       table.focus({ preventScroll: true });
@@ -345,9 +268,9 @@
       return;
     }
     if (m.kind === "failed") {
-      if (m.generation === undefined || m.generation === state.generation) {
+      if (m.generation === undefined || m.generation === state.rows.generation) {
         state.error = m.message || "hexcavator failed";
-        state.matched = state.matched ?? 0;
+        state.rows.count = state.rows.count ?? 0;
         if (state.file) {
           renderTable();
         } else {
@@ -359,38 +282,32 @@
     if (m.kind === "types") {
       // A page opened (or refreshed): the first rows come next.
       state.file = m.file;
-      state.generation++;
-      state.rows.clear();
-      state.asked.clear();
-      state.waiting = [];
-      state.matched = null;
+      state.rows.restart();
       render();
       return;
     }
-    if (m.kind === "page" && m.generation === state.generation) {
-      const fresh = state.matched == null;
-      state.types = m.typeCount;
-      state.waste = m.waste;
-      state.note = (m.notes || []).join(" ");
-      state.matched = m.matchCount;
-      state.error = null;
-      const had = state.rows.size;
-      m.types.forEach((row, k) => state.rows.set(m.from + k, row));
-      // (Rows carry their code where hexcavator read the image's symbols.)
-      const hasCode = m.types.some((row) => row.codeSize != null);
-      if (fresh || hasCode !== !!state.hasCode) {
-        state.hasCode = hasCode;
-        // (Not the toolbar: the filter box is being typed in.)
-        renderHeader();
-        renderTable();
-      } else {
+    if (m.kind === "page") {
+      const fresh = state.rows.count === null;
+      state.rows.came({ generation: m.generation, from: m.from, count: m.matchCount, rows: m.types }, () => {
+        state.types = m.typeCount;
+        state.waste = m.waste;
+        state.note = (m.notes || []).join(" ");
+        state.error = null;
+        // (Rows carry their code where hexcavator read the image's symbols.)
+        const hasCode = m.types.some((row) => row.codeSize != null);
+        if (fresh || hasCode !== !!state.hasCode) {
+          state.hasCode = hasCode;
+          // (Not the toolbar: the filter box is being typed in.)
+          renderHeader();
+          renderTable();
+          return;
+        }
         const count = $("count");
         if (count) {
-          count.textContent = state.query.trim() ? `${state.matched.toLocaleString()} of ${state.types.toLocaleString()} types match` : `${state.types.toLocaleString()} types`;
+          count.textContent = state.query.trim() ? `${state.rows.count.toLocaleString()} of ${state.types.toLocaleString()} types match` : `${state.types.toLocaleString()} types`;
         }
         state.list.renew(m.from, m.from + m.types.length);
-      }
-      came(had);
+      });
     }
   });
 })();

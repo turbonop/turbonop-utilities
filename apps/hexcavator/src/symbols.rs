@@ -44,8 +44,8 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::value(
         &["sort"],
         "<column>",
-        "the query's rows by a column: numbers the largest first; text from A, the numbers in it \
-         by their value",
+        "the query's rows by a column: numbers the largest first, addresses from the lowest, \
+         text from A (the numbers in it by their value)",
     ),
     options::flag(&["reverse"], "--sort the other way round"),
     options::JSON,

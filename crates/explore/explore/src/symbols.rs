@@ -8,7 +8,7 @@ use serde::{Serialize, Serializer};
 use turbonop_image::ImageView as _;
 use turbonop_program::cache;
 use turbonop_program_model::table::{COLUMNS, SymbolTable};
-use turbonop_query::{Column, Found, Kind, Query, Value};
+use turbonop_query::{Found, Kind, Query, Value};
 
 use crate::{Address, Error, Session};
 
@@ -27,8 +27,8 @@ pub struct Request<'a> {
     /// Only the rows with this text in a column, in any case.
     pub filter: Option<&'a str>,
     /// The column to order the rows by, rather than as the query says:
-    /// numbers the largest first; text by its letters and the numbers in
-    /// it, from A.
+    /// numbers the largest first; addresses from the lowest; text by its
+    /// letters and the numbers in it, from A.
     pub sort: Option<&'a str>,
     /// Whether that is reversed.
     pub reverse: bool,
@@ -208,12 +208,11 @@ fn find(query: &Query, table: &SymbolTable<'_>, request: &Request<'_>) -> Result
                 "no column '{name}' to sort by: there are {columns}"
             ))
         })?;
-        // (A count, or a sum, is a number, too.)
-        let is_text = |c: &Column| c.kind == Kind::Str || c.kind == Kind::Bool;
-        let is_text = COLUMNS
-            .iter()
-            .any(|c| c.name.eq_ignore_ascii_case(name) && is_text(c));
-        found.order_by(table, column, is_text == request.reverse);
+        // (What isn't a column of the table's own is a count.)
+        let mut own = COLUMNS.iter();
+        let own = own.find(|c| c.name.eq_ignore_ascii_case(name));
+        let descending = own.is_none_or(|c| c.kind == Kind::Int);
+        found.order_by(table, column, descending != request.reverse);
     }
     Ok(found)
 }

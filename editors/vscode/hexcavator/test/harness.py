@@ -222,14 +222,34 @@ setTimeout(function () {{ {then} }}, 50);</script>
 </body></html>"""
 
 
-def table_page(message, then=""):
+def table_page(message, then="", rows=None):
+    """The table page; of a query's rows (`rows`: all of them) asked for as
+    they are looked at, a stand-in for the extension filters, sorts, and
+    gives them."""
     def read(name):
         with open(os.path.join(MEDIA, name), encoding="utf-8") as f:
             return f.read()
 
+    answers = "" if rows is None else f"""
+(function () {{
+  var all = {json.dumps(rows)};
+  var post = window.acquireVsCodeApi().postMessage;
+  window.acquireVsCodeApi = function () {{ return {{
+    postMessage: function (m) {{
+      post(m);
+      if (m.command !== "page") return;
+      var some = all.filter(function (r) {{ return JSON.stringify(r).toLowerCase().includes((m.filter || "").toLowerCase()); }});
+      if (m.sort) some.sort(function (a, b) {{ return (a[m.sort] < b[m.sort] ? -1 : a[m.sort] > b[m.sort] ? 1 : 0) * (m.desc ? -1 : 1); }});
+      setTimeout(function () {{
+        window.postMessage({{ kind: "page", generation: m.generation, from: m.from, rowCount: some.length, rows: some.slice(m.from, m.from + m.n) }}, "*");
+      }}, 5);
+    }},
+    getState: function () {{ return null; }}, setState: function () {{}} }}; }};
+}})();
+"""
     return f"""{head()}<style nonce="{NONCE}">{THEME}{read("disasm-view.css")}{read("table-view.css")}{read("loading.css")}{read("list.css")}</style></head><body class="vscode-{THEME_NAME}">
 <header id="header"></header><div id="toolbar"></div><div id="body"></div><pre id="posted"></pre>
-<script nonce="{NONCE}">{VSCODE_STUB}</script>
+<script nonce="{NONCE}">{VSCODE_STUB}{answers}</script>
 <script nonce="{NONCE}">{read("format.js")}</script>
 <script nonce="{NONCE}">{read("page.js")}</script>
 <script nonce="{NONCE}">{read("loading.js")}</script>
@@ -786,14 +806,14 @@ def types_checks(exe, image, shot):
     for the layout. The Layout page: by offset, a member that is a
     structure opens to show its own."""
     first = hexcavator(exe, "types", "-json", "-n", "200", "-from", "0", "-sort", "name", image)
-    names = [r[0] for r in first["list"]]
+    names = [r["name"] for r in first["types"]]
     assert names == sorted(names, key=lambda n: (n.lower(), n)), "by name"
     filtered = hexcavator(exe, "types", "-json", "-n", "200", "-from", "0", "-sort", "name", "-filter", "except", image)
     pages = {"page:": first, "page:except": filtered}
     message = {"kind": "types", "file": image}
     dom = render(None, shot=shot("types"), html_page=types_page(message, pages=pages))
     drawn = dom.count("data-vscode-context")
-    assert 0 < drawn <= len(first["list"]), f"{drawn} rows drawn"
+    assert 0 < drawn <= len(first["types"]), f"{drawn} rows drawn"
     assert "webviewSection&quot;:&quot;type" in dom, "rows' context menu"
     assert html.escape(names[0]) in dom, "the first by name"
     dom = render(
@@ -805,7 +825,7 @@ def types_checks(exe, image, shot):
             pages=pages,
         ),
     )
-    assert f"{filtered['matched']} of {filtered['types']} types match" in dom, "filtered"
+    assert f"{filtered['matchCount']} of {filtered['typeCount']} types match" in dom, "filtered"
     # Typing keeps the filter box's focus while the rows come.
     focus = render(
         None,
@@ -1521,6 +1541,30 @@ def table_checks(exe, image, shot):
     assert 'id="query"' in dom, "the query box"
     posted = re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S)
     assert posted and '"query":"kind=data"' in html.unescape(posted.group(1)), "a query runs"
+    # A long query's rows, asked for as they are looked at: the last of them,
+    # scrolled to; filtered and sorted by hexcavator; found, and copied, all.
+    many = [{"name": f"function_{n:04}()", "kind": "function", "file": 5000 - n, "rva": hex(0x1000 + n)} for n in range(3000)]
+    long = dict(qmessage, paged=True, json={"matchCount": 3000, "rowCount": 3000, "from": 0, "rows": many[:200]})
+    drawn = lambda dom: dom[dom.index('<div id="body"'):dom.index('<pre id="posted"')]
+    asked = lambda dom: [m for m in json.loads(html.unescape(re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S).group(1)) or "[]") if m["command"] == "page"]
+    dom = render(None, shot=shot("query-long"), html_page=table_page(long, rows=many))
+    assert "3,000 rows" in dom and "function_0000()" in drawn(dom) and 'aria-rowcount="3001"' in dom, "the first of a long query's rows"
+    assert all(m["from"] < 400 for m in asked(dom)), "no more asked for than is seen"
+    end = "var t = document.querySelector('table.rows'); t.list.move(2999); t.list.paint();"
+    dom = render(None, html_page=table_page(long, end, rows=many))
+    assert "function_2999()" in drawn(dom) and "function_1500()" not in drawn(dom), "the last of them"
+    filtering = "var f = document.getElementById('filter'); f.value = 'FUNCTION_29'; f.dispatchEvent(new Event('input'));"
+    dom = render(None, html_page=table_page(long, filtering, rows=many))
+    assert "100 of 3,000 rows" in dom and "function_2900()" in drawn(dom) and "function_0000()" not in drawn(dom), "filtered by hexcavator"
+    dom = render(None, html_page=table_page(long, "document.querySelectorAll('table.rows th')[2].click(); document.querySelectorAll('table.rows th')[2].click();", rows=many))
+    assert asked(dom)[-1]["sort"] == "file" and not asked(dom)[-1]["desc"], "sorted by hexcavator"
+    assert "function_2999()" in drawn(dom) and "function_0000()" not in drawn(dom), "the smallest first"
+    copying = "Array.from(document.querySelectorAll('.tablebar a')).find(function (a) { return a.textContent === 'Copy as CSV'; }).click();"
+    dom = render(None, html_page=table_page(long, copying, rows=many))
+    assert '"command":"copyRows"' in html.unescape(dom), "copied, all of them"
+    selecting = "var t = document.querySelector('table.rows'); t.focus(); t.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true })); t.list.copied({ clipboardData: null, preventDefault: function () {} });"
+    dom = render(None, html_page=table_page(long, selecting, rows=many))
+    assert asked(dom)[-1]["n"] > 200, "every row fetched to be copied"
     # Functions compared: a removed one (and an old name) opens in the base
     # build, the others in the new.
     new, old = (os.path.join(REPO, "testdata", "diff", f"diff-v{n}.exe") for n in (2, 1))

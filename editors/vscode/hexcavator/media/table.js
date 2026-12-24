@@ -97,6 +97,11 @@ const SHORT = 200;
  *   select(row)   the cursor came to a row
  *   filter(row)   whether to show a row
  *   changed(n)    how many rows it shows now (null: it is still looking)
+ *   pages         a PagedRows, for a table that hexcavator filters and
+ *                 sorts: its rows are those (`rows`: the first, which its
+ *                 columns' widths go by). `came(from, to)` draws those that
+ *                 have come; without them, all, of a new filter or order
+ *   order(sort)   sorts them ({ col, desc }), as a heading asks
  *
  * The table's `filter(test)` filters it anew, and `shown()` gives its rows
  * as filtered and sorted.
@@ -119,8 +124,12 @@ function sortableTable(columns, rows, options) {
   let shown = order;
   let unsorted = !!sort;
   let stop = null;
+  const pages = o.pages || null;
+  const rowAt = (i) => (pages ? pages.get(i) : rows[shown[i]]);
+  // (Until a new filter's or order's first rows come, as many as there were.)
+  let count = pages ? pages.count : 0;
   const table = document.createElement("table");
-  const long = rows.length > SHORT;
+  const long = !!pages || rows.length > SHORT;
   table.className = "rows sortable-table" + (o.cls ? " " + o.cls : "");
   const thead = document.createElement("thead");
   const head = document.createElement("tr");
@@ -133,6 +142,11 @@ function sortableTable(columns, rows, options) {
   };
   const draw = (r) => {
     const tr = document.createElement("tr");
+    if (!r) {
+      tr.className = "pending";
+      tr.append(Object.assign(document.createElement("td"), { colSpan: columns.length, className: "muted", textContent: "…" }));
+      return tr;
+    }
     columns.forEach((col, i) => {
       const cell = cellOf(r, i);
       const td = document.createElement("td");
@@ -208,7 +222,11 @@ function sortableTable(columns, rows, options) {
       sort = sort && sort.col === i ? { col: i, desc: !sort.desc } : { col: i, desc: !!c.numeric };
       unsorted = true;
       headings();
-      update();
+      if (pages) {
+        o.order(sort);
+      } else {
+        update();
+      }
     };
     th.addEventListener("click", by);
     th.addEventListener("keydown", (e) => {
@@ -225,16 +243,30 @@ function sortableTable(columns, rows, options) {
     fitColumns(table, columns, rows, textOf);
   }
   headings();
-  update();
+  if (!pages) {
+    update();
+  }
+  const ifCome = (f) => (i) => rowAt(i) && f(rowAt(i));
   list = new RowList(table, tbody, {
-    count: () => shown.length,
-    row: (i) => draw(rows[shown[i]]),
-    text: (i) => columns.map((_, c) => textOf(rows[shown[i]], c).replace(/\s*[\t\r\n]\s*/g, " ")).join("\t"),
-    keep: (i) => shown[i],
+    count: () => (pages ? count : shown.length),
+    row: (i) => draw(rowAt(i)),
+    text: (i) => (rowAt(i) ? columns.map((_, c) => textOf(rowAt(i), c).replace(/\s*[\t\r\n]\s*/g, " ")).join("\t") : ""),
+    keep: pages ? undefined : (i) => shown[i],
     whole: !long,
-    open: o.open ? (i) => o.open(rows[shown[i]]) : undefined,
-    select: o.select ? (i) => o.select(rows[shown[i]]) : undefined,
+    open: o.open ? ifCome(o.open) : undefined,
+    select: o.select ? ifCome(o.select) : undefined,
+    need: pages ? (a, b) => pages.need(a, b) : undefined,
+    all: pages ? (done) => pages.every(done) : undefined,
+    copy: o.copy,
   });
+  table.came = (from, to) => {
+    if (from === undefined) {
+      count = pages.count;
+      list.refresh();
+    } else {
+      list.renew(from, to);
+    }
+  };
   table.list = list;
   table.filter = (f) => {
     test = f;

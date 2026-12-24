@@ -243,18 +243,100 @@
 
   /** What filters each table shown, by the filter as it is. */
   let filters = [];
+  /** What takes a paged table's rows as they come, and that they can't. */
+  let paged = null;
+
+  const headingsOf = (table) => table.columns.map((c) => ({ label: c.label, numeric: c.numeric, title: c.title }));
+
+  /** How sortableTable shows the rows of `table`. */
+  const showing = (table) => ({
+    cell: (r, c) => cell(r, table.columns[c], table),
+    text: (r, c) => textOf(r, table.columns[c]),
+    onrow: (tr, row) => {
+      tr.setAttribute("data-vscode-context", rowContext(row, table));
+      const mark = table.mark && table.mark(row);
+      if (mark) {
+        tr.classList.add(mark);
+        tr.cells[0].title = mark;
+        tr.cells[0].setAttribute("aria-label", mark);
+      }
+    },
+  });
+
+  /**
+   * A query's table of more rows than came with it: hexcavator filters and
+   * sorts them, and gives those in view. `changed(n)` hears how many there
+   * are (null: not yet known).
+   */
+  function pagedTable(t, changed) {
+    let sort = null;
+    const which = () => ({ filter: state.filter, sort: sort && t.columns[sort.col].key, desc: !!sort && sort.desc });
+    const pages = new PagedRows((rows) => post({ command: "page", ...rows, ...which() }));
+    const restart = () => {
+      pages.restart();
+      pages.need(0, 1);
+      changed(null);
+    };
+    pages.asked.add(0);
+    pages.came({ generation: pages.generation, from: 0, count: state.message.json.rowCount, rows: t.rows });
+    const table = sortableTable(headingsOf(t), t.rows, {
+      ...showing(t),
+      pages,
+      order: (by) => {
+        sort = by;
+        restart();
+      },
+      copy: (text) => post({ command: "copy", text, what: "the rows" }),
+    });
+    let typing = null;
+    filters.push(() => {
+      // (A request a keystroke, at most every 60 ms.)
+      clearTimeout(typing);
+      typing = setTimeout(restart, 60);
+    });
+    paged = {
+      came: (m) => {
+        const fresh = pages.count === null;
+        pages.came({ generation: m.generation, from: m.from, count: m.rowCount, rows: m.rows }, () => {
+          if (fresh) {
+            table.came();
+            changed(pages.count);
+          } else {
+            table.came(m.from, m.from + m.rows.length);
+          }
+        });
+      },
+      // (Asked for again when next they come into view.)
+      failed: (m) => {
+        if (m.generation === pages.generation) {
+          pages.asked.clear();
+          changed(null, m.message);
+        }
+      },
+    };
+    table.paged = which;
+    if (state.filter) {
+      restart();
+    } else {
+      changed(pages.count);
+    }
+    return table;
+  }
 
   function renderBody() {
     const m = state.message;
     const body = $("body");
     body.replaceChildren();
     filters = [];
+    paged = null;
     if (m.error) {
       body.append(el("pre", { class: "note error" }, m.error));
       return;
     }
     const shape = m.shape && SHAPES[m.shape];
-    const { summary, tables, notes } = shape ? shape(m.json) : tablesOf(m.json);
+    // (How many rows a query has is said over them.)
+    const { rowCount: _, from: __, ...query } = m.paged ? m.json : {};
+    const { summary, tables, notes } = shape ? shape(m.json) : tablesOf(m.paged ? query : m.json);
     tables.forEach((t) => (t.shaped = !!shape));
     if (summary.length) {
       body.append(
@@ -271,37 +353,32 @@
       body.append(el("p", { class: "about" }, n));
     }
     for (const t of tables) {
-      const total = t.rows.length.toLocaleString();
+      // (A query's rows may be only the first of them: the rest come as they
+      // are looked at. They are in its order.)
+      const all = m.paged ? m.json.rowCount : t.rows.length;
+      const total = all.toLocaleString();
       const count = el("span", { class: "muted", role: "status" });
       const none = el("p", { class: "note" }, t.rows.length ? "No rows match the filter." : t.empty || "None.");
-      const changed = (n) => {
-        count.textContent = (n === null ? "… of " : n === t.rows.length ? "" : `${n.toLocaleString()} of `) + `${total} ${t.rows.length === 1 ? "row" : "rows"}`;
+      const changed = (n, error) => {
+        count.textContent = (n === null ? "… of " : n === all ? "" : `${n.toLocaleString()} of `) + `${total} ${all === 1 ? "row" : "rows"}`;
+        count.classList.toggle("error", !!error);
+        if (error) {
+          count.textContent = error;
+        }
         none.hidden = n !== 0;
       };
       const first = t.columns.findIndex((c) => c.size);
       let table = null;
-      if (t.rows.length) {
-        table = sortableTable(
-          t.columns.map((c) => ({ label: c.label, numeric: c.numeric, title: c.title })),
-          t.rows,
-          {
-            cell: (r, c) => cell(r, t.columns[c], t),
-            key: (r, c) => sortOf(r[t.columns[c].key]),
-            text: (r, c) => textOf(r, t.columns[c]),
-            sort: first >= 0 && !t.unsorted ? { col: first, desc: true } : undefined,
-            filter: matcher(t, state.filter),
-            changed,
-            onrow: (tr, row) => {
-              tr.setAttribute("data-vscode-context", rowContext(row, t));
-              const mark = t.mark && t.mark(row);
-              if (mark) {
-                tr.classList.add(mark);
-                tr.cells[0].title = mark;
-                tr.cells[0].setAttribute("aria-label", mark);
-              }
-            },
-          }
-        );
+      if (m.paged && t.rows.length < m.json.rowCount) {
+        table = pagedTable(t, changed);
+      } else if (t.rows.length) {
+        table = sortableTable(headingsOf(t), t.rows, {
+          ...showing(t),
+          key: (r, c) => sortOf(r[t.columns[c].key]),
+          sort: first >= 0 && !t.unsorted && !m.paged ? { col: first, desc: true } : undefined,
+          filter: matcher(t, state.filter),
+          changed,
+        });
         filters.push(() => table.filter(matcher(t, state.filter)));
       } else {
         changed(0);
@@ -316,7 +393,7 @@
             el("h2", {}, t.title || "Rows"),
             count,
             el("span", { class: "spacer" }),
-            vscode && table ? el("a", { href: "#", onclick: (e) => { e.preventDefault(); post({ command: "copy", text: csv(t.columns, table.shown()), what: "the table as CSV" }); } }, "Copy as CSV") : null
+            vscode && table ? el("a", { href: "#", onclick: (e) => { e.preventDefault(); post(table.paged ? { command: "copyRows", ...table.paged() } : { command: "copy", text: csv(t.columns, table.shown()), what: "the table as CSV" }); } }, "Copy as CSV") : null
           ),
           table,
           none
@@ -330,6 +407,11 @@
 
   window.addEventListener("message", (e) => {
     const m = e.data;
+    if (m && paged && m.kind === "page") {
+      paged.came(m);
+    } else if (m && paged && m.kind === "failed") {
+      paged.failed(m);
+    }
     if (!m || m.kind !== "table") {
       return;
     }

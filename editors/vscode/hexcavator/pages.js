@@ -283,14 +283,15 @@ class Visit {
 
   /**
    * Runs hexcavator with `args`: the page's spinner shows meanwhile, saying
-   * `text`, with Cancel. Resolves with its value.
+   * `text`, with Cancel. Resolves with its value (its JSON's, or what `read` makes
+   * of its output).
    */
-  async run(text, args) {
+  async run(text, args, read = lib.parsed) {
     const source = new vscode.CancellationTokenSource();
     this.running.add(source);
     this.post({ kind: "loading", text });
     try {
-      return lib.parsed(await deps.runHexc(args, source.token));
+      return read(await deps.runHexc(args, source.token));
     } finally {
       this.running.delete(source);
       source.dispose();
@@ -646,15 +647,26 @@ function tablePage(visit) {
     // (`debug`: the rows' symbols open in the views that need debug
     // information.)
     const debug = lib.can(await sidebarModule.capsOf(file, deps.runHexc), "why");
-    const message = { kind: "table", title, file, base, debug, query, filter, shape: lib.shapeOf(args), command: sidebarModule.commandLine(args) };
+    // (A query's rows: the first of them, and the rest as they are looked at.)
+    const paged = lib.isPaged(args);
+    const message = { kind: "table", paged, title, file, base, debug, query, filter, shape: lib.shapeOf(args), command: sidebarModule.commandLine(args) };
     await visit.show(
-      async () => ({ ...message, json: await visit.run(`Running ${lib.commandLine("hexcavator", args)}…`, lib.jsonArgs(args)) }),
+      async () => ({ ...message, json: await visit.run(`Running ${lib.commandLine("hexcavator", args)}…`, lib.jsonArgs(paged ? lib.pageArgs(args, { n: 200 }) : args)) }),
       (error) => ({ ...message, json: null, error })
     );
   };
+  const page = rowsOf(visit, "Reading its symbols…", (m) => lib.jsonArgs(lib.pageArgs(visit.what.args, m)));
   return {
     load,
     on: {
+      page: (m) => (lib.isPaged(visit.what.args) && Number.isSafeInteger(m.from) && Number.isSafeInteger(m.n) ? page(m) : undefined),
+      copyRows: async ({ filter, sort, desc }) => {
+        const { args } = visit.what;
+        if (lib.isPaged(args)) {
+          await vscode.env.clipboard.writeText(await visit.run("Copying the table…", lib.withOptions(lib.pageArgs(args, { filter, sort, desc }), "-csv"), String));
+          vscode.window.setStatusBarMessage("Copied the table as CSV", 2000);
+        }
+      },
       query: async (m) => {
         const query = typeof m.query === "string" ? m.query.trim() : "";
         const { what } = visit;
@@ -799,16 +811,35 @@ function dataPage(visit) {
 // ------------------------------------------------------------- types
 
 /**
+ * What answers a page's asking for rows: hexcavator, with the arguments
+ * `args(m)`. (The spinner, saying `text`, while they are being read: the
+ * first, from the debug information, can take a while.)
+ */
+function rowsOf(visit, text, args) {
+  let reading = 0;
+  return async (m) => {
+    const slow = setTimeout(() => visit.post({ kind: "loading", text, cancellable: false }), 300);
+    reading++;
+    try {
+      visit.post(Object.assign({ kind: "page", generation: m.generation }, lib.parsed(await deps.runHexc(args(m)))));
+    } catch (e) {
+      visit.post({ kind: "failed", generation: m.generation, message: e.message });
+    } finally {
+      clearTimeout(slow);
+      if (--reading === 0) {
+        visit.post({ kind: "idle" });
+      }
+    }
+  };
+}
+
+/**
  * The Types page asks for the rows in view (a page at a time, filtered and
  * sorted by hexcavator, which keeps the types in memory).
  */
 function typesPage(visit) {
   const { file } = visit.what;
-  const name = path.basename(file);
-  // (The spinner while a page is being read: the first, from the debug
-  // information, can take a while.)
-  let reading = 0;
-  const page = async (m) => {
+  const page = rowsOf(visit, `Reading ${path.basename(file)}'s types…`, (m) => {
     const args = ["types", "-json", "-n", String(m.n || 200), "-from", String(m.from || 0), "-sort", String(m.sort || "name"), "-owned"];
     // (Sizes come the largest first, and names from A.)
     if (!!m.desc === !["size", "waste", "code"].includes(m.sort)) {
@@ -821,19 +852,8 @@ function typesPage(visit) {
       }
     }
     args.push(file);
-    const slow = setTimeout(() => visit.post({ kind: "loading", text: `Reading ${name}'s types…`, cancellable: false }), 300);
-    reading++;
-    try {
-      visit.post(Object.assign({ kind: "page", generation: m.generation }, lib.parsed(await deps.runHexc(args))));
-    } catch (e) {
-      visit.post({ kind: "failed", generation: m.generation, message: e.message });
-    } finally {
-      clearTimeout(slow);
-      if (--reading === 0) {
-        visit.post({ kind: "idle" });
-      }
-    }
-  };
+    return args;
+  });
   return {
     load: async () => visit.post({ kind: "types", file }),
     on: { page, layout: (m) => (isName(m.name) ? openLayout(file, m.name) : undefined) },

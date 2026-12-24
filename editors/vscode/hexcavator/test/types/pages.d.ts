@@ -31,6 +31,8 @@ interface HTMLTableElement {
   list?: any;
   filter?: (test: (row: any) => boolean) => void;
   shown?: () => any[];
+  came?: (from?: number, to?: number) => void;
+  paged?: () => { filter: string; sort: string | null; desc: boolean };
 }
 
 declare const baseName: typeof import("../../media/format.js").baseName;
@@ -40,6 +42,7 @@ declare const exampleLinks: typeof import("../../media/format.js").exampleLinks;
 declare const plural: typeof import("../../media/format.js").plural;
 
 declare const Extent: typeof import("../../media/list.js").Extent;
+declare const PagedRows: typeof import("../../media/list.js").PagedRows;
 declare const RowList: typeof import("../../media/list.js").RowList;
 declare const findOnly: typeof import("../../media/list.js").findOnly;
 declare const gradually: typeof import("../../media/list.js").gradually;

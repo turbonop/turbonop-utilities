@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 use turbonop_image::AnyImage;
 
+use crate::order::{Searched, Step, Taken};
 use crate::search::Reject;
 use crate::{Ctx, DepKind, Found, Import, ImportStatus, Resolved, Status, Wanted};
 
@@ -64,6 +65,36 @@ pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
     out
 }
 
+/// The steps of a search.
+const STEPS: [Step; 2] = [Step::Beside, Step::Given];
+
+/// The directory module `m` is in.
+fn directory(ctx: &Ctx<'_>, m: usize) -> PathBuf {
+    let path = ctx.graph.modules[m].status.path();
+    path.and_then(std::path::Path::parent)
+        .map_or_else(|| ctx.root_dir.clone(), std::path::Path::to_path_buf)
+}
+
+/// Where the image's imports' modules were looked for.
+pub(crate) fn searched(ctx: &Ctx<'_>) -> Vec<Searched> {
+    let steps = ctx.steps(&STEPS).into_iter();
+    steps
+        .map(|taken| match taken {
+            Taken::Directory(d) => Searched {
+                step: None,
+                directories: vec![d],
+            },
+            Taken::Own(step) => Searched {
+                step: Some(step),
+                directories: match step {
+                    Step::Beside => vec![directory(ctx, 0)],
+                    _ => ctx.options.dirs.clone(),
+                },
+            },
+        })
+        .collect()
+}
+
 /// Where `name` is, as `loader` names it: beside it (`name`, and for an
 /// import's module `name.wasm`), then in the directories given; else the
 /// host's (an import's module), or missing (a needed library).
@@ -73,19 +104,21 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
     if file.is_empty() || name.contains('\0') || file == "." || file == ".." {
         return Resolved::Other(Status::Missing { tried: Vec::new() });
     }
-    let dir = ctx.graph.modules[loader]
-        .status
-        .path()
-        .and_then(std::path::Path::parent)
-        .map_or_else(|| ctx.root_dir.clone(), std::path::Path::to_path_buf);
+    let dir = directory(ctx, loader);
     let mut names = vec![file.to_string()];
     if kind == DepKind::Import && !file.ends_with(".wasm") {
         names.push(format!("{file}.wasm"));
     }
-    let mut candidates: Vec<(PathBuf, Found)> =
-        names.iter().map(|n| (dir.join(n), Found::AppDir)).collect();
-    for d in &ctx.options.dirs {
-        candidates.extend(names.iter().map(|n| (d.join(n), Found::SearchDir)));
+    let mut candidates: Vec<(PathBuf, Found)> = Vec::new();
+    for taken in ctx.steps(&STEPS) {
+        let (directories, how) = match taken {
+            Taken::Directory(d) => (vec![d], Found::OrderDir),
+            Taken::Own(Step::Beside) => (vec![dir.clone()], Found::AppDir),
+            Taken::Own(_) => (ctx.options.dirs.clone(), Found::SearchDir),
+        };
+        for d in directories {
+            candidates.extend(names.iter().map(|n| (d.join(n), how)));
+        }
     }
     let mut tried = Vec::new();
     for (path, how) in candidates {

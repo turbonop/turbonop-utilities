@@ -31,6 +31,7 @@ use turbonop_elf_image::ImageFile;
 use turbonop_elf_image::ld_cache;
 use turbonop_image::{AnyImage, Format, ImageView};
 
+use crate::order::{Searched, Step, Taken};
 use crate::search::Reject;
 use crate::{
     Ctx, DepKind, Found, Import, ImportStatus, Loaded, ModuleFile, Resolved, Status, Wanted,
@@ -868,6 +869,83 @@ fn expand_name(ctx: &mut Ctx<'_>, m: usize, name: &str) -> String {
 enum Place {
     Directory(PathBuf, Found),
     Cache,
+    /// Loaded already.
+    Loaded,
+}
+
+impl Place {
+    /// The step of a search it is of.
+    fn step(&self) -> Step {
+        match self {
+            Place::Directory(_, Found::Rpath) => Step::Rpath,
+            Place::Directory(_, Found::Runpath) => Step::Runpath,
+            Place::Directory(_, Found::SearchDir) => Step::Given,
+            Place::Directory(_, Found::DefaultDir) => Step::BuiltIn,
+            Place::Directory(..) | Place::Cache => Step::Cache,
+            Place::Loaded => Step::Loaded,
+        }
+    }
+}
+
+/// Where a library `m` needs is looked for, in order: by its C library's
+/// rules, or as the order given has them.
+fn places(ctx: &mut Ctx<'_>, m: usize) -> Vec<Place> {
+    let mut own = match rules(ctx) {
+        Rules::Musl => musl_places(ctx, m),
+        Rules::Glibc | Rules::Bionic => glibc_places(ctx, m),
+    };
+    if ctx.options.order.is_none() {
+        // (What is loaded already was asked for first: see `already`.)
+        return own;
+    }
+    own.insert(0, Place::Loaded);
+    let mut steps: Vec<Step> = Vec::new();
+    for place in &own {
+        if !steps.contains(&place.step()) {
+            steps.push(place.step());
+        }
+    }
+    let mut out = Vec::new();
+    for taken in ctx.steps(&steps) {
+        match taken {
+            Taken::Directory(d) => out.push(Place::Directory(d, Found::OrderDir)),
+            Taken::Own(step) => {
+                let (these, rest) = own.into_iter().partition(|p| p.step() == step);
+                out.extend::<Vec<Place>>(these);
+                own = rest;
+            }
+        }
+    }
+    out
+}
+
+/// Where the program's needed libraries were looked for.
+pub(crate) fn searched(ctx: &mut Ctx<'_>) -> Vec<Searched> {
+    let cache = rooted(ctx, "/etc/ld.so.cache");
+    let mut out: Vec<Searched> = Vec::new();
+    let mut add = |step: Option<Step>, directory: Option<PathBuf>| {
+        let last = out.last_mut().filter(|s| s.step == step && step.is_some());
+        match last {
+            Some(last) => last.directories.extend(directory),
+            None => out.push(Searched {
+                step,
+                directories: directory.into_iter().collect(),
+            }),
+        }
+    };
+    if ctx.options.order.is_none() {
+        add(Some(Step::Loaded), None);
+    }
+    for place in places(ctx, 0) {
+        let step = Some(place.step());
+        match place {
+            Place::Directory(d, Found::OrderDir) => add(None, Some(d)),
+            Place::Directory(d, _) => add(step, Some(d)),
+            Place::Cache => add(step, cache.clone()),
+            Place::Loaded => add(step, None),
+        }
+    }
+    out
 }
 
 /// The run paths `m`'s libraries are looked for in, by glibc's rules:
@@ -1100,10 +1178,7 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
             })),
         };
     }
-    let places = match rules {
-        Rules::Musl => musl_places(ctx, loader),
-        Rules::Glibc | Rules::Bionic => glibc_places(ctx, loader),
-    };
+    let places = places(ctx, loader);
     let levels = match rules {
         Rules::Glibc => levels(ctx),
         Rules::Musl | Rules::Bionic => Vec::new(),
@@ -1119,6 +1194,12 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
                 .map(|p| (p, Found::Cache))
                 .into_iter()
                 .collect(),
+            Place::Loaded => {
+                if let Some(m) = already(ctx, loader, name, kind) {
+                    return Resolved::Module(m);
+                }
+                continue;
+            }
         };
         for (path, how) in candidates {
             match attempt.open(ctx, rules, &path) {

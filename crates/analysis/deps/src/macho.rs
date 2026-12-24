@@ -12,6 +12,7 @@ use std::cell::OnceCell;
 use turbonop_image::{AnyImage, ImageView, LibraryKind};
 use turbonop_macho::FileType;
 
+use crate::order::{Searched, Step, Taken};
 use crate::search::{Arch, Reject, directory_of};
 use crate::{
     Ctx, DepKind, Found, Import, ImportStatus, Loaded, ModuleFile, Resolved, Status, Wanted,
@@ -260,16 +261,78 @@ pub(crate) fn is_system(name: &str) -> bool {
 fn fallback(ctx: &Ctx<'_>, name: &str) -> Option<PathBuf> {
     let root = ctx.sysroot.as_ref()?;
     // (A framework's: from its own directory on.)
-    let parts: Vec<&str> = name.split('/').collect();
-    let framework = parts
-        .iter()
-        .rposition(|p| p.ends_with(".framework"))
-        .filter(|&at| at + 1 < parts.len());
-    let path = match framework {
-        Some(at) => root.join("Library/Frameworks").join(parts[at..].join("/")),
-        None => root.join("usr/local/lib").join(parts.last()?),
+    let path = match framework_part(name) {
+        Some(part) => root.join("Library/Frameworks").join(part),
+        None => root.join("usr/local/lib").join(name.rsplit('/').next()?),
     };
     ctx.search.open(&path).is_ok().then_some(path)
+}
+
+/// The steps of dyld's search, as this knows it.
+const STEPS: [Step; 2] = [Step::InstallName, Step::Given];
+
+/// Where the image's libraries were looked for: by their install names' run
+/// paths, then in the directories given.
+pub(crate) fn searched(ctx: &Ctx<'_>) -> Vec<Searched> {
+    let mut rpaths = Vec::new();
+    if let Some(f) = file(ctx, 0) {
+        let of = dir_of(ctx, 0);
+        rpaths.extend(
+            f.rpaths
+                .iter()
+                .filter_map(|r| Some(expand(ctx, of.as_deref(), r)?.0)),
+        );
+    }
+    if let Some((dir, paths)) = &ctx.macho.program {
+        rpaths.extend(
+            paths
+                .iter()
+                .filter_map(|r| Some(expand(ctx, Some(dir), r)?.0)),
+        );
+    }
+    let steps = ctx.steps(&STEPS).into_iter();
+    steps
+        .map(|taken| match taken {
+            Taken::Directory(d) => Searched {
+                step: None,
+                directories: vec![d],
+            },
+            Taken::Own(step) => Searched {
+                step: Some(step),
+                directories: match step {
+                    Step::InstallName => rpaths.clone(),
+                    _ => ctx.options.dirs.clone(),
+                },
+            },
+        })
+        .collect()
+}
+
+/// The path of the library `name` below a directory of a search order's, as
+/// `DYLD_FRAMEWORK_PATH` and `DYLD_LIBRARY_PATH` have it: a framework's from
+/// its own directory on, another's its file's name.
+fn below(directory: &Path, name: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(framework) = framework_part(name) {
+        out.push(directory.join(framework));
+    }
+    if let Some(file) = name.rsplit('/').next().filter(|f| !f.is_empty()) {
+        out.push(directory.join(file));
+    }
+    out
+}
+
+/// The part of `name` from its framework's directory on, if it is one's.
+fn framework_part(name: &str) -> Option<&str> {
+    let mut at = name.len();
+    for part in name.rsplit('/') {
+        at -= part.len();
+        if part.ends_with(".framework") && at + part.len() < name.len() {
+            return name.get(at..);
+        }
+        at = at.saturating_sub(1);
+    }
+    None
 }
 
 /// Where `name` (an install name) is, as `loader` loads it.
@@ -311,11 +374,23 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, _kind: DepKi
     } else if let Some(c) = expand(ctx, dir_of(ctx, loader).as_deref(), name) {
         candidates.push(c);
     }
-    // The directories given, by the file's name (as
-    // DYLD_FALLBACK_LIBRARY_PATH).
-    if let Some(file) = name.rsplit('/').next().filter(|f| !f.is_empty()) {
-        for d in &ctx.options.dirs {
-            candidates.push((d.join(file), Found::SearchDir));
+    let mut own = candidates;
+    let mut candidates = Vec::new();
+    for taken in ctx.steps(&STEPS) {
+        match taken {
+            Taken::Directory(d) => {
+                let found = below(&d, name).into_iter();
+                candidates.extend(found.map(|p| (p, Found::OrderDir)));
+            }
+            Taken::Own(Step::InstallName) => candidates.append(&mut own),
+            // The directories given, by the file's name (as
+            // DYLD_FALLBACK_LIBRARY_PATH).
+            Taken::Own(_) => {
+                if let Some(file) = name.rsplit('/').next().filter(|f| !f.is_empty()) {
+                    let given = ctx.options.dirs.iter();
+                    candidates.extend(given.map(|d| (d.join(file), Found::SearchDir)));
+                }
+            }
         }
     }
     let mut tried = Vec::new();

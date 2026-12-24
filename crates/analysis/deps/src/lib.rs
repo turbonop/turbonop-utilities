@@ -42,6 +42,7 @@ mod elf;
 mod facts;
 mod macho;
 mod manifest;
+pub mod order;
 mod pe;
 pub mod process;
 mod search;
@@ -56,6 +57,7 @@ pub use used::{Exported, Exports};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
+use order::{Searched, Step, Taken};
 use turbonop_image::Format;
 use turbonop_mmap::Mmap;
 
@@ -74,6 +76,8 @@ pub struct Options {
     /// More directories to search: for PE, after the system's (as the
     /// current directory and `PATH` are); for ELF, as `LD_LIBRARY_PATH` is; for Mach-O, after all else.
     pub dirs: Vec<PathBuf>,
+    /// A search order in place of the loader's (`None`: the loader's).
+    pub order: Option<order::Order>,
     /// The processor level (`x86-64-v3`) whose `glibc-hwcaps` directories
     /// are searched; `None`: the machine's baseline, which has none.
     pub cpu: Option<String>,
@@ -105,6 +109,7 @@ impl Default for Options {
             sysroot: None,
             program: None,
             dirs: Vec::new(),
+            order: None,
             cpu: None,
             apiset: None,
             symbols: true,
@@ -141,6 +146,8 @@ pub enum Found {
     LoaderDir,
     /// A directory given.
     SearchDir,
+    /// A directory of the search order given ([`Options::order`]).
+    OrderDir,
     /// A directory `PATH` names.
     PathDir,
     /// `DT_RPATH`, or a Mach-O run path.
@@ -186,6 +193,7 @@ impl Found {
             Found::Local => "the program's .local directory",
             Found::LoaderDir => "the loading DLL's directory",
             Found::SearchDir => "directory given",
+            Found::OrderDir => "the search order's directory",
             Found::PathDir => "PATH",
             Found::Rpath => "rpath",
             Found::Runpath => "runpath",
@@ -519,6 +527,8 @@ pub struct Graph {
     pub notes: Vec<String>,
     /// The system root searched, if any.
     pub sysroot: Option<PathBuf>,
+    /// Where the image's own libraries were looked for, in order.
+    pub searched: Vec<order::Searched>,
     /// What its process gets and needs, by all its modules' marks.
     pub process: process::Process,
     /// The exports of the module asked for ([`Options::exports_of`]), if it
@@ -640,6 +650,9 @@ pub enum Error {
         /// The file.
         path: PathBuf,
     },
+    /// The search order given has a step that searches for images of this
+    /// format don't take: why, as text.
+    Order(String),
 }
 
 impl std::fmt::Display for Error {
@@ -651,6 +664,7 @@ impl std::fmt::Display for Error {
                 "{}: not a PE, ELF, Mach-O, or WebAssembly image",
                 path.display()
             ),
+            Error::Order(why) => f.write_str(why),
         }
     }
 }
@@ -659,7 +673,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Error::Io { error, .. } => Some(error),
-            Error::NotAnImage { .. } => None,
+            Error::NotAnImage { .. } | Error::Order(_) => None,
         }
     }
 }
@@ -669,7 +683,7 @@ impl std::error::Error for Error {
 /// # Errors
 ///
 /// If it can't be read, or isn't a PE, ELF, Mach-O, or WebAssembly
-/// image.
+/// image; or the search order given isn't one for its format.
 pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
     let map = Mmap::open(root).map_err(|error| Error::Io {
         path: root.to_path_buf(),
@@ -680,6 +694,18 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
             path: root.to_path_buf(),
         })?;
     let (format, arch, range) = (identified.format, identified.arch, identified.range);
+    if let Some(step) = options.order.as_ref().and_then(|o| o.foreign(format)) {
+        return Err(Error::Order(format!(
+            "the search order has '{}', which is no step of a search for {} libraries ({})",
+            step.name(),
+            format.name(),
+            order::Step::of(format)
+                .iter()
+                .map(|s| s.name())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
     let loaded = Loaded::new(map, range, format, arch.clone());
     let root_dir = search::directory_of(options.program.as_deref().unwrap_or(root));
     let sysroot = options
@@ -755,6 +781,13 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
             Format::Wasm | Format::Coff => {}
         }
     }
+    ctx.graph.searched = ctx.searched();
+    if let Some(order) = &options.order {
+        ctx.note(format!(
+            "searched in the order given, not the loader's: {}",
+            order.lines().join("; ")
+        ));
+    }
     ctx.problems();
     process::judge(&mut ctx);
     let missing = |m: &Module| matches!(m.status, Status::Missing { .. });
@@ -804,6 +837,33 @@ impl Ctx<'_> {
         }
     }
 
+    /// The steps a search takes whose own are `own`: those, or as the order
+    /// given has them.
+    pub(crate) fn steps(&self, own: &[Step]) -> Vec<Taken> {
+        match &self.options.order {
+            Some(order) => order.arrange(own, &self.root_dir, self.sysroot.as_deref()),
+            None => own.iter().copied().map(Taken::Own).collect(),
+        }
+    }
+
+    /// Whether a library loaded already is taken before any is looked for.
+    /// (Else its step is where the order has it.)
+    fn loaded_first(&self) -> bool {
+        self.options.order.is_none()
+            || self.steps(&[Step::Loaded, Step::Rpath]).first() == Some(&Taken::Own(Step::Loaded))
+    }
+
+    /// Where the image's own libraries were looked for.
+    fn searched(&mut self) -> Vec<Searched> {
+        match self.format {
+            Format::Pe => pe::searched(self),
+            Format::Elf => elf::searched(self),
+            Format::MachO => macho::searched(self),
+            Format::Wasm => wasm::searched(self),
+            Format::Coff => Vec::new(),
+        }
+    }
+
     /// Notes `text`, once.
     pub(crate) fn note(&mut self, text: String) {
         if !self.graph.notes.contains(&text) {
@@ -824,6 +884,7 @@ impl Ctx<'_> {
     /// graph, or a new one (and whether it is new: to read its own).
     fn find(&mut self, loader: usize, name: &str, kind: DepKind) -> (usize, bool) {
         if self.format == Format::Elf
+            && self.loaded_first()
             && let Some(m) = elf::already(self, loader, name, kind)
         {
             return (m, false);

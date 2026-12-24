@@ -37,6 +37,7 @@ use turbonop_pe_image::load_config::field;
 
 use crate::assemblies::{self, Lookup, Store};
 use crate::manifest::{self, Assembly, Manifest, Redirect};
+use crate::order::{Searched, Step, Taken};
 use crate::search::{Arch, Reject, directory_of, is_relative_name};
 use crate::{Ctx, DepKind, Found, Import, ImportStatus, Loaded, Resolved, Status, Wanted};
 
@@ -645,35 +646,114 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
         .into_iter()
         .flatten()
         .find_map(|c| c.files.get(&lower).cloned());
-    if let Some(path) = redirected {
-        // (Its name is the manifest's, in any case.)
+    // (Its name is the manifest's, in any case.)
+    let redirected = redirected.map(|path| {
         let path = match (path.parent(), path.file_name().and_then(|n| n.to_str())) {
             (Some(directory), Some(file)) => ctx.search.in_dir(directory, file),
             _ => path,
         };
-        return look(ctx, vec![(path, Found::Assembly)], true);
+        path
+    });
+    let own = directories(ctx, loader, kind);
+    let mut attempt = Attempt::default();
+    // (They are all it would look in: not without a system root.)
+    let mut searched = true;
+    for taken in ctx.steps(&own_steps(&own)) {
+        let step = match taken {
+            Taken::Own(step) => step,
+            Taken::Directory(directory) => {
+                let path = ctx.search.in_dir(&directory, &file);
+                if let Some(found) = attempt.open(ctx, path, Found::OrderDir) {
+                    return found;
+                }
+                continue;
+            }
+        };
+        match step {
+            Step::Assemblies => {
+                if let Some(path) = &redirected {
+                    let found = attempt.open(ctx, path.clone(), Found::Assembly);
+                    return found.unwrap_or_else(|| attempt.end(true));
+                }
+            }
+            // One of that name loaded already.
+            Step::Loaded => {
+                if let Some(&m) = ctx.pe.names.get(&lower)
+                    && m < loader
+                {
+                    return Resolved::Module(m);
+                }
+            }
+            Step::KnownDlls => {
+                if !KNOWN_DLLS.contains(&lower.as_str()) {
+                    continue;
+                }
+                let Some(system) = ctx.pe.system.clone() else {
+                    return attempt.end(false);
+                };
+                let path = ctx.search.in_dir(&system, &file);
+                let found = attempt.open(ctx, path, Found::KnownDll);
+                return found.unwrap_or_else(|| attempt.end(true));
+            }
+            step => {
+                searched &= step != Step::System || ctx.pe.system.is_some();
+                for (_, directory, how) in own.iter().filter(|d| d.0 == step) {
+                    let Some(directory) = directory else { continue };
+                    let path = ctx.search.in_dir(directory, &file);
+                    if let Some(found) = attempt.open(ctx, path, *how) {
+                        return found;
+                    }
+                }
+            }
+        }
     }
-    // One of that name loaded already.
-    if let Some(&m) = ctx.pe.names.get(&lower)
-        && m < loader
-    {
-        return Resolved::Module(m);
+    attempt.end(searched)
+}
+
+/// The steps of a search in `directories`: what comes before any, then
+/// theirs, each once.
+fn own_steps(directories: &[Directory]) -> Vec<Step> {
+    let mut out = vec![Step::Assemblies, Step::Loaded, Step::KnownDlls];
+    for (step, ..) in directories {
+        if !out.contains(step) {
+            out.push(*step);
+        }
     }
-    let system = ctx.pe.system.clone();
-    if KNOWN_DLLS.contains(&lower.as_str()) {
-        let place = system.map(|s| (ctx.search.in_dir(&s, &file), Found::KnownDll));
-        let searched = place.is_some();
-        return look(ctx, place.into_iter().collect(), searched);
-    }
-    let (dirs, searched) = directories(ctx, loader, kind);
-    let mut seen = HashSet::new();
-    let places = dirs
-        .into_iter()
-        .map(|(dir, how)| (ctx.search.in_dir(&dir, &file), how))
-        // (Windows paths: any case, either separator.)
-        .filter(|(p, _)| seen.insert(p.to_string_lossy().replace('/', "\\").to_lowercase()))
-        .collect();
-    look(ctx, places, searched)
+    out
+}
+
+/// Where the program's imports are looked for.
+pub(crate) fn searched(ctx: &Ctx<'_>) -> Vec<Searched> {
+    let own = directories(ctx, 0, DepKind::Import);
+    let steps = ctx.steps(&own_steps(&own)).into_iter();
+    steps
+        .map(|taken| match taken {
+            Taken::Directory(directory) => Searched {
+                step: None,
+                directories: vec![directory],
+            },
+            Taken::Own(step) => Searched {
+                step: Some(step),
+                directories: match step {
+                    Step::KnownDlls => ctx.pe.system.iter().cloned().collect(),
+                    Step::Assemblies => {
+                        let assemblies = ctx.pe.program.assemblies.iter();
+                        assemblies
+                            .filter_map(|(_, status)| match status {
+                                Status::Assembly { dir } => Some(dir.clone()),
+                                _ => None,
+                            })
+                            .collect()
+                    }
+                    step => own
+                        .iter()
+                        .filter(|d| d.0 == step)
+                        .filter_map(|d| d.1.clone())
+                        .collect(),
+                },
+            },
+        })
+        .collect()
 }
 
 /// The file a DLL's `name` is: with `.dll`, if it has no extension; without
@@ -695,23 +775,31 @@ fn api_set_host(ctx: &mut Ctx<'_>, host: &str) -> Resolved {
     } else {
         Found::SystemDir
     };
-    let place = system.map(|s| (ctx.search.in_dir(&s, host), how));
-    let searched = place.is_some();
-    look(ctx, place.into_iter().collect(), searched)
+    let Some(system) = system else {
+        return Resolved::Other(Status::Unsearched);
+    };
+    let path = ctx.search.in_dir(&system, host);
+    let mut attempt = Attempt::default();
+    let found = attempt.open(ctx, path, how);
+    found.unwrap_or_else(|| attempt.end(true))
 }
 
-/// The directories searched for what `loader` names, by `kind`; and whether
-/// they are all (not without a system root).
-fn directories(ctx: &Ctx<'_>, loader: usize, kind: DepKind) -> (Vec<(PathBuf, Found)>, bool) {
+/// A directory searched, by which step, and how a file there was found.
+/// (None: where it is isn't known, for want of a system root.)
+type Directory = (Step, Option<PathBuf>, Found);
+
+/// The directories searched for what `loader` names, by `kind`.
+fn directories(ctx: &Ctx<'_>, loader: usize, kind: DepKind) -> Vec<Directory> {
     let mut dirs = Vec::new();
     let system = ctx.pe.system.clone();
     if kind == DepKind::Import
         && let Some(local) = &ctx.pe.local
     {
-        dirs.push((local.clone(), Found::Local));
+        dirs.push((Step::Local, Some(local.clone()), Found::Local));
     }
     let application = (
-        ctx.pe.directory.clone(),
+        Step::Program,
+        Some(ctx.pe.directory.clone()),
         if ctx.pe.in_system {
             Found::SystemDir
         } else {
@@ -723,25 +811,24 @@ fn directories(ctx: &Ctx<'_>, loader: usize, kind: DepKind) -> (Vec<(PathBuf, Fo
         if flags & load_flags::DLL_LOAD_DIR != 0
             && let Some(path) = ctx.graph.modules[loader].status.path()
         {
-            dirs.push((directory_of(path), Found::LoaderDir));
+            dirs.push((Step::LoadingDll, Some(directory_of(path)), Found::LoaderDir));
         }
         if flags & (load_flags::APPLICATION_DIR | load_flags::DEFAULT_DIRS) != 0 {
             dirs.push(application);
         }
-        let in_system = flags & (load_flags::SYSTEM32 | load_flags::DEFAULT_DIRS) != 0;
-        let searched = !in_system || system.is_some();
-        dirs.extend(system.filter(|_| in_system).map(|s| (s, Found::SystemDir)));
-        return (dirs, searched);
+        if flags & (load_flags::SYSTEM32 | load_flags::DEFAULT_DIRS) != 0 {
+            dirs.push((Step::System, system, Found::SystemDir));
+        }
+        return dirs;
     }
     dirs.push(application);
-    let searched = system.is_some();
-    if let (Some(system), Some(root)) = (&system, &ctx.sysroot) {
-        dirs.push((system.clone(), Found::SystemDir));
-        dirs.push((root.join("System"), Found::WindowsDir));
-        dirs.push((root.clone(), Found::WindowsDir));
+    dirs.push((Step::System, system.clone(), Found::SystemDir));
+    if let Some(root) = &ctx.sysroot {
+        dirs.push((Step::System16, Some(root.join("System")), Found::WindowsDir));
+        dirs.push((Step::Windows, Some(root.clone()), Found::WindowsDir));
     }
     for d in &ctx.options.dirs {
-        dirs.push((d.clone(), Found::SearchDir));
+        dirs.push((Step::Given, Some(d.clone()), Found::SearchDir));
     }
     if ctx.pe.host
         && let Some(path) = std::env::var_os("PATH")
@@ -754,10 +841,10 @@ fn directories(ctx: &Ctx<'_>, loader: usize, kind: DepKind) -> (Vec<(PathBuf, Fo
                 (Some(system), Some(inside)) => system.join(inside),
                 _ => d,
             };
-            dirs.push((d, Found::PathDir));
+            dirs.push((Step::Path, Some(d), Found::PathDir));
         }
     }
-    (dirs, searched)
+    dirs
 }
 
 /// The rest of `path` in the directory `parent`, case aside.
@@ -775,35 +862,53 @@ fn under(path: &Path, parent: &Path) -> Option<PathBuf> {
     Some(parts.as_path().to_path_buf())
 }
 
-/// The first of `places` the process can load. (`searched`: they are all it
-/// would look in.)
-fn look(ctx: &Ctx<'_>, places: Vec<(PathBuf, Found)>, searched: bool) -> Resolved {
-    let mut tried = Vec::new();
-    let mut other = None;
-    for (path, how) in places {
-        if let Some(&m) = ctx.pe.files.get(&file_key(&path)) {
-            return Resolved::Module(m);
+/// A search under way: the paths tried (and, as Windows compares them,
+/// their keys), and the first file that was there but not one to load.
+#[derive(Default)]
+struct Attempt {
+    tried: Vec<PathBuf>,
+    keys: HashSet<String>,
+    other: Option<Status>,
+}
+
+impl Attempt {
+    /// What ends the search at `path`: a module the process can load, or a
+    /// file that is none. `None`: it goes on.
+    fn open(&mut self, ctx: &Ctx<'_>, path: PathBuf, how: Found) -> Option<Resolved> {
+        let key = file_key(&path);
+        if let Some(&m) = ctx.pe.files.get(&key) {
+            return Some(Resolved::Module(m));
+        }
+        // (Windows paths: any case, either separator.)
+        if !self.keys.insert(key) {
+            return None;
         }
         match ctx.search.open(&path) {
-            Ok(loaded) => return Resolved::File { path, how, loaded },
+            Ok(loaded) => return Some(Resolved::File { path, how, loaded }),
             Err(Reject::Absent) => {}
             Err(Reject::WrongArch(arch)) => {
-                other.get_or_insert(Status::WrongArch {
+                self.other.get_or_insert(Status::WrongArch {
                     path: path.clone(),
                     arch,
                 });
             }
             Err(Reject::Unreadable(why) | Reject::NotAnImage(why)) => {
-                return Resolved::Other(Status::Unreadable { path, why });
+                return Some(Resolved::Other(Status::Unreadable { path, why }));
             }
         }
-        tried.push(path);
+        self.tried.push(path);
+        None
     }
-    Resolved::Other(match other {
-        _ if !searched => Status::Unsearched,
-        Some(other) => other,
-        None => Status::Missing { tried },
-    })
+
+    /// What the search came to, that found none. (`searched`: it looked
+    /// everywhere the process would.)
+    fn end(self, searched: bool) -> Resolved {
+        Resolved::Other(match self.other {
+            _ if !searched => Status::Unsearched,
+            Some(other) => other,
+            None => Status::Missing { tried: self.tried },
+        })
+    }
 }
 
 /// Module `m`'s exports (read once).

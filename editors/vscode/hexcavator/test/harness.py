@@ -1296,10 +1296,10 @@ def bytecode_checks(exe, shot):
     class_file = os.path.join(REPO, "testdata", "java", "main", "fixture", "Everything.class")
     jar = os.path.join(REPO, "testdata", "java", "fixtures.jar")
     for image, shown in ((dex, "code_item"), (class_file, "constant_pool"), (jar, "central directory")):
-        report = hexcavator(exe, "size", "-d", "sections,symbols", "-json", image)
+        report = hexcavator(exe, "size", "-d", "sections,symbols", "--json", image)
         dom = render({"kind": "report", "file": image, "report": report}, vscode=True)
         assert shown in text(dom), f"the Symbols page of {image}"
-        relocations = hexcavator(exe, "relocations", "-json", image)
+        relocations = hexcavator(exe, "relocations", "--json", image)
         dom = render(None, html_page=types_page({"kind": "relocations", "file": image, "report": relocations}, script=["table.js", "relocations-view.js"]))
         assert "bytecode has no relocations" in text(dom), "the Relocations page"
     methods = (
@@ -1307,7 +1307,7 @@ def bytecode_checks(exe, shot):
         (class_file, "fixture.Everything.<init>(int)", "invokespecial", "argument 1 = "),
     )
     for image, name, instruction, variable in methods:
-        listing = hexcavator(exe, "disasm", "-json", image, name)
+        listing = hexcavator(exe, "disasm", "--json", image, name)
         for mode in ("raw", "blocks", "source", "graph"):
             message = {"kind": "disasm", "file": image, "listing": listing, "sources": []}
             dom = render(None, shot=shot(f"bytecode-{listing['isa']}-{mode}"), html_page=disasm_page(message, vscode=True, state={"mode": mode}))

@@ -34,6 +34,9 @@ turbonop-isa-any.workspace = true
 turbonop-arm64.workspace = true
 turbonop-riscv.workspace = true
 turbonop-loongarch.workspace = true
+turbonop-arm32.workspace = true
+turbonop-mips.workspace = true
+turbonop-powerpc.workspace = true
 turbonop-fingerprint.workspace = true
 rustc-hash.workspace = true
 

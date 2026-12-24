@@ -545,6 +545,7 @@ impl Program<'_> {
         let arch = self.image.arch();
         let words = itanium::Words {
             slots: &slots,
+            in_place: self.image.holds_pointers_in_place(&slots),
             imports: &self.import_names(),
             bytes: &|at, n| self.image.bytes_at(at, n).map(<[u8]>::to_vec),
             functions: &self.image.function_table(),
@@ -572,7 +573,7 @@ impl Program<'_> {
                     .then(|| turbonop_image::WASM_MEMORY.checked_add(v))
                     .flatten()
             })
-        } else if slots.is_empty() && self.image.elf().is_some() {
+        } else if words.in_place && self.image.elf().is_some() {
             words_at(&Some)
         } else {
             slots

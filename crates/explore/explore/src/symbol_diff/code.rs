@@ -190,10 +190,17 @@ fn addresses(program: &Program<'_>, x: &Xref, s: &Symbol) -> Vec<(u64, u64)> {
         x.arch,
         x.mode,
         code_of(program, s),
-        s.addr,
+        x.code_entry(s.addr),
         (x.arch == Arch::X64).then_some(0),
-        0,
-        &turbonop_xref::Memory::NONE,
+        if x.arch == Arch::Arm {
+            program.image.pointer_base()
+        } else {
+            0
+        },
+        &turbonop_xref::Memory {
+            got: &|slot| x.graph.through(slot),
+            literal: &|_| None,
+        },
         &mut refs,
         &mut parts,
     );
@@ -280,7 +287,7 @@ fn listing(
             name: s.name.clone(),
             isa: x.arch,
             // (What the image says, where no symbol of its own does.)
-            thumb: program.image.is_thumb(),
+            thumb: x.thumb.at(s.addr),
             data: None,
             address: base.wrapping_add(s.addr),
             code: code_of(program, s),

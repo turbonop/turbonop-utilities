@@ -148,9 +148,10 @@ fn alike(x: &Xref, candidates: &[(u32, &[u8])], nodes: usize) -> (Vec<bool>, Vec
     }
     let of_size = &of_size;
     let found: Vec<Option<Option<u64>>> =
-        turbonop_par::map_balanced(candidates, BATCH, |(_, code)| {
+        turbonop_par::map_balanced(candidates, BATCH, |(n, code)| {
+            let start = x.graph.nodes()[*n as usize].start;
             (of_size.get(&code.len()).copied() > Some(1))
-                .then(|| turbonop_fingerprint::shape(x.arch, x.mode, code))
+                .then(|| turbonop_fingerprint::shape(x.arch, x.mode, code, x.code_entry(start)))
         });
     // (Code without a shape: alike by its size alone.)
     let mut of_shape: rustc_hash::FxHashMap<(usize, Option<u64>), u32> =
@@ -254,10 +255,8 @@ fn items(
                     || section.is_none_or(|i| elf_unfoldable(&model.sections[i].name))))
     };
     // A function no other is like is in a class of its own, whatever it
-    // does: only the others' code is worth reading closely. (Not 32-bit
-    // ARM's, whose shape is read as one instruction set and fingerprint as
-    // another, where it starts at an odd address.)
-    let screened = screen && mode == Mode::Foldable && x.arch != Arch::Arm;
+    // does: only the others' code is worth reading closely.
+    let screened = screen && mode == Mode::Foldable;
     let (may_match, shapes) = if screened {
         let candidates: Vec<(u32, &[u8])> = x
             .ids()
@@ -352,9 +351,14 @@ fn items(
                 x.arch,
                 x.mode,
                 bytes(node.start, node.end),
-                node.start,
+                x.code_entry(node.start),
                 image_base,
+                image.pointer_base(),
                 &absolute,
+                &turbonop_xref::Memory {
+                    got: &|slot| graph.through(slot),
+                    literal: &|_| None,
+                },
                 &resolve,
             ))
         } else {
@@ -444,7 +448,9 @@ pub fn near_identical(
                 return None;
             }
             let known = folds.shapes.get(n as usize).copied().flatten();
-            let shape = known.or_else(|| turbonop_fingerprint::shape(x.arch, x.mode, code))?;
+            let shape = known.or_else(|| {
+                turbonop_fingerprint::shape(x.arch, x.mode, code, x.code_entry(node.start))
+            })?;
             Some((family, shape))
         });
     let mut groups: rustc_hash::FxHashMap<(&str, u64), Vec<u32>> = rustc_hash::FxHashMap::default();

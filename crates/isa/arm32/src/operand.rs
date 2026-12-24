@@ -24,6 +24,17 @@ pub enum Register {
     D(u8),
     /// A 128-bit vector register, Q0 to Q15.
     Q(u8),
+    /// The condition flags, N, Z, C, and V (no operand names them, nor
+    /// those below: their effects are implicit).
+    Conditions,
+    /// The greater-than-or-equal flags (GE), which the parallel additions
+    /// set and `SEL` reads.
+    GreaterOrEqual,
+    /// The sticky saturation flag (Q).
+    Saturation,
+    /// The floating-point status and control register (its comparison
+    /// flags, rounding mode, and cumulative flags).
+    Fpscr,
 }
 
 impl Register {

@@ -5,8 +5,11 @@
 
 use turbonop_global_alloc as _;
 
+mod access;
+mod context;
 mod corrections;
 mod decode;
 mod encode;
 mod golden;
 mod isa;
+mod semantics;

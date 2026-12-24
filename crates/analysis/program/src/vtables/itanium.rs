@@ -42,6 +42,9 @@ pub(super) fn class_of(name: &str) -> Option<(String, Option<String>)> {
 pub(super) struct Words<'a> {
     /// The slots the loader fills, by address.
     pub slots: &'a [PointerSlot],
+    /// Whether the words themselves are pointers too (see
+    /// [`turbonop_image::AnyImage::holds_pointers_in_place`]).
+    pub in_place: bool,
     /// The imports' names, by the address of the slot each fills.
     pub imports: &'a [(u64, String)],
     /// The bytes of an address.
@@ -108,7 +111,7 @@ impl Words<'_> {
             {
                 return Some(Word::Code(self.functions[i].1));
             }
-        } else if self.slots.is_empty()
+        } else if self.in_place
             && let Word::Code(a) = address(raw)
         {
             // (Linked at a fixed address: every pointer is in place.)
@@ -135,7 +138,7 @@ impl Words<'_> {
                     .checked_add(raw)
                     .filter(|_| raw != 0)
             }
-            Word::Value(v) if self.slots.is_empty() => {
+            Word::Value(v) if self.in_place => {
                 let a = self.number(at, u64::from(self.width))?;
                 section_of(sections, a).filter(|_| v != 0).map(|_| a)
             }

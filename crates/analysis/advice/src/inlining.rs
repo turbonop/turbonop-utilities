@@ -43,7 +43,10 @@ impl CallCost {
     /// `mov` from a register, 3 bytes, of a constant, 5, or by `lea`, 5 to
     /// 7; a store and a load around it), x86 (`call`, `push`, `add esp`),
     /// ARM64 (`bl`; `mov`, or `adrp` and `add` for an address; `stp` and
-    /// `ldp`), and ARM's Thumb-2 (`bl`, `mov`s, `push` and `pop`).
+    /// `ldp`), ARM's Thumb-2 (`bl`, `mov`s, `push` and `pop`), RISC-V
+    /// (`jal`; `mv`, 2 bytes, `li`, 2 or 4, or `auipc` and `addi`; its
+    /// compressed store and load), LoongArch and PowerPC (as ARM64, a
+    /// register at a time), and MIPS (each jump with its delay slot).
     pub fn of(arch: Arch) -> Option<CallCost> {
         Some(match arch {
             Arch::X64 => CallCost {
@@ -69,6 +72,24 @@ impl CallCost {
                 argument: 3,
                 around: 4,
                 ret: 2,
+            },
+            Arch::RiscV32 | Arch::RiscV64 => CallCost {
+                call: 4,
+                argument: 4,
+                around: 4,
+                ret: 2,
+            },
+            Arch::LoongArch32 | Arch::LoongArch64 | Arch::PowerPc | Arch::PowerPc64 => CallCost {
+                call: 4,
+                argument: 6,
+                around: 8,
+                ret: 4,
+            },
+            Arch::Mips | Arch::Mips64 => CallCost {
+                call: 8,
+                argument: 6,
+                around: 8,
+                ret: 8,
             },
             _ => return None,
         })

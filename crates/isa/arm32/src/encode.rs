@@ -4,7 +4,8 @@
 
 use turbonop_isa::{Encode, EncodeError, Fixup, Lengths, Part, Reference, Resolver, Symbolizer};
 
-use crate::isa::{A32, Context, T32};
+use crate::Context;
+use crate::isa::{A32, T32};
 use crate::machine::{Encoding, IN_IT, MachineInstruction, MachineOperand, MachineOperands, WIDE};
 use crate::operand::{self, Kind, Layout, Register, Shift, ShiftKind, Spec, transform};
 use crate::{EncodedInstruction, InstructionSet, Opcode, narrow_opcodes, opcode_of, opcodes};
@@ -684,7 +685,7 @@ impl Encode for A32 {
     /// reference where `symbols.number` gives one.
     fn machine_instruction<S: Symbolizer + ?Sized>(
         &self,
-        _: &(),
+        _: &Context,
         i: &EncodedInstruction,
         place: u64,
         symbols: &S,
@@ -694,7 +695,7 @@ impl Encode for A32 {
 
     fn encode<R: Resolver + ?Sized, F: FnMut(Fixup<Field>)>(
         &self,
-        _: &(),
+        _: &Context,
         m: &MachineInstruction,
         place: u64,
         resolver: &R,
@@ -717,7 +718,7 @@ impl Encode for A32 {
         patch_bytes(fixup, place, value, bytes)
     }
 
-    fn padding(&self, _: &(), out: &mut [u8]) -> Result<(), EncodeError> {
+    fn padding(&self, _: &Context, out: &mut [u8]) -> Result<(), EncodeError> {
         if !out.len().is_multiple_of(4) {
             return Err(EncodeError::Unsupported);
         }
@@ -728,7 +729,7 @@ impl Encode for A32 {
     }
 
     #[inline]
-    fn lengths(&self, _: &(), _: &MachineInstruction) -> Lengths {
+    fn lengths(&self, _: &Context, _: &MachineInstruction) -> Lengths {
         Lengths::exactly(4)
     }
 }

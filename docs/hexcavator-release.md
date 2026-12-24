@@ -270,10 +270,9 @@ follows; each rule has a test. What's left is under each:
      it is known: certain, likely, possible (a library's name near a call
      whose own isn't known), or not known. Found by the same rules, apart
      from the dependencies: never a problem of the program's; what they load
-     in turn only with `--follow-dynamic`. Left: ARM32, MIPS, and PowerPC
-     code (said not to be read; ARM32's instruction set has none of the
-     traits analyses are written over, `turbonop_isa::Memory` and after); classes by `CoCreateInstance`; directories
-     that `AddDllDirectory` and `SetDllDirectory` add; a handle kept in
+     in turn only with `--follow-dynamic`. On every native
+     instruction set, and WebAssembly. Left: classes by `CoCreateInstance`;
+     directories that `AddDllDirectory` and `SetDllDirectory` add; a handle kept in
      memory between its load and its lookups (said not to be known).
    - [x] By running the program, only when asked to on the command line
      (`deps --run`, `turbonop-watch`; no server runs one): what it loads, who

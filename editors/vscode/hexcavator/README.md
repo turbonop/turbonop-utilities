@@ -202,7 +202,7 @@ and what refers to it.
 ## The Resources page
 
 What the binary holds besides its code, and what it says of itself: `hexcavator
-resources -json`. On the left, each resource (a PE image's, by type, name,
+resources --json`. On the left, each resource (a PE image's, by type, name,
 and language), or a Mach-O image's Info.plist, entitlements, and versions,
 or an ELF image's notes, or a WebAssembly module's custom sections, grouped,
 each with what it says in a line; a filter. On the right, the one selected,
@@ -225,7 +225,7 @@ security --audit --json`):
 - **Signature**: what the file says it is (a PE image's version resource:
   company, description, product, versions, copyright, original name; a
   Mach-O image's versions and Info.plist), then its signatures (`hexcavator
-  signature -json`), verified by hexcavator the same on any platform: Authenticode's (and those nested in it), or
+  signature --json`), verified by hexcavator the same on any platform: Authenticode's (and those nested in it), or
   each architecture's Apple code signature. The verdict; the signer, when
   it was timestamped, the program, the algorithms, and the signed hash;
   each check (the file's hash, the signature, the chain, validity, usage,
@@ -308,7 +308,7 @@ sizes:
   Here?** (the chain of references from a root, as a page), **References**
   (what refers to it and what it refers to, as a page), **View
   Definition** (a function's source file, at its line: `hexcavator size
-  -definition`), **Copy Name**. The button in the first column (or `D`) opens its code or
+  --definition`), **Copy Name**. The button in the first column (or `D`) opens its code or
   its data.
 - **Stripped** (in the header, for ELF, Mach-O, and WebAssembly files): this
   page's sizes as if the file were stripped (`hexcavator size --stripped`). The

@@ -61,7 +61,7 @@ const IMAGE = {
   tools: ["report", "compare", "info", "dump", "deps", "resources", "relocations", "disassemble", "init", "findings", "recommend", "why", "refs", "xref", "unreachable", "vtables", "identical", "query", "types", "templates", "layout", "inlines", "sourcefiles", "annotations", "data", "functionsDiff", "findingsDiff", "typesDiff", "everythingDiff", "lenses"],
 };
 
-/** hexcavator's own answer of one (`info -json`). */
+/** hexcavator's own answer of one (`info --json`). */
 const ANSWER = {
   path: "/b/a.exe",
   format: "pe",
@@ -142,21 +142,21 @@ test("tools that ask", () => {
   const tools = h.toolsFor({ file: "a.exe" }, IMAGE).flatMap((g) => g.tools);
   const tool = (id) => tools.find((t) => t.id === id);
   assert.deepStrictEqual(h.argsWith(tool("query"), { file: "a.exe" }, "group by library"), ["symbols", "-n", "0", "a.exe", "group by library"]);
-  assert.deepStrictEqual(h.argsWith(tool("layout"), { file: "a.exe" }, "Diamond"), ["types", "-layout", "Diamond", "a.exe"]);
+  assert.deepStrictEqual(h.argsWith(tool("layout"), { file: "a.exe" }, "Diamond"), ["types", "--layout", "Diamond", "a.exe"]);
   assert.strictEqual(h.titleOf(tool("layout"), { file: "C:\\x\\a.exe" }, "Diamond"), "A Type's Layout: Diamond (a.exe)");
   assert.strictEqual(h.titleOf(tool("types"), { file: "a.exe", base: "b.exe" }), "Type Layouts (a.exe vs b.exe)");
 });
 
-test("tools shown as tables, with -json", () => {
+test("tools shown as tables, with --json", () => {
   const tools = h.toolsFor({ file: "a.exe" }, IMAGE).flatMap((g) => g.tools);
   const tool = (id) => tools.find((t) => t.id === id);
   for (const id of ["unreachable", "vtables", "identical", "types", "inlines", "sourcefiles", "annotations", "query", "layout"]) {
     assert.ok(h.isTable(tool(id)), id);
   }
   assert.ok(!h.isTable(tool("dump")), "headers stay text");
-  assert.deepStrictEqual(h.jsonArgs(["refs", "-unreachable", "a.exe"]), ["refs", "-json", "-unreachable", "a.exe"]);
-  assert.deepStrictEqual(h.jsonArgs(["dump", "pdb", "a.pdb"]), ["dump", "pdb", "-json", "a.pdb"]);
-  assert.deepStrictEqual(h.jsonArgs(["symbols", "-json", "a.exe", "q"]), ["symbols", "-json", "a.exe", "q"]);
+  assert.deepStrictEqual(h.jsonArgs(["refs", "--unreachable", "a.exe"]), ["refs", "--json", "--unreachable", "a.exe"]);
+  assert.deepStrictEqual(h.jsonArgs(["dump", "pdb", "a.pdb"]), ["dump", "pdb", "--json", "a.pdb"]);
+  assert.deepStrictEqual(h.jsonArgs(["symbols", "--json", "a.exe", "q"]), ["symbols", "--json", "a.exe", "q"]);
 });
 
 test("why-chains", () => {
@@ -389,10 +389,10 @@ async function treeTests(exe) {
   assert.strictEqual(top[11].tool.id, "findings");
   // Build Information: a page of its own.
   assert.strictEqual(top[5].tool.run, "buildinfo");
-  assert.ok(sidebar.commandFor(top[5]).includes(`security -audit ${typed(image)}`));
+  assert.ok(sidebar.commandFor(top[5]).includes(`security --audit ${typed(image)}`));
   // Debug Information: the PDB hexcavator found.
   const debugTool = top[6].tool;
-  assert.deepStrictEqual(debugTool.args.slice(0, 3), ["dump", "pdb", "-summary"]);
+  assert.deepStrictEqual(debugTool.args.slice(0, 3), ["dump", "pdb", "--summary"]);
   assert.ok(debugTool.args[3].endsWith("xref-x64.pdb"), debugTool.args[3]);
   // Initialization: a page of its own.
   assert.strictEqual(top[7].tool.run, "init");
@@ -411,7 +411,7 @@ async function treeTests(exe) {
   const tools = miscKids.filter((n) => n.type === "tool");
   const unreachable = tools.find((t) => t.tool.id === "unreachable");
   const tip = (await item(unreachable)).tooltip.value;
-  assert.ok(tip.includes(`refs -unreachable -n 0 ${typed(image)}`), tip);
+  assert.ok(tip.includes(`refs --unreachable -n 0 ${typed(image)}`), tip);
   // (Not what the pages do: Disassemble, Why Is This Here?, References,
   // a type's layout; Hardening and the audit; type layouts by
   // padding; code by source file.)

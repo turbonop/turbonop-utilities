@@ -2,7 +2,7 @@
 // PDB or DWARF), with its size; sorted by name at first (or by any column),
 // filtered as you type (a substring of the name or mangled name, or a
 // regular expression). hexcavator keeps the types; the page asks it for the rows
-// in view (hexcavator types -json -from -n, with the filter and the order), so a
+// in view (hexcavator types --json --from -n, with the filter and the order), so a
 // program with hundreds of thousands of types scrolls and filters at once.
 // A row's context menu (or a double click) shows its layout or what refers
 // to it.

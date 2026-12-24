@@ -80,7 +80,7 @@ class OutputProvider {
     }
     const header = `$ ${commandLine(args)}\n\n`;
     try {
-      // (Its text, a `-json` command's too.)
+      // (Its text, a `--json` command's too.)
       return header + (await this.runHexc(args, cancel, true));
     } catch (e) {
       return header + `(failed: ${e.message})\n`;
@@ -236,12 +236,12 @@ class Sidebar {
 
   /**
    * What hexcavator says `file` (the entry's, or its base's) supports: its
-   * format, debug information, and tools (`hexcavator info -json`). Rejects
+   * format, debug information, and tools (`hexcavator info --json`). Rejects
    * if hexcavator can't be run (`unavailable`) or can't read the file.
    */
   caps(entry, which = "file") {
     const file = which === "base" ? entry.base : entry.file;
-    return this.once(entry, which + "Caps", ["info", "-json", file], parseCaps, true);
+    return this.once(entry, which + "Caps", ["info", "--json", file], parseCaps, true);
   }
 
   /** The functions from source files named as `source` is: all of them. */
@@ -253,7 +253,7 @@ class Sidebar {
   /** Where function `name` is defined (hexcavator disasm --definition): its file and line, or null. */
   async sourceOf(entry, name) {
     try {
-      return await this.once(entry, "source:" + name, ["disasm", "-definition", "-json", entry.file, name], (out) => {
+      return await this.once(entry, "source:" + name, ["disasm", "--definition", "--json", entry.file, name], (out) => {
         const r = h.parsed(out);
         return r && r.source ? { file: r.source, line: r.line || 1 } : null;
       });
@@ -326,7 +326,7 @@ class Sidebar {
 
   resultChildren(entry, result) {
     if (result.kind === "why") {
-      return this.once(entry, "why:" + result.name, ["why", "-json", entry.file, result.name], h.parsed).then(
+      return this.once(entry, "why:" + result.name, ["why", "--json", entry.file, result.name], h.parsed).then(
         (why) =>
           h.whyRows(why).map((r) => (r.name ? { type: "symbol", entry, name: r.name, label: r.label, description: r.description, icon: r.icon } : { type: "info", ...r })),
         (e) => [failure(e)]
@@ -336,7 +336,7 @@ class Sidebar {
   }
 
   refsOf(entry, name) {
-    return this.once(entry, "refs:" + name, ["refs", "-json", entry.file, name], h.parsed).then(
+    return this.once(entry, "refs:" + name, ["refs", "--json", entry.file, name], h.parsed).then(
       (r) => {
         const groups = [];
         const head = { type: "info", label: r.reached ? "Reached from a root" : "Nothing reaches it", description: `${h.formatSize(r.size)}${r.isCode ? " of code" : ""}`, icon: r.reached ? "pass" : "circle-slash" };
@@ -448,7 +448,7 @@ class Sidebar {
       case "symbols":
         return commandLine(["size", "-d", "symbols", "-n", "0", e.file, ...(e.base ? ["--", e.base] : [])]);
       case "buildinfo":
-        return commandLine(["security", "-audit", e.file]);
+        return commandLine(["security", "--audit", e.file]);
       case "resources":
         return commandLine(["resources", e.file]);
       case "relocations":
@@ -456,7 +456,7 @@ class Sidebar {
       case "sourcesPage":
         return commandLine(["size", "-d", "sourcefiles,symbols", "-n", "0", e.file]);
       case "typesPage":
-        return commandLine(["types", "-json", "-n", "0", e.file]);
+        return commandLine(["types", "--json", "-n", "0", e.file]);
       case "sizeDiff":
         return commandLine(["size", "-d", "sections,compileunits,symbols", e.file, "--", e.base]);
       case "findings":
@@ -1127,7 +1127,7 @@ function findSource(recorded, binary) {
 }
 
 /**
- * What `hexcavator info -json` answered of one file. Throws if it couldn't
+ * What `hexcavator info --json` answered of one file. Throws if it couldn't
  * read the file (it says why), or if this isn't its answer; an older
  * hexcavator's: what every file has.
  */
@@ -1152,7 +1152,7 @@ function parseCaps(out) {
 const looseCaps = new Map();
 
 /**
- * What hexcavator says `file` supports (`hexcavator info -json`), with `runHexc`; kept
+ * What hexcavator says `file` supports (`hexcavator info --json`), with `runHexc`; kept
  * for a minute (a rebuilt file may say otherwise); what every file has if it
  * can't say, which isn't kept.
  */
@@ -1161,7 +1161,7 @@ function capsOf(file, runHexc) {
   if (kept && Date.now() - kept.at < 60000) {
     return kept.caps;
   }
-  const caps = runHexc(["info", "-json", file]).then(parseCaps).catch(() => {
+  const caps = runHexc(["info", "--json", file]).then(parseCaps).catch(() => {
     looseCaps.delete(file);
     return h.capsFallback();
   });

@@ -587,11 +587,11 @@ function findingsPage(visit) {
     load: () =>
       visit.show(async () => {
         // The build changes that would save space (hexcavator recommend), alongside.
-        const recs = deps.runHexc(["recommend", "-json", "-n", "0", file]).then(
+        const recs = deps.runHexc(["recommend", "--json", "-n", "0", file]).then(
           (out) => ({ recommendations: lib.parsed(out) }),
           (e) => ({ recommendationsError: e.message })
         );
-        const findings = await visit.run(`Examining ${path.basename(file)}…`, ["findings", "-com", "-json", "-n", "0", file]);
+        const findings = await visit.run(`Examining ${path.basename(file)}…`, ["findings", "--com", "--json", "-n", "0", file]);
         return { kind: "findings", file, findings, ...(await recs) };
       }),
     on: { compareInstances: (m) => deps.compareInstances(file, m.names) },
@@ -601,7 +601,7 @@ function findingsPage(visit) {
 // ------------------------------------------------------------ tables
 
 /**
- * A tool's output (hexcavator `args` with -json) as tables. `options.file` is
+ * A tool's output (hexcavator `args` with --json) as tables. `options.file` is
  * the binary (for opening symbols), `options.base` that it is compared with
  * (for those only it has); `options.query`, a query to edit;
  * `options.tool`, the sidebar's tool it is, for a link to it.
@@ -663,7 +663,7 @@ function tablePage(visit) {
       copyRows: async ({ filter, sort, desc }) => {
         const { args } = visit.what;
         if (lib.isPaged(args)) {
-          await vscode.env.clipboard.writeText(await visit.run("Copying the table…", lib.withOptions(lib.pageArgs(args, { filter, sort, desc }), "-csv"), String));
+          await vscode.env.clipboard.writeText(await visit.run("Copying the table…", lib.withOptions(lib.pageArgs(args, { filter, sort, desc }), "--csv"), String));
           vscode.window.setStatusBarMessage("Copied the table as CSV", 2000);
         }
       },
@@ -681,7 +681,7 @@ function tablePage(visit) {
       saveWorkbook: () => {
         const { title, args, file } = visit.what;
         const stem = title.replace(/[^\w.-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 80) || "hexcavator";
-        return saveAs({ label: "Excel workbook", ext: "xlsx", args: (target) => lib.withOptions(args, "-xlsx", target) }, path.join(file ? path.dirname(file) : "", `${stem}.xlsx`));
+        return saveAs({ label: "Excel workbook", ext: "xlsx", args: (target) => lib.withOptions(args, "--xlsx", target) }, path.join(file ? path.dirname(file) : "", `${stem}.xlsx`));
       },
     },
   };
@@ -698,7 +698,7 @@ async function symbolKind(file, name, hint) {
     return hint === "data" ? "data" : "code";
   }
   try {
-    const out = await deps.runHexc(["symbols", file, `${lib.nameIs(name)} select name, kind limit 5`, "-json"]);
+    const out = await deps.runHexc(["symbols", file, `${lib.nameIs(name)} select name, kind limit 5`, "--json"]);
     const kinds = (lib.parsed(out).rows || []).map((r) => r.kind);
     if (kinds.some((k) => /function|thunk|block/.test(k))) {
       return "code";
@@ -766,7 +766,7 @@ function codePage(visit) {
     load: () =>
       visit.show(
         async () => {
-          const listing = await visit.run(`Disassembling ${shortened(name)}…`, ["disasm", "-json", file, name]);
+          const listing = await visit.run(`Disassembling ${shortened(name)}…`, ["disasm", "--json", file, name]);
           return { kind: "disasm", file, ...visit.compared(), listing, sources: await readSources(listing.sources), mode: mode() };
         },
         (e) => ({ kind: "disasm", file, name, error: `hexcavator could not disassemble ${name}: ${e}` })
@@ -787,7 +787,7 @@ function dataPage(visit) {
   let elements = [];
   const load = () =>
     visit.show(
-      async () => ({ kind: "data", file, ...visit.compared(), data: await visit.run(`Reading ${shortened(name)}…`, ["data", "-json", ...most, ...elements, file, name]) }),
+      async () => ({ kind: "data", file, ...visit.compared(), data: await visit.run(`Reading ${shortened(name)}…`, ["data", "--json", ...most, ...elements, file, name]) }),
       (e) => ({ kind: "data", file, name, error: `hexcavator could not read ${name}: ${e}` })
     );
   return {
@@ -799,7 +799,7 @@ function dataPage(visit) {
       },
       readAll: (m) => {
         if (Number.isSafeInteger(m.size) && m.size > 0) {
-          most = ["-max", String(m.size)];
+          most = ["--max", String(m.size)];
           return load();
         }
         return undefined;
@@ -840,15 +840,15 @@ function rowsOf(visit, text, args) {
 function typesPage(visit) {
   const { file } = visit.what;
   const page = rowsOf(visit, `Reading ${path.basename(file)}'s types…`, (m) => {
-    const args = ["types", "-json", "-n", String(m.n || 200), "-from", String(m.from || 0), "-sort", String(m.sort || "name"), "-owned"];
+    const args = ["types", "--json", "-n", String(m.n || 200), "--from", String(m.from || 0), "--sort", String(m.sort || "name"), "--owned"];
     // (Sizes come the largest first, and names from A.)
     if (!!m.desc === !["size", "waste", "code"].includes(m.sort)) {
-      args.push("-reverse");
+      args.push("--reverse");
     }
     if (isName(m.filter)) {
-      args.push("-filter", m.filter);
+      args.push("--filter", m.filter);
       if (m.regex) {
-        args.push("-regex");
+        args.push("--regex");
       }
     }
     args.push(file);
@@ -866,14 +866,14 @@ const openLayout = (file, name) => openPage("layout", { file, name });
 function layoutPage(visit) {
   const { file, name } = visit.what;
   return {
-    load: () => visit.show(async () => ({ kind: "layout", file, layout: await visit.run(`Reading ${name}…`, ["types", "-layout", name, "-code", "-json", file]) })),
+    load: () => visit.show(async () => ({ kind: "layout", file, layout: await visit.run(`Reading ${name}…`, ["types", "--layout", name, "--code", "--json", file]) })),
     on: {
       expand: async (m) => {
         if (!Number.isSafeInteger(m.ty)) {
           return;
         }
         try {
-          visit.post({ kind: "inner", ty: m.ty, layout: lib.parsed(await deps.runHexc(["types", "-expand", String(m.ty), "-json", file])) });
+          visit.post({ kind: "inner", ty: m.ty, layout: lib.parsed(await deps.runHexc(["types", "--expand", String(m.ty), "--json", file])) });
         } catch (e) {
           visit.post({ kind: "inner", ty: m.ty, layout: { parts: [] }, message: e.message });
         }
@@ -887,15 +887,15 @@ function layoutPage(visit) {
 /**
  * Build Information: the binary's security options, the build options its
  * objects differ in, and each object's command line (hexcavator security
- * -audit), with its signatures (verified by hexcavator).
+ * --audit), with its signatures (verified by hexcavator).
  */
 function buildPage(visit) {
   const { file } = visit.what;
   return {
     load: () =>
       visit.show(async () => {
-        const signature = deps.runHexc(["signature", "-json", file]).then((out) => lib.parsed(out).files[0], (e) => ({ error: e.message }));
-        const report = await visit.run(`Reading how ${path.basename(file)} was built…`, ["security", "-audit", "-json", file]);
+        const signature = deps.runHexc(["signature", "--json", file]).then((out) => lib.parsed(out).files[0], (e) => ({ error: e.message }));
+        const report = await visit.run(`Reading how ${path.basename(file)} was built…`, ["security", "--audit", "--json", file]);
         return { kind: "build", file, report: report.files[0], signature: await signature };
       }),
     on: { open: (m) => (isName(m.path) ? openSource(m.path, 1, file) : undefined) },
@@ -909,8 +909,8 @@ function searchLines(graph) {
 
 /**
  * Dependencies: what the binary loads, where its loader finds each library,
- * and what's missing (hexcavator deps; with -system, system libraries' own too;
- * with -modules, what each one's file says of it).
+ * and what's missing (hexcavator deps; with --system, system libraries' own too;
+ * with --modules, what each one's file says of it).
  */
 function depsPage(visit) {
   const { file } = visit.what;
@@ -919,10 +919,10 @@ function depsPage(visit) {
   // files say of themselves, and the search order, if not the loader's (`search`, its
   // lines; or `order`, a file of them, till its answer says its lines).
   let asked = null;
-  const options = (a) => [...(a.system ? ["-system"] : []), ...(a.follow ? ["--follow-dynamic"] : a.dynamic ? ["--dynamic"] : []), ...(a.order ? ["--order", a.order] : (a.search || []).flatMap((line) => ["--search", line]))];
+  const options = (a) => [...(a.system ? ["--system"] : []), ...(a.follow ? ["--follow-dynamic"] : a.dynamic ? ["--dynamic"] : []), ...(a.order ? ["--order", a.order] : (a.search || []).flatMap((line) => ["--search", line]))];
   const load = (as) =>
     visit.show(async () => {
-      const graph = await visit.run(`Finding what ${path.basename(file)} loads…`, ["deps", "-json", ...options(as), ...(as.facts ? ["-modules"] : []), file]);
+      const graph = await visit.run(`Finding what ${path.basename(file)} loads…`, ["deps", "--json", ...options(as), ...(as.facts ? ["--modules"] : []), file]);
       const search = as.order ? searchLines(graph) : as.search;
       asked = { ...as, order: undefined, search };
       return { kind: "deps", file, graph, search };
@@ -963,7 +963,7 @@ function depsPage(visit) {
         if (picked) {
           await visit.show(async () => ({
             kind: "compared",
-            comparison: await visit.run(`Comparing with ${path.basename(picked.fsPath)}…`, ["deps", "-json", ...options(asked), file, "--", picked.fsPath]),
+            comparison: await visit.run(`Comparing with ${path.basename(picked.fsPath)}…`, ["deps", "--json", ...options(asked), file, "--", picked.fsPath]),
           }));
         }
       },
@@ -973,7 +973,7 @@ function depsPage(visit) {
           return;
         }
         try {
-          const found = lib.parsed(await deps.runHexc(["deps", "-json", ...options(asked), "-exports", m.path, file]));
+          const found = lib.parsed(await deps.runHexc(["deps", "--json", ...options(asked), "--exports", m.path, file]));
           visit.post({ kind: "exports", module: m.module, exports: found.exports });
         } catch (e) {
           visit.post({ kind: "exports", module: m.module, failed: String((e && e.message) || e) });
@@ -988,17 +988,17 @@ function depsPage(visit) {
 /**
  * Initialization: what runs when the binary is loaded, before its main, in
  * order (hexcavator init), each function opening to what it calls (hexcavator
- * init -callees, asked as opened).
+ * init --callees, asked as opened).
  */
 function initPage(visit) {
   const { file } = visit.what;
   return {
-    load: () => visit.show(async () => ({ kind: "init", file, data: await visit.run(`Finding what runs before ${path.basename(file)}'s main…`, ["init", "-json", "-calls", file]) })),
+    load: () => visit.show(async () => ({ kind: "init", file, data: await visit.run(`Finding what runs before ${path.basename(file)}'s main…`, ["init", "--json", "--calls", file]) })),
     on: {
       callees: async (m) => {
         if (Number.isSafeInteger(m.node)) {
           try {
-            visit.post(Object.assign({ kind: "callees" }, lib.parsed(await deps.runHexc(["init", "-json", "-callees", String(m.node), file]))));
+            visit.post(Object.assign({ kind: "callees" }, lib.parsed(await deps.runHexc(["init", "--json", "--callees", String(m.node), file]))));
           } catch {
             visit.post({ kind: "callees", node: m.node, callees: [] });
           }
@@ -1016,17 +1016,17 @@ function initPage(visit) {
 function relocationsPage(visit) {
   const { file } = visit.what;
   return {
-    load: () => visit.show(async () => ({ kind: "relocations", file, report: await visit.run(`Reading ${path.basename(file)}'s relocations…`, ["relocations", "-json", "-n", "0", file]) })),
+    load: () => visit.show(async () => ({ kind: "relocations", file, report: await visit.run(`Reading ${path.basename(file)}'s relocations…`, ["relocations", "--json", "-n", "0", file]) })),
   };
 }
 
-/** What -save writes, by how an item is shown: its file's extension. */
+/** What --save writes, by how an item is shown: its file's extension. */
 const SAVED_AS = { group: null, image: null, bitmap: "bmp", text: "txt", table: "txt" };
 
 /**
  * Resources: what the binary holds besides its code, and what it says of
- * itself (hexcavator resources), each decoded when it's selected (-show),
- * saved (-save) or copied on request.
+ * itself (hexcavator resources), each decoded when it's selected (--show),
+ * saved (--save) or copied on request.
  */
 function resourcesPage(visit) {
   const { file } = visit.what;
@@ -1035,17 +1035,17 @@ function resourcesPage(visit) {
       return;
     }
     try {
-      visit.post({ kind: "item", item: lib.parsed(await deps.runHexc(["resources", "-json", ...args, "-show", m.id, file])) });
+      visit.post({ kind: "item", item: lib.parsed(await deps.runHexc(["resources", "--json", ...args, "--show", m.id, file])) });
     } catch (e) {
       visit.post({ kind: "itemFailed", id: m.id, message: e.message });
     }
   };
   return {
-    load: () => visit.show(async () => ({ kind: "resources", file, list: await visit.run(`Reading ${path.basename(file)}'s resources…`, ["resources", "-json", file]) })),
+    load: () => visit.show(async () => ({ kind: "resources", file, list: await visit.run(`Reading ${path.basename(file)}'s resources…`, ["resources", "--json", file]) })),
     on: {
-      show: (m) => show(m, ["-max", "64k"]),
+      show: (m) => show(m, ["--max", "64k"]),
       // (All of an item's bytes: `show` gives the first 64 KB.)
-      whole: (m) => show(m, ["-max", "0"]),
+      whole: (m) => show(m, ["--max", "0"]),
       save: async (m) => {
         if (typeof m.id !== "string") {
           return;
@@ -1061,7 +1061,7 @@ function resourcesPage(visit) {
           return;
         }
         try {
-          await deps.runHexc(["resources", "-show", m.id, "-save", target.fsPath, file], undefined, false, true);
+          await deps.runHexc(["resources", "--show", m.id, "--save", target.fsPath, file], undefined, false, true);
           vscode.window.setStatusBarMessage(`Saved ${m.id} to ${path.basename(target.fsPath)}`, 3000);
         } catch (e) {
           vscode.window.showErrorMessage(`hexcavator: ${e.message}`);

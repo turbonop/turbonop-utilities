@@ -220,7 +220,7 @@ test("a link is followed in place, back, and forward", async () => {
 });
 
 test("Dependencies: asked as the page wants them, and a library's exports", async () => {
-  answers.deps = (args) => (args.includes("-exports") ? { module: 2, name: "b.dll", exports: [{ name: "f", usedBy: ["a.exe"] }] } : { modules: [] });
+  answers.deps = (args) => (args.includes("--exports") ? { module: 2, name: "b.dll", exports: [{ name: "f", usedBy: ["a.exe"] }] } : { modules: [] });
   asked.length = 0;
   await pages.openPage("deps", { file: "/b/a.exe" });
   const p = last();
@@ -239,13 +239,13 @@ test("Dependencies: asked as the page wants them, and a library's exports", asyn
   await p.says({ command: "exports", module: 2, path: "/b/b.dll" });
   await p.says({ command: "refresh", follow: true });
   assert.deepStrictEqual(of(), [
-    ["deps", "-json", "/b/a.exe"],
-    ["deps", "-json", "-system", "-modules", "/b/a.exe"],
-    ["deps", "-json", "-system", "-exports", "/b/b.dll", "/b/a.exe"],
-    ["deps", "-json", "--dynamic", "/b/a.exe"],
-    ["deps", "-json", "--follow-dynamic", "/b/a.exe"],
-    ["deps", "-json", "--follow-dynamic", "-exports", "/b/b.dll", "/b/a.exe"],
-    ["deps", "-json", "/b/a.exe"],
+    ["deps", "--json", "/b/a.exe"],
+    ["deps", "--json", "--system", "--modules", "/b/a.exe"],
+    ["deps", "--json", "--system", "--exports", "/b/b.dll", "/b/a.exe"],
+    ["deps", "--json", "--dynamic", "/b/a.exe"],
+    ["deps", "--json", "--follow-dynamic", "/b/a.exe"],
+    ["deps", "--json", "--follow-dynamic", "--exports", "/b/b.dll", "/b/a.exe"],
+    ["deps", "--json", "/b/a.exe"],
   ]);
   const exported = { kind: "exports", module: 2, exports: [{ name: "f", usedBy: ["a.exe"] }] };
   assert.deepStrictEqual(p.of("exports"), [exported, exported]);
@@ -272,9 +272,9 @@ test("Dependencies: another search order, saved graphs, and a comparison", async
   await p.says({ command: "refresh", search: ["directory /x", "default"] });
   await p.says({ command: "refresh", search: ["directory /x\ndefault"] });
   assert.deepStrictEqual(of(), [
-    ["deps", "-json", "/b/a.exe"],
-    ["deps", "-json", "--search", "directory /x", "--search", "default", "/b/a.exe"],
-    ["deps", "-json", "/b/a.exe"],
+    ["deps", "--json", "/b/a.exe"],
+    ["deps", "--json", "--search", "directory /x", "--search", "default", "/b/a.exe"],
+    ["deps", "--json", "/b/a.exe"],
   ]);
   // A file's, which the page then has the lines of.
   made.open = ["/o/order.txt"];
@@ -290,8 +290,8 @@ test("Dependencies: another search order, saved graphs, and a comparison", async
   await p.says({ command: "saveGraph" });
   const searched = ["--search", "directory /mine", "--search", "program"];
   assert.deepStrictEqual(of(), [
-    ["deps", "-json", "--order", "/o/order.txt", "/b/a.exe"],
-    ["deps", "-json", ...searched, "/b/a.exe", "--", "/b/old.json"],
+    ["deps", "--json", "--order", "/o/order.txt", "/b/a.exe"],
+    ["deps", "--json", ...searched, "/b/a.exe", "--", "/b/old.json"],
     ["deps", ...searched, "--save-order", "/o/out", "/b/a.exe"],
     ["deps", ...searched, "--save", "/o/out", "/b/a.exe"],
   ]);
@@ -302,7 +302,7 @@ test("Dependencies: another search order, saved graphs, and a comparison", async
   made.open = ["/o/bad.txt"];
   await p.says({ command: "loadOrder" });
   await p.says({ command: "exports", module: 1, path: "/b/b.dll" });
-  assert.deepStrictEqual(of().pop(), ["deps", "-json", ...searched, "-exports", "/b/b.dll", "/b/a.exe"]);
+  assert.deepStrictEqual(of().pop(), ["deps", "--json", ...searched, "--exports", "/b/b.dll", "/b/a.exe"]);
   made.open = [];
   made.errors.length = 0;
   p.dispose();
@@ -414,7 +414,7 @@ test("a query edited is the page's own, restored too", async () => {
   await pages.openTable("Query", ["symbols", "/b/a.exe", "a"], { file: "/b/a.exe", query: "a" });
   const p = last();
   await p.says({ command: "query", query: " b " });
-  assert.deepStrictEqual(asked[asked.length - 1], ["symbols", "-json", "/b/a.exe", "b"]);
+  assert.deepStrictEqual(asked[asked.length - 1], ["symbols", "--json", "/b/a.exe", "b"]);
   const { page } = p.of("visits")[0];
   assert.strictEqual(page.visits[0].what.query, "b");
   // Asked for again, it is this page; the first query, another.
@@ -425,20 +425,20 @@ test("a query edited is the page's own, restored too", async () => {
 
 test("a query's rows are asked for as they are looked at", async () => {
   const q = "kind=function sort by file desc";
-  answers.symbols = (args) => (args.includes("-csv") ? "name,file\nf(),3\n" : { rowCount: 900, from: 0, rows: [{ name: "f()", file: 3 }] });
+  answers.symbols = (args) => (args.includes("--csv") ? "name,file\nf(),3\n" : { rowCount: 900, from: 0, rows: [{ name: "f()", file: 3 }] });
   await pages.openTable("Query", ["symbols", "-n", "0", "/b/a.exe", q], { file: "/b/a.exe", query: q });
   const p = last();
   const lastAsked = () => asked[asked.length - 1];
-  assert.deepStrictEqual(lastAsked(), ["symbols", "-json", "-n", "200", "/b/a.exe", q]);
+  assert.deepStrictEqual(lastAsked(), ["symbols", "--json", "-n", "200", "/b/a.exe", q]);
   assert.strictEqual(p.of("table")[0].paged, true);
   await p.says({ command: "page", generation: 4, from: 400, n: 200, filter: "x", sort: "file", desc: true });
-  assert.deepStrictEqual(lastAsked(), ["symbols", "-json", "-n", "200", "-from", "400", "-filter", "x", "-sort", "file", "/b/a.exe", q]);
+  assert.deepStrictEqual(lastAsked(), ["symbols", "--json", "-n", "200", "--from", "400", "--filter", "x", "--sort", "file", "/b/a.exe", q]);
   assert.strictEqual(p.of("page")[0].generation, 4);
   await p.says({ command: "page", generation: 5, from: 0, n: 200, filter: "", sort: "name", desc: true });
-  assert.deepStrictEqual(lastAsked(), ["symbols", "-json", "-n", "200", "-sort", "name", "-reverse", "/b/a.exe", q]);
+  assert.deepStrictEqual(lastAsked(), ["symbols", "--json", "-n", "200", "--sort", "name", "--reverse", "/b/a.exe", q]);
   // Copied as CSV: every row, by hexcavator.
   await p.says({ command: "copyRows", filter: "x", sort: "name", desc: false });
-  assert.deepStrictEqual(lastAsked(), ["symbols", "-csv", "-n", "0", "-filter", "x", "-sort", "name", "/b/a.exe", q]);
+  assert.deepStrictEqual(lastAsked(), ["symbols", "--csv", "-n", "0", "--filter", "x", "--sort", "name", "/b/a.exe", q]);
   // One that fails says so to the rows that asked.
   answers.symbols = () => Promise.reject(new Error("gone"));
   await p.says({ command: "page", generation: 6, from: 0, n: 200 });
@@ -457,7 +457,7 @@ test("a type compared leads to its layout in both builds; one in that, in place"
   const p = last();
   assert.notStrictEqual(p, list, "beside the list");
   assert.strictEqual(p.viewColumn, vscode.ViewColumn.Beside);
-  assert.deepStrictEqual(asked[asked.length - 1], ["types", "-json", "-layout", "ns::T", file, "--", base]);
+  assert.deepStrictEqual(asked[asked.length - 1], ["types", "--json", "--layout", "ns::T", file, "--", base]);
   assert.strictEqual(p.of("table")[0].shape, "layoutDiff");
   assert.strictEqual(p.title, "Layout Before and After: ns::T");
   const count = made.panels.length;
@@ -474,7 +474,7 @@ test("a symbol of a comparison: its page leads to it before and after", async ()
   answers.about = { state: "same", differences: [], before: null, after: null };
   answers.diff = { changed: [] };
   const [file, base] = ["/b/new.exe", "/b/old.exe"];
-  await pages.openTable("Functions", ["diff", "-functions", "-n", "0", base, file], { file, base });
+  await pages.openTable("Functions", ["diff", "--functions", "-n", "0", base, file], { file, base });
   const list = last();
   await list.says({ command: "inspect", name: "f" });
   const code = last();
@@ -486,7 +486,7 @@ test("a symbol of a comparison: its page leads to it before and after", async ()
   await code.says({ command: "beforeAfter", name: "g_table" });
   const about = last();
   assert.strictEqual(about.title, "Before and After: g_table");
-  assert.deepStrictEqual(asked[asked.length - 1], ["about", "-json", file, "g_table", "--", base]);
+  assert.deepStrictEqual(asked[asked.length - 1], ["about", "--json", file, "g_table", "--", base]);
   assert.strictEqual(about.of("table")[0].shape, "aboutDiff");
   // What only the old build has: a page of that build alone.
   await list.says({ command: "inspect", name: "gone", base: true });
@@ -506,7 +506,7 @@ test("a link's question is answered in place, among those it leads to", async ()
   const count = made.panels.length;
   await p.says({ command: "ask", part: "x.lib", kind: "library" });
   assert.strictEqual(made.panels.length, count, "no page more");
-  assert.deepStrictEqual(asked[asked.length - 1], ["part", "-json", "-n", "0", "-kind", "library", file, "x.lib"]);
+  assert.deepStrictEqual(asked[asked.length - 1], ["part", "--json", "-n", "0", "--kind", "library", file, "x.lib"]);
   assert.strictEqual(p.title, "Library: x.lib");
   await p.says({ command: "back" });
   assert.strictEqual(p.title, "About f");
@@ -519,7 +519,7 @@ test("a link's question is answered in place, among those it leads to", async ()
   await pages.openTable("t", ["findings", file, "--", base], { file, base });
   const diff = last();
   await diff.says({ command: "ask", about: "gone", base: true });
-  assert.deepStrictEqual(asked[asked.length - 1], ["about", "-json", "-n", "0", base, "gone"]);
+  assert.deepStrictEqual(asked[asked.length - 1], ["about", "--json", "-n", "0", base, "gone"]);
   [last(), diff, p].forEach((x) => x.dispose());
 });
 
@@ -662,13 +662,13 @@ test("a link that isn't one of ours opens nothing, and is told why", async () =>
 
 test("a table is saved as a workbook by its command, which may write", async () => {
   const [file, base] = ["/b/a.exe", "/b/old.exe"];
-  await pages.openTable("t", ["types", "-layout", "T", file, "--", base], { file, base });
+  await pages.openTable("t", ["types", "--layout", "T", file, "--", base], { file, base });
   made.wrote.length = 0;
   await last().says({ command: "saveWorkbook" });
   assert.deepStrictEqual(made.wrote, [], "nowhere picked");
   made.saveAs = "/b/out.xlsx";
   await last().says({ command: "saveWorkbook" });
-  assert.deepStrictEqual(made.wrote, [["types", "-xlsx", "/b/out.xlsx", "-layout", "T", file, "--", base]]);
+  assert.deepStrictEqual(made.wrote, [["types", "--xlsx", "/b/out.xlsx", "--layout", "T", file, "--", base]]);
   last().dispose();
 });
 
@@ -677,9 +677,9 @@ const SOURCES = ["sections", "groups", "compileunits", "libraries", "symbols", "
 function reportAnswers(configs) {
   return (args) => {
     const at = args.indexOf("-d");
-    const value = (o) => (args.find((a) => a.startsWith(`-${o}=`)) || "").slice(o.length + 2);
+    const value = (o) => (args.find((a) => a.startsWith(`--${o}=`)) || "").slice(o.length + 3);
     const defined = [...value("config-text").matchAll(/name: "([^"]*)"\n  base_data_source: "([^"]*)"/g)].map(([, name, base]) => ({ name, base, rewrites: [] }));
-    if (args.includes("-list-sources")) {
+    if (args.includes("--list-sources")) {
       const config = value("config") ? configs[value("config")] : {};
       if (!config || typeof config === "string") {
         throw new Error(config || "no such file");
@@ -692,7 +692,7 @@ function reportAnswers(configs) {
     if (value("source-filter") === "(") {
       throw new Error("hexcavator size: --source-filter: unclosed group\n\nusage: hexcavator size [options] <file>...\n\n`hexcavator help size` gives its options.");
     }
-    if (args.includes("-mangled")) {
+    if (args.includes("--mangled")) {
       return { names: [] };
     }
     const columns = at < 0 ? SOURCES.slice(0, 5) : args[at + 1].split(",");
@@ -706,7 +706,7 @@ function reportAnswers(configs) {
     return { columns, strings: ["[None]"], rows: [], file: 0, vm: 0 };
   };
 }
-const tablesAsked = () => asked.filter((a) => a[0] === "size" && a.includes("-table"));
+const tablesAsked = () => asked.filter((a) => a[0] === "size" && a.includes("--table"));
 
 test("a report by a configuration's sources, kept with the workspace", async () => {
   const mine = { name: "package", base: "compileunits", rewrites: [{ pattern: "a", replacement: "b" }] };
@@ -727,12 +727,12 @@ test("a report by a configuration's sources, kept with the workspace", async () 
   await p.says({ command: "chooseConfig" });
   assert.deepStrictEqual([shown().levels, shown().filter, shown().sources.config], [["package", "symbols"], "std", "/w/ok.bloaty"]);
   const args = tablesAsked().pop();
-  assert.deepStrictEqual(args.slice(0, 4), ["size", "-table", "-d", "package,symbols"]);
-  assert.ok(args.some((a) => a.startsWith("-config-text=") && a.includes('name: "package"')) && args.includes("-source-filter=std"), args.join(" "));
+  assert.deepStrictEqual(args.slice(0, 4), ["size", "--table", "-d", "package,symbols"]);
+  assert.ok(args.some((a) => a.startsWith("--config-text=") && a.includes('name: "package"')) && args.includes("--source-filter=std"), args.join(" "));
   assert.ok(made.watchers.some((w) => w.file === path.join("/w/ok.bloaty") && !w.gone), "read again as it is saved");
   // The command line that does the same.
   await p.says({ command: "copyCommand" });
-  assert.match(made.copied, /size -d '?package,symbols'? -n 0 '?-config=\/w\/ok\.bloaty'? '?-source-filter=std'? \/b\/a\.exe$/);
+  assert.match(made.copied, /size -d '?package,symbols'? -n 0 '?--config=\/w\/ok\.bloaty'? '?--source-filter=std'? \/b\/a\.exe$/);
   // Another page of this workspace is by them too; its filter is its own.
   await pages.openReport("/b/c.exe");
   assert.deepStrictEqual([last().of("report")[0].levels, last().of("report")[0].filter], [["package", "symbols"], ""]);
@@ -785,7 +785,7 @@ test("what a report can't be is said, and it stays as it was", async () => {
   await p.says({ command: "regroup", sources: ["crates", "symbols"] });
   assert.strictEqual(p.of("failed")[1].message, "no debug information");
   await p.says({ command: "refresh" });
-  assert.deepStrictEqual(tablesAsked().pop(), ["size", "-table", "/b/plain.exe"], "neither is kept");
+  assert.deepStrictEqual(tablesAsked().pop(), ["size", "--table", "/b/plain.exe"], "neither is kept");
   p.dispose();
   // Remembered from another file: this one opens by its symbols, and says why.
   await pages.openReport("/b/a.exe");
@@ -812,13 +812,13 @@ test("more files, and what is given for them: the same page, with Back", async (
   await p.says({ command: "give", what: "rm" });
   assert.strictEqual(last(), p);
   assert.strictEqual(p.title, "Symbols: a.exe + 2 more vs old.exe + 1 more");
-  assert.deepStrictEqual(tablesAsked().pop(), ["size", "-table", "-map=/b/a.map", "/b/a.exe", "/b/x.dll", "/b/y.dll", "--", "/b/old.exe", "/b/oldx.dll"]);
+  assert.deepStrictEqual(tablesAsked().pop(), ["size", "--table", "--map=/b/a.map", "/b/a.exe", "/b/x.dll", "/b/y.dll", "--", "/b/old.exe", "/b/oldx.dll"]);
   await p.says({ command: "removeFile", ofBase: false, at: 0 });
   assert.deepStrictEqual(tablesAsked().pop().slice(3), ["/b/a.exe", "/b/y.dll", "--", "/b/old.exe", "/b/oldx.dll"]);
   await p.says({ command: "give", what: "map", clear: true });
-  assert.ok(!tablesAsked().pop().some((a) => a.startsWith("-map")));
+  assert.ok(!tablesAsked().pop().some((a) => a.startsWith("--map")));
   await p.says({ command: "back" });
-  assert.ok(tablesAsked().pop().includes("-map=/b/a.map"));
+  assert.ok(tablesAsked().pop().includes("--map=/b/a.map"));
   p.dispose();
 });
 

@@ -19,6 +19,7 @@ pub mod dwarf_units;
 pub mod elf;
 pub mod rust_names;
 
+mod builder;
 mod charging;
 pub mod macho;
 mod naming;

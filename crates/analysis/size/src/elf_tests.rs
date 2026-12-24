@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use turbonop_hash::Map as HashMap;
 
 use super::*;
-use crate::rangemap::sweep;
+use crate::rangemap::{DualMap, sweep};
 use turbonop_elf::{SectionType, SegmentType, SymbolType, section_flags, segment_flags};
 use turbonop_elf_image::ImageFile;
 
@@ -443,6 +443,20 @@ fn archives() {
 
 /// An archive's own structures are the input file's, and its
 /// architecture's, as its members are.
+/// Outside an archive all is the file's, what of its memory is not in it
+/// too: zero fill, and a core dump's pages that weren't written.
+#[test]
+fn a_file_alone_is_its_own_member() {
+    for name in ["elf/program-x86_64-linux-gnu", "coredump/crash-x86_64.core"] {
+        let data = fixture(&format!("../{name}"));
+        let maps = maps(&data, "the file", &[Source::ArMembers, Source::InputFiles]).unwrap();
+        let (members, inputs) = (totals(&maps, 0), totals(&maps, 1));
+        assert_eq!(members, inputs, "{name}");
+        assert_eq!(members.0.len(), 1);
+        assert!(get(&members.1, "the file") > 0);
+    }
+}
+
 #[test]
 fn an_archive_is_one_input_file() {
     let data = fixture("program.a");

@@ -7,6 +7,7 @@ mod cache;
 mod crates;
 mod debug_map_paths;
 mod every_byte;
+mod loads;
 #[path = "../../../../symbols/symbol-server/tests/it/local.rs"]
 mod local;
 mod locate;

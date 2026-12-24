@@ -30,6 +30,9 @@
 //! their versions) against the objects loaded (in load order), a Mach-O
 //! image's binds against the export tries of the libraries they name.
 //!
+//! What modules load by name as they run (`LoadLibrary`, `dlopen`) is added
+//! by [`analyze_running`], given what finds the names ([`run_time`]).
+//!
 //! Names come from the files, so they are hostile: only local regular
 //! files are opened, and names that are paths where a name belongs are
 //! not searched for.
@@ -42,20 +45,26 @@ mod elf;
 mod facts;
 mod macho;
 mod manifest;
+pub mod order;
 mod pe;
 pub mod process;
+pub mod run_time;
 mod search;
 mod shape;
+mod system;
 mod used;
 mod wasm;
 
 pub use facts::{Built, Checksum, Facts};
+pub use run_time::RunTime;
 pub use shape::Need;
+pub use system::System;
 pub use used::{Exported, Exports};
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
+use order::{Searched, Step, Taken};
 use turbonop_image::Format;
 use turbonop_mmap::Mmap;
 
@@ -74,6 +83,11 @@ pub struct Options {
     /// More directories to search: for PE, after the system's (as the
     /// current directory and `PATH` are); for ELF, as `LD_LIBRARY_PATH` is; for Mach-O, after all else.
     pub dirs: Vec<PathBuf>,
+    /// dyld's environment variables, for a Mach-O image: each one's name (one
+    /// of [`is_environment`]) and value.
+    pub environment: Vec<(String, String)>,
+    /// A search order in place of the loader's (`None`: the loader's).
+    pub order: Option<order::Order>,
     /// The processor level (`x86-64-v3`) whose `glibc-hwcaps` directories
     /// are searched; `None`: the machine's baseline, which has none.
     pub cpu: Option<String>,
@@ -94,6 +108,9 @@ pub struct Options {
     /// what it exports; but an ELF one's are read all the same (they are
     /// few, and one alone can change the whole process).
     pub system: bool,
+    /// Whether what modules load by name as they run is read too, what it
+    /// loads in turn, and that by name as well (see [`analyze_running`]).
+    pub follow_run_time: bool,
     /// A universal file's image to read (the root's, and its libraries'
     /// when the root isn't a Mach-O image).
     pub slice: turbonop_macho::SliceChoice,
@@ -105,6 +122,8 @@ impl Default for Options {
             sysroot: None,
             program: None,
             dirs: Vec::new(),
+            environment: Vec::new(),
+            order: None,
             cpu: None,
             apiset: None,
             symbols: true,
@@ -112,6 +131,7 @@ impl Default for Options {
             exports_of: None,
             max_modules: 4096,
             system: false,
+            follow_run_time: false,
             slice: turbonop_macho::SliceChoice::Host,
         }
     }
@@ -141,6 +161,10 @@ pub enum Found {
     LoaderDir,
     /// A directory given.
     SearchDir,
+    /// A directory of the search order given ([`Options::order`]).
+    OrderDir,
+    /// A directory `DYLD_FRAMEWORK_PATH` or `DYLD_LIBRARY_PATH` names.
+    Environment,
     /// A directory `PATH` names.
     PathDir,
     /// `DT_RPATH`, or a Mach-O run path.
@@ -160,6 +184,34 @@ pub enum Found {
 }
 
 impl Found {
+    const ALL: [Found; 20] = [
+        Found::Root,
+        Found::Path,
+        Found::KnownDll,
+        Found::AppDir,
+        Found::SystemDir,
+        Found::WindowsDir,
+        Found::Assembly,
+        Found::Local,
+        Found::LoaderDir,
+        Found::SearchDir,
+        Found::OrderDir,
+        Found::Environment,
+        Found::PathDir,
+        Found::Rpath,
+        Found::Runpath,
+        Found::Cache,
+        Found::LdSoConf,
+        Found::DefaultDir,
+        Found::LoaderPath,
+        Found::ExecutablePath,
+    ];
+
+    /// The one that `text` describes ([`Found::describe`]).
+    pub fn described(text: &str) -> Option<Found> {
+        Found::ALL.into_iter().find(|f| f.describe() == text)
+    }
+
     /// Whether a module found so is the system's: a known DLL, one in the
     /// system or Windows directory, or in a default library directory.
     pub fn is_system(self) -> bool {
@@ -186,6 +238,8 @@ impl Found {
             Found::Local => "the program's .local directory",
             Found::LoaderDir => "the loading DLL's directory",
             Found::SearchDir => "directory given",
+            Found::OrderDir => "the search order's directory",
+            Found::Environment => "DYLD_FRAMEWORK_PATH or DYLD_LIBRARY_PATH",
             Found::PathDir => "PATH",
             Found::Rpath => "rpath",
             Found::Runpath => "runpath",
@@ -281,7 +335,7 @@ pub enum DepKind {
     /// The ELF interpreter (`PT_INTERP`).
     Interpreter,
     /// A library `/etc/ld.so.preload` names (loaded into every program;
-    /// missing is no failure).
+    /// missing is no failure), or `DYLD_INSERT_LIBRARIES`.
     Preload,
     /// `DT_FILTER`: the library it stands for, whose symbols are its own.
     Filter,
@@ -301,9 +355,39 @@ pub enum DepKind {
     LazyDylib,
     /// `LC_LOAD_UPWARD_DYLIB`.
     UpwardDylib,
+    /// Loaded by name as the program runs (`LoadLibrary`, `dlopen`; see
+    /// [`run_time`]), or found so.
+    RunTime,
 }
 
 impl DepKind {
+    const ALL: [DepKind; 19] = [
+        DepKind::Import,
+        DepKind::DelayLoad,
+        DepKind::Forwarder,
+        DepKind::DelayForwarder,
+        DepKind::ApiSetHost,
+        DepKind::Assembly,
+        DepKind::OptionalAssembly,
+        DepKind::Needed,
+        DepKind::Interpreter,
+        DepKind::Preload,
+        DepKind::Filter,
+        DepKind::Auxiliary,
+        DepKind::Audit,
+        DepKind::Dylib,
+        DepKind::WeakDylib,
+        DepKind::ReexportDylib,
+        DepKind::LazyDylib,
+        DepKind::UpwardDylib,
+        DepKind::RunTime,
+    ];
+
+    /// The kind that `name` is ([`DepKind::name`]).
+    pub fn named(name: &str) -> Option<DepKind> {
+        DepKind::ALL.into_iter().find(|k| k.name() == name)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             DepKind::Import => "import",
@@ -324,6 +408,7 @@ impl DepKind {
             DepKind::ReexportDylib => "reexport-dylib",
             DepKind::LazyDylib => "lazy-dylib",
             DepKind::UpwardDylib => "upward-dylib",
+            DepKind::RunTime => "run-time",
         }
     }
 
@@ -340,15 +425,16 @@ impl DepKind {
                 | DepKind::Preload
                 | DepKind::Auxiliary
                 | DepKind::Audit
+                | DepKind::RunTime
         )
     }
 
-    /// Whether it is loaded only when first used, not when the program
-    /// starts.
+    /// Whether it is loaded only when first used, or asked for by name, not
+    /// when the program starts.
     pub fn later(self) -> bool {
         matches!(
             self,
-            DepKind::DelayLoad | DepKind::DelayForwarder | DepKind::LazyDylib
+            DepKind::DelayLoad | DepKind::DelayForwarder | DepKind::LazyDylib | DepKind::RunTime
         )
     }
 }
@@ -401,18 +487,19 @@ impl Import {
     /// Its name, or `#ordinal` (and, a broken forwarder, where to).
     pub fn label(&self) -> String {
         match &self.status {
-            ImportStatus::Broken(to) => format!("{} (forwarded to {to})", self.plain()),
+            ImportStatus::Broken(to) => format!("{} (forwarded to {to})", self.symbol()),
             ImportStatus::Circular(to) => {
                 format!(
                     "{} (forwarded to {to}, and so back to itself)",
-                    self.plain()
+                    self.symbol()
                 )
             }
-            _ => self.plain(),
+            _ => self.symbol(),
         }
     }
 
-    fn plain(&self) -> String {
+    /// Its name (and its version), or `#ordinal`.
+    pub fn symbol(&self) -> String {
         match (&self.name, self.ordinal) {
             (Some(n), _) => match &self.version {
                 Some(v) => format!("{n}@{v}"),
@@ -466,6 +553,8 @@ pub struct Module {
     pub system: bool,
     /// What its file says of it, if that was asked for, and it was read.
     pub facts: Option<Facts>,
+    /// What it loads by name as it runs, if that was looked for.
+    pub run_time: Option<RunTime>,
 }
 
 impl Module {
@@ -484,6 +573,7 @@ impl Module {
             followed: false,
             system: false,
             facts: None,
+            run_time: None,
         }
     }
 }
@@ -519,6 +609,10 @@ pub struct Graph {
     pub notes: Vec<String>,
     /// The system root searched, if any.
     pub sysroot: Option<PathBuf>,
+    /// What that system is.
+    pub system: System,
+    /// Where the image's own libraries were looked for, in order.
+    pub searched: Vec<order::Searched>,
     /// What its process gets and needs, by all its modules' marks.
     pub process: process::Process,
     /// The exports of the module asked for ([`Options::exports_of`]), if it
@@ -597,6 +691,11 @@ pub(crate) struct Ctx<'o> {
     by_name: HashMap<String, usize>,
     /// Each module's first loader.
     pub parent: Vec<Option<usize>>,
+    /// The modules the process has once it has started, when what is loaded
+    /// later is looked for.
+    pub started: std::collections::HashSet<usize>,
+    /// The flags of the call whose library is looked for.
+    pub flags: Option<u32>,
     pub search: search::Search,
     pub pe: pe::State,
     pub elf: elf::State,
@@ -640,6 +739,9 @@ pub enum Error {
         /// The file.
         path: PathBuf,
     },
+    /// The search order given has a step that searches for images of this
+    /// format don't take: why, as text.
+    Order(String),
 }
 
 impl std::fmt::Display for Error {
@@ -651,6 +753,7 @@ impl std::fmt::Display for Error {
                 "{}: not a PE, ELF, Mach-O, or WebAssembly image",
                 path.display()
             ),
+            Error::Order(why) => f.write_str(why),
         }
     }
 }
@@ -659,7 +762,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Error::Io { error, .. } => Some(error),
-            Error::NotAnImage { .. } => None,
+            Error::NotAnImage { .. } | Error::Order(_) => None,
         }
     }
 }
@@ -669,8 +772,31 @@ impl std::error::Error for Error {
 /// # Errors
 ///
 /// If it can't be read, or isn't a PE, ELF, Mach-O, or WebAssembly
-/// image.
+/// image; or the search order given isn't one for its format.
 pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
+    build(root, options, None)
+}
+
+/// The same, with what its modules load by name as they run: `names` finds
+/// the names in each module that isn't the system's (all, with
+/// [`Options::system`]).
+///
+/// # Errors
+///
+/// As [`analyze`]'s.
+pub fn analyze_running(
+    root: &Path,
+    options: &Options,
+    names: run_time::Names<'_>,
+) -> Result<Graph, Error> {
+    build(root, options, Some(names))
+}
+
+fn build(
+    root: &Path,
+    options: &Options,
+    names: Option<run_time::Names<'_>>,
+) -> Result<Graph, Error> {
     let map = Mmap::open(root).map_err(|error| Error::Io {
         path: root.to_path_buf(),
         error,
@@ -680,6 +806,18 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
             path: root.to_path_buf(),
         })?;
     let (format, arch, range) = (identified.format, identified.arch, identified.range);
+    if let Some(step) = options.order.as_ref().and_then(|o| o.foreign(format)) {
+        return Err(Error::Order(format!(
+            "the search order has '{}', which is no step of a search for {} libraries ({})",
+            step.name(),
+            format.name(),
+            order::Step::of(format)
+                .iter()
+                .map(|s| s.name())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
     let loaded = Loaded::new(map, range, format, arch.clone());
     let root_dir = search::directory_of(options.program.as_deref().unwrap_or(root));
     let sysroot = options
@@ -697,13 +835,16 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
         root_dir,
         sysroot: sysroot.clone(),
         graph: Graph {
-            sysroot,
+            // (As its modules' paths are written.)
+            sysroot: sysroot.as_deref().map(search::normalize),
             ..Graph::default()
         },
         loaded: Vec::new(),
         by_path: HashMap::new(),
         by_name: HashMap::new(),
         parent: Vec::new(),
+        started: std::collections::HashSet::new(),
+        flags: None,
         search: search::Search::new(format, arch, options.slice),
         pe: pe::State::default(),
         elf: elf::State::default(),
@@ -728,23 +869,7 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
         },
         None,
     );
-    let mut queue = VecDeque::from([first]);
-    let follow = options.system || format == Format::Elf;
-    while let Some(m) = queue.pop_front() {
-        ctx.graph.modules[m].followed = true;
-        for w in ctx.wanted(m) {
-            let (target, new) = ctx.find(m, &w.name, w.kind);
-            ctx.graph.modules[m].deps.push(Dep {
-                name: w.name,
-                kind: w.kind,
-                module: target,
-                imports: w.imports,
-            });
-            if new && (follow || !ctx.graph.modules[target].system) {
-                queue.push_back(target);
-            }
-        }
-    }
+    ctx.follow(vec![first]);
     if options.symbols {
         match format {
             Format::Pe => pe::check(&mut ctx),
@@ -755,7 +880,15 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
             Format::Wasm | Format::Coff => {}
         }
     }
-    ctx.problems();
+    ctx.graph.searched = ctx.searched();
+    ctx.graph.system = system::read(&ctx);
+    if let Some(order) = &options.order {
+        ctx.note(format!(
+            "searched in the order given, not the loader's: {}",
+            order.lines().join("; ")
+        ));
+    }
+    ctx.problems(0);
     process::judge(&mut ctx);
     let missing = |m: &Module| matches!(m.status, Status::Missing { .. });
     if options.program.is_none()
@@ -769,6 +902,9 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
              already"
                 .into(),
         );
+    }
+    if let Some(names) = names {
+        run_time::extend(&mut ctx, names);
     }
     ctx.graph.problems.sort_by_key(|p| (p.severity, p.module));
     if options.facts {
@@ -804,6 +940,58 @@ impl Ctx<'_> {
         }
     }
 
+    /// Reads what `modules` load, and what that loads in turn: the modules
+    /// new to the graph whose own was read too.
+    fn follow(&mut self, modules: Vec<usize>) -> Vec<usize> {
+        let follow = self.options.system || self.format == Format::Elf;
+        let mut queue = VecDeque::from(modules);
+        let mut out = Vec::new();
+        while let Some(m) = queue.pop_front() {
+            self.graph.modules[m].followed = true;
+            for w in self.wanted(m) {
+                let (target, new) = self.find(m, &w.name, w.kind);
+                self.graph.modules[m].deps.push(Dep {
+                    name: w.name,
+                    kind: w.kind,
+                    module: target,
+                    imports: w.imports,
+                });
+                if new && (follow || !self.graph.modules[target].system) {
+                    queue.push_back(target);
+                    out.push(target);
+                }
+            }
+        }
+        out
+    }
+
+    /// The steps a search takes whose own are `own`: those, or as the order
+    /// given has them.
+    pub(crate) fn steps(&self, own: &[Step]) -> Vec<Taken> {
+        match &self.options.order {
+            Some(order) => order.arrange(own, &self.root_dir, self.sysroot.as_deref()),
+            None => own.iter().copied().map(Taken::Own).collect(),
+        }
+    }
+
+    /// Whether a library loaded already is taken before any is looked for.
+    /// (Else its step is where the order has it.)
+    fn loaded_first(&self) -> bool {
+        self.options.order.is_none()
+            || self.steps(&[Step::Loaded, Step::Rpath]).first() == Some(&Taken::Own(Step::Loaded))
+    }
+
+    /// Where the image's own libraries were looked for.
+    fn searched(&mut self) -> Vec<Searched> {
+        match self.format {
+            Format::Pe => pe::searched(self),
+            Format::Elf => elf::searched(self),
+            Format::MachO => macho::searched(self),
+            Format::Wasm => wasm::searched(self),
+            Format::Coff => Vec::new(),
+        }
+    }
+
     /// Notes `text`, once.
     pub(crate) fn note(&mut self, text: String) {
         if !self.graph.notes.contains(&text) {
@@ -820,21 +1008,42 @@ impl Ctx<'_> {
         }
     }
 
-    /// The module `name` is, as `loader` loads it: one already in the
-    /// graph, or a new one (and whether it is new: to read its own).
-    fn find(&mut self, loader: usize, name: &str, kind: DepKind) -> (usize, bool) {
-        if self.format == Format::Elf
-            && let Some(m) = elf::already(self, loader, name, kind)
-        {
-            return (m, false);
-        }
-        let resolved = match self.format {
+    /// Where `name` is, as `loader` loads it.
+    fn resolve(&mut self, loader: usize, name: &str, kind: DepKind) -> Resolved {
+        match self.format {
             Format::Pe => pe::resolve(self, loader, name, kind),
             Format::Elf => elf::resolve(self, loader, name, kind),
             Format::MachO => macho::resolve(self, loader, name, kind),
             Format::Wasm => wasm::resolve(self, loader, name, kind),
             Format::Coff => Resolved::Other(Status::Missing { tried: Vec::new() }),
-        };
+        }
+    }
+
+    /// The module of the graph that `name` is, as `loader` names it as it
+    /// runs; none, if it would have to be loaded.
+    fn found_already(&mut self, loader: usize, name: &str) -> Option<usize> {
+        if self.format == Format::Elf
+            && let Some(m) = elf::already(self, loader, name, DepKind::RunTime)
+        {
+            return Some(m);
+        }
+        match self.resolve(loader, name, DepKind::RunTime) {
+            Resolved::Module(m) => Some(m),
+            Resolved::File { path, .. } => self.by_path.get(&self.path_key(&path)).copied(),
+            Resolved::Other(_) => None,
+        }
+    }
+
+    /// The module `name` is, as `loader` loads it: one already in the
+    /// graph, or a new one (and whether it is new: to read its own).
+    fn find(&mut self, loader: usize, name: &str, kind: DepKind) -> (usize, bool) {
+        if self.format == Format::Elf
+            && self.loaded_first()
+            && let Some(m) = elf::already(self, loader, name, kind)
+        {
+            return (m, false);
+        }
+        let resolved = self.resolve(loader, name, kind);
         if let Resolved::Module(m) = resolved {
             return (m, false);
         }
@@ -912,6 +1121,9 @@ impl Ctx<'_> {
             Resolved::Other(Status::Missing { tried }) => Resolved::Other(Status::Missing {
                 tried: tried.iter().map(|p| search::normalize(p)).collect(),
             }),
+            Resolved::Other(Status::Assembly { dir }) => Resolved::Other(Status::Assembly {
+                dir: search::normalize(&dir),
+            }),
             other => other,
         };
         let (status, loaded) = match resolved {
@@ -960,8 +1172,9 @@ impl Ctx<'_> {
         i
     }
 
-    /// The problems: modules missing, imports missing.
-    fn problems(&mut self) {
+    /// The problems of module `first` and those after it: modules missing,
+    /// imports missing.
+    fn problems(&mut self, first: usize) {
         let mut problems = Vec::new();
         // (What only something loaded later needs doesn't stop the program.)
         let mut starts = vec![false; self.graph.modules.len()];
@@ -969,13 +1182,15 @@ impl Ctx<'_> {
             starts[m] = true;
         }
         let modules = &self.graph.modules;
-        for (i, m) in modules.iter().enumerate() {
+        for (i, m) in modules.iter().enumerate().skip(first) {
             // (An ELF system library's are read, and what one lacks stops the
             // program too.)
             if m.system && !self.options.system && self.format != Format::Elf {
                 continue;
             }
-            for d in &m.deps {
+            // (What is loaded by name as it runs may not be there, and the
+            // program say what it does then.)
+            for d in m.deps.iter().filter(|d| d.kind != DepKind::RunTime) {
                 let t = &modules[d.module];
                 let severity = if d.kind.optional() || !starts[i] {
                     Severity::Warning
@@ -1030,8 +1245,11 @@ impl Ctx<'_> {
                     }
                 };
                 // (Once a module, not once a loader: the first's.)
-                if problems
+                if self
+                    .graph
+                    .problems
                     .iter()
+                    .chain(&problems)
                     .any(|p: &Problem| p.module == d.module && p.severity <= severity)
                 {
                     continue;
@@ -1044,6 +1262,9 @@ impl Ctx<'_> {
                         d.name,
                         match d.kind {
                             DepKind::DelayLoad => "delay-loaded by",
+                            DepKind::Preload if self.format == Format::MachO => {
+                                "inserted (DYLD_INSERT_LIBRARIES) into"
+                            }
                             DepKind::Preload => "preloaded by /etc/ld.so.preload into",
                             DepKind::Filter => "stood for by",
                             DepKind::Auxiliary => "taken before its own symbols by",
@@ -1060,7 +1281,8 @@ impl Ctx<'_> {
                             | DepKind::Interpreter
                             | DepKind::Dylib
                             | DepKind::ReexportDylib
-                            | DepKind::UpwardDylib => "loaded by",
+                            | DepKind::UpwardDylib
+                            | DepKind::RunTime => "loaded by",
                         },
                         m.name
                     ),
@@ -1092,7 +1314,9 @@ impl Ctx<'_> {
             }
         }
         self.graph.problems.extend(problems);
-        if modules.iter().any(|m| m.status == Status::Unsearched)
+        // (What is loaded by name adds no other: it is of the same system.)
+        if first == 0
+            && modules.iter().any(|m| m.status == Status::Unsearched)
             && !self
                 .graph
                 .notes
@@ -1126,6 +1350,16 @@ fn list(items: &[String]) -> String {
         ));
     }
     s
+}
+
+/// Whether `name` is a variable of [`Options::environment`].
+pub fn is_environment(name: &str) -> bool {
+    macho::VARIABLES.contains(&name)
+}
+
+/// The variables of [`Options::environment`].
+pub fn environment_names() -> impl Iterator<Item = &'static str> {
+    macho::VARIABLES.into_iter()
 }
 
 /// Whether `level` names a processor level whose libraries glibc keeps

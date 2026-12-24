@@ -71,6 +71,14 @@ const FILES: &[(&str, &[u8])] = &[
     ),
     ("link.log", LINK_LOG),
     ("budget.json", BUDGET),
+    (
+        "order.txt",
+        include_bytes!("../../../testdata/deps/search-order.txt"),
+    ),
+    (
+        "graph.json",
+        include_bytes!("../../../testdata/deps/saved-graph.json"),
+    ),
 ];
 
 /// A linker's log (`/VERBOSE`), of a few lines.
@@ -320,8 +328,8 @@ fn gather<'v>(v: &'v Value, out: &mut Vec<&'v str>) {
 /// Whether the argument `s` names a fixture, or nothing there is: it, and
 /// what follows each `=` and `:` in it (`--option=path`, `/option:path`).
 fn names_nothing_else(s: &str, directory: &str) -> bool {
-    // The one option that writes.
-    if option(s).is_some_and(|(name, _)| name == "save") {
+    // The options that write.
+    if option(s).is_some_and(|(name, _)| matches!(name, "save" | "save-order" | "xlsx")) {
         return false;
     }
     let is_ours = |s: &str| {
@@ -397,6 +405,9 @@ fn argument(what: &str, of: &str) -> &'static str {
         "dir" => "@files",
         "log" => "@link.log",
         "budget" => "@budget.json",
+        "order" => "@order.txt",
+        "step" | "search" => "default",
+        "name=value" => "DYLD_FALLBACK_LIBRARY_PATH=lib",
         "name" | "function" | "symbol" => "run",
         "query" => "kind=function sort by file desc limit 5",
         "address" | "addr" if of == "dump pdb" => "0x1000",
@@ -534,6 +545,11 @@ pub fn serve_seeds() -> Vec<Vec<u8>> {
         "at 0x140001010",
         "@shop.exe",
     ]));
+    // A saved graph, alone and compared.
+    let graph = ["deps", "--sysroot", "@files", "--json", "@graph.json"];
+    out.push(command(&graph));
+    out.push(command(&[&graph[..], &["--csv"]].concat()));
+    out.push(command(&[&graph[..], &["--", "@shop.exe"]].concat()));
     // The other formats, by what reads each.
     for file in ["@shop.elf", "@shop.macho", "@shop.wasm", "@records.lib"] {
         for name in ["info", "size", "dump", "security", "resources", "recommend"] {

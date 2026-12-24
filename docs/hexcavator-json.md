@@ -33,6 +33,9 @@ hexcavator symbols --json app.exe "kind=function limit 2"
   answers with `files`, a list, of one file too: each its `path`, and what is
   said of it or, if it couldn't be read, its `error`. `symbolize` answers
   likewise with `addresses`, each as it was `asked`.
+- `deps`' answer is a file too: a graph saved, which `deps` opens again on
+  any machine. So it has a `graphVersion` of its own, and Hexcavator reads
+  every version from the first.
 - What fails altogether prints nothing on standard output, and says why on
   standard error. The exit status:
 

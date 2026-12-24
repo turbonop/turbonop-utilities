@@ -76,8 +76,15 @@ and its debug information on the page; nothing leaves your computer (see
 
 `hexcavator help` lists the commands. `hexcavator info` identifies files, `hexcavator dump`,
 `hexcavator dump pdb`, and `hexcavator dump dwarf` show their contents, and the commands below
-analyze them. Most analyses take `--json` for scripts and CI, and the
-tabular ones `--csv` or `--tsv` too. `hexcavator dump ltcg` dumps Visual C++ LTCG
+analyze them. An option means the same in every command that has it: a base to
+compare with follows `--` (or is `--base`'s), `--limit` is how many of a list
+to give (0: all), `--filter` keeps the names it finds, and `--debug` is the
+debug information to use. An answer is on standard output, and notes on it on
+standard error; the exit status is 0 (done), 1 (the answer is no: they differ,
+it exceeds its budget), 2 (a mistake in the command line), or 3 (it couldn't be
+done). Every analysis takes `--json` for scripts and CI, in
+[one convention](../../docs/hexcavator-json.md), and the tabular ones `--csv`
+or `--tsv` too. `hexcavator dump ltcg` dumps Visual C++ LTCG
 objects (`/GL`), and libraries of them: the compiler's intermediate
 language, undocumented, read as far as it is known (the back end and its
 command line, the source files and their checksums, the linker
@@ -232,6 +239,7 @@ hexcavator deps --problems app.exe              # only what's missing (exit 1 if
 hexcavator deps --protections app.exe           # what its process gets and needs, and which modules prevent it
 hexcavator deps --modules app.exe               # each module once, with its version, link time, checksum, sizes...
 hexcavator deps --exports helper.dll app.exe    # what a library exports, and which modules use each
+hexcavator deps --dynamic app.exe               # what its code loads by name as it runs (LoadLibrary, dlopen), too
 hexcavator deps --program app.exe plugin.dll    # a library, as that program loads it
 hexcavator deps --sysroot /mnt/linux-root prog  # another system's libraries (an ELF or Mach-O image on Windows)
 ```
@@ -251,7 +259,10 @@ glibc's and musl's; `@rpath`, `@loader_path`, `@executable_path`, the dyld
 shared cache), each library's architecture checked, and imports
 against exports (PE functions by name and ordinal, forwarders followed; ELF
 symbols with their versions; Mach-O binds, re-exports followed). System
-libraries are leaves unless `--system`. `tools/deps` builds the test's
+libraries are leaves unless `--system`. What the code loads by name as it
+runs, and the symbols it looks up (`--dynamic`), are shown as far as its
+calls' arguments can be followed, each with how it is known, and are never
+counted as missing. `tools/deps` builds the test's
 images, each platform's with a system of stand-ins.
 
 ### Two images, or two PDBs, compared
@@ -387,7 +398,7 @@ hexcavator inlines app.exe                            # functions inlined into t
 hexcavator inlines --of "Twine::Twine" app.exe        # one function's copies, by the function each is in
 hexcavator inlines --of "Twine::Twine" --limit 0 app.exe  # every copy of it: where it is, through what, and its bytes
 hexcavator sourcefiles app.exe                        # the code by source file (headers too)
-hexcavator sourcefiles --file "DenseMap\.h$" app.exe  # one file's code, by line
+hexcavator sourcefiles --of "DenseMap\.h$" app.exe  # one file's code, by line
 ```
 
 Inline sites come from the PDB's `S_INLINESITE` records and their binary
@@ -446,6 +457,26 @@ hexcavator annotations app.exe                             # strings code attach
 hexcavator batch -r --findings C:\build\bin > sizes.jsonl  # one JSON line per image: sections, libraries, compilands, findings
 hexcavator findings new.exe -- old.exe                     # each finding's change from a base build, item by item
 ```
+
+### Budgets
+
+```
+hexcavator budget budget.json app.exe             # exit 1, and what exceeds it, if anything does
+hexcavator budget budget.json new.exe -- old.exe  # limits on growth, too
+```
+
+A budget is a JSON file of rules, each a limit on the whole image or on names
+of any of `hexcavator size`'s data sources:
+
+```json
+{ "rules": [
+  { "name": "image", "maxFile": "120 MiB" },
+  { "source": "sections", "match": "^\\.text$", "maxVm": "90 MiB" },
+  { "source": "symbols", "maxFileGrowth": "4 KiB" }
+] }
+```
+
+`hexcavator help budget` has the rest.
 
 ### Recommendations
 

@@ -154,6 +154,16 @@ fn thousandths_if_known<S: serde::Serializer>(
     }
 }
 
+impl<'de> serde::Deserialize<'de> for Address {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let text = std::borrow::Cow::<str>::deserialize(from)?;
+        text.strip_prefix("0x")
+            .and_then(|digits| u64::from_str_radix(digits, 16).ok())
+            .map(Address)
+            .ok_or_else(|| serde::de::Error::custom(format!("'{text}' is no address")))
+    }
+}
+
 /// The one of `names` that `name` names: exactly, or by a regular
 /// expression that matches just one. (`what` they are, for the error.)
 fn pick<'a>(

@@ -67,3 +67,19 @@ fn indirect_jumps_end_blocks() {
     assert_eq!(successors, [vec![], vec![]]);
     assert!(blocks(&[]).is_empty());
 }
+
+/// Code at the end of the address space, that a damaged header puts there:
+/// its blocks end where the addresses do.
+#[test]
+fn past_the_last_address() {
+    let code = [0x90; 8];
+    let (instructions, _) = turbonop_isa_code::sweep_in(
+        Arch::X64,
+        turbonop_isa_code::Mode::default(),
+        &code,
+        u64::MAX - 3,
+    );
+    let b = blocks(&instructions);
+    assert_eq!(b.len(), 1);
+    assert_eq!(b[0].count, 4);
+}

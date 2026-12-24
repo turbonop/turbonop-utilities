@@ -87,8 +87,8 @@ pub(super) fn judge(j: &mut Judge<'_, '_>) {
     if program {
         let executable = root.flags & header_flags::MH_ALLOW_STACK_EXECUTION != 0;
         j.add(Protection {
-            key: "no-execute-stack",
-            name: "Stack not executable",
+            key: "no-execute-stack".into(),
+            name: "Stack not executable".into(),
             verdict: match (executable, root.arm64) {
                 (false, _) => Verdict::Yes,
                 (true, false) => Verdict::No,
@@ -117,8 +117,8 @@ pub(super) fn judge(j: &mut Judge<'_, '_>) {
         // others.)
         let moved = root.flags & header_flags::MH_PIE != 0;
         j.add(Protection {
-            key: "address-randomization",
-            name: "Address randomization (ASLR)",
+            key: "address-randomization".into(),
+            name: "Address randomization (ASLR)".into(),
             verdict: if moved { Verdict::Yes } else { Verdict::InPart },
             why: if moved {
                 "the program is position-independent (MH_PIE), as every library is"
@@ -159,8 +159,8 @@ fn library_validation(
             },
         };
         j.add(Protection {
-            key: KEY,
-            name: NAME,
+            key: KEY.into(),
+            name: NAME.into(),
             verdict: Verdict::Allowed,
             why: format!("its program's signature decides; {what}"),
             without: Vec::new(),
@@ -182,8 +182,8 @@ fn library_validation(
             Some(_) => "the program has neither the hardened runtime nor the flag for it",
         };
         j.add(Protection {
-            key: KEY,
-            name: NAME,
+            key: KEY.into(),
+            name: NAME.into(),
             verdict: Verdict::No,
             why: format!("{why}: it loads libraries whoever signed them"),
             without: vec![prevents(0, why)],
@@ -239,8 +239,8 @@ fn library_validation(
         }
     }
     j.add(Protection {
-        key: KEY,
-        name: NAME,
+        key: KEY.into(),
+        name: NAME.into(),
         verdict,
         why,
         without: refused,
@@ -294,8 +294,8 @@ fn pointer_authentication(
         ),
     };
     j.add(Protection {
-        key: "pointer-authentication",
-        name: "Pointer authentication (arm64e)",
+        key: "pointer-authentication".into(),
+        name: "Pointer authentication (arm64e)".into(),
         verdict,
         why,
         without,
@@ -326,8 +326,8 @@ fn system_version(j: &mut Judge<'_, '_>, marks: &[(usize, Marks)]) {
         ));
     }
     let requirement = Requirement {
-        key: "system-version",
-        name: "System",
+        key: "system-version".into(),
+        name: "System".into(),
         needs: format!("{platform} {}", version_string(highest)),
         why,
         by: versions

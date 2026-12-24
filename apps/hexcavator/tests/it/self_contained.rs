@@ -105,6 +105,7 @@ fn tests_read_nothing_outside_the_repository() {
         for (n, line) in text.lines().enumerate() {
             if let Some(m) = outside.find(line) {
                 let of_stand_ins = rel == "apps/hexcavator/tests/it/deps.rs"
+                    || rel == "apps/hexcavator/tests/it/deps_graphs.rs"
                     || rel.starts_with("crates/analysis/deps/tests/");
                 if of_stand_ins && stand_ins.is_match(m.as_str()) {
                     continue;

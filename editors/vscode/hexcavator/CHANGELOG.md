@@ -12,6 +12,24 @@ about, options have one spelling (`--long`, some with a short form), and an exit
 status means the same everywhere (0, done; 1, the answer is no; 2, a mistake in
 the command line; 3, it couldn't be done).
 
+- An option means the same wherever it is: a base follows `--` (or is `--base`'s)
+  in every comparison (`diff` takes the old one and the new one, too);
+  `--limit` cuts any list (20 by default, `0` for all) and says how many more
+  there are; `--filter` keeps the names it finds, in place of a bare argument.
+  Others have new names: `at --file-offset`, `sourcefiles --of`,
+  `resources --max`, `types --expand`, `--reverse`, and `--owned`,
+  `deps --apiset-schema`.
+- The JSON of every command keeps one convention, which won't change under a
+  script without its `schemaVersion` changing: `docs/hexcavator-json.md` in the
+  repository. Nearly every answer has a member renamed; `info`, `security`,
+  and `signature` answer with `files`, of one file too. A budget's rules are
+  `maxFile`, `maxVm`, `maxFileGrowth`, and `maxVmGrowth`.
+- Notes on an answer (that no debug information was found, say) are on standard
+  error.
+- A static library, a PDB, or a file of no format known is said to be that, in
+  place of "bad magic".
+- `cargo hexcavator`, a program for each platform beside `hexcavator`'s on the
+  releases page: builds a cargo project's program and asks hexcavator about it.
 - Every command's options in `hexcavator help <command>`, a suggestion for one
   mistyped, and completions for bash, zsh, fish, and PowerShell.
 - `hexcavator at <image> <address>`: what is there.
@@ -74,7 +92,12 @@ the command line; 3, it couldn't be done).
 - **Dependencies**: whether the binary loads, first; every library once, with
   its version, link time, checksum, and sizes; what a library exports beside
   what is imported from it; and what the process gets by all its modules'
-  marks (shadow stacks, and the rest), with the ones that prevent it.
+  marks (shadow stacks, and the rest), with the ones that prevent it. The
+  search order can be changed, to see what would load; the graph saved, and
+  opened on another machine without the libraries; and compared with another
+  build's or another machine's; and what the code loads by name as it runs
+  (`LoadLibrary`, `dlopen`), as far as it shows. (`hexcavator deps`:
+  `--search`, `--order`, `--save`, `--csv`, `--dynamic`, and `-- <base>`.)
 - Light and high-contrast themes: code and values legible in each.
 
 ### What it reads

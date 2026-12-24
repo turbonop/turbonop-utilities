@@ -83,6 +83,29 @@ const ASKED: &[(&str, &[&str])] = &[
     ("diff", &["--functions", "{v2}", "{x}"]),
     ("deps", &["{x}"]),
     ("deps", &["--modules", "{x}"]),
+    (
+        "deps",
+        &["--modules", "--follow-dynamic", "deps/dynamic/x64.exe"],
+    ),
+    ("deps", &["--dynamic", "deps/dynamic/arm64.macho"]),
+    ("deps", &["deps/saved-graph.json"]),
+    (
+        "deps",
+        &["--exports", "deps/pe/app/helper.dll", "deps/pe/app/app.exe"],
+    ),
+    ("deps", &["{v2}", "--", "{x}"]),
+    (
+        "deps",
+        &["deps/pe/app/app.exe", "--", "deps/saved-graph.json"],
+    ),
+    (
+        "deps",
+        &[
+            "deps/process/pe/unmarked.exe",
+            "--",
+            "deps/process/pe/main.exe",
+        ],
+    ),
     ("init", &["--calls", "{x}"]),
     ("relocations", &["--list", "{x}"]),
     ("symbolize", &["{x}", "{address}", "0xffffffffff"]),
@@ -116,8 +139,17 @@ const ADDRESSES: [&str; 7] = [
 ];
 
 /// Members that are one of a few words.
-const WORDS: [&str; 7] = [
-    "kind", "state", "status", "severity", "edge", "in", "outcome",
+const WORDS: [&str; 10] = [
+    "certainty",
+    "does",
+    "edge",
+    "in",
+    "kind",
+    "need",
+    "outcome",
+    "severity",
+    "state",
+    "status",
 ];
 
 /// What the answers have, by member's name: its values' types, with a
@@ -135,6 +167,12 @@ impl Members {
                 }
             }
             Value::Object(members) => {
+                let text = |name| members.get(name).and_then(Value::as_str);
+                if let (Some(path), Some(error)) = (text("path"), text("error"))
+                    && error.contains(path)
+                {
+                    wrong.insert(format!("an error repeats its path ({question})"));
+                }
                 for (name, x) in members {
                     if let Some(why) = misnamed(name).or_else(|| misshapen(name, x)) {
                         wrong.insert(format!("{name}: {why} ({question})"));

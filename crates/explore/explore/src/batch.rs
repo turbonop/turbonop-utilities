@@ -125,9 +125,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Vec<Image>, E
             let outcome = match summary(session, path, request) {
                 Ok(summary) => Outcome::Summary(summary),
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
-                Err(e) => Outcome::Unread {
-                    error: e.to_string(),
-                },
+                Err(e) => Outcome::Unread { error: e.of(path) },
             };
             let path = path.clone();
             mine.push((i, Image { path, outcome }));
@@ -230,9 +228,12 @@ fn summary(session: &Session, path: &Path, request: &Request<'_>) -> Result<Summ
         sections: model
             .sections
             .iter()
-            .map(|s| Part {
-                name: s.name.clone(),
-                size: s.size,
+            .map(|s| {
+                // (No more than there is, whatever a damaged header says.)
+                let mut size = s.size;
+                size.file = size.file.min(opened.data().len() as u64);
+                let name = s.name.clone();
+                Part { name, size }
             })
             .collect(),
         library_count: libraries.len(),

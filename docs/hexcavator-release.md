@@ -62,7 +62,7 @@ subject, not into one large core crate, which would only move the lump.
 | `turbonop-references` | `crates/analysis` | the cross-reference graph of a program, its fingerprints, exceptions, startup (done) |
 | `turbonop-program` | `crates/analysis` (there already) | files opened with their debug information, the session, its caches |
 | `turbonop-dump` | `crates/explore` (done) | `dump`, `dwarf`, `pdb`, `ltcg`: 11,300 lines, 39% of the app |
-| `turbonop-explore` | `crates/explore` | a typed request and response for each command (so far `about`, `annotations`, `at`, `batch`, `budget`, `data`, `deps`, `disasm`, `export`, `findings`, `futures`, `generics`, `init`, `inlines`, `linkerlog`, `panics`, `part`, `recommend`, `references` (`refs`, `why`, and `diff --functions`), `relocations`, `resources`, `security`, `signature`, `size`, `sourcefiles`, `symbols`, `types`, `vtables`, and `symbol_diff` (`about` with a base)) |
+| `turbonop-explore` | `crates/explore` | a typed request and response for each command but `dump` (`about`, `annotations`, `at`, `batch`, `budget`, `data`, `deps`, `diff`, `disasm`, `export`, `findings`, `futures`, `generics`, `info`, `init`, `inlines`, `linkerlog`, `panics`, `part`, `recommend`, `references` (`refs`, `why`, and `diff --functions`), `relocations`, `resources`, `security`, `signature`, `size`, `sourcefiles`, `symbols`, `types`, `vtables`, and `symbol_diff` (`about` with a base)) |
 
 `crates/explore` is a new layer, above the analyses and below the apps, a
 peer of `crates/debugger` (`apps/hexcavator/tests/it/layers.rs` enforces
@@ -81,7 +81,8 @@ bounded by bytes. A file that changed is read again; none is held open
 between requests.
 
 Responses are typed (`Serialize`), with one style of names and a
-`schemaVersion`. A request can be cancelled. (`turbonop-explore` has the
+`schemaVersion`: [the convention](hexcavator-json.md), which a test holds
+every command to. A request can be cancelled. (`turbonop-explore` has the
 session, which is what a question is asked in, and `serve` cancels by it;
 the caches are the process's still.)
 
@@ -105,7 +106,8 @@ The same options everywhere (`--json`, `--csv`, `--limit`, `--sort`,
 dumpbin's by `dump`. Exit codes: 0, done; 1, the answer is no (a budget
 exceeded, two files that differ); 2, a usage error; 3, a failure.
 
-Done, but for the editor's list. The MCP server's tools are the commands,
+Done, and tested to mean the same in each, but for the editor's list (which
+commands read a file it asks of `info`; their names and icons are its own). The MCP server's tools are the commands,
 their schemas from the table; its responses are typed when the session's
 are.
 
@@ -131,8 +133,8 @@ are.
   Left of stripped images: `data` takes no address.
 - **Rust**: one spelling of a type and of a symbol in every format (Rust's),
   and either accepted for a name; enums by variant, tag, and niche; trait
-  objects' vtables; `cargo hexcavator` (all done; the last to be part of
-  the release workflow).
+  objects' vtables; `cargo hexcavator` (all done; it is in the release
+  workflow, which hasn't run with it yet).
 
 ### One analysis for every format
 
@@ -207,16 +209,20 @@ follows; each rule has a test. What's left is under each:
    the program is for:
    - [x] Windows: API sets, with hosts that depend on the importer, and the
      extensions of the schema that optional parts of Windows bring;
-     side-by-side assemblies. Left: compressed policies in `WinSxS` (said
-     not to be known); the API set schemas of other versions of Windows;
-     ARM64EC's and ARM64X's system directories.
+     side-by-side assemblies; ARM64EC's and ARM64X's libraries, which
+     Microsoft's documentation has in `System32` with ARM64's own. Left:
+     compressed policies in `WinSxS` (said not to be known: their format
+     isn't documented); the API set schemas of other versions of Windows;
+     what an ARM64X library shows an x64 process (its other exports).
    - [x] Linux: `ld.so.cache` and `ld.so.conf`; glibc-hwcaps;
      `ld.so.preload`; audit libraries; filters; symbol versions; musl's
      rules.
    - macOS: [x] re-exported and upward libraries, a universal file's own
-     image, the fallback directories (said not to be known). Left: the dyld
-     shared cache, its libraries' names and exports; frameworks' versions;
-     Mac Catalyst's own copies of the system's; dyld's environment.
+     image, the fallback directories (said not to be known), compatibility
+     versions (a warning), dyld's environment as its manual has it
+     (`--environment`). Left: the dyld shared cache, its libraries' names and
+     exports; `DYLD_VERSIONED_*`, and the variables a program carries itself
+     (said not to be looked at); Mac Catalyst's own copies of the system's.
 3. [x] **What every module must have for the process to have it**
    (`deps --protections`): whether the process gets it, which modules
    prevent it, what loads them, and what happens when a library without it
@@ -237,14 +243,25 @@ follows; each rule has a test. What's left is under each:
    is expanded; every module once, by its strongest kind of dependency; the
    parent's imports beside the module's exports (`deps --exports`), unused
    ones told apart; the log of what's wrong. No list cut short.
-6. **The search order given by the user**, saved and loaded; the graph saved
-   and opened on another machine, compared with another's, and as text and
-   CSV.
-7. **Dynamic dependencies.** From the file alone, names that code gives
-   `LoadLibrary`, `GetProcAddress`, `dlopen`, and `dlsym`, said to be
-   possible, not certain. Then by running the program, only when asked to:
-   what it loads, who asked, failed loads and lookups, and initializers that
-   fail, with the crates Procupine, the debugger, and Stackrabbit have.
+6. [x] **The search order given by the user** (`deps --search`, `--order`,
+   `--save-order`), a small text file; the graph saved (`--save`) and opened
+   on another machine without the files, compared with another's
+   (`deps <after> -- <before>`), and as text and CSV. All on the page too.
+7. **Dynamic dependencies.**
+   - [x] From the file alone (`deps --dynamic`, and the page): what code
+     gives `LoadLibrary`, `GetModuleHandle`, `GetProcAddress`, `dlopen`,
+     `dlsym`, and their like, by the constants its calls pass, through
+     functions of its own too (`turbonop-references`' `loads`). Each says how
+     it is known: certain, likely, possible (a library's name near a call
+     whose own isn't known), or not known. Found by the same rules, apart
+     from the dependencies: never a problem of the program's; what they load
+     in turn only with `--follow-dynamic`. Left: ARM32, MIPS, and PowerPC
+     code (said not to be read); classes by `CoCreateInstance`; directories
+     that `AddDllDirectory` and `SetDllDirectory` add; a handle kept in
+     memory between its load and its lookups (said not to be known).
+   - By running the program, only when asked to: what it loads, who asked,
+     failed loads and lookups, and initializers that fail, with the crates
+     Procupine, the debugger, and Stackrabbit have.
 
 A system's libraries can be followed only where they are: on that system,
 or in a copy of its files (`--sysroot`). Elsewhere `deps` says what it

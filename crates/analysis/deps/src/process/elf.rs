@@ -327,8 +327,8 @@ fn executable_stack(j: &mut Judge<'_, '_>, seen: &Seen) {
         _ => None,
     };
     j.add(Protection {
-        key: "no-execute-stack",
-        name: "Stack not executable",
+        key: "no-execute-stack".into(),
+        name: "Stack not executable".into(),
         verdict,
         why,
         without: reasons,
@@ -417,8 +417,8 @@ fn shadow_stacks(j: &mut Judge<'_, '_>, seen: &Seen) {
     };
     let glibc = matches!(seen.library, CLibrary::Glibc(_)) && seen.machine == Machine::X86_64;
     j.add(Protection {
-        key: "shadow-stacks",
-        name: "Shadow stacks (SHSTK)",
+        key: "shadow-stacks".into(),
+        name: "Shadow stacks (SHSTK)".into(),
         verdict,
         why,
         without: reasons,
@@ -433,8 +433,8 @@ fn shadow_stacks(j: &mut Judge<'_, '_>, seen: &Seen) {
 fn branch_tracking(j: &mut Judge<'_, '_>, seen: &Seen) {
     let without = seen.without(|m| m.properties.has(gnu_property::X86_FEATURE_IBT));
     j.add(Protection {
-        key: "branch-tracking",
-        name: "Indirect branch tracking (IBT)",
+        key: "branch-tracking".into(),
+        name: "Indirect branch tracking (IBT)".into(),
         verdict: Verdict::No,
         why: format!(
             "Linux doesn't give it to programs, only to itself{}",
@@ -490,8 +490,8 @@ fn guarded_control_stacks(j: &mut Judge<'_, '_>, seen: &Seen) {
         )
     });
     j.add(Protection {
-        key: "guarded-control-stacks",
-        name: "Guarded control stacks (GCS)",
+        key: "guarded-control-stacks".into(),
+        name: "Guarded control stacks (GCS)".into(),
         verdict,
         why,
         without: without
@@ -554,8 +554,8 @@ fn branch_targets(j: &mut Judge<'_, '_>, seen: &Seen) {
         )
     });
     j.add(Protection {
-        key: "branch-targets",
-        name: "Branch target identification (BTI)",
+        key: "branch-targets".into(),
+        name: "Branch target identification (BTI)".into(),
         verdict,
         why,
         without: without
@@ -579,8 +579,8 @@ fn signed_returns(j: &mut Judge<'_, '_>, seen: &Seen) {
         "every module read is marked as signing its return addresses",
     );
     j.add(Protection {
-        key: "signed-returns",
-        name: "Signed return addresses (PAC)",
+        key: "signed-returns".into(),
+        name: "Signed return addresses (PAC)".into(),
         verdict,
         why: format!("{why}. (The mark only says so: no loader turns anything on by it)"),
         without: without
@@ -608,8 +608,8 @@ fn riscv(j: &mut Judge<'_, '_>, seen: &Seen) {
     ] {
         let without = seen.without(|m| m.properties.has(feature));
         j.add(Protection {
-            key,
-            name,
+            key: key.into(),
+            name: name.into(),
             verdict: Verdict::Unknown,
             why: if without.is_empty() {
                 "every module read is marked, but what Linux's loaders do with the marks isn't \
@@ -642,8 +642,8 @@ fn randomization(j: &mut Judge<'_, '_>, seen: &Seen) {
         (false, _) => (Verdict::Allowed, "a library is position-independent"),
     };
     j.add(Protection {
-        key: "address-randomization",
-        name: "Address randomization (ASLR)",
+        key: "address-randomization".into(),
+        name: "Address randomization (ASLR)".into(),
         verdict,
         why: why.into(),
         without: if root.fixed {
@@ -689,8 +689,8 @@ fn instruction_set(j: &mut Judge<'_, '_>, seen: &Seen) {
         _ => "whether its loader checks it isn't known",
     };
     j.process.requirements.push(Requirement {
-        key: "instruction-set",
-        name: "Processor",
+        key: "instruction-set".into(),
+        name: "Processor".into(),
         needs: format!("x86-64-v{highest}"),
         why: why.into(),
         by: levels
@@ -715,8 +715,8 @@ fn c_library_version(j: &mut Judge<'_, '_>, seen: &Seen) {
         why.push_str(&format!("; the one found is {major}.{minor}"));
     }
     j.process.requirements.push(Requirement {
-        key: "c-library",
-        name: "C library",
+        key: "c-library".into(),
+        name: "C library".into(),
         needs: format!("GLIBC_{}.{}", highest.0, highest.1),
         why,
         by: needs
@@ -748,8 +748,8 @@ fn kernel_version(j: &mut Judge<'_, '_>, seen: &Seen) {
     };
     let show = |v: (u32, u32, u32)| format!("{}.{}.{}", v.0, v.1, v.2);
     j.process.requirements.push(Requirement {
-        key: "kernel",
-        name: "Linux",
+        key: "kernel".into(),
+        name: "Linux".into(),
         needs: show(highest),
         why: why.into(),
         by: kernels
@@ -783,8 +783,8 @@ fn static_storage(j: &mut Judge<'_, '_>, seen: &Seen) {
         _ => "no trouble for what a program starts with; loaded later, such a library may not load",
     };
     j.process.requirements.push(Requirement {
-        key: "static-tls",
-        name: "Static thread-local storage",
+        key: "static-tls".into(),
+        name: "Static thread-local storage".into(),
         needs: format!("{total} bytes"),
         why: why.into(),
         by: users
@@ -816,8 +816,8 @@ fn float(j: &mut Judge<'_, '_>, seen: &Seen) {
         return;
     }
     j.process.requirements.push(Requirement {
-        key: "float-abi",
-        name: "Floating-point calls",
+        key: "float-abi".into(),
+        name: "Floating-point calls".into(),
         needs: root.into(),
         why: format!(
             "{} passes floating-point values another way: calls between them go wrong; whether \

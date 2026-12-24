@@ -116,7 +116,8 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         equivalent: false,
     };
     let report = compare(&options, session.slice()).map_err(|e| match e {
-        turbonop_binary_diff::Error::Program(e) => Error::Program(e),
+        turbonop_binary_diff::Error::Program(e) => e.into(),
+        // (`--only` names a part that isn't one.)
         turbonop_binary_diff::Error::NoPart { .. } => Error::Request(e.to_string()),
         e => Error::NotFound(e.to_string()),
     })?;

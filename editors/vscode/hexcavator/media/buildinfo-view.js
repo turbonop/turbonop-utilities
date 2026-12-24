@@ -213,7 +213,7 @@
       );
     }
     for (const s of sig.authenticode || []) {
-      body.push(signatureBlock(s, s.kind));
+      body.push(signatureBlock(s, s.name));
     }
     for (const a of sig.apple || []) {
       body.push(appleBlock(a));
@@ -311,20 +311,20 @@
         ["More information", s.url],
         ["Algorithms", signer.digestAlgorithm ? `${signer.digestAlgorithm}, ${signer.signatureAlgorithm}` : ""],
         ["Signed hash", s.fileDigest ? `${s.fileDigest.algorithm} ${s.fileDigest.signed}` : ""],
-        ["File's hash", s.fileDigest && s.fileDigest.actual !== s.fileDigest.signed ? s.fileDigest.actual || "?" : ""],
+        ["File's hash", s.fileDigest && s.fileDigest.computed !== s.fileDigest.signed ? s.fileDigest.computed || "?" : ""],
       ]),
       checksTable([...(s.checks || []), ...(signer.checks || [])]),
-      signer.chain ? el("h4", {}, "Certificate chain") : null,
-      chainView(signer.chain)
+      signer.certificateChain ? el("h4", {}, "Certificate chain") : null,
+      chainView(signer.certificateChain)
     );
     for (const t of s.timestamps || []) {
       out.append(
         el(
           "details",
           { class: "stamp" },
-          el("summary", {}, el("h4", {}, `Timestamp (${t.kind}): ${t.time || "?"} by ${t.signer.name}`)),
+          el("summary", {}, el("h4", {}, `Timestamp (${t.name}): ${t.time || "?"} by ${t.signer.name}`)),
           checksTable(t.signer.checks || []),
-          chainView(t.signer.chain)
+          chainView(t.signer.certificateChain)
         )
       );
     }

@@ -524,7 +524,7 @@ def main():
     assert "Recoverable" in dom, "findings header"
     rows = sum(int(n) for n in re.findall(r'aria-rowcount="(\d+)"', dom))
     # A heading row per section with items, and a row per item.
-    counts = [findings["duplicate_data"]["count"], len(findings["wasteful_virtuals"]["items"]), len(findings["template_families"]["items"])]
+    counts = [findings["duplicateData"]["count"], len(findings["wastefulVirtuals"]["items"]), len(findings["templateFamilies"]["items"])]
     expected = sum(1 + n for n in counts if n)
     assert dom.count('<p class="none">None found.</p>') == counts.count(0), "empty sections"
     assert rows == expected, f"{rows} rows, expected {expected}"
@@ -805,10 +805,10 @@ def types_checks(exe, image, shot):
     sorted by name; filtered as typed (asked again); a double click asks
     for the layout. The Layout page: by offset, a member that is a
     structure opens to show its own."""
-    first = hexcavator(exe, "types", "-json", "-n", "200", "-from", "0", "-sort", "name", image)
-    names = [r["name"] for r in first["types"]]
+    first = hexcavator(exe, "types", "-json", "-n", "200", "-from", "0", "-sort", "name", "-owned", image)
+    names = [t["name"] for t in first["types"]]
     assert names == sorted(names, key=lambda n: (n.lower(), n)), "by name"
-    filtered = hexcavator(exe, "types", "-json", "-n", "200", "-from", "0", "-sort", "name", "-filter", "except", image)
+    filtered = hexcavator(exe, "types", "-json", "-n", "200", "-from", "0", "-sort", "name", "-owned", "-filter", "except", image)
     pages = {"page:": first, "page:except": filtered}
     message = {"kind": "types", "file": image}
     dom = render(None, shot=shot("types"), html_page=types_page(message, pages=pages))
@@ -974,9 +974,9 @@ def build_checks(exe, shot):
     and the objects, grouped by library and filtered as typed."""
     repo = REPO
     image = os.path.join(repo, "testdata", "types", "types.exe")
-    report = hexcavator(exe, "security", "-audit", "-json", image)
+    report = hexcavator(exe, "security", "-audit", "-json", image)["files"][0]
     builds = report["audit"]["builds"]
-    unsigned = json.loads(subprocess.run([exe, "signature", "-json", image], capture_output=True, text=True).stdout)
+    unsigned = json.loads(subprocess.run([exe, "signature", "-json", image], capture_output=True, text=True).stdout)["files"][0]
     message = {"kind": "build", "file": image, "report": report, "signature": unsigned}
     page = lambda then="": types_page(message, then, script="buildinfo-view.js")
     dom = render(None, shot=shot("buildinfo"), html_page=page())
@@ -985,13 +985,13 @@ def build_checks(exe, shot):
     assert "No embedded signature" in dom, "unsigned"
     # A record of the link alone (no debug information) says nothing of how
     # the objects were built.
-    bare = dict(report, auditError="no debug information found", audit=dict(report["audit"], objects=0, options=[], builds=[]))
+    bare = dict(report, auditError="no debug information found", audit=dict(report["audit"], objectCount=0, compilerOptions=[], builds=[]))
     dom = render(None, html_page=types_page(dict(message, report=bare), script="buildinfo-view.js"))
     assert "No build records: no debug information found" in dom, "why there are no records"
     assert '<p class="none">Every object' not in dom, "no claim without records"
     # A file's version details, at the top of the section.
     versioned = os.path.join(repo, "testdata", "sizebench", "bin", "SizeBenchV2.AnalysisEngine.Tests.CodePageWin32Rsrc.dll")
-    vsig = json.loads(subprocess.run([exe, "signature", "-json", versioned], capture_output=True, text=True).stdout)
+    vsig = json.loads(subprocess.run([exe, "signature", "-json", versioned], capture_output=True, text=True).stdout)["files"][0]
     dom = render(None, html_page=types_page({"kind": "build", "file": versioned, "report": report, "signature": vsig}, script="buildinfo-view.js"))
     assert "TODO: &lt;Company name&gt;" in dom and "Product version" in dom, "version details"
     assert "/DYNAMICBASE" in dom, "a check's detail"
@@ -1014,12 +1014,12 @@ def build_checks(exe, shot):
             " setTimeout(function () { document.querySelector('#objwrap tbody tr:not(.group):not(.spacer)').click(); }, 200);"
         ),
     )
-    want = sum(1 for b in builds if "types.cpp" in (b["object"] + b["library"] + b["source"] + b["compiler"] + b["command"]).lower())
+    want = sum(1 for b in builds if "types.cpp" in " ".join(b[k] or "" for k in ("object", "library", "source", "compiler", "command")).lower())
     assert f"{want} of {len(builds)} objects" in dom, "filtered"
     assert re.search(r'<td class="mono cmd"[^>]*>-nologo -c -O1', dom), "the object's command line"
     assert '<div class="objinfo"><h3>types.obj</h3>' in dom and ">Copy Command Line</button>" in dom, "its details"
     # A value of a differing option: its objects only.
-    differing = [o for o in report["audit"]["options"] if len(o["values"]) > 1 and o["option"] not in ("language", "compiler")]
+    differing = [o for o in report["audit"]["compilerOptions"] if len(o["values"]) > 1 and o["option"] not in ("language", "compiler")]
     if differing:
         v = differing[0]["values"][-1]
         dom = render(None, html_page=page("document.querySelectorAll('.vchip')[%d].click();" % (len(differing[0]["values"]) - 1)))
@@ -1029,7 +1029,7 @@ def build_checks(exe, shot):
     # details open), each signature (the nested one too).
     signed = os.path.join(repo, "testdata", "signature", "signed.exe")
     root = os.path.join(repo, "testdata", "signature", "test-root.cer")
-    sig = hexcavator(exe, "signature", "-json", "-root", root, signed)
+    sig = hexcavator(exe, "signature", "-json", "-root", root, signed)["files"][0]
     dom = render(
         None,
         shot=shot("signature"),
@@ -1801,7 +1801,7 @@ def disasm_checks(exe, shot):
     name = "__scrt_common_main_seh()"
     listing = hexcavator(exe, "disasm", "-json", image, name)
     sources = []
-    for f in listing["files"]:
+    for f in listing["sources"]:
         try:
             with open(f, encoding="utf-8") as fh:
                 sources.append({"path": f, "lines": fh.read().split("\n")})
@@ -1879,9 +1879,9 @@ def disasm_checks(exe, shot):
     script = LONG + """
   (async function () {
     var r = [], n = 120000, per = 6, lines = [], blocks = [];
-    for (var i = 0; i < n; i++) lines.push({ address: '0x' + (0x140001000 + i * 4).toString(16), bytes: '90909090', text: i %% per == per - 1 ? 'jmp L' + (i < per ? n / per - 1 : 1) : 'mov eax, 0x' + i.toString(16), flow: 'next', label: i %% per == 0 && i ? 'L' + i / per : undefined, source: ['0', 1 + (i / 3 | 0)] });
-    for (var b = 0; b < n / per; b++) blocks.push({ first: b * per, count: per, label: b ? 'L' + b : null, successors: [{ edge: 'jump', block: b ? Math.min(b + 1, n / per - 1) : n / per - 1 }] });
-    window.dispatchEvent(new MessageEvent('message', { data: { kind: 'disasm', file: 'a.exe', listing: { name: 'long()', lines: lines, blocks: blocks, files: ['a.cpp'], size: n * 4 }, sources: [] } })); await wait();
+    for (var i = 0; i < n; i++) lines.push({ address: '0x' + (0x140001000 + i * 4).toString(16), bytes: '90909090', text: i %% per == per - 1 ? 'jmp L' + (i < per ? n / per - 1 : 1) : 'mov eax, 0x' + i.toString(16), flow: 'next', label: i %% per == 0 && i ? 'L' + i / per : undefined, sourceIndex: 0, line: 1 + (i / 3 | 0) });
+    for (var b = 0; b < n / per; b++) blocks.push({ firstInstruction: b * per, instructionCount: per, label: b ? 'L' + b : null, successors: [{ edge: 'jump', block: b ? Math.min(b + 1, n / per - 1) : n / per - 1 }] });
+    window.dispatchEvent(new MessageEvent('message', { data: { kind: 'disasm', file: 'a.exe', listing: { name: 'long()', lines: lines, blocks: blocks, sources: ['a.cpp'], size: n * 4 }, sources: [] } })); await wait();
     for (var m = 0; m < 3; m++) {
       document.querySelectorAll('.segmented button')[m].click(); await wait();
       var code = document.querySelector('.code'), x = { mode: code.className, rows: code.getAttribute('aria-rowcount'), drawn: rowsOf(code).length };

@@ -52,7 +52,7 @@ pub struct Future {
     /// The line there.
     pub line: Option<u32>,
     /// The bytes that tell its state.
-    pub discriminant: u64,
+    pub discriminant_size: u64,
     /// The bytes no state uses.
     pub padding: u64,
     /// Its states, in the order it was compiled with: not yet run,
@@ -162,7 +162,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             size: l.size,
             line: place.as_ref().map(|p| p.1),
             source: place.map(|p| p.0),
-            discriminant: l
+            discriminant_size: l
                 .variant_parts
                 .iter()
                 .filter_map(|v| v.discriminant.as_ref())

@@ -49,8 +49,8 @@ impl Serialize for Code {
                 .iter()
                 .map(|b| BlockForm {
                     label: l.lines.get(b.first).and_then(|l| l.label).map(label),
-                    first: b.first,
-                    count: b.count,
+                    first_instruction: b.first,
+                    instruction_count: b.count,
                     successors: b
                         .successors
                         .iter()
@@ -124,8 +124,8 @@ struct LineForm<'a> {
 #[serde(rename_all = "camelCase")]
 struct BlockForm {
     label: Option<String>,
-    first: usize,
-    count: usize,
+    first_instruction: usize,
+    instruction_count: usize,
     successors: Vec<SuccessorForm>,
 }
 

@@ -80,7 +80,7 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
 
 /// Why an input was linked, as lines.
 fn explain(why: &Why) -> Vec<String> {
-    steps(&why.input, why.linked, &why.why)
+    steps(&why.input, why.linked, &why.chain)
 }
 
 fn steps(input: &str, linked: bool, why: &[Step]) -> Vec<String> {
@@ -201,7 +201,7 @@ fn members(found: &Members, image: &Path) -> String {
     );
     for m in &found.members {
         let _ = writeln!(out, "{:>10} {:>10}  {}", m.file, m.vm, m.member);
-        for line in steps(&m.member, m.linked, &m.why) {
+        for line in steps(&m.member, m.linked, &m.chain) {
             let _ = writeln!(out, "                        {line}");
         }
     }

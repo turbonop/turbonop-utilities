@@ -102,8 +102,9 @@ pub(crate) fn bytes(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options) -> Part {
             let at = if wa == wb { wa } else { format!("{wa} | {wb}") };
             let more = if end - start > show { "..." } else { "" };
             format!(
-                "{start:#x}..{end:#x} ({} bytes) {at}: {}{more} | {}{more}",
+                "{start:#x}..{end:#x} ({} {}) {at}: {}{more} | {}{more}",
                 end - start,
+                if end - start == 1 { "byte" } else { "bytes" },
                 hex(&x[start..start + show]),
                 hex(&y[start..start + show]),
             )

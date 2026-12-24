@@ -49,10 +49,10 @@ fn authenticode_with_a_nested_signature() {
     let sigs = v["authenticode"].as_array().unwrap();
     assert_eq!(sigs.len(), 2, "{v}");
     // The primary: SHA-1 (a warning), the nested: SHA-256.
-    assert_eq!(sigs[0]["kind"], "Authenticode");
+    assert_eq!(sigs[0]["name"], "Authenticode");
     assert_eq!(sigs[0]["status"], "warn");
     assert_eq!(sigs[0]["fileDigest"]["algorithm"], "SHA-1");
-    assert_eq!(sigs[1]["kind"], "Authenticode (nested)");
+    assert_eq!(sigs[1]["name"], "Authenticode (nested)");
     assert_eq!(sigs[1]["status"], "pass", "{}", sigs[1]);
     assert_eq!(sigs[1]["fileDigest"]["algorithm"], "SHA-256");
     let signer = &sigs[1]["signer"];
@@ -68,7 +68,7 @@ fn authenticode_with_a_nested_signature() {
         assert_eq!(check(&signer["checks"], name), "pass", "{name}");
     }
     assert_eq!(check(&sigs[1]["checks"], "File hash"), "pass");
-    let links = signer["chain"]["links"].as_array().unwrap();
+    let links = signer["certificateChain"]["links"].as_array().unwrap();
     assert_eq!(links.len(), 2);
     assert_eq!(links[1]["certificate"]["name"], "Hexcavator Test Root");
     assert_eq!(links[1]["fromRoots"], true);
@@ -93,7 +93,7 @@ fn authenticode_by_ecdsa() {
     let s = &v["authenticode"][0];
     assert_eq!(s["status"], "pass", "{s}");
     assert_eq!(
-        s["signer"]["chain"]["links"][0]["certificate"]["key"],
+        s["signer"]["certificateChain"]["links"][0]["certificate"]["key"],
         "ECDSA P-256"
     );
 }

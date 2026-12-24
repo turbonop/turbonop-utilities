@@ -128,10 +128,11 @@ pub struct Relocation {
     /// Whether it only moves with the image.
     pub relative: bool,
     /// The data or code it patches.
-    #[serde(rename = "in")]
+    #[serde(rename = "holder")]
     pub patched: Option<String>,
     /// What it points to: the symbol it binds, or that (or the section) its
     /// target is in.
+    #[serde(rename = "targetName")]
     pub to: Option<String>,
 }
 

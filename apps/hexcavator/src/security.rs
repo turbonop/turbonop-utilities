@@ -92,7 +92,11 @@ fn shown(found: &Response) -> String {
 
 /// The options objects were built with, those that differ first.
 fn builds(audit: &Audit, out: &mut String) {
-    let _ = writeln!(out, "\n  {} objects with build records", audit.object_count);
+    let _ = writeln!(
+        out,
+        "\n  {} with build records",
+        crate::out::counted(audit.object_count, "object", "objects")
+    );
     let tools = audit.builds.iter().filter(|b| !b.compiled).count();
     if tools > 0 {
         let _ = writeln!(
@@ -111,17 +115,28 @@ fn builds(audit: &Audit, out: &mut String) {
         for v in &o.values {
             let _ = writeln!(
                 out,
-                "    {:<40} {:>6} objects{}",
+                "    {:<40} {:>6} {}{}",
                 v.value,
                 v.objects.len(),
+                if v.objects.len() == 1 {
+                    "object"
+                } else {
+                    "objects"
+                },
                 sample(&v.objects)
             );
         }
         if o.unrecorded_count > 0 {
             let _ = writeln!(
                 out,
-                "    {:<40} {:>6} objects (not recorded)",
-                "-", o.unrecorded_count
+                "    {:<40} {:>6} {} (not recorded)",
+                "-",
+                o.unrecorded_count,
+                if o.unrecorded_count == 1 {
+                    "object"
+                } else {
+                    "objects"
+                }
             );
         }
     }

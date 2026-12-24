@@ -350,8 +350,7 @@ impl<'data> AnyImage<'data> {
             Some(&[lo, hi]) if turbonop_coff::Machine(u16::from_le_bytes([lo, hi])).is_known() => {
                 ObjectFile::parse(data).map(|o| AnyImage::CoffObject(CoffObject::new(o)))
             }
-            Some(_) => Err(Error::new(ErrorKind::BadMagic, 0, "file format")),
-            None => Err(Error::new(ErrorKind::Truncated, 0, "file format")),
+            _ => Err(Error::new(ErrorKind::BadMagic, 0, not_an_image(data))),
         }
     }
 
@@ -594,5 +593,27 @@ impl<'data> ImageView<'data> for AnyImage<'data> {
 
     fn unwind_table(&self, kind: UnwindKind) -> Option<&UnwindTable<'data>> {
         dispatch!(self, v => v.unwind_table(kind))
+    }
+}
+
+/// What [`AnyImage::parse`]'s error says was being read, of a file that is no
+/// image or object: a static library.
+pub const STATIC_LIBRARY: &str = "a static library";
+/// Of a file that is a PDB.
+pub const PDB: &str = "a PDB";
+/// Of a file that is none of those either.
+pub const UNKNOWN_FORMAT: &str = "file format";
+
+/// Which of those `data` is.
+fn not_an_image(data: &[u8]) -> &'static str {
+    if [&b"!<arch>\n"[..], b"!<thin>\n", b"<bigaf>\n"]
+        .iter()
+        .any(|magic| data.starts_with(magic))
+    {
+        STATIC_LIBRARY
+    } else if data.starts_with(b"Microsoft C/C++ ") {
+        PDB
+    } else {
+        UNKNOWN_FORMAT
     }
 }

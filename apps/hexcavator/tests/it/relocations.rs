@@ -73,8 +73,11 @@ fn text_and_json() {
     assert_eq!(tables, ["color_names", "vtable for Shape"]);
     let list = v["relocations"].as_array().unwrap();
     assert_eq!(list.len(), 15);
-    assert_eq!(list[0]["in"], "color_names");
-    assert!(list.iter().any(|r| r["to"] == "Shape::area() const"));
+    assert_eq!(list[0]["holder"], "color_names");
+    assert!(
+        list.iter()
+            .any(|r| r["targetName"] == "Shape::area() const")
+    );
     // -n: rows of each list.
     let (_, out, _) = hexcavator(&["relocations", "-n", "1"], &lib);
     assert!(out.contains("(1 more; --limit 0 lists all)"), "{out}");

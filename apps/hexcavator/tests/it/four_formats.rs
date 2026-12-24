@@ -299,7 +299,7 @@ fn waste(command: &str, format: &str) -> serde_json::Value {
 /// Of data: `primes` is each file's own copy, and constant; `visits` is
 /// too, but written, so each copy is needed.
 #[test]
-fn duplicateData_from_the_source() {
+fn duplicate_data_from_the_source() {
     for format in FORMATS {
         let found = &waste("findings", format)["duplicateData"];
         assert_eq!(found["known"], true, "{format}");
@@ -328,7 +328,7 @@ fn duplicateData_from_the_source() {
 /// which are two. A slot is a pointer in the class's table and in each of
 /// those of the classes derived from it.
 #[test]
-fn wastefulVirtuals_from_the_source() {
+fn wasteful_virtuals_from_the_source() {
     for format in FORMATS {
         let pointer = if format == "wasm" { 4 } else { 8 };
         let found = &waste("findings", format)["wastefulVirtuals"];
@@ -366,7 +366,7 @@ fn wastefulVirtuals_from_the_source() {
 /// Of templates: `matches` of int, unsigned, and an enumeration, whose code
 /// is the same.
 #[test]
-fn templateFamilies_from_the_source() {
+fn template_families_from_the_source() {
     for format in FORMATS {
         let found = &waste("findings", format)["templateFamilies"];
         assert_eq!(found["count"], 1, "{format}: {found}");
@@ -466,7 +466,7 @@ fn code_has_blocks_lines_and_variables() {
         };
         let count: u64 = list("blocks")
             .iter()
-            .map(|b| b["count"].as_u64().unwrap())
+            .map(|b| b["instructionCount"].as_u64().unwrap())
             .sum();
         assert_eq!(count, list("lines").len() as u64, "{format}");
         assert!(list("blocks").len() > 2, "{format}: {out}");

@@ -77,7 +77,21 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Io { path, error } => write!(f, "{}: {error}", path.display()),
-            Error::Format { path, error } => write!(f, "{}: {error}", path.display()),
+            Error::Format { path, error } => {
+                write!(f, "{}: ", path.display())?;
+                match error.what {
+                    turbonop_image::STATIC_LIBRARY => f.write_str(
+                        "a static library, not an image: give an object in it, or the image it is linked into",
+                    ),
+                    turbonop_image::PDB => {
+                        f.write_str("a PDB, not an image: give the image it was written with")
+                    }
+                    turbonop_image::UNKNOWN_FORMAT => f.write_str(
+                        "not an image or object of a format that is read (PE, ELF, Mach-O, WebAssembly, COFF)",
+                    ),
+                    _ => error.fmt(f),
+                }
+            }
             Error::Unsupported { path, why } => write!(f, "{}: {why}", path.display()),
             Error::References { path, why } => write!(f, "{}: {why}", path.display()),
             Error::NotAMap { path, why } => write!(f, "{}: {why}", path.display()),

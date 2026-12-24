@@ -243,8 +243,13 @@ fn list(found: &List, order: &str) -> String {
     if found.incomplete_count > 0 {
         let _ = writeln!(
             out,
-            "({} types have a member of a type with no definition in the debug information: their padding isn't known)",
-            found.incomplete_count
+            "({} a member of a type with no definition in the debug information: {} padding isn't known)",
+            counted(found.incomplete_count, "type has", "types have"),
+            if found.incomplete_count == 1 {
+                "its"
+            } else {
+                "their"
+            }
         );
     }
     out
@@ -327,10 +332,14 @@ fn references(found: &References) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{}: in {}, {} variables and functions",
+        "{}: in {}, and {}",
         found.name,
         counted(found.types.len(), "type", "types"),
-        found.symbols.len()
+        counted(
+            found.symbols.len(),
+            "variable or function",
+            "variables and functions"
+        )
     );
     if !found.types.is_empty() {
         let _ = writeln!(out, "\nTypes it is in:");

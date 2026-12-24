@@ -293,7 +293,7 @@ fn definition(session: &Session, request: &Request<'_>) -> Result<Definition, Er
             .and_then(Result::ok)
             .map(|f| f.address);
     }
-    let address = address.ok_or_else(|| Error::NotFound(format!("no function '{name}'")))?;
+    let address = address.ok_or_else(|| Error::NotFound(format!("no function named '{name}'")))?;
     session.check()?;
     let lines = program.source_lines()?;
     let i = lines.spans.partition_point(|s| s.addr <= address);

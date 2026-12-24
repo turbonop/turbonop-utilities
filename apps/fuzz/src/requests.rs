@@ -384,6 +384,8 @@ fn argument(what: &str, of: &str) -> &'static str {
         "regex" | "text" => "shop",
         "member" => "purevirt.obj",
         "parts" => "bytes,headers",
+        "level" => "x86-64-v3",
+        "library" => "KERNEL32.dll",
         "sql|xlsx" => "sql",
         "section|group|object|library" => "section",
         "by" => "size",

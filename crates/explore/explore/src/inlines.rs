@@ -402,3 +402,39 @@ pub(crate) fn function_names(
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A function two modules have, folded into one, has two records of
+    /// each function inlined into it: of one copy.
+    #[test]
+    fn folded_copies_count_once() {
+        let site = |inlinee, function, at, compiland, depth| InlineSite {
+            inlinee,
+            function,
+            ranges: vec![(at, 8)],
+            compiland,
+            depth,
+        };
+        let sites = vec![
+            site(0, 0x100, 0x104, 0, 0),
+            site(2, 0x200, 0x208, 0, 0),
+            site(0, 0x100, 0x104, 1, 0),
+            site(1, 0x200, 0x20A, 0, 0),
+        ];
+        let names = ["f", "g", "f"].map(String::from).to_vec();
+        let inlined = Inlined::new(Arc::new(InlineSites {
+            inlinees: names,
+            params: vec![None; 3],
+            sites,
+        }));
+        assert_eq!(inlined.within(0x100).count(), 1);
+        assert_eq!(inlined.within(0x200).count(), 2);
+        assert_eq!(inlined.within(0x180).count(), 0);
+        assert_eq!(inlined.answering("f"), ["f"]);
+        let f = &inlined.list[0];
+        assert_eq!((f.name.as_str(), f.copies, f.functions), ("f", 2, 2));
+    }
+}

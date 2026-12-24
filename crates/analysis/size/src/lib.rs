@@ -30,6 +30,7 @@ mod oracle;
 mod pe;
 pub mod rangemap;
 pub mod relocations;
+mod remainder;
 pub mod report;
 pub mod rollup;
 pub mod sourcemap;

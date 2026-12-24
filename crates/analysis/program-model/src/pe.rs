@@ -165,6 +165,18 @@ impl PeImage {
         })
     }
 
+    /// Leaves out the sections of debug information (as other formats' are,
+    /// which aren't loaded): those the loader may discard, in which the
+    /// headers locate nothing (`.reloc` is one it may discard, too).
+    pub fn leave_out_debug_sections(&mut self) {
+        let tables = &self.tables;
+        self.sections.retain(|s| {
+            let size = s.vm_size.max(s.raw_size);
+            let here = |t: &Table| t.addr >= s.addr && t.addr - s.addr < size;
+            s.characteristics & sc::MEM_DISCARDABLE == 0 || tables.iter().any(here)
+        });
+    }
+
     /// Where things are, with the groups that debug information, a map, or
     /// metadata names.
     pub fn layout(&self, groups: &[DebugGroup]) -> Layout {

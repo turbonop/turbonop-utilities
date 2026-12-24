@@ -6,9 +6,11 @@
 //! its group (or the group's end), and to belong to its object, and that
 //! object to its library. That is coarser than a PDB's contributions (a
 //! function's unnamed data, string literals, and padding go to the symbol
-//! before them) but needs nothing but the map.
+//! before them) but needs nothing but the map. What the image
+//! itself describes (exception data, imports, resources, ...) is as it is with
+//! a PDB.
 
-use turbonop_hash::Map as HashMap;
+use turbonop_hash::{Map as HashMap, Set as HashSet};
 
 use turbonop_coff::section_characteristics as sc;
 use turbonop_core::{Error, ErrorKind, Result};
@@ -18,6 +20,7 @@ use turbonop_linkmap::{LinkMap, MapSource};
 
 use crate::builder::{Identity, Origins};
 use crate::pe::PeImage;
+use crate::structures::Structures;
 use crate::symbols::{Symbol, SymbolKind};
 use crate::{Model, Size};
 
@@ -150,11 +153,33 @@ pub fn model(image: &AnyImage<'_>, map: &LinkMap) -> Result<(Model, Vec<Symbol>)
     if image.coff().is_none() {
         return Err(Error::new(ErrorKind::Unsupported, 0, "not a PE image"));
     }
-    let image = PeImage::read(image)?;
-    let (origins, mut symbols) = origins(&image, map);
-    let model = crate::builder::build(image.layout(&origins.groups), &origins);
-    for s in &mut symbols {
-        s.size = model.size_of(s.addr, s.size.vm).unwrap_or(s.size);
+    let laid_out = PeImage::read(image)?;
+    let (origins, mut symbols) = origins(&laid_out, map);
+    let model = crate::builder::build(laid_out.layout(&origins.groups), &origins);
+    if let Some(pe) = image.pe() {
+        let names = symbols.iter().map(|s| (s.name.as_str(), s.addr));
+        let handlers = crate::structures::handlers(pe, names, false);
+        symbols = Structures::scan(pe, handlers).among(symbols);
+    }
+    // A map names exception data too (`$unwind$main`): what the image
+    // describes there is said once, its way. And a map's symbol runs to the
+    // next, but not over what the image describes.
+    let is_maps = |s: &Symbol| matches!(s.kind, SymbolKind::Function | SymbolKind::Data);
+    let described: HashSet<u64> = symbols
+        .iter()
+        .filter(|s| !is_maps(s))
+        .map(|s| s.addr)
+        .collect();
+    symbols.retain(|s| !is_maps(s) || !described.contains(&s.addr));
+    let starts: Vec<u64> = symbols.iter().map(|s| s.addr).collect();
+    for (i, s) in symbols.iter_mut().enumerate() {
+        if !is_maps(s) {
+            continue;
+        }
+        let after = i + starts[i..].partition_point(|&a| a <= s.addr);
+        let room = starts.get(after).map_or(u64::MAX, |next| next - s.addr);
+        let len = s.size.vm.min(room);
+        s.size = model.size_of(s.addr, len).unwrap_or(Size::new(len, len));
     }
     Ok((model, symbols))
 }

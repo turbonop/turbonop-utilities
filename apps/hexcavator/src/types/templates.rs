@@ -5,6 +5,8 @@ use std::fmt::Write as _;
 
 use turbonop_explore::types::{Template, Templates};
 
+use crate::out::num;
+
 /// The templates; if `each`, the instances of each, too.
 pub(super) fn text(found: &Templates, each: bool) -> String {
     let mut out = String::new();
@@ -17,26 +19,26 @@ pub(super) fn text(found: &Templates, each: bool) -> String {
             "function template",
             "function templates"
         ),
-        found.size,
-        found.saving
+        num(found.size),
+        num(found.saving)
     );
     if found.templates.is_empty() {
         return out;
     }
     let _ = writeln!(
         out,
-        "{:>8} {:>10} {:>9} {:>8} {:>8} {:>6}  Template",
+        "{:>11} {:>11} {:>9} {:>8} {:>8} {:>6}  Template",
         "Saving", "Size", "Instances", "Copies", "Distinct", "Alike"
     );
     for t in &found.templates {
         let _ = writeln!(
             out,
-            "{:>8} {:>10} {:>9} {:>8} {:>8} {:>6}  {}",
-            t.saving,
-            t.size,
-            t.instance_count,
-            t.copy_count,
-            t.distinct_count,
+            "{:>11} {:>11} {:>9} {:>8} {:>8} {:>6}  {}",
+            num(t.saving),
+            num(t.size),
+            num(t.instance_count),
+            num(t.copy_count),
+            num(t.distinct_count),
             t.similarity
                 .map_or_else(|| "-".into(), |s| format!("{}%", s / 10)),
             t.name
@@ -60,8 +62,13 @@ pub(super) fn text(found: &Templates, each: bool) -> String {
 fn instances(out: &mut String, t: &Template) {
     for body in &t.bodies {
         let _ = match body.copies.len() {
-            1 => writeln!(out, "    {} bytes:", body.size),
-            n => writeln!(out, "    {n} identical, of {} bytes each:", body.size),
+            1 => writeln!(out, "    {} bytes:", num(body.size)),
+            n => writeln!(
+                out,
+                "    {} identical, of {} bytes each:",
+                num(n),
+                num(body.size)
+            ),
         };
         for copy in &body.copies {
             for (i, name) in copy.names.iter().enumerate() {

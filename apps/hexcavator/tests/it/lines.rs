@@ -40,22 +40,22 @@ fn inlines() {
         "{out}"
     );
     assert!(
-        out.contains("\n        14       3          2  square\n"),
+        out.contains("\n           14          3          2  square\n"),
         "{out}"
     );
     assert!(
-        out.contains("\n         0       1          1  sum_of_squares\n"),
+        out.contains("\n            0          1          1  sum_of_squares\n"),
         "{out}"
     );
     assert_eq!(
         ok("inlines", &["-of", "sum_of_squares"]),
         "sum_of_squares: 1 copy, 0 bytes, inlined into 1 function, most first:\n\
-         \x20    bytes  copies  function\n\
-         \x20        0       1  third(int, int)\n\
+         \x20       bytes     copies  function\n\
+         \x20           0          1  third(int, int)\n\
          \n\
          Each copy: its own bytes, and with what is inlined into it:\n\
-         \x20    bytes     whole  address             function\n\
-         \x20        0        11  0x140001040         third(int, int)\n"
+         \x20       bytes        whole  address             function\n\
+         \x20           0           11  0x140001040         third(int, int)\n"
     );
     let out = ok("inlines", &["-of", "^square$"]);
     assert!(
@@ -96,7 +96,7 @@ fn inlines() {
 fn sourcefiles() {
     let out = ok("sourcefiles", &["-n", "0"]);
     assert!(
-        out.starts_with("25 source files: 2822 bytes of code, most first:\n"),
+        out.starts_with("25 source files: 2,822 bytes of code, most first:\n"),
         "{out}"
     );
     assert!(
@@ -114,14 +114,18 @@ fn sourcefiles() {
             .lines()
             .skip(1)
             .collect::<Vec<_>>(),
-        ["     bytes  line", "         7  13", "         2  14"]
+        [
+            "        bytes  line",
+            "            7  13",
+            "            2  14"
+        ]
     );
     let out = ok("sourcefiles", &["-of", r"lines\.cpp$"]);
     assert!(
         out.contains(": 155 bytes of code from 6 lines, most first:\n"),
         "{out}"
     );
-    assert!(out.contains("\n        92  14\n"), "{out}");
+    assert!(out.contains("\n           92  14\n"), "{out}");
     let v: serde_json::Value =
         serde_json::from_str(&ok("sourcefiles", &["-json", "-of", r"lines\.h$"])).unwrap();
     assert_eq!(v["size"], 9);

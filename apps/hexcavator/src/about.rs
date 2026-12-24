@@ -8,6 +8,7 @@
 mod difference;
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
+use crate::out::num;
 use std::fmt::Write as _;
 
 use turbonop_explore::Session;
@@ -133,11 +134,17 @@ fn inlined_copies(out: &mut String, copies: &Copies) {
     let _ = writeln!(
         out,
         "\nInlined into others, {} bytes of their code:",
-        copies.size
+        num(copies.size)
     );
-    let _ = writeln!(out, "{:>8} {:>6}  Function", "Bytes", "Copies");
+    let _ = writeln!(out, "{:>11} {:>9}  Function", "Bytes", "Copies");
     for f in &copies.functions {
-        let _ = writeln!(out, "{:>8} {:>6}  {}", f.size, f.copy_count, f.function);
+        let _ = writeln!(
+            out,
+            "{:>11} {:>9}  {}",
+            num(f.size),
+            num(f.copy_count),
+            f.function
+        );
     }
     crate::out::more(out, copies.functions.len(), copies.function_count);
 }
@@ -146,7 +153,10 @@ fn present(out: &mut String, s: &Present, found: &Response) {
     let _ = writeln!(
         out,
         "{} at {}: {} bytes in the file, {} in memory",
-        s.kind, s.address, s.file, s.vm
+        s.kind,
+        s.address,
+        num(s.file),
+        num(s.vm)
     );
     if let Some(into) = &s.folded_into {
         let _ = writeln!(
@@ -188,7 +198,7 @@ fn present(out: &mut String, s: &Present, found: &Response) {
         let _ = writeln!(
             out,
             "\nFolded into it (identical code folding), {}:",
-            s.folded_names.len()
+            num(s.folded_names.len())
         );
         for f in &s.folded_names {
             let _ = writeln!(out, "  {f}");
@@ -199,10 +209,10 @@ fn present(out: &mut String, s: &Present, found: &Response) {
         for b in &s.blocks {
             let _ = writeln!(
                 out,
-                "  {:<9} {} {:>8} bytes  {}",
+                "  {:<9} {} {:>11} bytes  {}",
                 b.block,
                 b.address,
-                b.file,
+                num(b.file),
                 b.placement.group.as_deref().unwrap_or("")
             );
         }
@@ -211,17 +221,24 @@ fn present(out: &mut String, s: &Present, found: &Response) {
         let total: u64 = s.inlined_functions.iter().map(|i| i.size).sum();
         let _ = writeln!(
             out,
-            "\nInlined into it, {} functions, {total} bytes of its code:",
-            s.inlined_functions.len()
+            "\nInlined into it, {} functions, {} bytes of its code:",
+            num(s.inlined_functions.len()),
+            num(total)
         );
-        let _ = writeln!(out, "{:>8} {:>6}  Function", "Bytes", "Copies");
+        let _ = writeln!(out, "{:>11} {:>9}  Function", "Bytes", "Copies");
         for i in &s.inlined_functions {
             let inner = if i.depth > 0 {
                 "  (inside another inlined function)"
             } else {
                 ""
             };
-            let _ = writeln!(out, "{:>8} {:>6}  {}{inner}", i.size, i.copy_count, i.name);
+            let _ = writeln!(
+                out,
+                "{:>11} {:>9}  {}{inner}",
+                num(i.size),
+                num(i.copy_count),
+                i.name
+            );
         }
     }
     if let Some(copies) = &s.inlined_copies {
@@ -236,7 +253,11 @@ fn pgo(out: &mut String, p: &Pgo) {
         "size"
     };
     let counts = match (p.invocations, p.dynamic_instructions) {
-        (Some(i), Some(d)) => format!("called {i} times in training, {d} instructions run"),
+        (Some(i), Some(d)) => format!(
+            "called {} times in training, {} instructions run",
+            num(i),
+            num(d)
+        ),
         _ => "never run in training".into(),
     };
     if p.optimized {

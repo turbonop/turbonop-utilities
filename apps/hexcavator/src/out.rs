@@ -87,13 +87,41 @@ pub fn notes(notes: &[String]) {
 pub fn more(out: &mut String, shown: usize, all: usize) {
     use std::fmt::Write as _;
     if shown < all {
-        let _ = writeln!(out, "  ({} more; --limit 0 lists all)", all - shown);
+        let _ = writeln!(out, "  ({} more; --limit 0 lists all)", num(all - shown));
+    }
+}
+
+/// `n` with thousands separators, as every size and count is written for a
+/// person (JSON and CSV have the digits alone).
+pub fn num(n: impl std::fmt::Display) -> String {
+    let digits = n.to_string();
+    let (sign, digits) = match digits.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", digits.as_str()),
+    };
+    let mut out = String::with_capacity(sign.len() + digits.len() + digits.len() / 3);
+    out.push_str(sign);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A change in a size, as [`num`] with its sign: `+1,234`.
+pub fn change(n: i128) -> String {
+    if n > 0 {
+        format!("+{}", num(n))
+    } else {
+        num(n)
     }
 }
 
 /// `n` of something: `1 type`, `2 types`.
 pub fn counted(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
+    format!("{} {}", num(n), if n == 1 { one } else { many })
 }
 
 /// Prints `response`: as JSON, if `args` has `--json`, else as `text`
@@ -397,6 +425,19 @@ pub fn clean(data: &[u8]) -> (Vec<u8>, &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers() {
+        let shown: Vec<String> = [0, 7, 999, 1_000, 65_536, 1_234_567].map(num).into();
+        assert_eq!(shown, ["0", "7", "999", "1,000", "65,536", "1,234,567"]);
+        assert_eq!(num(u64::MAX), "18,446,744,073,709,551,615");
+        assert_eq!(
+            [0, 41, -999, -1_000, 12_345].map(change),
+            ["0", "+41", "-999", "-1,000", "+12,345"]
+        );
+        assert_eq!(counted(1, "type", "types"), "1 type");
+        assert_eq!(counted(1_216, "type", "types"), "1,216 types");
+    }
 
     #[test]
     fn controls_and_overrides_are_escaped() {

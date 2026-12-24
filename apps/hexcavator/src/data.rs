@@ -1,5 +1,5 @@
-//! `hexcavator data`: what is at an address, or a datum of an image, its bytes and, from its debug information, its
-//! value read as its type: each member, element, and pointer (named by
+//! `hexcavator data`: a datum of an image, or what is at an address: its
+//! bytes and, from its debug information, its value read as its type: each member, element, and pointer (named by
 //! the symbol it points into), and the slots the image's base relocations
 //! say hold addresses.
 
@@ -10,6 +10,7 @@ use turbonop_explore::data::{self, Request, Response, Value};
 use turbonop_explore::{Address, Session};
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
+use crate::out::num;
 
 pub(crate) const ABOUT: &str = "\
 A datum of an image (a variable, a string, a table): its bytes, and its
@@ -130,7 +131,8 @@ fn text(d: &Response) -> String {
         let _ = writeln!(
             out,
             "\n(the first {} of {} bytes; --max reads more)",
-            d.read, d.vm
+            num(d.read),
+            num(d.vm)
         );
     }
     out

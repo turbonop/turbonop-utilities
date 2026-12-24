@@ -15,6 +15,7 @@ use turbonop_size::rollup::{self, Domain, SortBy};
 use turbonop_size::sources::Source;
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
+use crate::out::num;
 
 pub(crate) const ABOUT: &str = "\
 Attributes an image's bytes (PE, ELF, Mach-O, or WebAssembly) to sections
@@ -648,19 +649,6 @@ fn explain(
         }
     }
     out.push('\n');
-}
-
-/// `n` with thousands separators.
-fn num(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }
 
 fn or_unknown(name: &str) -> &str {

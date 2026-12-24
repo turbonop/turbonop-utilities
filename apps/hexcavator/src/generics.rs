@@ -7,6 +7,7 @@ use turbonop_explore::Session;
 use turbonop_explore::generics::{self, Instantiator, Request, Response};
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
+use crate::out::num;
 
 pub(crate) const ABOUT: &str = "\
 A Rust program's generic functions, by what they cost: each by its path
@@ -65,35 +66,46 @@ fn shown(found: &Response, copies: bool) -> String {
     let _ = writeln!(
         out,
         "{} bytes in {} of {}, of {} bytes of functions:",
-        found.size,
+        num(found.size),
         copies_of(found.copy_count),
         crate::out::counted(
             found.function_count,
             "generic function",
             "generic functions"
         ),
-        found.code_size
+        num(found.code_size)
     );
     let _ = writeln!(
         out,
-        "  {:>8}  {:>6}  {:>9}  function",
+        "  {:>11}  {:>9}  {:>9}  function",
         "bytes", "copies", "different"
     );
     for f in &found.functions {
         let mark = if f.certain { "" } else { "~" };
         let _ = writeln!(
             out,
-            "  {:>8}  {:>6}  {:>9}  {mark}{}  ({})",
-            f.size, f.copy_count, f.instantiation_count, f.name, f.of_crate
+            "  {:>11}  {:>9}  {:>9}  {mark}{}  ({})",
+            num(f.size),
+            num(f.copy_count),
+            num(f.instantiation_count),
+            f.name,
+            f.of_crate
         );
         let folded = match f.folded_count {
             0 => String::new(),
-            n => format!("; {n} more folded into others"),
+            n => format!("; {} more folded into others", num(n)),
         };
-        let _ = writeln!(out, "{:31}by {}{folded}", "", by(&f.instantiators));
+        let _ = writeln!(out, "{:36}by {}{folded}", "", by(&f.instantiators));
         if copies {
             for c in &f.copies {
-                let _ = writeln!(out, "{:31}{:>8}  {}  {}", "", c.size, c.address, c.name);
+                let _ = writeln!(
+                    out,
+                    "{:36}{:>11}  {}  {}",
+                    "",
+                    num(c.size),
+                    c.address,
+                    c.name
+                );
             }
         }
     }
@@ -107,9 +119,15 @@ fn shown(found: &Response, copies: bool) -> String {
     }
     if !found.crates.is_empty() {
         let _ = writeln!(out, "\nThe crates that caused them:");
-        let _ = writeln!(out, "  {:>8}  {:>6}  crate", "bytes", "copies");
+        let _ = writeln!(out, "  {:>11}  {:>9}  crate", "bytes", "copies");
         for c in &found.crates {
-            let _ = writeln!(out, "  {:>8}  {:>6}  {}", c.size, c.copy_count, c.name);
+            let _ = writeln!(
+                out,
+                "  {:>11}  {:>9}  {}",
+                num(c.size),
+                num(c.copy_count),
+                c.name
+            );
         }
     }
     if found.unsaid.function_count > 0 {
@@ -119,9 +137,9 @@ fn shown(found: &Response, copies: bool) -> String {
              ({} bytes),\neach an impl's, compiled where it is used, and for one type only.",
             match found.unsaid.function_count {
                 1 => "1 function".to_string(),
-                n => format!("{n} functions"),
+                n => format!("{} functions", num(n)),
             },
-            found.unsaid.size
+            num(found.unsaid.size)
         );
     }
     out
@@ -131,7 +149,14 @@ fn shown(found: &Response, copies: bool) -> String {
 fn by(crates: &[Instantiator]) -> String {
     let each: Vec<String> = crates
         .iter()
-        .map(|c| format!("{} ({}, {} bytes)", c.name, copies_of(c.copy_count), c.size))
+        .map(|c| {
+            format!(
+                "{} ({}, {} bytes)",
+                c.name,
+                copies_of(c.copy_count),
+                num(c.size)
+            )
+        })
         .collect();
     each.join(", ")
 }
@@ -140,6 +165,6 @@ fn copies_of(n: usize) -> String {
     if n == 1 {
         "1 copy".to_string()
     } else {
-        format!("{n} copies")
+        format!("{} copies", num(n))
     }
 }

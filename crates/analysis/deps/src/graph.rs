@@ -21,6 +21,8 @@ pub enum Found {
     AppDir,
     /// The system directory (`System32`, `SysWOW64`, `SysArm32`).
     SystemDir,
+    /// The drivers' directory (`System32\drivers`).
+    DriversDir,
     /// `System`, or the Windows directory.
     WindowsDir,
     /// A side-by-side assembly's directory (in `WinSxS`, or its own).
@@ -70,12 +72,13 @@ pub enum Found {
 }
 
 impl Found {
-    const ALL: [Found; 27] = [
+    const ALL: [Found; 28] = [
         Found::Root,
         Found::Path,
         Found::KnownDll,
         Found::AppDir,
         Found::SystemDir,
+        Found::DriversDir,
         Found::WindowsDir,
         Found::Assembly,
         Found::Local,
@@ -113,6 +116,7 @@ impl Found {
             self,
             Found::KnownDll
                 | Found::SystemDir
+                | Found::DriversDir
                 | Found::WindowsDir
                 | Found::Cache
                 | Found::LdSoConf
@@ -130,6 +134,7 @@ impl Found {
             Found::KnownDll => "known DLL",
             Found::AppDir => "application directory",
             Found::SystemDir => "system directory",
+            Found::DriversDir => "drivers' directory",
             Found::WindowsDir => "Windows directory",
             Found::Assembly => "side-by-side assembly",
             Found::Local => "the program's .local directory",

@@ -40,7 +40,7 @@ exports, and which modules use each.
       the system directory (System32; SysWOW64 or SysArm32 for 32-bit
       images), System, the Windows directory, then the -L directories (and
       PATH, on Windows), or those a module's /DEPENDENTLOADFLAG names;
-      forwarded exports followed.
+      forwarded exports followed. A driver's: System32\\drivers, System32.
   ELF: as the program's C library looks. glibc: a library loaded already
       by that name or DT_SONAME; rpath, the -L directories (as
       LD_LIBRARY_PATH), runpath, ld.so.cache (ld.so.conf's directories
@@ -72,8 +72,8 @@ the one in effect. A line of the file is a step, the first taken first:
   default           the loader's steps that no other line names
   without <step>    leaves out one of the loader's
   <step>            takes one of the loader's there. PE: assemblies, loaded,
-                    known-dlls, local, loading-dll, program, system, system16,
-                    windows, given (-L), path. ELF: loaded, rpath, given,
+                    known-dlls, local, loading-dll, program, drivers, system,
+                    system16, windows, given (-L), path. ELF: loaded, rpath, given,
                     runpath, cache, built-in. Mach-O: environment,
                     install-name, given.
                     WebAssembly: beside, given.

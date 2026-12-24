@@ -685,7 +685,7 @@ fn pdb_of(
     slice: turbonop_macho::SliceChoice,
 ) -> Result<turbonop_mmap::Mmap, Error> {
     let show = |p: &Path| p.display().to_string();
-    let map = turbonop_mmap::Mmap::open(path).map_err(turbonop_program::Error::io(path))?;
+    let map = turbonop_member::open(path).map_err(turbonop_program::Error::io(path))?;
     if debug.is_none() && Pdb::parse(&map).is_ok() {
         return Ok(map);
     }

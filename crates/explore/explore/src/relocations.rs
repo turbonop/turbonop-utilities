@@ -152,7 +152,7 @@ pub type Named = (u64, u64, String);
 pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
     session.check()?;
     let path = request.image;
-    let map = turbonop_mmap::Mmap::open(path).map_err(|error| turbonop_program::Error::Io {
+    let map = turbonop_member::open(path).map_err(|error| turbonop_program::Error::Io {
         path: path.to_path_buf(),
         error,
     })?;

@@ -7,7 +7,6 @@ use std::path::Path;
 
 use serde::Serialize;
 use turbonop_metadata::resources::{self, Decoded, Resources, View, language};
-use turbonop_mmap::Mmap;
 
 use crate::{Error, Session};
 
@@ -120,7 +119,7 @@ pub struct File {
 pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
     session.check()?;
     let path = request.image;
-    let data = Mmap::open(path).map_err(turbonop_program::Error::io(path))?;
+    let data = turbonop_member::open(path).map_err(turbonop_program::Error::io(path))?;
     let held = Resources::read(&data, session.slice())
         .map_err(|why| Error::NotFound(format!("{}: {why}", path.display())))?;
     let file = path.file_name().unwrap_or(path.as_os_str());

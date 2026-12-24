@@ -10,7 +10,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use turbonop_deps::order::{Searched, Step};
-use turbonop_deps::process::{Process, Protection, Reason, Requirement, Verdict};
+use turbonop_deps::process::{Place, Process, Protection, Reason, Requirement, Verdict};
 use turbonop_deps::run_time::{Call, Does, Known, Of};
 use turbonop_deps::{
     Built, Checksum, Dep, DepKind, Facts, Found, Graph, Import, ImportStatus, Module, Problem,
@@ -155,6 +155,7 @@ fn graph(form: GraphForm<'_>) -> Result<Response, String> {
     };
     let process = Process {
         program: form.process.program,
+        place: word(&form.process.place, "place", Place::named)?,
         startup: indexes(form.process.startup)?,
         unread: indexes(form.process.unread)?,
         unfollowed: indexes(form.process.unfollowed)?,

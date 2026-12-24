@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use turbonop_coff::Machine;
 use turbonop_image::{AnyImage, ExportTarget, ImageView};
 
-use super::{MAX_IMPORTS, file_name, lossy, wanted};
+use super::{MAX_IMPORTS, file_named, lossy, wanted};
 use crate::dotnet;
 use crate::search::Arch;
 use crate::{Ctx, DepKind, Import, ImportStatus, Loaded};
@@ -209,7 +209,7 @@ pub(crate) fn lookup(ctx: &mut Ctx<'_>, m: usize, import: &Import, kind: DepKind
             ordinal,
             ..import.clone()
         };
-        let dll = file_name(dll);
+        let dll = file_named(ctx, dll);
         let known = ctx.graph.modules[at].deps.iter().position(|d| {
             matches!(d.kind, DepKind::Forwarder | DepKind::DelayForwarder)
                 && d.name.eq_ignore_ascii_case(&dll)

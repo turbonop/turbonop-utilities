@@ -100,7 +100,7 @@ pub(crate) fn run(args: &[String], session: &Session) -> Outcome {
     // A PDB is neither tool's to dump.
     if let [path] = paths[..]
         && args.len() == 1
-        && turbonop_mmap::Mmap::open(path).is_ok_and(|data| turbonop_pdb::check(&data).is_ok())
+        && turbonop_member::open(path).is_ok_and(|data| turbonop_pdb::check(&data).is_ok())
     {
         let args = Arguments::parse(args, crate::pdb::OPTIONS, false)?;
         return crate::pdb::run(&args, session);

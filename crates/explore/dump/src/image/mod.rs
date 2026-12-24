@@ -24,7 +24,6 @@ use std::io::{self, Write};
 
 use turbonop_coff::Coff;
 use turbonop_coff_object::ObjectFile;
-use turbonop_mmap::Mmap;
 use turbonop_mz::{MzFile, NewHeaderKind};
 use turbonop_pe_image::ImageFile;
 
@@ -168,7 +167,7 @@ pub fn dump(
     let mut warned_readobj = false;
     for (i, path) in paths.iter().enumerate() {
         // ELF, Mach-O, and WebAssembly files: as llvm-readobj shows them.
-        if let Ok(map) = Mmap::open(path)
+        if let Ok(map) = turbonop_member::open(path)
             && let Some(result) = readobj_file(options, path, &map)
         {
             let pe_only = options.pe_only();
@@ -200,7 +199,7 @@ pub fn dump(
         // form feed between files.
         writeln!(out, "{}", if i == 0 { "" } else { "\x0c" })?;
         writeln!(out, "Dump of file {path}\n")?;
-        let result = match Mmap::open(path) {
+        let result = match turbonop_member::open(path) {
             Ok(map) => dump_file(out, options, path, &map, &mut summary),
             Err(e) => Ok(Err(Error::io(path)(e))),
         };
@@ -216,7 +215,7 @@ pub fn dump(
     // (dumpbin's summary: of the PE and COFF files dumped, if any were.)
     if !summary.sizes.is_empty()
         || paths.iter().all(|p| {
-            Mmap::open(p).is_ok_and(|m| {
+            turbonop_member::open(p).is_ok_and(|m| {
                 readobj_file(options, p, &m).is_none()
                     && !turbonop_coff_object::ltcg::LtcgObject::is_ltcg(&m)
             })

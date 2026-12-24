@@ -5,11 +5,11 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 use turbonop_image::{AnyImage, FileType, Format, ImageView as _};
-use turbonop_mmap::Mmap;
-use turbonop_program::maps::{Files, model_of_map};
+use turbonop_program::maps::{Files, model_of_map, shares_note};
 use turbonop_program_model::libraries::{self, Known};
 use turbonop_program_model::{Model, NO_GROUP, Piece, Size};
 use turbonop_size::describe;
+use turbonop_size::sources::Source;
 
 use crate::{Error, Session};
 
@@ -110,7 +110,14 @@ pub struct Attributed {
 /// `session` was cancelled.
 pub fn overview(session: &Session, files: &Files<'_>) -> Result<Option<Overview>, Error> {
     let of = |image: &AnyImage<'_>, model: &Model, debug| Some(described(image, model, debug));
-    with_model(session, files, of, |_| Ok(None))
+    let mut found = with_model(session, files, of, |_| Ok(None))?;
+    // (Its libraries, and compilands.)
+    let shown = [Source::Libraries, Source::CompileUnits];
+    let note = || shares_note(files, &shown, session.slice());
+    if let Some(found) = &mut found {
+        found.notes.extend(note());
+    }
+    Ok(found)
 }
 
 /// The facts of an image as SizeBench has them, one per line, sorted.
@@ -158,7 +165,7 @@ fn with_model<T>(
 ) -> Result<T, Error> {
     session.check()?;
     let path = files.image;
-    let data = Mmap::open(path).map_err(turbonop_program::Error::io(path))?;
+    let data = turbonop_member::open(path).map_err(turbonop_program::Error::io(path))?;
     let linked = (!turbonop_size::objects::is_input(&data))
         .then(|| AnyImage::parse_with(&data, session.slice()).ok())
         .flatten()

@@ -1,0 +1,144 @@
+//! What `aapt2` and `apksigner` say of testdata/android's packages (built by
+//! tools/android/build.py), said the same.
+
+use turbonop_android::signing::{self, SigningBlock};
+use turbonop_android::{Document, Manifest, Table, xml};
+use turbonop_zip::Archive;
+
+use crate::{corrected, testdata};
+
+fn text(name: &str) -> String {
+    let text = std::fs::read_to_string(testdata(name)).unwrap();
+    text.replace("\r\n", "\n")
+}
+
+fn assert_same(ours: &str, theirs: &str) {
+    for (i, (a, b)) in ours.lines().zip(theirs.lines()).enumerate() {
+        assert_eq!(a, b, "line {}", i + 1);
+    }
+    assert_eq!(ours.lines().count(), theirs.lines().count());
+}
+
+fn entry(archive: &Archive<'_>, name: &str) -> Vec<u8> {
+    archive.read_by_name(name).unwrap().unwrap().into_owned()
+}
+
+#[test]
+fn compiled_xml_as_aapt2_dumps_it() {
+    let data = std::fs::read(testdata("debug.apk")).unwrap();
+    let archive = Archive::parse(&data).unwrap();
+    for (name, dump) in [
+        ("AndroidManifest.xml", "AndroidManifest.xml"),
+        ("res/layout/main.xml", "main.xml"),
+        ("res/xml/settings.xml", "settings.xml"),
+        ("res/drawable/icon.xml", "icon.xml"),
+    ] {
+        let document = Document::parse(&entry(&archive, name)).unwrap();
+        assert_same(&document.render(), &text(&format!("debug.apk.{dump}.txt")));
+    }
+}
+
+/// Ordinary, sparse, and compact entries; and every qualifier.
+#[test]
+fn resource_tables_as_aapt2_dumps_them() {
+    for apk in ["debug.apk", "qualifiers.apk", "sparse.apk", "compact.apk"] {
+        let data = std::fs::read(testdata(apk)).unwrap();
+        let archive = Archive::parse(&data).unwrap();
+        let table = entry(&archive, "resources.arsc");
+        let table = Table::parse(&table).unwrap();
+        let theirs = text(&format!("{apk}.resources.txt"));
+        // (Which kind of file it is comes first.)
+        let (_, theirs) = theirs.split_once('\n').unwrap();
+        let theirs: Vec<String> = theirs.lines().map(corrected).collect();
+        assert_same(&table.render(), &theirs.join("\n"));
+    }
+}
+
+/// The value of `name:'...'` or `name='...'` in a badging.
+fn badge<'t>(badging: &'t str, name: &str) -> Option<&'t str> {
+    let at = [":'", "='"]
+        .iter()
+        .find_map(|quote| badging.find(&format!("{name}{quote}")))?;
+    badging[at..].split('\'').nth(1)
+}
+
+#[test]
+fn a_manifest_as_aapt2_badges_it() {
+    for apk in ["debug.apk", "release.apk"] {
+        let data = std::fs::read(testdata(apk)).unwrap();
+        let archive = Archive::parse(&data).unwrap();
+        let table = entry(&archive, "resources.arsc");
+        let table = Table::parse(&table).unwrap();
+        let manifest = entry(&archive, "AndroidManifest.xml");
+        let m = Manifest::parse(&manifest, Some(&table)).unwrap();
+        let badging = text(&format!("{apk}.badging.txt"));
+        let badge = |name| badge(&badging, name).map(str::to_string);
+        assert_eq!(Some(m.package), badge("name"));
+        assert_eq!(m.version_code.map(|c| c.to_string()), badge("versionCode"));
+        assert_eq!(m.version_name, badge("versionName"));
+        assert_eq!(m.compile_sdk, badge("compileSdkVersion"));
+        assert_eq!(m.min_sdk, badge("minSdkVersion"));
+        assert_eq!(m.target_sdk, badge("targetSdkVersion"));
+        assert_eq!(m.debuggable, badging.contains("application-debuggable"));
+        assert_eq!(m.extract_native_libs, Some(apk == "release.apk"));
+        for p in &m.permissions {
+            assert!(badging.contains(&format!("uses-permission: name='{p}'")));
+        }
+        assert_eq!(
+            m.permissions.len(),
+            badging.matches("uses-permission: name=").count()
+        );
+        assert_eq!(m.components, [1, 1, 0, 0]);
+    }
+}
+
+/// A bundle's manifest is the APK's in another encoding.
+#[test]
+fn a_bundle_s_manifest_is_the_apk_s() {
+    let data = std::fs::read(testdata("app.aab")).unwrap();
+    let archive = Archive::parse(&data).unwrap();
+    let manifest = entry(&archive, "base/manifest/AndroidManifest.xml");
+    assert!(!xml::is_compiled(&manifest));
+    let bundle = Document::parse_proto(&manifest).unwrap();
+    let ours = bundle.render();
+    let m = Manifest::of(&bundle, None);
+    assert_eq!(m.package, "org.turbonop.sample");
+    assert_eq!(m.version_code, Some(42));
+    assert_eq!(m.version_name.as_deref(), Some("@string/version"));
+    assert_eq!(m.min_sdk.as_deref(), Some("24"));
+    assert!(m.debuggable);
+    assert_same(&ours, &text("app.aab.AndroidManifest.xml.txt"));
+}
+
+#[test]
+fn signatures_as_apksigner_prints_them() {
+    for (apk, schemes) in [
+        ("debug.apk", &[signing::id::V2, signing::id::V3][..]),
+        ("release.apk", &[signing::id::V2]),
+        ("rsa.apk", &[signing::id::V2, signing::id::V3]),
+    ] {
+        let data = std::fs::read(testdata(apk)).unwrap();
+        let archive = Archive::parse(&data).unwrap();
+        let start = archive.central_directory().start;
+        let block = SigningBlock::find(&data, start).unwrap().unwrap();
+        assert_eq!(block.range.end, start);
+        let printed = text(&format!("{apk}.signatures.txt"));
+        for id in [signing::id::V2, signing::id::V3, signing::id::V3_1] {
+            let signers = block.signers(id).unwrap();
+            assert_eq!(signers.is_empty(), !schemes.contains(&id));
+            let said = format!("({}): {}", signing::name(id).unwrap(), !signers.is_empty());
+            assert!(printed.contains(&said), "{apk}: {said}");
+            for s in &signers {
+                assert!(!s.signatures.is_empty() && !s.digests.is_empty());
+                assert_eq!(s.certificates.len(), 1);
+                assert_eq!(s.sdks.is_some(), id != signing::id::V2);
+                assert!(signing::algorithm_name(s.signatures[0].0).is_some());
+            }
+        }
+    }
+    // (A bundle's, there is none.)
+    let data = std::fs::read(testdata("app.aab")).unwrap();
+    let archive = Archive::parse(&data).unwrap();
+    let start = archive.central_directory().start;
+    assert_eq!(SigningBlock::find(&data, start), Ok(None));
+}

@@ -540,3 +540,56 @@ fn every_truncation_and_byte_flip_is_handled() {
         }
     }
 }
+
+#[test]
+fn the_start_of_an_entry() {
+    let mut d = spec("deflated.txt", &text(5000));
+    d.method = method::DEFLATED;
+    let mut data = simple(&[spec("stored.txt", b"hello"), d]);
+    let a = Archive::parse(&data).unwrap();
+    let start = |a: &Archive<'_>, i: usize, most| {
+        let start = a.read_start(&a.entries()[i], most).unwrap();
+        start.into_owned()
+    };
+    assert_eq!(start(&a, 0, 2), b"he");
+    assert_eq!(start(&a, 0, 100), b"hello");
+    assert_eq!(start(&a, 1, 700), text(700));
+    assert_eq!(start(&a, 1, 1 << 20), text(5000));
+    // (Damaged at its end: its start still reads.)
+    let range = a.extent(&a.entries()[1]).unwrap().data;
+    let last = usize::try_from(range.end).unwrap() - 1;
+    data[last] ^= 0xFF;
+    let a = Archive::parse(&data).unwrap();
+    assert_eq!(start(&a, 1, 5), text(5));
+}
+
+/// What aligners add to a local header, and what they don't.
+#[test]
+fn padding_that_aligns_data() {
+    let field = |id: u16, data: &[u8]| {
+        let mut out = id.to_le_bytes().to_vec();
+        out.extend(u16::try_from(data.len()).unwrap().to_le_bytes());
+        out.extend(data);
+        out
+    };
+    let android = field(extra::ANDROID_ALIGNMENT, &[4, 0, 0, 0]);
+    let other = field(0xCAFE, &[]);
+    for (extra, padding) in [
+        (vec![], 0),
+        (android.clone(), 8),
+        ([other.clone(), android].concat(), 8),
+        (other.clone(), 0),
+        ([other, vec![0; 3]].concat(), 3),
+        (vec![0], 1),
+        (vec![0; 9], 9),
+        (vec![7], 0),
+        (field(0xCAFE, &[0; 6]), 0),
+    ] {
+        let mut s = spec("a", b"1");
+        s.extra = extra.clone();
+        let data = simple(&[s]);
+        let a = Archive::parse(&data).unwrap();
+        let header = a.local_header(&a.entries()[0]).unwrap();
+        assert_eq!(header.alignment_padding(), padding, "{extra:?}");
+    }
+}

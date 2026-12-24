@@ -5,7 +5,6 @@ use std::path::Path;
 use turbonop_debuginfo::DebugInfo;
 use turbonop_debuginfo::layout::Layout;
 use turbonop_image::AnyImage;
-use turbonop_mmap::Mmap;
 use turbonop_program::cache;
 
 use super::names;
@@ -111,7 +110,7 @@ pub(super) fn with_catalog<R>(
     f: impl FnOnce(&DebugInfo<'_>, &Catalog, &Code<'_>) -> Result<R, Error>,
 ) -> Result<R, Error> {
     session.check()?;
-    let data = Mmap::open(path).map_err(|error| turbonop_program::Error::Io {
+    let data = turbonop_member::open(path).map_err(|error| turbonop_program::Error::Io {
         path: path.to_path_buf(),
         error,
     })?;

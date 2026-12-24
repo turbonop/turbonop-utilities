@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use turbonop_deps::order::Order;
+use turbonop_deps::process::Place;
 use turbonop_deps::{Exported, Graph, Options, Severity, Status};
 use turbonop_image::{AnyImage, FileType, ImageView as _};
-use turbonop_mmap::Mmap;
 
 use crate::{Error, Session};
 use form::text;
@@ -130,6 +130,8 @@ impl Response {
         let format = g.modules[0].format;
         let what = if format == Some(turbonop_image::Format::Wasm) {
             "The module"
+        } else if g.process.place == Place::Kernel {
+            "The driver"
         } else if g.process.program {
             "The program"
         } else {
@@ -221,7 +223,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         }
         return Ok(found);
     }
-    if let Ok(data) = Mmap::open(request.image)
+    if let Ok(data) = turbonop_member::open(request.image)
         && AnyImage::parse_with(&data, session.slice()).is_ok_and(|i| i.kind() != FileType::Linked)
     {
         return Err(Error::NotFound(format!(

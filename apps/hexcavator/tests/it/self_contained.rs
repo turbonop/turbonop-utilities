@@ -108,6 +108,7 @@ fn tests_read_nothing_outside_the_repository() {
                 let of_stand_ins = rel == "apps/hexcavator/tests/it/deps.rs"
                     || rel == "apps/hexcavator/tests/it/deps_dotnet.rs"
                     || rel == "apps/hexcavator/tests/it/deps_graphs.rs"
+                    || rel == "apps/hexcavator/tests/it/deps_process.rs"
                     || rel.starts_with("crates/analysis/deps/tests/");
                 if of_stand_ins && stand_ins.is_match(m.as_str()) {
                     continue;

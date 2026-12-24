@@ -6,7 +6,7 @@ use turbonop_pe_image::ImageFile;
 use turbonop_pe_image::dll_characteristics as dc;
 use turbonop_pe_image::load_config::guard_flags;
 
-use super::{Judge, Protection, Requirement, Verdict, lacks, prevents};
+use super::{Judge, Place, Protection, Requirement, Verdict, lacks, prevents};
 use crate::search::Arch;
 use crate::{Loaded, Severity};
 
@@ -76,6 +76,12 @@ pub(super) fn judge(j: &mut Judge<'_, '_>) {
         pe_is_program(j);
         return;
     }
+    // (What a process has is neither's; and what they have, by other marks,
+    // isn't looked at.)
+    if j.process.place != Place::Process {
+        j.process.program = true;
+        return;
+    }
     let mut marks: Vec<(usize, Marks)> = j
         .process
         .startup
@@ -104,17 +110,30 @@ pub(super) fn judge(j: &mut Judge<'_, '_>) {
             .collect()
     };
     let program = pe_is_program(j);
-    if root.machine == Machine::AMD64 {
-        shadow_stacks(j, root, program, &without(|k| k.shadow_stack));
-    } else if root.machine == Machine::I386 {
+    let system = j.ctx.sysroot.as_deref().and_then(crate::pe::system_machine);
+    let no_shadow_stacks = match (root.machine, system) {
+        (Machine::AMD64, Some(Machine::ARM64)) => Some((
+            Verdict::No,
+            "this system is for ARM64, which runs x64 programs without them",
+        )),
+        (Machine::AMD64, _) => None,
+        (Machine::I386, _) => Some((Verdict::No, "Windows gives them to 64-bit programs only")),
+        _ => Some((
+            Verdict::No,
+            "they are x64 processors', and Windows gives them to x64 programs only",
+        )),
+    };
+    if let Some((verdict, why)) = no_shadow_stacks {
         j.add(Protection {
             key: "shadow-stacks".into(),
             name: "Shadow stacks (CET)".into(),
-            verdict: Verdict::No,
-            why: "Windows gives them to 64-bit programs only".into(),
+            verdict,
+            why: why.into(),
             without: Vec::new(),
             later: None,
         });
+    } else {
+        shadow_stacks(j, root, program, &without(|k| k.shadow_stack));
     }
     flow_guard(j, root, program, &without(|k| k.flow_guard));
     randomization(j, &marks, program);

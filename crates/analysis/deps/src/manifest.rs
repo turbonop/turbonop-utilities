@@ -31,6 +31,8 @@ pub(crate) fn version(text: &str) -> Option<Version> {
 /// An assembly's name, as a manifest gives it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Assembly {
+    /// Its type: `win32` of those that Windows' loader finds.
+    pub kind: String,
     pub name: String,
     pub version: String,
     /// Its processor (`amd64`, `*`), lower case.
@@ -134,6 +136,7 @@ pub(crate) fn parse(data: &[u8]) -> Manifest {
             ("dependentassembly", close) => dependent = (!close).then_some(None),
             ("assemblyidentity", false) => {
                 let assembly = Assembly {
+                    kind: get("type").to_ascii_lowercase(),
                     name: get("name"),
                     version: get("version"),
                     arch: get("processorarchitecture").to_ascii_lowercase(),

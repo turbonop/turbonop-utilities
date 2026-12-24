@@ -14,7 +14,8 @@
 //!   (`System32`, or `SysWOW64`/`SysArm32` for 32-bit images), `System`, the
 //!   Windows directory, then the directories given, and `PATH`'s on
 //!   Windows; or those a module's `/DEPENDENTLOADFLAG` names; forwarded
-//!   exports followed.
+//!   exports followed. What the kernel loads (a driver, and the libraries of
+//!   drivers) is looked for in `System32\drivers` and `System32` alone.
 //! - ELF: as the program's C library looks (glibc, musl): `DT_RPATH` (the
 //!   loading object's, then its loaders'), the directories given (as
 //!   `LD_LIBRARY_PATH`), `DT_RUNPATH`, `ld.so.cache`, then the directories
@@ -178,7 +179,7 @@ impl Loaded {
             Format::Elf => ModuleFile::Elf(Box::default()),
             Format::MachO => ModuleFile::MachO(Box::default()),
             // (Nothing asks for the modules of a file of bytecode.)
-            Format::Wasm | Format::Dex | Format::Class | Format::Jar => ModuleFile::Wasm,
+            Format::Wasm | Format::Bytecode(_) => ModuleFile::Wasm,
         };
         Self {
             map,
@@ -333,7 +334,7 @@ fn build(
     options: &Options,
     names: Option<run_time::Names<'_>>,
 ) -> Result<Graph, Error> {
-    let map = Mmap::open(root).map_err(|error| Error::Io {
+    let map = turbonop_member::open(root).map_err(|error| Error::Io {
         path: root.to_path_buf(),
         error,
     })?;
@@ -397,7 +398,7 @@ fn build(
         }
         Format::Elf => ctx.elf = elf::State::new(&mut ctx),
         Format::MachO => ctx.macho = macho::State::new(&mut ctx),
-        Format::Wasm | Format::Coff | Format::Dex | Format::Class | Format::Jar => {}
+        Format::Wasm | Format::Coff | Format::Bytecode(_) => {}
     }
     let name = root.file_name().map_or_else(
         || root.display().to_string(),
@@ -420,7 +421,7 @@ fn build(
             Format::MachO => macho::check(&mut ctx),
             // (What a host provides isn't a module to check; nothing loads
             // a COFF object.)
-            Format::Wasm | Format::Coff | Format::Dex | Format::Class | Format::Jar => {}
+            Format::Wasm | Format::Coff | Format::Bytecode(_) => {}
         }
     }
     ctx.graph.searched = ctx.searched();
@@ -480,7 +481,7 @@ impl Ctx<'_> {
             Format::MachO => macho::wanted(self, m),
             Format::Wasm => wasm::wanted(self, m),
             // (Nothing loads a COFF object: a root is an image.)
-            Format::Coff | Format::Dex | Format::Class | Format::Jar => Vec::new(),
+            Format::Coff | Format::Bytecode(_) => Vec::new(),
         }
     }
 
@@ -532,7 +533,7 @@ impl Ctx<'_> {
             Format::Elf => elf::searched(self),
             Format::MachO => macho::searched(self),
             Format::Wasm => wasm::searched(self),
-            Format::Coff | Format::Dex | Format::Class | Format::Jar => Vec::new(),
+            Format::Coff | Format::Bytecode(_) => Vec::new(),
         }
     }
 
@@ -559,7 +560,7 @@ impl Ctx<'_> {
             Format::Elf => elf::resolve(self, loader, name, kind),
             Format::MachO => macho::resolve(self, loader, name, kind),
             Format::Wasm => wasm::resolve(self, loader, name, kind),
-            Format::Coff | Format::Dex | Format::Class | Format::Jar => {
+            Format::Coff | Format::Bytecode(_) => {
                 Resolved::Other(Status::Missing { tried: Vec::new() })
             }
         }
@@ -766,6 +767,13 @@ impl Ctx<'_> {
                         host: None,
                         known: true,
                     } => {
+                        // (An optional one: a driver asks whether it is
+                        // there. Drivers with such imports were seen running.)
+                        if self.pe.place == process::Place::Kernel
+                            && d.name.to_ascii_lowercase().starts_with("ext-")
+                        {
+                            continue;
+                        }
                         problems.push(Problem {
                             severity,
                             module: i,

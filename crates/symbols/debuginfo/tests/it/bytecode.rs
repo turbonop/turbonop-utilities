@@ -4,11 +4,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use turbonop_core::Arch;
 use turbonop_debuginfo::DebugInfo;
-use turbonop_debuginfo::bytecode_backend::{BytecodeInfo, Control, Owner};
+use turbonop_debuginfo::bytecode_backend::{BytecodeInfo, Control, Owner, Part, Shares};
 use turbonop_dex::Dex;
 use turbonop_java::ClassFile;
 use turbonop_java::jar::Jar;
+use turbonop_zip::Archive;
 
 fn testdata(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -39,7 +41,16 @@ fn all() -> Vec<PathBuf> {
     let mut all = fixtures("dex", "dex");
     all.extend(fixtures("java", "class"));
     all.extend(fixtures("java", "jar"));
+    all.extend(packages());
     all
+}
+
+/// The packages, and archives of archives.
+fn packages() -> Vec<PathBuf> {
+    ["apk", "aab", "aar", "war", "ear", "jmod"]
+        .iter()
+        .flat_map(|e| fixtures("android", e))
+        .collect()
 }
 
 /// That the parts of `info` are every byte of a file of `len`, each once.
@@ -114,7 +125,7 @@ fn a_class_s_members_are_their_sizes() {
         let ours: Vec<(u64, u64)> = contents.fields.iter().map(|f| (f.addr, f.size)).collect();
         let theirs: Vec<(u64, u64)> = class.fields.iter().map(|m| (m.offset, m.size)).collect();
         assert_eq!(ours, theirs, "{}", path.display());
-        assert!(!info.is_apportioned());
+        assert_eq!(info.shares(), Shares::None);
     }
 }
 
@@ -126,7 +137,7 @@ fn a_jar_s_classes_are_their_entries() {
         let data = std::fs::read(&path).unwrap();
         let jar = Jar::parse(&data).unwrap();
         let info = BytecodeInfo::parse(&data).unwrap();
-        assert!(info.is_apportioned());
+        assert_eq!(info.shares(), Shares::Members);
         let contents = info.contents();
         let mut sizes: BTreeMap<(String, Option<u32>), (u64, u64)> = BTreeMap::new();
         for p in &contents.parts {
@@ -142,6 +153,117 @@ fn a_jar_s_classes_are_their_entries() {
             let of = &sizes[&(c.class_name.clone(), c.release)];
             assert_eq!(*of, expected, "{}: {}", path.display(), c.class_name);
         }
+    }
+}
+
+/// What a package's entries take is what its directory says: a class's, a
+/// DEX file's classes', and an archive's files' add up to it.
+#[test]
+fn a_package_s_parts_are_its_entries() {
+    for path in packages() {
+        let data = std::fs::read(&path).unwrap();
+        let archive = Archive::parse(&data).unwrap();
+        let info = BytecodeInfo::parse(&data).unwrap();
+        let parts = &info.contents().parts;
+        for e in archive.entries() {
+            let extent = archive.extent(e).unwrap();
+            let within = |p: &&Part| extent.data.contains(&p.addr);
+            let sum: u64 = parts.iter().filter(within).map(|p| p.size).sum();
+            assert_eq!(sum, e.compressed_size, "{}: {}", path.display(), e.name());
+        }
+    }
+}
+
+/// Classes in two DEX files are told apart, and those in a compressed one
+/// are shares.
+#[test]
+fn a_package_s_classes_are_its_dex_files() {
+    let names = |info: &BytecodeInfo<'_>| -> Vec<String> {
+        let classes = info.contents().classes.iter();
+        classes.map(|c| c.name.clone()).collect()
+    };
+    let data = std::fs::read(testdata("android/debug.apk")).unwrap();
+    let info = BytecodeInfo::parse(&data).unwrap();
+    assert_eq!(info.shares(), Shares::Classes);
+    let found = names(&info);
+    for dex in ["classes.dex", "classes2.dex"] {
+        let name = format!("org.turbonop.shared.Shared [{dex}]");
+        assert!(found.contains(&name), "{found:?}");
+    }
+    let c = info.contents();
+    let method = c
+        .methods
+        .iter()
+        .find(|m| m.name.contains("[classes2.dex]."));
+    assert!(method.is_some());
+    let arches: Vec<_> = c
+        .native_libraries
+        .iter()
+        .map(|l| (l.path.as_str(), l.arch, l.is_stored))
+        .collect();
+    assert_eq!(
+        arches,
+        [
+            ("lib/arm64-v8a/libsample.so", Some(Arch::Arm64), true),
+            ("lib/armeabi-v7a/libsample.so", Some(Arch::Arm), true),
+            ("lib/x86_64/libsample.so", Some(Arch::X64), true),
+        ]
+    );
+    // What the DEX file alone has, by place: each method within its share.
+    let archive = Archive::parse(&data).unwrap();
+    let entry = archive.find("classes.dex").unwrap();
+    let extent = archive.extent(entry).unwrap().data;
+    let alone = archive.read(entry).unwrap();
+    let alone = BytecodeInfo::parse(&alone).unwrap();
+    assert_eq!(alone.shares(), Shares::None);
+    let here = c.methods.iter().filter(|m| extent.contains(&m.addr));
+    let here: Vec<_> = here.filter(|m| m.has_code).collect();
+    let theirs = alone.contents().methods.iter().filter(|m| m.has_code);
+    let theirs: Vec<_> = theirs.collect();
+    assert_eq!(here.len(), theirs.len());
+    for (here, m) in here.iter().zip(theirs) {
+        assert_eq!((&here.simple, here.code_size), (&m.simple, m.code_size));
+        assert!(here.size <= m.size);
+        assert_eq!(info.body(here), alone.body(m), "{}", m.name);
+    }
+
+    let data = std::fs::read(testdata("android/release.apk")).unwrap();
+    let info = BytecodeInfo::parse(&data).unwrap();
+    assert_eq!(info.shares(), Shares::Classes);
+    assert!(!info.references().is_empty());
+    assert!(
+        info.contents()
+            .native_libraries
+            .iter()
+            .all(|l| !l.is_stored)
+    );
+}
+
+/// An archive's archives are read, as deep as they are.
+#[test]
+fn archives_in_archives_are_read() {
+    let data = std::fs::read(testdata("android/suite.ear")).unwrap();
+    let info = BytecodeInfo::parse(&data).unwrap();
+    assert_eq!(info.shares(), Shares::Classes);
+    let c = info.contents();
+    assert_eq!(c.unread, Vec::<String>::new());
+    let origins: Vec<Option<&str>> = c.classes.iter().map(|c| c.origin.as_deref()).collect();
+    for origin in [
+        "web.war",
+        "web.war!/WEB-INF/lib/shared.jar",
+        "lib/shared.jar",
+    ] {
+        assert!(origins.contains(&Some(origin)), "{origins:?}");
+    }
+    let named = |name: &str| c.others.iter().any(|o| o.name == name);
+    assert!(named(
+        "web.war!/WEB-INF/lib/shared.jar!/META-INF/MANIFEST.MF"
+    ));
+    // Every method that has code still reads, from its blob.
+    let with_code: Vec<_> = c.methods.iter().filter(|m| m.has_code).collect();
+    assert!(!with_code.is_empty());
+    for m in with_code {
+        assert!(!info.body(m).unwrap().instructions.is_empty(), "{}", m.name);
     }
 }
 
@@ -333,6 +455,9 @@ fn damaged_files_are_no_worse_than_unread() {
         "dex/Handmade-container.dex",
         "java/main/fixture/Color.class",
         "java/mr.jar",
+        "android/web.war",
+        "android/suite.ear",
+        "android/release.apk",
     ];
     for name in small {
         let data = std::fs::read(testdata(name)).unwrap();

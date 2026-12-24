@@ -82,6 +82,15 @@ the command line; 3, it couldn't be done).
   comparison by what methods do, not by their numbers. In a JAR, what the archive
   spends on each entry is apart, and the sizes of a compressed class's methods
   are said to be shares of its size, not measurements.
+- Android packages (APKs, app bundles, sets of APKs), AARs, WARs, EARs, and
+  JMODs likewise: every byte of the archive charged once, to a class or method of
+  its DEX files and of the archives in it, a native library, a resource, the
+  signing block, or the padding that aligns them; `-d archs` has native libraries
+  by what they are for. `hexcavator info` has a package's name, version, API
+  levels, permissions, and signatures, its size as a file, and the least that it
+  takes installed.
+- A file in a ZIP archive opens by the archive's path, `!/`, and its own, in every
+  command: `hexcavator size app.apk!/lib/arm64-v8a/liba.so`.
 - `hexcavator size --list-sources` says what each data source is in each format,
   and which have it; after a file, in its own. `-d inlines` reads a PE image's
   source lines from its PDB.

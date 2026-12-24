@@ -49,6 +49,32 @@ pub fn template_family(name: &str) -> Option<String> {
     (out.len() < name.len()).then_some(out)
 }
 
+/// A function's demangled name without its parameters or its return type,
+/// which a template's has in the Itanium C++ ABI: `int f<int>(int)` is
+/// `f<int>`.
+pub fn without_return_type(name: &str) -> &str {
+    let name = strip_parameters(name);
+    let mut depth = 0usize;
+    let mut start = 0;
+    for (i, c) in name.char_indices() {
+        match c {
+            // (A conversion's name has spaces, and an operator's brackets.)
+            'o' if depth == 0
+                && name[i..].starts_with("operator")
+                && (i == start || name[..i].ends_with(':')) =>
+            {
+                break;
+            }
+            '<' | '(' | '[' | '{' => depth += 1,
+            '>' if name[..i].ends_with('-') => {}
+            '>' | ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ' ' if depth == 0 => start = i + 1,
+            _ => {}
+        }
+    }
+    &name[start..]
+}
+
 /// The operator that `text` begins with, one with a `<` first: what
 /// follows can be its template arguments (`<<<char>` is `<<` of `char`,
 /// and `<<char>` is `<`).
@@ -114,6 +140,37 @@ mod tests {
         assert_eq!(strip_parameters("data"), "data");
         assert_eq!(strip_parameters("x (in f())"), "x ");
         assert_eq!(strip_parameters("f() &&"), "f");
+    }
+
+    #[test]
+    fn return_types() {
+        for (name, without) in [
+            ("int f<int>(int const*, int)", "f<int>"),
+            (
+                "a::B<int>& a::f<a::B<int> >(a::B<int>&)",
+                "a::f<a::B<int> >",
+            ),
+            (
+                "decltype ((x)+(y)) add<int, int>(int, int)",
+                "add<int, int>",
+            ),
+            (
+                "void (anonymous namespace)::f<int>()",
+                "(anonymous namespace)::f<int>",
+            ),
+            (
+                "A::operator B<int> const*<int>() const",
+                "A::operator B<int> const*<int>",
+            ),
+            ("bool operator< <int>(A<int>, int)", "operator< <int>"),
+            ("C::f(int) const", "C::f"),
+            (
+                "<fn(u8) -> u8 as a::T>::call::<&str>",
+                "<fn(u8) -> u8 as a::T>::call::<&str>",
+            ),
+        ] {
+            assert_eq!(without_return_type(name), without);
+        }
     }
 
     #[test]

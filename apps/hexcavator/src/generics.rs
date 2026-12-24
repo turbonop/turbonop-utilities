@@ -45,6 +45,11 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
 
 fn shown(found: &Response, limit: usize, copies: bool) -> String {
     let mut out = String::new();
+    if let Some(path) = &found.unnamed {
+        return format!(
+            "there is Rust in it (it names the source file {path}), but nothing names its functions: which of its functions are generic isn't known\n"
+        );
+    }
     if !found.rust {
         return if found.note.is_some() {
             "nothing in it shows that it has any Rust\n"

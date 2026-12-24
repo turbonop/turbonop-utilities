@@ -51,10 +51,9 @@ pub(super) fn diff(
     (new_debug, new): (&DebugInfo<'_>, &Catalog),
     limit: usize,
 ) -> Diff {
-    // (PDB layouts' parts are named only in a type's own layout: read for
-    // the types that are otherwise the same.)
-    let pdb = |d: &DebugInfo<'_>| matches!(d, DebugInfo::Pdb(_));
-    let named = !pdb(old_debug) && !pdb(new_debug);
+    // (Where only a type's own layout names its parts' types, it is read
+    // for the types that are otherwise the same.)
+    let named = old_debug.layouts_name_types() && new_debug.layouts_name_types();
     let d = compare(old, new, |o, n| {
         o.is_like(n, named)
             && (named || {

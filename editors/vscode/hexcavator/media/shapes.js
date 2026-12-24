@@ -292,7 +292,7 @@ function aboutDiff(json) {
     .map(([what, difference, was, is, wasLink, isLink]) => ({ mark: differs.includes(difference) ? "changed" : "", what, before: was || "", after: is || "", wasLink, isLink }));
   const sides = [textColumn("before", "Before", { link: (r) => r.wasLink || null }), textColumn("after", "After", { link: (r) => r.isLink || null })];
   const words = differs.map((d) => DIFFERS[d] || d).join(", ");
-  const notes = [];
+  const notes = [...(json.notes || [])];
   switch (json.state) {
     case "added":
       notes.push("Added: the old build doesn't have it.");
@@ -587,7 +587,11 @@ function part(json) {
 }
 
 /** What a Rust command's answer says of itself: `note`, and that there is no Rust. */
-const rustNotes = (json) => [json.note, json.rust === false ? "There is no Rust in it, as far as its symbols and debug information say." : ""].filter(Boolean);
+const rustNotes = (json) => [
+  json.note,
+  json.rust === false ? "There is no Rust in it, as far as its symbols and debug information say." : "",
+  json.unnamed ? `There is Rust in it (it names the source file ${json.unnamed}), but nothing names its functions: what is below isn't known, not none.` : "",
+].filter(Boolean);
 
 /** A Rust program's generic functions, by what all their copies take (hexcavator generics). */
 function generics(json) {
@@ -790,7 +794,7 @@ function findingsDiff(json) {
   const only = (r) => r.new === null || r.new === undefined;
   const table = (title, of, found, link) => ({
     title,
-    empty: "The same in both builds.",
+    empty: found && found.known === false ? "Not compared: what was read of the builds doesn't record them." : "The same in both builds.",
     columns: [
       sizeColumn("change", "Change", { signed: true }),
       sizeColumn("base", "Before"),
@@ -807,7 +811,7 @@ function findingsDiff(json) {
   const total = (label, found) => ({ label, value: found ? fromTo(formatSize(found.base || 0), formatSize(found.new || 0)) : "" });
   return {
     summary: [total("Duplicate data", data), total("Wasteful virtuals", virtuals), total("Template families", templates)],
-    notes: [],
+    notes: json.notes || [],
     tables: [
       table("Duplicate data", "Copies", data, (r) => ({ name: r.name, base: only(r) })),
       table("Wasteful virtuals", "Functions", virtuals, (r) => ({ type: r.name })),

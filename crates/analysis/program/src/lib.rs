@@ -450,7 +450,7 @@ fn member_place(data: &[u8], name: &str) -> Option<(usize, usize)> {
 /// information ([`Opened::open_or_infer`]).
 pub fn inferred_note(path: &Path) -> String {
     format!(
-        "{}: no debug information found: its functions and data are what its symbols, exports, unwind data, and calls show, sub_<address> where nothing names one (-debug gives it)",
+        "{}: no debug information found: its functions and data are what its symbols, exports, unwind data, and calls show, sub_<address> where nothing names one (--debug gives it)",
         path.display()
     )
 }

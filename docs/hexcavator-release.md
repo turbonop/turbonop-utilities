@@ -124,8 +124,11 @@ are.
   the fixtures is shown to be the more accurate number, or removed:
   tools/bloaty/README.md; `bytes.py` there fails on a new kind.)
 - **Four formats**: stripped images analyzed by their unwind data, exports,
-  and function tables; libraries named on ELF, Mach-O, and WebAssembly;
-  sources described in every format's terms; findings' goldens from DWARF.
+  and function tables, an ELF image without section headers too, each answer
+  saying what isn't known (done); findings' goldens from DWARF, worked out
+  from their source (done: `tools/four-formats/waste.h`); libraries named on
+  ELF, Mach-O, and WebAssembly; sources described in every format's terms.
+  Left of stripped images: `data` takes no address.
 - **Rust**: one spelling of a type and of a symbol in every format (Rust's),
   and either accepted for a name; enums by variant, tag, and niche; trait
   objects' vtables; `cargo hexcavator` (all done; the last to be part of
@@ -151,9 +154,12 @@ it:
    fourth. One set of sources over the common views, each format giving only
    what it alone has. Bloaty's features are the goal, not its readers, nor
    its output byte for byte; but see the rule below.
-4. **Fewer questions of format.** Some 40 places outside the dumps ask
-   whether an image is PE or its debug information a PDB. Those that want a
-   fact ask the common view for it; as each file is touched.
+4. **Fewer questions of format** (done). Facts are asked of the common views
+   (`AnyImage::is_constant`, `is_thumb`; `Recorded::overriding`,
+   `DebugInfo::program_classes`, `layouts_name_types`); the places outside
+   the dumps that still ask which format it is concern a table only that
+   format has, or say something of its tools. Left of them: exports nothing
+   uses, and exception handling's cost, in WebAssembly.
 5. **One program model.** PE with a PDB has a builder of its own
    (`program-model`'s `pe.rs`), as SizeBench has it, and the rest another.
    Last: SizeBench's numbers must stay as they are.
@@ -261,17 +267,14 @@ couldn't look at, and doesn't call it missing.
 
 ## Performance
 
-Measured on 2026-12-23 on clang.exe (175 MB, a 1.1 GB PDB), `serve` asked
-each question three times: most answers after the first take 0.1 to 0.3 s,
-from what is kept of the program. What doesn't: `about` (3 s: most likely
-every class, read to find one), `inlines` (4 s: every site's own bytes worked out again),
-`recommend` (7 s), `disasm` (1 to 1.5 s: its variables' types, most
-likely the PDB's type stream read again, as no file is held open between
-questions), and all the
-symbols as JSON (6 s, 447 MB).
+Measured on 2026-12-23 on clang.exe (175 MB, a 1.1 GB PDB): `serve` asked a
+question again answers in 0.02 to 0.3 s from what is kept of the program
+(`inlines` 0.02 s, `about` 0.04 s, `recommend` 0.2 s, `disasm` 0.3 s; the
+last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
+447 MB).
 
-- What those work out, kept (`findings`, source lines, and inline sites are);
-  the index on disk, by default.
+- [x] What analyses work out, kept between questions.
+- The index on disk, by default.
 - [x] DWARF's units read on every core; only the sections asked for inflated.
 - The UI sent the rows it draws, and searched by the server.
 - A nightly benchmark on a fixed PDB, ELF, Mach-O, and WebAssembly image.
@@ -287,6 +290,7 @@ symbols as JSON (6 s, 447 MB).
   Stackrabbit's `serve` stays binary, and shares only MCP's part. After
   the parity work.
 - Files over 1,000 lines and functions over 150 split as they are touched.
-- Negative tests for signatures; the extension tested in VS Code itself.
+- Negative tests for signatures (done); the extension tested in VS Code
+  itself.
 - CI: `cargo-deny`, Miri, rustdoc, and the oldest Rust we say we support
   (done).

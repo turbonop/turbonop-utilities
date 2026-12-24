@@ -156,32 +156,26 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             error,
         }
     })?;
-    // The debug information's symbols, if any is found; else the image's.
-    let debug_symbols = match session.open(path, request.debug) {
-        Ok(opened) => {
-            let program = opened.program()?;
-            let mut v: Vec<Named> = program
-                .symbols()?
-                .iter()
-                .filter(|s| s.size.vm > 0)
-                .map(|s| (s.addr, s.addr.saturating_add(s.size.vm), s.name.clone()))
-                .collect();
-            v.sort_by_key(|s| s.0);
-            // (And the debug file's symbol table, a stripped image's
-            // statics among them.)
-            Some(merge_symbols(
-                v,
-                debug_file_symbols(&program.debug, session.slice()),
-            ))
-        }
-        Err(Error::Program(turbonop_program::Error::NoDebug { .. })) if request.debug.is_none() => {
-            None
-        }
-        Err(e) => return Err(e),
-    };
+    // The debug information's symbols, if any is found; else the image's,
+    // and the functions it shows that nothing names.
+    let opened = session.open_or_infer(path, request.debug)?;
+    let program = opened.program()?;
+    let mut names: Vec<Named> = program
+        .symbols()?
+        .iter()
+        .filter(|s| s.size.vm > 0)
+        .map(|s| (s.addr, s.addr.saturating_add(s.size.vm), s.name.clone()))
+        .collect();
+    names.sort_by_key(|s| s.0);
+    let from_debug = opened.missing_debug().is_none();
+    if from_debug {
+        // (And the debug file's symbol table, a stripped image's statics
+        // among them.)
+        names = merge_symbols(names, debug_file_symbols(&program.debug, session.slice()));
+    }
     session.check()?;
     Ok(response(
-        &Summary::new(&image, debug_symbols),
+        &Summary::new(&image, names, from_debug),
         request.limit,
         request.list,
     ))
@@ -197,15 +191,10 @@ struct Summary {
 }
 
 impl Summary {
-    /// Of `image`, named by `debug_symbols`, or else the image's own.
-    fn new(image: &AnyImage<'_>, debug_symbols: Option<Vec<Named>>) -> Self {
-        let from_debug = debug_symbols.is_some();
-        // (The image's own where the debug information has none.)
-        let own = demangled(image_symbols(image), image);
-        let symbols = match debug_symbols {
-            Some(d) => merge_symbols(d, own),
-            None => own,
-        };
+    /// Of `image`, named by `names` (the debug information's, if
+    /// `from_debug`), and by the image's own symbols where they have none.
+    fn new(image: &AnyImage<'_>, names: Vec<Named>, from_debug: bool) -> Self {
+        let symbols = merge_symbols(names, demangled(image_symbols(image), image));
         let mut sections: Vec<Named> = image
             .sections()
             .iter()

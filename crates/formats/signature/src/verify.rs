@@ -67,6 +67,9 @@ pub struct CertInfo {
     pub usages: Option<Vec<String>>,
     pub key_usage: Option<Vec<&'static str>>,
     pub ca: bool,
+    /// The most authorities that may come between it and a signer's, if it
+    /// limits them.
+    pub path_length: Option<i64>,
     pub self_signed: bool,
     pub version: i64,
 }
@@ -89,6 +92,7 @@ impl CertInfo {
                 .map(|l| l.iter().map(|o| oid::display(o)).collect()),
             key_usage: c.key_usage(),
             ca: c.is_ca(),
+            path_length: c.path_length(),
             self_signed: c.is_self_issued(),
             version: c.version,
         }
@@ -230,8 +234,44 @@ pub fn chain(leaf: &Certificate<'_>, pool: &[Certificate<'_>], roots: &Roots) ->
     Chain { links, trusted }
 }
 
-/// The checks of a chain: each certificate signed by the next, each valid
-/// at `at`, the leaf allowed to `usage`, and the root trusted.
+/// Which of a chain's issuers may not have issued what they did, and why:
+/// a certificate signed by one that isn't an authority's (anyone with a
+/// certificate has a key to sign others with) proves nothing. A trusted
+/// root is trusted for its thumbprint, whatever it says.
+fn not_authorities(chain: &Chain, root_trusted: bool) -> Vec<String> {
+    let issuers = chain.links.len() - usize::from(root_trusted);
+    let mut out = Vec::new();
+    // How many authorities lie between it and the signer's certificate
+    // (those that name themselves as their issuers aren't counted).
+    let mut between = 0i64;
+    for link in chain.links.iter().take(issuers).skip(1) {
+        let c = &link.certificate;
+        if !link.from_roots {
+            if !c.ca {
+                out.push(format!("{} isn't an authority's certificate", c.name));
+            } else if c
+                .key_usage
+                .as_ref()
+                .is_some_and(|u| !u.contains(&"Certificate Signing"))
+            {
+                out.push(format!("{}'s key may not sign certificates", c.name));
+            } else if c.path_length.is_some_and(|most| between > most) {
+                out.push(format!(
+                    "{} may not have {between} authorities below it",
+                    c.name
+                ));
+            }
+        }
+        if !c.self_signed {
+            between += 1;
+        }
+    }
+    out
+}
+
+/// The checks of a chain: each certificate signed by the next, an
+/// authority's, each valid at `at`, all allowed to `usage`, and the root
+/// trusted.
 fn chain_checks(chain: &Chain, at: Time, at_what: &str, usage: &str, out: &mut Vec<Check>) {
     // (A trusted root is trusted for its thumbprint, not its signature on
     // itself: some old ones sign with MD2.)
@@ -255,6 +295,7 @@ fn chain_checks(chain: &Chain, at: Time, at_what: &str, usage: &str, out: &mut V
         })
         .collect();
     let complete = chain.links.last().is_some_and(|l| l.signed.is_some());
+    let not_authorities = not_authorities(chain, root_trusted);
     out.push(if !broken.is_empty() {
         let invalid = chain
             .links
@@ -269,6 +310,8 @@ fn chain_checks(chain: &Chain, at: Time, at_what: &str, usage: &str, out: &mut V
             },
             broken.join("; "),
         )
+    } else if !not_authorities.is_empty() {
+        check("Chain", Status::Fail, not_authorities.join("; "))
     } else if !complete {
         let last = chain
             .links
@@ -313,30 +356,34 @@ fn chain_checks(chain: &Chain, at: Time, at_what: &str, usage: &str, out: &mut V
             format!("not valid {at_what} ({at}): {}", expired.join(", ")),
         )
     });
-    if let Some(leaf) = chain.links.first() {
-        let allowed = leaf.certificate.usages.as_ref().is_none_or(|u| {
-            u.iter()
-                .any(|n| n == &oid::display(usage) || n == "Any Purpose")
+    // (An authority that limits its use limits what it issues.)
+    let limited = chain
+        .links
+        .iter()
+        .take(if root_trusted { (n - 1).max(1) } else { n })
+        .find(|l| {
+            l.certificate.usages.as_ref().is_some_and(|u| {
+                !u.iter()
+                    .any(|n| n == &oid::display(usage) || n == "Any Purpose")
+            })
         });
-        out.push(if allowed {
-            check(
-                "Usage",
-                Status::Pass,
-                format!("the certificate allows {}", oid::display(usage)),
-            )
-        } else {
+    if n > 0 {
+        out.push(if let Some(l) = limited {
             check(
                 "Usage",
                 Status::Fail,
                 format!(
-                    "the certificate doesn't allow {} (only {})",
+                    "{}'s certificate doesn't allow {} (only {})",
+                    l.certificate.name,
                     oid::display(usage),
-                    leaf.certificate
-                        .usages
-                        .clone()
-                        .unwrap_or_default()
-                        .join(", ")
+                    l.certificate.usages.clone().unwrap_or_default().join(", ")
                 ),
+            )
+        } else {
+            check(
+                "Usage",
+                Status::Pass,
+                format!("the certificate allows {}", oid::display(usage)),
             )
         });
     }
@@ -560,12 +607,27 @@ pub fn timestamps(sd: &SignedData<'_>, s: &SignerInfo<'_>, roots: &Roots) -> Vec
     out
 }
 
-/// When the signature is to be judged: a valid timestamp's time (the
-/// certificates had to be valid then), else now.
+impl Timestamp {
+    /// Whether it proves when the signature was made: all of it checks, by
+    /// an authority that is trusted. (Anyone can stamp any time by a key of
+    /// their own. A weak hash is only a warning.)
+    pub fn proves(&self) -> bool {
+        self.signer.checks.iter().all(|c| match c.status {
+            Status::Pass => true,
+            Status::Warn => c.name != "Trust",
+            Status::Fail | Status::Unknown => false,
+        }) && ["Imprint", "Signature", "Trust"]
+            .iter()
+            .all(|name| self.signer.checks.iter().any(|c| c.name == *name))
+    }
+}
+
+/// When the signature is to be judged: a timestamp's time, if it proves it
+/// (the certificates had to be valid then), else now.
 pub fn judged_at(stamps: &[Timestamp]) -> (Time, &'static str) {
     stamps
         .iter()
-        .filter(|t| t.signer.checks.iter().all(|c| c.status != Status::Fail))
+        .filter(|t| t.proves())
         .find_map(|t| t.time)
         .map_or((Time::now(), "now"), |t| (t, "when timestamped"))
 }

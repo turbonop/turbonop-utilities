@@ -59,6 +59,9 @@ pub struct Startup {
     /// The program's own code's first function (`main`, `WinMain`,
     /// `DllMain`, ...), if one is found.
     pub main: Option<u32>,
+    /// What may run besides, that only names or debug information the image
+    /// doesn't have would tell.
+    pub unknown: Vec<&'static str>,
 }
 
 /// What runs when `image` (whose graph is `x`) is loaded.
@@ -76,6 +79,7 @@ pub fn startup(image: &AnyImage<'_>, x: &Xref, model: &Model) -> Startup {
         Startup::default()
     };
     s.phases.retain(|p| !p.entries.is_empty());
+    s.unknown = unknown(image, x, model, &s);
     // (A Mach-O image's entry point is main itself: one phase.)
     if let Some(m) = s.main
         && s.phases
@@ -85,6 +89,31 @@ pub fn startup(image: &AnyImage<'_>, x: &Xref, model: &Model) -> Startup {
         s.main = None;
     }
     s
+}
+
+/// What of `found` isn't known, as nothing in `image` tells it.
+fn unknown(image: &AnyImage<'_>, x: &Xref, model: &Model, found: &Startup) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    // (With a symbol table, or a module's names, one that isn't there isn't.)
+    let named = |s: &turbonop_image::ImageSymbol<'_>| {
+        !matches!(s.source, turbonop_image::SymbolSource::Exported)
+    };
+    if !x.inferred
+        || image.kind() == turbonop_image::FileType::Object
+        || image.symbols().iter().any(named)
+    {
+        return out;
+    }
+    if image.coff().is_some() && model.groups.is_empty() {
+        out.push("the initializers the C runtime calls from the entry point (its PDB says where their lists are)");
+    }
+    if image.wasm().is_some() && !found.phases.iter().any(|p| p.name == "_initialize") {
+        out.push("whether it has constructors to call (only the name of __wasm_call_ctors tells which function calls them)");
+    }
+    if !found.library && found.main.is_none() && image.macho().is_none() {
+        out.push("which function is its main (no symbol names one)");
+    }
+    out
 }
 
 fn entry(x: &Xref, addr: u64, slot: Option<u64>) -> Entry {
@@ -208,6 +237,7 @@ fn pe_startup(
         library,
         phases,
         main,
+        unknown: Vec::new(),
     }
 }
 
@@ -275,6 +305,7 @@ fn elf_startup(image: &AnyImage<'_>, elf: &turbonop_elf::Elf<'_>, x: &Xref) -> S
         library,
         phases,
         main,
+        unknown: Vec::new(),
     }
 }
 
@@ -320,6 +351,7 @@ fn macho_startup(image: &AnyImage<'_>, m: &turbonop_macho::MachO<'_>, x: &Xref) 
         library,
         phases,
         main,
+        unknown: Vec::new(),
     }
 }
 
@@ -383,6 +415,7 @@ fn wasm_startup(m: &turbonop_wasm::Module<'_>, x: &Xref) -> Startup {
         library,
         phases,
         main,
+        unknown: Vec::new(),
     }
 }
 

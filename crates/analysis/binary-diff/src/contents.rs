@@ -70,9 +70,13 @@ fn by_name(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options, code: bool) -> Part 
         Part::new("data", "Data, by name", o.rows)
     };
     if a.all.list.is_empty() || b.all.list.is_empty() {
+        let which = match (a.all.list.is_empty(), b.all.list.is_empty()) {
+            (true, true) => "neither image, nor anything given with it, names any",
+            (true, false) => "a, and what was given with it, names none",
+            _ => "b, and what was given with it, names none",
+        };
         p.not_compared = Some(format!(
-            "nothing is named by {} | {} (--debug and --base-debug, or --map and --base-map, name more)",
-            a.all.source, b.all.source
+            "{which} (--debug and --base-debug, or --map and --base-map, give names)"
         ));
         return p;
     }

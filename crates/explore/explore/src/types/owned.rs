@@ -150,7 +150,7 @@ fn all_owned(symbols: &[turbonop_program_model::symbols::Symbol], all: &Catalog)
 
 /// The methods `layout` declares that have no code among `present`.
 fn absent_methods(classes: &Classes, layout: &Layout, present: &[OwnedSymbol]) -> Vec<String> {
-    let Some(class) = classes.of_type(layout.ty) else {
+    let Some(class) = classes.of_type(layout.ty, &layout.name) else {
         return Vec::new();
     };
     let present: std::collections::HashSet<&str> = present

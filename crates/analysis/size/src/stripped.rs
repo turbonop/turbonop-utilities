@@ -48,8 +48,18 @@ pub(crate) fn labels(data: &[u8], source: Source, crates: &Crates) -> Vec<(u64, 
         .collect()
 }
 
+/// The address `name` is, if it is one (`0x1400012a0`), as a format's
+/// functions are found by where they begin too.
+pub(crate) fn address(name: &str) -> Option<u64> {
+    let digits = name.strip_prefix("0x")?;
+    // (`from_str_radix` would take a sign.)
+    let all = digits.bytes().all(|b| b.is_ascii_hexdigit());
+    all.then(|| u64::from_str_radix(digits, 16).ok())?
+}
+
 /// The function `name` (an export's, or `sub_1400012a0`) of the stripped
-/// ELF or Mach-O image `data`, to disassemble.
+/// ELF or Mach-O image `data`, to disassemble; or the one that begins at the
+/// address `name` is (see [`address`]).
 ///
 /// # Errors
 ///
@@ -71,12 +81,13 @@ pub(crate) fn function<'d>(
     };
     let mut names: Vec<(u64, String)> = Vec::new();
     let mut found = None;
+    let at = address(name);
     let mut alone = turbonop_program_model::lookup::Lookup::new(name);
     // (In full, then as short as the symbols source's.)
     for source in [Source::FullSymbols, Source::Symbols, Source::RawSymbols] {
         for (start, end, label) in labels(data, source, &Crates::default()) {
             if code(start) {
-                if label == name || label.strip_prefix('_') == Some(name) {
+                if label == name || label.strip_prefix('_') == Some(name) || at == Some(start) {
                     found.get_or_insert((start, end));
                 } else if source == Source::FullSymbols {
                     alone.offer(start, &label, || (start, end));

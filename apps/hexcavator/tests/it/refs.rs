@@ -1070,7 +1070,8 @@ fn recommend_near_identical() {
         .map(|e| e["name"].as_str().unwrap())
         .collect();
     assert!(examples.iter().any(|e| e.starts_with("total<>")), "{v}");
-    assert!(examples.contains(&"apply<> (2 versions)"), "{v}");
+    let apply = "apply<> (2 versions; the largest: ";
+    assert!(examples.iter().any(|e| e.starts_with(apply)), "{v}");
     assert!(!examples.iter().any(|e| e.starts_with("pick<>")), "{v}");
     // At most all but the largest version of each.
     let saving = near["saving"].as_u64().unwrap();

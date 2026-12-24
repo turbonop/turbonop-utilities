@@ -15,8 +15,9 @@ pub(crate) const ABOUT: &str = "\
 A function's code (x86, x86-64, ARM32, ARM64, RISC-V, WebAssembly, .NET's
 CIL), of a PE, ELF, Mach-O, or WebAssembly image or object. Its name is as the
 debug information, symbol table, or name section has it, or shorter if just
-one answers to it. Labels are Bloaty's (0:, >0 ahead, <0 behind), unless by
-block. A WebAssembly address is an offset into the code section, as in DWARF.";
+one answers to it; or an address in it (0x..., as `hexcavator at` takes it).
+Labels are Bloaty's (0:, >0 ahead, <0 behind), unless by block. A WebAssembly
+address is an offset into the code section, as in DWARF.";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::DEBUG,

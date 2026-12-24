@@ -373,6 +373,9 @@ fn items(
 pub struct NearFamily {
     /// The template's name, its arguments elided: `Vector<>::grow()`.
     pub family: String,
+    /// The name of its largest function (a template can have several
+    /// families: each of another shape).
+    pub largest: String,
     /// Its functions, largest first.
     pub members: Vec<u32>,
     /// How many of them differ (by [`Mode::Foldable`] class): copies
@@ -452,6 +455,7 @@ pub fn near_identical(
             let largest = sizes.values().copied().max().unwrap_or(0);
             members.sort_by_key(|&n| (std::cmp::Reverse(x.size(n)), n));
             Some(NearFamily {
+                largest: x.names[*members.first()? as usize].clone(),
                 family: family.to_string(),
                 members,
                 versions: sizes.len(),
@@ -463,6 +467,7 @@ pub fn near_identical(
         b.saving
             .cmp(&a.saving)
             .then_with(|| a.family.cmp(&b.family))
+            .then_with(|| a.members.cmp(&b.members))
     });
     out
 }
@@ -654,7 +659,14 @@ mod tests {
             let debug = turbonop_debuginfo::DebugInfo::parse(&debug_data).unwrap();
             let model = turbonop_program_model::model::model(&parsed, &debug).unwrap();
             let symbols = turbonop_program_model::symbols::build(&parsed, &debug, &model).unwrap();
-            let x = crate::xref::build(&parsed, &debug, &model, &symbols).unwrap();
+            let x = crate::xref::build(
+                &parsed,
+                &debug,
+                &model,
+                &symbols,
+                crate::xref::Unnamed::WithPointers,
+            )
+            .unwrap();
             let slots = imports(&parsed);
             let (every, _) = items(&parsed, &model, &x, Mode::Foldable, &slots, false);
             let want = refine(&every, ROUNDS);

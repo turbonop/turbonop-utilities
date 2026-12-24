@@ -463,6 +463,59 @@ impl<'a> Described<'a> {
     }
 }
 
+/// The crate a unit of a program is of.
+pub(crate) struct UnitCrate {
+    pub(crate) name: String,
+    /// Its version, or commit, if its sources' path says.
+    pub(crate) version: Option<String>,
+    /// Its stable ID, if known.
+    pub(crate) id: Option<u64>,
+    /// Whether the unit names it: its sources' directory does, otherwise.
+    pub(crate) named: bool,
+}
+
+/// The crate of each unit, by what its own debug information (`options`, in
+/// order) says: that it is Rust's, and names its crate (or its root is where
+/// another's is, which does); or that its sources, another language's among
+/// them, are in a package's directory. `None` where it says neither.
+pub(crate) fn units(options: &[CompileOptions]) -> Vec<Option<UnitCrate>> {
+    let described: Vec<Described<'_>> = options.iter().map(|o| Described::of(o, None)).collect();
+    let mut by_root: HashMap<&Package, Option<(&str, Option<u64>)>> = HashMap::default();
+    for d in &described {
+        if let (Some(of), Some(root)) = (d.of, &d.package) {
+            by_root
+                .entry(root)
+                .and_modify(|one| *one = one.filter(|o| *o == of))
+                .or_insert(Some(of));
+        }
+    }
+    let of = |(d, o): (&Described<'_>, &CompileOptions)| {
+        let named = d.of.or_else(|| *by_root.get(d.package.as_ref()?)?);
+        if let Some((name, id)) = named {
+            return Some(UnitCrate {
+                name: name.to_string(),
+                version: d.package.as_ref().and_then(|p| p.version.clone()),
+                id,
+                named: true,
+            });
+        }
+        if o.source.is_empty() {
+            return None;
+        }
+        let p = match &d.package {
+            Some(p) => p.clone(),
+            None => package(&joined(&o.directory.replace('\\', "/"), &o.source)),
+        };
+        Some(UnitCrate {
+            name: p.name?.replace('-', "_"),
+            version: p.version,
+            id: None,
+            named: false,
+        })
+    };
+    described.iter().zip(options).map(of).collect()
+}
+
 /// Which registry packages whose paths don't say whose they are
 /// (`/cargo/registry/<index>/gimli-0.34.0`, as Rust's own releases have
 /// them, and as Cargo's `trim-paths` makes any) are the standard library's.

@@ -147,6 +147,9 @@ fn incremental_unit(text: &str) -> Option<&str> {
     (text.ends_with(".rcgu.o") && hash(unit)).then_some(program)
 }
 
+/// The most crates compiled in several units that a setting names.
+const UNITS_NAMED: usize = 8;
+
 /// The crates the standard library's own objects are of.
 const LIBRARY: [&str; 3] = ["std", "core", "alloc"];
 
@@ -428,7 +431,8 @@ impl Settings {
         out
     }
 
-    /// Each setting the program shows, in a profile's order.
+    /// Each setting the program shows, in a profile's order. (Every crate
+    /// compiled in several units is in [`Settings::codegen_units`].)
     pub fn shown(&self) -> Vec<Shown> {
         let mut out = Vec::new();
         let mut show = |setting, value: &str, evidence: String| {
@@ -525,16 +529,23 @@ impl Settings {
             );
         }
         if !self.codegen_units.is_empty() {
-            let units: Vec<String> = self
-                .codegen_units
-                .iter()
+            let all = &self.codegen_units;
+            let mut units: Vec<String> = (all.iter().take(UNITS_NAMED))
                 .map(|(c, n)| format!("{c} in {n}"))
                 .collect();
+            if all.len() > UNITS_NAMED {
+                units.push(format!("and {} more", all.len() - UNITS_NAMED));
+            }
             show(
                 "codegen-units",
                 "more than 1",
                 format!(
-                    "crates compiled in several units, at least: {}",
+                    "{} compiled in several units, at least: {}",
+                    if all.len() == 1 {
+                        "1 crate".to_string()
+                    } else {
+                        format!("{} crates", all.len())
+                    },
                     units.join(", ")
                 ),
             );

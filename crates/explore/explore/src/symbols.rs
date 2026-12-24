@@ -165,6 +165,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let files: Vec<PathBuf> = files.iter().map(|f| f.to_path_buf()).collect();
     let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
     let (model, symbols) = program.into_built()?;
+    let modules = turbonop_program_model::libraries::with_libraries(modules, &model);
     let table = SymbolTable::new(&model, &symbols, &modules)
         .with_addresses(&shown)
         .with_lines(&lines);

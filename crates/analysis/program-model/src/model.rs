@@ -43,7 +43,11 @@ pub fn model(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
     } else {
         crate::layout::layout(image, debug)?
     };
-    Ok(builder::build(layout, &origins))
+    let mut model = builder::build(layout, &origins);
+    if identity == Identity::AsListed {
+        crate::libraries::from_debug_map(image, &mut model);
+    }
+    Ok(model)
 }
 
 /// Why an image can't be analyzed.

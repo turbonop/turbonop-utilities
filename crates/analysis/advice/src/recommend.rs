@@ -502,7 +502,13 @@ pub fn near_identical(
         saving,
         examples: families
             .iter()
-            .map(|f| (format!("{} ({} versions)", f.family, f.versions), f.saving))
+            .map(|f| {
+                let name = format!(
+                    "{} ({} versions; the largest: {})",
+                    f.family, f.versions, f.largest
+                );
+                (name, f.saving)
+            })
             .collect(),
     })
 }
@@ -642,6 +648,7 @@ mod tests {
         use turbonop_references::fingerprint::NearFamily;
         let fam = NearFamily {
             family: "Vec<>::grow".into(),
+            largest: "Vec<u8>::grow".into(),
             members: vec![1, 2],
             versions: 2,
             saving: 400,
@@ -653,6 +660,8 @@ mod tests {
             "{}",
             r.advice
         );
+        let named = "Vec<>::grow (2 versions; the largest: Vec<u8>::grow)";
+        assert_eq!(r.examples, [(named.to_string(), 400)]);
         let c = near_identical(&[fam], false).unwrap();
         assert!(
             c.advice.contains("templates' instantiations")

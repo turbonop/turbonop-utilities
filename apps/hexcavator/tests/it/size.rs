@@ -268,6 +268,76 @@ fn bloaty_mode_errors() {
     assert!(stdout.contains("compileunits"));
 }
 
+/// What each data source is, in each format's terms; or in one file's.
+#[test]
+fn sources_in_every_format_s_terms() {
+    let list = |more: &[&str]| {
+        let args = [&["size", "--list-sources"], more].concat();
+        let (ok, out, err) = hexcavator(&args.iter().map(AsRef::as_ref).collect::<Vec<_>>());
+        assert!(ok, "{err}");
+        let json = more.contains(&"--json");
+        assert!(
+            json || out.lines().all(|l| l.chars().count() <= 80),
+            "{out}"
+        );
+        out
+    };
+    let all = list(&[]);
+    assert!(all.contains("ELF, Mach-O, WebAssembly: none:"), "{all}");
+    assert!(
+        all.lines()
+            .any(|l| l.trim_start().starts_with("PE: COFF groups"))
+    );
+    let shop = |ext: &str| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/four-formats");
+        root.join(format!("shop.{ext}")).display().to_string()
+    };
+    let compile_units = |ext: &str| {
+        let out = list(&[&shop(ext)]);
+        let (_, rest) = out.split_once("\ncompileunits").unwrap();
+        rest.split_once("\narmembers").unwrap().0.to_string()
+    };
+    assert!(compile_units("exe").contains("PDB"));
+    for ext in ["elf", "macho", "wasm"] {
+        let line = compile_units(ext);
+        assert!(line.contains("DWARF") && !line.contains("PDB"), "{line}");
+        let json: serde_json::Value = serde_json::from_str(&list(&["--json", &shop(ext)])).unwrap();
+        let of = |name: &str| {
+            let all = json["sources"].as_array().unwrap();
+            all.iter().find(|s| s["name"] == name).unwrap()["available"].clone()
+        };
+        assert_eq!((of("groups"), of("sections")), (false.into(), true.into()));
+    }
+    let missing = hexcavator(&[
+        "size".as_ref(),
+        "--list-sources".as_ref(),
+        "nonesuch".as_ref(),
+    ]);
+    assert!(!missing.0 && missing.2.contains("no such file"));
+}
+
+/// A PE image's source lines, from its PDB, as an ELF image's from DWARF.
+#[test]
+fn source_lines_of_every_format() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/four-formats");
+    for ext in ["exe", "elf", "macho", "wasm"] {
+        let (ok, out, err) = hexcavator(&[
+            "size".as_ref(),
+            "-d".as_ref(),
+            "inlines".as_ref(),
+            "-n".as_ref(),
+            "0".as_ref(),
+            root.join(format!("shop.{ext}")).as_os_str(),
+        ]);
+        assert!(ok, "{ext}: {err}");
+        let lines = out.lines().filter(|l| {
+            l.rsplit_once(':')
+                .is_some_and(|(f, n)| f.ends_with(".cpp") && n.parse::<u32>().is_ok())
+        });
+        assert!(lines.count() > 10, "{ext}: {out}");
+    }
+}
+
 fn coff(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../testdata/coff")

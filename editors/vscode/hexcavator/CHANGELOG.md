@@ -36,9 +36,18 @@ the command line; 3, it couldn't be done).
 - `hexcavator about`, of a name that isn't there, says why: folded, inlined
   everywhere (and where), discarded, only declared, or not known of; and what
   the file doesn't record.
+- `size` by object, of an ELF or Mach-O file: data that only other data points
+  to (a table's strings), what the linker's discarded functions left behind
+  (their lists in the debug information), and data ThinLTO moved between objects
+  are the object's they came from, not unattributed.
+- `generics` and `recommend` name the crates that matter most, with how many
+  more there are.
 - Two builds of a Rust program compared by object: a crate's objects are
   compared together (`shop-*.rcgu.o`), as their names, with a build's hashes in
   them, aren't the same in both; each was removed and added.
+- `generics` and `recommend` name the crates that matter most in their text
+  (`--limit 0` and the JSON have all), and `recommend` says which functions of
+  one name share their code.
 - A link copied from a Symbols page has its grouping, its filter, and whether
   it is as if stripped.
 - Sizes and counts as text have thousands separators, in every command. (JSON
@@ -60,6 +69,14 @@ the command line; 3, it couldn't be done).
   source line, and as a graph; references as IL's tokens name them. What an
   assembly can't have, or its runtime decides (a layout, virtual function
   tables, inlining), is said, not shown as none.
+- `hexcavator size --list-sources` says what each data source is in each format,
+  and which have it; after a file, in its own. `-d inlines` reads a PE image's
+  source lines from its PDB.
+- `hexcavator data` and `disasm` take an address as well as a name: of a stripped
+  image, the bytes there, the text and pointers recognized in them, and what
+  refers to them.
+- Libraries are named where the file itself says: a Mach-O image's debug map, and
+  a Rust program's crates. Where nothing does, that is said, with what would.
 - `hexcavator inlines --of <function>` lists each copy: where, and its bytes.
 - `hexcavator export`: all of a binary's tables as SQL for SQLite, or as an
   Excel workbook; and `--xlsx` for every command that has `--json`.

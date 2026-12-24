@@ -2004,6 +2004,7 @@ dependencies = [
  "turbonop-linkmap",
  "turbonop-listing",
  "turbonop-macho",
+ "turbonop-macho-image",
  "turbonop-par",
  "turbonop-pe-image",
  "turbonop-query",

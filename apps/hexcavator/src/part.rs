@@ -266,9 +266,10 @@ fn all_named(out: &mut String, title: &str, all: &[Named], count: usize) {
     };
     let _ = writeln!(out, "  {:>11} {:>11}  name", "file", "memory");
     for n in all {
+        let sure = if n.likely { " (likely)" } else { "" };
         let _ = writeln!(
             out,
-            "  {:>11} {:>11}  {}",
+            "  {:>11} {:>11}  {}{sure}",
             num(n.size.file),
             num(n.size.vm),
             n.name

@@ -568,6 +568,9 @@ impl<'d> Builder<'_, 'd> {
                         }
                     }
                 }
+                for i in self.inputs.iter().filter(|i| i.input.is_relocated()) {
+                    charging::promoted(map, &self.base, &i.named(), i.input.moved);
+                }
                 self.references_into(map, LeaveOut::Strong, &[]);
                 self.vtables_into(map);
                 // (Last, so that the data only references give a unit
@@ -738,7 +741,8 @@ impl<'d> Builder<'_, 'd> {
     }
 
     /// Data that nothing in `map` labels yet, referred to by code, to whoever
-    /// has the code (the function, its compile unit, or its line), but for
+    /// has the code (the function, its compile unit, or its line), and what
+    /// that data points to, but for
     /// what `but` leaves out, and never from one of `pieces` to another
     /// object's: that data is that object's, not a referrer's (an identical
     /// constant folded into it, say, or a table it exports).
@@ -784,8 +788,17 @@ impl<'d> Builder<'_, 'd> {
             } else {
                 charging::leave_out(&mut refs, but.ranges(&i.named()))
             };
+            // (Of an image whose objects' parts are known, all of what is no
+            // referrer's is theirs.)
+            let mut pointers = match pieces.is_empty() {
+                true => charging::pointers(image.data(), &image.loaded()),
+                false => Vec::new(),
+            };
+            if but != LeaveOut::Nothing {
+                charging::leave_out(&mut pointers, but.ranges(&i.named()));
+            }
             // (From here, at the maps' addresses.)
-            for Reference { from, to } in &mut refs {
+            for Reference { from, to } in refs.iter_mut().chain(&mut pointers) {
                 (*from, *to) = (i.address(*from), i.address(*to));
             }
             for (start, end) in &mut left_out {
@@ -802,7 +815,7 @@ impl<'d> Builder<'_, 'd> {
             } else {
                 &left_out
             };
-            charging::charge(map, &self.base, &refs, &loaded, bounds);
+            charging::charge(map, &self.base, &refs, &pointers, &loaded, bounds);
         }
     }
 

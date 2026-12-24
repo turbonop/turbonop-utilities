@@ -442,6 +442,11 @@ pub struct Placement {
     pub compiland: Option<String>,
     /// The library that is from, if it isn't the object by itself.
     pub library: Option<String>,
+    /// How sure the library is, or (if there is none) that it is from none:
+    /// `certain`, `likely`, or `not-known`; nothing, if the object isn't
+    /// known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub library_known: Option<&'static str>,
 }
 
 /// What is at `addr`, of what the compilands contribute.
@@ -479,6 +484,7 @@ pub fn placement(model: &Model, addr: u64) -> Placement {
             .map(ToString::to_string),
         compiland: compiland.map(|c| c.name.clone()).filter(|n| !n.is_empty()),
         library: library.map(|l| l.name.clone()).filter(|n| !n.is_empty()),
+        library_known: compiland.map(|c| c.library_known.certainty()),
     }
 }
 

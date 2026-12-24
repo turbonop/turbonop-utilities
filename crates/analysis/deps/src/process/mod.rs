@@ -120,12 +120,45 @@ pub struct Requirement {
     pub by: Vec<Reason>,
 }
 
+/// Where an image's code runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Place {
+    /// In a process.
+    #[default]
+    Process,
+    /// In the kernel: a driver, or a library of drivers.
+    Kernel,
+    /// Before there is a system: a UEFI program or driver, or a boot
+    /// application of Windows'.
+    Firmware,
+}
+
+impl Place {
+    /// A word for it (as the JSON has it).
+    pub fn name(self) -> &'static str {
+        match self {
+            Place::Process => "process",
+            Place::Kernel => "kernel",
+            Place::Firmware => "firmware",
+        }
+    }
+
+    /// The place that `name` is ([`Place::name`]).
+    pub fn named(name: &str) -> Option<Place> {
+        [Place::Process, Place::Kernel, Place::Firmware]
+            .into_iter()
+            .find(|p| p.name() == name)
+    }
+}
+
 /// What the process of the image analyzed gets and needs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Process {
     /// Whether the image is a program. (Of a library: what is here is what
     /// it brings to a process that loads it.)
     pub program: bool,
+    /// Where its code runs.
+    pub place: Place,
     /// The modules it starts with: the image, and what loads with it
     /// (nothing delay-loaded), in load order.
     pub startup: Vec<usize>,
@@ -271,6 +304,7 @@ pub(crate) fn judge(ctx: &mut Ctx<'_>) {
     let mut judge = Judge {
         process: Process {
             program: crate::elf::is_executable(ctx, 0),
+            place: ctx.pe.place,
             startup,
             unread,
             unfollowed,

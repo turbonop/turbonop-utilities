@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use turbonop_deps::order::Order;
+use turbonop_deps::process::Place;
 use turbonop_deps::{Exported, Graph, Options, Severity, Status};
 use turbonop_image::{AnyImage, FileType, ImageView as _};
 
@@ -126,6 +127,8 @@ impl Response {
         let format = g.modules[0].format;
         let what = if format == Some(turbonop_image::Format::Wasm) {
             "The module"
+        } else if g.process.place == Place::Kernel {
+            "The driver"
         } else if g.process.program {
             "The program"
         } else {

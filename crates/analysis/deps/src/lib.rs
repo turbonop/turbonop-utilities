@@ -14,7 +14,8 @@
 //!   (`System32`, or `SysWOW64`/`SysArm32` for 32-bit images), `System`, the
 //!   Windows directory, then the directories given, and `PATH`'s on
 //!   Windows; or those a module's `/DEPENDENTLOADFLAG` names; forwarded
-//!   exports followed.
+//!   exports followed. What the kernel loads (a driver, and the libraries of
+//!   drivers) is looked for in `System32\drivers` and `System32` alone.
 //! - ELF: as the program's C library looks (glibc, musl): `DT_RPATH` (the
 //!   loading object's, then its loaders'), the directories given (as
 //!   `LD_LIBRARY_PATH`), `DT_RUNPATH`, `ld.so.cache`, then the directories
@@ -151,6 +152,8 @@ pub enum Found {
     AppDir,
     /// The system directory (`System32`, `SysWOW64`, `SysArm32`).
     SystemDir,
+    /// The drivers' directory (`System32\drivers`).
+    DriversDir,
     /// `System`, or the Windows directory.
     WindowsDir,
     /// A side-by-side assembly's directory (in `WinSxS`, or its own).
@@ -184,12 +187,13 @@ pub enum Found {
 }
 
 impl Found {
-    const ALL: [Found; 20] = [
+    const ALL: [Found; 21] = [
         Found::Root,
         Found::Path,
         Found::KnownDll,
         Found::AppDir,
         Found::SystemDir,
+        Found::DriversDir,
         Found::WindowsDir,
         Found::Assembly,
         Found::Local,
@@ -219,6 +223,7 @@ impl Found {
             self,
             Found::KnownDll
                 | Found::SystemDir
+                | Found::DriversDir
                 | Found::WindowsDir
                 | Found::Cache
                 | Found::LdSoConf
@@ -233,6 +238,7 @@ impl Found {
             Found::KnownDll => "known DLL",
             Found::AppDir => "application directory",
             Found::SystemDir => "system directory",
+            Found::DriversDir => "drivers' directory",
             Found::WindowsDir => "Windows directory",
             Found::Assembly => "side-by-side assembly",
             Found::Local => "the program's .local directory",
@@ -1214,6 +1220,13 @@ impl Ctx<'_> {
                         host: None,
                         known: true,
                     } => {
+                        // (An optional one: a driver asks whether it is
+                        // there. Drivers with such imports were seen running.)
+                        if self.pe.place == process::Place::Kernel
+                            && d.name.to_ascii_lowercase().starts_with("ext-")
+                        {
+                            continue;
+                        }
                         problems.push(Problem {
                             severity,
                             module: i,

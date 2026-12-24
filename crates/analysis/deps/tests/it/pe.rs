@@ -1,6 +1,7 @@
 //! Windows' loader's rules. Each was seen on Windows 11, with programs and
 //! DLLs laid out as here.
 
+use turbonop_deps::process::Place;
 use turbonop_deps::{Built, DepKind, Found, Graph, ImportStatus, Options, Severity, Status};
 
 use crate::tree::{Tree, loads};
@@ -442,14 +443,15 @@ fn private_assemblies() {
     assert_eq!(who(&t).to_lowercase(), "app/asm/who.dll");
     std::fs::remove_file(t.path("app/Asm/Asm.dll")).unwrap();
     assert_eq!(who(&t), "app/who.dll", "(its manifest has no files)");
-    // Both it and what asks for it have to say it is of the type win32.
+    // Of the type that is asked for: none is one of its own.
     let untyped = |s: String| s.replace(" type=\"win32\"", "");
-    t.write("app/Asm/Asm.manifest", untyped(asm()).as_bytes());
     let missing = ["Asm 1.0.0.0 (loaded by main.exe): not found"];
+    t.write("app/Asm/Asm.manifest", untyped(asm()).as_bytes());
     needs(&depends("", "Asm", "1.0.0.0"));
     assert_eq!(errors(&analyze(&t, "app/main.exe")), missing);
-    t.write("app/Asm/Asm.manifest", asm().as_bytes());
     needs(&untyped(depends("", "Asm", "1.0.0.0")));
+    assert_eq!(who(&t), "app/Asm/who.dll");
+    t.write("app/Asm/Asm.manifest", asm().as_bytes());
     assert_eq!(errors(&analyze(&t, "app/main.exe")), missing);
     // Through another.
     needs(&depends("", "Outer", "1.0.0.0"));
@@ -689,6 +691,56 @@ fn installed_assemblies_by_processor_and_language() {
         needs(asked, "neutral");
         assert_eq!(who(&t), arm64, "{asked}");
     }
+}
+
+/// A driver finds the kernel's modules in the drivers' directory and the
+/// system's, and no other; it starts without an optional API set's host. (By
+/// the 229 drivers running on a Windows 11 system: all are said to load.)
+#[test]
+fn drivers() {
+    let t = tree();
+    t.put("driver.sys", &["app/driver.sys"])
+        .put("ntoskrnl.exe", &["win/System32/ntoskrnl.exe"])
+        .put("hal.dll", &["win/System32/hal.dll", "app/hal.dll"])
+        .put("library.sys", &["win/System32/drivers/library.sys"]);
+    let g = analyze(&t, "app/driver.sys");
+    assert!(errors(&g).is_empty(), "{:?}", g.problems);
+    assert_eq!(g.process.place, Place::Kernel);
+    assert!(g.process.protections.is_empty());
+    let place = |g: &Graph, name: &str| t.place(loads(g, 0, name));
+    assert_eq!(place(&g, "ntoskrnl.exe"), "win/System32/ntoskrnl.exe");
+    assert_eq!(place(&g, "hal.dll"), "win/System32/hal.dll");
+    assert_eq!(place(&g, "library.sys"), "win/System32/drivers/library.sys");
+    // Beside it only: not known.
+    std::fs::remove_file(t.path("win/System32/drivers/library.sys")).unwrap();
+    let g = analyze(&t, "app/driver.sys");
+    assert_eq!(
+        errors(&g),
+        ["library.sys (loaded by driver.sys): not found"]
+    );
+    t.put("library.sys", &["app/library.sys"]);
+    let g = analyze(&t, "app/driver.sys");
+    assert!(errors(&g).is_empty(), "{:?}", g.problems);
+    assert_eq!(place(&g, "library.sys"), "Unknown");
+    // Another processor's kernel.
+    t.put(
+        "../../run/windows-arm64/plugin.dll",
+        &["win/System32/ntdll.dll"],
+    );
+    let g = analyze(&t, "app/driver.sys");
+    assert!(errors(&g)[0].starts_with("driver.sys is for x64, which this system, for arm64"));
+}
+
+/// A control panel item has a manifest, 123, for the program that opens it.
+#[test]
+fn control_panel_items() {
+    let t = tree();
+    t.put("item.cpl", &["app/item.cpl", "app/item.dll"])
+        .put("who.dll", &["app/who.dll", "app/Asm/who.dll"])
+        .write("app/Asm/Asm.manifest", asm().as_bytes());
+    let who = |image: &str| t.place(loads(&analyze(&t, image), 0, "who.dll"));
+    assert_eq!(who("app/item.cpl"), "app/Asm/who.dll");
+    assert_eq!(who("app/item.dll"), "app/who.dll");
 }
 
 /// The manifest Windows installs an assembly by names its files, where it

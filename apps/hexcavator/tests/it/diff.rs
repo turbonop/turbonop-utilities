@@ -128,7 +128,7 @@ fn the_parts_are_those_the_help_lists() {
             file.as_os_str(),
             file.as_os_str(),
         ]);
-        assert_eq!(code, 3, "{err}");
+        assert_eq!(code, 2, "{err}");
         let (_, parts) = err.split_once("(the parts are ").expect("the parts");
         let (parts, _) = parts.split_once(')').unwrap();
         for part in parts.split(", ") {
@@ -360,6 +360,6 @@ fn coff_groups_in_dump_and_diff() {
         v1.as_os_str(),
         v2.as_os_str(),
     ]);
-    assert_eq!(code, 3, "{err}");
+    assert_eq!(code, 2, "{err}");
     assert!(err.contains("no part 'bogus'"), "{err}");
 }

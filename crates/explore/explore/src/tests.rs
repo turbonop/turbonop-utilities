@@ -26,14 +26,12 @@ fn an_answer_has_its_version_and_the_response() {
     let answer = Answer::new(at::compute(&session, &request).unwrap());
     let v = serde_json::to_value(answer).unwrap();
     assert_eq!(v["schemaVersion"], SCHEMA_VERSION);
-    assert_eq!(v["address"], "0x1062");
-    assert_eq!(v["sources"]["sections"]["label"], ".text");
-    assert!(
-        v["sources"]["symbols"]["start"]
-            .as_str()
-            .unwrap()
-            .starts_with("0x")
-    );
+    assert_eq!(v["rva"], "0x1062");
+    assert_eq!(v["address"], "0x140001062");
+    let sections = &v["ranges"][0];
+    assert_eq!(sections["dataSource"], "sections");
+    assert_eq!(sections["name"], ".text");
+    assert!(sections["start"].as_str().unwrap().starts_with("0x"));
 }
 
 /// Every question, cancelled before it is asked, says so.
@@ -76,24 +74,28 @@ fn cancelled() {
     let request = vtables::Request {
         image: &image,
         debug: None,
-        text: None,
+        filter: None,
+        limit: usize::MAX,
     };
     assert!(vtables::compute(&session, &request).is_err_and(cancelled));
     let request = generics::Request {
         image: &image,
         debug: None,
-        text: None,
+        filter: None,
+        limit: usize::MAX,
     };
     assert!(generics::compute(&session, &request).is_err_and(cancelled));
     let request = panics::Request {
         image: &image,
         debug: None,
+        limit: usize::MAX,
     };
     assert!(panics::compute(&session, &request).is_err_and(cancelled));
     let request = futures::Request {
         image: &image,
         debug: None,
-        text: None,
+        filter: None,
+        limit: usize::MAX,
     };
     assert!(futures::compute(&session, &request).is_err_and(cancelled));
     let request = about::Request {
@@ -121,12 +123,13 @@ fn cancelled() {
     let request = linkerlog::Request {
         log: &image,
         question: linkerlog::Question::Summary,
+        limit: usize::MAX,
     };
     assert!(linkerlog::compute(&session, &request).is_err_and(cancelled));
     let request = types::Request {
         image: &image,
         debug: None,
-        question: types::Question::List { limit: 1 },
+        question: types::Question::List(types::ListRequest::default()),
     };
     assert!(types::compute(&session, &request).is_err_and(cancelled));
     let request = symbol_diff::Request {
@@ -204,7 +207,7 @@ fn an_empty_answer_says_when_nothing_records_one() {
     for (name, [functions, lines, kinds, annotated]) in cases {
         let image = testdata(name);
         let what = |question: &str| format!("{question} of {name}");
-        let says = |note: Option<String>, word: &str| note.is_some_and(|n| n.contains(word));
+        let says = |notes: &[String], word: &str| notes.iter().any(|n| n.contains(word));
 
         let request = inlines::Request {
             image: &image,
@@ -212,9 +215,9 @@ fn an_empty_answer_says_when_nothing_records_one() {
             limit: usize::MAX,
         };
         let found = inlines::compute(&session, &request).unwrap();
-        assert_eq!(found.inlinees > 0, functions, "{}", what("inlines"));
+        assert_eq!(found.inlinee_count > 0, functions, "{}", what("inlines"));
         assert_eq!(
-            says(found.note, "no inlined functions"),
+            says(&found.notes, "no inlined functions"),
             !functions,
             "{}",
             what("inlines")
@@ -226,9 +229,9 @@ fn an_empty_answer_says_when_nothing_records_one() {
             limit: usize::MAX,
         };
         let found = sourcefiles::compute(&session, &request).unwrap();
-        assert_eq!(found.files > 0, lines, "{}", what("sourcefiles"));
+        assert_eq!(found.file_count > 0, lines, "{}", what("sourcefiles"));
         assert_eq!(
-            says(found.note, "no source lines"),
+            says(&found.notes, "no source lines"),
             !lines,
             "{}",
             what("sourcefiles")
@@ -241,7 +244,7 @@ fn an_empty_answer_says_when_nothing_records_one() {
         let found = annotations::compute(&session, &request).unwrap();
         assert!(found.annotations.is_empty(), "{}", what("annotations"));
         assert_eq!(
-            says(found.note, "no annotations"),
+            says(&found.notes, "no annotations"),
             !annotated,
             "{}",
             what("annotations")
@@ -250,13 +253,16 @@ fn an_empty_answer_says_when_nothing_records_one() {
         let request = types::Request {
             image: &image,
             debug: None,
-            question: types::Question::List { limit: usize::MAX },
+            question: types::Question::List(types::ListRequest {
+                limit: usize::MAX,
+                ..Default::default()
+            }),
         };
         let types::Response::List(found) = types::compute(&session, &request).unwrap() else {
             panic!("not a list");
         };
-        assert_eq!(found.types > 0, kinds, "{}", what("types"));
-        assert_eq!(says(found.note, "no types"), !kinds, "{}", what("types"));
+        assert_eq!(found.type_count > 0, kinds, "{}", what("types"));
+        assert_eq!(says(&found.notes, "no types"), !kinds, "{}", what("types"));
     }
 }
 
@@ -271,6 +277,7 @@ fn a_file_that_is_no_linker_log() {
             &linkerlog::Request {
                 log,
                 question: linkerlog::Question::Summary,
+                limit: usize::MAX,
             },
         )
     };
@@ -292,12 +299,13 @@ const SHOPS: [&str; 4] = [
     "rust/shop-arm64-macos",
 ];
 
-fn generics_of(name: &str, text: Option<&str>) -> generics::Response {
+fn generics_of(name: &str, filter: Option<&str>) -> generics::Response {
     let image = testdata(name);
     let request = generics::Request {
         image: &image,
         debug: None,
-        text,
+        filter,
+        limit: usize::MAX,
     };
     generics::compute(&Session::default(), &request).unwrap()
 }
@@ -316,17 +324,24 @@ fn generic_functions_and_who_used_them() {
         let [sort] = sorts[..] else {
             panic!("{shop}: {found:?}");
         };
-        assert_eq!((sort.instantiations, sort.copies), (2, 2), "{shop}");
+        assert_eq!(
+            (sort.instantiation_count, sort.copy_count),
+            (2, 2),
+            "{shop}"
+        );
         assert_eq!(sort.of_crate, "sorting 1.4.2", "{shop}");
-        assert!(sort.certain && sort.size > sort.largest, "{shop}");
+        assert!(sort.certain && sort.size > sort.largest_size, "{shop}");
         let by: Vec<_> = sort
-            .by
+            .instantiators
             .iter()
-            .map(|b| (b.name.as_str(), b.copies))
+            .map(|b| (b.name.as_str(), b.copy_count))
             .collect();
         assert_eq!(by, [("pricing", 1), ("shop", 1)], "{shop}");
         // (Two of the newer version's, one of the older's.)
-        let mut money: Vec<usize> = of("money::largest<_>").iter().map(|f| f.copies).collect();
+        let mut money: Vec<usize> = of("money::largest<_>")
+            .iter()
+            .map(|f| f.copy_count)
+            .collect();
         money.sort_unstable();
         assert_eq!(money, [1, 2], "{shop}");
         assert_eq!(of("shop::run<_>").len(), 1, "{shop}");
@@ -349,6 +364,7 @@ fn panics_of(name: &str) -> panics::Response {
     let request = panics::Request {
         image: &image,
         debug: None,
+        limit: usize::MAX,
     };
     panics::compute(&Session::default(), &request).unwrap()
 }
@@ -367,18 +383,22 @@ fn what_panics_cost() {
             ("core::panicking::panic_fmt", 1),
         ] {
             let k = found.kinds.iter().find(|k| k.name == kind);
-            assert_eq!(k.map(|k| k.calls), Some(calls), "{shop}: {kind}: {found:?}");
+            assert_eq!(
+                k.map(|k| k.call_count),
+                Some(calls),
+                "{shop}: {kind}: {found:?}"
+            );
         }
         assert_eq!(
-            found.kinds.iter().map(|k| k.calls).sum::<usize>(),
-            found.calls
+            found.kinds.iter().map(|k| k.call_count).sum::<usize>(),
+            found.call_count
         );
         assert_eq!(
-            found.crates.iter().map(|c| c.calls).sum::<usize>(),
-            found.calls
+            found.crates.iter().map(|c| c.call_count).sum::<usize>(),
+            found.call_count
         );
         assert_eq!(
-            found.callers.iter().map(|c| c.code).sum::<u64>(),
+            found.callers.iter().map(|c| c.code_size).sum::<u64>(),
             found.code.size
         );
         // The two versions of one crate, each with its division; and none
@@ -387,14 +407,18 @@ fn what_panics_cost() {
         let crates: HashSet<&str> = rounds.map(|c| c.of_crate.as_str()).collect();
         assert_eq!(crates.len(), 2, "{shop}: {crates:?}");
         for c in &found.callers {
-            assert!(c.code < c.size, "{shop}: {c:?}");
+            assert!(c.code_size < c.size, "{shop}: {c:?}");
         }
         let only = |name: &str| found.only.iter().any(|o| o.name == name);
         assert!(only("core::panicking::panic_fmt") && only("core::option::expect_failed"));
         assert!(!only("money::round") && !only("sorting::sort::<u32>"));
         // Where from: each file of the program's, and its name.
         assert!(found.locations.count >= 9, "{shop}: {:?}", found.locations);
-        assert!(found.files.count >= 5, "{shop}: {:?}", found.files);
+        assert!(
+            found.location_files.count >= 5,
+            "{shop}: {:?}",
+            found.location_files
+        );
         let sorting = found.crates.iter().find(|c| c.name == "sorting 1.4.2");
         assert!(
             sorting.is_some_and(|c| c.locations.count > 0),
@@ -403,7 +427,7 @@ fn what_panics_cost() {
         let known = found.reached_data.unwrap_or_default().size;
         assert_eq!(
             found.size,
-            found.functions.size + found.code.size + found.reached_functions.size + known
+            found.panic_functions.size + found.code.size + found.reached_functions.size + known
         );
     }
     let found = panics_of("xref/xref-x64.exe");
@@ -422,7 +446,8 @@ fn futures_and_what_they_hold() {
         let mut request = futures::Request {
             image: &image,
             debug: None,
-            text: None,
+            filter: None,
+            limit: usize::MAX,
         };
         let session = Session::default();
         let found = futures::compute(&session, &request).unwrap();
@@ -451,7 +476,7 @@ fn futures_and_what_they_hold() {
             assert_eq!((page.name.as_str(), page.size), ("page", 256), "{shop}");
             assert!(w.size <= fetch.size, "{shop}: {w:?}");
         }
-        request.text = Some("block");
+        request.filter = Some("block");
         let blocks = futures::compute(&session, &request).unwrap().futures;
         assert_eq!(blocks.len(), 1, "{shop}");
     }
@@ -503,7 +528,10 @@ fn an_importer_that_is_missing() {
         recommend::compute(&session, &request)
     };
     let found = of("linkopts/exp-main").unwrap();
-    assert_eq!((found.importers, found.importers_cut), (Some(1), false));
+    assert_eq!(
+        (found.importer_count, found.importers_cut),
+        (Some(1), false)
+    );
     let e = of("linkopts/nonesuch").unwrap_err();
     assert!(matches!(e, Error::Program(_)), "{e:?}");
 }
@@ -550,21 +578,21 @@ fn budgets() {
         };
         budget::compute(&Session::default(), &request)
     };
-    let found = check(r#"{"max_file": "1 GiB"}"#, false).unwrap();
-    assert!(found.met && found.rules == 1 && found.violations.is_empty());
-    let text = r#"{"source": "sections", "match": "^\\.text$", "max_vm": 1}"#;
+    let found = check(r#"{"maxFile": "1 GiB"}"#, false).unwrap();
+    assert!(found.met && found.rule_count == 1 && found.violations.is_empty());
+    let text = r#"{"source": "sections", "match": "^\\.text$", "maxVm": 1}"#;
     let found = check(text, false).unwrap();
     assert!(!found.met);
     let [text] = &found.violations[..] else {
         panic!("{found:?}");
     };
     assert_eq!((text.label.as_deref(), text.measure), (Some(".text"), "vm"));
-    let growth = r#"{"source": "symbols", "max_growth_file": 0}"#;
+    let growth = r#"{"source": "symbols", "maxFileGrowth": 0}"#;
     assert!(check(growth, true).unwrap().met);
     for wrong in [
         growth,
-        r#"{"max_file": "lots"}"#,
-        r#"{"source": "nonesuch", "max_file": 1}"#,
+        r#"{"maxFile": "lots"}"#,
+        r#"{"source": "nonesuch", "maxFile": 1}"#,
     ] {
         let e = check(wrong, false).unwrap_err();
         assert!(matches!(e, Error::Request(_)), "{wrong}: {e:?}");
@@ -600,8 +628,8 @@ fn an_audit_without_debug_information() {
     let found = security::compute(&session, &request).unwrap();
     assert!(found.audit_error.is_some());
     let v = serde_json::to_value(&found).unwrap();
-    assert_eq!(v["audit"]["objects"], 0);
-    assert!(v["audit"]["options"].is_array() && v["audit"]["builds"].is_array());
+    assert_eq!(v["audit"]["objectCount"], 0);
+    assert!(v["audit"]["compilerOptions"].is_array() && v["audit"]["builds"].is_array());
     assert!(v["auditError"].is_string());
     request.audit = false;
     let found = security::compute(&session, &request).unwrap();
@@ -688,7 +716,7 @@ fn sizes_add_up() {
     let len = std::fs::metadata(&image).unwrap().len();
     assert_eq!(u64::try_from(table.total.old_file), Ok(len));
     let v = serde_json::to_value(&table).unwrap();
-    assert_eq!(v["old_file"], len);
+    assert_eq!(v["oldFile"], len);
     assert_eq!(v["rows"][0].as_array().unwrap().len(), 5);
 }
 
@@ -816,11 +844,8 @@ fn configurations_add_up() {
     assert_eq!(v["custom"][1]["base"], "symbols");
     assert_eq!(v["custom"][1]["rewrites"][0]["pattern"], "^std::(.)");
     assert_eq!(v["custom"][1]["rewrites"][0]["replacement"], "std \\1");
-    assert_eq!(
-        v["data_sources"],
-        serde_json::json!(["two", "compileunits"])
-    );
-    assert_eq!(v["source_filter"], "x");
+    assert_eq!(v["dataSources"], serde_json::json!(["two", "compileunits"]));
+    assert_eq!(v["sourceFilter"], "x");
     for (wrong, why) in [
         (define("one"), "defined twice"),
         (define("a,b"), "without commas"),

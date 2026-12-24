@@ -20,7 +20,9 @@ pub struct Request<'a> {
     /// Its debug information, if it isn't to be found.
     pub debug: Option<&'a Path>,
     /// Only the functions whose names, or whose crates', have this.
-    pub text: Option<&'a str>,
+    pub filter: Option<&'a str>,
+    /// How many to list, at most.
+    pub limit: usize,
 }
 
 /// The generic functions, and who instantiated them.
@@ -29,20 +31,22 @@ pub struct Request<'a> {
 pub struct Response {
     /// What is to be said of the answer: that there was no debug
     /// information.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     /// Whether there is any Rust in the program.
     pub rust: bool,
     /// If nothing names its functions, so that nothing more is known of
     /// them: the Rust source file's path that shows there is Rust in it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unnamed: Option<String>,
-    /// Each generic function, by size.
+    /// How many generic functions there are.
+    pub function_count: usize,
+    /// Each, by size: as many as were asked for.
     pub functions: Vec<Function>,
     /// The copies of all of them, by the crate that instantiated each.
     pub crates: Vec<Instantiator>,
     /// How many copies there are.
-    pub copies: usize,
+    pub copy_count: usize,
     /// Their size.
     pub size: u64,
     /// The size of all the program's functions.
@@ -54,9 +58,10 @@ pub struct Response {
 
 /// Functions of which it isn't known whether they are generic.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Unsaid {
     /// How many.
-    pub functions: usize,
+    pub function_count: usize,
     /// Their size.
     pub size: u64,
 }
@@ -76,36 +81,38 @@ pub struct Function {
     /// doesn't tell a crate's versions apart).
     pub certain: bool,
     /// How many different instantiations there are.
-    pub instantiations: usize,
+    pub instantiation_count: usize,
     /// How many copies: one instantiation may be compiled in several
     /// crates.
-    pub copies: usize,
+    pub copy_count: usize,
     /// How many more were folded into others (identical code).
-    pub folded: usize,
+    pub folded_count: usize,
     /// The copies' size.
     pub size: u64,
     /// The largest one's.
-    pub largest: u64,
+    pub largest_size: u64,
     /// The crates that instantiated it, by size.
-    pub by: Vec<Instantiator>,
+    pub instantiators: Vec<Instantiator>,
     /// The copies themselves, by size.
-    pub list: Vec<Copy>,
+    pub copies: Vec<Copy>,
 }
 
 /// A crate that instantiated functions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Instantiator {
     /// The crate; `[unknown]`, if the program doesn't say.
     #[serde(rename = "crate")]
     pub name: String,
     /// How many copies it caused.
-    pub copies: usize,
+    pub copy_count: usize,
     /// Their size.
     pub size: u64,
 }
 
 /// One copy of a generic function.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Copy {
     /// Its whole name.
     pub name: String,
@@ -114,7 +121,7 @@ pub struct Copy {
     /// Its size.
     pub size: u64,
     /// The crate that instantiated it, if known.
-    pub by: Option<String>,
+    pub instantiated_by: Option<String>,
 }
 
 /// What is known of the copies of one function.
@@ -145,12 +152,13 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let program = opened.program()?;
     let rust = Rust::read(&program);
     let mut out = Response {
-        note: crate::session::note(&opened),
+        notes: crate::session::notes(&opened),
         rust: rust.crates.is_rust(),
         unnamed: None,
+        function_count: 0,
         functions: Vec::new(),
         crates: Vec::new(),
-        copies: 0,
+        copy_count: 0,
         size: 0,
         code_size: 0,
         unsaid: Unsaid::default(),
@@ -256,7 +264,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             name,
             address: Address(program.image.shown_address(s.addr)),
             size: s.size.vm,
-            by: rust.instantiated_by(s),
+            instantiated_by: rust.instantiated_by(s),
         });
     }
     for key in &order {
@@ -268,7 +276,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         let several = f.whole.len() > 1 && (f.unsaid || !f.certain);
         if !f.generic && !several {
             if f.unsaid {
-                out.unsaid.functions += 1;
+                out.unsaid.function_count += 1;
                 out.unsaid.size += size;
             }
             continue;
@@ -283,32 +291,34 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             &f.mangled
         };
         let name = rust_names::in_common(names.iter().map(String::as_str));
-        if let Some(text) = request.text
-            && !name.contains(text)
-            && !f.of_crate.contains(text)
+        if let Some(text) = request.filter
+            && !crate::has_text(&name, text)
+            && !crate::has_text(&f.of_crate, text)
         {
             continue;
         }
         f.list
             .sort_by(|a, b| (b.size, a.address).cmp(&(a.size, b.address)));
-        out.copies += f.list.len();
+        out.copy_count += f.list.len();
         out.size += size;
         out.functions.push(Function {
             name,
             of_crate: f.of_crate,
             certain: f.certain || f.generic,
-            instantiations: f.whole.len(),
-            copies: f.list.len(),
-            folded: f.folded,
+            instantiation_count: f.whole.len(),
+            copy_count: f.list.len(),
+            folded_count: f.folded,
             size,
-            largest: f.list.first().map_or(0, |c| c.size),
-            by: instantiators(f.list.iter()),
-            list: f.list,
+            largest_size: f.list.first().map_or(0, |c| c.size),
+            instantiators: instantiators(f.list.iter()),
+            copies: f.list,
         });
     }
-    out.crates = instantiators(out.functions.iter().flat_map(|f| &f.list));
+    out.crates = instantiators(out.functions.iter().flat_map(|f| &f.copies));
     out.functions
         .sort_by(|a, b| (b.size, &a.name, &a.of_crate).cmp(&(a.size, &b.name, &b.of_crate)));
+    out.function_count = out.functions.len();
+    out.functions.truncate(request.limit);
     Ok(out)
 }
 
@@ -317,7 +327,7 @@ fn instantiators<'a>(copies: impl Iterator<Item = &'a Copy>) -> Vec<Instantiator
     let mut by: HashMap<&str, (usize, u64)> = HashMap::default();
     for c in copies {
         let of = by
-            .entry(c.by.as_deref().unwrap_or(rust::UNKNOWN))
+            .entry(c.instantiated_by.as_deref().unwrap_or(rust::UNKNOWN))
             .or_default();
         of.0 += 1;
         of.1 += c.size;
@@ -326,7 +336,7 @@ fn instantiators<'a>(copies: impl Iterator<Item = &'a Copy>) -> Vec<Instantiator
         .into_iter()
         .map(|(name, (copies, size))| Instantiator {
             name: name.to_string(),
-            copies,
+            copy_count: copies,
             size,
         })
         .collect();

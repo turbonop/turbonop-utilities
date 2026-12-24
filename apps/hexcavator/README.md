@@ -76,8 +76,15 @@ and its debug information on the page; nothing leaves your computer (see
 
 `hexcavator help` lists the commands. `hexcavator info` identifies files, `hexcavator dump`,
 `hexcavator dump pdb`, and `hexcavator dump dwarf` show their contents, and the commands below
-analyze them. Most analyses take `--json` for scripts and CI, and the
-tabular ones `--csv` or `--tsv` too. `hexcavator dump ltcg` dumps Visual C++ LTCG
+analyze them. An option means the same in every command that has it: a base to
+compare with follows `--` (or is `--base`'s), `--limit` is how many of a list
+to give (0: all), `--filter` keeps the names it finds, and `--debug` is the
+debug information to use. An answer is on standard output, and notes on it on
+standard error; the exit status is 0 (done), 1 (the answer is no: they differ,
+it exceeds its budget), 2 (a mistake in the command line), or 3 (it couldn't be
+done). Every analysis takes `--json` for scripts and CI, in
+[one convention](../../docs/hexcavator-json.md), and the tabular ones `--csv`
+or `--tsv` too. `hexcavator dump ltcg` dumps Visual C++ LTCG
 objects (`/GL`), and libraries of them: the compiler's intermediate
 language, undocumented, read as far as it is known (the back end and its
 command line, the source files and their checksums, the linker
@@ -97,6 +104,9 @@ its own:
 ```
 cargo install --git https://github.com/turbonop/turbonop-utilities cargo-hexcavator
 ```
+
+(Or, from a release, `cargo-hexcavator-<target>`, put on the PATH as
+`cargo-hexcavator`; `cargo binstall --git` with the same address finds it.)
 
 ### Size analysis
 
@@ -388,7 +398,7 @@ hexcavator inlines app.exe                            # functions inlined into t
 hexcavator inlines --of "Twine::Twine" app.exe        # one function's copies, by the function each is in
 hexcavator inlines --of "Twine::Twine" --limit 0 app.exe  # every copy of it: where it is, through what, and its bytes
 hexcavator sourcefiles app.exe                        # the code by source file (headers too)
-hexcavator sourcefiles --file "DenseMap\.h$" app.exe  # one file's code, by line
+hexcavator sourcefiles --of "DenseMap\.h$" app.exe  # one file's code, by line
 ```
 
 Inline sites come from the PDB's `S_INLINESITE` records and their binary
@@ -447,6 +457,26 @@ hexcavator annotations app.exe                             # strings code attach
 hexcavator batch -r --findings C:\build\bin > sizes.jsonl  # one JSON line per image: sections, libraries, compilands, findings
 hexcavator findings new.exe -- old.exe                     # each finding's change from a base build, item by item
 ```
+
+### Budgets
+
+```
+hexcavator budget budget.json app.exe             # exit 1, and what exceeds it, if anything does
+hexcavator budget budget.json new.exe -- old.exe  # limits on growth, too
+```
+
+A budget is a JSON file of rules, each a limit on the whole image or on names
+of any of `hexcavator size`'s data sources:
+
+```json
+{ "rules": [
+  { "name": "image", "maxFile": "120 MiB" },
+  { "source": "sections", "match": "^\\.text$", "maxVm": "90 MiB" },
+  { "source": "symbols", "maxFileGrowth": "4 KiB" }
+] }
+```
+
+`hexcavator help budget` has the rest.
 
 ### Recommendations
 

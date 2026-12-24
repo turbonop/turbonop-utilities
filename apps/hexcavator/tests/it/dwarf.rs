@@ -207,7 +207,7 @@ fn wasm_dwarf_serves_the_other_commands() {
     );
     let (ok, out, _) = hexcavator(&["info", "-json", f]);
     assert!(
-        ok && out.contains("\"kind\":\"dwarf\"") && out.contains("\"sourcefiles\""),
+        ok && out.contains("\"kind\": \"dwarf\"") && out.contains("\"sourcefiles\""),
         "{out}"
     );
 }

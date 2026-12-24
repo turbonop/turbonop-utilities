@@ -73,10 +73,15 @@ fn shown(found: &Response) -> String {
         if found.audit_error.is_none() {
             builds(audit, &mut out);
         }
-        if !audit.linker.is_empty() {
+        if !audit.linker_options.is_empty() {
             let _ = writeln!(out, "\n  linked by:");
-            let w = audit.linker.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
-            for (k, x) in &audit.linker {
+            let w = audit
+                .linker_options
+                .iter()
+                .map(|(k, _)| k.len())
+                .max()
+                .unwrap_or(0);
+            for (k, x) in &audit.linker_options {
                 let _ = writeln!(out, "    {k:<w$}  {x}");
             }
         }
@@ -87,7 +92,11 @@ fn shown(found: &Response) -> String {
 
 /// The options objects were built with, those that differ first.
 fn builds(audit: &Audit, out: &mut String) {
-    let _ = writeln!(out, "\n  {} objects with build records", audit.objects);
+    let _ = writeln!(
+        out,
+        "\n  {} with build records",
+        crate::out::counted(audit.object_count, "object", "objects")
+    );
     let tools = audit.builds.iter().filter(|b| !b.compiled).count();
     if tools > 0 {
         let _ = writeln!(
@@ -96,27 +105,38 @@ fn builds(audit: &Audit, out: &mut String) {
         );
     }
     // (Those of one severity are by name already.)
-    let mut options: Vec<&BuildOption> = audit.options.iter().collect();
+    let mut options: Vec<&BuildOption> = audit.compiler_options.iter().collect();
     options.sort_by_key(|o| o.severity);
     let (uniform, differing): (Vec<&BuildOption>, Vec<&BuildOption>) = options
         .into_iter()
-        .partition(|o| o.values.len() == 1 && o.unrecorded == 0);
+        .partition(|o| o.values.len() == 1 && o.unrecorded_count == 0);
     for o in differing {
         let _ = writeln!(out, "\n  {} ({}):", o.option, o.severity.name());
         for v in &o.values {
             let _ = writeln!(
                 out,
-                "    {:<40} {:>6} objects{}",
+                "    {:<40} {:>6} {}{}",
                 v.value,
                 v.objects.len(),
+                if v.objects.len() == 1 {
+                    "object"
+                } else {
+                    "objects"
+                },
                 sample(&v.objects)
             );
         }
-        if o.unrecorded > 0 {
+        if o.unrecorded_count > 0 {
             let _ = writeln!(
                 out,
-                "    {:<40} {:>6} objects (not recorded)",
-                "-", o.unrecorded
+                "    {:<40} {:>6} {} (not recorded)",
+                "-",
+                o.unrecorded_count,
+                if o.unrecorded_count == 1 {
+                    "object"
+                } else {
+                    "objects"
+                }
             );
         }
     }

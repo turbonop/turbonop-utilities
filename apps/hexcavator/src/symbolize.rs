@@ -10,7 +10,7 @@ use std::process::ExitCode;
 
 use turbonop_explore::Session;
 
-use serde_json::{Value, json};
+use turbonop_explore::symbolize::{self, Answered, Outcome as Found, Request, Response};
 use turbonop_program::addresses::{self, Frame, ImageAt, Symbolizer};
 
 pub(crate) const ABOUT: &str = "\
@@ -57,23 +57,19 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         "the text itself, instead of a file or standard input",
     ),
     options::DEBUG,
-    options::flag(&["json"], "each address and its frames as JSON"),
+    options::JSON,
 ];
 
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let o = asked(args)?;
-    addresses::with_symbolizer(
-        &o.images,
-        o.debug.as_deref(),
-        session.slice(),
-        |symbolizer| {
-            if o.addresses.is_empty() {
-                text(&o, symbolizer)
-            } else {
-                answers(&o, symbolizer)
-            }
-        },
-    )?
+    if !o.addresses.is_empty() {
+        return answers(args, &o, session);
+    }
+    let debug = o.debug.as_deref();
+    addresses::with_symbolizer(&o.images, debug, session.slice(), |symbolizer| {
+        text(&o, symbolizer)
+    })
+    .map_err(turbonop_explore::Error::from)?
 }
 
 struct Options {
@@ -81,7 +77,6 @@ struct Options {
     addresses: Vec<String>,
     offset: bool,
     returned: bool,
-    json: bool,
     input: Option<PathBuf>,
     text: Option<String>,
     debug: Option<PathBuf>,
@@ -94,7 +89,6 @@ fn asked(args: &Arguments) -> Result<Options, options::Failure> {
         addresses: Vec::new(),
         offset: args.has("offset"),
         returned: args.has("return"),
-        json: args.has("json"),
         input: args.path("input"),
         text: args.text("text"),
         debug: args.path("debug"),
@@ -112,7 +106,7 @@ fn asked(args: &Arguments) -> Result<Options, options::Failure> {
     if o.images.is_empty() {
         return Err(options::misused("no image given"));
     }
-    if o.json && o.addresses.is_empty() {
+    if args.has("json") && o.addresses.is_empty() {
         return Err(options::misused(
             "--json needs addresses (text read is written as text)",
         ));
@@ -150,47 +144,41 @@ fn text(o: &Options, symbolizer: &mut Symbolizer<'_>) -> Outcome {
 }
 
 /// Answers the address arguments.
-fn answers(o: &Options, symbolizer: &mut Symbolizer<'_>) -> Outcome {
-    let several = symbolizer.images() > 1;
-    let mut text = String::new();
-    let mut all = Vec::new();
-    let mut status = ExitCode::SUCCESS;
-    // Looked up in address order (each module or unit read once, however
-    // many addresses are in it), shown in the order given.
-    let mut places = Vec::with_capacity(o.addresses.len());
-    for (i, arg) in o.addresses.iter().enumerate() {
-        match symbolizer.resolve(arg, o.offset) {
-            Ok(place) => places.push((i, place)),
-            Err(e) => {
-                ereport!("hexcavator symbolize: {e}");
-                status = ExitCode::from(options::FAILED);
-            }
+fn answers(args: &Arguments, o: &Options, session: &Session) -> Outcome {
+    let request = Request {
+        images: &o.images,
+        debug: o.debug.as_deref(),
+        addresses: &o.addresses,
+        offsets: o.offset,
+        returned: o.returned,
+    };
+    let found = symbolize::compute(session, &request)?;
+    let mut failed = false;
+    for a in &found.addresses {
+        if let Found::Failed { error } = &a.outcome {
+            ereport!("hexcavator symbolize: {error}");
+            failed = true;
         }
     }
-    places.sort_unstable_by_key(|&(i, place)| (symbolizer.order(place), i));
-    let mut answers: Vec<_> = places
-        .into_iter()
-        .map(|(i, place)| (i, place, symbolizer.frames(place, o.returned)))
-        .collect();
-    answers.sort_unstable_by_key(|a| a.0);
-    for (i, place, shown) in answers {
-        let arg = &o.addresses[i];
-        let module = symbolizer.image_name(place);
-        if o.json {
-            all.push(json!({
-                "address": arg,
-                "module": module,
-                "frames": shown.iter().map(|s| json!({
-                    "function": s.name,
-                    "offset": s.offset,
-                    "file": s.file,
-                    "line": (s.line > 0).then_some(s.line),
-                    "inlined": s.inlined,
-                    "inferred": s.inferred,
-                })).collect::<Vec<Value>>(),
-            }));
+    let printed = crate::out::answer(args, found, |found| shown(found, o.images.len() > 1))?;
+    Ok(if failed {
+        options::Failure::Said.code()
+    } else {
+        printed
+    })
+}
+
+/// What is at each address; with its module, if there are `several`.
+fn shown(found: &Response, several: bool) -> String {
+    let mut text = String::new();
+    for Answered { asked, outcome } in &found.addresses {
+        let Found::Found {
+            image: module,
+            frames,
+        } = outcome
+        else {
             continue;
-        }
+        };
         let prefix = |s: &Frame| {
             if several && !s.inlined {
                 format!("{}!{}", module, s.function())
@@ -198,18 +186,18 @@ fn answers(o: &Options, symbolizer: &mut Symbolizer<'_>) -> Outcome {
                 s.function()
             }
         };
-        if shown.is_empty() {
-            let _ = writeln!(text, "{arg}  ?? (nothing in {module} there)");
+        if frames.is_empty() {
+            let _ = writeln!(text, "{asked}  ?? (nothing in {module} there)");
             continue;
         }
-        let width = shown
+        let width = frames
             .iter()
             .map(|s| prefix(s).chars().count())
             .max()
             .unwrap_or(0);
-        for (i, s) in shown.iter().enumerate() {
-            let lead = if i == 0 { arg.as_str() } else { "" };
-            let mut line = format!("{lead:<w$}  {:<width$}", prefix(s), w = arg.len());
+        for (i, s) in frames.iter().enumerate() {
+            let lead = if i == 0 { asked.as_str() } else { "" };
+            let mut line = format!("{lead:<w$}  {:<width$}", prefix(s), w = asked.len());
             if let Some(p) = s.source() {
                 let _ = write!(line, "  {p}");
             }
@@ -222,14 +210,5 @@ fn answers(o: &Options, symbolizer: &mut Symbolizer<'_>) -> Outcome {
             let _ = writeln!(text, "{}", line.trim_end());
         }
     }
-    if o.json {
-        text = format!(
-            "{}\n",
-            serde_json::to_string_pretty(&Value::Array(all)).unwrap_or_default()
-        );
-    }
-    if !crate::out::printed(text.as_bytes()) {
-        return Err(options::Failure::Said);
-    }
-    Ok(status)
+    text
 }

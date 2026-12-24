@@ -20,8 +20,8 @@ use turbonop_image::Format;
 
 use super::Response;
 use super::form::{
-    CallForm, Detail, FactsForm, GRAPH_VERSION, GraphForm, ImportForm, ModuleForm, ReasonForm,
-    RunTimeForm,
+    CallForm, Detail, FIRST_VERSION, FactsForm, GRAPH_VERSION, GraphForm, ImportForm, ModuleForm,
+    ReasonForm, RunTimeForm,
 };
 
 /// The largest file read.
@@ -76,10 +76,11 @@ pub(super) fn parse(data: &[u8]) -> Result<Response, String> {
     let not_one = |e: serde_json::Error| format!("not a saved dependency graph: {e}");
     let Versioned { graph_version } = serde_json::from_slice(data).map_err(not_one)?;
     match graph_version {
-        Some(GRAPH_VERSION) => {}
+        Some(FIRST_VERSION..=GRAPH_VERSION) => {}
         Some(other) => {
             return Err(format!(
-                "a saved dependency graph of version {other}: this reads version {GRAPH_VERSION}"
+                "a saved dependency graph of version {other}: this reads versions \
+                 {FIRST_VERSION} to {GRAPH_VERSION}"
             ));
         }
         None => {
@@ -105,6 +106,19 @@ fn paths(texts: Vec<String>) -> Vec<PathBuf> {
 /// `text`, as `named` reads it; `what` it is, where it isn't one.
 fn word<T>(text: &str, what: &str, named: impl Fn(&str) -> Option<T>) -> Result<T, String> {
     named(text).ok_or_else(|| format!("'{text}' is no {what}"))
+}
+
+/// A word of a few: as it is now (`api-set`), whichever version wrote it
+/// (`apiSet`).
+fn hyphened(word: &str) -> String {
+    let mut out = String::with_capacity(word.len() + 4);
+    for c in word.chars() {
+        if c.is_ascii_uppercase() {
+            out.push('-');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    out
 }
 
 fn graph(form: GraphForm<'_>) -> Result<Response, String> {
@@ -254,10 +268,10 @@ fn module(
     m: ModuleForm<'_>,
     index: &impl Fn(usize) -> Result<usize, String>,
 ) -> Result<Module, String> {
-    let detail = m.detail.unwrap_or_default();
+    let detail = m.status_detail.unwrap_or_default();
     let Detail {
         host,
-        known,
+        schema_found,
         tried,
         arch,
         why,
@@ -270,7 +284,7 @@ fn module(
             .map(PathBuf::from)
             .ok_or_else(|| format!("module {} is {}, but has no path", m.id, m.status))
     };
-    let status = match &*m.status {
+    let status = match hyphened(&m.status).as_str() {
         "found" => Status::Found {
             path: place()?,
             how: word(m.how.as_deref().unwrap_or(""), "way to find a file", |t| {
@@ -278,7 +292,8 @@ fn module(
             })?,
         },
         "missing" => Status::Missing { tried },
-        "wrongArch" => Status::WrongArch {
+        // (As the first version has it.)
+        "wrong-architecture" | "wrong-arch" => Status::WrongArch {
             path: place()?,
             arch: arch.unwrap_or_default(),
         },
@@ -286,22 +301,22 @@ fn module(
             path: place()?,
             why: why.unwrap_or_default(),
         },
-        "apiSet" => Status::ApiSet {
+        "api-set" => Status::ApiSet {
             host,
-            known: known.unwrap_or(false),
+            known: schema_found.unwrap_or(false),
         },
-        "apiSetHostMissing" => Status::ApiSetHostMissing {
+        "api-set-host-missing" => Status::ApiSetHostMissing {
             host: host.unwrap_or_default(),
             tried,
         },
-        "sharedCache" => Status::SharedCache,
+        "shared-cache" => Status::SharedCache,
         "unsearched" => Status::Unsearched,
         "host" => Status::Host,
         "assembly" => Status::Assembly { dir: place()? },
         "unknown" => Status::Unknown {
             why: why.unwrap_or_default(),
         },
-        other => return Err(format!("'{other}' is no module's status")),
+        _ => return Err(format!("'{}' is no module's status", m.status)),
     };
     let formats = [
         Format::Pe,
@@ -318,7 +333,9 @@ fn module(
             .format
             .map(|f| {
                 word(&f, "format", |name| {
-                    formats.into_iter().find(|f| f.name() == name)
+                    // (The first version has `PE`, not `pe`.)
+                    let is = |f: &Format| crate::format_word(*f) == name || f.name() == name;
+                    formats.into_iter().find(is)
                 })
             })
             .transpose()?,
@@ -336,7 +353,7 @@ fn module(
             })
             .collect::<Result<_, String>>()?,
         unresolved: imports(m.unresolved)?,
-        exports: m.exports,
+        exports: m.export_count,
         by_processor: m
             .by_processor
             .into_iter()
@@ -344,7 +361,7 @@ fn module(
             .collect(),
         depth: m.depth,
         followed: m.followed,
-        system: m.system,
+        system: m.is_system,
         facts: m.facts.map(facts).transpose()?,
         run_time: m.run_time.map(|r| run_time(r, deps)).transpose()?,
     })
@@ -359,26 +376,26 @@ fn run_time(r: RunTimeForm<'_>, deps: usize) -> Result<RunTime, String> {
             .map(|c| call(c, deps))
             .collect::<Result<_, String>>()?,
         uncalled: r.uncalled.into_iter().map(Cow::into_owned).collect(),
-        unread: owned(r.unread),
+        unread: owned(r.why_unread),
     })
 }
 
 fn call(c: CallForm<'_>, deps: usize) -> Result<Call, String> {
     Ok(Call {
-        does: word(&c.does, "thing a call does", Does::named)?,
+        does: word(&c.does, "thing a call does", |t| Does::named(&hyphened(t)))?,
         routine: owned(c.routine),
         address: c.address.0,
         function: owned(c.function),
         through: owned(c.through),
         name: owned(c.name),
         ordinal: c.ordinal,
-        known: word(&c.known, "way to know a name", Known::named)?,
+        known: word(&c.certainty, "way to know a name", Known::named)?,
         flags: c
             .flags
             .map(|f| u32::try_from(f.0).map_err(|_| format!("{f} is no flags: they have 32 bits")))
             .transpose()?,
         unknown_flags: c.unknown_flags,
-        of: match (c.of.as_deref(), c.of_call) {
+        of: match (c.looked_up_in.as_deref(), c.looked_up_in_call) {
             (None, _) => None,
             (Some("call"), Some(at)) => Some(Of::Call(at.0)),
             (Some("program"), _) => Some(Of::Program),
@@ -399,15 +416,15 @@ fn imports(list: Vec<ImportForm<'_>>) -> Result<Vec<Import>, String> {
             let to = owned(i.forwarded_to);
             let to = || to.clone().unwrap_or_default();
             Ok(Import {
-                status: match &*i.status {
+                status: match hyphened(&i.status).as_str() {
                     "unchecked" => ImportStatus::Unchecked,
                     "found" => ImportStatus::Found,
                     "forwarded" => ImportStatus::Forwarded(to()),
                     "missing" => ImportStatus::Missing,
-                    "brokenForwarder" => ImportStatus::Broken(to()),
-                    "circularForwarder" => ImportStatus::Circular(to()),
-                    "uncheckedForwarder" => ImportStatus::Unfollowed(to()),
-                    other => return Err(format!("'{other}' is no import's status")),
+                    "broken-forwarder" => ImportStatus::Broken(to()),
+                    "circular-forwarder" => ImportStatus::Circular(to()),
+                    "unchecked-forwarder" => ImportStatus::Unfollowed(to()),
+                    _ => return Err(format!("'{}' is no import's status", i.status)),
                 },
                 name: owned(i.name),
                 ordinal: i.ordinal,
@@ -423,12 +440,12 @@ fn facts(f: FactsForm<'_>) -> Result<Facts, String> {
         u32::try_from(a.0).map_err(|_| format!("{a} is no checksum: it has 32 bits"))
     };
     Ok(Facts {
-        file_size: f.file_size,
-        image_size: f.image_size,
+        file_size: f.file,
+        image_size: f.vm,
         preferred_base: f.preferred_base.map(|a| a.0),
         own_name: owned(f.own_name),
         version: owned(f.version),
-        built: match f.linked {
+        built: match f.link_time {
             Some(time) => Some(Built::At(time)),
             // (The hash that stood for its time isn't saved.)
             None if f.reproducible => Some(Built::Reproducible(0)),
@@ -448,7 +465,7 @@ fn facts(f: FactsForm<'_>) -> Result<Facts, String> {
             .sha256
             .map(|h| word(&h, "SHA-256", |h| sha256(h.as_bytes())))
             .transpose()?,
-        symbols: f.symbols.into_iter().map(Cow::into_owned).collect(),
+        symbols: f.symbol_files.into_iter().map(Cow::into_owned).collect(),
     })
 }
 

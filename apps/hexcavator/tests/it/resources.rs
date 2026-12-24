@@ -140,20 +140,20 @@ fn pe_decoded() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|p| p[0] == "CompanyName" && p[1] == "Hexcavator")
+            .any(|p| p["name"] == "CompanyName" && p["value"] == "Hexcavator")
     );
     // Strings by their IDs (16 to a block: 17 is block 2's second).
     assert_eq!(
         show("STRING/#1/1033")["strings"],
-        serde_json::json!([[1, "Resources"], [2, "A test program"]])
+        serde_json::json!([{"id": 1, "text": "Resources"}, {"id": 2, "text": "A test program"}])
     );
     assert_eq!(
         show("STRING/#2/1033")["strings"],
-        serde_json::json!([[17, "Seventeen"]])
+        serde_json::json!([{"id": 17, "text": "Seventeen"}])
     );
     assert_eq!(
         show("MESSAGETABLE/#1/1033")["messages"],
-        serde_json::json!([[1, "Hello, %1."], [256, "Goodbye."]])
+        serde_json::json!([{"id": 1, "text": "Hello, %1."}, {"id": 256, "text": "Goodbye."}])
     );
     let d = &show("DIALOG/#100/1033")["dialog"];
     assert_eq!(d["title"], "About Resources");
@@ -203,7 +203,7 @@ fn pe_decoded() {
 #[test]
 fn pe_images() {
     let group = show("GROUP_ICON/#1/1033");
-    let file = unbase64(group["file"].as_str().unwrap());
+    let file = unbase64(group["base64"].as_str().unwrap());
     // An .ico file: two images, the second a PNG.
     assert_eq!(&file[..6], &[0, 0, 1, 0, 2, 0]);
     let at = u32::from_le_bytes(file[6 + 16 + 12..6 + 16 + 16].try_into().unwrap()) as usize;
@@ -225,11 +225,11 @@ fn pe_images() {
     );
     assert_eq!(std::fs::read(&saved).unwrap(), file);
     // A cursor: its hot spot (5, 7) where an icon's planes and bits are.
-    let cur = unbase64(show("GROUP_CURSOR/#2/1033")["file"].as_str().unwrap());
+    let cur = unbase64(show("GROUP_CURSOR/#2/1033")["base64"].as_str().unwrap());
     assert_eq!(&cur[..6], &[0, 0, 2, 0, 1, 0]);
     assert_eq!(&cur[10..14], &[5, 0, 7, 0]);
     // A bitmap: a .bmp file, its pixels after its header.
-    let bmp = unbase64(show("BITMAP/STRIPES/1033")["file"].as_str().unwrap());
+    let bmp = unbase64(show("BITMAP/STRIPES/1033")["base64"].as_str().unwrap());
     assert_eq!(&bmp[..2], b"BM");
     assert_eq!(
         u32::from_le_bytes(bmp[2..6].try_into().unwrap()) as usize,
@@ -346,8 +346,8 @@ fn macho() {
             .as_array()
             .unwrap()
             .iter()
-            .find(|p| p[0] == k)
-            .map(|p| p[1].clone())
+            .find(|p| p["name"] == k)
+            .map(|p| p["value"].clone())
     };
     assert_eq!(get("Platform").unwrap(), "macOS");
     assert_eq!(get("Minimum OS").unwrap(), "12.0");

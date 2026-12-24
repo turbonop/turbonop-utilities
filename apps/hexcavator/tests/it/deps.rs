@@ -104,7 +104,7 @@ fn pe() {
     assert_eq!(import(d, "NoSuchFunction")["status"], "missing");
     assert_eq!(import(d, "FwdTarget")["status"], "forwarded");
     assert_eq!(import(d, "FwdTarget")["forwardedTo"], "apihost.Target");
-    assert_eq!(import(d, "FwdMissing")["status"], "brokenForwarder");
+    assert_eq!(import(d, "FwdMissing")["status"], "broken-forwarder");
     let (_, gone) = dep(&g, h, "gone.dll");
     assert_eq!(gone["status"], "missing");
     // The API set's host, by the schema.
@@ -257,8 +257,8 @@ fn elf() {
     // aren't checked).
     let g = graph("elf/app/app", "elf/sysroot", &[]);
     let (_, wrong) = dep(&g, 0, "libwrong.so");
-    assert_eq!(wrong["status"], "wrongArch");
-    assert_eq!(wrong["detail"]["arch"], "arm64");
+    assert_eq!(wrong["status"], "wrong-architecture");
+    assert_eq!(wrong["statusDetail"]["arch"], "arm64");
     let notes = g["notes"].as_array().unwrap();
     assert!(
         notes
@@ -296,7 +296,7 @@ fn macho() {
         (Some("weak-dylib"), Some("missing"))
     );
     let (_, system) = dep(&g, 0, "/usr/lib/libSystem.B.dylib");
-    assert_eq!(system["status"], "sharedCache");
+    assert_eq!(system["status"], "shared-cache");
     let severities: Vec<&str> = g["problems"]
         .as_array()
         .unwrap()
@@ -390,7 +390,10 @@ fn hostile_names() {
             .collect();
         for m in named {
             assert_eq!(m["status"], "missing", "{m}");
-            assert!(m["detail"]["tried"].as_array().unwrap().is_empty(), "{m}");
+            assert!(
+                m["statusDetail"]["tried"].as_array().unwrap().is_empty(),
+                "{m}"
+            );
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();
@@ -408,7 +411,7 @@ fn wasm() {
         serde_json::from_str(&out).unwrap()
     };
     let g = run(&wasm.join("module.wasm"));
-    assert_eq!(g["modules"][0]["format"], "WebAssembly");
+    assert_eq!(g["modules"][0]["format"], "wasm");
     let (d, m) = dep(&g, 0, "env");
     assert_eq!(d["kind"], "import");
     assert_eq!(m["status"], "host");
@@ -442,9 +445,9 @@ fn modules() {
     let size = std::fs::metadata(testdata("pe/app/helper.dll"))
         .unwrap()
         .len();
-    assert_eq!(f["fileSize"], size);
+    assert_eq!(f["file"], size);
     assert_eq!(f["reproducible"], true, "{f}");
-    assert_eq!(f["linked"], Value::Null, "{f}");
+    assert_eq!(f["linkTime"], Value::Null, "{f}");
     assert_eq!(f["checksum"]["recorded"], "0x0", "{f}");
     assert_eq!(f["preferredBase"], "0x180000000", "{f}");
     assert_eq!(helper["need"], "required");
@@ -466,7 +469,7 @@ fn modules() {
     let g = graph("elf/app/app-ok", "elf/sysroot", &["-modules"]);
     let f = &named(&g, "libopt.so")["facts"];
     assert_eq!(f["checksum"], Value::Null);
-    assert_eq!(f["symbols"][0], "symbol table");
+    assert_eq!(f["symbolFiles"][0], "symbol table");
     let wasm = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/wasm/module.wasm");
     let (code, out, _) = hexcavator(&["-modules", wasm.to_str().unwrap()]);
     assert_eq!(code, 0);

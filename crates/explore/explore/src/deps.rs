@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use turbonop_deps::order::Order;
 use turbonop_deps::{Exported, Graph, Options, Severity, Status};
+use turbonop_image::{AnyImage, FileType, ImageView as _};
+use turbonop_mmap::Mmap;
 
 use crate::{Error, Session};
 use form::text;
@@ -202,6 +204,14 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         }
         return Ok(found);
     }
+    if let Ok(data) = Mmap::open(request.image)
+        && AnyImage::parse_with(&data, session.slice()).is_ok_and(|i| i.kind() != FileType::Linked)
+    {
+        return Err(Error::NotFound(format!(
+            "{}: not an executable or a shared library: no loader loads it",
+            request.image.display()
+        )));
+    }
     let graph = analyze(session, request, &options(session, request)?)?;
     Ok(Response {
         graph,
@@ -223,8 +233,8 @@ fn saved_note(found: &Response, request: &Request<'_>) -> Option<String> {
         (!request.environment.is_empty(), "--environment"),
         (request.order.is_some(), "a search order"),
         (request.cpu.is_some(), "--cpu"),
-        (request.api_sets.is_some(), "--apiset"),
-        (!request.symbols, "--nosymbols"),
+        (request.api_sets.is_some(), "--apiset-schema"),
+        (!request.symbols, "--no-symbols"),
         (request.system, "--system"),
         (
             request.run_time && !found.graph.modules.iter().any(|m| m.run_time.is_some()),

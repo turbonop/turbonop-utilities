@@ -16,21 +16,23 @@ pub struct Request<'a> {
     /// Its debug information, if it isn't to be found.
     pub debug: Option<&'a Path>,
     /// Only the tables that have a name with this in it.
-    pub text: Option<&'a str>,
+    pub filter: Option<&'a str>,
+    /// How many to list, at most.
+    pub limit: usize,
 }
 
 /// The tables.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Response {
-    /// Each table.
+    /// How many there are.
+    pub table_count: usize,
+    /// Each, as many as were asked for.
     pub tables: Vec<Table>,
-    /// Which tables there may be besides, if not all are known.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub unknown: Option<&'static str>,
-    /// That no debug information was found, and what the answer rests on
-    /// instead, if so.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+    /// That no debug information was found, what the answer rests on
+    /// instead, and which tables there may be besides, if so.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// A virtual function table.
@@ -60,7 +62,7 @@ pub struct Table {
     pub by_rtti: bool,
     /// What a Rust trait object's table says of the object.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub object: Option<Object>,
+    pub instance: Option<Object>,
     /// Its slots, in order.
     pub slots: Vec<Slot>,
 }
@@ -78,6 +80,7 @@ pub struct Object {
 
 /// One slot of a table.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Slot {
     /// Which it is, from 0.
     pub index: usize,
@@ -93,7 +96,7 @@ pub struct Slot {
     /// of them), then the rest.
     pub names: Vec<String>,
     /// How many of `names` are of the table's class.
-    pub own: usize,
+    pub own_count: usize,
 }
 
 /// What isn't known of an image with no debug information.
@@ -109,8 +112,9 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let program = opened.program()?;
     session.check()?;
     let mut tables = program.vtables()?;
-    if let Some(text) = request.text {
-        tables.retain(|t| t.name.contains(text) || t.aliases.iter().any(|a| a.contains(text)));
+    if let Some(text) = request.filter {
+        let has = |name: &String| crate::has_text(name, text);
+        tables.retain(|t| has(&t.name) || t.aliases.iter().any(has));
     }
     let shown = |rva: u64| Address(program.image.shown_address(rva));
     let slot = |(index, s): (usize, turbonop_program::vtables::Slot)| Slot {
@@ -119,10 +123,12 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         target: (s.target != 0).then(|| shown(s.target)),
         name: s.name().map(str::to_string),
         names: s.names,
-        own: s.own,
+        own_count: s.own,
     };
+    let table_count = tables.len();
     let tables = tables
         .into_iter()
+        .take(request.limit)
         .map(|t| Table {
             rva: Address(t.rva),
             address: shown(t.rva),
@@ -133,7 +139,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             section: t.section,
             sized: t.sized,
             by_rtti: t.by_rtti,
-            object: t.object.map(|o| Object {
+            instance: t.object.map(|o| Object {
                 size: o.size,
                 align: o.align,
                 drops: o.drops,
@@ -141,9 +147,11 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             slots: t.slots.into_iter().enumerate().map(slot).collect(),
         })
         .collect();
+    let mut notes = crate::session::notes(&opened);
+    notes.extend(program.debug.is_none().then(|| UNNAMED.to_string()));
     Ok(Response {
+        table_count,
         tables,
-        unknown: program.debug.is_none().then_some(UNNAMED),
-        note: crate::session::note(&opened),
+        notes,
     })
 }

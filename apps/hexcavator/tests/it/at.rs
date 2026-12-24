@@ -49,8 +49,8 @@ fn every_format() {
             .unwrap();
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         let row = &v["rows"][0];
-        let address = format!("{:#x}", row["rva"].as_u64().expect(&file));
-        let (code, text, e) = at(&["--json"], &file, &address);
+        let address = row["rva"].as_str().expect(&file);
+        let (code, text, e) = at(&["--json"], &file, address);
         assert_eq!(code, Some(0), "{file}: {e}");
         let found: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert!(
@@ -61,13 +61,20 @@ fn every_format() {
                 .any(|s| s["name"] == row["name"]),
             "{file}: {row} {found}"
         );
-        assert!(found["sources"]["sections"]["label"].is_string(), "{found}");
+        assert!(
+            found["ranges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["dataSource"] == "sections" && r["name"].is_string()),
+            "{found}"
+        );
     }
 }
 
 #[test]
 fn files_and_errors() {
-    let (code, text, e) = at(&["--file"], "coff/objects.lib", "8");
+    let (code, text, e) = at(&["--file-offset"], "coff/objects.lib", "8");
     assert_eq!(code, Some(0), "{e}");
     assert!(text.contains("  armembers     [AR Headers]"), "{text}");
     let (code, _, e) = at(&[], "lines/lines.exe", "0xfffffff");

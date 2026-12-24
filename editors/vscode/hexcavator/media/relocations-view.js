@@ -39,8 +39,8 @@
       el(
         "div",
         { class: "chips" },
-        el("span", { class: "chip" }, el("b", {}, "Relocations "), count(r.count).text),
-        el("span", { class: "chip" }, el("b", {}, "Tables "), formatSize(r.bytes))
+        el("span", { class: "chip" }, el("b", {}, "Relocations "), count(r.relocationCount).text),
+        el("span", { class: "chip" }, el("b", {}, "Tables "), formatSize(r.size))
       )
     );
     $("toolbar").replaceChildren(el("span", { class: "here" }, "Relocations"), el("span", { class: "level" }, "what the loader patches when it loads it, and what that costs"));
@@ -49,11 +49,11 @@
     const main = $("main");
     main.style.overflow = "auto";
     main.style.padding = "10px 14px 12px";
-    if (!r.count) {
+    if (!r.relocationCount) {
       main.replaceChildren(el("p", { class: "none" }, "No relocations: the loader patches nothing."));
       return;
     }
-    const rows = (list, name = (n) => n) => (list || []).map((x) => [size(x.bytes), count(x.count), name(x.name)]);
+    const rows = (list, name = (n) => n) => (list || []).map((x) => [size(x.size), count(x.count), name(x.name)]);
     const symbol = (name) => hexcSymbolCell(file, name);
     const from =
       r.symbolsFrom === "debug" ? "the debug information's symbols (and the symbol table's, where it has none)" : "the image's symbol table (no debug information was found)";
@@ -61,9 +61,9 @@
       card(
         "Tables",
         "The tables the loader reads, and what each relocation in them costs.",
-        formatSize(r.bytes),
+        formatSize(r.size),
         ["Size", "Entries", "Each", "Table"],
-        (r.tables || []).map((t) => [size(t.size), count(t.entries), { text: t.entries ? (t.size / t.entries).toFixed(2) : "", sort: t.entries ? t.size / t.entries : 0 }, t.name]),
+        (r.tables || []).map((t) => [size(t.size), count(t.entryCount), { text: t.entryCount ? (t.size / t.entryCount).toFixed(2) : "", sort: t.entryCount ? t.size / t.entryCount : 0 }, t.name]),
         3,
         true
       ),
@@ -73,10 +73,10 @@
       card("By what each points to", "The symbol each binds, or where its target is: strings, functions, vtables.", null, ["Size", "Count", "Target"], rows(r.targets, symbol), 2, false),
       card(
         "Pointer tables",
-        `Data holding pointers that 32-bit offsets (from the table, or into one blob of strings) could replace: each pointer costs its relocation${r.word > 4 ? ", and 4 bytes more than an offset" : ""}.`,
-        formatSize((r.pointerTables || []).reduce((n, t) => n + t.relocationBytes + t.narrowerBytes, 0)),
+        `Data holding pointers that 32-bit offsets (from the table, or into one blob of strings) could replace: each pointer costs its relocation${r.wordSize > 4 ? ", and 4 bytes more than an offset" : ""}.`,
+        formatSize((r.pointerTables || []).reduce((n, t) => n + t.relocationSize + t.narrowerSize, 0)),
         ["Saving", "Pointers", "Table"],
-        (r.pointerTables || []).map((t) => [size(t.relocationBytes + t.narrowerBytes), count(t.pointers), symbol(t.name)]),
+        (r.pointerTables || []).map((t) => [size(t.relocationSize + t.narrowerSize), count(t.pointerCount), symbol(t.name)]),
         2,
         false
       )

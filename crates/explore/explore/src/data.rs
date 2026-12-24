@@ -45,9 +45,9 @@ pub struct Response {
     /// The section it is in.
     pub section: String,
     /// Its size.
-    pub size: u64,
+    pub vm: u64,
     /// Its bytes in the file (the rest are zeros when loaded).
-    pub file_size: u64,
+    pub file: u64,
     /// How many of its bytes were read.
     pub read: u64,
     /// Those bytes.
@@ -56,11 +56,11 @@ pub struct Response {
     /// The slots in it the loader writes addresses into.
     pub pointers: Vec<Pointer>,
     /// Its value as its type, if the debug information gives one.
-    pub value: Option<Value>,
+    pub decoded: Option<Value>,
     /// That no debug information was found, and what the answer rests on
     /// instead, if so.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// A slot the loader writes an address into.
@@ -78,6 +78,7 @@ pub struct Pointer {
 
 /// A value: its place in the datum, its type, and what it holds.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Value {
     /// A member's name, an element's index (`[3]`), a base's type; empty
     /// for the datum itself.
@@ -152,8 +153,8 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         rva: Address(d.rva),
         address: Address(d.address),
         section: d.section,
-        size: d.size,
-        file_size: d.file_size,
+        vm: d.size,
+        file: d.file_size,
         read: d.bytes.len() as u64,
         bytes: d.bytes,
         pointers: d
@@ -166,8 +167,8 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
                 name: p.name,
             })
             .collect(),
-        value: d.value.map(|v| named(v, &names)),
-        note: crate::session::note(&opened),
+        decoded: d.value.map(|v| named(v, &names)),
+        notes: crate::session::notes(&opened),
     })
 }
 

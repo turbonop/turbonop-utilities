@@ -41,7 +41,7 @@
     const l = state.list;
     const total = l.items.reduce((s, i) => s + i.size, 0);
     $("header").replaceChildren(
-      el("div", { class: "title" }, el("span", { class: "name" }, l.file), el("span", { class: "path", title: state.file }, state.file)),
+      el("div", { class: "title" }, el("span", { class: "name" }, l.path), el("span", { class: "path", title: state.file }, state.file)),
       el(
         "div",
         { class: "chips" },
@@ -295,13 +295,13 @@
       case "text":
         return v.text;
       case "strings":
-        return v.strings.map(([id, s]) => `${id}\t${s}`).join("\n");
+        return v.strings.map(({ id, text: s }) => `${id}\t${s}`).join("\n");
       case "messages":
-        return v.messages.map(([id, s]) => `${id}\t${s}`).join("\n");
+        return v.messages.map(({ id, text: s }) => `${id}\t${s}`).join("\n");
       case "table":
-        return v.pairs.map(([k, x]) => `${k}\t${x}`).join("\n");
+        return v.pairs.map(({ name: k, value: x }) => `${k}\t${x}`).join("\n");
       case "version":
-        return (v.tables || []).flatMap((t) => t.strings.map(([k, x]) => `${k}\t${x}`)).join("\n");
+        return (v.tables || []).flatMap((t) => t.strings.map(({ name: k, value: x }) => `${k}\t${x}`)).join("\n");
       default:
         return null;
     }
@@ -327,7 +327,7 @@
         const f = v.fixed;
         body = [
           f ? pairs([["File version", f.fileVersion], ["Product version", f.productVersion], ["Type", f.type], ...(f.flags && f.flags.length ? [["Flags", f.flags.join(", ")]] : [])]) : null,
-          ...(v.tables || []).map((t) => [el("h4", {}, t.key), pairs(t.strings)]),
+          ...(v.tables || []).map((t) => [el("h4", {}, t.key), pairs(t.strings.map((s) => [s.name, s.value]))]),
           (v.translations || []).length ? el("div", { class: "muted" }, "Translations: " + v.translations.map((t) => `${t.language} (code page ${t.codePage})`).join(", ")) : null,
         ];
         break;
@@ -341,8 +341,8 @@
         body = el("table", { class: "rows texts" }, el("thead", {}, el("tr", {}, el("th", {}, "ID"), el("th", {}, v.view === "strings" ? "String" : "Message"))), el("tbody"));
         new RowList(body, body.tBodies[0], {
           count: () => list.length,
-          row: (i) => el("tr", {}, el("td", { class: "num" }, list[i][0]), el("td", { class: "pre", title: list[i][1] }, list[i][1])),
-          text: (i) => `${list[i][0]}\t${list[i][1].replace(/\s*[\t\r\n]\s*/g, " ")}`,
+          row: (i) => el("tr", {}, el("td", { class: "num" }, list[i].id), el("td", { class: "pre", title: list[i].text }, list[i].text)),
+          text: (i) => `${list[i].id}\t${list[i].text.replace(/\s*[\t\r\n]\s*/g, " ")}`,
           whole: list.length <= 200,
         });
         break;
@@ -364,7 +364,7 @@
             el(
               "figure",
               {},
-              image(i.file, "image/x-icon", i.width || 256, i.height || 256, `#${i.id}`),
+              image(i.base64, "image/x-icon", i.width || 256, i.height || 256, `#${i.id}`),
               el("figcaption", { class: "muted" }, `${i.width || 256}×${i.height || 256}, ${i.bits} bits${i.png ? ", PNG" : ""}`)
             )
           )
@@ -372,13 +372,13 @@
         break;
       case "image":
       case "bitmap":
-        body = el("div", { class: "images" }, el("figure", {}, image(v.file, v.mime, 0, 0, v.id), el("figcaption", { class: "muted" }, v.summary || "")));
+        body = el("div", { class: "images" }, el("figure", {}, image(v.base64, v.mime, 0, 0, v.id), el("figcaption", { class: "muted" }, v.summary || "")));
         break;
       case "table":
-        body = pairs(v.pairs);
+        body = pairs(v.pairs.map((p) => [p.name, p.value]));
         break;
       default:
-        body = hexdump(bytes(v.hex), v.truncated);
+        body = hexdump(bytes(v.base64), v.truncated);
     }
     box.replaceChildren(head, el("div", { class: "resbody" }, body));
   }

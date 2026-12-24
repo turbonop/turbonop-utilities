@@ -9,6 +9,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+turbonop-binary-diff.workspace = true
 turbonop-listing.workspace = true
 turbonop-program-model.workspace = true
 regex.workspace = true
@@ -33,6 +34,7 @@ turbonop-metadata.workspace = true
 turbonop-mmap.workspace = true
 turbonop-par.workspace = true
 turbonop-pdb.workspace = true
+turbonop-pe-image.workspace = true
 turbonop-program.workspace = true
 turbonop-query.workspace = true
 turbonop-advice.workspace = true

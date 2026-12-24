@@ -27,7 +27,8 @@ fn hexcavator(args: &[&str]) -> (i32, String, String) {
 
 fn tables(image: &str, filter: &str) -> Vec<Value> {
     let exe = fixture(image);
-    let (code, out, err) = hexcavator(&["-json", exe.to_str().unwrap(), filter]);
+    let (code, out, err) =
+        hexcavator(&["-json", "-n", "0", "-filter", filter, exe.to_str().unwrap()]);
     assert_eq!(code, 0, "{err}");
     serde_json::from_str::<Value>(&out).unwrap()["tables"]
         .as_array()
@@ -79,7 +80,7 @@ fn inherited_and_pure_slots() {
             "Shape::name() const",
         ]
     );
-    assert_eq!(t[0]["slots"][2]["own"], 0);
+    assert_eq!(t[0]["slots"][2]["ownCount"], 0);
     let shape = tables("xref-x64.exe", "Shape::");
     assert_eq!(slots(&shape[0])[1], "_purecall");
 }
@@ -125,6 +126,8 @@ fn vtables_program(arch: &str, stripped: bool) -> Vec<Value> {
     });
     let (code, out, err) = hexcavator(&[
         "-json",
+        "-limit",
+        "0",
         "-debug",
         pdb.to_str().unwrap(),
         exe.to_str().unwrap(),
@@ -222,7 +225,7 @@ fn tables_of_rust_trait_objects() {
         let shown: Vec<_> = tables
             .iter()
             .map(|t| {
-                let o = &t["object"];
+                let o = &t["instance"];
                 let object = (
                     o["size"].as_u64(),
                     o["align"].as_u64(),

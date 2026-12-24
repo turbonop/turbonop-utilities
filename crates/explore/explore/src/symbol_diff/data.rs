@@ -37,9 +37,9 @@ pub struct BytesDiff {
     /// How many.
     pub size: u64,
     /// The old ones, as hexadecimal digits.
-    pub before: String,
+    pub old: String,
     /// The new ones.
-    pub after: String,
+    pub new: String,
 }
 
 /// A pointer that points elsewhere.
@@ -48,9 +48,9 @@ pub struct PointerDiff {
     /// From the start of the datum.
     pub offset: u64,
     /// Where it pointed; none, if no pointer was there.
-    pub before: Option<String>,
+    pub old: Option<String>,
     /// Where it points.
-    pub after: Option<String>,
+    pub new: Option<String>,
 }
 
 /// A slot of a datum: its offset, its width, and what it points to.
@@ -116,8 +116,8 @@ fn differences(compared: u64, (a, from): (&[u8], &[Slot]), (b, to): (&[u8], &[Sl
         if before != after {
             out.pointers.push(PointerDiff {
                 offset,
-                before,
-                after,
+                old: before,
+                new: after,
             });
         }
     }
@@ -147,8 +147,8 @@ fn differences(compared: u64, (a, from): (&[u8], &[Slot]), (b, to): (&[u8], &[Sl
             out.bytes.push(BytesDiff {
                 offset: start as u64,
                 size,
-                before: hex(a),
-                after: hex(b),
+                old: hex(a),
+                new: hex(b),
             });
         }
     }
@@ -169,7 +169,7 @@ mod tests {
         let runs: Vec<_> = d
             .bytes
             .iter()
-            .map(|r| (r.offset, r.before.as_str(), r.after.as_str()))
+            .map(|r| (r.offset, r.old.as_str(), r.new.as_str()))
             .collect();
         assert_eq!(runs, [(1, "0203", "0000"), (9, "06", "00")]);
         assert_eq!(d.differing, 3);
@@ -180,7 +180,7 @@ mod tests {
         assert_eq!(d.bytes.len(), 1);
         // A pointer in one only: that, and its bytes.
         let d = differences(8, (&a, &[]), (&b, &[slot(4, "x")]));
-        assert_eq!(d.pointers[0].before, None);
+        assert_eq!(d.pointers[0].old, None);
         assert_eq!(d.bytes.len(), 2);
         assert!(differences(0, (&a, &[slot(4, "x")]), (&b, &[])).is_same());
     }

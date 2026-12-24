@@ -62,7 +62,7 @@ subject, not into one large core crate, which would only move the lump.
 | `turbonop-references` | `crates/analysis` | the cross-reference graph of a program, its fingerprints, exceptions, startup (done) |
 | `turbonop-program` | `crates/analysis` (there already) | files opened with their debug information, the session, its caches |
 | `turbonop-dump` | `crates/explore` (done) | `dump`, `dwarf`, `pdb`, `ltcg`: 11,300 lines, 39% of the app |
-| `turbonop-explore` | `crates/explore` | a typed request and response for each command (so far `about`, `annotations`, `at`, `batch`, `budget`, `data`, `deps`, `disasm`, `export`, `findings`, `futures`, `generics`, `init`, `inlines`, `linkerlog`, `panics`, `part`, `recommend`, `references` (`refs`, `why`, and `diff --functions`), `relocations`, `resources`, `security`, `signature`, `size`, `sourcefiles`, `symbols`, `types`, `vtables`, and `symbol_diff` (`about` with a base)) |
+| `turbonop-explore` | `crates/explore` | a typed request and response for each command but `dump` (`about`, `annotations`, `at`, `batch`, `budget`, `data`, `deps`, `diff`, `disasm`, `export`, `findings`, `futures`, `generics`, `info`, `init`, `inlines`, `linkerlog`, `panics`, `part`, `recommend`, `references` (`refs`, `why`, and `diff --functions`), `relocations`, `resources`, `security`, `signature`, `size`, `sourcefiles`, `symbols`, `types`, `vtables`, and `symbol_diff` (`about` with a base)) |
 
 `crates/explore` is a new layer, above the analyses and below the apps, a
 peer of `crates/debugger` (`apps/hexcavator/tests/it/layers.rs` enforces
@@ -81,7 +81,8 @@ bounded by bytes. A file that changed is read again; none is held open
 between requests.
 
 Responses are typed (`Serialize`), with one style of names and a
-`schemaVersion`. A request can be cancelled. (`turbonop-explore` has the
+`schemaVersion`: [the convention](hexcavator-json.md), which a test holds
+every command to. A request can be cancelled. (`turbonop-explore` has the
 session, which is what a question is asked in, and `serve` cancels by it;
 the caches are the process's still.)
 
@@ -105,7 +106,8 @@ The same options everywhere (`--json`, `--csv`, `--limit`, `--sort`,
 dumpbin's by `dump`. Exit codes: 0, done; 1, the answer is no (a budget
 exceeded, two files that differ); 2, a usage error; 3, a failure.
 
-Done, but for the editor's list. The MCP server's tools are the commands,
+Done, and tested to mean the same in each, but for the editor's list (which
+commands read a file it asks of `info`; their names and icons are its own). The MCP server's tools are the commands,
 their schemas from the table; its responses are typed when the session's
 are.
 
@@ -131,8 +133,8 @@ are.
   Left of stripped images: `data` takes no address.
 - **Rust**: one spelling of a type and of a symbol in every format (Rust's),
   and either accepted for a name; enums by variant, tag, and niche; trait
-  objects' vtables; `cargo hexcavator` (all done; the last to be part of
-  the release workflow).
+  objects' vtables; `cargo hexcavator` (all done; it is in the release
+  workflow, which hasn't run with it yet).
 
 ### One analysis for every format
 
@@ -296,7 +298,9 @@ last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
   measured, it saves `symbols` 1.4 s of 2.3 on clang.exe and the other
   commands nothing, for 14 MB written for each program.
 - [x] DWARF's units read on every core; only the sections asked for inflated.
-- The UI sent the rows it draws, and searched by the server.
+- [x] The pages of symbols and of types are sent the rows they draw, sorted
+  and searched by the server: on clang.exe, 0.2 MB and 25 ms a screenful,
+  where all of the symbols are 199 MB of JSON. Other tables are sent whole.
 - [x] A nightly benchmark (tools/benchmark): against the build of a week
   before, in turn, on Hexcavator's own PE, ELF, and WebAssembly builds. Left:
   a large Mach-O image.

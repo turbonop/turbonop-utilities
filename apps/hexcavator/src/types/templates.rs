@@ -10,11 +10,17 @@ pub(super) fn text(found: &Templates, each: bool) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{} function templates with several instances: {} bytes of code. Folding the identical \
+        "{} with several instances: {} bytes of code. Folding the identical \
          ones (the same code, that refers to the same things) would save {} bytes.",
-        found.templates, found.size, found.saving
+        crate::out::counted(
+            found.template_count,
+            "function template",
+            "function templates"
+        ),
+        found.size,
+        found.saving
     );
-    if found.list.is_empty() {
+    if found.templates.is_empty() {
         return out;
     }
     let _ = writeln!(
@@ -22,15 +28,15 @@ pub(super) fn text(found: &Templates, each: bool) -> String {
         "{:>8} {:>10} {:>9} {:>8} {:>8} {:>6}  Template",
         "Saving", "Size", "Instances", "Copies", "Distinct", "Alike"
     );
-    for t in &found.list {
+    for t in &found.templates {
         let _ = writeln!(
             out,
             "{:>8} {:>10} {:>9} {:>8} {:>8} {:>6}  {}",
             t.saving,
             t.size,
-            t.instances,
-            t.copies,
-            t.distinct,
+            t.instance_count,
+            t.copy_count,
+            t.distinct_count,
             t.similarity
                 .map_or_else(|| "-".into(), |s| format!("{}%", s / 10)),
             t.name
@@ -39,7 +45,7 @@ pub(super) fn text(found: &Templates, each: bool) -> String {
             instances(&mut out, t);
         }
     }
-    super::more(&mut out, found.list.len(), found.templates);
+    crate::out::more(&mut out, found.templates.len(), found.template_count);
     let _ = writeln!(
         out,
         "(Instances: by name; a name's overloads are one template's. Copies: those with code of \
@@ -60,7 +66,7 @@ fn instances(out: &mut String, t: &Template) {
         for copy in &body.copies {
             for (i, name) in copy.names.iter().enumerate() {
                 let folded = if i == 0 { "" } else { "  (folded into it)" };
-                let _ = writeln!(out, "      {:#x}  {name}{folded}", copy.rva.0);
+                let _ = writeln!(out, "      {}  {name}{folded}", copy.rva);
             }
         }
     }

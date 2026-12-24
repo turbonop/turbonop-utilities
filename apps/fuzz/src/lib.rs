@@ -381,8 +381,8 @@ fn is_self_described(p: &Path, d: &[u8]) -> bool {
 
 /// Rules for `hexcavator budget`: of a size, and of growth.
 const BUDGET: &[u8] = br#"{"rules": [
-    {"source": "compileunits", "sum": true, "max_vm": "1 KiB"},
-    {"source": "symbols", "max_growth_file": 0}
+    {"source": "compileunits", "sum": true, "maxVm": "1 KiB"},
+    {"source": "symbols", "maxFileGrowth": 0}
 ]}"#;
 
 /// The commands that analyze a whole program: the image at `f`, with the

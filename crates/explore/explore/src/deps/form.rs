@@ -17,7 +17,12 @@ use crate::Address;
 
 /// The version of the form a saved graph has: one more when a reader of the
 /// last couldn't read it, or would misread it.
-pub(super) const GRAPH_VERSION: u32 = 1;
+pub(super) const GRAPH_VERSION: u32 = 2;
+
+/// The first version of the form still read: its members' other names are
+/// the `alias`es here, and its words are written without hyphens
+/// (`apiSet`).
+pub(super) const FIRST_VERSION: u32 = 1;
 
 impl Serialize for Response {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -25,7 +30,7 @@ impl Serialize for Response {
         let ways = g.ways();
         GraphForm {
             graph_version: GRAPH_VERSION,
-            root: 0,
+            root_module: 0,
             outcome: self.outcome().name().into(),
             conclusion: self.conclusion(),
             sysroot: g.sysroot.as_deref().map(text),
@@ -75,7 +80,7 @@ pub(super) fn severity(s: Severity) -> &'static str {
 pub(super) struct GraphForm<'g> {
     pub graph_version: u32,
     #[serde(skip_deserializing)]
-    pub root: usize,
+    pub root_module: usize,
     #[serde(skip_deserializing)]
     pub outcome: Cow<'g, str>,
     /// The outcome, in a sentence.
@@ -101,7 +106,7 @@ pub(super) struct GraphForm<'g> {
     pub cycles: Vec<Vec<usize>>,
     #[serde(borrow)]
     pub problems: Vec<ProblemForm<'g>>,
-    #[serde(borrow)]
+    #[serde(borrow, default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<Cow<'g, str>>,
     #[serde(borrow)]
     pub process: ProcessForm<'g>,
@@ -214,8 +219,9 @@ pub(super) struct ModuleForm<'g> {
     pub path: Option<String>,
     #[serde(borrow)]
     pub how: Option<Cow<'g, str>>,
-    #[serde(borrow)]
-    pub detail: Option<Detail<'g>>,
+    /// More of its status.
+    #[serde(borrow, alias = "detail")]
+    pub status_detail: Option<Detail<'g>>,
     #[serde(borrow)]
     pub format: Option<Cow<'g, str>>,
     #[serde(borrow)]
@@ -224,9 +230,12 @@ pub(super) struct ModuleForm<'g> {
     /// How much the image needs it: `required`, `optional`, `later`.
     #[serde(skip_deserializing)]
     pub need: Cow<'g, str>,
-    pub system: bool,
+    /// Whether it is a system library.
+    #[serde(alias = "system")]
+    pub is_system: bool,
     pub followed: bool,
-    pub exports: usize,
+    #[serde(alias = "exports")]
+    pub export_count: usize,
     #[serde(borrow)]
     pub by_processor: Vec<ByProcessorForm<'g>>,
     #[serde(borrow)]
@@ -248,16 +257,17 @@ pub(super) struct RunTimeForm<'g> {
     pub calls: Vec<CallForm<'g>>,
     #[serde(borrow)]
     pub uncalled: Vec<Cow<'g, str>>,
-    #[serde(borrow)]
-    pub unread: Option<Cow<'g, str>>,
+    /// Why it couldn't be looked for.
+    #[serde(borrow, alias = "unread")]
+    pub why_unread: Option<Cow<'g, str>>,
 }
 
 /// A call that loads a library, finds one, or looks a symbol up; or a name
-/// one may be given (`known` is `possible`, and there is no `routine`).
+/// one may be given (`certainty` is `possible`, and there is no `routine`).
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct CallForm<'g> {
-    /// `loads`, `finds`, `findsBundle`, `looksUp`.
+    /// `loads`, `finds`, `finds-bundle`, `looks-up`.
     #[serde(borrow)]
     pub does: Cow<'g, str>,
     #[serde(borrow)]
@@ -271,15 +281,16 @@ pub(super) struct CallForm<'g> {
     pub name: Option<Cow<'g, str>>,
     pub ordinal: Option<u16>,
     /// `certain`, `likely`, `possible`, `unknown`.
-    #[serde(borrow)]
-    pub known: Cow<'g, str>,
+    #[serde(borrow, alias = "known")]
+    pub certainty: Cow<'g, str>,
     pub flags: Option<Address>,
     pub unknown_flags: bool,
-    /// What a symbol is looked up in: `call` (what the one at `ofCall`
+    /// What a symbol is looked up in: `call` (what the one at `lookedUpInCall`
     /// gave), `program`, `all`, `unknown`.
-    #[serde(borrow)]
-    pub of: Option<Cow<'g, str>>,
-    pub of_call: Option<Address>,
+    #[serde(borrow, alias = "of")]
+    pub looked_up_in: Option<Cow<'g, str>>,
+    #[serde(alias = "ofCall")]
+    pub looked_up_in_call: Option<Address>,
     /// The dependency it comes to, by its place in `deps`.
     pub dep: Option<usize>,
 }
@@ -288,15 +299,18 @@ pub(super) struct CallForm<'g> {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct FactsForm<'g> {
-    pub file_size: u64,
-    pub image_size: Option<u64>,
+    #[serde(alias = "fileSize")]
+    pub file: u64,
+    #[serde(alias = "imageSize")]
+    pub vm: Option<u64>,
     pub preferred_base: Option<Address>,
     #[serde(borrow)]
     pub own_name: Option<Cow<'g, str>>,
     #[serde(borrow)]
     pub version: Option<Cow<'g, str>>,
     /// Seconds since 1970, UTC.
-    pub linked: Option<u32>,
+    #[serde(alias = "linked")]
+    pub link_time: Option<u32>,
     /// Whether the link was reproducible: its time isn't recorded.
     pub reproducible: bool,
     pub checksum: Option<ChecksumForm>,
@@ -305,8 +319,9 @@ pub(super) struct FactsForm<'g> {
     /// Its contents', in hexadecimal.
     #[serde(borrow, default)]
     pub sha256: Option<Cow<'g, str>>,
-    #[serde(borrow)]
-    pub symbols: Vec<Cow<'g, str>>,
+    /// Where its symbols are, if it has or names any.
+    #[serde(borrow, alias = "symbols")]
+    pub symbol_files: Vec<Cow<'g, str>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -334,8 +349,8 @@ pub(super) struct Detail<'g> {
     #[serde(borrow, skip_serializing_if = "Option::is_none")]
     pub host: Option<Cow<'g, str>>,
     /// Whether there was a schema to say what an API set's is.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub known: Option<bool>,
+    #[serde(alias = "known", skip_serializing_if = "Option::is_none")]
+    pub schema_found: Option<bool>,
     /// The paths looked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tried: Option<Vec<String>>,
@@ -358,11 +373,11 @@ pub(super) struct DepForm<'g> {
     #[serde(borrow)]
     pub imports: Vec<ImportForm<'g>>,
     #[serde(skip_deserializing)]
-    pub missing: usize,
+    pub missing_count: usize,
     /// How the name of one loaded as the program runs is known: `certain`,
     /// `likely`, `possible`.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
-    pub known: Option<&'static str>,
+    pub certainty: Option<&'static str>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -453,12 +468,12 @@ fn texts(paths: &[PathBuf]) -> Vec<String> {
 
 fn facts(f: &Facts) -> FactsForm<'_> {
     FactsForm {
-        file_size: f.file_size,
-        image_size: f.image_size,
+        file: f.file_size,
+        vm: f.image_size,
         preferred_base: f.preferred_base.map(Address),
         own_name: f.own_name.as_deref().map(Cow::from),
         version: f.version.as_deref().map(Cow::from),
-        linked: match f.built {
+        link_time: match f.built {
             Some(Built::At(time)) => Some(time),
             Some(Built::Reproducible(_)) | None => None,
         },
@@ -477,7 +492,7 @@ fn facts(f: &Facts) -> FactsForm<'_> {
                 })
                 .into()
         }),
-        symbols: f.symbols.iter().map(Cow::from).collect(),
+        symbol_files: f.symbols.iter().map(Cow::from).collect(),
     }
 }
 
@@ -490,7 +505,7 @@ fn module((id, m): (usize, &turbonop_deps::Module), need: Need) -> ModuleForm<'_
         Status::Found { path, how } => ("found", Some(text(path)), Some(how.describe()), None),
         Status::Missing { tried: at } => ("missing", None, None, Some(tried(at))),
         Status::WrongArch { path, arch } => (
-            "wrongArch",
+            "wrong-architecture",
             Some(text(path)),
             None,
             Some(Detail {
@@ -508,20 +523,20 @@ fn module((id, m): (usize, &turbonop_deps::Module), need: Need) -> ModuleForm<'_
             }),
         ),
         Status::ApiSet { host, known } => (
-            "apiSet",
+            "api-set",
             None,
             None,
             Some(Detail {
                 host: host.as_deref().map(Cow::from),
-                known: Some(*known),
+                schema_found: Some(*known),
                 ..Detail::default()
             }),
         ),
-        Status::SharedCache => ("sharedCache", None, None, None),
+        Status::SharedCache => ("shared-cache", None, None, None),
         Status::Unsearched => ("unsearched", None, None, None),
         Status::Host => ("host", None, None, None),
         Status::ApiSetHostMissing { host, tried: at } => (
-            "apiSetHostMissing",
+            "api-set-host-missing",
             None,
             None,
             Some(Detail {
@@ -546,14 +561,14 @@ fn module((id, m): (usize, &turbonop_deps::Module), need: Need) -> ModuleForm<'_
         status: status.into(),
         path,
         how: how.map(Cow::from),
-        detail,
-        format: m.format.map(|f| f.name().into()),
+        status_detail: detail,
+        format: m.format.map(|f| crate::format_word(f).into()),
         arch: m.arch.as_deref().map(Cow::from),
         depth: m.depth,
         need: need.name().into(),
-        system: m.system,
+        is_system: m.system,
         followed: m.followed,
-        exports: m.exports,
+        export_count: m.exports,
         by_processor: m
             .by_processor
             .iter()
@@ -578,7 +593,7 @@ fn run_time(r: &RunTime) -> RunTimeForm<'_> {
     RunTimeForm {
         calls: r.calls.iter().map(call).collect(),
         uncalled: r.uncalled.iter().map(Cow::from).collect(),
-        unread: r.unread.as_deref().map(Cow::from),
+        why_unread: r.unread.as_deref().map(Cow::from),
     }
 }
 
@@ -598,11 +613,11 @@ fn call(c: &Call) -> CallForm<'_> {
         through: c.through.as_deref().map(Cow::from),
         name: c.name.as_deref().map(Cow::from),
         ordinal: c.ordinal,
-        known: c.known.name().into(),
+        certainty: c.known.name().into(),
         flags: c.flags.map(|f| Address(f.into())),
         unknown_flags: c.unknown_flags,
-        of: of.map(Cow::from),
-        of_call,
+        looked_up_in: of.map(Cow::from),
+        looked_up_in_call: of_call,
         dep: c.dep,
     }
 }
@@ -613,12 +628,12 @@ fn dep(d: &Dep, known: Option<Known>) -> DepForm<'_> {
         kind: d.kind.name().into(),
         module: d.module,
         imports: d.imports.iter().map(import).collect(),
-        missing: d
+        missing_count: d
             .imports
             .iter()
             .filter(|i| i.status.is_missing() && !i.weak)
             .count(),
-        known: known.map(Known::name),
+        certainty: known.map(Known::name),
     }
 }
 
@@ -646,8 +661,8 @@ pub(super) fn import_status(s: &ImportStatus) -> &'static str {
         ImportStatus::Found => "found",
         ImportStatus::Forwarded(_) => "forwarded",
         ImportStatus::Missing => "missing",
-        ImportStatus::Broken(_) => "brokenForwarder",
-        ImportStatus::Circular(_) => "circularForwarder",
-        ImportStatus::Unfollowed(_) => "uncheckedForwarder",
+        ImportStatus::Broken(_) => "broken-forwarder",
+        ImportStatus::Circular(_) => "circular-forwarder",
+        ImportStatus::Unfollowed(_) => "unchecked-forwarder",
     }
 }

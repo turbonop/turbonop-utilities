@@ -77,7 +77,21 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Io { path, error } => write!(f, "{}: {error}", path.display()),
-            Error::Format { path, error } => write!(f, "{}: {error}", path.display()),
+            Error::Format { path, error } => {
+                write!(f, "{}: ", path.display())?;
+                match error.what {
+                    turbonop_image::STATIC_LIBRARY => f.write_str(
+                        "a static library, not an image: give an object in it, or the image it is linked into",
+                    ),
+                    turbonop_image::PDB => {
+                        f.write_str("a PDB, not an image: give the image it was written with")
+                    }
+                    turbonop_image::UNKNOWN_FORMAT => f.write_str(
+                        "not an image or object of a format that is read (PE, ELF, Mach-O, WebAssembly, COFF)",
+                    ),
+                    _ => error.fmt(f),
+                }
+            }
             Error::Unsupported { path, why } => write!(f, "{}: {why}", path.display()),
             Error::References { path, why } => write!(f, "{}: {why}", path.display()),
             Error::NotAMap { path, why } => write!(f, "{}: {why}", path.display()),
@@ -121,6 +135,22 @@ impl From<Error> for String {
 }
 
 impl Error {
+    /// Of [`Error::NoDebug`]: what was found that didn't do (another
+    /// build's, a damaged one), and the servers that didn't answer, each
+    /// with why; not the places that have nothing.
+    pub fn refused(&self) -> Option<String> {
+        let Error::NoDebug { tried, .. } = self else {
+            return None;
+        };
+        let has_none = |t: &str| t.ends_with("(not found)") || t.ends_with("(not there)");
+        let refused: Vec<&str> = tried
+            .iter()
+            .map(String::as_str)
+            .filter(|t| !has_none(t))
+            .collect();
+        (!refused.is_empty()).then(|| refused.join(", "))
+    }
+
     pub(crate) fn not_a_map(path: &std::path::Path, why: impl Into<String>) -> Error {
         Error::NotAMap {
             path: path.to_path_buf(),

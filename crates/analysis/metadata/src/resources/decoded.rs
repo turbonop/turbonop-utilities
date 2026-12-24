@@ -1,5 +1,5 @@
 //! What an item holds, decoded; and as it is serialized: bytes in base64,
-//! pairs as arrays of two.
+//! pairs as objects.
 
 use serde::{Serialize, Serializer};
 use turbonop_pe_image::resource_data::{self as rd, MenuItem, NameOrId};
@@ -25,11 +25,13 @@ pub enum Decoded {
     /// A block of a string table.
     Strings {
         /// Each string's ID, and the string.
+        #[serde(serialize_with = "ids_and_texts")]
         strings: Vec<(u32, String)>,
     },
     /// A message table.
     Messages {
         /// Each message's ID, and the message.
+        #[serde(serialize_with = "ids_and_texts")]
         messages: Vec<(u32, String)>,
     },
     /// A dialog.
@@ -63,12 +65,13 @@ pub enum Decoded {
     /// Names and values.
     Table {
         /// Them.
+        #[serde(serialize_with = "names_and_values")]
         pairs: Vec<(String, String)>,
     },
     /// What isn't decoded.
     Hex {
         /// Its bytes, or the first of them.
-        #[serde(rename = "hex", serialize_with = "as_base64")]
+        #[serde(rename = "base64", serialize_with = "as_base64")]
         bytes: Vec<u8>,
         /// Whether there are more.
         truncated: bool,
@@ -107,6 +110,7 @@ pub struct Strings {
     /// The language and code page: `040904B0`.
     pub key: String,
     /// The strings: names and values.
+    #[serde(serialize_with = "names_and_values")]
     pub strings: Vec<(String, String)>,
 }
 
@@ -225,14 +229,14 @@ pub struct GroupImage {
     pub height: u16,
     /// Its bits per pixel.
     pub bits: u16,
-    /// Its size.
-    pub bytes: usize,
+    /// Its size, in bytes.
+    pub size: usize,
     /// Its resource's ID.
     pub id: u16,
     /// Whether it is a PNG.
     pub png: bool,
     /// It, as an `.ico` or `.cur` file.
-    #[serde(serialize_with = "as_base64")]
+    #[serde(rename = "base64", serialize_with = "as_base64")]
     pub file: Vec<u8>,
 }
 
@@ -240,7 +244,7 @@ pub struct GroupImage {
 #[derive(Clone, Debug, Serialize)]
 pub struct ImageFile {
     /// The file.
-    #[serde(serialize_with = "as_base64")]
+    #[serde(rename = "base64", serialize_with = "as_base64")]
     pub file: Vec<u8>,
     /// Its media type.
     pub mime: &'static str,
@@ -427,7 +431,7 @@ fn group_image(cursor: bool, image: &rd::GroupImage, data: &[u8]) -> GroupImage 
         width: image.width,
         height: image.height,
         bits: image.bits,
-        bytes: data.len(),
+        size: data.len(),
         id: image.id,
         png: bits.starts_with(b"\x89PNG"),
         file: single_image(data, cursor),
@@ -483,6 +487,29 @@ fn base64(data: &[u8]) -> String {
         }
     }
     out
+}
+
+/// IDs and texts, each pair an object.
+fn ids_and_texts<S: Serializer>(all: &[(u32, String)], serializer: S) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    struct Entry<'a> {
+        id: u32,
+        text: &'a str,
+    }
+    serializer.collect_seq(all.iter().map(|(id, text)| Entry { id: *id, text }))
+}
+
+/// Names and values, each pair an object.
+fn names_and_values<S: Serializer>(
+    all: &[(String, String)],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    struct Entry<'a> {
+        name: &'a str,
+        value: &'a str,
+    }
+    serializer.collect_seq(all.iter().map(|(name, value)| Entry { name, value }))
 }
 
 fn as_base64<S: Serializer>(data: &[u8], serializer: S) -> Result<S::Ok, S::Error> {

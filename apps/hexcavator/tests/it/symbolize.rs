@@ -106,8 +106,8 @@ fn answers(image: &Path, addrs: &[u64]) -> Vec<Vec<Frame>> {
         let hexs: Vec<String> = chunk.iter().map(|a| format!("{a:#x}")).collect();
         let mut args = vec!["-json", image];
         args.extend(hexs.iter().map(String::as_str));
-        let json: Vec<Value> = serde_json::from_str(&ok(&args)).unwrap();
-        for a in json {
+        let json: Value = serde_json::from_str(&ok(&args)).unwrap();
+        for a in json["addresses"].as_array().unwrap() {
             out.push(
                 a["frames"]
                     .as_array()
@@ -116,7 +116,7 @@ fn answers(image: &Path, addrs: &[u64]) -> Vec<Vec<Frame>> {
                     .map(|f| {
                         (
                             f["function"].as_str().unwrap().to_string(),
-                            f["file"].as_str().unwrap_or("").to_string(),
+                            f["source"].as_str().unwrap_or("").to_string(),
                             f["line"].as_u64().unwrap_or(0),
                             f["inlined"].as_bool().unwrap(),
                         )
@@ -312,9 +312,9 @@ fn json() {
     let exe = testdata("lines/lines.exe");
     let out: Value =
         serde_json::from_str(&ok(&["-json", exe.to_str().unwrap(), "0x140001043"])).unwrap();
-    assert_eq!(out[0]["address"], "0x140001043");
-    assert_eq!(out[0]["module"], "lines.exe");
-    let frames = out[0]["frames"].as_array().unwrap();
+    assert_eq!(out["addresses"][0]["asked"], "0x140001043");
+    assert_eq!(out["addresses"][0]["image"], "lines.exe");
+    let frames = out["addresses"][0]["frames"].as_array().unwrap();
     assert_eq!(frames.len(), 3);
     assert_eq!(frames[0]["function"], "square");
     assert_eq!(frames[0]["inlined"], true);

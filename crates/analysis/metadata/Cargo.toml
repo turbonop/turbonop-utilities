@@ -29,6 +29,7 @@ turbonop-macho.workspace = true
 turbonop-macho-image.workspace = true
 turbonop-mz.workspace = true
 turbonop-ne.workspace = true
+turbonop-pdb.workspace = true
 turbonop-pe-image.workspace = true
 turbonop-program.workspace = true
 turbonop-signature.workspace = true

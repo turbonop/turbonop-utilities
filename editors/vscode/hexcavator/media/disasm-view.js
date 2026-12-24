@@ -199,7 +199,7 @@
   function blockOfLines() {
     const of = new Array(listing().lines.length).fill(0);
     listing().blocks.forEach((b, k) => {
-      for (let i = b.first; i < b.first + b.count; i++) {
+      for (let i = b.firstInstruction; i < b.firstInstruction + b.instructionCount; i++) {
         of[i] = k;
       }
     });
@@ -288,7 +288,7 @@
   function renderRaw(body) {
     const of = blockOfLines();
     const blocks = listing().blocks;
-    const rows = listing().lines.map((line, i) => Object.assign(lineOf(line, { label: line.label || "" }), blocks[of[i]].first === i ? { block: of[i] } : {}));
+    const rows = listing().lines.map((line, i) => Object.assign(lineOf(line, { label: line.label || "" }), blocks[of[i]].firstInstruction === i ? { block: of[i] } : {}));
     putLines(body, "raw", [...rows, ...rest()], isLong());
   }
 
@@ -338,7 +338,7 @@
     const foot = (b) => el("div", { class: "bfoot" }, "↳ ", successorLinks(b));
     const headText = (b, k) => `${title(b, k)}${from[k].length ? "  from " + from[k].map(blockName).join(", ") : ""}`;
     const footText = (b) => "↳ " + (edgeText(b).map(([what, name]) => `${what} ${name}`).join(" · ") || "(leaves the function)");
-    const linesOf = (b) => l.lines.slice(b.first, b.first + b.count);
+    const linesOf = (b) => l.lines.slice(b.firstInstruction, b.firstInstruction + b.instructionCount);
     // (Long: each block's lines are rows, one after another; short: each
     // block a panel of its own.)
     const rows = isLong()
@@ -353,7 +353,7 @@
 
   function renderSource(body) {
     const l = listing();
-    const files = l.files || [];
+    const files = l.sources || [];
     const sources = state.message.sources || [];
     const of = blockOfLines();
     const rows = [];
@@ -362,7 +362,7 @@
     }
     let last = null;
     l.lines.forEach((line, i) => {
-      const src = line.source;
+      const src = line.sourceIndex === undefined ? null : [line.sourceIndex, line.line];
       const key = src ? src.join(":") : "";
       if (key !== last) {
         last = key;
@@ -395,7 +395,7 @@
           rows.push({ make: () => el("div", { class: "src" }, el("span", { class: "where muted" }, "(no line)")), text: "(no line)" });
         }
       }
-      rows.push(Object.assign(lineOf(line, { label: line.label || "" }), l.blocks[of[i]].first === i ? { block: of[i] } : {}));
+      rows.push(Object.assign(lineOf(line, { label: line.label || "" }), l.blocks[of[i]].firstInstruction === i ? { block: of[i] } : {}));
     });
     putLines(body, "source", [...rows, ...rest()], isLong());
   }
@@ -418,7 +418,7 @@
     const cw = charWidth();
     const lineH = 17;
     const sizes = l.blocks.map((b, k) => {
-      const lines = l.lines.slice(b.first, b.first + b.count);
+      const lines = l.lines.slice(b.firstInstruction, b.firstInstruction + b.instructionCount);
       const longest = Math.max(blockName(k).length + 2, ...lines.map((x) => x.text.length + (state.bytes ? x.bytes.length * 1.5 + 2 : 0) + 10));
       return { w: Math.min(720, Math.ceil(longest * cw) + 20), h: (lines.length + 1) * lineH + 12 };
     });
@@ -451,9 +451,9 @@
           onmouseenter: () => highlight(k, true),
           onmouseleave: () => highlight(k, false),
         },
-        el("div", { class: "ghead" }, el("span", { class: "bname" }, k === 0 && !b.label ? l.name : blockName(k)), el("span", { class: "muted" }, hex(l.lines[b.first].address))),
-        l.lines.slice(b.first, b.first + b.count).map((line, i) =>
-          el("div", { class: "gline", "data-line": String(b.first + i) }, state.bytes ? el("span", { class: "bytes" }, line.bytes) : null, el("span", { class: "ins" }, instruction(line)), varNote(line))
+        el("div", { class: "ghead" }, el("span", { class: "bname" }, k === 0 && !b.label ? l.name : blockName(k)), el("span", { class: "muted" }, hex(l.lines[b.firstInstruction].address))),
+        l.lines.slice(b.firstInstruction, b.firstInstruction + b.instructionCount).map((line, i) =>
+          el("div", { class: "gline", "data-line": String(b.firstInstruction + i) }, state.bytes ? el("span", { class: "bytes" }, line.bytes) : null, el("span", { class: "ins" }, instruction(line)), varNote(line))
         )
       );
       Object.assign(node.style, { left: n.x + "px", top: n.y + "px", width: n.w + "px", minHeight: n.h + "px" });
@@ -638,7 +638,7 @@
         if (b.label) {
           lines.push(b.label + ":");
         }
-        for (const x of l.lines.slice(b.first, b.first + b.count)) {
+        for (const x of l.lines.slice(b.firstInstruction, b.firstInstruction + b.instructionCount)) {
           lines.push(`  ${pad(hex(x.address), 16)}  ${x.text}`);
         }
         void k;

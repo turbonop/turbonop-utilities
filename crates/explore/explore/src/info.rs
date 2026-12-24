@@ -1,0 +1,187 @@
+//! What a file is, what it holds, and which commands read it.
+
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use turbonop_image::AnyImage;
+use turbonop_metadata::{Facts, Format, Kind};
+use turbonop_mmap::Mmap;
+use turbonop_pe_image::directory;
+use turbonop_program::Opened;
+
+use crate::{Error, Session};
+
+/// Which files.
+#[derive(Clone, Copy, Debug)]
+pub struct Request<'a> {
+    /// The files: each is answered of, whatever it is.
+    pub files: &'a [PathBuf],
+}
+
+/// What each file is.
+#[derive(Clone, Debug, Serialize)]
+pub struct Response {
+    /// The files, in the order they were asked of.
+    pub files: Vec<File>,
+}
+
+/// A file.
+#[derive(Clone, Debug, Serialize)]
+pub struct File {
+    /// It, as it was given.
+    pub path: PathBuf,
+    /// What it is, or why it can't be read.
+    #[serde(flatten)]
+    pub outcome: Outcome,
+}
+
+/// What a file is, if it could be read.
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum Outcome {
+    /// What it is.
+    Read(Box<Contents>),
+    /// It couldn't be read.
+    Unread {
+        /// Why.
+        error: String,
+    },
+}
+
+/// What a file is, and holds.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Contents {
+    /// Its format, kind, architectures, and debug information.
+    #[serde(flatten)]
+    pub facts: Facts,
+    /// What it holds, as its format and kind have it, a line each.
+    pub details: Vec<String>,
+    /// Whether a strip would take something from it: its debug information,
+    /// or its symbols.
+    pub strippable: bool,
+    /// The commands that read it, by their names.
+    pub commands: Vec<&'static str>,
+}
+
+/// Says what `request`'s files are. (One that can't be read is an answer
+/// too.)
+///
+/// # Errors
+///
+/// None but [`Error::Cancelled`].
+pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
+    let mut files = Vec::with_capacity(request.files.len());
+    for path in request.files {
+        session.check()?;
+        let outcome = match Mmap::open(path) {
+            Ok(data) => Outcome::Read(Box::new(contents(session, path, &data))),
+            Err(e) => Outcome::Unread {
+                error: e.to_string(),
+            },
+        };
+        files.push(File {
+            path: path.clone(),
+            outcome,
+        });
+    }
+    Ok(Response { files })
+}
+
+fn contents(session: &Session, path: &Path, data: &[u8]) -> Contents {
+    let facts = Facts::of(path, data, session.slice());
+    Contents {
+        details: turbonop_metadata::details(data),
+        strippable: !turbonop_size::strip::ranges(data).is_empty(),
+        commands: commands(session, path, data, &facts),
+        facts,
+    }
+}
+
+/// The commands that read the file at `path`: those that have something to
+/// say of it.
+fn commands(session: &Session, path: &Path, data: &[u8], facts: &Facts) -> Vec<&'static str> {
+    let mut all = vec!["info"];
+    if turbonop_binary_diff::is_pdb(data) {
+        all.extend(["dump pdb", "types", "diff"]);
+    }
+    if facts.has_pdb() {
+        all.push("dump pdb");
+    }
+    if facts.has_dwarf {
+        all.push("dump dwarf");
+    }
+    if facts.format == Format::Other {
+        return all;
+    }
+    all.extend(["dump", "size"]);
+    let linked = facts.kind == Kind::Linked;
+    // (A debug file is read as an object is.)
+    let object = match facts.kind {
+        Kind::Object => facts.format != Format::Archive,
+        kind => kind == Kind::Debug,
+    };
+    if linked {
+        all.extend(["resources", "deps", "security", "budget"]);
+        if matches!(facts.format, Format::Pe | Format::MachO) {
+            all.push("signature");
+        }
+    }
+    let managed = AnyImage::parse_with(data, session.slice()).is_ok_and(|image| {
+        image
+            .pe()
+            .is_some_and(|pe| pe.data_directory(directory::COM_DESCRIPTOR).is_some())
+    });
+    if managed {
+        all.extend(["disasm", "at"]);
+        return all;
+    }
+    if !linked && !object {
+        return all;
+    }
+    all.extend([
+        "diff",
+        "symbols",
+        "about",
+        "disasm",
+        "data",
+        "refs",
+        "why",
+        "vtables",
+        "part",
+        "at",
+        "findings",
+        "recommend",
+        "export",
+    ]);
+    // (An object's is its own.)
+    let debug = if linked {
+        facts.has_debug()
+    } else {
+        Opened::open_with(path, None, session.slice()).is_ok()
+    };
+    if debug {
+        all.extend(["types", "inlines", "sourcefiles"]);
+    }
+    if !linked {
+        return all;
+    }
+    all.extend(["init", "symbolize", "batch"]);
+    // (A WebAssembly module's references are by index: it has none.)
+    if facts.format != Format::Wasm {
+        all.push("relocations");
+    }
+    // (MSVC's `__annotation`s: a PDB's.)
+    if facts.has_pdb() {
+        all.push("annotations");
+    }
+    // (What Rust compiles to, by its names; a future's type, only the debug
+    // information has.)
+    if facts.rust {
+        all.extend(["generics", "panics"]);
+        if debug {
+            all.push("futures");
+        }
+    }
+    all
+}

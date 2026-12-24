@@ -28,11 +28,12 @@ pub struct Request<'a> {
 
 /// How an image keeps to a budget.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Response {
     /// Whether it does: nothing exceeds a limit.
     pub met: bool,
     /// How many rules the budget has.
-    pub rules: usize,
+    pub rule_count: usize,
     /// The limits exceeded.
     pub violations: Vec<Violation>,
     /// Of each image no debug information was found for, that, and what its
@@ -85,7 +86,10 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         };
         let maps = maps_of(&files, sources, request.stripped, session.slice())?;
         if maps.inferred {
-            notes.push(turbonop_program::inferred_note(files.image));
+            notes.push(turbonop_program::inferred_note(
+                files.image,
+                maps.refused.as_deref(),
+            ));
         }
         Ok(Totals::of(&maps, &names))
     };
@@ -96,7 +100,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         .map_err(|why| wrong(&why))?;
     Ok(Response {
         met: violations.is_empty(),
-        rules: budget.rules.len(),
+        rule_count: budget.rules.len(),
         violations,
         notes,
     })

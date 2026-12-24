@@ -47,10 +47,11 @@ fn symbols_at_the_images_addresses() {
                 .iter()
                 .find(|r| r["name"] == name)
                 .unwrap_or_else(|| panic!("{image}: {v}"))["rva"]
-                .as_u64()
+                .as_str()
+                .map(str::to_string)
         };
-        assert_eq!(rva("used(int)"), Some(used), "{image}");
-        assert_eq!(rva("unused(int)"), Some(unused), "{image}");
+        assert_eq!(rva("used(int)"), Some(format!("{used:#x}")), "{image}");
+        assert_eq!(rva("unused(int)"), Some(format!("{unused:#x}")), "{image}");
         assert!(
             v["rows"][0]["compiland"]
                 .as_str()
@@ -70,15 +71,15 @@ fn separate_debug_file() {
     ]);
     let v: serde_json::Value = serde_json::from_str(&info).unwrap();
     assert!(
-        v[0]["debug"]["path"]
+        v["files"][0]["debug"]["path"]
             .as_str()
             .unwrap()
             .ends_with("program.debug"),
         "{v}"
     );
-    assert_eq!(v[0]["debug"]["kind"], "dwarf");
+    assert_eq!(v["files"][0]["debug"]["kind"], "dwarf");
     // (A PDB's annotations aren't DWARF's.)
-    let tools: Vec<&str> = v[0]["tools"]
+    let tools: Vec<&str> = v["files"][0]["commands"]
         .as_array()
         .unwrap()
         .iter()
@@ -111,5 +112,5 @@ fn in_its_linkers_terms() {
     let out = hexcavator(&["recommend", "-json", mingw("program.exe").to_str().unwrap()]);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["toolchain"], "gnu");
-    assert_eq!(v["debug"], true);
+    assert_eq!(v["hasDebug"], true);
 }

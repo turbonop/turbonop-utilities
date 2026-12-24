@@ -175,7 +175,7 @@ fn grouping_sorting_limits() {
         ]
     );
     assert_eq!(names("sort by size desc limit 2"), ["table", "main"]);
-    assert_eq!(names("limit 0"), Vec::<String>::new());
+    assert_eq!(names("limit 0"), names("name~''"));
     let err = run(&parse("sort by nope", &COLUMNS).unwrap(), &table()).unwrap_err();
     assert!(err.message.contains("can't sort by 'nope'"), "{err}");
 }
@@ -265,4 +265,51 @@ fn hostile_queries() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn what_is_found_is_ordered_searched_and_read_in_part() {
+    let table = table();
+    let of = |query: &str| find(&parse(query, &COLUMNS).unwrap(), &table).unwrap();
+    // In part: as in whole.
+    for query in [
+        "",
+        "sort by size desc",
+        "group by kind",
+        "select name, size limit 2",
+    ] {
+        let (found, all) = (
+            of(query),
+            run(&parse(query, &COLUMNS).unwrap(), &table).unwrap(),
+        );
+        assert_eq!(found.len(), all.rows.len(), "{query}");
+        let parts: Vec<_> = (0..found.len())
+            .flat_map(|i| found.rows(&table, i..i + 1))
+            .collect();
+        assert_eq!(parts, all.rows, "{query}");
+        assert!(found.rows(&table, found.len()..usize::MAX).is_empty());
+        assert!(found.rows(&table, usize::MAX..usize::MAX).is_empty());
+    }
+    // Unknown last, both ways.
+    let library = of("").column("LIB").unwrap();
+    for descending in [false, true] {
+        let mut found = of("");
+        found.order_by(&table, library, descending);
+        let rows = found.rows(&table, 0..usize::MAX);
+        let known = rows.iter().take_while(|r| r[library] != Value::Null);
+        let known = known.count();
+        assert!(known > 0 && known < rows.len());
+        assert!(rows[known..].iter().all(|r| r[library] == Value::Null));
+    }
+    // Searched: in the columns shown, in either case; grouped rows too.
+    let mut found = of("");
+    found.keep_with(&table, "STD::V");
+    assert!(!found.is_empty() && found.len() < table.rows());
+    let mut found = of("select kind");
+    found.keep_with(&table, "std::v");
+    assert!(found.is_empty());
+    let mut found = of("group by kind");
+    let all = found.len();
+    found.keep_with(&table, "func");
+    assert!(!found.is_empty() && found.len() < all);
 }

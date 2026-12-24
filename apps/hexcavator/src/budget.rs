@@ -11,13 +11,26 @@ use turbonop_program::maps::Files;
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
 
-pub(crate) const ABOUT: &str = "\
-Holds an image to a size budget: a file of JSON rules, limits on sizes (of
+pub(crate) const ABOUT: &str = r#"Holds an image to a size budget: a file of JSON rules, limits on sizes (of
 the whole, or of a section, library, symbol, ... by any data source of
 `hexcavator size`) and on growth from a base image, given after `--`. Prints
 what exceeds it.
 
-Exit status: 0 if nothing does, 1 if anything does.";
+  { "rules": [
+    { "name": "image", "maxFile": "120 MiB" },
+    { "source": "sections", "match": "^\\.text$", "maxVm": "90 MiB" },
+    { "source": "symbols", "maxFileGrowth": "4 KiB" },
+    { "source": "libraries", "match": "third_party", "sum": true,
+      "maxFileGrowth": 0 }
+  ] }
+
+A rule with no `source` is for the whole image; with one, for each of its
+names that `match` (a regular expression) finds, or, with `sum`, for all of
+them together. The limits: maxFile and maxVm, sizes in the file and in
+memory; maxFileGrowth and maxVmGrowth, more than the base has. Each is a
+number of bytes, or a string with a unit.
+
+Exit status: 0 if nothing does, 1 if anything does."#;
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
@@ -74,9 +87,7 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         stripped: args.has("stripped"),
     };
     let found = budget::compute(session, &request)?;
-    for note in &found.notes {
-        crate::out::note(Some(note));
-    }
+    crate::out::notes(&found.notes);
     let met = found.met;
     let printed = crate::out::answer(args, found, shown)?;
     Ok(if met || printed != ExitCode::SUCCESS {
@@ -97,21 +108,25 @@ fn shown(found: &Response) -> String {
         let _ = writeln!(
             out,
             "FAIL  {what}: {} {} > {}",
-            v.measure,
+            v.measure.replace('-', " "),
             number(v.actual),
             number(v.limit)
         );
     }
     let failed: BTreeSet<&str> = found.violations.iter().map(|v| v.rule.as_str()).collect();
     let _ = if found.met {
-        writeln!(out, "Budget met: {} rules", found.rules)
+        writeln!(
+            out,
+            "Budget met: {}",
+            crate::out::counted(found.rule_count, "rule", "rules")
+        )
     } else {
         writeln!(
             out,
-            "Budget exceeded: {} of {} rules, {} limits",
+            "Budget exceeded: {} of {}, {}",
             failed.len(),
-            found.rules,
-            found.violations.len()
+            crate::out::counted(found.rule_count, "rule", "rules"),
+            crate::out::counted(found.violations.len(), "limit", "limits")
         )
     };
     out

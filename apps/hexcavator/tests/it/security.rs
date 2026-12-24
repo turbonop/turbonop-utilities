@@ -22,7 +22,22 @@ fn checks(file: &str) -> serde_json::Value {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    serde_json::from_slice(&out.stdout).unwrap()
+    first(&out.stdout)
+}
+
+/// What is said of the one file asked about.
+fn first(stdout: &[u8]) -> serde_json::Value {
+    let mut v: serde_json::Value = serde_json::from_slice(stdout).unwrap();
+    v["files"][0].take()
+}
+
+/// The first value `v`'s audit has of the link's `name`.
+fn recorded<'a>(v: &'a serde_json::Value, name: &str) -> &'a str {
+    let all = v["audit"]["linkerOptions"].as_array().unwrap();
+    let one = all.iter().find(|o| o["name"] == name);
+    one.unwrap_or_else(|| panic!("no {name}: {v}"))["value"]
+        .as_str()
+        .unwrap()
 }
 
 /// The state of check `name`.
@@ -63,7 +78,10 @@ fn elf_on_and_off() {
     // Static: RELRO with nothing bound at run time.
     assert_eq!(state(&p, "RELRO"), "on");
     // A shared library is position-independent, whatever its flags.
-    assert_eq!(state(&checks("testdata/elf/program.so"), "PIE"), "n/a");
+    assert_eq!(
+        state(&checks("testdata/elf/program.so"), "PIE"),
+        "not-applicable"
+    );
     // Lazily bound: partial RELRO; not if there is nothing to bind lazily.
     assert_eq!(
         state(&checks("testdata/elf/program.so"), "RELRO"),
@@ -92,7 +110,7 @@ fn pe_and_macho() {
     ] {
         assert_eq!(state(&pe, name), "off", "{name}");
     }
-    assert_eq!(state(&pe, "SafeSEH"), "n/a");
+    assert_eq!(state(&pe, "SafeSEH"), "not-applicable");
     let m = checks("testdata/macho/program-arm64");
     assert_eq!(state(&m, "PIE"), "on");
     assert_eq!(state(&m, "Code signature"), "partial");
@@ -111,8 +129,8 @@ fn audit_names_the_objects_built_differently() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    let options = v["audit"]["options"].as_array().unwrap();
+    let v = first(&out.stdout);
+    let options = v["audit"]["compilerOptions"].as_array().unwrap();
     let option = |name: &str| {
         options
             .iter()
@@ -150,27 +168,19 @@ fn audit_names_the_objects_built_differently() {
         .iter()
         .find(|b| b["object"].as_str().unwrap().ends_with("main.obj"))
         .unwrap();
-    assert_eq!(main["library"], "");
+    assert_eq!(main["library"], serde_json::Value::Null);
     assert!(main["tool"].as_str().unwrap().ends_with("cl.exe"), "{main}");
     assert!(main["source"].as_str().unwrap().ends_with(".cpp"), "{main}");
     assert!(main["command"].as_str().unwrap().contains("-c"), "{main}");
-    assert!(!main["cwd"].as_str().unwrap().is_empty(), "{main}");
+    assert!(!main["directory"].as_str().unwrap().is_empty(), "{main}");
     assert!(builds.iter().any(|b| {
         b["library"]
             .as_str()
-            .unwrap()
-            .to_ascii_lowercase()
-            .ends_with(".lib")
+            .is_some_and(|l| l.to_ascii_lowercase().ends_with(".lib"))
     }));
-    let linker = &v["audit"]["linker"];
-    assert!(
-        linker["exe"].as_str().unwrap().ends_with("link.exe"),
-        "{linker}"
-    );
-    assert!(
-        linker["cmd"].as_str().unwrap().contains("/OUT:"),
-        "{linker}"
-    );
+    let linker = &v["audit"]["linkerOptions"];
+    assert!(recorded(&v, "exe").ends_with("link.exe"), "{linker}");
+    assert!(recorded(&v, "cmd").contains("/OUT:"), "{linker}");
     // Text: the same, readable.
     let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
         .args(["security", "-audit"])
@@ -202,7 +212,7 @@ fn audit_of_a_debug_map_names_archives_members() {
         .arg(root().join("testdata/macho/oso/oso-arm64"))
         .output()
         .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let v = first(&out.stdout);
     let builds = v["audit"]["builds"].as_array().unwrap();
     let member = builds
         .iter()
@@ -220,7 +230,7 @@ fn audit_of_a_debug_map_names_archives_members() {
         .iter()
         .find(|b| b["object"].as_str().unwrap().ends_with("program-arm64.o"))
         .unwrap();
-    assert_eq!(program["library"], "");
+    assert_eq!(program["library"], serde_json::Value::Null);
     assert_eq!(program["source"], "program.c");
 }
 
@@ -231,7 +241,7 @@ fn audit_of_a_debug_map_names_archives_members() {
 fn wasm() {
     let v = checks("testdata/wasm/startup.wasm");
     assert_eq!(v["format"], "wasm");
-    assert_eq!(state(&v, "Isolated code"), "n/a");
+    assert_eq!(state(&v, "Isolated code"), "not-applicable");
     assert_eq!(state(&v, "Stack canaries"), "off");
     let features = v["checks"]
         .as_array()
@@ -259,7 +269,7 @@ fn audit(file: &str) -> serde_json::Value {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    serde_json::from_slice(&out.stdout).unwrap()
+    first(&out.stdout)
 }
 
 /// Split DWARF's units are audited as the same program's are without it
@@ -297,26 +307,20 @@ fn audit_of_split_dwarf() {
 #[test]
 fn audit_names_the_linker_of_every_format() {
     let v = audit("testdata/linkmap/program-elf-g");
-    let comment = v["audit"]["linker"]["comment"].as_str().unwrap();
+    let comment = recorded(&v, "comment");
     assert!(comment.starts_with("Linker: LLD "), "{v}");
     // (No dSYM: the record still.)
     let v = audit("testdata/linkmap/program-macho");
     assert!(v["auditError"].is_string(), "{v}");
-    assert_eq!(v["audit"]["linker"]["platform"], "macos 13.0 (SDK 13.0)");
-    assert!(v["audit"]["linker"]["lld"].is_string(), "{v}");
+    assert_eq!(recorded(&v, "platform"), "macos 13.0 (SDK 13.0)");
+    assert!(!recorded(&v, "lld").is_empty(), "{v}");
     let v = audit("testdata/wasm/sample-dwarf.wasm");
-    assert_eq!(v["audit"]["linker"]["language"], "Rust", "{v}");
-    assert!(
-        v["audit"]["linker"]["processed-by"]
-            .as_str()
-            .unwrap()
-            .starts_with("rustc "),
-        "{v}"
-    );
+    assert_eq!(recorded(&v, "language"), "Rust", "{v}");
+    assert!(recorded(&v, "processed-by").starts_with("rustc "), "{v}");
     // A PE image's linker version, with its PDB's record.
     let v = audit("testdata/xref/xref-x64.exe");
-    assert!(v["audit"]["linker"]["linker version"].is_string(), "{v}");
-    assert!(v["audit"]["linker"]["exe"].is_string(), "{v}");
+    assert!(!recorded(&v, "linker version").is_empty(), "{v}");
+    assert!(!recorded(&v, "exe").is_empty(), "{v}");
 }
 
 /// Several images are answered as an array, however many of them can be
@@ -335,8 +339,13 @@ fn several_images_are_an_array() {
     assert_eq!(code, Some(3));
     assert!(String::from_utf8_lossy(&stderr).contains("nonesuch"));
     let v: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
-    assert_eq!(v.as_array().map(Vec::len), Some(1), "{v}");
-    assert_eq!(v[0]["format"], "pe", "{v}");
+    assert_eq!(v["files"].as_array().map(Vec::len), Some(2), "{v}");
+    assert_eq!(v["files"][0]["format"], "pe", "{v}");
+    let failed = &v["files"][1];
+    assert!(
+        failed["path"].as_str().unwrap().contains("nonesuch") && failed["error"].is_string(),
+        "{v}"
+    );
     // One, which can't be read: only why.
     let (code, stdout, stderr) = of(&["testdata/nonesuch"]);
     assert_eq!((code, stdout.is_empty()), (Some(3), true));

@@ -381,13 +381,13 @@ pub fn compare(a: &Path, b: &Path, omit: Omissions) -> Result<Verdict, String> {
     let order_matters = matches!(omit, Omissions::TurbonopLink | Omissions::TurbonopLinkKept);
     if differs(&image, omit, &c) || (order_matters && c.reordered) {
         equivalent = false;
-        text.push_str(&image.text(&oi));
+        text.push_str(&image.text(a, b));
     }
     if let Some((o, r)) = &pdb
         && differs(r, omit, &c)
     {
         equivalent = false;
-        text.push_str(&r.text(o));
+        text.push_str(&r.text(&o.a, &o.b));
     }
     Ok(Verdict { equivalent, text })
 }

@@ -6,6 +6,7 @@ mod addresses;
 mod config;
 mod names;
 mod overview;
+mod rows;
 mod table;
 
 pub use addresses::{Addresses, NameAddresses, addresses};
@@ -13,6 +14,7 @@ pub use config::{BuiltIn, Custom, Rewrite, Sources, configuration, sources};
 pub use names::{MangledName, MangledNames, mangled_names};
 pub(crate) use overview::named;
 pub use overview::{Attributed, DebugSource, Named, Overview, SectionSize, overview, sizebench};
+pub use rows::Rows;
 pub use table::{Table, table};
 
 use std::path::{Path, PathBuf};
@@ -85,11 +87,13 @@ pub struct ReportRequest<'a> {
 
 /// An answer, and what is to be said of it: of each image no debug
 /// information was found for, that, and what the answer rests on instead.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct Noted<T> {
     /// The answer.
+    #[serde(flatten)]
     pub answer: T,
     /// What is to be said.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
 }
 
@@ -182,8 +186,10 @@ impl<'a> Reader<'a> {
         let sources: Vec<Source> = sources.iter().map(|s| s.source).collect();
         let maps = maps_of(&files, &sources, self.images.stripped, self.session.slice())?;
         if maps.inferred {
-            self.notes
-                .push(turbonop_program::inferred_note(files.image));
+            self.notes.push(turbonop_program::inferred_note(
+                files.image,
+                maps.refused.as_deref(),
+            ));
         }
         Ok(maps)
     }

@@ -1,14 +1,19 @@
 //! An image's symbols, filtered, grouped, and sorted (see [`turbonop_query`]
 //! for the language).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Serialize, Serializer};
+use turbonop_image::ImageView as _;
+use turbonop_program::cache;
 use turbonop_program_model::table::{COLUMNS, SymbolTable};
-use turbonop_query::Value;
+use turbonop_query::{Found, Kind, Query, Value};
 
-use crate::{Error, Session};
+use crate::{Address, Error, Session};
+
+/// How many rows there are at most, if nothing says.
+const DEFAULT_ROWS: usize = 20;
 
 /// Which symbols, and what of them.
 #[derive(Clone, Copy, Debug)]
@@ -19,6 +24,19 @@ pub struct Request<'a> {
     pub debug: Option<&'a Path>,
     /// The query; without one, every symbol, largest first.
     pub query: Option<&'a str>,
+    /// Only the rows with this text in a column, in any case.
+    pub filter: Option<&'a str>,
+    /// The column to order the rows by, rather than as the query says:
+    /// numbers the largest first; addresses from the lowest; text by its
+    /// letters and the numbers in it, from A.
+    pub sort: Option<&'a str>,
+    /// Whether that is reversed.
+    pub reverse: bool,
+    /// The first row to give, of those the query and the filter leave.
+    pub from: usize,
+    /// How many rows to give, at most; none: as many as the query asks for
+    /// (20, if it doesn't say).
+    pub limit: Option<usize>,
 }
 
 impl<'a> Request<'a> {
@@ -28,6 +46,11 @@ impl<'a> Request<'a> {
             image,
             debug: None,
             query: None,
+            filter: None,
+            sort: None,
+            reverse: false,
+            from: 0,
+            limit: Some(usize::MAX),
         }
     }
 }
@@ -36,14 +59,19 @@ impl<'a> Request<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Response {
     /// The rows its filter kept, before grouping and its limit.
-    pub matched: usize,
+    pub match_count: usize,
+    /// How many rows the query gives (that have the filter's text): these
+    /// are of them.
+    pub row_count: usize,
+    /// The first of these, of those.
+    pub from: usize,
     /// The columns' names.
     pub columns: Vec<String>,
     /// The rows: a value for each column.
     pub rows: Vec<Vec<Value<'static>>>,
     /// That no debug information was found, and what the answer rests on
     /// instead, if so.
-    pub note: Option<String>,
+    pub notes: Vec<String>,
 }
 
 /// (Each row by its columns' names.)
@@ -66,6 +94,7 @@ impl Serialize for Response {
                 for (column, value) in self.0.iter().zip(self.1) {
                     match value {
                         Value::Int(n) => row.serialize_entry(column, n)?,
+                        Value::Address(a) => row.serialize_entry(column, &Address(*a))?,
                         Value::Str(s) => row.serialize_entry(column, s)?,
                         Value::Bool(b) => row.serialize_entry(column, b)?,
                         Value::Null => row.serialize_entry(column, &())?,
@@ -75,10 +104,12 @@ impl Serialize for Response {
             }
         }
         let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("matched", &self.matched)?;
+        map.serialize_entry("matchCount", &self.match_count)?;
+        map.serialize_entry("rowCount", &self.row_count)?;
+        map.serialize_entry("from", &self.from)?;
         map.serialize_entry("rows", &Rows(self))?;
-        if let Some(note) = &self.note {
-            map.serialize_entry("note", note)?;
+        if !self.notes.is_empty() {
+            map.serialize_entry("notes", &self.notes)?;
         }
         map.end()
     }
@@ -126,16 +157,62 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let modules = modules.map_err(unread)?;
     let lines = lines.map_err(unread)?;
     session.check()?;
+    let shown: Vec<u64> = program
+        .symbols()?
+        .iter()
+        .map(|s| program.image.shown_address(s.addr))
+        .collect();
+    let files: Vec<PathBuf> = files.iter().map(|f| f.to_path_buf()).collect();
+    let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
     let (model, symbols) = program.into_built()?;
-    let table = SymbolTable::new(&model, &symbols, &modules).with_lines(&lines);
-    let out = turbonop_query::run(&parsed, &table).map_err(|e| Error::Request(e.message))?;
+    let table = SymbolTable::new(&model, &symbols, &modules)
+        .with_addresses(&shown)
+        .with_lines(&lines);
+    // (Kept between the pages of one list, which are asked for in turn.)
+    let what = format!(
+        "symbols {query}\0{:?} {:?} {}",
+        request.filter, request.sort, request.reverse
+    );
+    let found = cache::remember(&files, session.slice(), &what, || {
+        find(&parsed, &table, request)
+    })?;
+    session.check()?;
+    let limit = request.limit.unwrap_or(match parsed.limit {
+        Some(_) => usize::MAX,
+        None => DEFAULT_ROWS,
+    });
+    let from = request.from.min(found.len());
+    let response = Response {
+        match_count: found.matched,
+        row_count: found.len(),
+        from,
+        columns: found.columns.clone(),
+        rows: found.rows(&table, from..from.saturating_add(limit)),
+        notes: crate::session::notes(&opened),
+    };
     turbonop_program::dispose(table);
-    let note = crate::session::note(&opened);
     turbonop_program::dispose((model, symbols, modules, lines, opened));
-    Ok(Response {
-        matched: out.matched,
-        columns: out.columns,
-        rows: out.rows,
-        note,
-    })
+    Ok(response)
+}
+
+/// All the rows that `request` is for, in its order.
+fn find(query: &Query, table: &SymbolTable<'_>, request: &Request<'_>) -> Result<Found, Error> {
+    let mut found = turbonop_query::find(query, table).map_err(|e| Error::Request(e.message))?;
+    if let Some(text) = request.filter {
+        found.keep_with(table, text);
+    }
+    if let Some(name) = request.sort {
+        let column = found.column(name).ok_or_else(|| {
+            let columns = found.columns.join(", ");
+            Error::Request(format!(
+                "no column '{name}' to sort by: there are {columns}"
+            ))
+        })?;
+        // (What isn't a column of the table's own is a count.)
+        let mut own = COLUMNS.iter();
+        let own = own.find(|c| c.name.eq_ignore_ascii_case(name));
+        let descending = own.is_none_or(|c| c.kind == Kind::Int);
+        found.order_by(table, column, descending != request.reverse);
+    }
+    Ok(found)
 }

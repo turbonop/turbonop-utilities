@@ -15,7 +15,7 @@ pub struct Layout {
     /// Its size in bytes.
     pub size: u64,
     /// Whether it is a union.
-    pub union: bool,
+    pub is_union: bool,
     /// The bytes that hold nothing, unused bits counted in whole bytes; 0
     /// if that isn't known (`incomplete`).
     pub waste: u64,
@@ -38,6 +38,7 @@ pub struct Layout {
 
 /// A part of a layout: a base, a member, a table's pointer, or a hole.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Part {
     /// From the start of the type.
     pub offset: u64,
@@ -111,7 +112,7 @@ impl Serialize for When {
 }
 
 fn label<S: Serializer>(kind: &PartKind, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(kind.label())
+    crate::word(&kind.label(), serializer)
 }
 
 impl Layout {
@@ -119,7 +120,7 @@ impl Layout {
         Self {
             name: l.name.clone(),
             size: l.size,
-            union: l.union,
+            is_union: l.union,
             waste: l.waste(),
             padding: l.padding,
             bit_padding: l.bit_padding,

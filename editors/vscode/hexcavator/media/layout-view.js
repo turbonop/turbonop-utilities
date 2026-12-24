@@ -26,7 +26,7 @@
     list: null,
   };
 
-  const label = (p) => (p.kind === "member" ? p.name : `[${p.kind}]`);
+  const label = (p) => (p.kind === "member" ? p.name : `[${p.kind.replace("-", " ")}]`);
   const at = (offset, p) => (p.bit != null ? `${offset}.${p.bit}` : String(offset));
   const extent = (p) => (p.bits != null ? `:${p.bits}` : String(p.size));
 
@@ -92,7 +92,7 @@
     const l = state.layout;
     const name = baseName(state.file);
     $("header").replaceChildren(
-      el("div", { class: "title" }, el("span", { class: "name" }, (l.union ? "union " : "") + l.name), el("span", { class: "path", title: state.file }, name)),
+      el("div", { class: "title" }, el("span", { class: "name" }, (l.isUnion ? "union " : "") + l.name), el("span", { class: "path", title: state.file }, name)),
       el(
         "div",
         { class: "chips" },
@@ -100,8 +100,8 @@
         el("span", { class: "chip" + (l.waste ? " grows" : "") }, el("b", {}, "Padding "), l.incomplete ? "unknown" : `${l.waste.toLocaleString()} B`),
         // What it owns in the binary (an image's types): its functions'
         // code, and its static members, vtables, and RTTI.
-        l.owns ? el("span", { class: "chip", title: `${l.owns.functions} functions` }, el("b", {}, "Code "), `${l.owns.code.toLocaleString()} B`) : null,
-        l.owns ? el("span", { class: "chip", title: "static members, vtables, RTTI" }, el("b", {}, "Data "), `${l.owns.data.toLocaleString()} B`) : null
+        l.owns ? el("span", { class: "chip", title: `${l.owns.functionCount} functions` }, el("b", {}, "Code "), `${l.owns.codeSize.toLocaleString()} B`) : null,
+        l.owns ? el("span", { class: "chip", title: "static members, vtables, RTTI" }, el("b", {}, "Data "), `${l.owns.dataSize.toLocaleString()} B`) : null
       )
     );
     $("toolbar").replaceChildren(
@@ -181,7 +181,7 @@
             r.open ? "▾" : "▸"
           )
         : el("span", { class: "twisty leaf" });
-    const hole = p.kind === "padding" || p.kind === "tail padding" || p.kind === "bit padding";
+    const hole = p.kind === "padding" || p.kind === "tail-padding" || p.kind === "bit-padding";
     return el(
       "tr",
       {
@@ -224,7 +224,7 @@
     return el(
       "section",
       { class: "owns" },
-      el("h3", {}, `In the binary: ${o.functions} functions (${o.code.toLocaleString()} B of code), ${o.data.toLocaleString()} B of data`),
+      el("h3", {}, `In the binary: ${o.functionCount} functions (${o.codeSize.toLocaleString()} B of code), ${o.dataSize.toLocaleString()} B of data`),
       o.symbols.length
         ? table
         : el("p", { class: "muted" }, "None of its code or data is in the binary."),

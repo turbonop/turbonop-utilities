@@ -60,7 +60,7 @@ pub enum Response {
 #[derive(Clone, Debug, Serialize)]
 pub struct List<T> {
     /// The binary's name.
-    pub file: String,
+    pub path: String,
     /// What it holds.
     pub items: Vec<T>,
     /// Whether there is more: only of a damaged one.
@@ -151,7 +151,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         Question::List => Response::List(List {
             items: held.items.iter().map(|i| entry(&held, i)).collect(),
             truncated: held.cut,
-            file,
+            path: file,
         }),
         Question::All { most } => {
             let items = held.items.iter().map(|i| {
@@ -161,7 +161,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             Response::All(List {
                 items: items.collect::<Result<_, Error>>()?,
                 truncated: held.cut,
-                file,
+                path: file,
             })
         }
     })

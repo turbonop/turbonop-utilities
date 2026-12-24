@@ -53,7 +53,7 @@ use turbonop_xref::{Arch, Builder, Graph, Node, Reach};
 
 use turbonop_elf::{SectionType, SegmentType, SymbolBinding, SymbolVisibility, section_index};
 use turbonop_program_model::Model;
-use turbonop_program_model::data::{data_words, file_bytes, file_bytes_in};
+use turbonop_program_model::data::{Loaded, data_words, file_bytes, file_bytes_in};
 use turbonop_program_model::symbols::{Symbol, SymbolKind};
 
 /// Why a node is a root.
@@ -887,11 +887,8 @@ fn common(
     in_place: Option<&dyn Fn(u64) -> Option<u64>>,
     unnamed: Unnamed,
 ) -> (Builder, Vec<Info>, Vec<turbonop_image::PointerSlot>) {
-    let executable = |addr: u64| {
-        model.sections.iter().any(|s| {
-            s.code() && addr >= s.addr && addr < s.addr.saturating_add(s.size.vm.max(s.size.file))
-        })
-    };
+    let code = Loaded::of(model.sections.iter().filter(|s| s.code()));
+    let executable = |addr: u64| code.holds(addr);
     let mut nodes = symbol_nodes(symbols, &executable);
     let slots = image.pointer_slots();
     let width = u64::from(arch.pointer_size().unwrap_or(8));

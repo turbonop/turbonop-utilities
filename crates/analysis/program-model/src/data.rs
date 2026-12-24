@@ -25,6 +25,41 @@ pub fn file_bytes_in<'d>(
     image.bytes_at(start, len).unwrap_or(&[])
 }
 
+/// The addresses of some sections, to ask which are among them: of a
+/// WebAssembly module, whose data segments are sections, there can be
+/// thousands.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Loaded(Vec<(u64, u64)>);
+
+impl Loaded {
+    /// Those of `sections`.
+    pub fn of<'s>(sections: impl Iterator<Item = &'s crate::Section>) -> Self {
+        let mut spans: Vec<(u64, u64)> = sections
+            .map(|s| {
+                let size = s.size.vm.max(s.size.file);
+                (s.addr, s.addr.saturating_add(size))
+            })
+            .collect();
+        spans.sort_unstable();
+        // (Those that meet, as one: then the last that starts at or before
+        // an address is the only one that can hold it.)
+        spans.dedup_by(|next, last| {
+            let meet = next.0 <= last.1;
+            if meet {
+                last.1 = last.1.max(next.1);
+            }
+            meet
+        });
+        Self(spans)
+    }
+
+    /// Whether one of them holds `address`.
+    pub fn holds(&self, address: u64) -> bool {
+        let after = self.0.partition_point(|s| s.0 <= address);
+        after > 0 && address < self.0[after - 1].1
+    }
+}
+
 /// Whether an ELF section holds what the loader or the unwinder reads, by
 /// its name: addresses in it are symbols', or offsets, not pointers.
 fn is_metadata(name: &str) -> bool {
@@ -65,13 +100,8 @@ pub fn data_words(
     if width == 0 {
         return Vec::new();
     }
-    let loaded: Vec<(u64, u64)> = sections
-        .iter()
-        .map(|s| {
-            let size = s.size.vm.max(s.size.file);
-            (s.addr, s.addr.saturating_add(size))
-        })
-        .collect();
+    let loaded = Loaded::of(sections.iter());
+    let listed = image.sections();
     let big = image.endian() == turbonop_core::Endian::Big;
     let mut out = Vec::new();
     for s in sections
@@ -91,7 +121,7 @@ pub fn data_words(
             s.size.file
         };
         let first = s.addr.checked_next_multiple_of(width).unwrap_or(u64::MAX);
-        let data = file_bytes(image, first, size.saturating_sub(first - s.addr));
+        let data = file_bytes_in(image, listed, first, size.saturating_sub(first - s.addr));
         for (i, w) in data.chunks_exact(width as usize).enumerate() {
             let v = if big {
                 w.iter().fold(0u64, |v, &x| (v << 8) | u64::from(x))
@@ -99,11 +129,48 @@ pub fn data_words(
                 w.iter().rev().fold(0u64, |v, &x| (v << 8) | u64::from(x))
             };
             if let Some(to) = target(v)
-                && loaded.iter().any(|&(start, end)| to >= start && to < end)
+                && loaded.holds(to)
             {
                 out.push((first + i as u64 * width, to));
             }
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_among_sections() {
+        // Out of order, one inside another, two that meet, one of no size,
+        // and one that ends past the last address.
+        let spans = [
+            (0x300, 0x10),
+            (0x100, 0x80),
+            (0x110, 0x10),
+            (0x180, 0x20),
+            (0x200, 0),
+            (u64::MAX - 4, 0x10),
+        ];
+        let sections = spans.map(|(addr, size)| crate::Section {
+            name: String::new(),
+            addr,
+            size: crate::Size { file: 0, vm: size },
+            vm_padding: 0,
+            characteristics: 0,
+            flags: turbonop_image::SectionFlags::default(),
+        });
+        let loaded = Loaded::of(sections.iter());
+        let near = spans.iter().flat_map(|&(at, size)| {
+            let end = at.saturating_add(size);
+            [at - 1, at, end - 1, end, end.saturating_add(1)]
+        });
+        for a in near.chain([0, 0x150, 0x1f0]) {
+            let holds = |&(at, size): &(u64, u64)| a >= at && a < at.saturating_add(size);
+            assert_eq!(loaded.holds(a), spans.iter().any(holds), "{a:#x}");
+        }
+        assert!(!Loaded::default().holds(0));
+    }
 }

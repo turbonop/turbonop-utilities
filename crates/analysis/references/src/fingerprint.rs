@@ -12,6 +12,7 @@ use turbonop_xref::Arch;
 
 use crate::xref::Xref;
 use turbonop_program_model::Model;
+use turbonop_program_model::data::Loaded;
 use turbonop_program_model::symbols::SymbolKind;
 
 /// How many rounds of refinement at most (each splits classes until none
@@ -205,11 +206,8 @@ fn items(
             let len = (end - start).min(available);
             image.bytes_at(start, len).unwrap_or(&[])
         };
-    let writable = |at: u64| {
-        model.sections.iter().any(|s| {
-            at >= s.addr && at < s.addr.saturating_add(s.size.vm.max(s.size.file)) && s.writable()
-        })
-    };
+    let written = Loaded::of(model.sections.iter().filter(|s| s.writable()));
+    let writable = |at: u64| written.holds(at);
     let in_range = |start: u64, end: u64| {
         let i = pointers.partition_point(|p| p.0 < start);
         let j = pointers.partition_point(|p| p.0 < end);

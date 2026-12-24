@@ -305,14 +305,15 @@ impl<'data> ClrInfo<'data> {
 
     /// The names of the image's types and their members.
     pub fn names(&self) -> &Names {
-        self.names
-            .get_or_init(|| self.metadata().map(Names::of).unwrap_or_default())
+        turbonop_par::once(&self.names, || {
+            self.metadata().map(Names::of).unwrap_or_default()
+        })
     }
 
     /// The methods with IL, by address (of several at one, the first by
     /// row).
     pub fn methods(&self) -> &[Method] {
-        self.methods.get_or_init(|| {
+        turbonop_par::once(&self.methods, || {
             let Some(cli) = &self.image else {
                 return Vec::new();
             };

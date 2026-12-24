@@ -137,16 +137,15 @@ impl<'a> Modules<'a> {
             None => {
                 // Else the image's own symbols, or the debug information's
                 // publics, as a table (built once).
-                let functions =
-                    module
-                        .functions
-                        .get_or_init(|| match (&module.debug, &module.image) {
-                            (Some(d), i) => FunctionTable::from_debug(d, i.as_ref())
-                                .ok()
-                                .or_else(|| i.as_ref().map(FunctionTable::from_image)),
-                            (None, Some(i)) => Some(FunctionTable::from_image(i)),
-                            (None, None) => None,
-                        });
+                let functions = turbonop_par::once(&module.functions, || {
+                    match (&module.debug, &module.image) {
+                        (Some(d), i) => FunctionTable::from_debug(d, i.as_ref())
+                            .ok()
+                            .or_else(|| i.as_ref().map(FunctionTable::from_image)),
+                        (None, Some(i)) => Some(FunctionTable::from_image(i)),
+                        (None, None) => None,
+                    }
+                });
                 let (start, name) = functions.as_ref()?.function(at)?;
                 (name.to_string(), start)
             }

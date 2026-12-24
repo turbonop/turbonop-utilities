@@ -146,6 +146,9 @@
     const checks = r.checks || [];
     const on = checks.filter((c) => c.state === "on").length;
     const off = checks.filter((c) => c.state === "off").length;
+    const unknown = checks.filter((c) => c.state === "not-known").length;
+    // What a state is called, and its badge's class, where they aren't its name.
+    const words = { "not-applicable": "n/a", "not-known": "Not known" };
     const tbody = el(
       "tbody",
       {},
@@ -153,7 +156,7 @@
         el(
           "tr",
           { class: "check-" + c.state.replace("/", "") },
-          el("td", { class: "state" }, el("span", { class: "badge " + (c.state === "not-applicable" ? "na" : c.state) }, c.state === "not-applicable" ? "n/a" : c.state[0].toUpperCase() + c.state.slice(1))),
+          el("td", { class: "state" }, el("span", { class: "badge " + (words[c.state] ? "na" : c.state) }, words[c.state] || c.state[0].toUpperCase() + c.state.slice(1))),
           el("td", { class: "cname" }, c.name),
           el("td", { class: "muted" }, c.detail)
         )
@@ -162,7 +165,7 @@
     return card(
       "security",
       "Security Options",
-      `${on} on, ${off} off`,
+      `${on} on, ${off} off` + (unknown ? `, ${unknown} not known` : ""),
       checks.length ? el("table", { class: "rows checks" }, el("thead", {}, el("tr", {}, el("th", {}, "State"), el("th", {}, "Option"), el("th", {}, "Detail"))), tbody) : el("p", { class: "none" }, "No checks for this kind of file.")
     );
   }

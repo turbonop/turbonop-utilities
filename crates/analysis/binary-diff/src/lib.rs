@@ -310,6 +310,9 @@ pub fn compare(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<Report
 mod tests;
 
 #[cfg(test)]
+mod clr_tests;
+
+#[cfg(test)]
 mod equivalence_tests;
 
 #[cfg(test)]

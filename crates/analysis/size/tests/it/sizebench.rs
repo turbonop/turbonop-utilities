@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use turbonop_debuginfo::DebugInfo;
 use turbonop_image::AnyImage;
-use turbonop_program_model::pe::{self, Unsupported};
+use turbonop_program_model::model::{self, Unsupported};
 use turbonop_size::report;
 
 fn root() -> String {
@@ -63,8 +63,8 @@ fn compare(name: &str) -> Option<String> {
     let pdb_data = read(&format!("{}/bin/{name}.pdb", root()));
     let image = AnyImage::parse(&image_data).unwrap();
     let debug = DebugInfo::parse(&pdb_data).unwrap();
-    pe::check(&image, &debug).unwrap();
-    let model = pe::model(&image, &debug).unwrap();
+    model::check(&image, &debug).unwrap();
+    let model = model::model(&image, &debug).unwrap();
     let ours: BTreeSet<String> = report::sizebench_lines(&model).into_iter().collect();
     let text = std::fs::read_to_string(format!("{}/oracle/{name}.txt", root())).unwrap();
     let theirs: BTreeSet<String> = text
@@ -101,7 +101,7 @@ fn rejects_what_sizebench_rejects() {
         let pdb_data = read(&format!("{}/bin/{name}.pdb", root()));
         let image = AnyImage::parse(&image_data).unwrap();
         let debug = DebugInfo::parse(&pdb_data).unwrap();
-        pe::check(&image, &debug)
+        model::check(&image, &debug)
     };
     assert_eq!(
         check("SizeBenchV2.AnalysisEngine.Tests.Dllx64Managed"),
@@ -116,5 +116,5 @@ fn rejects_what_sizebench_rejects() {
     let pdb_data = read(&format!("{}/bin/PEParser.Tests.Dllx86.pdb", root()));
     let image = AnyImage::parse(&image_data).unwrap();
     let debug = DebugInfo::parse(&pdb_data).unwrap();
-    assert_eq!(pe::check(&image, &debug), Err(Unsupported::PdbMismatch));
+    assert_eq!(model::check(&image, &debug), Err(Unsupported::PdbMismatch));
 }

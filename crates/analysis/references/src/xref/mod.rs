@@ -282,10 +282,6 @@ fn loader_data(kind: SymbolKind) -> Option<&'static str> {
     })
 }
 
-fn is_initializer_group(name: &str) -> bool {
-    name.starts_with(".CRT$X") || name.starts_with(".rtc$")
-}
-
 /// What the graph says of each node, while it is built.
 struct Info {
     name: String,

@@ -598,22 +598,10 @@ fn with_image_symbols(
         {
             continue;
         }
-        // Memory only past the file bytes of its section (zero-fill).
-        let file = model
-            .sections
-            .iter()
-            .find(|sec| {
-                s.address >= sec.addr
-                    && s.address < sec.addr.saturating_add(sec.size.vm.max(sec.size.file))
-            })
-            .map_or(0, |sec| {
-                (sec.addr.saturating_add(sec.size.file))
-                    .saturating_sub(s.address)
-                    .min(size)
-            });
         extra.push(Symbol {
             addr: s.address,
-            size: Size { file, vm: size },
+            // (In no section, an absolute symbol's: not in the file.)
+            size: model.size_of(s.address, size).unwrap_or(Size::new(0, size)),
             kind: SymbolKind::Public,
             folded: false,
             name: demangler.source_name(
@@ -879,19 +867,6 @@ pub fn string_literal_length(name: &str) -> Option<u64> {
         }
         _ => None,
     }
-}
-
-/// Whether `addr` is in memory-only (zero-fill) data: by the model's group
-/// there, or, if it has none (only a PE image has them), its section.
-fn zero_fill_at(model: &Model, addr: u64) -> bool {
-    let i = model.groups.partition_point(|g| g.addr <= addr);
-    let group = i.checked_sub(1).map(|i| &model.groups[i]);
-    if let Some(g) = group.filter(|g| addr - g.addr < g.extent()) {
-        return g.zero_fill();
-    }
-    let i = model.sections.partition_point(|s| s.addr <= addr);
-    let section = i.checked_sub(1).map(|i| &model.sections[i]);
-    section.is_some_and(|s| (s.size.file..s.size.vm).contains(&(addr - s.addr)))
 }
 
 /// The symbols from the debug information's `symbols`; `hidden` symbols
@@ -1196,15 +1171,14 @@ where
             .enumerate()
             .min_by(|a, b| a.1.name.cmp(&b.1.name))
             .map_or(0, |(k, _)| k);
-        let zero_fill = zero_fill_at(model, addr);
         for (k, c) in names.iter().enumerate() {
             let folded = k != canonical;
             let size = if folded {
                 Size::default()
-            } else if zero_fill {
-                Size::new(0, c.size)
             } else {
-                Size::new(c.size, c.size)
+                // (In no section, an object's: its sections aren't laid out.)
+                let size = model.size_of(addr, c.size);
+                size.unwrap_or(Size::new(c.size, c.size))
             };
             out.push(Symbol {
                 addr,
@@ -1466,9 +1440,9 @@ mod tests {
             groups: Vec::new(),
             ..model()
         };
-        assert!(zero_fill_at(&model, 0x3010));
-        assert!(!zero_fill_at(&model, 0x3100));
-        assert!(!zero_fill_at(&model, 0x1000));
+        assert_eq!(model.size_of(0x3010, 0x20), Some(Size::new(0, 0x20)));
+        assert_eq!(model.size_of(0x3100, 0x20), None);
+        assert_eq!(model.size_of(0x1000, 0x20), Some(Size::new(0x20, 0x20)));
     }
 
     #[test]

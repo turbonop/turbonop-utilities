@@ -1,16 +1,24 @@
-//! Opens files, and files in ZIP archives (JARs, APKs, ...), by one path:
-//! the archive's, `!/`, and the file's in it, as Java writes them:
-//! `app.apk!/lib/arm64-v8a/libsample.so`; and so on, for an archive in an
-//! archive: `app.ear!/web.war!/WEB-INF/lib/a.jar`.
+//! Opens files, and files in archives (JARs, APKs, ..., and static
+//! libraries), by one path: the archive's, `!/`, and the file's in it, as
+//! Java writes them: `app.apk!/lib/arm64-v8a/libsample.so`,
+//! `core.lib!/parser.obj`; and so on, for an archive in an archive:
+//! `app.ear!/web.war!/WEB-INF/lib/a.jar`.
+//!
+//! A static library's member is named as the library names it, or by its
+//! file name alone if no other has that one. Of several members with one
+//! name, `#2` after it is the second, and so on.
 //!
 //! A file that is there by the whole path is that file, whatever is in its
 //! name.
 
+use std::borrow::Cow;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use turbonop_mmap::Mmap;
 use turbonop_zip::Archive;
+
+mod library;
 
 #[cfg(test)]
 use turbonop_global_alloc as _;
@@ -40,8 +48,13 @@ pub fn open(path: impl AsRef<Path>) -> io::Result<Mmap> {
     })?;
     let mut data: Option<Vec<u8>> = None;
     for name in member.split(SEPARATOR) {
-        let next = read(data.as_deref().unwrap_or(&map), name)?;
-        data = Some(next);
+        // (Where a thin library's files are is known only of one that is
+        // a file itself.)
+        let next = match data.as_deref() {
+            None => read(&map, Some(&archive), name)?,
+            Some(data) => read(data, None, name)?,
+        };
+        data = Some(next.into_owned());
     }
     Ok(data.map_or(map, Mmap::from))
 }
@@ -68,7 +81,12 @@ pub fn split(path: &Path) -> Option<(PathBuf, String)> {
     })
 }
 
-fn read(data: &[u8], name: &str) -> io::Result<Vec<u8>> {
+/// The file `name` of the archive `data`, which is the file at `path`, if
+/// it is one.
+fn read<'a>(data: &'a [u8], path: Option<&Path>, name: &str) -> io::Result<Cow<'a, [u8]>> {
+    if turbonop_archive::Archive::is_archive(data) {
+        return library::read(data, path, name);
+    }
     let wrong = |e: turbonop_core::Error| io::Error::new(io::ErrorKind::InvalidData, e.to_string());
     let archive = Archive::parse(data).map_err(wrong)?;
     let entry = archive.find(name).filter(|e| !e.is_dir());
@@ -76,5 +94,5 @@ fn read(data: &[u8], name: &str) -> io::Result<Vec<u8>> {
         let what = format!("the archive has no file {name}");
         io::Error::new(io::ErrorKind::NotFound, what)
     })?;
-    Ok(archive.read(entry).map_err(wrong)?.into_owned())
+    archive.read(entry).map_err(wrong)
 }

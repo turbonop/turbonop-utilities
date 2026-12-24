@@ -218,6 +218,44 @@ fn java() {
     );
 }
 
+#[test]
+fn static_libraries() {
+    assert_eq!(
+        info("coff/objects.lib"),
+        "ar archive, 28,108 bytes\n  2 members\n  1: COFF object (bigobj), x64\n  1: COFF object, x64\n"
+    );
+    assert_eq!(
+        info("elf/program.a"),
+        "ar archive, 11,476 bytes\n  2 members\n  1: ELF64 little-endian, x86-64\n  1: ELF64 little-endian, AArch64\n"
+    );
+}
+
+/// An object in a library is answered of as the object itself is.
+#[test]
+fn an_object_in_a_library() {
+    let testdata = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
+    let run = |command: &str, file: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
+            .args(command.split(' '))
+            .arg(testdata.join(file))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{command} {file}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    for command in ["info", "symbols", "types", "sourcefiles", "dump --headers"] {
+        let alone = run(command, "coff/objects.obj");
+        let member = run(command, "coff/objects.lib!/objects.obj");
+        // (But for how it is named.)
+        let same = alone.replace("objects.obj", "objects.lib!/objects.obj");
+        let words = |text: &str| -> Vec<String> {
+            let text = text.replace("objects.lib!/", "");
+            text.split_whitespace().map(str::to_string).collect()
+        };
+        assert_eq!(words(&member), words(&same), "{command}");
+    }
+}
+
 /// A file of the test data, and what `info --json` says of it.
 fn described(path: &str) -> (std::path::PathBuf, serde_json::Value) {
     let p = Path::new(env!("CARGO_MANIFEST_DIR"))

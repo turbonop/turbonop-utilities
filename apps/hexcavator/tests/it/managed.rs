@@ -283,7 +283,10 @@ fn a_method_by_address_is_its_il() {
 #[test]
 fn il_is_not_taken_for_native_code() {
     for image in [SAMPLE, HELLO, WINDOWS_PDB] {
-        let deps = json("deps", &["--dynamic", image]).to_string();
+        // (Whether its runtime is found is this machine's to say: `deps`
+        // answers all the same.)
+        let (_, deps, err) = run(&["deps", "--json", "--dynamic", image]);
+        assert!(deps.starts_with('{'), "{err}");
         assert!(deps.contains("what its IL loads by name"), "{deps}");
     }
     // An assembly's method whose IL has a number that would be an address in
@@ -453,4 +456,53 @@ fn native_code_has_its_own_size() {
         info.contains("native code of 3 methods and 2 instances of generic ones (84 bytes)"),
         "{info}"
     );
+}
+
+#[test]
+fn metadata_is_dumped() {
+    let (ok, text, _) = run(&["dump", "dotnet", SAMPLE]);
+    assert!(ok && text.starts_with("cor20 runtime=2.5 "), "{text}");
+    let (ok, text, _) = run(&["dump", "dotnet", "--table", "assembly", "--strings", SAMPLE]);
+    assert!(ok, "{text}");
+    assert!(
+        text.contains("Assembly[1] hash=0x8004 version=1.2.3.4 "),
+        "{text}"
+    );
+    assert!(text.contains("US 0x1 "), "{text}");
+    // (Its portable PDB, whichever way it is asked for.)
+    let pdb = SAMPLE.replace(".dll", ".pdb");
+    for args in [&["dump", "dotnet", &pdb][..], &["dump", &pdb]] {
+        let (ok, text, _) = run(args);
+        assert!(ok && text.contains("table Document rows=1 "), "{text}");
+    }
+    for file in [&pdb, SAMPLE] {
+        let (ok, _, error) = run(&["dump", "pdb", file]);
+        assert!(
+            !ok && error.contains("see hexcavator dump dotnet"),
+            "{error}"
+        );
+    }
+    let (ok, _, error) = run(&["dump", "dotnet", "--table", "Nonesuch", SAMPLE]);
+    assert!(!ok && error.contains("no table"), "{error}");
+}
+
+#[test]
+fn info_has_what_an_assembly_says_as_fields() {
+    let pdb = SAMPLE.replace(".dll", ".pdb");
+    let v = json("info", &[SAMPLE, COMPILED, &pdb]);
+    let sample = &v["files"][0]["managed"];
+    assert_eq!(sample["identity"]["name"], "Sample");
+    assert_eq!(sample["identity"]["version"], "1.2.3.4");
+    assert_eq!(sample["moduleReferences"][0], "kernel32.dll");
+    assert_eq!(sample["manifestResources"][0]["size"], 818);
+    assert_eq!(sample["readyToRun"], Value::Null);
+    let native = &v["files"][1]["managed"]["readyToRun"];
+    assert_eq!(native["formatVersion"], "9.1");
+    assert_eq!(native["machine"], "x64");
+    assert_eq!(native["methodCount"], 3);
+    assert_eq!(native["instanceCount"], 2);
+    let file = &v["files"][2];
+    assert_eq!(file["description"], "portable PDB");
+    assert_eq!(file["portablePdb"]["documentCount"], 1);
+    assert_eq!(file["commands"], serde_json::json!(["info", "dump dotnet"]));
 }

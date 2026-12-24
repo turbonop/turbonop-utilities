@@ -33,6 +33,12 @@ pub enum Error {
         /// Why it is no image.
         error: turbonop_core::Error,
     },
+    /// It, or the image's debug information, is a portable PDB, which has
+    /// none of a PDB's parts.
+    PortablePdb {
+        /// The portable PDB.
+        file: String,
+    },
     /// The image's debug information isn't a PDB.
     DebugNotAPdb {
         /// The image.
@@ -49,6 +55,11 @@ pub enum Error {
     },
     /// It is neither an LTCG object nor a library.
     NotLtcg {
+        /// The file.
+        file: String,
+    },
+    /// It is neither a .NET assembly nor a portable PDB.
+    NotManaged {
         /// The file.
         file: String,
     },
@@ -69,6 +80,9 @@ impl fmt::Display for Error {
             Error::NotAPdb { file, error } => {
                 write!(f, "{file}: not a PDB, nor an image: {error}")
             }
+            Error::PortablePdb { file } => {
+                write!(f, "{file}: a portable PDB (see hexcavator dump dotnet)")
+            }
             Error::DebugNotAPdb { file, debug } => write!(
                 f,
                 "{file}: its debug information ({debug}) isn't a PDB (hexcavator dump dwarf reads DWARF)"
@@ -80,6 +94,12 @@ impl fmt::Display for Error {
                 f,
                 "{file}: not an LTCG object (one compiled with /GL) or a library of them"
             ),
+            Error::NotManaged { file } => {
+                write!(
+                    f,
+                    "{file}: not a .NET assembly or module, nor a portable PDB"
+                )
+            }
             Error::NoLtcgMembers { file } => {
                 write!(f, "{file}: the library has no LTCG (/GL) objects")
             }

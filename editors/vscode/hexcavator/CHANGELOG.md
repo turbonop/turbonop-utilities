@@ -81,6 +81,12 @@ the command line; 3, it couldn't be done).
   each piece under the IL it is of, with what the runtime must resolve before
   it first runs; `refs` and `at` know both, and `findings` has the generic
   methods with several instantiations.
+- `hexcavator dump dotnet` (.NET Metadata, in the sidebar): a .NET assembly's
+  metadata, each row of its tables with what it names; methods' IL; resources,
+  with the values in `.resources` files; the native code of one compiled ahead
+  of time, method by method; and a portable PDB. `hexcavator info --json` has
+  what an assembly says of itself as fields, not only as text, and says what a
+  portable PDB is.
 - Java class files, JARs, and Android DEX files in every command and page:
   methods, fields, and the metadata of each, by class and package, with
   every byte of the file charged once; bytecode by block, with its handlers,

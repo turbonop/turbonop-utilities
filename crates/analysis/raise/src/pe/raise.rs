@@ -232,12 +232,13 @@ fn len32(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-/// `value` rounded up to `alignment` (a power of two, or 0 or 1).
+/// `value` rounded up to `alignment` (a power of two, or 0 or 1); the last
+/// address there is, if that is past it.
 pub(super) fn align_up(value: u32, alignment: u32) -> u32 {
     if alignment <= 1 {
         value
     } else {
-        value.div_ceil(alignment) * alignment
+        value.div_ceil(alignment).saturating_mul(alignment)
     }
 }
 

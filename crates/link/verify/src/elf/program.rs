@@ -620,7 +620,7 @@ impl<'a> Program<'a> {
     /// (x86-64), by address: each function's code decoded once, on every
     /// core.
     fn referenced(&self) -> &[u64] {
-        turbonop_par::once(&self.referenced, || {
+        let referenced: &Vec<u64> = turbonop_par::once(&self.referenced, || {
             use turbonop_x86::{Mode, Operand, decode};
             let mut found: Vec<u64> = turbonop_par::map(&self.code, 64, |&(start, end)| {
                 let mut out = Vec::new();
@@ -657,7 +657,8 @@ impl<'a> Program<'a> {
             found.sort_unstable();
             found.dedup();
             found
-        })
+        });
+        referenced
     }
 
     /// The targets of the jump table at `addr`, if one is there: an

@@ -10,6 +10,7 @@
 mod bytecode;
 mod facts;
 mod identify;
+mod managed;
 mod package;
 pub mod resources;
 mod summary;
@@ -17,6 +18,9 @@ mod summary;
 pub use bytecode::{ArchiveContents, Bytecode, Class, ClassVersion, DexHeader, JarContents};
 pub use facts::{Debug, DebugKind, Facts, Format, Kind};
 pub use identify::describe;
+pub use managed::{
+    Identity, Managed, ManifestResource, MetadataTable, PortablePdb, ReadyToRun, StrongName,
+};
 pub use package::{Abi, DexFile, Package, Signature, SignerCertificate};
 pub use summary::{details, details_and_bytecode};
 

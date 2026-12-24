@@ -244,7 +244,7 @@ impl<'data> ClrInfo<'data> {
     ///
     /// If it is neither, or is damaged.
     pub fn parse(data: &'data [u8]) -> Result<Self> {
-        if data.starts_with(b"BSJB") {
+        if turbonop_clr::pdb::is_metadata_file(data) {
             let md = Metadata::parse(data)?;
             if !pdb::is_pdb(&md) {
                 return Err(Error::new(ErrorKind::Unsupported, 0, "not a portable PDB"));
@@ -313,7 +313,7 @@ impl<'data> ClrInfo<'data> {
     /// The methods with IL, by address (of several at one, the first by
     /// row).
     pub fn methods(&self) -> &[Method] {
-        turbonop_par::once(&self.methods, || {
+        let methods: &Vec<Method> = turbonop_par::once(&self.methods, || {
             let Some(cli) = &self.image else {
                 return Vec::new();
             };
@@ -335,7 +335,8 @@ impl<'data> ClrInfo<'data> {
             all.sort_by_key(|m| (m.addr, m.rid));
             all.dedup_by_key(|m| m.addr);
             all
-        })
+        });
+        methods
     }
 
     /// The method whose row is `rid`, if it has IL.

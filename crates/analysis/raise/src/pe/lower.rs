@@ -1081,7 +1081,7 @@ fn place_pieces(
                     }
                     let next = rva.checked_add(size).ok_or(LowerError::Layout)?;
                     match pinned.get(next_pinned) {
-                        Some(q) if q.0 < next.max(rva + 1) => {
+                        Some(q) if q.0 < next.max(rva.saturating_add(1)) => {
                             if keep_order {
                                 return Err(LowerError::Pinned { rva: q.0 });
                             }

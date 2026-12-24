@@ -1,6 +1,6 @@
 [package]
 name = "turbonop-dump"
-description = "What binaries and their debug information hold, as text: PE and COFF files as dumpbin shows them; ELF, Mach-O, and WebAssembly as llvm-readobj does; class files, DEX files, and the archives they ship in as javap, dexdump, and aapt2 do; DWARF as llvm-dwarfdump does; PDBs; Visual C++ LTCG objects"
+description = "What binaries and their debug information hold, as text: PE and COFF files as dumpbin shows them; ELF, Mach-O, and WebAssembly as llvm-readobj does; class files, DEX files, and the archives they ship in as javap, dexdump, and aapt2 do; DWARF as llvm-dwarfdump does; PDBs; .NET assemblies; Visual C++ LTCG objects"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,7 @@ repository.workspace = true
 turbonop-android.workspace = true
 turbonop-archive.workspace = true
 turbonop-arm64.workspace = true
+turbonop-clr.workspace = true
 turbonop-codeview.workspace = true
 turbonop-coff.workspace = true
 turbonop-coff-object.workspace = true
@@ -29,6 +30,7 @@ turbonop-macho.workspace = true
 turbonop-macho-image.workspace = true
 turbonop-member.workspace = true
 turbonop-mmap.workspace = true
+turbonop-msil = { workspace = true, features = ["metadata"] }
 turbonop-mz.workspace = true
 turbonop-par.workspace = true
 turbonop-pdb.workspace = true

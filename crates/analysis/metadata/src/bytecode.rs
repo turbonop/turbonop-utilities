@@ -7,6 +7,7 @@ use turbonop_dex::Dex;
 use turbonop_java::{ClassFile, Jar, access};
 use turbonop_zip::{Archive, method};
 
+use crate::managed::{Managed, PortablePdb};
 use crate::package::{Package, signing_block_line};
 use crate::summary::count;
 
@@ -31,6 +32,12 @@ pub struct Bytecode {
     /// and sizes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub package: Option<Package>,
+    /// Of a .NET assembly, or a module of one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed: Option<Managed>,
+    /// Of a portable PDB.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub portable_pdb: Option<PortablePdb>,
     /// Why it can't be read, if it is such a file and can't be.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unreadable: Option<String>,
@@ -185,6 +192,27 @@ impl Bytecode {
         }
     }
 
+    /// (Nothing, if `pe` isn't managed.)
+    pub(crate) fn of_pe(pe: &turbonop_pe_image::ImageFile<'_>) -> Self {
+        match turbonop_clr::CliImage::parse(pe) {
+            Ok(cli) => Self {
+                managed: cli.map(|cli| Managed::of(&cli)),
+                ..Self::default()
+            },
+            Err(e) => Self::unreadable(format!("metadata unreadable: {e}")),
+        }
+    }
+
+    pub(crate) fn of_portable_pdb(data: &[u8]) -> Self {
+        match turbonop_clr::Metadata::parse(data) {
+            Ok(metadata) => Self {
+                portable_pdb: PortablePdb::of(&metadata),
+                ..Self::default()
+            },
+            Err(e) => Self::unreadable(format!("metadata unreadable: {e}")),
+        }
+    }
+
     pub(crate) fn of_dex(data: &[u8]) -> Self {
         match Dex::parse_all(data) {
             Ok(all) => Self {
@@ -214,6 +242,8 @@ impl Bytecode {
     /// It, a line for each thing it says.
     pub(crate) fn lines(&self, data: &[u8]) -> Vec<String> {
         let mut out: Vec<String> = self.unreadable.iter().cloned().collect();
+        out.extend(self.managed.iter().flat_map(Managed::lines));
+        out.extend(self.portable_pdb.iter().flat_map(PortablePdb::lines));
         out.extend(self.class_file.iter().flat_map(Class::lines));
         if self.dex.len() > 1 {
             out.push(format!("container of {} DEX files", self.dex.len()));

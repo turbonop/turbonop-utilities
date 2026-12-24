@@ -727,6 +727,44 @@ fn framework_x86() {
     assert_eq!(native(&t, "nat"), "app/nat.dll");
 }
 
+/// Where there is no Windows, and no .NET Framework, what a program takes of
+/// it isn't known to be missing.
+#[test]
+#[cfg(not(windows))]
+fn no_framework_to_look_in() {
+    let t = framework("framework.exe");
+    let g = analyze(&t.path("app/app.exe"), &Options::default()).unwrap();
+    assert_eq!(module(&g, 0, "mscorlib ").status, Status::Unsearched);
+}
+
+/// The .NET of another system: its images say its machine with a number of
+/// the system's in it, and a program for any processor runs as it.
+#[test]
+#[cfg(not(windows))]
+fn another_system_s() {
+    let t = core();
+    t.put("Lib-2.dll", &["app/Lib.dll"])
+        .write("net/dotnet", b"");
+    let core_library = "net/shared/Microsoft.NETCore.App/8.0.1/System.Private.CoreLib.dll";
+    let mut image = std::fs::read(t.path(core_library)).unwrap();
+    let header = u32::from_le_bytes(image[0x3C..0x40].try_into().unwrap()) as usize;
+    let machine = (0x8664u16 ^ 0x7B79).to_le_bytes();
+    image[header + 4..header + 6].copy_from_slice(&machine);
+    t.write(core_library, &image);
+    let options = Options {
+        sysroot: None,
+        ..options(&t)
+    };
+    let g = analyze(&t.path("app/app.dll"), &options).unwrap();
+    assert_eq!(errors(&g), Vec::<&str>::new());
+    let framework = g
+        .modules
+        .iter()
+        .position(|m| matches!(m.status, Status::Framework { .. }));
+    let its = module(&g, framework.unwrap(), "System.Private.CoreLib.dll");
+    assert_eq!(t.place(its), core_library);
+}
+
 /// Nothing is claimed of a system that isn't there, and damaged files are
 /// no more than files that say nothing.
 #[test]

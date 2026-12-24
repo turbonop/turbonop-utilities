@@ -116,6 +116,9 @@ fn commands(session: &Session, path: &Path, data: &[u8], facts: &Facts) -> Vec<&
     if facts.has_dwarf {
         all.push("dump dwarf");
     }
+    if turbonop_clr::pdb::is_metadata_file(data) {
+        all.push("dump dotnet");
+    }
     if facts.format == Format::Other {
         return all;
     }
@@ -162,7 +165,7 @@ fn commands(session: &Session, path: &Path, data: &[u8], facts: &Facts) -> Vec<&
     });
     // (A .NET assembly's metadata is what names its members.)
     if managed && linked {
-        all.push("disasm");
+        all.extend(["dump dotnet", "disasm"]);
         let named = Opened::open_with(path, None, session.slice())
             .is_ok_and(|o| o.debug_info().is_ok_and(|d| d.clr().is_some()));
         if named {

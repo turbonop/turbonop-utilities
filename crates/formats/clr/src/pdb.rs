@@ -246,6 +246,12 @@ pub fn document_row_name(md: &Metadata<'_>, rid: u32) -> Result<Option<String>> 
     }
 }
 
+/// Whether `data` is metadata that is a file by itself: a portable PDB (or
+/// metadata taken out of an image).
+pub fn is_metadata_file(data: &[u8]) -> bool {
+    data.starts_with(b"BSJB")
+}
+
 /// Whether `md` is a portable PDB's (it has a `#Pdb` stream or Document
 /// rows).
 pub fn is_pdb(md: &Metadata<'_>) -> bool {

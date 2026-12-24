@@ -706,3 +706,60 @@ fn referenced_data_goes_to_the_first_referrer() {
         }
     }
 }
+
+/// Each program stripped, with what it was as its debug file: every byte of
+/// its memory is whose it was.
+#[test]
+fn a_debug_files_symbols_are_as_good_as_its_own() {
+    for name in [
+        "program-arm64",
+        "program-x86_64",
+        "refs-arm64",
+        "refs-x86_64",
+        "../vtables/itanium.macho",
+    ] {
+        let whole = fixture(name);
+        let m = MachO::parse(&whole).unwrap();
+        // (Its symbol table made one of no symbols: `nsyms`.)
+        let symtab = m
+            .load_commands()
+            .iter()
+            .find(|c| c.cmd == LoadCommandType::SYMTAB)
+            .unwrap();
+        let at = symtab.offset as usize + 12;
+        let mut stripped = whole.clone();
+        stripped[at..at + 4].fill(0);
+        let sources = [Source::Symbols, Source::CompileUnits, Source::Inlines];
+        let of = |data: &[u8], debug| -> Vec<Vec<(u64, u64, String)>> {
+            let maps = maps_with_debug(
+                data,
+                "s",
+                &sources,
+                debug,
+                &Crates::default(),
+                SliceChoice::default(),
+            )
+            .unwrap();
+            assert!(!maps.inferred, "{name}");
+            // (The symbol table is mapped too, in the link-edit segment.)
+            let named = |(_, map): &(Source, crate::rangemap::DualMap)| {
+                map.vm
+                    .iter()
+                    .map(|e| (e.start, e.end, maps.labels.name(e.label).to_string()))
+                    .filter(|(start, _, _)| *start < linkedit(&m))
+                    .collect()
+            };
+            maps.sources.iter().map(named).collect()
+        };
+        let (expected, got) = (of(&whole, None), of(&stripped, Some(&whole)));
+        for ((source, expected), got) in sources.iter().zip(&expected).zip(&got) {
+            assert_eq!(expected, got, "{name} {source:?}");
+        }
+    }
+}
+
+/// Where the link-edit segment is in memory.
+fn linkedit(m: &MachO<'_>) -> u64 {
+    let segment = m.segments().iter().find(|s| s.name == b"__LINKEDIT");
+    segment.map_or(u64::MAX, |s| s.vmaddr)
+}

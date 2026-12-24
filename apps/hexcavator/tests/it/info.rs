@@ -337,6 +337,8 @@ fn the_commands_that_read_a_file() {
             } else if read
                 && !(kind != "linked" && nothing_to_say.contains(&command))
                 && (command, kind) != ("relocations", "linked")
+                // (That a .NET assembly can have none.)
+                && !(path.starts_with("clr/") && ["vtables", "inlines"].contains(&command))
             {
                 let (out, err) = (out.stdout, out.stderr);
                 let all = String::from_utf8_lossy(&[out, err].concat()).into_owned();

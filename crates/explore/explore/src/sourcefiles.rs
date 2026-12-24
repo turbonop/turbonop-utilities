@@ -98,7 +98,11 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let (files, bytes) = (list.len(), list.iter().map(|f| f.size).sum());
     list.truncate(request.limit);
     let notes = if files == 0 {
-        unrecorded(&opened, program.debug.recorded().lines, "source lines")
+        // (A Windows PDB of .NET code may have them: it isn't read.)
+        match opened.unread() {
+            Some(why) => vec![why],
+            None => unrecorded(&opened, program.debug.recorded().lines, "source lines"),
+        }
     } else {
         Vec::new()
     };

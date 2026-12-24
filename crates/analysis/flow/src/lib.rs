@@ -51,6 +51,18 @@ pub struct Block {
 /// (Code that runs past the last address there is, as a damaged image's may,
 /// has blocks up to there.)
 pub fn blocks(instructions: &[InstructionFlow]) -> Vec<Block> {
+    blocks_with(instructions, &[], &[])
+}
+
+/// [`blocks`], of a function that says more than its instructions do: where
+/// its exception handlers start (`handlers`: blocks no branch goes to), and
+/// where each branch through a table (its address) goes if its condition
+/// holds (`tables`, by that address): a .NET method's.
+pub fn blocks_with(
+    instructions: &[InstructionFlow],
+    handlers: &[u64],
+    tables: &[(u64, Vec<u64>)],
+) -> Vec<Block> {
     let ordered = instructions
         .windows(2)
         .position(|w| w[1].address <= w[0].address)
@@ -64,6 +76,8 @@ pub fn blocks(instructions: &[InstructionFlow]) -> Vec<Block> {
         .iter()
         .filter(|i| matches!(i.flow, Flow::Jump | Flow::Branch))
         .filter_map(|i| i.target)
+        .chain(handlers.iter().copied())
+        .chain(tables.iter().flat_map(|t| t.1.iter().copied()))
         .filter(starts_instruction)
         .collect();
     starts.push(first.address);
@@ -96,12 +110,21 @@ pub fn blocks(instructions: &[InstructionFlow]) -> Vec<Block> {
         let last = &instructions[out[k].first + out[k].count - 1];
         let on = (k + 1 < out.len()).then_some(k + 1);
         let to = last.target.and_then(block_of);
+        let table = tables.binary_search_by_key(&last.address, |t| t.0);
+        let mut cases: Vec<usize> = table
+            .map_or(&[][..], |t| &tables[t].1)
+            .iter()
+            .filter_map(|&a| block_of(a))
+            .collect();
+        cases.sort_unstable();
+        cases.dedup();
         out[k].successors = match last.flow {
             Flow::Next | Flow::Call => on.map(|n| (n, Edge::Next)).into_iter().collect(),
             Flow::Jump => to.map(|t| (t, Edge::Jump)).into_iter().collect(),
             Flow::Branch => to
-                .map(|t| (t, Edge::Taken))
                 .into_iter()
+                .chain(cases)
+                .map(|t| (t, Edge::Taken))
                 .chain(on.map(|n| (n, Edge::NotTaken)))
                 .collect(),
             Flow::Return | Flow::Stop => Vec::new(),

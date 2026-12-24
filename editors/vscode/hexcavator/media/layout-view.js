@@ -27,8 +27,11 @@
   };
 
   const label = (p) => (p.kind === "member" ? p.name : `[${p.kind.replace("-", " ")}]`);
-  const at = (offset, p) => (p.bit != null ? `${offset}.${p.bit}` : String(offset));
-  const extent = (p) => (p.bits != null ? `:${p.bits}` : String(p.size));
+  // (A .NET type's size, and where its fields are, can be the runtime's to
+  // decide: null.)
+  const at = (offset, p) => (offset == null ? "?" : p.bit != null ? `${offset}.${p.bit}` : String(offset));
+  const extent = (p) => (p.bits != null ? `:${p.bits}` : p.size == null ? "?" : String(p.size));
+  const within = (base, p) => (base == null || p.offset == null ? null : base + p.offset);
 
   const byPlace = (list) => [...list].sort((a, b) => a.offset - b.offset || (a.bit || 0) - (b.bit || 0));
   const variantParts = (l) => l.variantParts || [];
@@ -63,13 +66,13 @@
       for (const [k, p] of list.entries()) {
         const key = `${prefix}/${k}`;
         const open = p.expand != null && state.open.has(key);
-        out.push({ p, offset: base + p.offset, depth, key, open });
+        out.push({ p, offset: within(base, p), depth, key, open });
         if (open) {
           const inner = state.layouts.get(p.expand);
           if (!inner) {
             out.push({ loading: true, depth: depth + 1, key: key + "/…" });
           } else if (!seen.includes(p.expand)) {
-            walk(inner, base + p.offset, depth + 1, key, [...seen, p.expand]);
+            walk(inner, within(base, p), depth + 1, key, [...seen, p.expand]);
           }
         }
       }
@@ -96,7 +99,7 @@
       el(
         "div",
         { class: "chips" },
-        el("span", { class: "chip" }, el("b", {}, "Size "), `${l.size.toLocaleString()} B`),
+        el("span", { class: "chip" }, el("b", {}, "Size "), l.size == null ? "unknown" : `${l.size.toLocaleString()} B`),
         el("span", { class: "chip" + (l.waste ? " grows" : "") }, el("b", {}, "Padding "), l.incomplete ? "unknown" : `${l.waste.toLocaleString()} B`),
         // What it owns in the binary (an image's types): its functions'
         // code, and its static members, vtables, and RTTI.
@@ -106,7 +109,7 @@
     );
     $("toolbar").replaceChildren(
       el("span", { class: "here" }, "Layout"),
-      el("span", { class: "level" }, "by offset; open a base or member to see its own"),
+      el("span", { class: "level" }, (l.notes || []).length ? `as declared: ${l.notes.join(" ")}` : "by offset; open a base or member to see its own"),
       el("span", { class: "spacer" }),
       el("a", { href: "#", onclick: (e) => { e.preventDefault(); state.open.clear(); renderTree(); } }, "Collapse all")
     );

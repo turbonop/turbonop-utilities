@@ -10,7 +10,9 @@ mod rows;
 mod table;
 
 pub use addresses::{Addresses, NameAddresses, addresses};
-pub use config::{BuiltIn, Custom, InFormat, Rewrite, Sources, configuration, sources};
+pub use config::{
+    BuiltIn, Custom, InFormat, Rewrite, Sources, assembly_sources, configuration, sources,
+};
 pub use names::{MangledName, MangledNames, mangled_names};
 pub use overview::{Attributed, DebugSource, Named, Overview, SectionSize, overview, sizebench};
 pub(crate) use overview::{libraries, named};
@@ -231,4 +233,9 @@ pub fn format_of(path: &Path, session: &Session) -> Option<Format> {
     let data = Mmap::open(path).ok()?;
     let image = AnyImage::parse_with(&data, session.slice()).ok()?;
     Some(image.format())
+}
+
+/// Whether the file at `path` is a .NET assembly (or netmodule).
+pub fn is_assembly(path: &Path) -> bool {
+    Mmap::open(path).is_ok_and(|data| turbonop_program_model::clr::is_managed(&data))
 }

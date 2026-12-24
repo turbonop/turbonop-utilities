@@ -370,6 +370,25 @@ test("a program without Rust: said so", () => {
   }
 });
 
+test("a .NET assembly: what the runtime decides isn't known, and why each table is empty", () => {
+  const image = data("clr", "Sample.dll");
+  for (const [args, why] of [
+    [["types", "-templates", "-n", "0", image], "instantiated as a .NET assembly runs"],
+    [["inlines", "-n", "0", image], "nothing is inlined in IL"],
+    [["recommend", "-n", "0", image], "no linker drops or folds"],
+    [["generics", "-n", "0", image], "a .NET assembly"],
+    [["panics", "-n", "0", image], "no Rust"],
+    [["futures", "-n", "0", image], "no Rust"],
+  ]) {
+    assert.match(shown(args).notes.join(" "), new RegExp(why), args[0]);
+  }
+  const layout = shown(["types", "-layout", "Sample.Circle", image, "--", image]);
+  assert.deepStrictEqual(layout.summary.map((s) => s.value), ["unknown", "unknown"]);
+  assert.ok(texts(titled(layout, "Its parts")).some((r) => r.includes("?") && r.includes("radius")));
+  const changed = shown(["types", "-n", "0", image, "--", data("clr", "Hello.exe")]);
+  assert.ok(titled(changed, "Added").rows.some((r) => r.name === "Sample.Circle" && r.size === null));
+});
+
 test("the type that has a layout, of an array's or a const one's", () => {
   const part = (type, expand = 1) => ({ type, expand });
   assert.strictEqual(laidOut(part("ns::T")), "ns::T");

@@ -51,6 +51,10 @@ impl DuplicateData {
 /// of one file: a header's): variables that are only alike (a `static int
 /// count` in each of several files) are each its own.
 ///
+/// A .NET assembly's are its fields' initial data (what `FieldRVA` gives):
+/// of the same size and bytes, whatever the fields' names, where nothing
+/// writes them.
+///
 /// Without debug information, the candidates are the symbol table's local
 /// symbols, constant where their section isn't writable.
 pub fn duplicate_data(
@@ -58,6 +62,9 @@ pub fn duplicate_data(
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     symbols: &[Symbol],
 ) -> Vec<DuplicateData> {
+    if debug.clr().is_some() {
+        return duplicate_field_data(image, symbols);
+    }
     // Candidates by (name, size).
     let mut groups: BTreeMap<(&str, u64, u64), Vec<&Symbol>> = BTreeMap::new();
     let code = Code::of(image);
@@ -149,6 +156,47 @@ pub fn duplicate_data(
             .max(wb.vm)
             .cmp(&wa.file.max(wa.vm))
             .then_with(|| a.name.cmp(&b.name))
+    });
+    out
+}
+
+/// A .NET assembly's fields whose initial data is the same, each named by
+/// the first of its copies.
+fn duplicate_field_data(image: &AnyImage<'_>, symbols: &[Symbol]) -> Vec<DuplicateData> {
+    let constant: Vec<(u64, u64)> = image
+        .sections()
+        .iter()
+        .filter(|s| image.is_constant(s))
+        .filter_map(|s| Some((s.address, s.end()?)))
+        .collect();
+    let mut groups: BTreeMap<&[u8], Vec<&Symbol>> = BTreeMap::new();
+    for s in symbols {
+        let read_only = constant.iter().any(|&(a, e)| s.addr >= a && s.addr < e);
+        if s.kind == SymbolKind::Data
+            && !s.folded
+            && read_only
+            && s.size.file > 0
+            && let Some(bytes) = image.bytes_at(s.addr, s.size.file)
+        {
+            groups.entry(bytes).or_default().push(s);
+        }
+    }
+    let mut out: Vec<DuplicateData> = groups
+        .into_values()
+        .filter_map(|mut members| {
+            members.sort_by_key(|s| s.addr);
+            members.dedup_by_key(|s| s.addr);
+            let first = members.first().filter(|_| members.len() > 1)?;
+            Some(DuplicateData {
+                name: first.name.clone(),
+                size: first.size,
+                copies: members.iter().map(|s| (s.addr, s.compiland)).collect(),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        let wasted = |d: &DuplicateData| d.wasted().file.max(d.wasted().vm);
+        wasted(b).cmp(&wasted(a)).then_with(|| a.name.cmp(&b.name))
     });
     out
 }
@@ -532,6 +580,15 @@ impl Known {
             };
         }
         let recorded = debug.recorded();
+        // (A .NET type's or method's instances are made as it runs, and so
+        // are its tables of virtual functions.)
+        if debug.clr().is_some() {
+            return Self {
+                duplicates: recorded.functions,
+                families: false,
+                virtuals: false,
+            };
+        }
         Self {
             duplicates: recorded.functions,
             families: recorded.functions,
@@ -557,7 +614,9 @@ pub fn find(
 ) -> Findings {
     let word = u64::from(image.arch().pointer_size().unwrap_or(8));
     // (Three analyses, independent: at once.)
+    let is_managed = debug.clr().is_some();
     let virtuals = || match debug.program_classes() {
+        _ if is_managed => Vec::new(),
         Ok(classes) => {
             let mut namer = turbonop_program_model::names::Namer::new(debug);
             wasteful_virtuals(&classes, &mut namer, word)
@@ -569,7 +628,10 @@ pub fn find(
         || {
             turbonop_par::join(
                 || duplicate_data(image, debug, symbols),
-                || template_families(Some(image), symbols),
+                || match is_managed {
+                    true => Vec::new(),
+                    false => template_families(Some(image), symbols),
+                },
             )
         },
         virtuals,

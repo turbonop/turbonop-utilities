@@ -150,6 +150,13 @@ function annotate(text, address, variables) {
     }
     return notes;
   }
+  // IL's arguments and locals: by number in the opcode, or after it.
+  const slot = /^\s*(?:ld|st)(arg|loc)a?(?:\.s|\.(?=\d))?\s*(\d+)\s*$/.exec(String(text));
+  if (slot) {
+    const place = `${slot[1] === "arg" ? "argument" : "local"} ${slot[2]}`;
+    variables.filter((v) => live(v).some((r) => r.register === place)).forEach((v) => add(`${place} = ${v.name}`));
+    return notes;
+  }
   const ops = String(text).replace(/^\S+\s*/, "");
   // Memory operands: [base], [base+disp], [base,#disp].
   const mem = /\[\s*([a-z][a-z0-9]*)\s*(?:([+-])\s*([0-9][0-9a-f]*h|0x[0-9a-f]+|\d+)\s*|,\s*(#-?(?:0x[0-9a-f]+|\d+))\s*)?\]/gi;

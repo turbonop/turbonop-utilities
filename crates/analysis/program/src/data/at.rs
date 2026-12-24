@@ -210,7 +210,12 @@ impl Program<'_> {
     ) -> Result<Vec<Pointer>, Error> {
         let width = u64::from(self.image.arch().pointer_size().unwrap_or(8));
         let wasm = self.image.format() == Format::Wasm;
-        if self.image.kind() != FileType::Linked || !matches!(width, 4 | 8) {
+        // (Nor does a .NET assembly's data hold any: its IL names it by
+        // tokens, and the runtime decides where it is.)
+        if self.debug.clr().is_some()
+            || self.image.kind() != FileType::Linked
+            || !matches!(width, 4 | 8)
+        {
             return Ok(Vec::new());
         }
         let size: usize = if width == 4 { 4 } else { 8 };

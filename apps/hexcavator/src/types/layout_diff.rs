@@ -76,11 +76,13 @@ fn heading(d: &LayoutDiff) -> String {
     };
     match (&d.before, &d.after) {
         (Some(a), Some(b)) => {
-            let size = if a.size == b.size {
-                format!("{} bytes", a.size)
-            } else {
-                let change = i128::from(b.size) - i128::from(a.size);
-                format!("{} -> {} bytes, {change:+}", a.size, b.size)
+            let size = match (a.size, b.size) {
+                (Some(a), Some(b)) if a != b => {
+                    let change = i128::from(b) - i128::from(a);
+                    format!("{a} -> {b} bytes, {change:+}")
+                }
+                (a, b) if a == b => bytes(b),
+                (a, b) => format!("{} -> {}", bytes(a), bytes(b)),
             };
             let (old, new) = (wasted(a), wasted(b));
             let waste = if old == new {
@@ -102,14 +104,16 @@ fn heading(d: &LayoutDiff) -> String {
             } else {
                 "removed"
             };
-            let (name, size, waste) = (&d.name, o.size, wasted(o));
-            format!(
-                "{}{name} ({size} bytes; {waste} wasted): {which}\n",
-                union(o)
-            )
+            let (name, size, waste) = (&d.name, bytes(o.size), wasted(o));
+            format!("{}{name} ({size}; {waste} wasted): {which}\n", union(o))
         }
         (None, None) => String::new(),
     }
+}
+
+/// A size, if it is recorded.
+fn bytes(size: Option<u64>) -> String {
+    size.map_or_else(|| "size unknown".into(), |n| format!("{n} bytes"))
 }
 
 /// Where a part is, or was.
@@ -117,7 +121,8 @@ fn offset(p: &PartDiff) -> u64 {
     p.after
         .as_ref()
         .or(p.before.as_ref())
-        .map_or(0, |p| p.offset)
+        .and_then(|p| p.offset)
+        .unwrap_or(0)
 }
 
 fn mark(changes: &[Change]) -> char {

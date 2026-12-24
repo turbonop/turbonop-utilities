@@ -234,6 +234,12 @@ pub struct Layout {
     /// Whether some part's size is unknown (a member of a type with no
     /// definition here): its padding is then not known either.
     pub incomplete: bool,
+    /// Whether where its members are is recorded. (A .NET type's are where
+    /// the runtime puts them, unless its layout is explicit: its parts are
+    /// then in the order declared, their offsets 0.)
+    pub placed: bool,
+    /// Whether its size is recorded. (Else it is at least `size`.)
+    pub sized: bool,
     /// Its size in bytes.
     pub size: u64,
     /// Whether it is a union.
@@ -371,6 +377,8 @@ pub fn fill(name: String, size: u64, union: bool, parts: Vec<Part>) -> Layout {
         spelling: TypeSpelling::Cpp,
         key: String::new(),
         incomplete: false,
+        placed: true,
+        sized: true,
         size,
         union,
         parts,

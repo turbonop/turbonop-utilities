@@ -6,7 +6,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::session::unrecorded;
-use crate::{Address, Error, Session};
+use crate::{Address, Error, Session, managed};
 
 /// Which image.
 #[derive(Clone, Copy, Debug)]
@@ -56,7 +56,9 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         .map_err(Error::unread(&opened))?;
     let recorded = list.is_some() && program.debug.recorded().functions;
     let list = list.unwrap_or_default();
-    let notes = if list.is_empty() {
+    let notes = if let Some(note) = managed::note(&program, managed::ANNOTATIONS) {
+        vec![note]
+    } else if list.is_empty() {
         unrecorded(&opened, recorded, "annotations")
     } else {
         Vec::new()

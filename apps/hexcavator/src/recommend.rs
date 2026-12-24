@@ -84,6 +84,7 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
             "not every file was searched for importers: too many, or too deep in their directories";
         crate::out::notes(&[cut.to_string()]);
     }
+    crate::out::notes(&found.notes);
     crate::out::answer(args, found, shown)
 }
 

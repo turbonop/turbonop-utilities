@@ -504,7 +504,7 @@ fn types_by_name() {
         };
         assert_eq!(
             (l.name.as_str(), l.size, l.waste, l.owns.is_some()),
-            ("Padded", 12, 6, owns)
+            ("Padded", Some(12), 6, owns)
         );
     }
     let e = ask("types/types.exe", "Nope").unwrap_err();

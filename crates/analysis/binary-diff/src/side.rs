@@ -207,7 +207,16 @@ impl<'p, 'd> Side<'p, 'd> {
         }
     }
 
+    /// What its code is of: a .NET assembly's is IL, whatever machine its
+    /// header is for.
     pub fn arch(&self) -> Arch {
+        let managed = self.image.pe().is_some_and(|pe| {
+            pe.data_directory(turbonop_pe_image::directory::COM_DESCRIPTOR)
+                .is_some()
+        });
+        if managed {
+            return Arch::Cil;
+        }
         self.image.arch()
     }
 

@@ -10,7 +10,7 @@ use turbonop_size::relocations::{
     Relocations, image_symbols, merge_symbols, pointer_tables, relocations,
 };
 
-use crate::{Address, Error, Session};
+use crate::{Address, Error, Session, managed};
 
 /// Which image, and how much to list.
 #[derive(Clone, Copy, Debug)]
@@ -64,6 +64,10 @@ pub struct Response {
     /// Every relocation, if it was asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relocations: Option<Vec<Relocation>>,
+    /// What is to be said of them besides: of a .NET assembly, whose they
+    /// are.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// Whose symbols name what relocations patch and point to.
@@ -176,11 +180,13 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         names = merge_symbols(names, debug_file_symbols(&program.debug, session.slice()));
     }
     session.check()?;
-    Ok(response(
+    let mut found = response(
         &Summary::new(&image, names, from_debug),
         request.limit,
         request.list,
-    ))
+    );
+    found.notes = managed::with(found.notes, &program, managed::RELOCATIONS);
+    Ok(found)
 }
 
 /// An image's relocations, and the names of what they patch and point to.
@@ -287,6 +293,7 @@ fn response(s: &Summary, limit: usize, listed: bool) -> Response {
             };
             list.iter().enumerate().map(one).collect()
         }),
+        notes: Vec::new(),
     }
 }
 

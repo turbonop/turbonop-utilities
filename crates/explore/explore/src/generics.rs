@@ -152,7 +152,11 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let program = opened.program()?;
     let rust = Rust::read(&program);
     let mut out = Response {
-        notes: crate::session::notes(&opened),
+        notes: crate::managed::with(
+            crate::session::notes(&opened),
+            &program,
+            crate::managed::GENERICS,
+        ),
         rust: rust.crates.is_rust(),
         unnamed: None,
         function_count: 0,

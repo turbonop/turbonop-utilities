@@ -20,6 +20,7 @@
 #[cfg(test)]
 use turbonop_global_alloc as _;
 
+pub mod clr_backend;
 pub mod coff_object;
 pub mod decompress;
 pub mod dwarf_backend;
@@ -377,6 +378,15 @@ pub enum Place {
         /// The offset from the CFA.
         offset: i32,
     },
+    /// In a slot of a .NET method's frame: a parameter's (IL's `ldarg`) or
+    /// a local's (`ldloc`), by its number. Where that is, the runtime's
+    /// compiler decides.
+    Slot {
+        /// Its number.
+        slot: u32,
+        /// Whether it is a parameter's.
+        param: bool,
+    },
     /// A DWARF location expression that names no simple place: it computes
     /// an address (`DW_OP_deref`, arithmetic), or the value itself
     /// (`DW_OP_stack_value`, `DW_OP_implicit_value`), or is made of pieces
@@ -423,6 +433,8 @@ pub struct Variable {
     pub name: String,
     /// The format's type reference (PDB: the type index).
     pub type_index: u64,
+    /// Its type's name, where the format has no reference to it (.NET's).
+    pub type_name: Option<String>,
     /// Whether it is a parameter.
     pub param: bool,
     /// Declared in a function inlined into this one.
@@ -1252,6 +1264,8 @@ pub enum DebugInfo<'data> {
     Pdb(Box<pdb_backend::PdbInfo<'data>>),
     /// DWARF (in the image, or a separate debug file).
     Dwarf(Box<dwarf_backend::DwarfInfo<'data>>),
+    /// A .NET assembly's metadata, with its portable PDB (or either alone).
+    Clr(Box<clr_backend::ClrInfo<'data>>),
 }
 
 impl<'data> DebugInfo<'data> {
@@ -1270,7 +1284,13 @@ impl<'data> DebugInfo<'data> {
         match dwarf_backend::DwarfInfo::parse_with(data, slice) {
             Ok(d) => Ok(DebugInfo::Dwarf(Box::new(d))),
             // Neither: say what a PDB would have said (an old PDB, say).
-            Err(_) => pdb_backend::PdbInfo::parse(data).map(|p| DebugInfo::Pdb(Box::new(p))),
+            Err(_) if data.starts_with(b"BSJB") => {
+                clr_backend::ClrInfo::parse(data).map(|c| DebugInfo::Clr(Box::new(c)))
+            }
+            Err(_) => match clr_backend::ClrInfo::parse(data) {
+                Ok(c) => Ok(DebugInfo::Clr(Box::new(c))),
+                Err(_) => pdb_backend::PdbInfo::parse(data).map(|p| DebugInfo::Pdb(Box::new(p))),
+            },
         }
     }
 
@@ -1299,6 +1319,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(_) => turbonop_codeview::registers::name(arch, n),
             DebugInfo::Dwarf(_) => turbonop_dwarf::registers::name(arch, n),
+            DebugInfo::Clr(_) => None,
         }
     }
 
@@ -1307,6 +1328,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Dwarf(d) => Some(d),
             DebugInfo::Pdb(_) => None,
+            DebugInfo::Clr(_) => None,
         }
     }
 
@@ -1315,6 +1337,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Dwarf(d) => Some(d),
             DebugInfo::Pdb(_) => None,
+            DebugInfo::Clr(_) => None,
         }
     }
 
@@ -1323,6 +1346,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.matches(id),
             DebugInfo::Dwarf(d) => d.matches(id),
+            DebugInfo::Clr(c) => c.matches(id),
         }
     }
 
@@ -1333,6 +1357,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.recorded(),
             DebugInfo::Dwarf(d) => d.recorded(),
+            DebugInfo::Clr(c) => c.recorded(),
         }
     }
 
@@ -1341,6 +1366,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.compilands(),
             DebugInfo::Dwarf(d) => d.compilands(),
+            DebugInfo::Clr(c) => Ok(c.compilands()),
         }
     }
 
@@ -1351,6 +1377,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.publics_matching(keep),
             DebugInfo::Dwarf(_) => Vec::new(),
+            DebugInfo::Clr(_) => Vec::new(),
         }
     }
 
@@ -1360,6 +1387,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.contributions(),
             DebugInfo::Dwarf(d) => d.contributions(),
+            DebugInfo::Clr(c) => Ok(c.contributions()),
         }
     }
 
@@ -1370,6 +1398,9 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.prepare(),
             DebugInfo::Dwarf(d) => d.prepare(),
+            DebugInfo::Clr(c) => {
+                c.names();
+            }
         }
     }
 
@@ -1378,6 +1409,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.inline_sites_in(None),
             DebugInfo::Dwarf(d) => d.inline_sites_in(None, None),
+            DebugInfo::Clr(_) => Ok(InlineSites::default()),
         }
     }
 
@@ -1388,6 +1420,7 @@ impl<'data> DebugInfo<'data> {
         let mut found = match self {
             DebugInfo::Pdb(p) => p.inline_sites_in(compiland),
             DebugInfo::Dwarf(d) => d.inline_sites_in(compiland, Some(function)),
+            DebugInfo::Clr(_) => Ok(InlineSites::default()),
         }?;
         found.sites.retain(|s| s.function == function);
         Ok(found)
@@ -1404,6 +1437,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.source_lines(),
             DebugInfo::Dwarf(d) => d.source_lines(),
+            DebugInfo::Clr(c) => Ok(c.source_lines()),
         }
     }
 
@@ -1418,6 +1452,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.variables(compiland, addr),
             DebugInfo::Dwarf(d) => d.variables(compiland, addr),
+            DebugInfo::Clr(c) => Ok(c.variables(addr)),
         }
     }
 
@@ -1427,6 +1462,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(_) => None,
             DebugInfo::Dwarf(d) => d.frame_base_expr(function),
+            DebugInfo::Clr(_) => None,
         }
     }
 
@@ -1439,6 +1475,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(_) => Vec::new(),
             DebugInfo::Dwarf(d) => d.call_site_values(function, return_address),
+            DebugInfo::Clr(_) => Vec::new(),
         }
     }
 
@@ -1448,6 +1485,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.annotations().map(Some),
             DebugInfo::Dwarf(_) => Ok(None),
+            DebugInfo::Clr(_) => Ok(None),
         }
     }
 
@@ -1457,6 +1495,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.groups().map(Some),
             DebugInfo::Dwarf(_) => Ok(None),
+            DebugInfo::Clr(_) => Ok(None),
         }
     }
 
@@ -1470,6 +1509,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.symbols(),
             DebugInfo::Dwarf(d) => d.symbols(),
+            DebugInfo::Clr(c) => Ok(c.symbols()),
         }
     }
 
@@ -1483,6 +1523,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(_) => None,
             DebugInfo::Dwarf(d) => Some(d.data_symbols()),
+            DebugInfo::Clr(_) => None,
         }
     }
 
@@ -1493,6 +1534,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.compile_options(),
             DebugInfo::Dwarf(d) => d.compile_options(),
+            DebugInfo::Clr(c) => Ok(vec![CompileOptions::default(); c.compilands().len()]),
         }
     }
 
@@ -1505,6 +1547,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.has_rust(),
             DebugInfo::Dwarf(d) => d.has_rust(),
+            DebugInfo::Clr(_) => false,
         }
     }
 
@@ -1514,6 +1557,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.rust_compilands(),
             DebugInfo::Dwarf(d) => d.rust_compilands(),
+            DebugInfo::Clr(c) => vec![false; c.compilands().len()],
         }
     }
 
@@ -1523,6 +1567,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(_) => Ok(None),
             DebugInfo::Dwarf(d) => d.discarded_functions().map(Some),
+            DebugInfo::Clr(_) => Ok(None),
         }
     }
 
@@ -1553,6 +1598,7 @@ impl<'data> DebugInfo<'data> {
                 Ok(out)
             }
             DebugInfo::Dwarf(d) => d.variable_definitions(wanted),
+            DebugInfo::Clr(_) => Ok(turbonop_hash::Map::default()),
         }
     }
 
@@ -1583,6 +1629,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.classes(),
             DebugInfo::Dwarf(d) => d.classes(),
+            DebugInfo::Clr(_) => Ok(Vec::new()),
         }
     }
 
@@ -1600,6 +1647,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.classes(),
             DebugInfo::Dwarf(d) => d.program_classes(),
+            DebugInfo::Clr(_) => Ok(Vec::new()),
         }
     }
 
@@ -1608,6 +1656,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.type_shape(ty),
             DebugInfo::Dwarf(d) => d.type_shape(ty),
+            DebugInfo::Clr(c) => c.type_shape(ty),
         }
     }
 
@@ -1616,6 +1665,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.type_size(ty),
             DebugInfo::Dwarf(d) => d.type_size(ty),
+            DebugInfo::Clr(c) => c.type_size(ty),
         }
     }
 
@@ -1624,6 +1674,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.enumerators(ty),
             DebugInfo::Dwarf(d) => d.enumerators(ty),
+            DebugInfo::Clr(_) => None,
         }
     }
 
@@ -1633,6 +1684,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.type_name_as(ty, p.type_spelling(ty)),
             DebugInfo::Dwarf(d) => d.type_name(ty),
+            DebugInfo::Clr(c) => c.type_name(ty),
         }
     }
 
@@ -1643,6 +1695,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.type_name_as(ty, spelling),
             DebugInfo::Dwarf(d) => d.type_name(ty),
+            DebugInfo::Clr(c) => c.type_name(ty),
         }
     }
 
@@ -1652,6 +1705,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.compiland_spelling(compiland),
             DebugInfo::Dwarf(d) => d.compiland_spelling(compiland),
+            DebugInfo::Clr(_) => TypeSpelling::Cpp,
         }
     }
 
@@ -1661,6 +1715,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.type_spelling(ty),
             DebugInfo::Dwarf(d) => d.type_spelling(ty),
+            DebugInfo::Clr(_) => TypeSpelling::Cpp,
         }
     }
 
@@ -1670,6 +1725,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.layout(ty),
             DebugInfo::Dwarf(d) => d.layout(ty),
+            DebugInfo::Clr(c) => c.layout(ty),
         }
     }
 
@@ -1680,6 +1736,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.layouts(),
             DebugInfo::Dwarf(d) => d.layouts(),
+            DebugInfo::Clr(c) => Ok(c.layouts()),
         }
     }
 
@@ -1690,6 +1747,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.type_definition(ty),
             DebugInfo::Dwarf(d) => d.type_definition(ty),
+            DebugInfo::Clr(_) => None,
         }
     }
 
@@ -1699,6 +1757,15 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.linker_info().map(Some),
             DebugInfo::Dwarf(_) => Ok(None),
+            DebugInfo::Clr(_) => Ok(None),
+        }
+    }
+
+    /// The .NET metadata, if this is that.
+    pub fn clr(&self) -> Option<&clr_backend::ClrInfo<'data>> {
+        match self {
+            DebugInfo::Clr(c) => Some(c),
+            DebugInfo::Pdb(_) | DebugInfo::Dwarf(_) => None,
         }
     }
 
@@ -1707,6 +1774,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => Some(p.pdb()),
             DebugInfo::Dwarf(_) => None,
+            DebugInfo::Clr(_) => None,
         }
     }
 }

@@ -9,7 +9,7 @@ use serde::Serialize;
 use turbonop_references::fingerprint::{self, Fingerprints, Mode};
 use turbonop_references::xref::{Kept, Linker, Unknown, Xref};
 
-use crate::{Address, Error, Session};
+use crate::{Address, Error, Session, managed};
 
 /// What is asked of an image's references.
 #[derive(Clone, Copy, Debug)]
@@ -168,7 +168,8 @@ pub struct Summary {
     pub root_count: usize,
     /// The bytes of all the functions and data that are symbols'.
     pub size: u64,
-    /// Whose terms the reasons are in: `msvc`, `elf`, `macho`.
+    /// Whose terms the reasons are in: `msvc`, `elf`, `macho`,
+    /// `managed`.
     #[serde(serialize_with = "linker_name")]
     pub linker: Linker,
     /// Why what is unreachable can't be known, if it can't: nothing is then
@@ -189,6 +190,7 @@ fn linker_name<S: serde::Serializer>(linker: &Linker, serializer: S) -> Result<S
     serializer.serialize_str(match linker {
         Linker::Elf => "elf",
         Linker::MachO => "macho",
+        Linker::Managed => "managed",
         _ => "msvc",
     })
 }
@@ -365,10 +367,16 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             Found::Identical(identical(x, &graph.fingerprints.classes, limit))
         }
     };
-    Ok(Response {
-        notes: graph.notes,
-        found,
-    })
+    let mut notes = graph.notes;
+    if x.linker == Linker::Managed {
+        let why = match request.question {
+            Question::Vtables { .. } => Some(managed::VTABLES),
+            Question::Identical { .. } => Some(managed::IDENTICAL),
+            _ => None,
+        };
+        notes.extend(why.map(|why| format!("{}: {why}", request.image.display())));
+    }
+    Ok(Response { notes, found })
 }
 
 /// Compares two builds' functions.

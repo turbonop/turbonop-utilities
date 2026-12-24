@@ -35,6 +35,7 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         limit: args.limit()?,
     };
     let found = futures::compute(session, &request)?;
+    crate::out::notes(&found.notes);
     crate::out::answer(args, found, shown)
 }
 

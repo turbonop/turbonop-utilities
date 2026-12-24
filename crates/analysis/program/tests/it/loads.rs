@@ -219,3 +219,20 @@ fn damaged() {
     std::fs::remove_file(&copy).ok();
     assert!(read > 100, "{read}");
 }
+
+/// A .NET assembly's graph is of IL, whatever machine its header is for: no
+/// reader of it takes IL for that machine's code.
+#[test]
+fn an_assemblys_code_is_il() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testdata/clr/Sample.dll");
+    let opened =
+        Opened::open_or_infer(&path, None, turbonop_macho::SliceChoice::default()).unwrap();
+    let program = opened.program().unwrap();
+    let x = program.references().unwrap();
+    assert_eq!(x.arch, turbonop_core::Arch::Cil);
+    let node = |name: &str| x.ids().find(|&n| x.names[n as usize].starts_with(name));
+    let from = node("Sample.Point::ToString(").unwrap();
+    let to = node("Sample.Point::PrintMembers(").unwrap();
+    let called = turbonop_references::startup::callees(&program.image, x, from);
+    assert!(called.iter().any(|&(n, _)| n == to), "{called:?}");
+}

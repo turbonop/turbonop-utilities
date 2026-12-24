@@ -203,8 +203,25 @@ button.icon:hover,
   position: relative;
 }
 
+/* (What is said above a graph is above it, not under it.) */
 #body.mode-graph {
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+/* A .NET method's header, locals, and protected regions. */
+.heading {
+  padding: 8px 14px 0;
+  font-family: var(--mono);
+  font-size: var(--mono-size);
+}
+
+.mode-graph .heading {
+  flex: none;
+  max-height: 30%;
+  padding-bottom: 8px;
+  overflow: auto;
 }
 
 .code {
@@ -395,8 +412,9 @@ section.block:first-child {
 /* ----------------------------------------------------------------- graph */
 
 .gwrap {
-  position: absolute;
-  inset: 0;
+  position: relative;
+  flex: 1;
+  min-height: 0;
   overflow: auto;
   cursor: grab;
 }

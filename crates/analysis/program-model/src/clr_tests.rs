@@ -205,7 +205,7 @@ fn lists_a_methods_il() {
     assert!(matches!(listing(&data, "NoSuchMethod"),
         Err(Unlisted::NoMethod(name)) if name == "NoSuchMethod"));
     let abs = listing(&data, "Sample.IShape::get_Area()").unwrap();
-    assert!(abs.contains("no body"), "{abs}");
+    assert!(abs.contains("no IL body"), "{abs}");
 }
 
 #[test]

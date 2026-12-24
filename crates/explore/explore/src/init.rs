@@ -11,7 +11,7 @@ use turbonop_references::startup;
 use turbonop_references::xref::Xref;
 use turbonop_xref::Edge;
 
-use crate::{Address, Error, Session};
+use crate::{Address, Error, Session, managed};
 
 /// Which image, and how much of what its functions call.
 #[derive(Clone, Copy, Debug)]
@@ -148,7 +148,11 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         phases,
         main: found.main.map(|m| functions.listed(m, of_main)),
         not_known: found.unknown,
-        notes: crate::session::notes(&opened),
+        notes: managed::with(
+            crate::session::notes(&opened),
+            &program,
+            managed::INITIALIZERS,
+        ),
     })
 }
 

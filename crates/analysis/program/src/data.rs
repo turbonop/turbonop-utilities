@@ -308,7 +308,9 @@ impl Program<'_> {
                     d.kind != turbonop_debuginfo::SymbolKind::Data,
                 )
             })
-            .map(|d| TypeRef(d.type_index));
+            .map(|d| TypeRef(d.type_index))
+            // (A .NET method's has no form a value could be read by.)
+            .filter(|_| !(target.is_code() && self.debug.clr().is_some()));
         // The slots the loader writes addresses into.
         let names = AddressNames::new(base, syms);
         let imports = self.import_names();

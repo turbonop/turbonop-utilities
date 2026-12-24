@@ -97,6 +97,14 @@ test("variables named in instructions, as windbg does", () => {
   assert.deepStrictEqual(d.annotate("local.get 20", 0x5bn, wasm), []);
   assert.deepStrictEqual(d.annotate("i32.const 2", 0x5bn, wasm), []);
   assert.deepStrictEqual(d.annotate("local.get 2", 0x80n, wasm), []);
+  // IL's arguments and locals, numbered in the opcode or after it.
+  const il = ["argument 1", "local 1"].map((register, i) => ({ name: "ab"[i], size: 0, fields: [], pointee: [], ranges: [range("0x42", "0x78", { register })] }));
+  for (const [text, note] of [["ldarg.1", "argument 1 = a"], ["starg.s 1", "argument 1 = a"], ["ldloca.s 1", "local 1 = b"], ["stloc 1", "local 1 = b"]]) {
+    assert.deepStrictEqual(d.annotate(text, 0x50n, il), [note], text);
+  }
+  for (const text of ["ldloc.2", "ldc.i4.1", "ldc.i4.s 1"]) {
+    assert.deepStrictEqual(d.annotate(text, 0x50n, il), [], text);
+  }
   assert.strictEqual(d.displacement("-", "10h"), -16);
   assert.strictEqual(d.displacement("+", "#-0x10"), -16);
   assert.strictEqual(d.displacement("+", "zz"), null);

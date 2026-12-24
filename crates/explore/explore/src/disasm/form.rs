@@ -1,5 +1,6 @@
 //! A function's listing as another program reads it.
 
+use std::borrow::Cow;
 use std::fmt::LowerHex;
 
 use serde::{Serialize, Serializer};
@@ -70,6 +71,7 @@ impl Serialize for Code {
                 address: Address(*at),
                 bytes: hexadecimal(bytes),
             }),
+            heading: &self.heading,
             variables: self
                 .variables
                 .as_ref()
@@ -98,6 +100,8 @@ struct CodeForm<'a> {
     lines: Vec<LineForm<'a>>,
     blocks: Vec<BlockForm>,
     rest: Option<RestForm>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    heading: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
     variables: Option<Vec<VariableForm<'a>>>,
 }
@@ -179,7 +183,7 @@ struct RangeForm<'a> {
 #[serde(untagged)]
 enum PlaceForm<'a> {
     Field { register: &'a str, field: u32 },
-    Register { register: &'a str },
+    Register { register: Cow<'a, str> },
     Memory { base: &'a str, offset: i32 },
 }
 
@@ -212,7 +216,13 @@ fn range(l: &Location) -> Option<RangeForm<'_>> {
         end: Address(l.end),
         gaps: l.gaps.iter().map(|&(at, n)| (Address(at), n)).collect(),
         place: match &l.place {
-            Where::Register(register) => PlaceForm::Register { register },
+            Where::Register(register) => PlaceForm::Register {
+                register: register.into(),
+            },
+            // (As WebAssembly's are named.)
+            Where::Slot { slot, param } => PlaceForm::Register {
+                register: format!("{} {slot}", if *param { "argument" } else { "local" }).into(),
+            },
             Where::Memory { base, offset } => PlaceForm::Memory {
                 base,
                 offset: *offset,

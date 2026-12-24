@@ -78,7 +78,8 @@
         el("span", { class: "chip" }, d.isLibrary ? "a library: what runs when it's loaded" : "what runs before main"),
         el("span", { class: "chip" }, plural(d.phases.length, "phase")),
         el("span", { class: "chip" }, `${plural(functions, "function")} called`),
-        (d.notKnown || []).map((what) => el("span", { class: "chip", title: what }, `not known: ${what}`))
+        (d.notKnown || []).map((what) => el("span", { class: "chip", title: what }, `not known: ${what}`)),
+        (d.notes || []).map((what) => el("span", { class: "chip", title: what }, what))
       )
     );
     $("toolbar").replaceChildren(

@@ -14,7 +14,7 @@ use turbonop_program_model::lookup::Lookup;
 use turbonop_program_model::symbols::{Symbol, SymbolKind};
 
 use crate::session::unrecorded;
-use crate::{Address, Error, Session, pick};
+use crate::{Address, Error, Session, managed, pick};
 
 /// Which image, and how much to list.
 #[derive(Clone, Copy, Debug)]
@@ -121,7 +121,9 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let inlined = Inlined::read(&program)?;
     session.check()?;
     let all = &inlined.list;
-    let notes = if all.is_empty() {
+    let notes = if let Some(note) = managed::note(&program, managed::INLINES) {
+        vec![note]
+    } else if all.is_empty() {
         let recorded = program.debug.recorded().functions;
         unrecorded(&opened, recorded, "inlined functions")
     } else {
@@ -153,7 +155,9 @@ pub fn copies(session: &Session, request: &Request<'_>, name: &str) -> Result<Co
         _ => pick(inlined.names(), name, "inlined function").map_err(|e| {
             let recorded = program.debug.recorded().functions;
             let why = unrecorded(&opened, recorded, "inlined functions");
-            why.into_iter().next().map_or(e, Error::NotFound)
+            managed::note(&program, managed::INLINES)
+                .or_else(|| why.into_iter().next())
+                .map_or(e, Error::NotFound)
         })?,
     };
     Ok(inlined.copies_of(&program, symbols, name, request.limit))

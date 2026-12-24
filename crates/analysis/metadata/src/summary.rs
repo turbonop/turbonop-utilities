@@ -39,6 +39,7 @@ fn of_its_format(data: &[u8], bytecode: &mut Bytecode) -> Vec<String> {
         *bytecode = Bytecode::of_class(data);
         Vec::new()
     } else if let Ok(pe) = turbonop_pe_image::ImageFile::parse(data) {
+        *bytecode = Bytecode::of_pe(&pe);
         pe_details(&pe)
     } else if let Ok(m) = turbonop_macho::MachO::parse(data) {
         // (An object has none of these.)
@@ -52,6 +53,9 @@ fn of_its_format(data: &[u8], bytecode: &mut Bytecode) -> Vec<String> {
         }
     } else if let Ok(m) = turbonop_wasm::Module::parse(data) {
         wasm_details(&m)
+    } else if turbonop_clr::pdb::is_metadata_file(data) {
+        *bytecode = Bytecode::of_portable_pdb(data);
+        Vec::new()
     } else if turbonop_dex::header::is_dex(data) {
         *bytecode = Bytecode::of_dex(data);
         Vec::new()
@@ -295,7 +299,6 @@ fn pe_details(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<String> {
                 format!(" ({})", flags.join(", "))
             }
         ));
-        out.extend(clr_details(pe));
     }
     if let Some(r) = pe.rich() {
         let objects: u64 = r.entries.iter().map(|e| u64::from(e.count)).sum();
@@ -411,95 +414,6 @@ fn image_details(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<String> {
 /// How many of a thing, in words: `1 entry`, `2 entries`.
 pub(crate) fn count(n: usize, one: &str, many: &str) -> String {
     format!("{} {}", num(n), if n == 1 { one } else { many })
-}
-
-/// Of a managed image: the assembly (or
-/// module), its references, its metadata tables' row counts, and a
-/// ReadyToRun header.
-fn clr_details(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<String> {
-    use turbonop_clr::TableId;
-    let cli = match turbonop_clr::CliImage::parse(pe) {
-        Ok(Some(c)) => c,
-        Ok(None) => return Vec::new(),
-        Err(e) => return vec![format!("metadata unreadable: {e}")],
-    };
-    let md = cli.metadata();
-    let t = md.tables();
-    let mut out = Vec::new();
-    match (md.assembly_name(), md.assembly_version()) {
-        (Some(name), Some(v)) => out.push(format!(
-            "assembly {name} {v}, {} assembly references",
-            t.rows(TableId::AssemblyRef)
-        )),
-        _ => out.push(format!(
-            "module {} (no assembly manifest)",
-            md.module_name().unwrap_or_default()
-        )),
-    }
-    out.push(format!(
-        "{} types, {} methods, {} fields; {} type references, {} member references",
-        t.rows(TableId::TypeDef),
-        t.rows(TableId::MethodDef),
-        t.rows(TableId::Field),
-        t.rows(TableId::TypeRef),
-        t.rows(TableId::MemberRef)
-    ));
-    let rows: Vec<String> = md
-        .row_counts()
-        .iter()
-        .map(|(table, n)| format!("{table} {n}"))
-        .collect();
-    out.push(format!("metadata tables: {}", rows.join(", ")));
-    out.extend(native_details(&cli));
-    out
-}
-
-/// Of an assembly compiled ahead of time: its native code.
-fn native_details(cli: &turbonop_clr::CliImage<'_>) -> Vec<String> {
-    use turbonop_clr::r2r::NativeKind;
-    let image = match cli.native_image() {
-        Ok(Some(image)) => image,
-        Ok(None) => return Vec::new(),
-        Err(e) => return vec![format!("ReadyToRun header unreadable: {e}")],
-    };
-    let header = image.header();
-    let mut out = Vec::new();
-    let compiler = cli
-        .compiler_identifier()
-        .map_or_else(String::new, |c| format!(", {c}"));
-    let (machine, system) = image.target();
-    out.push(format!(
-        "ReadyToRun {}.{} for {}{}, {} sections{compiler}",
-        header.major_version,
-        header.minor_version,
-        machine.short_name(),
-        system.map_or_else(String::new, |s| format!(" {s}")),
-        header.sections.len()
-    ));
-    if let Some(owner) = image.owner() {
-        out.push(format!("its native code is in {owner}"));
-    }
-    let of = |kind| image.methods().iter().filter(|m| m.kind == kind).count();
-    let code: u64 = image
-        .functions()
-        .iter()
-        .filter_map(|f| f.end.map(|end| u64::from(end - f.start)))
-        .sum();
-    out.push(format!(
-        "native code of {} and {} ({} bytes), {}",
-        count(of(NativeKind::Method), "method", "methods"),
-        count(
-            of(NativeKind::Instance),
-            "instance of generic ones",
-            "instances of generic ones"
-        ),
-        num(code),
-        count(image.cells().len(), "import cell", "import cells")
-    ));
-    for problem in image.problems() {
-        out.push(format!("its native tables are damaged: {problem}"));
-    }
-    out
 }
 
 /// Of a Mach-O image: its Objective-C metadata,

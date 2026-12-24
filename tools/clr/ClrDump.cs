@@ -1,6 +1,6 @@
 // turbonop-clr's oracle: an assembly's (or portable PDB's) metadata as
 // System.Reflection.Metadata reads it, in a text form that
-// crates/formats/clr/tests/oracle.rs renders the same way from
+// crates/explore/dump/src/dotnet (`hexcavator dump dotnet`) renders the same way from
 // turbonop-clr. Every row of every table, by SRM's own accessors; method
 // bodies with their IL decoded by System.Reflection.Emit's opcode table;
 // signatures and custom attributes decoded by SRM's decoders, rendered by

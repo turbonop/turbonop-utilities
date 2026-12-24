@@ -632,8 +632,6 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     WinRT components' metadata (`.winmd`).
   - **Compilands whose names differ only in case** (`a` and `A`, which
     .NET types may have) are one to `builder.rs` (`Identity::ByName`).
-  - **`dump`**: the tables, and resources; `info --json`'s fields (only
-    the text `info` has the metadata now).
   - **ReadyToRun, the rest** (its methods' native code, instantiations,
     import cells, and fixups are read): what was inlined where
     (InliningInfo2, CrossModuleInlineInfo) for `inlines`; the variables'

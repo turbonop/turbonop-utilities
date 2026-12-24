@@ -18,6 +18,15 @@ pub fn describe(data: &[u8]) -> String {
     if data.starts_with(MSF7_MAGIC) {
         return "PDB (MSF 7.00)".to_string();
     }
+    if turbonop_clr::pdb::is_metadata_file(data) {
+        let is_pdb = turbonop_clr::Metadata::parse(data).is_ok_and(|md| md.pdb().is_some());
+        return if is_pdb {
+            "portable PDB"
+        } else {
+            ".NET metadata"
+        }
+        .to_string();
+    }
     if turbonop_archive::Archive::is_archive(data) {
         return "ar archive".to_string();
     }

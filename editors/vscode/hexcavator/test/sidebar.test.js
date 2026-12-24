@@ -138,6 +138,16 @@ test("tools: Rust's, of a program that has any, as tables", () => {
   assert.deepStrictEqual(rust({ format: "macho", tools: ["generics", "panics"] }).map((t) => t.id), ["generics", "panics"]);
 });
 
+test("a .NET assembly's metadata, and its portable PDB", () => {
+  const caps = { format: "pe", debug: { kind: "portable-pdb", path: "a.pdb" }, tools: ["report", "compare", "info", "dump", "dotnet"] };
+  const { items, misc } = h.sidebarFor({ file: "a.dll" }, caps);
+  const item = (id) => items.find((x) => x.id === id);
+  assert.deepStrictEqual(item("dotnet").args, ["dump", "dotnet", "--headers", "--tables", "--resources", "--strings", "a.dll"]);
+  assert.deepStrictEqual(item("debuginfo").args, ["dump", "dotnet", "--headers", "--tables", "a.pdb"]);
+  assert.ok(!misc.some((x) => x.id === "dotnet"));
+  assert.ok(h.toolsOf({ ...ANSWER, commands: ["info", "dump dotnet"] }).includes("dotnet"));
+});
+
 test("tools that ask", () => {
   const tools = h.toolsFor({ file: "a.exe" }, IMAGE).flatMap((g) => g.tools);
   const tool = (id) => tools.find((t) => t.id === id);

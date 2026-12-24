@@ -27,12 +27,15 @@ wasm-ld's and Binaryen's; a Rust program's in Cargo's and rustc's):
   options come from the PDB's record of its command line; elsewhere, the
   image is the evidence);
 - define a variable once, when copies of it are in several objects;
-- hide exports (ELF shared objects, Mach-O images, PE DLLs): template
-  instantiations and inline functions (-fvisibility=hidden); a library's
+- hide exports (ELF shared objects, Mach-O images, PE DLLs, WebAssembly
+  modules): template instantiations and inline functions
+  (-fvisibility=hidden); a library's
   calls to its own exports through the PLT (-Bsymbolic-functions); and,
   given its importers, what none of them imports (-fvisibility=hidden, a
   version script; a DLL's __declspec(dllexport) or .def file), or a Mach-O
-  executable's exports, which only plugins could use.
+  executable's exports, which only plugins could use. A WebAssembly
+  module's exports may be its host's to use, which no file shows; with
+  those its importers don't import are the functions kept for them alone.
 
 Of a Rust program, first the settings of the Cargo profile it was built
 with, as far as the image shows them (each with what shows it): opt-level,

@@ -140,9 +140,10 @@ pub struct Example {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Exceptions {
-    /// The functions' unwind information, in bytes.
+    /// The functions' unwind information, in bytes; of a WebAssembly
+    /// module, the instructions that say what is caught.
     pub unwind_size: u64,
-    /// Their handlers' data.
+    /// Their handlers' data; of a WebAssembly module, their handlers' code.
     pub handler_size: u64,
     /// How many functions have any (the request limits those given).
     pub function_count: usize,

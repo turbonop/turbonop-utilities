@@ -165,8 +165,8 @@ it:
    (`AnyImage::is_constant`, `is_thumb`; `Recorded::overriding`,
    `DebugInfo::program_classes`, `layouts_name_types`); the places outside
    the dumps that still ask which format it is concern a table only that
-   format has, or say something of its tools. Left of them: exports nothing
-   uses, and exception handling's cost, in WebAssembly.
+   format has, or say something of its tools. Exports that no importer given
+   imports, and exception handling's cost, are said of WebAssembly too.
 5. **One program model** (done). One builder (`program-model`'s
    `builder.rs`) makes it from a file's layout and what says where its bytes
    are from: a PDB, DWARF, a linker's map, or .NET metadata. What a PE image

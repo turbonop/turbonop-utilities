@@ -73,8 +73,8 @@ the one in effect. A line of the file is a step, the first taken first:
   without <step>    leaves out one of the loader's
   <step>            takes one of the loader's there. PE: assemblies, loaded,
                     known-dlls, local, loading-dll, program, drivers, system,
-                    system16, windows, given (-L), path. ELF: loaded, rpath, given,
-                    runpath, cache, built-in. Mach-O: environment,
+                    system16, windows, given (-L), path. ELF: loaded, rpath,
+                    given, runpath, cache, built-in. Mach-O: environment,
                     install-name, given.
                     WebAssembly: beside, given.
   # ...             a comment

@@ -81,14 +81,14 @@ fn sizes_by_symbol_and_compile_unit() {
 }
 
 /// The names as the linker has them, where the file or its debug information
-/// says (a WebAssembly module's `name` section has them demangled).
+/// says (a WebAssembly module's `name` section has functions' demangled).
 #[test]
 fn sizes_by_the_linkers_names() {
     for (format, add, table) in [
         ("exe", "?add@shop@@YAHHH@Z", "?price_table@shop@@3QBHB"),
         ("elf", "_ZN4shop3addEii", "_ZN4shop11price_tableE"),
         ("macho", "__ZN4shop3addEii", "__ZN4shop11price_tableE"),
-        ("wasm", "shop::add(int, int)", "shop::price_table"),
+        ("wasm", "shop::add(int, int)", "_ZN4shop11price_tableE"),
     ] {
         let out = ok(&["size", "-d", "rawsymbols", "-n", "0", "@"], format);
         for name in [add, table] {

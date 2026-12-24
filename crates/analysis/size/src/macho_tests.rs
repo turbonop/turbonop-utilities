@@ -99,29 +99,10 @@ fn segments_sections_and_tables() {
                 continue;
             }
             assert_eq!(get(&seg_vm, &name), s.vmsize, "{f} {name}");
-            if s.name != b"__TEXT" {
-                assert_eq!(get(&seg_file, &name), s.filesize, "{f} {name}");
-            }
+            assert_eq!(get(&seg_file, &name), s.filesize, "{f} {name}");
         }
-        // The Mach header and the load commands before __TEXT's claim the
-        // headers; __TEXT has the rest of its pages.
-        let text = m
-            .segments()
-            .iter()
-            .find(|s| s.name == b"__TEXT")
-            .unwrap()
-            .command;
-        let before: u64 = m
-            .load_commands()
-            .iter()
-            .take_while(|c| c.index < text)
-            .map(|c| u64::from(c.size))
-            .sum();
-        assert_eq!(
-            get(&seg_file, MACHO_HEADERS),
-            m.header().size + before,
-            "{f}"
-        );
+        // The headers are in __TEXT, all of them.
+        assert_eq!(get(&seg_file, MACHO_HEADERS), 0, "{f}");
         let (sec_vm, sec_file) = totals(&maps, 1);
         for s in m.sections() {
             let name = format!(
@@ -762,4 +743,51 @@ fn a_debug_files_symbols_are_as_good_as_its_own() {
 fn linkedit(m: &MachO<'_>) -> u64 {
     let segment = m.segments().iter().find(|s| s.name == b"__LINKEDIT");
     segment.map_or(u64::MAX, |s| s.vmaddr)
+}
+
+/// The headers are loaded with the segment they are in, the ones before that
+/// segment's own command too.
+#[test]
+fn headers_are_the_same_in_memory() {
+    for name in ["program-arm64", "refs-x86_64", "libsecond-arm64.dylib"] {
+        let data = fixture(name);
+        let maps = maps(&data, name, SOURCES).unwrap();
+        for (k, (source, map)) in maps.sources.iter().enumerate() {
+            let (memory, file) = totals(&maps, k);
+            assert_eq!(
+                get(&memory, MACHO_HEADERS),
+                get(&file, MACHO_HEADERS),
+                "{name} {source:?}"
+            );
+            let first = map.file.get(0).unwrap();
+            let text = map.vm.get(first.other.unwrap()).unwrap();
+            assert_eq!(first.label, text.label, "{name} {source:?}");
+            if *source == Source::Segments {
+                assert_eq!(maps.labels.name(first.label), "__TEXT", "{name}");
+            }
+        }
+    }
+}
+
+/// A dSYM has its image's sections, but not their contents: they have none
+/// of its bytes, whatever offset they give.
+#[test]
+fn a_dsyms_sections_have_no_bytes() {
+    let data = fixture("../four-formats/shop.macho.dwarf");
+    let maps = maps(&data, "d", &[Source::Sections, Source::Symbols]).unwrap();
+    let (memory, file) = totals(&maps, 0);
+    assert!(get(&memory, "__TEXT,__text") > 0);
+    assert_eq!(get(&file, "__TEXT,__text"), 0);
+    assert!(get(&file, "__DWARF,__debug_info") > 0);
+    // (Its symbol table's entries are the symbols' all the same.)
+    let m = MachO::parse(&data).unwrap();
+    let entries = m.symtab().unwrap().symoff.into()..;
+    let (_, map) = &maps.sources[1];
+    for e in map.file.iter() {
+        let name = maps.labels.name(e.label);
+        assert!(
+            name.starts_with('[') || entries.contains(&e.start),
+            "{name}"
+        );
+    }
 }

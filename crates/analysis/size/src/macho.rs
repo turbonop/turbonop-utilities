@@ -108,6 +108,16 @@ impl MachFile<'_> {
         (self.offset + s, self.offset + s + size.min(len - s))
     }
 
+    /// A section's bytes, as input offsets: of what its segment has. (A
+    /// dSYM's sections are its image's, at an offset of 0, and only their
+    /// segments say that their contents are not in it.)
+    fn section_bytes(&self, seg: &Segment<'_>, s: &Section<'_>) -> (u64, u64) {
+        let start = u64::from(s.offset).max(seg.fileoff);
+        let end = u64::from(s.offset).saturating_add(s.file_size());
+        let end = end.min(seg.fileoff.saturating_add(seg.filesize));
+        self.range(start, end.saturating_sub(start))
+    }
+
     /// Its memory: from its first segment to the end of its last (start,
     /// end, in the maps).
     fn memory(&self) -> (u64, u64) {
@@ -125,13 +135,21 @@ impl MachFile<'_> {
     /// overhead `ForEachLoadCommand` adds).
     fn commands(&self, by: By, add: &mut dyn FnMut(&str, Extent)) {
         let m = &self.m;
-        add(MACHO_HEADERS, (None, self.range(0, m.header().size)));
         let segments = m.segments();
+        // (A segment has all of its bytes, the headers if they are in it.)
+        if by == By::Segments {
+            for seg in segments {
+                self.segment(seg, by, add);
+            }
+        }
+        add(MACHO_HEADERS, (None, self.range(0, m.header().size)));
         for lc in m.load_commands() {
             match lc.cmd {
                 _ if by == By::HeadersOnly => {}
                 LoadCommandType::SEGMENT | LoadCommandType::SEGMENT_64 => {
-                    if let Some(seg) = segments.iter().find(|s| s.command == lc.index) {
+                    if by == By::Sections
+                        && let Some(seg) = segments.iter().find(|s| s.command == lc.index)
+                    {
                         self.segment(seg, by, add);
                     }
                 }
@@ -163,7 +181,7 @@ impl MachFile<'_> {
                 (section_label(seg.name, s), unmapped)
             };
             let memory = (!unmapped).then(|| (self.addr(s.addr), s.size));
-            let bytes = self.range(u64::from(s.offset), s.file_size());
+            let bytes = self.section_bytes(seg, s);
             add(&name, (memory, bytes));
         }
     }
@@ -249,7 +267,7 @@ impl MachFile<'_> {
             }
             for s in &seg.sections {
                 let name = format!("[{}]", section_label(seg.name, s));
-                let bytes = self.range(u64::from(s.offset), s.file_size());
+                let bytes = self.section_bytes(seg, s);
                 add(&name, (Some((self.addr(s.addr), s.size)), bytes));
             }
             // (Between an object's sections: what aligns them.)

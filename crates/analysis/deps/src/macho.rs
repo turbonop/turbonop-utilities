@@ -12,11 +12,13 @@ use std::cell::OnceCell;
 use turbonop_image::{AnyImage, ImageView, LibraryKind};
 use turbonop_macho::FileType;
 
-use crate::search::Reject;
+use crate::search::{Arch, Reject, directory_of};
 use crate::{
     Ctx, DepKind, Found, Import, ImportStatus, Loaded, ModuleFile, Resolved, Status, Wanted,
 };
 
+/// What stands for the program's directory.
+const EXECUTABLE_PATH: &str = "@executable_path";
 /// How deep re-exports are followed.
 const MAX_REEXPORT_DEPTH: usize = 8;
 
@@ -74,6 +76,40 @@ impl Links {
                 .map(|r| String::from_utf8_lossy(r).into_owned())
                 .collect(),
             executable: macho.header().filetype == FileType::EXECUTE,
+        }
+    }
+}
+
+/// The program given for a library: its directory, and its run paths.
+#[derive(Default)]
+pub(crate) struct State {
+    program: Option<(PathBuf, Vec<String>)>,
+}
+
+impl State {
+    /// The state of a search, the program given read.
+    pub fn new(ctx: &mut Ctx<'_>) -> Self {
+        let Some(path) = &ctx.options.program else {
+            return State::default();
+        };
+        let map = turbonop_mmap::Mmap::open_named(path).ok();
+        let cputype = ctx.search.arch.as_ref().and_then(Arch::cputype);
+        let links = map.as_ref().and_then(|m| {
+            let found = crate::search::identify(m, cputype, ctx.options.slice)?;
+            let image = AnyImage::parse(m.get(found.range)?).ok()?;
+            Some(Links::read(Some(&image)))
+        });
+        match links {
+            Some(l) if l.executable => State {
+                program: Some((directory_of(path), l.rpaths)),
+            },
+            _ => {
+                ctx.note(format!(
+                    "{} isn't a Mach-O program for its architecture",
+                    path.display()
+                ));
+                State::default()
+            }
         }
     }
 }
@@ -180,20 +216,27 @@ fn dir_of(ctx: &Ctx<'_>, m: usize) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-/// `path` with `@executable_path` and `@loader_path` (of `m`, whose run
-/// path or name it is) put for, an absolute one under the system root.
-fn expand(ctx: &Ctx<'_>, m: usize, path: &str) -> Option<(PathBuf, Found)> {
-    if let Some(rest) = path.strip_prefix("@executable_path") {
+/// The program's directory; `None` for a library whose program isn't given.
+fn program_dir(ctx: &Ctx<'_>) -> Option<PathBuf> {
+    match &ctx.macho.program {
+        Some((dir, _)) => Some(dir.clone()),
+        None if is_executable(ctx, 0) => dir_of(ctx, 0),
+        None => None,
+    }
+}
+
+/// `path` with `@executable_path` and `@loader_path` (`of`: the directory of
+/// the image whose run path or name it is) put for, an absolute one under
+/// the system root.
+fn expand(ctx: &Ctx<'_>, of: Option<&Path>, path: &str) -> Option<(PathBuf, Found)> {
+    if let Some(rest) = path.strip_prefix(EXECUTABLE_PATH) {
         return Some((
-            dir_of(ctx, 0)?.join(rest.trim_start_matches('/')),
+            program_dir(ctx)?.join(rest.trim_start_matches('/')),
             Found::ExecutablePath,
         ));
     }
     if let Some(rest) = path.strip_prefix("@loader_path") {
-        return Some((
-            dir_of(ctx, m)?.join(rest.trim_start_matches('/')),
-            Found::LoaderPath,
-        ));
+        return Some((of?.join(rest.trim_start_matches('/')), Found::LoaderPath));
     }
     if path.starts_with('@') {
         return None;
@@ -211,20 +254,42 @@ pub(crate) fn is_system(name: &str) -> bool {
     name.starts_with("/usr/lib/") || name.starts_with("/System/Library/")
 }
 
+/// The file dyld's own fallback directories have for `name`, if any: by its
+/// documentation, it looks there by default for some programs only (those
+/// built before the fall of 2023), and how it tells isn't said.
+fn fallback(ctx: &Ctx<'_>, name: &str) -> Option<PathBuf> {
+    let root = ctx.sysroot.as_ref()?;
+    // (A framework's: from its own directory on.)
+    let parts: Vec<&str> = name.split('/').collect();
+    let framework = parts
+        .iter()
+        .rposition(|p| p.ends_with(".framework"))
+        .filter(|&at| at + 1 < parts.len());
+    let path = match framework {
+        Some(at) => root.join("Library/Frameworks").join(parts[at..].join("/")),
+        None => root.join("usr/local/lib").join(parts.last()?),
+    };
+    ctx.search.open(&path).is_ok().then_some(path)
+}
+
 /// Where `name` (an install name) is, as `loader` loads it.
 pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, _kind: DepKind) -> Resolved {
     if name.is_empty() || name.contains('\0') {
         return Resolved::Other(Status::Missing { tried: Vec::new() });
     }
     let mut candidates: Vec<(PathBuf, Found)> = Vec::new();
+    // (Whether a name or a run path is by a program that isn't given.)
+    let mut by_program = name.starts_with(EXECUTABLE_PATH);
     if let Some(rest) = name.strip_prefix("@rpath/") {
         // The loader's run paths, then its loaders'.
         let mut at = Some(loader);
         let mut steps = 0;
         while let Some(o) = at {
             if let Some(f) = file(ctx, o) {
+                let of = dir_of(ctx, o);
                 for r in &f.rpaths {
-                    if let Some((dir, _)) = expand(ctx, o, r) {
+                    by_program |= r.starts_with(EXECUTABLE_PATH);
+                    if let Some((dir, _)) = expand(ctx, of.as_deref(), r) {
                         candidates.push((dir.join(rest), Found::Rpath));
                     }
                 }
@@ -235,7 +300,15 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, _kind: DepKi
                 break;
             }
         }
-    } else if let Some(c) = expand(ctx, loader, name) {
+        // (Last, the program's, where it isn't the root.)
+        if let Some((dir, rpaths)) = &ctx.macho.program {
+            for r in rpaths {
+                if let Some((dir, _)) = expand(ctx, Some(dir), r) {
+                    candidates.push((dir.join(rest), Found::Rpath));
+                }
+            }
+        }
+    } else if let Some(c) = expand(ctx, dir_of(ctx, loader).as_deref(), name) {
         candidates.push(c);
     }
     // The directories given, by the file's name (as
@@ -260,7 +333,8 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, _kind: DepKi
                     arch,
                 });
             }
-            Err(Reject::Unreadable(why)) => {
+            // (dyld goes on to the next run path until one loads.)
+            Err(Reject::Unreadable(why) | Reject::NotAnImage(why)) => {
                 other.get_or_insert(Status::Unreadable {
                     path: path.clone(),
                     why,
@@ -280,6 +354,20 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, _kind: DepKi
         }
     } else if ctx.sysroot.is_none() && name.starts_with('/') {
         Status::Unsearched
+    } else if by_program && program_dir(ctx).is_none() {
+        Status::Unknown {
+            why: "it is in a directory of its program's (@executable_path): give that with \
+                  --program"
+                .into(),
+        }
+    } else if let Some(path) = fallback(ctx, name) {
+        Status::Unknown {
+            why: format!(
+                "it isn't where its name says, but {} is there, where dyld looks last for some \
+                 programs (built before the fall of 2023)",
+                path.display()
+            ),
+        }
     } else {
         Status::Missing { tried }
     })
@@ -310,6 +398,27 @@ fn exported(ctx: &Ctx<'_>, m: usize, symbol: &[u8], depth: usize) -> Option<bool
         }
     }
     (!unknown).then_some(false)
+}
+
+/// The module whose own `symbol` is what `m` exports as it: `m`, or one it
+/// re-exports.
+pub(crate) fn provider(ctx: &Ctx<'_>, m: usize, symbol: &[u8]) -> Option<usize> {
+    let mut seen = HashSet::new();
+    let mut queue = std::collections::VecDeque::from([m]);
+    while let Some(m) = queue.pop_front() {
+        if !seen.insert(m) {
+            continue;
+        }
+        if exports(ctx, m).is_some_and(|e| e.names.contains(symbol)) {
+            return Some(m);
+        }
+        let deps = ctx.graph.modules[m].deps.iter();
+        queue.extend(
+            deps.filter(|d| d.kind == DepKind::ReexportDylib)
+                .map(|d| d.module),
+        );
+    }
+    None
 }
 
 /// Checks binds against the libraries they name.

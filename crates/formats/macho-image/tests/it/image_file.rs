@@ -81,3 +81,22 @@ fn preferred_addresses_map_to_the_file() {
         );
     }
 }
+
+/// The entitlements a signature holds, and none where it holds none.
+#[test]
+fn entitlements() {
+    let read = |name: &str| {
+        let data = testdata(&format!("../deps/process/macho/{name}"));
+        ImageFile::parse(&data)
+            .unwrap()
+            .entitlements()
+            .map(|e| String::from_utf8(e.to_vec()).unwrap())
+    };
+    let open = read("open").unwrap();
+    assert!(
+        open.contains("<key>com.apple.security.cs.disable-library-validation</key><true/>"),
+        "{open}"
+    );
+    assert_eq!(read("libunsigned.dylib"), None);
+    assert_eq!(read("libadhoc.dylib"), None);
+}

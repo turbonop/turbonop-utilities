@@ -148,10 +148,22 @@ its platform's loader would find it (a known DLL, the application's
 directory, `System32`, an API set's host, a side-by-side assembly in
 `WinSxS`; rpath, runpath, `ld.so.conf`; `@rpath`, `@loader_path`), what
 that loads, and what's missing: libraries not found (or only for another
-architecture), and symbols imported that a library doesn't export. The
-problems come first; click one to show its library in the tree. Each
-library is shown once (later, "(above)": double-click to go there); select
-one to see what's imported from it, the missing marked. **System
+architecture), and symbols imported that a library doesn't export. Whether
+it loads comes first, then the problems (click one to show its library in
+the tree), then what its process gets, in short. Three views:
+
+- **Tree**: each library's own are shown once (later, "(above, under ...)":
+  double-click to go there).
+- **Libraries**: each once, how much the binary needs it, and what its file
+  says of it: version, link time, checksum (and whether it's right),
+  subsystem, preferred base, sizes, symbols.
+- **Process**: what a process gets and needs by the marks of every module in
+  it (shadow stacks, a stack that isn't executable, address randomization,
+  library validation...), which modules prevent it and what loads them, and
+  what happens when a library is loaded later.
+
+Select a library to see what's imported from it, the missing marked, beside
+all it exports, those used first, with the modules that use each. **System
 libraries' own** reads what system libraries load too (by default they're
 leaves). **Explore it** adds a library to the sidebar, to look inside it.
 On Windows, the system searched is this machine's; for other platforms'

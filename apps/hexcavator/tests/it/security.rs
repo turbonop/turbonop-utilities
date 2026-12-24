@@ -342,3 +342,29 @@ fn several_images_are_an_array() {
     assert_eq!((code, stdout.is_empty()), (Some(3), true));
     assert!(!stderr.is_empty());
 }
+
+/// An image that nothing has to relocate is moved all the same: only one
+/// whose relocations were stripped isn't (seen on Windows 11).
+#[test]
+fn an_image_without_relocations_is_moved() {
+    let v = checks("testdata/deps/search/pe/who.dll");
+    assert_eq!(state(&v, "ASLR"), "on");
+    let v = checks("testdata/deps/process/pe/plain.dll");
+    assert_eq!(state(&v, "ASLR"), "off");
+}
+
+/// Without a PT_GNU_STACK, the stack is as the machine has it, and as glibc
+/// takes a library to want it (seen on Linux).
+#[test]
+fn no_gnu_stack() {
+    let library = "testdata/deps/process/elf/lib/libold.so";
+    assert_eq!(state(&checks(library), "NX stack"), "off");
+    // (The same image, as one for ARM64: its default isn't known here.)
+    let mut data = std::fs::read(root().join(library)).unwrap();
+    data[18..20].copy_from_slice(&183u16.to_le_bytes());
+    let path = std::env::temp_dir().join(format!("hexcavator-nx-{}.so", std::process::id()));
+    std::fs::write(&path, data).unwrap();
+    let v = checks(path.to_str().unwrap());
+    std::fs::remove_file(&path).ok();
+    assert_eq!(state(&v, "NX stack"), "info");
+}

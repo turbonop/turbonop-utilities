@@ -345,7 +345,7 @@ fn optional_header(
         out,
         "{:16X} subsystem ({})",
         h.subsystem(),
-        subsystem_name(h.subsystem())
+        subsystem::name(h.subsystem())
     )?;
     let dll = h.dll_characteristics();
     writeln!(out, "{dll:16X} DLL characteristics")?;
@@ -374,26 +374,6 @@ fn optional_header(
         )?;
     }
     writeln!(out)
-}
-
-fn subsystem_name(value: u16) -> &'static str {
-    match value {
-        subsystem::NATIVE => "Native",
-        subsystem::WINDOWS_GUI => "Windows GUI",
-        subsystem::WINDOWS_CUI => "Windows CUI",
-        subsystem::OS2_CUI => "OS/2 CUI",
-        subsystem::POSIX_CUI => "Posix CUI",
-        subsystem::NATIVE_WINDOWS => "Native Windows",
-        subsystem::WINDOWS_CE_GUI => "Windows CE GUI",
-        subsystem::EFI_APPLICATION => "EFI Application",
-        subsystem::EFI_BOOT_SERVICE_DRIVER => "EFI Boot Service Driver",
-        subsystem::EFI_RUNTIME_DRIVER => "EFI Runtime Driver",
-        subsystem::EFI_ROM => "EFI ROM",
-        subsystem::XBOX => "Xbox",
-        subsystem::WINDOWS_BOOT_APPLICATION => "Boot Application",
-        subsystem::XBOX_CODE_CATALOG => "Xbox Code Catalog",
-        _ => "Unknown",
-    }
 }
 
 fn section_header(out: &mut dyn Write, file: Dumped<'_, '_>, index: usize) -> io::Result<()> {

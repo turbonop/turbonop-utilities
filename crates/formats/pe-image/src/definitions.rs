@@ -25,6 +25,27 @@ pub mod subsystem {
     pub const XBOX: u16 = 14;
     pub const WINDOWS_BOOT_APPLICATION: u16 = 16;
     pub const XBOX_CODE_CATALOG: u16 = 17;
+
+    /// Its name (`Windows GUI`); `Unknown` for one that isn't here.
+    pub fn name(value: u16) -> &'static str {
+        match value {
+            NATIVE => "Native",
+            WINDOWS_GUI => "Windows GUI",
+            WINDOWS_CUI => "Windows CUI",
+            OS2_CUI => "OS/2 CUI",
+            POSIX_CUI => "Posix CUI",
+            NATIVE_WINDOWS => "Native Windows",
+            WINDOWS_CE_GUI => "Windows CE GUI",
+            EFI_APPLICATION => "EFI Application",
+            EFI_BOOT_SERVICE_DRIVER => "EFI Boot Service Driver",
+            EFI_RUNTIME_DRIVER => "EFI Runtime Driver",
+            EFI_ROM => "EFI ROM",
+            XBOX => "Xbox",
+            WINDOWS_BOOT_APPLICATION => "Boot Application",
+            XBOX_CODE_CATALOG => "Xbox Code Catalog",
+            _ => "Unknown",
+        }
+    }
 }
 
 /// `IMAGE_DLLCHARACTERISTICS_*` flags.

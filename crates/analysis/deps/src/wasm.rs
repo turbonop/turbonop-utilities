@@ -96,11 +96,12 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
             Ok(loaded) => return Resolved::File { path, how, loaded },
             Err(Reject::Absent) => {}
             // (A file of the name that isn't a module isn't the import's.)
-            Err(Reject::WrongArch(_) | Reject::Unreadable(_)) if kind == DepKind::Import => {}
+            Err(Reject::WrongArch(_) | Reject::Unreadable(_) | Reject::NotAnImage(_))
+                if kind == DepKind::Import => {}
             Err(Reject::WrongArch(arch)) => {
                 return Resolved::Other(Status::WrongArch { path, arch });
             }
-            Err(Reject::Unreadable(why)) => {
+            Err(Reject::Unreadable(why) | Reject::NotAnImage(why)) => {
                 return Resolved::Other(Status::Unreadable { path, why });
             }
         }

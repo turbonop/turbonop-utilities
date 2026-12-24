@@ -180,73 +180,54 @@ thoroughly, for PE, ELF, and Mach-O, and for WebAssembly where it applies.
 Its website and documentation may be read; it may not be downloaded, run,
 or reverse engineered. After parity with Bloaty and SizeBench.
 
-`deps` (`turbonop-deps`, and the extension's Dependencies page) has the
-core: implicit, delay-loaded, and forwarded dependencies, found as each
-platform's loader finds them, and imports checked against exports. What's
-left:
+`deps` (`turbonop-deps`, and the extension's Dependencies page) does what
+follows; each rule has a test. What's left is under each:
 
-1. **The search, shown to be the loader's.** Each platform's rules checked
-   against its documentation and against what the real loader does with
-   programs of our own, one for each rule. To look at first in PE's:
-   - a manifest beside the program, `.local` redirection, and publisher
-     policy aren't read (the highest version is taken for the policy's),
-     and an assembly's directory is matched by part of its name;
-   - a DLL opened by itself takes its own directory for the application's:
-     the program that loads it should be sayable;
-   - a file for another architecture is passed over and the search goes on:
-     whether the loader does so;
-   - an API set the schema lacks and one without a host are told apart.
-   (The known DLLs stay a list in our source for now.)
-2. **What a loader puts between a name and a file**, on every platform, read
-   from the system the program is for (this one, or `--sysroot`'s), never
-   from a table of ours:
-   - Windows: API sets, by the system's own schema (done, from its
-     `apisetschema.dll`: to test on several versions of Windows, with hosts
-     that depend on the importer); side-by-side assemblies; the system
-     directory for each architecture, ARM64EC's and ARM64X's among them.
-   - Linux: `ld.so.cache` and `ld.so.conf`; hardware-specific directories;
-     preloaded and audit libraries; filters (`DT_FILTER`, `DT_AUXILIARY`);
-     symbol versions; musl's rules beside glibc's.
-   - macOS: the dyld shared cache, its libraries' names and exports;
-     re-exported and upward libraries; frameworks' versions; Mac Catalyst's
-     own copies of the system's; dyld's environment.
-3. **What every module must have for the process to have it.** Some
-   protections, and some reasons not to load at all, depend on every library
-   loaded at startup, so one can turn them off for all. For each: whether the
-   process gets it, which modules prevent it, what loads them, and what
-   happens when a library without it is loaded later. Research first, for
-   each platform; known so far, each to be confirmed:
-   - Linux, x86-64: shadow stacks (`SHSTK`) need every library marked in its
-     GNU property note; one loaded later without the mark fails to load, or
-     turns them off, as glibc's tunable says. Branch tracking (`IBT`); the
-     instruction set level a library needs (`x86-64-v3`).
-   - Linux, ARM64: guarded control stacks (`GCS`) by every library's mark,
-     as glibc's tunable says; branch targets (`BTI`), perhaps module by
-     module. RISC-V's shadow stacks and landing pads.
-   - Linux, any: one library that wants an executable stack
-     (`PT_GNU_STACK`) gives it to the process, or, loaded later, fails to
-     load (glibc 2.41 on); static thread-local storage; the C library's
-     version and the kernel's; the floating-point ABI, where there are
-     several (MIPS, ARM).
-   - Windows: the program's `CETCOMPAT` turns shadow stacks on, but the
-     libraries' marks count too: by default a violation is fatal only in a
-     module that has the mark, and a process may refuse libraries without
-     it. Control Flow Guard and address randomization, likewise: what the
-     program decides, and what each library does.
-   - macOS: library validation, the hardened runtime, pointer
-     authentication (arm64e), and the oldest system each library runs on.
-
-   What a loader does is learned from its documentation, the ABIs'
-   specifications, and programs of our own run under it; never from glibc's
-   source, which is LGPL.
-4. **What it says of each module**: version, link time, checksum recorded
-   and real, subsystem, preferred base, size, symbols; and circular
-   forwarding, which is an error, apart from circular dependencies, which
-   aren't.
-5. **Its views**: the tree with each repeated module leading to where it is
-   expanded; every module once, by its strongest kind of dependency; the
-   parent's imports beside the module's exports, unused ones told apart; the
-   log of what's wrong. No list cut short.
+1. [x] **The search, shown to be the loader's.** glibc's (2.43), musl's
+   (1.2.5), and Windows 11's rules were each seen with programs of our own,
+   and `deps` compared with the loader over the programs of a Linux and a
+   Windows system. Manifests (embedded, beside the file, a DLL's own),
+   publisher policy, `.local`, `/DEPENDENTLOADFLAG`, and the program that
+   loads a library (`--program`) count. Left:
+   - dyld's, which rest on Apple's documentation alone: to run on macOS;
+   - Android's linker;
+   - the known DLLs, a list in our source (Windows 11's);
+   - compatibility shims (`AcGenral.dll`, `AcLayers.dll`), which Windows
+     loads into some programs, and `deps` doesn't know of.
+2. **What a loader puts between a name and a file.** Read from the system
+   the program is for:
+   - [x] Windows: API sets, with hosts that depend on the importer, and the
+     extensions of the schema that optional parts of Windows bring;
+     side-by-side assemblies. Left: compressed policies in `WinSxS` (said
+     not to be known); the API set schemas of other versions of Windows;
+     ARM64EC's and ARM64X's system directories.
+   - [x] Linux: `ld.so.cache` and `ld.so.conf`; glibc-hwcaps;
+     `ld.so.preload`; audit libraries; filters; symbol versions; musl's
+     rules.
+   - macOS: [x] re-exported and upward libraries, a universal file's own
+     image, the fallback directories (said not to be known). Left: the dyld
+     shared cache, its libraries' names and exports; frameworks' versions;
+     Mac Catalyst's own copies of the system's; dyld's environment.
+3. [x] **What every module must have for the process to have it**
+   (`deps --protections`): whether the process gets it, which modules
+   prevent it, what loads them, and what happens when a library without it
+   is loaded later. Linux: shadow stacks, branch tracking, guarded control
+   stacks, branch targets, the executable stack, the processor's level,
+   static thread-local storage, the C library's and the kernel's versions.
+   Windows: shadow stacks, Control Flow Guard, address randomization, data
+   execution, integrity checks, the system's version. macOS: library
+   validation, pointer authentication, the oldest system. Left, each said
+   not to be known: what an ARM64 machine with `GCS` does; RISC-V's shadow
+   stacks and landing pads; the floating-point ABIs of ARM, MIPS, and
+   RISC-V; what dyld does with an arm64 library in an arm64e process.
+4. [x] **What it says of each module** (`deps --modules`): version, link
+   time, checksum recorded and real, subsystem, preferred base, size,
+   symbols; and circular forwarding, which is an error, apart from circular
+   dependencies, which aren't.
+5. [x] **Its views**: the tree with each repeated module leading to where it
+   is expanded; every module once, by its strongest kind of dependency; the
+   parent's imports beside the module's exports (`deps --exports`), unused
+   ones told apart; the log of what's wrong. No list cut short.
 6. **The search order given by the user**, saved and loaded; the graph saved
    and opened on another machine, compared with another's, and as text and
    CSV.

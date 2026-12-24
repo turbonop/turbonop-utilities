@@ -8,15 +8,18 @@
 //! directory, or the root of a Unix file system; by default this host's,
 //! for its own format) and directories given:
 //!
-//! - PE: known DLLs, then the application's directory, the system
-//!   directory (`System32`, or `SysWOW64`/`SysArm32` for 32-bit images),
-//!   `System`, the Windows directory, then the directories given; API sets
-//!   by the API set schema; side-by-side assemblies its manifest names, in
-//!   `WinSxS`; forwarded exports followed.
-//! - ELF: `DT_RPATH` (the loading object's, then its loaders'), the
-//!   directories given (as `LD_LIBRARY_PATH`), `DT_RUNPATH`, `ld.so.conf`,
-//!   then the default directories (multiarch, `lib64`, `lib`); `$ORIGIN`,
-//!   `$LIB`, and `$PLATFORM` expanded; the interpreter.
+//! - PE: API sets by the API set schema; the files of the side-by-side
+//!   assemblies its manifest names (in `WinSxS`, or beside it); known DLLs;
+//!   `<program>.local`; the program's directory, the system directory
+//!   (`System32`, or `SysWOW64`/`SysArm32` for 32-bit images), `System`, the
+//!   Windows directory, then the directories given, and `PATH`'s on
+//!   Windows; or those a module's `/DEPENDENTLOADFLAG` names; forwarded
+//!   exports followed.
+//! - ELF: as the program's C library looks (glibc, musl): `DT_RPATH` (the
+//!   loading object's, then its loaders'), the directories given (as
+//!   `LD_LIBRARY_PATH`), `DT_RUNPATH`, `ld.so.cache`, then the directories
+//!   built into the loader; `$ORIGIN`, `$LIB`, and `$PLATFORM` expanded;
+//!   the interpreter; filters; preloaded libraries.
 //! - Mach-O: install names, `@executable_path`, `@loader_path`, and
 //!   `@rpath` (the loading image's run paths, then its loaders'); a
 //!   universal file's slice for the root's architecture; system libraries
@@ -34,12 +37,21 @@
 #[cfg(test)]
 use turbonop_global_alloc as _;
 
+mod assemblies;
 mod elf;
+mod facts;
 mod macho;
 mod manifest;
 mod pe;
+pub mod process;
 mod search;
+mod shape;
+mod used;
 mod wasm;
+
+pub use facts::{Built, Checksum, Facts};
+pub use shape::Need;
+pub use used::{Exported, Exports};
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -56,18 +68,31 @@ pub struct Options {
     /// `None`: this host's, for its own format, and none for the others
     /// (their system libraries aren't searched).
     pub sysroot: Option<PathBuf>,
-    /// More directories to search: for PE, after the system's (as `PATH`
-    /// is); for ELF, as `LD_LIBRARY_PATH` is; for Mach-O, after all else.
+    /// The program that loads the image, where that is a library: whose
+    /// directory and manifest (PE), or run paths (Mach-O), count.
+    pub program: Option<PathBuf>,
+    /// More directories to search: for PE, after the system's (as the
+    /// current directory and `PATH` are); for ELF, as `LD_LIBRARY_PATH` is; for Mach-O, after all else.
     pub dirs: Vec<PathBuf>,
+    /// The processor level (`x86-64-v3`) whose `glibc-hwcaps` directories
+    /// are searched; `None`: the machine's baseline, which has none.
+    pub cpu: Option<String>,
     /// The API set schema (`apisetschema.dll`); default: the sysroot's.
     pub apiset: Option<PathBuf>,
     /// Whether to check imports against exports.
     pub symbols: bool,
+    /// Whether to read what each module's file says of it ([`Facts`]: its
+    /// checksum is of the whole file).
+    pub facts: bool,
+    /// The module (its name or path) whose exports are listed, with what
+    /// uses each ([`Graph::exports`]).
+    pub exports_of: Option<String>,
     /// The most modules read.
     pub max_modules: usize,
     /// Whether to read what system libraries load too (and report their
     /// problems). Without, a system library is a leaf, checked only for
-    /// what it exports.
+    /// what it exports; but an ELF one's are read all the same (they are
+    /// few, and one alone can change the whole process).
     pub system: bool,
     /// A universal file's image to read (the root's, and its libraries'
     /// when the root isn't a Mach-O image).
@@ -78,9 +103,13 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             sysroot: None,
+            program: None,
             dirs: Vec::new(),
+            cpu: None,
             apiset: None,
             symbols: true,
+            facts: false,
+            exports_of: None,
             max_modules: 4096,
             system: false,
             slice: turbonop_macho::SliceChoice::Host,
@@ -104,15 +133,23 @@ pub enum Found {
     SystemDir,
     /// `System`, or the Windows directory.
     WindowsDir,
-    /// A side-by-side assembly's directory (`WinSxS`).
+    /// A side-by-side assembly's directory (in `WinSxS`, or its own).
     Assembly,
+    /// `<program>.local`.
+    Local,
+    /// The loading DLL's own directory (as its `/DEPENDENTLOADFLAG` says).
+    LoaderDir,
     /// A directory given.
     SearchDir,
+    /// A directory `PATH` names.
+    PathDir,
     /// `DT_RPATH`, or a Mach-O run path.
     Rpath,
     /// `DT_RUNPATH`.
     Runpath,
-    /// A directory `ld.so.conf` names.
+    /// The library `ld.so.cache` has.
+    Cache,
+    /// A directory `ld.so.conf` names (the system has no `ld.so.cache`).
     LdSoConf,
     /// A default directory (`/lib`, `/usr/lib`, ...).
     DefaultDir,
@@ -131,6 +168,7 @@ impl Found {
             Found::KnownDll
                 | Found::SystemDir
                 | Found::WindowsDir
+                | Found::Cache
                 | Found::LdSoConf
                 | Found::DefaultDir
         )
@@ -145,9 +183,13 @@ impl Found {
             Found::SystemDir => "system directory",
             Found::WindowsDir => "Windows directory",
             Found::Assembly => "side-by-side assembly",
+            Found::Local => "the program's .local directory",
+            Found::LoaderDir => "the loading DLL's directory",
             Found::SearchDir => "directory given",
+            Found::PathDir => "PATH",
             Found::Rpath => "rpath",
             Found::Runpath => "runpath",
+            Found::Cache => "ld.so.cache",
             Found::LdSoConf => "ld.so.conf",
             Found::DefaultDir => "default directory",
             Found::LoaderPath => "@loader_path",
@@ -178,9 +220,10 @@ pub enum Status {
     /// A system library, not searched for: no system root for its format
     /// on this host (see [`Options::sysroot`]).
     Unsearched,
-    /// A side-by-side assembly a manifest names: its directory in
-    /// `WinSxS`, if found.
-    Assembly { dir: Option<PathBuf> },
+    /// A side-by-side assembly a manifest names, found: its directory.
+    Assembly { dir: PathBuf },
+    /// Which it is can't be told, and why.
+    Unknown { why: String },
     /// A WebAssembly import's module that its host provides (its runtime,
     /// or JavaScript: `env`, `wasi_snapshot_preview1`), not a file.
     Host,
@@ -195,6 +238,15 @@ impl Status {
                 | Status::WrongArch { .. }
                 | Status::Unreadable { .. }
                 | Status::ApiSetHostMissing { .. }
+        )
+    }
+
+    /// Whether nothing says if the process has it: it wasn't looked for, or
+    /// can't be told.
+    pub fn is_untold(&self) -> bool {
+        matches!(
+            self,
+            Status::Unsearched | Status::Unknown { .. } | Status::ApiSet { known: false, .. }
         )
     }
 
@@ -216,14 +268,29 @@ pub enum DepKind {
     DelayLoad,
     /// A forwarded PE export's target.
     Forwarder,
+    /// The same, where only a delay-loaded import comes to it.
+    DelayForwarder,
     /// An API set's host.
     ApiSetHost,
     /// A side-by-side assembly.
     Assembly,
+    /// One its manifest says is optional.
+    OptionalAssembly,
     /// `DT_NEEDED`.
     Needed,
     /// The ELF interpreter (`PT_INTERP`).
     Interpreter,
+    /// A library `/etc/ld.so.preload` names (loaded into every program;
+    /// missing is no failure).
+    Preload,
+    /// `DT_FILTER`: the library it stands for, whose symbols are its own.
+    Filter,
+    /// `DT_AUXILIARY`: a library whose symbols come before its own, if it
+    /// is there.
+    Auxiliary,
+    /// `DT_AUDIT`, `DT_DEPAUDIT`: a library that watches the loader, apart
+    /// from the program (missing is no failure).
+    Audit,
     /// `LC_LOAD_DYLIB`.
     Dylib,
     /// `LC_LOAD_WEAK_DYLIB` (missing is no failure).
@@ -242,10 +309,16 @@ impl DepKind {
             DepKind::Import => "import",
             DepKind::DelayLoad => "delay-load",
             DepKind::Forwarder => "forwarder",
+            DepKind::DelayForwarder => "delay-forwarder",
             DepKind::ApiSetHost => "api-set-host",
             DepKind::Assembly => "assembly",
+            DepKind::OptionalAssembly => "optional-assembly",
             DepKind::Needed => "needed",
             DepKind::Interpreter => "interpreter",
+            DepKind::Preload => "preload",
+            DepKind::Filter => "filter",
+            DepKind::Auxiliary => "auxiliary",
+            DepKind::Audit => "audit",
             DepKind::Dylib => "dylib",
             DepKind::WeakDylib => "weak-dylib",
             DepKind::ReexportDylib => "reexport-dylib",
@@ -259,7 +332,23 @@ impl DepKind {
     pub fn optional(self) -> bool {
         matches!(
             self,
-            DepKind::DelayLoad | DepKind::WeakDylib | DepKind::LazyDylib
+            DepKind::DelayLoad
+                | DepKind::DelayForwarder
+                | DepKind::OptionalAssembly
+                | DepKind::WeakDylib
+                | DepKind::LazyDylib
+                | DepKind::Preload
+                | DepKind::Auxiliary
+                | DepKind::Audit
+        )
+    }
+
+    /// Whether it is loaded only when first used, not when the program
+    /// starts.
+    pub fn later(self) -> bool {
+        matches!(
+            self,
+            DepKind::DelayLoad | DepKind::DelayForwarder | DepKind::LazyDylib
         )
     }
 }
@@ -277,12 +366,21 @@ pub enum ImportStatus {
     Missing,
     /// Exported as a forwarder, to this (`DLL.Name`), which isn't there.
     Broken(String),
+    /// Exported as a forwarder, to this (`DLL.Name`), which leads back to
+    /// itself (Windows' loader refuses it).
+    Circular(String),
+    /// Exported as a forwarder, to this (`DLL.Name`), which wasn't checked.
+    Unfollowed(String),
 }
 
 impl ImportStatus {
-    /// Whether the import isn't there (missing, or a broken forwarder).
+    /// Whether the import isn't there (missing, or a forwarder that comes to
+    /// nothing).
     pub fn is_missing(&self) -> bool {
-        matches!(self, ImportStatus::Missing | ImportStatus::Broken(_))
+        matches!(
+            self,
+            ImportStatus::Missing | ImportStatus::Broken(_) | ImportStatus::Circular(_)
+        )
     }
 }
 
@@ -302,10 +400,16 @@ pub struct Import {
 impl Import {
     /// Its name, or `#ordinal` (and, a broken forwarder, where to).
     pub fn label(&self) -> String {
-        if let ImportStatus::Broken(to) = &self.status {
-            return format!("{} (forwarded to {to})", self.plain());
+        match &self.status {
+            ImportStatus::Broken(to) => format!("{} (forwarded to {to})", self.plain()),
+            ImportStatus::Circular(to) => {
+                format!(
+                    "{} (forwarded to {to}, and so back to itself)",
+                    self.plain()
+                )
+            }
+            _ => self.plain(),
         }
-        self.plain()
     }
 
     fn plain(&self) -> String {
@@ -349,11 +453,39 @@ pub struct Module {
     pub unresolved: Vec<Import>,
     /// How many symbols it exports.
     pub exports: usize,
+    /// The files a processor of a higher level loads in its place (glibc's
+    /// `glibc-hwcaps`): the level, and the file.
+    pub by_processor: Vec<(String, PathBuf)>,
     /// How deep it is (the root is 0; its first loader's depth plus one).
     pub depth: usize,
+    /// Whether what it loads was read. (Not, of a system library, unless
+    /// asked for, or an ELF one: see [`Options::system`].)
+    pub followed: bool,
     /// Whether it is the system's (see [`Found::is_system`]; a Mach-O
     /// library in `/usr/lib` or `/System`, or the shared cache).
     pub system: bool,
+    /// What its file says of it, if that was asked for, and it was read.
+    pub facts: Option<Facts>,
+}
+
+impl Module {
+    /// A module, nothing known of it but where it is.
+    fn new(name: String, status: Status, depth: usize) -> Self {
+        Self {
+            name,
+            status,
+            format: None,
+            arch: None,
+            deps: Vec::new(),
+            unresolved: Vec::new(),
+            exports: 0,
+            by_processor: Vec::new(),
+            depth,
+            followed: false,
+            system: false,
+            facts: None,
+        }
+    }
 }
 
 /// How bad a problem is.
@@ -387,6 +519,11 @@ pub struct Graph {
     pub notes: Vec<String>,
     /// The system root searched, if any.
     pub sysroot: Option<PathBuf>,
+    /// What its process gets and needs, by all its modules' marks.
+    pub process: process::Process,
+    /// The exports of the module asked for ([`Options::exports_of`]), if it
+    /// is one, and was read.
+    pub exports: Option<Exports>,
 }
 
 /// An image read: its file (for a universal Mach-O file, the slice's place
@@ -454,14 +591,16 @@ pub(crate) struct Ctx<'o> {
     pub sysroot: Option<PathBuf>,
     pub graph: Graph,
     pub loaded: Vec<Option<Loaded>>,
-    /// Modules by found path (lower case for PE), and by name for those
-    /// without one.
-    by_path: HashMap<String, usize>,
+    /// Modules by the file found, links followed (a file by two names is
+    /// one module), and by name for those without one.
+    by_path: HashMap<PathBuf, usize>,
     by_name: HashMap<String, usize>,
     /// Each module's first loader.
     pub parent: Vec<Option<usize>>,
     pub search: search::Search,
     pub pe: pe::State,
+    pub elf: elf::State,
+    pub macho: macho::State,
 }
 
 /// What a module names, to be found: its name, how it's loaded, and what
@@ -480,6 +619,8 @@ pub(crate) enum Resolved {
         how: Found,
         loaded: Loaded,
     },
+    /// One of the graph's.
+    Module(usize),
     Other(Status),
 }
 
@@ -540,15 +681,16 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
         })?;
     let (format, arch, range) = (identified.format, identified.arch, identified.range);
     let loaded = Loaded::new(map, range, format, arch.clone());
-    let root_dir = root
-        .parent()
-        .map(Path::to_path_buf)
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| PathBuf::from("."));
+    let root_dir = search::directory_of(options.program.as_deref().unwrap_or(root));
     let sysroot = options
         .sysroot
         .clone()
         .or_else(|| search::host_sysroot(format));
+    // (The process's: a .NET program for any processor is the system's.)
+    let arch = match (&sysroot, format) {
+        (Some(windows), Format::Pe) => pe::process_arch(&loaded, windows).or(arch),
+        _ => arch,
+    };
     let mut ctx = Ctx {
         options,
         format,
@@ -564,9 +706,14 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
         parent: Vec::new(),
         search: search::Search::new(format, arch, options.slice),
         pe: pe::State::default(),
+        elf: elf::State::default(),
+        macho: macho::State::default(),
     };
-    if format == Format::Pe {
-        ctx.pe = pe::State::new(&ctx);
+    match format {
+        Format::Pe => ctx.pe = pe::State::new(&mut ctx, root),
+        Format::Elf => ctx.elf = elf::State::new(&mut ctx),
+        Format::MachO => ctx.macho = macho::State::new(&mut ctx),
+        Format::Wasm | Format::Coff => {}
     }
     let name = root.file_name().map_or_else(
         || root.display().to_string(),
@@ -582,7 +729,9 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
         None,
     );
     let mut queue = VecDeque::from([first]);
+    let follow = options.system || format == Format::Elf;
     while let Some(m) = queue.pop_front() {
+        ctx.graph.modules[m].followed = true;
         for w in ctx.wanted(m) {
             let (target, new) = ctx.find(m, &w.name, w.kind);
             ctx.graph.modules[m].deps.push(Dep {
@@ -591,7 +740,7 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
                 module: target,
                 imports: w.imports,
             });
-            if new && (options.system || !ctx.graph.modules[target].system) {
+            if new && (follow || !ctx.graph.modules[target].system) {
                 queue.push_back(target);
             }
         }
@@ -607,6 +756,35 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
         }
     }
     ctx.problems();
+    process::judge(&mut ctx);
+    let missing = |m: &Module| matches!(m.status, Status::Missing { .. });
+    if options.program.is_none()
+        && !ctx.graph.process.program
+        && format != Format::Wasm
+        && ctx.graph.modules.iter().any(missing)
+    {
+        ctx.note(
+            "the program that loads this library isn't given (--program): what isn't found here \
+             may be found by its directory, its manifest, or its run paths, or be loaded by it \
+             already"
+                .into(),
+        );
+    }
+    ctx.graph.problems.sort_by_key(|p| (p.severity, p.module));
+    if options.facts {
+        let files: Vec<Option<&[u8]>> = ctx
+            .loaded
+            .iter()
+            .map(|l| l.as_ref().map(Loaded::data))
+            .collect();
+        let facts = turbonop_par::map(&files, 1, |data| data.and_then(facts::read));
+        for (m, f) in ctx.graph.modules.iter_mut().zip(facts) {
+            m.facts = f;
+        }
+    }
+    if let Some(name) = &options.exports_of {
+        ctx.graph.exports = used::exports(&ctx, name);
+    }
     Ok(ctx.graph)
 }
 
@@ -626,9 +804,30 @@ impl Ctx<'_> {
         }
     }
 
+    /// Notes `text`, once.
+    pub(crate) fn note(&mut self, text: String) {
+        if !self.graph.notes.contains(&text) {
+            self.graph.notes.push(text);
+        }
+    }
+
+    /// `path`, its symbolic links followed as the system of the root would
+    /// follow them (an absolute one from that root).
+    pub(crate) fn linked(&self, path: &Path) -> PathBuf {
+        match &self.sysroot {
+            Some(root) if root.as_path() != Path::new("/") => search::follow_links(path, root),
+            _ => path.to_path_buf(),
+        }
+    }
+
     /// The module `name` is, as `loader` loads it: one already in the
     /// graph, or a new one (and whether it is new: to read its own).
     fn find(&mut self, loader: usize, name: &str, kind: DepKind) -> (usize, bool) {
+        if self.format == Format::Elf
+            && let Some(m) = elf::already(self, loader, name, kind)
+        {
+            return (m, false);
+        }
         let resolved = match self.format {
             Format::Pe => pe::resolve(self, loader, name, kind),
             Format::Elf => elf::resolve(self, loader, name, kind),
@@ -636,15 +835,21 @@ impl Ctx<'_> {
             Format::Wasm => wasm::resolve(self, loader, name, kind),
             Format::Coff => Resolved::Other(Status::Missing { tried: Vec::new() }),
         };
+        if let Resolved::Module(m) = resolved {
+            return (m, false);
+        }
         // The same file (or the same unfound name) is one module.
         let key = match &resolved {
-            Resolved::File { path, .. } => Some(self.path_key(&search::normalize(path))),
-            Resolved::Other(_) => None,
+            Resolved::File { path, .. } => Some(self.path_key(path)),
+            Resolved::Module(_) | Resolved::Other(_) => None,
         };
         let name_key = self.name_key(name);
         if let Some(k) = &key
             && let Some(&i) = self.by_path.get(k)
         {
+            if self.format == Format::Elf {
+                elf::loaded(self, i, name, kind);
+            }
             return (i, false);
         }
         if key.is_none()
@@ -673,16 +878,17 @@ impl Ctx<'_> {
         }
         let new = matches!(resolved, Resolved::File { .. });
         let i = self.add(name.to_string(), resolved, Some(loader));
+        if new && self.format == Format::Elf {
+            elf::loaded(self, i, name, kind);
+            self.graph.modules[i].by_processor = elf::for_other_processors(self, i);
+        }
         (i, new)
     }
 
-    fn path_key(&self, path: &Path) -> String {
-        let s = path.to_string_lossy().replace('\\', "/");
-        if self.format == Format::Pe {
-            s.to_lowercase()
-        } else {
-            s
-        }
+    /// The file `path` is, whatever its name.
+    fn path_key(&self, path: &Path) -> PathBuf {
+        let path = self.linked(&search::normalize(path));
+        std::fs::canonicalize(&path).unwrap_or(path)
     }
 
     fn name_key(&self, name: &str) -> String {
@@ -717,6 +923,8 @@ impl Ctx<'_> {
                 self.by_name.insert(self.name_key(&name), i);
                 (status, None)
             }
+            // (Not one to add: a module already.)
+            Resolved::Module(m) => return m,
         };
         let (format, arch) = match &loaded {
             Some(l) => (Some(self.format), l.arch.as_ref().map(|a| a.name.clone())),
@@ -724,7 +932,7 @@ impl Ctx<'_> {
         };
         // (A found module is named by its file.)
         let name = match &status {
-            Status::Found { path, how, .. } if *how != Found::Assembly => path
+            Status::Found { path, .. } => path
                 .file_name()
                 .map_or(name.clone(), |n| n.to_string_lossy().into_owned()),
             _ => name,
@@ -736,16 +944,16 @@ impl Ctx<'_> {
             Status::SharedCache | Status::Host => true,
             _ => false,
         };
+        if self.format == Format::Pe
+            && let Status::Found { path, how } = &status
+        {
+            pe::loaded(self, i, path, *how != Found::Assembly);
+        }
         self.graph.modules.push(Module {
-            name,
-            status,
             format,
             arch,
-            deps: Vec::new(),
-            unresolved: Vec::new(),
-            exports: 0,
-            depth,
             system,
+            ..Module::new(name, status, depth)
         });
         self.loaded.push(loaded);
         self.parent.push(loader);
@@ -755,19 +963,29 @@ impl Ctx<'_> {
     /// The problems: modules missing, imports missing.
     fn problems(&mut self) {
         let mut problems = Vec::new();
+        // (What only something loaded later needs doesn't stop the program.)
+        let mut starts = vec![false; self.graph.modules.len()];
+        for m in process::startup(&self.graph) {
+            starts[m] = true;
+        }
         let modules = &self.graph.modules;
         for (i, m) in modules.iter().enumerate() {
-            if m.system && !self.options.system {
+            // (An ELF system library's are read, and what one lacks stops the
+            // program too.)
+            if m.system && !self.options.system && self.format != Format::Elf {
                 continue;
             }
             for d in &m.deps {
                 let t = &modules[d.module];
-                let severity = if d.kind.optional() {
+                let severity = if d.kind.optional() || !starts[i] {
                     Severity::Warning
                 } else {
                     Severity::Error
                 };
                 let what = match &t.status {
+                    Status::Missing { tried } if tried.is_empty() && self.format == Format::Pe => {
+                        "not looked for: a path, where a name should be".to_string()
+                    }
                     Status::Missing { .. } => "not found".to_string(),
                     Status::ApiSetHostMissing { host, .. } => {
                         format!("an API set whose host, {host}, isn't on this system")
@@ -779,7 +997,7 @@ impl Ctx<'_> {
                         known: true,
                     } => {
                         problems.push(Problem {
-                            severity: Severity::Warning,
+                            severity,
                             module: i,
                             message: format!(
                                 "{} imports API set {}, which has no host here",
@@ -822,21 +1040,27 @@ impl Ctx<'_> {
                     severity,
                     module: d.module,
                     message: format!(
-                        "{} ({} by {}): {what}",
+                        "{} ({} {}): {what}",
                         d.name,
                         match d.kind {
-                            DepKind::DelayLoad => "delay-loaded",
-                            DepKind::WeakDylib => "weakly linked",
-                            DepKind::LazyDylib => "lazily loaded",
+                            DepKind::DelayLoad => "delay-loaded by",
+                            DepKind::Preload => "preloaded by /etc/ld.so.preload into",
+                            DepKind::Filter => "stood for by",
+                            DepKind::Auxiliary => "taken before its own symbols by",
+                            DepKind::Audit => "auditing",
+                            DepKind::WeakDylib => "weakly linked by",
+                            DepKind::LazyDylib => "lazily loaded by",
                             DepKind::Import
                             | DepKind::Forwarder
+                            | DepKind::DelayForwarder
                             | DepKind::ApiSetHost
                             | DepKind::Assembly
+                            | DepKind::OptionalAssembly
                             | DepKind::Needed
                             | DepKind::Interpreter
                             | DepKind::Dylib
                             | DepKind::ReexportDylib
-                            | DepKind::UpwardDylib => "loaded",
+                            | DepKind::UpwardDylib => "loaded by",
                         },
                         m.name
                     ),
@@ -850,7 +1074,7 @@ impl Ctx<'_> {
                 .collect();
             if !missing.is_empty() {
                 // (A library's may come from the program that loads it.)
-                let severity = if i == 0 && !elf::is_executable(self, 0) {
+                let severity = if !starts[i] || (i == 0 && !elf::is_executable(self, 0)) {
                     Severity::Warning
                 } else {
                     Severity::Error
@@ -867,8 +1091,7 @@ impl Ctx<'_> {
                 });
             }
         }
-        problems.sort_by_key(|p| (p.severity, p.module));
-        self.graph.problems = problems;
+        self.graph.problems.extend(problems);
         if modules.iter().any(|m| m.status == Status::Unsearched)
             && !self
                 .graph
@@ -903,4 +1126,15 @@ fn list(items: &[String]) -> String {
         ));
     }
     s
+}
+
+/// Whether `level` names a processor level whose libraries glibc keeps
+/// apart (see [`Options::cpu`]).
+pub fn is_processor_level(level: &str) -> bool {
+    elf::is_level(level)
+}
+
+/// The processor levels' names.
+pub fn processor_levels() -> impl Iterator<Item = &'static str> {
+    elf::level_names()
 }

@@ -1039,18 +1039,23 @@ def build_checks(exe, shot):
 def deps_checks(exe, shot):
     """The Dependencies page: the tree (each library once, then above), the
     problems (one opens its library in the tree), the selected library's
-    imports, and the filter."""
+    imports, and the filter; the libraries, each once; the process; and a
+    library's exports, asked for and shown."""
     pe = os.path.join(REPO, "testdata", "deps", "pe")
     image = os.path.join(pe, "app", "app.exe")
-    out = subprocess.run([exe, "deps", "-json", "-sysroot", os.path.join(pe, "windows"), image], capture_output=True, text=True)
-    graph = json.loads(out.stdout)
+    asked = lambda *more: json.loads(subprocess.run([exe, "deps", "-json", "-sysroot", os.path.join(pe, "windows"), *more, image], capture_output=True, text=True).stdout)
+    graph = asked()
     message = {"kind": "deps", "file": image, "graph": graph}
-    page = lambda then="": types_page(message, then, script="deps-view.js")
+    page = lambda then="", message=message: types_page(message, then, script=["table.js", "deps-view.js"])
+    text_of = lambda dom: re.sub(r"\s+", " ", html.unescape(re.sub("<[^>]+>", "", dom)))
+    posted_of = lambda dom: html.unescape(re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S).group(1))
     dom = render(None, shot=shot("deps"), html_page=page())
     text = html.unescape(re.sub("<[^>]+>", " ", dom))
     assert "1 warning" in text and "2 errors" in text, "the counts"
     assert "helper.dll" in text and "api-ms-win-test-l1-1-0.dll → apihost.dll" in text, "the tree"
-    assert "(above)" in text, "a library again: above"
+    assert "(above, under " in text, "a library again: above, and where"
+    assert "The program doesn't load: 2 errors." in text, "the conclusion"
+    assert "Its process:" in text, "what the process gets, in short"
     assert "gone.dll (loaded by helper.dll): not found" in text, "a problem"
     # A problem clicked: its library shown and selected, its imports below.
     dom = render(None, shot=shot("deps-problem"), html_page=page("document.querySelectorAll('.problem')[1].click();"))
@@ -1065,8 +1070,50 @@ def deps_checks(exe, shot):
     assert not any("gone" in r for r in rows), rows
     # A library's own: asked for again with -system.
     dom = render(None, html_page=page("document.getElementById('system').click();"))
-    posted = html.unescape(re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S).group(1))
-    assert '"command":"refresh","system":true' in posted, posted
+    assert '"command":"refresh","system":true' in posted_of(dom), posted_of(dom)
+    # The libraries, each once: what their files say is asked for, then shown.
+    libraries = "document.querySelector('[data-view=libraries]').click();"
+    dom = render(None, html_page=page(libraries))
+    assert '"command":"refresh","system":false,"facts":true' in posted_of(dom), posted_of(dom)
+    whole = dict(message, graph=asked("-modules"))
+    dom = render(None, shot=shot("deps-libraries"), html_page=page(libraries, whole))
+    rows = re.findall(r'<tr[^>]*data-module="(\d+)"', dom)
+    assert sorted(map(int, rows)) == list(range(len(graph["modules"]))), rows
+    assert '"command":"refresh"' not in posted_of(dom), "nothing asked again"
+    text = text_of(dom)
+    assert "Checksum" in text and "Preferred base" in text and "File size" in text, text
+    # The process: each protection, why, and the modules without it.
+    dom = render(None, shot=shot("deps-process"), html_page=page("document.querySelector('[data-view=process]').click();"))
+    keys = re.findall(r'<section data-key="([^"]*)"', dom)
+    process = graph["process"]
+    assert keys == [p["key"] for p in process["protections"] + process["requirements"]], keys
+    text = text_of(dom)
+    assert "null" not in text.split("[{")[0], text
+    for p in process["protections"]:
+        assert p["why"] in text, p
+        assert all(r["why"] in text for r in p["without"]), p
+        assert not p["later"] or p["later"] in text, p
+    # A library's exports, beside what's imported from it: asked for, then
+    # shown, those used first.
+    helper = next(m for m in graph["modules"] if m["name"] == "helper.dll")
+    exports = asked("-exports", helper["path"])
+    assert exports["module"] == helper["id"], exports["module"]
+    answer = json.dumps(dict(exports, kind="exports"))
+    click = f"document.querySelectorAll('tr[data-key] .label').forEach(function (l) {{ if (l.textContent === 'helper.dll') l.closest('tr').dispatchEvent(new MouseEvent('click', {{ bubbles: true }})); }});"
+    dom = render(None, shot=shot("deps-exports"), html_page=page(f"{click} setTimeout(function () {{ window.postMessage({answer}, '*'); }}, 400);"))
+    assert '"command":"exports"' in posted_of(dom), posted_of(dom)
+    details = text_of(dom.split('id="depdetails"')[1])
+    used = [e for e in exports["exports"] if e["usedBy"]]
+    assert f"Exports ({len(exports['exports'])}; {len(used)} used)" in details, details
+    assert all((e["name"] or "") in details for e in exports["exports"]), details
+    # What can't be told, what goes round, and what is only optional.
+    odd = json.loads(json.dumps(graph))
+    odd["cycles"] = [[1, 2]]
+    odd["modules"][1].update(status="unknown", path=None, how=None, detail={"why": "it depends on the program"})
+    odd["modules"][0]["deps"][0]["kind"] = "optional-assembly"
+    text = text_of(render(None, html_page=page("", dict(message, graph=odd))))
+    assert "can't be told: it depends on the program" in text and "[optional assembly]" in text, text
+    assert "2 modules load each other" in text, text
 
 
 def init_page(message, answers, then=""):

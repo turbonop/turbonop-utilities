@@ -181,6 +181,10 @@ headers apart), and symbols nearly all of them. These differ on purpose:
 - **Data code refers to** goes to the function, unit, or line that does on
   ARM64 and in Mach-O files too, and stops where the next symbol, reference,
   or section does.
+- **Exception data**: a function has its exception table (its LSDA) as well as
+  its unwind entries, and in Mach-O files too. What functions share (CIEs,
+  `__unwind_info`, an exception table of functions folded together) is its
+  section's.
 - **ELF relocations**: each goes to the symbol it is for, the tables' first
   entries and `SHT_REL` tables' included; `.rela.plt` stays its section's.
 - **`compileunits`** has DWARF 5's tables of addresses, string offsets, and

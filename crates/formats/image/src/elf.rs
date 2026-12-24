@@ -672,33 +672,53 @@ fn mips_got_slots(
             target: value,
         });
     }
-    let (Some(first), Some(count)) = (tag(DynamicTag::MIPS_GOTSYM), tag(DynamicTag::MIPS_SYMTABNO))
-    else {
-        return;
+    for (address, sym) in mips_global_got(image) {
+        out.push(crate::PointerSlot {
+            address,
+            width,
+            target: (sym.shndx != section_index::UNDEF).then_some(sym.value),
+        });
+    }
+}
+
+/// MIPS's global GOT entries: where each is, and the symbol whose address
+/// the loader puts there. (None, of a file whose counts don't fit it.)
+pub(crate) fn mips_global_got<'data>(
+    image: &ImageFile<'data>,
+) -> Vec<(u64, turbonop_elf::Symbol<'data>)> {
+    let elf = image.elf();
+    let dynamic = image.dynamic();
+    let tag = |t: DynamicTag| dynamic.iter().find(|d| d.tag == t).map(|d| d.value);
+    let (Some(got), Some(local), Some(first), Some(count)) = (
+        tag(DynamicTag::PLTGOT),
+        tag(DynamicTag::MIPS_LOCAL_GOTNO),
+        tag(DynamicTag::MIPS_GOTSYM),
+        tag(DynamicTag::MIPS_SYMTABNO),
+    ) else {
+        return Vec::new();
     };
+    let width: u64 = match elf.class() {
+        turbonop_elf::Class::Elf32 => 4,
+        turbonop_elf::Class::Elf64 => 8,
+    };
+    let globals = count.saturating_sub(first);
+    let size = local.saturating_add(globals).saturating_mul(width);
+    if bytes_at(elf, None, got, size).is_none() {
+        return Vec::new();
+    }
     let symbols = elf
         .sections()
         .iter()
         .find(|s| s.kind == SectionType::DYNSYM)
         .map(|t| elf.symbols_in(t))
         .unwrap_or_default();
-    let globals = count.saturating_sub(first);
-    if !fits(local.saturating_add(globals)) {
-        return;
-    }
-    for (i, sym) in symbols
-        .iter()
-        .enumerate()
+    symbols
+        .into_iter()
         .skip(usize::try_from(first).unwrap_or(usize::MAX))
         .take(usize::try_from(globals).unwrap_or(0))
-    {
-        let index = local + (i as u64 - first);
-        out.push(crate::PointerSlot {
-            address: got + index * w,
-            width,
-            target: (sym.shndx != section_index::UNDEF).then_some(sym.value),
-        });
-    }
+        .zip(local..)
+        .map(|(sym, index)| (got + index * width, sym))
+        .collect()
 }
 
 /// `len` bytes at `addr` in `elf`, its sections laid out at `addresses`

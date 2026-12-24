@@ -29,3 +29,4 @@ here, so that it names the file bare):
 - `*.dex.txt`: dexdump's output (CRLF, as dexdump.exe writes it; strings
   as their raw MUTF-8 bytes), which `crates/formats/dex/tests` reproduce
   byte for byte.
+- `Handmade-039.dex.plain.txt`: what dexdump writes of it without options.

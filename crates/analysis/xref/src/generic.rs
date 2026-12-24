@@ -5,6 +5,7 @@
 //! function's start; and its base registers.
 
 use turbonop_core::Arch;
+use turbonop_isa::Assignments;
 use turbonop_isa_any::AnyIsa;
 use turbonop_isa_code::Mode;
 
@@ -12,7 +13,8 @@ use crate::scan::{CodeRef, Memory};
 use crate::sweep::{Options, sweep};
 
 /// The references of `code` (at `address`), for an instruction set the
-/// generic sweep reads; `false` (and nothing found) for another.
+/// generic sweep reads, and how far it was read (see [`sweep`]); `None` (and
+/// nothing found) for another.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(crate) fn scan(
     arch: Arch,
@@ -24,10 +26,8 @@ pub(crate) fn scan(
     memory: &Memory<'_>,
     out: &mut Vec<CodeRef>,
     parts: Option<&mut Vec<crate::scan::Part>>,
-) -> bool {
-    let Some(decoder) = turbonop_isa_code::isa(arch, mode, address) else {
-        return false;
-    };
+) -> Option<u64> {
+    let decoder = turbonop_isa_code::isa(arch, mode, address)?;
     let wide = matches!(
         arch,
         Arch::X64
@@ -38,7 +38,7 @@ pub(crate) fn scan(
             | Arch::Mips64
     );
     let mask = if wide { u64::MAX } else { 0xFFFF_FFFF };
-    match decoder {
+    Some(match decoder {
         AnyIsa::X86(isa) => {
             use turbonop_x86::{Register, RegisterClass};
             // (SysV's and Windows's caller-saved, together: rax, rcx, rdx;
@@ -85,7 +85,7 @@ pub(crate) fn scan(
                 immediate: Some(&x86_immediate),
                 ..options(mask, memory, &clobbered, &[], &[], &[], &[])
             };
-            sweep(&isa, code, address, &o, out, parts);
+            sweep(&isa, code, address, &o, out, parts)
         }
         AnyIsa::Arm64(isa) => {
             use turbonop_arm64::Register;
@@ -98,20 +98,19 @@ pub(crate) fn scan(
                 &options(mask, memory, &clobbered, &[], &[], &[], &[]),
                 out,
                 parts,
-            );
+            )
         }
         AnyIsa::RiscV(isa) => {
             use turbonop_riscv::Register;
             // (ra, t0 to t6, a0 to a7.)
             let clobbered = |r: Register| matches!(r, Register::X(1 | 5..=7 | 10..=17 | 28..=31));
-            sweep(
-                &isa,
-                code,
-                address,
-                &options(mask, memory, &clobbered, &[], &[], &[], &[]),
-                out,
-                parts,
-            );
+            // (gp, where the program's linker relaxed addresses to it.)
+            let gp = mode.global_pointer.map(|gp| [(Register::X(3), gp)]);
+            let pinned = gp.as_ref().map_or(&[][..], |g| &g[..]);
+            let bases = [Register::X(3)];
+            let bases = if gp.is_some() { &bases[..] } else { &[] };
+            let o = options(mask, memory, &clobbered, &[], pinned, bases, bases);
+            sweep(&isa, code, address, &o, out, parts)
         }
         AnyIsa::LoongArch(isa) => {
             use turbonop_loongarch::Register;
@@ -124,7 +123,7 @@ pub(crate) fn scan(
                 &options(mask, memory, &clobbered, &[], &[], &[], &[]),
                 out,
                 parts,
-            );
+            )
         }
         AnyIsa::PowerPc(isa) => {
             use turbonop_powerpc::Register;
@@ -135,8 +134,10 @@ pub(crate) fn scan(
             // global entry computes the TOC pointer from it.)
             let initial = [(Register::R(12), address)];
             let bases = [Register::R(2)];
-            let o = options(mask, memory, &clobbered, &initial, &[], &[], &bases);
-            sweep(&isa, code, address, &o, out, parts);
+            let toc = mode.global_pointer.map(|toc| [(Register::R(2), toc)]);
+            let pinned = toc.as_ref().map_or(&[][..], |t| &t[..]);
+            let o = options(mask, memory, &clobbered, &initial, pinned, &bases, &bases);
+            sweep(&isa, code, address, &o, out, parts)
         }
         AnyIsa::Mips(isa) => {
             use turbonop_mips::Register;
@@ -146,7 +147,7 @@ pub(crate) fn scan(
             // computes $gp from it; $gp is the image's, however it's set,
             // and a base.)
             let initial = [(Register::Gpr(25), address)];
-            let gp = mode.mips_gp.map(|gp| [(Register::Gpr(28), gp)]);
+            let gp = mode.global_pointer.map(|gp| [(Register::Gpr(28), gp)]);
             let pinned = gp.as_ref().map_or(&[][..], |g| &g[..]);
             let gp_register = [Register::Gpr(28)];
             let o = options(
@@ -158,12 +159,59 @@ pub(crate) fn scan(
                 &gp_register,
                 &gp_register,
             );
-            sweep(&isa, code, address, &o, out, parts);
+            sweep(&isa, code, address, &o, out, parts)
         }
+        AnyIsa::A32(isa) => arm32(&isa, mode, code, address, bias, memory, out, parts),
+        AnyIsa::T32(isa) => arm32(&isa, mode, code, address & !1, bias, memory, out, parts),
         // (Without assignments: not the generic sweep's.)
-        AnyIsa::A32(_) | AnyIsa::T32(_) | AnyIsa::Wasm(_) | AnyIsa::Msil(_) => return false,
-    }
-    true
+        AnyIsa::Wasm(_) | AnyIsa::Msil(_) => return None,
+    })
+}
+
+/// 32-bit ARM's code, A32 or T32, at `address`.
+#[allow(clippy::too_many_arguments)]
+fn arm32<I: Assignments<Register = turbonop_arm32::Register>>(
+    isa: &I,
+    mode: Mode,
+    code: &[u8],
+    address: u64,
+    bias: u64,
+    memory: &Memory<'_>,
+    out: &mut Vec<CodeRef>,
+    parts: Option<&mut Vec<crate::scan::Part>>,
+) -> u64 {
+    use turbonop_arm32::Register;
+    // (r0 to r3, r12, and the link register.)
+    let clobbered = |r: Register| matches!(r, Register::R(0..=3 | 12 | 14));
+    // (A literal's four bytes: the function's own, at its end, but for one
+    // the caller knows, which it may share.)
+    let literal = |at: u64| {
+        let own = || {
+            let i = usize::try_from(at.checked_sub(address)?).ok()?;
+            let b = *code.get(i..)?.first_chunk::<4>()?;
+            Some(u64::from(if mode.big {
+                u32::from_be_bytes(b)
+            } else {
+                u32::from_le_bytes(b)
+            }))
+        };
+        own().or_else(|| (memory.literal)(at))
+    };
+    let memory = Memory {
+        got: memory.got,
+        literal: &literal,
+    };
+    let instructions = turbonop_isa_code::little_endian(
+        Arch::Arm,
+        mode,
+        code,
+        address | u64::from(I::ALIGNMENT == 2),
+    );
+    let o = Options {
+        words: Some(bias),
+        ..options(0xFFFF_FFFF, &memory, &clobbered, &[], &[], &[], &[])
+    };
+    sweep(isa, &instructions, address, &o, out, parts)
 }
 
 /// A sweep's options: `mask`'s addresses, `memory`'s GOT and literals, an
@@ -186,6 +234,7 @@ fn options<'a, R>(
         bases,
         image_base: None,
         absolute: None,
+        words: None,
         immediate: None,
         pc_base: None,
         got: memory.got,

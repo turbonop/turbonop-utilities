@@ -187,8 +187,15 @@ pub fn code_mode(image: &turbonop_image::AnyImage<'_>) -> turbonop_isa_code::Mod
             .elf()
             .filter(|e| e.header().machine == turbonop_elf::Machine::MIPS)
             .map(|e| e.header().flags),
-        mips_gp: image.elf().and_then(turbonop_elf::Elf::mips_gp),
+        global_pointer: image.elf().and_then(turbonop_elf::Elf::global_pointer),
         position_independent,
+        arm_big_code: image.elf().is_some_and(|e| {
+            /// Big-endian data, but little-endian instructions.
+            const EF_ARM_BE8: u32 = 0x0080_0000;
+            e.header().machine == turbonop_elf::Machine::ARM
+                && e.endian() == turbonop_core::Endian::Big
+                && e.header().flags & EF_ARM_BE8 == 0
+        }),
         x86_absolute: image.elf().is_some_and(|e| {
             e.header().machine == turbonop_elf::Machine::I386 && !position_independent
         }),
@@ -313,8 +320,8 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
                         .map(|i| (i, turbonop_arm32::T32.flow(&outside, &i, pc)))
                 } else {
                     turbonop_arm32::A32
-                        .decode(&(), bytes, pc)
-                        .map(|i| (i, turbonop_arm32::A32.flow(&(), &i, pc)))
+                        .decode(&outside, bytes, pc)
+                        .map(|i| (i, turbonop_arm32::A32.flow(&outside, &i, pc)))
                 };
                 let Ok((i, arm32_flow)) = decoded else { break };
                 let c = turbonop_isa_code::InstructionFlow {

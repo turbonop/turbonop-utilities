@@ -40,9 +40,9 @@
 //!   ARM64, A32 and T32, RISC-V, LoongArch, PowerPC, MIPS, WebAssembly,
 //!   and MSIL. A [`VisitEncode`] runs on any ([`AnyIsa::visit_encode`]).
 //! - [`Capabilities`] are every trait: registers, memory, operands in the
-//!   common form, assignments, and text as well. x86, ARM64, and the
-//!   TableGen family (RISC-V, LoongArch, PowerPC, MIPS) have them; a
-//!   [`Visit`] runs on those ([`AnyIsa::visit`]: `None` for the others).
+//!   common form, assignments, and text as well. The machines' instruction
+//!   sets have them (all but WebAssembly and MSIL); a [`Visit`] runs on
+//!   those ([`AnyIsa::visit`]: `None` for the others).
 //!
 //! What a reference goes into when encoded, a [`Fixup`]'s field, is each
 //! instruction set's own type; [`AnyField`] is any of them.
@@ -206,7 +206,7 @@ impl AnyIsa {
     }
 
     /// Runs `v` on the instruction set this is, if it has every capability
-    /// (`None`: A32, T32, WebAssembly, MSIL).
+    /// (`None`: WebAssembly, MSIL).
     pub fn visit<V: Visit>(&self, v: V) -> Option<V::Output> {
         Some(match self {
             AnyIsa::X86(i) => v.visit(i),
@@ -215,7 +215,9 @@ impl AnyIsa {
             AnyIsa::LoongArch(i) => v.visit(i),
             AnyIsa::PowerPc(i) => v.visit(i),
             AnyIsa::Mips(i) => v.visit(i),
-            AnyIsa::A32(_) | AnyIsa::T32(_) | AnyIsa::Wasm(_) | AnyIsa::Msil(_) => return None,
+            AnyIsa::A32(i) => v.visit(i),
+            AnyIsa::T32(i) => v.visit(i),
+            AnyIsa::Wasm(_) | AnyIsa::Msil(_) => return None,
         })
     }
 

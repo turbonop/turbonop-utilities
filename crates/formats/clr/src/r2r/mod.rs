@@ -1,11 +1,28 @@
 //! ReadyToRun images (native code compiled ahead of time beside the IL,
 //! as crossgen2 writes them): the `READYTORUN_HEADER` the CLI header's
-//! ManagedNativeHeader points to, its flags, and its sections.
+//! ManagedNativeHeader points to (or, of a composite image, the
+//! `RTR_HEADER` export), its flags, and its sections; and what is in them:
 //!
-//! Decoding the sections themselves (method entry points, fixups, the
-//! runtime functions, the inlining and debug information) is not done
-//! yet; composite images, whose header is found by the `RTR_HEADER`
-//! export instead, aren't either.
+//! - [`ReadyToRun`]: the methods with native code, instantiations of
+//!   generic ones too, the runtime functions each is of, and the cells it
+//!   imports, with what the runtime fills them with;
+//! - [`signature`]: the types, methods, fields, and fixups those are of;
+//!   [`names`]: their names;
+//! - [`debug`]: which IL each piece of a method's native code is of.
+//!
+//! The format is dotnet/runtime's
+//! docs/design/coreclr/botr/readytorun-format.md.
+
+pub mod debug;
+mod image;
+pub mod names;
+mod native;
+pub mod signature;
+
+pub use image::{
+    Cell, Component, ImportSection, NativeKind, NativeMethod, ReadyToRun, RuntimeFunction,
+    target_of,
+};
 
 use turbonop_core::{ErrorKind, Result};
 
@@ -18,8 +35,8 @@ pub const READYTORUN_SIGNATURE: u32 = 0x0052_5452;
 pub mod flags {
     /// Compiled from a platform-neutral (AnyCPU) assembly.
     pub const PLATFORM_NEUTRAL_SOURCE: u32 = 0x0000_0001;
-    /// Type validation was skipped.
-    pub const SKIP_TYPE_VALIDATION: u32 = 0x0000_0002;
+    /// A composite image: several assemblies' code.
+    pub const COMPOSITE: u32 = 0x0000_0002;
     /// Only some methods are compiled.
     pub const PARTIAL: u32 = 0x0000_0004;
     /// P/Invoke stubs are compiled into the image.
@@ -32,12 +49,15 @@ pub mod flags {
     pub const MULTIMODULE_VERSION_BUBBLE: u32 = 0x0000_0040;
     /// It holds code for methods it doesn't define.
     pub const UNRELATED_R2R_CODE: u32 = 0x0000_0080;
+    /// The composite image that has its code is in the platform's own
+    /// format, not PE.
+    pub const PLATFORM_NATIVE_IMAGE: u32 = 0x0000_0100;
 }
 
 /// The flags' names.
 pub const FLAG_NAMES: &[(u32, &str)] = &[
     (flags::PLATFORM_NEUTRAL_SOURCE, "platform-neutral source"),
-    (flags::SKIP_TYPE_VALIDATION, "skip type validation"),
+    (flags::COMPOSITE, "composite"),
     (flags::PARTIAL, "partial"),
     (flags::NONSHARED_PINVOKE_STUBS, "non-shared P/Invoke stubs"),
     (flags::EMBEDDED_MSIL, "embedded IL"),
@@ -47,7 +67,23 @@ pub const FLAG_NAMES: &[(u32, &str)] = &[
         "multi-module version bubble",
     ),
     (flags::UNRELATED_R2R_CODE, "unrelated code"),
+    (flags::PLATFORM_NATIVE_IMAGE, "platform native image"),
 ];
+
+/// The types of the sections read here (`ReadyToRunSectionType`).
+#[allow(missing_docs)]
+pub mod section {
+    pub const COMPILER_IDENTIFIER: u32 = 100;
+    pub const IMPORT_SECTIONS: u32 = 101;
+    pub const RUNTIME_FUNCTIONS: u32 = 102;
+    pub const METHOD_ENTRY_POINTS: u32 = 103;
+    pub const DEBUG_INFO: u32 = 105;
+    pub const INSTANCE_ENTRY_POINTS: u32 = 109;
+    pub const MANIFEST_METADATA: u32 = 112;
+    pub const COMPONENT_ASSEMBLIES: u32 = 115;
+    pub const OWNER_COMPOSITE_EXECUTABLE: u32 = 116;
+    pub const HOT_COLD_MAP: u32 = 120;
+}
 
 /// A section type's name (`ReadyToRunSectionType`).
 pub fn section_name(ty: u32) -> Option<&'static str> {
@@ -76,6 +112,10 @@ pub fn section_name(ty: u32) -> Option<&'static str> {
         121 => "MethodIsGenericMap",
         122 => "EnclosingTypeMap",
         123 => "TypeGenericInfoMap",
+        124 => "ExternalTypeMaps",
+        125 => "ProxyTypeMaps",
+        126 => "TypeMapAssemblyTargets",
+        128 => "AuxiliaryModuleMetadata",
         _ => return None,
     })
 }
@@ -113,6 +153,16 @@ impl ReadyToRunHeader {
         }
         let major_version = c.u16("ReadyToRun header")?;
         let minor_version = c.u16("ReadyToRun header")?;
+        Self::sections(&mut c, major_version, minor_version)
+    }
+
+    /// Parses the header of one of a composite image's assemblies: its
+    /// flags and its sections (their versions are the image's).
+    pub fn parse_component(data: &[u8]) -> Result<Self> {
+        Self::sections(&mut Cursor::new(data), 0, 0)
+    }
+
+    fn sections(c: &mut Cursor<'_>, major_version: u16, minor_version: u16) -> Result<Self> {
         let flags = c.u32("ReadyToRun header")?;
         let n = c.u32("ReadyToRun section count")? as usize;
         let n = c.check_count(n, 12, "ReadyToRun section count")?;

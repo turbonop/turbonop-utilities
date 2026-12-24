@@ -5,7 +5,8 @@ use std::fmt::Write as _;
 
 use turbonop_explore::Session;
 use turbonop_explore::disasm::{
-    self, Body, Code, Compared, ComparedLine, Found, Question, Request, Response, Whose,
+    self, Body, Code, Compared, ComparedLine, Disassembly, Found, Question, Request, Response,
+    Whose,
 };
 use turbonop_listing::disasm::Labels;
 
@@ -75,11 +76,27 @@ fn text(response: &Response) -> String {
     match &response.found {
         Found::Definition(d) => format!("{}:{}\n", d.source, d.line),
         Found::Compared(c) => compared(c),
-        Found::Listing(l) => match &l.body {
-            Body::Code(c) if c.text.is_none() && c.listing.labels == Labels::Blocks => blocks(c),
-            _ => l.text(),
-        },
+        Found::Listing(l) => listed(l),
     }
+}
+
+/// A function's listing: with the native code beside a .NET method's IL, and
+/// the names of its instantiations'.
+fn listed(l: &Disassembly) -> String {
+    let mut out = match &l.body {
+        Body::Code(c) if c.text.is_none() && c.listing.labels == Labels::Blocks => blocks(c),
+        _ => l.text(),
+    };
+    for native in &l.native {
+        let _ = write!(out, "\n{}", listed(native));
+    }
+    if !l.instances.is_empty() {
+        let _ = writeln!(out, "\nNative code of its instantiations:");
+    }
+    for i in &l.instances {
+        let _ = writeln!(out, "  {} bytes at {:#x}: {}", i.size, i.address.0, i.name);
+    }
+    out
 }
 
 /// A function by basic block.
@@ -96,6 +113,9 @@ fn blocks(code: &Code) -> String {
         for (i, line) in lines.enumerate() {
             if let Some(n) = line.label.filter(|_| i == 0) {
                 let _ = writeln!(out, "{}:", l.label_name(n));
+            }
+            for il in code.il.get(b.first + i).into_iter().flatten() {
+                let _ = writeln!(out, "  // {il}");
             }
             let _ = writeln!(out, " {:>16x}    {}", line.address, line.text);
         }

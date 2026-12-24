@@ -15,7 +15,7 @@
 use std::borrow::Cow;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use turbonop_core::Endian;
+use turbonop_core::{Arch, Endian};
 use turbonop_image::{AnyImage, Format, ImageView, Imported, SectionFlags};
 use turbonop_isa_code::Flow;
 
@@ -218,7 +218,7 @@ pub fn find(image: &AnyImage<'_>, x: &Xref) -> Loads {
             }
             let f = &followed[&node];
             for site in &f.sites {
-                let Some(callee) = reader.callee(site.to) else {
+                let Some(callee) = reader.callee(site.to, site.base) else {
                     continue;
                 };
                 for loader in round.get(&callee).into_iter().flatten() {
@@ -320,6 +320,7 @@ impl<'a, 'data> Reader<'a, 'data> {
             s.segment == b"__DATA_CONST"
                 || s.segment == b"__AUTH_CONST"
                 || s.name == b".got"
+                || s.name == b".got2"
                 || s.name == b".data.rel.ro"
         };
         Reader {
@@ -379,7 +380,7 @@ impl<'a, 'data> Reader<'a, 'data> {
                 // (An import's stub, named for it, is followed to it.)
                 if let Some(r) = routines::named(format, name.as_bytes())
                     && format != Format::Pe
-                    && self.stub(nodes[n as usize].start).is_none()
+                    && self.stub(nodes[n as usize].start, None).is_none()
                 {
                     out.push((at, r, 0));
                     break;
@@ -387,7 +388,7 @@ impl<'a, 'data> Reader<'a, 'data> {
                 if let Some(r) = routines::libloading(name) {
                     // (Its result is larger than registers hold: a pointer
                     // to it comes first, but in ARM64's own register.)
-                    let first = self.x.arch != turbonop_core::Arch::Arm64;
+                    let first = self.x.arch != Arch::Arm64;
                     out.push((at, r, u8::from(first)));
                     break;
                 }
@@ -397,14 +398,16 @@ impl<'a, 'data> Reader<'a, 'data> {
     }
 
     /// The import that the code at `address` only jumps to (a stub, a
-    /// thunk), if that is all it does.
-    fn stub(&self, address: u64) -> Option<u64> {
+    /// thunk), if that is all it does. `base`: what its caller's register
+    /// for the global offset table holds, if known.
+    fn stub(&self, address: u64, base: Option<u64>) -> Option<u64> {
         if self.wasm.is_some() || !follow::reads(self.x.arch) {
             return None;
         }
         let code = Memory::code(self, address);
         let code = &code[..code.len().min(32)];
-        let (flows, _) = turbonop_isa_code::sweep_in(self.x.arch, self.x.mode, code, address);
+        let entry = self.x.code_entry(address);
+        let (flows, _) = turbonop_isa_code::sweep_in(self.x.arch, self.x.mode, code, entry);
         // (Straight to its one jump.)
         let last = flows.iter().find(|i| i.flow != Flow::Next)?;
         // (RISC-V's links as it jumps, for the loader to know which it is.)
@@ -412,8 +415,24 @@ impl<'a, 'data> Reader<'a, 'data> {
         if last.flow != Flow::Jump && !links {
             return None;
         }
-        let code = &code[..usize::try_from(last.end().checked_sub(address)?).ok()?];
-        let f = self.read(code, address, &[]);
+        // (And the instruction in its delay slot.)
+        let end = match self.x.arch {
+            Arch::Mips | Arch::Mips64 => flows
+                .iter()
+                .find(|i| i.address >= last.end())
+                .map_or(last.end(), turbonop_isa_code::InstructionFlow::end),
+            _ => last.end(),
+        };
+        let code = &code[..usize::try_from(end.checked_sub(address)?).ok()?];
+        let f = self.read(
+            code,
+            address,
+            &[],
+            base.or_else(|| {
+                self.global
+                    .filter(|_| self.section(address).is_some_and(|s| s.stubs))
+            }),
+        );
         let site = f.sites.first()?;
         // (One that makes an argument itself calls the import: no stub.)
         let passes = (0u8..)
@@ -428,16 +447,24 @@ impl<'a, 'data> Reader<'a, 'data> {
     /// Whether the code at `address` is there only for others to call an
     /// import through.
     fn is_stub(&self, address: u64) -> bool {
-        self.section(address).is_some_and(|s| s.stubs) || self.stub(address).is_some()
+        self.section(address).is_some_and(|s| s.stubs) || self.stub(address, None).is_some()
     }
 
     /// What is called by calling `to`.
-    fn callee(&self, to: Value) -> Option<Callee> {
+    fn callee(&self, to: Value, base: Option<u64>) -> Option<Callee> {
         match to {
             Value::Import(slot) => Some(Callee::Import(slot)),
             Value::Address(a) => {
                 let a = self.x.graph.forwarded(a).unwrap_or(a);
-                Some(match self.stub(a) {
+                // (PowerPC's, past where it sets its `r2` up.)
+                let graph = &self.x.graph;
+                let a = match graph.node_starting_at(a) {
+                    None if self.x.arch == Arch::PowerPc64 => graph
+                        .local_entry_of(a)
+                        .map_or(a, |n| graph.nodes()[n as usize].start),
+                    _ => a,
+                };
+                Some(match self.stub(a, base) {
                     Some(slot) => Callee::Import(slot),
                     None => Callee::Function(a),
                 })
@@ -495,14 +522,15 @@ impl<'a, 'data> Reader<'a, 'data> {
             .unwrap_or_default();
         match &self.wasm {
             Some(m) => m.follow(code, n.start),
-            None => self.read(code, n.start, &self.entries(code, n.start, n.end)),
+            None => self.read(code, n.start, &self.entries(code, n.start, n.end), None),
         }
     }
 
-    fn read(&self, code: &[u8], address: u64, entries: &[u64]) -> Followed {
+    fn read(&self, code: &[u8], address: u64, entries: &[u64], base: Option<u64>) -> Followed {
         let windows = self.image.format() == Format::Pe;
         let (arch, mode) = (self.x.arch, self.x.mode);
-        follow::follow(arch, mode, windows, code, address, entries, self)
+        let entry = self.x.code_entry(address);
+        follow::follow(arch, mode, windows, code, entry, entries, base, self)
     }
 
     /// Where code apart from a function, that it jumps to (its cold part),
@@ -511,7 +539,7 @@ impl<'a, 'data> Reader<'a, 'data> {
         let (arch, mode) = (self.x.arch, self.x.mode);
         let graph = &self.x.graph;
         let jumps = |code: &[u8], at: u64| {
-            turbonop_isa_code::sweep_in(arch, mode, code, at)
+            turbonop_isa_code::sweep_in(arch, mode, code, self.x.code_entry(at))
                 .0
                 .into_iter()
                 .filter(|i| matches!(i.flow, Flow::Jump | Flow::Branch))
@@ -771,11 +799,15 @@ impl<'a, 'data> Reader<'a, 'data> {
                 }
             };
             for &at in &followed[&node].addresses {
-                if let Some(name) = self.library_name(at) {
+                // (A table first: an address just before one, as a loop
+                // has it, may be the end of some text.)
+                let table = self.table(at);
+                if table.is_empty()
+                    && let Some(name) = self.library_name(at)
+                {
                     add(name, at, None);
-                    continue;
                 }
-                for (name, address) in self.table(at) {
+                for (name, address) in table {
                     add(name, address, Some(at));
                 }
             }
@@ -945,10 +977,5 @@ impl Memory for Reader<'_, '_> {
 
     fn code(&self, address: u64) -> &[u8] {
         self.bytes(address, 64)
-    }
-
-    fn global(&self, address: u64) -> Option<u64> {
-        self.global
-            .filter(|_| self.section(address).is_some_and(|s| s.stubs))
     }
 }

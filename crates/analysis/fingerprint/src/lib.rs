@@ -31,7 +31,7 @@ use turbonop_global_alloc as _;
 use std::hash::Hasher;
 
 use rustc_hash::FxHasher;
-use turbonop_xref::{Arch, CodeRef, Via};
+use turbonop_xref::{Arch, CodeRef};
 
 /// A node's local hash and what it refers to (node indexes, in order).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -100,145 +100,62 @@ pub fn data(bytes: &[u8], size: u64, pointers: &[(u64, u32, Option<u32>)]) -> It
     }
 }
 
-/// Code: the function `[start, start + code.len())` in `arch`, with
-/// `image_base` as for [`turbonop_xref::scan_image`], and `absolute`
-/// the addresses its instructions hold that relocations name (32-bit x86:
-/// each one's slot and the address there), sorted by slot.
+/// Code: the function `[start, start + code.len())` in `arch` (32-bit
+/// ARM's T32 code: `start`'s low bit set, as symbols say), with
+/// `image_base` as for [`turbonop_xref::scan_image`], `bias` what the
+/// absolute addresses 32-bit ARM's code builds are more than its image's
+/// ([`turbonop_xref::scan_absolute`]'s), and `absolute` the addresses its
+/// instructions hold that relocations name (32-bit x86: each one's slot
+/// and the address there), sorted by slot. `memory`: what the image's GOT
+/// entries hold (see [`turbonop_xref::scan_with`]): code that loads one uses
+/// what it points to.
+#[allow(clippy::too_many_arguments)]
 pub fn code(
     arch: Arch,
     mode: turbonop_isa_code::Mode,
     code: &[u8],
     start: u64,
     image_base: Option<u64>,
+    bias: u64,
     absolute: &[(u64, u64)],
+    memory: &turbonop_xref::Memory<'_>,
     resolve: &impl Resolve,
 ) -> Item {
-    let mut refs = Vec::new();
-    // (Every instruction set on the interface: once, over its traits; with
-    // the instructions that hold an address's parts.)
+    // (Every instruction set with every capability: once, over its traits;
+    // with the instructions that hold an address's parts.)
     if let Some(isa) = turbonop_isa_code::isa(arch, mode, start) {
-        let mut parts = Vec::new();
+        let (mut refs, mut parts) = (Vec::new(), Vec::new());
         turbonop_xref::scan_parts(
             arch,
             mode,
             code,
             start,
             image_base,
-            0,
-            &turbonop_xref::Memory::NONE,
+            if arch == Arch::Arm { bias } else { 0 },
+            memory,
             &mut refs,
             &mut parts,
         );
-        // (`None`: an instruction set without every capability, which
-        // the generic scan doesn't read either.)
         if let Some(item) = isa.visit(generic::Code {
-            code,
-            start,
+            code: &turbonop_isa_code::little_endian(arch, mode, code, start),
+            start: if arch == Arch::Arm { start & !1 } else { start },
             refs: &refs,
             parts: &parts,
             absolute,
+            // (Read as the instructions are: see `little_endian`.)
+            words: (bias, mode.big && !mode.arm_big_code),
             resolve,
         }) {
             return item;
         }
     }
-    turbonop_xref::scan_image(arch, mode, code, start, image_base, &mut refs);
-    let end = start.saturating_add(code.len() as u64);
-    let mut item = Item::default();
+    // (Code no decoder reads so: its bytes, as they are.)
     let mut h = hasher(b'c');
-    // What an address the code uses is: a place in the function, or a
-    // reference to another node.
-    let target = |h: &mut FxHasher, to: u64, via: Via, item: &mut Item| {
-        if (start..end).contains(&to) {
-            h.write_u8(1);
-            h.write_u64(to - start);
-            return;
-        }
-        let node = match via {
-            Via::Call | Via::Jump => resolve.node_starting_at(to),
-            // (An address used any other way: where it falls.)
-            _ => resolve.node_at(to),
-        };
-        match node {
-            Some(n) => {
-                h.write_u8(2);
-                item.refs.push(n);
-            }
-            None => h.write_u8(3),
-        }
-    };
-    let mut r = 0;
-    match arch {
-        Arch::Arm => {
-            let mut at = 0usize;
-            for (off, inst) in thumb(code) {
-                at = off + usize::from(inst.size());
-                let pc = start.saturating_add(off as u64);
-                let mine = take_refs(&refs, &mut r, pc);
-                // (What holds an address, PC-relative or built, is left
-                // out: its encoding and registers are the instruction.)
-                if addresses(&inst) || !mine.is_empty() {
-                    h.write(inst.encoding().name().as_bytes());
-                    arm32_registers(&mut h, &inst);
-                } else {
-                    h.write_u32(inst.word());
-                }
-                for c in mine {
-                    target(&mut h, c.to, c.via, &mut item);
-                }
-            }
-            // (Then what isn't code: a literal pool, as it is.)
-            h.write(code.get(at..).unwrap_or_default());
-        }
-        // (Code no decoder reads: its bytes, as they are.)
-        _ => h.write(code),
-    }
+    h.write(code);
     h.write_usize(code.len());
-    item.local = h.finish();
-    item
-}
-
-/// 32-bit ARM Thumb-2 code's instructions, with their offsets, to the
-/// first that doesn't decode.
-fn thumb(code: &[u8]) -> impl Iterator<Item = (usize, turbonop_arm32::EncodedInstruction)> + '_ {
-    let half = |at: usize| {
-        code.get(at..at + 2)
-            .map(|b| u16::from_le_bytes([b[0], b[1]]))
-    };
-    let mut at = 0usize;
-    std::iter::from_fn(move || {
-        let first = half(at)?;
-        let second = if turbonop_arm32::is_t32_wide(first) {
-            Some(half(at + 2)?)
-        } else {
-            None
-        };
-        let i = turbonop_arm32::decode_t32(first, second)?;
-        let off = at;
-        at += usize::from(i.size());
-        Some((off, i))
-    })
-}
-
-/// Whether a 32-bit ARM instruction holds (part of) an address: a
-/// branch's or literal's offset, `ADR`'s, or `MOVW`'s and `MOVT`'s halves.
-fn addresses(i: &turbonop_arm32::EncodedInstruction) -> bool {
-    let n = i.encoding().name();
-    n.starts_with("B_")
-        || n.starts_with("BL_i")
-        || n.starts_with("CBZ")
-        || n.starts_with("CBNZ")
-        || n.starts_with("LDR_l")
-        || n.starts_with("ADR")
-        || n == "MOV_i_T3"
-        || n.starts_with("MOVT")
-}
-
-/// A 32-bit ARM instruction's registers (its `Rd`, `Rn`, `Rt`, and `Rm`
-/// fields), into `h`.
-fn arm32_registers(h: &mut FxHasher, i: &turbonop_arm32::EncodedInstruction) {
-    for name in ["Rd", "Rdn", "Rn", "Rt", "Rm"] {
-        h.write_u32(i.field(name).unwrap_or(u32::MAX));
+    Item {
+        local: h.finish(),
+        refs: Vec::new(),
     }
 }
 
@@ -267,33 +184,21 @@ fn take_refs<'a>(refs: &'a [CodeRef], r: &mut usize, pc: u64) -> &'a [CodeRef] {
 ///   `rax` alike, `xmm0` and `ymm0` alike).
 /// - ARM64: each instruction's encoding less its width (`ADD_64_addsub_imm`
 ///   and `ADD_32_addsub_imm` alike), and its first two register fields.
-/// - 32-bit ARM (Thumb-2): each instruction's operation (its encoding less
-///   the encoding's number: `ADD_i_T1` and `ADD_i_T3` alike, 16 bits wide
-///   or 32), and its registers.
+/// - 32-bit ARM (A32 and T32): each instruction's operation (`adds` and
+///   `adds.w` alike, 16 bits wide or 32), and its registers; the literals
+///   and jump tables among them left out.
 /// - RISC-V: each instruction's operation (a compressed one's full form's:
 ///   `c.addi` and `addi` alike) and its registers.
-pub fn shape(arch: Arch, mode: turbonop_isa_code::Mode, code: &[u8]) -> Option<u64> {
-    if let Some(isa) = turbonop_isa_code::isa(arch, mode, 0)
-        && let Some((shape, count)) = isa.visit(generic::Shape { code })
-    {
-        let mut h = hasher(b's');
-        h.write_u64(shape);
-        h.write_usize(count);
-        return Some(h.finish());
-    }
-    if arch != Arch::Arm {
-        return None;
-    }
+///
+/// `start`: where the code is, which says only how 32-bit ARM's is read
+/// (T32, if it's odd).
+pub fn shape(arch: Arch, mode: turbonop_isa_code::Mode, code: &[u8], start: u64) -> Option<u64> {
+    let start = if arch == Arch::Arm { start & 1 } else { 0 };
+    let (shape, count) = turbonop_isa_code::isa(arch, mode, start)?.visit(generic::Shape {
+        code: &turbonop_isa_code::little_endian(arch, mode, code, start),
+    })?;
     let mut h = hasher(b's');
-    let mut count = 0usize;
-    for (_, inst) in thumb(code) {
-        let n = inst.encoding().name();
-        // (`ADD_i_T3`: `ADD_i`.)
-        let op = n.rsplit_once('_').map_or(n, |(op, _)| op);
-        h.write(op.as_bytes());
-        arm32_registers(&mut h, &inst);
-        count += 1;
-    }
+    h.write_u64(shape);
     h.write_usize(count);
     Some(h.finish())
 }

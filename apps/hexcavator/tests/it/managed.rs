@@ -11,6 +11,11 @@ const MODULE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../testdata/clr/Sample.Extra.netmodule"
 );
+/// One compiled ahead of time (tools/clr/readytorun.py).
+const COMPILED: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../testdata/clr/ReadyToRun.dll"
+);
 /// One with a Windows PDB, whose lines aren't read.
 const WINDOWS_PDB: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -41,7 +46,7 @@ fn notes(v: &Value) -> String {
 
 #[test]
 fn every_command_answers_of_every_assembly() {
-    for image in [SAMPLE, HELLO, MODULE, WINDOWS_PDB] {
+    for image in [SAMPLE, HELLO, MODULE, COMPILED, WINDOWS_PDB] {
         for command in [
             "info",
             "size",
@@ -314,4 +319,138 @@ fn its_sources_in_its_terms() {
     assert_eq!(of("groups")["available"], false);
     let (_, out, _) = run(&["size", "-d", "inlines", "-n", "0", SAMPLE]);
     assert!(out.contains("Sample.cs:141"), "{out}");
+}
+
+/// A method compiled ahead of time: its IL, then its native code, each piece
+/// with the IL it is of.
+#[test]
+fn native_code_is_listed_beside_its_il() {
+    let l = json("disasm", &[COMPILED, "Compiled.Program::Guarded(int32)"]);
+    assert_eq!(l["isa"], "msil");
+    let native = l["native"].as_array().unwrap();
+    let names: Vec<&str> = native.iter().map(|n| n["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "[native] Compiled.Program::Guarded(int32)",
+            "[native] Compiled.Program::Guarded(int32) [funclet 1]"
+        ]
+    );
+    assert_eq!(
+        (&native[0]["isa"], &native[0]["size"]),
+        (&"x86-64".into(), &29.into())
+    );
+    let heading = native[0]["heading"].to_string();
+    assert!(
+        heading.contains("before it first runs: string"),
+        "{heading}"
+    );
+    let lines = native[0]["lines"].as_array().unwrap();
+    let call = lines.iter().find(|x| x["flow"] == "call").unwrap();
+    assert!(
+        call["text"]
+            .as_str()
+            .unwrap()
+            .contains("[import] call Compiled.Program::Twice(int32)"),
+        "{call}"
+    );
+    assert_eq!(call["il"][0], "IL_0000: ldarg.0");
+
+    let (_, text, _) = run(&["disasm", COMPILED, "Compiled.Program::Twice"]);
+    assert!(text.contains("  IL_0000: ldarg.0\n"), "{text}");
+    assert!(
+        text.contains("\n[native] Compiled.Program::Twice(int32):\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("[import] call Compiled.Program::Add(int32, int32)"),
+        "{text}"
+    );
+    // By its own name, or its address: the native code alone.
+    let named = json(
+        "disasm",
+        &[COMPILED, "[native] Compiled.Program::Twice(int32)"],
+    );
+    assert_eq!(named["isa"], "x86-64");
+    assert_eq!(json("disasm", &[COMPILED, "0x140006016"]), named);
+}
+
+/// A generic method's IL is one; its native code is of its instantiations.
+#[test]
+fn instantiations_are_found() {
+    let l = json("disasm", &[COMPILED, "Compiled.Program::Same"]);
+    assert!(l["native"].is_null(), "{l}");
+    let instances = l["instances"].as_array().unwrap();
+    let names: Vec<&str> = instances
+        .iter()
+        .map(|n| n["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "[native] Compiled.Program::Same<int32>(!!0)",
+            "[native] Compiled.Program::Same<class System.__Canon>(!!0)"
+        ]
+    );
+    let (ok, text, _) = run(&["disasm", COMPILED, names[0]]);
+    assert!(ok && text.contains("eax,ecx"), "{text}");
+    let found = json("findings", &[COMPILED]);
+    let families = &found["templateFamilies"];
+    assert!(
+        families
+            .to_string()
+            .contains("Compiled.Program::Same<>(!!0)"),
+        "{found}"
+    );
+    assert!(notes(&found).contains("compiled ahead of time"), "{found}");
+}
+
+/// What a method takes is told apart: its IL, its native code, and the
+/// tables'.
+#[test]
+fn native_code_has_its_own_size() {
+    let of = |name: &str| {
+        let v = json(
+            "symbols",
+            &["--limit", "0", COMPILED, &format!("name=\"{name}\"")],
+        );
+        v["rows"].as_array().unwrap().len()
+    };
+    assert_eq!(of("Compiled.Program::Twice(int32)"), 1);
+    assert_eq!(of("[native] Compiled.Program::Twice(int32)"), 1);
+    assert_eq!(of("[pdata] [native] Compiled.Program::Twice(int32)"), 1);
+    let (_, text, _) = run(&["size", "-d", "groups", "-n", "0", COMPILED]);
+    for group in [
+        "[ReadyToRun code]",
+        "[ReadyToRun tables]",
+        "[CLR IL and data]",
+    ] {
+        assert!(text.contains(group), "{group}: {text}");
+    }
+    // The IL's method, and the native code, each know the other.
+    let il = json("refs", &[COMPILED, "Compiled.Program::Guarded(int32)"]).to_string();
+    assert!(
+        il.contains("[native] Compiled.Program::Guarded(int32)"),
+        "{il}"
+    );
+    let native = json(
+        "refs",
+        &[COMPILED, "[native] Compiled.Program::Guarded(int32)"],
+    );
+    let to = native["references"].as_array().unwrap();
+    let calls = |name: &str| {
+        to.iter()
+            .any(|r| r["name"].as_str().unwrap().contains(name))
+    };
+    assert!(calls("Compiled.Program::Twice(int32)"), "{native}");
+    let at = json("at", &[COMPILED, "0x140006016"]).to_string();
+    assert!(
+        at.contains("[native] Compiled.Program::Twice(int32)"),
+        "{at}"
+    );
+    let (_, info, _) = run(&["info", COMPILED]);
+    assert!(
+        info.contains("native code of 3 methods and 2 instances of generic ones (84 bytes)"),
+        "{info}"
+    );
 }

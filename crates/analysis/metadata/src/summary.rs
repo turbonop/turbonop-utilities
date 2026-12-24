@@ -5,26 +5,39 @@
 use turbonop_core::text::{date_time, thousands as num};
 use turbonop_elf::{DynamicTag, FileType, SegmentType};
 
+use crate::Bytecode;
+
 /// What `data`, a file's contents, holds, a line each (without a line for
 /// what it is: see [`crate::describe`]).
 #[must_use]
 pub fn details(data: &[u8]) -> Vec<String> {
+    details_and_bytecode(data).0
+}
+
+/// [`details`], and what the file says of itself if it is bytecode, which
+/// some of them are written of.
+#[must_use]
+pub fn details_and_bytecode(data: &[u8]) -> (Vec<String>, Bytecode) {
+    let mut bytecode = Bytecode::default();
     let bitstream = turbonop_llvm_bitcode::is_bitcode(data)
         || [b"DIAG", b"RMRK", b"CPCH"]
             .iter()
             .any(|m| data.starts_with(*m));
     if bitstream {
-        return bitcode_details(data);
+        return (bitcode_details(data), bytecode);
     }
-    let mut out = of_its_format(data);
+    let mut out = of_its_format(data, &mut bytecode);
+    out.extend(bytecode.lines(data));
     out.extend(embedded_bitcode(data));
-    out
+    (out, bytecode)
 }
 
-/// [`details`], as the first format that reads `data` has them.
-fn of_its_format(data: &[u8]) -> Vec<String> {
+/// [`details`], as the first format that reads `data` has them; or, if it
+/// is bytecode, what `bytecode` is.
+fn of_its_format(data: &[u8], bytecode: &mut Bytecode) -> Vec<String> {
     if turbonop_java::is_class(data) {
-        class_details(data)
+        *bytecode = Bytecode::of_class(data);
+        Vec::new()
     } else if let Ok(pe) = turbonop_pe_image::ImageFile::parse(data) {
         pe_details(&pe)
     } else if let Ok(m) = turbonop_macho::MachO::parse(data) {
@@ -40,13 +53,15 @@ fn of_its_format(data: &[u8]) -> Vec<String> {
     } else if let Ok(m) = turbonop_wasm::Module::parse(data) {
         wasm_details(&m)
     } else if turbonop_dex::header::is_dex(data) {
-        dex_details(data)
+        *bytecode = Bytecode::of_dex(data);
+        Vec::new()
     } else if let Ok(o) = turbonop_coff_object::ltcg::LtcgObject::parse(data) {
         ltcg_details(&o)
     } else if let Some(o) = turbonop_coff_object::ObjectFile::detect(data) {
         coff_details(&o)
     } else if let Ok(a) = turbonop_zip::Archive::parse(data) {
-        crate::package::details(data, a)
+        *bytecode = Bytecode::of_archive(data, a);
+        Vec::new()
     } else {
         legacy_details(data)
     }
@@ -401,67 +416,54 @@ fn clr_details(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<String> {
         .map(|(table, n)| format!("{table} {n}"))
         .collect();
     out.push(format!("metadata tables: {}", rows.join(", ")));
-    match cli.ready_to_run() {
-        Ok(Some(r)) => {
-            let compiler = cli
-                .compiler_identifier()
-                .map_or_else(String::new, |c| format!(", {c}"));
-            out.push(format!(
-                "ReadyToRun {}.{}, {} sections{compiler}",
-                r.major_version,
-                r.minor_version,
-                r.sections.len()
-            ));
-        }
-        Ok(None) => {}
-        Err(e) => out.push(format!("ReadyToRun header unreadable: {e}")),
-    }
+    out.extend(native_details(&cli));
     out
 }
 
-/// Of a Java class file: its declaration,
-/// members, constant pool, and source file.
-fn class_details(data: &[u8]) -> Vec<String> {
-    let cf = match turbonop_java::ClassFile::parse(data) {
-        Ok(c) => c,
-        Err(e) => return vec![format!("class file unreadable: {e}")],
+/// Of an assembly compiled ahead of time: its native code.
+fn native_details(cli: &turbonop_clr::CliImage<'_>) -> Vec<String> {
+    use turbonop_clr::r2r::NativeKind;
+    let image = match cli.native_image() {
+        Ok(Some(image)) => image,
+        Ok(None) => return Vec::new(),
+        Err(e) => return vec![format!("ReadyToRun header unreadable: {e}")],
     };
+    let header = image.header();
     let mut out = Vec::new();
-    let name = cf
-        .name()
-        .map_or_else(|e| format!("<{e}>"), |n| n.replace('/', "."));
-    if cf.is_module() {
-        out.push(format!("module descriptor ({name})"));
-    } else {
-        let kind = if cf.access_flags & turbonop_java::access::ANNOTATION != 0 {
-            "annotation interface"
-        } else if cf.is_interface() {
-            "interface"
-        } else if cf.access_flags & turbonop_java::access::ENUM != 0 {
-            "enum"
-        } else {
-            "class"
-        };
-        let sup = match cf.super_name() {
-            Ok(Some(s)) if s != "java/lang/Object" => format!(" extends {}", s.replace('/', ".")),
-            _ => String::new(),
-        };
-        out.push(format!("{kind} {name}{sup}"));
-    }
+    let compiler = cli
+        .compiler_identifier()
+        .map_or_else(String::new, |c| format!(", {c}"));
+    let (machine, system) = image.target();
     out.push(format!(
-        "{} fields, {} methods, {} interfaces; constant pool of {} entries ({} bytes)",
-        num(cf.fields.len()),
-        num(cf.methods.len()),
-        num(cf.interfaces.len()),
-        num(cf.constant_pool.count().saturating_sub(1)),
-        num(cf.layout().constant_pool.end - cf.layout().constant_pool.start)
+        "ReadyToRun {}.{} for {}{}, {} sections{compiler}",
+        header.major_version,
+        header.minor_version,
+        machine.short_name(),
+        system.map_or_else(String::new, |s| format!(" {s}")),
+        header.sections.len()
     ));
-    if let Some(s) = cf.source_file() {
-        out.push(format!("source file: {s}"));
+    if let Some(owner) = image.owner() {
+        out.push(format!("its native code is in {owner}"));
     }
-    let bad = cf.malformed_attributes().len();
-    if bad > 0 {
-        out.push(format!("{bad} attributes unreadable"));
+    let of = |kind| image.methods().iter().filter(|m| m.kind == kind).count();
+    let code: u64 = image
+        .functions()
+        .iter()
+        .filter_map(|f| f.end.map(|end| u64::from(end - f.start)))
+        .sum();
+    out.push(format!(
+        "native code of {} and {} ({} bytes), {}",
+        count(of(NativeKind::Method), "method", "methods"),
+        count(
+            of(NativeKind::Instance),
+            "instance of generic ones",
+            "instances of generic ones"
+        ),
+        num(code),
+        count(image.cells().len(), "import cell", "import cells")
+    ));
+    for problem in image.problems() {
+        out.push(format!("its native tables are damaged: {problem}"));
     }
     out
 }
@@ -615,79 +617,6 @@ fn elf_details(
         count(sections, "section", "sections"),
         count(symbols, "symbol", "symbols")
     ));
-    out
-}
-
-/// Of an Android DEX file (each of a
-/// container's): its version, whether its checksum and signature are
-/// right, how many strings, types, fields, methods, and classes; how many
-/// methods have code, and its bytes.
-fn dex_details(data: &[u8]) -> Vec<String> {
-    let all = match turbonop_dex::Dex::parse_all(data) {
-        Ok(all) => all,
-        Err(e) => return vec![format!("unreadable: {e}")],
-    };
-    let mut out = Vec::new();
-    if all.len() > 1 {
-        out.push(format!("container of {} DEX files", all.len()));
-    }
-    for d in &all {
-        let h = d.header();
-        let v = d.verify();
-        let ok = |b: bool| if b { "valid" } else { "INVALID" };
-        let at = if all.len() > 1 {
-            format!(" at {:#x}", d.offset())
-        } else {
-            String::new()
-        };
-        out.push(format!(
-            "DEX {}{at}, {} bytes: checksum {:08x} {}, signature {} {}",
-            h.version_str(),
-            num(h.file_size),
-            h.checksum,
-            ok(v.checksum_ok),
-            h.signature
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>(),
-            ok(v.signature_ok)
-        ));
-        out.push(format!(
-            "{} strings, {} types, {} prototypes, {} fields, {} methods, {} classes",
-            num(h.string_ids_size),
-            num(h.type_ids_size),
-            num(h.proto_ids_size),
-            num(h.field_ids_size),
-            num(h.method_ids_size),
-            num(h.class_defs_size)
-        ));
-        let (mut methods, mut code_bytes) = (0u64, 0u64);
-        for s in turbonop_dex::size::class_sizes(d).into_iter().flatten() {
-            for m in s.methods.iter().filter(|m| m.code != 0) {
-                methods += 1;
-                code_bytes += u64::from(m.code);
-            }
-        }
-        out.push(format!(
-            "{} methods with code, {} bytes of code items",
-            num(methods),
-            num(code_bytes)
-        ));
-        let extra: Vec<String> = [
-            (d.call_site_count(), "call sites"),
-            (d.method_handle_count(), "method handles"),
-        ]
-        .iter()
-        .filter(|(n, _)| *n != 0)
-        .map(|(n, what)| format!("{n} {what}"))
-        .collect();
-        if !extra.is_empty() {
-            out.push(extra.join(", "));
-        }
-        if d.hiddenapi_offset().is_some() {
-            out.push("hidden-API flags".to_string());
-        }
-    }
     out
 }
 

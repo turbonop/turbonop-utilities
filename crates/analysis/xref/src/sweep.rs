@@ -36,214 +36,13 @@ use turbonop_isa::{
 
 use crate::scan::{CodeRef, Part, Via};
 
-/// What a register holds, as far as the sweep knows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Known {
-    value: u64,
-    kind: Kind,
-}
+mod state;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    /// A number (an upper part of an absolute address, if it looks like
-    /// one).
-    Constant,
-    /// An upper part (PC-relative, or an address plus a multiple of 4
-    /// KiB): no address itself.
-    UpperPart,
-    /// An object's address, computed (`lea`, `adr`, `adrp` with `add`):
-    /// accesses relative to it are the object's, its reference.
-    Address,
-    /// An object's address one instruction names (`lea`, `adr`, `pcaddi`):
-    /// accesses relative to it are the object's (its fields, its slots),
-    /// its address's reference the one.
-    Object,
-    /// A pointer a GOT entry holds (perhaps one of MIPS's pages): what's
-    /// accessed relative to it, or built on it, is a reference.
-    Pointer,
-    /// An ABI's base (the TOC pointer, the GOT's pointer, a function's own
-    /// address at its start): what's accessed relative to it is a
-    /// reference; it's none.
-    Base,
-}
+pub(crate) use state::Options;
+use state::{Kind, Known, Parts, Pending, Set, State, Use, read, storage};
 
-impl Known {
-    /// Whether adding a constant to it makes an address.
-    fn completes(self) -> bool {
-        // (Null is no address.)
-        self.value != 0
-            && match self.kind {
-                Kind::Address | Kind::Object | Kind::UpperPart | Kind::Pointer | Kind::Base => true,
-                // (An absolute upper part: `lui`'s, `lis`'s, `lu12i.w`'s.)
-                Kind::Constant => self.value & 0xFFF == 0 && self.value >= 0x1_0000,
-            }
-    }
-}
-
-/// An address a register holds, from the instruction that computed it,
-/// not yet reported.
-#[derive(Clone, Copy, Debug)]
-struct Pending {
-    from: u64,
-    to: u64,
-    /// The instructions that built it (see [`Parts`]).
-    parts: Parts,
-    /// Loaded from a GOT entry (perhaps one of MIPS's pages): what's built
-    /// on it is the reference, not it.
-    weak: bool,
-}
-
-/// The instructions that built a value: the first (an upper part's, a
-/// PC-relative address's, a GOT entry's load) and the last (the addition
-/// that completed it); 0, none; and whether it's from the PC or the
-/// function's address (position-relative), or from constants alone. Their
-/// bits hold the address's parts: a fingerprint leaves them out.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Parts {
-    first: u64,
-    last: u64,
-    relative: bool,
-}
-
-impl Parts {
-    /// Its instructions' parts, of a reference to `to`.
-    fn of(self, to: u64) -> impl Iterator<Item = Part> {
-        [self.first, self.last]
-            .into_iter()
-            .filter(|&x| x != 0)
-            .map(move |instruction| Part {
-                instruction,
-                to,
-                relative: self.relative,
-            })
-    }
-}
-
-/// How a sweep reads its code: the platform's facts about it.
-pub(crate) struct Options<'a, R> {
-    /// Addresses' width: 32-bit code's wrap at 32 bits.
-    pub mask: u64,
-    /// The registers a call may clobber (the ABI's caller-saved ones).
-    pub clobbered: &'a dyn Fn(R) -> bool,
-    /// What registers hold at the code's start (PowerPC64's r12 and MIPS's
-    /// `$t9`, the function's address).
-    pub initial: &'a [(R, u64)],
-    /// Registers whose value is the same everywhere, however they're set
-    /// (MIPS's `$gp`, the image's).
-    pub pinned: &'a [(R, u64)],
-    /// Registers the ABI keeps (MIPS's `$gp`, its GOT's pointer, computed
-    /// from `$t9` whether or not its value is known): what's written to
-    /// them is no reference, and what they're computed from is consumed.
-    pub plumbing: &'a [R],
-    /// Registers that hold a base whatever's computed into them (PowerPC's
-    /// r2, the TOC pointer; MIPS's `$gp`): what's accessed relative to them
-    /// is a reference (though computing one may be, PowerPC's TOC).
-    pub bases: &'a [R],
-    /// The image's address (x86-64's `lea r, [__ImageBase]`, as MSVC's
-    /// tables are reached: `[r + rcx*4 + table]`): a register holding it
-    /// survives calls (the sweep is in address order, not control flow: a
-    /// compiler reloads it after a call that changes it), and one that ever
-    /// held it is a base for a displacement past the first page (a jump
-    /// table's case could reach the access without the `lea`).
-    pub image_base: Option<u64>,
-    /// x86-64 code that isn't position-independent: absolute addresses (a
-    /// memory operand's displacement of at least 64 KiB, whatever its base
-    /// and index; a constant moved into a register) are references, less
-    /// this.
-    pub absolute: Option<u64>,
-    /// Which register a call puts its return address in, if that is all it
-    /// does (32-bit x86's position-independent code, which has no other way
-    /// to know where it is), and whether it's the next instruction (`call`
-    /// of the next, `pop ebx`) that does rather than the function called
-    /// (`__x86.get_pc_thunk.bx`); by the call's target, its return address,
-    /// and the code there. It, and what a constant is added to it, is a
-    /// base.
-    pub pc_base: Option<&'a PcBase<'a, R>>,
-    /// x86's: the constant an instruction (its bytes) stores, pushes, or
-    /// compares with, which no register holds: an absolute address, where
-    /// `absolute` says one may be.
-    pub immediate: Option<&'a Immediate<'a>>,
-    /// A GOT entry's pointer, by its address: what a load of it holds.
-    pub got: &'a dyn Fn(u64) -> Option<u64>,
-    /// A word of code's sections (a literal), by its address.
-    pub literal: &'a dyn Fn(u64) -> Option<u64>,
-}
-
-/// See [`Options::immediate`].
-pub(crate) type Immediate<'a> = dyn Fn(&[u8]) -> Option<u64> + 'a;
-
-/// See [`Options::pc_base`].
-pub(crate) type PcBase<'a, R> = dyn Fn(u64, u64, &[u8]) -> Option<(R, bool)> + 'a;
-
-/// The sweep's state, by storage: its value, the address it holds
-/// unreported, and whether it has held the image's address.
-struct State {
-    known: Vec<Option<Known>>,
-    pending: Vec<Option<Pending>>,
-    held_base: Vec<bool>,
-    parts: Vec<Parts>,
-    /// The parts of the references reported.
-    found_parts: Vec<Part>,
-}
-
-impl State {
-    /// Reports the address storage `s` holds unreported.
-    fn flush(&mut self, s: usize, out: &mut Vec<CodeRef>) {
-        if let Some(p) = self.pending[s].take() {
-            out.push(CodeRef {
-                from: p.from,
-                to: p.to,
-                via: Via::AddressOf,
-            });
-            self.found_parts.extend(p.parts.of(p.to));
-        }
-    }
-
-    /// Reports the address storage `s` holds unreported, unless it's
-    /// weak (dropped).
-    fn flush_strong(&mut self, s: usize, out: &mut Vec<CodeRef>) {
-        if self.pending[s].is_some_and(|p| p.weak) {
-            self.pending[s] = None;
-        }
-        self.flush(s, out);
-    }
-}
-
-/// `r`'s value, as its storage holds it (a low part, masked).
-fn read<R: Register>(state: &State, r: R) -> Option<Known> {
-    let s = usize::from(r.storage()?);
-    let k = (*state.known.get(s)?)?;
-    let bits = r.bits();
-    if bits.offset != 0 {
-        return None;
-    }
-    let value = if bits.width >= 64 {
-        k.value
-    } else {
-        k.value & ((1u64 << bits.width) - 1)
-    };
-    Some(Known { value, ..k })
-}
-
-/// `r`'s storage, if the sweep tracks it.
-fn storage<R: Register>(r: R, count: usize) -> Option<usize> {
-    r.storage().map(usize::from).filter(|&s| s < count)
-}
-
-/// A register an instruction sets: its value, and the address it holds
-/// unreported.
-type Set<R> = (R, Option<Known>, Option<Pending>, Parts);
-
-/// How an assignment's value uses the registers it reads.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Use {
-    /// Adds to, ors into, or copies them: an address in one is used.
-    Extends,
-    /// Shifts, masks, or multiplies them: one in them is consumed.
-    Consumes,
-}
-
-/// The references of `code`, at `address`, as `isa` decodes it.
+/// The references of `code`, at `address`, as `isa` decodes it; and how far
+/// it was read: to its end, or the first that doesn't decode.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn sweep<I: Assignments>(
     isa: &I,
@@ -252,7 +51,7 @@ pub(crate) fn sweep<I: Assignments>(
     options: &Options<'_, I::Register>,
     out: &mut Vec<CodeRef>,
     parts_out: Option<&mut Vec<Part>>,
-) {
+) -> u64 {
     let first = out.len();
     let count = usize::from(I::Register::STORAGE_COUNT);
     let mut state = State {
@@ -319,6 +118,12 @@ pub(crate) fn sweep<I: Assignments>(
     let mut at = 0usize;
     while at < code.len() {
         let pc = address.wrapping_add(at as u64);
+        if let Some(end) = isa.data_end(&cx, pc) {
+            at = usize::try_from(end.wrapping_sub(address))
+                .unwrap_or(usize::MAX)
+                .max(at + 1);
+            continue;
+        }
         let Ok(i) = isa.decode(&cx, &code[at..], pc) else {
             match resume.filter(|&t| t > pc) {
                 Some(t) => {
@@ -382,9 +187,24 @@ pub(crate) fn sweep<I: Assignments>(
             };
             let index = m.index.map(|x| x.register);
             match m.base {
-                Base::Pc => Some(displacement.cast_unsigned()),
+                // (32-bit ARM's `[pc, r0]`: r0's distance on, if it's known.)
+                Base::Pc => match m.index {
+                    Some(x) => {
+                        let by = read(state, x.register)?.value.wrapping_shl(x.shift.into());
+                        Some(displacement.cast_unsigned().wrapping_add(by))
+                    }
+                    None => Some(displacement.cast_unsigned()),
+                },
                 Base::Register(r) => {
-                    let k = read(state, r);
+                    let k = read(state, r).map(|k| match options.words {
+                        Some(bias) if k.kind == Kind::Word => Known {
+                            value: wrap(k.value.wrapping_sub(bias)),
+                            ..k
+                        },
+                        _ => k,
+                    });
+                    // (Constants are no upper parts of addresses there.)
+                    let k = k.filter(|k| options.words.is_none() || k.kind != Kind::Constant);
                     if holds_base(k) || held(r) {
                         from_base(base_value?)
                     } else if let Some(b) = base_value.filter(|_| {
@@ -423,17 +243,36 @@ pub(crate) fn sweep<I: Assignments>(
         let (reads, writes) = isa.register_sets(&cx, &i, pc);
         // Its memory: the access is the reference (and its base, a use).
         let mut bases = I::RegisterSet::default();
+        // (A GOT entry's pointer it loads, till an assignment has it.)
+        let mut loaded = None::<u64>;
         for m in isa.memory_accesses(&cx, &i, pc) {
             // (A segment's, `fs:[rip]`, is a thread's or the system's: no
             // address of the image.)
             if m.access == turbonop_isa::Access::NONE || m.segment.is_some() {
                 continue;
             }
-            let Some(to) = address_of(&state, &m) else {
+            let to = address_of(&state, &m);
+            // (`[pc, r0]`: r0 is a distance, no address; but it depends on
+            // where the code is.)
+            if let (Base::Pc, Some(x)) = (m.base, m.index)
+                && let Some(s) = storage(x.register, count)
+            {
+                state.pending[s] = None;
+                if let Some(to) = to {
+                    let parts = Parts {
+                        relative: true,
+                        ..state.parts[s]
+                    };
+                    state.found_parts.extend(parts.of(wrap(to)));
+                }
+            }
+            let Some(to) = to else {
                 continue;
             };
             if let Base::Register(r) = m.base {
                 bases.insert(r);
+                // (Loaded through a GOT entry: below.)
+                let got = m.access.reads() && (options.got)(wrap(to)).is_some();
                 // (The address its base holds unreported, itself (a jump
                 // table's entries, by an index): that address's
                 // reference is the one; and an object's one instruction
@@ -449,13 +288,30 @@ pub(crate) fn sweep<I: Assignments>(
                 let object = !image_relative
                     && read(&state, r)
                         .is_some_and(|k| k.kind == Kind::Object && !holds_base(Some(k)));
-                if same || object {
+                if !got && (same || object) {
                     continue;
                 }
             }
             // (A GOT entry's load isn't of the entry: the pointer it loads
             // is followed, and refers where it's used.)
-            if !(m.access.reads() && (options.got)(wrap(to)).is_some()) {
+            if m.access.reads()
+                && let Some(pointer) = (options.got)(wrap(to))
+            {
+                loaded = Some(pointer);
+                // (Nor is the entry's address, computed to load it, one:
+                // the instructions that did hold it, though.)
+                if let Base::Register(r) = m.base
+                    && let Some(s) = storage(r, count)
+                {
+                    let p = state.pending[s].filter(|p| !p.weak && p.to == wrap(to));
+                    if let Some(p) = p {
+                        state.pending[s] = None;
+                        state.found_parts.extend(p.parts.of(p.to));
+                    } else if state.known[s].is_some_and(|k| k.kind == Kind::Base) {
+                        state.found_parts.extend(state.parts[s].of(wrap(to)));
+                    }
+                }
+            } else {
                 found_push(to, Via::Address);
                 if let Base::Register(r) = m.base
                     && let Some(s) = storage(r, count)
@@ -493,7 +349,7 @@ pub(crate) fn sweep<I: Assignments>(
             destination,
             value,
             sign_extended_from,
-        } in isa.assignments(&cx, &i, pc)
+        } in isa.possible_assignments(&cx, &i, pc)
         {
             let mut used = I::RegisterSet::default();
             let mut how = Use::Extends;
@@ -505,34 +361,38 @@ pub(crate) fn sweep<I: Assignments>(
                 Value::Binary(_, Term::Register(r), _) | Value::Binary(_, _, Term::Register(r)) => {
                     from_register(r)
                 }
-                Value::AddressOf(m) | Value::Load(m) => match m.base {
-                    Base::Register(r) => from_register(r),
+                Value::AddressOf(m) | Value::Load(m) => match (m.base, m.index) {
+                    (Base::Register(r), _) => from_register(r),
+                    (Base::Pc, Some(x)) => from_register(x.register),
                     _ => None,
                 },
+                Value::Insert {
+                    into: Term::Register(r),
+                    ..
+                } => from_register(r),
                 _ => None,
             };
             // (From the PC, or a register that is: position-relative.)
             let relative = match value {
-                Value::Term(Term::Address(_) | Term::UpperPart(_)) => true,
+                Value::Term(Term::Address(_) | Term::UpperPart(_))
+                | Value::Binary(_, Term::Address(_), _)
+                | Value::Binary(_, _, Term::Address(_)) => true,
                 Value::AddressOf(m) | Value::Load(m) if m.base == Base::Pc => true,
+                // (MIPS's `_gp_disp`, added to `$t9`.)
+                Value::Binary(_, Term::Register(a), Term::Register(b)) => [a, b]
+                    .into_iter()
+                    .any(|r| from_register(r).is_some_and(|p| p.relative)),
                 _ => built_from.is_some_and(|p| p.relative),
             };
             let parts = match (value, built_from) {
                 (Value::Term(Term::Register(_)), Some(p)) => p,
-                (_, Some(p)) if p.first != 0 => Parts {
-                    first: p.first,
-                    last: pc,
-                    relative,
-                },
-                _ => Parts {
-                    first: pc,
-                    last: 0,
-                    relative,
-                },
+                (_, p) => p.unwrap_or_default().and(pc, relative),
             };
             // (Its value, and whether it's an address to report, weak if
             // a GOT entry's.)
             let mut report = None::<bool>;
+            // (What a word it may be the address of is less, if it is one.)
+            let mut word = None::<u64>;
             let v = match value {
                 Value::Term(t) => {
                     let k = term(&state, t);
@@ -570,6 +430,46 @@ pub(crate) fn sweep<I: Assignments>(
                         _ => k,
                     }
                 }
+                // (32-bit ARM's `add r0, pc, r0`: a distance, loaded, from
+                // here to the address.)
+                Value::Binary(BinaryOperator::Add, Term::Address(pc), Term::Register(r))
+                | Value::Binary(BinaryOperator::Add, Term::Register(r), Term::Address(pc)) => {
+                    read(&state, r).map(|k| {
+                        used.insert(r);
+                        how = Use::Consumes;
+                        report = Some(false);
+                        Known {
+                            value: pc.wrapping_add(k.value),
+                            kind: Kind::Address,
+                        }
+                    })
+                }
+                Value::Insert {
+                    into,
+                    value,
+                    offset,
+                    width,
+                } => match (term(&state, into), term(&state, value)) {
+                    (Some(x), Some(y)) => {
+                        if let Term::Register(r) = into {
+                            used.insert(r);
+                        }
+                        let bits = !(u64::MAX << width.min(63)) << offset.min(63);
+                        let value = x.value & !bits | y.value << offset.min(63) & bits;
+                        // (Its halves both: an address, perhaps.)
+                        Some(Known {
+                            value,
+                            kind: match options.words {
+                                Some(bias) => {
+                                    word = Some(bias);
+                                    Kind::Word
+                                }
+                                None => Kind::Constant,
+                            },
+                        })
+                    }
+                    _ => None,
+                },
                 Value::Binary(op, a, b) => match (term(&state, a), term(&state, b)) {
                     (Some(x), Some(y)) => {
                         for t in [a, b] {
@@ -611,7 +511,20 @@ pub(crate) fn sweep<I: Assignments>(
                         // (An address or an upper part, and a constant: an
                         // address; but a multiple of 64 KiB, another upper
                         // part, as `addis` makes.)
-                        let (part, constant) = match (x.completes(), y.completes(), op) {
+                        let completes = |k: Known| {
+                            k.completes() && (options.words.is_none() || k.kind != Kind::Constant)
+                        };
+                        let of_base_register = [a, b].into_iter().any(|t| {
+                            matches!(t, Term::Register(r)
+                                if options.bases.iter().any(|b| b.storage() == r.storage()))
+                        });
+                        let (part, constant) = match (completes(x), completes(y), op) {
+                            // (MIPS's upper half of `_gp_disp`, and `$t9`.)
+                            (true, true, B::Add)
+                                if x.kind == Kind::Constant && y.kind != Kind::Constant =>
+                            {
+                                (Some(y), x)
+                            }
                             (true, _, _) => (Some(x), y),
                             (false, true, B::Add | B::Or) => (Some(y), x),
                             _ => (None, y),
@@ -620,13 +533,20 @@ pub(crate) fn sweep<I: Assignments>(
                             // (Two addresses' sum: a base, MIPS's GOT's
                             // pointer from `_gp_disp` and `$t9`.)
                             Some(_) if additive && both => Kind::Base,
-                            // (32-bit x86's GOT's address, from the PC.)
-                            Some(p)
-                                if additive
-                                    && options.pc_base.is_some()
-                                    && p.kind == Kind::Base =>
-                            {
+                            // (32-bit x86's GOT's address, from the PC;
+                            // MIPS's, from `$t9`, in whatever register.)
+                            Some(p) if additive && p.kind == Kind::Base && !of_base_register => {
                                 Kind::Base
+                            }
+                            // (A word stepped: a word still.)
+                            Some(p) if additive && p.kind == Kind::Word => {
+                                let stepped = matches!((destination, a),
+                                    (Destination::Register(d), Term::Register(r))
+                                        if d.storage() == r.storage());
+                                if !stepped {
+                                    word = options.words;
+                                }
+                                Kind::Word
                             }
                             Some(_) if additive => {
                                 if constant.kind == Kind::Constant
@@ -676,15 +596,31 @@ pub(crate) fn sweep<I: Assignments>(
                     // (A GOT entry's pointer, weak: what's built on it is
                     // the reference; a literal's value.)
                     if let Some(value) = (options.got)(wrap(at)) {
+                        loaded = None;
                         report = Some(true);
                         Some(Known {
                             value,
                             kind: Kind::Pointer,
                         })
                     } else {
-                        (options.literal)(wrap(at)).map(|value| Known {
-                            value,
-                            kind: Kind::Constant,
+                        (options.literal)(wrap(at)).map(|value| match options.words {
+                            // (Its bytes, as many as are loaded.)
+                            Some(bias) => {
+                                word = (m.size == Some(4)).then_some(bias);
+                                let bits = m.size.map_or(64, |s| s.saturating_mul(8));
+                                Known {
+                                    value: value & !u64::MAX.checked_shl(bits).unwrap_or(0),
+                                    kind: if bits == 32 {
+                                        Kind::Word
+                                    } else {
+                                        Kind::Constant
+                                    },
+                                }
+                            }
+                            None => Known {
+                                value,
+                                kind: Kind::Constant,
+                            },
                         })
                     }
                 }),
@@ -699,6 +635,19 @@ pub(crate) fn sweep<I: Assignments>(
                 }
                 _ => k,
             });
+            // (A word that may be an address: one to report, if so.)
+            // (Whose bits say no address, but the number.)
+            let parts = Parts {
+                relative: parts.relative && word.is_none(),
+                ..parts
+            };
+            let address = match (word, v) {
+                (Some(bias), Some(k)) if k.completes() => {
+                    report = Some(false);
+                    Some(wrap(k.value.wrapping_sub(bias)))
+                }
+                _ => None,
+            };
             // (Building a pinned register, `$gp` from `$t9`, is the ABI's:
             // what it's built from is consumed.)
             let plumbing = matches!(destination, Destination::Register(r)
@@ -719,14 +668,14 @@ pub(crate) fn sweep<I: Assignments>(
                     // (Not the image's address, nor null; nor the address
                     // a register it extends holds unreported, the same.)
                     let pending = report.zip(v).and_then(|(weak, k)| {
-                        let to = wrap(k.value);
+                        let to = address.unwrap_or(wrap(k.value));
                         let again = used.storages().any(|s| {
                             state
                                 .pending
                                 .get(usize::from(s))
                                 .copied()
                                 .flatten()
-                                .is_some_and(|p| p.to == to)
+                                .is_some_and(|p| p.to == to && (weak || !p.weak))
                         });
                         (!holds_base(Some(k)) && to != 0 && !again).then_some(Pending {
                             from: pc,
@@ -742,8 +691,14 @@ pub(crate) fn sweep<I: Assignments>(
                 }
                 Destination::Pc => {
                     if let Some(k) = v.filter(|k| k.kind == Kind::Address || k.completes()) {
-                        found_push(k.value, via_flow);
-                        let to = wrap(k.value);
+                        let to = match options.words {
+                            // (Its low bit says how the code there is read.)
+                            Some(bias) if k.kind == Kind::Word => k.value.wrapping_sub(bias) & !1,
+                            Some(_) => k.value & !1,
+                            None => k.value,
+                        };
+                        found_push(to, via_flow);
+                        let to = wrap(to);
                         state
                             .found_parts
                             .extend(parts.of(to).filter(|p| p.instruction != pc));
@@ -755,6 +710,14 @@ pub(crate) fn sweep<I: Assignments>(
                 // (A store uses what it stores.)
                 Destination::Memory(_) => {}
             }
+        }
+        // (One used as it's loaded, as x86's `add rax, [rip + entry]` does.)
+        if let Some(to) = loaded.filter(|&to| wrap(to) != 0) {
+            out.push(CodeRef {
+                from: pc,
+                to: wrap(to),
+                via: Via::AddressOf,
+            });
         }
         for (to, via) in found.into_iter().flatten() {
             out.push(CodeRef {
@@ -807,10 +770,15 @@ pub(crate) fn sweep<I: Assignments>(
                 state.pending[s] = pending;
                 state.parts[s] = parts;
             }
-            if options.pc_base.is_some()
-                && let Some(k) = v.filter(|k| k.kind == Kind::Base)
-            {
-                position = Some((r, k));
+            let from_position = options.pc_base.is_some();
+            if let Some(k) = v.filter(|k| base || from_position && k.kind == Kind::Base) {
+                // (Computing it is no reference, but what it's made of
+                // depends on where the code is.)
+                let own = parts.and(pc, true);
+                state.found_parts.extend(own.of(wrap(k.value)));
+                if from_position {
+                    position = Some((r, k));
+                }
             }
         }
         if let Some((r, at)) = popped.take() {
@@ -923,6 +891,16 @@ pub(crate) fn sweep<I: Assignments>(
     for s in 0..count {
         state.flush(s, out);
     }
+    // (Data among its own code isn't another's: a table's start, a
+    // literal.)
+    let mut k = first;
+    while let Some(r) = out.get(k) {
+        if isa.data_end(&cx, r.to).is_some() {
+            out.swap_remove(k);
+        } else {
+            k += 1;
+        }
+    }
     // (In address order, as each was made: an address reported when it's
     // used is its computing instruction's.)
     out[first..].sort_by_key(|r| r.from);
@@ -931,4 +909,5 @@ pub(crate) fn sweep<I: Assignments>(
         parts.sort_unstable_by_key(|p| (p.instruction, p.to, p.relative));
         parts.dedup();
     }
+    address.wrapping_add(at.min(code.len()) as u64)
 }

@@ -456,7 +456,7 @@ pub fn callees(image: &AnyImage<'_>, x: &Xref, node: u32) -> Vec<(u32, Edge)> {
                 x.arch,
                 x.mode,
                 code,
-                n.start,
+                x.code_entry(n.start),
                 image.coff().map(|_| 0),
                 &mut refs,
             );

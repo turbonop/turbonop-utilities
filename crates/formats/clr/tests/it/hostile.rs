@@ -18,17 +18,17 @@ fn testdata(name: &str) -> Vec<u8> {
 }
 
 /// xorshift64*: deterministic, so a failure reproduces.
-struct Rng(u64);
+pub(crate) struct Rng(pub(crate) u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;
         self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
 
-    fn below(&mut self, n: usize) -> usize {
+    pub(crate) fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
 }
@@ -41,6 +41,7 @@ fn fixtures_read_without_errors() {
         "Sample.pdb",
         "Sample.Extra.netmodule",
         "Hello.exe",
+        "ReadyToRun.dll",
     ] {
         let mut e = walk::Errors::default();
         walk::file(&testdata(name), &mut e);

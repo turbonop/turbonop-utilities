@@ -60,6 +60,31 @@ impl Loaded {
     }
 }
 
+/// Whether an ELF section holds what the loader or the unwinder reads, by
+/// its name: addresses in it are symbols', or offsets, not pointers.
+fn is_metadata(name: &str) -> bool {
+    matches!(
+        name,
+        ".dynsym"
+            | ".dynstr"
+            | ".dynamic"
+            | ".hash"
+            | ".gnu.hash"
+            | ".gnu.version"
+            | ".gnu.version_r"
+            | ".gnu.version_d"
+            | ".eh_frame"
+            | ".eh_frame_hdr"
+            | ".ARM.exidx"
+            | ".ARM.extab"
+            | ".MIPS.abiflags"
+            | ".reginfo"
+            | ".interp"
+    ) || [".rel.", ".rela.", ".relr.", ".note."]
+        .iter()
+        .any(|start| name.starts_with(start))
+}
+
 /// The addresses in the data of an image whose linker resolved them in
 /// place (a static ELF executable; a PE image linked `/FIXED`: no
 /// relocations to say where they are; a WebAssembly module): its aligned
@@ -84,6 +109,8 @@ pub fn data_words(
         .filter(|s| !s.code() && s.size.file > 0)
         // (A GOT's entry is its code's reference: see `turbonop-references`.)
         .filter(|s| s.name != ".got" && s.name != ".got2")
+        // (What the loader and the unwinder read, no data of the program's.)
+        .filter(|s| !is_metadata(&s.name))
     {
         // (The bytes the file has: a section's size is what its header
         // says, which a damaged file can make anything.)

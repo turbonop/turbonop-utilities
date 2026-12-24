@@ -56,7 +56,8 @@ mod sweep;
 pub use any::AnyCode;
 pub use data::{Data, DataField, DataReference, DataRelocation};
 pub use sweep::{
-    Flow, InstructionFlow, Mode, decode, decode_in, decodes, delay_slots, isa, sweep, sweep_in,
+    Flow, InstructionFlow, Mode, decode, decode_in, decodes, delay_slots, isa, little_endian,
+    sweep, sweep_in,
 };
 /// The architectures sweeps read.
 pub use turbonop_core::Arch;

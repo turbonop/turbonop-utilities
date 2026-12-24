@@ -95,6 +95,7 @@ use turbonop_core::{Endian, Error, ErrorKind, Result, bytes_at, find_nul, read_a
 pub mod arm_exidx;
 mod definitions;
 pub mod eh_frame;
+mod global_pointer;
 mod machine;
 pub mod mips;
 pub mod raw;

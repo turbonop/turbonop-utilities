@@ -1,5 +1,7 @@
 use super::*;
 
+mod arm32;
+
 fn node(start: u64, end: u64, code: bool) -> Node {
     Node { start, end, code }
 }
@@ -371,7 +373,7 @@ fn random_code() {
 }
 
 /// PowerPC (64-bit, ELFv2): the TOC pointer computed from r12 at the
-/// global entry, then TOC-relative loads and stores (`addis` and a
+/// global entry (the TOC pointer: no reference), then TOC-relative loads and stores (`addis` and a
 /// displacement); calls to a function's local entry, and to another.
 #[test]
 fn powerpc_toc_relative() {
@@ -413,7 +415,6 @@ fn powerpc_toc_relative() {
     assert_eq!(
         got,
         [
-            (0x1001_0344, 0x1002_83a8, Via::AddressOf),
             (0x1001_0358, 0x1003_03b0, Via::Address),
             (0x1001_035c, 0x1001_0278, Via::Call),
             (0x1001_0364, 0x1003_03b8, Via::Address),
@@ -511,6 +512,51 @@ fn riscv_calls_clobber_arguments() {
             (0x1004, 0x2010, Via::AddressOf),
             (0x1008, 0x1014, Via::Call)
         ]
+    );
+}
+
+/// What a program's linker relaxed to `gp`, whose value the image says; and
+/// 64-bit PowerPC's `r2`, in a function that doesn't set it up.
+#[test]
+fn from_the_global_pointer() {
+    let run = |arch, big, words: &[u32]| {
+        let bytes = |w: &u32| {
+            if big {
+                w.to_be_bytes()
+            } else {
+                w.to_le_bytes()
+            }
+        };
+        let code: Vec<u8> = words.iter().flat_map(bytes).collect();
+        let mode = Mode {
+            global_pointer: Some(0x3_0000),
+            ..Mode::endian(big)
+        };
+        let mut out = Vec::new();
+        assert!(crate::scan_with(arch, mode, &code, 0x1000, None, 0, &Memory::NONE, &mut out) > 0);
+        let refs = out.iter().map(|r| (r.from, r.to, r.via));
+        refs.collect::<Vec<_>>()
+    };
+    let words = [
+        0xff01_8513, // 1000: addi a0, gp, -16
+        0x0081_a583, // 1004: lw a1, 8(gp)
+        0x0000_8067, // 1008: ret
+    ];
+    assert_eq!(
+        run(Arch::RiscV64, false, &words),
+        [
+            (0x1000, 0x2_fff0, Via::AddressOf),
+            (0x1004, 0x3_0008, Via::Address)
+        ]
+    );
+    let words = [
+        0x3d42_ffff, // 1000: addis r10, r2, -1
+        0x808a_0010, // 1004: lwz r4, 16(r10)
+        0x4e80_0020, // 1008: blr
+    ];
+    assert_eq!(
+        run(Arch::PowerPc64, true, &words),
+        [(0x1004, 0x2_0010, Via::Address)]
     );
 }
 
@@ -666,8 +712,13 @@ fn arm_code_in_a32() {
     let calls = |a32: bool, is_big: bool, code: &[u8]| {
         let mut b = Builder::new(vec![node(0x1000, 0x1008, true), node(0x1100, 0x1110, true)]);
         if a32 {
-            b.a32([0x1000].into_iter().collect(), is_big);
+            b.a32([0x1000].into_iter().collect());
         }
+        b.mode(Mode {
+            big: is_big,
+            arm_big_code: is_big,
+            ..Mode::default()
+        });
         b.code(0, Arch::Arm, code);
         b.finish().references(0).to_vec()
     };

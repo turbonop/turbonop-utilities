@@ -25,8 +25,7 @@ mod scan;
 mod sweep;
 
 pub use scan::{
-    Arch, CodeRef, Memory, Mode, Part, Via, scan, scan_a32, scan_absolute, scan_image, scan_parts,
-    scan_with,
+    Arch, CodeRef, Memory, Mode, Part, Via, scan, scan_absolute, scan_image, scan_parts, scan_with,
 };
 
 /// One node: `[start, end)`, and whether it is code.
@@ -98,7 +97,6 @@ pub struct Builder {
     forwards: Forwards,
     /// See [`Builder::a32`].
     a32: turbonop_hash::Set<u64>,
-    a32_big: bool,
     /// The references to addresses in no node (and the node of each).
     missed: Vec<(u32, CodeRef)>,
     /// Which nodes to split where they are referred to (empty: none).
@@ -145,7 +143,6 @@ impl Builder {
             through: std::collections::BTreeMap::new(),
             forwards: Forwards::default(),
             a32: turbonop_hash::Set::default(),
-            a32_big: false,
             missed: Vec::new(),
             split: Vec::new(),
             addressed: Vec::new(),
@@ -217,11 +214,9 @@ impl Builder {
     }
 
     /// Which nodes (by start) of a 32-bit ARM image are A32 code: the rest
-    /// is read as T32. `big`: its instructions are big-endian (as well as
-    /// its literals: not linked BE8). Call it before scanning code.
-    pub fn a32(&mut self, starts: turbonop_hash::Set<u64>, big: bool) {
+    /// is read as T32. Call it before scanning code.
+    pub fn a32(&mut self, starts: turbonop_hash::Set<u64>) {
         self.a32 = starts;
-        self.a32_big = big;
     }
 
     /// The word at `slot` (a GOT's entry) holds `to`: code that loads it
@@ -333,16 +328,6 @@ impl Builder {
             .or_else(|| node_starting_at(&self.nodes, *self.forwards.get(&address)?))
     }
 
-    /// The code node whose ELFv2 local entry point `address` may be: one
-    /// starting 4, 8, 16, 32, or 64 bytes before it.
-    fn local_entry_of(&self, address: u64) -> Option<u32> {
-        [4u64, 8, 16, 32, 64].into_iter().find_map(|off| {
-            let n = self.node_starting_at(address.checked_sub(off)?)?;
-            let node = self.nodes[n as usize];
-            (node.code && address < node.end).then_some(n)
-        })
-    }
-
     /// The data starting at most [`NEAR`] bytes after `address`: what code
     /// means by an address just before it (compilers fold a constant offset
     /// into an address, `table - 1` for a table indexed from 1). Never a
@@ -440,16 +425,14 @@ impl Builder {
         refs: &mut Vec<CodeRef>,
     ) {
         let start = self.nodes[node as usize].start;
-        if arch == Arch::Arm && self.a32.contains(&start) {
-            return scan::a32(code, start, self.bias, (self.a32_big, self.mode.big), refs);
-        }
+        let start = start | u64::from(arch == Arch::Arm && !self.a32.contains(&start));
         let through = &self.through;
         let got = |at: u64| through.get(&at).copied();
         scan_with(
             arch,
             self.mode,
             code,
-            self.nodes[node as usize].start,
+            start,
             self.image_base,
             self.bias,
             &Memory { got: &got, literal },
@@ -494,11 +477,22 @@ impl Builder {
                     r.via
                 },
             };
+            // (32-bit ARM's T32 code's address, its low bit set to say so:
+            // the function's.)
+            let thumb = arch == Arch::Arm
+                && r.to & 1 == 1
+                && self
+                    .node_at(r.to)
+                    .is_some_and(|n| self.nodes[n as usize].code);
+            let r = &CodeRef {
+                to: r.to - u64::from(thumb),
+                ..*r
+            };
             let (to, kind) = match r.via {
                 Via::Call | Via::Jump => {
                     let local = || {
                         (arch == Arch::PowerPc64)
-                            .then(|| self.local_entry_of(r.to))
+                            .then(|| local_entry_of(&self.nodes, r.to))
                             .flatten()
                     };
                     let Some(to) = self.node_starting_at(r.to).or_else(local) else {
@@ -587,6 +581,7 @@ impl Builder {
             out,
             inn,
             forwards: self.forwards,
+            through: self.through,
         }
     }
 
@@ -659,6 +654,15 @@ type Addition = (u32, u64, u32, u64, Edge);
 /// A node, and a reference of its code's to an address in no node.
 type Missed = (u32, CodeRef);
 
+/// See [`Graph::local_entry_of`].
+fn local_entry_of(nodes: &[Node], address: u64) -> Option<u32> {
+    [4u64, 8, 16, 32, 64].into_iter().find_map(|off| {
+        let n = node_starting_at(nodes, address.checked_sub(off)?)?;
+        let node = nodes[n as usize];
+        (node.code && address < node.end).then_some(n)
+    })
+}
+
 /// The node starting at `address` (the outermost, if several do).
 fn node_starting_at(nodes: &[Node], address: u64) -> Option<u32> {
     let i = nodes.partition_point(|n| n.start < address);
@@ -724,9 +728,23 @@ pub struct Graph {
     inn: Csr,
     /// See [`Builder::forward`].
     forwards: Forwards,
+    /// See [`Builder::through`].
+    through: std::collections::BTreeMap<u64, u64>,
 }
 
 impl Graph {
+    /// The code node whose ELFv2 local entry point (64-bit PowerPC's)
+    /// `address` may be: one starting 4, 8, 16, 32, or 64 bytes before it.
+    pub fn local_entry_of(&self, address: u64) -> Option<u32> {
+        local_entry_of(&self.nodes, address)
+    }
+
+    /// What the GOT's entry at `slot` points to, if there is one there (see
+    /// [`Builder::through`]).
+    pub fn through(&self, slot: u64) -> Option<u64> {
+        self.through.get(&slot).copied()
+    }
+
     /// The nodes, by index.
     pub fn nodes(&self) -> &[Node] {
         &self.nodes

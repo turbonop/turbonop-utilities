@@ -43,6 +43,7 @@ impl Serialize for Code {
                     target: line.target.map(Address),
                     source_index: place(i).map(|p| p.0),
                     line: place(i).map(|p| p.1),
+                    il: self.il.get(i).map_or(&[], Vec::as_slice),
                 })
                 .collect(),
             blocks: l
@@ -122,6 +123,9 @@ struct LineForm<'a> {
     source_index: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     line: Option<u32>,
+    /// The IL that the code from here on is of.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    il: &'a [String],
 }
 
 #[derive(Serialize)]

@@ -38,6 +38,7 @@
 extern crate alloc;
 
 mod access;
+mod access_size;
 mod alias;
 mod assignment;
 mod encode;

@@ -1977,6 +1977,7 @@ dependencies = [
  "turbonop-core",
  "turbonop-debuginfo",
  "turbonop-demangle",
+ "turbonop-elf",
  "turbonop-global-alloc",
  "turbonop-hash",
  "turbonop-image",

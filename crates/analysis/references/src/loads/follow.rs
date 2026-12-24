@@ -121,6 +121,7 @@ pub(super) fn reads(arch: Arch) -> bool {
 /// jumps into it. `base`: where a stub's caller has the register it reaches
 /// the global offset table from point (32-bit x86's `ebx`, 32-bit PowerPC's
 /// `r30`). Nothing, if [`reads`] isn't so.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn follow(
     arch: Arch,
     mode: Mode,

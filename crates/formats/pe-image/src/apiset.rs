@@ -8,6 +8,12 @@
 //! name by its name up to its last hyphen (its hashed length: any minor
 //! version of the set); in the others, by its whole name, which omits the
 //! `api-` prefix.
+//!
+//! An optional part of Windows (Hyper-V's, say) has a small schema of its
+//! own, an extension, which gives sets of the system's that have no host
+//! theirs. Its version is 7 (and 2, in the upper half). Nothing documents
+//! it; what is read here was compared, over Windows 11's, with the schema
+//! its processes have.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -59,6 +65,24 @@ impl ApiSetSchema {
         let mut sets = sets;
         sets.sort_by(|a, b| a.name.cmp(&b.name));
         Some(Self { version, sets })
+    }
+
+    /// The sets of an extension's schema, in an `.apiset` section's
+    /// contents; `None` if it isn't one, or has what isn't understood.
+    pub fn parse_extension(data: &[u8]) -> Option<Vec<ApiSet>> {
+        extension(data)
+    }
+
+    /// Gives the sets here that have no host an extension's.
+    pub fn extend(&mut self, extension: Vec<ApiSet>) {
+        for more in extension {
+            let found = self.sets.binary_search_by(|s| s.name.cmp(&more.name));
+            if let Some(set) = found.ok().and_then(|i| self.sets.get_mut(i))
+                && set.hosts.iter().all(|(_, host)| host.is_empty())
+            {
+                set.hosts = more.hosts;
+            }
+        }
     }
 
     /// The set `dll` names (`.dll` optional, case aside), if it is one.
@@ -167,6 +191,39 @@ fn v6(data: &[u8]) -> Option<Vec<ApiSet>> {
         out.push(ApiSet {
             name,
             hashed,
+            hosts,
+        });
+    }
+    Some(out)
+}
+
+/// An extension: a header (version, size, 0, the entries' offset, 0 and the
+/// count as 16 bits each); entries (name offset, value offset, name length
+/// and value count as 16 bits each, 0, the set's minor version and flags);
+/// values (host offset, 0, host length, 0). The names are ASCII, the hosts
+/// UTF-16, and their lengths in characters. (The zeros of a value may be an
+/// importer's: such a value has not been seen, and isn't read.)
+fn extension(data: &[u8]) -> Option<Vec<ApiSet>> {
+    let [version, _, _, entries, count] = words::<5>(data, 0)?;
+    if version != 0x2_0007 {
+        return None;
+    }
+    let mut out = Vec::new();
+    for i in 0..count >> 16 {
+        let [name_at, values, lengths, _, _] = words::<5>(data, entries.checked_add(i * 20)?)?;
+        let start = usize::try_from(name_at).ok()?;
+        let end = start.checked_add(usize::try_from(lengths & 0xffff).ok()?)?;
+        let name = String::from_utf8_lossy(data.get(start..end)?).to_ascii_lowercase();
+        let mut hosts = Vec::new();
+        for j in 0..(lengths >> 16).min(MAX_HOSTS) {
+            let [host, 0, length, 0] = words::<4>(data, values.checked_add(j * 16)?)? else {
+                return None;
+            };
+            hosts.push((String::new(), text(data, host, length.checked_mul(2)?)?));
+        }
+        out.push(ApiSet {
+            hashed: name.rfind('-').unwrap_or(name.len()),
+            name,
             hosts,
         });
     }
@@ -436,6 +493,66 @@ mod tests {
         let data = v6_schema(&[("api-x-1", 99, &[("", "h.dll")])]);
         let s = ApiSetSchema::parse(&data).unwrap();
         assert_eq!(s.sets[0].hashed, 7);
+    }
+
+    /// An extension of the schema: a set without a host gets its; one with a
+    /// host keeps that; a set the schema doesn't have isn't added.
+    #[test]
+    fn extensions() {
+        // (As Windows' own are laid out.)
+        let extension = |sets: &[(&str, &str)]| {
+            let values = 20 + 20 * sets.len();
+            let strings = values + 16 * sets.len();
+            let (mut entries, mut hosts, mut text) = (Vec::new(), Vec::new(), Vec::new());
+            let word = |out: &mut Vec<u8>, w: usize| {
+                out.extend(u32::try_from(w).unwrap().to_le_bytes());
+            };
+            for (i, (name, host)) in sets.iter().enumerate() {
+                for w in [strings + text.len(), values + 16 * i] {
+                    word(&mut entries, w);
+                }
+                for w in [1 << 16 | name.len(), 0, 0x1000] {
+                    word(&mut entries, w);
+                }
+                text.extend(name.as_bytes());
+                for w in [strings + text.len(), 0, host.len(), 0] {
+                    word(&mut hosts, w);
+                }
+                text.extend(host.encode_utf16().flat_map(u16::to_le_bytes));
+            }
+            let mut out = Vec::new();
+            for w in [0x2_0007, strings + text.len(), 0, 20, sets.len() << 16] {
+                word(&mut out, w);
+            }
+            out.extend([entries, hosts, text].concat());
+            out
+        };
+        let mut schema = ApiSetSchema::parse(&v6_schema(&[
+            ("ext-ms-a-l1-1-0", 13, &[("", "")]),
+            ("ext-ms-b-l1-1-0", 13, &[("", "b.dll")]),
+            ("ext-ms-c-l1-1-0", 13, &[]),
+        ]))
+        .unwrap();
+        let data = extension(&[
+            ("ext-ms-a-l1-1-0", "new.dll"),
+            ("ext-ms-b-l1-1-0", "new.dll"),
+            ("ext-ms-c-l1-1-0", "c.dll"),
+            ("ext-ms-d-l1-1-0", "new.dll"),
+        ]);
+        assert!(ApiSetSchema::parse(&data).is_none());
+        schema.extend(ApiSetSchema::parse_extension(&data).unwrap());
+        let host = |name: &str| schema.resolve(name, "x.exe");
+        assert_eq!(host("ext-ms-a-l1-1-0.dll"), Some(Some("new.dll")));
+        assert_eq!(host("ext-ms-b-l1-1-0.dll"), Some(Some("b.dll")));
+        assert_eq!(host("ext-ms-c-l1-1-0.dll"), Some(Some("c.dll")));
+        assert_eq!(host("ext-ms-d-l1-1-0.dll"), None);
+        // Cut short anywhere, or with counts past its end: nothing.
+        for n in 0..data.len() {
+            assert!(ApiSetSchema::parse_extension(&data[..n]).is_none(), "{n}");
+        }
+        let mut huge = data.clone();
+        huge[16..20].fill(0xff);
+        assert!(ApiSetSchema::parse_extension(&huge).is_none());
     }
 
     /// A hashed length inside a name's character (the name isn't ASCII):

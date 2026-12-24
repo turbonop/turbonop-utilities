@@ -1,16 +1,45 @@
-//! Side-by-side manifests (`RT_MANIFEST`): the assemblies an image depends
-//! on (`<dependentAssembly><assemblyIdentity .../>`), and where Windows
-//! keeps them (`WinSxS`).
+//! Side-by-side manifests: the assemblies an image depends on
+//! (`<dependentAssembly><assemblyIdentity .../>`), the files an assembly has
+//! (`<file name="..."/>`), and the versions a policy or a program's
+//! configuration puts in place of others (`<bindingRedirect .../>`).
+//!
+//! Read tag by tag, comments left out; what isn't one of these is passed
+//! over. Bounded: the file to 2^20 bytes, each list to 2^12 entries.
 
-use std::path::{Path, PathBuf};
+/// The most of a manifest read.
+const MAX_MANIFEST: usize = 1 << 20;
+/// The most entries of a list kept.
+const MAX_ENTRIES: usize = 1 << 12;
 
-/// An assembly a manifest depends on.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A version, `1.2.3.4`.
+pub(crate) type Version = [u32; 4];
+
+/// The version `text` names (its missing parts 0).
+pub(crate) fn version(text: &str) -> Option<Version> {
+    let mut out = [0; 4];
+    let mut parts = text.trim().split('.');
+    for slot in &mut out {
+        match parts.next() {
+            Some(p) => *slot = p.parse().ok()?,
+            None => break,
+        }
+    }
+    parts.next().is_none().then_some(out)
+}
+
+/// An assembly's name, as a manifest gives it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Assembly {
     pub name: String,
     pub version: String,
+    /// Its processor (`amd64`, `*`), lower case.
     pub arch: String,
+    /// Its public key's token, lower case.
     pub token: String,
+    /// Its language (`en-us`, `*`), lower case.
+    pub language: String,
+    /// Whether what depends on it does without (`optional="yes"`).
+    pub optional: bool,
 }
 
 impl Assembly {
@@ -20,12 +49,28 @@ impl Assembly {
     }
 }
 
-/// The most of a manifest read.
-const MAX_MANIFEST: usize = 1 << 20;
+/// A version of an assembly put in place of others.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Redirect {
+    pub assembly: Assembly,
+    /// The versions replaced, from the first to the last.
+    pub from: (Version, Version),
+    pub to: String,
+}
 
-/// The assemblies the manifest `data` (UTF-8, or UTF-16 with a byte order
-/// mark) depends on.
-pub(crate) fn dependencies(data: &[u8]) -> Vec<Assembly> {
+/// What a manifest says.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Manifest {
+    /// The assembly it is of.
+    pub identity: Option<Assembly>,
+    pub dependencies: Vec<Assembly>,
+    pub files: Vec<String>,
+    pub redirects: Vec<Redirect>,
+}
+
+/// The manifest in `data` (UTF-8, or UTF-16 with a byte order mark), or
+/// what of one can be read.
+pub(crate) fn parse(data: &[u8]) -> Manifest {
     let data = &data[..data.len().min(MAX_MANIFEST)];
     let text = match data {
         [0xFF, 0xFE, rest @ ..] => String::from_utf16_lossy(
@@ -39,107 +84,118 @@ pub(crate) fn dependencies(data: &[u8]) -> Vec<Assembly> {
         [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
         _ => String::from_utf8_lossy(data).into_owned(),
     };
-    let lower = text.to_ascii_lowercase();
-    let mut out = Vec::new();
-    let mut at = 0;
-    while let Some(i) = lower[at..].find("dependentassembly") {
-        let start = at + i;
-        // To the closing tag (past the opening one's end).
-        let open = lower[start..]
-            .find('>')
-            .map_or(lower.len(), |e| start + e + 1);
-        let end = lower[open..]
-            .find("dependentassembly")
-            .map_or(lower.len(), |e| open + e)
-            .max(start + 1);
-        let block = &text[start..end.min(text.len())];
-        if let Some(identity) = tag(block, "assemblyidentity") {
-            let get = |k: &str| attribute(identity, k).unwrap_or_default();
-            let name = get("name");
-            if !name.is_empty() && out.len() < 64 {
-                out.push(Assembly {
-                    name,
-                    version: get("version"),
-                    arch: get("processorarchitecture"),
-                    token: get("publickeytoken").to_ascii_lowercase(),
-                });
-            }
+    let mut out = Manifest::default();
+    let mut optional = false;
+    // The dependent assembly under way: whether in one, and its identity.
+    let mut dependent: Option<Option<Assembly>> = None;
+    let mut rest = text.as_str();
+    while let Some(i) = rest.find('<') {
+        rest = &rest[i + 1..];
+        if let Some(comment) = rest.strip_prefix("!--") {
+            rest = comment.find("-->").map_or("", |e| &comment[e + 3..]);
+            continue;
         }
-        at = end.max(start + 1);
+        let end = tag_end(rest);
+        let tag = &rest[..end];
+        rest = &rest[end..];
+        let (close, tag) = match tag.strip_prefix('/') {
+            Some(t) => (true, t),
+            None => (false, tag),
+        };
+        let name = tag
+            .split(|c: char| c.is_ascii_whitespace() || c == '/')
+            .next()
+            .unwrap_or("");
+        let local = name.rsplit(':').next().unwrap_or(name).to_ascii_lowercase();
+        let get = |key: &str| attribute(tag, key).unwrap_or_default();
+        match (local.as_str(), close) {
+            ("dependency", false) => optional = get("optional").eq_ignore_ascii_case("yes"),
+            ("dependency", true) => optional = false,
+            ("dependentassembly", close) => dependent = (!close).then_some(None),
+            ("assemblyidentity", false) => {
+                let assembly = Assembly {
+                    name: get("name"),
+                    version: get("version"),
+                    arch: get("processorarchitecture").to_ascii_lowercase(),
+                    token: get("publickeytoken").to_ascii_lowercase(),
+                    language: get("language").to_ascii_lowercase(),
+                    optional,
+                };
+                if assembly.name.is_empty() {
+                    continue;
+                }
+                match &mut dependent {
+                    Some(identity) => {
+                        *identity = Some(assembly.clone());
+                        if out.dependencies.len() < MAX_ENTRIES
+                            && !out.dependencies.contains(&assembly)
+                        {
+                            out.dependencies.push(assembly);
+                        }
+                    }
+                    None => {
+                        out.identity.get_or_insert(assembly);
+                    }
+                }
+            }
+            ("bindingredirect", false) => {
+                let old = get("oldversion");
+                let (first, last) = old.split_once('-').unwrap_or((&old, &old));
+                if let (Some(Some(assembly)), Some(first), Some(last)) =
+                    (&dependent, version(first), version(last))
+                    && out.redirects.len() < MAX_ENTRIES
+                {
+                    out.redirects.push(Redirect {
+                        assembly: assembly.clone(),
+                        from: (first, last),
+                        to: get("newversion"),
+                    });
+                }
+            }
+            ("file", false) => {
+                let file = get("name");
+                if !file.is_empty() && out.files.len() < MAX_ENTRIES {
+                    out.files.push(file);
+                }
+            }
+            _ => {}
+        }
     }
-    out.dedup();
     out
 }
 
-/// The text of the first `<…name …>` tag in `text` (any namespace prefix,
-/// case aside).
-fn tag<'t>(text: &'t str, name: &str) -> Option<&'t str> {
-    let lower = text.to_ascii_lowercase();
-    let mut at = 0;
-    while let Some(i) = lower[at..].find(name) {
-        let start = at + i;
-        // (Preceded by `<` or a prefix's `:`.)
-        let before = lower[..start].trim_end_matches(|c: char| c.is_ascii_alphanumeric());
-        if before.ends_with('<') || before.ends_with(':') {
-            let end = lower[start..].find('>').map_or(lower.len(), |e| start + e);
-            return text.get(start..end);
+/// Where the tag that `text` starts in ends: its `>`, outside quotes.
+fn tag_end(text: &str) -> usize {
+    let mut quote = None;
+    for (i, c) in text.char_indices() {
+        match (quote, c) {
+            (None, '>') => return i,
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(q), c) if c == q => quote = None,
+            _ => {}
         }
-        at = start + name.len();
     }
-    None
+    text.len()
 }
 
-/// The value of attribute `key` (case aside) in a tag's text.
+/// The value of attribute `key` (lower case; case aside) in a tag's text.
 fn attribute(tag: &str, key: &str) -> Option<String> {
-    let lower = tag.to_ascii_lowercase();
-    let mut at = 0;
-    while let Some(i) = lower[at..].find(key) {
-        let start = at + i;
-        at = start + key.len();
-        let boundary = start == 0 || !lower.as_bytes()[start - 1].is_ascii_alphanumeric();
-        let rest = lower[at..].trim_start();
-        if !boundary || !rest.starts_with('=') {
-            continue;
-        }
-        let value = tag[tag.len() - rest.len() + 1..].trim_start();
+    let mut rest = tag;
+    loop {
+        let equals = rest.find('=')?;
+        let name = rest[..equals]
+            .trim_end()
+            .rsplit(|c: char| c.is_ascii_whitespace())
+            .next()?;
+        let value = rest[equals + 1..].trim_start();
         let quote = value.chars().next().filter(|&c| c == '"' || c == '\'')?;
-        let v = &value[1..];
-        return Some(v[..v.find(quote)?].to_string());
+        let value = &value[1..];
+        let end = value.find(quote)?;
+        if name.eq_ignore_ascii_case(key) {
+            return Some(value[..end].trim().to_string());
+        }
+        rest = &value[end + 1..];
     }
-    None
-}
-
-/// The directory of `assembly` in `winsxs` for an image of `arch`
-/// (`amd64`, `x86`, `arm64`, `arm`), from its entries (lower case): the
-/// highest version of the same major version (publisher policy redirects
-/// within it).
-pub(crate) fn find(
-    winsxs: &Path,
-    entries: &[String],
-    assembly: &Assembly,
-    arch: &str,
-) -> Option<PathBuf> {
-    let arch = match assembly.arch.to_ascii_lowercase().as_str() {
-        "" | "*" => arch.to_string(),
-        a => a.to_string(),
-    };
-    let prefix = format!(
-        "{arch}_{}_{}_",
-        assembly.name.to_ascii_lowercase(),
-        assembly.token
-    );
-    let major = assembly.version.split('.').next().unwrap_or("");
-    let version = |e: &str| -> Option<Vec<u32>> {
-        let v = e.strip_prefix(&prefix)?.split('_').next()?;
-        v.split('.').map(|p| p.parse().ok()).collect()
-    };
-    entries
-        .iter()
-        .filter(|e| {
-            version(e).is_some_and(|v| v.first().map(u32::to_string).as_deref() == Some(major))
-        })
-        .max_by_key(|e| version(e))
-        .map(|e| winsxs.join(e))
 }
 
 #[cfg(test)]
@@ -148,63 +204,82 @@ mod tests {
 
     const COMCTL: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="Program" version="1.0.0.0"/>
   <trustInfo/>
+  <!-- <dependency><dependentAssembly><assemblyIdentity name="Commented.Out"
+       version="1.0.0.0"/></dependentAssembly></dependency> -->
   <dependency>
     <dependentAssembly>
       <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
     </dependentAssembly>
   </dependency>
-  <asmv3:dependency><asmv3:dependentAssembly><asmv3:assemblyIdentity name='Other.Assembly' version='1.2.3.4' processorArchitecture='amd64' publicKeyToken='ABC'/></asmv3:dependentAssembly></asmv3:dependency>
+  <asmv3:dependency optional='yes'><asmv3:dependentAssembly><asmv3:assemblyIdentity name='Other.Assembly' version='1.2.3.4' processorArchitecture='amd64' publicKeyToken='ABC'/></asmv3:dependentAssembly></asmv3:dependency>
 </assembly>"#;
 
     #[test]
     fn dependent_assemblies() {
-        let deps = dependencies(COMCTL.as_bytes());
-        assert_eq!(deps.len(), 2);
+        let m = parse(COMCTL.as_bytes());
+        assert_eq!(m.identity.as_ref().unwrap().name, "Program");
+        let deps = &m.dependencies;
+        assert_eq!(deps.len(), 2, "{deps:?}");
         assert_eq!(deps[0].name, "Microsoft.Windows.Common-Controls");
         assert_eq!(deps[0].version, "6.0.0.0");
         assert_eq!(deps[0].arch, "*");
         assert_eq!(deps[0].token, "6595b64144ccf1df");
+        assert!(!deps[0].optional);
         assert_eq!(deps[1].name, "Other.Assembly");
         assert_eq!(deps[1].token, "abc");
+        assert!(deps[1].optional);
         // UTF-16, with its mark.
         let mut wide = vec![0xFF, 0xFE];
         wide.extend(COMCTL.encode_utf16().flat_map(u16::to_le_bytes));
-        assert_eq!(dependencies(&wide), deps);
+        assert_eq!(parse(&wide), m);
         // Hostile: unterminated, attributes without values, none at all.
         for bad in [
             "<dependentAssembly><assemblyIdentity name=",
             "<dependentAssembly",
-            "dependentassembly name='x'",
+            "<dependentAssembly><assemblyIdentity name='x",
+            "<!-- ",
+            "<",
+            "</",
             "",
-            "<assemblyIdentity name='x'/>",
+            "<\u{e9}=\u{e9} name=\u{e9}>",
         ] {
-            let _ = dependencies(bad.as_bytes());
+            assert!(parse(bad.as_bytes()).dependencies.is_empty(), "{bad}");
         }
-        assert!(dependencies(b"<dependentAssembly><assemblyIdentity name=\"\"/>").is_empty());
+        assert!(
+            parse(b"<dependentAssembly><assemblyIdentity name=\"\"/>")
+                .dependencies
+                .is_empty()
+        );
     }
 
     #[test]
-    fn winsxs_directories() {
-        let entries: Vec<String> = [
-            "amd64_microsoft.windows.common-controls_6595b64144ccf1df_5.82.26100.1_none_aa",
-            "amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.26100.1_none_bb",
-            "amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.26100.300_none_cc",
-            "x86_microsoft.windows.common-controls_6595b64144ccf1df_6.0.26100.999_none_dd",
-        ]
-        .map(String::from)
-        .to_vec();
-        let a = &dependencies(COMCTL.as_bytes())[0];
-        let found = find(Path::new("W"), &entries, a, "amd64").unwrap();
-        assert!(found.ends_with(
-            "amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.26100.300_none_cc"
-        ));
-        assert!(
-            find(Path::new("W"), &entries, a, "x86")
-                .unwrap()
-                .to_string_lossy()
-                .contains("6.0.26100.999")
+    fn a_policy_and_an_assembly() {
+        let m = parse(
+            br#"<assembly><assemblyIdentity type="win32-policy" name="policy.9.0.Asm" version="9.0.3.0"/>
+<dependency><dependentAssembly><assemblyIdentity name="Asm" publicKeyToken="aa"/>
+<bindingRedirect oldVersion="9.0.0.0-9.0.2.5" newVersion="9.0.3.0"/>
+<bindingRedirect oldVersion="9.0.2.9" newVersion="9.0.3.0"/>
+<bindingRedirect oldVersion="all" newVersion="9.0.3.0"/>
+</dependentAssembly></dependency><file name="a.dll" hash="x>y"/><file name="b.dll"/></assembly>"#,
         );
-        assert!(find(Path::new("W"), &entries, a, "arm64").is_none());
+        assert_eq!(m.files, ["a.dll", "b.dll"]);
+        let ranges: Vec<_> = m.redirects.iter().map(|r| r.from).collect();
+        assert_eq!(
+            ranges,
+            [([9, 0, 0, 0], [9, 0, 2, 5]), ([9, 0, 2, 9], [9, 0, 2, 9])]
+        );
+        assert_eq!(m.redirects[0].assembly.name, "Asm");
+        assert_eq!(m.redirects[0].to, "9.0.3.0");
+    }
+
+    #[test]
+    fn versions() {
+        assert_eq!(version("6.0.26100.1"), Some([6, 0, 26100, 1]));
+        assert_eq!(version("6.0"), Some([6, 0, 0, 0]));
+        assert_eq!(version("6.0.0.0.0"), None);
+        assert_eq!(version("6.x"), None);
+        assert_eq!(version(""), None);
     }
 }

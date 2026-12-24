@@ -20,4 +20,4 @@ pub mod image;
 pub mod ltcg;
 pub mod pdb;
 mod symbols;
-mod time;
+pub mod time;

@@ -198,6 +198,32 @@ test("a link is followed in place, back, and forward", async () => {
   p.dispose();
 });
 
+test("Dependencies: asked as the page wants them, and a library's exports", async () => {
+  answers.deps = (args) => (args.includes("-exports") ? { module: 2, name: "b.dll", exports: [{ name: "f", usedBy: ["a.exe"] }] } : { modules: [] });
+  asked.length = 0;
+  await pages.openPage("deps", { file: "/b/a.exe" });
+  const p = last();
+  const of = () => asked.filter((a) => a[0] === "deps");
+  assert.deepStrictEqual(of(), [], "nothing until the page says what it shows");
+  // (No library's exports before that either; nor of what has no path.)
+  await p.says({ command: "exports", module: 2, path: "/b/b.dll" });
+  assert.deepStrictEqual(of(), []);
+  await p.says({ command: "ready", system: false, facts: false });
+  await p.says({ command: "refresh", system: true, facts: true });
+  await p.says({ command: "exports", module: 2, path: "/b/b.dll" });
+  await p.says({ command: "exports", module: 2 });
+  assert.deepStrictEqual(of(), [
+    ["deps", "-json", "/b/a.exe"],
+    ["deps", "-json", "-system", "-modules", "/b/a.exe"],
+    ["deps", "-json", "-system", "-exports", "/b/b.dll", "/b/a.exe"],
+  ]);
+  assert.deepStrictEqual(p.of("exports"), [{ kind: "exports", module: 2, exports: [{ name: "f", usedBy: ["a.exe"] }] }]);
+  answers.deps = () => Promise.reject(new Error("gone"));
+  await p.says({ command: "exports", module: 3, path: "/b/c.dll" });
+  assert.deepStrictEqual(p.of("exports")[1], { kind: "exports", module: 3, failed: "gone" });
+  p.dispose();
+});
+
 test("an answer to a page that has moved on is dropped", async () => {
   let answer;
   answers.disasm = (args) => (args[args.length - 1] === "slow" ? new Promise((r) => (answer = r)) : usual.disasm(args));

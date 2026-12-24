@@ -32,6 +32,9 @@ pub struct Response {
     pub future_count: usize,
     /// Each one's type, by size: as many as were asked for.
     pub futures: Vec<Future>,
+    /// Why it has none, if it is a .NET assembly.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// The type of an async function's future, or an async block's.
@@ -130,6 +133,9 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         rust: rust.crates.is_rust(),
         future_count: 0,
         futures: Vec::new(),
+        notes: crate::managed::note(&program, crate::managed::RUST)
+            .into_iter()
+            .collect(),
     };
     if !out.rust {
         return Ok(out);

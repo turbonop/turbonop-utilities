@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use turbonop_image::AnyImage;
-use turbonop_metadata::{Facts, Format, Kind};
+use turbonop_metadata::{DebugKind, Facts, Format, Kind};
 use turbonop_mmap::Mmap;
 use turbonop_pe_image::directory;
 use turbonop_program::Opened;
@@ -132,8 +132,39 @@ fn commands(session: &Session, path: &Path, data: &[u8], facts: &Facts) -> Vec<&
             .pe()
             .is_some_and(|pe| pe.data_directory(directory::COM_DESCRIPTOR).is_some())
     });
-    if managed {
-        all.extend(["disasm", "at"]);
+    // (A .NET assembly's metadata is what names its members.)
+    if managed && linked {
+        all.push("disasm");
+        let named = Opened::open_with(path, None, session.slice())
+            .is_ok_and(|o| o.debug_info().is_ok_and(|d| d.clr().is_some()));
+        if named {
+            all.extend([
+                "diff",
+                "symbols",
+                "about",
+                "data",
+                "refs",
+                "why",
+                "part",
+                "at",
+                "findings",
+                "recommend",
+                "export",
+                "types",
+                "symbolize",
+                "batch",
+                "relocations",
+            ]);
+            // (Its native start, if it has one of its own: C++/CLI's.)
+            all.push("init");
+            if facts
+                .debug
+                .as_ref()
+                .is_some_and(|d| d.kind == DebugKind::PortablePdb)
+            {
+                all.push("sourcefiles");
+            }
+        }
         return all;
     }
     if !linked && !object {

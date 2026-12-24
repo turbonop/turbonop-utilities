@@ -16,7 +16,7 @@ use turbonop_program::{Program, cache};
 use turbonop_program_model::Size;
 
 use crate::types::Base;
-use crate::{Address, Error, Session};
+use crate::{Address, Error, Session, managed};
 
 /// Which image, and how much of what is found.
 #[derive(Clone, Copy, Debug)]
@@ -288,7 +288,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             duplicate_data: duplicates(&new, request.limit, &compiland),
             template_families: families(&new, request.limit),
             wasteful_virtuals: virtuals(&new, request),
-            notes: crate::session::notes(&opened),
+            notes: managed::with(crate::session::notes(&opened), &program, managed::FINDINGS),
         }));
     };
     let base = session.open_or_infer(base.image, base.debug)?;

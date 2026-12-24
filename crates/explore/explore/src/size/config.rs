@@ -148,7 +148,21 @@ impl From<&CustomSource> for Custom {
 /// The data sources there are, with `config`: as they are in every format,
 /// or, if one is given, in `format`'s terms.
 pub fn sources(config: &Config, format: Option<Format>) -> Sources {
-    let built_in = |s: Source| match format.map(|f| terms::in_format(s, f)) {
+    described(config, |s| format.map(|f| terms::in_format(s, f)))
+}
+
+/// The data sources there are, with `config`, in a .NET assembly's terms.
+pub fn assembly_sources(config: &Config) -> Sources {
+    described(config, |s| Some(terms::in_an_assembly(s)))
+}
+
+/// The data sources there are, with `config`, each as `described` has it, or
+/// as it is in every format.
+fn described(
+    config: &Config,
+    described: impl Fn(Source) -> Option<Result<&'static str, &'static str>>,
+) -> Sources {
+    let built_in = |s: Source| match described(s) {
         Some(found) => BuiltIn {
             name: s.name(),
             description: found.unwrap_or_else(|why| why),

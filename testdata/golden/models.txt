@@ -81,8 +81,8 @@ clr/Sample.dll size:fullsymbols 1739 0x4800 0x43dc ad492ebd400966f8
 clr/Sample.dll size:compileunits 987 0x4800 0x43dc d928799a2b349aa2
 clr/Sample.dll size:armembers 987 0x4800 0x43dc d928799a2b349aa2
 clr/Sample.dll size:libraries 531 0x4800 0x43dc f7bc45dd0eab0e58
-clr/Sample.dll size:inlines 15 0x4800 0x43dc 3744300aa443bf38
-clr/Sample.dll size:sourcefiles 15 0x4800 0x43dc 3744300aa443bf38
+clr/Sample.dll size:inlines 259 0x4800 0x43dc e4e46b344fbe834c
+clr/Sample.dll size:sourcefiles 135 0x4800 0x43dc 757e4963db4c1b18
 clr/Sample.dll size:archs 11 0x4800 0x43dc bbe80341a6d0246d
 clr/Sample.dll size:crates 573 0x4800 0x43dc f269321f6a0c1ba9
 clr/Sample.dll size:crateorigins 535 0x4800 0x43dc e2195cf960dd77f0

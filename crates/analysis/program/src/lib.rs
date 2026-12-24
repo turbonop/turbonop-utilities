@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 pub use error::Error;
+use turbonop_debuginfo::clr_backend::{self, ClrInfo};
 use turbonop_debuginfo::{DebugInfo, InlineSites, SourceLines};
 use turbonop_image::{AnyImage, ImageView};
 use turbonop_macho::SliceChoice;
@@ -163,7 +164,13 @@ pub fn find_debug_file(
     }
     // (An image with its own DWARF: ELF's, Mach-O's, WebAssembly's, and
     // a PE image MinGW built. A PE image's own isn't a PDB.)
-    if DebugInfo::parse(image.data()).is_ok() {
+    // A managed (.NET) image's metadata is its debug information; its
+    // portable PDB has the lines: in it, or a file found as any PDB is.
+    let managed = managed_pe(image);
+    if let Some(pdb) = managed.and_then(clr_backend::embedded_pdb) {
+        return Ok((image_path.to_path_buf(), DebugFile::Mapped(Mmap::from(pdb))));
+    }
+    if managed.is_none() && DebugInfo::parse(image.data()).is_ok() {
         // (An image fetched into memory has no file to map again.)
         let map = Mmap::open(image_path).unwrap_or_else(|_| Mmap::from(image.data().to_vec()));
         return Ok((image_path.to_path_buf(), DebugFile::Mapped(map)));
@@ -220,6 +227,10 @@ pub fn find_debug_file(
             }
         }
     }
+    if managed.is_some() {
+        let map = Mmap::open(image_path).unwrap_or_else(|_| Mmap::from(image.data().to_vec()));
+        return Ok((image_path.to_path_buf(), DebugFile::Mapped(map)));
+    }
     // (PE images name PDBs; the others' debug information is DWARF.)
     let what = if image.coff().is_some() {
         "PDB"
@@ -249,6 +260,11 @@ pub fn find_debug_file(
         what,
         tried,
     })
+}
+
+/// `image`, if it is managed: a PE image with .NET metadata that reads.
+fn managed_pe<'i, 'a>(image: &'i AnyImage<'a>) -> Option<&'i turbonop_pe_image::ImageFile<'a>> {
+    image.pe().filter(|pe| ClrInfo::of_image(pe).is_ok())
 }
 
 /// The type server of the object `data` at `object_path` (the PDB a `/Zi`
@@ -540,6 +556,30 @@ impl Opened {
         self.missing.as_ref()
     }
 
+    /// What of a managed (.NET) image isn't read, if anything isn't: the
+    /// native code of a mixed one (C++/CLI's), and the lines a Windows PDB
+    /// has of IL.
+    pub fn unread(&self) -> Option<String> {
+        let image = AnyImage::parse_with(&self.data, self.slice).ok()?;
+        let metadata = ClrInfo::of_image(managed_pe(&image)?).ok()?;
+        let cli = metadata.image()?;
+        let native = cli.header().flags & turbonop_clr::header::flags::ILONLY == 0
+            && !matches!(cli.ready_to_run(), Ok(Some(_)));
+        let path = self.path.display();
+        if native {
+            return Some(format!(
+                "{path}: native and managed (.NET) code together (C++/CLI's): only what its .NET metadata describes is named, not its native code and data"
+            ));
+        }
+        let windows = matches!(self.debug.parse(self.slice), Ok(DebugInfo::Pdb(_)));
+        windows.then(|| {
+            format!(
+                "{path}: its PDB ({}) is a Windows PDB, whose source lines of .NET code aren't read (a portable PDB's are)",
+                self.debug_path.display()
+            )
+        })
+    }
+
     /// [`Opened::open`], of an image already read: `data`, from `path` (a
     /// file's path, or where it was fetched from; debug information is
     /// looked for beside it, and in the symbol directories and servers).
@@ -685,7 +725,23 @@ impl Opened {
             self.debug_map_info(image)?
         };
         add_splits(&mut debug, &self.splits);
-        Ok(debug)
+        let Some(pe) = managed_pe(image) else {
+            return Ok(debug);
+        };
+        let ids = image.debug_ids();
+        let is_its = ids.is_empty() || ids.iter().any(|id| debug.matches(id));
+        Ok(match debug {
+            DebugInfo::Clr(c) if c.image().is_none() => {
+                let joined = c.join(pe).map_err(Error::format(&self.path))?;
+                DebugInfo::Clr(Box::new(joined))
+            }
+            // (A Windows PDB: see `Opened::unread`.)
+            DebugInfo::Pdb(_) if is_its => {
+                let metadata = ClrInfo::of_image(pe).map_err(Error::format(&self.path))?;
+                DebugInfo::Clr(Box::new(metadata))
+            }
+            debug => debug,
+        })
     }
 
     /// The image of a universal file it reads: the one chosen.

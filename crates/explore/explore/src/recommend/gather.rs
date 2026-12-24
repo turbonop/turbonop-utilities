@@ -133,6 +133,30 @@ pub(super) fn by_its_code(
     Ok(out)
 }
 
+/// The recommendations for `program`, a .NET assembly: its field data that
+/// is there more than once. (No linker made it, and its methods are IL: what
+/// a native link or compiler could do better says nothing of it.)
+pub(super) fn of_an_assembly(session: &Session, program: &Program<'_>) -> Result<Gathered, Error> {
+    let (image, debug) = (&program.image, &program.debug);
+    let symbols = program.symbols()?;
+    session.check()?;
+    let duplicates = findings::duplicate_data(image, debug, symbols);
+    Ok(Gathered {
+        recommendations: turbonop_advice::recommend::duplicate_field_data(&duplicates)
+            .into_iter()
+            .collect(),
+        toolchain: Toolchain::of(image, Some(debug)),
+        link: None,
+        judged: None,
+        unsectioned: false,
+        unknown: None,
+        debug: true,
+        profile: None,
+        importers: None,
+        exceptions: None,
+    })
+}
+
 /// The recommendations for `program`, by its debug information: kept (see
 /// [`cache`]), or gathered.
 pub(super) fn recommendations(session: &Session, program: &Program<'_>) -> Result<Gathered, Error> {

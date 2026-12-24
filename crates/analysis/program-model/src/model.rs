@@ -22,6 +22,10 @@ fn is_pe(image: &AnyImage<'_>) -> bool {
 ///
 /// If the debug information is damaged.
 pub fn model(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
+    // (A .NET assembly's metadata says what each byte of it is.)
+    if debug.clr().is_some() {
+        return Ok(crate::clr::model(image)?.0);
+    }
     // (An object's CodeView is read as a PDB, too.)
     let has_pdb = is_pe(image) && debug.pdb().is_some();
     let identity = if has_pdb {
@@ -50,7 +54,7 @@ pub fn model(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Unsupported {
-    /// The image holds managed (.NET) code.
+    /// The image holds managed (.NET) code, and its metadata wasn't read.
     Managed,
     /// The PDB is a `/DEBUG:FASTLINK` PDB, which leaves the symbols in the
     /// objects' PDBs.
@@ -65,7 +69,7 @@ impl std::fmt::Display for Unsupported {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Unsupported::Managed => {
-                "the image contains managed (.NET) code, which this command doesn't read"
+                "the image contains managed (.NET) code, and its metadata, which says what is in it, can't be read"
             }
             Unsupported::MinimalPdb => "the PDB is a /DEBUG:FASTLINK PDB; relink with /DEBUG:FULL",
             Unsupported::PdbMismatch => "the PDB does not match the image",
@@ -76,12 +80,6 @@ impl std::fmt::Display for Unsupported {
 
 /// Checks that `image` and `debug` can be analyzed together.
 pub fn check(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> std::result::Result<(), Unsupported> {
-    if image.pe().is_some_and(|pe| {
-        pe.data_directory(turbonop_pe_image::directory::COM_DESCRIPTOR)
-            .is_some()
-    }) {
-        return Err(Unsupported::Managed);
-    }
     let has_pdb = is_pe(image) && debug.pdb().is_some();
     let ids = image.debug_ids();
     // (An image with its own DWARF names no other file; nor need it.)
@@ -91,6 +89,13 @@ pub fn check(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> std::result::Result
         } else {
             Unsupported::DebugMismatch
         });
+    }
+    let managed = image.pe().is_some_and(|pe| {
+        pe.data_directory(turbonop_pe_image::directory::COM_DESCRIPTOR)
+            .is_some()
+    });
+    if managed && debug.clr().is_none() {
+        return Err(Unsupported::Managed);
     }
     let linker = debug.linker_info().ok().flatten();
     if has_pdb && linker.is_some_and(|l| l.minimal) {

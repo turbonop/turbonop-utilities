@@ -74,7 +74,7 @@
       }
       if (/^L\d+$/.test(p) && labelBlock(p) !== null) {
         out.push(el("a", { class: "lbl", href: "#", onclick: (e) => { e.preventDefault(); goToLabel(p); } }, p));
-      } else if (REG.test(p)) {
+      } else if (listing().isa !== "cil" && REG.test(p)) {
         out.push(regSpan(p));
       } else if (/^#?-?(?:0x[0-9a-fA-F]+|[0-9][0-9a-fA-F]*h|\d+)$/.test(p)) {
         out.push(el("span", { class: "num" }, p));
@@ -630,7 +630,7 @@
     if (!hasCode()) {
       return l.text || "";
     }
-    const lines = [l.name + ":"];
+    const lines = [l.name + ":", ...(l.heading || []).map((text) => "  // " + text)];
     const pad = (s, n) => s + " ".repeat(Math.max(0, n - s.length));
     if (state.mode === "blocks" || state.mode === "graph") {
       l.blocks.forEach((b, k) => {
@@ -678,6 +678,10 @@
       const lines = (l.text || "").split("\n");
       putLines(body, "text", lines.map((text) => ({ make: () => el("div", {}, text || " "), text })), lines.length > LONG);
       return;
+    }
+    // (A .NET method's header, locals, and protected regions.)
+    if ((l.heading || []).length) {
+      body.append(el("div", { class: "heading muted" }, l.heading.map((text) => el("div", {}, text))));
     }
     if (state.mode !== "graph") {
       renderVariables(body);

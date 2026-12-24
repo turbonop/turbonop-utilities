@@ -25,6 +25,15 @@ pub enum Where {
         /// The offset from it.
         offset: i32,
     },
+    /// In a slot of a .NET method's frame, which the runtime's compiler
+    /// places.
+    Slot {
+        /// Its number.
+        slot: u32,
+        /// Whether it is a parameter's (IL's `ldarg`), not a local's
+        /// (`ldloc`).
+        param: bool,
+    },
     /// A field (at `field` bytes into the variable) in a register.
     Field {
         /// The register.
@@ -93,6 +102,7 @@ impl Program<'_> {
                     .unwrap_or_default();
                 let (type_name, size, fields) = (
                     match d.type_spelling(ty) {
+                        _ if v.type_name.is_some() => v.type_name.clone().unwrap_or_default(),
                         TypeSpelling::Cpp => d.type_name_as(ty, own),
                         spelling => d.type_name_as(ty, spelling),
                     },
@@ -122,6 +132,7 @@ impl Program<'_> {
                                 base: "cfa".to_string(),
                                 offset,
                             },
+                            Place::Slot { slot, param } => Where::Slot { slot, param },
                             // (Places other debug formats will add.)
                             _ => return None,
                         };

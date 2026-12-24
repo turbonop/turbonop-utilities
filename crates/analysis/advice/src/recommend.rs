@@ -79,6 +79,24 @@ pub struct Recommendation {
     pub examples: Vec<(String, u64)>,
 }
 
+/// What a .NET assembly's fields whose initial data is the same recommend.
+pub fn duplicate_field_data(
+    duplicates: &[crate::findings::DuplicateData],
+) -> Option<Recommendation> {
+    let wasted = |d: &crate::findings::DuplicateData| d.wasted().file;
+    let saving = duplicates.iter().map(wasted).sum();
+    (saving > 0).then(|| Recommendation {
+        kind: "duplicates",
+        advice: "initialize these fields from one: their initial data is the same, byte for byte"
+            .into(),
+        saving,
+        examples: duplicates
+            .iter()
+            .map(|d| (d.name.clone(), wasted(d)))
+            .collect(),
+    })
+}
+
 /// Advice to collect what nothing reaches; `sections`: whether the
 /// objects are known to have been compiled with their functions in
 /// sections of their own (else the advice says to).

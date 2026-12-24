@@ -13,7 +13,7 @@ use turbonop_image::AnyImage;
 use turbonop_program_model::toolchain::Toolchain;
 use turbonop_references::xref::Unknown;
 
-use crate::{Error, Session};
+use crate::{Error, Session, managed};
 use gather::Gathered;
 use importers::Files;
 
@@ -86,6 +86,9 @@ pub struct Response {
         serialize_with = "unknown_as_text"
     )]
     pub unreachable_unknown: Option<Unknown>,
+    /// What wasn't looked for, and why: of a .NET assembly, most of it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// The Cargo profile a Rust program was built with.
@@ -211,10 +214,17 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             Err(e) => return Err(e),
         }
         gathered
+    } else if program.debug.clr().is_some() {
+        gather::of_an_assembly(session, &program)?
     } else {
         gather::recommendations(session, &program)?
     };
-    let found = finish(gathered, &program.image);
+    let mut found = finish(gathered, &program.image);
+    if let Ok(found) = &mut found {
+        found
+            .notes
+            .extend(managed::note(&program, managed::RECOMMENDATIONS));
+    }
     // (Freeing a big program's analyses takes seconds.)
     turbonop_program::dispose(program);
     turbonop_program::dispose(opened);
@@ -256,6 +266,7 @@ fn response(gathered: Gathered, importers_cut: bool, limit: usize) -> Response {
             })
             .collect(),
         unreachable_unknown: gathered.unknown,
+        notes: Vec::new(),
     }
 }
 

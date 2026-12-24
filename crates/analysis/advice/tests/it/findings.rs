@@ -181,3 +181,41 @@ fn wasteful_virtuals_match_sizebench() {
         failures.join("\n")
     );
 }
+
+/// A .NET assembly's field data that is the same, byte for byte, is found
+/// whatever its fields' names; nothing else is looked for.
+#[test]
+fn duplicate_field_data() {
+    let clr = format!(
+        "{}/../../../testdata/clr/Sample.dll",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let mut data = std::fs::read(clr).unwrap();
+    let find = |data: &[u8], size: Option<u64>| {
+        let image = AnyImage::parse(data).unwrap();
+        let debug = DebugInfo::parse(data).unwrap();
+        let model = model::model(&image, &debug).unwrap();
+        let mut syms = symbols::build(&image, &debug, &model).unwrap();
+        syms.retain(|s| s.kind == symbols::SymbolKind::Data);
+        syms.sort_by_key(|s| s.addr);
+        assert_eq!(syms.len(), 2);
+        if let Some(size) = size {
+            for s in &mut syms {
+                s.size.file = size;
+                s.size.vm = size;
+            }
+        }
+        let places: Vec<u64> = syms.iter().map(|s| s.addr).collect();
+        (findings::find(&image, &debug, &syms), places)
+    };
+    let (none, places) = find(&data, None);
+    assert!(none.duplicates.is_empty() && none.known.duplicates);
+    assert!(!none.known.families && !none.known.virtuals);
+    // (The section's bytes are 0x1E00 before their addresses, in the file.)
+    let at = |a: u64| usize::try_from(a - 0x1E00).unwrap();
+    data.copy_within(at(places[0])..at(places[0]) + 16, at(places[1]));
+    let (one, _) = find(&data, Some(16));
+    assert_eq!(one.duplicates.len(), 1);
+    assert_eq!(one.duplicates[0].copies.len(), 2);
+    assert_eq!(one.duplicates[0].wasted().file, 16);
+}

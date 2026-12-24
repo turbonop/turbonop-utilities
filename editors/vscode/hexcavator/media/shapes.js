@@ -47,7 +47,7 @@ const markColumn = textColumn("mark", "", { title: "What became of each: added (
 function typesDiff(json) {
   const name = textColumn("name", "Type", { link: (r) => ({ type: r.name }) });
   const type = (r) => r.name;
-  const changed = (json.changed || []).map((t) => ({ ...t, change: t.newSize - t.oldSize }));
+  const changed = (json.changed || []).map((t) => ({ ...t, change: t.newSize === null || t.oldSize === null ? null : t.newSize - t.oldSize }));
   return {
     summary: [],
     notes: ["Select a type to see its layout before and after, member by member."],
@@ -104,9 +104,9 @@ function layoutDiff(json) {
   const rows = [];
   const hasVariants = (json.variantParts || []).length > 0;
   // (A place sorts by its bits: a bitfield's, by its first.)
-  const place = (p) => (p ? p.offset * 8 + (p.bit || 0) : null);
-  const placeText = (p) => (p ? (p.bit !== null && p.bit !== undefined ? `${p.offset}.${p.bit}` : String(p.offset)) : "");
-  const extent = (p) => (p.bits !== null && p.bits !== undefined ? plural(p.bits, "bit") : p.size.toLocaleString());
+  const place = (p) => (p && p.offset !== null ? p.offset * 8 + (p.bit || 0) : null);
+  const placeText = (p) => (p ? (p.offset === null ? "?" : p.bit !== null && p.bit !== undefined ? `${p.offset}.${p.bit}` : String(p.offset)) : "");
+  const extent = (p) => (p.bits !== null && p.bits !== undefined ? plural(p.bits, "bit") : p.size === null ? "?" : p.size.toLocaleString());
   const add = (d, variant) => {
     const is = d.after || d.before;
     if (!is) {
@@ -143,12 +143,12 @@ function layoutDiff(json) {
   }
   const summary = [];
   if (before && after) {
-    const bytes = (a, b) => (a === b ? `${b.toLocaleString()} B` : `${a.toLocaleString()} → ${b.toLocaleString()} B (${b > a ? "+" : "−"}${Math.abs(b - a).toLocaleString()})`);
+    const bytes = (a, b) => (a === null || b === null ? (a === b ? "unknown" : `${a === null ? "unknown" : `${a.toLocaleString()} B`} → ${b === null ? "unknown" : `${b.toLocaleString()} B`}`) : a === b ? `${b.toLocaleString()} B` : `${a.toLocaleString()} → ${b.toLocaleString()} B (${b > a ? "+" : "−"}${Math.abs(b - a).toLocaleString()})`);
     summary.push({ label: "Size", value: bytes(before.size, after.size) });
     summary.push({ label: "Padding", value: before.incomplete || after.incomplete ? "unknown" : bytes(before.waste, after.waste) });
   } else {
     const only = after || before;
-    summary.push({ label: "Size", value: `${only.size.toLocaleString()} B` }, { label: "Padding", value: only.incomplete ? "unknown" : `${only.waste.toLocaleString()} B` });
+    summary.push({ label: "Size", value: only.size === null ? "unknown" : `${only.size.toLocaleString()} B` }, { label: "Padding", value: only.incomplete ? "unknown" : `${only.waste.toLocaleString()} B` });
   }
   const notes = [];
   if (!before) {
@@ -219,7 +219,7 @@ function templates(json) {
       { label: "Size", value: json.size, size: true },
       { label: "Folding would save", value: json.saving, size: true },
     ],
-    notes: ["Instances with the same code, that refers to the same things, could share one copy (/OPT:ICF, --icf). Select a template to show only the rows that name it: its instances."],
+    notes: [...(json.notes || []), "Instances with the same code, that refers to the same things, could share one copy (/OPT:ICF, --icf). Select a template to show only the rows that name it: its instances."],
     tables: [
       {
         title: "Templates",

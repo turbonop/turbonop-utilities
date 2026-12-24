@@ -28,6 +28,9 @@ pub(super) fn names(session: &Session, subject: &Subject<'_>) -> Result<RunTime,
         Ok(program) => program,
         Err(e) => return Ok(unread(e.to_string())),
     };
+    if program.debug.clr().is_some() {
+        return Ok(unread(crate::managed::LOADS.to_string()));
+    }
     let found = match program.references() {
         Ok(x) => of(&loads::find(&program.image, x), x),
         Err(e) => unread(e.to_string()),

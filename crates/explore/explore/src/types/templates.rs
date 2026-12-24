@@ -27,6 +27,9 @@ pub struct Templates {
     /// As many as were asked for: those that folding would save the most
     /// of first, and then the largest.
     pub templates: Vec<Template>,
+    /// Why it has none, if it is a .NET assembly.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// A template: the functions of one name, but for its template arguments.
@@ -204,6 +207,9 @@ pub(super) fn templates(
         size,
         saving,
         templates: list,
+        notes: crate::managed::note(program, crate::managed::TEMPLATES)
+            .into_iter()
+            .collect(),
     })
 }
 

@@ -231,14 +231,18 @@ impl<'d> CliImage<'d> {
         body::parse_method_body(bytes, offset)
     }
 
-    /// Method `rid`'s body, if it has one (an RVA).
+    /// Method `rid`'s body, if it has one (an RVA) of IL: a mixed image's
+    /// native methods (C++/CLI's; ECMA-335 II.23.1.11's code type) have none.
     pub fn method_body(&self, rid: u32) -> Result<Option<MethodBody<'d>>> {
         let m: MethodDefRow = self.metadata.row(rid).ok_or(Error::new(
             ErrorKind::Malformed,
             u64::from(rid),
             "MethodDef",
         ))?;
-        if m.rva == 0 {
+        /// `MethodImplAttributes.CodeTypeMask`, and its `Native`.
+        const CODE_TYPE: u16 = 3;
+        const NATIVE: u16 = 1;
+        if m.rva == 0 || m.impl_flags & CODE_TYPE == NATIVE {
             return Ok(None);
         }
         self.method_body_at(m.rva).map(Some)

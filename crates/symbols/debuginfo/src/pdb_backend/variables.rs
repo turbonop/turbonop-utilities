@@ -99,6 +99,7 @@ pub(super) fn function_variables(
                 Symbol::Local { ty, flags, name } => f.variables.push(Variable {
                     name: String::from_utf8_lossy(name).into_owned(),
                     type_index: u64::from(ty.0),
+                    type_name: None,
                     param: flags & 1 != 0,
                     inlined,
                     ranges: Vec::new(),
@@ -119,6 +120,7 @@ pub(super) fn function_variables(
                 } => f.variables.push(Variable {
                     name: String::from_utf8_lossy(name).into_owned(),
                     type_index: u64::from(ty.0),
+                    type_name: None,
                     param: false,
                     inlined,
                     ranges: vec![VarRange {
@@ -131,6 +133,7 @@ pub(super) fn function_variables(
                 Symbol::BpRelative { offset, ty, name } => f.variables.push(Variable {
                     name: String::from_utf8_lossy(name).into_owned(),
                     type_index: u64::from(ty.0),
+                    type_name: None,
                     param: false,
                     inlined,
                     ranges: vec![VarRange {
@@ -146,6 +149,7 @@ pub(super) fn function_variables(
                 Symbol::Register { ty, register, name } => f.variables.push(Variable {
                     name: String::from_utf8_lossy(name).into_owned(),
                     type_index: u64::from(ty.0),
+                    type_name: None,
                     param: false,
                     inlined,
                     ranges: vec![VarRange {

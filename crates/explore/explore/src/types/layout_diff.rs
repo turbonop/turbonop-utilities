@@ -36,7 +36,8 @@ pub struct LayoutDiff {
 #[serde(rename_all = "camelCase")]
 #[allow(missing_docs)]
 pub struct Outline {
-    pub size: u64,
+    /// None, if it isn't recorded.
+    pub size: Option<u64>,
     pub is_union: bool,
     pub waste: u64,
     pub padding: u64,
@@ -466,8 +467,8 @@ mod tests {
 
     fn part(kind: PartKind, name: &str, offset: u64, size: u64) -> Part {
         Part {
-            offset,
-            size,
+            offset: Some(offset),
+            size: Some(size),
             bit: None,
             bits: None,
             kind,
